@@ -1,0 +1,15 @@
+{
+    "productName": "Spray Paint",
+    "productVersionMajor": 0,
+    "productVersionMinor": 1,
+    "productVersionPatch": 0,
+    "productVersionRevision": 0,
+    "companyName": "ACME",
+    "companyCopyright": "2020, ACME",
+    "codeRepository": "./code",
+    "assetsRepository": "./assets",
+    "icon": "SprayPaint",
+    "comment": "",
+    "description": "Sample app made with Kepler Engine",
+    "bundleId": "com.jbltx.SprayPaint"
+}

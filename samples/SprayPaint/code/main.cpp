@@ -21,13 +21,16 @@ int main(int argc, char **argv)
     const int MAX_CONCURRENT_FRAME_COUNT = 2;
     
     std::vector<const char*> layerNames = {
+#if KEPLER_DEBUG
         "VK_LAYER_KHRONOS_validation"
+#endif
     };
     
     std::vector<const char*> extensionNames = {
-        VK_EXT_DEBUG_REPORT_EXTENSION_NAME,
         VK_EXT_DEBUG_UTILS_EXTENSION_NAME,
+#if KEPLER_DEBUG
         VK_EXT_VALIDATION_FEATURES_EXTENSION_NAME,
+#endif
     };
     
     std::vector<const char*> deviceExtensionNames = {
