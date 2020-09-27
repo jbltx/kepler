@@ -10,6 +10,8 @@
 #include <set>
 //#include <thread>
 
+#include <AppInfo.h>
+
 
 #define VK_ASSERT(x) assert(x == VK_SUCCESS)
 
