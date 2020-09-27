@@ -23,6 +23,7 @@ if(APPLE)
         MoltenVK 
         PATHS "$ENV{VULKAN_SDK}/lib"
     )
+    mark_as_advanced(MoltenVK_LIBRARY)
     set_source_files_properties(${MoltenVK_LIBRARY}
         PROPERTIES MACOSX_PACKAGE_LOCATION "Frameworks")
     set(Vulkan_ICD_FILES "${CMAKE_SOURCE_DIR}/resources/vulkan/icd.d/MoltenVK_icd.json")  
@@ -43,7 +44,7 @@ set(PRODUCT_VERSION "${PRODUCT_VERSION_MAJOR}.${PRODUCT_VERSION_MINOR}.${PRODUCT
 set(PRODUCT_ICON "Kepler")
 set(PRODUCT_COMMENT "None")
 set(PRODUCT_COMPANY_NAME "ACME")
-set(PRODUCT_COMPANY_COPYRIGHT "© 2020 ${PRODUCT_COMPANY_NAME}")
+set(PRODUCT_COMPANY_COPYRIGHT "ï¿½ 2020 ${PRODUCT_COMPANY_NAME}")
 set(PRODUCT_FILE_DESCRIPTION "Sample app made with Kepler Engine")
 set(PRODUCT_ORIGINAL_FILENAME "${PRODUCT_NAME}${CMAKE_EXECUTABLE_SUFFIX}")
 set(PRODUCT_BUNDLE "com.jbltx.${PRODUCT_TARGET_NAME}")
@@ -57,7 +58,7 @@ set(PRODUCT_CPP_FILES
 set(PRODUCT_H_FILES
     "")
 if(APPLE)
-    set(PRODUCT_ICNS_FILE "${CMAKE_SOURCE_DIR}/resources/KeplerIcon.icns") 
+    set(PRODUCT_ICNS_FILE "${CMAKE_SOURCE_DIR}/resources/Kepler.icns") 
     set_source_files_properties(${PRODUCT_ICNS_FILE}
         PROPERTIES MACOSX_PACKAGE_LOCATION "Resources")
 elseif(WIN32)
