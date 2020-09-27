@@ -1,5 +1,6 @@
 cmake_minimum_required(VERSION 3.15)
 
+
 project(Kepler 
     VERSION 2020.1.1
     DESCRIPTION "Vulkan based rendering engine"
