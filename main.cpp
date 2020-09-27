@@ -78,7 +78,14 @@ int main(int argc, char **argv)
     instanceInfo.ppEnabledLayerNames = layerNames.data();
     instanceInfo.ppEnabledExtensionNames = extensionNames.data();
     
-    VK_ASSERT(vkCreateInstance(&instanceInfo, nullptr, &instance));
+    VkResult instanceResult = vkCreateInstance(&instanceInfo, nullptr, &instance);
+    if (instanceResult != VK_SUCCESS)
+    {
+        std::cout << instanceResult << std::endl;
+        SDL_DestroyWindow(window);
+        SDL_Quit();
+        return -1;
+    }
     
     VkSurfaceKHR surface = VK_NULL_HANDLE;
     assert(SDL_Vulkan_CreateSurface(window, instance, &surface) == SDL_TRUE);

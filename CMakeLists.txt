@@ -54,4 +54,13 @@ if (APPLE)
         MACOSX_BUNDLE_LONG_VERSION_STRING "${PROJECT_NAME} v${PROJECT_VERSION}"
         MACOSX_BUNDLE_SHORT_VERSION_STRING "v${PROJECT_VERSION}"
     )
+    set(TARGETPATH $<TARGET_FILE:${sample_name}>)
+    set(DIRS "$ENV{SDL2_DIR}/.." "$ENV{VULKAN_SDK}/lib")
+    set_target_properties(${sample_name} PROPERTIES INSTALL_RPATH_USE_LINK_PATH TRUE)
+    install(TARGETS ${sample_name} BUNDLE DESTINATION ${CMAKE_SOURCE_DIR}/bin)
+    INSTALL(CODE "
+        include(BundleUtilities)
+        fixup_bundle(\"${TARGETPATH}\"   \"\"   \"${DIRS}\")
+        " COMPONENT Runtime)
+
 endif()
