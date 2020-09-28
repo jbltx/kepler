@@ -3,8 +3,10 @@
 # -----------------------------------------------------------------------------
 cmake_minimum_required(VERSION 3.15)
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_LIST_DIR}/cmake")
+set_property(GLOBAL PROPERTY USE_FOLDERS ON)
 include(JSONParser)
 include(GNUInstallDirs)
+include(GenerateExportHeader)
 
 # -----------------------------------------------------------------------------
 # Project Description (Engine)
@@ -49,6 +51,8 @@ add_library(Engine SHARED
     ${KEPLER_ENGINE_CPP_FILES}
     ${KEPLER_ENGINE_INCLUDE_FILES}
     ${KEPLER_ENGINE_H_FILES})
+set_target_properties(Engine PROPERTIES 
+    FOLDER Kepler)
 target_include_directories(Engine 
     PUBLIC
         $<INSTALL_INTERFACE:include>    
@@ -56,12 +60,19 @@ target_include_directories(Engine
     PRIVATE
         ${KeplerEngine_DIR}
 )
+generate_export_header(Engine
+    EXPORT_FILE_NAME "${CMAKE_CURRENT_SOURCE_DIR}/include/KeplerEngine/KeplerEngine_export.h"
+    PREFIX_NAME KEPLER_)
 install(TARGETS Engine
     EXPORT kepler-targets
     LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
     ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
+    RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR} 
     PUBLIC_HEADER DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
 )
+install(FILES 
+    "${PROJECT_BINARY_DIR}/Engine_export.h"
+    DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/KeplerEngine")
 install(DIRECTORY 
     "${CMAKE_CURRENT_SOURCE_DIR}/include/"
     DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}")

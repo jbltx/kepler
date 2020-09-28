@@ -92,7 +92,8 @@ foreach(SAMPLE_DIR ${SAMPLE_DIRS})
             PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
         set_target_properties(${PRODUCT_TARGET_NAME} 
             PROPERTIES LINKER_LANGUAGE CXX
-            RUNTIME_OUTPUT_NAME "${PRODUCT_NAME}")
+            RUNTIME_OUTPUT_NAME "${PRODUCT_NAME}"
+            FOLDER "Samples")
         if(APPLE)
             set_target_properties(${PRODUCT_TARGET_NAME}
                 PROPERTIES MACOSX_BUNDLE_INFO_PLIST "${CMAKE_SOURCE_DIR}/cmake/MacOSXBundleInfo.plist.in"
