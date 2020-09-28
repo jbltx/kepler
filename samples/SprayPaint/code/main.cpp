@@ -13,7 +13,8 @@
 #include <AppInfo.h>
 
 
-#define VK_ASSERT(x) assert(x == VK_SUCCESS)
+#define VK_ASSERT(x) \
+{ VkResult vkResult0 = x; assert(vkResult0 == VK_SUCCESS); (void)vkResult0; }
 
 
 int main(int argc, char **argv)
@@ -83,17 +84,17 @@ int main(int argc, char **argv)
     instanceInfo.ppEnabledLayerNames = layerNames.data();
     instanceInfo.ppEnabledExtensionNames = extensionNames.data();
     
-    VkResult instanceResult = vkCreateInstance(&instanceInfo, nullptr, &instance);
-    if (instanceResult != VK_SUCCESS)
+    VkResult vkResult = vkCreateInstance(&instanceInfo, nullptr, &instance);
+    if (vkResult != VK_SUCCESS)
     {
-        std::cout << instanceResult << std::endl;
         SDL_DestroyWindow(window);
         SDL_Quit();
         return -1;
     }
     
     VkSurfaceKHR surface = VK_NULL_HANDLE;
-    assert(SDL_Vulkan_CreateSurface(window, instance, &surface) == SDL_TRUE);
+    SDL_bool surfaceCreated = SDL_Vulkan_CreateSurface(window, instance, &surface);
+    assert(surfaceCreated == SDL_TRUE && surface != VK_NULL_HANDLE);
     
     uint32_t physicalDeviceCount = 0;
     vkEnumeratePhysicalDevices(instance, &physicalDeviceCount, nullptr);
