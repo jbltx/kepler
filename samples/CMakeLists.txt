@@ -39,6 +39,11 @@ foreach(SAMPLE_DIR ${SAMPLE_DIRS})
         configure_file("${CMAKE_SOURCE_DIR}/cmake/AppInfo.h.in" ${CMAKE_CURRENT_BINARY_DIR}/AppInfo.h)
 
         # -----------------------------------------------------------------------------
+        # Retrieve the Engine
+        # -----------------------------------------------------------------------------
+        find_package(Kepler)
+
+        # -----------------------------------------------------------------------------
         # Gathering files
         # -----------------------------------------------------------------------------
         file(GLOB_RECURSE PRODUCT_CPP_FILES
@@ -79,6 +84,7 @@ foreach(SAMPLE_DIR ${SAMPLE_DIRS})
             add_executable(${PRODUCT_TARGET_NAME} ${PRODUCT_SOURCES})
         endif()
         target_link_libraries(${PRODUCT_TARGET_NAME}
+            Kepler::Engine
             Vulkan::Vulkan
             SDL2::SDL2
             SDL2::SDL2main)
