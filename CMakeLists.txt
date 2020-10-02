@@ -2,11 +2,13 @@
 # CMake Related
 # -----------------------------------------------------------------------------
 cmake_minimum_required(VERSION 3.15)
-list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_LIST_DIR}/cmake")
+list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_LIST_DIR}/CMakeModules")
 set_property(GLOBAL PROPERTY USE_FOLDERS ON)
 include(JSONParser)
 include(GNUInstallDirs)
 include(GenerateExportHeader)
+set(THIRDPARTY_DIR "${CMAKE_SOURCE_DIR}/thirdParty")
+set(THIRDPARTY_INSTALL_DIR "${THIRDPARTY_DIR}/install")
 
 # -----------------------------------------------------------------------------
 # Project Description (Engine)
@@ -32,7 +34,10 @@ if(APPLE)
     mark_as_advanced(MoltenVK_LIBRARY)
     set(Vulkan_ICD_FILES "${CMAKE_SOURCE_DIR}/resources/vulkan/icd.d/MoltenVK_icd.json")
 endif()
-
+include_directories(
+    ${THIRDPARTY_INSTALL_DIR}/include
+    ${CMAKE_SOURCE_DIR}/include)
+link_directories(${THIRDPARTY_INSTALL_DIR}/lib)
 
 # -----------------------------------------------------------------------------
 # Kepler Engine
@@ -51,6 +56,7 @@ add_library(Engine SHARED
     ${KEPLER_ENGINE_CPP_FILES}
     ${KEPLER_ENGINE_INCLUDE_FILES}
     ${KEPLER_ENGINE_H_FILES})
+add_library(Kepler::Engine ALIAS Engine)
 set_target_properties(Engine PROPERTIES 
     FOLDER Kepler)
 target_include_directories(Engine 
@@ -82,7 +88,7 @@ install(EXPORT kepler-targets
     ${CMAKE_INSTALL_LIBDIR}/cmake/Kepler
 )
 install(FILES 
-    "${CMAKE_CURRENT_SOURCE_DIR}/cmake/KeplerConfig.cmake"
+    "${CMAKE_CURRENT_SOURCE_DIR}/resources/KeplerConfig.cmake"
     DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/Kepler
     COMPONENT dev)
 
@@ -95,7 +101,6 @@ file(GLOB_RECURSE KEPLER_PLAYER_CPP_FILES
 file(GLOB_RECURSE KEPLER_PLAYER_H_FILES 
     "${CMAKE_CURRENT_SOURCE_DIR}/src/KeplerPlayer/*.h")
 
-
 # -----------------------------------------------------------------------------
 # Samples
 # -----------------------------------------------------------------------------
@@ -104,3 +109,9 @@ if(${BUILD_SAMPLES})
     set(SAMPLES_DIR "${CMAKE_SOURCE_DIR}/samples")
     add_subdirectory(${SAMPLES_DIR})
 endif()
+
+# -----------------------------------------------------------------------------
+# Tests
+# -----------------------------------------------------------------------------
+set(TESTS_DIR "${CMAKE_SOURCE_DIR}/test")
+add_subdirectory(${TESTS_DIR})

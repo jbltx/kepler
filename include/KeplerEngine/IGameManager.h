@@ -6,3 +6,9 @@ class KEPLER_ENGINE_EXPORT IGameManager
 {
 	IGameManager();
 };
+
+namespace KeplerEngine
+{
+	unsigned int KEPLER_ENGINE_EXPORT Factorial(unsigned int number);
+}
+

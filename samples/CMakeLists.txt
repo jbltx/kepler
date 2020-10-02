@@ -36,7 +36,7 @@ foreach(SAMPLE_DIR ${SAMPLE_DIRS})
         set(PRODUCT_FILE_DESCRIPTION "${PRODUCT_PROJECT_JSON.description}")
         set(PRODUCT_ORIGINAL_FILENAME "${PRODUCT_NAME}${CMAKE_EXECUTABLE_SUFFIX}")
         set(PRODUCT_BUNDLE "${PRODUCT_PROJECT_JSON.bundleId}")
-        configure_file("${CMAKE_SOURCE_DIR}/cmake/AppInfo.h.in" ${CMAKE_CURRENT_BINARY_DIR}/AppInfo.h)
+        configure_file("${CMAKE_SOURCE_DIR}/resources/AppInfo.h.in" ${CMAKE_CURRENT_BINARY_DIR}/AppInfo.h)
 
         # -----------------------------------------------------------------------------
         # Retrieve the Engine
@@ -96,7 +96,7 @@ foreach(SAMPLE_DIR ${SAMPLE_DIRS})
             FOLDER "Samples")
         if(APPLE)
             set_target_properties(${PRODUCT_TARGET_NAME}
-                PROPERTIES MACOSX_BUNDLE_INFO_PLIST "${CMAKE_SOURCE_DIR}/cmake/MacOSXBundleInfo.plist.in"
+                PROPERTIES MACOSX_BUNDLE_INFO_PLIST "${CMAKE_SOURCE_DIR}/resources/MacOSXBundleInfo.plist.in"
                 MACOSX_BUNDLE_BUNDLE_NAME "${PRODUCT_NAME}" 
                 MACOSX_BUNDLE_DISPLAY_NAME "${PRODUCT_NAME}"
                 MACOSX_BUNDLE_BUNDLE_VERSION "${PRODUCT_VERSION}"
@@ -113,7 +113,7 @@ foreach(SAMPLE_DIR ${SAMPLE_DIRS})
         # -----------------------------------------------------------------------------
         # Installation Definition (Game)
         # -----------------------------------------------------------------------------
-        set(PRODUCT_DESTINATION_DIR "${CMAKE_INSTALL_PREFIX}/bin/${PRODUCT_NAME}")
+        set(PRODUCT_DESTINATION_DIR "${CMAKE_INSTALL_PREFIX}/bin")
         if (APPLE)
             set(EXTERNAL_LIBS_DIRS "$ENV{SDL2_DIR}/.." "$ENV{VULKAN_SDK}/lib")
             install(TARGETS ${PRODUCT_TARGET_NAME} BUNDLE DESTINATION ${PRODUCT_DESTINATION_DIR})
