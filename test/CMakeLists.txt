@@ -8,6 +8,8 @@ add_executable(unit_tests
     test_Factorial.cpp
 )
 
+add_dependencies(unit_tests Catch2 Kepler::Engine)
+
 target_link_libraries(unit_tests
     Kepler::Engine
 )
