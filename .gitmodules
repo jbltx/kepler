@@ -1,3 +1,12 @@
 [submodule "thirdParty/Catch2"]
 	path = thirdParty/Catch2
 	url = https://github.com/catchorg/Catch2.git
+	branch = v2.13.2
+[submodule "thirdParty/SDL"]
+	path = thirdParty/SDL
+	url = https://github.com/SDL-mirror/SDL.git
+	branch = release-2.0.12
+[submodule "thirdParty/volk"]
+	path = thirdParty/volk
+	url = https://github.com/zeux/volk.git
+	branch = 1.2.140
