@@ -84,7 +84,8 @@ add_library(Engine SHARED
     ${KEPLER_ENGINE_H_FILES})
 add_library(Kepler::Engine ALIAS Engine)
 set_target_properties(Engine PROPERTIES 
-    FOLDER Kepler)
+    FOLDER Kepler
+    OUTPUT_NAME KeplerEngine)
 target_include_directories(Engine 
     PUBLIC
         $<INSTALL_INTERFACE:include>    
@@ -92,6 +93,8 @@ target_include_directories(Engine
     PRIVATE
         ${KeplerEngine_DIR}
 )
+target_link_libraries(Engine
+    SDL2::SDL2)
 generate_export_header(Engine
     EXPORT_FILE_NAME "${CMAKE_CURRENT_SOURCE_DIR}/include/KeplerEngine/KeplerEngine_export.h"
     PREFIX_NAME KEPLER_)
