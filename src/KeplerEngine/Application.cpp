@@ -2,7 +2,6 @@
 
 #include <KeplerEngine/Logger.h>
 
-#define VOLK_IMPLEMENTATION
 #include <volk.h>
 
 #include <SDL2/SDL.h>

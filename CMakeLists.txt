@@ -41,6 +41,8 @@ set(CMAKE_CXX_STANDARD 17)
 find_package(Vulkan REQUIRED)
 set(SDL2_DIR "${THIRDPARTY_INSTALL_DIR}/lib/cmake/SDL2")
 find_package(SDL2 REQUIRED)
+set(volk_DIR "${THIRDPARTY_INSTALL_DIR}/lib/cmake/volk")
+find_package(volk CONFIG REQUIRED)
 if(APPLE)
     find_library(MoltenVK_LIBRARY 
         MoltenVK 
@@ -95,7 +97,8 @@ target_include_directories(Engine
 )
 target_link_libraries(Engine
     Vulkan::Vulkan
-    SDL2::SDL2)
+    SDL2::SDL2
+    volk::volk)
 generate_export_header(Engine
     EXPORT_FILE_NAME "${CMAKE_CURRENT_SOURCE_DIR}/include/KeplerEngine/KeplerEngine_export.h"
     PREFIX_NAME KEPLER_)
