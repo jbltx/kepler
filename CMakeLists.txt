@@ -39,6 +39,17 @@ include_directories(
     ${CMAKE_SOURCE_DIR}/include)
 link_directories(${THIRDPARTY_INSTALL_DIR}/lib)
 
+if (ANDROID)
+    # find_library(ANDROID_C_LIBRARY NAMES libc.so c)  # No need explicit link
+    find_library(ANDROID_DL_LIBRARY NAMES libdl.so dl) # Explicit link if using dlopen()
+    find_library(ANDROID_LOG_LIBRARY log)              # Logging library
+    find_library(ANDROID_LIBRARY_LIBRARY android)      # Trace
+    find_library(ANDROID_ZLIB_LIBRARY NAMES libz.so z) # ZLib compression
+    find_library(ANDROID_VULKAN_LIBRARY vulkan)        # Vulkan compression
+    list(APPEND EXTRA_LIBS ${ANDROID_DL_LIBRARY} ${ANDROID_LOG_LIBRARY} ${ANDROID_LIBRARY_LIBRARY})
+endif()
+
+
 # -----------------------------------------------------------------------------
 # Kepler Engine
 # -----------------------------------------------------------------------------

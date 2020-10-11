@@ -12,6 +12,7 @@ add_dependencies(unit_tests Catch2 Kepler::Engine)
 
 target_link_libraries(unit_tests
     Kepler::Engine
+    ${EXTRA_LIBS}
 )
 
 if ( CMAKE_CXX_COMPILER_ID MATCHES "Clang|AppleClang|GNU" )
