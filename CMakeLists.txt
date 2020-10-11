@@ -94,6 +94,7 @@ target_include_directories(Engine
         ${KeplerEngine_DIR}
 )
 target_link_libraries(Engine
+    Vulkan::Vulkan
     SDL2::SDL2)
 generate_export_header(Engine
     EXPORT_FILE_NAME "${CMAKE_CURRENT_SOURCE_DIR}/include/KeplerEngine/KeplerEngine_export.h"

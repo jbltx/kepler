@@ -2,7 +2,12 @@
 
 #include <KeplerEngine/Logger.h>
 
+#define VOLK_IMPLEMENTATION
+#include <volk.h>
+
 #include <SDL2/SDL.h>
+#include <SDL2/SDL_vulkan.h>
+
 #include <cstdlib>
 
 using namespace KeplerEngine;
@@ -10,6 +15,12 @@ using namespace KeplerEngine;
 Application::Application(int argc, char *argv[])
     : m_isRunning(true)
 {
+    // Setup Logging System
+    initializeLogger();
+    // Setup Config
+    initializeConfig();
+    // Override Config
+    parseArgs(argc, argv);
 }
 
 Application::~Application()
@@ -18,8 +29,6 @@ Application::~Application()
 
 int Application::exec()
 {
-    initializeLogger();
-
     if (!startup())
     {
         LOG_CRITICAL(Logger::Category::ENGINE, "Unable to initialize the engine, application will shut down...");
@@ -68,6 +77,11 @@ bool Application::executeLoopStep()
     return true;
 }
 
+void Application::initializeConfig()
+{
+
+}
+
 void Application::initializeLogger()
 {
 
@@ -78,6 +92,11 @@ bool Application::issueRenderingCommands()
     return true;
 }
 
+void Application::parseArgs(int argc, char *argv[])
+{
+
+}
+
 void Application::quit()
 {
     m_isRunning = false;
@@ -85,14 +104,29 @@ void Application::quit()
 
 void Application::shutdown()
 {
+    SDL_Vulkan_UnloadLibrary();
     SDL_Quit();
 }
 
 bool Application::startup()
 {
-    SDL_Init(SDL_INIT_VIDEO);
+    if (SDL_Init(SDL_INIT_VIDEO) != 0)
+    {
+        LOG_CRITICAL(Logger::Category::ENGINE, "Unable to initialize the video driver");
+        return false;
+    }
 
-    // Setup Config
+    if (SDL_Vulkan_LoadLibrary(nullptr) == -1)
+    {
+        LOG_CRITICAL(Logger::Category::ENGINE, "Unable to load dynamically the Vulkan library");
+        return false;
+    }
+
+    if (volkInitialize() != VK_SUCCESS)
+    {
+        LOG_CRITICAL(Logger::Category::ENGINE, "Unable to get InstanceProcAddr from Vulkan library");
+        return false;
+    }
 
     // Setup Debug Tools
 
