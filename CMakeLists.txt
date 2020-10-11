@@ -8,7 +8,21 @@ include(JSONParser)
 include(GNUInstallDirs)
 include(GenerateExportHeader)
 set(THIRDPARTY_DIR "${CMAKE_SOURCE_DIR}/thirdParty")
-set(THIRDPARTY_INSTALL_DIR "${THIRDPARTY_DIR}/install")
+
+if (ANDROID)
+    set(PLATFORM android)
+elseif (APPLE)
+    set(PLATFORM mac)
+elseif(WIN32)
+    set(PLATFORM windows)
+else()
+    set(PLATFORM linux)
+endif()
+
+set(THIRDPARTY_INSTALL_DIR "${THIRDPARTY_DIR}/install/${PLATFORM}")
+if (ANDROID)
+    set(THIRDPARTY_INSTALL_DIR "${THIRDPARTY_INSTALL_DIR}/${ANDROID_ABI}")
+endif()
 
 # -----------------------------------------------------------------------------
 # Project Description (Engine)
@@ -25,6 +39,7 @@ add_compile_definitions($<$<CONFIG:Debug>:KEPLER_DEBUG>)
 # -----------------------------------------------------------------------------
 set(CMAKE_CXX_STANDARD 17)
 find_package(Vulkan REQUIRED)
+set(SDL2_DIR "${THIRDPARTY_INSTALL_DIR}/lib/cmake/SDL2")
 find_package(SDL2 REQUIRED)
 if(APPLE)
     find_library(MoltenVK_LIBRARY 
@@ -125,4 +140,6 @@ endif()
 # Tests
 # -----------------------------------------------------------------------------
 set(TESTS_DIR "${CMAKE_SOURCE_DIR}/test")
-add_subdirectory(${TESTS_DIR})
+if(${BUILD_TESTING})
+    add_subdirectory(${TESTS_DIR})
+endif()
