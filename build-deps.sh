@@ -12,7 +12,7 @@ THIRDPARTY_DIR=${ROOT_DIR}/thirdParty
 SAMPLES_DIR=${ROOT_DIR}/samples 
 
 platform="linux"
-if [[ -z "$(uname -a | grep Darwin)" ]]; then
+if [[ ! -z "$(uname -a | grep Darwin)" ]]; then
     platform="mac"
 fi
 
@@ -31,7 +31,9 @@ if [ "${do_debug}" = "1" ]; then
     build_type=Debug
 fi
 
+
 ################################################################################
+
 
 # Check if tools are here
 if [[ ! -x "$(command -v git)" ]]; then
@@ -83,28 +85,23 @@ if [ "${do_android}" = "1" ]; then
     #     echo "then add it to your PATH."
     #     exit 1
     # fi
-    if [[ -z "${ANDROID_ABI}" ]]; then
-        echo "Error: ANDROID_ABI not set."
-        echo "Please set value between [arm64-v8a armeabi-v7a x86 x86_64]."
-        exit 1
-    fi
+    # if [[ -z "${ANDROID_ABI}" ]]; then
+    #     echo "Error: ANDROID_ABI not set."
+    #     echo "Please set value between [arm64-v8a armeabi-v7a x86 x86_64]."
+    #     exit 1
+    # fi
     if [[ -z "${ANDROID_PLATFORM}" ]]; then
         echo "Error: ANDROID_PLATFORM not set."
         echo "Please set value, like 'android-28'."
         exit 1
     fi
 
-    CMAKE_TOOLCHAIN_FILE="${ANDROID_NDK_HOME}/build/cmake/android.toolchain.cmake"
-    export CMAKE_TOOLCHAIN_FILE
-    ANDROID_TOOLCHAIN=clang
-    export ANDROID_TOOLCHAIN
-    ANDROID_STL=c++_shared
-    export ANDROID_STL
-    android_subpath="/android/${ANDROID_ABI}"
+    platform="android"
 fi
 
 
 ################################################################################
+
 
 echo "Downloading repositories..."
 git submodule update --init --recursive .
@@ -113,68 +110,88 @@ git submodule update --init --recursive .
 ################################################################################
 
 
-pushd thirdParty
-    pushd SDL
-        mkdir -p build
-        [[ "${do_clear}" = "1" ]] && rm -rf build/*
-        pushd build
-            cmake \
-                -GNinja \
-                -DCMAKE_BUILD_TYPE=${build_type} \
-                -DCMAKE_TOOLCHAIN_FILE="${CMAKE_TOOLCHAIN_FILE}" \
-                -DANDROID_STL=${ANDROID_STL} \
-                -DANDROID_TOOLCHAIN=${ANDROID_TOOLCHAIN} \
-                -DANDROID_PLATFORM=${ANDROID_PLATFORM} \
-                -DANDROID_ABI=${ANDROID_ABI} \
-                -DCMAKE_INSTALL_PREFIX=../../install${android_subpath} \
-                ..
-            cmake --build .
-            cmake --install .
-        popd
+cmake_android()
+{
+    project_src_dir="$1"
+    project_bin_dir="$2"
+    install_dir="$3"
+    android_abi=$4
+    cmake_args=$5
+    mkdir -p "${project_bin_dir}/${android_abi}"
+    pushd "${project_bin_dir}/${android_abi}"
+        cmake \
+            -GNinja \
+            -DCMAKE_BUILD_TYPE=${build_type} \
+            -DCMAKE_TOOLCHAIN_FILE="${ANDROID_NDK_HOME}/build/cmake/android.toolchain.cmake" \
+            -DANDROID_STL=c++_shared \
+            -DANDROID_TOOLCHAIN=clang \
+            -DANDROID_PLATFORM=${ANDROID_PLATFORM} \
+            -DANDROID_ABI=${android_abi} \
+            -DCMAKE_INSTALL_PREFIX="${install_dir}/${android_abi}" \
+            ${cmake_args} \
+            "${project_src_dir}"
+        cmake --build .
+        cmake --install .
     popd
+}
 
-    pushd volk
-        mkdir -p build
-        [[ "${do_clear}" = "1" ]] && rm -rf build/*
-        pushd build
-            cmake \
-                -GNinja \
-                -DCMAKE_BUILD_TYPE=${build_type} \
-                -DCMAKE_TOOLCHAIN_FILE="${CMAKE_TOOLCHAIN_FILE}" \
-                -DANDROID_STL=${ANDROID_STL} \
-                -DANDROID_TOOLCHAIN=${ANDROID_TOOLCHAIN} \
-                -DANDROID_PLATFORM=${ANDROID_PLATFORM} \
-                -DANDROID_ABI=${ANDROID_ABI} \
-                -DCMAKE_INSTALL_PREFIX=../../install${android_subpath} \
-                -DVOLK_INSTALL=ON \
-                ..
-            cmake --build .
-            cmake --install .
-        popd
+cmake_host()
+{
+    project_src_dir="$1"
+    project_bin_dir="$2"
+    install_dir="$3"
+    cmake_args=$4
+    mkdir -p "${project_bin_dir}"
+    pushd "${project_bin_dir}"
+        cmake \
+            -GNinja \
+            -DCMAKE_BUILD_TYPE=${build_type} \
+            -DCMAKE_INSTALL_PREFIX="${install_dir}" \
+            ${cmake_args} \
+            "${project_src_dir}"
+        cmake --build .
+        cmake --install .
     popd
+}
 
-    pushd Catch2
-        mkdir -p build
-        [[ "${do_clear}" = "1" ]] && rm -rf build/*
-        pushd build
-            cmake \
-                -GNinja \
-                -DCMAKE_BUILD_TYPE=${build_type} \
-                -DCMAKE_TOOLCHAIN_FILE="${CMAKE_TOOLCHAIN_FILE}" \
-                -DANDROID_STL=${ANDROID_STL} \
-                -DANDROID_TOOLCHAIN=${ANDROID_TOOLCHAIN} \
-                -DANDROID_PLATFORM=${ANDROID_PLATFORM} \
-                -DANDROID_ABI=${ANDROID_ABI} \
-                -DCMAKE_INSTALL_PREFIX=../../install${android_subpath} \
-                ..
-            cmake --build .
-            cmake --install .
-        popd
-    popd
-popd
+configure_build_install_cmake()
+{
+    project_src_dir="$1"
+    project_bin_dir="$2"
+    install_dir="$3"
+    cmake_args=$4
+    if [ "${do_android}" = "1" ]; then
+        cmake_android "${project_src_dir}" "${project_bin_dir}" "${install_dir}" "arm64-v8a" ${cmake_args[@]}
+        cmake_android "${project_src_dir}" "${project_bin_dir}" "${install_dir}" "armeabi-v7a" ${cmake_args[@]}
+        cmake_android "${project_src_dir}" "${project_bin_dir}" "${install_dir}" "x86" ${cmake_args[@]}
+        cmake_android "${project_src_dir}" "${project_bin_dir}" "${install_dir}" "x86_64" ${cmake_args[@]}
+    else
+        cmake_host "${project_src_dir}" "${project_bin_dir}" "${install_dir}" ${cmake_args[@]}
+    fi 
+}
+
+build_dep()
+{
+    dep_name=$1
+    cmake_args=$2
+    configure_build_install_cmake \
+        "${THIRDPARTY_DIR}/${dep_name}" \
+        "${THIRDPARTY_DIR}/${dep_name}/build/${platform}" \
+        "${THIRDPARTY_DIR}/install/${platform}" \
+        ${cmake_args[@]}
+}
+
+dep_args=()
+build_dep SDL ${dep_args[@]}
+
+dep_args=("-DVOLK_INSTALL=ON")
+build_dep volk ${dep_args[@]}
+
+dep_args=("-DCATCH_BUILD_TESTING=OFF" "-DCATCH_INSTALL_DOCS=OFF")
+build_dep Catch2 ${dep_args[@]}
+
 
 ################################################################################
-
 
 
 exit 0
