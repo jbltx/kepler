@@ -12,8 +12,13 @@ THIRDPARTY_DIR=${ROOT_DIR}/thirdParty
 SAMPLES_DIR=${ROOT_DIR}/samples 
 
 platform="linux"
+generator="Ninja"
 if [[ ! -z "$(uname -a | grep Darwin)" ]]; then
     platform="mac"
+fi
+if [[ ! -z "$(uname -a | grep MINGW64)" ]]; then
+    platform="windows"
+    generator="Visual Studio 16 2019"
 fi
 
 while [ "$1" != "" ]
@@ -37,46 +42,41 @@ fi
 
 # Check if tools are here
 if [[ ! -x "$(command -v git)" ]]; then
-    echo "Error: Git is not installed on your computer."
-    echo "Please visit https://git-scm.com/downloads to install it"
+    echo -e "\e[91mError: Git is not installed on your computer.\e[0m"
+    echo -e "\e[96mPlease visit https://git-scm.com/downloads to install it\e[0m"
     exit 1
 fi
 
 if [[ ! -x "$(command -v cmake)" ]]; then
-    echo "Error: CMake is not installed on your computer."
-    echo "Please visit https://cmake.org/download/ to install it"
-    exit 1
-fi
-
-if [[ ! -x "$(command -v cmake)" ]]; then
-    echo "Error: Curl is not installed on your computer."
+    echo -e "\e[91mError: CMake is not installed on your computer."
+    echo -e "\e[96mPlease visit https://cmake.org/download/ to install it\e[0m"
     exit 1
 fi
 
 if [[ -z "${VULKAN_SDK}" ]]; then
-    echo "Error: Vulkan SDK is not installed on your computer."
-    echo "Please install it from https://vulkan.lunarg.com/sdk/home"
-    echo "then set VULKAN_SDK to install location path."
+    echo -e "\e[91mError: Vulkan SDK is not installed on your computer.\e[0m"
+    echo -e "\e[96mPlease install it from https://vulkan.lunarg.com/sdk/home \e[0m"
+    echo -e "\e[96mthen set VULKAN_SDK to install location path.\e[0m"
     exit 1
 fi
 
 if [ "${do_android}" = "1" ]; then
     if [[ -z "${JAVA_HOME}" ]]; then
-        echo "Error: JDK not found."
-        echo "Please install it from https://www.oracle.com/ca-fr/java/technologies/javase/javase-jdk8-downloads.html"
-        echo "then set JAVA_HOME to the install location path."
+        echo -e "\e[91mError: JDK not found.\e[0m"
+        echo -e "\e[96mPlease install it from https://www.oracle.com/ca-fr/java/technologies/javase/javase-jdk8-downloads.html \e[0m"
+        echo -e "\e[96mthen set JAVA_HOME to the install location path.\e[0m"
         exit 1
     fi
     if [[ -z "${ANDROID_HOME}" ]]; then
-        echo "Error: Android command-line tools not found."
-        echo "Please install them from https://developer.android.com/studio#command-tools"
-        echo "then set ANDROID_HOME to the install location path."
+        echo -e "\e[91mError: Android command-line tools not found.\e[0m"
+        echo -e "\e[96mPlease install them from https://developer.android.com/studio#command-tools \e[0m"
+        echo -e "\e[96mthen set ANDROID_HOME to the install location path.\e[0m"
         exit 1
     fi
     if [[ -z "${ANDROID_NDK_HOME}" ]]; then
-        echo "Error: Android NDK not found."
-        echo "Please install it from https://developer.android.com/ndk/downloads"
-        echo "then set ANDROID_NDK_HOME to the install location path."
+        echo -e "\e[91mError: Android NDK not found.\e[0m"
+        echo -e "\e[96mPlease install it from https://developer.android.com/ndk/downloads \e[0m"
+        echo -e "\e[96mthen set ANDROID_NDK_HOME to the install location path.\e[0m"
         exit 1
     fi
     # if [[ ! -x "$(command -v gradle)" ]]; then
@@ -91,8 +91,8 @@ if [ "${do_android}" = "1" ]; then
     #     exit 1
     # fi
     if [[ -z "${ANDROID_PLATFORM}" ]]; then
-        echo "Error: ANDROID_PLATFORM not set."
-        echo "Please set value, like 'android-28'."
+        echo -e "\e[91mError: ANDROID_PLATFORM not set.\e[0m"
+        echo -e "\e[96mPlease set value, like 'android-28'.\e[0m"
         exit 1
     fi
 
@@ -109,6 +109,14 @@ git submodule update --init --recursive .
 
 ################################################################################
 
+echo "Fixing SDL2 CMake file for Windows in Release mode"
+pushd "${THIRDPARTY_DIR}/SDL"
+    sed -i 's/EXTRA_LIBS user32/EXTRA_LIBS vcruntime user32/g' CMakeLists.txt
+    sed -i 's/PKG_PREFIX "cmake"/PKG_PREFIX "lib$\{LIB_SUFFIX\}\/cmake\/SDL2"/g' CMakeLists.txt
+popd
+
+################################################################################
+
 
 cmake_android()
 {
@@ -120,7 +128,7 @@ cmake_android()
     mkdir -p "${project_bin_dir}/${android_abi}"
     pushd "${project_bin_dir}/${android_abi}"
         cmake \
-            -GNinja \
+            -G "${generator}" \
             -DCMAKE_BUILD_TYPE=${build_type} \
             -DCMAKE_TOOLCHAIN_FILE="${ANDROID_NDK_HOME}/build/cmake/android.toolchain.cmake" \
             -DANDROID_STL=c++_shared \
@@ -130,8 +138,8 @@ cmake_android()
             -DCMAKE_INSTALL_PREFIX="${install_dir}/${android_abi}" \
             ${cmake_args} \
             "${project_src_dir}"
-        cmake --build .
-        cmake --install .
+        cmake --build . --config ${build_type}
+        cmake --install . --config ${build_type}
     popd
 }
 
@@ -144,13 +152,13 @@ cmake_host()
     mkdir -p "${project_bin_dir}"
     pushd "${project_bin_dir}"
         cmake \
-            -GNinja \
+            -G "${generator}" \
             -DCMAKE_BUILD_TYPE=${build_type} \
             -DCMAKE_INSTALL_PREFIX="${install_dir}" \
             ${cmake_args} \
             "${project_src_dir}"
-        cmake --build .
-        cmake --install .
+        cmake --build . --config ${build_type}
+        cmake --install . --config ${build_type}
     popd
 }
 
@@ -187,7 +195,10 @@ build_dep SDL ${dep_args[@]}
 dep_args=("-DVOLK_INSTALL=ON")
 build_dep volk ${dep_args[@]}
 
-dep_args=("-DCATCH_BUILD_TESTING=OFF" "-DCATCH_INSTALL_DOCS=OFF")
+dep_args=("-DCATCH_BUILD_TESTING=OFF"  \
+          "-DCATCH_INSTALL_DOCS=OFF"   \
+          "-DCATCH_BUILD_EXAMPLES=OFF" \ 
+          "-DCATCH_BUILD_EXTRA_TESTS=OFF")
 build_dep Catch2 ${dep_args[@]}
 
 
