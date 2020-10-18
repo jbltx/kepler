@@ -111,8 +111,13 @@ git submodule update --init --recursive .
 
 echo "Fixing SDL2 CMake file for Windows in Release mode"
 pushd "${THIRDPARTY_DIR}/SDL"
-    sed -i 's/EXTRA_LIBS user32/EXTRA_LIBS vcruntime user32/g' CMakeLists.txt
-    sed -i 's/PKG_PREFIX "cmake"/PKG_PREFIX "lib$\{LIB_SUFFIX\}\/cmake\/SDL2"/g' CMakeLists.txt
+if [ "${platform}" = "mac" ]; then
+    sed -i '' -e 's/EXTRA_LIBS user32/EXTRA_LIBS vcruntime user32/g' CMakeLists.txt
+    sed -i '' -e 's/PKG_PREFIX "cmake"/PKG_PREFIX "lib$\{LIB_SUFFIX\}\/cmake\/SDL2"/g' CMakeLists.txt
+else
+    sed -i -e 's/EXTRA_LIBS user32/EXTRA_LIBS vcruntime user32/g' CMakeLists.txt
+    sed -i -e 's/PKG_PREFIX "cmake"/PKG_PREFIX "lib$\{LIB_SUFFIX\}\/cmake\/SDL2"/g' CMakeLists.txt
+fi
 popd
 
 ################################################################################

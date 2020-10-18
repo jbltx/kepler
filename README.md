@@ -14,9 +14,9 @@
 
 SDL2 With Android
 
-PATH="/Users/mickaelb/dev/NVPACK/android-ndk-r18b:$PATH"
-PATH="/Users/mickaelb/dev/NVPACK/android-sdk-macosx/tools:$PATH"
-PATH="/Users/mickaelb/dev/NVPACK/android-sdk-macosx/platform-tools:$PATH"
+PATH="$ANDROID_NDK_HOME:$PATH"
+PATH="$ANDROID_HOME/tools:$PATH"
+PATH="$ANDROID_HOME/platform-tools:$PATH"
 export ANDROID_HOME="/Users/mickaelb/dev/NVPACK/android-sdk-macosx"
 export ANDROID_NDK_HOME="/Users/mickaelb/dev/NVPACK/android-ndk-r18b"
 

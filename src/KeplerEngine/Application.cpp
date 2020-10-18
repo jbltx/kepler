@@ -40,7 +40,7 @@ int Application::exec()
     {
         if (!executeLoopStep())
         {
-            LOG_CRITICAL(Logger::Category::ENGINE, "An error has occured in main loop, application will shut down...");
+            LOG_CRITICAL(Logger::Category::ENGINE, "An error has occurred in main loop, application will shut down...");
             shutdown();
             return EXIT_FAILURE;
         }

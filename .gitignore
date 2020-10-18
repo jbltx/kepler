@@ -3,3 +3,6 @@ build/
 bin/
 thirdParty/install/*
 thirdParty/vulkan
+.vs/
+.idea/
+.vscode/
