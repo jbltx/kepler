@@ -1,15 +1,22 @@
 ### References
 
-#### Deployment
- - https://github.com/inexorgame/vulkan-renderer/blob/master/.github/workflows/build.yml
-#### SDL2 with Vulkan
- - https://gist.github.com/YukiSnowy/dc31f47448ac61dd6aedee18b5d53858
-#### CMake with Vulkan
- - https://github.com/KhronosGroup/Vulkan-Tools/blob/master/cube/CMakeLists.txt
-#### Complete Triangle Tutorial
- - http://marcelbraghetto.github.io/a-simple-triangle/
-#### SDL2 with Android
- - http://marcelbraghetto.github.io/a-simple-triangle/2019/03/09/part-05/
+#### Deployments
+ - Vulkan & Github Actions : https://github.com/inexorgame/vulkan-renderer/blob/master/.github/workflows/build.yml
+#### Configurations
+ - CMake & Vulkan : https://github.com/KhronosGroup/Vulkan-Tools/blob/master/cube/CMakeLists.txt
+#### Vulkan Tutorials
+ - Complete tutorial : http://marcelbraghetto.github.io/a-simple-triangle/
+#### Vulkan examples
+ - Several examples : https://github.com/ndsol/VolcanoSamples
+ - Sascha Willems examples : https://github.com/SaschaWillems/Vulkan
+ - Multithread Vulkan : https://github.com/bombomby/optick/tree/master/samples/WindowsVulkan
+ - SDL2 & Vulkan : https://gist.github.com/YukiSnowy/dc31f47448ac61dd6aedee18b5d53858
+### Vulkan renderers & engines
+ - Granite : https://github.com/Themaister/Granite
+ - Niagara : https://github.com/zeux/niagara
+ - Filament : https://github.com/google/filament
+ - Magnum : https://github.com/mosra/magnum
+ - Fling Engine : https://github.com/flingengine/FlingEngine
 
 
 SDL2 With Android
