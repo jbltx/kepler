@@ -3,7 +3,6 @@
 //
 
 #include <KeplerEngine/Window.h>
-#include <SDL2/SDL.h>
 #include <SDL2/SDL_vulkan.h>
 
 using namespace KeplerEngine;
@@ -17,10 +16,12 @@ Window::Window(Window *parent)
                                 SDL_WINDOWPOS_CENTERED,
                                 800,
                                 600,
-                                SDL_WINDOW_VULKAN);
+                                SDL_WINDOW_VULKAN | SDL_WINDOW_ALLOW_HIGHDPI | SDL_WINDOW_RESIZABLE);
+    m_renderer = new Renderer(this);
 }
 Window::~Window()
 {
+    delete m_renderer;
     SDL_DestroyWindow(static_cast<SDL_Window*>(m_window));
 }
 Renderer *Window::renderer() const
@@ -29,6 +30,7 @@ Renderer *Window::renderer() const
 }
 void Window::setRenderer(Renderer *renderer)
 {
+    delete m_renderer;
     m_renderer = renderer;
 }
 void Window::setTitle(const char *title)
@@ -78,4 +80,16 @@ Extent2D Window::size() const
     int w = 0, h = 0;
     SDL_GetWindowSize(static_cast<SDL_Window*>(m_window), &w, &h);
     return Extent2D(static_cast<float>(w), static_cast<float>(h));
+}
+std::vector<const char *> Window::vkExtNames() const
+{
+    std::vector<const char *> result;
+    uint32_t count = 0;
+    SDL_Vulkan_GetInstanceExtensions(static_cast<SDL_Window*>(m_window), &count, nullptr);
+    if (count > 0)
+    {
+        result.resize(count);
+        SDL_Vulkan_GetInstanceExtensions(static_cast<SDL_Window*>(m_window), &count, result.data());
+    }
+    return result;
 }

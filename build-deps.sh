@@ -15,6 +15,7 @@ platform="linux"
 generator="Ninja"
 if [[ ! -z "$(uname -a | grep Darwin)" ]]; then
     platform="mac"
+    generator="Xcode"
 fi
 if [[ ! -z "$(uname -a | grep MINGW64)" ]]; then
     platform="windows"

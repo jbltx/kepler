@@ -10,6 +10,8 @@
 #include "Extent2D.h"
 #include "Vector2.h"
 
+#include <vector>
+
 namespace KeplerEngine
 {
     class KEPLER_ENGINE_EXPORT Window
@@ -29,6 +31,7 @@ namespace KeplerEngine
         void setTitle(const char* title);
         Extent2D size() const;
         const char* title() const;
+        std::vector<const char*> vkExtNames() const;
 
     private:
         Renderer* m_renderer;

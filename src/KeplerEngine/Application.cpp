@@ -5,15 +5,19 @@
 #include <volk.h>
 
 #include <SDL2/SDL.h>
-#include <SDL2/SDL_vulkan.h>
 
 #include <cstdlib>
+#include <vector>
 
 using namespace KeplerEngine;
 
+Application *Application::s_instance = nullptr;
+
 Application::Application(int argc, char *argv[])
     : m_isRunning(true)
+    , m_window(nullptr)
 {
+    s_instance = this;
     // Setup Logging System
     initializeLogger();
     // Setup Config
@@ -52,24 +56,24 @@ int Application::exec()
 
 bool Application::executeLoopStep()
 {
-    if (waitForLastPresentationAndGetTimestamp()) // Wait for frame -2 to appear on the screen
+    if (!waitForLastPresentationAndGetTimestamp()) // Wait for frame -2 to appear on the screen
     {
         return false;
     }
     handleOSMessages(); // Pump input OS messages & Process input for frame 0
-    if (update()) // Update game state for frame 0 with the input event that we are measuring
+    if (!update()) // Update game state for frame 0 with the input event that we are measuring
     {
         return false;
     }
-    if (waitForRenderThread()) // Wait until all commands from frame -1 are submitted to the GPU
+    if (!waitForRenderThread()) // Wait until all commands from frame -1 are submitted to the GPU
     {
         return false;
     }
-    if (issueRenderingCommands()) // Send rendering commands for frame 0 to the rendering thread
+    if (!issueRenderingCommands()) // Send rendering commands for frame 0 to the rendering thread
     {
         return false;
     }
-    if (waitForLastPresentationAndGetTimestamp()) // Wait for frame 0 to appear on the screen. This is where the changes from our input event appear.
+    if (!waitForLastPresentationAndGetTimestamp()) // Wait for frame 0 to appear on the screen. This is where the changes from our input event appear.
     {
         return false;
     }
@@ -78,7 +82,7 @@ bool Application::executeLoopStep()
 
 void Application::initializeConfig()
 {
-
+    // Init Engine related settings
 }
 
 void Application::initializeLogger()
@@ -103,7 +107,7 @@ void Application::quit()
 
 void Application::shutdown()
 {
-    SDL_Vulkan_UnloadLibrary();
+    delete m_window;
     SDL_Quit();
 }
 
@@ -115,23 +119,14 @@ bool Application::startup()
         return false;
     }
 
-    if (SDL_Vulkan_LoadLibrary(nullptr) == -1)
-    {
-        LOG_CRITICAL(Logger::Category::ENGINE, "Unable to load dynamically the Vulkan library");
-        return false;
-    }
-
     if (volkInitialize() != VK_SUCCESS)
     {
         LOG_CRITICAL(Logger::Category::ENGINE, "Unable to get InstanceProcAddr from Vulkan library");
         return false;
     }
 
-    // Setup Debug Tools
-
     // Setup Window
-
-    // Setup Renderer
+    m_window = new Window();
 
     return true;
 }
@@ -146,7 +141,8 @@ void Application::handleOSMessages()
     SDL_Event event;
     while (SDL_PollEvent(&event) > 0)
     {
-        
+        if (event.type == SDL_QUIT)
+            quit();
     }
 }
 
@@ -158,4 +154,16 @@ bool Application::waitForLastPresentationAndGetTimestamp()
 bool Application::waitForRenderThread()
 {
     return true;
+}
+const char *Application::name() const
+{
+    return "A name";
+}
+uint32_t Application::version() const
+{
+    return 0;
+}
+Application *Application::instance()
+{
+    return s_instance;
 }

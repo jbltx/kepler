@@ -1,5 +1,182 @@
-#include <SDL2/SDL.h>
-#include <SDL2/SDL_vulkan.h>
+#include <KeplerEngine/Application.h>
+
+using namespace KeplerEngine;
+
+int main(int argc, char *argv[])
+{
+    Application app(argc, argv);
+
+    return app.exec();
+}
+
+
+#ifdef OLD2
+#define VOLK_IMPLEMENTATION
+#include <volk.h>
+
+#include <SDL.h>
+#include <SDL_vulkan.h>
+
+#include <vector>
+#include <cassert>
+#include <iostream>
+#include <set>
+
+#include "AppInfo.h"
+
+static void s_outputFunction(void *userdata, int category, SDL_LogPriority priority, const char *message)
+{
+    std::cout << message << std::endl;
+}
+
+int main(int argc, char **argv)
+{
+    const int MAX_CONCURRENT_FRAME_COUNT = 2;
+
+    std::vector<const char*> layerNames = {
+#if !NDEBUG
+    // "VK_LAYER_KHRONOS_validation"
+    #if ANDROID
+        "VK_LAYER_LUNARG_core_validation",
+        "VK_LAYER_LUNARG_parameter_validation"
+    #endif
+#endif
+    };
+
+    std::vector<const char*> extensionNames = {
+        // VK_EXT_DEBUG_UTILS_EXTENSION_NAME
+        VK_EXT_DEBUG_REPORT_EXTENSION_NAME,
+#if !NDEBUG
+        // VK_EXT_VALIDATION_FEATURES_EXTENSION_NAME,
+#endif
+    };
+
+    std::vector<const char*> deviceExtensionNames = {
+        VK_KHR_SWAPCHAIN_EXTENSION_NAME,
+    };
+
+    std::vector<const char*> deviceLayerNames(0);
+
+    SDL_LogSetOutputFunction(s_outputFunction, nullptr);
+
+    SDL_Window* window = nullptr;
+    if (SDL_Init(SDL_INIT_EVERYTHING) != 0)
+    {
+        SDL_LogError(SDL_LOG_CATEGORY_ERROR, "Unable to initialize video driver : %s", SDL_GetError());
+        return -1;
+    }
+
+    VkResult result = volkInitialize();
+    if (result != VK_SUCCESS)
+    {
+        SDL_LogError(SDL_LOG_CATEGORY_ERROR, "Unable to dispatch Vulkan entrypoints : error code %d", result);
+        SDL_Quit();
+        return -1;
+    }
+
+    window = SDL_CreateWindow(PRODUCT_INTERNAL_NAME, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, 800, 600, SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_SHOWN);
+
+    if (window == nullptr)
+    {
+        std::cout << SDL_GetError() << std::endl;
+        SDL_LogError(SDL_LOG_CATEGORY_ERROR, "Unable to create window : %s", SDL_GetError());
+        SDL_Quit();
+        return  -1;
+    }
+
+    uint32_t apiVersion = 0;
+    vkEnumerateInstanceVersion(&apiVersion);
+
+    uint32_t layerCount = 0;
+    std::vector<VkLayerProperties> layerProps;
+    vkEnumerateInstanceLayerProperties(&layerCount, nullptr);
+    layerProps.reserve(layerCount);
+    vkEnumerateInstanceLayerProperties(&layerCount, layerProps.data());
+    std::set<std::string> layer_names;
+    SDL_LogVerbose(SDL_LOG_CATEGORY_TEST, "Found %d Layer(s)", layerCount);
+    for (const auto &layer : layerProps) layer_names.insert(layer.layerName);
+    for (const auto &name : layer_names) {
+        SDL_LogVerbose(SDL_LOG_CATEGORY_TEST, "Found Layer : %s", name.c_str());
+    }
+
+    uint32_t extCount = 0;
+    std::vector<VkExtensionProperties> extProps;
+    vkEnumerateInstanceExtensionProperties(nullptr, &extCount, nullptr);
+    extProps.resize(extCount);
+    vkEnumerateInstanceExtensionProperties(nullptr, &extCount, extProps.data());
+    SDL_LogVerbose(SDL_LOG_CATEGORY_TEST, "Found %d Extension(s)", extCount);
+    std::set<std::string> ext_names;
+    for (const auto &ext : extProps) ext_names.insert(ext.extensionName);
+    for (const auto &name : ext_names) {
+        SDL_LogVerbose(SDL_LOG_CATEGORY_TEST, "Found Extension : %s", name.c_str());
+    }
+
+    uint32_t sdlExtCount = 0;
+    SDL_Vulkan_GetInstanceExtensions(window, &sdlExtCount, nullptr);
+    size_t additional_extension_count = extensionNames.size();
+    extensionNames.resize(additional_extension_count + sdlExtCount);
+    SDL_Vulkan_GetInstanceExtensions(window, &sdlExtCount, extensionNames.data() + additional_extension_count);
+
+    SDL_LogVerbose(SDL_LOG_CATEGORY_TEST, "Extensions used:\n================");
+    for (const char *name : extensionNames)
+    {
+        SDL_LogVerbose(SDL_LOG_CATEGORY_TEST, "- %s", name);
+    }
+
+    VkApplicationInfo appInfo{};
+    appInfo.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
+    appInfo.apiVersion = VK_API_VERSION_1_0;
+    appInfo.pApplicationName = "vkSpray";
+    appInfo.applicationVersion = 0;
+
+    VkInstance instance = VK_NULL_HANDLE;
+    VkInstanceCreateInfo instanceInfo{};
+    instanceInfo.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
+    instanceInfo.pApplicationInfo = &appInfo;
+    instanceInfo.enabledLayerCount = static_cast<uint32_t>(layerNames.size());
+    instanceInfo.enabledExtensionCount = static_cast<uint32_t>(extensionNames.size());
+    instanceInfo.ppEnabledLayerNames = layerNames.data();
+    instanceInfo.ppEnabledExtensionNames = extensionNames.data();
+
+    VkResult vkResult = vkCreateInstance(&instanceInfo, nullptr, &instance);
+    if (vkResult != VK_SUCCESS)
+    {
+        SDL_LogError(SDL_LOG_CATEGORY_ERROR, "Unable to create Vulkan instance : error code %d", vkResult);
+        SDL_DestroyWindow(window);
+        SDL_Quit();
+        return -1;
+    }
+    SDL_LogVerbose(SDL_LOG_CATEGORY_TEST, "Vulkan instance created");
+    volkLoadInstance(instance);
+
+    // volkLoadDevice(VkDevice device);
+
+    SDL_LogVerbose(SDL_LOG_CATEGORY_TEST, "Running main loop");
+    SDL_Event event;
+    bool running = true;
+    while (running)
+    {
+        while (SDL_PollEvent(&event) > 0)
+        {
+            if (event.type == SDL_QUIT)
+                running = false;
+        }
+    }
+
+    vkDestroyInstance(instance, nullptr);
+
+    SDL_DestroyWindow(window);
+
+    SDL_Quit();
+
+    return 0;
+}
+#endif
+
+
+#ifdef OLD
+#include <SDL.h>
+#include <SDL_vulkan.h>
 //
 #include <vulkan/vulkan.h>
 //#include <openvr/openvr.h>
@@ -10,14 +187,14 @@
 #include <set>
 //#include <thread>
 
-#include <AppInfo.h>
+#include "AppInfo.h"
 
 
 #define VK_ASSERT(x) \
 { VkResult vkResult0 = x; assert(vkResult0 == VK_SUCCESS); (void)vkResult0; }
 
 
-int main(int argc, char **argv)
+int main(int argc, char *argv[])
 {
     const int MAX_CONCURRENT_FRAME_COUNT = 2;
     
@@ -820,3 +997,4 @@ int main(int argc, char **argv)
     return 0;
     
 }
+#endif
