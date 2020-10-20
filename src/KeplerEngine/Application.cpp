@@ -34,7 +34,7 @@ int Application::exec()
 {
     if (!startup())
     {
-        LOG_CRITICAL(Logger::Category::ENGINE, "Unable to initialize the engine, application will shut down...");
+        LogError(Logger::Category::ENGINE, "Unable to initialize the engine, application will shut down...");
         shutdown();
         return EXIT_FAILURE;
     }
@@ -44,7 +44,7 @@ int Application::exec()
     {
         if (!executeLoopStep())
         {
-            LOG_CRITICAL(Logger::Category::ENGINE, "An error has occurred in main loop, application will shut down...");
+            LogError(Logger::Category::ENGINE, "An error has occurred in main loop, application will shut down...");
             shutdown();
             return EXIT_FAILURE;
         }
@@ -115,13 +115,13 @@ bool Application::startup()
 {
     if (SDL_Init(SDL_INIT_VIDEO) != 0)
     {
-        LOG_CRITICAL(Logger::Category::ENGINE, "Unable to initialize the video driver");
+        LogError(Logger::Category::ENGINE, "Unable to initialize the video driver");
         return false;
     }
 
     if (volkInitialize() != VK_SUCCESS)
     {
-        LOG_CRITICAL(Logger::Category::ENGINE, "Unable to get InstanceProcAddr from Vulkan library");
+        LogError(Logger::Category::ENGINE, "Unable to get InstanceProcAddr from Vulkan library");
         return false;
     }
 

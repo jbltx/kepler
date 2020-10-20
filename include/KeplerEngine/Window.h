@@ -4,9 +4,7 @@
 
 #pragma once
 
-#include <volk.h>
 #include "KeplerEngine_export.h"
-#include "Renderer.h"
 #include "Extent2D.h"
 #include "Vector2.h"
 
@@ -14,6 +12,9 @@
 
 namespace KeplerEngine
 {
+    class VulkanInstance;
+    class VulkanRenderer;
+
     class KEPLER_ENGINE_EXPORT Window
     {
     public:
@@ -21,21 +22,24 @@ namespace KeplerEngine
         ~Window();
 
         Extent2D drawableSize() const;
-        bool isFullscreen() const;
+        bool isFullScreen() const;
         Vector2 position() const;
-        Renderer* renderer() const;
         void setFullScreen(bool fullScreen);
         void setPosition(const Vector2 &position);
-        void setRenderer(Renderer* renderer);
         void setSize(const Extent2D &size);
         void setTitle(const char* title);
         Extent2D size() const;
         const char* title() const;
-        std::vector<const char*> vkExtNames() const;
+        VulkanInstance *vulkanInstance() const;
 
     private:
-        Renderer* m_renderer;
-        void* m_window;
+        VulkanRenderer* createRenderer();
+
+        VulkanRenderer* m_renderer;        // owned
+        void* m_window;                    // owned (SDL_Window*)
+        VulkanInstance * m_vulkanInstance; // not owned
+
+        friend class VulkanInstance;
     };
 }
 

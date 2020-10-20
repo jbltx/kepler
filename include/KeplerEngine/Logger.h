@@ -31,20 +31,47 @@ namespace KeplerEngine
             INFO,
             WARN,
             ERROR,
-            CRITICAL,
             NUM_LOG_PRIORITIES
         };
 
-        static void critical(const char* filename, int line, Category category, const char* fmt, ...);
-        static void debug(const char* filename, int line, Category category, const char* fmt, ...);
-        static void logMessage(const char* filename, int line, Category category, Priority priority, const char* fmt, ...);
+        static void debug(Category category, const char* fmt, ...);
+        static void error(Category category, const char* fmt, ...);
+        static void info(Category category, const char* fmt, ...);
+        static void trace(Category category, const char* fmt, ...);
+        static void warn(Category category, const char* fmt, ...);
+
+    private:
+        static void logMessage(Category category, Priority priority, const char* fmt, ...);
     };
 }
 
+#define STRING(x) #x
+#define TO_STRING(x) STRING(x)
+#define LOCATION __FILE__ " : " TO_STRING(__LINE__)
+#define CONCAT_LOCATION(x) LOCATION " - " x
+
 #ifndef NDEBUG
-#define LOG_CRITICAL(...) \
-    KeplerEngine::Logger::critical(__FILE__, __LINE__, __VA_ARGS__)
+#define LogDebug(cat, msg) \
+    KeplerEngine::Logger::debug(cat, CONCAT_LOCATION(msg))
+#define LogDebugFormat(cat, fmt, ...) \
+    KeplerEngine::Logger::debug(cat, CONCAT_LOCATION(fmt), __VA_ARGS__)
+#define LogError(cat, msg) \
+    KeplerEngine::Logger::error(cat, CONCAT_LOCATION(msg))
+#define LogErrorFormat(cat, fmt, ...) \
+    KeplerEngine::Logger::error(cat, CONCAT_LOCATION(fmt), __VA_ARGS__)
+#define LogInfo(cat, msg) \
+    KeplerEngine::Logger::info(cat, CONCAT_LOCATION(msg))
+#define LogInfoFormat(cat, fmt, ...) \
+    KeplerEngine::Logger::info(cat, CONCAT_LOCATION(fmt), __VA_ARGS__)
+#define LogTrace(cat, msg) \
+    KeplerEngine::Logger::trace(cat, CONCAT_LOCATION(msg))
+#define LogTraceFormat(cat, fmt, ...) \
+    KeplerEngine::Logger::trace(cat, CONCAT_LOCATION(fmt), __VA_ARGS__)
+#define LogWarn(cat, msg) \
+    KeplerEngine::Logger::warn(cat, CONCAT_LOCATION(msg))
+#define LogWarnFormat(cat, fmt, ...) \
+    KeplerEngine::Logger::warn(cat, CONCAT_LOCATION(fmt), __VA_ARGS__)
 #else 
 #define LOG_CRITICAL(...) \
-    KeplerEngine::Logger::critical(nullptr, -1, __VA_ARGS__)
+    KeplerEngine::Logger::error(__VA_ARGS__)
 #endif

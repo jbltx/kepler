@@ -6,43 +6,55 @@
 
 using namespace KeplerEngine;
 
-void Logger::critical(const char* filename, int line, Logger::Category category, const char* fmt, ...)
+void Logger::debug(Logger::Category category, const char *fmt, ...)
 {
     va_list ap;
 
     va_start(ap, fmt);
-    logMessage(filename, line, category, Priority::CRITICAL, fmt, ap);
+    logMessage(category, Priority::DEBUG, fmt, ap);
     va_end(ap);
 }
 
-void Logger::debug(const char* filename, int line, Category category, const char* fmt, ...)
+void Logger::error(Logger::Category category, const char *fmt, ...)
 {
     va_list ap;
 
     va_start(ap, fmt);
-    logMessage(filename, line, category, Priority::DEBUG, fmt, ap);
+    logMessage(category, Priority::ERROR, fmt, ap);
     va_end(ap);
 }
 
-void Logger::logMessage(const char* filename, int line, Category category, Priority priority, const char* fmt, ...)
+void Logger::info(Logger::Category category, const char *fmt, ...)
 {
     va_list ap;
 
-#ifndef NDEBUG
+    va_start(ap, fmt);
+    logMessage(category, Priority::INFO, fmt, ap);
+    va_end(ap);
+}
 
-    char *message = SDL_stack_alloc(char, SDL_MAX_LOG_MESSAGE);
-    SDL_snprintf(message, SDL_MAX_LOG_MESSAGE, "%s:%d - %s", filename, line, fmt);
+void Logger::trace(Logger::Category category, const char *fmt, ...)
+{
+    va_list ap;
 
     va_start(ap, fmt);
-    SDL_LogMessage(static_cast<int>(category), static_cast<SDL_LogPriority>(priority), message, ap);
+    logMessage(category, Priority::VERBOSE, fmt, ap);
+    va_end(ap);
+}
 
-#else
+void Logger::warn(Logger::Category category, const char *fmt, ...)
+{
+    va_list ap;
 
+    va_start(ap, fmt);
+    logMessage(category, Priority::WARN, fmt, ap);
+    va_end(ap);
+}
+
+void Logger::logMessage(Logger::Category category, Logger::Priority priority, const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
     SDL_LogMessage(static_cast<int>(category), static_cast<SDL_LogPriority>(priority), fmt, ap);
-
-#endif
-
     va_end(ap);
-
-    SDL_stack_free(message);
 }
