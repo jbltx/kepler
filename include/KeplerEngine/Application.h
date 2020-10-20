@@ -3,6 +3,7 @@
 #include <KeplerEngine/KeplerEngine_export.h>
 
 #include <cstdint>
+#include <vector>
 
 namespace KeplerEngine
 {
@@ -20,12 +21,14 @@ namespace KeplerEngine
         const char* name() const;
         void quit();
         uint32_t version() const;
+        VulkanInstance* vulkanInstance() const;
+
+        static std::vector<Window*> windowList;
 
     private:
         static Application *s_instance;
         bool m_isRunning;
         VulkanInstance* m_vulkanInstance;
-        Window* m_window;
 
         bool executeLoopStep();
         void initializeConfig();
@@ -40,3 +43,5 @@ namespace KeplerEngine
         bool waitForRenderThread();
     };
 }
+
+#define kApp KeplerEngine::Application::instance

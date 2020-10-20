@@ -12,6 +12,8 @@ file(GLOB TEST_FILES
 set(TEST_NAME "test_KeplerEngine")
 
 add_executable(${TEST_NAME} "${TEST_FILES}")
+set_target_properties(${TEST_NAME} PROPERTIES
+        FOLDER Kepler)
 
 add_dependencies(${TEST_NAME} Kepler::Engine)
 

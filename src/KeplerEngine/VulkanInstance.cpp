@@ -97,27 +97,25 @@ bool VulkanInstance::create()
     if (!areExtensionsAvailable())
         return false;
 
-    Application *app = Application::instance();
-
     VkApplicationInfo appInfo = {
-        .sType = VK_STRUCTURE_TYPE_APPLICATION_INFO,
-        .pNext = nullptr,
-        .pApplicationName = app->name(),
-        .applicationVersion = app->version(),
-        .pEngineName = "Kepler",
-        .engineVersion = VK_MAKE_VERSION(1, 0, 0),
-        .apiVersion = VK_MAKE_VERSION(m_apiVersion.major, m_apiVersion.minor, m_apiVersion.patch)
+        VK_STRUCTURE_TYPE_APPLICATION_INFO,
+        nullptr,
+        kApp()->name(),
+        kApp()->version(),
+        "Kepler",
+        VK_MAKE_VERSION(1, 0, 0),
+        VK_MAKE_VERSION(m_apiVersion.major, m_apiVersion.minor, m_apiVersion.patch)
     };
 
     VkInstanceCreateInfo instanceInfo = {
-        .sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
-        .pNext = nullptr,
-        .flags = 0,
-        .pApplicationInfo = &appInfo,
-        .enabledLayerCount = static_cast<uint32_t>(m_layers.size()),
-        .ppEnabledLayerNames = m_layers.data(),
-        .enabledExtensionCount = static_cast<uint32_t>(m_extensions.size()),
-        .ppEnabledExtensionNames = m_extensions.data()
+        VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
+        nullptr,
+        0,
+        &appInfo,
+        static_cast<uint32_t>(m_layers.size()),
+        m_layers.data(),
+        static_cast<uint32_t>(m_extensions.size()),
+        m_extensions.data()
     };
 
     result = vkCreateInstance(&instanceInfo, nullptr, &m_vkInstance);
@@ -223,12 +221,16 @@ VkSurfaceKHR VulkanInstance::surfaceForWindow(Window *window)
 {
     VkSurfaceKHR surface = VK_NULL_HANDLE;
 
-    SDL_bool result = SDL_Vulkan_CreateSurface(
-        static_cast<SDL_Window*>(window->m_window),
-        window->vulkanInstance()->vkInstance(), &surface);
+    SDL_Window * sdlWindow = SDL_GetWindowFromID(window->wId());
+    if (sdlWindow)
+    {
+        SDL_bool result = SDL_Vulkan_CreateSurface(
+            sdlWindow,
+            window->vulkanInstance()->vkInstance(), &surface);
 
-    if (result == SDL_TRUE)
-        return surface;
+        if (result == SDL_TRUE)
+            return surface;
+    }
 
     return VK_NULL_HANDLE;
 }
@@ -293,15 +295,15 @@ bool VulkanInstance::areLayersAvailable()
 bool VulkanInstance::createDebugReport()
 {
     VkDebugReportCallbackCreateInfoEXT createInfo = {
-        .sType = VK_STRUCTURE_TYPE_DEBUG_REPORT_CALLBACK_CREATE_INFO_EXT,
-        .pNext = nullptr,
-        .flags = VK_DEBUG_REPORT_WARNING_BIT_EXT |
+        VK_STRUCTURE_TYPE_DEBUG_REPORT_CALLBACK_CREATE_INFO_EXT,
+        nullptr,
+        VK_DEBUG_REPORT_WARNING_BIT_EXT |
             VK_DEBUG_REPORT_PERFORMANCE_WARNING_BIT_EXT |
             VK_DEBUG_REPORT_ERROR_BIT_EXT |
             VK_DEBUG_REPORT_INFORMATION_BIT_EXT |
             VK_DEBUG_REPORT_DEBUG_BIT_EXT,
-        .pfnCallback = debugOutputFunction,
-        .pUserData = nullptr
+        debugOutputFunction,
+        nullptr
     };
 
     VkResult result = vkCreateDebugReportCallbackEXT(m_vkInstance, &createInfo, nullptr, &m_debugReportCallbackExt);

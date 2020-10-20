@@ -2,7 +2,7 @@
 
 #include <KeplerEngine/Logger.h>
 #include <KeplerEngine/VulkanInstance.h>
-#include <KeplerEngine/Window.h>
+#include "WindowPrivate.h"
 
 #include <SDL2/SDL.h>
 
@@ -12,13 +12,25 @@
 using namespace KeplerEngine;
 
 Application *Application::s_instance = nullptr;
+std::vector<Window*> Application::windowList = {};
+
+///////////////////////////////////////////////////////////////////////////////
+
+static Window* getWindowPerID(uint32_t id)
+{
+    for (Window* w : Application::windowList)
+    {
+        if (w && w->wId() == id)
+            return w;
+    }
+    return nullptr;
+}
 
 ///////////////////////////////////////////////////////////////////////////////
 
 Application::Application(int argc, char *argv[])
     : m_isRunning(true)
     , m_vulkanInstance(new VulkanInstance)
-    , m_window(nullptr)
 {
     // Setup Logging System
     initializeLogger();
@@ -129,7 +141,14 @@ void Application::quit()
 
 void Application::shutdown()
 {
-    delete m_window;
+    for (int i = windowList.size() - 1; i >= 0; i--)
+    {
+        if (windowList[i])
+        {
+            delete windowList[i];
+        }
+    }
+    windowList.clear();
     if (m_vulkanInstance)
         m_vulkanInstance->destroy();
     delete m_vulkanInstance;
@@ -153,8 +172,7 @@ bool Application::startup()
     }
 
     // Setup Window
-    m_window = new Window();
-    m_window->setVulkanInstance(m_vulkanInstance);
+    Window* window = new Window();
 
     return true;
 }
@@ -174,7 +192,22 @@ void Application::handleOSMessages()
     while (SDL_PollEvent(&event) > 0)
     {
         if (event.type == SDL_QUIT)
+        {
             quit();
+            continue;
+        }
+        if (event.type == SDL_WINDOWEVENT)
+        {
+            Window* window = getWindowPerID(event.window.windowID);
+            if (window)
+            {
+                window->d->processEvent(&event);
+            }
+            else
+            {
+                LogWarnFormat(Logger::Category::ENGINE, "Unable to find the window with ID %d", event.window.windowID);
+            }
+        }
     }
 }
 
@@ -204,6 +237,13 @@ const char *Application::name() const
 uint32_t Application::version() const
 {
     return 0;
+}
+
+///////////////////////////////////////////////////////////////////////////////
+
+VulkanInstance* KeplerEngine::Application::vulkanInstance() const
+{
+    return m_vulkanInstance;
 }
 
 ///////////////////////////////////////////////////////////////////////////////

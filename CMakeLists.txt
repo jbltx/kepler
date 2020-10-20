@@ -137,7 +137,7 @@ file(GLOB_RECURSE KEPLER_PLAYER_H_FILES
 # -----------------------------------------------------------------------------
 # Samples
 # -----------------------------------------------------------------------------
-option(BUILD_SAMPLES "Build Samples (need the Engine to be already built once)" OFF)
+option(BUILD_SAMPLES "Build Samples" OFF)
 if(${BUILD_SAMPLES})
     set(SAMPLES_DIR "${CMAKE_SOURCE_DIR}/samples")
     add_subdirectory(${SAMPLES_DIR})
@@ -147,6 +147,7 @@ endif()
 # Tests
 # -----------------------------------------------------------------------------
 set(TESTS_DIR "${CMAKE_SOURCE_DIR}/test")
+option(BUILD_TESTING "Build Tests" OFF)
 if(${BUILD_TESTING})
     add_subdirectory(${TESTS_DIR})
 endif()
