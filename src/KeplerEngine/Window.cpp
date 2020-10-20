@@ -5,13 +5,16 @@
 #include <KeplerEngine/Window.h>
 #include <SDL2/SDL_vulkan.h>
 #include <KeplerEngine/VulkanRenderer.h>
+#include <KeplerEngine/VulkanInstance.h>
 
 using namespace KeplerEngine;
 
 ///////////////////////////////////////////////////////////////////////////////
 
 Window::Window(Window *parent)
-    : m_renderer(nullptr)
+    : m_isExposed(false)
+    , m_renderer(nullptr)
+    , m_status(WindowStatus::UNINITIALIZED)
     , m_window(nullptr)
     , m_vulkanInstance(nullptr)
 {
@@ -20,8 +23,10 @@ Window::Window(Window *parent)
                                 SDL_WINDOWPOS_CENTERED,
                                 800,
                                 600,
-                                SDL_WINDOW_VULKAN | SDL_WINDOW_ALLOW_HIGHDPI | SDL_WINDOW_RESIZABLE);
-    m_renderer = createRenderer();
+                                SDL_WINDOW_VULKAN |
+                                SDL_WINDOW_ALLOW_HIGHDPI |
+                                SDL_WINDOW_RESIZABLE |
+                                SDL_WINDOW_HIDDEN);
 }
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -53,6 +58,20 @@ Extent2D Window::drawableSize() const
     int w = 0, h = 0;
     SDL_Vulkan_GetDrawableSize(static_cast<SDL_Window*>(m_window), &w, &h);
     return Extent2D(static_cast<float>(w), static_cast<float>(h));
+}
+
+///////////////////////////////////////////////////////////////////////////////
+
+void Window::hide()
+{
+    SDL_HideWindow(static_cast<SDL_Window*>(m_window));
+}
+
+///////////////////////////////////////////////////////////////////////////////
+
+bool Window::isExposed() const
+{
+    return m_isExposed;
 }
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -100,6 +119,20 @@ void Window::setSize(const Extent2D &size)
 
 ///////////////////////////////////////////////////////////////////////////////
 
+void Window::setVulkanInstance(VulkanInstance *instance)
+{
+    m_vulkanInstance = instance;
+}
+
+///////////////////////////////////////////////////////////////////////////////
+
+void Window::show()
+{
+    SDL_ShowWindow(static_cast<SDL_Window*>(m_window));
+}
+
+///////////////////////////////////////////////////////////////////////////////
+
 Extent2D Window::size() const
 {
     int w = 0, h = 0;
@@ -116,9 +149,89 @@ VulkanInstance *Window::vulkanInstance() const
 
 ///////////////////////////////////////////////////////////////////////////////
 
+void Window::exposeEvent(bool exposed)
+{
+    m_isExposed = exposed;
+
+    if (isExposed())
+    {
+        if (m_status == WindowStatus::OUT_OF_DATE)
+        {
+            m_status = WindowStatus::UNINITIALIZED;
+        }
+        if (m_status == WindowStatus::UNINITIALIZED)
+        {
+            init();
+            if (m_status == WindowStatus::READY)
+            {
+                recreateSwapChain();
+            }
+        }
+    }
+    else
+    {
+        releaseSwapChain();
+        reset();
+    }
+}
+
+///////////////////////////////////////////////////////////////////////////////
+
+void Window::resizeEvent()
+{
+
+}
+
+///////////////////////////////////////////////////////////////////////////////
+
 VulkanRenderer *Window::createRenderer()
 {
     return new VulkanRenderer(this);
+}
+
+///////////////////////////////////////////////////////////////////////////////
+
+void Window::init()
+{
+    if (!m_renderer)
+        m_renderer = createRenderer();
+
+    m_surface = VulkanInstance::surfaceForWindow(this);
+    if (m_surface != VK_NULL_HANDLE)
+    {
+        return;
+    }
+
+
+}
+
+///////////////////////////////////////////////////////////////////////////////
+
+void Window::recreateSwapChain()
+{
+
+}
+
+///////////////////////////////////////////////////////////////////////////////
+
+void Window::releaseSwapChain()
+{
+
+}
+
+///////////////////////////////////////////////////////////////////////////////
+
+void Window::reset()
+{
+
+
+    if (m_surface)
+    {
+        vkDestroySurfaceKHR(m_vulkanInstance->vkInstance(), m_surface, nullptr);
+        m_surface = VK_NULL_HANDLE;
+    }
+
+    m_status = WindowStatus::UNINITIALIZED;
 }
 
 

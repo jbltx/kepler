@@ -1,8 +1,8 @@
 #include <KeplerEngine/Application.h>
 
 #include <KeplerEngine/Logger.h>
-
-#include <volk.h>
+#include <KeplerEngine/VulkanInstance.h>
+#include <KeplerEngine/Window.h>
 
 #include <SDL2/SDL.h>
 
@@ -13,22 +13,30 @@ using namespace KeplerEngine;
 
 Application *Application::s_instance = nullptr;
 
+///////////////////////////////////////////////////////////////////////////////
+
 Application::Application(int argc, char *argv[])
     : m_isRunning(true)
+    , m_vulkanInstance(new VulkanInstance)
     , m_window(nullptr)
 {
-    s_instance = this;
     // Setup Logging System
     initializeLogger();
     // Setup Config
     initializeConfig();
     // Override Config
     parseArgs(argc, argv);
+    // Store statically
+    s_instance = this;
 }
+
+///////////////////////////////////////////////////////////////////////////////
 
 Application::~Application()
 {
 }
+
+///////////////////////////////////////////////////////////////////////////////
 
 int Application::exec()
 {
@@ -53,6 +61,8 @@ int Application::exec()
     shutdown();
     return EXIT_SUCCESS;
 }
+
+///////////////////////////////////////////////////////////////////////////////
 
 bool Application::executeLoopStep()
 {
@@ -80,36 +90,53 @@ bool Application::executeLoopStep()
     return true;
 }
 
+///////////////////////////////////////////////////////////////////////////////
+
 void Application::initializeConfig()
 {
     // Init Engine related settings
 }
+
+///////////////////////////////////////////////////////////////////////////////
 
 void Application::initializeLogger()
 {
 
 }
 
+///////////////////////////////////////////////////////////////////////////////
+
 bool Application::issueRenderingCommands()
 {
     return true;
 }
+
+///////////////////////////////////////////////////////////////////////////////
 
 void Application::parseArgs(int argc, char *argv[])
 {
 
 }
 
+///////////////////////////////////////////////////////////////////////////////
+
 void Application::quit()
 {
     m_isRunning = false;
 }
 
+///////////////////////////////////////////////////////////////////////////////
+
 void Application::shutdown()
 {
     delete m_window;
+    if (m_vulkanInstance)
+        m_vulkanInstance->destroy();
+    delete m_vulkanInstance;
     SDL_Quit();
 }
+
+///////////////////////////////////////////////////////////////////////////////
 
 bool Application::startup()
 {
@@ -119,22 +146,27 @@ bool Application::startup()
         return false;
     }
 
-    if (volkInitialize() != VK_SUCCESS)
+    if (!m_vulkanInstance->create())
     {
-        LogError(Logger::Category::ENGINE, "Unable to get InstanceProcAddr from Vulkan library");
+        LogError(Logger::Category::VIDEO, "Unable to create VulkanInstance object");
         return false;
     }
 
     // Setup Window
     m_window = new Window();
+    m_window->setVulkanInstance(m_vulkanInstance);
 
     return true;
 }
+
+///////////////////////////////////////////////////////////////////////////////
 
 bool Application::update()
 {
     return true;
 }
+
+///////////////////////////////////////////////////////////////////////////////
 
 void Application::handleOSMessages()
 {
@@ -146,24 +178,38 @@ void Application::handleOSMessages()
     }
 }
 
+///////////////////////////////////////////////////////////////////////////////
+
 bool Application::waitForLastPresentationAndGetTimestamp()
 {
     return true;
 }
 
+///////////////////////////////////////////////////////////////////////////////
+
 bool Application::waitForRenderThread()
 {
     return true;
 }
+
+///////////////////////////////////////////////////////////////////////////////
+
 const char *Application::name() const
 {
     return "A name";
 }
+
+///////////////////////////////////////////////////////////////////////////////
+
 uint32_t Application::version() const
 {
     return 0;
 }
+
+///////////////////////////////////////////////////////////////////////////////
+
 Application *Application::instance()
 {
     return s_instance;
 }
+

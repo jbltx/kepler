@@ -141,7 +141,10 @@ bool VulkanInstance::create()
 
 void VulkanInstance::destroy()
 {
-
+    if (m_debugReportCallbackExt != VK_NULL_HANDLE)
+        vkDestroyDebugReportCallbackEXT(m_vkInstance, m_debugReportCallbackExt, nullptr);
+    if (m_vkInstance != VK_NULL_HANDLE)
+        vkDestroyInstance(m_vkInstance, nullptr);
 }
 
 ///////////////////////////////////////////////////////////////////////////////

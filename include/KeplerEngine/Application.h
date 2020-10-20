@@ -1,15 +1,30 @@
 #pragma once
 
 #include <KeplerEngine/KeplerEngine_export.h>
-#include "Window.h"
+
+#include <cstdint>
 
 namespace KeplerEngine
 {
+    class VulkanInstance;
+    class Window;
+
     class KEPLER_ENGINE_EXPORT Application
     {
+    public:
+        Application(int argc, char *argv[]);
+        ~Application();
+
+        int exec();
+        static Application *instance();
+        const char* name() const;
+        void quit();
+        uint32_t version() const;
+
     private:
         static Application *s_instance;
         bool m_isRunning;
+        VulkanInstance* m_vulkanInstance;
         Window* m_window;
 
         bool executeLoopStep();
@@ -23,16 +38,5 @@ namespace KeplerEngine
         void handleOSMessages();
         bool waitForLastPresentationAndGetTimestamp();
         bool waitForRenderThread();
-    public:
-        Application(int argc, char *argv[]);
-        ~Application();
-
-        int exec();
-        static Application *instance();
-        const char* lastErrorMessage() const;
-        const char* name() const;
-        void quit();
-        uint32_t version() const;
     };
-    
 }
