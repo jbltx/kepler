@@ -86,9 +86,7 @@ foreach(SAMPLE_DIR ${SAMPLE_DIRS})
             add_executable(${PRODUCT_TARGET_NAME} ${PRODUCT_SOURCES})
         endif()
         target_link_libraries(${PRODUCT_TARGET_NAME}
-            Kepler::Engine
-            Vulkan::Vulkan
-            SDL2::SDL2
+            Engine
             SDL2::SDL2main)
         target_include_directories(${PRODUCT_TARGET_NAME}
             PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
@@ -111,6 +109,15 @@ foreach(SAMPLE_DIR ${SAMPLE_DIRS})
                 INSTALL_RPATH_USE_LINK_PATH TRUE
             )
         endif()
+
+        # -----------------------------------------------------------------------------
+        # Post Build
+        # -----------------------------------------------------------------------------
+
+        add_custom_command(
+            TARGET ${PRODUCT_TARGET_NAME} POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_directory $<TARGET_FILE_DIR:Engine> $<TARGET_FILE_DIR:${PRODUCT_TARGET_NAME}>
+            COMMAND ${CMAKE_COMMAND} -E copy_directory $<TARGET_FILE_DIR:SDL2::SDL2> $<TARGET_FILE_DIR:${PRODUCT_TARGET_NAME}>)
 
         # -----------------------------------------------------------------------------
         # Installation Definition (Game)

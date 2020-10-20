@@ -54,7 +54,7 @@ int Application::exec()
 {
     if (!startup())
     {
-        LogError(Logger::Category::ENGINE, "Unable to initialize the engine, application will shut down...");
+        LogError(LOG_CAT_ENGINE, "Unable to initialize the engine, application will shut down...");
         shutdown();
         return EXIT_FAILURE;
     }
@@ -64,7 +64,7 @@ int Application::exec()
     {
         if (!executeLoopStep())
         {
-            LogError(Logger::Category::ENGINE, "An error has occurred in main loop, application will shut down...");
+            LogError(LOG_CAT_ENGINE, "An error has occurred in main loop, application will shut down...");
             shutdown();
             return EXIT_FAILURE;
         }
@@ -161,13 +161,13 @@ bool Application::startup()
 {
     if (SDL_Init(SDL_INIT_VIDEO) != 0)
     {
-        LogError(Logger::Category::ENGINE, "Unable to initialize the video driver");
+        LogError(LOG_CAT_ENGINE, "Unable to initialize the video driver");
         return false;
     }
 
     if (!m_vulkanInstance->create())
     {
-        LogError(Logger::Category::VIDEO, "Unable to create VulkanInstance object");
+        LogError(LOG_CAT_ENGINE, "Unable to create VulkanInstance object");
         return false;
     }
 
@@ -205,7 +205,7 @@ void Application::handleOSMessages()
             }
             else
             {
-                LogWarnFormat(Logger::Category::ENGINE, "Unable to find the window with ID %d", event.window.windowID);
+                LogWarnFormat(LOG_CAT_ENGINE, "Unable to find the window with ID %d", event.window.windowID);
             }
         }
     }

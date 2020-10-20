@@ -48,6 +48,7 @@ namespace KeplerEngine
 #define LOG_CAT_APPLICATION KeplerEngine::Logger::Category::APPLICATION
 #define LOG_CAT_ERROR KeplerEngine::Logger::Category::ERROR
 #define LOG_CAT_VIDEO KeplerEngine::Logger::Category::VIDEO
+#define LOG_CAT_ENGINE KeplerEngine::Logger::Category::ENGINE
 
 #define STRING(x) #x
 #define TO_STRING(x) STRING(x)

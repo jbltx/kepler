@@ -1,4 +1,5 @@
 #include <KeplerEngine/Application.h>
+#include <SDL2/SDL_main.h>
 
 using namespace KeplerEngine;
 
