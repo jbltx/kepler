@@ -144,7 +144,9 @@ void WindowPrivate::processEvent(SDL_Event* event)
         break;
     }
     case SDL_WINDOWEVENT_CLOSE: {
-        kApp()->quit();
+        SDL_Event event;
+        event.type = SDL_QUIT;
+        SDL_PushEvent(&event);
         break;
     }
     default:

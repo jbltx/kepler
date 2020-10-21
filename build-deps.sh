@@ -199,6 +199,16 @@ dep_args=()
 build_dep SDL ${dep_args[@]}
 
 dep_args=("-DVOLK_INSTALL=ON")
+
+case "$platform" in 
+    "mac")
+        dep_args+=("-DVOLK_STATIC_DEFINES=VK_USE_PLATFORM_MACOS_MVK")
+        ;;
+    "windows")
+        dep_args+=("-DVOLK_STATIC_DEFINES=VK_USE_PLATFORM_WIN32_KHR")
+        ;;
+esac
+
 build_dep volk ${dep_args[@]}
 
 dep_args=("-DCATCH_BUILD_TESTING=OFF"  \

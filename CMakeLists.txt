@@ -1,13 +1,14 @@
 # -----------------------------------------------------------------------------
 # CMake Related
 # -----------------------------------------------------------------------------
-cmake_minimum_required(VERSION 3.15)
+cmake_minimum_required(VERSION 3.13)
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_LIST_DIR}/CMakeModules")
 set_property(GLOBAL PROPERTY USE_FOLDERS ON)
 include(JSONParser)
 include(GNUInstallDirs)
 include(GenerateExportHeader)
 set(THIRDPARTY_DIR "${CMAKE_SOURCE_DIR}/thirdParty")
+set(CMAKE_DEBUG_POSTFIX d)
 
 if (ANDROID)
     set(PLATFORM android)
@@ -96,7 +97,7 @@ target_include_directories(Engine
         ${KeplerEngine_DIR}
 )
 target_link_libraries(Engine
-    Vulkan::Vulkan
+    #Vulkan::Vulkan
     SDL2::SDL2
     volk::volk)
 generate_export_header(Engine

@@ -1,5 +1,5 @@
-file(GLOB SAMPLE_DIRS 
-    LIST_DIRECTORIES true 
+file(GLOB SAMPLE_DIRS
+    LIST_DIRECTORIES true
     "${CMAKE_CURRENT_SOURCE_DIR}/*")
 
 foreach(SAMPLE_DIR ${SAMPLE_DIRS})
@@ -90,14 +90,14 @@ foreach(SAMPLE_DIR ${SAMPLE_DIRS})
             SDL2::SDL2main)
         target_include_directories(${PRODUCT_TARGET_NAME}
             PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
-        set_target_properties(${PRODUCT_TARGET_NAME} 
-            PROPERTIES LINKER_LANGUAGE CXX
+        set_target_properties(${PRODUCT_TARGET_NAME}
+            PROPERTIES LINKER_LANGUAGE CXX #can be removed now
             RUNTIME_OUTPUT_NAME "${PRODUCT_NAME}"
             FOLDER "Samples")
         if(APPLE)
             set_target_properties(${PRODUCT_TARGET_NAME}
                 PROPERTIES MACOSX_BUNDLE_INFO_PLIST "${CMAKE_SOURCE_DIR}/resources/MacOSXBundleInfo.plist.in"
-                MACOSX_BUNDLE_BUNDLE_NAME "${PRODUCT_NAME}" 
+                MACOSX_BUNDLE_BUNDLE_NAME "${PRODUCT_NAME}"
                 MACOSX_BUNDLE_DISPLAY_NAME "${PRODUCT_NAME}"
                 MACOSX_BUNDLE_BUNDLE_VERSION "${PRODUCT_VERSION}"
                 MACOSX_BUNDLE_COPYRIGHT "${PRODUCT_COMPANY_COPYRIGHT}"
@@ -108,23 +108,28 @@ foreach(SAMPLE_DIR ${SAMPLE_DIRS})
                 MACOSX_BUNDLE_SHORT_VERSION_STRING "v${PRODUCT_VERSION}"
                 INSTALL_RPATH_USE_LINK_PATH TRUE
             )
+        elseif(WIN32)
+            set(win32_runtime_directories $<TARGET_FILE_DIR:Engine> "${THIRDPARTY_INSTALL_DIR}/bin")
+            set_target_properties(${PRODUCT_TARGET_NAME}
+                PROPERTIES VS_DEBUGGER_ENVIRONMENT "PATH=%PATH%;$<JOIN:${win32_runtime_directories},;>;$(LocalDebuggerEnvironment)")
         endif()
 
         # -----------------------------------------------------------------------------
         # Post Build
         # -----------------------------------------------------------------------------
 
-        if(WIN32)
-            add_custom_command(
-                TARGET ${PRODUCT_TARGET_NAME} POST_BUILD
-                COMMAND ${CMAKE_COMMAND} -E copy_directory $<TARGET_FILE_DIR:Engine> $<TARGET_FILE_DIR:${PRODUCT_TARGET_NAME}>
-                COMMAND ${CMAKE_COMMAND} -E copy_directory $<TARGET_FILE_DIR:SDL2::SDL2> $<TARGET_FILE_DIR:${PRODUCT_TARGET_NAME}>)
-        endif()
+        # if(WIN32)
+        #     add_custom_command(
+        #         TARGET ${PRODUCT_TARGET_NAME} POST_BUILD
+        #         COMMAND ${CMAKE_COMMAND} -E copy_directory $<TARGET_FILE_DIR:Engine> $<TARGET_FILE_DIR:${PRODUCT_TARGET_NAME}>
+        #         COMMAND ${CMAKE_COMMAND} -E copy_directory $<TARGET_FILE_DIR:SDL2::SDL2> $<TARGET_FILE_DIR:${PRODUCT_TARGET_NAME}>)
+        # endif()
 
         # -----------------------------------------------------------------------------
         # Installation Definition (Game)
         # -----------------------------------------------------------------------------
         set(PRODUCT_DESTINATION_DIR "${CMAKE_INSTALL_PREFIX}/bin")
+        install(DIRECTORY "${THIRDPARTY_INSTALL_DIR}/bin" "${THIRDPARTY_INSTALL_DIR}/include" "${THIRDPARTY_INSTALL_DIR}/lib" DESTINATION "${CMAKE_INSTALL_PREFIX}/")
         if (APPLE)
             set(EXTERNAL_LIBS_DIRS "$ENV{SDL2_DIR}/.." "$ENV{VULKAN_SDK}/lib")
             install(TARGETS ${PRODUCT_TARGET_NAME} BUNDLE DESTINATION ${PRODUCT_DESTINATION_DIR})
@@ -132,11 +137,8 @@ foreach(SAMPLE_DIR ${SAMPLE_DIRS})
                 include(BundleUtilities)
                 fixup_bundle(\"$<TARGET_FILE:${PRODUCT_TARGET_NAME}>\"   \"\"   \"${EXTERNAL_LIBS_DIRS}\")
                 " COMPONENT Runtime)
-        else()    
+        else()
             install(TARGETS ${PRODUCT_TARGET_NAME} RUNTIME DESTINATION ${PRODUCT_DESTINATION_DIR})
-            if(WIN32)
-                install(FILES $<TARGET_FILE:SDL2::SDL2> DESTINATION ${PRODUCT_DESTINATION_DIR})
-            endif()
         endif()
 
     endif()

@@ -246,9 +246,10 @@ VkInstance VulkanInstance::vkInstance()
 
 bool VulkanInstance::areExtensionsAvailable()
 {
+    std::vector<VkExtensionProperties> props = supportedExtensions();
     for (const auto &name : m_extensions) {
         bool found = false;
-        for (const auto &prop : supportedExtensions())
+        for (const auto &prop : props)
         {
             if (strcmp(prop.extensionName, name) == 0)
             {
@@ -270,9 +271,10 @@ bool VulkanInstance::areExtensionsAvailable()
 
 bool VulkanInstance::areLayersAvailable()
 {
+    std::vector<VkLayerProperties> props = supportedLayers();
     for (const auto &name : m_layers) {
         bool found = false;
-        for (const auto &prop : supportedLayers())
+        for (const auto &prop : props)
         {
             if (strcmp(prop.layerName, name) == 0)
             {

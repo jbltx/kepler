@@ -42,6 +42,7 @@ Application::Application(int argc, char *argv[])
     // Store statically
     s_instance = this;
 
+    //todo(jbltx) Vulkan Layers should be set per user preferences
     m_vulkanInstance->setLayers({
 #if !NDEBUG
     #if ANDROID
@@ -53,6 +54,10 @@ Application::Application(int argc, char *argv[])
     #elif __APPLE__
         "VK_LAYER_LUNARG_api_dump",
         "VK_LAYER_KHRONOS_validation"
+    #elif WIN32
+        "VK_LAYER_LUNARG_api_dump",
+        "VK_LAYER_KHRONOS_validation",
+        //"VK_LAYER_LUNARG_monitor"
     #endif
 #endif
     });
@@ -154,7 +159,9 @@ void Application::parseArgs(int argc, char *argv[])
 
 void Application::quit()
 {
-    m_isRunning = false;
+    SDL_Event event;
+    event.type = SDL_QUIT;
+    SDL_PushEvent(&event);
 }
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -228,7 +235,7 @@ void Application::handleOSMessages()
     {
         if (event.type == SDL_QUIT)
         {
-            quit();
+            m_isRunning = false;
             continue;
         }
         if (event.type == SDL_WINDOWEVENT)

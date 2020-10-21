@@ -9,20 +9,20 @@
 #  ifndef KEPLER_ENGINE_EXPORT
 #    ifdef Engine_EXPORTS
         /* We are building this library */
-#      define KEPLER_ENGINE_EXPORT __attribute__((visibility("default")))
+#      define KEPLER_ENGINE_EXPORT __declspec(dllexport)
 #    else
         /* We are using this library */
-#      define KEPLER_ENGINE_EXPORT __attribute__((visibility("default")))
+#      define KEPLER_ENGINE_EXPORT __declspec(dllimport)
 #    endif
 #  endif
 
 #  ifndef KEPLER_ENGINE_NO_EXPORT
-#    define KEPLER_ENGINE_NO_EXPORT __attribute__((visibility("hidden")))
+#    define KEPLER_ENGINE_NO_EXPORT 
 #  endif
 #endif
 
 #ifndef KEPLER_ENGINE_DEPRECATED
-#  define KEPLER_ENGINE_DEPRECATED __attribute__ ((__deprecated__))
+#  define KEPLER_ENGINE_DEPRECATED __declspec(deprecated)
 #endif
 
 #ifndef KEPLER_ENGINE_DEPRECATED_EXPORT
