@@ -87,7 +87,7 @@ bool VulkanInstance::create()
     VkResult result = volkInitialize();
     if (result != VK_SUCCESS)
     {
-        LogError(Logger::Category::VIDEO, "Unable to load Vulkan library");
+        LogError(LOG_CAT_VIDEO, "Unable to load Vulkan library");
         return false;
     }
 
@@ -121,7 +121,7 @@ bool VulkanInstance::create()
     result = vkCreateInstance(&instanceInfo, nullptr, &m_vkInstance);
     if (result != VK_SUCCESS)
     {
-        LogError(Logger::Category::VIDEO, "Unable to create Vulkan instance");
+        LogError(LOG_CAT_VIDEO, "Unable to create Vulkan instance");
         return false;
     }
 
@@ -246,7 +246,7 @@ VkInstance VulkanInstance::vkInstance()
 
 bool VulkanInstance::areExtensionsAvailable()
 {
-    for (const auto &name : m_layers) {
+    for (const auto &name : m_extensions) {
         bool found = false;
         for (const auto &prop : supportedExtensions())
         {
@@ -258,7 +258,7 @@ bool VulkanInstance::areExtensionsAvailable()
         }
         if (!found)
         {
-            LogErrorFormat(Logger::Category::VIDEO,
+            LogErrorFormat(LOG_CAT_VIDEO,
                            "[VulkanInstance] Unable to find extension %s", name);
             return false;
         }
@@ -282,7 +282,7 @@ bool VulkanInstance::areLayersAvailable()
         }
         if (!found)
         {
-            LogErrorFormat(Logger::Category::VIDEO,
+            LogErrorFormat(LOG_CAT_VIDEO,
                            "[VulkanInstance] Unable to find layer %s", name);
             return false;
         }
@@ -309,7 +309,7 @@ bool VulkanInstance::createDebugReport()
     VkResult result = vkCreateDebugReportCallbackEXT(m_vkInstance, &createInfo, nullptr, &m_debugReportCallbackExt);
     if (result != VK_SUCCESS)
     {
-        LogError(Logger::Category::VIDEO, "Unable to create Vulkan debug report");
+        LogError(LOG_CAT_VIDEO, "Unable to create Vulkan debug report");
         return false;
     }
     return true;

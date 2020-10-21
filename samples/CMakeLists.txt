@@ -114,10 +114,12 @@ foreach(SAMPLE_DIR ${SAMPLE_DIRS})
         # Post Build
         # -----------------------------------------------------------------------------
 
-        add_custom_command(
-            TARGET ${PRODUCT_TARGET_NAME} POST_BUILD
-            COMMAND ${CMAKE_COMMAND} -E copy_directory $<TARGET_FILE_DIR:Engine> $<TARGET_FILE_DIR:${PRODUCT_TARGET_NAME}>
-            COMMAND ${CMAKE_COMMAND} -E copy_directory $<TARGET_FILE_DIR:SDL2::SDL2> $<TARGET_FILE_DIR:${PRODUCT_TARGET_NAME}>)
+        if(WIN32)
+            add_custom_command(
+                TARGET ${PRODUCT_TARGET_NAME} POST_BUILD
+                COMMAND ${CMAKE_COMMAND} -E copy_directory $<TARGET_FILE_DIR:Engine> $<TARGET_FILE_DIR:${PRODUCT_TARGET_NAME}>
+                COMMAND ${CMAKE_COMMAND} -E copy_directory $<TARGET_FILE_DIR:SDL2::SDL2> $<TARGET_FILE_DIR:${PRODUCT_TARGET_NAME}>)
+        endif()
 
         # -----------------------------------------------------------------------------
         # Installation Definition (Game)

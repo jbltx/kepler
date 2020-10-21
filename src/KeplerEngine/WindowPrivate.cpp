@@ -42,6 +42,13 @@ void WindowPrivate::destroy()
 {
     q->setVisible(false);
 
+    if (surface)
+    {
+        VkSurfaceKHR remainingSurface = surface;
+        reset();
+        vkDestroySurfaceKHR(vulkanInstance->vkInstance(), remainingSurface, nullptr);
+    }
+
     SDL_DestroyWindow(sdlWindow);
 }
 
