@@ -63,7 +63,12 @@ VulkanInstance::VulkanInstance()
     , m_debugReportCallbackExt(VK_NULL_HANDLE)
     , m_vkInstance(VK_NULL_HANDLE)
 {
-
+    VkResult result = volkInitialize();
+    if (result != VK_SUCCESS)
+    {
+        LogError(LOG_CAT_VIDEO, "Unable to load Vulkan library");
+        return;
+    }
 }
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -84,13 +89,6 @@ VersionNumber VulkanInstance::apiVersion() const
 
 bool VulkanInstance::create()
 {
-    VkResult result = volkInitialize();
-    if (result != VK_SUCCESS)
-    {
-        LogError(LOG_CAT_VIDEO, "Unable to load Vulkan library");
-        return false;
-    }
-
     if (!areLayersAvailable())
         return false;
 
@@ -118,7 +116,7 @@ bool VulkanInstance::create()
         m_extensions.data()
     };
 
-    result = vkCreateInstance(&instanceInfo, nullptr, &m_vkInstance);
+    VkResult result = vkCreateInstance(&instanceInfo, nullptr, &m_vkInstance);
     if (result != VK_SUCCESS)
     {
         LogError(LOG_CAT_VIDEO, "Unable to create Vulkan instance");

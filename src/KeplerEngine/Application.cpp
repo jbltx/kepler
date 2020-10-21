@@ -41,30 +41,6 @@ Application::Application(int argc, char *argv[])
     parseArgs(argc, argv);
     // Store statically
     s_instance = this;
-
-    //todo(jbltx) Vulkan Layers should be set per user preferences
-    m_vulkanInstance->setLayers({
-#if !NDEBUG
-    #if ANDROID
-        "VK_LAYER_GOOGLE_threading",
-        "VK_LAYER_LUNARG_core_validation",
-        "VK_LAYER_LUNARG_parameter_validation",
-        "VK_LAYER_LUNARG_object_tracker",
-        "VK_LAYER_GOOGLE_unique_objects"
-    #elif __APPLE__
-        "VK_LAYER_LUNARG_api_dump",
-        "VK_LAYER_KHRONOS_validation"
-    #elif WIN32
-        "VK_LAYER_LUNARG_api_dump",
-        "VK_LAYER_KHRONOS_validation",
-        //"VK_LAYER_LUNARG_monitor"
-    #endif
-#endif
-    });
-
-    m_vulkanInstance->setExtensions({
-         VK_EXT_DEBUG_REPORT_EXTENSION_NAME
-    });
 }
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -196,14 +172,37 @@ bool Application::startup()
     // Setup Window
     Window* window = new Window();
 
+    //todo(jbltx) Vulkan Layers should be set per user preferences
+    m_vulkanInstance->setLayers({
+#if !NDEBUG
+    #if ANDROID
+        "VK_LAYER_GOOGLE_threading",
+        "VK_LAYER_LUNARG_core_validation",
+        "VK_LAYER_LUNARG_parameter_validation",
+        "VK_LAYER_LUNARG_object_tracker",
+        "VK_LAYER_GOOGLE_unique_objects"
+    #elif __APPLE__
+        "VK_LAYER_LUNARG_api_dump",
+        "VK_LAYER_KHRONOS_validation"
+    #elif WIN32
+        "VK_LAYER_LUNARG_api_dump",
+        "VK_LAYER_KHRONOS_validation",
+        "VK_LAYER_LUNARG_monitor"
+    #endif
+#endif
+    });
+
     // Add required Vulkan extensions to draw on the window
+    std::vector<const char*> extensions = {
+        VK_EXT_DEBUG_REPORT_EXTENSION_NAME
+    };
     uint32_t extCount = 0;
     SDL_Vulkan_GetInstanceExtensions(window->d->sdlWindow, &extCount, nullptr);
-    std::vector<const char*> extNames(extCount);
-    SDL_Vulkan_GetInstanceExtensions(window->d->sdlWindow, &extCount, extNames.data());
-    for (const char* ext : m_vulkanInstance->extensions())
-        extNames.push_back(ext);
-    m_vulkanInstance->setExtensions(extNames);
+    std::vector<const char*> sdlExtensions(extCount);
+    SDL_Vulkan_GetInstanceExtensions(window->d->sdlWindow, &extCount, sdlExtensions.data());
+    for (const char* ext : sdlExtensions)
+        extensions.push_back(ext);
+    m_vulkanInstance->setExtensions(extensions);
 
     // Create the unique Vulkan Instance
     if (!m_vulkanInstance->create())
@@ -236,7 +235,7 @@ void Application::handleOSMessages()
         if (event.type == SDL_QUIT)
         {
             m_isRunning = false;
-            continue;
+            break;
         }
         if (event.type == SDL_WINDOWEVENT)
         {
