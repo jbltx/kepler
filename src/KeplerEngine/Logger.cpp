@@ -4,57 +4,91 @@
 
 #include <stdio.h>
 
+#if WIN32
+#include <Windows.h>
+#endif
+
 using namespace KeplerEngine;
+
+///////////////////////////////////////////////////////////////////////////////
+
+static void logOutputFunction(void* userdata, int category, SDL_LogPriority priority, const char* message)
+{
+#if WIN32
+    OutputDebugString(message);
+#endif
+}
+
+///////////////////////////////////////////////////////////////////////////////
 
 void Logger::debug(Logger::Category category, const char *fmt, ...)
 {
     va_list ap;
 
     va_start(ap, fmt);
-    logMessage(category, Priority::DEBUG, fmt, ap);
+    logMessageV(category, Priority::DEBUG, fmt, ap);
     va_end(ap);
 }
+
+///////////////////////////////////////////////////////////////////////////////
 
 void Logger::error(Logger::Category category, const char *fmt, ...)
 {
     va_list ap;
 
     va_start(ap, fmt);
-    logMessage(category, Priority::ERROR, fmt, ap);
+    logMessageV(category, Priority::ERR, fmt, ap);
     va_end(ap);
 }
+
+///////////////////////////////////////////////////////////////////////////////
 
 void Logger::info(Logger::Category category, const char *fmt, ...)
 {
     va_list ap;
 
     va_start(ap, fmt);
-    logMessage(category, Priority::INFO, fmt, ap);
+    logMessageV(category, Priority::INFO, fmt, ap);
     va_end(ap);
 }
+
+///////////////////////////////////////////////////////////////////////////////
 
 void Logger::trace(Logger::Category category, const char *fmt, ...)
 {
     va_list ap;
 
     va_start(ap, fmt);
-    logMessage(category, Priority::VERBOSE, fmt, ap);
+    logMessageV(category, Priority::VERBOSE, fmt, ap);
     va_end(ap);
 }
+
+///////////////////////////////////////////////////////////////////////////////
 
 void Logger::warn(Logger::Category category, const char *fmt, ...)
 {
     va_list ap;
 
     va_start(ap, fmt);
-    logMessage(category, Priority::WARN, fmt, ap);
+    logMessageV(category, Priority::WARN, fmt, ap);
     va_end(ap);
 }
 
-void Logger::logMessage(Logger::Category category, Logger::Priority priority, const char *fmt, ...)
+///////////////////////////////////////////////////////////////////////////////
+
+void Logger::init()
 {
-    va_list ap;
-    va_start(ap, fmt);
-    SDL_LogMessage(static_cast<int>(category), static_cast<SDL_LogPriority>(priority), fmt, ap);
-    va_end(ap);
+    //SDL_LogSetOutputFunction(logOutputFunction, nullptr);
+#if NDEBUG
+    SDL_LogSetAllPriority(SDL_LOG_PRIORITY_INFO);
+#else
+    SDL_LogSetAllPriority(SDL_LOG_PRIORITY_VERBOSE);
+#endif
+}
+
+///////////////////////////////////////////////////////////////////////////////
+
+void Logger::logMessageV(Logger::Category category, Logger::Priority priority, const char *fmt, va_list ap)
+{
+    SDL_LogMessageV(static_cast<int>(category), static_cast<SDL_LogPriority>(priority), fmt, ap);
 }

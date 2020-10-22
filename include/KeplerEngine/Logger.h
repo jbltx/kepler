@@ -1,6 +1,7 @@
 #pragma once
 
 #include <KeplerEngine/KeplerEngine_export.h>
+#include <vadefs.h>
 
 namespace KeplerEngine
 {
@@ -30,7 +31,7 @@ namespace KeplerEngine
             DEBUG,
             INFO,
             WARN,
-            ERROR,
+            ERR,
             NUM_LOG_PRIORITIES
         };
 
@@ -41,7 +42,10 @@ namespace KeplerEngine
         static void warn(Category category, const char* fmt, ...);
 
     private:
-        static void logMessage(Category category, Priority priority, const char* fmt, ...);
+        static void init();
+        static void logMessageV(Category category, Priority priority, const char* fmt, va_list ap);
+
+        friend class Application;
     };
 }
 
@@ -52,10 +56,14 @@ namespace KeplerEngine
 
 #define STRING(x) #x
 #define TO_STRING(x) STRING(x)
-#define LOCATION __FILE__ " : " TO_STRING(__LINE__)
-#define CONCAT_LOCATION(x) LOCATION " - " x
+#define LOCATION __FILE__ ":" TO_STRING(__LINE__)
 
-#ifndef NDEBUG
+#if NDEBUG
+#define CONCAT_LOCATION(x) x "\n"
+#else 
+#define CONCAT_LOCATION(x) LOCATION " - " x "\n"
+#endif
+
 #define LogDebug(cat, msg) \
     KeplerEngine::Logger::debug(cat, CONCAT_LOCATION(msg))
 #define LogDebugFormat(cat, fmt, ...) \
@@ -76,7 +84,3 @@ namespace KeplerEngine
     KeplerEngine::Logger::warn(cat, CONCAT_LOCATION(msg))
 #define LogWarnFormat(cat, fmt, ...) \
     KeplerEngine::Logger::warn(cat, CONCAT_LOCATION(fmt), __VA_ARGS__)
-#else 
-#define LOG_CRITICAL(...) \
-    KeplerEngine::Logger::error(__VA_ARGS__)
-#endif

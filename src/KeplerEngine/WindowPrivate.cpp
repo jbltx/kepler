@@ -1,6 +1,6 @@
 #include "WindowPrivate.h"
 
-#include <KeplerEngine/VulkanInstance.h>
+#include <KeplerEngine/VulkanDevice.h>
 #include <KeplerEngine/Application.h>
 #include <KeplerEngine/Logger.h>
 #include <SDL2/SDL.h>
@@ -26,6 +26,7 @@ WindowPrivate::WindowPrivate(Window *window)
         SDL_WINDOW_HIDDEN);
 
     wId = SDL_GetWindowID(sdlWindow);
+
     Application::windowList.push_back(q);
 }
 
@@ -40,14 +41,16 @@ WindowPrivate::~WindowPrivate()
 
 void WindowPrivate::destroy()
 {
-    q->setVisible(false);
+    releaseSwapChain();
+    vulkanDevice->reset();
 
     if (surface)
     {
-        VkSurfaceKHR remainingSurface = surface;
-        reset();
-        vkDestroySurfaceKHR(vulkanInstance->vkInstance(), remainingSurface, nullptr);
+        vkDestroySurfaceKHR(vulkanInstance->vkInstance(), surface, nullptr);
+        surface = VK_NULL_HANDLE;
     }
+
+    status = StatusUninitialized;
 
     SDL_DestroyWindow(sdlWindow);
 }
@@ -76,7 +79,7 @@ void WindowPrivate::init()
 {
     assert(status == StatusUninitialized);
 
-    LogTrace(Logger::Category::VIDEO, "Window initialization");
+    LogInfo(LOG_CAT_VIDEO, "Window initialization");
 
     vulkanInstance = kApp()->vulkanInstance();
 
@@ -87,36 +90,37 @@ void WindowPrivate::init()
         return;
     }
 
-    if (!renderer)
-        renderer = q->createRenderer();
-    
-    surface = VulkanInstance::surfaceForWindow(q);
-    if (surface == VK_NULL_HANDLE)
+    if (!surface)
     {
-        LogWarn(LOG_CAT_VIDEO, "Failed to retrieve Vulkan surface for window");
-        status = StatusFailRetry;
+        surface = VulkanInstance::surfaceForWindow(q);
+        if (surface == VK_NULL_HANDLE)
+        {
+            LogError(LOG_CAT_VIDEO, "Failed to retrieve Vulkan surface for window");
+            status = StatusFailRetry;
+            return;
+        }
+    }
+
+    if (!vulkanDevice)
+        vulkanDevice = new VulkanDevice(vulkanInstance);
+
+    vulkanDevice->setExtensions({
+        VK_KHR_SWAPCHAIN_EXTENSION_NAME,
+        //VK_KHR_MULTIVIEW_EXTENSION_NAME,
+        VK_KHR_MAINTENANCE1_EXTENSION_NAME,
+    });
+    vulkanDevice->setReferenceSurface(surface);
+    vulkanDevice->supportedPhysicalDevices();
+    vulkanDevice->setPhysicalDeviceIndex(0); //todo(jbltx) Check first if this is valid
+    if (!vulkanDevice->create())
+    {
+        LogError(LOG_CAT_VIDEO, "Unable to create VulkanDevice object");
+        status = StatusFail;
         return;
     }
 
-    //todo(jbltx) choose physical device
-
-    //q->availablePhysicalDevices();
-
-    //if (physDevs.isEmpty()) {
-    //    qWarning("QVulkanWindow: No physical devices found");
-    //    status = StatusFail;
-    //    return;
-    //}
-    //if (physDevIndex < 0 || physDevIndex >= physDevs.count()) {
-    //    qWarning("QVulkanWindow: Invalid physical device index; defaulting to 0");
-    //    physDevIndex = 0;
-    //}
-    //qCDebug(lcGuiVk, "Using physical device [%d]", physDevIndex);
-
-    ////todo(jbltx) create logical device
-    //status = StatusFail;
-
-    // volkLoadDevice(device);
+    if (!renderer)
+        renderer = q->createRenderer();
 
     status = StatusDeviceReady;
 }
@@ -140,7 +144,9 @@ void WindowPrivate::processEvent(SDL_Event* event)
     case SDL_WINDOWEVENT_HIDDEN: {
         visible = false;
         releaseSwapChain();
-        reset();
+        LogInfoFormat(LOG_CAT_VIDEO, "Reset Vulkan resources for window %d", wId);
+        vulkanDevice->reset();
+        status = StatusUninitialized;
         break;
     }
     case SDL_WINDOWEVENT_CLOSE: {
@@ -181,27 +187,6 @@ void WindowPrivate::releaseSwapChain()
 
     if (status == StatusReady)
         status = StatusDeviceReady;
-}
-
-///////////////////////////////////////////////////////////////////////////////
-
-void WindowPrivate::reset()
-{
-    // if(!dev) return;
-
-    LogTraceFormat(LOG_CAT_VIDEO, "Reset Vulkan resources for window %d", wId);
-
-    // todo : reset all vulkan related objects
-
-    // volkLoadDevice(nullptr); ???
-
-    if (surface)
-    {
-        //vkDestroySurfaceKHR(vulkanInstance->vkInstance(), surface, nullptr); ???
-        surface = VK_NULL_HANDLE;
-    }
-
-    status = StatusUninitialized;
 }
 
 ///////////////////////////////////////////////////////////////////////////////

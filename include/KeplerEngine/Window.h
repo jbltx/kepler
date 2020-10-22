@@ -5,6 +5,9 @@
 #pragma once
 
 #include "KeplerEngine_export.h"
+
+#include "VulkanInstance.h"
+
 #include "Extent2D.h"
 #include "Vector2.h"
 #include <cstdint>
@@ -42,8 +45,10 @@ namespace KeplerEngine
 
     private:
         WindowPrivate* d;
-        friend WindowPrivate;
+        
         friend class Application;
+        friend VulkanRenderer;
+        friend WindowPrivate;
     };
 }
 

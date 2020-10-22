@@ -25,23 +25,23 @@ static VkBool32 VKAPI_PTR debugOutputFunction(
 {
     if (flags & VK_DEBUG_REPORT_INFORMATION_BIT_EXT)
     {
-        LogInfoFormat(Logger::Category::VIDEO, "%s -- %s", pLayerPrefix, pMessage);
+        Logger::info(LOG_CAT_VIDEO, "[%s] %s\n", pLayerPrefix, pMessage);
     }
     if (flags & VK_DEBUG_REPORT_DEBUG_BIT_EXT)
     {
-        LogDebugFormat(Logger::Category::VIDEO, "%s -- %s", pLayerPrefix, pMessage);
+        Logger::debug(LOG_CAT_VIDEO, "[%s] %s\n", pLayerPrefix, pMessage);
     }
     if (flags & VK_DEBUG_REPORT_WARNING_BIT_EXT)
     {
-        LogWarnFormat(Logger::Category::VIDEO, "%s -- %s", pLayerPrefix, pMessage);
+        Logger::warn(LOG_CAT_VIDEO, "[%s] %s\n", pLayerPrefix, pMessage);
     }
     if (flags & VK_DEBUG_REPORT_PERFORMANCE_WARNING_BIT_EXT)
     {
-        LogWarnFormat(Logger::Category::VIDEO, "%s -- %s", pLayerPrefix, pMessage);
+        Logger::warn(LOG_CAT_VIDEO, "[%s] %s\n", pLayerPrefix, pMessage);
     }
     if (flags & VK_DEBUG_REPORT_ERROR_BIT_EXT)
     {
-        LogErrorFormat(Logger::Category::VIDEO, "%s -- %s", pLayerPrefix, pMessage);
+        Logger::error(LOG_CAT_VIDEO, "[%s] %s\n", pLayerPrefix, pMessage);
     }
     return VK_FALSE; // always return false, true is for Layer development
 }
@@ -166,6 +166,13 @@ std::vector<const char *> VulkanInstance::layers() const
 
 ///////////////////////////////////////////////////////////////////////////////
 
+void VulkanInstance::resetDeviceFunctions(VkDevice device)
+{
+    //todo(jbltx) something like volkLoadDevice(nullptr);
+}
+
+///////////////////////////////////////////////////////////////////////////////
+
 void VulkanInstance::setApiVersion(const VersionNumber &version)
 {
     m_apiVersion = version;
@@ -245,7 +252,7 @@ VkInstance VulkanInstance::vkInstance()
 bool VulkanInstance::areExtensionsAvailable()
 {
     std::vector<VkExtensionProperties> props = supportedExtensions();
-    for (const auto &name : m_extensions) {
+    for (const char *name : m_extensions) {
         bool found = false;
         for (const auto &prop : props)
         {
@@ -270,7 +277,7 @@ bool VulkanInstance::areExtensionsAvailable()
 bool VulkanInstance::areLayersAvailable()
 {
     std::vector<VkLayerProperties> props = supportedLayers();
-    for (const auto &name : m_layers) {
+    for (const char *name : m_layers) {
         bool found = false;
         for (const auto &prop : props)
         {

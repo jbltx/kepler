@@ -2,6 +2,7 @@
 
 #include <KeplerEngine/Logger.h>
 #include <KeplerEngine/VulkanInstance.h>
+#include <KeplerEngine/VulkanDevice.h>
 #include "WindowPrivate.h"
 
 #include <SDL2/SDL.h>
@@ -34,7 +35,7 @@ Application::Application(int argc, char *argv[])
     , m_vulkanInstance(new VulkanInstance)
 {
     // Setup Logging System
-    initializeLogger();
+    Logger::init();
     // Setup Config
     initializeConfig();
     // Override Config
@@ -112,13 +113,6 @@ void Application::initializeConfig()
 
 ///////////////////////////////////////////////////////////////////////////////
 
-void Application::initializeLogger()
-{
-
-}
-
-///////////////////////////////////////////////////////////////////////////////
-
 bool Application::issueRenderingCommands()
 {
     return true;
@@ -182,10 +176,10 @@ bool Application::startup()
         "VK_LAYER_LUNARG_object_tracker",
         "VK_LAYER_GOOGLE_unique_objects"
     #elif __APPLE__
-        "VK_LAYER_LUNARG_api_dump",
+        //"VK_LAYER_LUNARG_api_dump",
         "VK_LAYER_KHRONOS_validation"
     #elif WIN32
-        "VK_LAYER_LUNARG_api_dump",
+        //"VK_LAYER_LUNARG_api_dump",
         "VK_LAYER_KHRONOS_validation",
         "VK_LAYER_LUNARG_monitor"
     #endif

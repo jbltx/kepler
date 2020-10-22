@@ -6,13 +6,16 @@
 
 #include <KeplerEngine/Window.h>
 
-#include <volk.h>
+#include <KeplerEngine/VulkanInstance.h>
 #include <SDL2/SDL.h>
 
 struct SDL_Window;
 
 namespace KeplerEngine
 {
+	class VulkanDevice;
+	class VulkanInstance;
+
 	class WindowPrivate
 	{
 	public:
@@ -25,7 +28,6 @@ namespace KeplerEngine
 		void processEvent(SDL_Event* event);
 		void recreateSwapChain();
 		void releaseSwapChain();
-		void reset();
 		void setVisible(bool visible);
 
 		Window* q = nullptr;
@@ -35,9 +37,14 @@ namespace KeplerEngine
 
 		bool visible = false;
 
-		VulkanInstance *vulkanInstance = nullptr;
+		VkCommandPool cmdPool = VK_NULL_HANDLE;
+		VkDevice dev = VK_NULL_HANDLE;
+		VkRenderPass mainRenderPass = VK_NULL_HANDLE;
+		VkCommandPool presCmdPool = VK_NULL_HANDLE;
 		VulkanRenderer* renderer = nullptr;
 		VkSurfaceKHR surface = VK_NULL_HANDLE;
+		VulkanDevice* vulkanDevice = nullptr;
+		VulkanInstance* vulkanInstance = nullptr;
 
 		enum Status {
 			StatusUninitialized,

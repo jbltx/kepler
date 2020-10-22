@@ -16,6 +16,8 @@ namespace KeplerEngine
         explicit VulkanRenderer(Window *window);
         ~VulkanRenderer();
 
+        void release();
+
     private:
         Window *m_window;
     };

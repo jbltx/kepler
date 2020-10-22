@@ -32,7 +32,6 @@ namespace KeplerEngine
 
         bool executeLoopStep();
         void initializeConfig();
-        void initializeLogger();
         bool issueRenderingCommands();
         void parseArgs(int argc, char *argv[]);
         void shutdown(); 

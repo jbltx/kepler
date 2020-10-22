@@ -34,6 +34,7 @@ namespace KeplerEngine
         std::vector<const char*> extensions() const;
         bool isValid() const;
         std::vector<const char*> layers() const;
+        void resetDeviceFunctions(VkDevice device);
 
         void setApiVersion(const VersionNumber &version);
         void setExtensions(const std::vector<const char*> &extensions);

@@ -6,6 +6,7 @@
 #include "WindowPrivate.h"
 
 #include <KeplerEngine/VulkanRenderer.h>
+#include <KeplerEngine/VulkanDevice.h>
 #include <SDL2/SDL_vulkan.h>
 #include <SDL2/SDL.h>
 
