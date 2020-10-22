@@ -4,7 +4,7 @@
 
 class KEPLER_ENGINE_EXPORT IGameManager
 {
-	IGameManager();
+	IGameManager() noexcept;
 };
 
 namespace KeplerEngine

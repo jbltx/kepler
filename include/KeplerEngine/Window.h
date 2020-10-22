@@ -22,23 +22,27 @@ namespace KeplerEngine
     {
     public:
         explicit Window();
+        Window(const Window & s) = default;
+        Window(Window && s) = default;
+        Window& operator=(const Window & s) = default;
+        Window& operator=(Window && s) = default;
         ~Window();
 
-        Extent2D drawableSize() const;
-        void hide();
-        bool isFullScreen() const;
-        bool isVisible() const;
-        Vector2 position() const;
-        void setFullScreen(bool fullScreen);
-        void setPosition(const Vector2 &position);
-        void setSize(const Extent2D &size);
-        void setTitle(const char* title);
-        void setVisible(bool visible);
-        void show();
-        Extent2D size() const;
-        const char* title() const;
-        VulkanInstance *vulkanInstance() const;
-        uint32_t wId() const;
+        Extent2D drawableSize() const noexcept;
+        void hide() noexcept;
+        bool isFullScreen() const noexcept;
+        bool isVisible() const noexcept;
+        Vector2 position() const noexcept;
+        void setFullScreen(bool fullScreen) noexcept;
+        void setPosition(const Vector2 &position) noexcept;
+        void setSize(const Extent2D &size) noexcept;
+        void setTitle(const char* title) noexcept;
+        void setVisible(bool visible) noexcept;
+        void show() noexcept;
+        Extent2D size() const noexcept;
+        const char* title() const noexcept;
+        VulkanInstance *vulkanInstance() const noexcept;
+        uint32_t wId() const noexcept;
 
     protected:
         VulkanRenderer* createRenderer();

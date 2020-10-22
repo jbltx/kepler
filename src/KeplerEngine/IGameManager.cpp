@@ -1,7 +1,7 @@
 #include <KeplerEngine/IGameManager.h>
 
-IGameManager::IGameManager()
-{
+IGameManager::IGameManager() noexcept
+{ 
 }
 
 unsigned int KeplerEngine::Factorial(unsigned int number) {

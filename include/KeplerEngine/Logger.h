@@ -35,15 +35,15 @@ namespace KeplerEngine
             NUM_LOG_PRIORITIES
         };
 
-        static void debug(Category category, const char* fmt, ...);
-        static void error(Category category, const char* fmt, ...);
-        static void info(Category category, const char* fmt, ...);
-        static void trace(Category category, const char* fmt, ...);
-        static void warn(Category category, const char* fmt, ...);
+        static void debug(Category category, const char* fmt, ...) noexcept;
+        static void error(Category category, const char* fmt, ...) noexcept;
+        static void info(Category category, const char* fmt, ...) noexcept;
+        static void trace(Category category, const char* fmt, ...) noexcept;
+        static void warn(Category category, const char* fmt, ...) noexcept;
 
     private:
-        static void init();
-        static void logMessageV(Category category, Priority priority, const char* fmt, va_list ap);
+        static void init() noexcept;
+        static void logMessageV(Category category, Priority priority, const char* fmt, va_list ap) noexcept;
 
         friend class Application;
     };

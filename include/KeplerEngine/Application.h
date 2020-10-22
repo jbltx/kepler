@@ -13,15 +13,19 @@ namespace KeplerEngine
     class KEPLER_ENGINE_EXPORT Application
     {
     public:
-        Application(int argc, char *argv[]);
+        Application(int argc, char **argv);
+        Application(const Application& s) = default;
+        Application(Application&& s) = default;
+        Application& operator=(const Application& s) = default;
+        Application& operator=(Application && s) = default;
         ~Application();
 
         int exec();
-        static Application *instance();
-        const char* name() const;
-        void quit();
-        uint32_t version() const;
-        VulkanInstance* vulkanInstance() const;
+        static Application *instance() noexcept;
+        const char* name() const noexcept;
+        void quit() noexcept;
+        uint32_t version() const noexcept;
+        VulkanInstance* vulkanInstance() const noexcept;
 
         static std::vector<Window*> windowList;
 
@@ -31,15 +35,15 @@ namespace KeplerEngine
         VulkanInstance* m_vulkanInstance;
 
         bool executeLoopStep();
-        void initializeConfig();
-        bool issueRenderingCommands();
-        void parseArgs(int argc, char *argv[]);
+        void initializeConfig() noexcept;
+        bool issueRenderingCommands() noexcept;
+        void parseArgs(int argc, char **argv) noexcept;
         void shutdown(); 
         bool startup();
-        bool update();
+        bool update() noexcept;
         void handleOSMessages();
-        bool waitForLastPresentationAndGetTimestamp();
-        bool waitForRenderThread();
+        bool waitForLastPresentationAndGetTimestamp() noexcept;
+        bool waitForRenderThread() noexcept;
     };
 }
 

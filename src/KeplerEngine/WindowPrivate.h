@@ -20,15 +20,19 @@ namespace KeplerEngine
 	{
 	public:
 		explicit WindowPrivate(Window *window);
+		WindowPrivate(const WindowPrivate & s) = default;
+		WindowPrivate(WindowPrivate && s) = default;
+		WindowPrivate& operator=(const WindowPrivate & s) = default;
+		WindowPrivate& operator=(WindowPrivate && s) = default;
 		~WindowPrivate();
 
-		void destroy();
+		void destroy() noexcept;
 		void ensureStarted();
 		void init();
-		void processEvent(SDL_Event* event);
-		void recreateSwapChain();
-		void releaseSwapChain();
-		void setVisible(bool visible);
+		void processEvent(const SDL_Event* event);
+		void recreateSwapChain() noexcept;
+		void releaseSwapChain() noexcept;
+		void setVisible(bool visible) noexcept;
 
 		Window* q = nullptr;
 

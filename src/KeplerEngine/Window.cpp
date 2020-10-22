@@ -15,15 +15,15 @@ using namespace KeplerEngine;
 ///////////////////////////////////////////////////////////////////////////////
 
 Window::Window()
-    : d(new WindowPrivate(this))
+    : d(new WindowPrivate(this)) //todo(jbltx) Use custom allocator
 {
-    
+     
 }
 
 ///////////////////////////////////////////////////////////////////////////////
-
+ 
 Window::~Window()
-{
+{  
     if (d)
         d->destroy();
 
@@ -31,54 +31,54 @@ Window::~Window()
 }
 
 ///////////////////////////////////////////////////////////////////////////////
-
-void Window::setTitle(const char *title)
+ 
+void Window::setTitle(const char *title) noexcept
 {
     SDL_SetWindowTitle(d->sdlWindow, title);
 }
 
 ///////////////////////////////////////////////////////////////////////////////
 
-const char *Window::title() const
+const char *Window::title() const noexcept
 {
     return SDL_GetWindowTitle(d->sdlWindow);
 }
 
 ///////////////////////////////////////////////////////////////////////////////
 
-Extent2D Window::drawableSize() const
+Extent2D Window::drawableSize() const noexcept
 {
-    int w = 0, h = 0;
+    int w = 0, h = 0; 
     SDL_Vulkan_GetDrawableSize(d->sdlWindow, &w, &h);
     return Extent2D(static_cast<float>(w), static_cast<float>(h));
 }
 
 ///////////////////////////////////////////////////////////////////////////////
-
-void Window::hide()
-{
+ 
+void Window::hide() noexcept
+{ 
     setVisible(false);
 }
 
 ///////////////////////////////////////////////////////////////////////////////
 
-bool Window::isFullScreen() const
+bool Window::isFullScreen() const noexcept
 {
-    uint32_t flags = SDL_GetWindowFlags(d->sdlWindow);
+    const uint32_t flags = SDL_GetWindowFlags(d->sdlWindow);
     return (flags & SDL_WINDOW_FULLSCREEN) > 0;
 }
 
 ///////////////////////////////////////////////////////////////////////////////
 
-bool Window::isVisible() const
+bool Window::isVisible() const noexcept
 {
     return d->visible;
 }
 
 ///////////////////////////////////////////////////////////////////////////////
 
-Vector2 Window::position() const
-{
+Vector2 Window::position() const noexcept
+{ 
     int x = 0, y = 0;
     SDL_GetWindowPosition(d->sdlWindow, &x, &y);
     return Vector2(static_cast<float>(x), static_cast<float>(y));
@@ -86,7 +86,7 @@ Vector2 Window::position() const
 
 ///////////////////////////////////////////////////////////////////////////////
 
-void Window::setFullScreen(bool fullScreen)
+void Window::setFullScreen(bool fullScreen) noexcept
 {
     SDL_SetWindowFullscreen(d->sdlWindow,
                             fullScreen ? SDL_WINDOW_FULLSCREEN : 0);
@@ -94,55 +94,55 @@ void Window::setFullScreen(bool fullScreen)
 
 ///////////////////////////////////////////////////////////////////////////////
 
-void Window::setPosition(const Vector2 &position)
+void Window::setPosition(const Vector2 &position) noexcept
 {
-    int x = static_cast<int>(position.x);
-    int y = static_cast<int>(position.y);
+    const int x = static_cast<int>(position.x);
+    const int y = static_cast<int>(position.y);
     SDL_SetWindowPosition(d->sdlWindow, x, y);
 }
 
 ///////////////////////////////////////////////////////////////////////////////
 
-void Window::setSize(const Extent2D &size)
+void Window::setSize(const Extent2D &size) noexcept
 {
-    int w = static_cast<int>(size.width);
-    int h = static_cast<int>(size.height);
+    const int w = static_cast<int>(size.width);
+    const int h = static_cast<int>(size.height);
     SDL_SetWindowSize(d->sdlWindow, w, h);
 }
 
 ///////////////////////////////////////////////////////////////////////////////
 
-void Window::setVisible(bool visible)
-{
+void Window::setVisible(bool visible) noexcept
+{ 
     d->setVisible(visible);
 }
 
 ///////////////////////////////////////////////////////////////////////////////
 
-void Window::show()
+void Window::show() noexcept
 {
     setVisible(true);
 }
 
 ///////////////////////////////////////////////////////////////////////////////
 
-Extent2D Window::size() const
-{
+Extent2D Window::size() const noexcept
+{ 
     int w = 0, h = 0;
     SDL_GetWindowSize(d->sdlWindow, &w, &h);
     return Extent2D(static_cast<float>(w), static_cast<float>(h));
 }
 
 ///////////////////////////////////////////////////////////////////////////////
-
-VulkanInstance *Window::vulkanInstance() const
+ 
+VulkanInstance *Window::vulkanInstance() const noexcept
 {
     return d->vulkanInstance;
 }
 
 ///////////////////////////////////////////////////////////////////////////////
 
-uint32_t Window::wId() const
+uint32_t Window::wId() const noexcept
 {
     return d->wId;
 }
@@ -151,7 +151,7 @@ uint32_t Window::wId() const
 
 VulkanRenderer *Window::createRenderer()
 {
-    return new VulkanRenderer(this);
+    return new VulkanRenderer(this); //todo(jbltx) Use custom allocator
 }
 
 

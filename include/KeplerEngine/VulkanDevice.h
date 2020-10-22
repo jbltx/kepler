@@ -10,17 +10,21 @@ namespace KeplerEngine
 	{
 	public:
 		explicit VulkanDevice(VulkanInstance* instance);
+		VulkanDevice(const VulkanDevice& s) = default;
+		VulkanDevice(VulkanDevice && s) = default;
+		VulkanDevice& operator=(const VulkanDevice & s) = default;
+		VulkanDevice& operator=(VulkanDevice && s) = default;
 		~VulkanDevice();
 
 		bool areExtensionsAvailable();
 		bool create();
-		VkDevice device() const;
-		VolkDeviceTable funcs() const;
-		bool hasValidVulkanFunctions() const;
-		void reset();
+		VkDevice device() const noexcept;
+		VolkDeviceTable funcs() const noexcept;
+		bool hasValidVulkanFunctions() const noexcept;
+		void reset() noexcept;
 		void setExtensions(const std::vector<const char*> &extensions);
-		void setPhysicalDeviceIndex(int index);
-		void setReferenceSurface(VkSurfaceKHR surface);
+		void setPhysicalDeviceIndex(int index) noexcept;
+		void setReferenceSurface(VkSurfaceKHR surface) noexcept;
 		std::vector<VkExtensionProperties> supportedExtensions(const char* pLayerName);
 		std::vector<VkPhysicalDevice> supportedPhysicalDevices();
 		

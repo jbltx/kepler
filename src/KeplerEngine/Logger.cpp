@@ -12,7 +12,7 @@ using namespace KeplerEngine;
 
 ///////////////////////////////////////////////////////////////////////////////
 
-static void logOutputFunction(void* userdata, int category, SDL_LogPriority priority, const char* message)
+static void logOutputFunction(void* userdata, int category, SDL_LogPriority priority, const char* message) noexcept
 {
 #if WIN32
     OutputDebugString(message);
@@ -21,7 +21,7 @@ static void logOutputFunction(void* userdata, int category, SDL_LogPriority prio
 
 ///////////////////////////////////////////////////////////////////////////////
 
-void Logger::debug(Logger::Category category, const char *fmt, ...)
+void Logger::debug(Logger::Category category, const char *fmt, ...) noexcept
 {
     va_list ap;
 
@@ -32,7 +32,7 @@ void Logger::debug(Logger::Category category, const char *fmt, ...)
 
 ///////////////////////////////////////////////////////////////////////////////
 
-void Logger::error(Logger::Category category, const char *fmt, ...)
+void Logger::error(Logger::Category category, const char *fmt, ...) noexcept
 {
     va_list ap;
 
@@ -42,8 +42,8 @@ void Logger::error(Logger::Category category, const char *fmt, ...)
 }
 
 ///////////////////////////////////////////////////////////////////////////////
-
-void Logger::info(Logger::Category category, const char *fmt, ...)
+ 
+void Logger::info(Logger::Category category, const char *fmt, ...) noexcept
 {
     va_list ap;
 
@@ -54,7 +54,7 @@ void Logger::info(Logger::Category category, const char *fmt, ...)
 
 ///////////////////////////////////////////////////////////////////////////////
 
-void Logger::trace(Logger::Category category, const char *fmt, ...)
+void Logger::trace(Logger::Category category, const char *fmt, ...) noexcept
 {
     va_list ap;
 
@@ -65,7 +65,7 @@ void Logger::trace(Logger::Category category, const char *fmt, ...)
 
 ///////////////////////////////////////////////////////////////////////////////
 
-void Logger::warn(Logger::Category category, const char *fmt, ...)
+void Logger::warn(Logger::Category category, const char *fmt, ...) noexcept
 {
     va_list ap;
 
@@ -76,7 +76,7 @@ void Logger::warn(Logger::Category category, const char *fmt, ...)
 
 ///////////////////////////////////////////////////////////////////////////////
 
-void Logger::init()
+void Logger::init() noexcept
 {
     //SDL_LogSetOutputFunction(logOutputFunction, nullptr);
 #if NDEBUG
@@ -87,8 +87,8 @@ void Logger::init()
 }
 
 ///////////////////////////////////////////////////////////////////////////////
-
-void Logger::logMessageV(Logger::Category category, Logger::Priority priority, const char *fmt, va_list ap)
+ 
+void Logger::logMessageV(Logger::Category category, Logger::Priority priority, const char *fmt, va_list ap) noexcept
 {
     SDL_LogMessageV(static_cast<int>(category), static_cast<SDL_LogPriority>(priority), fmt, ap);
 }

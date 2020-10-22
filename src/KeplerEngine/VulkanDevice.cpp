@@ -88,7 +88,7 @@ bool VulkanDevice::create()
 		return false;
 	}
 
-	VkPhysicalDevice physicalDevice = m_physicalDevices[m_physicalDeviceIndex];
+	VkPhysicalDevice physicalDevice = m_physicalDevices.at(m_physicalDeviceIndex);
 
 	if (physicalDevice == VK_NULL_HANDLE)
 	{
@@ -111,43 +111,43 @@ bool VulkanDevice::create()
 	vkGetPhysicalDeviceQueueFamilyProperties(physicalDevice, &queueFamilyCount, nullptr);
 	std::vector<VkQueueFamilyProperties> queueFamilyProps(queueFamilyCount);
 	vkGetPhysicalDeviceQueueFamilyProperties(physicalDevice, &queueFamilyCount, queueFamilyProps.data());
-	m_gfxQueueFamilyIdx = (uint32_t)-1;
-	m_presQueueFamilyIdx = (uint32_t)-1;
+	m_gfxQueueFamilyIdx = static_cast<uint32_t>(-1);
+	m_presQueueFamilyIdx = static_cast<uint32_t>(-1);
 	for (int i = 0; i < queueFamilyProps.size(); ++i) 
 	{
 		VkBool32 supportsPresent = VK_FALSE;
 		vkGetPhysicalDeviceSurfaceSupportKHR(physicalDevice, i, m_referenceSurface, &supportsPresent);
 		LogInfoFormat(LOG_CAT_VIDEO, "[VulkanDevice] Queue family %d: flags=0x%x count=%d supportsPresent=%d", i,
-			queueFamilyProps[i].queueFlags, queueFamilyProps[i].queueCount, supportsPresent);
-		if (m_gfxQueueFamilyIdx == uint32_t(-1)
-			&& (queueFamilyProps[i].queueFlags & VK_QUEUE_GRAPHICS_BIT)
+			queueFamilyProps.at(i).queueFlags, queueFamilyProps.at(i).queueCount, supportsPresent);
+		if (m_gfxQueueFamilyIdx == static_cast<uint32_t>(-1)
+			&& (queueFamilyProps.at(i).queueFlags & VK_QUEUE_GRAPHICS_BIT)
 			&& supportsPresent)
 		{
 			m_gfxQueueFamilyIdx = i;
 			break;
 		}
 	}
-	if (m_gfxQueueFamilyIdx != uint32_t(-1)) 
+	if (m_gfxQueueFamilyIdx != static_cast<uint32_t>(-1))
 	{
 		m_presQueueFamilyIdx = m_gfxQueueFamilyIdx;
 	}
 	else {
 		LogInfo(LOG_CAT_VIDEO, "[VulkanDevice] No queue with graphics+present; trying separate queues");
 		for (int i = 0; i < queueFamilyProps.size(); ++i) {
-			if (m_gfxQueueFamilyIdx == uint32_t(-1) && (queueFamilyProps[i].queueFlags & VK_QUEUE_GRAPHICS_BIT))
+			if (m_gfxQueueFamilyIdx == static_cast<uint32_t>(-1) && (queueFamilyProps.at(i).queueFlags & VK_QUEUE_GRAPHICS_BIT))
 				m_gfxQueueFamilyIdx = i;
 			VkBool32 supportsPresent = VK_FALSE;
 			vkGetPhysicalDeviceSurfaceSupportKHR(physicalDevice, i, m_referenceSurface, &supportsPresent);
-			if (m_presQueueFamilyIdx == uint32_t(-1) && supportsPresent)
+			if (m_presQueueFamilyIdx == static_cast<uint32_t>(-1) && supportsPresent)
 				m_presQueueFamilyIdx = i;
 		}
 	}
-	if (m_gfxQueueFamilyIdx == uint32_t(-1)) 
+	if (m_gfxQueueFamilyIdx == static_cast<uint32_t>(-1))
 	{
 		LogWarn(LOG_CAT_VIDEO, "[VulkanDevice] No graphics queue family found");
 		return false;
 	}
-	if (m_presQueueFamilyIdx == uint32_t(-1)) 
+	if (m_presQueueFamilyIdx == static_cast<uint32_t>(-1))
 	{
 		LogWarn(LOG_CAT_VIDEO, "[VulkanDevice] No present queue family found");
 		return false;
@@ -155,26 +155,36 @@ bool VulkanDevice::create()
 
 	LogInfoFormat(LOG_CAT_VIDEO, "[VulkanDevice] Using queue families: graphics = %u present = %u", m_gfxQueueFamilyIdx, m_presQueueFamilyIdx);
 
-	VkDeviceQueueCreateInfo queueInfo[2];
-	const float prio[] = { 0 };
-	memset(queueInfo, 0, sizeof(queueInfo));
-	queueInfo[0].sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO;
-	queueInfo[0].queueFamilyIndex = m_gfxQueueFamilyIdx;
-	queueInfo[0].queueCount = 1;
-	queueInfo[0].pQueuePriorities = prio;
-	if (m_gfxQueueFamilyIdx != m_presQueueFamilyIdx) {
-		queueInfo[1].sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO;
-		queueInfo[1].queueFamilyIndex = m_presQueueFamilyIdx;
-		queueInfo[1].queueCount = 1;
-		queueInfo[1].pQueuePriorities = prio;
+	std::vector<VkDeviceQueueCreateInfo> queueInfos = {};
+	constexpr float prio = 0.0;
+	VkDeviceQueueCreateInfo queueInfoGfx = {
+		VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
+		nullptr,
+		0,
+		m_gfxQueueFamilyIdx,
+		1,
+		&prio
+	};
+	queueInfos.push_back(queueInfoGfx);
+	if (m_gfxQueueFamilyIdx != m_presQueueFamilyIdx) 
+	{
+		VkDeviceQueueCreateInfo queueInfoPres = {
+			VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
+			nullptr,
+			0,
+			m_presQueueFamilyIdx,
+			1,
+			&prio
+		};
+		queueInfos.push_back(queueInfoPres);
 	}
 
 	VkDeviceCreateInfo createInfo = {
 		VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
 		nullptr,
 		0,
-		static_cast<uint32_t>(m_gfxQueueFamilyIdx == m_presQueueFamilyIdx ? 1 : 2),
-		queueInfo,
+		static_cast<uint32_t>(queueInfos.size()),
+		queueInfos.data(),
 		0,
 		nullptr,
 		static_cast<uint32_t>(m_extensions.size()),
@@ -182,7 +192,7 @@ bool VulkanDevice::create()
 		&features
 	};
 
-	VkResult result = vkCreateDevice(physicalDevice, &createInfo, nullptr, &m_device);
+	const VkResult result = vkCreateDevice(physicalDevice, &createInfo, nullptr, &m_device);
 	if (result != VK_SUCCESS)
 	{
 		LogErrorFormat(LOG_CAT_VIDEO,
@@ -200,28 +210,28 @@ bool VulkanDevice::create()
 
 ///////////////////////////////////////////////////////////////////////////////
 
-VkDevice VulkanDevice::device() const
+VkDevice VulkanDevice::device() const noexcept
 {
 	return m_device;
 }
 
 ///////////////////////////////////////////////////////////////////////////////
 
-VolkDeviceTable VulkanDevice::funcs() const
+VolkDeviceTable VulkanDevice::funcs() const noexcept
 {
-	return m_table;
+	return m_table; 
 }
 
 ///////////////////////////////////////////////////////////////////////////////
 
-bool VulkanDevice::hasValidVulkanFunctions() const
+bool VulkanDevice::hasValidVulkanFunctions() const noexcept
 {
 	return !(m_table.vkCreateBuffer == nullptr);
 }
 
 ///////////////////////////////////////////////////////////////////////////////
 
-void VulkanDevice::reset()
+void VulkanDevice::reset() noexcept
 {
 	//todo(jbltx) reset every resources
 	if (hasValidVulkanFunctions())
@@ -241,8 +251,8 @@ void VulkanDevice::setExtensions(const std::vector<const char*>& extensions)
 
 ///////////////////////////////////////////////////////////////////////////////
 
-void VulkanDevice::setPhysicalDeviceIndex(int index)
-{
+void VulkanDevice::setPhysicalDeviceIndex(int index) noexcept
+{ 
 	if (index < 0 || index >= m_physicalDevices.size())
 	{
 		LogWarnFormat(LOG_CAT_VIDEO, 
@@ -257,7 +267,7 @@ void VulkanDevice::setPhysicalDeviceIndex(int index)
 
 ///////////////////////////////////////////////////////////////////////////////
 
-void VulkanDevice::setReferenceSurface(VkSurfaceKHR surface)
+void VulkanDevice::setReferenceSurface(VkSurfaceKHR surface) noexcept
 {
 	m_referenceSurface = surface;
 }
@@ -270,9 +280,9 @@ std::vector<VkExtensionProperties> VulkanDevice::supportedExtensions(const char 
 	if (m_supportedExtensions.empty())
 	{
 		uint32_t count = 0;
-		vkEnumerateDeviceExtensionProperties(m_physicalDevices[m_physicalDeviceIndex], pLayerName, &count, nullptr);
+		vkEnumerateDeviceExtensionProperties(m_physicalDevices.at(m_physicalDeviceIndex), pLayerName, &count, nullptr);
 		m_supportedExtensions.resize(count);
-		vkEnumerateDeviceExtensionProperties(m_physicalDevices[m_physicalDeviceIndex], pLayerName, &count, m_supportedExtensions.data());
+		vkEnumerateDeviceExtensionProperties(m_physicalDevices.at(m_physicalDeviceIndex), pLayerName, &count, m_supportedExtensions.data());
 	}
 	return m_supportedExtensions;
 }

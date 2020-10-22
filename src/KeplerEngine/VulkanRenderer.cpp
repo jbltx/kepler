@@ -8,9 +8,9 @@ using namespace KeplerEngine;
 
 ///////////////////////////////////////////////////////////////////////////////
 
-VulkanRenderer::VulkanRenderer(Window* window)
+VulkanRenderer::VulkanRenderer(Window* window) noexcept
     : m_window(window)
-{
+{ 
 
 }
 
@@ -18,13 +18,13 @@ VulkanRenderer::VulkanRenderer(Window* window)
 
 VulkanRenderer::~VulkanRenderer()
 {
-
-}
+     
+} 
 
 ///////////////////////////////////////////////////////////////////////////////
 
-void VulkanRenderer::release()
-{
+void VulkanRenderer::release() noexcept
+{ 
 }
 
 ///////////////////////////////////////////////////////////////////////////////

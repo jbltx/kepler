@@ -13,10 +13,14 @@ namespace KeplerEngine
     class KEPLER_ENGINE_EXPORT VulkanRenderer
     {
     public:
-        explicit VulkanRenderer(Window *window);
+        explicit VulkanRenderer(Window *window) noexcept;
+        VulkanRenderer(const VulkanRenderer & s) = default;
+        VulkanRenderer(VulkanRenderer && s) = default;
+        VulkanRenderer& operator=(const VulkanRenderer & s) = default;
+        VulkanRenderer& operator=(VulkanRenderer && s) = default;
         ~VulkanRenderer();
 
-        void release();
+        void release() noexcept;
 
     private:
         Window *m_window;

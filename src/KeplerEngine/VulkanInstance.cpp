@@ -21,7 +21,7 @@ static VkBool32 VKAPI_PTR debugOutputFunction(
     int32_t                                     messageCode,
     const char*                                 pLayerPrefix,
     const char*                                 pMessage,
-    void*                                       pUserData)
+    void*                                       pUserData) noexcept
 {
     if (flags & VK_DEBUG_REPORT_INFORMATION_BIT_EXT)
     {
@@ -48,7 +48,7 @@ static VkBool32 VKAPI_PTR debugOutputFunction(
 
 ///////////////////////////////////////////////////////////////////////////////
 
-VersionNumber::VersionNumber(uint32_t major, uint32_t minor, uint32_t patch)
+VersionNumber::VersionNumber(uint32_t major, uint32_t minor, uint32_t patch) noexcept
     : major(major)
     , minor(minor)
     , patch(patch)
@@ -58,12 +58,12 @@ VersionNumber::VersionNumber(uint32_t major, uint32_t minor, uint32_t patch)
 
 ///////////////////////////////////////////////////////////////////////////////
 
-VulkanInstance::VulkanInstance()
+VulkanInstance::VulkanInstance() noexcept
     : m_apiVersion(VersionNumber(1, 0, 0))
     , m_debugReportCallbackExt(VK_NULL_HANDLE)
     , m_vkInstance(VK_NULL_HANDLE)
-{
-    VkResult result = volkInitialize();
+{ 
+    const VkResult result = volkInitialize();
     if (result != VK_SUCCESS)
     {
         LogError(LOG_CAT_VIDEO, "Unable to load Vulkan library");
@@ -74,13 +74,13 @@ VulkanInstance::VulkanInstance()
 ///////////////////////////////////////////////////////////////////////////////
 
 VulkanInstance::~VulkanInstance()
-{
+{ 
 
 }
 
 ///////////////////////////////////////////////////////////////////////////////
 
-VersionNumber VulkanInstance::apiVersion() const
+VersionNumber VulkanInstance::apiVersion() const noexcept
 {
     return m_apiVersion;
 }
@@ -113,10 +113,10 @@ bool VulkanInstance::create()
         static_cast<uint32_t>(m_layers.size()),
         m_layers.data(),
         static_cast<uint32_t>(m_extensions.size()),
-        m_extensions.data()
+        m_extensions.data() 
     };
 
-    VkResult result = vkCreateInstance(&instanceInfo, nullptr, &m_vkInstance);
+    const VkResult result = vkCreateInstance(&instanceInfo, nullptr, &m_vkInstance);
     if (result != VK_SUCCESS)
     {
         LogError(LOG_CAT_VIDEO, "Unable to create Vulkan instance");
@@ -135,7 +135,7 @@ bool VulkanInstance::create()
 
 ///////////////////////////////////////////////////////////////////////////////
 
-void VulkanInstance::destroy()
+void VulkanInstance::destroy() noexcept
 {
     if (m_debugReportCallbackExt != VK_NULL_HANDLE)
         vkDestroyDebugReportCallbackEXT(m_vkInstance, m_debugReportCallbackExt, nullptr);
@@ -152,7 +152,7 @@ std::vector<const char *> VulkanInstance::extensions() const
 
 ///////////////////////////////////////////////////////////////////////////////
 
-bool VulkanInstance::isValid() const
+bool VulkanInstance::isValid() const noexcept
 {
     return m_vkInstance != VK_NULL_HANDLE;
 }
@@ -166,14 +166,7 @@ std::vector<const char *> VulkanInstance::layers() const
 
 ///////////////////////////////////////////////////////////////////////////////
 
-void VulkanInstance::resetDeviceFunctions(VkDevice device)
-{
-    //todo(jbltx) something like volkLoadDevice(nullptr);
-}
-
-///////////////////////////////////////////////////////////////////////////////
-
-void VulkanInstance::setApiVersion(const VersionNumber &version)
+void VulkanInstance::setApiVersion(const VersionNumber &version) noexcept
 {
     m_apiVersion = version;
 }
@@ -222,27 +215,30 @@ std::vector<VkLayerProperties> VulkanInstance::supportedLayers()
 
 ///////////////////////////////////////////////////////////////////////////////
 
-VkSurfaceKHR VulkanInstance::surfaceForWindow(Window *window)
+VkSurfaceKHR VulkanInstance::surfaceForWindow(const Window *window) noexcept
 {
     VkSurfaceKHR surface = VK_NULL_HANDLE;
-
-    SDL_Window * sdlWindow = SDL_GetWindowFromID(window->wId());
-    if (sdlWindow)
+     
+    if (window)
     {
-        SDL_bool result = SDL_Vulkan_CreateSurface(
-            sdlWindow,
-            window->vulkanInstance()->vkInstance(), &surface);
+        SDL_Window* sdlWindow = SDL_GetWindowFromID(window->wId());
+        if (sdlWindow)
+        {
+            const SDL_bool result = SDL_Vulkan_CreateSurface(
+                sdlWindow,
+                window->vulkanInstance()->vkInstance(), &surface);
 
-        if (result == SDL_TRUE)
-            return surface;
+            if (result != SDL_TRUE)
+                surface = VK_NULL_HANDLE;
+        }
     }
 
-    return VK_NULL_HANDLE;
+    return surface;
 }
 
 ///////////////////////////////////////////////////////////////////////////////
 
-VkInstance VulkanInstance::vkInstance()
+VkInstance VulkanInstance::vkInstance() noexcept
 {
     return m_vkInstance;
 }
@@ -299,8 +295,8 @@ bool VulkanInstance::areLayersAvailable()
 
 ///////////////////////////////////////////////////////////////////////////////
 
-bool VulkanInstance::createDebugReport()
-{
+bool VulkanInstance::createDebugReport() noexcept
+{ 
     VkDebugReportCallbackCreateInfoEXT createInfo = {
         VK_STRUCTURE_TYPE_DEBUG_REPORT_CALLBACK_CREATE_INFO_EXT,
         nullptr,
@@ -313,7 +309,7 @@ bool VulkanInstance::createDebugReport()
         nullptr
     };
 
-    VkResult result = vkCreateDebugReportCallbackEXT(m_vkInstance, &createInfo, nullptr, &m_debugReportCallbackExt);
+    const VkResult result = vkCreateDebugReportCallbackEXT(m_vkInstance, &createInfo, nullptr, &m_debugReportCallbackExt);
     if (result != VK_SUCCESS)
     {
         LogError(LOG_CAT_VIDEO, "Unable to create Vulkan debug report");

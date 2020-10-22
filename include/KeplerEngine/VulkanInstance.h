@@ -16,7 +16,7 @@ namespace KeplerEngine
 
     struct VersionNumber
     {
-        VersionNumber(uint32_t major, uint32_t minor, uint32_t patch);
+        VersionNumber(uint32_t major, uint32_t minor, uint32_t patch) noexcept;
         uint32_t major;
         uint32_t minor;
         uint32_t patch;
@@ -25,32 +25,35 @@ namespace KeplerEngine
     class KEPLER_ENGINE_EXPORT VulkanInstance
     {
     public:
-        explicit VulkanInstance();
+        explicit VulkanInstance() noexcept;
+        VulkanInstance(const VulkanInstance & s) = default;
+        VulkanInstance(VulkanInstance && s) = default;
+        VulkanInstance& operator=(const VulkanInstance & s) = default;
+        VulkanInstance& operator=(VulkanInstance && s) = default;
         ~VulkanInstance();
 
-        VersionNumber apiVersion() const;
+        VersionNumber apiVersion() const noexcept;
         bool create();
-        void destroy();
+        void destroy() noexcept;
         std::vector<const char*> extensions() const;
-        bool isValid() const;
+        bool isValid() const noexcept;
         std::vector<const char*> layers() const;
-        void resetDeviceFunctions(VkDevice device);
 
-        void setApiVersion(const VersionNumber &version);
+        void setApiVersion(const VersionNumber &version) noexcept;
         void setExtensions(const std::vector<const char*> &extensions);
         void setLayers(const std::vector<const char*> &layers);
 
         std::vector<VkExtensionProperties> supportedExtensions();
         std::vector<VkLayerProperties> supportedLayers();
 
-        static VkSurfaceKHR surfaceForWindow(Window* window);
+        static VkSurfaceKHR surfaceForWindow(const Window* window) noexcept;
 
-        VkInstance vkInstance();
+        VkInstance vkInstance() noexcept;
 
     private:
         bool areExtensionsAvailable();
         bool areLayersAvailable();
-        bool createDebugReport();
+        bool createDebugReport() noexcept;
 
         VersionNumber m_apiVersion;
         VkDebugReportCallbackEXT m_debugReportCallbackExt;

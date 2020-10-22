@@ -18,7 +18,7 @@ std::vector<Window*> Application::windowList = {};
 
 ///////////////////////////////////////////////////////////////////////////////
 
-static Window* getWindowPerID(uint32_t id)
+static Window* getWindowPerID(uint32_t id) noexcept
 {
     for (Window* w : Application::windowList)
     {
@@ -30,7 +30,7 @@ static Window* getWindowPerID(uint32_t id)
 
 ///////////////////////////////////////////////////////////////////////////////
 
-Application::Application(int argc, char *argv[])
+Application::Application(int argc, char **argv)
     : m_isRunning(true)
     , m_vulkanInstance(new VulkanInstance)
 {
@@ -47,7 +47,7 @@ Application::Application(int argc, char *argv[])
 ///////////////////////////////////////////////////////////////////////////////
 
 Application::~Application()
-{
+{ 
 }
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -106,28 +106,28 @@ bool Application::executeLoopStep()
 
 ///////////////////////////////////////////////////////////////////////////////
 
-void Application::initializeConfig()
+void Application::initializeConfig() noexcept
 {
     // Init Engine related settings
 }
 
 ///////////////////////////////////////////////////////////////////////////////
 
-bool Application::issueRenderingCommands()
+bool Application::issueRenderingCommands() noexcept
 {
     return true;
 }
 
 ///////////////////////////////////////////////////////////////////////////////
 
-void Application::parseArgs(int argc, char *argv[])
+void Application::parseArgs(int argc, char **argv) noexcept
 {
 
 }
 
 ///////////////////////////////////////////////////////////////////////////////
 
-void Application::quit()
+void Application::quit() noexcept
 {
     SDL_Event event;
     event.type = SDL_QUIT;
@@ -140,9 +140,10 @@ void Application::shutdown()
 {
     for (int i = windowList.size() - 1; i >= 0; i--)
     {
-        if (windowList[i])
+        Window* window = windowList.at(i);
+        if (window)
         {
-            delete windowList[i];
+            delete window;
         }
     }
     windowList.clear();
@@ -164,7 +165,7 @@ bool Application::startup()
     }
 
     // Setup Window
-    Window* window = new Window();
+    Window* window = new Window(); //todo(jbltx) use custom allocator
 
     //todo(jbltx) Vulkan Layers should be set per user preferences
     m_vulkanInstance->setLayers({
@@ -214,7 +215,7 @@ bool Application::startup()
 
 ///////////////////////////////////////////////////////////////////////////////
 
-bool Application::update()
+bool Application::update() noexcept
 {
     return true;
 }
@@ -245,45 +246,45 @@ void Application::handleOSMessages()
         }
     }
 }
-
+ 
 ///////////////////////////////////////////////////////////////////////////////
 
-bool Application::waitForLastPresentationAndGetTimestamp()
+bool Application::waitForLastPresentationAndGetTimestamp() noexcept
 {
     return true;
 }
 
 ///////////////////////////////////////////////////////////////////////////////
 
-bool Application::waitForRenderThread()
+bool Application::waitForRenderThread() noexcept
 {
     return true;
 }
 
 ///////////////////////////////////////////////////////////////////////////////
 
-const char *Application::name() const
+const char *Application::name() const noexcept
 {
     return "A name";
 }
 
 ///////////////////////////////////////////////////////////////////////////////
 
-uint32_t Application::version() const
+uint32_t Application::version() const noexcept
 {
     return 0;
 }
 
 ///////////////////////////////////////////////////////////////////////////////
 
-VulkanInstance* KeplerEngine::Application::vulkanInstance() const
+VulkanInstance* Application::vulkanInstance() const noexcept
 {
     return m_vulkanInstance;
 }
 
 ///////////////////////////////////////////////////////////////////////////////
 
-Application *Application::instance()
+Application *Application::instance() noexcept
 {
     return s_instance;
 }

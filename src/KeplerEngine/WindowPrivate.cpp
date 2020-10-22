@@ -34,15 +34,19 @@ WindowPrivate::WindowPrivate(Window *window)
 
 
 WindowPrivate::~WindowPrivate()
-{
+{ 
 }
 
 ///////////////////////////////////////////////////////////////////////////////
 
-void WindowPrivate::destroy()
-{
-    releaseSwapChain();
-    vulkanDevice->reset();
+void WindowPrivate::destroy() noexcept
+{ 
+    if (vulkanDevice)
+    {
+        releaseSwapChain();
+        vulkanDevice->reset();
+        delete vulkanDevice;
+    }
 
     if (surface)
     {
@@ -102,7 +106,7 @@ void WindowPrivate::init()
     }
 
     if (!vulkanDevice)
-        vulkanDevice = new VulkanDevice(vulkanInstance);
+        vulkanDevice = new VulkanDevice(vulkanInstance); //todo(jbltx) Use custom allocator
 
     vulkanDevice->setExtensions({
         VK_KHR_SWAPCHAIN_EXTENSION_NAME,
@@ -127,10 +131,10 @@ void WindowPrivate::init()
 
 ///////////////////////////////////////////////////////////////////////////////
 
-void WindowPrivate::processEvent(SDL_Event* event)
+void WindowPrivate::processEvent(const SDL_Event* event)
 {
     assert(event->type == SDL_WINDOWEVENT);
-    switch (event->window.event)
+    switch (event->window.event) 
     {
     case SDL_WINDOWEVENT_EXPOSED:
     case SDL_WINDOWEVENT_SHOWN:
@@ -143,16 +147,19 @@ void WindowPrivate::processEvent(SDL_Event* event)
     case SDL_WINDOWEVENT_MINIMIZED:
     case SDL_WINDOWEVENT_HIDDEN: {
         visible = false;
-        releaseSwapChain();
-        LogInfoFormat(LOG_CAT_VIDEO, "Reset Vulkan resources for window %d", wId);
-        vulkanDevice->reset();
+        if (vulkanDevice)
+        {
+            releaseSwapChain();
+            LogInfoFormat(LOG_CAT_VIDEO, "Reset Vulkan resources for window %d", wId);
+            vulkanDevice->reset();
+        }
         status = StatusUninitialized;
         break;
     }
     case SDL_WINDOWEVENT_CLOSE: {
-        SDL_Event event;
-        event.type = SDL_QUIT;
-        SDL_PushEvent(&event);
+        SDL_Event e;
+        e.type = SDL_QUIT;
+        SDL_PushEvent(&e);
         break;
     }
     default:
@@ -163,7 +170,7 @@ void WindowPrivate::processEvent(SDL_Event* event)
 ///////////////////////////////////////////////////////////////////////////////
 
 
-void WindowPrivate::recreateSwapChain()
+void WindowPrivate::recreateSwapChain() noexcept
 {
     // VkSwapchainKHR oldSwapChain = swapChain;
     // create newSwapChain
@@ -177,7 +184,7 @@ void WindowPrivate::recreateSwapChain()
 ///////////////////////////////////////////////////////////////////////////////
 
 
-void WindowPrivate::releaseSwapChain()
+void WindowPrivate::releaseSwapChain() noexcept
 {
     //if (!dev || !swapChain)
     //    return;
@@ -191,8 +198,8 @@ void WindowPrivate::releaseSwapChain()
 
 ///////////////////////////////////////////////////////////////////////////////
 
-void WindowPrivate::setVisible(bool visible)
-{
+void WindowPrivate::setVisible(bool visible) noexcept
+{ 
     if (this->visible != visible)
     {
         this->visible = visible;
