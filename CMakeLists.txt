@@ -25,6 +25,15 @@ if (ANDROID)
     set(THIRDPARTY_INSTALL_DIR "${THIRDPARTY_INSTALL_DIR}/${ANDROID_ABI}")
 endif()
 
+if(APPLE)
+    set(CMAKE_XCODE_GENERATE_SCHEME 1)
+	if(DEFINED ENV{VULKAN_SDK})
+		set(CMAKE_XCODE_SCHEME_ENVIRONMENT
+			"VK_LAYER_PATH=$VULKAN_SDK/share/vulkan/explicit_layer.d"
+			"VK_ICD_FILENAMES=$VULKAN_SDK/share/vulkan/icd.d/MoltenVK_icd.json")
+	endif()
+endif()
+
 # -----------------------------------------------------------------------------
 # Project Description (Engine)
 # -----------------------------------------------------------------------------

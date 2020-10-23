@@ -107,6 +107,7 @@ foreach(SAMPLE_DIR ${SAMPLE_DIRS})
                 MACOSX_BUNDLE_LONG_VERSION_STRING "${PRODUCT_NAME} v${PRODUCT_VERSION}"
                 MACOSX_BUNDLE_SHORT_VERSION_STRING "v${PRODUCT_VERSION}"
                 INSTALL_RPATH_USE_LINK_PATH TRUE
+                XCODE_SCHEME_ENVIRONMENT "${CMAKE_XCODE_SCHEME_ENVIRONMENT}"
             )
         elseif(WIN32)
             set(win32_runtime_directories $<TARGET_FILE_DIR:Engine> "${THIRDPARTY_INSTALL_DIR}/bin")

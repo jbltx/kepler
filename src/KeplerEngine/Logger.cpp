@@ -12,9 +12,9 @@ using namespace KeplerEngine;
 
 ///////////////////////////////////////////////////////////////////////////////
 
-static void logOutputFunction(void* userdata, int category, SDL_LogPriority priority, const char* message) noexcept
+[[maybe_unused]] static void logOutputFunction(void* userdata, int category, SDL_LogPriority priority, const char* message) noexcept
 {
-#if WIN32
+#if WIN32 
     OutputDebugString(message);
 #endif
 }

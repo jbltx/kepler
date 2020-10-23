@@ -7,8 +7,8 @@
 using namespace KeplerEngine;
 
 Extent2D::Extent2D(float width, float height) noexcept
-    : width(width)
-    , height(height)
+    : height(height)
+    , width(width)
 { 
 
 }

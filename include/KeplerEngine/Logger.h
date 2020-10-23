@@ -1,7 +1,7 @@
 #pragma once
 
 #include <KeplerEngine/KeplerEngine_export.h>
-#include <vadefs.h>
+#include <stdarg.h>
 
 namespace KeplerEngine
 {
