@@ -20,7 +20,11 @@ namespace KeplerEngine
         VulkanRenderer& operator=(VulkanRenderer && s) = default;
         ~VulkanRenderer();
 
-        void release() noexcept;
+        void initResources() noexcept;
+        void initSwapChainResources() noexcept;
+        void preInitResources() noexcept;
+        void releaseResources() noexcept;
+        void releaseSwapChainResources() noexcept;
 
     private:
         Window *m_window;

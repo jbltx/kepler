@@ -19,7 +19,7 @@ namespace KeplerEngine
 		bool areExtensionsAvailable();
 		bool create();
 		VkDevice device() const noexcept;
-		VolkDeviceTable funcs() const noexcept;
+		VolkDeviceTable* funcs() const noexcept;
 		bool hasValidVulkanFunctions() const noexcept;
 		void reset() noexcept;
 		void setExtensions(const std::vector<const char*> &extensions);
@@ -40,7 +40,7 @@ namespace KeplerEngine
 		uint32_t m_presQueueFamilyIdx;
 		VkSurfaceKHR m_referenceSurface;
 		std::vector<VkExtensionProperties> m_supportedExtensions;
-		VolkDeviceTable m_table;
+		VolkDeviceTable* m_table;
 		VulkanInstance* m_vulkanInstance;
 	};
 }

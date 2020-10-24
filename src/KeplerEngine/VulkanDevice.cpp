@@ -19,7 +19,7 @@ VulkanDevice::VulkanDevice(VulkanInstance* instance)
 	, m_presQueueFamilyIdx(-1)
 	, m_referenceSurface(VK_NULL_HANDLE)
 	, m_supportedExtensions({})
-	, m_table({})
+	, m_table(nullptr)
 	, m_vulkanInstance(instance)
 {
 	
@@ -64,6 +64,8 @@ bool VulkanDevice::areExtensionsAvailable()
 
 bool VulkanDevice::create()
 {
+	reset();
+
 	supportedPhysicalDevices();
 
 	if (m_physicalDevices.empty())
@@ -200,10 +202,11 @@ bool VulkanDevice::create()
 		return false;
 	}
 
-	volkLoadDeviceTable(&m_table, m_device);
+	m_table = new VolkDeviceTable(); //todo(jbltx) Use custom allocator
+	volkLoadDeviceTable(m_table, m_device);
 
-	m_table.vkGetDeviceQueue(m_device, m_gfxQueueFamilyIdx, 0, &m_gfxQueue);
-	m_table.vkGetDeviceQueue(m_device, m_presQueueFamilyIdx, 0, &m_presQueue);
+	m_table->vkGetDeviceQueue(m_device, m_gfxQueueFamilyIdx, 0, &m_gfxQueue);
+	m_table->vkGetDeviceQueue(m_device, m_presQueueFamilyIdx, 0, &m_presQueue);
 
 	return true;
 }
@@ -217,7 +220,7 @@ VkDevice VulkanDevice::device() const noexcept
 
 ///////////////////////////////////////////////////////////////////////////////
 
-VolkDeviceTable VulkanDevice::funcs() const noexcept
+VolkDeviceTable* VulkanDevice::funcs() const noexcept
 {
 	return m_table; 
 }
@@ -226,7 +229,7 @@ VolkDeviceTable VulkanDevice::funcs() const noexcept
 
 bool VulkanDevice::hasValidVulkanFunctions() const noexcept
 {
-	return !(m_table.vkCreateBuffer == nullptr);
+	return (m_table != nullptr);
 }
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -237,11 +240,11 @@ void VulkanDevice::reset() noexcept
 	if (hasValidVulkanFunctions())
 	{
 		if (m_device)
-			m_table.vkDestroyDevice(m_device, nullptr);
+			m_table->vkDestroyDevice(m_device, nullptr);
 		m_device = VK_NULL_HANDLE;
+		delete m_table;
+		m_table = nullptr;
 	}
-
-	m_table = VolkDeviceTable();
 }
 
 void VulkanDevice::setExtensions(const std::vector<const char*>& extensions)

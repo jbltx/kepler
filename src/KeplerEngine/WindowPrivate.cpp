@@ -1,5 +1,6 @@
 #include "WindowPrivate.h"
 
+#include <KeplerEngine/VulkanRenderer.h>
 #include <KeplerEngine/VulkanDevice.h>
 #include <KeplerEngine/Application.h>
 #include <KeplerEngine/Logger.h>
@@ -105,6 +106,9 @@ void WindowPrivate::init()
         }
     }
 
+    if (!renderer)
+        renderer = q->createRenderer();
+
     if (!vulkanDevice)
         vulkanDevice = new VulkanDevice(vulkanInstance); //todo(jbltx) Use custom allocator
 
@@ -116,6 +120,10 @@ void WindowPrivate::init()
     vulkanDevice->setReferenceSurface(surface);
     vulkanDevice->supportedPhysicalDevices();
     vulkanDevice->setPhysicalDeviceIndex(0); //todo(jbltx) Check first if this is valid
+    
+    if (renderer)
+        renderer->preInitResources();
+    
     if (!vulkanDevice->create())
     {
         LogError(LOG_CAT_VIDEO, "Unable to create VulkanDevice object");
@@ -123,8 +131,8 @@ void WindowPrivate::init()
         return;
     }
 
-    if (!renderer)
-        renderer = q->createRenderer();
+    if (renderer)
+        renderer->initResources();
 
     status = StatusDeviceReady;
 }
@@ -178,6 +186,10 @@ void WindowPrivate::recreateSwapChain() noexcept
     //    releaseSwapChain();
     // swapChain = newSwapChain;
 
+
+    if (renderer)
+        renderer->initSwapChainResources();
+
     status = StatusReady;
 }
 
@@ -186,11 +198,17 @@ void WindowPrivate::recreateSwapChain() noexcept
 
 void WindowPrivate::releaseSwapChain() noexcept
 {
-    //if (!dev || !swapChain)
-    //    return;
-    //vkDeviceWaitIdle(dev);
+    if (!vulkanDevice || !vulkanDevice->device() /*|| !swapChain*/)
+        return;
+    
+    vulkanDevice->funcs()->vkDeviceWaitIdle(dev);
 
     // delete everything backwards
+
+    if (renderer) {
+        renderer->releaseSwapChainResources();
+        vulkanDevice->funcs()->vkDeviceWaitIdle(dev);
+    }
 
     if (status == StatusReady)
         status = StatusDeviceReady;
