@@ -2,7 +2,11 @@
 
 #include <KeplerEngine/IGameManager.h>
 
-class GameManager : public IGameManager
+class GameManager : public KeplerEngine::IGameManager
 {
-	void test();
+public:
+	// Inherited from IGameManager
+	virtual void onDestroy();
+	virtual void onStart();
+	virtual void onUpdate();
 };

@@ -12,6 +12,8 @@
 #include "Vector2.h"
 #include <cstdint>
 
+#include <SDL2/SDL_events.h> //todo(jbltx) get rid of this include in public headers
+
 namespace KeplerEngine
 {
     class VulkanInstance;
@@ -28,7 +30,11 @@ namespace KeplerEngine
         Window& operator=(Window && s) = default;
         ~Window();
 
+        static const int MAX_CONCURRENT_FRAME_COUNT = 3;
+
+        std::vector<VkPhysicalDeviceProperties> availablePhysicalDevices();
         Extent2D drawableSize() const noexcept;
+        void handleEvent(SDL_Event* event) noexcept;
         void hide() noexcept;
         bool isFullScreen() const noexcept;
         bool isVisible() const noexcept;
@@ -39,19 +45,19 @@ namespace KeplerEngine
         void setTitle(const char* title) noexcept;
         void setVisible(bool visible) noexcept;
         void show() noexcept;
+        std::vector<VkExtensionProperties> supportedDeviceExtensions();
         Extent2D size() const noexcept;
         const char* title() const noexcept;
-        VulkanInstance *vulkanInstance() const noexcept;
+        VulkanInstance *inst() const noexcept;
         uint32_t wId() const noexcept;
 
     protected:
-        VulkanRenderer* createRenderer();
+        virtual VulkanRenderer* createRenderer();
 
     private:
         WindowPrivate* d;
         
-        friend class Application;
-        friend VulkanRenderer;
+        friend VulkanInstance;
         friend WindowPrivate;
     };
 }

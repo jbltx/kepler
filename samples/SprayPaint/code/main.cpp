@@ -1,11 +1,16 @@
 #include <KeplerEngine/Application.h>
 #include <SDL2/SDL_main.h>
 
+#include "GameManager.h"
+
 using namespace KeplerEngine;
 
 int main(int argc, char *argv[])
 {
     Application app(argc, argv);
+
+    GameManager game;
+    app.setGameManager(&game);
 
     return app.exec();
 }

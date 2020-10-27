@@ -1,13 +1,13 @@
 #include "WindowPrivate.h"
 
 #include <KeplerEngine/VulkanRenderer.h>
-#include <KeplerEngine/VulkanDevice.h>
 #include <KeplerEngine/Application.h>
 #include <KeplerEngine/Logger.h>
 #include <SDL2/SDL.h>
 #include <SDL2/SDL_vulkan.h>
 
 #include <cassert>
+#include <string>
 
 using namespace KeplerEngine;
 
@@ -28,7 +28,7 @@ WindowPrivate::WindowPrivate(Window *window)
 
     wId = SDL_GetWindowID(sdlWindow);
 
-    Application::windowList.push_back(q);
+    Application::s_windows.push_back(q);
 }
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -42,20 +42,8 @@ WindowPrivate::~WindowPrivate()
 
 void WindowPrivate::destroy() noexcept
 { 
-    if (vulkanDevice)
-    {
-        releaseSwapChain();
-        vulkanDevice->reset();
-        delete vulkanDevice;
-    }
-
-    if (surface)
-    {
-        vkDestroySurfaceKHR(vulkanInstance->vkInstance(), surface, nullptr);
-        surface = VK_NULL_HANDLE;
-    }
-
-    status = StatusUninitialized;
+    releaseSwapChain();
+    reset();
 
     SDL_DestroyWindow(sdlWindow);
 }
@@ -86,9 +74,9 @@ void WindowPrivate::init()
 
     LogInfo(LOG_CAT_VIDEO, "Window initialization");
 
-    vulkanInstance = kApp()->vulkanInstance();
+    inst = kApp()->inst();
 
-    if (!vulkanInstance)
+    if (!inst)
     {
         LogWarn(LOG_CAT_VIDEO, "Attempted to initialize Window without a VulkanInstance");
         status = StatusFailRetry;
@@ -109,27 +97,146 @@ void WindowPrivate::init()
     if (!renderer)
         renderer = q->createRenderer();
 
-    if (!vulkanDevice)
-        vulkanDevice = new VulkanDevice(vulkanInstance); //todo(jbltx) Use custom allocator
+    q->availablePhysicalDevices();
 
-    vulkanDevice->setExtensions({
-        VK_KHR_SWAPCHAIN_EXTENSION_NAME,
-        //VK_KHR_MULTIVIEW_EXTENSION_NAME,
-        VK_KHR_MAINTENANCE1_EXTENSION_NAME,
-    });
-    vulkanDevice->setReferenceSurface(surface);
-    vulkanDevice->supportedPhysicalDevices();
-    vulkanDevice->setPhysicalDeviceIndex(0); //todo(jbltx) Check first if this is valid
-    
-    if (renderer)
-        renderer->preInitResources();
-    
-    if (!vulkanDevice->create())
+    if (physDevs.empty())
     {
-        LogError(LOG_CAT_VIDEO, "Unable to create VulkanDevice object");
+        LogWarn(LOG_CAT_VIDEO, "[Window] No physical devices found");
         status = StatusFail;
         return;
     }
+
+    if (physDevIndex < 0 || physDevIndex >= physDevs.size()) {
+        LogWarn(LOG_CAT_VIDEO, "[Window] Invalid physical device index; defaulting to 0");
+        physDevIndex = 0;
+    }
+
+    LogDebugFormat(LOG_CAT_VIDEO, "Using physical device [%d]", physDevIndex);
+
+    if (renderer)
+        renderer->preInitResources();
+
+    VkPhysicalDevice physDev = physDevs.at(physDevIndex);
+    uint32_t queueCount = 0;
+    vkGetPhysicalDeviceQueueFamilyProperties(physDev, &queueCount, nullptr);
+    std::vector<VkQueueFamilyProperties> queueFamilyProps(queueCount);
+    vkGetPhysicalDeviceQueueFamilyProperties(physDev, &queueCount, queueFamilyProps.data());
+    gfxQueueFamilyIdx = uint32_t(-1);
+    presQueueFamilyIdx = uint32_t(-1);
+
+    for (int i = 0; i < queueFamilyProps.size(); ++i) {
+        const bool supportsPresent = inst->supportsPresent(physDev, i, q);
+        LogDebugFormat(LOG_CAT_VIDEO, "queue family %d: flags=0x%x count=%d supportsPresent=%d", i,
+            queueFamilyProps[i].queueFlags, queueFamilyProps[i].queueCount, supportsPresent);
+        if (gfxQueueFamilyIdx == uint32_t(-1)
+            && (queueFamilyProps[i].queueFlags & VK_QUEUE_GRAPHICS_BIT)
+            && supportsPresent)
+        {
+            gfxQueueFamilyIdx = i;
+            break;
+        }
+    }
+    if (gfxQueueFamilyIdx != uint32_t(-1)) {
+        presQueueFamilyIdx = gfxQueueFamilyIdx;
+    }
+    else {
+        LogDebug(LOG_CAT_VIDEO, "No queue with graphics+present; trying separate queues");
+        for (int i = 0; i < queueFamilyProps.size(); ++i) {
+            if (gfxQueueFamilyIdx == uint32_t(-1) && (queueFamilyProps[i].queueFlags & VK_QUEUE_GRAPHICS_BIT))
+                gfxQueueFamilyIdx = i;
+            if (presQueueFamilyIdx == uint32_t(-1) && inst->supportsPresent(physDev, i, q))
+                presQueueFamilyIdx = i;
+            if (gfxQueueFamilyIdx != uint32_t(-1) && presQueueFamilyIdx != uint32_t(-1))
+                break;
+        }
+    }
+    if (gfxQueueFamilyIdx == uint32_t(-1)) {
+        LogWarn(LOG_CAT_VIDEO, "[Window] No graphics queue family found");
+        status = StatusFail;
+        return;
+    }
+    if (presQueueFamilyIdx == uint32_t(-1)) {
+        LogWarn(LOG_CAT_VIDEO, "[Window] No present queue family found");
+        status = StatusFail;
+        return;
+    }
+
+    LogDebugFormat(LOG_CAT_VIDEO, "Using queue families: graphics = %u present = %u", gfxQueueFamilyIdx, presQueueFamilyIdx);
+    VkDeviceQueueCreateInfo queueInfo[2];
+    const float prio[] = { 0 };
+    memset(queueInfo, 0, sizeof(queueInfo));
+    queueInfo[0].sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO;
+    queueInfo[0].queueFamilyIndex = gfxQueueFamilyIdx;
+    queueInfo[0].queueCount = 1;
+    queueInfo[0].pQueuePriorities = prio;
+    if (gfxQueueFamilyIdx != presQueueFamilyIdx) 
+    {
+        queueInfo[1].sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO;
+        queueInfo[1].queueFamilyIndex = presQueueFamilyIdx;
+        queueInfo[1].queueCount = 1;
+        queueInfo[1].pQueuePriorities = prio;
+    }
+
+    // Filter out unsupported extensions in order to keep symmetry
+    // with how VulkanInstance behaves. Add the swapchain extension.
+    std::vector<const char*> devExts;
+    std::vector<VkExtensionProperties> supportedExtensions = q->supportedDeviceExtensions();
+    std::vector<std::string> reqExts = { //todo(jbltx) Make it public
+        VK_KHR_MAINTENANCE1_EXTENSION_NAME 
+    };
+    reqExts.push_back(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
+    for (const std::string & ext : reqExts) 
+    {
+        bool found = false;
+        for (const auto & supportedExtension : supportedExtensions)
+        {
+            if (ext == supportedExtension.extensionName)
+            {
+                found = true;
+                break;
+            }
+        }
+        if (found)
+        {
+            devExts.push_back(ext.c_str());
+        }
+    }
+    Logger::debug(LOG_CAT_VIDEO, "Enabling device extensions:\n");
+    for (const char* devExt : devExts)
+    {
+        Logger::debug(LOG_CAT_VIDEO, "- %s\n", devExt);
+    }
+    VkDeviceCreateInfo devInfo;
+    memset(&devInfo, 0, sizeof(devInfo));
+    devInfo.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
+    devInfo.queueCreateInfoCount = gfxQueueFamilyIdx == presQueueFamilyIdx ? 1 : 2;
+    devInfo.pQueueCreateInfos = queueInfo;
+    devInfo.enabledExtensionCount = devExts.size();
+    devInfo.ppEnabledExtensionNames = devExts.data();
+
+    VkResult err = vkCreateDevice(physDev, &devInfo, nullptr, &dev);
+    if (err == VK_ERROR_DEVICE_LOST) {
+        //todo(jbltx) Handle this error
+        return;
+    }
+    if (err != VK_SUCCESS) {
+        LogWarnFormat(LOG_CAT_VIDEO, "[Window] Failed to create device: %d", err);
+        status = StatusFail;
+        return;
+    }
+
+    devFuncs = inst->deviceFunctions(dev);
+    assert(devFuncs);
+
+    devFuncs->vkGetDeviceQueue(dev, gfxQueueFamilyIdx, 0, &gfxQueue);
+    if (gfxQueueFamilyIdx == presQueueFamilyIdx)
+        presQueue = gfxQueue;
+    else
+        devFuncs->vkGetDeviceQueue(dev, presQueueFamilyIdx, 0, &presQueue);
+
+
+
+    //
 
     if (renderer)
         renderer->initResources();
@@ -141,37 +248,38 @@ void WindowPrivate::init()
 
 void WindowPrivate::processEvent(const SDL_Event* event)
 {
-    assert(event->type == SDL_WINDOWEVENT);
-    switch (event->window.event) 
+    if (event->type == SDL_WINDOWEVENT && event->window.windowID == wId)
     {
-    case SDL_WINDOWEVENT_EXPOSED:
-    case SDL_WINDOWEVENT_SHOWN:
-    case SDL_WINDOWEVENT_MAXIMIZED:
-    case SDL_WINDOWEVENT_RESTORED: {
-        visible = true;
-        ensureStarted();
-        break;
-    }
-    case SDL_WINDOWEVENT_MINIMIZED:
-    case SDL_WINDOWEVENT_HIDDEN: {
-        visible = false;
-        if (vulkanDevice)
+        switch (event->window.event)
         {
-            releaseSwapChain();
-            LogInfoFormat(LOG_CAT_VIDEO, "Reset Vulkan resources for window %d", wId);
-            vulkanDevice->reset();
+        case SDL_WINDOWEVENT_EXPOSED:
+        case SDL_WINDOWEVENT_SHOWN:
+        case SDL_WINDOWEVENT_MAXIMIZED:
+        case SDL_WINDOWEVENT_RESTORED: {
+            visible = true;
+            ensureStarted();
+            break;
         }
-        status = StatusUninitialized;
-        break;
-    }
-    case SDL_WINDOWEVENT_CLOSE: {
-        SDL_Event e;
-        e.type = SDL_QUIT;
-        SDL_PushEvent(&e);
-        break;
-    }
-    default:
-        break;
+        case SDL_WINDOWEVENT_MINIMIZED:
+        case SDL_WINDOWEVENT_HIDDEN: {
+            visible = false;
+            releaseSwapChain();
+#ifndef NDEBUG
+            reset();
+#endif // !NDEBUG
+            break;
+        }
+        case SDL_WINDOWEVENT_CLOSE: {
+            //todo(jbltx) check if all others windows are closed first before
+            // pushing QUIT event
+            SDL_Event e;
+            e.type = SDL_QUIT;
+            SDL_PushEvent(&e);
+            break;
+        }
+        default:
+            break;
+        }
     }
 }
 
@@ -180,12 +288,14 @@ void WindowPrivate::processEvent(const SDL_Event* event)
 
 void WindowPrivate::recreateSwapChain() noexcept
 {
-    // VkSwapchainKHR oldSwapChain = swapChain;
-    // create newSwapChain
-    // if (oldSwapChain)
-    //    releaseSwapChain();
-    // swapChain = newSwapChain;
+    VkSwapchainKHR oldSwapChain = swapChain;
+    VkSwapchainKHR newSwapChain = VK_NULL_HANDLE;
 
+    //todo(jbltx) create newSwapChain here
+
+    if (oldSwapChain)
+        releaseSwapChain();
+    swapChain = newSwapChain;
 
     if (renderer)
         renderer->initSwapChainResources();
@@ -198,20 +308,52 @@ void WindowPrivate::recreateSwapChain() noexcept
 
 void WindowPrivate::releaseSwapChain() noexcept
 {
-    if (!vulkanDevice || !vulkanDevice->device() /*|| !swapChain*/)
+    if (!dev /*|| !swapChain*/)
         return;
     
-    vulkanDevice->funcs()->vkDeviceWaitIdle(dev);
+    devFuncs->vkDeviceWaitIdle(dev);
 
-    // delete everything backwards
+    // delete everything backwards here
 
     if (renderer) {
         renderer->releaseSwapChainResources();
-        vulkanDevice->funcs()->vkDeviceWaitIdle(dev);
+        devFuncs->vkDeviceWaitIdle(dev);
     }
 
     if (status == StatusReady)
         status = StatusDeviceReady;
+}
+
+///////////////////////////////////////////////////////////////////////////////
+
+void WindowPrivate::reset() noexcept
+{
+    if (!dev) // do not rely on 'status', a half done init must be cleaned properly too
+        return;
+
+    LogDebug(LOG_CAT_VIDEO, "[Window] reset");
+    devFuncs->vkDeviceWaitIdle(dev);
+    if (renderer) {
+        renderer->releaseResources();
+        devFuncs->vkDeviceWaitIdle(dev);
+    }
+
+    // todo(jbltx) destroy command pool, render pass etc here
+
+    if (dev) {
+        devFuncs->vkDestroyDevice(dev, nullptr);
+        delete devFuncs;
+        devFuncs = nullptr;
+        dev = VK_NULL_HANDLE;
+    }
+
+    if (surface)
+    {
+        vkDestroySurfaceKHR(inst->vkInstance(), surface, nullptr);
+        surface = VK_NULL_HANDLE;
+    }
+    
+    status = StatusUninitialized;
 }
 
 ///////////////////////////////////////////////////////////////////////////////

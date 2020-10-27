@@ -8,6 +8,7 @@
 #include <KeplerEngine/Window.h>
 #include <KeplerEngine/Logger.h>
 #include <KeplerEngine/Application.h>
+#include "WindowPrivate.h"
 
 using namespace KeplerEngine;
 
@@ -145,6 +146,15 @@ void VulkanInstance::destroy() noexcept
 
 ///////////////////////////////////////////////////////////////////////////////
 
+VolkDeviceTable* VulkanInstance::deviceFunctions(VkDevice device) const
+{
+    VolkDeviceTable* table = new VolkDeviceTable(); //todo(jbltx) custom allocator
+    volkLoadDeviceTable(table, device);
+    return table;
+}
+
+///////////////////////////////////////////////////////////////////////////////
+
 std::vector<const char *> VulkanInstance::extensions() const
 {
     return m_extensions;
@@ -215,6 +225,17 @@ std::vector<VkLayerProperties> VulkanInstance::supportedLayers()
 
 ///////////////////////////////////////////////////////////////////////////////
 
+bool VulkanInstance::supportsPresent(VkPhysicalDevice physDev, 
+    uint32_t queueFamilyIndex, Window* window) const
+{
+    VkBool32 supported = VK_FALSE;
+    vkGetPhysicalDeviceSurfaceSupportKHR(
+        physDev, queueFamilyIndex, window->d->surface, &supported);
+    return supported == VK_TRUE;
+}
+
+///////////////////////////////////////////////////////////////////////////////
+
 VkSurfaceKHR VulkanInstance::surfaceForWindow(const Window *window) noexcept
 {
     VkSurfaceKHR surface = VK_NULL_HANDLE;
@@ -226,7 +247,7 @@ VkSurfaceKHR VulkanInstance::surfaceForWindow(const Window *window) noexcept
         {
             const SDL_bool result = SDL_Vulkan_CreateSurface(
                 sdlWindow,
-                window->vulkanInstance()->vkInstance(), &surface);
+                window->inst()->vkInstance(), &surface);
 
             if (result != SDL_TRUE)
                 surface = VK_NULL_HANDLE;

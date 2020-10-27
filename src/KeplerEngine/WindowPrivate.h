@@ -9,11 +9,12 @@
 #include <KeplerEngine/VulkanInstance.h>
 #include <SDL2/SDL.h>
 
+#include <map>
+
 struct SDL_Window;
 
 namespace KeplerEngine
 {
-	class VulkanDevice;
 	class VulkanInstance;
 
 	class WindowPrivate
@@ -32,7 +33,9 @@ namespace KeplerEngine
 		void processEvent(const SDL_Event* event);
 		void recreateSwapChain() noexcept;
 		void releaseSwapChain() noexcept;
+		void reset() noexcept;
 		void setVisible(bool visible) noexcept;
+		
 
 		Window* q = nullptr;
 
@@ -43,12 +46,21 @@ namespace KeplerEngine
 
 		VkCommandPool cmdPool = VK_NULL_HANDLE;
 		VkDevice dev = VK_NULL_HANDLE;
+		VolkDeviceTable* devFuncs = nullptr;
+		VkQueue gfxQueue = VK_NULL_HANDLE;
+		uint32_t gfxQueueFamilyIdx = -1;
 		VkRenderPass mainRenderPass = VK_NULL_HANDLE;
+		int physDevIndex = 0;
+		std::vector<VkPhysicalDevice> physDevs;
+		std::vector<VkPhysicalDeviceProperties> physDevProps;
 		VkCommandPool presCmdPool = VK_NULL_HANDLE;
+		VkQueue presQueue = VK_NULL_HANDLE;
+		uint32_t presQueueFamilyIdx = -1;
 		VulkanRenderer* renderer = nullptr;
+		std::map<VkPhysicalDevice, std::vector<VkExtensionProperties> > supportedDevExtensions;
 		VkSurfaceKHR surface = VK_NULL_HANDLE;
-		VulkanDevice* vulkanDevice = nullptr;
-		VulkanInstance* vulkanInstance = nullptr;
+		VkSwapchainKHR swapChain = VK_NULL_HANDLE;
+		VulkanInstance* inst = nullptr;
 
 		enum Status {
 			StatusUninitialized,

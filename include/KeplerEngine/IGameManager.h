@@ -2,13 +2,22 @@
 
 #include <KeplerEngine/KeplerEngine_export.h>
 
-class KEPLER_ENGINE_EXPORT IGameManager
-{
-	IGameManager() noexcept;
-};
-
 namespace KeplerEngine
 {
+	class KEPLER_ENGINE_EXPORT IGameManager
+	{
+	public:
+		IGameManager() noexcept;
+		virtual ~IGameManager();
+
+		virtual void onDestroy() = 0;
+		virtual void onStart() = 0;
+		virtual void onUpdate() = 0;
+
+	private:
+	};
+
+
 	unsigned int KEPLER_ENGINE_EXPORT Factorial(unsigned int number);
 }
 

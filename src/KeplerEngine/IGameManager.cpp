@@ -1,9 +1,24 @@
 #include <KeplerEngine/IGameManager.h>
 
+#include <cassert>
+
+using namespace KeplerEngine;
+
+///////////////////////////////////////////////////////////////////////////////
+
 IGameManager::IGameManager() noexcept
 { 
 }
 
-unsigned int KeplerEngine::Factorial(unsigned int number) {
-	return number <= 1 ? number : KeplerEngine::Factorial(number - 1) * number;
+///////////////////////////////////////////////////////////////////////////////
+
+IGameManager::~IGameManager()
+{
+}
+
+///////////////////////////////////////////////////////////////////////////////
+
+unsigned int KeplerEngine::Factorial(unsigned int number) 
+{
+	return number <= 1 ? number : Factorial(number - 1) * number;
 }

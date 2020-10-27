@@ -35,6 +35,7 @@ namespace KeplerEngine
         VersionNumber apiVersion() const noexcept;
         bool create();
         void destroy() noexcept;
+        VolkDeviceTable* deviceFunctions(VkDevice device) const;
         std::vector<const char*> extensions() const;
         bool isValid() const noexcept;
         std::vector<const char*> layers() const;
@@ -45,6 +46,8 @@ namespace KeplerEngine
 
         std::vector<VkExtensionProperties> supportedExtensions();
         std::vector<VkLayerProperties> supportedLayers();
+        bool supportsPresent(VkPhysicalDevice physDev, 
+            uint32_t queueFamilyIndex, Window* window) const;
 
         static VkSurfaceKHR surfaceForWindow(const Window* window) noexcept;
 

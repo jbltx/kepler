@@ -2,7 +2,6 @@
 
 #include <KeplerEngine/Logger.h>
 #include <KeplerEngine/VulkanInstance.h>
-#include <KeplerEngine/VulkanDevice.h>
 #include "WindowPrivate.h"
 
 #include <SDL2/SDL.h>
@@ -14,13 +13,13 @@
 using namespace KeplerEngine;
 
 Application *Application::s_instance = nullptr;
-std::vector<Window*> Application::windowList = {};
+std::vector<Window*> Application::s_windows = {};
 
 ///////////////////////////////////////////////////////////////////////////////
 
 static Window* getWindowPerID(uint32_t id) noexcept
 {
-    for (Window* w : Application::windowList)
+    for (Window* w : Application::s_windows)
     {
         if (w && w->wId() == id)
             return w;
@@ -32,6 +31,7 @@ static Window* getWindowPerID(uint32_t id) noexcept
 
 Application::Application(int argc, char **argv)
     : m_isRunning(true)
+    , m_pGameManager(nullptr)
     , m_vulkanInstance(new VulkanInstance)
 {
     // Setup Logging System
@@ -56,7 +56,7 @@ int Application::exec()
 {
     if (!startup())
     {
-        LogError(LOG_CAT_ENGINE, "Unable to initialize the engine, application will shut down...");
+        LogError(LOG_CAT_ENGINE, "[Application] Unable to initialize the engine, application will shut down...");
         shutdown();
         return EXIT_FAILURE;
     }
@@ -66,7 +66,7 @@ int Application::exec()
     {
         if (!executeLoopStep())
         {
-            LogError(LOG_CAT_ENGINE, "An error has occurred in main loop, application will shut down...");
+            LogError(LOG_CAT_ENGINE, "[Application] An error has occurred in main loop, application will shut down...");
             shutdown();
             return EXIT_FAILURE;
         }
@@ -108,7 +108,7 @@ bool Application::executeLoopStep()
 
 void Application::initializeConfig() noexcept
 {
-    // Init Engine related settings
+    //todo(jbltx) Init Engine related settings
 }
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -122,7 +122,7 @@ bool Application::issueRenderingCommands() noexcept
 
 void Application::parseArgs(int argc, char **argv) noexcept
 {
-
+    //todo (jbltx) parseArgs
 }
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -136,17 +136,24 @@ void Application::quit() noexcept
 
 ///////////////////////////////////////////////////////////////////////////////
 
+void Application::setGameManager(IGameManager* pGameManager)
+{
+    m_pGameManager = pGameManager;
+}
+
+///////////////////////////////////////////////////////////////////////////////
+
 void Application::shutdown()
 {
-    for (int i = windowList.size() - 1; i >= 0; i--)
+    for (int i = s_windows.size() - 1; i >= 0; i--)
     {
-        Window* window = windowList.at(i);
+        Window* window = s_windows.at(i);
         if (window)
         {
             delete window;
         }
     }
-    windowList.clear();
+    s_windows.clear();
     if (m_vulkanInstance)
         m_vulkanInstance->destroy();
     delete m_vulkanInstance;
@@ -160,7 +167,7 @@ bool Application::startup()
     // Initialize drivers
     if (SDL_Init(SDL_INIT_VIDEO) != 0)
     {
-        LogError(LOG_CAT_ENGINE, "Unable to initialize the video driver");
+        LogError(LOG_CAT_ENGINE, "[Application] Unable to initialize the video driver");
         return false;
     }
 
@@ -192,17 +199,25 @@ bool Application::startup()
         VK_EXT_DEBUG_REPORT_EXTENSION_NAME
     };
     uint32_t extCount = 0;
-    SDL_Vulkan_GetInstanceExtensions(window->d->sdlWindow, &extCount, nullptr);
-    std::vector<const char*> sdlExtensions(extCount);
-    SDL_Vulkan_GetInstanceExtensions(window->d->sdlWindow, &extCount, sdlExtensions.data());
-    for (const char* ext : sdlExtensions)
-        extensions.push_back(ext);
+    SDL_Window* sdlWindow = SDL_GetWindowFromID(window->wId());
+    if (sdlWindow)
+    {
+        SDL_Vulkan_GetInstanceExtensions(sdlWindow, &extCount, nullptr);
+        std::vector<const char*> sdlExtensions(extCount);
+        SDL_Vulkan_GetInstanceExtensions(sdlWindow, &extCount, sdlExtensions.data());
+        for (const char* ext : sdlExtensions)
+            extensions.push_back(ext);
+    }
+    else
+    {
+        LogWarn(LOG_CAT_ENGINE, "[Application] Unable to retrieve SDL_Window instance");
+    }
     m_vulkanInstance->setExtensions(extensions);
 
     // Create the unique Vulkan Instance
     if (!m_vulkanInstance->create())
     {
-        LogError(LOG_CAT_ENGINE, "Unable to create VulkanInstance object");
+        LogError(LOG_CAT_ENGINE, "[Application] Unable to create VulkanInstance object");
         return false;
     }
 
@@ -217,6 +232,8 @@ bool Application::startup()
 
 bool Application::update() noexcept
 {
+    //todo(jbltx) Check for exceptions during update
+    m_pGameManager->onUpdate();
     return true;
 }
 
@@ -232,17 +249,9 @@ void Application::handleOSMessages()
             m_isRunning = false;
             break;
         }
-        if (event.type == SDL_WINDOWEVENT)
+        for (Window* window : s_windows)
         {
-            Window* window = getWindowPerID(event.window.windowID);
-            if (window)
-            {
-                window->d->processEvent(&event);
-            }
-            else
-            {
-                LogWarnFormat(LOG_CAT_ENGINE, "Unable to find the window with ID %d", event.window.windowID);
-            }
+            window->handleEvent(&event);
         }
     }
 }
@@ -277,7 +286,7 @@ uint32_t Application::version() const noexcept
 
 ///////////////////////////////////////////////////////////////////////////////
 
-VulkanInstance* Application::vulkanInstance() const noexcept
+VulkanInstance* Application::inst() const noexcept
 {
     return m_vulkanInstance;
 }

@@ -1,5 +1,14 @@
 #include "GameManager.h"
 
-void GameManager::test()
+void GameManager::onDestroy()
+{
+}
+
+void GameManager::onStart()
+{
+
+}
+
+void GameManager::onUpdate()
 {
 }
