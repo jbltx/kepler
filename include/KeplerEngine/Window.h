@@ -12,8 +12,6 @@
 #include "Vector2.h"
 #include <cstdint>
 
-#include <SDL2/SDL_events.h> //todo(jbltx) get rid of this include in public headers
-
 namespace KeplerEngine
 {
     class VulkanInstance;
@@ -34,7 +32,7 @@ namespace KeplerEngine
 
         std::vector<VkPhysicalDeviceProperties> availablePhysicalDevices();
         Extent2D drawableSize() const noexcept;
-        void handleEvent(SDL_Event* event) noexcept;
+        void handleEvent(void* sdlEvent) noexcept;
         void hide() noexcept;
         bool isFullScreen() const noexcept;
         bool isVisible() const noexcept;

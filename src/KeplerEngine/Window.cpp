@@ -92,9 +92,9 @@ Extent2D Window::drawableSize() const noexcept
 
 ///////////////////////////////////////////////////////////////////////////////
 
-void Window::handleEvent(SDL_Event* event) noexcept
+void Window::handleEvent(void* sdlEvent) noexcept
 {
-    d->processEvent(event);
+    d->processEvent(static_cast<SDL_Event*>(sdlEvent));
 }
 
 ///////////////////////////////////////////////////////////////////////////////

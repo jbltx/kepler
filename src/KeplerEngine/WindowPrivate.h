@@ -35,6 +35,7 @@ namespace KeplerEngine
 		void releaseSwapChain() noexcept;
 		void reset() noexcept;
 		void setVisible(bool visible) noexcept;
+		void tryQuit() noexcept;
 		
 
 		Window* q = nullptr;

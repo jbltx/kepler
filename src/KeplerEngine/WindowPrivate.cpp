@@ -270,11 +270,8 @@ void WindowPrivate::processEvent(const SDL_Event* event)
             break;
         }
         case SDL_WINDOWEVENT_CLOSE: {
-            //todo(jbltx) check if all others windows are closed first before
-            // pushing QUIT event
-            SDL_Event e;
-            e.type = SDL_QUIT;
-            SDL_PushEvent(&e);
+            visible = false;
+            tryQuit();
             break;
         }
         default:
@@ -367,5 +364,26 @@ void WindowPrivate::setVisible(bool visible) noexcept
             SDL_ShowWindow(sdlWindow);
         else
             SDL_HideWindow(sdlWindow);
+    }
+}
+
+///////////////////////////////////////////////////////////////////////////////
+
+void WindowPrivate::tryQuit() noexcept
+{
+    bool allClosed = true;
+    for (Window* window : Application::s_windows)
+    {
+        if (window->isVisible())
+        {
+            allClosed = false;
+            break;
+        }
+    }
+    if (allClosed)
+    {
+        SDL_Event e;
+        e.type = SDL_QUIT;
+        SDL_PushEvent(&e);
     }
 }
