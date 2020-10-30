@@ -10,3 +10,38 @@ Extent2D::Extent2D(float width, float height) noexcept
 { 
 
 }
+
+///////////////////////////////////////////////////////////////////////////////
+
+Extent2D::Extent2D()
+    : Extent2D(0,0)
+{
+}
+
+///////////////////////////////////////////////////////////////////////////////
+
+Extent2D Extent2D::operator*(const Extent2D& other)
+{
+    return Extent2D(width * other.width, height * other.height);
+}
+
+///////////////////////////////////////////////////////////////////////////////
+
+bool Extent2D::operator==(const Extent2D& other)
+{
+    return width == other.width && height == other.height;
+}
+
+///////////////////////////////////////////////////////////////////////////////
+
+bool Extent2D::operator!=(const Extent2D& other)
+{
+    return width != other.width || height != other.height;
+}
+
+///////////////////////////////////////////////////////////////////////////////
+
+bool Extent2D::isEmpty() const
+{
+    return width == 0 && height == 0;
+}

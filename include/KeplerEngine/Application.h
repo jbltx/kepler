@@ -32,7 +32,7 @@ namespace KeplerEngine
         static std::vector<Window*> s_windows;
 
     private:
-        bool executeLoopStep(Window *window);
+        void executeLoopStep(Window *window);
         void initializeConfig() noexcept;
         bool issueRenderingCommands() noexcept;
         void parseArgs(int argc, char **argv) noexcept;

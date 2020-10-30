@@ -11,6 +11,11 @@
 
 using namespace KeplerEngine;
 
+static inline VkDeviceSize aligned(VkDeviceSize v, VkDeviceSize byteAlign)
+{
+    return (v + byteAlign - 1) & ~(byteAlign - 1);
+}
+
 ///////////////////////////////////////////////////////////////////////////////
 
 WindowPrivate::WindowPrivate(Window *window)
@@ -40,49 +45,62 @@ WindowPrivate::~WindowPrivate()
 
 ///////////////////////////////////////////////////////////////////////////////
 
-bool WindowPrivate::beginFrame()
+void WindowPrivate::beginFrame()
 {
-    /* Begin Frame */
+    if (!dev || !swapChain || framePending)
+        return;
 
-    if (!dev || !swapChain)
-        return true;
-
-    // wait for the current concurrent frame to be available 
-    // ("available" means all command from submitted command buffer are completed)
-    devFuncs->vkWaitForFences(dev, 1, &inFlightFences[currentConcurrentFrame], VK_TRUE, UINT64_MAX);
-
-    // retrieve the image index of the next swapchain image to render into
-    VkResult result = devFuncs->vkAcquireNextImageKHR(
-        dev, swapChain,
-        UINT64_MAX, imageAvailableSemaphores[currentConcurrentFrame],
-        VK_NULL_HANDLE, &imageIndex);
-
-    // if an error appeared, recreate the swapchain
-    if (result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_SUBOPTIMAL_KHR)
-    {
+    if (q->size() * q->devicePixelRatio() != swapChainImageSize) {
         recreateSwapChain();
-        return false;
+        if (!swapChain)
+            return;
     }
-    else
+
+    FrameResources& frame(frameRes[currentFrame]);
+
+    if (!frame.imageAcquired)
     {
-        if (!checkDeviceLost(result))
+        if (frame.fenceWaitable) 
         {
-            LogWarnFormat(LOG_CAT_VIDEO, "[Window] Unable to acquire image: %d", result);
+            devFuncs->vkWaitForFences(dev, 1, &frame.fence, VK_TRUE, UINT64_MAX);
+            devFuncs->vkResetFences(dev, 1, &frame.fence);
+            frame.fenceWaitable = false;
         }
-        return false;
+
+        VkResult err = vkAcquireNextImageKHR(dev, swapChain, UINT64_MAX,
+            frame.imageSem, frame.fence, &currentImage);
+
+        if (err == VK_SUCCESS || err == VK_SUBOPTIMAL_KHR) 
+        {
+            frame.imageSemWaitable = true;
+            frame.imageAcquired = true;
+            frame.fenceWaitable = true;
+        }
+        else if (err == VK_ERROR_OUT_OF_DATE_KHR) 
+        {
+            recreateSwapChain();
+            return;
+        }
+        else 
+        {
+            if (!checkDeviceLost(err))
+                LogWarnFormat(LOG_CAT_VIDEO, "[Window] Failed to acquire next swapchain image: %d", err);
+            return;
+        }
     }
 
-    // if the fence associated to the image is not null, wait for it to be available
-    if (imagesInFlight[imageIndex] != VK_NULL_HANDLE) {
-        devFuncs->vkWaitForFences(dev, 1, &imagesInFlight[imageIndex], VK_TRUE, UINT64_MAX);
-    }
-    // assign the fence we have waited for earlier, as it is available for use now
-    imagesInFlight[imageIndex] = inFlightFences[currentConcurrentFrame];
+    ImageResources& image(imageRes[currentImage]);
 
-    if (commandBuffers[imageIndex])
+    if (image.cmdFenceWaitable) 
     {
-        devFuncs->vkFreeCommandBuffers(dev, cmdPool, 1, &commandBuffers[imageIndex]);
-        commandBuffers[imageIndex] = VK_NULL_HANDLE;
+        devFuncs->vkWaitForFences(dev, 1, &image.cmdFence, VK_TRUE, UINT64_MAX);
+        devFuncs->vkResetFences(dev, 1, &image.cmdFence);
+        image.cmdFenceWaitable = false;
+    }
+
+    if (image.cmdBuf) {
+        devFuncs->vkFreeCommandBuffers(dev, cmdPool, 1, &image.cmdBuf);
+        image.cmdBuf = 0;
     }
 
     VkCommandBufferAllocateInfo cmdBufInfo = {
@@ -93,11 +111,11 @@ bool WindowPrivate::beginFrame()
         1 
     };
 
-    VkResult err = devFuncs->vkAllocateCommandBuffers(dev, &cmdBufInfo, &commandBuffers[imageIndex]);
+    VkResult err = devFuncs->vkAllocateCommandBuffers(dev, &cmdBufInfo, &image.cmdBuf);
     if (err != VK_SUCCESS) {
         if (!checkDeviceLost(err))
-            LogWarnFormat(LOG_CAT_VIDEO, "QVulkanWindow: Failed to allocate frame command buffer: %d", err);
-        return false;
+            LogWarnFormat(LOG_CAT_VIDEO, "[Window] Failed to allocate frame command buffer: %d", err);
+        return;
     }
 
     VkCommandBufferBeginInfo cmdBufBeginInfo = {
@@ -106,19 +124,20 @@ bool WindowPrivate::beginFrame()
         0, 
         nullptr 
     };
-    err = devFuncs->vkBeginCommandBuffer(commandBuffers[imageIndex], &cmdBufBeginInfo);
+    err = devFuncs->vkBeginCommandBuffer(image.cmdBuf, &cmdBufBeginInfo);
     if (err != VK_SUCCESS) {
         if (!checkDeviceLost(err))
-            LogWarnFormat(LOG_CAT_VIDEO, "QVulkanWindow: Failed to begin frame command buffer: %d", err);
-        return false;
+            LogWarnFormat(LOG_CAT_VIDEO, "[Window] Failed to begin frame command buffer: %d", err);
+        return;
     }
+
+    framePending = true;
+
 
     // get current timestamp
     //t currentTime = now();
     //deltaTime = currentTime - previousTime;
     //previousTime = currentTime;
-
-    return true;
 }
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -141,6 +160,167 @@ bool WindowPrivate::checkDeviceLost(VkResult err)
 
 ///////////////////////////////////////////////////////////////////////////////
 
+uint32_t WindowPrivate::chooseTransientImageMemType(VkImage img, uint32_t startIndex)
+{
+    VkPhysicalDeviceMemoryProperties physDevMemProps;
+    vkGetPhysicalDeviceMemoryProperties(physDevs[physDevIndex], &physDevMemProps);
+    VkMemoryRequirements memReq;
+    devFuncs->vkGetImageMemoryRequirements(dev, img, &memReq);
+    uint32_t memTypeIndex = uint32_t(-1);
+    if (memReq.memoryTypeBits) {
+        // Find a device local + lazily allocated, or at least device local memtype.
+        const VkMemoryType* memType = physDevMemProps.memoryTypes;
+        bool foundDevLocal = false;
+        for (uint32_t i = startIndex; i < physDevMemProps.memoryTypeCount; ++i) {
+            if (memReq.memoryTypeBits & (1 << i)) {
+                if (memType[i].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) {
+                    if (!foundDevLocal) {
+                        foundDevLocal = true;
+                        memTypeIndex = i;
+                    }
+                    if (memType[i].propertyFlags & VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT) {
+                        memTypeIndex = i;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    return memTypeIndex;
+}
+
+///////////////////////////////////////////////////////////////////////////////
+
+bool WindowPrivate::createDefaultRenderPass()
+{
+    VkAttachmentDescription attDesc[3];
+    memset(attDesc, 0, sizeof(attDesc));
+
+    attDesc[0].format = colorFormat;
+    attDesc[0].samples = VK_SAMPLE_COUNT_1_BIT;
+    attDesc[0].loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR; 
+    attDesc[0].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    attDesc[0].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    attDesc[0].stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    attDesc[0].initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    attDesc[0].finalLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+    attDesc[1].format = dsFormat;
+    attDesc[1].samples = sampleCount;
+    attDesc[1].loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+    attDesc[1].storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    attDesc[1].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+    attDesc[1].stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    attDesc[1].initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    attDesc[1].finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+
+    VkAttachmentReference colorRef = { 0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL };
+    VkAttachmentReference resolveRef = { 0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL };
+    VkAttachmentReference dsRef = { 1, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL };
+    VkSubpassDescription subPassDesc;
+    memset(&subPassDesc, 0, sizeof(subPassDesc));
+    subPassDesc.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+    subPassDesc.colorAttachmentCount = 1;
+    subPassDesc.pColorAttachments = &colorRef;
+    subPassDesc.pDepthStencilAttachment = &dsRef;
+    VkRenderPassCreateInfo rpInfo;
+    memset(&rpInfo, 0, sizeof(rpInfo));
+    rpInfo.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
+    rpInfo.attachmentCount = 2;
+    rpInfo.pAttachments = attDesc;
+    rpInfo.subpassCount = 1;
+    rpInfo.pSubpasses = &subPassDesc;
+
+    VkResult err = devFuncs->vkCreateRenderPass(dev, &rpInfo, nullptr, &defaultRenderPass);
+    if (err != VK_SUCCESS) {
+        LogWarnFormat(LOG_CAT_VIDEO, "[Window] Failed to create renderpass: %d", err);
+        return false;
+    }
+    return true;
+}
+
+///////////////////////////////////////////////////////////////////////////////
+
+bool WindowPrivate::createTransientImage(VkFormat format,
+    VkImageUsageFlags usage,
+    VkImageAspectFlags aspectMask,
+    VkImage* images,
+    VkDeviceMemory* mem,
+    VkImageView* views,
+    int count)
+{
+    VkMemoryRequirements memReq;
+    VkResult err;
+    for (int i = 0; i < count; ++i) {
+        VkImageCreateInfo imgInfo;
+        memset(&imgInfo, 0, sizeof(imgInfo));
+        imgInfo.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+        imgInfo.imageType = VK_IMAGE_TYPE_2D;
+        imgInfo.format = format;
+        imgInfo.extent.width = swapChainImageSize.width;
+        imgInfo.extent.height = swapChainImageSize.height;
+        imgInfo.extent.depth = 1;
+        imgInfo.mipLevels = imgInfo.arrayLayers = 1;
+        imgInfo.samples = sampleCount;
+        imgInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
+        imgInfo.usage = usage | VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT;
+        err = devFuncs->vkCreateImage(dev, &imgInfo, nullptr, images + i);
+        if (err != VK_SUCCESS) {
+            LogWarnFormat(LOG_CAT_VIDEO, "[Window] Failed to create image: %d", err);
+            return false;
+        }
+        devFuncs->vkGetImageMemoryRequirements(dev, images[i], &memReq);
+    }
+    VkMemoryAllocateInfo memInfo;
+    memset(&memInfo, 0, sizeof(memInfo));
+    memInfo.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+    memInfo.allocationSize = aligned(memReq.size, memReq.alignment) * count;
+    uint32_t startIndex = 0;
+    do {
+        memInfo.memoryTypeIndex = chooseTransientImageMemType(images[0], startIndex);
+        if (memInfo.memoryTypeIndex == uint32_t(-1)) {
+            LogWarnFormat(LOG_CAT_VIDEO, "[Window] No suitable memory type found");
+            return false;
+        }
+        startIndex = memInfo.memoryTypeIndex + 1;
+        LogDebugFormat(LOG_CAT_VIDEO, "Allocating %u bytes for transient image (memtype %u)",
+            uint32_t(memInfo.allocationSize), memInfo.memoryTypeIndex);
+        err = devFuncs->vkAllocateMemory(dev, &memInfo, nullptr, mem);
+        if (err != VK_SUCCESS && err != VK_ERROR_OUT_OF_DEVICE_MEMORY) {
+            LogWarnFormat(LOG_CAT_VIDEO, "[Window] Failed to allocate image memory: %d", err);
+            return false;
+        }
+    } while (err != VK_SUCCESS);
+    VkDeviceSize ofs = 0;
+    for (int i = 0; i < count; ++i) {
+        err = devFuncs->vkBindImageMemory(dev, images[i], *mem, ofs);
+        if (err != VK_SUCCESS) {
+            LogWarnFormat(LOG_CAT_VIDEO, "[Window] Failed to bind image memory: %d", err);
+            return false;
+        }
+        ofs += aligned(memReq.size, memReq.alignment);
+        VkImageViewCreateInfo imgViewInfo;
+        memset(&imgViewInfo, 0, sizeof(imgViewInfo));
+        imgViewInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+        imgViewInfo.image = images[i];
+        imgViewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        imgViewInfo.format = format;
+        imgViewInfo.components.r = VK_COMPONENT_SWIZZLE_R;
+        imgViewInfo.components.g = VK_COMPONENT_SWIZZLE_G;
+        imgViewInfo.components.b = VK_COMPONENT_SWIZZLE_B;
+        imgViewInfo.components.a = VK_COMPONENT_SWIZZLE_A;
+        imgViewInfo.subresourceRange.aspectMask = aspectMask;
+        imgViewInfo.subresourceRange.levelCount = imgViewInfo.subresourceRange.layerCount = 1;
+        err = devFuncs->vkCreateImageView(dev, &imgViewInfo, nullptr, views + i);
+        if (err != VK_SUCCESS) {
+            LogWarnFormat(LOG_CAT_VIDEO, "[Window] Failed to create image view: %d", err);
+            return false;
+        }
+    }
+    return true;
+}
+
+///////////////////////////////////////////////////////////////////////////////
+
 void WindowPrivate::destroy() noexcept
 { 
     releaseSwapChain();
@@ -151,81 +331,94 @@ void WindowPrivate::destroy() noexcept
 
 ///////////////////////////////////////////////////////////////////////////////
 
-bool WindowPrivate::endFrame()
+void WindowPrivate::endFrame()
 {
-    /* End Frame */
-
     if (!dev || !swapChain)
-        return true;
+        return;
+
+    FrameResources& frame(frameRes[currentFrame]);
+    ImageResources& image(imageRes[currentImage]);
 
     // Finish the main command buffer
-    VkResult err = devFuncs->vkEndCommandBuffer(commandBuffers[imageIndex]);
+    VkResult err = devFuncs->vkEndCommandBuffer(image.cmdBuf);
     if (err != VK_SUCCESS) {
         if (!checkDeviceLost(err))
             LogWarnFormat(LOG_CAT_VIDEO, "[Window] Failed to end frame command buffer: %d", err);
-        return false;
+        return;
+    }
+
+    if (gfxQueueFamilyIdx != presQueueFamilyIdx)
+    {
+        //todo(jbltx) create CmdPipelineBarrier to transit image between 2 different queues 
     }
 
     // prepare command buffer submission
     VkSubmitInfo submitInfo{};
     submitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
 
-    VkSemaphore waitSemaphores[] = { imageAvailableSemaphores[currentConcurrentFrame] };
     VkPipelineStageFlags waitStages[] = { VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT };
     submitInfo.waitSemaphoreCount = 1;
-    submitInfo.pWaitSemaphores = waitSemaphores;
+    submitInfo.pWaitSemaphores = &frame.imageSem;
     submitInfo.pWaitDstStageMask = waitStages;
-
     submitInfo.commandBufferCount = 1;
-    submitInfo.pCommandBuffers = &commandBuffers[imageIndex];
-
-    VkSemaphore signalSemaphores[] = { renderFinishedSemaphores[currentConcurrentFrame] };
+    submitInfo.pCommandBuffers = &image.cmdBuf;
     submitInfo.signalSemaphoreCount = 1;
-    submitInfo.pSignalSemaphores = signalSemaphores;
+    submitInfo.pSignalSemaphores = &frame.drawSem;
 
     // force reset the fence since its not reinitialized automatically
-    devFuncs->vkResetFences(dev, 1, &inFlightFences[currentConcurrentFrame]);
+    devFuncs->vkResetFences(dev, 1, &image.cmdFence);
     // submit the command buffer for this image
-    err = devFuncs->vkQueueSubmit(gfxQueue, 1, &submitInfo, inFlightFences[currentConcurrentFrame]);
+    err = devFuncs->vkQueueSubmit(gfxQueue, 1, &submitInfo, image.cmdFence);
     if (err != VK_SUCCESS)
     {
         if (!checkDeviceLost(err))
         {
             LogWarnFormat(LOG_CAT_VIDEO, "[Window] Failed to submit command buffer to graphics queue: %d", err);
-            return false;
+            return;
         }
-        return true;
+        return;
+    }
+    else
+    {
+        frame.imageSemWaitable = false;
+        image.cmdFenceWaitable = true;
+    }
+
+    if (gfxQueueFamilyIdx != presQueueFamilyIdx)
+    {
+        //todo(jbltx) support presentation in other queue (submit to queue)
     }
 
     // prepare presentation submission
     VkPresentInfoKHR presentInfo{};
     presentInfo.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
     presentInfo.waitSemaphoreCount = 1;
-    presentInfo.pWaitSemaphores = signalSemaphores;
-    VkSwapchainKHR swapChains[] = { swapChain };
+    presentInfo.pWaitSemaphores = gfxQueueFamilyIdx == presQueueFamilyIdx ? &frame.drawSem : &frame.presTransSem;
     presentInfo.swapchainCount = 1;
-    presentInfo.pSwapchains = swapChains;
-    presentInfo.pImageIndices = &imageIndex;
+    presentInfo.pSwapchains = &swapChain;
+    presentInfo.pImageIndices = &currentImage;
 
     err = devFuncs->vkQueuePresentKHR(presQueue, &presentInfo);
     if (err != VK_SUCCESS) {
         if (err == VK_ERROR_OUT_OF_DATE_KHR || err == VK_SUBOPTIMAL_KHR) {
             recreateSwapChain();
-            return true;
+            return;
         }
         else
         {
             if (!checkDeviceLost(err))
             {
                 LogWarnFormat(LOG_CAT_VIDEO, "[Window] Failed to present: %d", err);
-                return false;
+                return;
             }
         }
     }
 
-    currentConcurrentFrame = (currentConcurrentFrame + 1) % Window::MAX_CONCURRENT_FRAME_COUNT;
+    frame.imageAcquired = false;
+    
+    // inst->presentQueued(q);
 
-    return true;
+    currentFrame = (currentFrame + 1) % frameLag;
 }
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -252,13 +445,13 @@ void WindowPrivate::init()
 {
     assert(status == StatusUninitialized);
 
-    LogInfo(LOG_CAT_VIDEO, "Window initialization");
+    LogInfo(LOG_CAT_VIDEO, "[Window] Window initialization");
 
     inst = kApp->inst();
 
     if (!inst)
     {
-        LogWarn(LOG_CAT_VIDEO, "Attempted to initialize Window without a VulkanInstance");
+        LogWarn(LOG_CAT_VIDEO, "[Window] Attempted to initialize Window without a VulkanInstance");
         status = StatusFailRetry;
         return;
     }
@@ -268,7 +461,7 @@ void WindowPrivate::init()
         surface = VulkanInstance::surfaceForWindow(q);
         if (surface == VK_NULL_HANDLE)
         {
-            LogError(LOG_CAT_VIDEO, "Failed to retrieve Vulkan surface for window");
+            LogError(LOG_CAT_VIDEO, "[Window] Failed to retrieve Vulkan surface for window");
             status = StatusFailRetry;
             return;
         }
@@ -415,8 +608,101 @@ void WindowPrivate::init()
         devFuncs->vkGetDeviceQueue(dev, presQueueFamilyIdx, 0, &presQueue);
 
 
+    VkCommandPoolCreateInfo poolInfo;
+    memset(&poolInfo, 0, sizeof(poolInfo));
+    poolInfo.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
+    poolInfo.queueFamilyIndex = gfxQueueFamilyIdx;
+    err = devFuncs->vkCreateCommandPool(dev, &poolInfo, nullptr, &cmdPool);
+    if (err != VK_SUCCESS) {
+        LogWarnFormat(LOG_CAT_VIDEO, "[Window] Failed to create command pool: %d", err);
+        status = StatusFail;
+        return;
+    }
+    if (gfxQueueFamilyIdx != presQueueFamilyIdx) {
+        poolInfo.queueFamilyIndex = presQueueFamilyIdx;
+        err = devFuncs->vkCreateCommandPool(dev, &poolInfo, nullptr, &presCmdPool);
+        if (err != VK_SUCCESS) {
+            LogWarnFormat(LOG_CAT_VIDEO, "[Window] Failed to create command pool for present queue: %d", err);
+            status = StatusFail;
+            return;
+        }
+    }
 
-    //
+    VkPhysicalDeviceMemoryProperties physDevMemProps;
+    vkGetPhysicalDeviceMemoryProperties(physDev, &physDevMemProps);
+    for (uint32_t i = 0; i < physDevMemProps.memoryTypeCount; ++i)
+    {
+        const VkMemoryType* memType = physDevMemProps.memoryTypes;
+        LogDebugFormat(LOG_CAT_VIDEO, "memoryTypes %d: flags=0x%x", i, memType[i].propertyFlags);
+        const int hostVisibleAndCoherent = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+        if ((memType[i].propertyFlags & hostVisibleAndCoherent) == hostVisibleAndCoherent)
+        {
+            if (memType[i].propertyFlags & VK_MEMORY_PROPERTY_HOST_CACHED_BIT)
+            {
+                LogDebugFormat(LOG_CAT_VIDEO, "hostVisibleMemIndex = %d", i);
+                break;
+            }
+        }
+    }
+
+    for (uint32_t i = 0; i < physDevMemProps.memoryTypeCount; ++i) 
+    {
+        const VkMemoryType* memType = physDevMemProps.memoryTypes;
+        // Just pick the first device local memtype.
+        if (memType[i].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) 
+        {
+            LogDebugFormat(LOG_CAT_VIDEO, "deviceLocalMemIndex = %d", i);
+            break;
+        }
+    }
+
+    if (!vkGetPhysicalDeviceSurfaceCapabilitiesKHR || !vkGetPhysicalDeviceSurfaceFormatsKHR) 
+    {
+        LogWarnFormat(LOG_CAT_VIDEO, "[Window] Physical device surface queries not available");
+        status = StatusFail;
+        return;
+    }
+
+    uint32_t formatCount = 0;
+    vkGetPhysicalDeviceSurfaceFormatsKHR(physDev, surface, &formatCount, nullptr);
+    std::vector<VkSurfaceFormatKHR> formats(formatCount);
+    if (formatCount)
+        vkGetPhysicalDeviceSurfaceFormatsKHR(physDev, surface, &formatCount, formats.data());
+
+    colorFormat = VK_FORMAT_B8G8R8A8_UNORM;
+    colorSpace = VkColorSpaceKHR(0);
+
+    if (!formats.empty() && formats[0].format != VK_FORMAT_UNDEFINED) 
+    {
+        colorFormat = formats[0].format;
+        colorSpace = formats[0].colorSpace;
+    }
+
+    const VkFormat dsFormatCandidates[] = 
+    {
+        VK_FORMAT_D24_UNORM_S8_UINT,
+        VK_FORMAT_D32_SFLOAT_S8_UINT,
+        VK_FORMAT_D16_UNORM_S8_UINT
+    };
+
+    const int dsFormatCandidateCount = sizeof(dsFormatCandidates) / sizeof(VkFormat);
+    int dsFormatIdx = 0;
+    while (dsFormatIdx < dsFormatCandidateCount) 
+    {
+        dsFormat = dsFormatCandidates[dsFormatIdx];
+        VkFormatProperties fmtProp;
+        vkGetPhysicalDeviceFormatProperties(physDev, dsFormat, &fmtProp);
+        if (fmtProp.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT)
+            break;
+        ++dsFormatIdx;
+    }
+    if (dsFormatIdx == dsFormatCandidateCount)
+        LogWarn(LOG_CAT_VIDEO, "[Window] Unable to find an optimal depth-stencil format");
+
+    LogDebugFormat(LOG_CAT_VIDEO, "Color format: %d Depth-stencil format: %d", colorFormat, dsFormat);
+
+    if (!createDefaultRenderPass())
+        return;
 
     /*if (renderer)
         renderer->initResources();*/
@@ -465,14 +751,183 @@ void WindowPrivate::processEvent(const SDL_Event* event)
 
 void WindowPrivate::recreateSwapChain() noexcept
 {
-    VkSwapchainKHR oldSwapChain = swapChain;
-    VkSwapchainKHR newSwapChain = VK_NULL_HANDLE;
+    assert(status >= StatusDeviceReady);
 
-    //todo(jbltx) create newSwapChain here
+    swapChainImageSize = q->size() * q->devicePixelRatio();
+
+    if (swapChainImageSize.isEmpty())
+        return;
+
+    devFuncs->vkDeviceWaitIdle(dev);
+
+    VkPhysicalDevice physDev = physDevs.at(physDevIndex);
+    VkSurfaceCapabilitiesKHR surfaceCaps;
+    vkGetPhysicalDeviceSurfaceCapabilitiesKHR(physDev, surface, &surfaceCaps);
+    uint32_t reqBufferCount = swapChainBufferCount;
+    if (surfaceCaps.maxImageCount)
+        reqBufferCount = std::max(surfaceCaps.minImageCount, std::min(reqBufferCount, surfaceCaps.maxImageCount));
+
+    VkExtent2D bufferSize = surfaceCaps.currentExtent;
+    if (bufferSize.width == uint32_t(-1)) {
+        assert(bufferSize.height == uint32_t(-1));
+        bufferSize.width = swapChainImageSize.width;
+        bufferSize.height = swapChainImageSize.height;
+    }
+    else {
+        swapChainImageSize = Extent2D(bufferSize.width, bufferSize.height);
+    }
+
+    VkSurfaceTransformFlagBitsKHR preTransform =
+        (surfaceCaps.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR)
+        ? VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR
+        : surfaceCaps.currentTransform;
+
+    VkCompositeAlphaFlagBitsKHR compositeAlpha =
+        (surfaceCaps.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR)
+        ? VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR
+        : VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
+    
+    VkImageUsageFlags usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+    swapChainSupportsReadBack = (surfaceCaps.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
+    if (swapChainSupportsReadBack)
+        usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+
+    VkSwapchainKHR oldSwapChain = swapChain;
+    VkSwapchainCreateInfoKHR swapChainInfo;
+    memset(&swapChainInfo, 0, sizeof(swapChainInfo));
+    swapChainInfo.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR;
+    swapChainInfo.surface = surface;
+    swapChainInfo.minImageCount = reqBufferCount;
+    swapChainInfo.imageFormat = colorFormat;
+    swapChainInfo.imageColorSpace = colorSpace;
+    swapChainInfo.imageExtent = bufferSize;
+    swapChainInfo.imageArrayLayers = 1;
+    swapChainInfo.imageUsage = usage;
+    swapChainInfo.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    swapChainInfo.preTransform = preTransform;
+    swapChainInfo.compositeAlpha = compositeAlpha;
+    swapChainInfo.presentMode = presentMode;
+    swapChainInfo.clipped = true;
+    swapChainInfo.oldSwapchain = oldSwapChain;
+
+    LogDebugFormat(LOG_CAT_VIDEO, 
+        "Creating new swap chain of %d buffers, size %dx%d", 
+        reqBufferCount, bufferSize.width, bufferSize.height);
+
+    VkSwapchainKHR newSwapChain = VK_NULL_HANDLE;
+    VkResult err = vkCreateSwapchainKHR(dev, &swapChainInfo, nullptr, &newSwapChain);
+    if (err != VK_SUCCESS) {
+        LogWarnFormat(LOG_CAT_VIDEO, "[Window] Failed to create swap chain: %d", err);
+        return;
+    }
 
     if (oldSwapChain)
         releaseSwapChain();
+
     swapChain = newSwapChain;
+
+    uint32_t actualSwapChainBufferCount = 0;
+    err = vkGetSwapchainImagesKHR(dev, swapChain, &actualSwapChainBufferCount, nullptr);
+    if (err != VK_SUCCESS || actualSwapChainBufferCount < 2) {
+        LogWarnFormat(LOG_CAT_VIDEO, "[Window] Failed to get swapchain images: %d (count=%d)", err, actualSwapChainBufferCount);
+        return;
+    }
+    LogDebugFormat(LOG_CAT_VIDEO, "Actual swap chain buffer count: %d (supportsReadback=%d)",
+        actualSwapChainBufferCount, swapChainSupportsReadBack);
+    if (actualSwapChainBufferCount > MAX_SWAPCHAIN_BUFFER_COUNT) {
+        LogWarnFormat(LOG_CAT_VIDEO, "[Window] Too many swapchain buffers (%d)", actualSwapChainBufferCount);
+        return;
+    }
+    swapChainBufferCount = actualSwapChainBufferCount;
+    VkImage swapChainImages[MAX_SWAPCHAIN_BUFFER_COUNT];
+    err = vkGetSwapchainImagesKHR(dev, swapChain, &actualSwapChainBufferCount, swapChainImages);
+    if (err != VK_SUCCESS) {
+        LogWarnFormat(LOG_CAT_VIDEO, "[Window] Failed to get swapchain images: %d", err);
+        return;
+    }
+
+    if (!createTransientImage(dsFormat,
+        VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
+        VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT,
+        &dsImage,
+        &dsMem,
+        &dsView,
+        1))
+    {
+        return;
+    }
+
+    VkFenceCreateInfo fenceInfo = { VK_STRUCTURE_TYPE_FENCE_CREATE_INFO, nullptr, VK_FENCE_CREATE_SIGNALED_BIT };
+
+    for (int i = 0; i < swapChainBufferCount; ++i)
+    {
+        ImageResources& image(imageRes[i]);
+        image.image = swapChainImages[i];
+
+        VkImageViewCreateInfo imgViewInfo;
+        memset(&imgViewInfo, 0, sizeof(imgViewInfo));
+        imgViewInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+        imgViewInfo.image = swapChainImages[i];
+        imgViewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        imgViewInfo.format = colorFormat;
+        imgViewInfo.components.r = VK_COMPONENT_SWIZZLE_R;
+        imgViewInfo.components.g = VK_COMPONENT_SWIZZLE_G;
+        imgViewInfo.components.b = VK_COMPONENT_SWIZZLE_B;
+        imgViewInfo.components.a = VK_COMPONENT_SWIZZLE_A;
+        imgViewInfo.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        imgViewInfo.subresourceRange.levelCount = imgViewInfo.subresourceRange.layerCount = 1;
+        err = devFuncs->vkCreateImageView(dev, &imgViewInfo, nullptr, &image.imageView);
+
+        if (err != VK_SUCCESS) {
+            LogWarnFormat(LOG_CAT_VIDEO, "[Window] Failed to create swapchain image view %d: %d", i, err);
+            return;
+        }
+        err = devFuncs->vkCreateFence(dev, &fenceInfo, nullptr, &image.cmdFence);
+        if (err != VK_SUCCESS) {
+            LogWarnFormat(LOG_CAT_VIDEO, "[Window] Failed to create command buffer fence: %d", err);
+            return;
+        }
+        image.cmdFenceWaitable = true; // fence was created in signaled state
+        VkImageView views[2] = { image.imageView, dsView };
+        VkFramebufferCreateInfo fbInfo;
+        memset(&fbInfo, 0, sizeof(fbInfo));
+        fbInfo.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
+        fbInfo.renderPass = defaultRenderPass;
+        fbInfo.attachmentCount = 2;
+        fbInfo.pAttachments = views;
+        fbInfo.width = swapChainImageSize.width;
+        fbInfo.height = swapChainImageSize.height;
+        fbInfo.layers = 1;
+        VkResult err = devFuncs->vkCreateFramebuffer(dev, &fbInfo, nullptr, &image.fb);
+        if (err != VK_SUCCESS) {
+            LogWarnFormat(LOG_CAT_VIDEO, "[Window] Failed to create framebuffer: %d", err);
+            return;
+        }
+
+        if (gfxQueueFamilyIdx != presQueueFamilyIdx)
+        {
+            //todo(jbltx) Create other command buffer and image memory barrier for other queue
+        }
+    }
+
+    currentImage = 0;
+
+    VkSemaphoreCreateInfo semInfo = { VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, nullptr, 0 };
+
+    for (int i = 0; i < frameLag; ++i)
+    {
+        FrameResources& frame(frameRes[i]);
+        frame.imageAcquired = false;
+        frame.imageSemWaitable = false;
+        devFuncs->vkCreateFence(dev, &fenceInfo, nullptr, &frame.fence);
+        frame.fenceWaitable = true; // fence was created in signaled state
+        devFuncs->vkCreateSemaphore(dev, &semInfo, nullptr, &frame.imageSem);
+        devFuncs->vkCreateSemaphore(dev, &semInfo, nullptr, &frame.drawSem);
+        if (gfxQueueFamilyIdx != presQueueFamilyIdx)
+            devFuncs->vkCreateSemaphore(dev, &semInfo, nullptr, &frame.presTransSem);
+    }
+
+    currentFrame = 0;
 
     /*if (renderer)
         renderer->initSwapChainResources();*/
@@ -485,18 +940,90 @@ void WindowPrivate::recreateSwapChain() noexcept
 
 void WindowPrivate::releaseSwapChain() noexcept
 {
-    if (!dev /*|| !swapChain*/)
+    if (!dev || !swapChain) // do not rely on 'status', a half done init must be cleaned properly too
         return;
-    
+    LogDebug(LOG_CAT_VIDEO, "Releasing swapchain");
     devFuncs->vkDeviceWaitIdle(dev);
-
-    // delete everything backwards here
-
     /*if (renderer) {
         renderer->releaseSwapChainResources();
         devFuncs->vkDeviceWaitIdle(dev);
     }*/
-
+    for (int i = 0; i < frameLag; ++i) {
+        FrameResources& frame(frameRes[i]);
+        if (frame.fence) {
+            if (frame.fenceWaitable)
+                devFuncs->vkWaitForFences(dev, 1, &frame.fence, VK_TRUE, UINT64_MAX);
+            devFuncs->vkDestroyFence(dev, frame.fence, nullptr);
+            frame.fence = VK_NULL_HANDLE;
+            frame.fenceWaitable = false;
+        }
+        if (frame.imageSem) {
+            devFuncs->vkDestroySemaphore(dev, frame.imageSem, nullptr);
+            frame.imageSem = VK_NULL_HANDLE;
+        }
+        if (frame.drawSem) {
+            devFuncs->vkDestroySemaphore(dev, frame.drawSem, nullptr);
+            frame.drawSem = VK_NULL_HANDLE;
+        }
+        if (frame.presTransSem) {
+            devFuncs->vkDestroySemaphore(dev, frame.presTransSem, nullptr);
+            frame.presTransSem = VK_NULL_HANDLE;
+        }
+    }
+    for (int i = 0; i < swapChainBufferCount; ++i) {
+        ImageResources& image(imageRes[i]);
+        if (image.cmdFence) {
+            if (image.cmdFenceWaitable)
+                devFuncs->vkWaitForFences(dev, 1, &image.cmdFence, VK_TRUE, UINT64_MAX);
+            devFuncs->vkDestroyFence(dev, image.cmdFence, nullptr);
+            image.cmdFence = VK_NULL_HANDLE;
+            image.cmdFenceWaitable = false;
+        }
+        if (image.fb) {
+            devFuncs->vkDestroyFramebuffer(dev, image.fb, nullptr);
+            image.fb = VK_NULL_HANDLE;
+        }
+        if (image.imageView) {
+            devFuncs->vkDestroyImageView(dev, image.imageView, nullptr);
+            image.imageView = VK_NULL_HANDLE;
+        }
+        if (image.cmdBuf) {
+            devFuncs->vkFreeCommandBuffers(dev, cmdPool, 1, &image.cmdBuf);
+            image.cmdBuf = VK_NULL_HANDLE;
+        }
+        if (image.presTransCmdBuf) {
+            devFuncs->vkFreeCommandBuffers(dev, presCmdPool, 1, &image.presTransCmdBuf);
+            image.presTransCmdBuf = VK_NULL_HANDLE;
+        }
+        if (image.msaaImageView) {
+            devFuncs->vkDestroyImageView(dev, image.msaaImageView, nullptr);
+            image.msaaImageView = VK_NULL_HANDLE;
+        }
+        if (image.msaaImage) {
+            devFuncs->vkDestroyImage(dev, image.msaaImage, nullptr);
+            image.msaaImage = VK_NULL_HANDLE;
+        }
+    }
+    if (msaaImageMem) {
+        devFuncs->vkFreeMemory(dev, msaaImageMem, nullptr);
+        msaaImageMem = VK_NULL_HANDLE;
+    }
+    if (dsView) {
+        devFuncs->vkDestroyImageView(dev, dsView, nullptr);
+        dsView = VK_NULL_HANDLE;
+    }
+    if (dsImage) {
+        devFuncs->vkDestroyImage(dev, dsImage, nullptr);
+        dsImage = VK_NULL_HANDLE;
+    }
+    if (dsMem) {
+        devFuncs->vkFreeMemory(dev, dsMem, nullptr);
+        dsMem = VK_NULL_HANDLE;
+    }
+    if (swapChain) {
+        vkDestroySwapchainKHR(dev, swapChain, nullptr);
+        swapChain = VK_NULL_HANDLE;
+    }
     if (status == StatusReady)
         status = StatusDeviceReady;
 }
@@ -515,9 +1042,26 @@ void WindowPrivate::reset() noexcept
         devFuncs->vkDeviceWaitIdle(dev);
     }*/
 
-    // todo(jbltx) destroy command pool, render pass etc here
+    if (defaultRenderPass) 
+    {
+        devFuncs->vkDestroyRenderPass(dev, defaultRenderPass, nullptr);
+        defaultRenderPass = VK_NULL_HANDLE;
+    }
 
-    if (dev) {
+    if (cmdPool) 
+    {
+        devFuncs->vkDestroyCommandPool(dev, cmdPool, nullptr);
+        cmdPool = VK_NULL_HANDLE;
+    }
+
+    if (presCmdPool) 
+    {
+        devFuncs->vkDestroyCommandPool(dev, presCmdPool, nullptr);
+        presCmdPool = VK_NULL_HANDLE;
+    }
+
+    if (dev) 
+    {
         devFuncs->vkDestroyDevice(dev, nullptr);
         delete devFuncs;
         devFuncs = nullptr;
@@ -568,8 +1112,28 @@ void WindowPrivate::tryQuit() noexcept
 
 ///////////////////////////////////////////////////////////////////////////////
 
-bool WindowPrivate::update()
+void WindowPrivate::update()
 {
     //todo(jbltx) fill the command buffer here
-    return true;
+
+    ImageResources& image(imageRes[currentImage]);
+
+    VkClearColorValue clearColor = { { 0.0f, 0.0f, 0.0f, 1.0f } };
+    VkClearDepthStencilValue clearDS = { 1.0f, 0 };
+    VkClearValue clearValues[3];
+    memset(clearValues, 0, sizeof(clearValues));
+    clearValues[0].color = clearValues[2].color = clearColor;
+    clearValues[1].depthStencil = clearDS;
+
+    VkRenderPassBeginInfo rpBeginInfo;
+    memset(&rpBeginInfo, 0, sizeof(rpBeginInfo));
+    rpBeginInfo.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
+    rpBeginInfo.renderPass = defaultRenderPass;
+    rpBeginInfo.framebuffer = image.fb;
+    rpBeginInfo.renderArea.extent.width = swapChainImageSize.width;
+    rpBeginInfo.renderArea.extent.height = swapChainImageSize.height;
+    rpBeginInfo.clearValueCount = sampleCount > VK_SAMPLE_COUNT_1_BIT ? 3 : 2;
+    rpBeginInfo.pClearValues = clearValues;
+    devFuncs->vkCmdBeginRenderPass(image.cmdBuf, &rpBeginInfo, VK_SUBPASS_CONTENTS_INLINE);
+    devFuncs->vkCmdEndRenderPass(image.cmdBuf);
 }

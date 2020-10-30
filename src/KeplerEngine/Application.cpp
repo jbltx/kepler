@@ -69,12 +69,7 @@ int Application::exec()
         handleOSMessages(); 
         for (Window *window : s_windows)
         {
-            if (!executeLoopStep(window))
-            {
-                //LogError(LOG_CAT_ENGINE, "[Application] An error has occurred in main loop, application will shut down...");
-                //shutdown();
-                //return EXIT_FAILURE;
-            }
+            executeLoopStep(window);
         }
     }
 
@@ -84,26 +79,14 @@ int Application::exec()
 
 ///////////////////////////////////////////////////////////////////////////////
 
-bool Application::executeLoopStep(Window *window)
+void Application::executeLoopStep(Window *window)
 {
     WindowPrivate* wp = window->d;
 
-    if (!wp->beginFrame()) 
-    {
-        return false;
-    }
+    wp->beginFrame();
+    wp->update();
 
-    if (!wp->update()) 
-    {
-        return false;
-    }
-
-    if (!wp->endFrame()) 
-    {
-        return false;
-    }
-
-    return true;
+    window->frameReady(); // todo(jbltx) this method should be called into the update()
 }
 
 ///////////////////////////////////////////////////////////////////////////////

@@ -31,7 +31,9 @@ namespace KeplerEngine
         static const int MAX_CONCURRENT_FRAME_COUNT = 3;
 
         std::vector<VkPhysicalDeviceProperties> availablePhysicalDevices();
+        Extent2D devicePixelRatio() const;
         Extent2D drawableSize() const noexcept;
+        void frameReady();
         void handleEvent(void* sdlEvent) noexcept;
         void hide() noexcept;
         bool isFullScreen() const noexcept;

@@ -11,7 +11,14 @@ namespace KeplerEngine
     class KEPLER_ENGINE_EXPORT Extent2D
     {
     public:
-        Extent2D(float width, float height) noexcept;
+        explicit Extent2D(float width, float height) noexcept;
+        Extent2D();
+
+        Extent2D operator *(const Extent2D& other);
+        bool operator ==(const Extent2D& other);
+        bool operator !=(const Extent2D & other);
+
+        bool isEmpty() const;
 
         float height = 0;
         float width = 0;
