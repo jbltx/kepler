@@ -12,7 +12,7 @@
 
 using namespace KeplerEngine;
 
-Application *Application::s_instance = nullptr;
+Application *Application::s_pInstance = nullptr;
 std::vector<Window*> Application::s_windows = {};
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -30,9 +30,10 @@ static Window* getWindowPerID(uint32_t id) noexcept
 ///////////////////////////////////////////////////////////////////////////////
 
 Application::Application(int argc, char **argv)
-    : m_isRunning(true)
+    : m_bIsRunning(true)
+    , m_pMainWindow(nullptr)
     , m_pGameManager(nullptr)
-    , m_vulkanInstance(new VulkanInstance)
+    , m_pVulkanInstance(new VulkanInstance)
 {
     // Setup Logging System
     Logger::init();
@@ -41,7 +42,7 @@ Application::Application(int argc, char **argv)
     // Override Config
     parseArgs(argc, argv);
     // Store statically
-    s_instance = this;
+    s_pInstance = this;
 }
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -62,13 +63,18 @@ int Application::exec()
     }
 
     // Main loop
-    while (m_isRunning)
+    while (m_bIsRunning)
     {
-        if (!executeLoopStep())
+        // Pump input OS messages & Process input for frame 0
+        handleOSMessages(); 
+        for (Window *window : s_windows)
         {
-            LogError(LOG_CAT_ENGINE, "[Application] An error has occurred in main loop, application will shut down...");
-            shutdown();
-            return EXIT_FAILURE;
+            if (!executeLoopStep(window))
+            {
+                //LogError(LOG_CAT_ENGINE, "[Application] An error has occurred in main loop, application will shut down...");
+                //shutdown();
+                //return EXIT_FAILURE;
+            }
         }
     }
 
@@ -78,29 +84,25 @@ int Application::exec()
 
 ///////////////////////////////////////////////////////////////////////////////
 
-bool Application::executeLoopStep()
+bool Application::executeLoopStep(Window *window)
 {
-    if (!waitForLastPresentationAndGetTimestamp()) // Wait for frame -2 to appear on the screen
+    WindowPrivate* wp = window->d;
+
+    if (!wp->beginFrame()) 
     {
         return false;
     }
-    handleOSMessages(); // Pump input OS messages & Process input for frame 0
-    if (!update()) // Update game state for frame 0 with the input event that we are measuring
+
+    if (!wp->update()) 
     {
         return false;
     }
-    if (!waitForRenderThread()) // Wait until all commands from frame -1 are submitted to the GPU
+
+    if (!wp->endFrame()) 
     {
         return false;
     }
-    if (!issueRenderingCommands()) // Send rendering commands for frame 0 to the rendering thread
-    {
-        return false;
-    }
-    if (!waitForLastPresentationAndGetTimestamp()) // Wait for frame 0 to appear on the screen. This is where the changes from our input event appear.
-    {
-        return false;
-    }
+
     return true;
 }
 
@@ -154,9 +156,9 @@ void Application::shutdown()
         }
     }
     s_windows.clear();
-    if (m_vulkanInstance)
-        m_vulkanInstance->destroy();
-    delete m_vulkanInstance;
+    if (m_pVulkanInstance)
+        m_pVulkanInstance->destroy();
+    delete m_pVulkanInstance;
     SDL_Quit();
 }
 
@@ -172,10 +174,10 @@ bool Application::startup()
     }
 
     // Setup Window
-    Window* window = new Window(); //todo(jbltx) use custom allocator
+    m_pMainWindow = new Window(); //todo(jbltx) use custom allocator
 
     //todo(jbltx) Vulkan Layers should be set per user preferences
-    m_vulkanInstance->setLayers({
+    m_pVulkanInstance->setLayers({
 #if !NDEBUG
     #if ANDROID
         "VK_LAYER_GOOGLE_threading",
@@ -199,7 +201,7 @@ bool Application::startup()
         VK_EXT_DEBUG_REPORT_EXTENSION_NAME
     };
     uint32_t extCount = 0;
-    SDL_Window* sdlWindow = SDL_GetWindowFromID(window->wId());
+    SDL_Window* sdlWindow = SDL_GetWindowFromID(m_pMainWindow->wId());
     if (sdlWindow)
     {
         SDL_Vulkan_GetInstanceExtensions(sdlWindow, &extCount, nullptr);
@@ -212,10 +214,10 @@ bool Application::startup()
     {
         LogWarn(LOG_CAT_ENGINE, "[Application] Unable to retrieve SDL_Window instance");
     }
-    m_vulkanInstance->setExtensions(extensions);
+    m_pVulkanInstance->setExtensions(extensions);
 
     // Create the unique Vulkan Instance
-    if (!m_vulkanInstance->create())
+    if (!m_pVulkanInstance->create())
     {
         LogError(LOG_CAT_ENGINE, "[Application] Unable to create VulkanInstance object");
         return false;
@@ -223,7 +225,7 @@ bool Application::startup()
 
     // Force show the window to update Vulkan resources
     // in first frame
-    window->show();
+    m_pMainWindow->show();
 
     return true;
 }
@@ -246,7 +248,7 @@ void Application::handleOSMessages()
     {
         if (event.type == SDL_QUIT)
         {
-            m_isRunning = false;
+            m_bIsRunning = false;
             break;
         }
         for (Window* window : s_windows)
@@ -288,13 +290,13 @@ uint32_t Application::version() const noexcept
 
 VulkanInstance* Application::inst() const noexcept
 {
-    return m_vulkanInstance;
+    return m_pVulkanInstance;
 }
 
 ///////////////////////////////////////////////////////////////////////////////
 
 Application *Application::instance() noexcept
 {
-    return s_instance;
+    return s_pInstance;
 }
 

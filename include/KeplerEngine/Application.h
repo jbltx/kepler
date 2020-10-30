@@ -32,7 +32,7 @@ namespace KeplerEngine
         static std::vector<Window*> s_windows;
 
     private:
-        bool executeLoopStep();
+        bool executeLoopStep(Window *window);
         void initializeConfig() noexcept;
         bool issueRenderingCommands() noexcept;
         void parseArgs(int argc, char **argv) noexcept;
@@ -43,11 +43,12 @@ namespace KeplerEngine
         bool waitForLastPresentationAndGetTimestamp() noexcept;
         bool waitForRenderThread() noexcept;
 
-        static Application* s_instance;
-        bool m_isRunning;
+        static Application* s_pInstance;
+        bool m_bIsRunning;
+        Window* m_pMainWindow;
         IGameManager* m_pGameManager;
-        VulkanInstance* m_vulkanInstance;
+        VulkanInstance* m_pVulkanInstance;
     };
 }
 
-#define kApp KeplerEngine::Application::instance
+#define kApp KeplerEngine::Application::instance()

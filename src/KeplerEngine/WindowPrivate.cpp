@@ -40,12 +40,192 @@ WindowPrivate::~WindowPrivate()
 
 ///////////////////////////////////////////////////////////////////////////////
 
+bool WindowPrivate::beginFrame()
+{
+    /* Begin Frame */
+
+    if (!dev || !swapChain)
+        return true;
+
+    // wait for the current concurrent frame to be available 
+    // ("available" means all command from submitted command buffer are completed)
+    devFuncs->vkWaitForFences(dev, 1, &inFlightFences[currentConcurrentFrame], VK_TRUE, UINT64_MAX);
+
+    // retrieve the image index of the next swapchain image to render into
+    VkResult result = devFuncs->vkAcquireNextImageKHR(
+        dev, swapChain,
+        UINT64_MAX, imageAvailableSemaphores[currentConcurrentFrame],
+        VK_NULL_HANDLE, &imageIndex);
+
+    // if an error appeared, recreate the swapchain
+    if (result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_SUBOPTIMAL_KHR)
+    {
+        recreateSwapChain();
+        return false;
+    }
+    else
+    {
+        if (!checkDeviceLost(result))
+        {
+            LogWarnFormat(LOG_CAT_VIDEO, "[Window] Unable to acquire image: %d", result);
+        }
+        return false;
+    }
+
+    // if the fence associated to the image is not null, wait for it to be available
+    if (imagesInFlight[imageIndex] != VK_NULL_HANDLE) {
+        devFuncs->vkWaitForFences(dev, 1, &imagesInFlight[imageIndex], VK_TRUE, UINT64_MAX);
+    }
+    // assign the fence we have waited for earlier, as it is available for use now
+    imagesInFlight[imageIndex] = inFlightFences[currentConcurrentFrame];
+
+    if (commandBuffers[imageIndex])
+    {
+        devFuncs->vkFreeCommandBuffers(dev, cmdPool, 1, &commandBuffers[imageIndex]);
+        commandBuffers[imageIndex] = VK_NULL_HANDLE;
+    }
+
+    VkCommandBufferAllocateInfo cmdBufInfo = {
+        VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, 
+        nullptr, 
+        cmdPool, 
+        VK_COMMAND_BUFFER_LEVEL_PRIMARY, 
+        1 
+    };
+
+    VkResult err = devFuncs->vkAllocateCommandBuffers(dev, &cmdBufInfo, &commandBuffers[imageIndex]);
+    if (err != VK_SUCCESS) {
+        if (!checkDeviceLost(err))
+            LogWarnFormat(LOG_CAT_VIDEO, "QVulkanWindow: Failed to allocate frame command buffer: %d", err);
+        return false;
+    }
+
+    VkCommandBufferBeginInfo cmdBufBeginInfo = {
+        VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, 
+        nullptr, 
+        0, 
+        nullptr 
+    };
+    err = devFuncs->vkBeginCommandBuffer(commandBuffers[imageIndex], &cmdBufBeginInfo);
+    if (err != VK_SUCCESS) {
+        if (!checkDeviceLost(err))
+            LogWarnFormat(LOG_CAT_VIDEO, "QVulkanWindow: Failed to begin frame command buffer: %d", err);
+        return false;
+    }
+
+    // get current timestamp
+    //t currentTime = now();
+    //deltaTime = currentTime - previousTime;
+    //previousTime = currentTime;
+
+    return true;
+}
+
+///////////////////////////////////////////////////////////////////////////////
+
+bool WindowPrivate::checkDeviceLost(VkResult err)
+{
+    if (err == VK_ERROR_DEVICE_LOST) {
+        LogWarn(LOG_CAT_VIDEO, "[Window] Device lost");
+        //if (renderer)
+        //    renderer->logicalDeviceLost();
+        LogDebug(LOG_CAT_VIDEO, "Releasing all resources due to device lost");
+        releaseSwapChain();
+        reset();
+        LogDebug(LOG_CAT_VIDEO, "Restarting");
+        ensureStarted();
+        return true;
+    }
+    return false;
+}
+
+///////////////////////////////////////////////////////////////////////////////
+
 void WindowPrivate::destroy() noexcept
 { 
     releaseSwapChain();
     reset();
 
     SDL_DestroyWindow(sdlWindow);
+}
+
+///////////////////////////////////////////////////////////////////////////////
+
+bool WindowPrivate::endFrame()
+{
+    /* End Frame */
+
+    if (!dev || !swapChain)
+        return true;
+
+    // Finish the main command buffer
+    VkResult err = devFuncs->vkEndCommandBuffer(commandBuffers[imageIndex]);
+    if (err != VK_SUCCESS) {
+        if (!checkDeviceLost(err))
+            LogWarnFormat(LOG_CAT_VIDEO, "[Window] Failed to end frame command buffer: %d", err);
+        return false;
+    }
+
+    // prepare command buffer submission
+    VkSubmitInfo submitInfo{};
+    submitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+
+    VkSemaphore waitSemaphores[] = { imageAvailableSemaphores[currentConcurrentFrame] };
+    VkPipelineStageFlags waitStages[] = { VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT };
+    submitInfo.waitSemaphoreCount = 1;
+    submitInfo.pWaitSemaphores = waitSemaphores;
+    submitInfo.pWaitDstStageMask = waitStages;
+
+    submitInfo.commandBufferCount = 1;
+    submitInfo.pCommandBuffers = &commandBuffers[imageIndex];
+
+    VkSemaphore signalSemaphores[] = { renderFinishedSemaphores[currentConcurrentFrame] };
+    submitInfo.signalSemaphoreCount = 1;
+    submitInfo.pSignalSemaphores = signalSemaphores;
+
+    // force reset the fence since its not reinitialized automatically
+    devFuncs->vkResetFences(dev, 1, &inFlightFences[currentConcurrentFrame]);
+    // submit the command buffer for this image
+    err = devFuncs->vkQueueSubmit(gfxQueue, 1, &submitInfo, inFlightFences[currentConcurrentFrame]);
+    if (err != VK_SUCCESS)
+    {
+        if (!checkDeviceLost(err))
+        {
+            LogWarnFormat(LOG_CAT_VIDEO, "[Window] Failed to submit command buffer to graphics queue: %d", err);
+            return false;
+        }
+        return true;
+    }
+
+    // prepare presentation submission
+    VkPresentInfoKHR presentInfo{};
+    presentInfo.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
+    presentInfo.waitSemaphoreCount = 1;
+    presentInfo.pWaitSemaphores = signalSemaphores;
+    VkSwapchainKHR swapChains[] = { swapChain };
+    presentInfo.swapchainCount = 1;
+    presentInfo.pSwapchains = swapChains;
+    presentInfo.pImageIndices = &imageIndex;
+
+    err = devFuncs->vkQueuePresentKHR(presQueue, &presentInfo);
+    if (err != VK_SUCCESS) {
+        if (err == VK_ERROR_OUT_OF_DATE_KHR || err == VK_SUBOPTIMAL_KHR) {
+            recreateSwapChain();
+            return true;
+        }
+        else
+        {
+            if (!checkDeviceLost(err))
+            {
+                LogWarnFormat(LOG_CAT_VIDEO, "[Window] Failed to present: %d", err);
+                return false;
+            }
+        }
+    }
+
+    currentConcurrentFrame = (currentConcurrentFrame + 1) % Window::MAX_CONCURRENT_FRAME_COUNT;
+
+    return true;
 }
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -74,7 +254,7 @@ void WindowPrivate::init()
 
     LogInfo(LOG_CAT_VIDEO, "Window initialization");
 
-    inst = kApp()->inst();
+    inst = kApp->inst();
 
     if (!inst)
     {
@@ -94,8 +274,8 @@ void WindowPrivate::init()
         }
     }
 
-    if (!renderer)
-        renderer = q->createRenderer();
+    /*if (!renderer)
+        renderer = q->createRenderer();*/
 
     q->availablePhysicalDevices();
 
@@ -113,8 +293,8 @@ void WindowPrivate::init()
 
     LogDebugFormat(LOG_CAT_VIDEO, "Using physical device [%d]", physDevIndex);
 
-    if (renderer)
-        renderer->preInitResources();
+    /*if (renderer)
+        renderer->preInitResources();*/
 
     VkPhysicalDevice physDev = physDevs.at(physDevIndex);
     uint32_t queueCount = 0;
@@ -238,8 +418,8 @@ void WindowPrivate::init()
 
     //
 
-    if (renderer)
-        renderer->initResources();
+    /*if (renderer)
+        renderer->initResources();*/
 
     status = StatusDeviceReady;
 }
@@ -294,8 +474,8 @@ void WindowPrivate::recreateSwapChain() noexcept
         releaseSwapChain();
     swapChain = newSwapChain;
 
-    if (renderer)
-        renderer->initSwapChainResources();
+    /*if (renderer)
+        renderer->initSwapChainResources();*/
 
     status = StatusReady;
 }
@@ -312,10 +492,10 @@ void WindowPrivate::releaseSwapChain() noexcept
 
     // delete everything backwards here
 
-    if (renderer) {
+    /*if (renderer) {
         renderer->releaseSwapChainResources();
         devFuncs->vkDeviceWaitIdle(dev);
-    }
+    }*/
 
     if (status == StatusReady)
         status = StatusDeviceReady;
@@ -330,10 +510,10 @@ void WindowPrivate::reset() noexcept
 
     LogDebug(LOG_CAT_VIDEO, "[Window] reset");
     devFuncs->vkDeviceWaitIdle(dev);
-    if (renderer) {
+    /*if (renderer) {
         renderer->releaseResources();
         devFuncs->vkDeviceWaitIdle(dev);
-    }
+    }*/
 
     // todo(jbltx) destroy command pool, render pass etc here
 
@@ -382,8 +562,14 @@ void WindowPrivate::tryQuit() noexcept
     }
     if (allClosed)
     {
-        SDL_Event e;
-        e.type = SDL_QUIT;
-        SDL_PushEvent(&e);
+        kApp->quit();
     }
+}
+
+///////////////////////////////////////////////////////////////////////////////
+
+bool WindowPrivate::update()
+{
+    //todo(jbltx) fill the command buffer here
+    return true;
 }

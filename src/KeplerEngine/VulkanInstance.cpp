@@ -99,8 +99,8 @@ bool VulkanInstance::create()
     VkApplicationInfo appInfo = {
         VK_STRUCTURE_TYPE_APPLICATION_INFO,
         nullptr,
-        kApp()->name(),
-        kApp()->version(),
+        kApp->name(),
+        kApp->version(),
         "Kepler",
         VK_MAKE_VERSION(1, 0, 0),
         VK_MAKE_VERSION(m_apiVersion.major, m_apiVersion.minor, m_apiVersion.patch)
