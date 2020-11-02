@@ -91,9 +91,9 @@ namespace KeplerEngine
         VkFormat dsFormat = VK_FORMAT_D24_UNORM_S8_UINT;
         static const int MAX_SWAPCHAIN_BUFFER_COUNT = 3;
         static const int MAX_FRAME_LAG = Window::MAX_CONCURRENT_FRAME_COUNT;
-        VkPresentModeKHR presentMode = VK_PRESENT_MODE_MAILBOX_KHR;
-        int swapChainBufferCount = 3;
-        int frameLag = 3;
+        VkPresentModeKHR presentMode = VK_PRESENT_MODE_FIFO_KHR;
+        int swapChainBufferCount = 2;
+        int frameLag = 2;
         Extent2D swapChainImageSize;
         VkSwapchainKHR swapChain = VK_NULL_HANDLE;
         bool swapChainSupportsReadBack = false;

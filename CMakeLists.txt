@@ -4,6 +4,7 @@
 cmake_minimum_required(VERSION 3.13)
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_LIST_DIR}/CMakeModules")
 set_property(GLOBAL PROPERTY USE_FOLDERS ON)
+cmake_policy(SET CMP0087 NEW)
 include(JSONParser)
 include(GNUInstallDirs)
 include(GenerateExportHeader)
@@ -29,8 +30,9 @@ if(APPLE)
     set(CMAKE_XCODE_GENERATE_SCHEME 1)
 	if(DEFINED ENV{VULKAN_SDK})
 		set(CMAKE_XCODE_SCHEME_ENVIRONMENT
-			"VK_LAYER_PATH=$VULKAN_SDK/share/vulkan/explicit_layer.d"
-			"VK_ICD_FILENAMES=$VULKAN_SDK/share/vulkan/icd.d/MoltenVK_icd.json")
+			"VK_LAYER_PATH=$ENV{VULKAN_SDK}/share/vulkan/explicit_layer.d"
+			"VK_ICD_FILENAMES=$ENV{VULKAN_SDK}/share/vulkan/icd.d/MoltenVK_icd.json"
+			"SDL_VULKAN_LIBRARY=$ENV{VULKAN_SDK}/lib/libvulkan.1.dylib")
 	endif()
 endif()
 

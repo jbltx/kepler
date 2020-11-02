@@ -90,6 +90,10 @@ std::vector<VkPhysicalDeviceProperties> Window::availablePhysicalDevices()
 
 Extent2D Window::devicePixelRatio() const
 {
+    float vdpi = 0, hdpi = 0, ddpi = 0;
+    if (SDL_GetDisplayDPI(0, &ddpi, &hdpi, &vdpi) == 0)
+        return Extent2D(hdpi, vdpi);
+    
     return Extent2D(1,1);
 }
 
@@ -107,7 +111,7 @@ void Window::frameReady()
     assert(std::this_thread::get_id() == MAIN_THREAD_ID);
 
     if (!d->framePending) {
-        LogWarnFormat(LOG_CAT_VIDEO, "[Window] frameReady() called without pending frame");
+        LogWarn(LOG_CAT_VIDEO, "[Window] frameReady() called without pending frame");
         return;
     }
     d->framePending = false;
@@ -198,7 +202,7 @@ std::vector<VkExtensionProperties> Window::supportedDeviceExtensions()
 {
     availablePhysicalDevices();
     if (d->physDevs.empty()) {
-        LogWarnFormat(LOG_CAT_VIDEO, "[Window] No physical devices found");
+        LogWarn(LOG_CAT_VIDEO, "[Window] No physical devices found");
         return std::vector<VkExtensionProperties>();
     }
     VkPhysicalDevice physDev = d->physDevs.at(d->physDevIndex);

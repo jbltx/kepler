@@ -50,7 +50,7 @@ void WindowPrivate::beginFrame()
     if (!dev || !swapChain || framePending)
         return;
 
-    if (q->size() * q->devicePixelRatio() != swapChainImageSize) {
+    if (/*q->size() * q->devicePixelRatio()*/ q->drawableSize() != swapChainImageSize) {
         recreateSwapChain();
         if (!swapChain)
             return;
@@ -278,7 +278,7 @@ bool WindowPrivate::createTransientImage(VkFormat format,
     do {
         memInfo.memoryTypeIndex = chooseTransientImageMemType(images[0], startIndex);
         if (memInfo.memoryTypeIndex == uint32_t(-1)) {
-            LogWarnFormat(LOG_CAT_VIDEO, "[Window] No suitable memory type found");
+            LogWarn(LOG_CAT_VIDEO, "[Window] No suitable memory type found");
             return false;
         }
         startIndex = memInfo.memoryTypeIndex + 1;
@@ -658,7 +658,7 @@ void WindowPrivate::init()
 
     if (!vkGetPhysicalDeviceSurfaceCapabilitiesKHR || !vkGetPhysicalDeviceSurfaceFormatsKHR) 
     {
-        LogWarnFormat(LOG_CAT_VIDEO, "[Window] Physical device surface queries not available");
+        LogWarn(LOG_CAT_VIDEO, "[Window] Physical device surface queries not available");
         status = StatusFail;
         return;
     }
@@ -753,7 +753,7 @@ void WindowPrivate::recreateSwapChain() noexcept
 {
     assert(status >= StatusDeviceReady);
 
-    swapChainImageSize = q->size() * q->devicePixelRatio();
+    swapChainImageSize = q->drawableSize() /*q->size() * q->devicePixelRatio()*/;
 
     if (swapChainImageSize.isEmpty())
         return;

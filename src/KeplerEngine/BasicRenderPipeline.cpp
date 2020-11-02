@@ -6,6 +6,8 @@
 
 #include <KeplerEngine/CullData.h>
 
+#include <math.h>
+
 using namespace KeplerEngine;
 
 int BasicRenderPipeline::visibleLightColorsId = 0;
