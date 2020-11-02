@@ -10,3 +10,7 @@
 	path = thirdParty/volk
 	url = https://github.com/zeux/volk.git
 	branch = 1.2.140
+[submodule "thirdParty/VulkanMemoryAllocator"]
+	path = thirdParty/VulkanMemoryAllocator
+	url = https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator.git
+	branch = v2.3.0

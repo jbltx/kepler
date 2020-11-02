@@ -220,5 +220,7 @@ build_dep Catch2 ${dep_args[@]}
 
 ################################################################################
 
+cp "${THIRDPARTY_DIR}/VulkanMemoryAllocator/src/vk_mem_alloc."* "${THIRDPARTY_DIR}/install/${platform}/include/"
+
 
 exit 0
