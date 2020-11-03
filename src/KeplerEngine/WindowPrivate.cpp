@@ -1,9 +1,14 @@
+#ifndef VMA_IMPLEMENTATION
+#define VMA_IMPLEMENTATION
+#endif // !VMA_IMPLEMENTATION
+
 #include "WindowPrivate.h"
 
 #include <KeplerEngine/VulkanRenderer.h>
 #include <KeplerEngine/Application.h>
 #include <KeplerEngine/Logger.h>
 #include <KeplerEngine/IRenderPipeline.h>
+#include "RenderingContextPrivate.h"
 #include <SDL2/SDL.h>
 #include <SDL2/SDL_vulkan.h>
 
@@ -13,11 +18,54 @@
 
 using namespace KeplerEngine;
 
+///////////////////////////////////////////////////////////////////////////////
+
 static const std::thread::id MAIN_THREAD_ID = std::this_thread::get_id();
 
-static inline VkDeviceSize aligned(VkDeviceSize v, VkDeviceSize byteAlign)
+///////////////////////////////////////////////////////////////////////////////
+
+static VmaVulkanFunctions toVmaVulkanFunctions(VolkDeviceTable* pVulkanFunctions)
 {
-    return (v + byteAlign - 1) & ~(byteAlign - 1);
+    VmaVulkanFunctions ret = {};
+#define COPY_INSTANCE_FUNC(funcName) \
+    if(funcName != VMA_NULL) ret.funcName = funcName;
+
+#define COPY_DEVICE_FUNC(funcName) \
+    if(pVulkanFunctions->funcName != VMA_NULL) ret.funcName = pVulkanFunctions->funcName;
+
+    COPY_INSTANCE_FUNC(vkGetPhysicalDeviceProperties);
+    COPY_INSTANCE_FUNC(vkGetPhysicalDeviceMemoryProperties);
+    COPY_DEVICE_FUNC(vkAllocateMemory);
+    COPY_DEVICE_FUNC(vkFreeMemory);
+    COPY_DEVICE_FUNC(vkMapMemory);
+    COPY_DEVICE_FUNC(vkUnmapMemory);
+    COPY_DEVICE_FUNC(vkFlushMappedMemoryRanges);
+    COPY_DEVICE_FUNC(vkInvalidateMappedMemoryRanges);
+    COPY_DEVICE_FUNC(vkBindBufferMemory);
+    COPY_DEVICE_FUNC(vkBindImageMemory);
+    COPY_DEVICE_FUNC(vkGetBufferMemoryRequirements);
+    COPY_DEVICE_FUNC(vkGetImageMemoryRequirements);
+    COPY_DEVICE_FUNC(vkCreateBuffer);
+    COPY_DEVICE_FUNC(vkDestroyBuffer);
+    COPY_DEVICE_FUNC(vkCreateImage);
+    COPY_DEVICE_FUNC(vkDestroyImage);
+    COPY_DEVICE_FUNC(vkCmdCopyBuffer);
+#if VMA_DEDICATED_ALLOCATION || VMA_VULKAN_VERSION >= 1001000
+    COPY_DEVICE_FUNC(vkGetBufferMemoryRequirements2KHR);
+    COPY_DEVICE_FUNC(vkGetImageMemoryRequirements2KHR);
+#endif
+#if VMA_BIND_MEMORY2 || VMA_VULKAN_VERSION >= 1001000
+    COPY_DEVICE_FUNC(vkBindBufferMemory2KHR);
+    COPY_DEVICE_FUNC(vkBindImageMemory2KHR);
+#endif
+#if VMA_MEMORY_BUDGET
+    COPY_INSTANCE_FUNC(vkGetPhysicalDeviceMemoryProperties2KHR);
+#endif
+
+#undef COPY_DEVICE_FUNC
+#undef COPY_INSTANCE_FUNC
+
+    return ret;
 }
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -54,7 +102,7 @@ void WindowPrivate::beginFrame()
     if (!dev || !swapChain || framePending)
         return;
 
-    if (/*q->size() * q->devicePixelRatio()*/ q->drawableSize() != swapChainImageSize) {
+    if (q->drawableSize() != swapChainImageSize) {
         recreateSwapChain();
         if (!swapChain)
             return;
@@ -164,37 +212,6 @@ bool WindowPrivate::checkDeviceLost(VkResult err)
 
 ///////////////////////////////////////////////////////////////////////////////
 
-uint32_t WindowPrivate::chooseTransientImageMemType(VkImage img, uint32_t startIndex)
-{
-    VkPhysicalDeviceMemoryProperties physDevMemProps;
-    vkGetPhysicalDeviceMemoryProperties(physDevs[physDevIndex], &physDevMemProps);
-    VkMemoryRequirements memReq;
-    devFuncs->vkGetImageMemoryRequirements(dev, img, &memReq);
-    uint32_t memTypeIndex = uint32_t(-1);
-    if (memReq.memoryTypeBits) {
-        // Find a device local + lazily allocated, or at least device local memtype.
-        const VkMemoryType* memType = physDevMemProps.memoryTypes;
-        bool foundDevLocal = false;
-        for (uint32_t i = startIndex; i < physDevMemProps.memoryTypeCount; ++i) {
-            if (memReq.memoryTypeBits & (1 << i)) {
-                if (memType[i].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) {
-                    if (!foundDevLocal) {
-                        foundDevLocal = true;
-                        memTypeIndex = i;
-                    }
-                    if (memType[i].propertyFlags & VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT) {
-                        memTypeIndex = i;
-                        break;
-                    }
-                }
-            }
-        }
-    }
-    return memTypeIndex;
-}
-
-///////////////////////////////////////////////////////////////////////////////
-
 bool WindowPrivate::createDefaultRenderPass()
 {
     VkAttachmentDescription attDesc[3];
@@ -238,87 +255,6 @@ bool WindowPrivate::createDefaultRenderPass()
     if (err != VK_SUCCESS) {
         LogWarnFormat(LOG_CAT_VIDEO, "[Window] Failed to create renderpass: %d", err);
         return false;
-    }
-    return true;
-}
-
-///////////////////////////////////////////////////////////////////////////////
-
-bool WindowPrivate::createTransientImage(VkFormat format,
-    VkImageUsageFlags usage,
-    VkImageAspectFlags aspectMask,
-    VkImage* images,
-    VkDeviceMemory* mem,
-    VkImageView* views,
-    int count)
-{
-    VkMemoryRequirements memReq;
-    VkResult err;
-    for (int i = 0; i < count; ++i) {
-        VkImageCreateInfo imgInfo;
-        memset(&imgInfo, 0, sizeof(imgInfo));
-        imgInfo.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
-        imgInfo.imageType = VK_IMAGE_TYPE_2D;
-        imgInfo.format = format;
-        imgInfo.extent.width = swapChainImageSize.width;
-        imgInfo.extent.height = swapChainImageSize.height;
-        imgInfo.extent.depth = 1;
-        imgInfo.mipLevels = imgInfo.arrayLayers = 1;
-        imgInfo.samples = sampleCount;
-        imgInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
-        imgInfo.usage = usage | VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT;
-        err = devFuncs->vkCreateImage(dev, &imgInfo, nullptr, images + i);
-        if (err != VK_SUCCESS) {
-            LogWarnFormat(LOG_CAT_VIDEO, "[Window] Failed to create image: %d", err);
-            return false;
-        }
-        devFuncs->vkGetImageMemoryRequirements(dev, images[i], &memReq);
-    }
-    VkMemoryAllocateInfo memInfo;
-    memset(&memInfo, 0, sizeof(memInfo));
-    memInfo.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-    memInfo.allocationSize = aligned(memReq.size, memReq.alignment) * count;
-    uint32_t startIndex = 0;
-    do {
-        memInfo.memoryTypeIndex = chooseTransientImageMemType(images[0], startIndex);
-        if (memInfo.memoryTypeIndex == uint32_t(-1)) {
-            LogWarn(LOG_CAT_VIDEO, "[Window] No suitable memory type found");
-            return false;
-        }
-        startIndex = memInfo.memoryTypeIndex + 1;
-        LogDebugFormat(LOG_CAT_VIDEO, "Allocating %u bytes for transient image (memtype %u)",
-            uint32_t(memInfo.allocationSize), memInfo.memoryTypeIndex);
-        err = devFuncs->vkAllocateMemory(dev, &memInfo, nullptr, mem);
-        if (err != VK_SUCCESS && err != VK_ERROR_OUT_OF_DEVICE_MEMORY) {
-            LogWarnFormat(LOG_CAT_VIDEO, "[Window] Failed to allocate image memory: %d", err);
-            return false;
-        }
-    } while (err != VK_SUCCESS);
-    VkDeviceSize ofs = 0;
-    for (int i = 0; i < count; ++i) {
-        err = devFuncs->vkBindImageMemory(dev, images[i], *mem, ofs);
-        if (err != VK_SUCCESS) {
-            LogWarnFormat(LOG_CAT_VIDEO, "[Window] Failed to bind image memory: %d", err);
-            return false;
-        }
-        ofs += aligned(memReq.size, memReq.alignment);
-        VkImageViewCreateInfo imgViewInfo;
-        memset(&imgViewInfo, 0, sizeof(imgViewInfo));
-        imgViewInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
-        imgViewInfo.image = images[i];
-        imgViewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
-        imgViewInfo.format = format;
-        imgViewInfo.components.r = VK_COMPONENT_SWIZZLE_R;
-        imgViewInfo.components.g = VK_COMPONENT_SWIZZLE_G;
-        imgViewInfo.components.b = VK_COMPONENT_SWIZZLE_B;
-        imgViewInfo.components.a = VK_COMPONENT_SWIZZLE_A;
-        imgViewInfo.subresourceRange.aspectMask = aspectMask;
-        imgViewInfo.subresourceRange.levelCount = imgViewInfo.subresourceRange.layerCount = 1;
-        err = devFuncs->vkCreateImageView(dev, &imgViewInfo, nullptr, views + i);
-        if (err != VK_SUCCESS) {
-            LogWarnFormat(LOG_CAT_VIDEO, "[Window] Failed to create image view: %d", err);
-            return false;
-        }
     }
     return true;
 }
@@ -423,6 +359,32 @@ void WindowPrivate::endFrame()
     // inst->presentQueued(q);
 
     currentFrame = (currentFrame + 1) % frameLag;
+}
+
+///////////////////////////////////////////////////////////////////////////////
+
+VkFormat WindowPrivate::findSupportedFormat(
+    const std::vector<VkFormat>& candidates,
+    VkImageTiling tiling,
+    VkFormatFeatureFlags features)
+{
+    for (VkFormat format : candidates)
+    {
+        VkFormatProperties props;
+        vkGetPhysicalDeviceFormatProperties(physDevs[physDevIndex], format, &props);
+
+        if ((tiling == VK_IMAGE_TILING_LINEAR) &&
+            ((props.linearTilingFeatures & features) == features))
+        {
+            return format;
+        }
+        else if ((tiling == VK_IMAGE_TILING_OPTIMAL) &&
+            ((props.optimalTilingFeatures & features) == features))
+        {
+            return format;
+        }
+    }
+    return VK_FORMAT_UNDEFINED;
 }
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -560,7 +522,7 @@ void WindowPrivate::init()
     queueInfo[0].queueFamilyIndex = gfxQueueFamilyIdx;
     queueInfo[0].queueCount = 1;
     queueInfo[0].pQueuePriorities = prio;
-    if (gfxQueueFamilyIdx != presQueueFamilyIdx) 
+    if (gfxQueueFamilyIdx != presQueueFamilyIdx)
     {
         queueInfo[1].sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO;
         queueInfo[1].queueFamilyIndex = presQueueFamilyIdx;
@@ -573,13 +535,13 @@ void WindowPrivate::init()
     std::vector<const char*> devExts;
     std::vector<VkExtensionProperties> supportedExtensions = q->supportedDeviceExtensions();
     std::vector<std::string> reqExts = { //todo(jbltx) Make it public
-        VK_KHR_MAINTENANCE1_EXTENSION_NAME 
+        VK_KHR_MAINTENANCE1_EXTENSION_NAME
     };
     reqExts.push_back(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
-    for (const std::string & ext : reqExts) 
+    for (const std::string& ext : reqExts)
     {
         bool found = false;
-        for (const auto & supportedExtension : supportedExtensions)
+        for (const auto& supportedExtension : supportedExtensions)
         {
             if (ext == supportedExtension.extensionName)
             {
@@ -618,6 +580,34 @@ void WindowPrivate::init()
 
     devFuncs = inst->deviceFunctions(dev);
     assert(devFuncs);
+
+    VmaAllocatorCreateInfo allocatorInfo = {};
+    allocatorInfo.physicalDevice = physDev;
+    allocatorInfo.device = dev;
+    allocatorInfo.instance = inst->vkInstance();
+    VmaVulkanFunctions funcs = toVmaVulkanFunctions(devFuncs);
+    allocatorInfo.pVulkanFunctions = &funcs;
+    VersionNumber apiVersion = inst->apiVersion(); 
+    for (const char* ext : devExts)
+    {
+        if (strcmp(ext, VK_KHR_DEDICATED_ALLOCATION_EXTENSION_NAME) == 0)
+        {
+            allocatorInfo.flags |= VMA_ALLOCATOR_CREATE_KHR_DEDICATED_ALLOCATION_BIT;
+        }
+        if (strcmp(ext, VK_KHR_BIND_MEMORY_2_EXTENSION_NAME) == 0)
+        {
+            allocatorInfo.flags |= VMA_ALLOCATOR_CREATE_KHR_BIND_MEMORY2_BIT;
+        }
+    }
+    allocatorInfo.vulkanApiVersion = VK_MAKE_VERSION(apiVersion.major, apiVersion.minor, apiVersion.patch);
+
+    err = vmaCreateAllocator(&allocatorInfo, &allocator);
+    if (err != VK_SUCCESS)
+    {
+        LogWarnFormat(LOG_CAT_VIDEO, "[Window] Failed to create Vulkan allocator: %d", err);
+        status = StatusFail;
+        return;
+    }
 
     devFuncs->vkGetDeviceQueue(dev, gfxQueueFamilyIdx, 0, &gfxQueue);
     if (gfxQueueFamilyIdx == presQueueFamilyIdx)
@@ -696,25 +686,19 @@ void WindowPrivate::init()
         colorSpace = formats[0].colorSpace;
     }
 
-    const VkFormat dsFormatCandidates[] = 
+    const std::vector<VkFormat> dsFormatCandidates =
     {
         VK_FORMAT_D24_UNORM_S8_UINT,
         VK_FORMAT_D32_SFLOAT_S8_UINT,
         VK_FORMAT_D16_UNORM_S8_UINT
     };
 
-    const int dsFormatCandidateCount = sizeof(dsFormatCandidates) / sizeof(VkFormat);
-    int dsFormatIdx = 0;
-    while (dsFormatIdx < dsFormatCandidateCount) 
-    {
-        dsFormat = dsFormatCandidates[dsFormatIdx];
-        VkFormatProperties fmtProp;
-        vkGetPhysicalDeviceFormatProperties(physDev, dsFormat, &fmtProp);
-        if (fmtProp.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT)
-            break;
-        ++dsFormatIdx;
-    }
-    if (dsFormatIdx == dsFormatCandidateCount)
+    dsFormat = findSupportedFormat(
+        dsFormatCandidates, 
+        VK_IMAGE_TILING_OPTIMAL,
+        VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT);
+
+    if (dsFormat == VK_FORMAT_UNDEFINED)
         LogWarn(LOG_CAT_VIDEO, "[Window] Unable to find an optimal depth-stencil format");
 
     LogDebugFormat(LOG_CAT_VIDEO, "Color format: %d Depth-stencil format: %d", colorFormat, dsFormat);
@@ -771,7 +755,7 @@ void WindowPrivate::recreateSwapChain() noexcept
 {
     assert(status >= StatusDeviceReady);
 
-    swapChainImageSize = q->drawableSize() /*q->size() * q->devicePixelRatio()*/;
+    swapChainImageSize = q->drawableSize();
 
     if (swapChainImageSize.isEmpty())
         return;
@@ -864,15 +848,40 @@ void WindowPrivate::recreateSwapChain() noexcept
         return;
     }
 
-    if (!createTransientImage(dsFormat,
-        VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
-        VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT,
-        &dsImage,
-        &dsMem,
-        &dsView,
-        1))
+    // depth+stencil buffer
+    if (dsFormat != VK_FORMAT_UNDEFINED)
     {
-        return;
+        VkImageCreateInfo depthImageInfo = { VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO };
+        depthImageInfo.imageType = VK_IMAGE_TYPE_2D;
+        depthImageInfo.extent.width = swapChainImageSize.width;
+        depthImageInfo.extent.height = swapChainImageSize.height;
+        depthImageInfo.extent.depth = 1;
+        depthImageInfo.mipLevels = 1;
+        depthImageInfo.arrayLayers = 1;
+        depthImageInfo.format = dsFormat;
+        depthImageInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
+        depthImageInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        depthImageInfo.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
+        depthImageInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        depthImageInfo.samples = VK_SAMPLE_COUNT_1_BIT;
+        depthImageInfo.flags = 0;
+
+        VmaAllocationCreateInfo depthImageAllocCreateInfo = {};
+        depthImageAllocCreateInfo.usage = VMA_MEMORY_USAGE_GPU_ONLY;
+
+        err = vmaCreateImage(allocator, &depthImageInfo, &depthImageAllocCreateInfo, &dsImage, &dsImageAlloc, nullptr);
+
+        VkImageViewCreateInfo depthImageViewInfo = { VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
+        depthImageViewInfo.image = dsImage;
+        depthImageViewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        depthImageViewInfo.format = dsFormat;
+        depthImageViewInfo.subresourceRange.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
+        depthImageViewInfo.subresourceRange.baseMipLevel = 0;
+        depthImageViewInfo.subresourceRange.levelCount = 1;
+        depthImageViewInfo.subresourceRange.baseArrayLayer = 0;
+        depthImageViewInfo.subresourceRange.layerCount = 1;
+
+        err = devFuncs->vkCreateImageView(dev, &depthImageViewInfo, nullptr, &dsView);
     }
 
     VkFenceCreateInfo fenceInfo = { VK_STRUCTURE_TYPE_FENCE_CREATE_INFO, nullptr, VK_FENCE_CREATE_SIGNALED_BIT };
@@ -1031,7 +1040,8 @@ void WindowPrivate::releaseSwapChain() noexcept
         dsView = VK_NULL_HANDLE;
     }
     if (dsImage) {
-        devFuncs->vkDestroyImage(dev, dsImage, nullptr);
+        vmaDestroyImage(allocator, dsImage, dsImageAlloc);
+        //devFuncs->vkDestroyImage(dev, dsImage, nullptr);
         dsImage = VK_NULL_HANDLE;
     }
     if (dsMem) {
@@ -1048,33 +1058,41 @@ void WindowPrivate::releaseSwapChain() noexcept
 
 ///////////////////////////////////////////////////////////////////////////////
 
-void WindowPrivate::renderPipeline(IRenderPipeline* renderPipeline)
+void WindowPrivate::render()
 {
     ImageResources& image(imageRes[currentImage]);
-    
-    VkClearColorValue clearColor = { { 0.0f, 0.0f, 0.0f, 1.0f } };
-    VkClearDepthStencilValue clearDS = { 1.0f, 0 };
-    VkClearValue clearValues[3];
-    memset(clearValues, 0, sizeof(clearValues));
-    clearValues[0].color = clearValues[2].color = clearColor;
-    clearValues[1].depthStencil = clearDS;
-    
-    VkRenderPassBeginInfo rpBeginInfo;
-    memset(&rpBeginInfo, 0, sizeof(rpBeginInfo));
-    rpBeginInfo.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
-    rpBeginInfo.renderPass = defaultRenderPass;
-    rpBeginInfo.framebuffer = image.fb;
-    rpBeginInfo.renderArea.extent.width = swapChainImageSize.width;
-    rpBeginInfo.renderArea.extent.height = swapChainImageSize.height;
-    rpBeginInfo.clearValueCount = sampleCount > VK_SAMPLE_COUNT_1_BIT ? 3 : 2;
-    rpBeginInfo.pClearValues = clearValues;
-    devFuncs->vkCmdBeginRenderPass(image.cmdBuf, &rpBeginInfo, VK_SUBPASS_CONTENTS_INLINE);
-    
-    RenderingContext context{};
-    std::vector<Camera*> cams;
-    renderPipeline->render(context, cams);
-    
-    devFuncs->vkCmdEndRenderPass(image.cmdBuf);
+
+    if (m_pRenderer)
+    {
+        RenderingContext context;
+        context.d->primaryCmdBuffer = image.cmdBuf;
+        std::vector<Camera*> cams;
+        m_pRenderer->render(context, cams);
+    }
+    else
+    {
+        VkClearColorValue clearColor = { { 0.0f, 0.0f, 0.0f, 1.0f } };
+        VkClearDepthStencilValue clearDS = { 1.0f, 0 };
+        VkClearValue clearValues[3];
+        memset(clearValues, 0, sizeof(clearValues));
+        clearValues[0].color = clearValues[2].color = clearColor;
+        clearValues[1].depthStencil = clearDS;
+
+        VkRenderPassBeginInfo rpBeginInfo;
+        memset(&rpBeginInfo, 0, sizeof(rpBeginInfo));
+        rpBeginInfo.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
+        rpBeginInfo.renderPass = defaultRenderPass;
+        rpBeginInfo.framebuffer = image.fb;
+        rpBeginInfo.renderArea.extent.width = swapChainImageSize.width;
+        rpBeginInfo.renderArea.extent.height = swapChainImageSize.height;
+        rpBeginInfo.clearValueCount = sampleCount > VK_SAMPLE_COUNT_1_BIT ? 3 : 2;
+        rpBeginInfo.pClearValues = clearValues;
+        devFuncs->vkCmdBeginRenderPass(image.cmdBuf, &rpBeginInfo, VK_SUBPASS_CONTENTS_INLINE);
+
+        // nothing to do
+
+        devFuncs->vkCmdEndRenderPass(image.cmdBuf);
+    }
 }
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -1107,6 +1125,12 @@ void WindowPrivate::reset() noexcept
     {
         devFuncs->vkDestroyCommandPool(dev, presCmdPool, nullptr);
         presCmdPool = VK_NULL_HANDLE;
+    }
+
+    if (allocator != VK_NULL_HANDLE)
+    {
+        vmaDestroyAllocator(allocator);
+        allocator = nullptr;
     }
 
     if (dev) 
@@ -1160,132 +1184,3 @@ void WindowPrivate::tryQuit() noexcept
 }
 
 ///////////////////////////////////////////////////////////////////////////////
-
-#if 0
-#define PI 3.14159265359
-
-static VkBuffer g_hVertexBuffer = VK_NULL_HANDLE;
-static VkPipelineLayout g_hPipelineLayout = VK_NULL_HANDLE;
-static VkDescriptorSet g_hDescriptorSet = VK_NULL_HANDLE;
-static VkBuffer g_hIndexBuffer = VK_NULL_HANDLE;
-static uint32_t g_IndexCount = 0;
-static VkPipeline g_hPipeline = VK_NULL_HANDLE;
-static uint32_t g_tick = 0;
-
-struct vec3
-{
-    vec3(float x, float y, float z);
-    
-    float m_x;
-    float m_y;
-    float m_z;
-};
-
-struct mat4
-{
-    mat4 operator*(const mat4 &other);
-    static mat4 LookAt(vec3 p1, vec3 p2, vec3 p3);
-    static mat4 Perspective(float p1, float p2, float p3, float p4);
-    static mat4 RotationY(float angle);
-
-    float m_11;
-    float m_12;
-    float m_13;
-    float m_14;
-    
-    float m_21;
-    float m_22;
-    float m_23;
-    float m_24;
-    
-    float m_31;
-    float m_32;
-    float m_33;
-    float m_34;
-    
-    float m_41;
-    float m_42;
-    float m_43;
-    float m_44;
-};
-
-struct UniformBufferObject
-{
-    mat4 ModelViewProj;
-};
-
-static void createMesh()
-{
-    
-}
-
-void WindowPrivate::update()
-{
-    //todo(jbltx) fill the command buffer here
-
-    ImageResources& image(imageRes[currentImage]);
-
-    VkClearColorValue clearColor = { { 0.0f, 0.0f, 0.0f, 1.0f } };
-    VkClearDepthStencilValue clearDS = { 1.0f, 0 };
-    VkClearValue clearValues[3];
-    memset(clearValues, 0, sizeof(clearValues));
-    clearValues[0].color = clearValues[2].color = clearColor;
-    clearValues[1].depthStencil = clearDS;
-    
-    VkRenderPassBeginInfo rpBeginInfo;
-    memset(&rpBeginInfo, 0, sizeof(rpBeginInfo));
-    rpBeginInfo.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
-    rpBeginInfo.renderPass = defaultRenderPass;
-    rpBeginInfo.framebuffer = image.fb;
-    rpBeginInfo.renderArea.extent.width = swapChainImageSize.width;
-    rpBeginInfo.renderArea.extent.height = swapChainImageSize.height;
-    rpBeginInfo.clearValueCount = sampleCount > VK_SAMPLE_COUNT_1_BIT ? 3 : 2;
-    rpBeginInfo.pClearValues = clearValues;
-    devFuncs->vkCmdBeginRenderPass(image.cmdBuf, &rpBeginInfo, VK_SUBPASS_CONTENTS_INLINE);
-    
-    devFuncs->vkCmdBindPipeline(
-      image.cmdBuf,
-      VK_PIPELINE_BIND_POINT_GRAPHICS,
-      g_hPipeline);
-    
-    mat4 view = mat4::LookAt(
-     vec3(0.f, 0.f, 0.f),
-     vec3(0.f, -2.f, 4.f),
-     vec3(0.f, 1.f, 0.f));
-    mat4 proj = mat4::Perspective(
-      1.0471975511966f, // 60 degrees
-      (float)swapChainImageSize.width / (float)swapChainImageSize.height,
-      0.1f,
-      1000.f);
-    mat4 viewProj = view * proj;
-    
-    devFuncs->vkCmdBindDescriptorSets(
-        image.cmdBuf,
-        VK_PIPELINE_BIND_POINT_GRAPHICS,
-        g_hPipelineLayout,
-        0,
-        1,
-        &g_hDescriptorSet,
-        0,
-        nullptr);
-    
-    float rotationAngle = (float)(g_tick++) * 0.001f * (float)PI * 0.2f;
-    mat4 model = mat4::RotationY(rotationAngle);
-    
-    UniformBufferObject ubo = {};
-    ubo.ModelViewProj = model * viewProj;
-    devFuncs->vkCmdPushConstants(image.cmdBuf, g_hPipelineLayout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(UniformBufferObject), &ubo);
-    
-    VkBuffer vertexBuffers[] = { g_hVertexBuffer };
-    VkDeviceSize offsets[] = { 0 };
-    devFuncs->vkCmdBindVertexBuffers(image.cmdBuf, 0, 1, vertexBuffers, offsets);
-    
-    devFuncs->vkCmdBindIndexBuffer(image.cmdBuf, g_hIndexBuffer, 0, VK_INDEX_TYPE_UINT16);
-    
-    devFuncs->vkCmdDrawIndexed(image.cmdBuf, g_IndexCount, 1, 0, 0, 0);
-    
-    devFuncs->vkCmdEndRenderPass(image.cmdBuf);
-}
-
-
-#endif // 0

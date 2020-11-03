@@ -48,7 +48,6 @@ namespace KeplerEngine
         bool m_bIsRunning;
         Window* m_pMainWindow;
         IGameManager* m_pGameManager;
-        IRenderPipeline* m_pRenderPipeline;
         VulkanInstance* m_pVulkanInstance;
     };
 }

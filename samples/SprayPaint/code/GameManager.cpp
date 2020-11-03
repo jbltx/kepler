@@ -1,16 +1,8 @@
 #include "GameManager.h"
 
-using namespace KeplerEngine;
+#include "CubeRenderPipeline.h"
 
-class CubeRenderPipeline : public IRenderPipeline
-{
-public:
-    virtual void render(
-        RenderingContext& context, const std::vector<Camera*>& cameras)
-    {
-        
-    }
-};
+using namespace KeplerEngine;
 
 IRenderPipeline* GameManager::getRenderPipeline()
 {

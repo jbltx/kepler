@@ -1,13 +1,22 @@
-#include <KeplerEngine/IRenderPipeline.h>
+#include <KeplerEngine/RenderingContext.h>
+
+#include "RenderingContextPrivate.h"
 
 using namespace KeplerEngine;
 
 ///////////////////////////////////////////////////////////////////////////////
 
-void IRenderPipeline::render(
-	RenderingContext& context, const std::vector<Camera*>& cameras)
+RenderingContext::RenderingContext()
+	: d(new RenderingContextPrivate(this))
 {
 
+}
+
+///////////////////////////////////////////////////////////////////////////////
+
+RenderingContext::~RenderingContext()
+{
+	delete d;
 }
 
 ///////////////////////////////////////////////////////////////////////////////

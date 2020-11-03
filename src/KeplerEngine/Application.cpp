@@ -12,6 +12,8 @@
 #include <cstdlib>
 #include <vector>
 
+#include <stdexcept>
+
 using namespace KeplerEngine;
 
 Application *Application::s_pInstance = nullptr;
@@ -35,9 +37,15 @@ Application::Application(int argc, char **argv)
     : m_bIsRunning(true)
     , m_pMainWindow(nullptr)
     , m_pGameManager(nullptr)
-    , m_pRenderPipeline(nullptr)
     , m_pVulkanInstance(new VulkanInstance)
 {
+    // Initialize drivers
+    if (SDL_Init(SDL_INIT_VIDEO) != 0)
+    {
+        LogError(LOG_CAT_ENGINE, "[Application] Unable to initialize the video driver");
+        throw std::runtime_error("Unable to initialize the video driver (SDL)");
+    }
+
     // Setup Logging System
     Logger::init();
     // Setup Config
@@ -69,7 +77,6 @@ int Application::exec()
     // Start GameManager and RenderPipeline
     if (m_pGameManager)
     {
-        m_pRenderPipeline = m_pGameManager->getRenderPipeline();
         m_pGameManager->onStart();
     }
 
@@ -88,7 +95,6 @@ int Application::exec()
     if (m_pGameManager)
     {
         m_pGameManager->onDestroy();
-        delete m_pRenderPipeline; // we own the instance
     }
 
     // Shutdown application
@@ -106,11 +112,10 @@ void Application::executeLoopStep(Window *window)
     wp->beginFrame();
     // Update time
     Time::addFrameTimestamp();
-    LogDebugFormat(LOG_CAT_APPLICATION, "Frame : %f", Time::deltaTime());
     // Update the game state
     m_pGameManager->onUpdate();
     // Create draw commands to render the scene
-    wp->renderPipeline(m_pRenderPipeline);
+    wp->render();
     // Submit the draw commands and schedule frame presentation
     wp->frameReady(); // todo(jbltx) this method should be called into the update()
 }
@@ -161,7 +166,8 @@ void Application::shutdown()
         Window* window = s_windows.at(i);
         if (window)
         {
-            delete window;
+            //delete window;
+            window->close();
         }
     }
     s_windows.clear();
@@ -175,15 +181,9 @@ void Application::shutdown()
 
 bool Application::startup()
 {
-    // Initialize drivers
-    if (SDL_Init(SDL_INIT_VIDEO) != 0)
-    {
-        LogError(LOG_CAT_ENGINE, "[Application] Unable to initialize the video driver");
-        return false;
-    }
-
     // Setup Window
-    m_pMainWindow = new Window(); //todo(jbltx) use custom allocator
+    //m_pMainWindow = new Window(); //todo(jbltx) use custom allocator
+    m_pMainWindow = s_windows[0];
 
     //todo(jbltx) Vulkan Layers should be set per user preferences
     m_pVulkanInstance->setLayers({
@@ -232,9 +232,12 @@ bool Application::startup()
         return false;
     }
 
+    // attach renderer pipeline to the window
+    // m_pMainWindow->d->m_pRenderer = m_pGameManager->getRenderPipeline();
+
     // Force show the window to update Vulkan resources
     // in first frame
-    m_pMainWindow->show();
+    // m_pMainWindow->show();
 
     return true;
 }

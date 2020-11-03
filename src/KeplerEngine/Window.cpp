@@ -23,9 +23,7 @@ Window::Window()
  
 Window::~Window()
 {  
-    if (d)
-        d->destroy();
-
+    close();
     delete d;
 }
 
@@ -79,6 +77,14 @@ std::vector<VkPhysicalDeviceProperties> Window::availablePhysicalDevices()
             VK_VERSION_PATCH(p->driverVersion));
     }
     return d->physDevProps;
+}
+
+///////////////////////////////////////////////////////////////////////////////
+
+void Window::close()
+{
+    if (d)
+        d->destroy();
 }
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -154,6 +160,13 @@ void Window::setPosition(const Vector2 &position) noexcept
     const int x = static_cast<int>(position.x);
     const int y = static_cast<int>(position.y);
     SDL_SetWindowPosition(d->sdlWindow, x, y);
+}
+
+///////////////////////////////////////////////////////////////////////////////
+
+void Window::setRenderer(IRenderPipeline* renderer)
+{
+    d->m_pRenderer = renderer;
 }
 
 ///////////////////////////////////////////////////////////////////////////////

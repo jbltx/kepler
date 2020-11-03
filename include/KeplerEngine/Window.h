@@ -17,6 +17,7 @@ namespace KeplerEngine
     class VulkanInstance;
     class VulkanRenderer;
     class WindowPrivate;
+    class IRenderPipeline;
 
     class KEPLER_ENGINE_EXPORT Window
     {
@@ -27,8 +28,6 @@ namespace KeplerEngine
         Window& operator=(const Window & s) = default;
         Window& operator=(Window && s) = default;
         ~Window();
-
-        static const int MAX_CONCURRENT_FRAME_COUNT = 3;
 
         std::vector<VkPhysicalDeviceProperties> availablePhysicalDevices();
         Extent2D devicePixelRatio() const;
@@ -41,6 +40,7 @@ namespace KeplerEngine
         Vector2 position() const noexcept;
         void setFullScreen(bool fullScreen) noexcept;
         void setPosition(const Vector2 &position) noexcept;
+        void setRenderer(IRenderPipeline* renderer);
         void setSize(const Extent2D &size) noexcept;
         void setTitle(const char* title) noexcept;
         void setVisible(bool visible) noexcept;
@@ -55,6 +55,8 @@ namespace KeplerEngine
         virtual VulkanRenderer* createRenderer();
 
     private:
+        void close();
+
         WindowPrivate* d;
         friend class Application;
         friend VulkanInstance;

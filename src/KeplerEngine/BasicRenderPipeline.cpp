@@ -105,8 +105,6 @@ void BasicRenderPipeline::configureLights()
 void BasicRenderPipeline::render(
     RenderingContext& context, const std::vector<Camera*>& cameras)
 {
-    IRenderPipeline::render(context, cameras);
-
     for (Camera* camera : cameras)
     {
         render(context, *camera);
