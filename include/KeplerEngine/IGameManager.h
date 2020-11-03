@@ -10,11 +10,13 @@ namespace KeplerEngine
 		IGameManager() noexcept;
 		virtual ~IGameManager();
 
+        virtual class IRenderPipeline *getRenderPipeline() = 0;
+        
 		virtual void onDestroy() = 0;
 		virtual void onStart() = 0;
 		virtual void onUpdate() = 0;
-
-	private:
+        
+        
 	};
 
 

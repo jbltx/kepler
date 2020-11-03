@@ -10,12 +10,7 @@
 #include <SDL2/SDL_vulkan.h>
 #include <SDL2/SDL.h>
 
-#include <thread>
-#include <cassert>
-
 using namespace KeplerEngine;
-
-static const std::thread::id MAIN_THREAD_ID = std::this_thread::get_id();
 
 ///////////////////////////////////////////////////////////////////////////////
 
@@ -104,18 +99,6 @@ Extent2D Window::drawableSize() const noexcept
     int w = 0, h = 0; 
     SDL_Vulkan_GetDrawableSize(d->sdlWindow, &w, &h);
     return Extent2D(static_cast<float>(w), static_cast<float>(h));
-}
-
-void Window::frameReady()
-{
-    assert(std::this_thread::get_id() == MAIN_THREAD_ID);
-
-    if (!d->framePending) {
-        LogWarn(LOG_CAT_VIDEO, "[Window] frameReady() called without pending frame");
-        return;
-    }
-    d->framePending = false;
-    d->endFrame();
 }
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -240,13 +223,6 @@ Extent2D Window::size() const noexcept
 VulkanInstance *Window::inst() const noexcept
 {
     return d->inst;
-}
-
-///////////////////////////////////////////////////////////////////////////////
-
-void Window::update()
-{
-    d->update();
 }
 
 ///////////////////////////////////////////////////////////////////////////////

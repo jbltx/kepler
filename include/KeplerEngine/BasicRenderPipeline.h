@@ -9,12 +9,12 @@ namespace KeplerEngine
     public:
         BasicRenderPipeline();
         virtual ~BasicRenderPipeline();
+        
+        virtual void render(
+            RenderingContext& context, const std::vector<Camera*>& cameras) override;
 
     protected:
         virtual void configureLights();
-
-        virtual void render(
-            RenderingContext& context, const std::vector<Camera*>& cameras) override;
 
         void render(RenderingContext& context, const Camera& camera);
 

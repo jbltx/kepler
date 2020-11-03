@@ -18,7 +18,7 @@ namespace KeplerEngine
 
     class KEPLER_ENGINE_EXPORT IRenderPipeline
     {
-    protected:
+    public:
         virtual void render(
             RenderingContext& context, const std::vector<Camera*>& cameras);
 

@@ -3,13 +3,17 @@
 #include <KeplerEngine/VulkanRenderer.h>
 #include <KeplerEngine/Application.h>
 #include <KeplerEngine/Logger.h>
+#include <KeplerEngine/IRenderPipeline.h>
 #include <SDL2/SDL.h>
 #include <SDL2/SDL_vulkan.h>
 
 #include <cassert>
 #include <string>
+#include <thread>
 
 using namespace KeplerEngine;
+
+static const std::thread::id MAIN_THREAD_ID = std::this_thread::get_id();
 
 static inline VkDeviceSize aligned(VkDeviceSize v, VkDeviceSize byteAlign)
 {
@@ -419,6 +423,20 @@ void WindowPrivate::endFrame()
     // inst->presentQueued(q);
 
     currentFrame = (currentFrame + 1) % frameLag;
+}
+
+///////////////////////////////////////////////////////////////////////////////
+
+void WindowPrivate::frameReady()
+{
+    assert(std::this_thread::get_id() == MAIN_THREAD_ID);
+    
+    if (!framePending) {
+        LogWarn(LOG_CAT_VIDEO, "[Window] frameReady() called without pending frame");
+        return;
+    }
+    framePending = false;
+    endFrame();
 }
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -1030,6 +1048,37 @@ void WindowPrivate::releaseSwapChain() noexcept
 
 ///////////////////////////////////////////////////////////////////////////////
 
+void WindowPrivate::renderPipeline(IRenderPipeline* renderPipeline)
+{
+    ImageResources& image(imageRes[currentImage]);
+    
+    VkClearColorValue clearColor = { { 0.0f, 0.0f, 0.0f, 1.0f } };
+    VkClearDepthStencilValue clearDS = { 1.0f, 0 };
+    VkClearValue clearValues[3];
+    memset(clearValues, 0, sizeof(clearValues));
+    clearValues[0].color = clearValues[2].color = clearColor;
+    clearValues[1].depthStencil = clearDS;
+    
+    VkRenderPassBeginInfo rpBeginInfo;
+    memset(&rpBeginInfo, 0, sizeof(rpBeginInfo));
+    rpBeginInfo.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
+    rpBeginInfo.renderPass = defaultRenderPass;
+    rpBeginInfo.framebuffer = image.fb;
+    rpBeginInfo.renderArea.extent.width = swapChainImageSize.width;
+    rpBeginInfo.renderArea.extent.height = swapChainImageSize.height;
+    rpBeginInfo.clearValueCount = sampleCount > VK_SAMPLE_COUNT_1_BIT ? 3 : 2;
+    rpBeginInfo.pClearValues = clearValues;
+    devFuncs->vkCmdBeginRenderPass(image.cmdBuf, &rpBeginInfo, VK_SUBPASS_CONTENTS_INLINE);
+    
+    RenderingContext context{};
+    std::vector<Camera*> cams;
+    renderPipeline->render(context, cams);
+    
+    devFuncs->vkCmdEndRenderPass(image.cmdBuf);
+}
+
+///////////////////////////////////////////////////////////////////////////////
+
 void WindowPrivate::reset() noexcept
 {
     if (!dev) // do not rely on 'status', a half done init must be cleaned properly too
@@ -1112,6 +1161,64 @@ void WindowPrivate::tryQuit() noexcept
 
 ///////////////////////////////////////////////////////////////////////////////
 
+#if 0
+#define PI 3.14159265359
+
+static VkBuffer g_hVertexBuffer = VK_NULL_HANDLE;
+static VkPipelineLayout g_hPipelineLayout = VK_NULL_HANDLE;
+static VkDescriptorSet g_hDescriptorSet = VK_NULL_HANDLE;
+static VkBuffer g_hIndexBuffer = VK_NULL_HANDLE;
+static uint32_t g_IndexCount = 0;
+static VkPipeline g_hPipeline = VK_NULL_HANDLE;
+static uint32_t g_tick = 0;
+
+struct vec3
+{
+    vec3(float x, float y, float z);
+    
+    float m_x;
+    float m_y;
+    float m_z;
+};
+
+struct mat4
+{
+    mat4 operator*(const mat4 &other);
+    static mat4 LookAt(vec3 p1, vec3 p2, vec3 p3);
+    static mat4 Perspective(float p1, float p2, float p3, float p4);
+    static mat4 RotationY(float angle);
+
+    float m_11;
+    float m_12;
+    float m_13;
+    float m_14;
+    
+    float m_21;
+    float m_22;
+    float m_23;
+    float m_24;
+    
+    float m_31;
+    float m_32;
+    float m_33;
+    float m_34;
+    
+    float m_41;
+    float m_42;
+    float m_43;
+    float m_44;
+};
+
+struct UniformBufferObject
+{
+    mat4 ModelViewProj;
+};
+
+static void createMesh()
+{
+    
+}
+
 void WindowPrivate::update()
 {
     //todo(jbltx) fill the command buffer here
@@ -1124,7 +1231,7 @@ void WindowPrivate::update()
     memset(clearValues, 0, sizeof(clearValues));
     clearValues[0].color = clearValues[2].color = clearColor;
     clearValues[1].depthStencil = clearDS;
-
+    
     VkRenderPassBeginInfo rpBeginInfo;
     memset(&rpBeginInfo, 0, sizeof(rpBeginInfo));
     rpBeginInfo.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
@@ -1135,5 +1242,50 @@ void WindowPrivate::update()
     rpBeginInfo.clearValueCount = sampleCount > VK_SAMPLE_COUNT_1_BIT ? 3 : 2;
     rpBeginInfo.pClearValues = clearValues;
     devFuncs->vkCmdBeginRenderPass(image.cmdBuf, &rpBeginInfo, VK_SUBPASS_CONTENTS_INLINE);
+    
+    devFuncs->vkCmdBindPipeline(
+      image.cmdBuf,
+      VK_PIPELINE_BIND_POINT_GRAPHICS,
+      g_hPipeline);
+    
+    mat4 view = mat4::LookAt(
+     vec3(0.f, 0.f, 0.f),
+     vec3(0.f, -2.f, 4.f),
+     vec3(0.f, 1.f, 0.f));
+    mat4 proj = mat4::Perspective(
+      1.0471975511966f, // 60 degrees
+      (float)swapChainImageSize.width / (float)swapChainImageSize.height,
+      0.1f,
+      1000.f);
+    mat4 viewProj = view * proj;
+    
+    devFuncs->vkCmdBindDescriptorSets(
+        image.cmdBuf,
+        VK_PIPELINE_BIND_POINT_GRAPHICS,
+        g_hPipelineLayout,
+        0,
+        1,
+        &g_hDescriptorSet,
+        0,
+        nullptr);
+    
+    float rotationAngle = (float)(g_tick++) * 0.001f * (float)PI * 0.2f;
+    mat4 model = mat4::RotationY(rotationAngle);
+    
+    UniformBufferObject ubo = {};
+    ubo.ModelViewProj = model * viewProj;
+    devFuncs->vkCmdPushConstants(image.cmdBuf, g_hPipelineLayout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(UniformBufferObject), &ubo);
+    
+    VkBuffer vertexBuffers[] = { g_hVertexBuffer };
+    VkDeviceSize offsets[] = { 0 };
+    devFuncs->vkCmdBindVertexBuffers(image.cmdBuf, 0, 1, vertexBuffers, offsets);
+    
+    devFuncs->vkCmdBindIndexBuffer(image.cmdBuf, g_hIndexBuffer, 0, VK_INDEX_TYPE_UINT16);
+    
+    devFuncs->vkCmdDrawIndexed(image.cmdBuf, g_IndexCount, 1, 0, 0, 0);
+    
     devFuncs->vkCmdEndRenderPass(image.cmdBuf);
 }
+
+
+#endif // 0

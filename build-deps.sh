@@ -217,6 +217,8 @@ dep_args=("-DCATCH_BUILD_TESTING=OFF"  \
           "-DCATCH_BUILD_EXTRA_TESTS=OFF")
 build_dep Catch2 ${dep_args[@]}
 
+dep_args=("-DGLM_TEST_ENABLE=OFF")
+build_dep glm ${dep_args[@]}
 
 ################################################################################
 

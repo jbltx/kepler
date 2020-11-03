@@ -2,6 +2,8 @@
 
 #include <KeplerEngine/Logger.h>
 #include <KeplerEngine/VulkanInstance.h>
+#include <KeplerEngine/IRenderPipeline.h>
+#include <KeplerEngine/Time.h>
 #include "WindowPrivate.h"
 
 #include <SDL2/SDL.h>
@@ -33,6 +35,7 @@ Application::Application(int argc, char **argv)
     : m_bIsRunning(true)
     , m_pMainWindow(nullptr)
     , m_pGameManager(nullptr)
+    , m_pRenderPipeline(nullptr)
     , m_pVulkanInstance(new VulkanInstance)
 {
     // Setup Logging System
@@ -55,11 +58,19 @@ Application::~Application()
 
 int Application::exec()
 {
+    // Initialize application
     if (!startup())
     {
         LogError(LOG_CAT_ENGINE, "[Application] Unable to initialize the engine, application will shut down...");
         shutdown();
         return EXIT_FAILURE;
+    }
+    
+    // Start GameManager and RenderPipeline
+    if (m_pGameManager)
+    {
+        m_pRenderPipeline = m_pGameManager->getRenderPipeline();
+        m_pGameManager->onStart();
     }
 
     // Main loop
@@ -72,7 +83,15 @@ int Application::exec()
             executeLoopStep(window);
         }
     }
+    
+    // Destroy GameManager and RenderPipeline
+    if (m_pGameManager)
+    {
+        m_pGameManager->onDestroy();
+        delete m_pRenderPipeline; // we own the instance
+    }
 
+    // Shutdown application
     shutdown();
     return EXIT_SUCCESS;
 }
@@ -83,10 +102,17 @@ void Application::executeLoopStep(Window *window)
 {
     WindowPrivate* wp = window->d;
 
+    // Acquire next frame buffer
     wp->beginFrame();
-    wp->update();
-
-    window->frameReady(); // todo(jbltx) this method should be called into the update()
+    // Update time
+    Time::addFrameTimestamp();
+    LogDebugFormat(LOG_CAT_APPLICATION, "Frame : %f", Time::deltaTime());
+    // Update the game state
+    m_pGameManager->onUpdate();
+    // Create draw commands to render the scene
+    wp->renderPipeline(m_pRenderPipeline);
+    // Submit the draw commands and schedule frame presentation
+    wp->frameReady(); // todo(jbltx) this method should be called into the update()
 }
 
 ///////////////////////////////////////////////////////////////////////////////

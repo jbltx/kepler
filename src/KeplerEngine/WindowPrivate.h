@@ -44,14 +44,16 @@ namespace KeplerEngine
 		void destroy() noexcept;
 		void endFrame();
 		void ensureStarted();
+        void frameReady();
 		void init();
 		void processEvent(const SDL_Event* event);
 		void recreateSwapChain() noexcept;
 		void releaseSwapChain() noexcept;
+        void renderPipeline(class IRenderPipeline* renderPipeline);
 		void reset() noexcept;
 		void setVisible(bool visible) noexcept;
 		void tryQuit() noexcept;
-		void update();
+		//void update();
 
 		enum Status {
 			StatusUninitialized,

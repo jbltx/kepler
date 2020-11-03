@@ -49,7 +49,6 @@ namespace KeplerEngine
         Extent2D size() const noexcept;
         const char* title() const noexcept;
         VulkanInstance *inst() const noexcept;
-        void update();
         uint32_t wId() const noexcept;
 
     protected:
