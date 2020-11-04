@@ -15,7 +15,7 @@ int main(int argc, char* argv[])
 
     Window window;
     CubeRenderPipeline renderer;
-    //window.setRenderer(&renderer);
+    // window.setRenderer(&renderer);
     window.show();
 
     return app.exec();

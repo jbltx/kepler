@@ -447,8 +447,8 @@ void WindowPrivate::init()
         }
     }
 
-    /*if (!renderer)
-        renderer = q->createRenderer();*/
+    /*if (!m_pRenderer)
+        m_pRenderer = q->createRenderer();*/
 
     q->availablePhysicalDevices();
 
@@ -466,8 +466,8 @@ void WindowPrivate::init()
 
     LogDebugFormat(LOG_CAT_VIDEO, "Using physical device [%d]", physDevIndex);
 
-    /*if (renderer)
-        renderer->preInitResources();*/
+    /*if (m_pRenderer)
+        m_pRenderer->preInitResources();*/
 
     VkPhysicalDevice physDev = physDevs.at(physDevIndex);
     uint32_t queueCount = 0;
@@ -706,8 +706,8 @@ void WindowPrivate::init()
     if (!createDefaultRenderPass())
         return;
 
-    /*if (renderer)
-        renderer->initResources();*/
+    /*if (m_pRenderer)
+        m_pRenderer->initResources();*/
 
     status = StatusDeviceReady;
 }
@@ -956,8 +956,8 @@ void WindowPrivate::recreateSwapChain() noexcept
 
     currentFrame = 0;
 
-    /*if (renderer)
-        renderer->initSwapChainResources();*/
+    /*if (m_pRenderer)
+        m_pRenderer->initSwapChainResources();*/
 
     status = StatusReady;
 }
@@ -971,8 +971,8 @@ void WindowPrivate::releaseSwapChain() noexcept
         return;
     LogDebug(LOG_CAT_VIDEO, "Releasing swapchain");
     devFuncs->vkDeviceWaitIdle(dev);
-    /*if (renderer) {
-        renderer->releaseSwapChainResources();
+    /*if (m_pRenderer) {
+        m_pRenderer->releaseSwapChainResources();
         devFuncs->vkDeviceWaitIdle(dev);
     }*/
     for (int i = 0; i < frameLag; ++i) {
@@ -1066,7 +1066,7 @@ void WindowPrivate::render()
     {
         RenderingContext context;
         context.d->primaryCmdBuffer = image.cmdBuf;
-        std::vector<Camera*> cams;
+        std::vector<Camera*> cams; //todo(jbltx) populate the list
         m_pRenderer->render(context, cams);
     }
     else
@@ -1104,8 +1104,8 @@ void WindowPrivate::reset() noexcept
 
     LogDebug(LOG_CAT_VIDEO, "[Window] reset");
     devFuncs->vkDeviceWaitIdle(dev);
-    /*if (renderer) {
-        renderer->releaseResources();
+    /*if (m_pRenderer) {
+        m_pRenderer->releaseResources();
         devFuncs->vkDeviceWaitIdle(dev);
     }*/
 

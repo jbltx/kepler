@@ -1,5 +1,7 @@
 #include <KeplerEngine/CommandBuffer.h>
 
+#include <KeplerEngine/VulkanInstance.h>
+
 using namespace KeplerEngine;
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -18,6 +20,7 @@ void CommandBuffer::clear()
 
 void CommandBuffer::clearRenderTarget(bool stencil, bool depth, const Color& color)
 {
+
 }
 
 ///////////////////////////////////////////////////////////////////////////////
