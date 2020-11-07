@@ -2,22 +2,24 @@
 
 #include "CubeRenderPipeline.h"
 
+#include <KeplerEngine/Graphics/IRenderPipeline.h>
+
 using namespace KeplerEngine;
 
-IRenderPipeline* GameManager::getRenderPipeline()
+IRenderPipeline* SprayPaint::getRenderPipeline()
 {
     return new CubeRenderPipeline();
 }
 
-void GameManager::onDestroy()
+void SprayPaint::onDestroy()
 {
 }
 
-void GameManager::onStart()
+void SprayPaint::onStart()
 {
 
 }
 
-void GameManager::onUpdate()
+void SprayPaint::onUpdate()
 {
 }

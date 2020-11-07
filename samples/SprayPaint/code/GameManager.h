@@ -1,9 +1,13 @@
 #pragma once
 
-#include <KeplerEngine/IGameManager.h>
-#include <KeplerEngine/IRenderPipeline.h>
+#include <KeplerEngine/Gameplay/IGameManager.h>
 
-class GameManager : public KeplerEngine::IGameManager
+namespace KeplerEngine
+{
+	class IRenderPipeline;
+}
+
+class SprayPaint : public KeplerEngine::IGameManager
 {
 public:
 	// Inherited from IGameManager

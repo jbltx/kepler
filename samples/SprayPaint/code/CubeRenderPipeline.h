@@ -1,32 +1,26 @@
 #pragma once
 
-#include <KeplerEngine/IRenderPipeline.h>
-
-#include <KeplerEngine/CommandBuffer.h>
+#include <KeplerEngine/Graphics/IRenderPipeline.h>
 
 using namespace KeplerEngine;
 
 class CubeRenderPipeline : public IRenderPipeline
 {
 public:
+
+    // IRenderPipeline
     virtual void render(
-        RenderingContext& context, const std::vector<Camera*>& cameras)
-    {
-        for (Camera* camera : cameras)
-        {
-            render(context, *camera);
-        }
-    }
+        RenderingContext& context, const std::vector<CameraComponent*>& cameras);
 
 protected:
-    CommandBuffer m_pCmdBuffer;
+    //CommandBuffer *m_pCmdBuffer = nullptr;
 
-    void render(RenderingContext& context, const Camera& camera)
-    {
-        m_pCmdBuffer.clearRenderTarget(true, true, Color::clear());
+    void render(RenderingContext& context, const CameraComponent& camera);
 
-        m_pCmdBuffer.beginSample(camera.name());
-
-        m_pCmdBuffer.endSample(camera.name());
-    }
+    // IRenderPipeline
+    virtual void initResources() override;
+    virtual void initSwapChainResources() override;
+    virtual void preInitResources() override;
+    virtual void releaseResources() override;
+    virtual void releaseSwapChainResources() override;
 };

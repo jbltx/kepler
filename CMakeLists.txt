@@ -88,9 +88,11 @@ file(GLOB_RECURSE KEPLER_ENGINE_CPP_FILES
 file(GLOB_RECURSE KEPLER_ENGINE_H_FILES 
     "${KeplerEngine_DIR}/*.h")
 file(GLOB_RECURSE KEPLER_ENGINE_INCLUDE_FILES 
-    "${CMAKE_CURRENT_SOURCE_DIR}/include/KeplerEngine/*.h")
-source_group("Private Headers" FILES ${KEPLER_ENGINE_H_FILES})
-source_group("Public Headers" FILES ${KEPLER_ENGINE_INCLUDE_FILES})
+    "${CMAKE_CURRENT_SOURCE_DIR}/include/KeplerEngine/*.h"
+    "${CMAKE_CURRENT_SOURCE_DIR}/include/KeplerEngine/*.hpp")
+source_group(TREE "${KeplerEngine_DIR}" PREFIX "Private Headers" FILES ${KEPLER_ENGINE_H_FILES})
+source_group(TREE "${KeplerEngine_DIR}" PREFIX "Source Files" FILES ${KEPLER_ENGINE_CPP_FILES})
+source_group(TREE "${CMAKE_CURRENT_SOURCE_DIR}/include/KeplerEngine" PREFIX "Public Headers" FILES ${KEPLER_ENGINE_INCLUDE_FILES})
 
 add_library(Engine SHARED
     ${KEPLER_ENGINE_CPP_FILES}
