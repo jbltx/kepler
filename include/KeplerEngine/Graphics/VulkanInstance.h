@@ -3,6 +3,9 @@
 #include "../KeplerEngine_export.h"
 
 #include <volk.h>
+#define VMA_VULKAN_VERSION 1000000
+#define VMA_STATIC_VULKAN_FUNCTIONS 0
+#include <vk_mem_alloc.h>
 #include <vector>
 
 namespace KeplerEngine

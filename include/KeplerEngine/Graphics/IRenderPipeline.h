@@ -15,5 +15,10 @@ namespace KeplerEngine
         virtual void render(
             RenderingContext& context, const std::vector<CameraComponent*>& cameras) = 0;
 
+        RenderingContext* renderingContext() const;
+        void setRenderingContext(RenderingContext* context);
+
+    private:
+        RenderingContext *m_pRenderingContext = nullptr;
     };
 }

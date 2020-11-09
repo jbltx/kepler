@@ -87,6 +87,7 @@ foreach(SAMPLE_DIR ${SAMPLE_DIRS})
         endif()
         target_link_libraries(${PRODUCT_TARGET_NAME}
             Engine
+            glm::glm
             #SDL2::SDL2main
         )
         target_include_directories(${PRODUCT_TARGET_NAME}

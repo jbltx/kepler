@@ -1,3 +1,7 @@
+#ifndef VMA_IMPLEMENTATION
+#define VMA_IMPLEMENTATION 1
+#endif // !VMA_IMPLEMENTATION
+
 #include <KeplerEngine/Graphics/VulkanInstance.h>
 
 #include <KeplerEngine/Graphics/Window.h>

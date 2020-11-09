@@ -8,6 +8,9 @@ namespace KeplerEngine
     {
     public:
         Vector2(float x, float y) noexcept;
+
+        Vector2 operator-(const Vector2& other) const;
+
         float x = 0;
         float y = 0;
     };
