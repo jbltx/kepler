@@ -168,7 +168,6 @@ namespace KeplerEngine
     public:
 
         static const int MAX_SWAPCHAIN_BUFFER_COUNT = 3;
-        static const int MAX_CONCURRENT_FRAME_COUNT = 3;
 
         VmaAllocator allocator() const;
         void copyBuffer(VkBuffer srcBuffer, VkBuffer dstBuffer, VkDeviceSize size);
@@ -207,6 +206,7 @@ namespace KeplerEngine
         VkRenderPass m_pMainRenderPass       = VK_NULL_HANDLE;
         VkCommandBuffer m_pTempCommandBuffer = VK_NULL_HANDLE;
         VkSurfaceFormatKHR m_surfaceFormat   = {};
+        int m_swapChainBufferCount           = MAX_SWAPCHAIN_BUFFER_COUNT;
         VkExtent2D m_swapChainImageSize      = {};
 
         std::vector<VkPhysicalDevice> m_physicalDevices;

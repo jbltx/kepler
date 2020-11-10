@@ -188,7 +188,7 @@ VkSurfaceFormatKHR RenderingContext::surfaceFormat() const
 }
 uint32_t RenderingContext::swapChainImageCount() const
 {
-	return 2; //todo
+	return m_swapChainBufferCount;
 }
 VkExtent2D RenderingContext::swapChainImageSize() const
 {

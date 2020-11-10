@@ -801,7 +801,7 @@ void WindowPrivate::recreateSwapChain() noexcept
     VkPhysicalDevice physDev = m_context.physicalDevice();
     VkSurfaceCapabilitiesKHR surfaceCaps;
     vkGetPhysicalDeviceSurfaceCapabilitiesKHR(physDev, surface, &surfaceCaps);
-    uint32_t reqBufferCount = swapChainBufferCount;
+    uint32_t reqBufferCount = m_context.m_swapChainBufferCount;
     if (surfaceCaps.maxImageCount)
         reqBufferCount = std::max(surfaceCaps.minImageCount, std::min(reqBufferCount, surfaceCaps.maxImageCount));
 
@@ -872,12 +872,12 @@ void WindowPrivate::recreateSwapChain() noexcept
     }
     LogTraceFormat(LOG_CAT_VIDEO, "Actual swap chain buffer count: %d (supportsReadback=%d)",
         actualSwapChainBufferCount, swapChainSupportsReadBack);
-    if (actualSwapChainBufferCount > MAX_SWAPCHAIN_BUFFER_COUNT) {
+    if (actualSwapChainBufferCount > RenderingContext::MAX_SWAPCHAIN_BUFFER_COUNT) {
         LogWarnFormat(LOG_CAT_VIDEO, "[Window] Too many swapchain buffers (%d)", actualSwapChainBufferCount);
         return;
     }
-    swapChainBufferCount = actualSwapChainBufferCount;
-    VkImage swapChainImages[MAX_SWAPCHAIN_BUFFER_COUNT];
+    m_context.m_swapChainBufferCount = actualSwapChainBufferCount;
+    VkImage swapChainImages[RenderingContext::MAX_SWAPCHAIN_BUFFER_COUNT];
     err = vkGetSwapchainImagesKHR(m_context.m_pDevice, swapChain, &actualSwapChainBufferCount, swapChainImages);
     if (err != VK_SUCCESS) {
         LogWarnFormat(LOG_CAT_VIDEO, "[Window] Failed to get swapchain images: %d", err);
@@ -922,7 +922,7 @@ void WindowPrivate::recreateSwapChain() noexcept
 
     VkFenceCreateInfo fenceInfo = { VK_STRUCTURE_TYPE_FENCE_CREATE_INFO, nullptr, VK_FENCE_CREATE_SIGNALED_BIT };
 
-    for (int i = 0; i < swapChainBufferCount; ++i)
+    for (int i = 0; i < m_context.m_swapChainBufferCount; ++i)
     {
         ImageResource& image(m_context.m_imageRes[i]);
         image.image = swapChainImages[i];
@@ -1033,7 +1033,7 @@ void WindowPrivate::releaseSwapChain() noexcept
             frame.presTransSem = VK_NULL_HANDLE;
         }
     }
-    for (int i = 0; i < swapChainBufferCount; ++i) {
+    for (int i = 0; i < m_context.m_swapChainBufferCount; ++i) {
         ImageResource& image(m_context.m_imageRes[i]);
         if (image.cmdFence) {
             if (image.cmdFenceWaitable)
@@ -1074,7 +1074,6 @@ void WindowPrivate::releaseSwapChain() noexcept
     }
     if (dsImage) {
         vmaDestroyImage(m_context.m_pAllocator, dsImage, dsImageAlloc);
-        //devFuncs->vkDestroyImage(dev, dsImage, nullptr);
         dsImage = VK_NULL_HANDLE;
     }
     if (dsMem) {
