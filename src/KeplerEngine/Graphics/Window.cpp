@@ -40,38 +40,7 @@ const char *Window::title() const noexcept
 
 std::vector<VkPhysicalDeviceProperties> Window::availablePhysicalDevices()
 {
-    if (!d->physDevs.empty() && !d->physDevProps.empty())
-        return d->physDevProps;
-    VulkanInstance* inst = d->inst;
-    if (!inst) {
-        LogWarn(LOG_CAT_VIDEO, "[Window] Attempted to call availablePhysicalDevices() without a QVulkanInstance");
-        return d->physDevProps;
-    }
-    uint32_t count = 1;
-    VkResult err = vkEnumeratePhysicalDevices(inst->vkInstance(), &count, nullptr);
-    if (err != VK_SUCCESS) {
-        LogWarnFormat(LOG_CAT_VIDEO, "[Window] Failed to get physical device count: %d", err);
-        return d->physDevProps;
-    }
-    LogDebugFormat(LOG_CAT_VIDEO, "%d physical device(s)", count);
-    if (!count)
-        return d->physDevProps;
-    std::vector<VkPhysicalDevice> devs(count);
-    err = vkEnumeratePhysicalDevices(inst->vkInstance(), &count, devs.data());
-    if (err != VK_SUCCESS) {
-        LogWarnFormat(LOG_CAT_VIDEO, "[Window] Failed to enumerate physical devices: %d", err);
-        return d->physDevProps;
-    }
-    d->physDevs = devs;
-    d->physDevProps.resize(count);
-    for (uint32_t i = 0; i < count; ++i) {
-        VkPhysicalDeviceProperties* p = &d->physDevProps[i];
-        vkGetPhysicalDeviceProperties(d->physDevs.at(i), p);
-        LogDebugFormat(LOG_CAT_VIDEO, "Physical device [%d]: name '%s' version %d.%d.%d", i, p->deviceName,
-            VK_VERSION_MAJOR(p->driverVersion), VK_VERSION_MINOR(p->driverVersion),
-            VK_VERSION_PATCH(p->driverVersion));
-    }
-    return d->physDevProps;
+    return d->availablePhysicalDevices();
 }
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -200,30 +169,7 @@ Extent2D Window::size() const noexcept
 
 std::vector<VkExtensionProperties> Window::supportedDeviceExtensions()
 {
-    availablePhysicalDevices();
-    if (d->physDevs.empty()) {
-        LogWarn(LOG_CAT_VIDEO, "[Window] No physical devices found");
-        return std::vector<VkExtensionProperties>();
-    }
-    VkPhysicalDevice physDev = d->physDevs.at(d->physDevIndex);
-    if (d->supportedDevExtensions.find(physDev) != d->supportedDevExtensions.end())
-        return d->supportedDevExtensions.at(physDev);
-    uint32_t count = 0;
-    VkResult err = vkEnumerateDeviceExtensionProperties(physDev, nullptr, &count, nullptr);
-    if (err == VK_SUCCESS) {
-        std::vector<VkExtensionProperties> extProps(count);
-        err = vkEnumerateDeviceExtensionProperties(physDev, nullptr, &count, extProps.data());
-        if (err == VK_SUCCESS) {
-            Logger::debug(LOG_CAT_VIDEO, "Supported device extensions:\n");
-            for (const VkExtensionProperties& prop : extProps) {
-                Logger::debug(LOG_CAT_VIDEO, "- %s\n", prop.extensionName);
-            }
-            d->supportedDevExtensions[physDev] = extProps;
-            return extProps;
-        }
-    }
-    LogWarnFormat(LOG_CAT_VIDEO, "[Window] Failed to query device extension count: %d", err);
-    return std::vector<VkExtensionProperties>();
+    return d->supportedDeviceExtensions();
 }
 
 ///////////////////////////////////////////////////////////////////////////////

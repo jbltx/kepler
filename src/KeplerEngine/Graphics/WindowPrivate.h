@@ -27,6 +27,7 @@ namespace KeplerEngine
 		WindowPrivate& operator=(WindowPrivate && s) = default;
 		~WindowPrivate();
 
+        std::vector<VkPhysicalDeviceProperties> availablePhysicalDevices();
 		void beginFrame();
 		bool checkDeviceLost(VkResult err);
 		bool createDefaultRenderPass();
@@ -45,6 +46,7 @@ namespace KeplerEngine
         void render();
 		void reset() noexcept;
 		void setVisible(bool visible) noexcept;
+        std::vector<VkExtensionProperties> supportedDeviceExtensions();
         void switchToRenderPipeline(IRenderPipeline* pipeline);
 		void tryQuit() noexcept;
 		//void update();
@@ -85,7 +87,7 @@ namespace KeplerEngine
         //VmaAllocator allocator            = nullptr;
         VulkanInstance* inst              = nullptr;
         VkSurfaceKHR surface              = VK_NULL_HANDLE;
-        int physDevIndex                  = 0;
+        //int physDevIndex                  = 0;
         VkSampleCountFlagBits sampleCount = VK_SAMPLE_COUNT_1_BIT;
         //VkDevice dev                      = VK_NULL_HANDLE;
         //VolkDeviceTable* devFuncs         = nullptr;
@@ -126,7 +128,7 @@ namespace KeplerEngine
 
         //ImageResources imageRes[MAX_SWAPCHAIN_BUFFER_COUNT];
         FrameResources frameRes[MAX_CONCURRENT_FRAME_COUNT];
-        std::vector<VkPhysicalDevice> physDevs;
+        //std::vector<VkPhysicalDevice> physDevs;
         std::vector<VkPhysicalDeviceProperties> physDevProps;
         std::vector<const char*> requestedDevExtensions;
         std::map<VkPhysicalDevice, std::vector<VkExtensionProperties> > supportedDevExtensions;

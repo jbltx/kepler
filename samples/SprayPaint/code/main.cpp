@@ -1,7 +1,10 @@
 #include <KeplerEngine/Core/Application.h>
 
 #include "GameManager.h"
-#include "CubeRenderPipeline.h"
+#include "TriangleRenderPipeline.h"
+#include "Triangle2RenderPipeline.h"
+#include "Triangle3RenderPipeline.h"
+#include "Triangle4RenderPipeline.h"
 
 #if WIN32
 #include <Windows.h>
@@ -13,9 +16,9 @@ int main(int argc, char* argv[])
 { 
     Application app(argc, argv); 
  
-    CubeRenderPipeline r; 
+    Triangle4RenderPipeline r;
     Window window;
-    //window.switchToRenderPipeline(&r);
+    window.switchToRenderPipeline(&r);
     window.show(); 
  
     return app.exec<SprayPaint>(); 

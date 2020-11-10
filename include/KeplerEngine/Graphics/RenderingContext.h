@@ -6,6 +6,7 @@
 #include "Material.h"
 
 #include <string>
+#include <vector>
 
 namespace KeplerEngine
 {
@@ -170,14 +171,26 @@ namespace KeplerEngine
         static const int MAX_CONCURRENT_FRAME_COUNT = 3;
 
         VmaAllocator allocator() const;
+        void copyBuffer(VkBuffer srcBuffer, VkBuffer dstBuffer, VkDeviceSize size);
+        void createBuffer(
+            VkDeviceSize bufferSize,
+            const void* data,
+            VkBufferUsageFlags bufferUsage,
+            VmaMemoryUsage memoryUsage,
+            VkBuffer* buffer, VmaAllocation* bufferMemory);
+        VkShaderModule createShaderModule(const std::string& filename);
+        int currentImage() const;
         VkFramebuffer currentFrameBuffer() const;
         VkCommandBuffer currentMainCommandBuffer() const;
         VolkDeviceTable* devFuncs() const;
         VkDevice device() const;
         VkFormat depthFormat() const;
+        uint32_t findMemoryType(uint32_t typeFilter, VkMemoryPropertyFlags properties);
         VkQueue graphicsQueue() const;
         VkRenderPass mainRenderPass() const;
+        VkPhysicalDevice physicalDevice() const;
         VkSurfaceFormatKHR surfaceFormat() const;
+        uint32_t swapChainImageCount() const;
         VkExtent2D swapChainImageSize() const;
         VkCommandBuffer tempCommandBuffer() const;
 #endif
@@ -195,6 +208,9 @@ namespace KeplerEngine
         VkCommandBuffer m_pTempCommandBuffer = VK_NULL_HANDLE;
         VkSurfaceFormatKHR m_surfaceFormat   = {};
         VkExtent2D m_swapChainImageSize      = {};
+
+        std::vector<VkPhysicalDevice> m_physicalDevices;
+        int m_physicalDeviceIndex = -1;
 
         friend WindowPrivate;
     };

@@ -12,8 +12,7 @@ namespace KeplerEngine
         virtual void preInitResources() = 0;
         virtual void releaseResources() = 0;
         virtual void releaseSwapChainResources() = 0;
-        virtual void render(
-            RenderingContext& context, const std::vector<CameraComponent*>& cameras) = 0;
+        virtual void render(const std::vector<CameraComponent*>& cameras) = 0;
 
         RenderingContext* renderingContext() const;
         void setRenderingContext(RenderingContext* context);

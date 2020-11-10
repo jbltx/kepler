@@ -93,6 +93,43 @@ WindowPrivate::~WindowPrivate()
 
 ///////////////////////////////////////////////////////////////////////////////
 
+std::vector<VkPhysicalDeviceProperties> WindowPrivate::availablePhysicalDevices()
+{
+    if (!m_context.m_physicalDevices.empty() && !physDevProps.empty())
+        return physDevProps;
+    if (!inst) {
+        LogWarn(LOG_CAT_VIDEO, "[Window] Attempted to call availablePhysicalDevices() without a QVulkanInstance");
+        return physDevProps;
+    }
+    uint32_t count = 1;
+    VkResult err = vkEnumeratePhysicalDevices(inst->vkInstance(), &count, nullptr);
+    if (err != VK_SUCCESS) {
+        LogWarnFormat(LOG_CAT_VIDEO, "[Window] Failed to get physical device count: %d", err);
+        return physDevProps;
+    }
+    LogDebugFormat(LOG_CAT_VIDEO, "%d physical device(s)", count);
+    if (!count)
+        return physDevProps;
+    std::vector<VkPhysicalDevice> devs(count);
+    err = vkEnumeratePhysicalDevices(inst->vkInstance(), &count, devs.data());
+    if (err != VK_SUCCESS) {
+        LogWarnFormat(LOG_CAT_VIDEO, "[Window] Failed to enumerate physical devices: %d", err);
+        return physDevProps;
+    }
+    m_context.m_physicalDevices = devs;
+    physDevProps.resize(count);
+    for (uint32_t i = 0; i < count; ++i) {
+        VkPhysicalDeviceProperties* p = &physDevProps[i];
+        vkGetPhysicalDeviceProperties(m_context.m_physicalDevices.at(i), p);
+        LogDebugFormat(LOG_CAT_VIDEO, "Physical device [%d]: name '%s' version %d.%d.%d", i, p->deviceName,
+            VK_VERSION_MAJOR(p->driverVersion), VK_VERSION_MINOR(p->driverVersion),
+            VK_VERSION_PATCH(p->driverVersion));
+    }
+    return physDevProps;
+}
+
+///////////////////////////////////////////////////////////////////////////////
+
 void WindowPrivate::beginFrame()
 {
     if (!m_context.m_pDevice || !swapChain || framePending)
@@ -182,12 +219,6 @@ void WindowPrivate::beginFrame()
     }
 
     framePending = true;
-
-
-    // get current timestamp
-    //t currentTime = now();
-    //deltaTime = currentTime - previousTime;
-    //previousTime = currentTime;
 }
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -369,7 +400,7 @@ VkFormat WindowPrivate::findSupportedFormat(
     for (VkFormat format : candidates)
     {
         VkFormatProperties props;
-        vkGetPhysicalDeviceFormatProperties(physDevs[physDevIndex], format, &props);
+        vkGetPhysicalDeviceFormatProperties(m_context.physicalDevice(), format, &props);
 
         if ((tiling == VK_IMAGE_TILING_LINEAR) &&
             ((props.linearTilingFeatures & features) == features))
@@ -453,24 +484,26 @@ void WindowPrivate::init()
 
     q->availablePhysicalDevices();
 
-    if (physDevs.empty())
+    if (m_context.m_physicalDevices.empty())
     {
         LogWarn(LOG_CAT_VIDEO, "[Window] No physical devices found");
         status = StatusFail;
         return;
     }
 
-    if (physDevIndex < 0 || physDevIndex >= physDevs.size()) {
+    if (m_context.m_physicalDeviceIndex < 0 || 
+        m_context.m_physicalDeviceIndex >= m_context.m_physicalDevices.size()) {
         LogWarn(LOG_CAT_VIDEO, "[Window] Invalid physical device index; defaulting to 0");
-        physDevIndex = 0;
+        m_context.m_physicalDeviceIndex = 0;
     }
 
-    LogDebugFormat(LOG_CAT_VIDEO, "Using physical device [%d]", physDevIndex);
+    LogDebugFormat(LOG_CAT_VIDEO, "Using physical device [%d]",
+        m_context.m_physicalDeviceIndex);
 
     if (m_pRenderer)
         m_pRenderer->preInitResources();
 
-    VkPhysicalDevice physDev = physDevs.at(physDevIndex);
+    VkPhysicalDevice physDev = m_context.physicalDevice();
     uint32_t queueCount = 0;
     vkGetPhysicalDeviceQueueFamilyProperties(physDev, &queueCount, nullptr);
     std::vector<VkQueueFamilyProperties> queueFamilyProps(queueCount);
@@ -536,7 +569,7 @@ void WindowPrivate::init()
     std::vector<const char*> devExts;
     std::vector<VkExtensionProperties> supportedExtensions = q->supportedDeviceExtensions();
     std::vector<std::string> reqExts = { //todo(jbltx) Make it public
-        VK_KHR_MAINTENANCE1_EXTENSION_NAME
+        //VK_KHR_MAINTENANCE1_EXTENSION_NAME
     };
     reqExts.push_back(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
     for (const std::string& ext : reqExts)
@@ -560,9 +593,16 @@ void WindowPrivate::init()
     {
         Logger::debug(LOG_CAT_VIDEO, "- %s\n", devExt);
     }
+
+    VkPhysicalDeviceFeatures2 deviceFeatures = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2 };
+    deviceFeatures.features.samplerAnisotropy = VK_TRUE;
+    deviceFeatures.features.sparseBinding = VK_FALSE;
+
+
     VkDeviceCreateInfo devInfo;
     memset(&devInfo, 0, sizeof(devInfo));
     devInfo.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
+    devInfo.pNext = &deviceFeatures;
     devInfo.queueCreateInfoCount = gfxQueueFamilyIdx == presQueueFamilyIdx ? 1 : 2;
     devInfo.pQueueCreateInfos = queueInfo;
     devInfo.enabledExtensionCount = devExts.size();
@@ -571,7 +611,7 @@ void WindowPrivate::init()
     VkResult err = vkCreateDevice(physDev, &devInfo, nullptr, &m_context.m_pDevice);
     if (err == VK_ERROR_DEVICE_LOST) {
         LogWarnFormat(LOG_CAT_VIDEO, "[Window] Failed to create device: %d", err);
-        physDevs.clear();
+        m_context.m_physicalDevices.clear();
         physDevProps.clear();
         status = StatusUninitialized;
         return;
@@ -624,6 +664,7 @@ void WindowPrivate::init()
     memset(&poolInfo, 0, sizeof(poolInfo));
     poolInfo.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
     poolInfo.queueFamilyIndex = gfxQueueFamilyIdx;
+    poolInfo.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
     err = m_context.m_pDevFuncs->vkCreateCommandPool(m_context.m_pDevice, &poolInfo, nullptr, &cmdPool);
     if (err != VK_SUCCESS) {
         LogWarnFormat(LOG_CAT_VIDEO, "[Window] Failed to create command pool: %d", err);
@@ -638,6 +679,17 @@ void WindowPrivate::init()
             status = StatusFail;
             return;
         }
+    }
+
+    VkCommandBufferAllocateInfo commandBufferInfo = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO };
+    commandBufferInfo.commandPool = cmdPool;
+    commandBufferInfo.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    commandBufferInfo.commandBufferCount = 1;
+    err = m_context.m_pDevFuncs->vkAllocateCommandBuffers(m_context.m_pDevice, &commandBufferInfo, &m_context.m_pTempCommandBuffer);
+    if (err != VK_SUCCESS) {
+        if (!checkDeviceLost(err))
+            LogWarnFormat(LOG_CAT_VIDEO, "[Window] Failed to allocate temp command buffer: %d", err);
+        return;
     }
 
     if (!vkGetPhysicalDeviceSurfaceCapabilitiesKHR || !vkGetPhysicalDeviceSurfaceFormatsKHR) 
@@ -746,7 +798,7 @@ void WindowPrivate::recreateSwapChain() noexcept
 
     m_context.m_pDevFuncs->vkDeviceWaitIdle(m_context.m_pDevice);
 
-    VkPhysicalDevice physDev = physDevs.at(physDevIndex);
+    VkPhysicalDevice physDev = m_context.physicalDevice();
     VkSurfaceCapabilitiesKHR surfaceCaps;
     vkGetPhysicalDeviceSurfaceCapabilitiesKHR(physDev, surface, &surfaceCaps);
     uint32_t reqBufferCount = swapChainBufferCount;
@@ -1048,11 +1100,10 @@ void WindowPrivate::render()
 
     if (m_pRenderer && m_bRendererInitialized)
     {
-        RenderingContext context;
-        
         CameraComponent cam;
         std::vector<CameraComponent*> cams = { &cam }; //todo(jbltx) populate the list
-        m_pRenderer->render(context, cams);
+        m_pRenderer->render(cams);
+        frameReady();
     }
     else
     {
@@ -1102,6 +1153,12 @@ void WindowPrivate::reset() noexcept
         m_context.m_pMainRenderPass = VK_NULL_HANDLE;
     }
 
+    if (m_context.m_pTempCommandBuffer)
+    {
+        m_context.m_pDevFuncs->vkFreeCommandBuffers(m_context.m_pDevice, cmdPool, 1, &m_context.m_pTempCommandBuffer);
+        m_context.m_pTempCommandBuffer = VK_NULL_HANDLE;
+    }
+
     if (cmdPool) 
     {
         m_context.m_pDevFuncs->vkDestroyCommandPool(m_context.m_pDevice, cmdPool, nullptr);
@@ -1149,6 +1206,36 @@ void WindowPrivate::setVisible(bool visible) noexcept
         else
             SDL_HideWindow(sdlWindow);
     }
+}
+
+///////////////////////////////////////////////////////////////////////////////
+
+std::vector<VkExtensionProperties> WindowPrivate::supportedDeviceExtensions()
+{
+    availablePhysicalDevices();
+    if (m_context.m_physicalDevices.empty()) {
+        LogWarn(LOG_CAT_VIDEO, "[Window] No physical devices found");
+        return std::vector<VkExtensionProperties>();
+    }
+    VkPhysicalDevice physDev = m_context.m_physicalDevices.at(m_context.m_physicalDeviceIndex);
+    if (supportedDevExtensions.find(physDev) != supportedDevExtensions.end())
+        return supportedDevExtensions.at(physDev);
+    uint32_t count = 0;
+    VkResult err = vkEnumerateDeviceExtensionProperties(physDev, nullptr, &count, nullptr);
+    if (err == VK_SUCCESS) {
+        std::vector<VkExtensionProperties> extProps(count);
+        err = vkEnumerateDeviceExtensionProperties(physDev, nullptr, &count, extProps.data());
+        if (err == VK_SUCCESS) {
+            Logger::debug(LOG_CAT_VIDEO, "Supported device extensions:\n");
+            for (const VkExtensionProperties& prop : extProps) {
+                Logger::debug(LOG_CAT_VIDEO, "- %s\n", prop.extensionName);
+            }
+            supportedDevExtensions[physDev] = extProps;
+            return extProps;
+        }
+    }
+    LogWarnFormat(LOG_CAT_VIDEO, "[Window] Failed to query device extension count: %d", err);
+    return std::vector<VkExtensionProperties>();
 }
 
 ///////////////////////////////////////////////////////////////////////////////

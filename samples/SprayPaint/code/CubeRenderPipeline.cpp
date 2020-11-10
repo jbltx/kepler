@@ -57,6 +57,151 @@ struct Vertex
     float texCoord[2];
 };
 
+void CubeRenderPipeline::createTexture(uint32_t sizeX, uint32_t sizeY)
+{
+    RenderingContext *ctx = renderingContext();
+
+    // Create staging buffer.
+
+    const VkDeviceSize imageSize = sizeX * sizeY * 4;
+
+    VkBufferCreateInfo stagingBufInfo = { VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
+    stagingBufInfo.size = imageSize;
+    stagingBufInfo.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+
+    VmaAllocationCreateInfo stagingBufAllocCreateInfo = {};
+    stagingBufAllocCreateInfo.usage = VMA_MEMORY_USAGE_CPU_ONLY;
+    stagingBufAllocCreateInfo.flags = VMA_ALLOCATION_CREATE_MAPPED_BIT;
+
+    VkBuffer stagingBuf = VK_NULL_HANDLE;
+    VmaAllocation stagingBufAlloc = VK_NULL_HANDLE;
+    VmaAllocationInfo stagingBufAllocInfo = {};
+    ERR_GUARD_VULKAN(vmaCreateBuffer(ctx->allocator(), &stagingBufInfo, &stagingBufAllocCreateInfo, &stagingBuf, &stagingBufAlloc, &stagingBufAllocInfo));
+
+    char* const pImageData = (char*)stagingBufAllocInfo.pMappedData;
+    uint8_t* pRowData = (uint8_t*)pImageData;
+    for (uint32_t y = 0; y < sizeY; ++y)
+    {
+        uint32_t* pPixelData = (uint32_t*)pRowData;
+        for (uint32_t x = 0; x < sizeY; ++x)
+        {
+            *pPixelData =
+                ((x & 0x18) == 0x08 ? 0x000000FF : 0x00000000) |
+                ((x & 0x18) == 0x10 ? 0x0000FFFF : 0x00000000) |
+                ((y & 0x18) == 0x08 ? 0x0000FF00 : 0x00000000) |
+                ((y & 0x18) == 0x10 ? 0x00FF0000 : 0x00000000);
+            ++pPixelData;
+        }
+        pRowData += sizeX * 4;
+    }
+
+    // No need to flush stagingImage memory because CPU_ONLY memory is always HOST_COHERENT.
+
+    // Create g_hTextureImage in GPU memory.
+
+    VkImageCreateInfo imageInfo = { VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO };
+    imageInfo.imageType = VK_IMAGE_TYPE_2D;
+    imageInfo.extent.width = sizeX;
+    imageInfo.extent.height = sizeY;
+    imageInfo.extent.depth = 1;
+    imageInfo.mipLevels = 1;
+    imageInfo.arrayLayers = 1;
+    imageInfo.format = VK_FORMAT_R8G8B8A8_UNORM;
+    imageInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
+    imageInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    imageInfo.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+    imageInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    imageInfo.samples = VK_SAMPLE_COUNT_1_BIT;
+    imageInfo.flags = 0;
+
+    VmaAllocationCreateInfo imageAllocCreateInfo = {};
+    imageAllocCreateInfo.usage = VMA_MEMORY_USAGE_GPU_ONLY;
+
+    ERR_GUARD_VULKAN(vmaCreateImage(ctx->allocator(), &imageInfo, &imageAllocCreateInfo, &g_hTextureImage, &g_hTextureImageAlloc, nullptr));
+
+    // Transition image layouts, copy image.
+
+    {
+        VkCommandBufferBeginInfo cmdBufBeginInfo = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
+        cmdBufBeginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+        ERR_GUARD_VULKAN(ctx->devFuncs()->vkBeginCommandBuffer(ctx->tempCommandBuffer(), &cmdBufBeginInfo));
+    }
+
+    VkImageMemoryBarrier imgMemBarrier = { VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER };
+    imgMemBarrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    imgMemBarrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    imgMemBarrier.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    imgMemBarrier.subresourceRange.baseMipLevel = 0;
+    imgMemBarrier.subresourceRange.levelCount = 1;
+    imgMemBarrier.subresourceRange.baseArrayLayer = 0;
+    imgMemBarrier.subresourceRange.layerCount = 1;
+    imgMemBarrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    imgMemBarrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    imgMemBarrier.image = g_hTextureImage;
+    imgMemBarrier.srcAccessMask = 0;
+    imgMemBarrier.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+
+    ctx->devFuncs()->vkCmdPipelineBarrier(
+        ctx->tempCommandBuffer(),
+        VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+        VK_PIPELINE_STAGE_TRANSFER_BIT,
+        0,
+        0, nullptr,
+        0, nullptr,
+        1, &imgMemBarrier);
+
+    VkBufferImageCopy region = {};
+    region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    region.imageSubresource.layerCount = 1;
+    region.imageExtent.width = sizeX;
+    region.imageExtent.height = sizeY;
+    region.imageExtent.depth = 1;
+
+    ctx->devFuncs()->vkCmdCopyBufferToImage(ctx->tempCommandBuffer(), stagingBuf, g_hTextureImage, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+
+    imgMemBarrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    imgMemBarrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    imgMemBarrier.image = g_hTextureImage;
+    imgMemBarrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    imgMemBarrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+
+    ctx->devFuncs()->vkCmdPipelineBarrier(
+        ctx->tempCommandBuffer(),
+        VK_PIPELINE_STAGE_TRANSFER_BIT,
+        VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+        0,
+        0, nullptr,
+        0, nullptr,
+        1, &imgMemBarrier);
+
+    {
+        ERR_GUARD_VULKAN(ctx->devFuncs()->vkEndCommandBuffer(ctx->tempCommandBuffer()));
+
+        VkSubmitInfo submitInfo = { VK_STRUCTURE_TYPE_SUBMIT_INFO };
+        submitInfo.commandBufferCount = 1;
+        VkCommandBuffer pCmdBud[] = { ctx->tempCommandBuffer() };
+        submitInfo.pCommandBuffers = pCmdBud;
+
+        ERR_GUARD_VULKAN(ctx->devFuncs()->vkQueueSubmit(ctx->graphicsQueue(), 1, &submitInfo, VK_NULL_HANDLE));
+        ERR_GUARD_VULKAN(ctx->devFuncs()->vkQueueWaitIdle(ctx->graphicsQueue()));
+    }
+
+    vmaDestroyBuffer(ctx->allocator(), stagingBuf, stagingBufAlloc);
+
+    // Create ImageView
+
+    VkImageViewCreateInfo textureImageViewInfo = { VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
+    textureImageViewInfo.image = g_hTextureImage;
+    textureImageViewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    textureImageViewInfo.format = VK_FORMAT_R8G8B8A8_UNORM;
+    textureImageViewInfo.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    textureImageViewInfo.subresourceRange.baseMipLevel = 0;
+    textureImageViewInfo.subresourceRange.levelCount = 1;
+    textureImageViewInfo.subresourceRange.baseArrayLayer = 0;
+    textureImageViewInfo.subresourceRange.layerCount = 1;
+    ERR_GUARD_VULKAN(ctx->devFuncs()->vkCreateImageView(ctx->device(), &textureImageViewInfo, nullptr, &g_hTextureImageView));
+}
+
 void CubeRenderPipeline::createMesh()
 {
     RenderingContext* ctx = renderingContext();
@@ -179,7 +324,7 @@ void CubeRenderPipeline::createMesh()
     ctx->devFuncs()->vkCmdCopyBuffer(ctx->tempCommandBuffer(), stagingIndexBuffer, g_hIndexBuffer, 1, &ibCopyRegion);
 
     {
-        ERR_GUARD_VULKAN(vkEndCommandBuffer(ctx->tempCommandBuffer()));
+        ERR_GUARD_VULKAN(ctx->devFuncs()->vkEndCommandBuffer(ctx->tempCommandBuffer()));
 
         VkSubmitInfo submitInfo = { VK_STRUCTURE_TYPE_SUBMIT_INFO };
         submitInfo.commandBufferCount = 1;
@@ -197,8 +342,7 @@ void CubeRenderPipeline::createMesh()
 
 ///////////////////////////////////////////////////////////////////////////////
 
-void CubeRenderPipeline::render(
-    RenderingContext& context, const std::vector<CameraComponent*>& cameras)
+void CubeRenderPipeline::render(const std::vector<CameraComponent*>& cameras)
 {
     for (CameraComponent* camera : cameras)
     {
@@ -253,7 +397,7 @@ void CubeRenderPipeline::render(CameraComponent* camera)
         1000.f);
     glm::mat4 viewProj = view * proj;
 
-    /*context->devFuncs()->vkCmdBindDescriptorSets(
+    ctx->devFuncs()->vkCmdBindDescriptorSets(
         cmdBuf,
         VK_PIPELINE_BIND_POINT_GRAPHICS,
         g_hPipelineLayout,
@@ -261,7 +405,7 @@ void CubeRenderPipeline::render(CameraComponent* camera)
         1,
         &g_hDescriptorSet,
         0,
-        nullptr);*/
+        nullptr);
     
     float rotationAngle = (float)Time::frameCount() * 0.001f * glm::pi<float>() * 0.2f;
     glm::mat4 model = RotationY(rotationAngle);
@@ -289,7 +433,7 @@ void CubeRenderPipeline::initResources()
 
     // Create a sampler for future textures
 
-    /*
+    
     VkSamplerCreateInfo samplerInfo = { VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO };
     samplerInfo.magFilter = VK_FILTER_LINEAR;
     samplerInfo.minFilter = VK_FILTER_LINEAR;
@@ -307,13 +451,14 @@ void CubeRenderPipeline::initResources()
     samplerInfo.minLod = 0.f;
     samplerInfo.maxLod = FLT_MAX;
     ERR_GUARD_VULKAN(ctx->devFuncs()->vkCreateSampler(ctx->device(), &samplerInfo, nullptr, &g_hSampler));
-    */
+    
+    createTexture(128, 128);
 
     // Create vertex/index buffers for the cube
 
     createMesh();
 
-    /*
+    
     VkDescriptorSetLayoutBinding samplerLayoutBinding = {};
     samplerLayoutBinding.binding = 1;
     samplerLayoutBinding.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
@@ -363,7 +508,7 @@ void CubeRenderPipeline::initResources()
     writeDescriptorSet.pImageInfo = &descriptorImageInfo;
 
     ctx->devFuncs()->vkUpdateDescriptorSets(ctx->device(), 1, &writeDescriptorSet, 0, nullptr);
-    */
+    
 
 }
 
@@ -387,10 +532,10 @@ void CubeRenderPipeline::initSwapChainResources()
         pushConstantRanges[0].size = sizeof(UniformBufferObject);
         pushConstantRanges[0].stageFlags = VK_SHADER_STAGE_VERTEX_BIT;
 
-        /*VkDescriptorSetLayout descriptorSetLayouts[] = { g_hDescriptorSetLayout };*/
+        VkDescriptorSetLayout descriptorSetLayouts[] = { g_hDescriptorSetLayout };
         VkPipelineLayoutCreateInfo pipelineLayoutInfo = { VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
-        pipelineLayoutInfo.setLayoutCount = /*1*/0;
-        pipelineLayoutInfo.pSetLayouts = /*descriptorSetLayouts*/ nullptr;
+        pipelineLayoutInfo.setLayoutCount = 1;
+        pipelineLayoutInfo.pSetLayouts = descriptorSetLayouts;
         pipelineLayoutInfo.pushConstantRangeCount = 1;
         pipelineLayoutInfo.pPushConstantRanges = pushConstantRanges;
         ERR_GUARD_VULKAN(ctx->devFuncs()->vkCreatePipelineLayout(ctx->device(), &pipelineLayoutInfo, nullptr, &g_hPipelineLayout));
