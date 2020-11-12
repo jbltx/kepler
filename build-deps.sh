@@ -98,6 +98,7 @@ if [ "${do_android}" = "1" ]; then
     fi
 
     platform="android"
+    generator="Ninja"
 fi
 
 
@@ -133,8 +134,10 @@ cmake_android()
     cmake_args=$5
     mkdir -p "${project_bin_dir}/${android_abi}"
     pushd "${project_bin_dir}/${android_abi}"
+        rm -f CMakeCache.txt
         cmake \
             -G "${generator}" \
+            -DANDROID=ON
             -DCMAKE_BUILD_TYPE=${build_type} \
             -DCMAKE_TOOLCHAIN_FILE="${ANDROID_NDK_HOME}/build/cmake/android.toolchain.cmake" \
             -DANDROID_STL=c++_shared \
@@ -222,7 +225,13 @@ build_dep glm ${dep_args[@]}
 
 ################################################################################
 
-cp "${THIRDPARTY_DIR}/VulkanMemoryAllocator/src/vk_mem_alloc."* "${THIRDPARTY_DIR}/install/${platform}/include/"
-
+if [ "${do_android}" = "1" ]; then
+    cp "${THIRDPARTY_DIR}/VulkanMemoryAllocator/src/vk_mem_alloc."* "${THIRDPARTY_DIR}/install/android/arm64-v8a/include/"
+    cp "${THIRDPARTY_DIR}/VulkanMemoryAllocator/src/vk_mem_alloc."* "${THIRDPARTY_DIR}/install/android/armeabi-v7a/include/"
+    cp "${THIRDPARTY_DIR}/VulkanMemoryAllocator/src/vk_mem_alloc."* "${THIRDPARTY_DIR}/install/android/x86/include/"
+    cp "${THIRDPARTY_DIR}/VulkanMemoryAllocator/src/vk_mem_alloc."* "${THIRDPARTY_DIR}/install/android/x86_64/include/"
+else 
+    cp "${THIRDPARTY_DIR}/VulkanMemoryAllocator/src/vk_mem_alloc."* "${THIRDPARTY_DIR}/install/${platform}/include/"
+fi
 
 exit 0

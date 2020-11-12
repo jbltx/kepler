@@ -39,11 +39,6 @@ foreach(SAMPLE_DIR ${SAMPLE_DIRS})
         configure_file("${CMAKE_SOURCE_DIR}/resources/AppInfo.h.in" ${CMAKE_CURRENT_BINARY_DIR}/AppInfo.h)
 
         # -----------------------------------------------------------------------------
-        # Retrieve the Engine
-        # -----------------------------------------------------------------------------
-        # find_package(Kepler)
-
-        # -----------------------------------------------------------------------------
         # Gathering files
         # -----------------------------------------------------------------------------
         file(GLOB_RECURSE PRODUCT_CPP_FILES
@@ -88,7 +83,8 @@ foreach(SAMPLE_DIR ${SAMPLE_DIRS})
         target_link_libraries(${PRODUCT_TARGET_NAME}
             Engine
             glm::glm
-            #SDL2::SDL2main
+            SDL2::SDL2main
+            ${EXTRA_LIBS}
         )
         target_include_directories(${PRODUCT_TARGET_NAME}
             PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
@@ -115,18 +111,10 @@ foreach(SAMPLE_DIR ${SAMPLE_DIRS})
             set(win32_runtime_directories $<TARGET_FILE_DIR:Engine> "${THIRDPARTY_INSTALL_DIR}/bin")
             set_target_properties(${PRODUCT_TARGET_NAME}
                 PROPERTIES VS_DEBUGGER_ENVIRONMENT "PATH=%PATH%;$<JOIN:${win32_runtime_directories},;>;$(LocalDebuggerEnvironment)")
+        elseif(ANDROID)
+            set_target_properties(${PRODUCT_TARGET_NAME} PROPERTIES
+                LIBRARY_OUTPUT_NAME "main")
         endif()
-
-        # -----------------------------------------------------------------------------
-        # Post Build
-        # -----------------------------------------------------------------------------
-
-        # if(WIN32)
-        #     add_custom_command(
-        #         TARGET ${PRODUCT_TARGET_NAME} POST_BUILD
-        #         COMMAND ${CMAKE_COMMAND} -E copy_directory $<TARGET_FILE_DIR:Engine> $<TARGET_FILE_DIR:${PRODUCT_TARGET_NAME}>
-        #         COMMAND ${CMAKE_COMMAND} -E copy_directory $<TARGET_FILE_DIR:SDL2::SDL2> $<TARGET_FILE_DIR:${PRODUCT_TARGET_NAME}>)
-        # endif()
 
         # -----------------------------------------------------------------------------
         # Installation Definition (Game)

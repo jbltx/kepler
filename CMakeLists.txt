@@ -9,7 +9,10 @@ include(JSONParser)
 include(GNUInstallDirs)
 include(GenerateExportHeader)
 set(THIRDPARTY_DIR "${CMAKE_SOURCE_DIR}/thirdParty")
+
+if(!ANDROID)
 set(CMAKE_DEBUG_POSTFIX d)
+endif()
 
 if (ANDROID)
     set(PLATFORM android)
@@ -24,6 +27,7 @@ endif()
 set(THIRDPARTY_INSTALL_DIR "${THIRDPARTY_DIR}/install/${PLATFORM}")
 if (ANDROID)
     set(THIRDPARTY_INSTALL_DIR "${THIRDPARTY_INSTALL_DIR}/${ANDROID_ABI}")
+    message("Third party folder: ${THIRDPARTY_INSTALL_DIR}")
 endif()
 
 if(APPLE)
@@ -115,7 +119,8 @@ target_link_libraries(Engine
     #Vulkan::Vulkan
     glm::glm
     SDL2::SDL2
-    volk::volk)
+    volk::volk
+    ${EXTRA_LIBS})
 generate_export_header(Engine
     EXPORT_FILE_NAME "${CMAKE_CURRENT_SOURCE_DIR}/include/KeplerEngine/KeplerEngine_export.h"
     PREFIX_NAME KEPLER_)
