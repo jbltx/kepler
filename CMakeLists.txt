@@ -6,7 +6,6 @@ list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_LIST_DIR}/CMakeModules")
 set_property(GLOBAL PROPERTY USE_FOLDERS ON)
 cmake_policy(SET CMP0087 NEW)
 include(JSONParser)
-include(GNUInstallDirs)
 include(GenerateExportHeader)
 set(THIRDPARTY_DIR "${CMAKE_SOURCE_DIR}/thirdParty")
 
@@ -121,6 +120,9 @@ target_link_libraries(Engine
     SDL2::SDL2
     volk::volk
     ${EXTRA_LIBS})
+
+include(GNUInstallDirs)
+
 generate_export_header(Engine
     EXPORT_FILE_NAME "${CMAKE_CURRENT_SOURCE_DIR}/include/KeplerEngine/KeplerEngine_export.h"
     PREFIX_NAME KEPLER_)

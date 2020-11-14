@@ -4,6 +4,9 @@
 
 #include <stdexcept>
 #include <fstream>
+#include <string>
+
+#include <SDL2/SDL_rwops.h>
 
 using namespace KeplerEngine;
 
@@ -102,6 +105,8 @@ void RenderingContext::createBuffer(
 }
 VkShaderModule RenderingContext::createShaderModule(const std::string &filename) 
 {
+
+	/*
 	std::ifstream file(filename, std::ios::ate | std::ios::binary);
 
 	if (!file.is_open()) {
@@ -115,6 +120,23 @@ VkShaderModule RenderingContext::createShaderModule(const std::string &filename)
 	file.read(code.data(), fileSize);
 
 	file.close();
+	 */
+
+	std::vector<char> code;
+	SDL_RWops *io = SDL_RWFromFile(filename.c_str(), "rb");
+
+	if (io) {
+		size_t fileSize = io->size(io);
+		code.resize(fileSize);
+		if (io->read(io, code.data(), fileSize, 1) <= 0) {
+			throw std::runtime_error("unable to read shader file");
+		}
+		io->close(io);
+	}
+	else {
+		throw std::runtime_error("unable to open shader file");
+	}
+
 
 	VkShaderModuleCreateInfo createInfo{};
 	createInfo.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;

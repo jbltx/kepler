@@ -5,6 +5,7 @@
 #include <KeplerEngine/Core/Logger.h>
 #include <KeplerEngine/Graphics/IRenderPipeline.h>
 #include "RenderingContextPrivate.h"
+#include "../../../thirdParty/SDL/src/video/khronos/vulkan/vulkan.h"
 #include <SDL2/SDL.h>
 #include <SDL2/SDL_vulkan.h>
 
@@ -132,6 +133,11 @@ std::vector<VkPhysicalDeviceProperties> WindowPrivate::availablePhysicalDevices(
 
 void WindowPrivate::beginFrame()
 {
+    ensureStarted();
+
+    if (status != StatusReady)
+        return;
+
     if (!m_context.m_pDevice || !swapChain || framePending)
         return;
 
@@ -420,8 +426,10 @@ VkFormat WindowPrivate::findSupportedFormat(
 
 void WindowPrivate::frameReady()
 {
+#ifndef ANDROID
     assert(std::this_thread::get_id() == MAIN_THREAD_ID);
-    
+#endif
+
     if (!framePending) {
         LogWarn(LOG_CAT_VIDEO, "[Window] frameReady() called without pending frame");
         return;
@@ -441,10 +449,10 @@ void WindowPrivate::ensureStarted()
     if (status == StatusUninitialized)
     {
         init();
-        if (status == StatusDeviceReady)
-        {
-            recreateSwapChain();
-        }
+    }
+    if (status == StatusDeviceReady)
+    {
+        recreateSwapChain();
     }
 }
 
@@ -764,7 +772,7 @@ void WindowPrivate::processEvent(const SDL_Event* event)
         case SDL_WINDOWEVENT_HIDDEN: {
             visible = false;
             releaseSwapChain();
-#ifndef NDEBUG
+#if 0
             reset();
 #endif // !NDEBUG
             break;
@@ -815,20 +823,33 @@ void WindowPrivate::recreateSwapChain() noexcept
         m_context.m_swapChainImageSize = { bufferSize.width, bufferSize.height };
     }
 
-    VkSurfaceTransformFlagBitsKHR preTransform =
-        (surfaceCaps.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR)
-        ? VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR
-        : surfaceCaps.currentTransform;
-
     VkCompositeAlphaFlagBitsKHR compositeAlpha =
         (surfaceCaps.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR)
         ? VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR
         : VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
     
     VkImageUsageFlags usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
-    swapChainSupportsReadBack = (surfaceCaps.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
-    if (swapChainSupportsReadBack)
-        usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+    //swapChainSupportsReadBack = (surfaceCaps.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
+    //if (swapChainSupportsReadBack)
+    //    usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+
+    if (vkGetPhysicalDeviceSurfacePresentModesKHR) {
+        uint32_t presentCount = 0;
+        vkGetPhysicalDeviceSurfacePresentModesKHR(m_context.physicalDevice(),
+                                                  surface, &presentCount, nullptr);
+        std::vector<VkPresentModeKHR> presentModes(presentCount);
+        vkGetPhysicalDeviceSurfacePresentModesKHR(m_context.physicalDevice(),
+                                                  surface, &presentCount, presentModes.data());
+        bool presentFound = false;
+        for (const VkPresentModeKHR & mode : presentModes) {
+            if (mode == this->presentMode) {
+                presentFound = true;
+                break;
+            }
+        }
+        if (!presentFound)
+            presentMode = VK_PRESENT_MODE_FIFO_KHR;
+    }
 
     VkSwapchainKHR oldSwapChain = swapChain;
     VkSwapchainCreateInfoKHR swapChainInfo;
@@ -842,7 +863,7 @@ void WindowPrivate::recreateSwapChain() noexcept
     swapChainInfo.imageArrayLayers = 1;
     swapChainInfo.imageUsage = usage;
     swapChainInfo.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
-    swapChainInfo.preTransform = preTransform;
+    swapChainInfo.preTransform = surfaceCaps.currentTransform;
     swapChainInfo.compositeAlpha = compositeAlpha;
     swapChainInfo.presentMode = presentMode;
     swapChainInfo.clipped = true;
@@ -1241,7 +1262,7 @@ std::vector<VkExtensionProperties> WindowPrivate::supportedDeviceExtensions()
 
 void WindowPrivate::switchToRenderPipeline(IRenderPipeline* pipeline)
 {
-    if (framePending)
+    /*if (framePending)
     {
         render();
         m_context.m_pDevFuncs->vkDeviceWaitIdle(m_context.m_pDevice);
@@ -1249,10 +1270,10 @@ void WindowPrivate::switchToRenderPipeline(IRenderPipeline* pipeline)
     releaseSwapChain();
     reset();
     if (m_pRenderer)
-        m_pRenderer->setRenderingContext(nullptr);
+        m_pRenderer->setRenderingContext(nullptr);*/
     m_pRenderer = pipeline;
     m_pRenderer->setRenderingContext(&m_context);
-    ensureStarted();
+    /*ensureStarted();*/
 }
 
 ///////////////////////////////////////////////////////////////////////////////

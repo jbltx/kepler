@@ -1,3 +1,4 @@
+
 #! /bin/sh
 
 # Versioning
@@ -134,10 +135,11 @@ cmake_android()
     cmake_args=$5
     mkdir -p "${project_bin_dir}/${android_abi}"
     pushd "${project_bin_dir}/${android_abi}"
+    	echo "Compiling CMake project at ${project_src_dir}"
         rm -f CMakeCache.txt
         cmake \
             -G "${generator}" \
-            -DANDROID=ON
+            -DANDROID=ON \
             -DCMAKE_BUILD_TYPE=${build_type} \
             -DCMAKE_TOOLCHAIN_FILE="${ANDROID_NDK_HOME}/build/cmake/android.toolchain.cmake" \
             -DANDROID_STL=c++_shared \

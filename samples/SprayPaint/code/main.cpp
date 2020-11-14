@@ -1,9 +1,7 @@
 #include <KeplerEngine/Core/Application.h>
 
 #include "GameManager.h"
-#include "TriangleRenderPipeline.h"
-#include "Triangle2RenderPipeline.h"
-#include "Triangle3RenderPipeline.h"
+
 #include "Triangle4RenderPipeline.h"
 
 #include <SDL2/SDL_main.h>

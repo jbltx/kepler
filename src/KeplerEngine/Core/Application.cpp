@@ -41,7 +41,7 @@ Application::Application(int argc, char **argv)
     , m_settings(Settings())
 {
     // Initialize drivers
-    if (SDL_Init(SDL_INIT_VIDEO) != 0)
+    if (SDL_Init(SDL_INIT_EVERYTHING) != 0)
     {
         LogError(LOG_CAT_ENGINE, "[Application] Unable to initialize the video driver");
         throw std::runtime_error("Unable to initialize the video driver (SDL)");
@@ -176,7 +176,7 @@ bool Application::startup()
         "VK_LAYER_GOOGLE_threading",
         "VK_LAYER_LUNARG_core_validation",
         "VK_LAYER_LUNARG_parameter_validation",
-        "VK_LAYER_LUNARG_object_tracker",
+        //"VK_LAYER_LUNARG_object_tracker",
         "VK_LAYER_GOOGLE_unique_objects"
     #elif __APPLE__
         //"VK_LAYER_LUNARG_api_dump",

@@ -2,6 +2,12 @@
 
 #include "../KeplerEngine_export.h"
 
+#ifndef _countof
+#define _countof(array) (sizeof(array) / sizeof(array[0]))
+#endif
+
+#include <cfloat>
+
 #include <volk.h>
 #define VMA_VULKAN_VERSION 1000000
 #define VMA_STATIC_VULKAN_FUNCTIONS 0
