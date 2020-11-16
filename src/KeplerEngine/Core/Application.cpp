@@ -1,6 +1,7 @@
 #include <KeplerEngine/Core/Application.h>
 
 #include <KeplerEngine/Core/Logger.h>
+#include <KeplerEngine/Core/FileSystem.h>
 #include <KeplerEngine/Core/Time.h>
 #include <KeplerEngine/Gameplay/IGameManager.h>
 #include <KeplerEngine/Graphics/IRenderPipeline.h>
@@ -127,6 +128,13 @@ void Application::initializeConfig() noexcept
 void Application::parseArgs(int argc, char **argv) noexcept
 {
     //todo (jbltx) parseArgs
+    
+#ifdef _WIN32
+    
+#else
+    m_appDir = FileSystem::dirname(argv[0]);
+    m_resDir = FileSystem::combine({ m_appDir, "../Resources" });
+#endif
 }
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -271,4 +279,15 @@ VulkanInstance* Application::inst() const noexcept
 Application *Application::instance() noexcept
 {
     return s_pInstance;
+}
+
+
+std::string Application::applicationDirectory() const
+{
+    return m_appDir;
+}
+
+std::string Application::resourcesDirectory() const
+{
+    return m_resDir;
 }

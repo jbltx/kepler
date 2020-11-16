@@ -1,10 +1,15 @@
 #include <KeplerEngine/Graphics/RenderingContext.h>
 
 #include <KeplerEngine/Core/Logger.h>
+#include <KeplerEngine/Core/FIleSystem.h>
+#include <KeplerEngine/Core/Application.h>
+
 
 #include <stdexcept>
 #include <fstream>
+#include <iostream>
 #include <string>
+#include <unistd.h>
 
 #include <SDL2/SDL_rwops.h>
 
@@ -121,6 +126,13 @@ VkShaderModule RenderingContext::createShaderModule(const std::string &filename)
 
 	file.close();
 	 */
+    
+    std::string shaderPath = FileSystem::combine({
+        kApp->resourcesDirectory(),
+        filename
+    });
+    shaderPath = FileSystem::resolve(shaderPath);
+    std::cout << shaderPath << std::endl;
 
 	std::vector<char> code;
 	SDL_RWops *io = SDL_RWFromFile(filename.c_str(), "rb");

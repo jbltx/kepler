@@ -6,6 +6,7 @@
 
 #include <cstdint>
 #include <vector>
+#include <string>
 
 namespace KeplerEngine
 {
@@ -19,10 +20,12 @@ namespace KeplerEngine
         Application(int argc, char **argv);
         ~Application();
 
+        std::string applicationDirectory() const;
         template<class T> inline int exec();
         static Application *instance() noexcept;
         const char* name() const noexcept;
         void quit() noexcept;
+        std::string resourcesDirectory() const;
         uint32_t version() const noexcept;
         VulkanInstance* inst() const noexcept;
 
@@ -38,10 +41,13 @@ namespace KeplerEngine
         void handleOSMessages();
 
         static Application* s_pInstance;
+        
+        std::string m_appDir;
         bool m_bIsRunning;
         Window* m_pMainWindow;
         IGameManager* m_pGameManager;
         VulkanInstance* m_pVulkanInstance;
+        std::string m_resDir;
         Settings m_settings;
     };
 }

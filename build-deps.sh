@@ -69,16 +69,16 @@ if [ "${do_android}" = "1" ]; then
         echo -e "\e[96mthen set JAVA_HOME to the install location path.\e[0m"
         exit 1
     fi
-    if [[ -z "${ANDROID_HOME}" ]]; then
-        echo -e "\e[91mError: Android command-line tools not found.\e[0m"
+    if [[ -z "${ANDROID_SDK_ROOT}" ]]; then
+        echo -e "\e[91mError: Android sdk not found.\e[0m"
         echo -e "\e[96mPlease install them from https://developer.android.com/studio#command-tools \e[0m"
-        echo -e "\e[96mthen set ANDROID_HOME to the install location path.\e[0m"
+        echo -e "\e[96mthen set ANDROID_SDK_ROOT to the install location path.\e[0m"
         exit 1
     fi
-    if [[ -z "${ANDROID_NDK_HOME}" ]]; then
-        echo -e "\e[91mError: Android NDK not found.\e[0m"
+    if [[ -z "${ANDROID_NDK_VERSION}" ]]; then
+        echo -e "\e[91mError: Android NDK version not found.\e[0m"
         echo -e "\e[96mPlease install it from https://developer.android.com/ndk/downloads \e[0m"
-        echo -e "\e[96mthen set ANDROID_NDK_HOME to the install location path.\e[0m"
+        echo -e "\e[96mthen set ANDROID_NDK_VERSION to the version number.\e[0m"
         exit 1
     fi
     # if [[ ! -x "$(command -v gradle)" ]]; then
@@ -141,7 +141,7 @@ cmake_android()
             -G "${generator}" \
             -DANDROID=ON \
             -DCMAKE_BUILD_TYPE=${build_type} \
-            -DCMAKE_TOOLCHAIN_FILE="${ANDROID_NDK_HOME}/build/cmake/android.toolchain.cmake" \
+            -DCMAKE_TOOLCHAIN_FILE="${ANDROID_SDK_ROOT}/ndk/${ANDROID_NDK_VERSION}/build/cmake/android.toolchain.cmake" \
             -DANDROID_STL=c++_shared \
             -DANDROID_TOOLCHAIN=clang \
             -DANDROID_PLATFORM=${ANDROID_PLATFORM} \
@@ -162,6 +162,7 @@ cmake_host()
     cmake_args=$4
     mkdir -p "${project_bin_dir}"
     pushd "${project_bin_dir}"
+    	rm -f CMakeCache.txt
         cmake \
             -G "${generator}" \
             -DCMAKE_BUILD_TYPE=${build_type} \

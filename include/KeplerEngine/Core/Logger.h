@@ -2,6 +2,9 @@
 
 #include "../KeplerEngine_export.h"
 #include <stdarg.h>
+#include <iostream>
+#include <fstream>
+#include <sstream>
 
 namespace KeplerEngine
 {
