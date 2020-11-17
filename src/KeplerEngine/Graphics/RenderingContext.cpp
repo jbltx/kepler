@@ -4,13 +4,6 @@
 #include <KeplerEngine/Core/FIleSystem.h>
 #include <KeplerEngine/Core/Application.h>
 
-
-#include <stdexcept>
-#include <fstream>
-#include <iostream>
-#include <string>
-#include <unistd.h>
-
 #include <SDL2/SDL_rwops.h>
 
 using namespace KeplerEngine;
@@ -135,7 +128,7 @@ VkShaderModule RenderingContext::createShaderModule(const std::string &filename)
     std::cout << shaderPath << std::endl;
 
 	std::vector<char> code;
-	SDL_RWops *io = SDL_RWFromFile(filename.c_str(), "rb");
+	SDL_RWops *io = SDL_RWFromFile(shaderPath.c_str(), "rb");
 
 	if (io) {
 		size_t fileSize = io->size(io);

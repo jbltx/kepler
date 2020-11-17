@@ -8,9 +8,16 @@ namespace KeplerEngine {
     {
     public:
         
+#ifdef _WIN32
+        static constexpr char g_separator = '\\';
+        static constexpr char g_foreignSeparator = '/';
+#else 
         static constexpr char g_separator = '/';
+        static constexpr char g_foreignSeparator = '\\';
+#endif
+        static std::string dirname(const std::string &path) 
+        {
 
-        static std::string dirname(const std::string &path) {
             size_t len = path.size();
             size_t idx = path.find_last_of(g_separator);
             if (idx == std::string::npos) {
@@ -31,14 +38,22 @@ namespace KeplerEngine {
             return ret;
         }
 
-        static std::string resolve(const std::string &m_path)
+        static std::string resolve(const std::string &iPath)
         {
+            std::string path = iPath;
+
+            for (int i = 0; i < path.size(); i++)
+            {
+                if (path[i] == g_foreignSeparator)
+                    path[i] = g_separator;
+            }
+
             // Split path into parts
             std::vector<std::string> parts;
-            std::stringstream ss(m_path);
+            std::stringstream ss(path);
 
             std::string name;
-            while (std::getline(ss, name, '/'))
+            while (std::getline(ss, name, g_separator))
             {
                 parts.push_back(name);
             }
@@ -95,7 +110,7 @@ namespace KeplerEngine {
 
                 // Add separator, except for the last item (unless it is also the beginning of an absolute path)
                 if (i + 1 < stack.size() || (i == 0 && absolute))
-                    resolved += "/";
+                    resolved += g_separator;
             }
 
             // Return resolved path
