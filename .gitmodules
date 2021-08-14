@@ -1,3 +1,6 @@
 [submodule "thirdParty/Catch2"]
 	path = thirdParty/Catch2
 	url = https://github.com/catchorg/Catch2.git
+[submodule "thirdParty/glm"]
+	path = thirdParty/glm
+	url = https://github.com/g-truc/glm.git
