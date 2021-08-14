@@ -7,3 +7,6 @@
 [submodule "thirdParty/SDL"]
 	path = thirdParty/SDL
 	url = https://github.com/libsdl-org/SDL.git
+[submodule "thirdParty/volk"]
+	path = thirdParty/volk
+	url = https://github.com/zeux/volk.git
