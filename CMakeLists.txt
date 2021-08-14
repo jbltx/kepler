@@ -60,6 +60,9 @@ set(volk_DIR "${THIRDPARTY_INSTALL_DIR}/lib/cmake/volk")
 find_package(volk CONFIG REQUIRED)
 set(glm_DIR "${THIRDPARTY_INSTALL_DIR}/lib/cmake/glm")
 find_package(glm REQUIRED)
+find_library(vma libVulkanMemoryAllocator.a 
+    PATHS "${THIRDPARTY_INSTALL_DIR}/lib"
+    REQUIRED)
 if(APPLE)
     find_library(MoltenVK_LIBRARY 
         MoltenVK 
@@ -119,6 +122,7 @@ target_link_libraries(Engine
     glm::glm
     SDL2::SDL2
     volk::volk
+    ${vma}
     ${EXTRA_LIBS})
 
 include(GNUInstallDirs)

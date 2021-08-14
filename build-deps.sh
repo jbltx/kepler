@@ -226,15 +226,21 @@ build_dep Catch2 ${dep_args[@]}
 dep_args=("-DGLM_TEST_ENABLE=OFF")
 build_dep glm ${dep_args[@]}
 
+dep_args=()
+build_dep VulkanMemoryAllocator ${dep_args[@]}
+cp "${THIRDPARTY_DIR}/VulkanMemoryAllocator/include/vk_mem_alloc."* "${THIRDPARTY_DIR}/install/${platform}/include/"
+cp "${THIRDPARTY_DIR}/VulkanMemoryAllocator/build/${platform}/src/${build_type}/libVulkanMemoryAllocator.a" "${THIRDPARTY_DIR}/install/${platform}/lib/"
+
 ################################################################################
 
-if [ "${do_android}" = "1" ]; then
-    cp "${THIRDPARTY_DIR}/VulkanMemoryAllocator/src/vk_mem_alloc."* "${THIRDPARTY_DIR}/install/android/arm64-v8a/include/"
-    cp "${THIRDPARTY_DIR}/VulkanMemoryAllocator/src/vk_mem_alloc."* "${THIRDPARTY_DIR}/install/android/armeabi-v7a/include/"
-    cp "${THIRDPARTY_DIR}/VulkanMemoryAllocator/src/vk_mem_alloc."* "${THIRDPARTY_DIR}/install/android/x86/include/"
-    cp "${THIRDPARTY_DIR}/VulkanMemoryAllocator/src/vk_mem_alloc."* "${THIRDPARTY_DIR}/install/android/x86_64/include/"
-else 
-    cp "${THIRDPARTY_DIR}/VulkanMemoryAllocator/src/vk_mem_alloc."* "${THIRDPARTY_DIR}/install/${platform}/include/"
-fi
+# if [ "${do_android}" = "1" ]; then
+#     cp "${THIRDPARTY_DIR}/VulkanMemoryAllocator/src/vk_mem_alloc."* "${THIRDPARTY_DIR}/install/android/arm64-v8a/include/"
+#     cp "${THIRDPARTY_DIR}/VulkanMemoryAllocator/src/vk_mem_alloc."* "${THIRDPARTY_DIR}/install/android/armeabi-v7a/include/"
+#     cp "${THIRDPARTY_DIR}/VulkanMemoryAllocator/src/vk_mem_alloc."* "${THIRDPARTY_DIR}/install/android/x86/include/"
+#     cp "${THIRDPARTY_DIR}/VulkanMemoryAllocator/src/vk_mem_alloc."* "${THIRDPARTY_DIR}/install/android/x86_64/include/"
+# else 
+#     cp "${THIRDPARTY_DIR}/VulkanMemoryAllocator/src/vk_mem_alloc."* "${THIRDPARTY_DIR}/install/${platform}/include/"
+#     cp "${THIRDPARTY_DIR}/VulkanMemoryAllocator/include/vk_mem_alloc."* "${THIRDPARTY_DIR}/install/${platform}/include/"
+# fi
 
 exit 0
