@@ -130,7 +130,10 @@ void Application::parseArgs(int argc, char **argv) noexcept
     //todo (jbltx) parseArgs
     
 #ifdef _WIN32
-    
+    m_appDir = FileSystem::dirname(argv[0]);
+    LogInfoFormat(LOG_CAT_ENGINE, "Setting up application directory at %s", m_appDir.c_str());
+    m_resDir = FileSystem::resolve(FileSystem::combine({ m_appDir, "./Resources" }));
+    LogInfoFormat(LOG_CAT_ENGINE, "Setting up resources directory at %s", m_resDir.c_str());
 #else
     m_appDir = FileSystem::dirname(argv[0]);
     m_resDir = FileSystem::combine({ m_appDir, "../Resources" });

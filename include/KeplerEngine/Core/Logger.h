@@ -5,6 +5,10 @@
 #include <iostream>
 #include <fstream>
 #include <sstream>
+#include <cassert>
+#include <stdexcept>
+#include <iostream>
+#include <string>
 
 namespace KeplerEngine
 {
