@@ -58,7 +58,7 @@ set(SDL2_DIR "${THIRDPARTY_INSTALL_DIR}/lib/cmake/SDL2")
 find_package(SDL2 REQUIRED)
 set(volk_DIR "${THIRDPARTY_INSTALL_DIR}/lib/cmake/volk")
 find_package(volk CONFIG REQUIRED)
-set(glm_DIR "${THIRDPARTY_DIR}/glm/cmake/glm")
+set(glm_DIR "${THIRDPARTY_INSTALL_DIR}/lib/cmake/glm")
 find_package(glm REQUIRED)
 if(APPLE)
     find_library(MoltenVK_LIBRARY 
