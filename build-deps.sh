@@ -229,7 +229,7 @@ build_dep glm ${dep_args[@]}
 dep_args=()
 build_dep VulkanMemoryAllocator ${dep_args[@]}
 cp "${THIRDPARTY_DIR}/VulkanMemoryAllocator/include/vk_mem_alloc."* "${THIRDPARTY_DIR}/install/${platform}/include/"
-cp "${THIRDPARTY_DIR}/VulkanMemoryAllocator/build/${platform}/src/${build_type}/libVulkanMemoryAllocator.a" "${THIRDPARTY_DIR}/install/${platform}/lib/"
+cp "${THIRDPARTY_DIR}/VulkanMemoryAllocator/build/${platform}/src/${build_type}/"* "${THIRDPARTY_DIR}/install/${platform}/lib/"
 
 ################################################################################
 
