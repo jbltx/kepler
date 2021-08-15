@@ -1,6 +1,6 @@
 #include <catch2/catch.hpp>
 
-#include <KeplerEngine/IGameManager.h>
+#include <KeplerEngine/Gameplay/IGameManager.h>
 
 TEST_CASE( "Factorials are computed also", "[toto]" ) {
     REQUIRE( KeplerEngine::Factorial(1) == 1 );

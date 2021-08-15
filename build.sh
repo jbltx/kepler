@@ -17,6 +17,7 @@ do
     case "$1" in 
     --debug)            do_debug=1;;
     --samples)          do_samples="-DBUILD_SAMPLES=ON";;
+    --tests)            do_tests="-DBUILD_TESTING=ON";;
     esac 
     shift
 done
@@ -35,9 +36,10 @@ mkdir -p "${BUILD_DIR}"
 mkdir -p "${INSTALL_DIR}"
 
 pushd "${BUILD_DIR}"
+    rm -f "CMakeCache.txt"
     cmake \
         -G "${generator}" \
-        -DCMAKE_BUILD_TYPE=${build_type} ${do_samples} \
+        -DCMAKE_BUILD_TYPE=${build_type} ${do_samples} ${do_tests} \
         -DCMAKE_INSTALL_PREFIX="${INSTALL_DIR}" \
         "${ROOT_DIR}" && \
     cmake --build . --config ${build_type} && \

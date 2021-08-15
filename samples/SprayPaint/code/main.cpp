@@ -16,9 +16,9 @@ int main(int argc, char* argv[])
 { 
     Application app(argc, argv); 
  
-    Triangle4RenderPipeline r;
+    //Triangle4RenderPipeline r;
     Window window;
-    window.switchToRenderPipeline(&r);
+    //window.switchToRenderPipeline(&r);
     window.show(); 
  
     return app.exec<SprayPaint>(); 
