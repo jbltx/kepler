@@ -1,10 +1,12 @@
 include(CTest)
 enable_testing()
 
+cmake_policy(SET CMP0110 NEW)
+
 set(Catch2_DIR "${THIRDPARTY_INSTALL_DIR}/lib/cmake/Catch2")
 list(APPEND CMAKE_MODULE_PATH "${Catch2_DIR}")
 find_package(Catch2 REQUIRED)
-include(ParseAndAddCatchTests)
+include(Catch)
 
 file(GLOB TEST_FILES
         "${CMAKE_CURRENT_SOURCE_DIR}/*.cpp")
@@ -31,7 +33,7 @@ if ( CMAKE_CXX_COMPILER_ID MATCHES "MSVC" )
             PRIVATE /Wall)
 endif()
 
-ParseAndAddCatchTests(${TEST_NAME})
+catch_discover_tests(${TEST_NAME})
 
 install(
         TARGETS ${TEST_NAME}

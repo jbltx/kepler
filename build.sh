@@ -29,7 +29,7 @@ fi
 
 # Paths
 ROOT_DIR=`pwd`
-BUILD_DIR="${ROOT_DIR}/build/${platform}/${build_type}"
+BUILD_DIR="${ROOT_DIR}/build/${platform}"
 INSTALL_DIR="${BUILD_DIR}/install"
 
 mkdir -p "${BUILD_DIR}"
