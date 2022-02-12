@@ -2,7 +2,7 @@
 #! /bin/sh
 
 # Versioning
-DEP_VULKAN_VERSION="1.2.148.1"
+DEP_VULKAN_VERSION="1.2.198.1"
 
 # Paths
 ROOT_DIR=`pwd`
@@ -112,15 +112,15 @@ git submodule update --init --recursive .
 
 ################################################################################
 
-echo "Fixing SDL2 CMake file for Windows in Release mode"
+echo "Fixing SDL2 CMake file"
 pushd "${THIRDPARTY_DIR}/SDL"
+extra_mac_sed_arg=
 if [ "${platform}" = "mac" ]; then
-    sed -i '' -e 's/EXTRA_LIBS user32/EXTRA_LIBS vcruntime user32/g' CMakeLists.txt
-    sed -i '' -e 's/PKG_PREFIX "cmake"/PKG_PREFIX "lib$\{LIB_SUFFIX\}\/cmake\/SDL2"/g' CMakeLists.txt
-else
-    sed -i -e 's/EXTRA_LIBS user32/EXTRA_LIBS vcruntime user32/g' CMakeLists.txt
-    sed -i -e 's/PKG_PREFIX "cmake"/PKG_PREFIX "lib$\{LIB_SUFFIX\}\/cmake\/SDL2"/g' CMakeLists.txt
+    extra_mac_arg=''
 fi
+sed -i ${extra_mac_sed_arg} -e 's/EXTRA_LIBS user32/EXTRA_LIBS vcruntime user32/g' CMakeLists.txt
+sed -i ${extra_mac_sed_arg} -e 's/PKG_PREFIX "cmake"/PKG_PREFIX "lib$\{LIB_SUFFIX\}\/cmake\/SDL2"/g' CMakeLists.txt
+sed -i ${extra_mac_sed_arg} -e 's/-ObjC/-x objective-c/g' CMakeLists.txt
 popd
 
 ################################################################################
