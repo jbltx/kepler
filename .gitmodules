@@ -13,3 +13,51 @@
 [submodule "thirdParty/VulkanMemoryAllocator"]
 	path = thirdParty/VulkanMemoryAllocator
 	url = https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator.git
+[submodule "thirdParty/USD"]
+	path = thirdParty/USD
+	url = https://github.com/PixarAnimationStudios/USD.git
+[submodule "thirdParty/MDL"]
+	path = thirdParty/MDL
+	url = https://github.com/NVIDIA/MDL-SDK.git
+[submodule "thirdParty/OSL"]
+	path = thirdParty/OSL
+	url = https://github.com/AcademySoftwareFoundation/OpenShadingLanguage.git
+[submodule "thirdParty/OpenImageIO"]
+	path = thirdParty/OpenImageIO
+	url = https://github.com/OpenImageIO/oiio.git
+[submodule "thirdParty/OpenColorIO"]
+	path = thirdParty/OpenColorIO
+	url = https://github.com/AcademySoftwareFoundation/OpenColorIO.git
+[submodule "thirdParty/OpenEXR"]
+	path = thirdParty/OpenEXR
+	url = https://github.com/AcademySoftwareFoundation/openexr.git
+[submodule "thirdParty/OpenVDB"]
+	path = thirdParty/OpenVDB
+	url = https://github.com/AcademySoftwareFoundation/openvdb.git
+[submodule "thirdParty/tinygltf"]
+	path = thirdParty/tinygltf
+	url = https://github.com/syoyo/tinygltf.git
+[submodule "thirdParty/meshoptimizer"]
+	path = thirdParty/meshoptimizer
+	url = https://github.com/zeux/meshoptimizer.git
+[submodule "thirdParty/OpenVR"]
+	path = thirdParty/OpenVR
+	url = https://github.com/ValveSoftware/openvr.git
+[submodule "thirdParty/tinyobjloader"]
+	path = thirdParty/tinyobjloader
+	url = https://github.com/tinyobjloader/tinyobjloader.git
+[submodule "thirdParty/imgui"]
+	path = thirdParty/imgui
+	url = https://github.com/ocornut/imgui.git
+[submodule "thirdParty/imgui-node-editor"]
+	path = thirdParty/imgui-node-editor
+	url = https://github.com/thedmd/imgui-node-editor.git
+[submodule "thirdParty/rapidjson"]
+	path = thirdParty/rapidjson
+	url = https://github.com/Tencent/rapidjson.git
+[submodule "thirdParty/spdlog"]
+	path = thirdParty/spdlog
+	url = https://github.com/gabime/spdlog.git
+[submodule "thirdParty/kcp"]
+	path = thirdParty/kcp
+	url = https://github.com/skywind3000/kcp.git
