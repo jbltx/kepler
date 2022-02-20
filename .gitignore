@@ -6,3 +6,6 @@ thirdParty/vulkan
 .vs/
 .idea/
 .vscode/
+documentation/html
+documentation/xml
+documentation/latex
