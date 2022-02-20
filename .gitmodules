@@ -61,3 +61,9 @@
 [submodule "thirdParty/kcp"]
 	path = thirdParty/kcp
 	url = https://github.com/skywind3000/kcp.git
+[submodule "thirdParty/entt"]
+	path = thirdParty/entt
+	url = https://github.com/skypjack/entt.git
+[submodule "thirdParty/rapidyaml"]
+	path = thirdParty/rapidyaml
+	url = https://github.com/biojppm/rapidyaml.git
