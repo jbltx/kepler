@@ -10,21 +10,16 @@ on:
         description: Deploy to Github Pages
         default: 'true'
         required: true
-      branch:
-        description: Branch used for the documentation
-        default: 'master'
-        required: true
 
 jobs:
   generate-documentation:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v2
-        with:
-          ref: ${{ github.event.inputs.branch }}
-      - name: Update submodules for documentation only
+      - name: Update submodules and assets for documentation only
         run: |
           git submodule update --init documentation/m.css
+          git lfs pull --include "documentation/**/*"
       - name: Setup Python 🐍
         uses: actions/setup-python@v2
         with:
