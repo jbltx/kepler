@@ -16,6 +16,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v2
+      - name: Update submodules and assets for documentation only
+        run: |
+          git submodule update --init documentation/m.css
+          git lfs pull --include "documentation/**/*"
       - name: Setup Python 🐍
         uses: actions/setup-python@v2
         with:
@@ -26,7 +30,9 @@ jobs:
           sudo apt-get install -y doxygen=1.9.3
       - name: Run Doxygen command 📝
         run: |
-          cd documentation && ./build.sh
+          pushd documentation
+          ./build.sh
+          popd
       - name: Deploy to Github Pages 🚀
         if: ${{ github.event.inputs.deploy == 'true' }}
         uses: JamesIves/github-pages-deploy-action@v4.2.5
