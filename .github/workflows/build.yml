@@ -34,17 +34,18 @@ jobs:
 
     - name: Configure CMake
       shell: bash
-      working-directory: ${{runner.workspace}}
       run: |
-        "${GITHUB_WORKSPACE}/build-deps.sh"
+        cd "${GITHUB_WORKSPACE}"
+        ./build-deps.sh
 
     - name: Build
-      working-directory: ${{runner.workspace}}
       shell: bash
       run: |
-        "${GITHUB_WORKSPACE}/build.sh" --samples --tests
+        cd "${GITHUB_WORKSPACE}"
+        ./build.sh --samples --tests
 
     - name: Test
-      working-directory: ${{runner.workspace}}/build/windows
       shell: bash
-      run: ctest -C $BUILD_TYPE
+      run: |
+        cd "${GITHUB_WORKSPACE}/build/windows"
+        ctest -C $BUILD_TYPE
