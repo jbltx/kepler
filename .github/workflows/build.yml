@@ -35,12 +35,12 @@ jobs:
     - name: Configure CMake
       shell: bash
       working-directory: ${{runner.workspace}}
-      run: ./build-deps.sh
+      run: ${{runner.workspace}}/build-deps.sh
 
     - name: Build
       working-directory: ${{runner.workspace}}
       shell: bash
-      run: ./build.sh --samples --tests
+      run: ${{runner.workspace}}/build.sh --samples --tests
 
     - name: Test
       working-directory: ${{runner.workspace}}/build/windows
