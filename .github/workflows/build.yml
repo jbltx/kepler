@@ -2,47 +2,32 @@ name: Build
 
 on:
   push:
-    branches: 
+    branches:
       - master
+      - develop
+      - 'copilot/**'
   pull_request:
-    branches: 
+    branches:
       - master
+      - develop
   workflow_dispatch:
 
 env:
   BUILD_TYPE: Release
-  VULKAN_SDK: $GITHUB_WORKSPACE/thirdParty/Vulkan
-  VULKAN_SDK_VERSION: 1.2.198.1
 
 jobs:
   build:
-    runs-on: windows-2019
+    runs-on: ubuntu-latest
 
     steps:
-    - uses: actions/checkout@v2
-        
-    - name: Install Vulkan
-      shell: bash
-      run: |
-        echo ok
-#        curl -LS -o vulkansdk.tar.gz https://sdk.lunarg.com/sdk/download/${{ env.VULKAN_SDK_VERSION }}/windows/vulkansdk-windows-x86_64-${{ env.VULKAN_SDK_VERSION }}.tar.gz 
-#        cmake -E make_directory "${{ env.VULKAN_SDK }}"
-#        tar xfz vulkansdk.tar.gz -C "${{ env.VULKAN_SDK }}"
-    
-    - name: Create Build Environment
-      run: cmake -E make_directory ${{runner.workspace}}/build
+    - uses: actions/checkout@v4
 
     - name: Configure CMake
-      shell: bash
-      working-directory: ${{runner.workspace}}
-      run: ./build-deps.sh
+      run: cmake -B build -DCMAKE_BUILD_TYPE=${{ env.BUILD_TYPE }} -DKEPLER_BUILD_TESTS=ON
 
     - name: Build
-      working-directory: ${{runner.workspace}}
-      shell: bash
-      run: ./build.sh --samples --tests
+      run: cmake --build build --config ${{ env.BUILD_TYPE }} -j $(nproc)
 
     - name: Test
-      working-directory: ${{runner.workspace}}/build/windows
-      shell: bash
-      run: ctest -C $BUILD_TYPE
+      working-directory: build
+      run: ctest -C ${{ env.BUILD_TYPE }} --output-on-failure

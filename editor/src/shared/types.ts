@@ -1,0 +1,52 @@
+// Shared types between main and renderer processes
+
+export interface Vec3 {
+    x: number;
+    y: number;
+    z: number;
+}
+
+export interface Transform {
+    position: Vec3;
+    rotation: { x: number; y: number; z: number; w: number };
+    scale: Vec3;
+}
+
+export interface EntityRef {
+    id: string;  // UUID
+    name: string;
+    transform: Transform;
+}
+
+export interface AssetMeta {
+    id: string;
+    name: string;
+    type: AssetType;
+    sourcePath: string;
+    contentHash: string;
+}
+
+export type AssetType =
+    | 'Unknown' | 'Mesh' | 'Texture' | 'Material'
+    | 'Scene' | 'Prefab' | 'Script' | 'Audio'
+    | 'Animation' | 'Shader';
+
+export interface JsonRpcRequest {
+    jsonrpc: '2.0';
+    method: string;
+    params?: Record<string, unknown>;
+    id: string | number;
+}
+
+export interface JsonRpcResponse {
+    jsonrpc: '2.0';
+    result?: unknown;
+    error?: { code: number; message: string };
+    id: string | number;
+}
+
+export interface ToolDescriptor {
+    name: string;
+    description: string;
+    category: string;
+}

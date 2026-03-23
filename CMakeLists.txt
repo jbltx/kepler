@@ -1,0 +1,72 @@
+cmake_minimum_required(VERSION 3.21)
+
+project(Kepler
+    VERSION 0.1.0
+    DESCRIPTION "AI-first collaborative 3D game engine"
+    LANGUAGES CXX
+)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
+# Options
+option(KEPLER_BUILD_TESTS "Build unit tests" ON)
+
+# Dependencies via FetchContent
+include(FetchContent)
+
+FetchContent_Declare(
+    flecs
+    GIT_REPOSITORY https://github.com/SanderMertens/flecs.git
+    GIT_TAG v4.0.4
+    GIT_SHALLOW TRUE
+)
+
+FetchContent_Declare(
+    glm
+    GIT_REPOSITORY https://github.com/g-truc/glm.git
+    GIT_TAG 1.0.1
+    GIT_SHALLOW TRUE
+)
+
+FetchContent_Declare(
+    yaml-cpp
+    GIT_REPOSITORY https://github.com/jbeder/yaml-cpp.git
+    GIT_TAG 0.8.0
+    GIT_SHALLOW TRUE
+)
+
+set(YAML_CPP_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(YAML_CPP_BUILD_TOOLS OFF CACHE BOOL "" FORCE)
+set(YAML_CPP_BUILD_CONTRIB OFF CACHE BOOL "" FORCE)
+
+FetchContent_MakeAvailable(flecs glm yaml-cpp)
+
+# Engine modules
+add_subdirectory(engine/core)
+add_subdirectory(engine/ecs)
+add_subdirectory(engine/render)
+add_subdirectory(engine/assets)
+add_subdirectory(engine/ugas)
+add_subdirectory(engine/scripting)
+add_subdirectory(engine/mcp)
+add_subdirectory(engine/net)
+
+# Tests
+if(KEPLER_BUILD_TESTS)
+    enable_testing()
+
+    FetchContent_Declare(
+        googletest
+        GIT_REPOSITORY https://github.com/google/googletest.git
+        GIT_TAG v1.15.2
+        GIT_SHALLOW TRUE
+    )
+    set(gtest_force_shared_crt ON CACHE BOOL "" FORCE)
+    FetchContent_MakeAvailable(googletest)
+
+    add_subdirectory(tests)
+endif()

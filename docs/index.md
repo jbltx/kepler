@@ -1,37 +1,40 @@
-## Welcome to GitHub Pages
+# Kepler Engine Documentation
 
-You can use the [editor on GitHub](https://github.com/jbltx/kepler/edit/master/docs/index.md) to maintain and preview the content for your website in Markdown files.
+Welcome to the **Kepler Engine** documentation — an AI-first collaborative 3D game engine.
 
-Whenever you commit to this repository, GitHub Pages will run [Jekyll](https://jekyllrb.com/) to rebuild the pages in your site, from the content in your Markdown files.
+## Quick Links
 
-### Markdown
+- [**Architecture**](architecture.md) — System design, module dependencies, data flow diagrams
+- [**Engine Modules**](modules.md) — Complete API reference for all 8 C++ engine modules
+- [**Building**](building.md) — Build instructions, platform notes, IDE setup, troubleshooting
+- [**Editor**](editor.md) — Electron editor architecture, components, WebSocket protocol, collaboration
 
-Markdown is a lightweight and easy-to-use syntax for styling your writing. It includes conventions for
+## Getting Started
 
-```markdown
-Syntax highlighted code block
+```bash
+# Clone and build
+git clone https://github.com/jbltx/kepler.git
+cd kepler
+cmake -B build -DCMAKE_BUILD_TYPE=Release -DKEPLER_BUILD_TESTS=ON
+cmake --build build --config Release -j$(nproc)
 
-# Header 1
-## Header 2
-### Header 3
-
-- Bulleted
-- List
-
-1. Numbered
-2. List
-
-**Bold** and _Italic_ and `Code` text
-
-[Link](url) and ![Image](src)
+# Run all 215 tests
+ctest --test-dir build -C Release --output-on-failure
 ```
 
-For more details see [GitHub Flavored Markdown](https://guides.github.com/features/mastering-markdown/).
+## Engine Modules
 
-### Jekyll Themes
+| Module | Library | Description |
+|--------|---------|-------------|
+| [Core](modules.md#core) | `kepler::core` | Types, UUID, math, logging, memory, platform |
+| [ECS](modules.md#ecs) | `kepler::ecs` | Flecs v4 wrapper with built-in components |
+| [Render](modules.md#render) | `kepler::render` | RHI, DX12 stub, render/scene graph, shaders |
+| [Assets](modules.md#assets) | `kepler::assets` | Asset manager, YAML, hashing, locks, VCS |
+| [UGAS](modules.md#ugas) | `kepler::ugas` | Gameplay abilities, attributes, effects |
+| [Scripting](modules.md#scripting) | `kepler::scripting` | Visual scripting, node graph, compiler, VM |
+| [MCP](modules.md#mcp) | `kepler::mcp` | JSON-RPC 2.0 server, 19 engine tools |
+| [Net](modules.md#net) | `kepler::net` | Messages, snapshots, replication, prediction |
 
-Your Pages site will use the layout and styles from the Jekyll theme you have selected in your [repository settings](https://github.com/jbltx/kepler/settings/pages). The name of this theme is saved in the Jekyll `_config.yml` configuration file.
+## Source Code
 
-### Support or Contact
-
-Having trouble with Pages? Check out our [documentation](https://docs.github.com/categories/github-pages-basics/) or [contact support](https://support.github.com/contact) and we’ll help you sort it out.
+The full source is available at [github.com/jbltx/kepler](https://github.com/jbltx/kepler).
