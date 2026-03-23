@@ -1,4 +1,4 @@
-name: Build
+name: Build & Test
 
 on:
   push:
@@ -16,7 +16,9 @@ env:
   BUILD_TYPE: Release
 
 jobs:
-  build:
+  # C++ Engine build and unit tests
+  engine-build:
+    name: Engine Build & Test
     runs-on: ubuntu-latest
 
     steps:
@@ -28,6 +30,27 @@ jobs:
     - name: Build
       run: cmake --build build --config ${{ env.BUILD_TYPE }} -j $(nproc)
 
-    - name: Test
+    - name: Run Unit Tests
       working-directory: build
       run: ctest -C ${{ env.BUILD_TYPE }} --output-on-failure
+
+  # Editor TypeScript type checking
+  editor-typecheck:
+    name: Editor Type Check
+    runs-on: ubuntu-latest
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Setup Node.js
+      uses: actions/setup-node@v4
+      with:
+        node-version: '20'
+
+    - name: Install dependencies
+      working-directory: editor
+      run: npm install
+
+    - name: TypeScript type check
+      working-directory: editor
+      run: npx tsc --noEmit

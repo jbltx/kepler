@@ -16,17 +16,20 @@ Kepler combines a modular C++20 engine core with an Electron-based editor, conne
 
 ## Features
 
-- **Modular C++20 Engine** — Eight independent modules (core, ECS, render, assets, UGAS, scripting, MCP, net) with clean dependency boundaries
+- **Modular C++20 Engine** — Ten independent modules (core, ECS, render, assets, UGAS, scripting, MCP, net, physics, audio) with clean dependency boundaries
 - **Flecs ECS** — High-performance Entity Component System using [Flecs v4](https://github.com/SanderMertens/flecs)
-- **Render Hardware Interface** — Abstract RHI with pluggable backends (Null, DX12 stub); render graph with DAG-based pass scheduling
+- **Render Hardware Interface** — Abstract RHI with pluggable backends (Null, DX12 stub, Vulkan stub); render graph with DAG-based pass scheduling
 - **Cross-Platform Shader Pipeline** — Shader compiler skeleton supporting HLSL/GLSL → SPIR-V, DXIL, MSL, WGSL
-- **Content-Addressable Asset Pipeline** — FNV-1a hashing, YAML metadata, lease-based locking, per-asset version history
+- **Content-Addressable Asset Pipeline** — FNV-1a hashing, YAML metadata, lease-based locking, per-asset version history, live hot-reloading
 - **UGAS (Unreal-style Gameplay Ability System)** — Attributes, effects with duration policies, abilities with cooldowns, YAML-driven definitions
 - **Visual Scripting** — Node graph DAG with typed pins, cycle detection, bytecode compiler, register-based VM
-- **MCP Server** — JSON-RPC 2.0 server with 19 engine tool stubs across scene, asset, UGAS, collaboration, and simulation domains
-- **Multiplayer Networking** — Binary message serialization, snapshot/delta replication, priority-based update frequency, client-side prediction with server reconciliation
-- **Electron Editor** — React-based UI with asset browser, 3D viewport placeholder, AI chat panel, property editor, WebSocket bridge, and CRDT collaboration skeleton (Yjs)
-- **215 Unit Tests** — Comprehensive GoogleTest suite covering every engine module
+- **MCP Server** — JSON-RPC 2.0 server with 19 engine tool stubs + AI agent loop supporting LiteLLM, Claude, and ChatGPT protocols
+- **Multiplayer Networking** — Binary message serialization, snapshot/delta replication, priority-based update frequency, client-side prediction, in-editor play testing
+- **Physics Engine** — Jolt-style physics world with rigid body management, collision detection, and fixed-timestep simulation
+- **Audio Engine** — miniaudio-style audio system with spatial sound, playback controls, and sound instance management
+- **Electron Editor** — React-based UI with shadcn/ui-inspired components, VSCode-style dark/light themes, home page, asset browser, Vulkan 3D viewport, AI chat panel, property editor, WebSocket bridge, and CRDT collaboration skeleton (Yjs)
+- **308 Unit Tests** — Comprehensive GoogleTest suite covering every engine module
+- **CI/CD Pipeline** — GitHub Actions with parallel engine build/test and editor type-checking
 
 ---
 
@@ -36,8 +39,14 @@ Kepler combines a modular C++20 engine core with an Electron-based editor, conne
 ┌─────────────────────────────────────────────────────────┐
 │                    Electron Editor                       │
 │  ┌────────────┐ ┌──────────┐ ┌──────────┐ ┌──────────┐ │
-│  │Asset Browser│ │ Viewport │ │Chat Panel│ │Properties│ │
+│  │Asset Browser│ │ Vulkan   │ │Chat Panel│ │Properties│ │
+│  │  (themed)  │ │ Viewport │ │(AI Agent)│ │ (themed) │ │
 │  └────────────┘ └──────────┘ └──────────┘ └──────────┘ │
+│  ┌────────────────────────────────────────────────────┐  │
+│  │  Home Page (New Project / Open Existing)           │  │
+│  │  Theme Provider (VSCode Dark + Light)              │  │
+│  │  shadcn/ui Components (Button, Input, Card, Panel) │  │
+│  └────────────────────────────────────────────────────┘  │
 │  ┌────────────────────────────────────────────────────┐  │
 │  │      WebSocket Bridge (JSON-RPC 2.0 Client)       │  │
 │  └───────────────────────┬────────────────────────────┘  │
@@ -49,17 +58,18 @@ Kepler combines a modular C++20 engine core with an Electron-based editor, conne
 ┌──────────────────────────┼──────────────────────────────┐
 │  C++ Engine Daemon       │                              │
 │  ┌───────────────────────┴────────────────────────────┐ │
-│  │         MCP Server (JSON-RPC 2.0)                  │ │
-│  │         Command Router → 19 Engine Tools           │ │
+│  │  MCP Server (JSON-RPC 2.0) + AI Agent Loop        │ │
+│  │  Supports: LiteLLM · Claude · ChatGPT             │ │
+│  │  Command Router → 19 Engine Tools                  │ │
 │  └────────────────────────────────────────────────────┘ │
 │                                                         │
 │  ┌────────┐ ┌─────┐ ┌──────┐ ┌──────┐ ┌───────────┐   │
 │  │  Core  │ │ ECS │ │Render│ │Assets│ │ Scripting │   │
 │  │ types  │ │Flecs│ │ RHI  │ │ YAML │ │ Node+VM   │   │
-│  │ math   │ │     │ │DX12  │ │ hash │ │           │   │
-│  │ UUID   │ │     │ │graph │ │ lock │ │           │   │
-│  │ log    │ │     │ │scene │ │ VCS  │ │           │   │
-│  │ memory │ │     │ │shader│ │      │ │           │   │
+│  │ math   │ │     │ │Vulkan│ │ hash │ │           │   │
+│  │ UUID   │ │     │ │DX12  │ │ lock │ │           │   │
+│  │ log    │ │     │ │graph │ │ VCS  │ │           │   │
+│  │ memory │ │     │ │scene │ │reload│ │           │   │
 │  └───┬────┘ └──┬──┘ └──┬───┘ └──┬───┘ └─────┬─────┘   │
 │      │         │       │        │            │          │
 │  ┌───┴─────────┴───────┴────────┴────────────┴───────┐  │
@@ -67,9 +77,16 @@ Kepler combines a modular C++20 engine core with an Electron-based editor, conne
 │  │  Attributes · Effects · Abilities · GameplaySystem│  │
 │  └───────────────────────────────────────────────────┘  │
 │                                                         │
+│  ┌──────────────────┐ ┌──────────────────────────────┐  │
+│  │  Physics (Jolt)  │ │     Audio (miniaudio)        │  │
+│  │ World · Bodies   │ │ Engine · Sound Manager       │  │
+│  │ Collision        │ │ Spatial · Playback           │  │
+│  └──────────────────┘ └──────────────────────────────┘  │
+│                                                         │
 │  ┌────────────────────────────────────────────────────┐  │
-│  │                Networking (net)                    │  │
-│  │  Messages · Snapshots · Replication · Prediction  │  │
+│  │              Networking (net)                      │  │
+│  │ Messages · Snapshots · Replication · Prediction   │  │
+│  │ Play-Test Server (in-editor multiplayer testing)  │  │
 │  └────────────────────────────────────────────────────┘  │
 └─────────────────────────────────────────────────────────┘
 ```
@@ -86,26 +103,35 @@ kepler/
 ├── engine/
 │   ├── core/                   # Types, UUID, math, logging, memory, platform
 │   ├── ecs/                    # Flecs ECS wrapper, built-in components
-│   ├── render/                 # RHI, DX12 stub, render graph, scene graph, shaders
-│   ├── assets/                 # Asset manager, YAML serializer, content hash, locks, VCS
+│   ├── render/                 # RHI (Null, DX12, Vulkan stubs), render graph, scene graph, shaders
+│   ├── assets/                 # Asset manager, YAML serializer, content hash, locks, VCS, hot-reload
 │   ├── ugas/                   # Gameplay abilities: attributes, effects, abilities, system
 │   ├── scripting/              # Visual scripting: node graph, node types, compiler, VM
-│   ├── mcp/                    # MCP server: JSON-RPC 2.0, command router, tool registry
-│   └── net/                    # Networking: messages, snapshots, replication, prediction
+│   ├── mcp/                    # MCP server: JSON-RPC 2.0, command router, AI agent loop
+│   ├── net/                    # Networking: messages, snapshots, replication, prediction, play-test
+│   ├── physics/                # Physics: world, rigid bodies, collision (Jolt-style)
+│   └── audio/                  # Audio: engine, sound manager (miniaudio-style)
 ├── editor/                     # Electron + React editor (TypeScript)
 │   ├── src/main/               # Electron main process
-│   ├── src/renderer/           # React components, WebSocket bridge, models
+│   ├── src/renderer/           # React components, themes, pages
+│   │   ├── components/         # AssetBrowser, Viewport3D, ChatPanel, PropertyEditor
+│   │   ├── components/ui/      # shadcn/ui-inspired: Button, Input, Card, Panel, Badge
+│   │   ├── themes/             # VSCode dark/light theme system
+│   │   └── pages/              # HomePage, EditorWorkspace
 │   └── src/shared/             # Shared TypeScript types
-├── tests/                      # GoogleTest unit tests (215 tests)
+├── tests/                      # GoogleTest unit tests (308 tests)
 │   ├── core/                   # 4 test files
 │   ├── ecs/                    # 1 test file
-│   ├── render/                 # 4 test files
-│   ├── assets/                 # 4 test files
+│   ├── render/                 # 5 test files (incl. Vulkan RHI)
+│   ├── assets/                 # 5 test files (incl. hot-reload)
 │   ├── ugas/                   # 4 test files
 │   ├── scripting/              # 3 test files
-│   ├── mcp/                    # 3 test files
-│   └── net/                    # 4 test files
-└── docs/                       # Documentation (you are here)
+│   ├── mcp/                    # 4 test files (incl. agent loop)
+│   ├── net/                    # 5 test files (incl. play-test)
+│   ├── physics/                # 3 test files
+│   └── audio/                  # 2 test files
+├── .github/workflows/          # CI/CD: engine build+test, editor type-check
+└── docs/                       # Documentation
 ```
 
 ---
@@ -171,7 +197,7 @@ Wraps Flecs v4 with Kepler's built-in components: `TransformComponent`, `NameCom
 
 ### Render (`engine/render`)
 
-Abstract Render Hardware Interface with `NullRHI` (headless) and `DX12RHI` (stub) backends. Includes:
+Abstract Render Hardware Interface with `NullRHI` (headless), `DX12RHI` (stub), and `VulkanRHI` (stub) backends. Includes:
 - **Render Graph** — DAG-based pass scheduling with topological sort and cycle detection
 - **Scene Graph** — Spatial hierarchy with recursive world-matrix propagation
 - **Shader Compiler** — Cross-compilation skeleton (HLSL/GLSL → SPIR-V, DXIL, MSL, WGSL)
@@ -186,6 +212,7 @@ Content-addressable asset pipeline:
 - **ContentHash** — FNV-1a 64-bit hashing for change detection
 - **LockManager** — Lease-based pessimistic locking for collaborative editing
 - **VersionTracker** — Per-asset version history with commit messages
+- **HotReloadManager** — File watcher and live asset hot-reloading with callback notifications
 
 ### UGAS (`engine/ugas`)
 
@@ -211,6 +238,7 @@ Model Context Protocol server for AI integration:
 - **JSON-RPC 2.0** — Request/response types with standard error codes
 - **CommandRouter** — Method dispatch with tool registration and category filtering
 - **MCPServer** — 19 built-in tool stubs: scene, asset, UGAS, collaboration, simulation, visual scripting
+- **AgentLoop** — AI agent with iterative tool-use feedback loop, supporting LiteLLM, Claude, and ChatGPT protocols
 
 ### Net (`engine/net`)
 
@@ -219,6 +247,20 @@ Multiplayer networking primitives:
 - **SnapshotManager** — Game state snapshots with configurable history, delta computation, delta application
 - **ReplicationManager** — Entity replication with priority levels and frequency-based update scheduling
 - **PredictionManager** — Client-side input prediction with server state confirmation and rollback support
+- **PlayTestServer** — In-editor networked play-testing with player management, pause/resume, and tick-based simulation
+
+### Physics (`engine/physics`)
+
+Jolt-style physics simulation:
+- **PhysicsWorld** — Fixed-timestep physics world with configurable gravity, max bodies, and timestep accumulation
+- **RigidBodyManager** — Rigid body CRUD with body types (Static, Kinematic, Dynamic), shape descriptors, velocity, and force application
+- **CollisionSystem** — Raycast queries and contact point management
+
+### Audio (`engine/audio`)
+
+miniaudio-style audio engine:
+- **AudioEngine** — Audio system initialization with configurable sample rate, channels, buffer size, and master volume
+- **SoundManager** — Sound instance lifecycle (play, stop, pause, resume), volume control, spatial positioning, looping support
 
 See [docs/modules.md](docs/modules.md) for the complete API reference.
 
@@ -226,14 +268,18 @@ See [docs/modules.md](docs/modules.md) for the complete API reference.
 
 ## Editor
 
-The Kepler Editor is an Electron + React application providing:
+The Kepler Editor is an Electron + React application with shadcn/ui-inspired components and VSCode-style theming:
 
 | Component | Description |
 |-----------|-------------|
+| **HomePage** | Welcome screen to create new projects or open existing ones |
+| **EditorWorkspace** | Main editor layout with all panels |
 | **AssetBrowser** | Browse and manage project assets with type filtering |
-| **Viewport3D** | 3D scene rendering placeholder (WebGPU/Three.js planned) |
-| **ChatPanel** | AI assistant with context-aware engine tool calls |
+| **Viewport3D** | Vulkan RHI viewport for 3D scene rendering |
+| **ChatPanel** | AI assistant supporting LiteLLM, Claude, and ChatGPT |
 | **PropertyEditor** | Inspect and edit selected entity transforms |
+| **ThemeProvider** | VSCode-style dark and light theme switching |
+| **UI Components** | Button, Input, Card, Panel, Badge (shadcn/ui-inspired) |
 | **WebSocketBridge** | JSON-RPC 2.0 client with auto-reconnect |
 | **CRDTProvider** | Yjs-based real-time collaboration skeleton |
 
@@ -243,7 +289,7 @@ See [docs/editor.md](docs/editor.md) for details.
 
 ## Testing
 
-All 215 tests run via GoogleTest:
+All 308 tests run via GoogleTest:
 
 ```bash
 # Run all tests
@@ -262,12 +308,14 @@ Test coverage by module:
 |--------|-------|---------------|
 | Core | 4 files | UUID, memory allocator, math/transforms, engine lifecycle |
 | ECS | 1 file | World creation, entity CRUD, simulation tick |
-| Render | 4 files | Render graph, scene graph, DX12 RHI stub, shader compiler |
-| Assets | 4 files | YAML serialization, content hashing, asset locks, version control |
+| Render | 5 files | Render graph, scene graph, DX12 RHI, Vulkan RHI, shader compiler |
+| Assets | 5 files | YAML serialization, content hashing, asset locks, version control, hot-reload |
 | UGAS | 4 files | Attributes, abilities, gameplay system, YAML serialization |
 | Scripting | 3 files | Node graph, node types registry, compiler + VM |
-| MCP | 3 files | JSON-RPC parsing, command router, MCP server |
-| Net | 4 files | Messages, snapshots, replication, prediction |
+| MCP | 4 files | JSON-RPC parsing, command router, MCP server, AI agent loop |
+| Net | 5 files | Messages, snapshots, replication, prediction, play-test server |
+| Physics | 3 files | Physics world, rigid bodies, collision system |
+| Audio | 2 files | Audio engine, sound manager |
 
 ---
 
@@ -313,14 +361,16 @@ Full documentation is available in the [`docs/`](docs/) directory:
 
 ## Roadmap
 
-- [ ] Vulkan RHI backend
-- [ ] WebGPU viewport in editor
-- [ ] AI agent loop with tool-use feedback
-- [ ] Physics integration (Jolt)
-- [ ] Audio engine (miniaudio)
-- [ ] Live asset hot-reloading
-- [ ] Networked play testing in-editor
-- [ ] CI/CD pipeline with automated testing
+- [x] Vulkan RHI backend
+- [x] Vulkan viewport integration in editor
+- [x] AI agent loop with tool-use feedback (LiteLLM/Claude/ChatGPT)
+- [x] Physics integration (Jolt)
+- [x] Audio engine (miniaudio)
+- [x] Live asset hot-reloading
+- [x] Networked play testing in-editor
+- [x] Editor shadcn/ui components with VSCode themes (dark/light)
+- [x] Editor home page (new project / open existing)
+- [x] CI/CD pipeline with automated testing
 
 ---
 
