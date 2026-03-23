@@ -1,37 +1,72 @@
 // Kepler Editor — Root Application Component
-import React, { useState, useEffect } from 'react';
-import { AssetBrowser } from './components/AssetBrowser';
-import { Viewport3D } from './components/Viewport3D';
-import { ChatPanel } from './components/ChatPanel';
-import { PropertyEditor } from './components/PropertyEditor';
-import { WebSocketBridge } from './bridge/WebSocketBridge';
+// Integrates themed UI (shadcn/ui-inspired), home page, and editor workspace
+import React, { useState, useCallback } from 'react';
+import { ThemeProvider } from './themes/ThemeProvider';
+import { HomePage, type ProjectInfo } from './pages/HomePage';
+import { EditorWorkspace } from './pages/EditorWorkspace';
 
-export const App: React.FC = () => {
-    const [bridge] = useState(() => new WebSocketBridge('ws://127.0.0.1:9090'));
-    const [connected, setConnected] = useState(false);
-    const [selectedEntityId, setSelectedEntityId] = useState<string | null>(null);
+// Application state
+type AppView = 'home' | 'editor';
 
-    useEffect(() => {
-        bridge.onConnectionChange = (isConnected) => setConnected(isConnected);
-        bridge.connect();
-        return () => bridge.disconnect();
-    }, [bridge]);
+const AppContent: React.FC = () => {
+    const [view, setView] = useState<AppView>('home');
+    const [projectName, setProjectName] = useState('');
+    const [projectPath, setProjectPath] = useState('');
+
+    // Sample recent projects for demonstration
+    const [recentProjects] = useState<ProjectInfo[]>([
+        { name: 'FPS Prototype', path: '/projects/fps-prototype', lastOpened: '2 hours ago' },
+        { name: 'Puzzle Game', path: '/projects/puzzle-game', lastOpened: 'Yesterday' },
+        { name: 'Racing Demo', path: '/projects/racing-demo', lastOpened: '3 days ago' },
+    ]);
+
+    const handleCreateProject = useCallback((name: string, path: string) => {
+        setProjectName(name);
+        setProjectPath(path);
+        setView('editor');
+    }, []);
+
+    const handleOpenProject = useCallback((path: string) => {
+        if (path) {
+            setProjectName(path.split('/').pop() || 'Project');
+            setProjectPath(path);
+        } else {
+            // In production, this would open a file dialog
+            setProjectName('Opened Project');
+            setProjectPath('/projects/opened-project');
+        }
+        setView('editor');
+    }, []);
+
+    const handleCloseProject = useCallback(() => {
+        setView('home');
+        setProjectName('');
+        setProjectPath('');
+    }, []);
+
+    if (view === 'home') {
+        return (
+            <HomePage
+                recentProjects={recentProjects}
+                onCreateProject={handleCreateProject}
+                onOpenProject={handleOpenProject}
+            />
+        );
+    }
 
     return (
-        <div style={{ display: 'flex', flexDirection: 'column', height: '100vh' }}>
-            <header style={{ padding: '8px 16px', background: '#1e1e2e', color: '#cdd6f4', borderBottom: '1px solid #313244' }}>
-                <h1 style={{ margin: 0, fontSize: '16px' }}>
-                    Kepler Editor {connected ? '🟢' : '🔴'}
-                </h1>
-            </header>
-            <div style={{ display: 'flex', flex: 1, overflow: 'hidden' }}>
-                <AssetBrowser bridge={bridge} style={{ width: '250px', borderRight: '1px solid #313244' }} />
-                <Viewport3D style={{ flex: 1 }} onSelectEntity={setSelectedEntityId} />
-                <div style={{ width: '300px', display: 'flex', flexDirection: 'column', borderLeft: '1px solid #313244' }}>
-                    <PropertyEditor entityId={selectedEntityId} bridge={bridge} style={{ flex: 1 }} />
-                    <ChatPanel bridge={bridge} style={{ flex: 1, borderTop: '1px solid #313244' }} />
-                </div>
-            </div>
-        </div>
+        <EditorWorkspace
+            projectName={projectName}
+            projectPath={projectPath}
+            onCloseProject={handleCloseProject}
+        />
+    );
+};
+
+export const App: React.FC = () => {
+    return (
+        <ThemeProvider defaultTheme="dark">
+            <AppContent />
+        </ThemeProvider>
     );
 };

@@ -50,3 +50,36 @@ export interface ToolDescriptor {
     description: string;
     category: string;
 }
+
+// AI Agent types for LiteLLM/Claude/ChatGPT integration
+export type AIProvider = 'litellm' | 'claude' | 'chatgpt';
+
+export interface AgentConfig {
+    provider: AIProvider;
+    model: string;
+    apiEndpoint?: string;
+    systemPrompt?: string;
+    maxIterations?: number;
+    temperature?: number;
+}
+
+export interface AgentToolCall {
+    id: string;
+    name: string;
+    arguments: Record<string, unknown>;
+}
+
+export interface AgentResponse {
+    message: string;
+    toolCalls?: AgentToolCall[];
+    isFinal: boolean;
+}
+
+// Project types for the home page
+export interface ProjectConfig {
+    name: string;
+    path: string;
+    engineVersion: string;
+    createdAt: string;
+    lastOpened: string;
+}

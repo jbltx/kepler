@@ -54,6 +54,8 @@ add_subdirectory(engine/ugas)
 add_subdirectory(engine/scripting)
 add_subdirectory(engine/mcp)
 add_subdirectory(engine/net)
+add_subdirectory(engine/physics)
+add_subdirectory(engine/audio)
 
 # Tests
 if(KEPLER_BUILD_TESTS)

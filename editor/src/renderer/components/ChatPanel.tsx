@@ -1,7 +1,11 @@
 // Chat Panel component — AI assistant conversation interface
+// Supports LiteLLM, Claude, and ChatGPT protocols via the MCP agent loop
 import React, { useState, CSSProperties } from 'react';
+import { useTheme } from '../themes/ThemeProvider';
 import { WebSocketBridge } from '../bridge/WebSocketBridge';
 import { ChatSession } from '../models/ChatSession';
+import { Panel } from './ui/Panel';
+import { Button } from './ui/Button';
 
 interface ChatPanelProps {
     bridge: WebSocketBridge;
@@ -9,6 +13,7 @@ interface ChatPanelProps {
 }
 
 export const ChatPanel: React.FC<ChatPanelProps> = ({ bridge, style }) => {
+    const { theme } = useTheme();
     const [session] = useState(() => new ChatSession('default'));
     const [input, setInput] = useState('');
     const [messages, setMessages] = useState(session.messages);
@@ -20,11 +25,11 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({ bridge, style }) => {
         setInput('');
         setMessages([...session.messages]);
 
-        // In the future, this would route through the MCP server
-        // For now, just echo back a placeholder response
+        // Route through the MCP agent loop (supports LiteLLM/Claude/ChatGPT)
         try {
-            const result = await bridge.call('sim.assert_state', { message: userMsg.content });
-            session.addMessage('assistant', `Engine response: ${JSON.stringify(result)}`);
+            const result = await bridge.call('agent.chat', { message: userMsg.content });
+            const response = result as { message?: string };
+            session.addMessage('assistant', response?.message || JSON.stringify(result));
         } catch {
             session.addMessage('system', 'Engine not connected. Messages will be sent when connection is restored.');
         }
@@ -32,31 +37,73 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({ bridge, style }) => {
     };
 
     return (
-        <div style={{ ...style, display: 'flex', flexDirection: 'column', background: '#181825', color: '#cdd6f4' }}>
-            <h3 style={{ margin: 0, padding: '8px', fontSize: '13px', textTransform: 'uppercase', color: '#a6adc8', borderBottom: '1px solid #313244' }}>
-                AI Assistant
-            </h3>
-            <div style={{ flex: 1, overflowY: 'auto', padding: '8px' }}>
-                {messages.map(msg => (
-                    <div key={msg.id} style={{ marginBottom: '8px', fontSize: '13px' }}>
-                        <strong style={{ color: msg.role === 'user' ? '#89b4fa' : '#a6e3a1' }}>
-                            {msg.role === 'user' ? 'You' : 'Kepler'}:
-                        </strong>{' '}
-                        {msg.content}
-                    </div>
-                ))}
+        <Panel title="AI Assistant" style={style}>
+            <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
+                <div style={{ flex: 1, overflowY: 'auto', padding: '8px 12px' }}>
+                    {messages.map(msg => (
+                        <div key={msg.id} style={{
+                            marginBottom: '8px',
+                            fontSize: '13px',
+                            lineHeight: '1.4',
+                        }}>
+                            <strong style={{
+                                color: msg.role === 'user'
+                                    ? theme.infoFg
+                                    : msg.role === 'assistant'
+                                        ? theme.successFg
+                                        : theme.warningFg,
+                                fontSize: '11px',
+                                textTransform: 'uppercase',
+                            }}>
+                                {msg.role === 'user' ? 'You' : msg.role === 'assistant' ? 'Kepler' : 'System'}
+                            </strong>
+                            <div style={{
+                                marginTop: '2px',
+                                color: theme.foreground,
+                            }}>
+                                {msg.content}
+                            </div>
+                        </div>
+                    ))}
+                    {messages.length === 0 && (
+                        <div style={{
+                            textAlign: 'center',
+                            padding: '24px 0',
+                            color: theme.foregroundSubtle,
+                            fontSize: '12px',
+                        }}>
+                            Ask the AI assistant about your game
+                        </div>
+                    )}
+                </div>
+                <div style={{
+                    display: 'flex',
+                    padding: '8px',
+                    gap: '6px',
+                    borderTop: `1px solid ${theme.border}`,
+                }}>
+                    <input
+                        type="text"
+                        value={input}
+                        onChange={(e) => setInput(e.target.value)}
+                        onKeyDown={(e) => e.key === 'Enter' && sendMessage()}
+                        placeholder="Ask the AI assistant..."
+                        style={{
+                            flex: 1,
+                            padding: '6px 10px',
+                            background: theme.inputBg,
+                            border: `1px solid ${theme.inputBorder}`,
+                            borderRadius: '4px',
+                            color: theme.inputFg,
+                            fontSize: '13px',
+                            outline: 'none',
+                        }}
+                    />
+                    <Button variant="default" size="sm" onClick={sendMessage}>
+                        Send
+                    </Button>
+                </div>
             </div>
-            <div style={{ display: 'flex', padding: '8px', gap: '4px', borderTop: '1px solid #313244' }}>
-                <input
-                    type="text"
-                    value={input}
-                    onChange={(e) => setInput(e.target.value)}
-                    onKeyDown={(e) => e.key === 'Enter' && sendMessage()}
-                    placeholder="Ask the AI assistant..."
-                    style={{ flex: 1, padding: '6px 8px', background: '#1e1e2e', border: '1px solid #313244', borderRadius: '4px', color: '#cdd6f4' }}
-                />
-                <button onClick={sendMessage} style={{ cursor: 'pointer' }}>Send</button>
-            </div>
-        </div>
+        </Panel>
     );
 };

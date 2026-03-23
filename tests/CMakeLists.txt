@@ -11,6 +11,7 @@ add_executable(kepler_tests
     render/test_render_graph.cpp
     render/test_scene_graph.cpp
     render/test_dx12_rhi.cpp
+    render/test_vulkan_rhi.cpp
     render/test_shader_compiler.cpp
     assets/test_asset_serializer.cpp
     assets/test_content_hash.cpp
@@ -22,10 +23,18 @@ add_executable(kepler_tests
     mcp/test_json_rpc.cpp
     mcp/test_command_router.cpp
     mcp/test_mcp_server.cpp
+    mcp/test_agent_loop.cpp
     net/test_messages.cpp
     net/test_snapshot.cpp
     net/test_replication.cpp
     net/test_prediction.cpp
+    net/test_play_test.cpp
+    assets/test_hot_reload.cpp
+    physics/test_physics_world.cpp
+    physics/test_rigid_body.cpp
+    physics/test_collision.cpp
+    audio/test_audio_engine.cpp
+    audio/test_sound_manager.cpp
 )
 
 target_link_libraries(kepler_tests PRIVATE
@@ -37,6 +46,8 @@ target_link_libraries(kepler_tests PRIVATE
     kepler::scripting
     kepler::mcp
     kepler::net
+    kepler::physics
+    kepler::audio
     GTest::gtest_main
 )
 

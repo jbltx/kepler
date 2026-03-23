@@ -4,6 +4,7 @@ add_library(kepler_assets
     src/content_hash.cpp
     src/asset_lock.cpp
     src/version_control.cpp
+    src/hot_reload.cpp
 )
 
 target_include_directories(kepler_assets PUBLIC

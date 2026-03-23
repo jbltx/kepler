@@ -1,6 +1,9 @@
 // Asset Browser component — displays and manages project assets
 import React, { useState, useEffect, CSSProperties } from 'react';
+import { useTheme } from '../themes/ThemeProvider';
 import { WebSocketBridge } from '../bridge/WebSocketBridge';
+import { Panel } from './ui/Panel';
+import { Button } from './ui/Button';
 
 interface AssetBrowserProps {
     bridge: WebSocketBridge;
@@ -14,6 +17,7 @@ interface AssetItem {
 }
 
 export const AssetBrowser: React.FC<AssetBrowserProps> = ({ bridge, style }) => {
+    const { theme } = useTheme();
     const [assets, setAssets] = useState<AssetItem[]>([]);
     const [selectedId, setSelectedId] = useState<string | null>(null);
 
@@ -35,14 +39,16 @@ export const AssetBrowser: React.FC<AssetBrowserProps> = ({ bridge, style }) => 
     }, [bridge.isConnected]);
 
     return (
-        <div style={{ ...style, padding: '8px', background: '#181825', color: '#cdd6f4', overflowY: 'auto' }}>
-            <h3 style={{ margin: '0 0 8px', fontSize: '13px', textTransform: 'uppercase', color: '#a6adc8' }}>
-                Assets
-            </h3>
-            <button onClick={refreshAssets} style={{ marginBottom: '8px', cursor: 'pointer' }}>
-                Refresh
-            </button>
-            <ul style={{ listStyle: 'none', padding: 0, margin: 0 }}>
+        <Panel
+            title="Explorer"
+            style={style}
+            actions={
+                <Button variant="ghost" size="icon" onClick={refreshAssets}>
+                    🔄
+                </Button>
+            }
+        >
+            <ul style={{ listStyle: 'none', padding: '4px', margin: 0 }}>
                 {assets.map(asset => (
                     <li
                         key={asset.id}
@@ -50,18 +56,40 @@ export const AssetBrowser: React.FC<AssetBrowserProps> = ({ bridge, style }) => 
                         style={{
                             padding: '4px 8px',
                             cursor: 'pointer',
-                            background: selectedId === asset.id ? '#313244' : 'transparent',
-                            borderRadius: '4px',
+                            background: selectedId === asset.id
+                                ? theme.listActiveSelectionBg
+                                : 'transparent',
+                            color: selectedId === asset.id
+                                ? theme.listActiveSelectionFg
+                                : theme.foreground,
+                            borderRadius: '3px',
                             fontSize: '13px',
+                            display: 'flex',
+                            justifyContent: 'space-between',
                         }}
                     >
-                        {asset.name} <span style={{ color: '#6c7086' }}>({asset.type})</span>
+                        <span>{asset.name}</span>
+                        <span style={{
+                            color: selectedId === asset.id
+                                ? theme.listActiveSelectionFg
+                                : theme.foregroundSubtle,
+                            fontSize: '11px',
+                        }}>
+                            {asset.type}
+                        </span>
                     </li>
                 ))}
                 {assets.length === 0 && (
-                    <li style={{ color: '#6c7086', fontSize: '12px' }}>No assets loaded</li>
+                    <li style={{
+                        color: theme.foregroundSubtle,
+                        fontSize: '12px',
+                        padding: '12px 8px',
+                        textAlign: 'center',
+                    }}>
+                        No assets loaded
+                    </li>
                 )}
             </ul>
-        </div>
+        </Panel>
     );
 };
