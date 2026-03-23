@@ -17,6 +17,13 @@ add_executable(kepler_tests
     scripting/test_node_graph.cpp
     scripting/test_node_types.cpp
     scripting/test_compiler_vm.cpp
+    mcp/test_json_rpc.cpp
+    mcp/test_command_router.cpp
+    mcp/test_mcp_server.cpp
+    net/test_messages.cpp
+    net/test_snapshot.cpp
+    net/test_replication.cpp
+    net/test_prediction.cpp
 )
 
 target_link_libraries(kepler_tests PRIVATE
@@ -26,6 +33,8 @@ target_link_libraries(kepler_tests PRIVATE
     kepler::render
     kepler::assets
     kepler::scripting
+    kepler::mcp
+    kepler::net
     GTest::gtest_main
 )
 
