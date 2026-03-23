@@ -3,6 +3,7 @@ add_library(kepler_net
     src/snapshot.cpp
     src/replication.cpp
     src/prediction.cpp
+    src/play_test.cpp
 )
 
 target_include_directories(kepler_net PUBLIC

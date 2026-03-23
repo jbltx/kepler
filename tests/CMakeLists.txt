@@ -23,10 +23,13 @@ add_executable(kepler_tests
     mcp/test_json_rpc.cpp
     mcp/test_command_router.cpp
     mcp/test_mcp_server.cpp
+    mcp/test_agent_loop.cpp
     net/test_messages.cpp
     net/test_snapshot.cpp
     net/test_replication.cpp
     net/test_prediction.cpp
+    net/test_play_test.cpp
+    assets/test_hot_reload.cpp
     physics/test_physics_world.cpp
     physics/test_rigid_body.cpp
     physics/test_collision.cpp
