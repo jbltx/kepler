@@ -1,5 +1,7 @@
 add_library(kepler_render
     src/rhi.cpp
+    src/dx12_rhi.cpp
+    src/shader_compiler.cpp
     src/render_graph.cpp
     src/scene_graph.cpp
 )

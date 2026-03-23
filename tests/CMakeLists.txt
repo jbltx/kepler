@@ -10,6 +10,8 @@ add_executable(kepler_tests
     ugas/test_ugas_serializer.cpp
     render/test_render_graph.cpp
     render/test_scene_graph.cpp
+    render/test_dx12_rhi.cpp
+    render/test_shader_compiler.cpp
     assets/test_asset_serializer.cpp
     assets/test_content_hash.cpp
     assets/test_asset_lock.cpp
