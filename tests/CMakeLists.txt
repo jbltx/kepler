@@ -12,6 +12,9 @@ add_executable(kepler_tests
     assets/test_content_hash.cpp
     assets/test_asset_lock.cpp
     assets/test_version_control.cpp
+    scripting/test_node_graph.cpp
+    scripting/test_node_types.cpp
+    scripting/test_compiler_vm.cpp
 )
 
 target_link_libraries(kepler_tests PRIVATE
@@ -20,6 +23,7 @@ target_link_libraries(kepler_tests PRIVATE
     kepler::ugas
     kepler::render
     kepler::assets
+    kepler::scripting
     GTest::gtest_main
 )
 

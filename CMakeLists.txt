@@ -51,6 +51,7 @@ add_subdirectory(engine/ecs)
 add_subdirectory(engine/render)
 add_subdirectory(engine/assets)
 add_subdirectory(engine/ugas)
+add_subdirectory(engine/scripting)
 
 # Tests
 if(KEPLER_BUILD_TESTS)
