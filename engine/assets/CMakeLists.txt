@@ -1,5 +1,9 @@
 add_library(kepler_assets
     src/asset_manager.cpp
+    src/asset_serializer.cpp
+    src/content_hash.cpp
+    src/asset_lock.cpp
+    src/version_control.cpp
 )
 
 target_include_directories(kepler_assets PUBLIC

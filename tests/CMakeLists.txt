@@ -8,6 +8,10 @@ add_executable(kepler_tests
     ugas/test_ability.cpp
     render/test_render_graph.cpp
     render/test_scene_graph.cpp
+    assets/test_asset_serializer.cpp
+    assets/test_content_hash.cpp
+    assets/test_asset_lock.cpp
+    assets/test_version_control.cpp
 )
 
 target_link_libraries(kepler_tests PRIVATE
@@ -15,6 +19,7 @@ target_link_libraries(kepler_tests PRIVATE
     kepler::ecs
     kepler::ugas
     kepler::render
+    kepler::assets
     GTest::gtest_main
 )
 
