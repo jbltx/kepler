@@ -11,8 +11,8 @@ enum class BackendType {
     None,
     Vulkan,
     DX12,
-    AGC,
-    NVN2
+    AGC,   // PS5 (Apple Graphics Compute-derived Sony API)
+    NVN2   // Nintendo Switch next-gen graphics API
 };
 
 /// Configuration for the RHI.
