@@ -1,5 +1,7 @@
 add_library(kepler_render
     src/rhi.cpp
+    src/render_graph.cpp
+    src/scene_graph.cpp
 )
 
 target_include_directories(kepler_render PUBLIC
