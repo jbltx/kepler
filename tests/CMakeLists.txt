@@ -6,6 +6,8 @@ add_executable(kepler_tests
     ecs/test_world.cpp
     ugas/test_attribute.cpp
     ugas/test_ability.cpp
+    ugas/test_gameplay_system.cpp
+    ugas/test_ugas_serializer.cpp
     render/test_render_graph.cpp
     render/test_scene_graph.cpp
     assets/test_asset_serializer.cpp

@@ -5,6 +5,7 @@
 #include <string>
 #include <unordered_map>
 #include <optional>
+#include <vector>
 
 namespace kepler::ugas {
 
@@ -33,6 +34,12 @@ public:
 
     /// Apply a delta to the current value.
     bool modify(const std::string& name, f32 delta);
+
+    /// Get all attribute names.
+    [[nodiscard]] std::vector<std::string> all_names() const;
+
+    /// Reset all attributes' current_value to their base_value.
+    void reset_to_base();
 
     [[nodiscard]] const std::string& name() const { return name_; }
     [[nodiscard]] std::size_t size() const { return attributes_.size(); }

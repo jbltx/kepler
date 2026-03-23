@@ -37,4 +37,19 @@ bool AttributeSet::modify(const std::string& name, f32 delta) {
     return true;
 }
 
+std::vector<std::string> AttributeSet::all_names() const {
+    std::vector<std::string> names;
+    names.reserve(attributes_.size());
+    for (const auto& [key, _] : attributes_) {
+        names.push_back(key);
+    }
+    return names;
+}
+
+void AttributeSet::reset_to_base() {
+    for (auto& [_, attr] : attributes_) {
+        attr.current_value = std::clamp(attr.base_value, attr.min_value, attr.max_value);
+    }
+}
+
 } // namespace kepler::ugas
