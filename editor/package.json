@@ -1,0 +1,24 @@
+{
+  "name": "kepler-editor",
+  "version": "0.1.0",
+  "description": "Kepler Engine Editor — AI-first collaborative 3D game editor",
+  "main": "src/main/main.ts",
+  "scripts": {
+    "dev": "electron src/main/main.ts",
+    "build": "tsc",
+    "lint": "eslint src/"
+  },
+  "dependencies": {
+    "react": "^18.3.0",
+    "react-dom": "^18.3.0",
+    "yjs": "^13.6.0",
+    "y-websocket": "^2.0.0"
+  },
+  "devDependencies": {
+    "electron": "^30.0.0",
+    "typescript": "^5.4.0",
+    "@types/react": "^18.3.0",
+    "@types/react-dom": "^18.3.0",
+    "eslint": "^9.0.0"
+  }
+}
