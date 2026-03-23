@@ -9,10 +9,11 @@ import { Button } from './ui/Button';
 
 interface ChatPanelProps {
     bridge: WebSocketBridge;
+    sessionId: string | null;
     style?: CSSProperties;
 }
 
-export const ChatPanel: React.FC<ChatPanelProps> = ({ bridge, style }) => {
+export const ChatPanel: React.FC<ChatPanelProps> = ({ bridge, sessionId, style }) => {
     const { theme } = useTheme();
     const [session] = useState(() => new ChatSession('default'));
     const [input, setInput] = useState('');
@@ -27,7 +28,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({ bridge, style }) => {
 
         // Route through the MCP agent loop (supports LiteLLM/Claude/ChatGPT)
         try {
-            const result = await bridge.call('agent.chat', { message: userMsg.content });
+            const result = await bridge.call('agent.chat', { session_id: sessionId, message: userMsg.content });
             const response = result as { message?: string };
             session.addMessage('assistant', response?.message || JSON.stringify(result));
         } catch {
@@ -99,7 +100,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({ bridge, style }) => {
                             outline: 'none',
                         }}
                     />
-                    <Button variant="default" size="sm" onClick={sendMessage}>
+                    <Button variant="default" size="sm" onClick={sendMessage} disabled={!sessionId}>
                         Send
                     </Button>
                 </div>

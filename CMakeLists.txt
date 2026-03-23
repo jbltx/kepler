@@ -14,6 +14,7 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 # Options
 option(KEPLER_BUILD_TESTS "Build unit tests" ON)
+option(KEPLER_BUILD_DAEMON "Build the engine daemon" ON)
 
 # Dependencies via FetchContent
 include(FetchContent)
@@ -43,7 +44,15 @@ set(YAML_CPP_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(YAML_CPP_BUILD_TOOLS OFF CACHE BOOL "" FORCE)
 set(YAML_CPP_BUILD_CONTRIB OFF CACHE BOOL "" FORCE)
 
-FetchContent_MakeAvailable(flecs glm yaml-cpp)
+FetchContent_Declare(
+    ixwebsocket
+    GIT_REPOSITORY https://github.com/machinezone/IXWebSocket.git
+    GIT_TAG v11.4.5
+    GIT_SHALLOW TRUE
+)
+set(USE_TLS OFF CACHE BOOL "" FORCE)
+
+FetchContent_MakeAvailable(flecs glm yaml-cpp ixwebsocket)
 
 # Engine modules
 add_subdirectory(engine/core)
@@ -56,6 +65,11 @@ add_subdirectory(engine/mcp)
 add_subdirectory(engine/net)
 add_subdirectory(engine/physics)
 add_subdirectory(engine/audio)
+
+# Daemon
+if(KEPLER_BUILD_DAEMON)
+    add_subdirectory(daemon)
+endif()
 
 # Tests
 if(KEPLER_BUILD_TESTS)

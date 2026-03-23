@@ -75,6 +75,35 @@ export interface AgentResponse {
     isFinal: boolean;
 }
 
+// Daemon session & viewport types
+export interface ViewportBounds {
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+}
+
+export interface SessionInfo {
+    session_id: string;
+    project_path: string;
+}
+
+export interface SessionOpenResult {
+    session_id: string;
+    project_path: string;
+}
+
+// Native API exposed by the preload script
+export interface KeplerNativeAPI {
+    getNativeWindowHandle: () => Promise<Buffer | null>;
+}
+
+declare global {
+    interface Window {
+        keplerNative?: KeplerNativeAPI;
+    }
+}
+
 // Project types for the home page
 export interface ProjectConfig {
     name: string;

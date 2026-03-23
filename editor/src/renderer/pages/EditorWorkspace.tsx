@@ -1,6 +1,6 @@
 // Kepler Editor — Editor Workspace
 // Main editor layout with themed panels, Vulkan viewport, and AI assistant
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useTheme } from '../themes/ThemeProvider';
 import { WebSocketBridge } from '../bridge/WebSocketBridge';
 import { AssetBrowser } from '../components/AssetBrowser';
@@ -9,6 +9,7 @@ import { ChatPanel } from '../components/ChatPanel';
 import { PropertyEditor } from '../components/PropertyEditor';
 import { Button } from '../components/ui/Button';
 import { Badge } from '../components/ui/Badge';
+import type { SessionOpenResult } from '../../shared/types';
 
 interface EditorWorkspaceProps {
     projectName: string;
@@ -24,13 +25,39 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
     const { theme, themeName, toggleTheme } = useTheme();
     const [bridge] = useState(() => new WebSocketBridge('ws://127.0.0.1:9090'));
     const [connected, setConnected] = useState(false);
+    const [sessionId, setSessionId] = useState<string | null>(null);
     const [selectedEntityId, setSelectedEntityId] = useState<string | null>(null);
+    const sessionIdRef = useRef<string | null>(null);
+
+    // Keep ref in sync so the cleanup closure always sees the latest value
+    useEffect(() => { sessionIdRef.current = sessionId; }, [sessionId]);
+
+    const openSession = useCallback(async () => {
+        try {
+            const result = await bridge.call('session.open', { project_path: projectPath }) as SessionOpenResult;
+            setSessionId(result.session_id);
+        } catch {
+            setSessionId(null);
+        }
+    }, [bridge, projectPath]);
 
     useEffect(() => {
-        bridge.onConnectionChange = (isConnected) => setConnected(isConnected);
+        bridge.onConnectionChange = (isConnected) => {
+            setConnected(isConnected);
+            if (isConnected) {
+                openSession();
+            } else {
+                setSessionId(null);
+            }
+        };
         bridge.connect();
-        return () => bridge.disconnect();
-    }, [bridge]);
+        return () => {
+            if (sessionIdRef.current) {
+                bridge.call('session.close', { session_id: sessionIdRef.current }).catch(() => {});
+            }
+            bridge.disconnect();
+        };
+    }, [bridge, openSession]);
 
     return (
         <div style={{
@@ -67,8 +94,8 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
                     alignItems: 'center',
                     gap: '8px',
                 }}>
-                    <Badge variant={connected ? 'success' : 'error'}>
-                        {connected ? 'Engine Connected' : 'Engine Offline'}
+                    <Badge variant={connected ? (sessionId ? 'success' : 'warning') : 'error'}>
+                        {connected ? (sessionId ? 'Engine Connected' : 'Connecting...') : 'Engine Offline'}
                     </Badge>
                     <Button variant="ghost" size="sm" onClick={toggleTheme}>
                         {themeName === 'dark' ? '☀️' : '🌙'}
@@ -84,6 +111,7 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
                 {/* Left sidebar — Asset Browser */}
                 <AssetBrowser
                     bridge={bridge}
+                    sessionId={sessionId}
                     style={{
                         width: '240px',
                         borderRight: `1px solid ${theme.border}`,
@@ -93,6 +121,8 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
                 {/* Center — 3D Viewport with Vulkan integration */}
                 <Viewport3D
                     style={{ flex: 1 }}
+                    sessionId={sessionId ?? undefined}
+                    bridge={bridge}
                     onSelectEntity={setSelectedEntityId}
                 />
 
@@ -106,10 +136,12 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
                     <PropertyEditor
                         entityId={selectedEntityId}
                         bridge={bridge}
+                        sessionId={sessionId}
                         style={{ flex: 1 }}
                     />
                     <ChatPanel
                         bridge={bridge}
+                        sessionId={sessionId}
                         style={{
                             flex: 1,
                             borderTop: `1px solid ${theme.border}`,
@@ -134,6 +166,7 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
                     <span>🎮 Vulkan RHI</span>
                 </div>
                 <div style={{ display: 'flex', gap: '16px' }}>
+                    <span>Session: {sessionId ? sessionId.slice(0, 8) : 'None'}</span>
                     <span>FPS: 60</span>
                     <span>Entities: 0</span>
                 </div>

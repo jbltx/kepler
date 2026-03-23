@@ -35,6 +35,9 @@ add_executable(kepler_tests
     physics/test_collision.cpp
     audio/test_audio_engine.cpp
     audio/test_sound_manager.cpp
+    daemon/test_session.cpp
+    daemon/test_session_manager.cpp
+    daemon/test_message_dispatcher.cpp
 )
 
 target_link_libraries(kepler_tests PRIVATE
@@ -48,6 +51,7 @@ target_link_libraries(kepler_tests PRIVATE
     kepler::net
     kepler::physics
     kepler::audio
+    kepler::daemon
     GTest::gtest_main
 )
 

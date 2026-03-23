@@ -7,6 +7,7 @@ import { Button } from './ui/Button';
 
 interface AssetBrowserProps {
     bridge: WebSocketBridge;
+    sessionId: string | null;
     style?: CSSProperties;
 }
 
@@ -16,14 +17,14 @@ interface AssetItem {
     type: string;
 }
 
-export const AssetBrowser: React.FC<AssetBrowserProps> = ({ bridge, style }) => {
+export const AssetBrowser: React.FC<AssetBrowserProps> = ({ bridge, sessionId, style }) => {
     const { theme } = useTheme();
     const [assets, setAssets] = useState<AssetItem[]>([]);
     const [selectedId, setSelectedId] = useState<string | null>(null);
 
     const refreshAssets = async () => {
         try {
-            const result = await bridge.call('asset.list') as { assets?: AssetItem[] };
+            const result = await bridge.call('asset.list', { session_id: sessionId }) as { assets?: AssetItem[] };
             if (result?.assets) {
                 setAssets(result.assets);
             }
@@ -33,10 +34,10 @@ export const AssetBrowser: React.FC<AssetBrowserProps> = ({ bridge, style }) => 
     };
 
     useEffect(() => {
-        if (bridge.isConnected) {
+        if (bridge.isConnected && sessionId) {
             refreshAssets();
         }
-    }, [bridge.isConnected]);
+    }, [bridge.isConnected, sessionId]);
 
     return (
         <Panel

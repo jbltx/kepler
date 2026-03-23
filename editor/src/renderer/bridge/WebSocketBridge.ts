@@ -10,9 +10,11 @@ export class WebSocketBridge {
         reject: (error: Error) => void;
     }>();
     private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    private hasConnectedOnce = false;
 
     public onConnectionChange?: (connected: boolean) => void;
     public onNotification?: (method: string, params: unknown) => void;
+    public onReconnected?: () => void;
 
     constructor(url: string) {
         this.url = url;
@@ -23,6 +25,10 @@ export class WebSocketBridge {
             this.ws = new WebSocket(this.url);
 
             this.ws.onopen = () => {
+                if (this.hasConnectedOnce) {
+                    this.onReconnected?.();
+                }
+                this.hasConnectedOnce = true;
                 this.onConnectionChange?.(true);
                 if (this.reconnectTimer) {
                     clearTimeout(this.reconnectTimer);
@@ -52,6 +58,11 @@ export class WebSocketBridge {
                                 handler.resolve(response.result);
                             }
                         }
+                    }
+
+                    // Notifications: messages without an id
+                    if (response.id === undefined && (response as any).method) {
+                        this.onNotification?.((response as any).method, (response as any).params);
                     }
                 } catch {
                     // ignore malformed messages

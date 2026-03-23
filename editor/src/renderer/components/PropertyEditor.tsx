@@ -8,10 +8,11 @@ import { Input } from './ui/Input';
 interface PropertyEditorProps {
     entityId: string | null;
     bridge: WebSocketBridge;
+    sessionId: string | null;
     style?: CSSProperties;
 }
 
-export const PropertyEditor: React.FC<PropertyEditorProps> = ({ entityId, bridge, style }) => {
+export const PropertyEditor: React.FC<PropertyEditorProps> = ({ entityId, bridge, sessionId, style }) => {
     const { theme } = useTheme();
 
     return (
