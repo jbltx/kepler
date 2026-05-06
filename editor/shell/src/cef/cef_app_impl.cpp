@@ -5,21 +5,50 @@
 #include "kepler/core/log.hpp"
 #include "kepler/editor/cef_client_impl.hpp"
 #include "kepler/editor/js_bridge.hpp"
+#include "kepler/editor/kepler_scheme.hpp"
 #include "kepler/editor/mcp_host.hpp"
 
 #include "include/cef_browser.h"
+#include "include/cef_scheme.h"
 #include "include/wrapper/cef_helpers.h"
 
 namespace kepler::editor {
 
-CefAppImpl::CefAppImpl(MCPHost* host, std::string initial_url)
-    : host_(host), initial_url_(std::move(initial_url)) {}
+CefAppImpl::CefAppImpl(MCPHost* host, std::string initial_url, std::string web_root)
+    : host_(host),
+      initial_url_(std::move(initial_url)),
+      web_root_(std::move(web_root)) {}
+
+void CefAppImpl::OnRegisterCustomSchemes(CefRawPtr<CefSchemeRegistrar> registrar) {
+    register_kepler_custom_scheme(registrar);
+}
+
+void CefAppImpl::OnBeforeCommandLineProcessing(const CefString& /*process_type*/,
+                                                CefRefPtr<CefCommandLine> command_line) {
+    // Skip the macOS Keychain prompt that fires every launch because the
+    // unsigned/changing dev build doesn't match the previous app's ACL on
+    // the Chromium OSCrypt encryption key. Mock keychain stores the key
+    // in memory only — fine for dev. Production should code-sign and remove.
+    if (!command_line->HasSwitch("use-mock-keychain")) {
+        command_line->AppendSwitch("use-mock-keychain");
+    }
+    // Also disable the password manager UI surface entirely — the editor has
+    // no use for it and it's another source of OS keychain prompts.
+    if (!command_line->HasSwitch("disable-features")) {
+        command_line->AppendSwitchWithValue("disable-features",
+                                            "PasswordManagerOnboarding");
+    }
+}
 
 void CefAppImpl::OnContextInitialized() {
     CEF_REQUIRE_UI_THREAD();
 
-    // Browser-side router that pairs with the renderer-side router installed
-    // by KeplerRenderProcessHandler.
+    // kepler://app/ → on-disk web_root. Must be registered after CefInitialize
+    // and before CreateBrowser navigates to it.
+    if (!web_root_.empty()) {
+        register_kepler_scheme(web_root_);
+    }
+
     CefMessageRouterConfig config;
     config.js_query_function  = "_kepler_query";
     config.js_cancel_function = "_kepler_cancel";
@@ -37,11 +66,8 @@ void CefAppImpl::OnContextInitialized() {
     CefBrowserSettings browser_settings;
 
 #  if defined(_WIN32)
-    // Windows requires explicit popup flags for native window creation.
     window_info.SetAsPopup(nullptr, "Kepler Editor");
 #  endif
-    // macOS/Linux: leaving window_info default lets CEF create a top-level
-    // native window via the configured runtime style (Chrome by default).
     window_info.runtime_style = CEF_RUNTIME_STYLE_DEFAULT;
 
     CefBrowserHost::CreateBrowser(window_info, client_, initial_url_,

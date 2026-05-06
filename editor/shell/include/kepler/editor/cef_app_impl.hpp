@@ -21,10 +21,13 @@ class CefAppImpl
     : public CefApp,
       public CefBrowserProcessHandler {
 public:
-    CefAppImpl(MCPHost* host, std::string initial_url);
+    CefAppImpl(MCPHost* host, std::string initial_url, std::string web_root);
 
     // CefApp:
     CefRefPtr<CefBrowserProcessHandler> GetBrowserProcessHandler() override { return this; }
+    void OnRegisterCustomSchemes(CefRawPtr<CefSchemeRegistrar> registrar) override;
+    void OnBeforeCommandLineProcessing(const CefString& process_type,
+                                       CefRefPtr<CefCommandLine> command_line) override;
 
     // CefBrowserProcessHandler:
     void OnContextInitialized() override;
@@ -36,11 +39,22 @@ public:
 private:
     MCPHost* host_;
     std::string initial_url_;
+    std::string web_root_;
     CefRefPtr<CefMessageRouterBrowserSide> message_router_;
     CefRefPtr<CefClientImpl> client_;
 
     IMPLEMENT_REFCOUNTING(CefAppImpl);
 };
+
+/// Inline so HelperApp (which doesn't link kepler::editor_shell) can call it.
+/// Custom-scheme registration must be symmetric across browser/renderer.
+inline void register_kepler_custom_scheme(CefRawPtr<CefSchemeRegistrar> registrar) {
+    registrar->AddCustomScheme("kepler",
+        CEF_SCHEME_OPTION_STANDARD |
+        CEF_SCHEME_OPTION_SECURE |
+        CEF_SCHEME_OPTION_CORS_ENABLED |
+        CEF_SCHEME_OPTION_FETCH_ENABLED);
+}
 
 } // namespace kepler::editor
 

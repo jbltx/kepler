@@ -3,8 +3,57 @@
 #include "kepler/core/log.hpp"
 
 #include <cstdio>
+#include <filesystem>
 #include <iostream>
 #include <string>
+
+#if defined(__APPLE__)
+#  include <mach-o/dyld.h>
+#endif
+
+namespace {
+
+/// Returns the directory of the running executable. Used to anchor relative
+/// resource lookups (CEF Resources, web app dist) regardless of cwd.
+std::string executable_dir() {
+#if defined(__APPLE__)
+    char buf[4096];
+    uint32_t size = sizeof(buf);
+    if (_NSGetExecutablePath(buf, &size) != 0) return {};
+    std::error_code ec;
+    auto p = std::filesystem::canonical(buf, ec);
+    if (ec) return {};
+    return p.parent_path().string();
+#else
+    // Linux/Windows: TODO. Falls back to cwd until those targets are exercised.
+    return std::filesystem::current_path().string();
+#endif
+}
+
+/// Find the React app build output. On macOS the bundle layout is
+/// `<App>.app/Contents/MacOS/<exe>` and resources sit at `../Resources/web/`.
+/// Linux/Windows put it next to the binary.
+std::string find_web_root() {
+    namespace fs = std::filesystem;
+    fs::path exe_dir = executable_dir();
+    if (exe_dir.empty()) return {};
+
+    const std::array<fs::path, 3> candidates = {
+        exe_dir / ".." / "Resources" / "web",  // macOS .app bundle
+        exe_dir / "web",                         // Linux/Windows POST_BUILD layout
+        exe_dir / ".." / "web",                  // alt: build/.../web next to bin
+    };
+    for (const auto& c : candidates) {
+        std::error_code ec;
+        auto canon = fs::canonical(c, ec);
+        if (!ec && fs::exists(canon / "index.html")) {
+            return canon.string();
+        }
+    }
+    return {};
+}
+
+} // namespace
 
 static void print_usage(const char* program) {
     std::cout << "Usage: " << program << " [options]\n"
@@ -16,7 +65,8 @@ static void print_usage(const char* program) {
               << "  --headless          Run without opening any window\n"
               << "  --ticks <n>         Run N ticks then exit (debugging)\n"
               << "  --cef-resources <p> Directory containing CEF Resources assets\n"
-              << "  --url <url>         Initial URL to load (defaults to JS bridge self-test)\n"
+              << "  --web-root <p>      Override the on-disk dir served via kepler://app/\n"
+              << "  --url <url>         Initial URL to load (defaults to kepler://app/index.html)\n"
               << "  --help              Show this help message\n";
 }
 
@@ -59,12 +109,25 @@ int main(int argc, char* argv[]) {
             finite_ticks = std::stoi(argv[++i]);
         } else if (arg == "--cef-resources" && i + 1 < argc) {
             config.cef_resources_dir = argv[++i];
+        } else if (arg == "--web-root" && i + 1 < argc) {
+            config.web_root = argv[++i];
         } else if (arg == "--url" && i + 1 < argc) {
             config.cef_initial_url = argv[++i];
         } else {
             std::cerr << "Unknown option: " << arg << "\n";
             print_usage(argv[0]);
             return 1;
+        }
+    }
+
+    if (config.web_root.empty()) {
+        config.web_root = find_web_root();
+        if (!config.web_root.empty()) {
+            kepler::Log::write(kepler::LogLevel::Info, "main",
+                               "web root: " + config.web_root);
+        } else {
+            kepler::Log::write(kepler::LogLevel::Warn, "main",
+                               "no web root found; falling back to JS-bridge self-test");
         }
     }
 

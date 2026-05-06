@@ -47,7 +47,8 @@ CefLifecycle::~CefLifecycle() {
 bool CefLifecycle::initialize(int argc, char* argv[],
                                const std::string& resources_dir,
                                MCPHost* host,
-                               const std::string& initial_url) {
+                               const std::string& initial_url,
+                               const std::string& web_root) {
 #if defined(KEPLER_HAS_CEF)
 #  if defined(__APPLE__)
     static CefScopedLibraryLoader loader;
@@ -67,13 +68,19 @@ bool CefLifecycle::initialize(int argc, char* argv[],
         CefString(&settings.resources_dir_path) = resources_dir;
         CefString(&settings.locales_dir_path) = resources_dir + "/locales";
     }
+    // Persistent cache path silences the "process singleton" warning and lets
+    // CEF deduplicate launches. Per-user, no privilege required.
+    if (const char* home = std::getenv("HOME")) {
+        std::string cache_dir = std::string(home) + "/Library/Caches/Kepler/CEF";
+        CefString(&settings.root_cache_path) = cache_dir;
+    }
 
 #  if defined(__APPLE__)
     // Must run BEFORE CefInitialize so NSApp is our CefAppProtocol class.
     install_cef_app_shim();
 #  endif
 
-    CefRefPtr<CefAppImpl> app(new CefAppImpl(host, initial_url));
+    CefRefPtr<CefAppImpl> app(new CefAppImpl(host, initial_url, web_root));
     if (!CefInitialize(main_args, settings, app, nullptr)) {
         Log::write(LogLevel::Error, "CefLifecycle", "CefInitialize failed");
         return false;
@@ -82,7 +89,7 @@ bool CefLifecycle::initialize(int argc, char* argv[],
     Log::write(LogLevel::Info, "CefLifecycle", "CEF initialized (windowed mode)");
     return true;
 #else
-    (void)argc; (void)argv; (void)resources_dir; (void)host; (void)initial_url;
+    (void)argc; (void)argv; (void)resources_dir; (void)host; (void)initial_url; (void)web_root;
     Log::write(LogLevel::Info, "CefLifecycle",
                "built without KEPLER_HAS_CEF; CEF integration is a no-op");
     initialized_ = true;

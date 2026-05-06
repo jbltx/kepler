@@ -44,6 +44,17 @@ void CefClientImpl::OnLoadEnd(CefRefPtr<CefBrowser>,
         Log::write(LogLevel::Info, "CefClientImpl",
                    "main frame load complete (status=" +
                    std::to_string(httpStatusCode) + ")");
+        // Probe: report the page title and root mount status. React mounting
+        // is the only thing that would put children inside #root.
+        static constexpr const char* kProbe = R"JS(
+            setTimeout(function() {
+                var root = document.getElementById('root');
+                console.log('PROBE: title=' + JSON.stringify(document.title) +
+                            ' root.children=' + (root ? root.children.length : -1) +
+                            ' kepler=' + (typeof window.kepler));
+            }, 500);
+        )JS";
+        frame->ExecuteJavaScript(kProbe, frame->GetURL(), 0);
     }
 }
 

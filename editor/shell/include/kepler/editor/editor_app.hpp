@@ -28,8 +28,13 @@ struct EditorAppConfig {
     /// Directory containing CEF "Resources" assets. Empty means CEF default lookup.
     std::string cef_resources_dir;
 
-    /// Initial URL for the first CEF browser. Defaults to a self-test data URL.
+    /// Initial URL for the first CEF browser. Defaults to kepler://app/index.html
+    /// (the React app) if web_root is set; otherwise to the JS-bridge self-test.
     std::string cef_initial_url;
+
+    /// On-disk directory served via the kepler://app/ scheme. The shell looks
+    /// for it at runtime if left empty.
+    std::string web_root;
 };
 
 /// Top-level editor application: owns the engine + window + CEF lifetime.

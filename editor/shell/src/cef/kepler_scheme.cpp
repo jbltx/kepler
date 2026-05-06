@@ -5,8 +5,6 @@
 #  include "include/cef_scheme.h"
 #  include "include/wrapper/cef_stream_resource_handler.h"
 #  include "include/wrapper/cef_helpers.h"
-#  include <fstream>
-#  include <sstream>
 #  include <unordered_map>
 #endif
 
@@ -44,23 +42,23 @@ public:
                                          CefRefPtr<CefRequest> request) override {
         CEF_REQUIRE_IO_THREAD();
         std::string url = request->GetURL().ToString();
-        // Strip "kepler://app/" prefix.
         const std::string prefix = "kepler://app/";
         if (url.compare(0, prefix.size(), prefix) != 0) return nullptr;
         std::string rel = url.substr(prefix.size());
         if (rel.empty()) rel = "index.html";
-        // Strip query/fragment.
         if (auto q = rel.find_first_of("?#"); q != std::string::npos) rel.resize(q);
 
-        std::string full = g_app_root + "/" + rel;
-        std::ifstream in(full, std::ios::binary);
-        if (!in.good()) return nullptr;
-        std::ostringstream buf;
-        buf << in.rdbuf();
-        const std::string body = buf.str();
+        const std::string full = g_app_root + "/" + rel;
 
-        CefRefPtr<CefStreamReader> stream =
-            CefStreamReader::CreateForData(const_cast<char*>(body.data()), body.size());
+        // CreateForFile gives a stream that owns the file handle and reads
+        // lazily as the browser requests bytes. Avoids the use-after-free
+        // we'd hit with CreateForData(buffer.data(), ...) when buffer is a
+        // local std::string.
+        CefRefPtr<CefStreamReader> stream = CefStreamReader::CreateForFile(full);
+        if (!stream) {
+            Log::write(LogLevel::Warn, "kepler-scheme", "404: " + full);
+            return nullptr;
+        }
         return new CefStreamResourceHandler(mime_for_extension(rel), stream);
     }
 

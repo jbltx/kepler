@@ -82,11 +82,15 @@ bool EditorApp::initialize(const EditorAppConfig& config) {
     // arrives in a follow-up.
     bool cef_started = false;
     if (!config_.headless && CefLifecycle::has_cef()) {
-        std::string url = config_.cef_initial_url.empty()
-            ? std::string(kSelfTestUrl)
-            : config_.cef_initial_url;
+        std::string url = config_.cef_initial_url;
+        if (url.empty()) {
+            url = config_.web_root.empty()
+                ? std::string(kSelfTestUrl)
+                : "kepler://app/index.html";
+        }
         if (cef_.initialize(config_.argc, config_.argv,
-                             config_.cef_resources_dir, &mcp_host_, url)) {
+                             config_.cef_resources_dir, &mcp_host_,
+                             url, config_.web_root)) {
             cef_started = true;
         } else {
             Log::write(LogLevel::Warn, "EditorApp",
