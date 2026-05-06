@@ -15,6 +15,9 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 # Options
 option(KEPLER_BUILD_TESTS "Build unit tests" ON)
 option(KEPLER_BUILD_DAEMON "Build the engine daemon" ON)
+option(KEPLER_BUILD_EDITOR "Build the native editor shell (SDL3 + CEF)" ON)
+option(KEPLER_BUILD_PLAYER "Build the standalone runtime player" ON)
+option(KEPLER_ENABLE_CEF "Enable CEF integration in the editor shell (requires CEF binaries)" OFF)
 
 # Dependencies via FetchContent
 include(FetchContent)
@@ -54,6 +57,20 @@ set(USE_TLS OFF CACHE BOOL "" FORCE)
 
 FetchContent_MakeAvailable(flecs glm yaml-cpp ixwebsocket)
 
+# SDL3 (for editor shell + player). Pulled in unconditionally so both share it.
+if(KEPLER_BUILD_EDITOR OR KEPLER_BUILD_PLAYER)
+    FetchContent_Declare(
+        SDL3
+        GIT_REPOSITORY https://github.com/libsdl-org/SDL.git
+        GIT_TAG release-3.2.16
+        GIT_SHALLOW TRUE
+    )
+    set(SDL_TEST_LIBRARY OFF CACHE BOOL "" FORCE)
+    set(SDL_SHARED ON CACHE BOOL "" FORCE)
+    set(SDL_STATIC OFF CACHE BOOL "" FORCE)
+    FetchContent_MakeAvailable(SDL3)
+endif()
+
 # Engine modules
 add_subdirectory(engine/core)
 add_subdirectory(engine/ecs)
@@ -69,6 +86,16 @@ add_subdirectory(engine/audio)
 # Daemon
 if(KEPLER_BUILD_DAEMON)
     add_subdirectory(daemon)
+endif()
+
+# Native editor shell
+if(KEPLER_BUILD_EDITOR)
+    add_subdirectory(editor/shell)
+endif()
+
+# Standalone runtime player
+if(KEPLER_BUILD_PLAYER AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/player/CMakeLists.txt")
+    add_subdirectory(player)
 endif()
 
 # Tests

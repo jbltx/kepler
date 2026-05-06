@@ -38,6 +38,7 @@ add_executable(kepler_tests
     daemon/test_session.cpp
     daemon/test_session_manager.cpp
     daemon/test_message_dispatcher.cpp
+    editor_shell/test_editor_app_smoke.cpp
 )
 
 target_link_libraries(kepler_tests PRIVATE
@@ -52,6 +53,7 @@ target_link_libraries(kepler_tests PRIVATE
     kepler::physics
     kepler::audio
     kepler::daemon
+    kepler::editor_shell
     GTest::gtest_main
 )
 
