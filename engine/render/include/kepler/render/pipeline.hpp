@@ -12,7 +12,8 @@ enum class ShaderStage { Vertex, Fragment, Compute, Geometry, TessControl, TessE
 struct ShaderModule {
     std::string name;
     ShaderStage stage;
-    std::vector<u8> bytecode;
+    std::string entry_point = "main";  ///< HLSL: VSMain/PSMain; GLSL: main
+    std::vector<u8> bytecode;          ///< raw SPIR-V words
 };
 
 enum class PrimitiveTopology { TriangleList, TriangleStrip, LineList, LineStrip, PointList };

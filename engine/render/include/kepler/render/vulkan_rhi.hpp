@@ -1,9 +1,12 @@
 #pragma once
 #include "kepler/render/rhi.hpp"
+#include "kepler/render/pipeline.hpp"
 #include "kepler/core/log.hpp"
 
+#include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -12,6 +15,10 @@
 #endif
 
 namespace kepler::render {
+
+/// Opaque handle into the RHI's pipeline registry. 0 == invalid.
+using PipelineHandle = uint32_t;
+constexpr PipelineHandle kInvalidPipelineHandle = 0;
 
 /// Parameters required to initialize a real Vulkan RHI. The host (editor or
 /// player) supplies the per-platform glue:
@@ -31,10 +38,6 @@ struct VulkanInitParams {
 #if defined(KEPLER_HAS_VULKAN)
     std::function<VkSurfaceKHR(VkInstance)> create_surface;
 #endif
-
-    /// Directory containing compiled SPIR-V (triangle.vert.spv etc.). Empty
-    /// disables shader-dependent passes; the present loop still runs.
-    std::string shaders_dir;
 };
 
 /// Vulkan render-hardware interface. When KEPLER_HAS_VULKAN is undefined the
@@ -57,13 +60,30 @@ public:
     /// Real Vulkan init (host supplies surface + loader).
     bool initialize_vulkan(const VulkanInitParams& params);
 
+    /// Build a graphics pipeline from a project-supplied PipelineDesc.
+    /// The desc's ShaderModules carry their SPIR-V bytecode + entry-point
+    /// names; the RHI owns the resulting VkPipeline + VkPipelineLayout.
+    /// Returns kInvalidPipelineHandle on failure.
+    PipelineHandle create_pipeline(const PipelineDesc& desc);
+
+    /// Destroy a previously-created pipeline. Safe to call with kInvalidPipelineHandle.
+    void destroy_pipeline(PipelineHandle handle);
+
     /// Per-frame loop. begin_frame acquires the next swap-chain image and
-    /// records a clear render pass. end_frame submits. present queues for
-    /// presentation. Returns false on swap-chain out-of-date so the host can
-    /// recreate.
+    /// opens a clear render pass; the host then records draws against
+    /// current_command_buffer(); end_frame submits; present queues.
+    /// Returns false on out-of-date swap chain so the host can resize().
     bool begin_frame();
     void end_frame();
     bool present();
+
+    /// Command buffer + extent for the in-progress frame; valid only between
+    /// begin_frame returning true and end_frame.
+#if defined(KEPLER_HAS_VULKAN)
+    [[nodiscard]] VkCommandBuffer current_command_buffer() const;
+    [[nodiscard]] VkExtent2D     current_extent() const;
+    [[nodiscard]] VkPipeline     pipeline_for(PipelineHandle) const;
+#endif
 
     /// Resize handling: rebuild swap chain + framebuffers at the new size.
     bool resize(int width, int height);
@@ -85,8 +105,6 @@ private:
     void destroy_swapchain();
     bool create_render_pass_and_framebuffers();
     void destroy_render_pass_and_framebuffers();
-    bool create_triangle_pipeline(const std::string& shaders_dir);
-    void destroy_triangle_pipeline();
 #endif
 };
 

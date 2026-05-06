@@ -5,6 +5,8 @@ add_library(kepler_render
     src/shader_compiler.cpp
     src/render_graph.cpp
     src/scene_graph.cpp
+    src/pipeline_registry.cpp
+    src/scene_renderer.cpp
 )
 
 target_include_directories(kepler_render PUBLIC
@@ -12,7 +14,7 @@ target_include_directories(kepler_render PUBLIC
     $<INSTALL_INTERFACE:include>
 )
 
-target_link_libraries(kepler_render PUBLIC kepler::core)
+target_link_libraries(kepler_render PUBLIC kepler::core kepler::ecs)
 target_compile_features(kepler_render PUBLIC cxx_std_20)
 
 if(KEPLER_HAS_VULKAN)

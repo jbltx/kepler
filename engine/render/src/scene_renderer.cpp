@@ -1,0 +1,45 @@
+#include "kepler/render/scene_renderer.hpp"
+#include "kepler/ecs/world.hpp"
+#include "kepler/ecs/components.hpp"
+#include "kepler/core/log.hpp"
+
+#if defined(KEPLER_HAS_VULKAN)
+#  include <volk.h>
+#endif
+
+namespace kepler::render {
+
+#if defined(KEPLER_HAS_VULKAN)
+
+int SceneRenderer::render(VulkanRHI& rhi, ecs::World& world,
+                           const PipelineRegistry& registry) const {
+    VkCommandBuffer cb = rhi.current_command_buffer();
+    if (cb == VK_NULL_HANDLE) return 0;
+
+    int draws = 0;
+    world.raw().each([&](flecs::entity, ecs::MeshComponent& mesh) {
+        if (mesh.vertex_count == 0) return;
+        auto handle = registry.get(mesh.pipeline_name);
+        if (!handle) {
+            Log::write(LogLevel::Warn, "SceneRenderer",
+                       "no pipeline `" + mesh.pipeline_name + "` registered");
+            return;
+        }
+        VkPipeline pipe = rhi.pipeline_for(*handle);
+        if (pipe == VK_NULL_HANDLE) return;
+        vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
+        vkCmdDraw(cb, mesh.vertex_count, 1, 0, 0);
+        ++draws;
+    });
+    return draws;
+}
+
+#else  // !KEPLER_HAS_VULKAN
+
+int SceneRenderer::render(VulkanRHI&, ecs::World&, const PipelineRegistry&) const {
+    return 0;
+}
+
+#endif
+
+} // namespace kepler::render
