@@ -43,35 +43,19 @@ std::string find_moltenvk() {
     return {};
 }
 
-std::string find_shaders_dir() {
-    namespace fs = std::filesystem;
-    fs::path exe_dir = executable_dir();
-    if (exe_dir.empty()) return {};
-    const std::array<fs::path, 2> candidates = {
-        exe_dir / "shaders",
-        exe_dir / ".." / "Resources" / "shaders",
-    };
-    for (const auto& c : candidates) {
-        std::error_code ec;
-        auto canon = fs::canonical(c, ec);
-        if (!ec && fs::exists(canon / "triangle.vert.spv")) return canon.string();
-    }
-    return {};
-}
-
 } // namespace
 
 static void print_usage(const char* program) {
-    std::cout << "Usage: " << program << " [options]\n"
+    std::cout << "Usage: " << program << " --project <path> [options]\n"
               << "\n"
               << "Options:\n"
-              << "  --project <name>   Project name shown in the title bar\n"
+              << "  --project <path>   Kepler project directory (kepler.yaml inside)\n"
+              << "  --window-name <s>  Title in the window chrome (default: Kepler Player)\n"
               << "  --width  <px>      Window width  (default: 1600)\n"
               << "  --height <px>      Window height (default: 900)\n"
-              << "  --scene  <path>    Cooked scene file to load (Phase 5+)\n"
               << "  --headless         Run without opening an SDL window\n"
               << "  --ticks <n>        Run N ticks then exit (debugging)\n"
-              << "  --help             Show this help message\n";
+              << "  --help             Show this help\n";
 }
 
 int main(int argc, char* argv[]) {
@@ -83,26 +67,14 @@ int main(int argc, char* argv[]) {
 
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
-        if (arg == "--help" || arg == "-h") {
-            print_usage(argv[0]);
-            return 0;
-        } else if (arg == "--project" && i + 1 < argc) {
-            config.project_name = argv[++i];
-        } else if (arg == "--width" && i + 1 < argc) {
-            config.window_width = std::stoi(argv[++i]);
-        } else if (arg == "--height" && i + 1 < argc) {
-            config.window_height = std::stoi(argv[++i]);
-        } else if (arg == "--scene" && i + 1 < argc) {
-            config.scene_path = argv[++i];
-        } else if (arg == "--headless") {
-            config.headless = true;
-        } else if (arg == "--ticks" && i + 1 < argc) {
-            finite_ticks = std::stoi(argv[++i]);
-        } else {
-            std::cerr << "Unknown option: " << arg << "\n";
-            print_usage(argv[0]);
-            return 1;
-        }
+        if (arg == "--help" || arg == "-h") { print_usage(argv[0]); return 0; }
+        else if (arg == "--project"     && i + 1 < argc) config.project_path  = argv[++i];
+        else if (arg == "--window-name" && i + 1 < argc) config.project_name  = argv[++i];
+        else if (arg == "--width"       && i + 1 < argc) config.window_width  = std::stoi(argv[++i]);
+        else if (arg == "--height"      && i + 1 < argc) config.window_height = std::stoi(argv[++i]);
+        else if (arg == "--headless")                    config.headless      = true;
+        else if (arg == "--ticks"       && i + 1 < argc) finite_ticks         = std::stoi(argv[++i]);
+        else { std::cerr << "Unknown option: " << arg << "\n"; print_usage(argv[0]); return 1; }
     }
 
     if (config.moltenvk_path.empty()) {
@@ -112,12 +84,13 @@ int main(int argc, char* argv[]) {
                                "MoltenVK: " + config.moltenvk_path);
         }
     }
-    if (config.shaders_dir.empty()) {
-        config.shaders_dir = find_shaders_dir();
-        if (!config.shaders_dir.empty()) {
-            kepler::Log::write(kepler::LogLevel::Info, "main",
-                               "shaders: " + config.shaders_dir);
-        }
+
+    if (!config.project_path.empty()) {
+        kepler::Log::write(kepler::LogLevel::Info, "main",
+                           "project: " + config.project_path.string());
+    } else {
+        kepler::Log::write(kepler::LogLevel::Warn, "main",
+                           "no --project specified; running empty scene");
     }
 
     kepler::player::PlayerApp app;

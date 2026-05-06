@@ -1,6 +1,12 @@
 #include "kepler/editor/editor_app.hpp"
 #include "kepler/editor/native_view.hpp"
 #include "kepler/core/log.hpp"
+#include "kepler/project/loader.hpp"
+#include "kepler/scene/loader.hpp"
+#include "kepler/scene/instantiate.hpp"
+
+#include <fstream>
+#include <vector>
 
 #if !defined(KEPLER_EDITOR_HEADLESS_ONLY)
 #include <SDL3/SDL.h>
@@ -152,6 +158,13 @@ bool EditorApp::initialize(const EditorAppConfig& config) {
         Log::write(LogLevel::Warn, "EditorApp", "MCPHost initialize failed");
     }
 
+    if (!config_.project_path.empty()) {
+        if (!load_project_pipelines_and_scene()) {
+            Log::write(LogLevel::Warn, "EditorApp",
+                       "project load failed; viewport will only show clear color");
+        }
+    }
+
     // 3. CEF embedded as right-hand child view.
     if (!config_.headless && CefLifecycle::has_cef()) {
         std::string url = config_.cef_initial_url;
@@ -230,6 +243,7 @@ bool EditorApp::tick() {
 #  endif
             if (w > 0 && h > 0) rhi_->resize(w, h);
         } else {
+            scene_renderer_.render(*rhi_, *world_, pipeline_registry_);
             rhi_->end_frame();
             rhi_->present();
         }
@@ -237,6 +251,68 @@ bool EditorApp::tick() {
 #endif
 
     return !quit_requested_;
+}
+
+namespace {
+std::vector<u8> read_spv(const std::filesystem::path& path) {
+    std::ifstream f(path, std::ios::binary | std::ios::ate);
+    if (!f) return {};
+    auto size = static_cast<std::streamsize>(f.tellg());
+    std::vector<u8> buf(static_cast<size_t>(size));
+    f.seekg(0);
+    f.read(reinterpret_cast<char*>(buf.data()), size);
+    return buf;
+}
+} // namespace
+
+bool EditorApp::load_project_pipelines_and_scene() {
+    auto p = project::load_project(config_.project_path);
+    if (!p) return false;
+    auto cooked = p->cooked_dir();
+
+    for (const auto& pdef : p->pipelines) {
+        render::PipelineDesc desc{};
+        desc.name = pdef.name;
+
+        auto vert = read_spv(cooked / "shaders" / (pdef.name + ".vert.spv"));
+        auto frag = read_spv(cooked / "shaders" / (pdef.name + ".frag.spv"));
+        if (vert.empty() || frag.empty()) {
+            Log::write(LogLevel::Error, "EditorApp",
+                       "missing cooked SPIR-V for pipeline `" + pdef.name + "` in " + cooked.string());
+            return false;
+        }
+
+        render::ShaderModule vs;
+        vs.name = pdef.name + ".vert";
+        vs.stage = render::ShaderStage::Vertex;
+        vs.entry_point = pdef.vertex.entry;
+        vs.bytecode = std::move(vert);
+        desc.shaders.push_back(std::move(vs));
+
+        render::ShaderModule fs;
+        fs.name = pdef.name + ".frag";
+        fs.stage = render::ShaderStage::Fragment;
+        fs.entry_point = pdef.fragment.entry;
+        fs.bytecode = std::move(frag);
+        desc.shaders.push_back(std::move(fs));
+
+        if (vulkan_active_) {
+            auto handle = rhi_->create_pipeline(desc);
+            if (handle == render::kInvalidPipelineHandle) return false;
+            pipeline_registry_.register_pipeline(pdef.name, handle);
+        }
+    }
+
+    if (!p->startup_scene.empty()) {
+        auto scene_path = cooked / "scenes" / p->startup_scene.filename();
+        auto def = scene::load_scene(scene_path);
+        if (!def) return false;
+        scene::instantiate(*world_, *def);
+        Log::write(LogLevel::Info, "EditorApp",
+                   "instantiated " + std::to_string(def->entities.size()) +
+                   " entities from " + scene_path.filename().string());
+    }
+    return true;
 }
 
 void EditorApp::run() {
@@ -265,6 +341,7 @@ void EditorApp::shutdown() {
         rhi_->shutdown();
         rhi_.reset();
     }
+    pipeline_registry_.clear();
     world_.reset();
     engine_.shutdown();
 

@@ -19,6 +19,8 @@ target_link_libraries(kepler_player PUBLIC
     kepler::assets
     kepler::ugas
     kepler::scripting
+    kepler::project
+    kepler::scene
 )
 
 if(TARGET SDL3::SDL3)
@@ -44,11 +46,6 @@ if(KEPLER_HAS_VULKAN AND KEPLER_MOLTENVK_DYLIB)
         VERBATIM)
 endif()
 
-if(KEPLER_HAS_VULKAN AND KEPLER_SHADERS_DIR)
-    add_dependencies(kepler-player kepler_shaders)
-    add_custom_command(TARGET kepler-player POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E copy_directory
-            "${KEPLER_SHADERS_DIR}"
-            "$<TARGET_FILE_DIR:kepler-player>/shaders"
-        VERBATIM)
-endif()
+# Engine no longer ships shaders — kepler-cook produces them per-project.
+# The CMake helper kepler_add_project() (cmake/KeplerProject.cmake) wires the
+# cook target as a build dependency of kepler-player when KEPLER_AUTOCOOK_PROJECTS=ON.

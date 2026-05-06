@@ -4,10 +4,13 @@
 #include "kepler/ecs/world.hpp"
 #include "kepler/render/rhi.hpp"
 #include "kepler/render/vulkan_rhi.hpp"
+#include "kepler/render/pipeline_registry.hpp"
+#include "kepler/render/scene_renderer.hpp"
 #include "kepler/editor/cef_lifecycle.hpp"
 #include "kepler/editor/mcp_host.hpp"
 
 #include <chrono>
+#include <filesystem>
 #include <memory>
 #include <string>
 
@@ -45,9 +48,9 @@ struct EditorAppConfig {
     /// Path to libMoltenVK.dylib (macOS). Auto-detected at runtime if empty.
     std::string moltenvk_path;
 
-    /// Directory containing compiled SPIR-V (triangle.vert.spv etc.).
-    /// Auto-detected at runtime if empty.
-    std::string shaders_dir;
+    /// Path to a Kepler project to open. Empty = "no project loaded" state
+    /// (CEF panel still loads, viewport is just clear color).
+    std::filesystem::path project_path;
 };
 
 /// Top-level editor application: SDL window + engine + CEF panels.
@@ -71,6 +74,8 @@ public:
     [[nodiscard]] MCPHost& mcp_host() { return mcp_host_; }
 
 private:
+    bool load_project_pipelines_and_scene();
+
     EditorAppConfig config_;
     bool initialized_ = false;
     bool quit_requested_ = false;
@@ -79,6 +84,8 @@ private:
     Engine engine_;
     std::unique_ptr<ecs::World> world_;
     std::unique_ptr<render::VulkanRHI> rhi_;
+    render::PipelineRegistry pipeline_registry_;
+    render::SceneRenderer scene_renderer_;
     bool vulkan_active_ = false;
     MCPHost mcp_host_;
     CefLifecycle cef_;

@@ -1,6 +1,9 @@
 #include "kepler/player/player_app.hpp"
 #include "kepler/core/log.hpp"
 #include "kepler/core/math.hpp"
+#include "kepler/project/loader.hpp"
+#include "kepler/scene/loader.hpp"
+#include "kepler/scene/instantiate.hpp"
 
 #if !defined(KEPLER_PLAYER_HEADLESS_ONLY)
 #include <SDL3/SDL.h>
@@ -9,14 +12,29 @@
 #  endif
 #endif
 
+#include <fstream>
+#include <vector>
+
 namespace kepler::player {
+
+namespace {
+
+std::vector<u8> read_spv(const std::filesystem::path& path) {
+    std::ifstream f(path, std::ios::binary | std::ios::ate);
+    if (!f) return {};
+    auto size = static_cast<std::streamsize>(f.tellg());
+    std::vector<u8> buf(static_cast<size_t>(size));
+    f.seekg(0);
+    f.read(reinterpret_cast<char*>(buf.data()), size);
+    return buf;
+}
+
+} // namespace
 
 PlayerApp::PlayerApp() = default;
 
 PlayerApp::~PlayerApp() {
-    if (initialized_) {
-        shutdown();
-    }
+    if (initialized_) shutdown();
 }
 
 bool PlayerApp::initialize(const PlayerAppConfig& config) {
@@ -102,15 +120,75 @@ bool PlayerApp::initialize(const PlayerAppConfig& config) {
     }
 #endif
 
-    Transform t;
-    world_->create_entity("PlayerSpawn", t);
-    Log::write(LogLevel::Info, "PlayerApp", "loaded placeholder scene (1 entity)");
+    if (!config_.project_path.empty()) {
+        if (!load_project_pipelines_and_scene()) {
+            Log::write(LogLevel::Warn, "PlayerApp",
+                       "project load failed; continuing with empty scene");
+        }
+    } else {
+        // Backwards-compat: a single placeholder entity (no MeshComponent so
+        // SceneRenderer skips it).
+        Transform t;
+        world_->create_entity("PlayerSpawn", t);
+    }
 
     last_tick_ = std::chrono::steady_clock::now();
     initialized_ = true;
     Log::write(LogLevel::Info, "PlayerApp",
                "ready (" + (config_.headless ? std::string("headless") : "windowed") +
                (vulkan_active_ ? ", vulkan" : "") + ")");
+    return true;
+}
+
+bool PlayerApp::load_project_pipelines_and_scene() {
+    auto p = project::load_project(config_.project_path);
+    if (!p) return false;
+    auto cooked = p->cooked_dir();
+
+    // Build a PipelineDesc per project pipeline by reading the cooked SPIR-V.
+    for (const auto& pdef : p->pipelines) {
+        render::PipelineDesc desc{};
+        desc.name = pdef.name;
+
+        auto vert = read_spv(cooked / "shaders" / (pdef.name + ".vert.spv"));
+        auto frag = read_spv(cooked / "shaders" / (pdef.name + ".frag.spv"));
+        if (vert.empty() || frag.empty()) {
+            Log::write(LogLevel::Error, "PlayerApp",
+                       "missing cooked SPIR-V for pipeline `" + pdef.name + "` in " + cooked.string());
+            return false;
+        }
+
+        render::ShaderModule vs;
+        vs.name = pdef.name + ".vert";
+        vs.stage = render::ShaderStage::Vertex;
+        vs.entry_point = pdef.vertex.entry;
+        vs.bytecode = std::move(vert);
+        desc.shaders.push_back(std::move(vs));
+
+        render::ShaderModule fs;
+        fs.name = pdef.name + ".frag";
+        fs.stage = render::ShaderStage::Fragment;
+        fs.entry_point = pdef.fragment.entry;
+        fs.bytecode = std::move(frag);
+        desc.shaders.push_back(std::move(fs));
+
+        if (vulkan_active_) {
+            auto handle = rhi_->create_pipeline(desc);
+            if (handle == render::kInvalidPipelineHandle) return false;
+            pipeline_registry_.register_pipeline(pdef.name, handle);
+        }
+    }
+
+    // Load + instantiate the startup scene from the cooked bundle.
+    if (!p->startup_scene.empty()) {
+        auto scene_path = cooked / "scenes" / p->startup_scene.filename();
+        auto def = scene::load_scene(scene_path);
+        if (!def) return false;
+        scene::instantiate(*world_, *def);
+        Log::write(LogLevel::Info, "PlayerApp",
+                   "instantiated " + std::to_string(def->entities.size()) +
+                   " entities from " + scene_path.filename().string());
+    }
     return true;
 }
 
@@ -148,6 +226,7 @@ bool PlayerApp::tick() {
 #  endif
             if (w > 0 && h > 0) rhi_->resize(w, h);
         } else {
+            scene_renderer_.render(*rhi_, *world_, pipeline_registry_);
             rhi_->end_frame();
             rhi_->present();
         }
@@ -168,7 +247,12 @@ void PlayerApp::request_quit() {
 void PlayerApp::shutdown() {
     if (!initialized_) return;
 
-    if (rhi_) { rhi_->wait_idle(); rhi_->shutdown(); rhi_.reset(); }
+    if (rhi_) {
+        rhi_->wait_idle();
+        rhi_->shutdown();
+        rhi_.reset();
+    }
+    pipeline_registry_.clear();
     world_.reset();
     engine_.shutdown();
 

@@ -4,8 +4,11 @@
 #include "kepler/ecs/world.hpp"
 #include "kepler/render/rhi.hpp"
 #include "kepler/render/vulkan_rhi.hpp"
+#include "kepler/render/pipeline_registry.hpp"
+#include "kepler/render/scene_renderer.hpp"
 
 #include <chrono>
+#include <filesystem>
 #include <memory>
 #include <string>
 
@@ -19,13 +22,17 @@ struct PlayerAppConfig {
     int window_width = 1600;
     int window_height = 900;
     bool headless = false;       ///< No SDL window; used by tests.
-    std::string scene_path;      ///< Optional cooked-scene path (Phase 5+).
+
+    /// Path to a Kepler project directory (containing kepler.yaml).
+    /// When empty, the player runs an empty placeholder scene.
+    std::filesystem::path project_path;
+
     std::string moltenvk_path;   ///< Path to libMoltenVK.dylib on macOS; auto-detected if empty.
-    std::string shaders_dir;     ///< Compiled SPIR-V directory; auto-detected if empty.
 };
 
-/// Standalone runtime: SDL3 window + engine + ECS world. No editor, no CEF,
-/// no MCP. Loads a cooked scene and ticks the simulation until quit.
+/// Standalone runtime: SDL3 window + engine + ECS world. Loads a Kepler
+/// project from `<project_path>/.kepler/cooked/` and renders its scene
+/// each frame.
 class PlayerApp {
 public:
     PlayerApp();
@@ -45,6 +52,8 @@ public:
     [[nodiscard]] ecs::World* world() const { return world_.get(); }
 
 private:
+    bool load_project_pipelines_and_scene();
+
     PlayerAppConfig config_;
     bool initialized_ = false;
     bool quit_requested_ = false;
@@ -53,6 +62,8 @@ private:
     Engine engine_;
     std::unique_ptr<ecs::World> world_;
     std::unique_ptr<render::VulkanRHI> rhi_;
+    render::PipelineRegistry pipeline_registry_;
+    render::SceneRenderer scene_renderer_;
     bool vulkan_active_ = false;
 
     std::chrono::steady_clock::time_point last_tick_;
