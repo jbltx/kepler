@@ -14,10 +14,16 @@
 
 namespace kepler::editor {
 
-CefAppImpl::CefAppImpl(MCPHost* host, std::string initial_url, std::string web_root)
+CefAppImpl::CefAppImpl(MCPHost* host,
+                       std::string initial_url,
+                       std::string web_root,
+                       void* parent_view,
+                       CefChildBounds child_bounds)
     : host_(host),
       initial_url_(std::move(initial_url)),
-      web_root_(std::move(web_root)) {}
+      web_root_(std::move(web_root)),
+      parent_view_(parent_view),
+      child_bounds_(child_bounds) {}
 
 void CefAppImpl::OnRegisterCustomSchemes(CefRawPtr<CefSchemeRegistrar> registrar) {
     register_kepler_custom_scheme(registrar);
@@ -65,10 +71,25 @@ void CefAppImpl::OnContextInitialized() {
     CefWindowInfo window_info;
     CefBrowserSettings browser_settings;
 
+    if (parent_view_) {
+        // Embed CEF as a child of the SDL window's NSView (macOS) /
+        // HWND (Windows). The native handle was looked up by the host before
+        // CEF init.
+        CefRect rect(child_bounds_.x, child_bounds_.y,
+                     child_bounds_.width, child_bounds_.height);
+        window_info.SetAsChild(static_cast<CefWindowHandle>(parent_view_), rect);
+        Log::write(LogLevel::Info, "CefAppImpl",
+                   "embedding as child view at (" +
+                   std::to_string(child_bounds_.x) + "," +
+                   std::to_string(child_bounds_.y) + ") " +
+                   std::to_string(child_bounds_.width) + "x" +
+                   std::to_string(child_bounds_.height));
+    } else {
 #  if defined(_WIN32)
-    window_info.SetAsPopup(nullptr, "Kepler Editor");
+        window_info.SetAsPopup(nullptr, "Kepler Editor");
 #  endif
-    window_info.runtime_style = CEF_RUNTIME_STYLE_DEFAULT;
+        window_info.runtime_style = CEF_RUNTIME_STYLE_DEFAULT;
+    }
 
     CefBrowserHost::CreateBrowser(window_info, client_, initial_url_,
                                   browser_settings, nullptr, nullptr);

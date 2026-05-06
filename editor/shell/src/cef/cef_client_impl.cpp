@@ -3,6 +3,7 @@
 #if defined(KEPLER_HAS_CEF)
 
 #include "kepler/core/log.hpp"
+#include "kepler/editor/native_view.hpp"
 
 #include "include/cef_app.h"
 #include "include/cef_browser.h"
@@ -13,11 +14,18 @@ namespace kepler::editor {
 CefClientImpl::CefClientImpl(CefRefPtr<CefMessageRouterBrowserSide> message_router)
     : message_router_(std::move(message_router)) {}
 
-void CefClientImpl::OnAfterCreated(CefRefPtr<CefBrowser>) {
+void CefClientImpl::OnAfterCreated(CefRefPtr<CefBrowser> browser) {
     CEF_REQUIRE_UI_THREAD();
     ++browser_count_;
     Log::write(LogLevel::Info, "CefClientImpl",
                "browser created (count=" + std::to_string(browser_count_) + ")");
+    // When embedded as a child view, pin it to the right edge of the parent
+    // so window resize keeps the CEF panels visible and full-height.
+    if (auto host = browser->GetHost()) {
+        if (void* nsview = host->GetWindowHandle()) {
+            pin_native_view_to_right_edge(nsview);
+        }
+    }
 }
 
 bool CefClientImpl::DoClose(CefRefPtr<CefBrowser>) {

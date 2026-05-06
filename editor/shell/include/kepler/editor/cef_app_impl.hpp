@@ -6,9 +6,11 @@
 #if defined(KEPLER_HAS_CEF)
 
 #include "include/cef_app.h"
+#include "include/cef_scheme.h"
 #include "include/wrapper/cef_message_router.h"
 
 #include "kepler/editor/cef_client_impl.hpp"
+#include "kepler/editor/cef_lifecycle.hpp"  // CefChildBounds
 
 #include <string>
 
@@ -21,7 +23,11 @@ class CefAppImpl
     : public CefApp,
       public CefBrowserProcessHandler {
 public:
-    CefAppImpl(MCPHost* host, std::string initial_url, std::string web_root);
+    CefAppImpl(MCPHost* host,
+               std::string initial_url,
+               std::string web_root,
+               void* parent_view,
+               CefChildBounds child_bounds);
 
     // CefApp:
     CefRefPtr<CefBrowserProcessHandler> GetBrowserProcessHandler() override { return this; }
@@ -40,6 +46,8 @@ private:
     MCPHost* host_;
     std::string initial_url_;
     std::string web_root_;
+    void* parent_view_ = nullptr;
+    CefChildBounds child_bounds_{};
     CefRefPtr<CefMessageRouterBrowserSide> message_router_;
     CefRefPtr<CefClientImpl> client_;
 

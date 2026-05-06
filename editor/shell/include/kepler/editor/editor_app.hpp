@@ -11,6 +11,7 @@
 #include <string>
 
 struct SDL_Window;
+struct SDL_Renderer;
 
 namespace kepler::editor {
 
@@ -19,6 +20,11 @@ struct EditorAppConfig {
     std::string project_name = "Kepler Editor";
     int window_width = 1600;
     int window_height = 900;
+
+    /// Width of the CEF panel area (taken from the right edge).
+    /// The remaining width on the left is the viewport region.
+    int panel_width = 520;
+
     bool headless = false;  ///< When true, no SDL window is created (used by tests).
 
     /// Argv forwarded to CefMainArgs. The shell takes a copy.
@@ -37,7 +43,7 @@ struct EditorAppConfig {
     std::string web_root;
 };
 
-/// Top-level editor application: owns the engine + window + CEF lifetime.
+/// Top-level editor application: SDL window + engine + CEF panels.
 class EditorApp {
 public:
     EditorApp();
@@ -57,15 +63,13 @@ public:
     [[nodiscard]] CefLifecycle& cef() { return cef_; }
     [[nodiscard]] MCPHost& mcp_host() { return mcp_host_; }
 
-    /// True when CEF was initialized in this process (windowed, owns run loop).
-    [[nodiscard]] bool cef_owns_loop() const { return cef_.is_initialized(); }
-
 private:
     EditorAppConfig config_;
     bool initialized_ = false;
     bool quit_requested_ = false;
 
     SDL_Window* window_ = nullptr;
+    SDL_Renderer* renderer_ = nullptr;
     Engine engine_;
     std::unique_ptr<ecs::World> world_;
     std::unique_ptr<render::RHI> rhi_;

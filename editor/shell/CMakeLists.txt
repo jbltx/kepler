@@ -25,6 +25,9 @@ set(KEPLER_EDITOR_SHELL_SOURCES
 if(APPLE AND KEPLER_HAS_CEF)
     list(APPEND KEPLER_EDITOR_SHELL_SOURCES src/cef/macos_app_shim.mm)
 endif()
+if(APPLE)
+    list(APPEND KEPLER_EDITOR_SHELL_SOURCES src/native_view.mm)
+endif()
 
 add_library(kepler_editor_shell ${KEPLER_EDITOR_SHELL_SOURCES})
 
@@ -47,6 +50,11 @@ if(TARGET SDL3::SDL3)
     target_link_libraries(kepler_editor_shell PUBLIC SDL3::SDL3)
 else()
     target_compile_definitions(kepler_editor_shell PUBLIC KEPLER_EDITOR_HEADLESS_ONLY)
+endif()
+
+# Objective-C++ sources (.mm) need Cocoa.
+if(APPLE)
+    target_link_libraries(kepler_editor_shell PUBLIC "-framework Cocoa")
 endif()
 
 if(KEPLER_HAS_CEF)

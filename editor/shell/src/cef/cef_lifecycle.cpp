@@ -21,6 +21,12 @@ bool CefLifecycle::has_cef() {
 #endif
 }
 
+void CefLifecycle::install_app_shim() {
+#if defined(KEPLER_HAS_CEF) && defined(__APPLE__)
+    install_cef_app_shim();
+#endif
+}
+
 bool CefLifecycle::is_helper_subprocess(int argc, char* argv[], int& exit_code) {
     exit_code = 0;
 #if defined(KEPLER_HAS_CEF)
@@ -48,7 +54,9 @@ bool CefLifecycle::initialize(int argc, char* argv[],
                                const std::string& resources_dir,
                                MCPHost* host,
                                const std::string& initial_url,
-                               const std::string& web_root) {
+                               const std::string& web_root,
+                               void* parent_view,
+                               const CefChildBounds& child_bounds) {
 #if defined(KEPLER_HAS_CEF)
 #  if defined(__APPLE__)
     static CefScopedLibraryLoader loader;
@@ -75,12 +83,10 @@ bool CefLifecycle::initialize(int argc, char* argv[],
         CefString(&settings.root_cache_path) = cache_dir;
     }
 
-#  if defined(__APPLE__)
-    // Must run BEFORE CefInitialize so NSApp is our CefAppProtocol class.
-    install_cef_app_shim();
-#  endif
+    // App shim is installed by the host (must run before SDL_Init).
 
-    CefRefPtr<CefAppImpl> app(new CefAppImpl(host, initial_url, web_root));
+    CefRefPtr<CefAppImpl> app(new CefAppImpl(host, initial_url, web_root,
+                                              parent_view, child_bounds));
     if (!CefInitialize(main_args, settings, app, nullptr)) {
         Log::write(LogLevel::Error, "CefLifecycle", "CefInitialize failed");
         return false;
@@ -89,7 +95,8 @@ bool CefLifecycle::initialize(int argc, char* argv[],
     Log::write(LogLevel::Info, "CefLifecycle", "CEF initialized (windowed mode)");
     return true;
 #else
-    (void)argc; (void)argv; (void)resources_dir; (void)host; (void)initial_url; (void)web_root;
+    (void)argc; (void)argv; (void)resources_dir; (void)host;
+    (void)initial_url; (void)web_root; (void)parent_view; (void)child_bounds;
     Log::write(LogLevel::Info, "CefLifecycle",
                "built without KEPLER_HAS_CEF; CEF integration is a no-op");
     initialized_ = true;
