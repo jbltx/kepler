@@ -1,5 +1,4 @@
 add_library(kepler_daemon
-    src/native_viewport.cpp
     src/session.cpp
     src/session_manager.cpp
     src/message_dispatcher.cpp
@@ -20,13 +19,6 @@ target_link_libraries(kepler_daemon PUBLIC
     kepler::mcp
     ixwebsocket::ixwebsocket
 )
-
-# Platform-specific frameworks for native child window creation.
-if(APPLE)
-    target_link_libraries(kepler_daemon PRIVATE "-framework Cocoa")
-elseif(WIN32)
-    target_link_libraries(kepler_daemon PRIVATE user32)
-endif()
 
 target_compile_features(kepler_daemon PUBLIC cxx_std_20)
 

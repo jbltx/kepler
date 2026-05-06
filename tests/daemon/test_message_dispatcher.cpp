@@ -112,21 +112,3 @@ TEST_F(MessageDispatcherTest, ParseError) {
     ASSERT_TRUE(parsed.has_value());
     EXPECT_TRUE((*parsed)["error"].is_object());
 }
-
-TEST_F(MessageDispatcherTest, ViewportResizeNonexistentSession) {
-    std::string msg = R"({"jsonrpc":"2.0","method":"viewport.resize","params":{"session_id":"bad","bounds":{"x":0,"y":0,"width":800,"height":600}},"id":1})";
-    std::string response = dispatcher->dispatch(msg);
-
-    auto parsed = JsonValue::parse(response);
-    ASSERT_TRUE(parsed.has_value());
-    EXPECT_TRUE((*parsed)["error"].is_object());
-}
-
-TEST_F(MessageDispatcherTest, ViewportDetachNonexistentSession) {
-    std::string msg = R"({"jsonrpc":"2.0","method":"viewport.detach","params":{"session_id":"bad"},"id":1})";
-    std::string response = dispatcher->dispatch(msg);
-
-    auto parsed = JsonValue::parse(response);
-    ASSERT_TRUE(parsed.has_value());
-    EXPECT_TRUE((*parsed)["error"].is_object());
-}

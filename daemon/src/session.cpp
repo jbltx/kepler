@@ -52,7 +52,6 @@ void EditorSession::shutdown() {
         return;
     }
 
-    detach_viewport();
     mcp_server_.shutdown();
     world_.reset();
     engine_.shutdown();
@@ -63,18 +62,6 @@ void EditorSession::shutdown() {
 
 std::string EditorSession::process_message(const std::string& json_rpc_msg) {
     return mcp_server_.process_message(json_rpc_msg);
-}
-
-bool EditorSession::attach_viewport(void* parent_handle, const ViewportBounds& bounds) {
-    return viewport_.attach(parent_handle, bounds);
-}
-
-void EditorSession::resize_viewport(const ViewportBounds& bounds) {
-    viewport_.resize(bounds);
-}
-
-void EditorSession::detach_viewport() {
-    viewport_.detach();
 }
 
 } // namespace kepler::daemon

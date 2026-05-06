@@ -1,7 +1,7 @@
 // Kepler Editor — Electron Main Process
 // This file launches the Electron window and connects to the C++ engine daemon.
 
-import { app, BrowserWindow, ipcMain } from 'electron';
+import { app, BrowserWindow } from 'electron';
 import * as path from 'path';
 
 let mainWindow: BrowserWindow | null = null;
@@ -14,7 +14,6 @@ function createWindow(): void {
         webPreferences: {
             nodeIntegration: false,
             contextIsolation: true,
-            preload: path.join(__dirname, 'preload.js'),
         },
     });
 
@@ -30,12 +29,6 @@ function createWindow(): void {
         mainWindow = null;
     });
 }
-
-// IPC handler: provide native window handle to renderer for daemon viewport embedding.
-ipcMain.handle('get-native-window-handle', () => {
-    if (!mainWindow) return null;
-    return mainWindow.getNativeWindowHandle();
-});
 
 app.whenReady().then(createWindow);
 
