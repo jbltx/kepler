@@ -104,6 +104,16 @@ if(KEPLER_HAS_CEF AND APPLE)
     # Copy Chromium Embedded Framework.framework into the bundle.
     COPY_MAC_FRAMEWORK("kepler-editor" "${CEF_BINARY_DIR}" "${CEF_APP}")
 
+    # Stage libMoltenVK.dylib next to the helpers so the bundle is
+    # self-contained — kepler-editor finds it via Frameworks/libMoltenVK.dylib.
+    if(KEPLER_HAS_VULKAN AND KEPLER_MOLTENVK_DYLIB)
+        add_custom_command(TARGET kepler-editor POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "${KEPLER_MOLTENVK_DYLIB}"
+                "${CEF_APP}/Contents/Frameworks/libMoltenVK.dylib"
+            VERBATIM)
+    endif()
+
     # 5 Helper variants (main, Alerts, GPU, Plugin, Renderer).
     foreach(_suffix_list ${CEF_HELPER_APP_SUFFIXES})
         string(REPLACE ":" ";" _suffix_list ${_suffix_list})
@@ -183,6 +193,15 @@ else()
             COMMAND ${CMAKE_COMMAND} -E copy_directory
                 "${CEF_ROOT}/Release" "$<TARGET_FILE_DIR:kepler-editor>"
         )
+    endif()
+
+    # Stage libMoltenVK.dylib next to the binary on macOS.
+    if(KEPLER_HAS_VULKAN AND KEPLER_MOLTENVK_DYLIB)
+        add_custom_command(TARGET kepler-editor POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "${KEPLER_MOLTENVK_DYLIB}"
+                "$<TARGET_FILE_DIR:kepler-editor>/libMoltenVK.dylib"
+            VERBATIM)
     endif()
 
     # Stage editor/web/dist next to the binary for the kepler:// scheme.

@@ -33,3 +33,13 @@ add_library(kepler::player ALIAS kepler_player)
 
 add_executable(kepler-player src/main.cpp)
 target_link_libraries(kepler-player PRIVATE kepler::player)
+
+# Stage libMoltenVK.dylib next to the player binary on macOS so the runtime is
+# self-contained — kepler-player picks it up via SDL_Vulkan_LoadLibrary.
+if(KEPLER_HAS_VULKAN AND KEPLER_MOLTENVK_DYLIB)
+    add_custom_command(TARGET kepler-player POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${KEPLER_MOLTENVK_DYLIB}"
+            "$<TARGET_FILE_DIR:kepler-player>/libMoltenVK.dylib"
+        VERBATIM)
+endif()

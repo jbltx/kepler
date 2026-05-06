@@ -1,8 +1,49 @@
 #include "kepler/player/player_app.hpp"
 #include "kepler/core/log.hpp"
 
+#include <array>
+#include <cstdio>
+#include <filesystem>
 #include <iostream>
 #include <string>
+
+#if defined(__APPLE__)
+#  include <mach-o/dyld.h>
+#endif
+
+namespace {
+
+std::string executable_dir() {
+#if defined(__APPLE__)
+    char buf[4096];
+    uint32_t size = sizeof(buf);
+    if (_NSGetExecutablePath(buf, &size) != 0) return {};
+    std::error_code ec;
+    auto p = std::filesystem::canonical(buf, ec);
+    if (ec) return {};
+    return p.parent_path().string();
+#else
+    return std::filesystem::current_path().string();
+#endif
+}
+
+std::string find_moltenvk() {
+    namespace fs = std::filesystem;
+    fs::path exe_dir = executable_dir();
+    if (exe_dir.empty()) return {};
+    const std::array<fs::path, 2> candidates = {
+        exe_dir / "libMoltenVK.dylib",
+        exe_dir / ".." / "Frameworks" / "libMoltenVK.dylib",
+    };
+    for (const auto& c : candidates) {
+        std::error_code ec;
+        auto canon = fs::canonical(c, ec);
+        if (!ec && fs::exists(canon)) return canon.string();
+    }
+    return {};
+}
+
+} // namespace
 
 static void print_usage(const char* program) {
     std::cout << "Usage: " << program << " [options]\n"
@@ -18,6 +59,9 @@ static void print_usage(const char* program) {
 }
 
 int main(int argc, char* argv[]) {
+    std::setvbuf(stdout, nullptr, _IOLBF, 0);
+    std::setvbuf(stderr, nullptr, _IOLBF, 0);
+
     kepler::player::PlayerAppConfig config;
     int finite_ticks = -1;
 
@@ -42,6 +86,14 @@ int main(int argc, char* argv[]) {
             std::cerr << "Unknown option: " << arg << "\n";
             print_usage(argv[0]);
             return 1;
+        }
+    }
+
+    if (config.moltenvk_path.empty()) {
+        config.moltenvk_path = find_moltenvk();
+        if (!config.moltenvk_path.empty()) {
+            kepler::Log::write(kepler::LogLevel::Info, "main",
+                               "MoltenVK: " + config.moltenvk_path);
         }
     }
 

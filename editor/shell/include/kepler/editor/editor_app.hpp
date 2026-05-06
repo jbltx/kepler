@@ -3,6 +3,7 @@
 #include "kepler/core/engine.hpp"
 #include "kepler/ecs/world.hpp"
 #include "kepler/render/rhi.hpp"
+#include "kepler/render/vulkan_rhi.hpp"
 #include "kepler/editor/cef_lifecycle.hpp"
 #include "kepler/editor/mcp_host.hpp"
 
@@ -11,7 +12,6 @@
 #include <string>
 
 struct SDL_Window;
-struct SDL_Renderer;
 
 namespace kepler::editor {
 
@@ -41,6 +41,9 @@ struct EditorAppConfig {
     /// On-disk directory served via the kepler://app/ scheme. The shell looks
     /// for it at runtime if left empty.
     std::string web_root;
+
+    /// Path to libMoltenVK.dylib (macOS). Auto-detected at runtime if empty.
+    std::string moltenvk_path;
 };
 
 /// Top-level editor application: SDL window + engine + CEF panels.
@@ -69,10 +72,10 @@ private:
     bool quit_requested_ = false;
 
     SDL_Window* window_ = nullptr;
-    SDL_Renderer* renderer_ = nullptr;
     Engine engine_;
     std::unique_ptr<ecs::World> world_;
-    std::unique_ptr<render::RHI> rhi_;
+    std::unique_ptr<render::VulkanRHI> rhi_;
+    bool vulkan_active_ = false;
     MCPHost mcp_host_;
     CefLifecycle cef_;
 

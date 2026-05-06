@@ -4,15 +4,15 @@
 
 #if !defined(KEPLER_EDITOR_HEADLESS_ONLY)
 #include <SDL3/SDL.h>
+#  if defined(KEPLER_HAS_VULKAN)
+#    include <SDL3/SDL_vulkan.h>
+#  endif
 #endif
 
 namespace kepler::editor {
 
 namespace {
 
-// Self-test page used when no React build is available (headless dev / no
-// pnpm). Calls window.kepler.call('scene.query', {}) on load and renders the
-// JSON result so the bridge round-trip is observable in the page DOM.
 constexpr const char* kSelfTestUrl = R"(data:text/html;charset=utf-8,
 <!doctype html><html><head><meta charset="utf-8"><title>Kepler bridge self-test</title>
 </head><body>
@@ -52,10 +52,7 @@ bool EditorApp::initialize(const EditorAppConfig& config) {
 
     config_ = config;
 
-    // 1. Install the CEF/NSApp shim BEFORE SDL_Init. SDL3 calls
-    //    [NSApplication sharedApplication] during video init; the shim must
-    //    have already promoted NSApp to KeplerApplication so SDL latches the
-    //    CefAppProtocol-conforming class.
+    // 1. CEF/NSApp shim BEFORE SDL_Init.
     if (!config_.headless && CefLifecycle::has_cef()) {
         CefLifecycle::install_app_shim();
     }
@@ -67,52 +64,95 @@ bool EditorApp::initialize(const EditorAppConfig& config) {
                        std::string("SDL_Init failed: ") + SDL_GetError());
             return false;
         }
+
+#  if defined(KEPLER_HAS_VULKAN)
+        // Tell SDL which Vulkan dylib to dlopen (we ship MoltenVK in the bundle
+        // rather than relying on a system-wide Khronos loader). nullptr =
+        // default search.
+        const char* mvk_path = config_.moltenvk_path.empty()
+            ? nullptr : config_.moltenvk_path.c_str();
+        if (!SDL_Vulkan_LoadLibrary(mvk_path)) {
+            Log::write(LogLevel::Error, "EditorApp",
+                       std::string("SDL_Vulkan_LoadLibrary failed: ") + SDL_GetError());
+        }
+#  endif
+
+        Uint32 win_flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
+#  if defined(KEPLER_HAS_VULKAN)
+        win_flags |= SDL_WINDOW_VULKAN;
+#  endif
         window_ = SDL_CreateWindow(
             config_.project_name.c_str(),
             config_.window_width, config_.window_height,
-            SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
+            win_flags);
         if (!window_) {
             Log::write(LogLevel::Error, "EditorApp",
                        std::string("SDL_CreateWindow failed: ") + SDL_GetError());
             SDL_Quit();
             return false;
         }
-        // SDL_Renderer paints the viewport region while real Vulkan is
-        // pending. Picks the platform default (Metal on macOS).
-        renderer_ = SDL_CreateRenderer(window_, nullptr);
-        if (!renderer_) {
-            Log::write(LogLevel::Warn, "EditorApp",
-                       std::string("SDL_CreateRenderer failed: ") + SDL_GetError());
-        }
     }
 #endif
 
-    // 2. Engine + ECS + RHI + MCP host.
+    // 2. Engine + ECS + MCP host.
     EngineConfig engine_config;
     engine_config.project_name = config_.project_name;
     engine_config.headless = config_.headless;
     if (!engine_.initialize(engine_config)) {
         Log::write(LogLevel::Error, "EditorApp", "engine initialize failed");
 #if !defined(KEPLER_EDITOR_HEADLESS_ONLY)
-        if (renderer_) { SDL_DestroyRenderer(renderer_); renderer_ = nullptr; }
-        if (window_)   { SDL_DestroyWindow(window_); window_ = nullptr; }
+        if (window_) { SDL_DestroyWindow(window_); window_ = nullptr; }
         if (!config_.headless) SDL_Quit();
 #endif
         return false;
     }
     world_ = std::make_unique<ecs::World>();
-    rhi_ = std::make_unique<render::NullRHI>();
+
+    rhi_ = std::make_unique<render::VulkanRHI>();
     render::RHIConfig rhi_config;
     rhi_config.width  = static_cast<u32>(config_.window_width);
     rhi_config.height = static_cast<u32>(config_.window_height);
     rhi_->initialize(rhi_config);
 
+#if !defined(KEPLER_EDITOR_HEADLESS_ONLY) && defined(KEPLER_HAS_VULKAN)
+    if (window_) {
+        // Bring up real Vulkan: SDL3 supplies extensions, surface creation,
+        // and the loader entry point. VulkanRHI handles the rest.
+        Uint32 ext_count = 0;
+        const char* const* ext_arr = SDL_Vulkan_GetInstanceExtensions(&ext_count);
+        std::vector<const char*> extensions;
+        if (ext_arr) extensions.assign(ext_arr, ext_arr + ext_count);
+
+        render::VulkanInitParams vk{};
+        vk.width = config_.window_width;
+        vk.height = config_.window_height;
+        vk.required_extensions = std::move(extensions);
+        vk.get_loader = []() -> void* {
+            return reinterpret_cast<void*>(SDL_Vulkan_GetVkGetInstanceProcAddr());
+        };
+        SDL_Window* w = window_;
+        vk.create_surface = [w](VkInstance instance) -> VkSurfaceKHR {
+            VkSurfaceKHR surface = VK_NULL_HANDLE;
+            if (!SDL_Vulkan_CreateSurface(w, instance, nullptr, &surface)) {
+                Log::write(LogLevel::Error, "EditorApp",
+                           std::string("SDL_Vulkan_CreateSurface failed: ") + SDL_GetError());
+                return VK_NULL_HANDLE;
+            }
+            return surface;
+        };
+        vulkan_active_ = rhi_->initialize_vulkan(vk);
+        if (!vulkan_active_) {
+            Log::write(LogLevel::Warn, "EditorApp",
+                       "Vulkan device init failed; viewport will be unrendered");
+        }
+    }
+#endif
+
     if (!mcp_host_.initialize()) {
         Log::write(LogLevel::Warn, "EditorApp", "MCPHost initialize failed");
     }
 
-    // 3. CEF: embed as a child of the SDL window's native view so the React
-    //    panels live inside the same OS window as the engine viewport.
+    // 3. CEF embedded as right-hand child view.
     if (!config_.headless && CefLifecycle::has_cef()) {
         std::string url = config_.cef_initial_url;
         if (url.empty()) {
@@ -144,7 +184,8 @@ bool EditorApp::initialize(const EditorAppConfig& config) {
 
     Log::write(LogLevel::Info, "EditorApp",
                "initialized (" + config_.project_name + ", " +
-               (config_.headless ? "headless" : "windowed") + ")");
+               (config_.headless ? "headless" : "windowed") +
+               (vulkan_active_ ? ", vulkan" : "") + ")");
     return true;
 }
 
@@ -161,6 +202,10 @@ bool EditorApp::tick() {
                 (event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED &&
                  event.window.windowID == SDL_GetWindowID(window_))) {
                 quit_requested_ = true;
+            } else if (event.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED &&
+                       event.window.windowID == SDL_GetWindowID(window_) &&
+                       vulkan_active_ && rhi_) {
+                rhi_->resize(event.window.data1, event.window.data2);
             }
         }
     }
@@ -175,14 +220,19 @@ bool EditorApp::tick() {
         cef_.do_message_loop_work();
     }
 
-#if !defined(KEPLER_EDITOR_HEADLESS_ONLY)
-    if (renderer_) {
-        // Fill the whole window with the viewport-region color. The CEF child
-        // NSView sits on top of the right portion and paints itself. The
-        // renderer's clear is what shows through in the left (viewport) area.
-        SDL_SetRenderDrawColor(renderer_, 0x16, 0x1d, 0x2f, 0xff);
-        SDL_RenderClear(renderer_);
-        SDL_RenderPresent(renderer_);
+#if defined(KEPLER_HAS_VULKAN)
+    if (vulkan_active_ && rhi_) {
+        if (!rhi_->begin_frame()) {
+            // Out-of-date swap chain: try to recover at the new pixel size.
+            int w = 0, h = 0;
+#  if !defined(KEPLER_EDITOR_HEADLESS_ONLY)
+            if (window_) SDL_GetWindowSizeInPixels(window_, &w, &h);
+#  endif
+            if (w > 0 && h > 0) rhi_->resize(w, h);
+        } else {
+            rhi_->end_frame();
+            rhi_->present();
+        }
     }
 #endif
 
@@ -190,8 +240,6 @@ bool EditorApp::tick() {
 }
 
 void EditorApp::run() {
-    // SDL drives the loop; tick() pumps CefDoMessageLoopWork each frame so
-    // CEF stays responsive without owning the run loop.
     while (tick()) {}
 }
 
@@ -212,18 +260,21 @@ void EditorApp::shutdown() {
     }
     mcp_host_.shutdown();
 
-    if (rhi_) { rhi_->shutdown(); rhi_.reset(); }
+    if (rhi_) {
+        rhi_->wait_idle();
+        rhi_->shutdown();
+        rhi_.reset();
+    }
     world_.reset();
     engine_.shutdown();
 
 #if !defined(KEPLER_EDITOR_HEADLESS_ONLY)
-    if (renderer_) {
-        SDL_DestroyRenderer(renderer_);
-        renderer_ = nullptr;
-    }
     if (window_) {
         SDL_DestroyWindow(window_);
         window_ = nullptr;
+#  if defined(KEPLER_HAS_VULKAN)
+        SDL_Vulkan_UnloadLibrary();
+#  endif
         SDL_Quit();
     }
 #endif

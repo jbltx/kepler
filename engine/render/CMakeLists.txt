@@ -15,4 +15,9 @@ target_include_directories(kepler_render PUBLIC
 target_link_libraries(kepler_render PUBLIC kepler::core)
 target_compile_features(kepler_render PUBLIC cxx_std_20)
 
+if(KEPLER_HAS_VULKAN)
+    target_link_libraries(kepler_render PUBLIC volk)
+    target_compile_definitions(kepler_render PUBLIC KEPLER_HAS_VULKAN=1)
+endif()
+
 add_library(kepler::render ALIAS kepler_render)

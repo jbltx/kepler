@@ -18,6 +18,7 @@ option(KEPLER_BUILD_DAEMON "Build the engine daemon" ON)
 option(KEPLER_BUILD_EDITOR "Build the native editor shell (SDL3 + CEF)" ON)
 option(KEPLER_BUILD_PLAYER "Build the standalone runtime player" ON)
 option(KEPLER_ENABLE_CEF "Enable CEF integration in the editor shell (requires CEF binaries)" OFF)
+option(KEPLER_ENABLE_VULKAN "Enable real Vulkan RHI (downloads MoltenVK on macOS)" ON)
 
 # Dependencies via FetchContent
 include(FetchContent)
@@ -69,6 +70,50 @@ if(KEPLER_BUILD_EDITOR OR KEPLER_BUILD_PLAYER)
     set(SDL_SHARED ON CACHE BOOL "" FORCE)
     set(SDL_STATIC OFF CACHE BOOL "" FORCE)
     FetchContent_MakeAvailable(SDL3)
+endif()
+
+# Vulkan stack (project-local; nothing system-wide).
+#   - MoltenVK: prebuilt binary tarball on macOS, ships Vulkan headers + libMoltenVK.dylib.
+#   - volk:     tiny meta-loader, FetchContent from source.
+# Linux/Windows targets need a separate Vulkan-Headers fetch — TODO when we wire those.
+set(KEPLER_HAS_VULKAN FALSE)
+if(KEPLER_ENABLE_VULKAN)
+    if(APPLE)
+        FetchContent_Declare(
+            moltenvk
+            URL      https://github.com/KhronosGroup/MoltenVK/releases/download/v1.4.1/MoltenVK-macos.tar
+            URL_HASH SHA256=5ea0c259df7ded9a275444820f09cced54d6e5a7c7a31d262de62a5cdb7e15cf
+        )
+        FetchContent_MakeAvailable(moltenvk)
+        # FetchContent strips the outer "MoltenVK/" wrapper from the tarball;
+        # actual layout under the source dir is just MoltenVK/{include,dynamic,...}.
+        set(KEPLER_VULKAN_INCLUDE_DIR
+            "${moltenvk_SOURCE_DIR}/MoltenVK/include"
+            CACHE PATH "Vulkan headers (bundled with MoltenVK)" FORCE)
+        set(KEPLER_MOLTENVK_DYLIB
+            "${moltenvk_SOURCE_DIR}/MoltenVK/dynamic/dylib/macOS/libMoltenVK.dylib"
+            CACHE FILEPATH "MoltenVK runtime dylib" FORCE)
+        message(STATUS "MoltenVK: ${KEPLER_MOLTENVK_DYLIB}")
+
+        FetchContent_Declare(
+            volk
+            GIT_REPOSITORY https://github.com/zeux/volk.git
+            GIT_TAG vulkan-sdk-1.3.296.0
+            GIT_SHALLOW TRUE
+        )
+        # Point volk's "Vulkan transitive dependency" path at MoltenVK's
+        # bundled headers so it doesn't try to find a system Vulkan SDK.
+        # VULKAN_HEADERS_INSTALL_DIR/include is what volk appends.
+        set(VULKAN_HEADERS_INSTALL_DIR
+            "${moltenvk_SOURCE_DIR}/MoltenVK"
+            CACHE PATH "" FORCE)
+        set(VOLK_PULL_IN_VULKAN ON  CACHE BOOL "" FORCE)
+        set(VOLK_INSTALL        OFF CACHE BOOL "" FORCE)
+        FetchContent_MakeAvailable(volk)
+        set(KEPLER_HAS_VULKAN TRUE)
+    else()
+        message(WARNING "KEPLER_ENABLE_VULKAN=ON only wired for macOS in this branch.")
+    endif()
 endif()
 
 # Engine modules

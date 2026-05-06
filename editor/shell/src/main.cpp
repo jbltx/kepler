@@ -53,6 +53,25 @@ std::string find_web_root() {
     return {};
 }
 
+/// Find libMoltenVK.dylib next to the binary. The CMake POST_BUILD step copies
+/// it into the .app bundle's Frameworks/ directory.
+std::string find_moltenvk() {
+    namespace fs = std::filesystem;
+    fs::path exe_dir = executable_dir();
+    if (exe_dir.empty()) return {};
+    const std::array<fs::path, 3> candidates = {
+        exe_dir / ".." / "Frameworks" / "libMoltenVK.dylib",  // macOS .app bundle
+        exe_dir / "libMoltenVK.dylib",                          // next to player exe
+        exe_dir / ".." / "lib" / "libMoltenVK.dylib",           // alt
+    };
+    for (const auto& c : candidates) {
+        std::error_code ec;
+        auto canon = fs::canonical(c, ec);
+        if (!ec && fs::exists(canon)) return canon.string();
+    }
+    return {};
+}
+
 } // namespace
 
 static void print_usage(const char* program) {
@@ -128,6 +147,17 @@ int main(int argc, char* argv[]) {
         } else {
             kepler::Log::write(kepler::LogLevel::Warn, "main",
                                "no web root found; falling back to JS-bridge self-test");
+        }
+    }
+
+    if (config.moltenvk_path.empty()) {
+        config.moltenvk_path = find_moltenvk();
+        if (!config.moltenvk_path.empty()) {
+            kepler::Log::write(kepler::LogLevel::Info, "main",
+                               "MoltenVK: " + config.moltenvk_path);
+        } else {
+            kepler::Log::write(kepler::LogLevel::Warn, "main",
+                               "MoltenVK not found beside the binary");
         }
     }
 

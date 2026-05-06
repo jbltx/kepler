@@ -3,6 +3,7 @@
 #include "kepler/core/engine.hpp"
 #include "kepler/ecs/world.hpp"
 #include "kepler/render/rhi.hpp"
+#include "kepler/render/vulkan_rhi.hpp"
 
 #include <chrono>
 #include <memory>
@@ -19,6 +20,7 @@ struct PlayerAppConfig {
     int window_height = 900;
     bool headless = false;       ///< No SDL window; used by tests.
     std::string scene_path;      ///< Optional cooked-scene path (Phase 5+).
+    std::string moltenvk_path;   ///< Path to libMoltenVK.dylib on macOS; auto-detected if empty.
 };
 
 /// Standalone runtime: SDL3 window + engine + ECS world. No editor, no CEF,
@@ -49,7 +51,8 @@ private:
     SDL_Window* window_ = nullptr;
     Engine engine_;
     std::unique_ptr<ecs::World> world_;
-    std::unique_ptr<render::RHI> rhi_;
+    std::unique_ptr<render::VulkanRHI> rhi_;
+    bool vulkan_active_ = false;
 
     std::chrono::steady_clock::time_point last_tick_;
 };

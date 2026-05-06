@@ -2,65 +2,86 @@
 #include "kepler/render/rhi.hpp"
 #include "kepler/core/log.hpp"
 
+#include <functional>
+#include <memory>
+#include <string>
+#include <vector>
+
+#if defined(KEPLER_HAS_VULKAN)
+#  include <volk.h>
+#endif
+
 namespace kepler::render {
 
-/// Vulkan RHI stub — provides the interface structure for a future
-/// Vulkan implementation. All methods are no-ops that log their calls.
-/// Actual Vulkan API calls will be implemented when the Vulkan SDK is available.
+/// Parameters required to initialize a real Vulkan RHI. The host (editor or
+/// player) supplies the per-platform glue:
+///   - get_loader:       returns a PFN_vkGetInstanceProcAddr (typically from
+///                       SDL_Vulkan_GetVkGetInstanceProcAddr after
+///                       SDL_Vulkan_LoadLibrary). Used by volkInitializeCustom.
+///   - required_extensions: instance extensions returned by SDL3
+///                       (SDL_Vulkan_GetInstanceExtensions).
+///   - create_surface:   given the instance, returns a VkSurfaceKHR (typically
+///                       from SDL_Vulkan_CreateSurface).
+struct VulkanInitParams {
+    int width = 0;
+    int height = 0;
+    bool validation_layers = false;
+    std::vector<const char*> required_extensions;
+    std::function<void*()> get_loader;
+#if defined(KEPLER_HAS_VULKAN)
+    std::function<VkSurfaceKHR(VkInstance)> create_surface;
+#endif
+};
+
+/// Vulkan render-hardware interface. When KEPLER_HAS_VULKAN is undefined the
+/// implementation collapses to the legacy stub so engine/render still builds
+/// in environments without MoltenVK/volk available.
 class VulkanRHI final : public RHI {
 public:
+    VulkanRHI();
+    ~VulkanRHI();
+
+    VulkanRHI(const VulkanRHI&) = delete;
+    VulkanRHI& operator=(const VulkanRHI&) = delete;
+
+    // RHI interface (legacy stub-compatible):
     bool initialize(const RHIConfig& config) override;
     void shutdown() override;
-
     [[nodiscard]] BackendType backend_type() const override { return BackendType::Vulkan; }
     [[nodiscard]] std::string backend_name() const override { return "Vulkan"; }
 
-    // Vulkan-specific stubs
+    /// Real Vulkan init (host supplies surface + loader).
+    bool initialize_vulkan(const VulkanInitParams& params);
 
-    /// Create a Vulkan instance (stub).
-    bool create_instance();
-
-    /// Create a window surface (stub).
-    bool create_surface(void* native_window_handle);
-
-    /// Select a physical device and create a logical device (stub).
-    bool create_logical_device();
-
-    /// Create a swap chain (stub).
-    bool create_swap_chain(u32 width, u32 height);
-
-    /// Create a render pass (stub).
-    bool create_render_pass();
-
-    /// Create a graphics pipeline (stub).
-    bool create_graphics_pipeline(const std::string& name);
-
-    /// Create framebuffers (stub).
-    bool create_framebuffers();
-
-    /// Create a command pool (stub).
-    bool create_command_pool();
-
-    /// Begin a new frame (stub).
+    /// Per-frame loop. begin_frame acquires the next swap-chain image and
+    /// records a clear render pass. end_frame submits. present queues for
+    /// presentation. Returns false on swap-chain out-of-date so the host can
+    /// recreate.
     bool begin_frame();
-
-    /// End the current frame (stub).
     void end_frame();
+    bool present();
 
-    /// Present the current frame (stub).
-    void present();
+    /// Resize handling: rebuild swap chain + framebuffers at the new size.
+    bool resize(int width, int height);
 
-    /// Wait for the device to be idle (stub).
     void wait_idle();
 
-    /// Get the physical device name (stub).
-    std::string device_name() const;
-
-    bool is_initialized() const { return initialized_; }
+    [[nodiscard]] bool is_initialized() const { return initialized_; }
+    [[nodiscard]] std::string device_name() const;
 
 private:
     bool initialized_ = false;
     RHIConfig config_;
+
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+
+#if defined(KEPLER_HAS_VULKAN)
+    bool create_swapchain();
+    void destroy_swapchain();
+    bool create_render_pass_and_framebuffers();
+    void destroy_render_pass_and_framebuffers();
+#endif
 };
 
 } // namespace kepler::render
