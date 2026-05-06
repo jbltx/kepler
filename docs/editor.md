@@ -1,307 +1,143 @@
 # Kepler Editor
 
-Documentation for the Kepler Editor — an Electron-based, AI-first collaborative 3D game editor.
+Native C++ shell that hosts a React/Vite UI inside CEF and runs the engine in-process.
 
 ---
 
-## Overview
-
-The Kepler Editor is the primary interface for creating games with the Kepler engine. It connects to the C++ engine daemon via WebSocket, providing a React-based UI for scene editing, asset management, and AI-assisted development.
+## Architecture
 
 ```
-┌─────────────────────────────────────────────────────┐
-│                 Electron Shell                       │
-│                                                     │
-│  ┌──────────┐  ┌──────────────┐  ┌───────────────┐ │
-│  │  Asset    │  │              │  │  Property     │ │
-│  │  Browser  │  │  3D Viewport │  │  Editor       │ │
-│  │           │  │              │  │               │ │
-│  │           │  │              │  ├───────────────┤ │
-│  │           │  │              │  │  AI Chat      │ │
-│  │           │  │              │  │  Panel        │ │
-│  └──────────┘  └──────────────┘  └───────────────┘ │
-│                                                     │
-│  ┌───────────────────────────────────────────────┐  │
-│  │        WebSocket Bridge (JSON-RPC 2.0)        │  │
-│  └─────────────────────┬─────────────────────────┘  │
-│                        │                            │
-│  ┌─────────────────────┴─────────────────────────┐  │
-│  │        CRDT Provider (Yjs Collaboration)      │  │
-│  └───────────────────────────────────────────────┘  │
-└─────────────────────────────────────────────────────┘
+┌──────────────────────────────────────────────────────────────┐
+│  kepler-editor  (C++ exe — editor/shell/)                    │
+│                                                              │
+│  ┌────────────────────────────────────────────────────────┐  │
+│  │ SDL3 window, Vulkan viewport region                    │  │
+│  │   (engine renders the scene directly into this region) │  │
+│  └────────────────────────────────────────────────────────┘  │
+│                                                              │
+│  ┌────────────────────────────────────────────────────────┐  │
+│  │ CEF subwindows hosting editor/web/                     │  │
+│  │   - Asset browser, property editor, chat panel         │  │
+│  │   - kepler://app/index.html → editor/web/dist/         │  │
+│  │   - window.kepler.call(method, params) → MCPHost       │  │
+│  └────────────────────────────────────────────────────────┘  │
+│                                                              │
+│  In-process: Engine, ECS World, AssetManager, MCPServer      │
+│              (no daemon, no WebSocket — direct calls)        │
+└──────────────────────────────────────────────────────────────┘
 ```
 
 ---
 
-## Technology Stack
-
-| Layer | Technology | Purpose |
-|-------|-----------|---------|
-| Shell | Electron 30 | Desktop application container |
-| UI | React 18 | Component-based user interface |
-| Language | TypeScript 5.4 | Type-safe development |
-| Collaboration | Yjs + y-websocket | CRDT-based real-time sync |
-| Communication | WebSocket | JSON-RPC 2.0 bridge to engine |
-
----
-
-## Project Structure
+## Repository layout
 
 ```
 editor/
-├── package.json            # Dependencies and scripts
-├── tsconfig.json           # TypeScript configuration
-├── README.md               # Editor-specific readme
-└── src/
-    ├── main/
-    │   └── main.ts         # Electron main process
-    ├── renderer/
-    │   ├── App.tsx          # Root React component
-    │   ├── index.tsx        # React DOM entry point
-    │   ├── bridge/
-    │   │   └── WebSocketBridge.ts   # JSON-RPC client
-    │   ├── collab/
-    │   │   └── CRDTProvider.ts      # Yjs collaboration
-    │   ├── components/
-    │   │   ├── AssetBrowser.tsx      # Asset management UI
-    │   │   ├── ChatPanel.tsx         # AI assistant chat
-    │   │   ├── PropertyEditor.tsx    # Entity property editor
-    │   │   └── Viewport3D.tsx       # 3D viewport placeholder
-    │   └── models/
-    │       ├── AssetRef.ts          # Asset reference model
-    │       └── ChatSession.ts       # Chat conversation model
-    └── shared/
-        └── types.ts         # Shared type definitions
+├── shell/                       # C++ shell — kepler-editor exe
+│   ├── CMakeLists.txt
+│   ├── cmake/find_cef.cmake     # Locates a Spotify CEF binary distribution
+│   ├── include/kepler/editor/   # EditorApp, MCPHost, CEF wrappers
+│   ├── src/
+│   │   ├── main.cpp             # Entry; routes CEF helper subprocesses
+│   │   ├── editor_app.cpp       # SDL + engine lifecycle
+│   │   ├── mcp_host.cpp         # Thread-safe MCPServer wrapper
+│   │   └── cef/                 # CEF integration (KEPLER_HAS_CEF gated)
+│   │       ├── cef_lifecycle.cpp
+│   │       ├── cef_app_impl.cpp
+│   │       ├── cef_client_impl.cpp
+│   │       ├── kepler_scheme.cpp        # kepler://app/ scheme handler
+│   │       ├── js_bridge.cpp            # browser-side query handler
+│   │       └── render_process_handler.cpp
+│   └── resources/hello.html
+│
+└── web/                         # React app served by CEF
+    ├── package.json
+    ├── vite.config.ts           # base: './' → resolves under kepler:// or dev URL
+    ├── tsconfig.json
+    ├── index.html
+    └── src/
+        ├── renderer/            # All UI code (App, pages, components, themes)
+        ├── shared/              # Cross-cutting types (JsonRpcRequest, etc.)
+        └── ...
 ```
 
 ---
 
-## Components
+## JS↔C++ bridge
 
-### App (`App.tsx`)
+The editor shell injects `window.kepler.call` into every renderer-process V8 context. Calls round-trip through CEF's message router to `MCPHost::process`, which dispatches to the registered MCP tool handler and returns the JSON-RPC response.
 
-The root component manages:
-- WebSocket bridge lifecycle
-- Connection status display
-- Layout: sidebar (assets) | center (viewport) | right panel (properties + chat)
-
-### AssetBrowser (`AssetBrowser.tsx`)
-
-Browse project assets with type-based filtering. Communicates with the engine via `asset.list` RPC calls.
-
-**Features:**
-- List view of all registered assets
-- Type labels (Mesh, Texture, Material, etc.)
-- Selection state
-- Refresh button
-
-### Viewport3D (`Viewport3D.tsx`)
-
-Placeholder for the 3D scene view. Will be implemented with WebGPU or Three.js.
-
-**Planned features:**
-- WebGPU canvas rendering
-- Orbit/fly camera controls
-- Entity selection via raycasting
-- Transform gizmos (translate, rotate, scale)
-- Grid overlay
-
-### ChatPanel (`ChatPanel.tsx`)
-
-AI assistant interface for natural-language interaction with the engine.
-
-**Features:**
-- Message history display
-- Text input with Enter-to-send
-- User/Assistant message styling
-- Engine tool calls via MCP server
-
-**Example interactions:**
-```
-User: Spawn a cube at position (0, 5, 0)
-Assistant: [calls scene.spawn] Created entity "Cube" at (0, 5, 0)
-
-User: What's the health of the player?
-Assistant: [calls ugas.query] Player health: 85/100
-```
-
-### PropertyEditor (`PropertyEditor.tsx`)
-
-Inspect and edit properties of the selected entity:
-- Entity ID display
-- Transform fields (X, Y, Z position)
-- Component data (planned)
-
----
-
-## WebSocket Bridge
-
-The `WebSocketBridge` class manages the connection between the editor and the C++ engine daemon:
-
-```typescript
-const bridge = new WebSocketBridge('ws://127.0.0.1:9090');
-bridge.connect();
-
-// Call an engine tool
-const result = await bridge.call('scene.query', { filter: 'all' });
-
-// Connection events
-bridge.onConnectionChange = (connected) => {
-    console.log(connected ? 'Connected' : 'Disconnected');
-};
-
-bridge.disconnect();
-```
-
-**Features:**
-- Auto-reconnect with 3-second backoff
-- Promise-based RPC calls with 30-second timeout
-- Pending request tracking
-- Connection state management
-
-### Protocol
-
-The bridge communicates using [JSON-RPC 2.0](https://www.jsonrpc.org/specification):
-
-**Request:**
-```json
-{
-    "jsonrpc": "2.0",
-    "method": "scene.spawn",
-    "params": {
-        "name": "Cube",
-        "position": [0, 5, 0]
-    },
-    "id": 1
-}
-```
-
-**Response:**
-```json
-{
-    "jsonrpc": "2.0",
-    "result": {
-        "entity_id": "550e8400-e29b-41d4-a716-446655440000",
-        "name": "Cube"
-    },
-    "id": 1
-}
-```
-
----
-
-## Collaboration (CRDT)
-
-The `CRDTProvider` manages real-time multi-user editing using Yjs:
-
-```typescript
-const provider = new CRDTProvider(
-    'project-room-1',
-    'ws://collab.example.com',
-    { id: 'user-1', name: 'Alice', color: '#ff0000' }
-);
-provider.connect();
-provider.applyLocalChange('entity-id', { position: [1, 2, 3] });
-provider.onChange((event) => {
-    console.log(`${event.origin} change to entities: ${event.entityIds}`);
+```js
+// React side (editor/web/...)
+const { entity_id } = await window.kepler.call('scene.spawn', {
+    name: 'Cube',
+    position: [0, 5, 0],
 });
 ```
 
-**Architecture:**
-- Each scene is a shared Yjs document (`Y.Doc`)
-- Entity states are stored in `Y.Map<EntityState>`
-- User awareness (cursors, selections) via the Awareness protocol
-- Conflict-free merging of concurrent edits
+```cpp
+// Shell side (editor/shell/...)
+mcp_host_.process(json_rpc_request) // → mcp::MCPServer::process_message → CommandRouter
+```
+
+`WebSocketBridge.ts` auto-detects `window.kepler`. When present it calls through it; when absent it falls back to `ws://127.0.0.1:9090` so `pnpm dev` against a separately-running `kepler-daemon` keeps working.
 
 ---
 
-## Models
+## CEF integration
 
-### ChatSession
-
-Manages conversation history:
-
-```typescript
-const session = new ChatSession('session-1');
-session.addMessage('user', 'Create a terrain', [
-    { type: 'asset', id: 'terrain-001', label: 'Heightmap' }
-]);
-session.lastMessage();
-session.messageCount();
-session.toJSON();
-```
-
-**Features:**
-- Message roles: `user`, `assistant`, `system`
-- Attachments: entity, asset, node, screenshot references
-- Tool call recording
-
-### AssetRef
-
-Reference to an engine asset:
-
-```typescript
-const ref = new AssetRef({
-    id: 'abc-123',
-    name: 'hero_mesh',
-    type: 'Mesh',
-    sourcePath: 'models/hero.fbx',
-    contentHash: 'a1b2c3d4e5f67890'
-});
-ref.displayName;  // "hero_mesh (Mesh)"
-ref.extension;    // "fbx"
-```
-
----
-
-## Shared Types
-
-The `types.ts` module defines interfaces shared between main and renderer processes:
-
-```typescript
-interface Vec3 { x: number; y: number; z: number; }
-interface Transform { position: Vec3; rotation: Quat; scale: Vec3; }
-interface EntityRef { id: string; name: string; transform: Transform; }
-interface AssetMeta { id: string; name: string; type: AssetType; ... }
-interface JsonRpcRequest { jsonrpc: '2.0'; method: string; params?: object; id: string | number; }
-interface JsonRpcResponse { jsonrpc: '2.0'; result?: unknown; error?: { code: number; message: string }; id: ... }
-interface ToolDescriptor { name: string; description: string; category: string; }
-```
-
----
-
-## Development
-
-### Running in Development
+CEF is **opt-in** at build time:
 
 ```bash
-cd editor
-npm install
-npm run dev    # Starts Electron with hot reload
+# Without CEF — the cef_* sources collapse to no-ops via KEPLER_HAS_CEF guards.
+cmake -B build -DKEPLER_BUILD_EDITOR=ON
+
+# With CEF — point at an unpacked Spotify CEF binary distribution.
+cmake -B build \
+    -DKEPLER_BUILD_EDITOR=ON \
+    -DKEPLER_ENABLE_CEF=ON \
+    -DKEPLER_CEF_DIR=/abs/path/to/cef_binary_131.3.5+...
 ```
 
-### Type Checking
+Get a CEF distribution from <https://cef-builds.spotifycdn.com/index.html>. Pin a known-good version per platform; CEF 131+ targets Chromium 131+ and is the recommended baseline.
 
-```bash
-npm run build  # Runs tsc
-```
-
-### Linting
-
-```bash
-npm run lint   # Runs ESLint
-```
+**macOS packaging** — CEF requires a `.app` bundle with 4 Helper variants in `Frameworks/`. `editor/shell/CMakeLists.txt` notes this as a follow-up; the C++ wrappers and JS bridge are wired and ready.
 
 ---
 
-## Manual E2E Tests
+## Develop the React app
 
-The following tests need to be performed manually as they require a running engine:
+```bash
+cd editor/web
+pnpm install
+pnpm dev          # vite on http://localhost:5173/
+pnpm build        # editor/web/dist/  (auto-staged by CMake POST_BUILD)
+pnpm typecheck    # tsc --noEmit
+```
 
-- [ ] Electron window launches correctly
-- [ ] WebSocket bridge connects to C++ daemon on `ws://127.0.0.1:9090`
-- [ ] Asset browser populates when engine is connected
-- [ ] Chat panel sends messages and receives engine responses
-- [ ] Property editor shows selected entity data
-- [ ] CRDT provider syncs between two editor instances
-- [ ] Reconnection works after engine daemon restart
+When the C++ shell builds, a `POST_BUILD` step runs `pnpm build` and copies `dist/` next to `kepler-editor` so CEF can serve it.
+
+---
+
+## Develop the C++ shell
+
+```bash
+cmake -B build -DCMAKE_BUILD_TYPE=Debug
+cmake --build build --target kepler-editor
+
+./build/editor/shell/kepler-editor                 # full window
+./build/editor/shell/kepler-editor --headless --ticks 5
+```
+
+Headless mode is what the smoke tests use — no SDL window, but engine + ECS + MCP all initialize.
+
+---
+
+## Tests
+
+| Suite | What it covers |
+|-------|----------------|
+| `EditorAppSmoke.*` | Init/shutdown, tick loop, double-init guard, RAII cleanup |
+| `MCPHostTest.*`    | Round-trip through `MCPServer::process_message`, error envelope |
+
+Run with `ctest -R EditorAppSmoke` / `ctest -R MCPHostTest`.

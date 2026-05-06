@@ -2,6 +2,12 @@
 
 Complete API reference for each Kepler engine module.
 
+The same engine modules are linked into three binaries — `kepler-editor`
+(editor/shell/, SDL3 + CEF), `kepler-player` (player/, SDL3 only), and
+`kepler-daemon` (daemon/, headless + WebSocket). See `docs/architecture.md`
+for the cross-binary layout and `docs/editor.md` for the editor shell
+specifics.
+
 ---
 
 ## Table of Contents

@@ -4,10 +4,10 @@ Welcome to the **Kepler Engine** documentation — an AI-first collaborative 3D 
 
 ## Quick Links
 
-- [**Architecture**](architecture.md) — System design, module dependencies, data flow diagrams
-- [**Engine Modules**](modules.md) — Complete API reference for all 8 C++ engine modules
-- [**Building**](building.md) — Build instructions, platform notes, IDE setup, troubleshooting
-- [**Editor**](editor.md) — Electron editor architecture, components, WebSocket protocol, collaboration
+- [**Architecture**](architecture.md) — System design, module dependencies, three executables (editor/player/daemon)
+- [**Engine Modules**](modules.md) — Complete API reference for the C++ engine modules
+- [**Building**](building.md) — Build instructions, CEF/SDL3 dependencies, platform notes
+- [**Editor**](editor.md) — Native C++ shell + CEF + React UI architecture, JS↔C++ bridge
 
 ## Getting Started
 

@@ -6,6 +6,7 @@ on:
       - master
       - develop
       - 'copilot/**'
+      - 'feature/**'
   pull_request:
     branches:
       - master
@@ -16,41 +17,86 @@ env:
   BUILD_TYPE: Release
 
 jobs:
-  # C++ Engine build and unit tests
+  # C++ engine + editor shell + player + daemon. CEF is left disabled for CI;
+  # the cef_* sources still compile because they're guarded by KEPLER_HAS_CEF.
   engine-build:
-    name: Engine Build & Test
+    name: Engine + shell + player + daemon (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Linux deps (SDL3 build prereqs)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev \
+            libxinerama-dev libxxf86vm-dev libxss-dev libxkbcommon-dev \
+            libwayland-dev libdecor-0-dev libpipewire-0.3-dev \
+            libdbus-1-dev libpulse-dev libasound2-dev libudev-dev libgbm-dev
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'pnpm'
+          cache-dependency-path: editor/web/pnpm-lock.yaml
+
+      - name: Configure CMake
+        run: >
+          cmake -B build
+          -DCMAKE_BUILD_TYPE=${{ env.BUILD_TYPE }}
+          -DKEPLER_BUILD_TESTS=ON
+          -DKEPLER_BUILD_DAEMON=ON
+          -DKEPLER_BUILD_EDITOR=ON
+          -DKEPLER_BUILD_PLAYER=ON
+          -DKEPLER_ENABLE_CEF=OFF
+
+      - name: Build
+        run: cmake --build build --config ${{ env.BUILD_TYPE }} -j
+
+      - name: Run unit tests
+        working-directory: build
+        run: ctest -C ${{ env.BUILD_TYPE }} --output-on-failure
+
+  # editor/web TypeScript type-check (separate, fast job — no native deps).
+  editor-web-typecheck:
+    name: Editor Web Type Check
     runs-on: ubuntu-latest
 
     steps:
-    - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-    - name: Configure CMake
-      run: cmake -B build -DCMAKE_BUILD_TYPE=${{ env.BUILD_TYPE }} -DKEPLER_BUILD_TESTS=ON
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
 
-    - name: Build
-      run: cmake --build build --config ${{ env.BUILD_TYPE }} -j $(nproc)
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'pnpm'
+          cache-dependency-path: editor/web/pnpm-lock.yaml
 
-    - name: Run Unit Tests
-      working-directory: build
-      run: ctest -C ${{ env.BUILD_TYPE }} --output-on-failure
+      - name: Install
+        working-directory: editor/web
+        run: pnpm install --frozen-lockfile
 
-  # Editor TypeScript type checking
-  editor-typecheck:
-    name: Editor Type Check
-    runs-on: ubuntu-latest
+      - name: Type check
+        working-directory: editor/web
+        run: pnpm typecheck
 
-    steps:
-    - uses: actions/checkout@v4
-
-    - name: Setup Node.js
-      uses: actions/setup-node@v4
-      with:
-        node-version: '20'
-
-    - name: Install dependencies
-      working-directory: editor
-      run: npm install
-
-    - name: TypeScript type check
-      working-directory: editor
-      run: npx tsc --noEmit
+      - name: Build
+        working-directory: editor/web
+        run: pnpm build
