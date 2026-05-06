@@ -38,3 +38,10 @@ Thumbs.db
 
 # Node
 node_modules/
+
+# Vite output
+editor/web/dist/
+
+# CEF binaries (downloaded out-of-band into KEPLER_CEF_DIR)
+cef_binary_*/
+*.cef.tar.bz2
