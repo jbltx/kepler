@@ -6,6 +6,8 @@ add_executable(kepler_tests
     ecs/test_world.cpp
     ecs/test_mesh_component.cpp
     project/test_project_loader.cpp
+    scene/test_scene_loader.cpp
+    scene/test_scene_instantiate.cpp
     ugas/test_attribute.cpp
     ugas/test_ability.cpp
     ugas/test_gameplay_system.cpp
@@ -60,6 +62,7 @@ target_link_libraries(kepler_tests PRIVATE
     kepler::editor_shell
     kepler::player
     kepler::project
+    kepler::scene
     GTest::gtest_main
 )
 
