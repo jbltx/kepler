@@ -19,6 +19,7 @@ option(KEPLER_BUILD_EDITOR "Build the native editor shell (SDL3 + CEF)" ON)
 option(KEPLER_BUILD_PLAYER "Build the standalone runtime player" ON)
 option(KEPLER_ENABLE_CEF "Enable CEF integration in the editor shell (requires CEF binaries)" OFF)
 option(KEPLER_ENABLE_VULKAN "Enable real Vulkan RHI (downloads MoltenVK on macOS)" ON)
+option(KEPLER_BUILD_COOK "Build the kepler-cook content pipeline tool" ON)
 
 # Dependencies via FetchContent
 include(FetchContent)
@@ -161,6 +162,11 @@ endif()
 # Standalone runtime player
 if(KEPLER_BUILD_PLAYER AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/player/CMakeLists.txt")
     add_subdirectory(player)
+endif()
+
+# Tools (kepler-cook etc.)
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tools/CMakeLists.txt")
+    add_subdirectory(tools)
 endif()
 
 # Tests

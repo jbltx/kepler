@@ -8,6 +8,7 @@ add_executable(kepler_tests
     project/test_project_loader.cpp
     scene/test_scene_loader.cpp
     scene/test_scene_instantiate.cpp
+    cook/test_cook_triangle.cpp
     ugas/test_attribute.cpp
     ugas/test_ability.cpp
     ugas/test_gameplay_system.cpp
@@ -63,6 +64,7 @@ target_link_libraries(kepler_tests PRIVATE
     kepler::player
     kepler::project
     kepler::scene
+    kepler::cook
     GTest::gtest_main
 )
 
