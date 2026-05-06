@@ -60,6 +60,7 @@ jobs:
           -DKEPLER_BUILD_DAEMON=ON
           -DKEPLER_BUILD_EDITOR=ON
           -DKEPLER_BUILD_PLAYER=ON
+          -DKEPLER_BUILD_COOK=ON
           -DKEPLER_ENABLE_CEF=OFF
 
       - name: Build
@@ -68,6 +69,17 @@ jobs:
       - name: Run unit tests
         working-directory: build
         run: ctest -C ${{ env.BUILD_TYPE }} --output-on-failure
+
+      # Sanity check that the project pipeline produced the cooked artifacts
+      # (kepler_add_project auto-cooks the triangle as a build dep, but make
+      # the contract obvious in CI so a regression here fails loudly).
+      - name: Verify projects/triangle was cooked
+        if: runner.os != 'Windows'
+        run: |
+          test -f projects/triangle/.kepler/cooked/shaders/triangle.vert.spv
+          test -f projects/triangle/.kepler/cooked/shaders/triangle.frag.spv
+          test -f projects/triangle/.kepler/cooked/scenes/main.scene.yaml
+          test -f projects/triangle/.kepler/cooked/manifest.yaml
 
   # editor/web TypeScript type-check (separate, fast job — no native deps).
   editor-web-typecheck:

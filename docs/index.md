@@ -8,6 +8,7 @@ Welcome to the **Kepler Engine** documentation — an AI-first collaborative 3D 
 - [**Engine Modules**](modules.md) — Complete API reference for the C++ engine modules
 - [**Building**](building.md) — Build instructions, CEF/SDL3 dependencies, platform notes
 - [**Editor**](editor.md) — Native C++ shell + CEF + React UI architecture, JS↔C++ bridge
+- [**Projects**](projects.md) — `kepler.yaml` schema, scene format, the cook tool, bootstrap a new project
 
 ## Getting Started
 
