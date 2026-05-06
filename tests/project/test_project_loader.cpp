@@ -1,0 +1,72 @@
+#include <gtest/gtest.h>
+#include "kepler/project/loader.hpp"
+
+#include <filesystem>
+#include <fstream>
+
+namespace fs = std::filesystem;
+using kepler::project::load_project;
+
+namespace {
+
+fs::path repo_root() {
+    // Tests run from build/, so two levels up reaches the source repo.
+    return fs::canonical(fs::current_path() / ".." / "..");
+}
+
+fs::path make_temp_project(const std::string& yaml) {
+    auto dir = fs::temp_directory_path() / "kepler-test" /
+               ("project-" + std::to_string(::testing::UnitTest::GetInstance()->random_seed()) +
+                "-" + std::to_string(reinterpret_cast<uintptr_t>(&yaml)));
+    fs::create_directories(dir);
+    std::ofstream out(dir / "kepler.yaml");
+    out << yaml;
+    return dir;
+}
+
+} // namespace
+
+TEST(ProjectLoader, LoadsTriangleProject) {
+    auto p = load_project(repo_root() / "projects" / "triangle");
+    ASSERT_TRUE(p.has_value()) << "expected to load projects/triangle/kepler.yaml";
+    EXPECT_EQ(p->name, "triangle");
+    EXPECT_EQ(p->kepler_version, "0.1.0");
+    EXPECT_EQ(p->startup_scene, fs::path("content/scenes/main.scene.yaml"));
+    ASSERT_EQ(p->pipelines.size(), 1u);
+    EXPECT_EQ(p->pipelines[0].name, "triangle");
+    EXPECT_EQ(p->pipelines[0].vertex.entry, "VSMain");
+    EXPECT_EQ(p->pipelines[0].fragment.entry, "PSMain");
+    EXPECT_EQ(p->pipelines[0].vertex.source, fs::path("content/shaders/triangle.hlsl"));
+}
+
+TEST(ProjectLoader, ResolveTurnsRelativeIntoAbsolute) {
+    auto p = load_project(repo_root() / "projects" / "triangle");
+    ASSERT_TRUE(p.has_value());
+    auto resolved = p->resolve(p->pipelines[0].vertex.source);
+    EXPECT_TRUE(resolved.is_absolute());
+    EXPECT_TRUE(fs::exists(resolved)) << "resolved shader path: " << resolved;
+}
+
+TEST(ProjectLoader, MissingFileReturnsNullopt) {
+    auto p = load_project("/nonexistent/path/to/project");
+    EXPECT_FALSE(p.has_value());
+}
+
+TEST(ProjectLoader, MissingNameRejected) {
+    auto dir = make_temp_project("description: nope\n");
+    EXPECT_FALSE(load_project(dir).has_value());
+    fs::remove_all(dir);
+}
+
+TEST(ProjectLoader, MalformedShaderRefRejected) {
+    auto dir = make_temp_project(R"(
+name: bad
+render:
+  pipelines:
+    bad:
+      vertex_shader: { source: x.hlsl }
+      fragment_shader: { source: x.hlsl, entry: PSMain }
+)");
+    EXPECT_FALSE(load_project(dir).has_value());
+    fs::remove_all(dir);
+}

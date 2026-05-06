@@ -5,6 +5,7 @@ add_executable(kepler_tests
     core/test_engine.cpp
     ecs/test_world.cpp
     ecs/test_mesh_component.cpp
+    project/test_project_loader.cpp
     ugas/test_attribute.cpp
     ugas/test_ability.cpp
     ugas/test_gameplay_system.cpp
@@ -58,6 +59,7 @@ target_link_libraries(kepler_tests PRIVATE
     kepler::daemon
     kepler::editor_shell
     kepler::player
+    kepler::project
     GTest::gtest_main
 )
 

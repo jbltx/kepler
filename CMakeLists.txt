@@ -145,6 +145,7 @@ add_subdirectory(engine/mcp)
 add_subdirectory(engine/net)
 add_subdirectory(engine/physics)
 add_subdirectory(engine/audio)
+add_subdirectory(engine/project)
 
 # Daemon
 if(KEPLER_BUILD_DAEMON)
