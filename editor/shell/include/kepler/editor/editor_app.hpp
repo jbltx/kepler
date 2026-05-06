@@ -3,6 +3,7 @@
 #include "kepler/core/engine.hpp"
 #include "kepler/ecs/world.hpp"
 #include "kepler/render/rhi.hpp"
+#include "kepler/editor/cef_lifecycle.hpp"
 
 #include <chrono>
 #include <memory>
@@ -18,13 +19,16 @@ struct EditorAppConfig {
     int window_width = 1600;
     int window_height = 900;
     bool headless = false;  ///< When true, no SDL window is created (used by tests).
+
+    /// Argv forwarded to CefMainArgs. The shell takes a copy.
+    int argc = 0;
+    char** argv = nullptr;
+
+    /// Directory containing CEF "Resources" assets. Empty means CEF default lookup.
+    std::string cef_resources_dir;
 };
 
-/// Top-level editor application: owns the engine + window lifetime.
-///
-/// In Phase 1 this is just SDL + engine ticking; CEF integration arrives
-/// in Phase 2. Headless mode allows constructing the app inside unit tests
-/// without opening a real window.
+/// Top-level editor application: owns the engine + window + CEF lifetime.
 class EditorApp {
 public:
     EditorApp();
@@ -33,23 +37,15 @@ public:
     EditorApp(const EditorApp&) = delete;
     EditorApp& operator=(const EditorApp&) = delete;
 
-    /// Initialize SDL (unless headless), engine, ECS world, and RHI.
     bool initialize(const EditorAppConfig& config);
-
-    /// Tick the engine once; returns false when the app has been asked to quit.
     bool tick();
-
-    /// Run the main loop until quit is requested.
     void run();
-
-    /// Request a graceful exit from the next tick.
     void request_quit();
-
-    /// Tear down all subsystems.
     void shutdown();
 
     [[nodiscard]] bool is_initialized() const { return initialized_; }
     [[nodiscard]] SDL_Window* window() const { return window_; }
+    [[nodiscard]] CefLifecycle& cef() { return cef_; }
 
 private:
     EditorAppConfig config_;
@@ -60,6 +56,7 @@ private:
     Engine engine_;
     std::unique_ptr<ecs::World> world_;
     std::unique_ptr<render::RHI> rhi_;
+    CefLifecycle cef_;
 
     std::chrono::steady_clock::time_point last_tick_;
 };

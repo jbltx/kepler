@@ -1,4 +1,5 @@
 #include "kepler/editor/editor_app.hpp"
+#include "kepler/editor/cef_lifecycle.hpp"
 #include "kepler/core/log.hpp"
 
 #include <cstring>
@@ -9,16 +10,29 @@ static void print_usage(const char* program) {
     std::cout << "Usage: " << program << " [options]\n"
               << "\n"
               << "Options:\n"
-              << "  --project <name>   Project name shown in the title bar\n"
-              << "  --width  <px>      Window width  (default: 1600)\n"
-              << "  --height <px>      Window height (default: 900)\n"
-              << "  --headless         Run without opening an SDL window\n"
-              << "  --ticks <n>        Run N ticks then exit (debugging)\n"
-              << "  --help             Show this help message\n";
+              << "  --project <name>    Project name shown in the title bar\n"
+              << "  --width  <px>       Window width  (default: 1600)\n"
+              << "  --height <px>       Window height (default: 900)\n"
+              << "  --headless          Run without opening an SDL window\n"
+              << "  --ticks <n>         Run N ticks then exit (debugging)\n"
+              << "  --cef-resources <p> Directory containing CEF Resources assets\n"
+              << "  --help              Show this help message\n";
 }
 
 int main(int argc, char* argv[]) {
+    // CEF spawns helper subprocesses (renderer/GPU/utility) by re-invoking us
+    // with --type=<role>. Detect this and route to CefExecuteProcess before
+    // doing any other initialization.
+    {
+        int helper_exit_code = 0;
+        if (kepler::editor::CefLifecycle::is_helper_subprocess(argc, argv, helper_exit_code)) {
+            return helper_exit_code;
+        }
+    }
+
     kepler::editor::EditorAppConfig config;
+    config.argc = argc;
+    config.argv = argv;
     int finite_ticks = -1;
 
     for (int i = 1; i < argc; ++i) {
@@ -36,6 +50,8 @@ int main(int argc, char* argv[]) {
             config.headless = true;
         } else if (arg == "--ticks" && i + 1 < argc) {
             finite_ticks = std::stoi(argv[++i]);
+        } else if (arg == "--cef-resources" && i + 1 < argc) {
+            config.cef_resources_dir = argv[++i];
         } else {
             std::cerr << "Unknown option: " << arg << "\n";
             print_usage(argv[0]);
