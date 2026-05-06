@@ -66,6 +66,10 @@ bool EditorApp::initialize(const EditorAppConfig& config) {
     rhi_config.height = static_cast<u32>(config_.window_height);
     rhi_->initialize(rhi_config);
 
+    if (!mcp_host_.initialize()) {
+        Log::write(LogLevel::Warn, "EditorApp", "MCPHost initialize failed");
+    }
+
     if (!config_.headless && CefLifecycle::has_cef()) {
         if (!cef_.initialize(config_.argc, config_.argv, config_.cef_resources_dir)) {
             Log::write(LogLevel::Warn, "EditorApp",
@@ -129,6 +133,7 @@ void EditorApp::shutdown() {
     if (cef_.is_initialized()) {
         cef_.shutdown();
     }
+    mcp_host_.shutdown();
 
     if (rhi_) { rhi_->shutdown(); rhi_.reset(); }
     world_.reset();

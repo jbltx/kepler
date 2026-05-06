@@ -1,5 +1,24 @@
-// WebSocket bridge to C++ MCP engine daemon
+// Bridge between the React UI and the engine.
+//
+// Two transports, auto-selected at runtime:
+//   1. window.kepler.call(method, params)  — provided by the C++ editor shell
+//                                              when the React app is hosted
+//                                              inside CEF (production / Phase 4+)
+//   2. WebSocket ws://127.0.0.1:9090       — fallback used by `pnpm dev` against
+//                                              a separately-running kepler-daemon
+//
+// The class name "WebSocketBridge" is kept for stability with existing import
+// sites; the in-process CEF transport is the preferred path.
+
 import type { JsonRpcRequest, JsonRpcResponse } from '../../shared/types';
+
+declare global {
+    interface Window {
+        kepler?: {
+            call: (method: string, params?: Record<string, unknown>) => Promise<unknown>;
+        };
+    }
+}
 
 export class WebSocketBridge {
     private ws: WebSocket | null = null;
@@ -11,6 +30,7 @@ export class WebSocketBridge {
     }>();
     private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
     private hasConnectedOnce = false;
+    private inProcessReady = false;
 
     public onConnectionChange?: (connected: boolean) => void;
     public onNotification?: (method: string, params: unknown) => void;
@@ -20,7 +40,25 @@ export class WebSocketBridge {
         this.url = url;
     }
 
+    /**
+     * In-process transport when the C++ shell exposes window.kepler.
+     * The shell injects this in OnContextCreated / OnWebKitInitialized.
+     */
+    private get hasInProcessTransport(): boolean {
+        return typeof window !== 'undefined' && !!window.kepler?.call;
+    }
+
     connect(): void {
+        if (this.hasInProcessTransport) {
+            // The bridge is the editor shell — no socket needed.
+            this.inProcessReady = true;
+            this.hasConnectedOnce = true;
+            // Defer to the next tick so listeners attached after construction
+            // (e.g. onConnectionChange in EditorWorkspace useEffect) still fire.
+            queueMicrotask(() => this.onConnectionChange?.(true));
+            return;
+        }
+
         try {
             this.ws = new WebSocket(this.url);
 
@@ -59,8 +97,6 @@ export class WebSocketBridge {
                             }
                         }
                     }
-
-                    // Notifications: messages without an id
                     if (response.id === undefined && (response as any).method) {
                         this.onNotification?.((response as any).method, (response as any).params);
                     }
@@ -80,9 +116,15 @@ export class WebSocketBridge {
         }
         this.ws?.close();
         this.ws = null;
+        this.inProcessReady = false;
     }
 
     async call(method: string, params?: Record<string, unknown>): Promise<unknown> {
+        // In-process: defer straight to the shell's MCPHost.
+        if (this.hasInProcessTransport) {
+            return window.kepler!.call(method, params);
+        }
+
         if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
             throw new Error('WebSocket not connected');
         }
@@ -99,7 +141,6 @@ export class WebSocketBridge {
             this.pending.set(id, { resolve, reject });
             this.ws!.send(JSON.stringify(request));
 
-            // Timeout after 30 seconds
             setTimeout(() => {
                 if (this.pending.has(id)) {
                     this.pending.delete(id);
@@ -110,6 +151,7 @@ export class WebSocketBridge {
     }
 
     get isConnected(): boolean {
+        if (this.hasInProcessTransport) return this.inProcessReady;
         return this.ws?.readyState === WebSocket.OPEN;
     }
 

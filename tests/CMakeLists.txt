@@ -39,6 +39,7 @@ add_executable(kepler_tests
     daemon/test_session_manager.cpp
     daemon/test_message_dispatcher.cpp
     editor_shell/test_editor_app_smoke.cpp
+    editor_shell/test_mcp_host.cpp
 )
 
 target_link_libraries(kepler_tests PRIVATE

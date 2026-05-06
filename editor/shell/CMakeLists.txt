@@ -12,10 +12,13 @@ include(find_cef)
 
 set(KEPLER_EDITOR_SHELL_SOURCES
     src/editor_app.cpp
+    src/mcp_host.cpp
     src/cef/cef_lifecycle.cpp
     src/cef/cef_app_impl.cpp
     src/cef/cef_client_impl.cpp
     src/cef/kepler_scheme.cpp
+    src/cef/js_bridge.cpp
+    src/cef/render_process_handler.cpp
 )
 
 add_library(kepler_editor_shell ${KEPLER_EDITOR_SHELL_SOURCES})

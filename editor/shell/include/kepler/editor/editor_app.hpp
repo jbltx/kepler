@@ -4,6 +4,7 @@
 #include "kepler/ecs/world.hpp"
 #include "kepler/render/rhi.hpp"
 #include "kepler/editor/cef_lifecycle.hpp"
+#include "kepler/editor/mcp_host.hpp"
 
 #include <chrono>
 #include <memory>
@@ -46,6 +47,7 @@ public:
     [[nodiscard]] bool is_initialized() const { return initialized_; }
     [[nodiscard]] SDL_Window* window() const { return window_; }
     [[nodiscard]] CefLifecycle& cef() { return cef_; }
+    [[nodiscard]] MCPHost& mcp_host() { return mcp_host_; }
 
 private:
     EditorAppConfig config_;
@@ -56,6 +58,7 @@ private:
     Engine engine_;
     std::unique_ptr<ecs::World> world_;
     std::unique_ptr<render::RHI> rhi_;
+    MCPHost mcp_host_;
     CefLifecycle cef_;
 
     std::chrono::steady_clock::time_point last_tick_;
