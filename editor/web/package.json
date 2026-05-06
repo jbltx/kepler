@@ -1,0 +1,31 @@
+{
+  "name": "kepler-web",
+  "version": "0.1.0",
+  "description": "Kepler editor — React UI hosted by the kepler-editor C++ shell via CEF",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint src/"
+  },
+  "dependencies": {
+    "react": "^18.3.0",
+    "react-dom": "^18.3.0",
+    "y-websocket": "^2.0.0",
+    "yjs": "^13.6.0"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": ["esbuild"]
+  },
+  "devDependencies": {
+    "@types/react": "^18.3.0",
+    "@types/react-dom": "^18.3.0",
+    "@vitejs/plugin-react": "^6.0.1",
+    "eslint": "^9.0.0",
+    "typescript": "^5.4.0",
+    "vite": "^8.0.1"
+  }
+}

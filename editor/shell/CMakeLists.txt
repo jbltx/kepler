@@ -15,6 +15,7 @@ set(KEPLER_EDITOR_SHELL_SOURCES
     src/cef/cef_lifecycle.cpp
     src/cef/cef_app_impl.cpp
     src/cef/cef_client_impl.cpp
+    src/cef/kepler_scheme.cpp
 )
 
 add_library(kepler_editor_shell ${KEPLER_EDITOR_SHELL_SOURCES})
@@ -70,4 +71,22 @@ if(KEPLER_HAS_CEF)
                 "${CEF_ROOT}/Release" "$<TARGET_FILE_DIR:kepler-editor>"
         )
     endif()
+endif()
+
+# Stage the React app build output next to the editor binary so CEF can serve
+# it via kepler://app/. Driven through pnpm; only runs when pnpm is on PATH.
+find_program(KEPLER_PNPM pnpm)
+if(KEPLER_PNPM)
+    set(_kepler_web_dir "${CMAKE_SOURCE_DIR}/editor/web")
+    set(_kepler_web_dist "${_kepler_web_dir}/dist")
+    add_custom_command(TARGET kepler-editor POST_BUILD
+        COMMAND ${KEPLER_PNPM} --dir "${_kepler_web_dir}" install --frozen-lockfile=false
+        COMMAND ${KEPLER_PNPM} --dir "${_kepler_web_dir}" run build
+        COMMAND ${CMAKE_COMMAND} -E copy_directory
+            "${_kepler_web_dist}" "$<TARGET_FILE_DIR:kepler-editor>/web"
+        COMMENT "Building editor/web and staging into $<TARGET_FILE_DIR:kepler-editor>/web"
+        VERBATIM
+    )
+else()
+    message(STATUS "pnpm not found; skipping editor/web build step. Install pnpm to enable.")
 endif()
