@@ -4,6 +4,8 @@
 #include <algorithm>
 #include <array>
 #include <cstring>
+#include <fstream>
+#include <vector>
 
 namespace kepler::render {
 
@@ -57,14 +59,31 @@ struct VulkanRHI::Impl {
     std::array<VkSemaphore,    kFramesInFlight> render_finished{};
     std::array<VkFence,        kFramesInFlight> in_flight{};
 
+    // Triangle pipeline (hello-triangle).
+    VkPipelineLayout pipeline_layout = VK_NULL_HANDLE;
+    VkPipeline       triangle_pipeline = VK_NULL_HANDLE;
+
     u32 current_frame = 0;
     u32 current_image = 0;
     bool frame_in_progress = false;
 
     std::string device_name_str;
+    std::string shaders_dir;
     int target_width = 0;
     int target_height = 0;
 };
+
+namespace {
+std::vector<char> read_binary_file(const std::string& path) {
+    std::ifstream f(path, std::ios::binary | std::ios::ate);
+    if (!f) return {};
+    auto size = static_cast<std::streamsize>(f.tellg());
+    std::vector<char> buf(size);
+    f.seekg(0);
+    f.read(buf.data(), size);
+    return buf;
+}
+} // namespace
 
 VulkanRHI::VulkanRHI() = default;
 VulkanRHI::~VulkanRHI() {
@@ -88,6 +107,7 @@ bool VulkanRHI::initialize_vulkan(const VulkanInitParams& params) {
     impl_ = std::make_unique<Impl>();
     impl_->target_width = params.width;
     impl_->target_height = params.height;
+    impl_->shaders_dir = params.shaders_dir;
     config_.width = static_cast<u32>(params.width);
     config_.height = static_cast<u32>(params.height);
     config_.validation_layers = params.validation_layers;
@@ -225,6 +245,12 @@ bool VulkanRHI::initialize_vulkan(const VulkanInitParams& params) {
 
     if (!create_swapchain()) return false;
     if (!create_render_pass_and_framebuffers()) return false;
+    if (!impl_->shaders_dir.empty()) {
+        if (!create_triangle_pipeline(impl_->shaders_dir)) {
+            Log::write(LogLevel::Warn, "VulkanRHI",
+                       "triangle pipeline creation failed; will only present clear color");
+        }
+    }
 
     VkCommandPoolCreateInfo pool_ci{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
     pool_ci.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
@@ -392,6 +418,125 @@ void VulkanRHI::destroy_render_pass_and_framebuffers() {
     }
 }
 
+bool VulkanRHI::create_triangle_pipeline(const std::string& shaders_dir) {
+    auto& I = *impl_;
+
+    auto vert_code = read_binary_file(shaders_dir + "/triangle.vert.spv");
+    auto frag_code = read_binary_file(shaders_dir + "/triangle.frag.spv");
+    if (vert_code.empty() || frag_code.empty()) {
+        Log::write(LogLevel::Warn, "VulkanRHI",
+                   "triangle SPIR-V missing in " + shaders_dir);
+        return false;
+    }
+
+    auto make_module = [&](const std::vector<char>& code, VkShaderModule& out) -> bool {
+        VkShaderModuleCreateInfo ci{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+        ci.codeSize = code.size();
+        ci.pCode = reinterpret_cast<const uint32_t*>(code.data());
+        VK_CHECK(vkCreateShaderModule(I.device, &ci, nullptr, &out));
+        return true;
+    };
+
+    VkShaderModule vert_mod = VK_NULL_HANDLE;
+    VkShaderModule frag_mod = VK_NULL_HANDLE;
+    if (!make_module(vert_code, vert_mod)) return false;
+    if (!make_module(frag_code, frag_mod)) {
+        vkDestroyShaderModule(I.device, vert_mod, nullptr);
+        return false;
+    }
+
+    VkPipelineShaderStageCreateInfo stages[2]{};
+    stages[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+    stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
+    stages[0].module = vert_mod;
+    stages[0].pName = "VSMain";  // matches HLSL entry point
+    stages[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+    stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
+    stages[1].module = frag_mod;
+    stages[1].pName = "PSMain";
+
+    VkPipelineVertexInputStateCreateInfo vi{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+    // No vertex buffers: positions/colors live in the shader.
+
+    VkPipelineInputAssemblyStateCreateInfo ia{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
+    ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+
+    VkPipelineViewportStateCreateInfo vp{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
+    vp.viewportCount = 1;
+    vp.scissorCount = 1;  // dynamic — set every frame
+
+    VkPipelineRasterizationStateCreateInfo rs{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
+    rs.polygonMode = VK_POLYGON_MODE_FILL;
+    rs.cullMode = VK_CULL_MODE_NONE;
+    rs.frontFace = VK_FRONT_FACE_CLOCKWISE;
+    rs.lineWidth = 1.0f;
+
+    VkPipelineMultisampleStateCreateInfo ms{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
+    ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+
+    VkPipelineColorBlendAttachmentState ba{};
+    ba.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
+                        VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+    ba.blendEnable = VK_FALSE;
+
+    VkPipelineColorBlendStateCreateInfo cb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
+    cb.attachmentCount = 1;
+    cb.pAttachments = &ba;
+
+    VkDynamicState dynamic_states[] = { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR };
+    VkPipelineDynamicStateCreateInfo ds{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
+    ds.dynamicStateCount = 2;
+    ds.pDynamicStates = dynamic_states;
+
+    VkPipelineLayoutCreateInfo plci{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+    auto pl_res = vkCreatePipelineLayout(I.device, &plci, nullptr, &I.pipeline_layout);
+    if (pl_res != VK_SUCCESS) {
+        vkDestroyShaderModule(I.device, vert_mod, nullptr);
+        vkDestroyShaderModule(I.device, frag_mod, nullptr);
+        Log::write(LogLevel::Error, "VulkanRHI",
+                   "vkCreatePipelineLayout failed: " + std::to_string(pl_res));
+        return false;
+    }
+
+    VkGraphicsPipelineCreateInfo gpci{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
+    gpci.stageCount = 2;
+    gpci.pStages = stages;
+    gpci.pVertexInputState = &vi;
+    gpci.pInputAssemblyState = &ia;
+    gpci.pViewportState = &vp;
+    gpci.pRasterizationState = &rs;
+    gpci.pMultisampleState = &ms;
+    gpci.pColorBlendState = &cb;
+    gpci.pDynamicState = &ds;
+    gpci.layout = I.pipeline_layout;
+    gpci.renderPass = I.render_pass;
+    gpci.subpass = 0;
+    auto gp_res = vkCreateGraphicsPipelines(I.device, VK_NULL_HANDLE, 1, &gpci,
+                                             nullptr, &I.triangle_pipeline);
+    vkDestroyShaderModule(I.device, vert_mod, nullptr);
+    vkDestroyShaderModule(I.device, frag_mod, nullptr);
+    if (gp_res != VK_SUCCESS) {
+        Log::write(LogLevel::Error, "VulkanRHI",
+                   "vkCreateGraphicsPipelines failed: " + std::to_string(gp_res));
+        return false;
+    }
+    Log::write(LogLevel::Info, "VulkanRHI", "triangle pipeline ready");
+    return true;
+}
+
+void VulkanRHI::destroy_triangle_pipeline() {
+    if (!impl_) return;
+    auto& I = *impl_;
+    if (I.triangle_pipeline) {
+        vkDestroyPipeline(I.device, I.triangle_pipeline, nullptr);
+        I.triangle_pipeline = VK_NULL_HANDLE;
+    }
+    if (I.pipeline_layout) {
+        vkDestroyPipelineLayout(I.device, I.pipeline_layout, nullptr);
+        I.pipeline_layout = VK_NULL_HANDLE;
+    }
+}
+
 bool VulkanRHI::resize(int width, int height) {
     if (!impl_) return false;
     auto& I = *impl_;
@@ -441,6 +586,23 @@ bool VulkanRHI::begin_frame() {
     rpbi.clearValueCount = 1;
     rpbi.pClearValues = &clear;
     vkCmdBeginRenderPass(cb, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
+
+    if (I.triangle_pipeline) {
+        VkViewport viewport{};
+        viewport.x = 0.0f;
+        viewport.y = 0.0f;
+        viewport.width  = static_cast<float>(I.swapchain_extent.width);
+        viewport.height = static_cast<float>(I.swapchain_extent.height);
+        viewport.minDepth = 0.0f;
+        viewport.maxDepth = 1.0f;
+        VkRect2D scissor{};
+        scissor.offset = {0, 0};
+        scissor.extent = I.swapchain_extent;
+        vkCmdSetViewport(cb, 0, 1, &viewport);
+        vkCmdSetScissor(cb, 0, 1, &scissor);
+        vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, I.triangle_pipeline);
+        vkCmdDraw(cb, 3, 1, 0, 0);
+    }
 
     I.frame_in_progress = true;
     return true;
@@ -494,6 +656,7 @@ void VulkanRHI::shutdown() {
             if (I.render_finished[i]) vkDestroySemaphore(I.device, I.render_finished[i], nullptr);
             if (I.image_available[i]) vkDestroySemaphore(I.device, I.image_available[i], nullptr);
         }
+        destroy_triangle_pipeline();
         if (I.command_pool) vkDestroyCommandPool(I.device, I.command_pool, nullptr);
         destroy_render_pass_and_framebuffers();
         destroy_swapchain();

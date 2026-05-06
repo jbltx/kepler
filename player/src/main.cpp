@@ -43,6 +43,22 @@ std::string find_moltenvk() {
     return {};
 }
 
+std::string find_shaders_dir() {
+    namespace fs = std::filesystem;
+    fs::path exe_dir = executable_dir();
+    if (exe_dir.empty()) return {};
+    const std::array<fs::path, 2> candidates = {
+        exe_dir / "shaders",
+        exe_dir / ".." / "Resources" / "shaders",
+    };
+    for (const auto& c : candidates) {
+        std::error_code ec;
+        auto canon = fs::canonical(c, ec);
+        if (!ec && fs::exists(canon / "triangle.vert.spv")) return canon.string();
+    }
+    return {};
+}
+
 } // namespace
 
 static void print_usage(const char* program) {
@@ -94,6 +110,13 @@ int main(int argc, char* argv[]) {
         if (!config.moltenvk_path.empty()) {
             kepler::Log::write(kepler::LogLevel::Info, "main",
                                "MoltenVK: " + config.moltenvk_path);
+        }
+    }
+    if (config.shaders_dir.empty()) {
+        config.shaders_dir = find_shaders_dir();
+        if (!config.shaders_dir.empty()) {
+            kepler::Log::write(kepler::LogLevel::Info, "main",
+                               "shaders: " + config.shaders_dir);
         }
     }
 

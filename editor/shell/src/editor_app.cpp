@@ -127,6 +127,7 @@ bool EditorApp::initialize(const EditorAppConfig& config) {
         vk.width = config_.window_width;
         vk.height = config_.window_height;
         vk.required_extensions = std::move(extensions);
+        vk.shaders_dir = config_.shaders_dir;
         vk.get_loader = []() -> void* {
             return reinterpret_cast<void*>(SDL_Vulkan_GetVkGetInstanceProcAddr());
         };

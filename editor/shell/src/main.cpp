@@ -53,6 +53,26 @@ std::string find_web_root() {
     return {};
 }
 
+/// Find the staged SPIR-V shader directory. POST_BUILD copies *.spv into
+/// `<App>.app/Contents/Resources/shaders/` (macOS bundle) or
+/// `<exe-dir>/shaders/` (player layout).
+std::string find_shaders_dir() {
+    namespace fs = std::filesystem;
+    fs::path exe_dir = executable_dir();
+    if (exe_dir.empty()) return {};
+    const std::array<fs::path, 3> candidates = {
+        exe_dir / ".." / "Resources" / "shaders",
+        exe_dir / "shaders",
+        exe_dir / ".." / "shaders",
+    };
+    for (const auto& c : candidates) {
+        std::error_code ec;
+        auto canon = fs::canonical(c, ec);
+        if (!ec && fs::exists(canon / "triangle.vert.spv")) return canon.string();
+    }
+    return {};
+}
+
 /// Find libMoltenVK.dylib next to the binary. The CMake POST_BUILD step copies
 /// it into the .app bundle's Frameworks/ directory.
 std::string find_moltenvk() {
@@ -158,6 +178,14 @@ int main(int argc, char* argv[]) {
         } else {
             kepler::Log::write(kepler::LogLevel::Warn, "main",
                                "MoltenVK not found beside the binary");
+        }
+    }
+
+    if (config.shaders_dir.empty()) {
+        config.shaders_dir = find_shaders_dir();
+        if (!config.shaders_dir.empty()) {
+            kepler::Log::write(kepler::LogLevel::Info, "main",
+                               "shaders: " + config.shaders_dir);
         }
     }
 

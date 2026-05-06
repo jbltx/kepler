@@ -21,6 +21,7 @@ struct PlayerAppConfig {
     bool headless = false;       ///< No SDL window; used by tests.
     std::string scene_path;      ///< Optional cooked-scene path (Phase 5+).
     std::string moltenvk_path;   ///< Path to libMoltenVK.dylib on macOS; auto-detected if empty.
+    std::string shaders_dir;     ///< Compiled SPIR-V directory; auto-detected if empty.
 };
 
 /// Standalone runtime: SDL3 window + engine + ECS world. No editor, no CEF,

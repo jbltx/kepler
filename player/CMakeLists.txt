@@ -43,3 +43,12 @@ if(KEPLER_HAS_VULKAN AND KEPLER_MOLTENVK_DYLIB)
             "$<TARGET_FILE_DIR:kepler-player>/libMoltenVK.dylib"
         VERBATIM)
 endif()
+
+if(KEPLER_HAS_VULKAN AND KEPLER_SHADERS_DIR)
+    add_dependencies(kepler-player kepler_shaders)
+    add_custom_command(TARGET kepler-player POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_directory
+            "${KEPLER_SHADERS_DIR}"
+            "$<TARGET_FILE_DIR:kepler-player>/shaders"
+        VERBATIM)
+endif()

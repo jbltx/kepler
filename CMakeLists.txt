@@ -110,6 +110,24 @@ if(KEPLER_ENABLE_VULKAN)
         set(VOLK_PULL_IN_VULKAN ON  CACHE BOOL "" FORCE)
         set(VOLK_INSTALL        OFF CACHE BOOL "" FORCE)
         FetchContent_MakeAvailable(volk)
+
+        # glslang for build-time SPIR-V compilation. We only want the
+        # standalone exe; everything else is off to keep the build short.
+        set(BUILD_EXTERNAL          OFF CACHE BOOL "" FORCE)
+        set(ENABLE_GLSLANG_BINARIES ON  CACHE BOOL "" FORCE)
+        set(ENABLE_HLSL             ON  CACHE BOOL "" FORCE)  # HLSL frontend for our shaders
+        set(ENABLE_OPT              OFF CACHE BOOL "" FORCE)
+        set(ENABLE_CTEST            OFF CACHE BOOL "" FORCE)
+        set(GLSLANG_TESTS           OFF CACHE BOOL "" FORCE)
+        set(BUILD_TESTING           OFF CACHE BOOL "" FORCE)
+        FetchContent_Declare(
+            glslang
+            GIT_REPOSITORY https://github.com/KhronosGroup/glslang.git
+            GIT_TAG vulkan-sdk-1.3.296.0
+            GIT_SHALLOW TRUE
+        )
+        FetchContent_MakeAvailable(glslang)
+
         set(KEPLER_HAS_VULKAN TRUE)
     else()
         message(WARNING "KEPLER_ENABLE_VULKAN=ON only wired for macOS in this branch.")

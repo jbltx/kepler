@@ -114,6 +114,16 @@ if(KEPLER_HAS_CEF AND APPLE)
             VERBATIM)
     endif()
 
+    # Stage compiled SPIR-V shaders into Resources/shaders/.
+    if(KEPLER_HAS_VULKAN AND KEPLER_SHADERS_DIR)
+        add_dependencies(kepler-editor kepler_shaders)
+        add_custom_command(TARGET kepler-editor POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_directory
+                "${KEPLER_SHADERS_DIR}"
+                "${CEF_APP}/Contents/Resources/shaders"
+            VERBATIM)
+    endif()
+
     # 5 Helper variants (main, Alerts, GPU, Plugin, Renderer).
     foreach(_suffix_list ${CEF_HELPER_APP_SUFFIXES})
         string(REPLACE ":" ";" _suffix_list ${_suffix_list})
@@ -201,6 +211,15 @@ else()
             COMMAND ${CMAKE_COMMAND} -E copy_if_different
                 "${KEPLER_MOLTENVK_DYLIB}"
                 "$<TARGET_FILE_DIR:kepler-editor>/libMoltenVK.dylib"
+            VERBATIM)
+    endif()
+
+    if(KEPLER_HAS_VULKAN AND KEPLER_SHADERS_DIR)
+        add_dependencies(kepler-editor kepler_shaders)
+        add_custom_command(TARGET kepler-editor POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_directory
+                "${KEPLER_SHADERS_DIR}"
+                "$<TARGET_FILE_DIR:kepler-editor>/shaders"
             VERBATIM)
     endif()
 

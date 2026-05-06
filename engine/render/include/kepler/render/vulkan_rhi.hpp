@@ -31,6 +31,10 @@ struct VulkanInitParams {
 #if defined(KEPLER_HAS_VULKAN)
     std::function<VkSurfaceKHR(VkInstance)> create_surface;
 #endif
+
+    /// Directory containing compiled SPIR-V (triangle.vert.spv etc.). Empty
+    /// disables shader-dependent passes; the present loop still runs.
+    std::string shaders_dir;
 };
 
 /// Vulkan render-hardware interface. When KEPLER_HAS_VULKAN is undefined the
@@ -81,6 +85,8 @@ private:
     void destroy_swapchain();
     bool create_render_pass_and_framebuffers();
     void destroy_render_pass_and_framebuffers();
+    bool create_triangle_pipeline(const std::string& shaders_dir);
+    void destroy_triangle_pipeline();
 #endif
 };
 

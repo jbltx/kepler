@@ -44,6 +44,10 @@ struct EditorAppConfig {
 
     /// Path to libMoltenVK.dylib (macOS). Auto-detected at runtime if empty.
     std::string moltenvk_path;
+
+    /// Directory containing compiled SPIR-V (triangle.vert.spv etc.).
+    /// Auto-detected at runtime if empty.
+    std::string shaders_dir;
 };
 
 /// Top-level editor application: SDL window + engine + CEF panels.
