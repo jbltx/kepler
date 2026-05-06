@@ -40,6 +40,7 @@ add_executable(kepler_tests
     daemon/test_message_dispatcher.cpp
     editor_shell/test_editor_app_smoke.cpp
     editor_shell/test_mcp_host.cpp
+    player/test_player_app_smoke.cpp
 )
 
 target_link_libraries(kepler_tests PRIVATE
@@ -55,6 +56,7 @@ target_link_libraries(kepler_tests PRIVATE
     kepler::audio
     kepler::daemon
     kepler::editor_shell
+    kepler::player
     GTest::gtest_main
 )
 
