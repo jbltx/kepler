@@ -149,6 +149,9 @@ bool PlayerApp::load_project_pipelines_and_scene() {
     for (const auto& pdef : p->pipelines) {
         render::PipelineDesc desc{};
         desc.name = pdef.name;
+        // Hello-triangle defaults: don't back-face-cull (project YAML doesn't
+        // describe rasterization state yet — adding that schema is future work).
+        desc.rasterization.cull_mode = render::CullMode::None;
 
         auto vert = read_spv(cooked / "shaders" / (pdef.name + ".vert.spv"));
         auto frag = read_spv(cooked / "shaders" / (pdef.name + ".frag.spv"));

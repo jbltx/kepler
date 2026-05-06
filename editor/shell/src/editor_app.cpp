@@ -273,6 +273,8 @@ bool EditorApp::load_project_pipelines_and_scene() {
     for (const auto& pdef : p->pipelines) {
         render::PipelineDesc desc{};
         desc.name = pdef.name;
+        // See player_app.cpp: cull-none until kepler.yaml carries raster state.
+        desc.rasterization.cull_mode = render::CullMode::None;
 
         auto vert = read_spv(cooked / "shaders" / (pdef.name + ".vert.spv"));
         auto frag = read_spv(cooked / "shaders" / (pdef.name + ".frag.spv"));

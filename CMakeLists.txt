@@ -20,6 +20,7 @@ option(KEPLER_BUILD_PLAYER "Build the standalone runtime player" ON)
 option(KEPLER_ENABLE_CEF "Enable CEF integration in the editor shell (requires CEF binaries)" OFF)
 option(KEPLER_ENABLE_VULKAN "Enable real Vulkan RHI (downloads MoltenVK on macOS)" ON)
 option(KEPLER_BUILD_COOK "Build the kepler-cook content pipeline tool" ON)
+option(KEPLER_AUTOCOOK_PROJECTS "Cook registered projects as part of the build" ON)
 
 # Dependencies via FetchContent
 include(FetchContent)
@@ -167,6 +168,14 @@ endif()
 # Tools (kepler-cook etc.)
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tools/CMakeLists.txt")
     add_subdirectory(tools)
+endif()
+
+# Projects: registered via cmake/KeplerProject.cmake. Each subdir under
+# projects/ that calls kepler_add_project() gets a cook_<name> target,
+# auto-attached to kepler-player/kepler-editor when KEPLER_AUTOCOOK_PROJECTS=ON.
+include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/KeplerProject.cmake)
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/projects/CMakeLists.txt")
+    add_subdirectory(projects)
 endif()
 
 # Tests
