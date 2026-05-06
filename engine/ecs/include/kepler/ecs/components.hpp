@@ -20,4 +20,13 @@ struct NameComponent {
     std::string name;
 };
 
+/// Renderable mesh — references a pipeline by name (registered with the
+/// renderer's pipeline registry) and the number of vertices to draw.
+/// For the hello-triangle, vertex data lives in the shader (no vertex
+/// buffer); later this struct grows to reference an asset UUID.
+struct MeshComponent {
+    std::string pipeline_name;
+    u32 vertex_count = 0;
+};
+
 } // namespace kepler::ecs

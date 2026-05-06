@@ -4,6 +4,7 @@ add_executable(kepler_tests
     core/test_math.cpp
     core/test_engine.cpp
     ecs/test_world.cpp
+    ecs/test_mesh_component.cpp
     ugas/test_attribute.cpp
     ugas/test_ability.cpp
     ugas/test_gameplay_system.cpp
