@@ -2,11 +2,12 @@
 #include "kepler/core/log.hpp"
 
 #if defined(KEPLER_HAS_CEF)
+#  include "kepler/editor/cef_app_impl.hpp"
 #  include "include/cef_app.h"
-#  include "include/cef_client.h"
 #  include "include/wrapper/cef_helpers.h"
 #  if defined(__APPLE__)
 #    include "include/wrapper/cef_library_loader.h"
+#    include "kepler/editor/macos_app_shim.hpp"
 #  endif
 #endif
 
@@ -23,7 +24,6 @@ bool CefLifecycle::has_cef() {
 bool CefLifecycle::is_helper_subprocess(int argc, char* argv[], int& exit_code) {
     exit_code = 0;
 #if defined(KEPLER_HAS_CEF)
-    // CEF subprocesses are invoked by the framework with --type=<role>.
     for (int i = 1; i < argc; ++i) {
         if (argv[i] && std::string(argv[i]).rfind("--type=", 0) == 0) {
             CefMainArgs main_args(argc, argv);
@@ -44,10 +44,12 @@ CefLifecycle::~CefLifecycle() {
     }
 }
 
-bool CefLifecycle::initialize(int argc, char* argv[], const std::string& resources_dir) {
+bool CefLifecycle::initialize(int argc, char* argv[],
+                               const std::string& resources_dir,
+                               MCPHost* host,
+                               const std::string& initial_url) {
 #if defined(KEPLER_HAS_CEF)
 #  if defined(__APPLE__)
-    // Load the CEF framework dylib that was copied into the app bundle.
     static CefScopedLibraryLoader loader;
     if (!loader.LoadInMain()) {
         Log::write(LogLevel::Error, "CefLifecycle", "failed to load CEF framework");
@@ -57,8 +59,8 @@ bool CefLifecycle::initialize(int argc, char* argv[], const std::string& resourc
 
     CefMainArgs main_args(argc, argv);
     CefSettings settings;
-    settings.no_sandbox = true;  // production builds should enable sandbox
-    settings.windowless_rendering_enabled = false;  // windowed mode (Phase 2)
+    settings.no_sandbox = true;
+    settings.windowless_rendering_enabled = false;
     settings.multi_threaded_message_loop = false;
     settings.external_message_pump = false;
     if (!resources_dir.empty()) {
@@ -66,7 +68,13 @@ bool CefLifecycle::initialize(int argc, char* argv[], const std::string& resourc
         CefString(&settings.locales_dir_path) = resources_dir + "/locales";
     }
 
-    if (!CefInitialize(main_args, settings, nullptr, nullptr)) {
+#  if defined(__APPLE__)
+    // Must run BEFORE CefInitialize so NSApp is our CefAppProtocol class.
+    install_cef_app_shim();
+#  endif
+
+    CefRefPtr<CefAppImpl> app(new CefAppImpl(host, initial_url));
+    if (!CefInitialize(main_args, settings, app, nullptr)) {
         Log::write(LogLevel::Error, "CefLifecycle", "CefInitialize failed");
         return false;
     }
@@ -74,7 +82,7 @@ bool CefLifecycle::initialize(int argc, char* argv[], const std::string& resourc
     Log::write(LogLevel::Info, "CefLifecycle", "CEF initialized (windowed mode)");
     return true;
 #else
-    (void)argc; (void)argv; (void)resources_dir;
+    (void)argc; (void)argv; (void)resources_dir; (void)host; (void)initial_url;
     Log::write(LogLevel::Info, "CefLifecycle",
                "built without KEPLER_HAS_CEF; CEF integration is a no-op");
     initialized_ = true;
@@ -86,6 +94,22 @@ void CefLifecycle::do_message_loop_work() {
 #if defined(KEPLER_HAS_CEF)
     if (initialized_) {
         CefDoMessageLoopWork();
+    }
+#endif
+}
+
+void CefLifecycle::run_message_loop() {
+#if defined(KEPLER_HAS_CEF)
+    if (initialized_) {
+        CefRunMessageLoop();
+    }
+#endif
+}
+
+void CefLifecycle::quit_message_loop() {
+#if defined(KEPLER_HAS_CEF)
+    if (initialized_) {
+        CefQuitMessageLoop();
     }
 #endif
 }

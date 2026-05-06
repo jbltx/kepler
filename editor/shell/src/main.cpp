@@ -2,7 +2,7 @@
 #include "kepler/editor/cef_lifecycle.hpp"
 #include "kepler/core/log.hpp"
 
-#include <cstring>
+#include <cstdio>
 #include <iostream>
 #include <string>
 
@@ -13,13 +13,20 @@ static void print_usage(const char* program) {
               << "  --project <name>    Project name shown in the title bar\n"
               << "  --width  <px>       Window width  (default: 1600)\n"
               << "  --height <px>       Window height (default: 900)\n"
-              << "  --headless          Run without opening an SDL window\n"
+              << "  --headless          Run without opening any window\n"
               << "  --ticks <n>         Run N ticks then exit (debugging)\n"
               << "  --cef-resources <p> Directory containing CEF Resources assets\n"
+              << "  --url <url>         Initial URL to load (defaults to JS bridge self-test)\n"
               << "  --help              Show this help message\n";
 }
 
 int main(int argc, char* argv[]) {
+    // Engine logs go to std::cout, which is block-buffered when stdout is
+    // redirected to a file. Force line buffering so logs survive the
+    // hard kills used during development testing.
+    std::setvbuf(stdout, nullptr, _IOLBF, 0);
+    std::setvbuf(stderr, nullptr, _IOLBF, 0);
+
     // CEF spawns helper subprocesses (renderer/GPU/utility) by re-invoking us
     // with --type=<role>. Detect this and route to CefExecuteProcess before
     // doing any other initialization.
@@ -52,6 +59,8 @@ int main(int argc, char* argv[]) {
             finite_ticks = std::stoi(argv[++i]);
         } else if (arg == "--cef-resources" && i + 1 < argc) {
             config.cef_resources_dir = argv[++i];
+        } else if (arg == "--url" && i + 1 < argc) {
+            config.cef_initial_url = argv[++i];
         } else {
             std::cerr << "Unknown option: " << arg << "\n";
             print_usage(argv[0]);

@@ -13,15 +13,26 @@ namespace kepler::editor {
 KeplerRenderProcessHandler::KeplerRenderProcessHandler() = default;
 
 void KeplerRenderProcessHandler::OnWebKitInitialized() {
-    // Register window.kepler.call as a CEF JavaScript binding using the
-    // message-router renderer-side helper. Each call returns a Promise that
-    // resolves with the response payload from the browser-side host.
+    // The message router installs `_kepler_query` and `_kepler_cancel` on
+    // every fresh V8 context. We wrap these into a friendlier
+    // `window.kepler.call(method, params) → Promise` API in OnContextCreated.
     CefMessageRouterConfig config;
     config.js_query_function   = "_kepler_query";
     config.js_cancel_function  = "_kepler_cancel";
     message_router_ = CefMessageRouterRendererSide::Create(config);
+}
 
-    const std::string extension_code = R"JS(
+void KeplerRenderProcessHandler::OnContextCreated(CefRefPtr<CefBrowser> browser,
+                                                   CefRefPtr<CefFrame> frame,
+                                                   CefRefPtr<CefV8Context> context) {
+    if (message_router_) {
+        message_router_->OnContextCreated(browser, frame, context);
+    }
+
+    // Inject window.kepler.call into the page context. Runs in the same V8
+    // context as the page so window._kepler_query (just installed above) is
+    // visible. Plain ExecuteJavaScript is the simplest, leak-free way.
+    static constexpr const char* kBridgeJs = R"JS(
         (function() {
             if (window.kepler) return;
             window.kepler = {
@@ -37,8 +48,11 @@ void KeplerRenderProcessHandler::OnWebKitInitialized() {
                             request: payload,
                             persistent: false,
                             onSuccess: function(response) {
-                                try { resolve(JSON.parse(response).result); }
-                                catch (e) { reject(e); }
+                                try {
+                                    var parsed = JSON.parse(response);
+                                    if (parsed.error) reject(new Error(parsed.error.message));
+                                    else resolve(parsed.result);
+                                } catch (e) { reject(e); }
                             },
                             onFailure: function(code, msg) {
                                 reject(new Error('kepler.call ' + method + ': ' + msg));
@@ -49,15 +63,7 @@ void KeplerRenderProcessHandler::OnWebKitInitialized() {
             };
         })();
     )JS";
-    CefRegisterExtension("v8/kepler", extension_code, nullptr);
-}
-
-void KeplerRenderProcessHandler::OnContextCreated(CefRefPtr<CefBrowser> browser,
-                                                   CefRefPtr<CefFrame> frame,
-                                                   CefRefPtr<CefV8Context> context) {
-    if (message_router_) {
-        message_router_->OnContextCreated(browser, frame, context);
-    }
+    frame->ExecuteJavaScript(kBridgeJs, frame->GetURL(), 0);
 }
 
 void KeplerRenderProcessHandler::OnContextReleased(CefRefPtr<CefBrowser> browser,

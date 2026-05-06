@@ -4,6 +4,8 @@
 
 namespace kepler::editor {
 
+class MCPHost;
+
 /// Owns CefInitialize/CefShutdown for the editor shell.
 ///
 /// Phase 2 wraps CEF in **windowed mode**: CEF creates native subwindows that
@@ -26,14 +28,22 @@ public:
     /// exit code the parent main() should return immediately.
     static bool is_helper_subprocess(int argc, char* argv[], int& helper_main_exit_code);
 
-    /// Initialize CEF with the given resources directory. The directory should
-    /// contain the CEF "Resources" assets (ICU data, locales/, etc.).
-    bool initialize(int argc, char* argv[], const std::string& resources_dir);
+    /// Initialize CEF, wiring `host` as the destination for window.kepler.call
+    /// requests from the renderer process.
+    bool initialize(int argc, char* argv[],
+                    const std::string& resources_dir,
+                    MCPHost* host,
+                    const std::string& initial_url);
 
     /// Pump CEF's message loop once; call from the main loop.
     void do_message_loop_work();
 
-    /// Shut down CEF.
+    /// Block on CEF's run loop until quit_message_loop is called.
+    void run_message_loop();
+
+    /// Request CEF's run loop to exit.
+    void quit_message_loop();
+
     void shutdown();
 
     [[nodiscard]] bool is_initialized() const { return initialized_; }

@@ -7,6 +7,39 @@
 
 namespace kepler::editor {
 
+namespace {
+
+// Self-test page for the JS bridge. Calls window.kepler.call('scene.query', {})
+// on load and renders the JSON result. If this renders, the bridge is working.
+constexpr const char* kSelfTestUrl = R"(data:text/html;charset=utf-8,
+<!doctype html><html><head><meta charset="utf-8"><title>Kepler bridge self-test</title>
+</head><body>
+<h1>Kepler bridge self-test</h1>
+<pre id="out">awaiting response...</pre>
+<script>
+console.log('SELF-TEST: typeof window.kepler = ' + typeof window.kepler);
+console.log('SELF-TEST: typeof window._kepler_query = ' + typeof window._kepler_query);
+(async () => {
+  const out = document.getElementById('out');
+  if (!window.kepler || !window.kepler.call) {
+    out.textContent = 'FAIL: window.kepler.call missing';
+    console.log('SELF-TEST: FAIL window.kepler.call missing');
+    return;
+  }
+  try {
+    console.log('SELF-TEST: calling scene.query');
+    const result = await window.kepler.call('scene.query', {});
+    out.textContent = 'OK ' + JSON.stringify(result);
+    console.log('SELF-TEST: OK ' + JSON.stringify(result));
+  } catch (e) {
+    out.textContent = 'ERROR: ' + e.message;
+    console.log('SELF-TEST: ERROR ' + e.message);
+  }
+})();
+</script></body></html>)";
+
+} // namespace
+
 EditorApp::EditorApp() = default;
 
 EditorApp::~EditorApp() {
@@ -23,38 +56,12 @@ bool EditorApp::initialize(const EditorAppConfig& config) {
 
     config_ = config;
 
-#if !defined(KEPLER_EDITOR_HEADLESS_ONLY)
-    if (!config_.headless) {
-        if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS)) {
-            Log::write(LogLevel::Error, "EditorApp",
-                       std::string("SDL_Init failed: ") + SDL_GetError());
-            return false;
-        }
-
-        window_ = SDL_CreateWindow(
-            config_.project_name.c_str(),
-            config_.window_width, config_.window_height,
-            SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
-
-        if (!window_) {
-            Log::write(LogLevel::Error, "EditorApp",
-                       std::string("SDL_CreateWindow failed: ") + SDL_GetError());
-            SDL_Quit();
-            return false;
-        }
-    }
-#endif
-
+    // Engine first (cheap; needed for MCPHost handlers).
     EngineConfig engine_config;
     engine_config.project_name = config_.project_name;
     engine_config.headless = config_.headless;
-
     if (!engine_.initialize(engine_config)) {
         Log::write(LogLevel::Error, "EditorApp", "engine initialize failed");
-#if !defined(KEPLER_EDITOR_HEADLESS_ONLY)
-        if (window_) { SDL_DestroyWindow(window_); window_ = nullptr; }
-        if (!config_.headless) SDL_Quit();
-#endif
         return false;
     }
 
@@ -70,19 +77,50 @@ bool EditorApp::initialize(const EditorAppConfig& config) {
         Log::write(LogLevel::Warn, "EditorApp", "MCPHost initialize failed");
     }
 
+    // CEF (when compiled in and not headless). CEF owns NSApp on macOS so we
+    // skip SDL while CEF is active in this initial spike — SDL co-existence
+    // arrives in a follow-up.
+    bool cef_started = false;
     if (!config_.headless && CefLifecycle::has_cef()) {
-        if (!cef_.initialize(config_.argc, config_.argv, config_.cef_resources_dir)) {
+        std::string url = config_.cef_initial_url.empty()
+            ? std::string(kSelfTestUrl)
+            : config_.cef_initial_url;
+        if (cef_.initialize(config_.argc, config_.argv,
+                             config_.cef_resources_dir, &mcp_host_, url)) {
+            cef_started = true;
+        } else {
             Log::write(LogLevel::Warn, "EditorApp",
-                       "CEF initialize failed; continuing without web panels");
+                       "CEF initialize failed; falling back to SDL window");
         }
     }
+
+#if !defined(KEPLER_EDITOR_HEADLESS_ONLY)
+    if (!config_.headless && !cef_started) {
+        if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS)) {
+            Log::write(LogLevel::Error, "EditorApp",
+                       std::string("SDL_Init failed: ") + SDL_GetError());
+            return false;
+        }
+        window_ = SDL_CreateWindow(
+            config_.project_name.c_str(),
+            config_.window_width, config_.window_height,
+            SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
+        if (!window_) {
+            Log::write(LogLevel::Error, "EditorApp",
+                       std::string("SDL_CreateWindow failed: ") + SDL_GetError());
+            SDL_Quit();
+            return false;
+        }
+    }
+#endif
 
     last_tick_ = std::chrono::steady_clock::now();
     initialized_ = true;
 
     Log::write(LogLevel::Info, "EditorApp",
                "initialized (" + config_.project_name + ", " +
-               (config_.headless ? "headless" : "windowed") + ")");
+               (config_.headless ? "headless" :
+                cef_started ? "cef" : "sdl") + ")");
     return true;
 }
 
@@ -92,12 +130,12 @@ bool EditorApp::tick() {
     }
 
 #if !defined(KEPLER_EDITOR_HEADLESS_ONLY)
-    if (!config_.headless) {
+    if (window_) {
         SDL_Event event;
         while (SDL_PollEvent(&event)) {
             if (event.type == SDL_EVENT_QUIT ||
                 (event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED &&
-                 (!window_ || event.window.windowID == SDL_GetWindowID(window_)))) {
+                 event.window.windowID == SDL_GetWindowID(window_))) {
                 quit_requested_ = true;
             }
         }
@@ -118,11 +156,21 @@ bool EditorApp::tick() {
 }
 
 void EditorApp::run() {
+    // CEF mode: hand the main thread to CEF; engine ticks happen via the
+    // browser process handler's idle path in a follow-up. For now, the engine
+    // is initialized but not actively ticking while CEF runs the loop.
+    if (cef_.is_initialized()) {
+        cef_.run_message_loop();
+        return;
+    }
     while (tick()) {}
 }
 
 void EditorApp::request_quit() {
     quit_requested_ = true;
+    if (cef_.is_initialized()) {
+        cef_.quit_message_loop();
+    }
 }
 
 void EditorApp::shutdown() {
@@ -143,8 +191,6 @@ void EditorApp::shutdown() {
     if (window_) {
         SDL_DestroyWindow(window_);
         window_ = nullptr;
-    }
-    if (!config_.headless) {
         SDL_Quit();
     }
 #endif

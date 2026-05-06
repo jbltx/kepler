@@ -13,9 +13,13 @@ bool KeplerQueryHandler::OnQuery(CefRefPtr<CefBrowser>,
                                   const CefString& request,
                                   bool /*persistent*/,
                                   CefRefPtr<Callback> callback) {
-    // The renderer side packages each call as the raw JSON-RPC message body
-    // so the bridge can pass it through to the MCP server unchanged.
-    std::string response = host_.process(request.ToString());
+    std::string body = request.ToString();
+    Log::write(LogLevel::Info, "js_bridge",
+               "OnQuery (" + std::to_string(body.size()) + " bytes): " +
+               body.substr(0, 120));
+    std::string response = host_.process(body);
+    Log::write(LogLevel::Info, "js_bridge",
+               "  → " + response.substr(0, 200));
     callback->Success(response);
     return true;
 }

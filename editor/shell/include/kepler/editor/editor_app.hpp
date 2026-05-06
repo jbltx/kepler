@@ -27,6 +27,9 @@ struct EditorAppConfig {
 
     /// Directory containing CEF "Resources" assets. Empty means CEF default lookup.
     std::string cef_resources_dir;
+
+    /// Initial URL for the first CEF browser. Defaults to a self-test data URL.
+    std::string cef_initial_url;
 };
 
 /// Top-level editor application: owns the engine + window + CEF lifetime.
@@ -48,6 +51,9 @@ public:
     [[nodiscard]] SDL_Window* window() const { return window_; }
     [[nodiscard]] CefLifecycle& cef() { return cef_; }
     [[nodiscard]] MCPHost& mcp_host() { return mcp_host_; }
+
+    /// True when CEF was initialized in this process (windowed, owns run loop).
+    [[nodiscard]] bool cef_owns_loop() const { return cef_.is_initialized(); }
 
 private:
     EditorAppConfig config_;

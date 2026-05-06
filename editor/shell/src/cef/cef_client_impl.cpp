@@ -4,12 +4,16 @@
 
 #include "kepler/core/log.hpp"
 
+#include "include/cef_app.h"
 #include "include/cef_browser.h"
 #include "include/wrapper/cef_helpers.h"
 
 namespace kepler::editor {
 
-void CefClientImpl::OnAfterCreated(CefRefPtr<CefBrowser> browser) {
+CefClientImpl::CefClientImpl(CefRefPtr<CefMessageRouterBrowserSide> message_router)
+    : message_router_(std::move(message_router)) {}
+
+void CefClientImpl::OnAfterCreated(CefRefPtr<CefBrowser>) {
     CEF_REQUIRE_UI_THREAD();
     ++browser_count_;
     Log::write(LogLevel::Info, "CefClientImpl",
@@ -18,13 +22,17 @@ void CefClientImpl::OnAfterCreated(CefRefPtr<CefBrowser> browser) {
 
 bool CefClientImpl::DoClose(CefRefPtr<CefBrowser>) {
     CEF_REQUIRE_UI_THREAD();
-    return false;  // allow default close
+    return false;
 }
 
-void CefClientImpl::OnBeforeClose(CefRefPtr<CefBrowser>) {
+void CefClientImpl::OnBeforeClose(CefRefPtr<CefBrowser> browser) {
     CEF_REQUIRE_UI_THREAD();
+    if (message_router_) {
+        message_router_->OnBeforeClose(browser);
+    }
     if (--browser_count_ == 0) {
-        Log::write(LogLevel::Info, "CefClientImpl", "last browser closed");
+        Log::write(LogLevel::Info, "CefClientImpl", "last browser closed; quitting");
+        CefQuitMessageLoop();
     }
 }
 
@@ -37,6 +45,28 @@ void CefClientImpl::OnLoadEnd(CefRefPtr<CefBrowser>,
                    "main frame load complete (status=" +
                    std::to_string(httpStatusCode) + ")");
     }
+}
+
+bool CefClientImpl::OnConsoleMessage(CefRefPtr<CefBrowser>,
+                                      cef_log_severity_t,
+                                      const CefString& message,
+                                      const CefString& source,
+                                      int line) {
+    Log::write(LogLevel::Info, "page-console",
+               message.ToString() + "  (" + source.ToString() + ":" +
+               std::to_string(line) + ")");
+    return false;
+}
+
+bool CefClientImpl::OnProcessMessageReceived(CefRefPtr<CefBrowser> browser,
+                                              CefRefPtr<CefFrame> frame,
+                                              CefProcessId source_process,
+                                              CefRefPtr<CefProcessMessage> message) {
+    if (message_router_) {
+        return message_router_->OnProcessMessageReceived(browser, frame,
+                                                         source_process, message);
+    }
+    return false;
 }
 
 } // namespace kepler::editor
