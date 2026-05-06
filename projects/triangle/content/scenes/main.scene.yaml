@@ -1,0 +1,5 @@
+entities:
+  - name: TriangleMesh
+    components:
+      - transform: { position: [0, 0, 0] }
+      - mesh: { pipeline: triangle, vertex_count: 3 }

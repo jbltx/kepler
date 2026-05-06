@@ -1,0 +1,12 @@
+name: triangle
+description: Hello triangle — first Kepler example project
+kepler_version: "0.1.0"
+
+startup:
+  scene: content/scenes/main.scene.yaml
+
+render:
+  pipelines:
+    triangle:
+      vertex_shader:   { source: content/shaders/triangle.hlsl, entry: VSMain }
+      fragment_shader: { source: content/shaders/triangle.hlsl, entry: PSMain }
