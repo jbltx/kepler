@@ -8,10 +8,23 @@ import { EditorWorkspace } from './pages/EditorWorkspace';
 // Application state
 type AppView = 'home' | 'editor';
 
+// Pick up `?project=<path>` from the kepler:// URL (set by the C++ shell when
+// the editor was launched with --project) so we skip the HomePage and go
+// straight to the editor workspace.
+function readBootProject(): { path: string; name: string } | null {
+    if (typeof window === 'undefined') return null;
+    const params = new URLSearchParams(window.location.search);
+    const path = params.get('project');
+    if (!path) return null;
+    const name = path.split('/').filter(Boolean).pop() || 'Project';
+    return { path, name };
+}
+
 const AppContent: React.FC = () => {
-    const [view, setView] = useState<AppView>('home');
-    const [projectName, setProjectName] = useState('');
-    const [projectPath, setProjectPath] = useState('');
+    const boot = readBootProject();
+    const [view, setView] = useState<AppView>(boot ? 'editor' : 'home');
+    const [projectName, setProjectName] = useState(boot?.name ?? '');
+    const [projectPath, setProjectPath] = useState(boot?.path ?? '');
 
     // Sample recent projects for demonstration
     const [recentProjects] = useState<ProjectInfo[]>([

@@ -64,7 +64,7 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
             display: 'flex',
             flexDirection: 'column',
             height: '100vh',
-            background: theme.editorBg,
+            background: 'transparent',
             color: theme.foreground,
             fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
         }}>
@@ -115,6 +115,7 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
                     style={{
                         width: '240px',
                         borderRight: `1px solid ${theme.border}`,
+                        background: theme.editorBg,
                     }}
                 />
 
@@ -132,6 +133,7 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
                     display: 'flex',
                     flexDirection: 'column',
                     borderLeft: `1px solid ${theme.border}`,
+                    background: theme.editorBg,
                 }}>
                     <PropertyEditor
                         entityId={selectedEntityId}

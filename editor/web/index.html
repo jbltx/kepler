@@ -4,6 +4,13 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Kepler Editor</title>
+    <style>
+      /* Let CEF's transparent browser background composite through to the
+         Vulkan layer beneath. Without this, Chromium paints the canvas
+         opaque white and hides the engine viewport. */
+      html, body, #root { background: transparent !important; margin: 0; padding: 0; }
+      html, body { height: 100%; }
+    </style>
   </head>
   <body>
     <div id="root"></div>

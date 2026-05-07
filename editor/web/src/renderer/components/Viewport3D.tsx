@@ -1,9 +1,11 @@
-// 3D Viewport placeholder.
-// In the new architecture (native shell + CEF), this region is the cutout where
-// the C++ shell renders the engine viewport directly via Vulkan. The React tree
-// keeps a transparent placeholder here so the layout still reserves the space.
-import React, { CSSProperties } from 'react';
-import { useTheme } from '../themes/ThemeProvider';
+// 3D Viewport — transparent cutout where the C++ shell renders the engine
+// viewport via Vulkan. The native KeplerCefContainer + UI overlay composite
+// the React tree on top, with this region left empty so the engine shows
+// through. We publish the div's rect (as fractions of the OS window) via
+// `viewport.set_bounds`, and the C++ scissor restricts scene rendering to
+// that region. `pointer-events: none` so SDL receives clicks here natively
+// (engine input), while clicks on opaque React panels still go through CEF.
+import React, { CSSProperties, useEffect, useRef } from 'react';
 
 interface Viewport3DProps {
     style?: CSSProperties;
@@ -12,43 +14,56 @@ interface Viewport3DProps {
     onSelectEntity?: (entityId: string | null) => void;
 }
 
-export const Viewport3D: React.FC<Viewport3DProps> = ({ style, sessionId }) => {
-    const { theme } = useTheme();
+export const Viewport3D: React.FC<Viewport3DProps> = ({ style, bridge }) => {
+    const ref = useRef<HTMLDivElement>(null);
+
+    useEffect(() => {
+        if (!bridge) return;
+        const node = ref.current;
+        if (!node) return;
+
+        let rafHandle: number | null = null;
+        const publish = () => {
+            rafHandle = null;
+            const r = node.getBoundingClientRect();
+            const W = window.innerWidth, H = window.innerHeight;
+            if (W <= 0 || H <= 0) return;
+            bridge.call('viewport.set_bounds', {
+                x: r.left / W,
+                y: r.top / H,
+                w: r.width / W,
+                h: r.height / H,
+            }).catch(() => { /* swallow — one bad RPC shouldn't break the loop */ });
+        };
+        const schedule = () => {
+            if (rafHandle !== null) return;
+            rafHandle = requestAnimationFrame(publish);
+        };
+
+        schedule();
+        const observer = new ResizeObserver(schedule);
+        observer.observe(node);
+        window.addEventListener('resize', schedule);
+
+        return () => {
+            if (rafHandle !== null) cancelAnimationFrame(rafHandle);
+            observer.disconnect();
+            window.removeEventListener('resize', schedule);
+            // Restore full-window scissor on unmount (HMR / route changes).
+            bridge.call('viewport.set_bounds', { x: 0, y: 0, w: 1, h: 1 })
+                .catch(() => {});
+        };
+    }, [bridge]);
 
     return (
         <div
+            ref={ref}
             style={{
                 ...style,
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                background: theme.viewportBg,
-                color: theme.foregroundSubtle,
+                background: 'transparent',
+                pointerEvents: 'none',
                 position: 'relative',
             }}
-        >
-            <div style={{ textAlign: 'center' }}>
-                <div style={{ fontSize: '48px', marginBottom: '16px' }}>🎮</div>
-                <p style={{ margin: 0, fontSize: '14px', color: theme.foregroundMuted }}>
-                    Viewport
-                </p>
-                <p style={{ margin: '4px 0 0', fontSize: '12px', color: theme.foregroundSubtle }}>
-                    {sessionId
-                        ? 'Native viewport will render here once the C++ shell ships'
-                        : 'Awaiting engine session'}
-                </p>
-            </div>
-            {/* Grid overlay */}
-            <div style={{
-                position: 'absolute',
-                inset: 0,
-                backgroundImage: `
-                    linear-gradient(${theme.viewportGrid} 1px, transparent 1px),
-                    linear-gradient(90deg, ${theme.viewportGrid} 1px, transparent 1px)
-                `,
-                backgroundSize: '40px 40px',
-                pointerEvents: 'none',
-            }} />
-        </div>
+        />
     );
 };
