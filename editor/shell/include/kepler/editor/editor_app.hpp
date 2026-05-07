@@ -8,6 +8,11 @@
 #include "kepler/render/scene_renderer.hpp"
 #include "kepler/editor/cef_lifecycle.hpp"
 #include "kepler/editor/mcp_host.hpp"
+#include "kepler/editor/ui_overlay.hpp"
+
+#if defined(KEPLER_HAS_CEF)
+#  include "include/cef_base.h"
+#endif
 
 #include <atomic>
 #include <chrono>
@@ -19,17 +24,16 @@ struct SDL_Window;
 
 namespace kepler::editor {
 
+class KeplerRenderHandler;
+
 /// Configuration for the editor shell.
 struct EditorAppConfig {
     std::string project_name = "Kepler Editor";
     int window_width = 1600;
     int window_height = 900;
 
-    /// Width of the CEF panel area (taken from the right edge).
-    /// The remaining width on the left is the viewport region.
-    int panel_width = 520;
-
     bool headless = false;  ///< When true, no SDL window is created (used by tests).
+    bool open_devtools = false;  ///< Open Chromium DevTools in a separate window.
 
     /// Argv forwarded to CefMainArgs. The shell takes a copy.
     int argc = 0;
@@ -73,6 +77,9 @@ public:
     [[nodiscard]] SDL_Window* window() const { return window_; }
     [[nodiscard]] CefLifecycle& cef() { return cef_; }
     [[nodiscard]] MCPHost& mcp_host() { return mcp_host_; }
+    [[nodiscard]] render::VulkanRHI* vulkan_rhi() const {
+        return vulkan_active_ ? rhi_.get() : nullptr;
+    }
 
     /// Set the viewport panel rect, in [0..1] fractions of the OS window.
     /// Called from the CEF UI thread when the React side publishes its
@@ -80,13 +87,13 @@ public:
     /// editor still renders correctly before the React side has booted.
     void set_viewport_bounds(float x, float y, float w, float h);
 
+    /// Render a single frame (CEF pump + Vulkan present) without polling
+    /// SDL events. Called from the SDL_AddEventWatch callback during macOS
+    /// live window resize so the editor stays responsive while dragging.
+    void render_one_frame();
+
 private:
     bool load_project_pipelines_and_scene();
-
-    /// Recompute the Vulkan scissor rect to the area NOT covered by the CEF
-    /// right-edge panel, given the current OS-window pixel dimensions. Called
-    /// on init and after window-resize events.
-    void update_viewport_rect_for_layout(int window_width_px, int window_height_px);
 
     EditorAppConfig config_;
     bool initialized_ = false;
@@ -101,6 +108,10 @@ private:
     bool vulkan_active_ = false;
     MCPHost mcp_host_;
     CefLifecycle cef_;
+    UIOverlay ui_overlay_;
+#if defined(KEPLER_HAS_CEF)
+    CefRefPtr<KeplerRenderHandler> render_handler_;
+#endif
 
     // Packed [0..1] fractions of the window. Written on the CEF UI thread,
     // read on the render thread; std::atomic on a 16-byte trivially-copyable

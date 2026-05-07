@@ -10,7 +10,8 @@
 #include "include/wrapper/cef_message_router.h"
 
 #include "kepler/editor/cef_client_impl.hpp"
-#include "kepler/editor/cef_lifecycle.hpp"  // CefChildBounds
+#include "kepler/editor/cef_lifecycle.hpp"
+#include "kepler/editor/render_handler.hpp"
 
 #include <string>
 
@@ -26,9 +27,9 @@ public:
     CefAppImpl(MCPHost* host,
                std::string initial_url,
                std::string web_root,
-               void* parent_view,
-               CefChildBounds child_bounds,
-               ViewportBoundsCallback viewport_bounds_cb = {});
+               CefRefPtr<KeplerRenderHandler> render_handler,
+               ViewportBoundsCallback viewport_bounds_cb = {},
+               bool open_devtools = false);
 
     // CefApp:
     CefRefPtr<CefBrowserProcessHandler> GetBrowserProcessHandler() override { return this; }
@@ -43,13 +44,17 @@ public:
     /// callbacks can forward to it.
     CefRefPtr<CefMessageRouterBrowserSide> message_router() { return message_router_; }
 
+    /// CefClient instance owning the editor browser (lazily created in
+    /// OnContextInitialized). Used by EditorApp to walk to the active browser.
+    CefRefPtr<CefClientImpl> client() const { return client_; }
+
 private:
     MCPHost* host_;
     std::string initial_url_;
     std::string web_root_;
-    void* parent_view_ = nullptr;
-    CefChildBounds child_bounds_{};
+    CefRefPtr<KeplerRenderHandler> render_handler_;
     ViewportBoundsCallback viewport_bounds_cb_;
+    bool open_devtools_ = false;
     CefRefPtr<CefMessageRouterBrowserSide> message_router_;
     CefRefPtr<CefClientImpl> client_;
 

@@ -77,6 +77,7 @@ static void print_usage(const char* program) {
               << "  --cef-resources <p>  Directory containing CEF Resources assets\n"
               << "  --web-root <p>       Override the on-disk dir served via kepler://app/\n"
               << "  --url <url>          Initial URL to load (defaults to kepler://app/index.html)\n"
+              << "  --devtools           Open Chromium DevTools in a separate window\n"
               << "  --help               Show this help message\n";
 }
 
@@ -109,6 +110,7 @@ int main(int argc, char* argv[]) {
           else if (arg == "--cef-resources" && i + 1 < argc) { config.cef_resources_dir = argv[++i]; }
           else if (arg == "--web-root"      && i + 1 < argc) { config.web_root         = argv[++i]; }
           else if (arg == "--url"           && i + 1 < argc) { config.cef_initial_url  = argv[++i]; }
+          else if (arg == "--devtools")                       { config.open_devtools    = true; }
           else {
               std::cerr << "Unknown option: " << arg << "\n";
               print_usage(argv[0]);

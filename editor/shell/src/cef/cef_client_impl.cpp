@@ -11,19 +11,32 @@
 
 namespace kepler::editor {
 
-CefClientImpl::CefClientImpl(CefRefPtr<CefMessageRouterBrowserSide> message_router)
-    : message_router_(std::move(message_router)) {}
+CefClientImpl::CefClientImpl(CefRefPtr<CefMessageRouterBrowserSide> message_router,
+                              CefRefPtr<CefRenderHandler> render_handler,
+                              bool open_devtools)
+    : message_router_(std::move(message_router)),
+      render_handler_(std::move(render_handler)),
+      open_devtools_(open_devtools) {}
 
 void CefClientImpl::OnAfterCreated(CefRefPtr<CefBrowser> browser) {
     CEF_REQUIRE_UI_THREAD();
     ++browser_count_;
+    if (!first_browser_) first_browser_ = browser;
     Log::write(LogLevel::Info, "CefClientImpl",
                "browser created (count=" + std::to_string(browser_count_) + ")");
-    // When embedded as a child view, pin it to the right edge of the parent
-    // so window resize keeps the CEF panels visible and full-height.
-    if (auto host = browser->GetHost()) {
-        if (void* nsview = host->GetWindowHandle()) {
-            pin_native_view_to_right_edge(nsview);
+    // Open DevTools in a separate top-level window if requested. Only fires
+    // on the FIRST browser so the DevTools-browser's own OnAfterCreated
+    // doesn't loop.
+    if (open_devtools_ && !devtools_shown_) {
+        devtools_shown_ = true;
+        if (auto host = browser->GetHost()) {
+            CefWindowInfo wi;
+#  if defined(__APPLE__)
+            wi.runtime_style = CEF_RUNTIME_STYLE_DEFAULT;
+#  endif
+            CefBrowserSettings bs;
+            host->ShowDevTools(wi, nullptr, bs, CefPoint());
+            Log::write(LogLevel::Info, "CefClientImpl", "DevTools opened (--devtools)");
         }
     }
 }
@@ -38,10 +51,14 @@ void CefClientImpl::OnBeforeClose(CefRefPtr<CefBrowser> browser) {
     if (message_router_) {
         message_router_->OnBeforeClose(browser);
     }
-    if (--browser_count_ == 0) {
-        Log::write(LogLevel::Info, "CefClientImpl", "last browser closed; quitting");
-        CefQuitMessageLoop();
+    if (first_browser_ && first_browser_->IsSame(browser)) {
+        first_browser_ = nullptr;
     }
+    --browser_count_;
+    // Don't call CefQuitMessageLoop here. EditorApp::shutdown drives CEF
+    // teardown via CefShutdown, which calls OnBeforeClose during its own
+    // teardown — calling CefQuitMessageLoop from inside that teardown trips
+    // a "context not valid" DCHECK.
 }
 
 void CefClientImpl::OnLoadEnd(CefRefPtr<CefBrowser>,
