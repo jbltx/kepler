@@ -11,15 +11,23 @@
 
 #include "include/wrapper/cef_message_router.h"
 
+#include <functional>
+
 namespace kepler::editor {
 
 class MCPHost;
 
-/// Browser-side message-router handler that forwards every JS query to the
-/// shared MCPHost and replies with the JSON-RPC response.
+/// Sink invoked when JS calls `viewport.set_bounds`. Coordinates are [0..1]
+/// fractions of the OS window. Editor-shell only — engine MCPHost is unaware.
+using ViewportBoundsSink = std::function<void(float x, float y, float w, float h)>;
+
+/// Browser-side message-router handler that forwards JS queries to the shared
+/// MCPHost. Editor-only methods like `viewport.set_bounds` are intercepted
+/// before MCPHost so they don't pollute the engine RPC surface.
 class KeplerQueryHandler : public CefMessageRouterBrowserSide::Handler {
 public:
-    explicit KeplerQueryHandler(MCPHost& host) : host_(host) {}
+    KeplerQueryHandler(MCPHost& host, ViewportBoundsSink viewport_sink)
+        : host_(host), viewport_sink_(std::move(viewport_sink)) {}
 
     bool OnQuery(CefRefPtr<CefBrowser> browser,
                  CefRefPtr<CefFrame> frame,
@@ -30,6 +38,7 @@ public:
 
 private:
     MCPHost& host_;
+    ViewportBoundsSink viewport_sink_;
 };
 
 } // namespace kepler::editor

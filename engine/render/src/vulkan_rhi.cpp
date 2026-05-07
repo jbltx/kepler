@@ -71,6 +71,8 @@ struct VulkanRHI::Impl {
     u32 current_image = 0;
     bool frame_in_progress = false;
 
+    std::optional<VulkanRHI::ViewportRect> viewport_override;
+
     std::string device_name_str;
     int target_width = 0;
     int target_height = 0;
@@ -565,6 +567,10 @@ VkPipeline VulkanRHI::pipeline_for(PipelineHandle h) const {
     return impl_->pipelines[h].pipeline;
 }
 
+void VulkanRHI::set_viewport_rect(std::optional<ViewportRect> rect) {
+    if (impl_) impl_->viewport_override = rect;
+}
+
 bool VulkanRHI::resize(int width, int height) {
     if (!impl_) return false;
     auto& I = *impl_;
@@ -616,15 +622,37 @@ bool VulkanRHI::begin_frame() {
     vkCmdBeginRenderPass(cb, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
 
     // Default dynamic viewport+scissor to full swap-chain extent so callers
-    // can immediately bind a pipeline + draw without redoing it.
+    // can immediately bind a pipeline + draw without redoing it. The editor
+    // overrides via set_viewport_rect to clip Vulkan to the panel rect under
+    // the web UI; player leaves it default for full-window output.
+    const float ext_w = static_cast<float>(I.swapchain_extent.width);
+    const float ext_h = static_cast<float>(I.swapchain_extent.height);
+    float vx = 0.0f, vy = 0.0f, vw = ext_w, vh = ext_h;
+    if (I.viewport_override) {
+        const auto& r = *I.viewport_override;
+        vx = r.x * ext_w;
+        vy = r.y * ext_h;
+        vw = r.w * ext_w;
+        vh = r.h * ext_h;
+    }
     VkViewport viewport{};
-    viewport.x = 0.0f;
-    viewport.y = 0.0f;
-    viewport.width  = static_cast<float>(I.swapchain_extent.width);
-    viewport.height = static_cast<float>(I.swapchain_extent.height);
+    viewport.x = vx;
+    viewport.y = vy;
+    viewport.width  = vw;
+    viewport.height = vh;
     viewport.minDepth = 0.0f;
     viewport.maxDepth = 1.0f;
-    VkRect2D scissor{ {0, 0}, I.swapchain_extent };
+    // Clamp scissor to the swapchain extent so an over-large or negative rect
+    // can't trigger Vulkan validation errors.
+    auto clamp_i32 = [](float f, int32_t lo, int32_t hi) {
+        int32_t v = static_cast<int32_t>(f + 0.5f);
+        return v < lo ? lo : (v > hi ? hi : v);
+    };
+    int32_t sx = clamp_i32(vx, 0, static_cast<int32_t>(I.swapchain_extent.width));
+    int32_t sy = clamp_i32(vy, 0, static_cast<int32_t>(I.swapchain_extent.height));
+    int32_t sw = clamp_i32(vx + vw, sx, static_cast<int32_t>(I.swapchain_extent.width)) - sx;
+    int32_t sh = clamp_i32(vy + vh, sy, static_cast<int32_t>(I.swapchain_extent.height)) - sy;
+    VkRect2D scissor{ {sx, sy}, { static_cast<uint32_t>(sw), static_cast<uint32_t>(sh) } };
     vkCmdSetViewport(cb, 0, 1, &viewport);
     vkCmdSetScissor(cb, 0, 1, &scissor);
 
@@ -724,6 +752,7 @@ bool VulkanRHI::begin_frame() { return false; }
 void VulkanRHI::end_frame() {}
 bool VulkanRHI::present() { return false; }
 bool VulkanRHI::resize(int, int) { return false; }
+void VulkanRHI::set_viewport_rect(std::optional<ViewportRect>) {}
 void VulkanRHI::wait_idle() {}
 std::string VulkanRHI::device_name() const { return "Vulkan (stub)"; }
 

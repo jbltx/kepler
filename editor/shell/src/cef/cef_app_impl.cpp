@@ -18,12 +18,14 @@ CefAppImpl::CefAppImpl(MCPHost* host,
                        std::string initial_url,
                        std::string web_root,
                        void* parent_view,
-                       CefChildBounds child_bounds)
+                       CefChildBounds child_bounds,
+                       ViewportBoundsCallback viewport_bounds_cb)
     : host_(host),
       initial_url_(std::move(initial_url)),
       web_root_(std::move(web_root)),
       parent_view_(parent_view),
-      child_bounds_(child_bounds) {}
+      child_bounds_(child_bounds),
+      viewport_bounds_cb_(std::move(viewport_bounds_cb)) {}
 
 void CefAppImpl::OnRegisterCustomSchemes(CefRawPtr<CefSchemeRegistrar> registrar) {
     register_kepler_custom_scheme(registrar);
@@ -60,7 +62,8 @@ void CefAppImpl::OnContextInitialized() {
     config.js_cancel_function = "_kepler_cancel";
     message_router_ = CefMessageRouterBrowserSide::Create(config);
     if (host_) {
-        message_router_->AddHandler(new KeplerQueryHandler(*host_), /*first=*/true);
+        message_router_->AddHandler(
+            new KeplerQueryHandler(*host_, viewport_bounds_cb_), /*first=*/true);
     } else {
         Log::write(LogLevel::Warn, "CefAppImpl",
                    "No MCPHost provided; window.kepler.call will be a no-op");

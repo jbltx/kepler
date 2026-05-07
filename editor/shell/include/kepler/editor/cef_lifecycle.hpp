@@ -1,10 +1,17 @@
 #pragma once
 
+#include <functional>
 #include <string>
 
 namespace kepler::editor {
 
 class MCPHost;
+
+/// Sink invoked when JS calls `viewport.set_bounds`. Coordinates are [0..1]
+/// fractions of the OS window. Wired through CefLifecycle → CefAppImpl →
+/// KeplerQueryHandler so the editor's `EditorApp::set_viewport_bounds` ends
+/// up the actual receiver.
+using ViewportBoundsCallback = std::function<void(float x, float y, float w, float h)>;
 
 /// Bounds for an embedded CEF child view (window-local pixels).
 struct CefChildBounds {
@@ -38,7 +45,8 @@ public:
                     const std::string& initial_url,
                     const std::string& web_root,
                     void* parent_view,
-                    const CefChildBounds& child_bounds);
+                    const CefChildBounds& child_bounds,
+                    ViewportBoundsCallback viewport_bounds_cb = {});
 
     void do_message_loop_work();
     void run_message_loop();

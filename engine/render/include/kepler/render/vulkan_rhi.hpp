@@ -88,6 +88,14 @@ public:
     /// Resize handling: rebuild swap chain + framebuffers at the new size.
     bool resize(int width, int height);
 
+    /// Restrict viewport+scissor to a fractional region of the swap-chain
+    /// extent. Set to nullopt (default) to draw to the full swapchain — used
+    /// by the player. The editor publishes the viewport panel rect via the JS
+    /// bridge so Vulkan only renders inside the panel, not under the web UI.
+    /// Coordinates are [0,1] fractions; (0,0) is top-left.
+    struct ViewportRect { float x = 0.0f, y = 0.0f, w = 1.0f, h = 1.0f; };
+    void set_viewport_rect(std::optional<ViewportRect> rect);
+
     void wait_idle();
 
     [[nodiscard]] bool is_initialized() const { return initialized_; }

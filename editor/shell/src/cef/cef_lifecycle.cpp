@@ -56,7 +56,8 @@ bool CefLifecycle::initialize(int argc, char* argv[],
                                const std::string& initial_url,
                                const std::string& web_root,
                                void* parent_view,
-                               const CefChildBounds& child_bounds) {
+                               const CefChildBounds& child_bounds,
+                               ViewportBoundsCallback viewport_bounds_cb) {
 #if defined(KEPLER_HAS_CEF)
 #  if defined(__APPLE__)
     static CefScopedLibraryLoader loader;
@@ -86,7 +87,8 @@ bool CefLifecycle::initialize(int argc, char* argv[],
     // App shim is installed by the host (must run before SDL_Init).
 
     CefRefPtr<CefAppImpl> app(new CefAppImpl(host, initial_url, web_root,
-                                              parent_view, child_bounds));
+                                              parent_view, child_bounds,
+                                              std::move(viewport_bounds_cb)));
     if (!CefInitialize(main_args, settings, app, nullptr)) {
         Log::write(LogLevel::Error, "CefLifecycle", "CefInitialize failed");
         return false;
@@ -97,6 +99,7 @@ bool CefLifecycle::initialize(int argc, char* argv[],
 #else
     (void)argc; (void)argv; (void)resources_dir; (void)host;
     (void)initial_url; (void)web_root; (void)parent_view; (void)child_bounds;
+    (void)viewport_bounds_cb;
     Log::write(LogLevel::Info, "CefLifecycle",
                "built without KEPLER_HAS_CEF; CEF integration is a no-op");
     initialized_ = true;

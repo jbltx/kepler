@@ -27,7 +27,8 @@ public:
                std::string initial_url,
                std::string web_root,
                void* parent_view,
-               CefChildBounds child_bounds);
+               CefChildBounds child_bounds,
+               ViewportBoundsCallback viewport_bounds_cb = {});
 
     // CefApp:
     CefRefPtr<CefBrowserProcessHandler> GetBrowserProcessHandler() override { return this; }
@@ -48,6 +49,7 @@ private:
     std::string web_root_;
     void* parent_view_ = nullptr;
     CefChildBounds child_bounds_{};
+    ViewportBoundsCallback viewport_bounds_cb_;
     CefRefPtr<CefMessageRouterBrowserSide> message_router_;
     CefRefPtr<CefClientImpl> client_;
 

@@ -9,6 +9,7 @@
 #include "kepler/editor/cef_lifecycle.hpp"
 #include "kepler/editor/mcp_host.hpp"
 
+#include <atomic>
 #include <chrono>
 #include <filesystem>
 #include <memory>
@@ -73,8 +74,19 @@ public:
     [[nodiscard]] CefLifecycle& cef() { return cef_; }
     [[nodiscard]] MCPHost& mcp_host() { return mcp_host_; }
 
+    /// Set the viewport panel rect, in [0..1] fractions of the OS window.
+    /// Called from the CEF UI thread when the React side publishes its
+    /// `getBoundingClientRect`. Defaults to {0,0,1,1} (full window) so the
+    /// editor still renders correctly before the React side has booted.
+    void set_viewport_bounds(float x, float y, float w, float h);
+
 private:
     bool load_project_pipelines_and_scene();
+
+    /// Recompute the Vulkan scissor rect to the area NOT covered by the CEF
+    /// right-edge panel, given the current OS-window pixel dimensions. Called
+    /// on init and after window-resize events.
+    void update_viewport_rect_for_layout(int window_width_px, int window_height_px);
 
     EditorAppConfig config_;
     bool initialized_ = false;
@@ -89,6 +101,12 @@ private:
     bool vulkan_active_ = false;
     MCPHost mcp_host_;
     CefLifecycle cef_;
+
+    // Packed [0..1] fractions of the window. Written on the CEF UI thread,
+    // read on the render thread; std::atomic on a 16-byte trivially-copyable
+    // struct is lock-free on supported targets.
+    struct ViewportBoundsPacked { float x = 0, y = 0, w = 1, h = 1; };
+    std::atomic<ViewportBoundsPacked> viewport_bounds_{ViewportBoundsPacked{}};
 
     std::chrono::steady_clock::time_point last_tick_;
 };
