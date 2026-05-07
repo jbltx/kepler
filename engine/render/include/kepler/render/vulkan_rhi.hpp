@@ -74,6 +74,20 @@ public:
     /// current_command_buffer(); end_frame submits; present queues.
     /// Returns false on out-of-date swap chain so the host can resize().
     bool begin_frame();
+
+    /// Two-stage variant of begin_frame for hosts that need to record
+    /// pre-renderpass commands (e.g. texture uploads via vkCmdCopyBufferToImage,
+    /// which can't run inside a render pass). Use:
+    ///   if (rhi.begin_frame_acquire()) {
+    ///       // record uploads / barriers using current_command_buffer()
+    ///       rhi.begin_render_pass();
+    ///       // record draws
+    ///       rhi.end_frame(); rhi.present();
+    ///   }
+    /// `begin_frame()` is equivalent to acquire + begin_render_pass.
+    bool begin_frame_acquire();
+    void begin_render_pass();
+
     void end_frame();
     bool present();
 
@@ -83,6 +97,17 @@ public:
     [[nodiscard]] VkCommandBuffer current_command_buffer() const;
     [[nodiscard]] VkExtent2D     current_extent() const;
     [[nodiscard]] VkPipeline     pipeline_for(PipelineHandle) const;
+    [[nodiscard]] VkPipelineLayout pipeline_layout_for(PipelineHandle) const;
+
+    // Accessors for clients that need to allocate their own Vulkan resources
+    // (textures, samplers, descriptor sets) compatible with the swapchain
+    // render pass. Used by the editor's UI overlay; player doesn't need them.
+    [[nodiscard]] VkDevice         device() const;
+    [[nodiscard]] VkPhysicalDevice physical_device() const;
+    [[nodiscard]] VkQueue          graphics_queue() const;
+    [[nodiscard]] uint32_t         graphics_queue_family() const;
+    [[nodiscard]] VkRenderPass     render_pass() const;
+    [[nodiscard]] VkFormat         swapchain_format() const;
 #endif
 
     /// Resize handling: rebuild swap chain + framebuffers at the new size.

@@ -488,10 +488,38 @@ PipelineHandle VulkanRHI::create_pipeline(const PipelineDesc& desc) {
     VkPipelineMultisampleStateCreateInfo ms{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
     ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
 
+    auto blend_factor_to_vk = [](BlendFactor f) -> VkBlendFactor {
+        switch (f) {
+            case BlendFactor::Zero:             return VK_BLEND_FACTOR_ZERO;
+            case BlendFactor::One:              return VK_BLEND_FACTOR_ONE;
+            case BlendFactor::SrcAlpha:         return VK_BLEND_FACTOR_SRC_ALPHA;
+            case BlendFactor::OneMinusSrcAlpha: return VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+            case BlendFactor::DstAlpha:         return VK_BLEND_FACTOR_DST_ALPHA;
+            case BlendFactor::OneMinusDstAlpha: return VK_BLEND_FACTOR_ONE_MINUS_DST_ALPHA;
+        }
+        return VK_BLEND_FACTOR_ZERO;
+    };
+    auto blend_op_to_vk = [](BlendOp o) -> VkBlendOp {
+        switch (o) {
+            case BlendOp::Add:             return VK_BLEND_OP_ADD;
+            case BlendOp::Subtract:        return VK_BLEND_OP_SUBTRACT;
+            case BlendOp::ReverseSubtract: return VK_BLEND_OP_REVERSE_SUBTRACT;
+            case BlendOp::Min:             return VK_BLEND_OP_MIN;
+            case BlendOp::Max:             return VK_BLEND_OP_MAX;
+        }
+        return VK_BLEND_OP_ADD;
+    };
+
     VkPipelineColorBlendAttachmentState ba{};
     ba.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
                         VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
     ba.blendEnable = desc.blend.enabled ? VK_TRUE : VK_FALSE;
+    ba.srcColorBlendFactor = blend_factor_to_vk(desc.blend.src_color);
+    ba.dstColorBlendFactor = blend_factor_to_vk(desc.blend.dst_color);
+    ba.colorBlendOp        = blend_op_to_vk(desc.blend.color_op);
+    ba.srcAlphaBlendFactor = blend_factor_to_vk(desc.blend.src_alpha);
+    ba.dstAlphaBlendFactor = blend_factor_to_vk(desc.blend.dst_alpha);
+    ba.alphaBlendOp        = blend_op_to_vk(desc.blend.alpha_op);
 
     VkPipelineColorBlendStateCreateInfo cb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
     cb.attachmentCount = 1;
@@ -567,6 +595,18 @@ VkPipeline VulkanRHI::pipeline_for(PipelineHandle h) const {
     return impl_->pipelines[h].pipeline;
 }
 
+VkPipelineLayout VulkanRHI::pipeline_layout_for(PipelineHandle h) const {
+    if (!impl_ || h == kInvalidPipelineHandle || h >= impl_->pipelines.size()) return VK_NULL_HANDLE;
+    return impl_->pipelines[h].layout;
+}
+
+VkDevice         VulkanRHI::device() const           { return impl_ ? impl_->device : VK_NULL_HANDLE; }
+VkPhysicalDevice VulkanRHI::physical_device() const  { return impl_ ? impl_->physical_device : VK_NULL_HANDLE; }
+VkQueue          VulkanRHI::graphics_queue() const   { return impl_ ? impl_->graphics_queue : VK_NULL_HANDLE; }
+uint32_t         VulkanRHI::graphics_queue_family() const { return impl_ ? impl_->graphics_family : 0; }
+VkRenderPass     VulkanRHI::render_pass() const      { return impl_ ? impl_->render_pass : VK_NULL_HANDLE; }
+VkFormat         VulkanRHI::swapchain_format() const { return impl_ ? impl_->swapchain_format : VK_FORMAT_UNDEFINED; }
+
 void VulkanRHI::set_viewport_rect(std::optional<ViewportRect> rect) {
     if (impl_) impl_->viewport_override = rect;
 }
@@ -584,7 +624,7 @@ bool VulkanRHI::resize(int width, int height) {
     return true;
 }
 
-bool VulkanRHI::begin_frame() {
+bool VulkanRHI::begin_frame_acquire() {
     if (!impl_) return false;
     auto& I = *impl_;
 
@@ -609,6 +649,15 @@ bool VulkanRHI::begin_frame() {
 
     VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     if (vkBeginCommandBuffer(cb, &bi) != VK_SUCCESS) return false;
+
+    I.frame_in_progress = true;
+    return true;
+}
+
+void VulkanRHI::begin_render_pass() {
+    if (!impl_ || !impl_->frame_in_progress) return;
+    auto& I = *impl_;
+    auto cb = I.command_buffers[I.current_frame];
 
     VkClearValue clear{};
     clear.color = {{0.086f, 0.114f, 0.184f, 1.0f}};
@@ -642,8 +691,6 @@ bool VulkanRHI::begin_frame() {
     viewport.height = vh;
     viewport.minDepth = 0.0f;
     viewport.maxDepth = 1.0f;
-    // Clamp scissor to the swapchain extent so an over-large or negative rect
-    // can't trigger Vulkan validation errors.
     auto clamp_i32 = [](float f, int32_t lo, int32_t hi) {
         int32_t v = static_cast<int32_t>(f + 0.5f);
         return v < lo ? lo : (v > hi ? hi : v);
@@ -655,8 +702,11 @@ bool VulkanRHI::begin_frame() {
     VkRect2D scissor{ {sx, sy}, { static_cast<uint32_t>(sw), static_cast<uint32_t>(sh) } };
     vkCmdSetViewport(cb, 0, 1, &viewport);
     vkCmdSetScissor(cb, 0, 1, &scissor);
+}
 
-    I.frame_in_progress = true;
+bool VulkanRHI::begin_frame() {
+    if (!begin_frame_acquire()) return false;
+    begin_render_pass();
     return true;
 }
 
@@ -749,6 +799,8 @@ bool VulkanRHI::initialize_vulkan(const VulkanInitParams&) { return false; }
 PipelineHandle VulkanRHI::create_pipeline(const PipelineDesc&) { return kInvalidPipelineHandle; }
 void VulkanRHI::destroy_pipeline(PipelineHandle) {}
 bool VulkanRHI::begin_frame() { return false; }
+bool VulkanRHI::begin_frame_acquire() { return false; }
+void VulkanRHI::begin_render_pass() {}
 void VulkanRHI::end_frame() {}
 bool VulkanRHI::present() { return false; }
 bool VulkanRHI::resize(int, int) { return false; }
