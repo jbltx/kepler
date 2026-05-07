@@ -15,11 +15,13 @@ include(find_cef)
 set(KEPLER_EDITOR_SHELL_SOURCES
     src/editor_app.cpp
     src/mcp_host.cpp
+    src/ui_overlay.cpp
     src/cef/cef_lifecycle.cpp
     src/cef/cef_app_impl.cpp
     src/cef/cef_client_impl.cpp
     src/cef/kepler_scheme.cpp
     src/cef/js_bridge.cpp
+    src/cef/render_handler.cpp
     src/cef/render_process_handler.cpp
 )
 if(APPLE AND KEPLER_HAS_CEF)
@@ -31,9 +33,25 @@ endif()
 
 add_library(kepler_editor_shell ${KEPLER_EDITOR_SHELL_SOURCES})
 
+# Compile editor-internal shaders to SPIR-V at configure time and embed them
+# into a generated header consumed by ui_overlay.cpp.
+include(${CMAKE_SOURCE_DIR}/cmake/EmbedSpv.cmake)
+kepler_embed_spv(kepler_editor_shell
+    "${CMAKE_CURRENT_SOURCE_DIR}/shaders/ui_overlay.vert.glsl"
+    kUiOverlayVertSpv
+    "${CMAKE_CURRENT_BINARY_DIR}/ui_overlay_vert_spv.hpp")
+kepler_embed_spv(kepler_editor_shell
+    "${CMAKE_CURRENT_SOURCE_DIR}/shaders/ui_overlay.frag.glsl"
+    kUiOverlayFragSpv
+    "${CMAKE_CURRENT_BINARY_DIR}/ui_overlay_frag_spv.hpp")
+
 target_include_directories(kepler_editor_shell PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
     $<INSTALL_INTERFACE:include>
+)
+# So ui_overlay.cpp can #include the generated SPIR-V headers.
+target_include_directories(kepler_editor_shell PRIVATE
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}>
 )
 
 target_link_libraries(kepler_editor_shell PUBLIC
