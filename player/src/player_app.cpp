@@ -2,6 +2,7 @@
 #include "kepler/core/log.hpp"
 #include "kepler/core/math.hpp"
 #include "kepler/project/loader.hpp"
+#include "kepler/project/render_interop.hpp"
 #include "kepler/scene/loader.hpp"
 #include "kepler/scene/instantiate.hpp"
 
@@ -149,9 +150,7 @@ bool PlayerApp::load_project_pipelines_and_scene() {
     for (const auto& pdef : p->pipelines) {
         render::PipelineDesc desc{};
         desc.name = pdef.name;
-        // Hello-triangle defaults: don't back-face-cull (project YAML doesn't
-        // describe rasterization state yet — adding that schema is future work).
-        desc.rasterization.cull_mode = render::CullMode::None;
+        project::apply_to(pdef.rasterization, desc.rasterization);
 
         auto vert = read_spv(cooked / "shaders" / (pdef.name + ".vert.spv"));
         auto frag = read_spv(cooked / "shaders" / (pdef.name + ".frag.spv"));

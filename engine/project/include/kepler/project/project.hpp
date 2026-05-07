@@ -12,12 +12,28 @@ struct ShaderRef {
     std::string entry;             ///< Entry-point function name (e.g. VSMain)
 };
 
+/// Mirror of `kepler::render::CullMode`. Kept separate so `kepler::project`
+/// does not depend on `kepler::render`; consumers translate via
+/// `kepler/project/render_interop.hpp`.
+enum class CullMode { None, Front, Back };
+enum class FrontFace { Clockwise, CounterClockwise };
+enum class Topology { TriangleList, TriangleStrip, LineList, LineStrip, PointList };
+
+struct RasterStateDef {
+    CullMode cull_mode = CullMode::Back;
+    FrontFace front_face = FrontFace::CounterClockwise;
+    Topology topology = Topology::TriangleList;
+    bool depth_clamp = false;
+    bool wireframe = false;
+};
+
 /// One render pipeline declared by the project. The cook step compiles the
 /// referenced shaders and the player/editor builds a VkPipeline at startup.
 struct PipelineDef {
     std::string name;          ///< Looked up by MeshComponent.pipeline_name
     ShaderRef   vertex;
     ShaderRef   fragment;
+    RasterStateDef rasterization;  ///< Optional `rasterization:` block; defaults if omitted.
 };
 
 /// In-memory model of `kepler.yaml`. Paths inside this struct are stored

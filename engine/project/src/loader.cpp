@@ -3,11 +3,74 @@
 
 #include <yaml-cpp/yaml.h>
 
+#include <algorithm>
+#include <cctype>
+
 namespace kepler::project {
 
 namespace {
 
 constexpr const char* kTag = "project";
+
+std::string to_lower(std::string s) {
+    std::transform(s.begin(), s.end(), s.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return s;
+}
+
+bool cull_mode_from_string(const std::string& s, CullMode& out) {
+    auto t = to_lower(s);
+    if (t == "none")  { out = CullMode::None;  return true; }
+    if (t == "front") { out = CullMode::Front; return true; }
+    if (t == "back")  { out = CullMode::Back;  return true; }
+    return false;
+}
+
+bool front_face_from_string(const std::string& s, FrontFace& out) {
+    auto t = to_lower(s);
+    if (t == "cw" || t == "clockwise")                 { out = FrontFace::Clockwise;        return true; }
+    if (t == "ccw" || t == "counter_clockwise" ||
+        t == "counterclockwise")                       { out = FrontFace::CounterClockwise; return true; }
+    return false;
+}
+
+bool topology_from_string(const std::string& s, Topology& out) {
+    auto t = to_lower(s);
+    if (t == "triangle_list" || t == "triangles") { out = Topology::TriangleList;  return true; }
+    if (t == "triangle_strip")                    { out = Topology::TriangleStrip; return true; }
+    if (t == "line_list" || t == "lines")         { out = Topology::LineList;      return true; }
+    if (t == "line_strip")                        { out = Topology::LineStrip;     return true; }
+    if (t == "point_list" || t == "points")       { out = Topology::PointList;     return true; }
+    return false;
+}
+
+void read_raster_state(const YAML::Node& node, RasterStateDef& out, const std::string& ctx) {
+    if (!node) return;  // entire block is optional
+    if (!node.IsMap()) {
+        Log::write(LogLevel::Warn, kTag, ctx + ": rasterization is not a map; using defaults");
+        return;
+    }
+    if (auto n = node["cull_mode"]; n && n.IsScalar()) {
+        if (!cull_mode_from_string(n.as<std::string>(), out.cull_mode)) {
+            Log::write(LogLevel::Warn, kTag,
+                       ctx + ": unknown cull_mode `" + n.as<std::string>() + "`; keeping default");
+        }
+    }
+    if (auto n = node["front_face"]; n && n.IsScalar()) {
+        if (!front_face_from_string(n.as<std::string>(), out.front_face)) {
+            Log::write(LogLevel::Warn, kTag,
+                       ctx + ": unknown front_face `" + n.as<std::string>() + "`; keeping default");
+        }
+    }
+    if (auto n = node["topology"]; n && n.IsScalar()) {
+        if (!topology_from_string(n.as<std::string>(), out.topology)) {
+            Log::write(LogLevel::Warn, kTag,
+                       ctx + ": unknown topology `" + n.as<std::string>() + "`; keeping default");
+        }
+    }
+    if (auto n = node["depth_clamp"]; n && n.IsScalar()) out.depth_clamp = n.as<bool>(out.depth_clamp);
+    if (auto n = node["wireframe"];   n && n.IsScalar()) out.wireframe   = n.as<bool>(out.wireframe);
+}
 
 bool read_shader_ref(const YAML::Node& node, ShaderRef& out, const std::string& ctx) {
     if (!node || !node.IsMap()) {
@@ -37,6 +100,7 @@ bool read_pipelines(const YAML::Node& node, std::vector<PipelineDef>& out) {
         const auto& body = it->second;
         if (!read_shader_ref(body["vertex_shader"],   p.vertex,   "pipeline " + p.name + " vertex_shader"))   return false;
         if (!read_shader_ref(body["fragment_shader"], p.fragment, "pipeline " + p.name + " fragment_shader")) return false;
+        read_raster_state(body["rasterization"], p.rasterization, "pipeline " + p.name);
         out.push_back(std::move(p));
     }
     return true;

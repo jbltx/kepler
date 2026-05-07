@@ -70,3 +70,68 @@ render:
     EXPECT_FALSE(load_project(dir).has_value());
     fs::remove_all(dir);
 }
+
+TEST(ProjectLoader, RasterStateDefaultsWhenOmitted) {
+    using namespace kepler::project;
+    auto dir = make_temp_project(R"(
+name: defaults
+render:
+  pipelines:
+    p:
+      vertex_shader:   { source: x.hlsl, entry: VSMain }
+      fragment_shader: { source: x.hlsl, entry: PSMain }
+)");
+    auto p = load_project(dir);
+    ASSERT_TRUE(p.has_value());
+    ASSERT_EQ(p->pipelines.size(), 1u);
+    const auto& r = p->pipelines[0].rasterization;
+    EXPECT_EQ(r.cull_mode, CullMode::Back);
+    EXPECT_EQ(r.front_face, FrontFace::CounterClockwise);
+    EXPECT_EQ(r.topology, Topology::TriangleList);
+    EXPECT_FALSE(r.depth_clamp);
+    EXPECT_FALSE(r.wireframe);
+    fs::remove_all(dir);
+}
+
+TEST(ProjectLoader, RasterStateParsesYamlOverrides) {
+    using namespace kepler::project;
+    auto dir = make_temp_project(R"(
+name: overrides
+render:
+  pipelines:
+    p:
+      vertex_shader:   { source: x.hlsl, entry: VSMain }
+      fragment_shader: { source: x.hlsl, entry: PSMain }
+      rasterization:
+        cull_mode: none
+        front_face: cw
+        topology: line_list
+        wireframe: true
+)");
+    auto p = load_project(dir);
+    ASSERT_TRUE(p.has_value());
+    const auto& r = p->pipelines[0].rasterization;
+    EXPECT_EQ(r.cull_mode, CullMode::None);
+    EXPECT_EQ(r.front_face, FrontFace::Clockwise);
+    EXPECT_EQ(r.topology, Topology::LineList);
+    EXPECT_TRUE(r.wireframe);
+    fs::remove_all(dir);
+}
+
+TEST(ProjectLoader, RasterStateUnknownEnumKeepsDefault) {
+    using namespace kepler::project;
+    auto dir = make_temp_project(R"(
+name: bogus_enum
+render:
+  pipelines:
+    p:
+      vertex_shader:   { source: x.hlsl, entry: VSMain }
+      fragment_shader: { source: x.hlsl, entry: PSMain }
+      rasterization:
+        cull_mode: bogus
+)");
+    auto p = load_project(dir);
+    ASSERT_TRUE(p.has_value()) << "unknown enum should warn, not fail";
+    EXPECT_EQ(p->pipelines[0].rasterization.cull_mode, CullMode::Back);
+    fs::remove_all(dir);
+}

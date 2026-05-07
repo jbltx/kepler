@@ -2,6 +2,7 @@
 #include "kepler/editor/native_view.hpp"
 #include "kepler/core/log.hpp"
 #include "kepler/project/loader.hpp"
+#include "kepler/project/render_interop.hpp"
 #include "kepler/scene/loader.hpp"
 #include "kepler/scene/instantiate.hpp"
 
@@ -183,10 +184,15 @@ bool EditorApp::initialize(const EditorAppConfig& config) {
             .height = config_.window_height,
         };
 
+        ViewportBoundsCallback viewport_cb =
+            [this](float x, float y, float w, float h) {
+                set_viewport_bounds(x, y, w, h);
+            };
         if (!cef_.initialize(config_.argc, config_.argv,
                               config_.cef_resources_dir, &mcp_host_,
                               url, config_.web_root,
-                              parent_view, bounds)) {
+                              parent_view, bounds,
+                              std::move(viewport_cb))) {
             Log::write(LogLevel::Warn, "EditorApp",
                        "CEF initialize failed; continuing without web panels");
         }
@@ -195,11 +201,25 @@ bool EditorApp::initialize(const EditorAppConfig& config) {
     last_tick_ = std::chrono::steady_clock::now();
     initialized_ = true;
 
+    // Default the Vulkan viewport rect to the area NOT covered by the right-
+    // edge CEF panel, so we don't waste fill rendering pixels that get
+    // overwritten by the web UI. The JS bridge can override this at runtime
+    // if/when CEF moves to a transparent overlay layout.
+    update_viewport_rect_for_layout(config_.window_width, config_.window_height);
+
     Log::write(LogLevel::Info, "EditorApp",
                "initialized (" + config_.project_name + ", " +
                (config_.headless ? "headless" : "windowed") +
                (vulkan_active_ ? ", vulkan" : "") + ")");
     return true;
+}
+
+void EditorApp::update_viewport_rect_for_layout(int window_width_px, int window_height_px) {
+    (void)window_height_px;
+    if (window_width_px <= 0) return;
+    int viewport_w = std::max(0, window_width_px - config_.panel_width);
+    float wf = static_cast<float>(viewport_w) / static_cast<float>(window_width_px);
+    set_viewport_bounds(0.0f, 0.0f, wf, 1.0f);
 }
 
 bool EditorApp::tick() {
@@ -219,6 +239,7 @@ bool EditorApp::tick() {
                        event.window.windowID == SDL_GetWindowID(window_) &&
                        vulkan_active_ && rhi_) {
                 rhi_->resize(event.window.data1, event.window.data2);
+                update_viewport_rect_for_layout(event.window.data1, event.window.data2);
             }
         }
     }
@@ -235,6 +256,8 @@ bool EditorApp::tick() {
 
 #if defined(KEPLER_HAS_VULKAN)
     if (vulkan_active_ && rhi_) {
+        auto vb = viewport_bounds_.load(std::memory_order_relaxed);
+        rhi_->set_viewport_rect(render::VulkanRHI::ViewportRect{vb.x, vb.y, vb.w, vb.h});
         if (!rhi_->begin_frame()) {
             // Out-of-date swap chain: try to recover at the new pixel size.
             int w = 0, h = 0;
@@ -273,8 +296,7 @@ bool EditorApp::load_project_pipelines_and_scene() {
     for (const auto& pdef : p->pipelines) {
         render::PipelineDesc desc{};
         desc.name = pdef.name;
-        // See player_app.cpp: cull-none until kepler.yaml carries raster state.
-        desc.rasterization.cull_mode = render::CullMode::None;
+        project::apply_to(pdef.rasterization, desc.rasterization);
 
         auto vert = read_spv(cooked / "shaders" / (pdef.name + ".vert.spv"));
         auto frag = read_spv(cooked / "shaders" / (pdef.name + ".frag.spv"));
@@ -326,6 +348,12 @@ void EditorApp::request_quit() {
     if (cef_.is_initialized()) {
         cef_.quit_message_loop();
     }
+}
+
+void EditorApp::set_viewport_bounds(float x, float y, float w, float h) {
+    auto clamp01 = [](float v) { return v < 0.f ? 0.f : (v > 1.f ? 1.f : v); };
+    ViewportBoundsPacked b{ clamp01(x), clamp01(y), clamp01(w), clamp01(h) };
+    viewport_bounds_.store(b, std::memory_order_relaxed);
 }
 
 void EditorApp::shutdown() {

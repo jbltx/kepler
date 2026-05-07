@@ -10,3 +10,6 @@ render:
     triangle:
       vertex_shader:   { source: content/shaders/triangle.hlsl, entry: VSMain }
       fragment_shader: { source: content/shaders/triangle.hlsl, entry: PSMain }
+      rasterization:
+        cull_mode: none
+        front_face: ccw
