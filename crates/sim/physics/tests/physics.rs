@@ -1,5 +1,5 @@
 use kepler_ecs::codec::{Reader, Writer};
-use kepler_ecs::{Entity, Error, Part, World};
+use kepler_ecs::{Entity, Error, Part, Schedule, World};
 use kepler_math::Vec3;
 use kepler_physics::{Body, Ground, Heights, Joint, Motion, Physics, Shape};
 use std::collections::BTreeMap;
@@ -219,6 +219,51 @@ fn a_nan_is_found() {
     ball.linear.x = f32::NAN;
     g.add(ball);
     assert!(matches!(g.0.hash(), Err(Error::NonFinite { .. })));
+}
+
+/// Jolt keeps some of these where the poses don't show them, or not at all.
+#[test]
+fn a_nan_in_a_description_names_the_system_that_wrote_it() {
+    fn add(world: &mut World, motion: Motion, change: fn(&mut Body)) -> Entity {
+        let mut body = Body::new(Shape::Sphere { radius: 0.5 }, motion, Vec3::Y);
+        change(&mut body);
+        let e = world.spawn();
+        world.part_mut::<Physics>(Physics::NAME).add_body(e, body);
+        e
+    }
+    let culprits: [fn(&mut World); 5] = [
+        |w| _ = add(w, Motion::Dynamic, |b| b.friction = f32::NAN),
+        |w| _ = add(w, Motion::Dynamic, |b| b.restitution = f32::INFINITY),
+        |w| _ = add(w, Motion::Static, |b| b.linear.x = f32::NAN),
+        |w| {
+            let [a, b] = [(); 2].map(|()| add(w, Motion::Static, |_| ()));
+            w.part_mut::<Physics>(Physics::NAME).add_joint(Joint {
+                a,
+                b,
+                anchor_a: Vec3::X * f32::NAN,
+                anchor_b: Vec3::ZERO,
+                cone: 0.5,
+                twist: [0.0, 0.0],
+            });
+        },
+        |w| w.add_part("other", Physics::new(Vec3::new(0.0, f32::NAN, 0.0))),
+    ];
+    for (i, culprit) in culprits.into_iter().enumerate() {
+        let mut world = World::new();
+        world.add_part(Physics::NAME, Physics::default());
+        let mut schedule = Schedule::new();
+        schedule.add("culprit", culprit).add("later", |_| ());
+        match schedule.tick(&mut world) {
+            Err(Error::NonFinite { system, .. }) => assert_eq!(system, "culprit", "case {i}"),
+            other => panic!("case {i}: {other:?}"),
+        }
+    }
+}
+
+#[test]
+#[should_panic(expected = "gravity must be along Y")]
+fn gravity_must_be_vertical() {
+    let _ = Physics::new(Vec3::new(10.0, 0.0, 0.0));
 }
 
 #[test]

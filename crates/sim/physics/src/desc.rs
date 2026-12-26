@@ -116,7 +116,7 @@ impl Body {
         }
     }
 
-    /// What Jolt can't take, and doesn't check itself. A NaN in the pose or the velocities is left
+    /// What Jolt can't take, and doesn't check itself. A NaN outside the shape is left
     /// to the world, which names the system that wrote it.
     pub(crate) fn fault(&self) -> Option<&'static str> {
         let q = self.at.rotation;

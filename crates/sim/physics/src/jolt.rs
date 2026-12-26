@@ -81,6 +81,42 @@ fn body_id(sequence: u8, slot: u32) -> u32 {
     u32::from(sequence) << SLOT_BITS | slot
 }
 
+/// What Jolt writes for a character, field by field.
+type CharacterState = (
+    [u32; 3], // Ground: state, body and part of its shape.
+    [f32; 9], // Ground: position, normal and velocity.
+    Vec3,     // Position.
+    Quat,
+    [f32; 4], // Velocity, and the length of the last step.
+    bool,     // Whether there were too many hits.
+    Vec<ContactState>,
+);
+type ContactState = (
+    [u32; 3],  // Body, character and part of the shape.
+    [f32; 14], // Position, velocity, two normals, distance and fraction.
+    u8,        // Motion type of the body.
+    [bool; 4],
+);
+
+/// Jolt makes room for as many contacts as the bytes announce, and takes any byte for a `bool`.
+fn check_character(bytes: &[u8]) -> Result<(), CodecError> {
+    let mut input = Reader::new(bytes);
+    let (ground, _, _, rotation, _, _, contacts): CharacterState = input.value()?;
+    let fits = ground[0] <= JPH_GroundState_InAir as u32
+        && rotation == Quat::IDENTITY
+        && contacts
+            .iter()
+            .all(|c| u32::from(c.2) <= JPH_MotionType_Dynamic as u32)
+        && input.is_empty();
+    fits.then_some(())
+        .ok_or_else(|| CodecError::Invalid("not the state of a character".into()))
+}
+
+/// Characters stand upright and walk along X and Z, so gravity can't pull them sideways.
+fn is_vertical(gravity: Vec3) -> bool {
+    gravity.x == 0.0 && gravity.z == 0.0
+}
+
 /// Hold this to create or destroy a Jolt system: joltc keeps all of them in one map of the process,
 /// without a lock. Nothing in a tick uses that map.
 fn lock_systems() -> MutexGuard<'static, ()> {
@@ -186,9 +222,10 @@ impl Physics {
     pub const NAME: &str = "kepler.physics";
 
     /// # Panics
-    /// If Jolt can't start.
+    /// If gravity isn't along Y, or Jolt can't start.
     #[must_use]
     pub fn new(gravity: Vec3) -> Self {
+        assert!(is_vertical(gravity), "gravity must be along Y");
         static START: Once = Once::new();
         // SAFETY: once per process, before anything else in Jolt.
         START.call_once(|| assert!(unsafe { JPH_Init() }, "Jolt can't start"));
@@ -748,6 +785,9 @@ impl Part for Physics {
 
     fn load(&mut self, input: &mut Reader<'_>) -> Result<(), CodecError> {
         self.gravity = input.value()?;
+        if !is_vertical(self.gravity) {
+            return Err(CodecError::Invalid("gravity isn't along Y".into()));
+        }
         let target: Structure = input.value()?;
         if !target.is_valid() {
             return Err(CodecError::Invalid(
@@ -761,8 +801,15 @@ impl Part for Physics {
         if !unsafe { JPH_PhysicsSystem_RestoreState(self.system, stream.0) } || stream.failed() {
             return Err(refused());
         }
+        // Jolt's stream has a copy.
+        // SAFETY: the system is live.
+        if get(|v| unsafe { JPH_PhysicsSystem_GetGravity(self.system, v) }) != self.gravity {
+            return Err(refused());
+        }
         for &c in self.characters.values() {
-            let stream = Recorder::playing(input.bytes()?);
+            let bytes = input.bytes()?;
+            check_character(bytes)?;
+            let stream = Recorder::playing(bytes);
             // SAFETY: the character and the stream are live.
             unsafe { JPH_CharacterVirtual_RestoreState(c, stream.0) };
             if stream.failed() {
@@ -774,7 +821,23 @@ impl Part for Physics {
     }
 
     fn check_finite(&self) -> Result<(), CodecError> {
-        self.check(&mut Writer::checking())
+        let mut out = Writer::checking();
+        out.value(&self.gravity)?;
+        for (_, body) in self.structure.bodies.values() {
+            let Body {
+                shape: _, // Finite since it was made, and terrain is too long to read every tick.
+                motion: _,
+                at,
+                linear,
+                angular,
+                friction,
+                restitution,
+            } = body;
+            out.value(&(at, linear, angular, friction, restitution))?;
+        }
+        out.value(&self.structure.joints)?;
+        out.value(&self.structure.characters)?;
+        self.check(&mut out)
     }
 
     fn take_touched(&mut self) -> bool {
@@ -835,7 +898,7 @@ mod tests {
         assert_eq!(format!("{ours:?}"), format!("{theirs:?}"));
     }
 
-    fn save_and_load(change: impl FnOnce(&mut Structure)) -> Result<(), CodecError> {
+    fn save_and_load(change: impl FnOnce(&mut Physics)) -> Result<(), CodecError> {
         let mut entities = kepler_ecs::World::new();
         let [a, b, c, d] = std::array::from_fn(|_| entities.spawn());
         let mut p = Physics::default();
@@ -855,7 +918,7 @@ mod tests {
             twist: [-0.1, 0.1],
         });
         p.add_character(d, Vec3::Y * 9.0);
-        change(&mut p.structure);
+        change(&mut p);
 
         let mut out = Writer::new();
         p.save(&mut out)?;
@@ -909,9 +972,70 @@ mod tests {
         ];
         for (name, change) in changes {
             assert!(
-                matches!(save_and_load(change), Err(CodecError::Invalid(_))),
+                matches!(
+                    save_and_load(|p| change(&mut p.structure)),
+                    Err(CodecError::Invalid(_))
+                ),
                 "{name}"
             );
+        }
+    }
+
+    #[test]
+    fn gravity_that_is_not_vertical_or_not_that_of_jolt_is_an_error() {
+        let sideways = save_and_load(|p| {
+            p.gravity = Vec3::X;
+            // SAFETY: the system is live.
+            unsafe { JPH_PhysicsSystem_SetGravity(p.system, &vec(p.gravity)) };
+        });
+        let other = save_and_load(|p| p.gravity = Vec3::Y * -1.0);
+        for loaded in [sideways, other] {
+            assert!(matches!(loaded, Err(CodecError::Invalid(_))), "{loaded:?}");
+        }
+    }
+
+    /// Jolt would make room for four billion contacts, or read past the end.
+    #[test]
+    fn damaged_bytes_of_a_character_are_an_error_or_harmless() {
+        const FIXED_PART: usize = 97;
+        const CONTACT: usize = 73;
+        let mut entities = kepler_ecs::World::new();
+        let (floor, hero) = (entities.spawn(), entities.spawn());
+        let half = Vec3::new(5.0, 1.0, 5.0);
+        let mut p = Physics::default();
+        p.add_body(
+            floor,
+            Body::new(Shape::Box { half }, Motion::Static, -Vec3::Y),
+        );
+        p.add_character(hero, Vec3::Y * 0.9);
+        let walk = BTreeMap::from([(hero, [1.0, 0.0])]);
+        (0..30).for_each(|_| p.step(&walk));
+        let mut out = Writer::new();
+        p.save(&mut out).unwrap();
+        let good = out.into_bytes();
+
+        // The character comes last, and stands on one contact.
+        let start = good.len() - CONTACT - FIXED_PART;
+        let count = start + FIXED_PART - 4;
+        assert_eq!(good[count..count + 4], 1u32.to_le_bytes());
+        let load = |bytes: &[u8]| {
+            let mut p = Physics::default();
+            p.load(&mut Reader::new(bytes)).map(|()| p)
+        };
+        assert!(load(&good).is_ok());
+        for contacts in [0, 2, u32::MAX] {
+            let mut bad = good.clone();
+            bad[count..count + 4].copy_from_slice(&contacts.to_le_bytes());
+            assert!(load(&bad).is_err(), "{contacts} contacts");
+        }
+        for at in start..good.len() {
+            for flip in [0x01, 0x80, 0xff] {
+                let mut bad = good.clone();
+                bad[at] ^= flip;
+                if let Ok(mut p) = load(&bad) {
+                    (0..3).for_each(|_| p.step(&walk));
+                }
+            }
         }
     }
 }
