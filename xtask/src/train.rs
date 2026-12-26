@@ -209,24 +209,28 @@ fn order(mut waiting: Vec<Pr>, missing: &[u64]) -> (Vec<Pr>, Vec<Pr>) {
     (ordered, waiting)
 }
 
-/// Merges PRs in this order. Returns those that merged and those that conflict. What needs a PR
-/// that didn't merge waits, and so does what needs that one.
+/// A PR that can't merge, and why.
+type Refused = (Pr, String);
+
+/// Merges PRs in this order. Returns those that merged, and those that `merge` refused with its
+/// reason. What needs a PR that didn't merge waits, and so does what needs that one.
 fn merge_all(
     prs: Vec<Pr>,
     missing: &[u64],
-    mut merge: impl FnMut(&Pr) -> Result<bool>,
-) -> Result<(Vec<Pr>, Vec<Pr>)> {
-    let (mut merged, mut conflicting) = (vec![], vec![]);
+    mut merge: impl FnMut(&Pr) -> Result<Option<String>>,
+) -> Result<(Vec<Pr>, Vec<Refused>)> {
+    let (mut merged, mut refused) = (vec![], vec![]);
     for pr in prs {
         if !can_follow(&pr, &merged, missing) {
             println!("#{}: waits, it needs a PR that didn't merge", pr.number);
-        } else if merge(&pr)? {
-            merged.push(pr);
+        } else if let Some(why) = merge(&pr)? {
+            println!("#{}: refused, {why}", pr.number);
+            refused.push((pr, why));
         } else {
-            conflicting.push(pr);
+            merged.push(pr);
         }
     }
-    Ok((merged, conflicting))
+    Ok((merged, refused))
 }
 
 /// Which PR breaks a batch of `count` that fails. `passes` tells whether `main` plus that many of
@@ -394,6 +398,10 @@ impl Repo {
             (None, None)
         };
         fetch(pr)?;
+        let changed = |options: &[&str]| {
+            let range = format!("origin/main...{}", pr.head);
+            changed_files(Path::new("."), &range, options)
+        };
         Ok(Facts {
             draft: value["isDraft"] == true,
             fork: value["isCrossRepository"] == true,
@@ -404,17 +412,14 @@ impl Repo {
             label_added,
             pushed,
             // A renamed file counts as two, so a protected one can't move away.
-            files: changed_files(pr, &["--no-renames"])?,
+            files: changed(&["--no-renames"])?,
             // A file with the content of an old one isn't new. Only exact matches count: change
             // files are short, so two different ones can look alike.
-            added: changed_files(
-                pr,
-                &[
-                    "--diff-filter=A",
-                    "--find-copies=100%",
-                    "--find-copies-harder",
-                ],
-            )?,
+            added: changed(&[
+                "--diff-filter=A",
+                "--find-copies=100%",
+                "--find-copies-harder",
+            ])?,
             title: pr.title.clone(),
         })
     }
@@ -682,13 +687,12 @@ impl Repo {
     }
 }
 
-/// Lists what the PR changes. The options tell `git diff` what counts.
-fn changed_files(pr: &Pr, options: &[&str]) -> Result<Vec<String>> {
-    let range = format!("origin/main...{}", pr.head);
+/// Lists what changes in a range of commits. The options tell `git diff` what counts.
+fn changed_files(folder: &Path, range: &str, options: &[&str]) -> Result<Vec<String>> {
     let mut args = vec!["diff", "--name-only", "-z"];
     args.extend(options);
-    args.push(&range);
-    let list = output("git", &args)?;
+    args.push(range);
+    let list = git(folder, &args)?;
     Ok(list
         .split('\0')
         .filter(|f| !f.is_empty())
@@ -765,6 +769,25 @@ impl Workshop {
 
     fn git(&self, args: &[&str]) -> Result<String> {
         git(&self.folder, args)
+    }
+
+    /// Adds a PR to the batch. Returns why not, if it can't.
+    fn add(&self, pr: &Pr) -> Result<Option<String>> {
+        let before = self.git(&["rev-parse", "HEAD"])?;
+        if !self.merge(pr)? {
+            return Ok(Some("it conflicts with `main` or the batch".into()));
+        }
+        // Git merges the same new file twice without a conflict. Then two PRs share one change
+        // file, and the changelog loses one of them.
+        let range = format!("{before}..HEAD");
+        let files = changed_files(&self.folder, &range, &["--no-renames"])?;
+        let added = changed_files(&self.folder, &range, &["--no-renames", "--diff-filter=A"])?;
+        if changes::judge(&pr.title, &files, &added).is_err() {
+            self.go_to(&before)?;
+            let why = "`main` or the batch already has its change file. Add one of its own";
+            return Ok(Some(why.into()));
+        }
+        Ok(None)
     }
 
     /// Merges a PR. Returns `false` if it conflicts.
@@ -867,12 +890,9 @@ fn assemble(repo: &Repo) -> Result<Value> {
     let mut commit = String::new();
     if !ready.is_empty() {
         let shop = Workshop::new(here()?, &base)?;
-        let (good, conflicting) = merge_all(ready, &missing, |pr| shop.merge(pr))?;
+        let (good, bad) = merge_all(ready, &missing, |pr| shop.add(pr))?;
         merged = good;
-        for pr in conflicting {
-            println!("#{}: refused, it conflicts", pr.number);
-            refused.push((pr, "it conflicts with `main` or the batch".into()));
-        }
+        refused.extend(bad);
         if !merged.is_empty() {
             commit = shop.git(&["rev-parse", "HEAD"])?;
             // Keeps the commit after the folder is gone.
@@ -1533,9 +1553,10 @@ mod tests {
             pr(5, &[9]),
         ];
         // 9 is on `main`.
-        let (merged, conflicting) = merge_all(chain, &[1, 2], |pr| Ok(pr.number != 1)).unwrap();
+        let merge = |pr: &Pr| Ok((pr.number == 1).then(|| "it conflicts".to_owned()));
+        let (merged, refused) = merge_all(chain, &[1, 2], merge).unwrap();
         assert_eq!(numbers(&merged), [4, 5]);
-        assert_eq!(numbers(&conflicting), [1]);
+        assert_eq!(refused, [(pr(1, &[]), "it conflicts".to_owned())]);
     }
 
     #[test]
@@ -1710,6 +1731,42 @@ mod tests {
         assert_eq!(blame("2"), Some(2));
         assert_eq!(blame("1"), Some(1));
         assert_eq!(*seen.borrow(), ["123", "1", ""]);
+    }
+
+    #[test]
+    fn two_prs_cannot_share_a_change_file() {
+        let fixture = Fixture::new("shared");
+        let (root, shop) = (&fixture.root, fixture.shop());
+        let base = text(&fixture.batch["base"]);
+        let fix = |number: u64, from: &str, note: Option<&str>| {
+            git(root, &["checkout", "--quiet", "--detach", from]).unwrap();
+            std::fs::create_dir_all(root.join("crates")).unwrap();
+            std::fs::write(root.join(format!("crates/{number}")), "").unwrap();
+            if let Some(name) = note {
+                std::fs::create_dir_all(root.join(changes::FOLDER)).unwrap();
+                std::fs::write(root.join(changes::FOLDER).join(name), "the same").unwrap();
+            }
+            git(root, &["add", "crates", changes::FOLDER]).unwrap();
+            git(root, &["commit", "--quiet", "-m", "a fix"]).unwrap();
+            Pr {
+                title: "fix: a".into(),
+                head: git(root, &["rev-parse", "HEAD"]).unwrap(),
+                ..pr(number, &[])
+            }
+        };
+        let first = fix(4, &base, Some("fix.md"));
+        assert_eq!(shop.add(&first), Ok(None));
+        let batch = shop.git(&["rev-parse", "HEAD"]).unwrap();
+        let twin = fix(5, &base, Some("fix.md"));
+        // Its branch holds the first one's file.
+        let stacked = fix(6, &first.head, None);
+        for pr in [twin, stacked] {
+            let why = shop.add(&pr).unwrap().unwrap();
+            assert!(why.contains("change file"), "{why}");
+            assert_eq!(shop.git(&["rev-parse", "HEAD"]).unwrap(), batch);
+        }
+        let own = fix(7, &first.head, Some("own.md"));
+        assert_eq!(shop.add(&own), Ok(None));
     }
 
     #[test]

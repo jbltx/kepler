@@ -40,7 +40,7 @@ The train checks both, so a PR without them is refused.
 
 **The PR's title** is a conventional commit, such as `fix(ecs): keep the row order`. It becomes the commit title on `main`. Types: `feat`, `fix`, `perf`, `refactor`, `test`, `docs`, `build`, `ci`, `chore`, `style`, `revert`. A `!` before the colon means that it breaks something. Write your commits the same way.
 
-**A change file** is needed for `feat`, `fix`, `perf` or `!` if the PR changes `crates/`. Add `.changeset/<any-name>.md`, written for somebody who uses the engine:
+**A change file** is needed for `feat`, `fix`, `perf` or `!` if the PR changes `crates/`. Add `.changeset/<any-name>.md`, one per PR and also in a stacked one, written for somebody who uses the engine:
 
 ```markdown
 ---
