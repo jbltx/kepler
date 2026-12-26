@@ -1,0 +1,353 @@
+//! Each entry does one thing that a script should not do, or uses a part that the example doesn't.
+
+// For `resets_memory`, which only a test sets.
+#![allow(unexpected_cfgs)]
+
+use std::{
+    collections::HashMap,
+    sync::atomic::{AtomicU32, Ordering::Relaxed},
+};
+
+use kepler_sdk::{
+    Capture, ExecCalc, Execution, Run, Script, State, Task, Wake,
+    abi::{Action, Declare, Entry, Host, Operation, Reason},
+    on_application, state,
+};
+
+/// A calculation that reads `X` from its source.
+macro_rules! calculation {
+    ($name:ident, $calc:ident, $body:block) => {
+        struct $name;
+        impl ExecCalc for $name {
+            const SOURCE: &'static [Capture] = &[on_application("X")];
+            const PREDICTABLE: bool = false;
+            fn execute($calc: &mut Execution) $body
+        }
+    };
+}
+
+// All of these first change something, to show that a failed call doesn't.
+calculation!(Nan, calc, {
+    let x = calc.random() * 0.0;
+    calc.add("Health", 1.0);
+    calc.add("Health", x * f64::NAN);
+});
+calculation!(Undeclared, calc, {
+    calc.random();
+    let y = calc.source("Y");
+    calc.add("Health", y);
+});
+calculation!(WrongSide, calc, {
+    let x = calc.target("X");
+    calc.add("Health", x);
+});
+calculation!(Panics, calc, {
+    calc.random();
+    let empty: Vec<u32> = vec![];
+    let at = calc.source("X") as usize;
+    calc.add("Health", empty[at].into());
+});
+calculation!(BadRange, calc, {
+    calc.random_int(5, 5);
+});
+calculation!(EveryOperation, calc, {
+    calc.set("Health", 1.0);
+    let roll = calc.random_int(-3, 1 << 31);
+    calc.multiply("Health", roll.into());
+    calc.add_post("Health", f64::INFINITY);
+    calc.set_tag("Hit.Odd");
+});
+calculation!(Counts, calc, {
+    static CALLS: AtomicU32 = AtomicU32::new(0);
+    let before = CALLS.fetch_add(1, Relaxed);
+    calc.add("Health", before.into());
+});
+calculation!(Hashes, calc, {
+    let map = HashMap::from([(1, 2)]);
+    calc.add("Health", map[&1].into());
+});
+calculation!(Endless, calc, {
+    loop {
+        calc.random();
+    }
+});
+calculation!(Recursion, calc, {
+    fn deeper(x: f64) -> f64 {
+        if x < 0.0 { x } else { deeper(x + 1.0) + x }
+    }
+    let x = calc.source("X");
+    calc.add("Health", deeper(x));
+});
+// Hands over `X` names of 1000 bytes, or empty ones if `X` is negative.
+calculation!(Marks, calc, {
+    let x = calc.source("X");
+    let tag = "x".repeat(if x < 0.0 { 0 } else { 1000 });
+    for _ in 0..x.abs() as u32 {
+        calc.set_tag(&tag);
+    }
+});
+calculation!(Changes, calc, {
+    let attribute = "x".repeat(1000);
+    for _ in 0..calc.source("X") as u32 {
+        calc.add(&attribute, 1.0);
+    }
+});
+// The limit comes before the check of the number.
+calculation!(LongNan, calc, {
+    calc.add(&"x".repeat(calc.source("X") as usize), f64::NAN);
+});
+calculation!(LongName, calc, {
+    let y = calc.source(&"x".repeat(calc.source("X") as usize));
+    calc.add("Health", y);
+});
+calculation!(LongPanic, calc, {
+    panic!("{}", "x".repeat(calc.source("X") as usize));
+});
+// `X` rounds, so that a test can find where the fuel ends.
+calculation!(Rounds, calc, {
+    let mut sum = 0.0;
+    for _ in 0..calc.source("X") as u32 {
+        sum += calc.source("X");
+    }
+    calc.add("Health", sum);
+});
+// Uses `X` bytes of memory, and says what is in there before.
+calculation!(Memory, calc, {
+    let zeros = vec![0u8; calc.source("X") as usize];
+    let used: Vec<u8> = zeros.iter().map(|x| x + 1).collect();
+    let sum = |bytes: &[u8]| bytes.iter().map(|&x| f64::from(x)).sum();
+    calc.add("Zeros", sum(&zeros));
+    calc.add("Ones", sum(&used));
+});
+// Leaves something at the end of the memory, and says what was there and how much memory it has.
+#[cfg(target_arch = "wasm32")]
+calculation!(Leftovers, calc, {
+    let pages = core::arch::wasm32::memory_size(0);
+    let last = ((pages << 16) - 1) as *mut u8;
+    // SAFETY: the address is in the memory, and nothing in this call uses it.
+    let before = unsafe { last.read_volatile() };
+    unsafe { last.write_volatile(1) };
+    calc.add("Byte", before.into());
+    calc.add("Pages", pages as f64);
+});
+#[cfg(not(target_arch = "wasm32"))]
+calculation!(Leftovers, _calc, {});
+
+state! {
+    /// Each kind of state.
+    struct Busy {
+        steps: u32,
+        log: Vec<String>,
+        last: Option<f64>,
+        small: i8,
+        on: bool,
+        ratio: f32,
+    }
+}
+
+impl Task for Busy {
+    const WAKES: &'static [Wake] = &[
+        Wake::Event("Event.Hit"),
+        Wake::Tag("State.Stunned"),
+        Wake::Attribute("Mana"),
+        Wake::Tag("State.Wet"),
+        Wake::Attribute("Health"),
+    ];
+
+    fn start(run: &mut Run) -> Self {
+        run.wake_after(9.0);
+        run.wake_after(run.number("delay"));
+        run.apply_effect_to_owner("GE_Aura");
+        Self {
+            steps: 0,
+            log: vec![run.text("name")],
+            last: None,
+            small: -7,
+            on: true,
+            ratio: 0.1,
+        }
+    }
+
+    fn wake(&mut self, wake: Wake, run: &mut Run) {
+        self.steps += 1;
+        self.on = !self.on;
+        self.last = Some(run.attribute("Health") / run.attribute("Mana"));
+        let tags = (run.has_tag("State.Wet"), run.has_tag("State.Stunned"));
+        self.log.push(format!("{wake:?} {tags:?}"));
+        run.apply_effect_to_target("GE_Spark");
+    }
+
+    fn timer(&mut self, run: &mut Run) {
+        self.log.push(format!(
+            "timer {} {:?} {} {} {}",
+            self.steps, self.last, self.small, self.on, self.ratio
+        ));
+        // Ending wins over the timer.
+        run.wake_after(1.0);
+        run.complete();
+    }
+
+    fn end(&mut self, cancelled: bool, run: &mut Run) {
+        run.remove_effect_from_owner("GE_Aura");
+        for line in &self.log {
+            run.apply_effect_to_owner(line);
+        }
+        run.apply_effect_to_owner(if cancelled { "cancelled" } else { "done" });
+    }
+}
+
+state! {
+    struct NanTask { value: f64, mode: String }
+}
+
+impl Task for NanTask {
+    const WAKES: &'static [Wake] = &[Wake::Attribute("Mana")];
+
+    fn start(run: &mut Run) -> Self {
+        let mode = run.text("mode");
+        let mut task = Self { value: 1.0, mode };
+        match task.mode.as_str() {
+            "state" => task.value = f64::NAN,
+            "timer" => run.wake_after(f64::NAN),
+            "past" => run.wake_after(-1.0),
+            "attribute" => task.value = run.attribute("Health"),
+            "tag" => task.value = f64::from(u8::from(run.has_tag("State.Wet"))),
+            "number" => task.value = run.number("mode"),
+            _ => {}
+        }
+        task
+    }
+}
+
+state! {
+    struct Heavy { bytes: String }
+}
+
+/// Does one thing `count` times.
+impl Task for Heavy {
+    fn start(run: &mut Run) -> Self {
+        let count = run.number("count") as usize;
+        let name = "x".repeat(1000);
+        let mut bytes = String::new();
+        match run.text("what").as_str() {
+            "effects" => (0..count).for_each(|_| run.apply_effect_to_owner(&name)),
+            "numbers" => (0..count).for_each(|_| _ = run.number("count")),
+            "texts" => (0..count).for_each(|_| _ = run.text("long")),
+            _ => bytes = "x".repeat(count),
+        }
+        Self { bytes }
+    }
+}
+
+/// Another layout of the same task, as after an edit.
+struct Edited(u8);
+
+impl State for Edited {
+    fn write(&self, out: &mut kepler_sdk::Writer) {
+        self.0.write(out);
+    }
+    fn read(input: &mut kepler_sdk::Reader) -> Self {
+        Self(u8::read(input))
+    }
+}
+
+impl Task for Edited {
+    fn start(_: &mut Run) -> Self {
+        Self(1)
+    }
+}
+
+/// Safe code that resets the memory while it holds some. It must not build, which a test checks.
+#[cfg(resets_memory)]
+pub fn resets_memory() -> [Vec<u8>; 2] {
+    use kepler_sdk::wasm::{Bump, run};
+
+    static MEMORY: Bump = Bump::new();
+    let first = vec![1];
+    run(SCRIPT, &MEMORY, 0, 0);
+    [first, vec![2]]
+}
+
+/// Calls the interface itself, as the SDK never does: twice, or in another order. The first value is
+/// the plan. Each of its digits is a call, and the last digit comes first.
+fn raw(_cause: u32, host: &dyn Host) {
+    // A calculation gives back tags, and a task effects.
+    let log = |text: &str| {
+        host.mark(text);
+        host.act(Action::ApplyEffectToOwner, text);
+    };
+    let mut plan = host.value(0) as u32;
+    while plan > 0 {
+        match plan % 16 {
+            1 => log(&String::from_utf8(host.state()).unwrap()),
+            2 => log(&host.text("name")),
+            3 => log(&host.number("count").to_string()),
+            4 => host.save(b"new"),
+            5 => host.save(b""),
+            6 => log(&host.value(1).to_string()),
+            7 => log(&host.has_tag(0).to_string()),
+            8 => log(&host.random().to_string()),
+            9 => log(&host.random_int(0, 100).to_string()),
+            10 => host.change(Operation::Add, "Health", 1.0),
+            11 => host.wake_after(host.value(1)),
+            12 => host.declare(Declare::Task, "late"),
+            13 => host.save(&host.state()),
+            14 => (0..host.value(1) as u32).for_each(|_| _ = host.state()),
+            _ => host.fail(Reason::BadState, ""),
+        }
+        plan /= 16;
+    }
+}
+
+const RAW_CALCULATION: Entry = Entry {
+    name: "RawCalculation",
+    describe: |name, host| {
+        host.declare(Declare::Calculation, name);
+        host.declare(Declare::SourceOnExecution, "Plan");
+        host.declare(Declare::SourceOnExecution, "Count");
+    },
+    run: raw,
+};
+
+const RAW_TASK: Entry = Entry {
+    name: "RawTask",
+    describe: |name, host| {
+        host.declare(Declare::Task, name);
+        host.declare(Declare::WakeOnAttribute, "Plan");
+        host.declare(Declare::WakeOnAttribute, "Count");
+        host.declare(Declare::WakeOnTag, "State.Wet");
+    },
+    run: raw,
+};
+
+/// Written by hand, because `script!` has no way to list the raw entries.
+pub const SCRIPT: Script = Script {
+    entries: &[
+        Entry::calculation::<Nan>("Nan"),
+        Entry::calculation::<Undeclared>("Undeclared"),
+        Entry::calculation::<WrongSide>("WrongSide"),
+        Entry::calculation::<Panics>("Panics"),
+        Entry::calculation::<BadRange>("BadRange"),
+        Entry::calculation::<EveryOperation>("EveryOperation"),
+        Entry::calculation::<Counts>("Counts"),
+        Entry::calculation::<Hashes>("Hashes"),
+        Entry::calculation::<Endless>("Endless"),
+        Entry::calculation::<Recursion>("Recursion"),
+        Entry::calculation::<Marks>("Marks"),
+        Entry::calculation::<Changes>("Changes"),
+        Entry::calculation::<LongNan>("LongNan"),
+        Entry::calculation::<LongName>("LongName"),
+        Entry::calculation::<LongPanic>("LongPanic"),
+        Entry::calculation::<Rounds>("Rounds"),
+        Entry::calculation::<Memory>("Memory"),
+        Entry::calculation::<Leftovers>("Leftovers"),
+        Entry::task::<Busy>("Busy"),
+        Entry::task::<NanTask>("NanTask"),
+        Entry::task::<Heavy>("Heavy"),
+        Entry::task::<Edited>("Edited"),
+        RAW_CALCULATION,
+        RAW_TASK,
+    ],
+};
+
+kepler_sdk::script!(@exports);

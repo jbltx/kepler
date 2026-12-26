@@ -1,9 +1,9 @@
-use std::fmt;
+use std::{fmt, ops::Range};
 
 use wasmtime::{Caller, Config, Linker, ResourceLimiter, Store, Trap, Val, ValType};
 use xxhash_rust::xxh3::xxh3_64;
 
-use crate::{Host, state};
+use crate::{Error, Host, state};
 
 /// The most memory a script can have, in pages of 64 KiB: 16 MiB. A snapshot copies all of it. Like
 /// the fuel, this decides what a script does, so it's the same on every platform.
@@ -47,6 +47,11 @@ pub struct Module {
 }
 
 impl Module {
+    /// The names of what it exports.
+    pub(crate) fn exports(&self) -> impl Iterator<Item = &str> {
+        self.code.exports().map(|export| export.name())
+    }
+
     /// # Errors
     /// If `bytes` isn't a valid module, has a start function, or keeps state where a snapshot
     /// would miss it.
@@ -58,37 +63,6 @@ impl Module {
         Ok(Self { code, id, globals })
     }
 }
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Error {
-    /// The module can't be loaded.
-    Invalid(String),
-    /// The script has no function with this name and these arguments.
-    NoFunction(String),
-    /// The script used up its fuel.
-    TooLong,
-    /// The script crashed, or asked the host for something that isn't there.
-    Crashed(String),
-    /// The script wrote, returned or kept a NaN, or the host gave it one.
-    NotANumber,
-    /// The last call failed, so the script's memory can be half changed. Load a snapshot first.
-    Broken,
-}
-
-impl fmt::Display for Error {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Invalid(why) => write!(f, "the script can't be loaded: {why}"),
-            Self::NoFunction(name) => write!(f, "the script has no function `{name}` like this"),
-            Self::TooLong => f.write_str("the script ran too long"),
-            Self::Crashed(why) => write!(f, "the script crashed: {why}"),
-            Self::NotANumber => f.write_str("the script or its host gave a NaN"),
-            Self::Broken => f.write_str("the script failed before and needs a snapshot"),
-        }
-    }
-}
-
-impl std::error::Error for Error {}
 
 /// An argument or a result.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -151,7 +125,7 @@ impl fmt::Display for Stop {
 
 impl std::error::Error for Stop {}
 
-fn stop(error: Error) -> wasmtime::Error {
+pub(crate) fn stop(error: Error) -> wasmtime::Error {
     wasmtime::Error::new(Stop(error))
 }
 
@@ -167,7 +141,7 @@ pub struct Saved {
     pub globals: Vec<u64>,
 }
 
-struct Data<H> {
+pub(crate) struct Data<H> {
     /// It is missing only while [`Instance::load`] prepares a new store, where no script runs.
     host: Option<H>,
     limits: Limits,
@@ -212,11 +186,11 @@ impl<H: 'static> Data<H> {
         store
     }
 
-    fn host(&self) -> &H {
+    pub(crate) fn host(&self) -> &H {
         self.host.as_ref().expect("a store in use has its host")
     }
 
-    fn host_mut(&mut self) -> &mut H {
+    pub(crate) fn host_mut(&mut self) -> &mut H {
         self.host.as_mut().expect("a store in use has its host")
     }
 }
@@ -235,6 +209,18 @@ impl<H: Host + 'static> Instance<H> {
     /// If the module needs something that [`Host`] doesn't offer, wants more than [`MAX_PAGES`], or
     /// starts with a NaN in a global that can change.
     pub fn new(engine: &Engine, module: &Module, host: H) -> Result<Self, Error> {
+        Self::linked(engine, module, host, link)
+    }
+}
+
+impl<H: 'static> Instance<H> {
+    /// Like [`Instance::new`], for a host with other functions.
+    pub(crate) fn linked(
+        engine: &Engine,
+        module: &Module,
+        host: H,
+        link: fn(&mut Linker<Data<H>>) -> wasmtime::Result<()>,
+    ) -> Result<Self, Error> {
         let mut linker = Linker::new(&engine.0);
         link(&mut linker).map_err(|e| Error::Invalid(format!("{e:#}")))?;
         let mut store = Data::store(&engine.0, Some(host));
@@ -294,7 +280,7 @@ impl<H: Host + 'static> Instance<H> {
             .call(&mut self.store, &args, &mut results)
             .map_err(|e| explain(&e))?;
         let result = results.first().and_then(Value::new);
-        let globals = values(&self.module, &self.instance, &mut self.store);
+        let globals = self.globals();
         if result.into_iter().chain(globals).any(Value::is_nan) {
             return Err(Error::NotANumber);
         }
@@ -310,12 +296,39 @@ impl<H: Host + 'static> Instance<H> {
         }
         let memory = memory(&self.instance, &mut self.store);
         let memory = memory.map_or_else(Vec::new, |m| m.data(&self.store).to_vec());
-        let globals = values(&self.module, &self.instance, &mut self.store);
+        let globals = self.globals();
         Ok(Saved {
             module: self.module.id,
             memory,
             globals: globals.into_iter().map(Value::bits).collect(),
         })
+    }
+
+    /// The value of each global that can change.
+    pub(crate) fn globals(&mut self) -> Vec<Value> {
+        values(&self.module, &self.instance, &mut self.store)
+    }
+
+    /// Whether these bytes of the memory are as they were. `false` if the memory has no such bytes.
+    pub(crate) fn is_same(&mut self, saved: &Saved, range: Range<usize>) -> bool {
+        let now = memory(&self.instance, &mut self.store).map(|m| m.data(&self.store));
+        let now = now.and_then(|bytes| bytes.get(range.clone()));
+        now.is_some() && now == saved.memory.get(range)
+    }
+
+    /// Does what [`Instance::load`] does, but faster if the memory didn't grow.
+    pub(crate) fn rewind(&mut self, saved: &Saved) -> Result<(), Error> {
+        let memory = memory(&self.instance, &mut self.store);
+        let bytes = memory.map(|m| m.data_mut(&mut self.store));
+        match bytes {
+            Some(bytes) if bytes.len() == saved.memory.len() => {
+                bytes.copy_from_slice(&saved.memory);
+            }
+            _ => return self.load(saved),
+        }
+        set_globals(&self.module, &self.instance, &mut self.store, saved)?;
+        self.broken = false;
+        Ok(())
     }
 
     /// Goes back to a saved state. This also repairs a script that failed. The host stays as it is.
@@ -324,7 +337,6 @@ impl<H: Host + 'static> Instance<H> {
     /// If the state isn't from this module, has more than [`MAX_PAGES`], or a global in it is a NaN.
     /// Then nothing changes.
     pub fn load(&mut self, saved: &Saved) -> Result<(), Error> {
-        let wrong = || Error::Invalid("the snapshot is from another script".into());
         if saved.module != self.module.id {
             return Err(wrong());
         }
@@ -350,29 +362,44 @@ impl<H: Host + 'static> Instance<H> {
             None if saved.memory.is_empty() => {}
             None => return Err(wrong()),
         }
-        let globals = globals(&self.module, &instance, &mut store);
-        if globals.len() != saved.globals.len() {
-            return Err(wrong());
-        }
-        for (global, &bits) in globals.iter().zip(&saved.globals) {
-            let half = || u32::try_from(bits).map_err(|_| wrong());
-            let value = match global.ty(&store).content() {
-                ValType::I32 => Val::I32(half()?.cast_signed()),
-                ValType::I64 => Val::I64(bits.cast_signed()),
-                ValType::F32 => Val::F32(half()?),
-                _ => Val::F64(bits),
-            };
-            if Value::new(&value).is_some_and(Value::is_nan) {
-                return Err(Error::NotANumber);
-            }
-            global.set(&mut store, value).map_err(|_| wrong())?;
-        }
+        set_globals(&self.module, &instance, &mut store, saved)?;
         store.data_mut().host = self.store.data_mut().host.take();
         self.store = store;
         self.instance = instance;
         self.broken = false;
         Ok(())
     }
+}
+
+/// The saved state is from another module or another version of it.
+fn wrong() -> Error {
+    Error::Invalid("the snapshot is from another script".into())
+}
+
+fn set_globals<T>(
+    module: &Module,
+    instance: &wasmtime::Instance,
+    store: &mut Store<T>,
+    saved: &Saved,
+) -> Result<(), Error> {
+    let globals = globals(module, instance, store);
+    if globals.len() != saved.globals.len() {
+        return Err(wrong());
+    }
+    for (global, &bits) in globals.iter().zip(&saved.globals) {
+        let half = || u32::try_from(bits).map_err(|_| wrong());
+        let value = match global.ty(&*store).content() {
+            ValType::I32 => Val::I32(half()?.cast_signed()),
+            ValType::I64 => Val::I64(bits.cast_signed()),
+            ValType::F32 => Val::F32(half()?),
+            _ => Val::F64(bits),
+        };
+        if Value::new(&value).is_some_and(Value::is_nan) {
+            return Err(Error::NotANumber);
+        }
+        global.set(&mut *store, value).map_err(|_| wrong())?;
+    }
+    Ok(())
 }
 
 fn globals<T>(

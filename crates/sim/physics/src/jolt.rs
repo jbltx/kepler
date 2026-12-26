@@ -1,3 +1,5 @@
+mod state;
+
 use crate::limits::{self, FASTEST, LARGEST, LARGEST_IMPULSE};
 use crate::{Body, Ground, Joint, JointId, Motion, Shape, TICK};
 use kepler_ecs::codec::{CodecError, Reader, Writer};
@@ -14,6 +16,8 @@ const MAX_BODIES: usize = 16384;
 const MAX_PAIRS: u32 = 65536;
 const MAX_CONTACTS: u32 = 16384;
 const WORK_MEMORY: u32 = 32 << 20;
+/// Of a character in one step.
+const MAX_HITS: u32 = 256;
 
 /// Object layers, and broad phase layers with the same numbers.
 const FIXED: u32 = 0;
@@ -88,61 +92,6 @@ fn all_differ(mut ids: impl Iterator<Item = u32>) -> bool {
 
 fn body_id(sequence: u8, slot: u32) -> u32 {
     u32::from(sequence) << SLOT_BITS | slot
-}
-
-/// What Jolt writes for a character, field by field.
-type CharacterState = (
-    [u32; 3], // Ground: state, body and part of its shape.
-    [f32; 9], // Ground: position, normal and velocity.
-    Vec3,     // Position.
-    Quat,
-    [f32; 4], // Velocity, and the length of the last step.
-    bool,     // Whether there were too many hits.
-    Vec<ContactState>,
-);
-type ContactState = (
-    [u32; 3],  // Body, character and part of the shape.
-    [f32; 14], // Position, velocity, two normals, distance and fraction.
-    u8,        // Motion type of the body.
-    [bool; 4],
-);
-
-/// Jolt makes room for as many contacts as the bytes announce, and takes any byte for a `bool`.
-fn check_character(bytes: &[u8]) -> Result<(), CodecError> {
-    // The last values of Jolt's enums, whose type in C differs between platforms.
-    const IN_AIR: u32 = 3;
-    const DYNAMIC: u8 = 2;
-    let mut input = Reader::new(bytes);
-    let (
-        ground,
-        [gx, gy, gz, nx, ny, nz, ground_velocity @ ..],
-        position,
-        rotation,
-        last,
-        _,
-        contacts,
-    ): CharacterState = input.value()?;
-    let is_normal = |n: &[f32]| limits::all_within(n, 1.01);
-    let is_contact = |(_, numbers, motion, _): &ContactState| {
-        let (place, normals) = (&numbers[..6], &numbers[6..12]);
-        *motion <= DYNAMIC
-            && limits::are_reachable(place)
-            && is_normal(normals)
-            && limits::are_reachable(&numbers[12..])
-    };
-    let [vx, vy, vz, last_step] = last;
-    let fits = ground[0] <= IN_AIR
-        && limits::are_reachable(&[gx, gy, gz])
-        && is_normal(&[nx, ny, nz])
-        && limits::are_reachable(&ground_velocity)
-        && limits::are_reachable(&[position.x, position.y, position.z])
-        && rotation == Quat::IDENTITY
-        && limits::are_reachable(&[vx, vy, vz])
-        && last_step == TICK
-        && contacts.iter().all(is_contact)
-        && input.is_empty();
-    fits.then_some(())
-        .ok_or_else(|| CodecError::Invalid("not the state of a character".into()))
 }
 
 /// Hold this to create or destroy a Jolt system: joltc keeps all of them in one map of the process,
@@ -830,17 +779,6 @@ impl Physics {
         (position, from_quat(q), from_vec(linear), from_vec(angular))
     }
 
-    /// Whether Jolt's stream gave every body a pose and a velocity that a run can lead to.
-    fn has_possible_bodies(&self) -> bool {
-        self.structure.bodies.values().all(|&(id, _)| {
-            let (position, rotation, linear, angular) = self.motion(id);
-            limits::are_reachable(&[position.x, position.y, position.z])
-                && limits::is_rotation(rotation)
-                && limits::within(linear, FASTEST)
-                && limits::within(angular, FASTEST)
-        })
-    }
-
     /// Every pose and velocity, to find a NaN. Jolt's stream is bytes, so the codec can't see one.
     fn check(&self, out: &mut Writer) -> Result<(), CodecError> {
         if self.refused {
@@ -886,7 +824,7 @@ fn character_settings(shape: *const JPH_Shape, id: u32) -> JPH_CharacterVirtualS
         minTimeRemaining: 1.0e-4,
         collisionTolerance: 1.0e-3,
         characterPadding: 0.02,
-        maxNumHits: 256,
+        maxNumHits: MAX_HITS,
         hitReductionCosMaxAngle: 0.999,
         penetrationRecoverySpeed: 1.0,
         innerBodyShape: null(),
@@ -954,9 +892,10 @@ impl Part for Physics {
         Ok(())
     }
 
+    /// Checks everything first, so nothing changes if there is an error.
     fn load(&mut self, input: &mut Reader<'_>) -> Result<(), CodecError> {
-        self.gravity = input.value()?;
-        if !limits::is_gravity(self.gravity) {
+        let gravity = input.value()?;
+        if !limits::is_gravity(gravity) {
             return Err(CodecError::Invalid(
                 "gravity isn't along Y, or too strong".into(),
             ));
@@ -967,24 +906,25 @@ impl Part for Physics {
                 "the physics objects don't fit together".into(),
             ));
         }
+        let system = input.bytes()?;
+        state::check_system(system, gravity, &target)?;
+        let mut characters = Vec::new();
+        for _ in 0..target.characters.len() {
+            let bytes = input.bytes()?;
+            state::check_character(bytes)?;
+            characters.push(bytes);
+        }
+
+        self.gravity = gravity;
         self.rebuild(target);
+        // The checks leave Jolt no reason to refuse. If it does, they are wrong.
         let refused = || CodecError::Invalid("Jolt can't read its state".into());
-        let stream = Recorder::playing(input.bytes()?);
+        let stream = Recorder::playing(system);
         // SAFETY: the system and the stream are live, and the objects are those of the save.
         if !unsafe { JPH_PhysicsSystem_RestoreState(self.system, stream.0) } || stream.failed() {
             return Err(refused());
         }
-        if !self.has_possible_bodies() {
-            return Err(refused());
-        }
-        // Jolt's stream has a copy.
-        // SAFETY: the system is live.
-        if get(|v| unsafe { JPH_PhysicsSystem_GetGravity(self.system, v) }) != self.gravity {
-            return Err(refused());
-        }
-        for &c in self.characters.values() {
-            let bytes = input.bytes()?;
-            check_character(bytes)?;
+        for (&c, bytes) in self.characters.values().zip(characters) {
             let stream = Recorder::playing(bytes);
             // SAFETY: the character and the stream are live.
             unsafe { JPH_CharacterVirtual_RestoreState(c, stream.0) };

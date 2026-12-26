@@ -354,6 +354,151 @@ fn a_part_with_its_own_storage_is_saved_too() {
     assert!(w.part::<Opaque>("test.opaque").values.is_empty());
 }
 
+/// Like an engine that is loaded object by object: an error leaves it half loaded.
+#[derive(Default)]
+struct Engine(Vec<(Entity, f32)>);
+
+const ENGINES: [&str; 2] = ["test.a_engine", "test.z_engine"];
+
+impl Part for Engine {
+    fn save(&self, out: &mut Writer) -> Result<(), CodecError> {
+        out.value(&u32::try_from(self.0.len()).unwrap())?;
+        self.0.iter().try_for_each(|object| out.value(object))
+    }
+    fn load(&mut self, input: &mut Reader<'_>) -> Result<(), CodecError> {
+        self.0.clear();
+        for _ in 0..input.value::<u32>()? {
+            self.0.push(input.value()?);
+        }
+        Ok(())
+    }
+    fn despawn(&mut self, entity: Entity) {
+        self.0.retain(|(e, _)| *e != entity);
+    }
+    fn entities(&self) -> Vec<Entity> {
+        self.0.iter().map(|(e, _)| *e).collect()
+    }
+}
+
+/// Moves the engines and the components by each other, so a wrong part shows in the others too.
+fn drive(world: &mut World) {
+    let mut positions = world.write::<Position>();
+    for name in ENGINES {
+        let mut engine = world.part_mut::<Engine>(name);
+        for (e, p) in positions.iter_mut() {
+            if let Some((_, speed)) = engine.0.iter_mut().find(|(other, _)| *other == e) {
+                *speed += p.0.x * 0.01;
+                p.0.x -= *speed * 0.1;
+            } else {
+                engine.0.push((e, 1.0));
+            }
+        }
+    }
+}
+
+fn game_with_engines() -> (Schedule, World) {
+    let (mut schedule, mut world) = game();
+    schedule.add("drive", drive);
+    for name in ENGINES {
+        world.add_part(name, Engine::default());
+    }
+    (schedule, world)
+}
+
+/// The snapshot with other bytes for one part, and a checksum that fits.
+fn with_part(snapshot: &[u8], part: &str, change: fn(&mut Vec<u8>)) -> Vec<u8> {
+    let mut input = Reader::new(&snapshot[16..]);
+    let (tick, generations, free): (u64, Vec<u32>, Vec<u32>) = input.value().unwrap();
+    let mut parts = vec![];
+    while !input.is_empty() {
+        let name: String = input.value().unwrap();
+        let mut bytes = input.bytes().unwrap().to_vec();
+        if name == part {
+            change(&mut bytes);
+        }
+        parts.push((name, bytes));
+    }
+    let parts: Vec<_> = parts.iter().map(|(n, b)| (&**n, &**b)).collect();
+    craft(tick, &generations, &free, &parts)
+}
+
+#[test]
+fn a_refused_part_leaves_the_whole_world_as_it_was() {
+    let (schedule, mut world) = game_with_engines();
+    for _ in 0..30 {
+        schedule.tick(&mut world).unwrap();
+    }
+    let before = world.save().unwrap();
+    for _ in 0..60 {
+        schedule.tick(&mut world).unwrap();
+    }
+    let other = world.save().unwrap();
+    assert_eq!(with_part(&other, "none", Vec::clear), other);
+
+    world.load(&before).unwrap();
+    let hash = world.hash().unwrap();
+    let names: Vec<_> = world.part_hashes().unwrap().into_keys().collect();
+    let run = |world: &mut World| -> Vec<u64> {
+        let tick = |_| {
+            schedule.tick(world).unwrap();
+            world.hash().unwrap()
+        };
+        (0..20).map(tick).collect()
+    };
+    let expected = run(&mut world);
+
+    let damages: [fn(&mut Vec<u8>); 3] = [
+        |bytes| bytes.push(0),
+        |bytes| bytes.truncate(bytes.len() - 1),
+        |bytes| bytes.clear(),
+    ];
+    let mut refused = 0;
+    for name in names.into_iter().filter(|n| *n != "world") {
+        for damage in damages {
+            world.load(&before).unwrap();
+            match world.load(&with_part(&other, name, damage)) {
+                Err(Error::Codec { part, .. }) => assert_eq!(part, name),
+                result => panic!("{name}: {result:?}"),
+            }
+            assert_eq!(world.hash().unwrap(), hash, "{name}");
+            assert_eq!(world.save().unwrap(), before, "{name}");
+            assert_eq!(run(&mut world), expected, "{name}");
+            refused += 1;
+        }
+    }
+    assert_eq!(refused, 6 * damages.len());
+}
+
+/// There are no bytes to go back to, and half a part must not pass for a good one.
+#[test]
+fn a_part_that_could_not_be_saved_is_lost_until_a_load() {
+    let (schedule, mut world) = game_with_engines();
+    schedule.tick(&mut world).unwrap();
+    let good = world.save().unwrap();
+    let [first, last] = ENGINES;
+    world.part_mut::<Engine>(first).0[0].1 = f32::NAN;
+
+    // A component is refused before the engines change, so the world only has its NaN.
+    let bad = with_part(&good, Health::NAME, |bytes| bytes.push(0));
+    assert!(world.load(&bad).is_err());
+    assert!(matches!(world.save(), Err(Error::NonFinite { .. })));
+
+    let bad = with_part(&good, last, |bytes| bytes.push(0));
+    assert!(world.load(&bad).is_err());
+    let lost = Error::Codec {
+        part: first.into(),
+        error: CodecError::Invalid("a refused snapshot left it half loaded".into()),
+    };
+    assert_eq!(world.save(), Err(lost.clone()));
+    assert_eq!(world.hash(), Err(lost.clone()));
+    assert_eq!(world.part_hashes(), Err(lost.clone()));
+    assert_eq!(schedule.tick(&mut world), Err(lost));
+
+    world.load(&good).unwrap();
+    assert_eq!(world.save().unwrap(), good);
+    schedule.tick(&mut world).unwrap();
+}
+
 #[test]
 fn part_hashes_point_at_the_difference() {
     let (schedule, mut world) = game();
@@ -824,7 +969,7 @@ fn what_saves_also_loads() {
         ("the deepest nesting", |w| nest(w, 63), None),
         ("too deep nesting", |w| nest(w, 64), Some(Nested::NAME)),
         (
-            "a load that failed halfway",
+            "a refused load",
             |w| {
                 let mut other = world();
                 refer(&mut other);
@@ -837,7 +982,7 @@ fn what_saves_also_loads() {
                 bytes[8..16].copy_from_slice(&sum.to_le_bytes());
                 assert!(matches!(w.load(&bytes), Err(Error::Codec { .. })));
             },
-            Some(PART),
+            None,
         ),
     ];
     for (case, act, bad) in cases {

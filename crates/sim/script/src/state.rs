@@ -73,9 +73,12 @@ pub fn expose(bytes: &[u8]) -> Result<(Vec<u8>, Vec<String>), String> {
             _ => {}
         }
         if let Some((id, range)) = payload.as_section() {
-            let range = usize::try_from(range.start).expect("in memory")
-                ..usize::try_from(range.end).expect("in memory");
-            let data = bytes.get(range).ok_or("a section is cut off")?;
+            // The parser doesn't check the length of the code section. It can be up to 4 GiB, so the
+            // end may not fit in the addresses of a 32-bit machine.
+            let start = usize::try_from(range.start).ok();
+            let range = start.zip(usize::try_from(range.end).ok());
+            let data = range.and_then(|(start, end)| bytes.get(start..end));
+            let data = data.ok_or("a section is cut off")?;
             module.section(&RawSection { id, data });
         }
     }
