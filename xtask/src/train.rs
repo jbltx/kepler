@@ -725,6 +725,9 @@ struct Workshop {
     root: PathBuf,
     folder: PathBuf,
     target: PathBuf,
+    /// A copy of this program. The gates build it again from the batch, in the same place, so the
+    /// original is gone or changed after the first run.
+    program: PathBuf,
 }
 
 impl Workshop {
@@ -736,10 +739,16 @@ impl Workshop {
             &root,
             &["worktree", "add", "--detach", "--quiet", &path, commit],
         )?;
+        let name = format!("train-xtask{}", std::env::consts::EXE_SUFFIX);
+        let program = target.join(name);
+        std::env::current_exe()
+            .and_then(|this| std::fs::copy(this, &program))
+            .map_err(|e| format!("can't copy this program: {e}"))?;
         Ok(Self {
             root,
             folder,
             target,
+            program,
         })
     }
 
@@ -786,15 +795,12 @@ impl Workshop {
 
     /// Runs the gates of this program on what is in the folder.
     fn gate(&self) -> Result<bool> {
-        let program = std::env::current_exe().map_err(|e| e.to_string())?;
-        let mut gate = command(&program.display().to_string(), &["gate"]);
-        match show_command(self.inside(&mut gate)) {
-            Ok(()) => Ok(true),
-            Err(e) => {
-                println!("{e}");
-                Ok(false)
-            }
-        }
+        let mut gate = command(&self.program.display().to_string(), &["gate"]);
+        // Gates that can't start say nothing about a PR.
+        let status = self.inside(&mut gate).status();
+        Ok(status
+            .map_err(|e| format!("can't run the gates: {e}"))?
+            .success())
     }
 }
 

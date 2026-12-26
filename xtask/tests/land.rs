@@ -225,8 +225,12 @@ impl Fixture {
     }
 
     fn train(&self, args: &[&str], vars: &[(&str, &str)]) -> Output {
+        self.train_with(env!("CARGO_BIN_EXE_xtask").as_ref(), args, vars)
+    }
+
+    fn train_with(&self, program: &Path, args: &[&str], vars: &[(&str, &str)]) -> Output {
         let path = std::env::var("PATH").unwrap();
-        Command::new(env!("CARGO_BIN_EXE_xtask"))
+        Command::new(program)
             .arg("train")
             .args(args)
             .current_dir(self.root.join("work"))
@@ -234,6 +238,8 @@ impl Fixture {
                 "PATH",
                 format!("{}:{path}", self.root.join("bin").display()),
             )
+            // The train runs these tests too, and works in the folder that it gives them.
+            .env("CARGO_TARGET_DIR", self.root.join("target"))
             .env("TEST_RESULT", "success")
             .env("ORIGIN", self.root.join("origin"))
             .env("LOG", self.root.join("log"))
@@ -571,4 +577,25 @@ fn a_stacked_pr_that_another_workflow_closed_stays_closed() {
     fs::write(fixture.root.join("log.state"), "closed").unwrap();
     let batch = fixture.pick_with(&[("NOW", "newer"), ("LATE", "newer")]);
     assert!(batch.contains(r#""reopen":[]"#), "{batch}");
+}
+
+#[test]
+fn the_gates_run_again_after_they_replaced_the_program() {
+    let fixture = Fixture::new("rebuilt");
+    let batch = fixture.pick();
+    // Like the build in the gates: it takes the running program away. Then the gates fail.
+    let program_file = fixture.root.join("xtask");
+    fs::copy(env!("CARGO_BIN_EXE_xtask"), &program_file).unwrap();
+    let cargo = "#!/bin/sh\necho run >> \"$LOG.gates\"\nrm -f \"$BUILT\"\nexit 1\n";
+    program(&fixture.root.join("bin/cargo"), cargo);
+    let vars = [
+        ("BATCH", &batch[..]),
+        ("BUILT", program_file.to_str().unwrap()),
+    ];
+    let out = fixture.train_with(&program_file, &["--test", "../picked"], &vars);
+    let error = String::from_utf8_lossy(&out.stderr);
+    assert!(error.contains("`main` itself fails"), "{out:?}");
+    // Once for the batch and once for `main`.
+    let gates = fs::read_to_string(fixture.root.join("log.gates")).unwrap();
+    assert_eq!(gates.lines().count(), 2);
 }
