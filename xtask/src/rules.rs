@@ -8,7 +8,7 @@ use std::{
 use proc_macro2::{Ident, TokenStream, TokenTree};
 
 use crate::{
-    Result,
+    Result, changes,
     run::{output, read},
     tools::hex_sha256,
 };
@@ -33,6 +33,7 @@ pub fn check() -> Result {
     dependencies(&mut problems)?;
     sources(&mut problems)?;
     corpora(&mut problems)?;
+    changes::check(&mut problems)?;
     if problems.is_empty() {
         println!("rules pass");
         return Ok(());

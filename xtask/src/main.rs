@@ -1,5 +1,6 @@
 //! `cargo xtask <command>`. Run it without a command for the list.
 
+mod changes;
 mod gate;
 mod hashes;
 mod rules;

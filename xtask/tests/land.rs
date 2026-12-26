@@ -13,7 +13,7 @@ use std::{
 /// `JAMMED` from opening again, `GAGGED` from getting a comment, and `MUTE` its commit from
 /// getting a status. `BODY` is the PR's description and `LINKED` the issues GitHub says it closes.
 /// `FORCED` drops `HEAD` from the PR's commits, and `NEEDER` is the commit of a PR #2 that needs it.
-/// `NUMBER` lists the PR under another number.
+/// `NEEDER_TITLE` is the title of #2. `NUMBER` lists the PR under another number.
 const GH: &str = r#"#!/bin/sh
 echo "$*" >> "$LOG"
 state() { cat "$LOG.state" 2>/dev/null || echo open; }
@@ -49,7 +49,7 @@ move() { git -C "$ORIGIN" update-ref refs/heads/main other; }
 case "$1 $2" in
     "repo view") echo '{"nameWithOwner":"a/b","owner":{"login":"a"}}' ;;
     "pr list") if [ "$(state)" = closed ]; then echo '[]'; exit; fi
-        needer=; if [ -n "$NEEDER" ]; then needer=",{\"number\":2,\"title\":\"y\",\"body\":\"Depends on #1\",\"headRefOid\":\"$NEEDER\",\"isDraft\":false}"; fi
+        needer=; if [ -n "$NEEDER" ]; then needer=",{\"number\":2,\"title\":\"${NEEDER_TITLE:-chore: y}\",\"body\":\"Depends on #1\",\"headRefOid\":\"$NEEDER\",\"isDraft\":false}"; fi
         printf '%s\n' "[{\"number\":${NUMBER:-1},\"title\":\"$TITLE\",\"body\":\"$BODY\",\"headRefOid\":\"$HEAD\",\"isDraft\":$DRAFT,\"closingIssuesReferences\":[$LINKED]}$needer]" ;;
     "pr create")
         take=
@@ -198,8 +198,10 @@ impl Fixture {
 
     /// Lands the PR's commit as PR `number`.
     fn land_as(&self, number: u64, vars: &[(&str, &str)]) -> Output {
+        let title = vars.iter().find(|(name, _)| *name == "TITLE");
+        let title = title.map_or("chore: x", |(_, title)| title);
         let batch = format!(
-            r#"{{"base":"{}","commit":"{}","prs":[{{"number":{number},"head":"{}"}}],"refused":[]}}"#,
+            r#"{{"base":"{}","commit":"{}","prs":[{{"number":{number},"head":"{}","title":"{title}"}}],"refused":[]}}"#,
             self.base, self.commit, self.head
         );
         let vars = [&[("BATCH", &batch[..])], vars].concat();
@@ -248,7 +250,7 @@ impl Fixture {
             .envs([
                 ("DRAFT", "false"),
                 ("MOVES", "never"),
-                ("TITLE", "x"),
+                ("TITLE", "chore: x"),
                 ("BODY", ""),
                 ("LINKED", ""),
             ])
@@ -327,6 +329,95 @@ fn a_pr_that_changed_starts_a_new_train() {
     let fixture = Fixture::new("changed");
     let out = fixture.land(&[("DRAFT", "true")]);
     fixture.assert_retries(&out, &fixture.base);
+}
+
+#[test]
+fn a_new_title_starts_a_new_train() {
+    let fixture = Fixture::new("retitled");
+    // `pick` saw a title that needs no change file.
+    let batch = fixture.pick();
+    let bundle = fixture.root.join("bundle");
+    fs::rename(fixture.root.join("picked"), bundle).unwrap();
+    let out = fixture.land(&[("BATCH", &batch), ("TITLE", "fix: x")]);
+    fixture.assert_retries(&out, &fixture.base);
+}
+
+#[test]
+fn a_stacked_pr_answers_only_for_its_own_change() {
+    let fixture = Fixture::new("own");
+    let work = fixture.root.join("work");
+    let commit = |file: &str| {
+        let path = work.join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, "").unwrap();
+        git(&work, &["add", "--all"]);
+        let args = ["-c", "commit.gpgsign=false", "commit", "-qm", "a"];
+        git(&work, &args);
+        git(&work, &["rev-parse", "HEAD"])
+    };
+    let pick = |parent: &str, child: &str| {
+        git(&work, &["push", "--quiet", "origin", "HEAD:refs/heads/own"]);
+        fixture.pick_with(&[
+            ("TITLE", "refactor(ecs): x"),
+            ("HEAD", parent),
+            ("NEEDER_TITLE", "fix(cli): y"),
+            ("NEEDER", child),
+        ])
+    };
+    let engine = commit("crates/a.rs");
+    let app = commit("apps/a.rs");
+    let batch = pick(&engine, &app);
+    assert!(batch.contains(r#""refused":[]"#), "{batch}");
+    assert!(batch.contains(r#""number":2"#), "{batch}");
+    let both = commit("crates/b.rs");
+    let batch = pick(&engine, &both);
+    assert!(batch.contains("add a change file"), "{batch}");
+    assert!(!batch.contains(r#""number":2"#), "{batch}");
+}
+
+#[test]
+fn an_old_change_file_under_a_new_name_is_not_new() {
+    let fixture = Fixture::new("notes");
+    let work = fixture.root.join("work");
+    let note = |what: &str| format!("---\ndefault: patch\n---\n\n# {what}\n");
+    let write = |path: &str, text: &str| {
+        let path = work.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    };
+    let commit = || {
+        git(&work, &["add", "--all"]);
+        let args = ["-c", "commit.gpgsign=false", "commit", "-qm", "a"];
+        git(&work, &args);
+        git(&work, &["rev-parse", "HEAD"])
+    };
+    write(".changeset/old.md", &note("Rows keep their order"));
+    let main = commit();
+    git(&work, &["push", "--quiet", "origin", "HEAD:next"]);
+    let origin = fixture.root.join("origin");
+    git(&origin, &["update-ref", "refs/heads/main", &main]);
+
+    let is_refused = |name: &str, change: &dyn Fn()| {
+        git(&work, &["checkout", "--quiet", "--detach", &main]);
+        write("crates/a.rs", name);
+        change();
+        let head = commit();
+        let branch = format!("HEAD:refs/heads/{name}");
+        git(&work, &["push", "--quiet", "origin", &branch]);
+        let batch = fixture.pick_with(&[("TITLE", "fix: a"), ("HEAD", &head)]);
+        batch.contains("add a change file")
+    };
+    let old = work.join(".changeset/old.md");
+    let new = work.join(".changeset/new.md");
+    assert!(is_refused("renamed", &|| fs::rename(&old, &new).unwrap()));
+    assert!(is_refused("copied", &|| {
+        fs::copy(&old, &new).unwrap();
+    }));
+    // Such as a revert, which deletes the old file.
+    assert!(!is_refused("replaced", &|| {
+        fs::remove_file(&old).unwrap();
+        fs::write(&new, note("Rows keep their size")).unwrap();
+    }));
 }
 
 #[test]
@@ -449,14 +540,14 @@ fn the_next_train_comments_what_got_no_comment() {
 #[test]
 fn text_from_a_pr_closes_no_issue() {
     let fixture = Fixture::new("title");
-    let out = fixture.land(&[("TITLE", "Fixes #123")]);
+    let out = fixture.land(&[("TITLE", "fix: closes #123")]);
     assert!(out.status.success(), "{out:?}");
     let log = fixture.log();
     assert!(!log.contains("#123"), "{log}");
     // Else GitHub takes the messages of the PR's commits.
     let merge = log.lines().find(|l| l.starts_with("pr merge")).unwrap();
     assert!(
-        merge.contains("--subject Merge train: #1 --body "),
+        merge.contains("--subject chore(train): merge #1 --body "),
         "{merge}"
     );
 }
@@ -515,7 +606,10 @@ fn what_needs_an_unmarked_landing_can_go() {
 
     // #1 is on `main`, though no status says so yet.
     let batch = fixture.pick_with(&[("NEEDER", &fixture.other)]);
-    let needer = format!(r#""prs":[{{"head":"{}","number":2}}]"#, fixture.other);
+    let needer = format!(
+        r#""prs":[{{"head":"{}","number":2,"title":"chore: y"}}]"#,
+        fixture.other
+    );
     assert!(batch.contains(&needer), "{batch}");
 }
 
@@ -546,7 +640,10 @@ fn an_edited_train_description_lands_nothing() {
     fs::write(fixture.root.join("log.body"), &claim).unwrap();
     let batch = fixture.pick();
     assert!(batch.contains(r#""landed":[]"#), "{batch}");
-    assert!(batch.contains(r#""number":1}]"#), "{batch}");
+    assert!(
+        batch.contains(r#""number":1,"title":"chore: x"}]"#),
+        "{batch}"
+    );
 }
 
 #[test]
@@ -565,7 +662,10 @@ fn another_pr_at_the_same_commit_lands_nothing() {
     assert!(out.status.success(), "{out:?}");
     let batch = fixture.pick();
     assert!(batch.contains(r#""landed":[]"#), "{batch}");
-    assert!(batch.contains(r#""number":1}]"#), "{batch}");
+    assert!(
+        batch.contains(r#""number":1,"title":"chore: x"}]"#),
+        "{batch}"
+    );
 }
 
 #[test]
