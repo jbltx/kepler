@@ -193,8 +193,9 @@ impl Hub {
             title: untrusted(title),
             why: untrusted(why),
         };
+        let key = DecisionId(decision.id.clone());
         let decided = Event::Decided {
-            decision: DecisionId(decision.id.clone()),
+            decision: key.clone(),
             title: decision.title.clone(),
             why: decision.why.clone(),
         };
@@ -203,6 +204,6 @@ impl Hub {
             time: Some(decision.time),
             ..New::by(id, by, decided)
         })?;
-        Ok(Reply::Done)
+        Ok(Reply::Decided { decision: key })
     }
 }

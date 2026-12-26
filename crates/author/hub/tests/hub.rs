@@ -946,6 +946,27 @@ fn two_agents_do_not_take_one_task() {
     assert_eq!(bob.code(hub, missing), Code::NotFound);
 }
 
+/// An agent names a decision by the id it got back, so the brief must know that id.
+#[test]
+fn a_decision_answers_with_the_id_of_its_event() {
+    let project = Project::new(&[]);
+    let hub = &mut project.open();
+    let mut ada = Agent::join(hub, "ada");
+    let decide = Request::Decide {
+        title: text("a"),
+        why: text("b"),
+    };
+    let answered = match ada.call(hub, decide) {
+        Ok(Reply::Decided { decision }) => decision,
+        other => panic!("{other:?}"),
+    };
+    let decisions = ada.brief(hub).decisions;
+    assert!(
+        matches!(&decisions[..], [Entry { event: Event::Decided { decision, .. }, .. }] if *decision == answered),
+        "{decisions:?}"
+    );
+}
+
 /// What git has is enough for a hub on another machine, which has no log.
 #[test]
 fn tasks_and_decisions_outlive_the_hub_and_its_log() {
