@@ -173,7 +173,8 @@ impl Cook {
     /// `target` is `None` for this machine. Gives cargo's `.d` file of the library, which lists the
     /// files that rustc read.
     fn lints(&self, manifest: &Path, target: Option<&str>) -> Result<PathBuf, Error> {
-        let folder = self.target_dir.join("kepler-cook");
+        // Absolute: cargo runs Clippy in another folder. `lock` made it.
+        let folder = fs::canonicalize(self.target_dir.join("kepler-cook"))?;
         fs::write(folder.join("clippy.toml"), RULES)?;
         let mut cargo = self.cargo();
         cargo
@@ -208,6 +209,10 @@ impl Cook {
             .arg("--target-dir")
             .arg(&self.target_dir)
             .arg("--")
+            // Clippy sets `cfg(clippy)`. The build sets it too, so that `cfg` can't show Clippy
+            // other code than the one that runs. No other `cfg` differs: both are release builds
+            // for wasm with the same flags.
+            .args(["--cfg", "clippy"])
             .arg(format!("-Clink-arg=-zstack-size={STACK}"));
         run(cargo).map_err(Error::Build)?;
         Ok(fs::read(self.release().join(format!("{library}.wasm")))?)

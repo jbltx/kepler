@@ -68,6 +68,35 @@ fn refuses_f64_sin_in_release_only() {
 }
 
 #[test]
+fn builds_what_clippy_saw() {
+    let clippy = manifest("tests/scripts/clippy/Cargo.toml");
+    let cooked = cook("build-clippy", "store-clippy").cook(&clippy).unwrap();
+    // Not `ExecCalc_Sine`, which only a build without `cfg(clippy)` offers.
+    assert_eq!(cooked.names, ["ExecCalc_Linted"]);
+}
+
+#[test]
+fn refuses_f64_sin_with_a_relative_build_folder() {
+    // Relative to this test's folder, which isn't the one cargo runs Clippy in. Not through `/`,
+    // which every folder reaches with enough `..`.
+    let here = std::env::current_dir().unwrap();
+    let build = folder("build-relative");
+    let shared = here.ancestors().find(|a| build.starts_with(a)).unwrap();
+    let up = here.strip_prefix(shared).unwrap().components().count();
+    let relative: PathBuf = std::iter::repeat_n(Path::new(".."), up)
+        .chain([build.strip_prefix(shared).unwrap()])
+        .collect();
+    let sine = manifest("tests/scripts/sine/Cargo.toml");
+    let error = Cook::new(relative, Store::new(folder("store-relative")))
+        .cook(&sine)
+        .unwrap_err();
+    let Error::Lints(text) = &error else {
+        panic!("{error}");
+    };
+    assert!(text.contains("f64::sin"), "{text}");
+}
+
+#[test]
 fn refuses_a_static_from_outside_the_folder() {
     let escapes = manifest("tests/scripts/escapes/Cargo.toml");
     let error = cook("build-escapes", "store-escapes")

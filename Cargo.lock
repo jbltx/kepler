@@ -479,6 +479,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "kepler-cook-clippy"
+version = "0.0.0"
+dependencies = [
+ "kepler-sdk",
+]
+
+[[package]]
 name = "kepler-cook-escapes"
 version = "0.0.0"
 dependencies = [
