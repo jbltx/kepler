@@ -44,6 +44,15 @@ pub trait Part: Any + Send {
     /// If the bytes don't fit. The part may then be half loaded.
     fn load(&mut self, input: &mut Reader<'_>) -> Result<(), CodecError>;
 
+    /// Loads into a new part of the same type and leaves this one alone. `None` if the part can't:
+    /// a world then calls [`load`](Self::load), and pays for a save first to be able to go back.
+    ///
+    /// # Errors
+    /// If the bytes don't fit.
+    fn load_apart(&self, _input: &mut Reader<'_>) -> Result<Option<Box<dyn Part>>, CodecError> {
+        Ok(None)
+    }
+
     /// Whether [`save`](Self::save) should look for a NaN after a system ran. Resets the mark.
     fn take_touched(&mut self) -> bool {
         true
@@ -76,6 +85,9 @@ impl<T: Component> Part for Column<T> {
         *self = Column::load(input)?;
         Ok(())
     }
+    fn load_apart(&self, input: &mut Reader<'_>) -> Result<Option<Box<dyn Part>>, CodecError> {
+        Ok(Some(Box::new(Column::<T>::load(input)?)))
+    }
     fn take_touched(&mut self) -> bool {
         self.touched.take()
     }
@@ -101,6 +113,12 @@ impl<R: Resource> Part for Single<R> {
         self.value = input.value()?;
         Ok(())
     }
+    fn load_apart(&self, input: &mut Reader<'_>) -> Result<Option<Box<dyn Part>>, CodecError> {
+        Ok(Some(Box::new(Self {
+            value: input.value()?,
+            touched: Cell::new(false),
+        })))
+    }
     fn take_touched(&mut self) -> bool {
         self.touched.take()
     }
@@ -116,6 +134,8 @@ pub struct World {
     /// Whether the last check failed. The marks it took are gone, so the next one looks at every
     /// part. Not state: it only decides where to look for an error.
     suspect: bool,
+    /// A part that a refused snapshot left half loaded. Nothing may take it for a good state.
+    lost: Option<&'static str>,
 }
 
 fn cast<P: Part>(part: &dyn Part, name: &str) -> bool {
@@ -291,6 +311,7 @@ impl World {
 
     /// Looks for NaN and infinity in everything that was used since the last check.
     pub(crate) fn check(&mut self, system: &str) -> Result<(), Error> {
+        self.check_lost()?;
         let suspect = std::mem::replace(&mut self.suspect, true);
         for (name, part) in &mut self.parts {
             let part = part.get_mut();
@@ -302,8 +323,19 @@ impl World {
         Ok(())
     }
 
+    fn check_lost(&self) -> Result<(), Error> {
+        match self.lost {
+            Some(part) => Err(Error::Codec {
+                part: part.into(),
+                error: CodecError::Invalid("a refused snapshot left it half loaded".into()),
+            }),
+            None => Ok(()),
+        }
+    }
+
     /// What the world holds besides its parts.
     fn head(&self) -> Result<Writer, Error> {
+        self.check_lost()?;
         let mut out = Writer::new();
         check_head(self.tick, &self.entities)
             .and_then(|()| out.value(&self.tick))
@@ -369,9 +401,12 @@ impl World {
     /// [`save`](Self::save) writes for that state.
     ///
     /// # Errors
-    /// If the bytes are damaged, or come from a world with other parts: the world is unchanged
-    /// then. With [`Error::Codec`] a type changed its shape since the save, or no save wrote these
-    /// bytes. The world may be half loaded: drop it.
+    /// If the bytes are damaged, or come from a world with other parts. With [`Error::Codec`] a type
+    /// changed its shape since the save, or no save wrote these bytes. The world is unchanged.
+    ///
+    /// There is one exception: a part without [`Part::load_apart`] that couldn't be saved before,
+    /// such as one with a NaN. There is no way back to that, so the world can't be saved, hashed or
+    /// ticked until a load succeeds.
     pub fn load(&mut self, bytes: &[u8]) -> Result<(), Error> {
         let (header, body) = bytes.split_at_checked(16).ok_or(Error::NotASnapshot)?;
         let mut expected = [0; 16];
@@ -418,26 +453,90 @@ impl World {
             return Err(Error::OtherParts { missing, unknown });
         }
 
+        // These change nothing yet, so they go first.
+        let (mut apart, mut in_place) = (vec![], vec![]);
         for (name, part) in &mut self.parts {
-            let part = part.get_mut();
-            let mut input = Reader::new(saved[*name]);
-            input.index_limit = entities.index_count();
-            part.load(&mut input).map_err(codec(name))?;
-            if !input.is_empty() {
-                return Err(codec(name)(CodecError::Invalid("bytes left over".into())));
+            let bytes = saved[*name];
+            let mut input = part_reader(bytes, &entities);
+            let new = part.get_mut().load_apart(&mut input).map_err(codec(name))?;
+            if let Some(new) = new {
+                check_loaded(new.as_ref(), &input, bytes, &entities).map_err(codec(name))?;
+                apart.push((*name, new));
+            } else {
+                in_place.push((*name, bytes));
             }
-            // Different bytes can decode to one value, such as a map with a repeated key.
-            let again = part_bytes(part.as_ref(), &entities).map_err(codec(name))?;
-            if again.as_bytes() != saved[*name] {
-                return Err(codec(name)(CodecError::Invalid(
-                    "not the bytes a save writes".into(),
-                )));
-            }
+        }
+        self.load_in_place(&in_place, &entities)?;
+
+        // Nothing fails from here on.
+        for (name, new) in apart {
+            self.parts.insert(name, RefCell::new(new));
         }
         self.tick = tick;
         self.entities = entities;
+        self.lost = None;
         Ok(())
     }
+
+    /// Loads all these parts, or puts them back as they were.
+    fn load_in_place(
+        &mut self,
+        saved: &[(&'static str, &[u8])],
+        entities: &Entities,
+    ) -> Result<(), Error> {
+        let mut before = vec![];
+        for (name, bytes) in saved {
+            let part = self.parts.get_mut(name).expect("a known part").get_mut();
+            before.push((*name, part_bytes(part.as_ref(), &self.entities)));
+            if let Err(error) = load_part(part.as_mut(), bytes, entities) {
+                self.put_back(before);
+                return Err(Error::Codec {
+                    part: (*name).into(),
+                    error,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    fn put_back(&mut self, before: Vec<(&'static str, Result<Writer, CodecError>)>) {
+        for (name, old) in before {
+            let part = self.parts.get_mut(name).expect("a known part").get_mut();
+            let back = old.and_then(|old| load_part(part.as_mut(), old.as_bytes(), &self.entities));
+            if back.is_err() {
+                self.lost = Some(name);
+            }
+        }
+    }
+}
+
+fn part_reader<'a>(bytes: &'a [u8], entities: &Entities) -> Reader<'a> {
+    let mut input = Reader::new(bytes);
+    input.index_limit = entities.index_count();
+    input
+}
+
+fn load_part(part: &mut dyn Part, bytes: &[u8], entities: &Entities) -> Result<(), CodecError> {
+    let mut input = part_reader(bytes, entities);
+    part.load(&mut input)?;
+    check_loaded(part, &input, bytes, entities)
+}
+
+/// Whether a part that was just loaded read all of its bytes, and would save the same ones.
+fn check_loaded(
+    part: &dyn Part,
+    input: &Reader<'_>,
+    bytes: &[u8],
+    entities: &Entities,
+) -> Result<(), CodecError> {
+    if !input.is_empty() {
+        return Err(CodecError::Invalid("bytes left over".into()));
+    }
+    // Different bytes can decode to one value, such as a map with a repeated key.
+    if part_bytes(part, entities)?.as_bytes() != bytes {
+        return Err(CodecError::Invalid("not the bytes a save writes".into()));
+    }
+    Ok(())
 }
 
 /// What saving, hashing and loading all require of the world's own state. A new rule goes here or in
