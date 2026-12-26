@@ -1,0 +1,420 @@
+//! Lets several agents work on one game.
+//!
+//! This is the core of the hub. It takes a [`Call`] and gives a reply, and knows nothing about a
+//! network. [`kepler_protocol::hub`] says what each request means.
+//!
+//! **What it keeps.** Everything that happens is one line in `.kepler/local/log.jsonl`. The line is
+//! written before any other file, so it decides whether something happened. If the hub stops before
+//! it wrote the files, the next hub does it. Tasks and decisions are also files, in
+//! `.kepler/tasks` and `.kepler/decisions`. Those belong in git, and the log doesn't: on another
+//! machine, a hub starts a new log and finds them. Sessions, their claims and what they read end
+//! with the hub.
+//!
+//! **Changes without the hub.** Somebody can edit a file by hand or with git. The hub compares each
+//! document with what it knew, whenever it needs one. A change becomes a revision of its own, by
+//! `outside-the-hub`, and conflicts like any other. It never writes over a file that isn't what it
+//! expects.
+//!
+//! **What it can't do yet.** It refuses requests about workspaces, playtests, running games and
+//! files that aren't JSON. It doesn't check schemas or references, so no edit is
+//! [`Invalid`](kepler_protocol::edit::Outcome::Invalid). [`Request::Wait`] answers at once.
+
+mod data;
+mod disk;
+mod edits;
+mod files;
+mod inbox;
+mod state;
+mod talk;
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use kepler_protocol::{
+    AgentId, Path, Pattern, Sequence, SessionId, Text, VERSION,
+    hub::{Author, Call, Code, Entry, Event, FromHub, Refusal, Reply, Request, Role, Session},
+};
+
+pub use disk::{Disk, Folder, Kind};
+use files::New;
+use state::{Pending, State, untrusted};
+
+const LOG: &str = ".kepler/local/log.jsonl";
+const TASKS: &str = ".kepler/tasks";
+const DECISIONS: &str = ".kepler/decisions";
+/// The most bytes in one text of an agent.
+const MAX_TEXT: usize = 8 << 10;
+/// The most items in one list of an agent.
+const MAX_ITEMS: usize = 256;
+
+/// What the hub needs from the machine. Tests put their own here.
+pub trait Host: Send {
+    /// Milliseconds since 1970.
+    fn now(&mut self) -> u64;
+    /// A new id: at most 64 lower case letters, digits and `-`. It must never repeat, not even
+    /// after a restart, and be impossible to guess, because a session's id is its key.
+    fn id(&mut self) -> String;
+}
+
+/// An agent that may open a session.
+#[derive(Clone, Debug)]
+pub struct Member {
+    /// At most 64 ASCII letters, digits, `-`, `_`, `.` and `@`.
+    pub agent: AgentId,
+    pub roles: Vec<Role>,
+    /// Where it may write. `*` and `**` don't include names that start with a dot, because tools
+    /// find their settings there and some run commands from them. Spell those names out.
+    pub writes: Vec<Pattern>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Config {
+    pub members: Vec<Member>,
+    /// Seconds without a call before a session ends.
+    pub lease: u32,
+}
+
+/// One project and everybody at work on it.
+pub struct Hub {
+    disk: Box<dyn Disk>,
+    host: Box<dyn Host>,
+    config: Config,
+    state: State,
+    sessions: BTreeMap<SessionId, Live>,
+    /// The length of the log file up to its last complete line.
+    log_length: u64,
+    /// There may be half a line after `log_length`.
+    torn: bool,
+    /// Files that the log promises and that aren't written yet.
+    pending: Vec<Pending>,
+    /// The log doesn't say yet that the last files are written.
+    unmarked: bool,
+}
+
+struct Live {
+    session: Session,
+    last_call: u64,
+    /// Its inbox starts after this.
+    told: Sequence,
+    /// The news of its next brief start after this.
+    news: Sequence,
+    briefed: bool,
+    reads: BTreeSet<Path>,
+}
+
+impl Live {
+    fn author(&self) -> Author {
+        Author {
+            agent: self.session.agent.clone(),
+            role: self.session.role,
+        }
+    }
+}
+
+fn refuse<T>(code: Code, message: impl Into<String>) -> Result<T, Refusal> {
+    Err(Refusal {
+        code,
+        message: message.into(),
+    })
+}
+
+fn unsupported<T>() -> Result<T, Refusal> {
+    refuse(
+        Code::NotAllowed,
+        "this hub doesn't support workspaces, playtests and running games yet",
+    )
+}
+
+fn check_text(text: &Text) -> Result<(), Refusal> {
+    if text.as_str().len() > MAX_TEXT {
+        return refuse(
+            Code::BadRequest,
+            format!("a text has at most {MAX_TEXT} bytes. Write less, or link to it"),
+        );
+    }
+    Ok(())
+}
+
+fn check_count(count: usize) -> Result<(), Refusal> {
+    if count > MAX_ITEMS {
+        return refuse(
+            Code::BadRequest,
+            format!("a list has at most {MAX_ITEMS} items. Send several requests"),
+        );
+    }
+    Ok(())
+}
+
+/// Agents see each other's names without a mark, so a name must not have room for a message.
+fn is_name(agent: &AgentId) -> bool {
+    let allowed = |b: u8| b.is_ascii_alphanumeric() || b"-_.@".contains(&b);
+    (1..=64).contains(&agent.0.len()) && agent.0.bytes().all(allowed)
+}
+
+impl Hub {
+    /// Opens a project and finishes what an earlier hub couldn't.
+    ///
+    /// # Errors
+    /// If the disk fails, a member's name isn't allowed, or one of the hub's own files is damaged.
+    /// The message says which.
+    pub fn open(disk: Box<dyn Disk>, host: Box<dyn Host>, config: Config) -> Result<Self, Refusal> {
+        let outside = state::outside().agent;
+        let good = |m: &Member| is_name(&m.agent) && m.agent != outside;
+        if !config.members.iter().all(good) {
+            return refuse(Code::BadRequest, "the name of a member isn't allowed");
+        }
+        let mut hub = Self {
+            disk,
+            host,
+            config,
+            state: State::default(),
+            sessions: BTreeMap::new(),
+            log_length: 0,
+            torn: false,
+            pending: vec![],
+            unmarked: false,
+        };
+        hub.load()?;
+        hub.finish()?;
+        hub.close_old_sessions()?;
+        hub.sync_notes()?;
+        Ok(hub)
+    }
+
+    /// Handles one call. The reply is always a [`FromHub::Reply`].
+    pub fn call(&mut self, call: Call) -> FromHub {
+        let (result, inbox) = match self.prepare(call.session.as_ref(), &call.request) {
+            Err(refusal) => (Err(refusal), vec![]),
+            Ok(None) => match self.open_session(call.request) {
+                Err(refusal) => (Err(refusal), vec![]),
+                Ok(session) => {
+                    let inbox = self.take_inbox(&session.id, session.cursor);
+                    (Ok(Reply::Opened { session }), inbox)
+                }
+            },
+            Ok(Some(id)) => self.serve(&id, call.request),
+        };
+        FromHub::Reply {
+            id: call.id,
+            result,
+            inbox,
+        }
+    }
+
+    /// Gives the session of a call, or `None` if it opens one.
+    fn prepare(
+        &mut self,
+        session: Option<&SessionId>,
+        request: &Request,
+    ) -> Result<Option<SessionId>, Refusal> {
+        self.finish()?;
+        let now = self.host.now();
+        self.close_silent_sessions(now)?;
+        if matches!(request, Request::Open { .. }) {
+            return Ok(None);
+        }
+        let Some(live) = session.and_then(|id| self.sessions.get_mut(id)) else {
+            return refuse(
+                Code::NoSession,
+                "there is no such session, or its lease ran out. Open a new one",
+            );
+        };
+        live.last_call = now;
+        let id = live.session.id.clone();
+        // It calls again, so it got the reply before.
+        self.has_heard(&id);
+        Ok(Some(id))
+    }
+
+    fn serve(&mut self, id: &SessionId, request: Request) -> (Result<Reply, Refusal>, Vec<Entry>) {
+        let end = self.state.end();
+        // `Wait` returns what comes after its cursor, so its inbox has only what is before.
+        let until = match request {
+            Request::Wait { after, .. } => after.min(end),
+            _ => end,
+        };
+        let inbox = self.take_inbox(id, until);
+        let is_brief = matches!(request, Request::Brief {});
+        let result = self.handle(id, request);
+        // Not there any more after `Close`.
+        if let Some(live) = self.sessions.get_mut(id)
+            && live.briefed
+            && !is_brief
+        {
+            live.news = end;
+        }
+        (result, inbox)
+    }
+
+    fn handle(&mut self, id: &SessionId, request: Request) -> Result<Reply, Refusal> {
+        let live = &self.sessions[id];
+        let (role, by) = (live.session.role, live.author());
+        let allowed = match request {
+            Request::Edit { .. } | Request::Claim { .. } | Request::Decide { .. } => {
+                matches!(role, Role::Author | Role::Coordinator)
+            }
+            Request::AddTask { .. } | Request::UpdateTask { .. } => role != Role::Player,
+            _ => true,
+        };
+        if !allowed {
+            return refuse(Code::NotAllowed, "the role of this session can't do that");
+        }
+        match request {
+            // `call` handles it.
+            Request::Open { .. } => refuse(Code::Internal, "a session can't open another one"),
+            Request::Close {} => self.close(id).map(|()| Reply::Done),
+            Request::Brief {} => self.brief(id),
+            Request::Wait { after, .. } => self.wait(id, after),
+            Request::Log { after, limit } => self.log(after, limit),
+            Request::Read { paths, workspace } => self.read(id, &paths, workspace.as_ref()),
+            Request::Follow { link } => self.follow(&link),
+            Request::List {
+                documents,
+                workspace,
+            } => self.list(&documents, workspace.as_ref()),
+            Request::Edit { edit, workspace } => self.edit(id, &edit, workspace.as_ref()),
+            Request::Claim {
+                what,
+                why,
+                exclusive,
+            } => self.claim(id, &what, &why, exclusive),
+            Request::Release { claim } => self.release(id, claim),
+            Request::Say {
+                to,
+                thread,
+                text,
+                links,
+            } => self.say(id, to, thread, &text, links),
+            Request::AddTask { title, done_when } => self.add_task(id, by, &title, &done_when),
+            Request::UpdateTask { task, state } => self.update_task(id, by, &task, state),
+            Request::Decide { title, why } => self.decide(id, by, &title, &why),
+            Request::Fork {}
+            | Request::Submit { .. }
+            | Request::Discard { .. }
+            | Request::Playtest { .. }
+            | Request::Games {}
+            | Request::Control { .. } => unsupported(),
+        }
+    }
+
+    fn open_session(&mut self, request: Request) -> Result<Session, Refusal> {
+        let Request::Open {
+            version,
+            agent,
+            role,
+            goal,
+        } = request
+        else {
+            return refuse(Code::Internal, "expected a request to open a session");
+        };
+        if version != VERSION {
+            return refuse(
+                Code::Version,
+                format!("this hub speaks version {VERSION} of the protocol"),
+            );
+        }
+        let member = self.member(&agent);
+        if !member.is_some_and(|m| m.roles.contains(&role)) {
+            return refuse(
+                Code::NotAllowed,
+                "this hub doesn't expect that agent in that role. Ask the owner to add it",
+            );
+        }
+        check_text(&goal)?;
+        let id = SessionId(self.new_id()?);
+        // It gets what came since its last call. An agent that is new here gets the messages that
+        // already wait for it, and not the whole history.
+        let end = self.state.end();
+        let last = self.state.told.get(&agent).copied();
+        let told = last.unwrap_or_else(|| self.state.first_message_to(&agent).unwrap_or(end));
+        let by = Author {
+            agent: agent.clone(),
+            role,
+        };
+        let opened = Event::Opened {
+            goal: untrusted(&goal),
+        };
+        self.commit(New::by(&id, by, opened))?;
+        let session = Session {
+            id: id.clone(),
+            agent,
+            role,
+            goal: goal.into(),
+            lease: self.config.lease,
+            cursor: self.state.end(),
+        };
+        let live = Live {
+            session: session.clone(),
+            last_call: self.host.now(),
+            told,
+            news: last.unwrap_or(end),
+            briefed: false,
+            reads: BTreeSet::new(),
+        };
+        self.sessions.insert(id, live);
+        Ok(session)
+    }
+
+    fn close(&mut self, id: &SessionId) -> Result<(), Refusal> {
+        let by = self.sessions[id].author();
+        let held = self.state.claims.iter();
+        let mut events: Vec<_> = held
+            .filter(|held| held.from.as_ref() == Some(id))
+            .map(|held| Event::Released {
+                claim: held.claim.id.clone(),
+            })
+            .collect();
+        events.push(Event::Closed);
+        self.commit(New {
+            entries: events.into_iter().map(|e| (Some(by.clone()), e)).collect(),
+            from: Some(id.clone()),
+            ..New::default()
+        })?;
+        self.has_heard(id);
+        self.sessions.remove(id);
+        Ok(())
+    }
+
+    fn close_silent_sessions(&mut self, now: u64) -> Result<(), Refusal> {
+        let lease = u64::from(self.config.lease) * 1000;
+        let silent = |live: &&Live| now.saturating_sub(live.last_call) >= lease;
+        let ids: Vec<_> = self.sessions.values().filter(silent).collect();
+        let ids: Vec<_> = ids
+            .into_iter()
+            .map(|live| live.session.id.clone())
+            .collect();
+        ids.iter().try_for_each(|id| self.close(id))
+    }
+
+    /// Nobody has the key of a session from before the restart.
+    fn close_old_sessions(&mut self) -> Result<(), Refusal> {
+        let released = self.state.claims.iter().map(|held| {
+            let claim = held.claim.id.clone();
+            (Some(held.by.clone()), Event::Released { claim })
+        });
+        let closed = self.state.open.iter();
+        let closed = closed.map(|by| (Some(by.clone()), Event::Closed));
+        let entries: Vec<_> = released.chain(closed).collect();
+        if entries.is_empty() {
+            return Ok(());
+        }
+        self.commit(New {
+            entries,
+            ..New::default()
+        })
+    }
+
+    fn member(&self, agent: &AgentId) -> Option<&Member> {
+        self.config.members.iter().find(|m| m.agent == *agent)
+    }
+
+    fn new_id(&mut self) -> Result<String, Refusal> {
+        let id = self.host.id();
+        let allowed = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-';
+        // It becomes the name of a file.
+        let file = Path::parse(&format!("{DECISIONS}/{id}.json"));
+        if (1..=64).contains(&id.len()) && id.bytes().all(allowed) && file.is_ok() {
+            return Ok(id);
+        }
+        refuse(Code::Internal, "the hub's source of ids is broken")
+    }
+}
