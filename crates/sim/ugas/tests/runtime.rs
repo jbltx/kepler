@@ -1058,6 +1058,36 @@ fn a_cost_is_paid_from_the_base_value_down_to_the_minimum() {
     }
 }
 
+/// Takes 200 health.
+#[derive(Debug)]
+struct Drain;
+
+impl Calculation for Drain {
+    fn execute(&self, _: &mut Pcg32) -> Vec<Change> {
+        vec![Change {
+            attribute: AttributeId::of(HEALTH),
+            operation: Operation::Add,
+            magnitude: -200.0,
+        }]
+    }
+}
+
+#[test]
+fn a_cost_counts_its_calculations() {
+    let drain = EffectDef {
+        calculations: vec![Arc::new(Drain)],
+        ..instant("Drain", vec![])
+    };
+    let mut world = world(vec![drain, rolls(instant("Roll", vec![]))]);
+    let entity = spawn(&mut world);
+    let before = world.save().unwrap();
+    let view = view(&world, entity).unwrap();
+    assert!(!view.affordable(spec("Drain")));
+    assert!(view.affordable(spec("Roll")));
+    drop(view);
+    assert_eq!(world.save().unwrap(), before);
+}
+
 #[test]
 fn a_changed_effect_that_lacks_a_value_is_found_after_a_load() {
     let mut old = world(vec![lasting("Buff", 1.0)]);

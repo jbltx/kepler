@@ -287,8 +287,19 @@ impl Controller {
         {
             return false;
         }
+        let mut changes = self.changes(content, cost, level);
+        if !cost.calculations.is_empty() {
+            // The stream that an application would draw next, from a copy: a check draws nothing.
+            let mut stream = self.stream.clone().derive();
+            for calculation in &cost.calculations {
+                changes.extend(calculation.execute(&mut stream));
+            }
+        }
+        if !changes.iter().all(|c| has(c.attribute)) {
+            return false;
+        }
         let mut left = BTreeMap::new();
-        for change in self.changes(content, cost, level) {
+        for change in changes {
             let base = left
                 .entry(change.attribute)
                 .or_insert(self.base[&change.attribute]);
