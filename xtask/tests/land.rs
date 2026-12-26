@@ -22,20 +22,22 @@ case "$1 $2" in
     "pr merge")
         if [ "$MOVES" = behind ]; then move; echo "the branch is behind" >&2; exit 1; fi
         if [ "$MOVES" = during ]; then move; fi
+        case "$*" in *--squash*) ;; *) echo "Merge commits are not allowed" >&2; exit 1 ;; esac
         tree=$(git -C "$ORIGIN" merge-tree --write-tree main "$COMMIT")
-        merge=$(git -C "$ORIGIN" -c user.name=a -c user.email=a@localhost commit-tree -p "$(main)" -p "$COMMIT" -m merge "$tree")
+        merge=$(git -C "$ORIGIN" -c user.name=a -c user.email=a@localhost commit-tree -p "$(main)" -m squash "$tree")
         git -C "$ORIGIN" update-ref refs/heads/main "$merge"
         echo "$merge" > "$LOG.merge" ;;
     "pr view")
         if [ -e "$LOG.merge" ]; then echo "{\"state\":\"MERGED\",\"mergeCommit\":{\"oid\":\"$(cat "$LOG.merge")\"}}"
         else echo '{"state":"OPEN","mergeCommit":null}'; fi ;;
+    "api "*/pulls/1) echo "{\"head\":{\"sha\":\"${NOW:-$HEAD}\"}}" ;;
     "api "*check-runs*) echo '{"check_runs":[{"id":1,"conclusion":"success"}]}' ;;
     "api "*/status\?*) echo '{"statuses":[{"id":1,"context":"review","state":"success"}]}' ;;
     *) echo '{}' ;;
 esac
 "#;
 
-/// Like the ruleset: `main` changes only through a PR.
+/// Like the ruleset: `main` changes only through a PR. The program above only squashes.
 const HOOK: &str = r#"#!/bin/sh
 if [ "$1" = refs/heads/main ]; then echo "$1" >> "$LOG.pushed"; exit 1; fi
 "#;
@@ -191,6 +193,15 @@ fn main_gets_what_was_tested_through_a_pr() {
         log.contains("pr merge") && !log.contains("workflow run"),
         "{log}"
     );
+    // One commit on top of the old `main`, and the PR knows it.
+    let commit = fixture.main();
+    let parents = git(&origin, &["rev-list", "--parents", "-n1", "main"]);
+    assert_eq!(parents, format!("{commit} {}", fixture.base));
+    assert!(
+        log.contains(&format!("description=merged as {commit}")),
+        "{log}"
+    );
+    assert!(log.contains("pr close 1 "), "{log}");
     assert_eq!(git(&origin, &["branch", "--list", "train/*"]), "");
     // It didn't even try to push.
     assert!(!fixture.root.join("log.pushed").exists());
@@ -237,5 +248,15 @@ fn an_untested_merge_fails_and_gets_the_gates() {
     assert!(!out.status.success(), "{out:?}");
     let log = fixture.log();
     assert!(log.contains("workflow run ci.yml"), "{log}");
-    assert!(!log.contains("description=merged"), "{log}");
+    // It is on `main` all the same, so the next train must not take it again.
+    let merged = format!("description=merged as {}", fixture.main());
+    assert!(log.contains(&merged), "{log}");
+}
+
+#[test]
+fn a_pr_with_newer_commits_stays_open() {
+    let fixture = Fixture::new("newer");
+    let out = fixture.land(&[("NOW", "newer")]);
+    assert!(out.status.success(), "{out:?}");
+    assert!(!fixture.log().contains("pr close"), "{out:?}");
 }
