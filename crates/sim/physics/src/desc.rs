@@ -1,9 +1,10 @@
+use crate::limits::{self, FASTEST, LARGEST, LARGEST_LEVERAGE, LARGEST_MOVING, LARGEST_PROPORTION};
 use kepler_ecs::Entity;
 use kepler_math::{Transform, Vec3};
 use serde::{Deserialize, Serialize};
 use std::f32::consts::PI;
 
-/// Lengths are in metres. Every shape is centred on its body.
+/// Lengths are in metres, in the range that [`limits`] gives. Every shape is centred on its body.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Shape {
     Box {
@@ -22,14 +23,38 @@ pub enum Shape {
 }
 
 impl Shape {
-    fn has_size(&self) -> bool {
-        let fits = |size: f32| size > 0.0 && size.is_finite();
-        match self {
-            Self::Box { half } => fits(half.x) && fits(half.y) && fits(half.z),
-            Self::Sphere { radius } => fits(*radius),
-            Self::Capsule { half, radius } => fits(*half) && fits(*radius),
+    fn has_size(&self, motion: Motion) -> bool {
+        let (sizes, thinnest) = match self {
+            Self::Box { half: h } => {
+                let smallest = kepler_math::f32::min(h.x, kepler_math::f32::min(h.y, h.z));
+                ([h.x, h.y, h.z], smallest)
+            }
+            Self::Sphere { radius } => ([*radius; 3], *radius),
+            Self::Capsule { half, radius } => ([*half, *radius, *radius], *radius),
             // Checked when it was made.
-            Self::Terrain(_) => true,
+            Self::Terrain(_) => return true,
+        };
+        let largest = match motion {
+            Motion::Static => LARGEST,
+            Motion::Dynamic => kepler_math::f32::min(LARGEST_MOVING, thinnest * LARGEST_PROPORTION),
+        };
+        sizes.iter().all(|&size| limits::is_size(size, largest))
+    }
+
+    /// Inertia about each axis for a mass of one, or a bit less than that.
+    fn inertia(&self) -> Vec3 {
+        match self {
+            Self::Box { half: h } => {
+                let (x, y, z) = (h.x * h.x, h.y * h.y, h.z * h.z);
+                Vec3::new(y + z, x + z, x + y) / 3.0
+            }
+            Self::Sphere { radius } => Vec3::new(0.4, 0.4, 0.4) * (radius * radius),
+            Self::Capsule { half, radius } => {
+                let across = 0.25 * radius * radius + half * half / 3.0;
+                Vec3::new(across, 0.4 * radius * radius, across)
+            }
+            // It never moves.
+            Self::Terrain(_) => Vec3::ZERO,
         }
     }
 }
@@ -63,21 +88,28 @@ impl TryFrom<Grid> for Heights {
 }
 
 impl Heights {
-    /// `None` unless there are `side * side` finite heights, `side` is a multiple of 2 from 4 to
-    /// 16384, and `spacing` is above zero. So a NaN never gets into a grid.
+    /// `None` unless there are `side * side` heights, `side` is a multiple of 2 from 4 to 16384, and
+    /// the spacing, the heights and half the length of an edge are in the range that [`limits`]
+    /// gives. So a NaN never gets into a grid.
     #[must_use]
     pub fn new(side: u32, spacing: f32, heights: Vec<f32>) -> Option<Self> {
         let fits = (4..=MAX_SIDE).contains(&side)
             && side.is_multiple_of(2)
             && heights.len() as u64 == u64::from(side) * u64::from(side)
-            && heights.iter().all(|h| h.is_finite())
-            && spacing.is_normal()
-            && spacing > 0.0;
-        fits.then_some(Self {
+            && limits::all_within(&heights, LARGEST)
+            && limits::is_size(spacing, LARGEST);
+        let grid = Self {
             side,
             spacing,
             heights,
-        })
+        };
+        (fits && grid.half_edge() <= LARGEST).then_some(grid)
+    }
+
+    /// From the centre to the border.
+    #[allow(clippy::cast_precision_loss)] // A grid never has 2^24 samples a side.
+    pub(crate) fn half_edge(&self) -> f32 {
+        (self.side - 1) as f32 * self.spacing * 0.5
     }
 }
 
@@ -118,19 +150,32 @@ impl Body {
 
     /// What Jolt can't take, and doesn't check itself. `Physics` handles a NaN before this.
     pub(crate) fn fault(&self) -> Option<&'static str> {
-        let q = self.at.rotation;
-        let length = q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w;
-        if !self.shape.has_size() {
-            Some("a shape needs sizes above zero")
-        } else if self.motion != Motion::Static && matches!(self.shape, Shape::Terrain(_)) {
+        if self.motion != Motion::Static && matches!(self.shape, Shape::Terrain(_)) {
             Some("terrain can't move")
-        } else if (length - 1.0).abs() > 0.01 {
+        } else if !self.shape.has_size(self.motion) {
+            Some("a shape is too small, too large or too thin")
+        } else if !limits::is_rotation(self.at.rotation) {
             Some("a rotation needs length one")
-        } else if self.friction < 0.0 {
-            Some("friction can't be negative")
+        } else if !limits::within(self.at.position, LARGEST) {
+            Some("a body is too far away")
+        } else if !(limits::within(self.linear, FASTEST) && limits::within(self.angular, FASTEST)) {
+            Some("a body is too fast")
+        } else if !(limits::is_surface(self.friction) && limits::is_surface(self.restitution)) {
+            Some("friction or restitution is out of range")
         } else {
             None
         }
+    }
+
+    /// Whether a joint can hold the body there.
+    fn has_anchor(&self, at: Vec3) -> bool {
+        if self.motion == Motion::Static {
+            return limits::within(at, LARGEST);
+        }
+        let (x, y, z) = (at.x * at.x, at.y * at.y, at.z * at.z);
+        let inertia = self.shape.inertia();
+        let leverage = (y + z) / inertia.x + (x + z) / inertia.y + (x + y) / inertia.z;
+        x + y + z <= LARGEST_MOVING * LARGEST_MOVING && leverage <= LARGEST_LEVERAGE
     }
 }
 
@@ -140,7 +185,8 @@ impl Body {
 pub struct Joint {
     pub a: Entity,
     pub b: Entity,
-    /// In the space of each body.
+    /// In the space of each body. How far out it can be on a dynamic body depends on the shape, see
+    /// [`limits::LARGEST_LEVERAGE`].
     pub anchor_a: Vec3,
     pub anchor_b: Vec3,
     /// Radians from the axis to the edge of the cone, up to half a turn.
@@ -150,12 +196,15 @@ pub struct Joint {
 }
 
 impl Joint {
-    pub(crate) fn fault(&self) -> Option<&'static str> {
+    /// Takes the bodies of `a` and `b`.
+    pub(crate) fn fault(&self, a: &Body, b: &Body) -> Option<&'static str> {
         let [low, high] = self.twist;
         if self.a == self.b {
             Some("a joint needs two bodies")
         } else if !(0.0..=PI).contains(&self.cone) || !(-PI <= low && low <= high && high <= PI) {
             Some("the limits of a joint don't make sense")
+        } else if !(a.has_anchor(self.anchor_a) && b.has_anchor(self.anchor_b)) {
+            Some("an anchor is too far from its body")
         } else {
             None
         }

@@ -1,3 +1,4 @@
+use crate::limits::{self, FASTEST, LARGEST, LARGEST_IMPULSE};
 use crate::{Body, Ground, Joint, JointId, Motion, Shape, TICK};
 use kepler_ecs::codec::{CodecError, Reader, Writer};
 use kepler_ecs::{Entity, Part};
@@ -42,6 +43,13 @@ struct Structure {
 }
 
 impl Structure {
+    fn joint_fault(&self, joint: &Joint) -> Option<&'static str> {
+        match (self.bodies.get(&joint.a), self.bodies.get(&joint.b)) {
+            (Some((_, a)), Some((_, b))) => joint.fault(a, b),
+            _ => Some("a joint needs two bodies"),
+        }
+    }
+
     /// Bytes can hold anything, and Jolt trusts what it gets.
     fn is_valid(&self) -> bool {
         let bodies = self.bodies.values().all(|(id, body)| {
@@ -51,16 +59,15 @@ impl Structure {
                     used && *id == body_id(sequence, id & SLOT_MASK)
                 })
         });
-        let joints = self.joints.iter().all(|(id, j)| {
-            j.fault().is_none()
-                && id.0 < self.next_joint
-                && self.bodies.contains_key(&j.a)
-                && self.bodies.contains_key(&j.b)
-        });
-        let characters = self
-            .characters
+        let joints = self
+            .joints
             .iter()
-            .all(|(e, c)| c.0 < self.next_character && !self.bodies.contains_key(e));
+            .all(|(id, j)| id.0 < self.next_joint && self.joint_fault(j).is_none());
+        let characters = self.characters.iter().all(|(e, (id, start))| {
+            *id < self.next_character
+                && limits::within(*start, LARGEST)
+                && !self.bodies.contains_key(e)
+        });
         bodies
             && joints
             && characters
@@ -104,18 +111,36 @@ fn check_character(bytes: &[u8]) -> Result<(), CodecError> {
     const IN_AIR: u32 = 3;
     const DYNAMIC: u8 = 2;
     let mut input = Reader::new(bytes);
-    let (ground, _, _, rotation, _, _, contacts): CharacterState = input.value()?;
+    let (
+        ground,
+        [gx, gy, gz, nx, ny, nz, ground_velocity @ ..],
+        position,
+        rotation,
+        last,
+        _,
+        contacts,
+    ): CharacterState = input.value()?;
+    let is_normal = |n: &[f32]| limits::all_within(n, 1.01);
+    let is_contact = |(_, numbers, motion, _): &ContactState| {
+        let (place, normals) = (&numbers[..6], &numbers[6..12]);
+        *motion <= DYNAMIC
+            && limits::are_reachable(place)
+            && is_normal(normals)
+            && limits::are_reachable(&numbers[12..])
+    };
+    let [vx, vy, vz, last_step] = last;
     let fits = ground[0] <= IN_AIR
+        && limits::are_reachable(&[gx, gy, gz])
+        && is_normal(&[nx, ny, nz])
+        && limits::are_reachable(&ground_velocity)
+        && limits::are_reachable(&[position.x, position.y, position.z])
         && rotation == Quat::IDENTITY
-        && contacts.iter().all(|c| c.2 <= DYNAMIC)
+        && limits::are_reachable(&[vx, vy, vz])
+        && last_step == TICK
+        && contacts.iter().all(is_contact)
         && input.is_empty();
     fits.then_some(())
         .ok_or_else(|| CodecError::Invalid("not the state of a character".into()))
-}
-
-/// Characters stand upright and walk along X and Z, so gravity can't pull them sideways.
-fn is_vertical(gravity: Vec3) -> bool {
-    gravity.x == 0.0 && gravity.z == 0.0
 }
 
 /// Hold this to create or destroy a Jolt system: joltc keeps all of them in one map of the process,
@@ -135,7 +160,8 @@ fn is_finite(value: &impl Serialize) -> bool {
 /// No call takes a NaN or an infinity, and none panics because of one. The call puts a harmless
 /// finite value in its place, and [`step`](Self::step) does nothing from then on. Every check and
 /// save fails until the next load, so a [`Schedule`](kepler_ecs::Schedule) names the system.
-/// Finite values that make no sense panic at the call, before anything changes.
+/// Finite values that make no sense, or are out of the range that [`limits`] gives, panic at the
+/// call, before anything changes.
 pub struct Physics {
     system: *mut JPH_PhysicsSystem,
     bodies: *mut JPH_BodyInterface,
@@ -168,6 +194,14 @@ fn from_vec(v: JPH_Vec3) -> Vec3 {
 }
 fn quat(q: Quat) -> JPH_Quat {
     JPH_Quat {
+        x: q.x,
+        y: q.y,
+        z: q.z,
+        w: q.w,
+    }
+}
+fn from_quat(q: JPH_Quat) -> Quat {
+    Quat {
         x: q.x,
         y: q.y,
         z: q.z,
@@ -234,12 +268,16 @@ impl Physics {
     pub const NAME: &str = "kepler.physics";
 
     /// # Panics
-    /// If gravity is finite but not along Y, or Jolt can't start.
+    /// If gravity is finite but not along Y or too strong, or Jolt can't start.
     #[must_use]
     pub fn new(gravity: Vec3) -> Self {
         let refused = !is_finite(&gravity);
         let gravity = if refused { Vec3::ZERO } else { gravity };
-        assert!(is_vertical(gravity), "gravity must be along Y");
+        assert!(
+            limits::is_gravity(gravity),
+            "gravity must be along Y and at most {} m/s²",
+            limits::STRONGEST_GRAVITY
+        );
         static START: Once = Once::new();
         // SAFETY: once per process, before anything else in Jolt.
         START.call_once(|| assert!(unsafe { JPH_Init() }, "Jolt can't start"));
@@ -291,9 +329,9 @@ impl Physics {
     }
 
     /// # Panics
-    /// If the entity already has a body or a character, a dynamic body has a terrain shape, a size
-    /// isn't above zero, the rotation isn't of length one, the friction is negative, or there are
-    /// too many bodies.
+    /// If the entity already has a body or a character, a dynamic body has a terrain shape, the
+    /// rotation isn't of length one, a value is out of the range that [`limits`] gives, or there
+    /// are too many bodies.
     pub fn add_body(&mut self, entity: Entity, body: Body) {
         self.assert_unused(entity);
         let slots = &self.structure.slots;
@@ -369,8 +407,8 @@ impl Physics {
     }
 
     /// # Panics
-    /// If one of the two entities has no body, they are the same, or the limits are out of order or
-    /// beyond half a turn.
+    /// If one of the two entities has no body, they are the same, the limits are out of order or
+    /// beyond half a turn, or an anchor is further out than [`limits`] allows.
     pub fn add_joint(&mut self, joint: Joint) -> JointId {
         for e in [joint.a, joint.b] {
             assert!(
@@ -379,15 +417,18 @@ impl Physics {
             );
         }
         assert!(joint.a != joint.b, "a joint needs two bodies");
-        let joint = self.finite_or(joint, |joint| Joint {
+        let stand_in = Joint {
             a: joint.a,
             b: joint.b,
             anchor_a: Vec3::ZERO,
             anchor_b: Vec3::ZERO,
             cone: 0.0,
             twist: [0.0, 0.0],
-        });
-        if let Some(fault) = joint.fault() {
+        };
+        let joint = self.finite_or(joint, |_| stand_in.clone());
+        // The bodies may be stand-ins too, and too small for the anchors.
+        let joint = if self.refused { stand_in } else { joint };
+        if let Some(fault) = self.structure.joint_fault(&joint) {
             panic!("{fault}");
         }
         self.touched = true;
@@ -421,10 +462,14 @@ impl Physics {
     /// an input for it, pushes bodies, and other characters pass through it.
     ///
     /// # Panics
-    /// If the entity already has a body or a character.
+    /// If the entity already has a body or a character, or the position is beyond [`limits::LARGEST`].
     pub fn add_character(&mut self, entity: Entity, position: Vec3) {
         self.assert_unused(entity);
         let position = self.finite_or(position, |_| Vec3::ZERO);
+        assert!(
+            limits::within(position, LARGEST),
+            "entity {entity}: a character is too far away"
+        );
         self.touched = true;
         let id = self.structure.next_character;
         self.structure.next_character += 1;
@@ -457,12 +502,18 @@ impl Physics {
     /// doesn't matter. Nothing moves if any entry has a NaN or an infinity.
     ///
     /// # Panics
-    /// If there are more contacts than Jolt has room for.
+    /// If an entry is beyond [`limits::FASTEST`], or there are more contacts than Jolt has room for.
     pub fn step(&mut self, walk: &BTreeMap<Entity, [f32; 2]>) {
         self.touched = true;
         self.refused |= !walk.values().flatten().all(|v| v.is_finite());
         if self.refused {
             return;
+        }
+        for (entity, speed) in walk {
+            assert!(
+                limits::all_within(speed, FASTEST),
+                "entity {entity}: {speed:?} is too fast"
+            );
         }
         // SAFETY: all objects are live and belong to this system. Null filters accept everything.
         unsafe {
@@ -496,6 +547,9 @@ impl Physics {
                     let now = get(|v| JPH_CharacterVirtual_GetLinearVelocity(c, v));
                     Vec3::new(x, now.y + self.gravity.y * TICK, z)
                 };
+                // Jolt limits the speed of bodies, but not of characters.
+                let limited = |v| kepler_math::f32::clamp(v, -FASTEST, FASTEST);
+                let next = Vec3::new(limited(next.x), limited(next.y), limited(next.z));
                 JPH_CharacterVirtual_SetLinearVelocity(c, &vec(next));
                 JPH_CharacterVirtual_ExtendedUpdate2(
                     c,
@@ -514,6 +568,31 @@ impl Physics {
                 error, JPH_PhysicsUpdateError_None,
                 "Jolt ran out of room for contacts"
             );
+        }
+        self.calm_joints();
+    }
+
+    /// Jolt starts a step from the impulses of the last one. If a joint can't be satisfied, for
+    /// example because its bodies start far apart, they grow every step until they overflow. So a
+    /// joint far beyond any real load starts from zero.
+    fn calm_joints(&mut self) {
+        for &joint in self.joints.values() {
+            // SAFETY: the joint is live, and all of ours are of this type.
+            unsafe {
+                let swing_twist = joint.cast();
+                let impulse =
+                    get(|v| JPH_SwingTwistConstraint_GetTotalLambdaPosition(swing_twist, v));
+                let turning = Vec3::new(
+                    JPH_SwingTwistConstraint_GetTotalLambdaTwist(swing_twist),
+                    JPH_SwingTwistConstraint_GetTotalLambdaSwingY(swing_twist),
+                    JPH_SwingTwistConstraint_GetTotalLambdaSwingZ(swing_twist),
+                );
+                if !limits::within(impulse, LARGEST_IMPULSE)
+                    || !limits::within(turning, LARGEST_IMPULSE)
+                {
+                    JPH_Constraint_ResetWarmStart(joint);
+                }
+            }
         }
     }
 
@@ -557,12 +636,7 @@ impl Physics {
         unsafe { JPH_BodyInterface_GetRotation(self.bodies, id, &raw mut q) };
         Some(Transform {
             position,
-            rotation: Quat {
-                x: q.x,
-                y: q.y,
-                z: q.z,
-                w: q.w,
-            },
+            rotation: from_quat(q),
         })
     }
 
@@ -729,31 +803,42 @@ impl Physics {
         }
     }
 
+    /// Position, rotation, linear and angular velocity of a body.
+    fn motion(&self, id: u32) -> (Vec3, Quat, Vec3, Vec3) {
+        let (mut linear, mut angular) = (vec(Vec3::ZERO), vec(Vec3::ZERO));
+        let mut q = quat(Quat::IDENTITY);
+        // SAFETY: the callers pass the id of a live body.
+        let position = get(|v| unsafe { JPH_BodyInterface_GetPosition(self.bodies, id, v) });
+        unsafe {
+            JPH_BodyInterface_GetRotation(self.bodies, id, &raw mut q);
+            JPH_BodyInterface_GetLinearAndAngularVelocity(
+                self.bodies,
+                id,
+                &raw mut linear,
+                &raw mut angular,
+            );
+        }
+        (position, from_quat(q), from_vec(linear), from_vec(angular))
+    }
+
+    /// Whether Jolt's stream gave every body a pose and a velocity that a run can lead to.
+    fn has_possible_bodies(&self) -> bool {
+        self.structure.bodies.values().all(|&(id, _)| {
+            let (position, rotation, linear, angular) = self.motion(id);
+            limits::are_reachable(&[position.x, position.y, position.z])
+                && limits::is_rotation(rotation)
+                && limits::within(linear, FASTEST)
+                && limits::within(angular, FASTEST)
+        })
+    }
+
     /// Every pose and velocity, to find a NaN. Jolt's stream is bytes, so the codec can't see one.
     fn check(&self, out: &mut Writer) -> Result<(), CodecError> {
         if self.refused {
             return Err(CodecError::NonFinite);
         }
         for &(id, _) in self.structure.bodies.values() {
-            let (mut linear, mut angular) = (vec(Vec3::ZERO), vec(Vec3::ZERO));
-            let mut q = quat(Quat::IDENTITY);
-            // SAFETY: the body is live.
-            let position = get(|v| unsafe { JPH_BodyInterface_GetPosition(self.bodies, id, v) });
-            unsafe {
-                JPH_BodyInterface_GetRotation(self.bodies, id, &raw mut q);
-                JPH_BodyInterface_GetLinearAndAngularVelocity(
-                    self.bodies,
-                    id,
-                    &raw mut linear,
-                    &raw mut angular,
-                );
-            }
-            out.value(&(
-                position,
-                [q.x, q.y, q.z, q.w],
-                from_vec(linear),
-                from_vec(angular),
-            ))?;
+            out.value(&self.motion(id))?;
         }
         for entity in self.characters.keys() {
             out.value(&(
@@ -818,8 +903,7 @@ unsafe fn create_shape(shape: &Shape) -> *mut JPH_Shape {
             Shape::Sphere { radius } => JPH_SphereShape_Create(*radius).cast(),
             Shape::Capsule { half, radius } => JPH_CapsuleShape_Create(*half, *radius).cast(),
             Shape::Terrain(t) => {
-                #[allow(clippy::cast_precision_loss)] // A grid never has 2^24 samples a side.
-                let edge = (t.side - 1) as f32 * t.spacing * -0.5;
+                let edge = -t.half_edge();
                 let settings = JPH_HeightFieldShapeSettings_Create(
                     t.heights.as_ptr(),
                     &vec(Vec3::new(edge, 0.0, edge)),
@@ -863,8 +947,10 @@ impl Part for Physics {
 
     fn load(&mut self, input: &mut Reader<'_>) -> Result<(), CodecError> {
         self.gravity = input.value()?;
-        if !is_vertical(self.gravity) {
-            return Err(CodecError::Invalid("gravity isn't along Y".into()));
+        if !limits::is_gravity(self.gravity) {
+            return Err(CodecError::Invalid(
+                "gravity isn't along Y, or too strong".into(),
+            ));
         }
         let target: Structure = input.value()?;
         if !target.is_valid() {
@@ -877,6 +963,9 @@ impl Part for Physics {
         let stream = Recorder::playing(input.bytes()?);
         // SAFETY: the system and the stream are live, and the objects are those of the save.
         if !unsafe { JPH_PhysicsSystem_RestoreState(self.system, stream.0) } || stream.failed() {
+            return Err(refused());
+        }
+        if !self.has_possible_bodies() {
             return Err(refused());
         }
         // Jolt's stream has a copy.
@@ -1004,7 +1093,7 @@ mod tests {
             }
         }
         assert_eq!(save_and_load(|_| ()), Ok(()));
-        let changes: [(&str, Change); 14] = [
+        let changes: [(&str, Change); 25] = [
             ("too few heights", |s| terrain(s).heights.truncate(15)),
             ("a side too long", |s| terrain(s).side = 64),
             ("no spacing", |s| terrain(s).spacing = 0.0),
@@ -1022,6 +1111,26 @@ mod tests {
                     radius: 1.0,
                 };
             }),
+            ("an endless edge", |s| terrain(s).spacing = f32::MAX),
+            ("a hole", |s| terrain(s).heights[3] = f32::MAX),
+            ("a huge ball", |s| {
+                body(s, 0).1.shape = Shape::Sphere { radius: 1.0e6 };
+            }),
+            ("a needle", |s| {
+                body(s, 0).1.shape = Shape::Capsule {
+                    half: 50.0,
+                    radius: 0.01,
+                };
+            }),
+            ("too far", |s| body(s, 0).1.at.position.z = f32::MAX),
+            ("too fast", |s| body(s, 0).1.linear.y = f32::MIN),
+            ("too much spin", |s| body(s, 0).1.angular.y = 1.0e30),
+            ("too bouncy", |s| body(s, 0).1.restitution = 1.0e30),
+            ("an anchor too far out", |s| s.joints[0].1.anchor_b.x = 50.0),
+            ("a far character", |s| {
+                s.characters.values_mut().next().unwrap().1.x = 1.0e30;
+            }),
+            ("no twist", |s| s.joints[0].1.twist = [-1.0e30, 1.0e30]),
             ("no rotation", |s| body(s, 0).1.at.rotation.w = 0.0),
             ("negative friction", |s| body(s, 0).1.friction = -1.0),
             ("two bodies in a slot", |s| body(s, 0).0 = body(s, 1).0),
@@ -1064,7 +1173,52 @@ mod tests {
             unsafe { JPH_PhysicsSystem_SetGravity(p.system, &vec(p.gravity)) };
         });
         let other = save_and_load(|p| p.gravity = Vec3::Y * -1.0);
-        for loaded in [sideways, other] {
+        let strong = save_and_load(|p| {
+            p.gravity = Vec3::Y * 1.0e30;
+            // SAFETY: the system is live.
+            unsafe { JPH_PhysicsSystem_SetGravity(p.system, &vec(p.gravity)) };
+        });
+        for loaded in [sideways, other, strong] {
+            assert!(matches!(loaded, Err(CodecError::Invalid(_))), "{loaded:?}");
+        }
+    }
+
+    /// The descriptions are fine, but the poses in the stream of Jolt aren't.
+    #[test]
+    fn a_body_where_no_run_leads_is_an_error() {
+        type Change = fn(&Physics, u32);
+        let changes: [Change; 2] = [
+            |p, id| {
+                let mut far = vec(Vec3::X * 1.0e30);
+                // SAFETY: the body is live.
+                unsafe {
+                    JPH_BodyInterface_SetPosition(
+                        p.bodies,
+                        id,
+                        &raw mut far,
+                        JPH_Activation_DontActivate,
+                    );
+                }
+            },
+            |p, id| {
+                let mut long = quat(Quat {
+                    x: 1.0e10,
+                    ..Quat::IDENTITY
+                });
+                // SAFETY: as above.
+                unsafe {
+                    JPH_BodyInterface_SetRotation(
+                        p.bodies,
+                        id,
+                        &raw mut long,
+                        JPH_Activation_DontActivate,
+                    );
+                }
+            },
+        ];
+        for change in changes {
+            let loaded =
+                save_and_load(|p| change(p, p.structure.bodies.values().next().unwrap().0));
             assert!(matches!(loaded, Err(CodecError::Invalid(_))), "{loaded:?}");
         }
     }
