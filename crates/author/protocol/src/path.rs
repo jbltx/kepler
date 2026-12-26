@@ -196,6 +196,50 @@ impl From<Path> for String {
     }
 }
 
+macro_rules! narrow_paths {
+    ($($(#[$doc:meta])* $name:ident($check:expr, $reason:literal);)*) => {$(
+        $(#[$doc])*
+        #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+        #[serde(try_from = "Path")]
+        pub struct $name(Path);
+
+        impl $name {
+            #[must_use]
+            pub fn path(&self) -> &Path {
+                &self.0
+            }
+        }
+
+        impl TryFrom<Path> for $name {
+            type Error = BadPath;
+            fn try_from(path: Path) -> Result<Self, BadPath> {
+                if $check(&path) {
+                    return Ok(Self(path));
+                }
+                Err(BadPath { path: path.to_string(), reason: $reason })
+            }
+        }
+    )*};
+}
+
+narrow_paths! {
+    /// The path of a whole document, without a pointer.
+    Document(|path: &Path| path.pointer().is_empty(), "expected a whole document, without `#`");
+    /// A place in an array: the pointer ends in an index, or in `-` for the end.
+    ///
+    /// The hub must check that there is an array, and that the index isn't past its end.
+    Place(is_place, "expected a pointer that ends in an array index or `-`");
+}
+
+fn is_place(path: &Path) -> bool {
+    let Some((_, key)) = path.pointer().rsplit_once('/') else {
+        return false;
+    };
+    // JSON pointers have no leading zeros.
+    let index = key == "0" || !key.starts_with('0') && key.bytes().all(|b| b.is_ascii_digit());
+    key == "-" || index && !key.is_empty()
+}
+
 /// A set of documents: `abilities/fire/**` or `scenes/*/lights.json`.
 ///
 /// `*` stands for one folder or file name, `**` at the end for everything below. Other names follow

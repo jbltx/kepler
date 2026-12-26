@@ -24,8 +24,8 @@ pub use id::{
     AgentId, ClaimId, GameId, ReplayId, Revision, Sequence, SessionId, TaskId, ThreadId,
     WorkspaceId,
 };
-pub use path::{Path, Pattern};
-pub use value::{ContentHash, Finite, InputValue, Seed, StateHash};
+pub use path::{Document, Path, Pattern, Place};
+pub use value::{ContentHash, Data, Finite, InputValue, NonEmpty, Seconds, Seed, StateHash, Text};
 
 /// Goes up when an older peer can't understand a newer one. Peers compare it when they connect.
 pub const VERSION: u32 = 1;

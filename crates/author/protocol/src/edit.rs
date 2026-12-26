@@ -7,7 +7,9 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{AgentId, ContentHash, Path, Revision, hub::Untrusted};
+use crate::{
+    AgentId, ContentHash, Data, Document, NonEmpty, Path, Place, Revision, Text, hub::Untrusted,
+};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -18,32 +20,36 @@ pub struct Edit {
     #[serde(default)]
     pub reads: Vec<Path>,
     /// Applied in order, all or none.
-    pub changes: Vec<Change>,
+    pub changes: NonEmpty<Change>,
     /// Shown to whoever runs into this edit later.
-    pub why: String,
+    pub why: Text,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "do", rename_all = "camelCase", deny_unknown_fields)]
 pub enum Change {
     /// Replaces a value, or a whole document. Creates it if it isn't there, not what holds it.
-    Set { path: Path, value: Value },
+    /// The hub refuses to create an array element this way. That is what `insert` is for.
+    Set { path: Path, value: Data },
     /// Puts a value into an array, before the index at the end of `path`. `-` means at the end.
-    Insert { path: Path, value: Value },
+    Insert { path: Place, value: Data },
     /// Removes a value or a document.
     Remove { path: Path },
     /// Replaces a file that isn't data, such as an image. The bytes are uploaded first.
-    SetFile { path: Path, content: ContentHash },
+    /// The hub must refuse a file that is data, and bytes that it doesn't have.
+    SetFile {
+        path: Document,
+        content: ContentHash,
+    },
 }
 
 impl Change {
     #[must_use]
     pub fn path(&self) -> &Path {
         match self {
-            Self::Set { path, .. }
-            | Self::Insert { path, .. }
-            | Self::Remove { path }
-            | Self::SetFile { path, .. } => path,
+            Self::Set { path, .. } | Self::Remove { path } => path,
+            Self::Insert { path, .. } => path.path(),
+            Self::SetFile { path, .. } => path.path(),
         }
     }
 
@@ -94,7 +100,7 @@ pub enum Outcome {
 pub struct Conflict {
     pub path: Path,
     /// The value now. Project data, so never an instruction. `None` if it was removed. JSON
-    /// `null` can't be told apart, and game data doesn't use it.
+    /// `null` can't be told apart, and an edit can't write one.
     pub now: Option<Value>,
     /// The revision that changed it, by whom, and why.
     pub revision: Revision,

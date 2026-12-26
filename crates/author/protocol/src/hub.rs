@@ -9,18 +9,28 @@
 //! plain string. Names, such as an agent, a scene or an instance, stay plain. The hub must refuse a
 //! name that it doesn't know, so that nobody can hide a message in one.
 //!
+//! The types refuse what can never make sense. The hub has to check what depends on its state or
+//! its limits:
+//!
+//! - Names, ids, ticks, players and uploaded files exist. An empty name never does.
+//! - The agent in [`Request::Open`] is one that it expects. That name reaches others unmarked.
+//! - Revisions and log cursors aren't ahead of its own.
+//! - Text, lists, values and scripts aren't too large.
+//!
 //! Project data is never an instruction either, whoever wrote it. That covers every value in
 //! [`Read`], in [`Conflict::now`](crate::edit::Conflict::now), in [`Reply::Observed`] and in the
 //! observations of a [`Report`]. They have no mark, because one value can have many authors, and some edit the files
 //! without the hub. Whatever shows a reply to a model must say that these values are data.
 //! [`Event::Merged`] says who changed a path through the hub.
 
+use std::num::NonZeroU32;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
-    AgentId, ClaimId, ContentHash, GameId, Path, Pattern, ReplayId, Revision, Seed, Sequence,
-    SessionId, StateHash, TaskId, ThreadId, WorkspaceId,
+    AgentId, ClaimId, ContentHash, GameId, NonEmpty, Path, Pattern, ReplayId, Revision, Seed,
+    Sequence, SessionId, StateHash, TaskId, Text, ThreadId, WorkspaceId,
     edit::{Edit, Outcome, Problem},
     playtest::{Report, Script},
     replay::Command,
@@ -32,7 +42,8 @@ use crate::{
 pub struct Call {
     /// Chosen by the caller, and returned with the reply.
     pub id: u64,
-    /// Everything but [`Request::Open`] needs one.
+    /// Everything but [`Request::Open`] needs one. Without it the hub answers
+    /// [`Code::NoSession`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<SessionId>,
     pub request: Request,
@@ -52,6 +63,7 @@ pub enum FromHub {
     Logged { entry: Entry },
 }
 
+/// Requests without fields have braces, because serde ignores unknown fields of a unit variant.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(
     tag = "type",
@@ -65,25 +77,26 @@ pub enum Request {
         version: u32,
         agent: AgentId,
         role: Role,
-        goal: String,
+        goal: Text,
     },
     /// Releases its claims. The same happens when its lease runs out.
-    Close,
+    Close {},
     /// What a new or resumed session needs to know.
-    Brief,
-    /// Returns when there is something after `after` for this session, or after `seconds`.
+    Brief {},
+    /// Returns when there is something after `after` for this session, or after `seconds`. The hub
+    /// may return sooner.
     Wait {
         after: Sequence,
         seconds: u32,
     },
-    /// Entries of the log, oldest first.
+    /// Entries of the log, oldest first. The hub may send fewer than `limit`.
     Log {
         after: Sequence,
-        limit: u32,
+        limit: NonZeroU32,
     },
 
     Read {
-        paths: Vec<Path>,
+        paths: NonEmpty<Path>,
         /// The shared project if there is none.
         workspace: Option<WorkspaceId>,
     },
@@ -101,19 +114,19 @@ pub enum Request {
         workspace: Option<WorkspaceId>,
     },
     /// Makes a cheap copy of the project to work in.
-    Fork,
+    Fork {},
     /// Merges a workspace into the project, after its playtests.
     Submit {
         workspace: WorkspaceId,
-        why: String,
+        why: Text,
     },
     Discard {
         workspace: WorkspaceId,
     },
 
     Claim {
-        what: Vec<Pattern>,
-        why: String,
+        what: NonEmpty<Pattern>,
+        why: Text,
         /// Others can't write there. For files that can't be merged.
         exclusive: bool,
     },
@@ -125,12 +138,12 @@ pub enum Request {
         to: Recipient,
         /// Starts a thread if there is none.
         thread: Option<ThreadId>,
-        text: String,
+        text: Text,
         links: Vec<Link>,
     },
     AddTask {
-        title: String,
-        done_when: String,
+        title: Text,
+        done_when: Text,
     },
     UpdateTask {
         task: TaskId,
@@ -138,8 +151,8 @@ pub enum Request {
     },
     /// Kept in git, so it outlives the hub.
     Decide {
-        title: String,
-        why: String,
+        title: Text,
+        why: Text,
     },
 
     Playtest {
@@ -147,7 +160,7 @@ pub enum Request {
         script: Script,
         workspace: Option<WorkspaceId>,
     },
-    Games,
+    Games {},
     Control {
         game: GameId,
         control: Control,
@@ -442,21 +455,21 @@ pub struct Game {
     pub replay: ReplayId,
 }
 
-/// What a session can do to a running game.
+/// What a session can do to a running game. The braces are there as in [`Request`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
 pub enum Control {
-    Pause,
-    Resume,
-    /// Runs some ticks of a paused game.
+    Pause {},
+    Resume {},
+    /// Runs some ticks of a paused game. The hub refuses it for a game that isn't paused.
     Step {
-        ticks: u32,
+        ticks: NonZeroU32,
     },
     /// Starts a second game from the state of this one.
-    Fork,
+    Fork {},
     /// Goes into the replay, like an input.
     Command {
         command: Command,
     },
-    Stop,
+    Stop {},
 }

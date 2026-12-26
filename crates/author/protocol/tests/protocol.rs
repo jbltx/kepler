@@ -1,11 +1,12 @@
 use kepler_ecs::codec::{Reader, Writer};
 use kepler_protocol::{
-    ContentHash, Finite, InputValue, Path, Pattern, Revision, Seed, SessionId, StateHash,
+    ContentHash, Data, Finite, InputValue, NonEmpty, Path, Pattern, Revision, Seconds, Seed,
+    SessionId, StateHash, Text,
     edit::{Change, Edit},
-    hub::{Call, Code, FromHub, Refusal, Reply, Request},
+    hub::{Call, Code, Control, FromHub, Refusal, Reply, Request},
     path::MAX_DOC,
     playtest::{Script, Step},
-    replay::{Command, Entry, Event, FORMAT, Header, Replay, Snapshot},
+    replay::{Command, Entry, Event, FORMAT, Header, Recording, Replay, Snapshot},
 };
 use serde_json::{Value, from_value, json, to_value};
 
@@ -221,10 +222,10 @@ fn an_array_change_writes_the_whole_array() {
         "a#/scores"
     );
     assert_eq!(writes(Change::Remove { path: at("a") }), "a");
-    let value = json!(1);
+    let value = Data::new(json!(1)).unwrap();
     assert_eq!(
         writes(Change::Insert {
-            path: at("a#/list/-"),
+            path: at("a#/list/-").try_into().unwrap(),
             value: value.clone()
         }),
         "a#/list"
@@ -283,7 +284,7 @@ fn playtests_use_the_ugas_format() {
     ] });
     let parsed: Script = from_value(script.clone()).unwrap();
     assert_eq!(to_value(&parsed).unwrap(), script);
-    assert!(matches!(&parsed.steps[0], Step::Set(s) if s.set["Key.S"] == InputValue::One(1.0)));
+    assert!(matches!(&parsed.steps()[0], Step::Set(s) if s.set["Key.S"] == InputValue::One(1.0)));
 
     // Whole numbers, as people write them.
     from_value::<Step>(json!({ "set": { "Key.S": 1 } })).unwrap();
@@ -296,6 +297,68 @@ fn playtests_use_the_ugas_format() {
         json!({ "expect": "a", "tag": ["x"] }),
     ] {
         assert!(from_value::<Step>(typo.clone()).is_err(), "{typo}");
+    }
+}
+
+/// A game can't run for a negative time.
+#[test]
+fn a_duration_is_never_negative() {
+    let steps = |seconds: f64| {
+        [
+            json!([{ "advance": seconds }]),
+            json!([{ "save": "s" }, { "load": "s", "elapsed": seconds }]),
+        ]
+    };
+    for good in [0.0, 0.001, 1.6, 31_536_000.0] {
+        assert_eq!(Seconds::new(good).unwrap().get().to_bits(), good.to_bits());
+        for steps in steps(good) {
+            from_value::<Script>(json!({ "steps": steps })).unwrap();
+        }
+    }
+    // The last one has more ticks than a number can count.
+    for bad in [-1.0, -1e-300, 1e300] {
+        assert_eq!(Seconds::new(bad), None);
+        for steps in steps(bad) {
+            let script = json!({ "steps": steps });
+            assert!(from_value::<Script>(script.clone()).is_err(), "{script}");
+        }
+    }
+    assert_eq!(Seconds::new(f64::NAN), None);
+    assert_eq!(Seconds::new(f64::INFINITY), None);
+    assert!(Seconds::new(-0.0).unwrap().get().is_sign_positive());
+}
+
+/// The UGAS runner refuses these too, except for the empty names in `set` and in our `expect`.
+#[test]
+fn a_script_has_to_make_sense() {
+    for bad in [
+        json!([{ "observe": "a" }, { "advance": 1 }, { "observe": "a" }]),
+        json!([{ "load": "a" }]),
+        json!([{ "load": "a" }, { "save": "a" }]),
+        json!([{ "save": "b" }, { "load": "a" }]),
+        json!([{ "unload": false }]),
+        json!([{ "observe": "" }]),
+        json!([{ "save": "" }]),
+        json!([{ "destroy": "" }]),
+        json!([{ "set": { "": 1 } }]),
+        json!([{ "expect": " " }]),
+        json!([{ "expect": "a", "attributes": { "": 1 } }]),
+        json!([{ "expect": "a", "tags": [""] }]),
+        json!([{ "expect": "a", "without": [""] }]),
+    ] {
+        let script = json!({ "steps": bad });
+        assert!(from_value::<Script>(script.clone()).is_err(), "{script}");
+    }
+    // A label can be saved again, and `load` takes the latest.
+    let again = json!({ "steps": [{ "save": "a" }, { "save": "a" }, { "load": "a" }] });
+    from_value::<Script>(again).unwrap();
+
+    // The last one would win without an error.
+    for twice in [
+        r#"{ "set": { "K": 1, "K": 0 } }"#,
+        r#"{ "expect": "a", "attributes": { "Health": 95, "Health": 5 } }"#,
+    ] {
+        assert!(serde_json::from_str::<Step>(twice).is_err(), "{twice}");
     }
 }
 
@@ -332,11 +395,12 @@ fn requests_refuse_what_they_do_not_know() {
     let edit = Edit {
         base: Revision(4),
         reads: vec![path("e/burn.json#/duration")],
-        changes: vec![Change::Set {
+        changes: NonEmpty::new(vec![Change::Set {
             path: path("e/burn.json#/period"),
-            value: json!(0.5),
-        }],
-        why: "burn felt slow".into(),
+            value: Data::new(json!(0.5)).unwrap(),
+        }])
+        .unwrap(),
+        why: Text::new("burn felt slow").unwrap(),
     };
     assert_eq!(parsed.session, Some(SessionId("s".into())));
     assert_eq!(
@@ -348,12 +412,105 @@ fn requests_refuse_what_they_do_not_know() {
     );
     assert_eq!(to_value(&parsed).unwrap(), call);
 
-    let typo = json!({ "type": "claim", "what": ["a/**"], "why": "", "exclusive": false, "x": 1 });
+    let typo = json!({ "type": "claim", "what": ["a/**"], "why": "w", "exclusive": false, "x": 1 });
     assert!(from_value::<Request>(typo).is_err());
     let outside = json!({ "type": "read", "paths": ["../secrets"], "workspace": null });
     assert!(from_value::<Request>(outside).is_err());
     let task = json!({ "type": "addTask", "title": "t", "doneWhen": "d" });
     from_value::<Request>(task).unwrap();
+}
+
+/// The type of path and value that each kind of change can work with.
+#[test]
+fn a_change_has_to_make_sense() {
+    let change = |change: Value| from_value::<Change>(change);
+    let file = "00".repeat(32);
+    for good in ["a#/list/0", "a#/list/10", "a#/list/-", "a#/0"] {
+        change(json!({ "do": "insert", "path": good, "value": 1 })).unwrap();
+    }
+    for bad in [
+        "a",
+        "a#/",
+        "a#/list/x",
+        "a#/list/",
+        "a#/list/01",
+        "a#/list/-1",
+    ] {
+        let insert = json!({ "do": "insert", "path": bad, "value": 1 });
+        assert!(change(insert).is_err(), "{bad}");
+    }
+    change(json!({ "do": "setFile", "path": "a.png", "content": file })).unwrap();
+    assert!(change(json!({ "do": "setFile", "path": "a.png#/x", "content": file })).is_err());
+
+    // A reply couldn't tell `null` from a value that isn't there.
+    for null in [json!(null), json!([1, null]), json!({ "a": { "b": null } })] {
+        let set = json!({ "do": "set", "path": "a#/x", "value": &null });
+        assert!(change(set).is_err(), "{null}");
+        let insert = json!({ "do": "insert", "path": "a#/x/0", "value": &null });
+        assert!(change(insert).is_err(), "{null}");
+    }
+}
+
+/// Each good request is refused with one part taken out or added.
+#[test]
+fn requests_refuse_what_can_not_mean_anything() {
+    let set = json!([{ "do": "set", "path": "a", "value": 1 }]);
+    let edit = |changes: &Value, why: &str| {
+        json!({ "type": "edit", "workspace": null, "edit": {
+            "base": 1, "changes": changes, "why": why,
+        } })
+    };
+    let open = |goal: &str| json!({ "type": "open", "version": 1, "agent": "ada", "role": "author", "goal": goal });
+    let claim = |what: Value, why: &str| json!({ "type": "claim", "what": what, "why": why, "exclusive": true });
+    let read = |paths: Value| json!({ "type": "read", "paths": paths, "workspace": null });
+    let log = |limit: u32| json!({ "type": "log", "after": 0, "limit": limit });
+    let submit = |why: &str| json!({ "type": "submit", "workspace": "w", "why": why });
+    let say = |text: &str| json!({ "type": "say", "to": { "agent": "a" }, "thread": null, "text": text, "links": [] });
+    let task =
+        |title: &str, done: &str| json!({ "type": "addTask", "title": title, "doneWhen": done });
+    let decide = |title: &str, why: &str| json!({ "type": "decide", "title": title, "why": why });
+    let control = |control: Value| json!({ "type": "control", "game": "g", "control": control });
+    let step = |ticks: u32| control(json!({ "type": "step", "ticks": ticks }));
+    let destroy =
+        |instance: Value| control(json!({ "type": "command", "command": { "destroy": instance } }));
+    for (good, bad) in [
+        (edit(&set, "w"), edit(&json!([]), "w")),
+        (edit(&set, "w"), edit(&set, "")),
+        (open("g"), open(" \n")),
+        (claim(json!(["a/**"]), "w"), claim(json!([]), "w")),
+        (claim(json!(["a/**"]), "w"), claim(json!(["a/**"]), "")),
+        (read(json!(["a"])), read(json!([]))),
+        (log(1), log(0)),
+        (submit("w"), submit("")),
+        (say("hi"), say("")),
+        (task("t", "d"), task("", "d")),
+        (task("t", "d"), task("t", "")),
+        (decide("t", "w"), decide("", "w")),
+        (decide("t", "w"), decide("t", "")),
+        (step(1), step(0)),
+        (
+            destroy(json!({ "instance": "a" })),
+            destroy(json!({ "instance": "a", "x": 1 })),
+        ),
+    ] {
+        let parsed: Request = from_value(good.clone()).unwrap_or_else(|e| panic!("{e}: {good}"));
+        from_value::<Request>(to_value(&parsed).unwrap()).unwrap();
+        assert!(from_value::<Request>(bad.clone()).is_err(), "{bad}");
+    }
+
+    // The ones without fields.
+    for name in ["close", "brief", "fork", "games"] {
+        let request = json!({ "type": name });
+        let parsed: Request = from_value(request.clone()).unwrap();
+        assert_eq!(to_value(&parsed).unwrap(), request);
+        assert!(from_value::<Request>(json!({ "type": name, "x": 1 })).is_err());
+    }
+    for name in ["pause", "resume", "fork", "stop"] {
+        let request = json!({ "type": name });
+        let parsed: Control = from_value(request.clone()).unwrap();
+        assert_eq!(to_value(&parsed).unwrap(), request);
+        assert!(from_value::<Control>(json!({ "type": name, "x": 1 })).is_err());
+    }
 }
 
 /// A link is evidence only if its receiver can open it.
@@ -492,7 +649,7 @@ fn a_replay_survives_both_encodings() {
     ];
     let hash = ContentHash([9; 32]);
     let entry = |tick, event| Entry { tick, event };
-    let replay = Replay {
+    let replay = Replay::new(Recording {
         header: Header {
             format: FORMAT,
             build: hash,
@@ -532,8 +689,9 @@ fn a_replay_survives_both_encodings() {
             tick: 2,
             state: vec![1, 2, 255],
         }],
-        hashes: vec![StateHash(u64::MAX), StateHash(0)],
-    };
+        hashes: (0..7).map(|tick| StateHash(u64::MAX - tick)).collect(),
+    })
+    .unwrap();
     let text = serde_json::to_string(&replay).unwrap();
     assert_eq!(serde_json::from_str::<Replay>(&text).unwrap(), replay);
 
@@ -543,4 +701,67 @@ fn a_replay_survives_both_encodings() {
     let mut reader = Reader::new(&bytes);
     assert_eq!(reader.value::<Replay>().unwrap(), replay);
     assert!(reader.is_empty());
+}
+
+#[test]
+fn the_parts_of_a_replay_fit_together() {
+    let hash = ContentHash([0; 32]);
+    // Runs ticks `start` to `start + 3`.
+    let recording = |start, journal: &[u64], snapshots: &[u64]| Recording {
+        header: Header {
+            format: FORMAT,
+            build: hash,
+            content: hash,
+            scripts: hash,
+            seed: Seed(1),
+            scene: "arena".into(),
+            start,
+        },
+        journal: journal
+            .iter()
+            .map(|&tick| Entry {
+                tick,
+                event: Event::Join { player: 0 },
+            })
+            .collect(),
+        snapshots: snapshots
+            .iter()
+            .map(|&tick| Snapshot {
+                tick,
+                state: vec![],
+            })
+            .collect(),
+        hashes: vec![StateHash(0); 4],
+    };
+    for good in [
+        recording(0, &[], &[]),
+        recording(0, &[0, 2, 2, 4], &[1, 4]),
+        recording(5, &[5, 9], &[5, 7]),
+    ] {
+        Replay::new(good).unwrap();
+    }
+    let mut other_format = recording(0, &[], &[]);
+    other_format.header.format = FORMAT + 1;
+    for bad in [
+        other_format,
+        recording(0, &[2, 1], &[]),
+        recording(0, &[5], &[]),
+        recording(5, &[4], &[5]),
+        recording(0, &[], &[2, 1]),
+        recording(0, &[], &[1, 1]),
+        recording(0, &[], &[5]),
+        recording(5, &[], &[]),
+        recording(5, &[], &[6]),
+        recording(u64::MAX, &[], &[u64::MAX]),
+    ] {
+        assert!(from_value::<Replay>(to_value(&bad).unwrap()).is_err());
+        let mut writer = Writer::new();
+        writer.value(&bad).unwrap();
+        let bytes = writer.into_bytes();
+        assert!(Reader::new(&bytes).value::<Replay>().is_err());
+        assert!(Replay::new(bad).is_err());
+    }
+
+    let twice = r#"{ "input": { "player": 0, "values": { "K": 1, "K": 0 } } }"#;
+    assert!(serde_json::from_str::<Event>(twice).is_err());
 }
