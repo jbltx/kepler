@@ -302,9 +302,8 @@ impl Controller {
             let min = match min {
                 None => 0.0,
                 Some(Bound::Value(min)) => min,
-                Some(Bound::Attribute(other)) => {
-                    self.current(content, other).expect("content is checked")
-                }
+                // It can be missing if the content changed before a load. Then it is no bound.
+                Some(Bound::Attribute(other)) => self.current(content, other).unwrap_or(0.0),
             };
             *value >= min
         })

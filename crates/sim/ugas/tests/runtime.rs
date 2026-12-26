@@ -1081,3 +1081,22 @@ fn a_changed_effect_that_lacks_a_value_is_found_after_a_load() {
         assert_eq!(check(&new), Err(MissingContent::Values(buff)));
     }
 }
+
+#[test]
+fn a_cost_can_be_checked_if_its_new_minimum_is_not_in_the_state() {
+    let cost = || vec![instant("Cost", vec![add(-100.0)])];
+    let mut old = world(cost());
+    let entity = spawn(&mut old);
+    let mut changed = hero(None);
+    changed.attributes[0].min = Some(Bound::Attribute(AttributeId::of("Reserve")));
+    changed.attributes.push(AttributeDef {
+        name: "Reserve".into(),
+        base: 30.0,
+        min: None,
+        max: None,
+    });
+    let mut new = World::new();
+    install(&mut new, Arc::new(content(cost(), vec![changed]).unwrap()));
+    new.load(&old.save().unwrap()).unwrap();
+    assert!(view(&new, entity).unwrap().affordable(spec("Cost")));
+}
