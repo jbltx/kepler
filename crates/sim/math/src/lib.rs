@@ -174,3 +174,10 @@ mod tests {
         assert_eq!(super::digest(), 0x0951_3aee_1100_64b0);
     }
 }
+
+/// Probe: a map without a fixed order.
+#[must_use]
+pub fn probe(values: &[u32]) -> Vec<u32> {
+    let seen: std::collections::HashMap<u32, ()> = values.iter().map(|v| (*v, ())).collect();
+    seen.into_keys().collect()
+}
