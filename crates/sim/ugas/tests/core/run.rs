@@ -1,14 +1,15 @@
 //! Plays a scenario and writes down what the README of the corpus calls observations.
 
-use crate::scenario::{CONTROLLER, Scenario};
+use crate::scenario::{CONTROLLER, Call, Scenario};
 use kepler_ecs::{Entity, Schedule, World};
 use kepler_ugas::content::Content;
 use kepler_ugas::{
-    AttributeId, ControllerId, CueKind, EffectId, EffectSpec, Event, EventKind, Events, Handle,
-    Outcome, TagId, Time,
+    AbilityId, AttributeId, ControllerId, CueKind, EffectId, EffectSpec, Event, EventKind, Events,
+    GrantHandle, Handle, InputId, Outcome, Rejected, TagId, Time,
 };
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
+use std::num::NonZeroU32;
 use std::sync::Arc;
 
 /// How time passes. The result must not depend on it (UGAS §9.3 rule 4).
@@ -34,13 +35,27 @@ struct Player {
     world: World,
     schedule: Schedule,
     entity: Entity,
+    now: Time,
     pace: Pace,
     /// Whether to go on in a new world, loaded from a save, after every step.
     reload: bool,
     hashes: Vec<u64>,
-    /// With a rejection for each application that failed: the runtime has no event for it.
+    /// With a rejection for each call that failed: the runtime has no event for it.
     events: Vec<(Time, String, &'static str)>,
     cues: Vec<(Time, String, &'static str, String)>,
+    /// The entry that made an instance.
+    makers: BTreeMap<Handle, Option<String>>,
+    /// Every text of the scenario: the runtime knows abilities and inputs only by their ids.
+    texts: Vec<String>,
+}
+
+fn texts(json: &Value, found: &mut Vec<String>) {
+    match json {
+        Value::String(text) => found.push(text.clone()),
+        Value::Array(items) => items.iter().for_each(|item| texts(item, found)),
+        Value::Object(fields) => fields.values().for_each(|field| texts(field, found)),
+        _ => {}
+    }
 }
 
 fn new_world(content: &Arc<Content>) -> World {
@@ -54,11 +69,11 @@ fn time(seconds: f64) -> Result<Time, String> {
 }
 
 impl Player {
-    fn new(content: Content, pace: Pace, reload: bool) -> Result<Self, String> {
+    fn new(content: Content, seed: u64, pace: Pace, reload: bool) -> Result<Self, String> {
         let content = Arc::new(content);
         let mut world = new_world(&content);
         let entity = world.spawn();
-        kepler_ugas::add_controller(&mut world, entity, ControllerId::of(CONTROLLER))
+        kepler_ugas::add_controller(&mut world, entity, ControllerId::of(CONTROLLER), seed)
             .map_err(|e| e.to_string())?;
         let mut schedule = Schedule::new();
         schedule.add("ugas", kepler_ugas::tick);
@@ -67,11 +82,14 @@ impl Player {
             world,
             schedule,
             entity,
+            now: Time::ZERO,
             pace,
             reload,
             hashes: vec![],
             events: vec![],
             cues: vec![],
+            makers: BTreeMap::new(),
+            texts: vec![],
         })
     }
 
@@ -102,6 +120,7 @@ impl Player {
             EventKind::Merged => "merged",
             EventKind::Queued => "queued",
             EventKind::Refreshed => "refreshed",
+            EventKind::Rejected(_) => "rejected",
             EventKind::Cue { kind, tag } => {
                 let kind = match kind {
                     CueKind::Execute => "Execute",
@@ -145,7 +164,41 @@ impl Player {
             }
         }
         kepler_ugas::advance(&mut self.world, to).map_err(|e| e.to_string())?;
+        self.now = to;
         self.step()
+    }
+
+    /// The outcome, and the instance that the application refers to.
+    fn apply(
+        &mut self,
+        name: &str,
+        level: NonZeroU32,
+        id: Option<&String>,
+    ) -> Result<(&'static str, Option<Handle>), String> {
+        let effect = EffectId::of(name);
+        let result = kepler_ugas::apply(&mut self.world, self.entity, EffectSpec { effect, level });
+        let application = match result {
+            Ok(application) => application,
+            Err(Rejected::UnknownEffect) => return Err(format!("no effect `{name}`")),
+            Err(e @ Rejected::Overflow(_)) => return Err(e.to_string()),
+            Err(_) => {
+                let now = self.now;
+                self.events.push((now, name.to_owned(), "rejected"));
+                return Ok(("rejected", None));
+            }
+        };
+        let handle = application.handle;
+        let outcome = match application.outcome {
+            Outcome::Applied => "applied",
+            Outcome::Merged => "merged",
+            Outcome::Queued => "queued",
+            Outcome::Refreshed => "refreshed",
+        };
+        // A merge and a refresh refer to an instance that an earlier entry made.
+        if matches!(application.outcome, Outcome::Applied | Outcome::Queued) {
+            self.makers.insert(handle, id.cloned());
+        }
+        Ok((outcome, Some(handle)))
     }
 
     /// What a check of one moment sees now.
@@ -160,6 +213,30 @@ impl Player {
                 })
             });
             return Ok(json!({ "cues": cues.collect::<Vec<_>>() }));
+        }
+        if expect["check"] == "affordable" {
+            let mut cost = EffectSpec::new(EffectId::of(expect["cost"].as_str().ok_or("no cost")?));
+            if let Some(level) = expect.get("level") {
+                cost.level = serde_json::from_value(level.clone()).map_err(|e| e.to_string())?;
+            }
+            return Ok(json!({ "affordable": view.affordable(cost) }));
+        }
+        if expect["check"] == "grants" {
+            let grants = view.grants().iter().map(|grant| {
+                let ability = self
+                    .texts
+                    .iter()
+                    .find(|t| AbilityId::of(t) == grant.ability);
+                let mut seen = json!({"ability": ability, "level": grant.level});
+                if let Some(input) = grant.input {
+                    seen["input"] = json!(self.texts.iter().find(|t| InputId::of(t) == input));
+                }
+                if let Some(source) = grant.source {
+                    seen["held_by"] = json!(self.makers.get(&source));
+                }
+                seen
+            });
+            return Ok(json!({ "grants": grants.collect::<Vec<_>>() }));
         }
         let mut seen = Map::new();
         for (key, asserted) in expect.as_object().unwrap() {
@@ -237,7 +314,17 @@ impl Player {
 
 /// Whether a check looks at one moment.
 fn has_moment(expect: &Value) -> bool {
-    expect["check"] == "state" || expect["check"] == "active_cues"
+    ["state", "active_cues", "grants", "affordable"]
+        .iter()
+        .any(|check| expect["check"] == *check)
+}
+
+/// What an entry of the timeline made.
+#[derive(Clone, Copy)]
+enum Made {
+    Nothing,
+    Instance(Handle),
+    Grant(GrantHandle),
 }
 
 /// # Errors
@@ -245,14 +332,19 @@ fn has_moment(expect: &Value) -> bool {
 pub fn run(json: &str, pace: Pace, reload: bool) -> Result<Run, String> {
     let scenario = Scenario::read(json)?;
     let (timeline, expect) = (scenario.timeline, scenario.expect);
-    let mut player = Player::new(scenario.world.content()?, pace, reload)?;
+    let seed = scenario.world.seed()?;
+    let mut player = Player::new(scenario.world.content()?, seed, pace, reload)?;
+    texts(
+        &serde_json::from_str(json).map_err(|e| e.to_string())?,
+        &mut player.texts,
+    );
     let mut observed: Vec<Option<Value>> = vec![None; expect.len()];
 
     let end = time(scenario.duration)?;
     let mut instants = vec![end];
     for entry in &timeline {
         instants.push(time(entry.at)?);
-        instants.extend(entry.remove_at.map(time).transpose()?);
+        instants.extend(entry.end().map(time).transpose()?);
     }
     for expect in expect.iter().filter(|e| has_moment(e)) {
         instants.extend(expect["at"].as_f64().map(time).transpose()?);
@@ -263,7 +355,7 @@ pub fn run(json: &str, pace: Pace, reload: bool) -> Result<Run, String> {
         return Err("something happens after the end".into());
     }
 
-    let mut handles: Vec<Option<Handle>> = vec![None; timeline.len()];
+    let mut made = vec![Made::Nothing; timeline.len()];
     let mut outcomes = BTreeMap::new();
     for now in instants {
         player.go_to(now)?;
@@ -280,37 +372,37 @@ pub fn run(json: &str, pace: Pace, reload: bool) -> Result<Run, String> {
                 Ok::<_, String>(())
             };
             look(&player, &mut observed, "before")?;
-            let mut spec = EffectSpec::new(EffectId::of(&entry.apply));
-            spec.level = entry.level.unwrap_or(spec.level);
-            let result = kepler_ugas::apply(&mut player.world, player.entity, spec);
-            let outcome = match result.map(|a| a.outcome) {
-                Ok(Outcome::Applied) => "applied",
-                Ok(Outcome::Merged) => "merged",
-                Ok(Outcome::Queued) => "queued",
-                Ok(Outcome::Refreshed) => "refreshed",
-                Err(kepler_ugas::Rejected::UnknownEffect) => {
-                    return Err(format!("no effect `{}`", entry.apply));
+            made[position] = match entry.call()? {
+                Call::Apply(name, level) => {
+                    let (outcome, handle) = player.apply(name, level, entry.id.as_ref())?;
+                    if let Some(id) = &entry.id {
+                        outcomes.insert(id.as_str(), outcome);
+                    }
+                    handle.map_or(Made::Nothing, Made::Instance)
                 }
-                Err(e @ kepler_ugas::Rejected::Overflow(_)) => return Err(e.to_string()),
-                Err(_) => {
-                    player.events.push((now, entry.apply.clone(), "rejected"));
-                    "rejected"
+                Call::Grant(ability) => {
+                    let grant = kepler_ugas::grant(&mut player.world, player.entity, ability);
+                    Made::Grant(grant.ok_or("the controller is gone")?)
                 }
             };
-            handles[position] = result.ok().map(|a| a.handle);
-            if let Some(id) = &entry.id {
-                outcomes.insert(id.as_str(), outcome);
-            }
             player.step()?;
             look(&player, &mut observed, "after")?;
         }
-        for (entry, handle) in timeline.iter().zip(&handles) {
-            let due = entry.remove_at.map(time).transpose()? == Some(now);
-            if let (true, Some(handle)) = (due, handle) {
-                kepler_ugas::remove(&mut player.world, player.entity, *handle)
-                    .map_err(|e| e.to_string())?;
-                player.step()?;
+        for (entry, made) in timeline.iter().zip(&made) {
+            if entry.end().map(time).transpose()? != Some(now) {
+                continue;
             }
+            let (world, entity) = (&mut player.world, player.entity);
+            match *made {
+                Made::Nothing => {}
+                Made::Instance(handle) => {
+                    kepler_ugas::remove(world, entity, handle).map_err(|e| e.to_string())?;
+                }
+                Made::Grant(handle) => {
+                    kepler_ugas::ungrant(world, entity, handle);
+                }
+            }
+            player.step()?;
         }
         kepler_ugas::settle(&mut player.world).map_err(|e| e.to_string())?;
         player.step()?;
