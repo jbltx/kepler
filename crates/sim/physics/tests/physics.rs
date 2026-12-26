@@ -242,6 +242,7 @@ fn damaged_bytes_are_an_error() {
 /// joltc has globals that aren't made for this. A race shows up rarely here, and reliably when Jolt
 /// is built with ThreadSanitizer.
 #[test]
+#[allow(clippy::disallowed_methods)] // Each thread has worlds of its own.
 fn worlds_live_side_by_side_on_threads() {
     let play = || {
         let mut g = Game::new();
