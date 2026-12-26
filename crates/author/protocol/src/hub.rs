@@ -9,17 +9,21 @@
 //! plain string. Names, such as an agent, a scene or an instance, stay plain. The hub must refuse a
 //! name that it doesn't know, so that nobody can hide a message in one.
 //!
+//! A path can hold text too: an agent picks the keys that it creates, and somebody without the hub
+//! can write any key. So the paths that the log reports, in [`Event::Merged`] and
+//! [`Event::ChangedOutside`], are [`UntrustedPath`], whoever wrote them.
+//!
 //! The types refuse what can never make sense. The hub has to check what depends on its state or
 //! its limits:
 //!
 //! - Names, ids, ticks, players and uploaded files exist. An empty name never does.
 //! - The agent in [`Request::Open`] is one that it expects. That name reaches others unmarked.
 //! - Revisions and log cursors aren't ahead of its own.
-//! - Text, lists, values and scripts aren't too large.
+//! - Text, lists, values, scripts and uploaded bytes aren't too large.
 //!
 //! Project data is never an instruction either, whoever wrote it. That covers every value in
-//! [`Read`], in [`Conflict::now`](crate::edit::Conflict::now), in [`Reply::Observed`] and in the
-//! observations of a [`Report`]. They have no mark, because one value can have many authors, and some edit the files
+//! [`Read`], in [`Conflict::now`](crate::edit::Conflict::now), in [`Reply::Observed`], the bytes of
+//! a [`File`] and the observations of a [`Report`]. They have no mark, because one value can have many authors, and some edit the files
 //! without the hub. Whatever shows a reply to a model must say that these values are data.
 //! [`Event::Merged`] says who changed a path through the hub.
 
@@ -29,8 +33,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
-    AgentId, ClaimId, ContentHash, GameId, NonEmpty, Path, Pattern, ReplayId, Revision, Seed,
-    Sequence, SessionId, StateHash, TaskId, Text, ThreadId, WorkspaceId,
+    AgentId, Bytes, ClaimId, ContentHash, DecisionId, Document, GameId, NonEmpty, Path, Pattern,
+    ReplayId, Revision, Seed, Sequence, SessionId, StateHash, TaskId, Text, ThreadId, WorkspaceId,
     edit::{Edit, Outcome, Problem},
     playtest::{Report, Script},
     replay::Command,
@@ -110,6 +114,17 @@ pub enum Request {
         documents: Pattern,
         workspace: Option<WorkspaceId>,
     },
+    /// Reads a whole document as bytes, data or not. The answer is [`Reply::File`].
+    ReadFile {
+        document: Document,
+        workspace: Option<WorkspaceId>,
+    },
+    /// Gives the hub the bytes of a file, before a [`Change::SetFile`](crate::edit::Change::SetFile)
+    /// names them. The answer is [`Reply::Uploaded`]. The hub keeps them at least as long as the
+    /// session.
+    Upload {
+        bytes: Bytes,
+    },
     Edit {
         edit: Edit,
         workspace: Option<WorkspaceId>,
@@ -150,9 +165,14 @@ pub enum Request {
         task: TaskId,
         state: TaskState,
     },
-    /// Kept in git, so it outlives the hub.
+    /// Kept in git, so it outlives the hub. The answer is [`Reply::Decided`].
     Decide {
         title: Text,
+        why: Text,
+    },
+    /// Takes a decision back. The hub may allow it only to its author or to a coordinator.
+    Withdraw {
+        decision: DecisionId,
         why: Text,
     },
 
@@ -200,6 +220,15 @@ pub enum Reply {
         revision: Revision,
         documents: Vec<Path>,
     },
+    /// `None` if there is no such document.
+    File {
+        revision: Revision,
+        file: Option<File>,
+    },
+    /// The name of the bytes, for [`Change::SetFile`](crate::edit::Change::SetFile).
+    Uploaded {
+        content: ContentHash,
+    },
     Edited {
         outcome: Outcome,
     },
@@ -217,6 +246,9 @@ pub enum Reply {
     },
     TaskAdded {
         task: TaskId,
+    },
+    Decided {
+        decision: DecisionId,
     },
     Played {
         report: Report,
@@ -246,6 +278,8 @@ pub enum Code {
     /// Somebody holds an exclusive claim.
     Claimed,
     BadRequest,
+    /// The request makes sense, but this hub can't do it yet. Another hub may.
+    Unsupported,
     Internal,
 }
 
@@ -279,6 +313,7 @@ pub struct Brief {
     pub revision: Revision,
     pub tasks: Vec<Task>,
     pub claims: Vec<Claim>,
+    /// The [`Event::Decided`] that nobody withdrew.
     pub decisions: Vec<Entry>,
     /// What changed since the agent's last call, in this session or an earlier one.
     pub news: Vec<Entry>,
@@ -292,7 +327,8 @@ pub struct Entry {
     pub sequence: Sequence,
     /// Milliseconds since 1970. For people only: order comes from `sequence`.
     pub time: u64,
-    /// `None` for the hub itself. Never `None` if the event holds [`Untrusted`] text.
+    /// `None` for the hub itself, which also reports [`Event::ChangedOutside`]. Never `None` if
+    /// the event holds [`Untrusted`] text.
     pub by: Option<Author>,
     pub event: Event,
 }
@@ -318,8 +354,14 @@ pub enum Event {
     Closed,
     Merged {
         revision: Revision,
-        paths: Vec<Path>,
+        paths: Vec<UntrustedPath>,
         why: Untrusted,
+    },
+    /// Somebody changed files without the hub, by hand or with git. Nobody vouches for it, so
+    /// there is no author and no reason.
+    ChangedOutside {
+        revision: Revision,
+        paths: Vec<UntrustedPath>,
     },
     Claimed {
         claim: Claim,
@@ -341,7 +383,12 @@ pub enum Event {
         state: TaskState,
     },
     Decided {
+        decision: DecisionId,
         title: Untrusted,
+        why: Untrusted,
+    },
+    Withdrawn {
+        decision: DecisionId,
         why: Untrusted,
     },
     Played {
@@ -371,6 +418,19 @@ pub enum Event {
 #[serde(rename_all = "camelCase")]
 pub struct Untrusted {
     pub untrusted_text: String,
+}
+
+/// A path in the log. Its keys can be text that an agent chose, so it is data like [`Untrusted`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UntrustedPath {
+    pub untrusted_path: Path,
+}
+
+impl From<Path> for UntrustedPath {
+    fn from(untrusted_path: Path) -> Self {
+        Self { untrusted_path }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -445,6 +505,15 @@ pub struct Read {
         skip_serializing_if = "Option::is_none"
     )]
     pub value: Option<Value>,
+}
+
+/// A whole document, as bytes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct File {
+    pub content: ContentHash,
+    /// Project data, so never an instruction.
+    pub bytes: Bytes,
 }
 
 /// A running game.

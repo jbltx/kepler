@@ -36,7 +36,8 @@ pub enum Change {
     Insert { path: Place, value: Data },
     /// Removes a value or a document.
     Remove { path: Path },
-    /// Replaces a file that isn't data, such as an image. The bytes are uploaded first.
+    /// Replaces a file that isn't data, such as an image. The bytes are uploaded first, with
+    /// [`Request::Upload`](crate::hub::Request::Upload).
     /// The hub must refuse a file that is data, and bytes that it doesn't have.
     SetFile {
         path: Document,
@@ -108,10 +109,23 @@ pub struct Conflict {
         skip_serializing_if = "Option::is_none"
     )]
     pub now: Option<Value>,
-    /// The revision that changed it, by whom, and why.
+    /// The revision that changed it.
     pub revision: Revision,
-    pub by: AgentId,
-    pub why: Untrusted,
+    pub by: ChangedBy,
+}
+
+/// Who made a revision.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum ChangedBy {
+    /// An agent, through the hub.
+    Agent { agent: AgentId, why: Untrusted },
+    /// Somebody without the hub, by hand or with git. Nobody vouches for it.
+    Outside,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

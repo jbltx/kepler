@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use kepler_protocol::{
     ClaimId, NonEmpty, Path, Pattern, Revision, SessionId, Text, WorkspaceId,
-    edit::{Change, Conflict, Edit, Outcome},
+    edit::{Change, ChangedBy, Conflict, Edit, Outcome},
     hub::{Claim, Code, Event, Link, Read, Refusal, Reply},
 };
 use serde_json::Value;
@@ -270,7 +270,7 @@ impl Hub {
         let revision = Revision(self.state.revision.0 + 1);
         let merged = Event::Merged {
             revision,
-            paths: writes.into_iter().collect(),
+            paths: writes.into_iter().map(Into::into).collect(),
             why: untrusted(&edit.why),
         };
         self.commit(New {
@@ -298,8 +298,10 @@ impl Hub {
             path,
             now,
             revision: change.revision,
-            by: change.by.agent.clone(),
-            why: change.why.clone(),
+            by: ChangedBy::Agent {
+                agent: change.by.agent.clone(),
+                why: change.why.clone(),
+            },
         };
         Ok(changed.into_iter().zip(values).map(conflict).collect())
     }
