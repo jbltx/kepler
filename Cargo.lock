@@ -494,6 +494,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "kepler-hub"
+version = "0.0.0"
+dependencies = [
+ "kepler-protocol",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "kepler-math"
 version = "0.0.0"
 dependencies = [
