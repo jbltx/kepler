@@ -53,7 +53,7 @@ The train merges only through a pull request. It never pushes to `main`.
 
 **A gap of a few seconds stays.** The train checks `main` right before it merges, but [GitHub's merge](https://docs.github.com/en/rest/pulls/pulls#merge-a-pull-request) compares only the PR's commit, not `main`. If the owner merges something in between, `main` gets a combination that nobody tested. The train sees this after the merge, fails, and starts CI on `main`.
 
-**The owner can close it.** In the ruleset `main`, add "Require status checks to pass" with the check `gate`, and turn on "Require branches to be up to date before merging". The owner's own PRs then need both too.
+**Required checks.** From M1 on, the ruleset `main` requires `gate` and `review` on the last commit of a PR. The train sets both on its own commit, because it tested that commit and all PRs in it were reviewed. The owner can also close the gap above: turn on "Require branches to be up to date before merging". Each PR merged by hand then needs the latest `main` first.
 
 ## Why our own ECS
 
