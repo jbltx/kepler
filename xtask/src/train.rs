@@ -66,7 +66,7 @@ struct Pr {
     head: String,
     /// PRs that must merge first: `Depends on #12` in the description.
     needs: Vec<u64>,
-    /// Issues to close: `Closes #12` in the description.
+    /// Issues to close: those GitHub links, such as with `Closes #12` in the description.
     closes: Vec<u64>,
 }
 
@@ -159,111 +159,25 @@ fn needs(body: &str) -> Vec<u64> {
     found
 }
 
-/// Finds the issues of this repository that GitHub would close if the PR merged by itself.
-fn closes(body: &str, repo: &str) -> Vec<u64> {
-    let words = [
-        "close", "closes", "closed", "fix", "fixes", "fixed", "resolve", "resolves", "resolved",
-    ];
-    let (body, repo) = (prose(body).to_lowercase(), repo.to_lowercase());
-    let all: Vec<&str> = body.split_whitespace().collect();
-    let mut found = vec![];
-    for pair in all.windows(2) {
-        let word = pair[0].trim_start_matches(['(', '*', '-']);
-        if !words.contains(&word.trim_end_matches(':')) {
-            continue;
-        }
-        // `#12`, `a/b#12`, a link to the issue, or a Markdown link to it.
-        let issue = pair[1].trim_start_matches('[');
-        let Some((place, number)) = issue
-            .split_once('#')
-            .or_else(|| issue.split_once("/issues/"))
-        else {
-            continue;
-        };
-        let place = place.trim_start_matches("https://github.com/");
-        let digits: String = number.chars().take_while(char::is_ascii_digit).collect();
-        if place.is_empty() || place == repo {
-            found.extend(digits.parse::<u64>().ok());
-        }
-    }
+/// The issues of this repository that GitHub would close if the PR merged by itself. GitHub
+/// reads the keywords, so code and comments in the description don't count.
+fn closes(references: &Value, repo: &str) -> Vec<u64> {
+    let mut found: Vec<u64> = list(references)
+        .iter()
+        .filter(|issue| {
+            let place = &issue["repository"];
+            let name = format!(
+                "{}/{}",
+                text(&place["owner"]["login"]),
+                text(&place["name"])
+            );
+            name.eq_ignore_ascii_case(repo)
+        })
+        .filter_map(|issue| issue["number"].as_u64())
+        .collect();
     found.sort_unstable();
     found.dedup();
     found
-}
-
-/// The text without its code and HTML comments, where GitHub sees no keywords.
-fn prose(body: &str) -> String {
-    let text = without_fences(body);
-    let mut kept = String::new();
-    let mut rest = &text[..];
-    // A comment that never ends hides the rest, as on GitHub.
-    while let Some(at) = rest.find("<!--") {
-        kept += &rest[..at];
-        kept.push(' ');
-        rest = rest[at + 4..]
-            .split_once("-->")
-            .map_or("", |(_, after)| after);
-    }
-    kept += rest;
-    without_code_spans(&kept)
-}
-
-/// The text without its code spans. A span ends with as many backticks as it starts with.
-fn without_code_spans(text: &str) -> String {
-    let run = |s: &str| s.len() - s.trim_start_matches('`').len();
-    let mut kept = String::new();
-    let mut rest = text;
-    while let Some(at) = rest.find('`') {
-        kept += &rest[..at];
-        let width = run(&rest[at..]);
-        let after = &rest[at + width..];
-        let mut from = 0;
-        let end = loop {
-            let Some(found) = after[from..].find('`') else {
-                break None;
-            };
-            let start = from + found;
-            let length = run(&after[start..]);
-            if length == width {
-                break Some(start);
-            }
-            from = start + length;
-        };
-        match end {
-            Some(end) => {
-                kept.push(' ');
-                rest = &after[end + width..];
-            }
-            // Backticks that open nothing are text.
-            None => {
-                kept += &rest[at..at + width];
-                rest = after;
-            }
-        }
-    }
-    kept + rest
-}
-
-/// The text without its fenced code blocks.
-fn without_fences(body: &str) -> String {
-    let mut fence: Option<char> = None;
-    let mut kept = String::new();
-    for line in body.lines() {
-        let start = line.trim_start();
-        let mark = ['`', '~']
-            .into_iter()
-            .find(|&c| start.starts_with(&c.to_string().repeat(3)));
-        match (fence, mark) {
-            (None, Some(c)) => fence = Some(c),
-            (Some(open), Some(c)) if open == c => fence = None,
-            (None, None) => {
-                kept += line;
-                kept.push('\n');
-            }
-            _ => {}
-        }
-    }
-    kept
 }
 
 /// Whether each PR that `pr` needs is on `main` or in `before`. `missing` are those not on `main`.
@@ -417,7 +331,8 @@ impl Repo {
     }
 
     fn open_prs(&self) -> Result<Vec<(Pr, Facts)>> {
-        let fields = "number,title,body,headRefOid,headRefName,isDraft,isCrossRepository,labels";
+        let fields = "number,title,body,headRefOid,headRefName,isDraft,isCrossRepository,labels,\
+            closingIssuesReferences";
         let all = gh(&[
             "pr", "list", "--repo", &self.name, "--base", "main", "--state", "open", "--limit",
             "200", "--json", fields,
@@ -434,7 +349,7 @@ impl Repo {
                 title: text(&value["title"]),
                 head: text(&value["headRefOid"]),
                 needs: needs(&body),
-                closes: closes(&body, &self.name),
+                closes: closes(&value["closingIssuesReferences"], &self.name),
             };
             let facts = self.facts(&pr, value)?;
             prs.push((pr, facts));
@@ -1177,11 +1092,24 @@ fn land_tested(repo: &Repo, batch: &Value, bundle: &str) -> Result<End> {
     problem.map(|()| End::Merged)
 }
 
+/// The most characters GitHub takes in a PR's title.
+const TITLE_LIMIT: usize = 256;
+
 /// The title of the train's PR and of its commit.
 fn title(prs: &[Pr]) -> String {
     match prs {
         // `Fixes #12` in a title would close that issue. Only descriptions may.
-        [pr] if !can_name_issue(&pr.title) => format!("{} (#{})", pr.title, pr.number),
+        [pr] if !can_name_issue(&pr.title) => {
+            let number = format!(" (#{})", pr.number);
+            // GitHub refuses a longer title, and a PR's own title may already be that long.
+            let room = TITLE_LIMIT - number.chars().count();
+            let mut title: String = pr.title.chars().take(room).collect();
+            if title.len() < pr.title.len() {
+                title.pop();
+                title.push('…');
+            }
+            title + &number
+        }
         _ => {
             let all: Vec<String> = prs.iter().map(|pr| format!("#{}", pr.number)).collect();
             format!("Merge train: {}", all.join(", "))
@@ -1310,20 +1238,15 @@ mod tests {
 
     #[test]
     fn a_batch_closes_the_issues_of_its_prs() {
-        let find = |body: &str| closes(body, "a/b");
-        assert_eq!(find("Closes #3, fixes: #2. Resolved #x"), [2, 3]);
-        assert_eq!(find("- **Fixes** a/B#4\ncloses\n#5"), [5]);
-        assert_eq!(find("Closes https://github.com/a/b/issues/6."), [6]);
-        let link = "closes [a/b#7](https://github.com/a/b/issues/7), closes [x](y#8)";
-        assert_eq!(find(link), [7]);
-        assert!(find("Closes c/d#9 and see #10, a disclosed #11").is_empty());
-        let example = "Write it as:\n```md\nCloses #12\n~~~\nfixes #13\n```\nCloses #14";
-        assert_eq!(find(example), [14]);
-        assert_eq!(find("~~~\nCloses #15\n```\n~~~~\nFixes #16"), [16]);
-        let hidden =
-            "<!-- Closes #17 -->Fixes #18 <!--\nCloses #19\n--> `Closes #20` ``a ` Fixes #21``";
-        assert_eq!(find(hidden), [18]);
-        assert_eq!(find("Use `` ` ``. Closes #22 <!-- fixes #23"), [22]);
+        let issue = |number: u64, owner: &str, name: &str| json!({"number": number, "repository": {"name": name, "owner": {"login": owner}}});
+        let linked = json!([
+            issue(3, "a", "b"),
+            issue(2, "A", "B"),
+            issue(9, "c", "d"),
+            issue(3, "a", "b")
+        ]);
+        assert_eq!(closes(&linked, "a/b"), [2, 3]);
+        assert!(closes(&Value::Null, "a/b").is_empty());
         let prs = [
             Pr {
                 closes: vec![2, 3],
@@ -1355,6 +1278,12 @@ mod tests {
             assert!(!describe(&[titled(name)]).contains(name));
         }
         assert_eq!(title(&[titled("a"), pr(2, &[])]), "Merge train: #1, #2");
+        let long = "é".repeat(300);
+        let cut = title(&[titled(&long)]);
+        assert_eq!(cut.chars().count(), TITLE_LIMIT);
+        assert!(cut.ends_with("é… (#1)"), "{cut}");
+        let exact = "a".repeat(TITLE_LIMIT - 5);
+        assert_eq!(title(&[titled(&exact)]), format!("{exact} (#1)"));
     }
 
     #[test]

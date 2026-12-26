@@ -11,7 +11,7 @@ use std::{
 /// Answers like `gh` for one ready PR. `MOVES` says when somebody else changes `main`, `NOW` and
 /// `LATE` are the PR's commit before and after it closes, `STUCK` keeps it from closing,
 /// `JAMMED` from opening again, `GAGGED` from getting a comment, and `MUTE` its commit from
-/// getting a status.
+/// getting a status. `BODY` is the PR's description and `LINKED` the issues GitHub says it closes.
 const GH: &str = r#"#!/bin/sh
 echo "$*" >> "$LOG"
 state() { cat "$LOG.state" 2>/dev/null || echo open; }
@@ -41,7 +41,7 @@ move() { git -C "$ORIGIN" update-ref refs/heads/main other; }
 case "$1 $2" in
     "repo view") echo '{"nameWithOwner":"a/b","owner":{"login":"a"}}' ;;
     "pr list") if [ "$(state)" = closed ]; then echo '[]'; exit; fi
-        echo "[{\"number\":1,\"title\":\"$TITLE\",\"body\":\"\",\"headRefOid\":\"$HEAD\",\"isDraft\":$DRAFT}]" ;;
+        printf '%s\n' "[{\"number\":1,\"title\":\"$TITLE\",\"body\":\"$BODY\",\"headRefOid\":\"$HEAD\",\"isDraft\":$DRAFT,\"closingIssuesReferences\":[$LINKED]}]" ;;
     "pr create")
         take=
         for arg in "$@"; do
@@ -223,7 +223,13 @@ impl Fixture {
             .env("LOG", self.root.join("log"))
             .env("HEAD", &self.head)
             .env("COMMIT", &self.commit)
-            .envs([("DRAFT", "false"), ("MOVES", "never"), ("TITLE", "x")])
+            .envs([
+                ("DRAFT", "false"),
+                ("MOVES", "never"),
+                ("TITLE", "x"),
+                ("BODY", ""),
+                ("LINKED", ""),
+            ])
             .envs(vars.iter().copied())
             .output()
             .unwrap()
@@ -431,6 +437,25 @@ fn text_from_a_pr_closes_no_issue() {
         merge.contains("--subject Merge train: #1 --body "),
         "{merge}"
     );
+}
+
+#[test]
+fn the_train_closes_the_issues_that_github_links() {
+    let fixture = Fixture::new("linked");
+    let issue = |number: u64, place: &str| {
+        let (owner, name) = place.split_once('/').unwrap();
+        format!(
+            r#"{{"number":{number},"repository":{{"name":"{name}","owner":{{"login":"{owner}"}}}}}}"#
+        )
+    };
+    let linked = [issue(7, "a/b"), issue(8, "c/d")].join(",");
+    // GitHub sees no keyword in code, so its list doesn't have #12.
+    let body = "For example:\\n\\n    Closes #12\\n\\nCloses #7";
+    let out = fixture.land(&[("BODY", body), ("LINKED", &linked)]);
+    assert!(out.status.success(), "{out:?}");
+    let train = fs::read_to_string(fixture.root.join("log.body")).unwrap();
+    assert!(train.ends_with("\nCloses #7\n"), "{train}");
+    assert!(!train.contains("#12") && !train.contains("#8"), "{train}");
 }
 
 #[test]
