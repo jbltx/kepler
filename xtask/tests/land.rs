@@ -13,6 +13,7 @@ use std::{
 /// `JAMMED` from opening again, `GAGGED` from getting a comment, and `MUTE` its commit from
 /// getting a status. `BODY` is the PR's description and `LINKED` the issues GitHub says it closes.
 /// `FORCED` drops `HEAD` from the PR's commits, and `NEEDER` is the commit of a PR #2 that needs it.
+/// `NUMBER` lists the PR under another number.
 const GH: &str = r#"#!/bin/sh
 echo "$*" >> "$LOG"
 state() { cat "$LOG.state" 2>/dev/null || echo open; }
@@ -44,7 +45,7 @@ case "$1 $2" in
     "repo view") echo '{"nameWithOwner":"a/b","owner":{"login":"a"}}' ;;
     "pr list") if [ "$(state)" = closed ]; then echo '[]'; exit; fi
         needer=; if [ -n "$NEEDER" ]; then needer=",{\"number\":2,\"title\":\"y\",\"body\":\"Depends on #1\",\"headRefOid\":\"$NEEDER\",\"isDraft\":false}"; fi
-        printf '%s\n' "[{\"number\":1,\"title\":\"$TITLE\",\"body\":\"$BODY\",\"headRefOid\":\"$HEAD\",\"isDraft\":$DRAFT,\"closingIssuesReferences\":[$LINKED]}$needer]" ;;
+        printf '%s\n' "[{\"number\":${NUMBER:-1},\"title\":\"$TITLE\",\"body\":\"$BODY\",\"headRefOid\":\"$HEAD\",\"isDraft\":$DRAFT,\"closingIssuesReferences\":[$LINKED]}$needer]" ;;
     "pr create")
         take=
         for arg in "$@"; do
@@ -84,7 +85,7 @@ case "$1 $2" in
     "api "*check-runs*) echo '{"check_runs":[{"id":1,"conclusion":"success"}]}' ;;
     "api "*/status\?*)
         sha=$(echo "$2" | sed 's/.*commits\/\([^/]*\)\/status.*/\1/')
-        merged=$(sed -n "s/.*statuses\/$sha .*description=\(merged as .*\)/\1/p" "$LOG.statuses" 2>/dev/null | tail -n 1)
+        merged=$(sed -n "s/.*statuses\/$sha .*description=\([#0-9 ]*merged as .*\)/\1/p" "$LOG.statuses" 2>/dev/null | tail -n 1)
         train="{\"id\":2,\"context\":\"train\",\"state\":\"success\",\"description\":\"$merged\"},"
         echo "{\"statuses\":[${merged:+$train}{\"id\":1,\"context\":\"review\",\"state\":\"success\"}]}" ;;
     *) echo '{}' ;;
@@ -192,11 +193,18 @@ impl Fixture {
     }
 
     fn land(&self, vars: &[(&str, &str)]) -> Output {
+        self.land_as(1, vars)
+    }
+
+    /// Lands the PR's commit as PR `number`.
+    fn land_as(&self, number: u64, vars: &[(&str, &str)]) -> Output {
         let batch = format!(
-            r#"{{"base":"{}","commit":"{}","prs":[{{"number":1,"head":"{}"}}],"refused":[]}}"#,
+            r#"{{"base":"{}","commit":"{}","prs":[{{"number":{number},"head":"{}"}}],"refused":[]}}"#,
             self.base, self.commit, self.head
         );
         let vars = [&[("BATCH", &batch[..])], vars].concat();
+        let number = number.to_string();
+        let vars = [&vars[..], &[("NUMBER", &number[..])]].concat();
         self.train(&["--land", "../bundle"], &vars)
     }
 
@@ -279,7 +287,7 @@ fn main_gets_what_was_tested_through_a_pr() {
     let parents = git(&origin, &["rev-list", "--parents", "-n1", "main"]);
     assert_eq!(parents, format!("{commit} {}", fixture.base));
     assert!(
-        log.contains(&format!("description=merged as {commit}")),
+        log.contains(&format!("description=#1 merged as {commit}")),
         "{log}"
     );
     assert!(log.contains("pr close 1 "), "{log}");
@@ -330,7 +338,7 @@ fn an_untested_merge_fails_and_gets_the_gates() {
     let log = fixture.log();
     assert!(log.contains("workflow run ci.yml"), "{log}");
     // It is on `main` all the same, so the next train must not take it again.
-    let merged = format!("description=merged as {}", fixture.main());
+    let merged = format!("description=#1 merged as {}", fixture.main());
     assert!(log.contains(&merged), "{log}");
 }
 
@@ -540,5 +548,27 @@ fn a_pr_that_another_workflow_closed_stays_closed() {
     let fixture = Fixture::new("stale");
     fs::write(fixture.root.join("log.state"), "closed").unwrap();
     let batch = fixture.pick();
+    assert!(batch.contains(r#""reopen":[]"#), "{batch}");
+}
+
+#[test]
+fn another_pr_at_the_same_commit_lands_nothing() {
+    let fixture = Fixture::new("twin");
+    // #2 has the same commit as #1, and a train merged #2.
+    let out = fixture.land_as(2, &[]);
+    assert!(out.status.success(), "{out:?}");
+    let batch = fixture.pick();
+    assert!(batch.contains(r#""landed":[]"#), "{batch}");
+    assert!(batch.contains(r#""number":1}]"#), "{batch}");
+}
+
+#[test]
+fn a_stacked_pr_that_another_workflow_closed_stays_closed() {
+    let fixture = Fixture::new("stacked");
+    // #1 is stacked on #2: it holds #2's landed commit, and one more.
+    let out = fixture.land_as(2, &[]);
+    assert!(out.status.success(), "{out:?}");
+    fs::write(fixture.root.join("log.state"), "closed").unwrap();
+    let batch = fixture.pick_with(&[("NOW", "newer"), ("LATE", "newer")]);
     assert!(batch.contains(r#""reopen":[]"#), "{batch}");
 }

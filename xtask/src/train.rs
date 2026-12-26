@@ -40,8 +40,8 @@ const BREAKS: &str =
     "the gates fail with it in the train. Push a fix, or set `review` again to retry";
 /// The app that runs GitHub Actions. Another app or person can't fake a check of it.
 const ACTIONS: u64 = 15368;
-/// Starts the status of a PR that is on `main`. The commit comes next.
-const LANDED: &str = "merged as ";
+/// In the status of a PR that is on `main`, after the PR's number. The commit comes next.
+const LANDED: &str = " merged as ";
 /// Who the train acts as on GitHub.
 const BOT: &str = "github-actions[bot]";
 
@@ -280,11 +280,19 @@ fn broke(statuses: &Value) -> bool {
     })
 }
 
-/// The commit on `main` that holds this commit of a PR, if a train merged it.
-fn landed(statuses: &Value) -> Option<String> {
+/// The status that marks PR `number` as merged as `commit`. A status belongs to a commit, and
+/// other PRs can hold that commit too.
+fn landing(number: u64, commit: &str) -> String {
+    format!("#{number}{LANDED}{commit}")
+}
+
+/// The commit on `main` that holds this commit of PR `number`, if a train merged that PR.
+fn landed(statuses: &Value, number: u64) -> Option<String> {
     let train = latest_status(statuses, "train").filter(|s| s["state"] == "success")?;
-    let commit = train["description"].as_str()?.strip_prefix(LANDED)?;
-    Some(commit.to_owned())
+    let rest = train["description"]
+        .as_str()?
+        .strip_prefix(&format!("#{number}"))?;
+    Some(rest.strip_prefix(LANDED)?.to_owned())
 }
 
 /// When the owner added the label that the PR has now. Agents that use the owner's account look
@@ -383,7 +391,7 @@ impl Repo {
             gate: conclusion(&checks),
             reviewed: review.is_some_and(|s| s["state"] == "success"),
             broke: broke(&statuses),
-            landed: landed(&statuses),
+            landed: landed(&statuses, pr.number),
             label_added,
             pushed,
             files: changed_files(pr)?,
@@ -459,14 +467,14 @@ impl Repo {
         }
         // The train merged it as a part of a batch.
         self.statuses(&text(&pr["head"]["sha"]))
-            .is_ok_and(|s| landed(&s).is_some_and(|commit| main_has(&commit)))
+            .is_ok_and(|s| landed(&s, number).is_some_and(|commit| main_has(&commit)))
     }
 
     /// Marks a PR that a train merged as `commit`, comments where, and closes it. The status comes
     /// first: with it, no train takes the PR again, and PRs that need it can go. If this stops
     /// halfway, the PR is still open and the next train does it again.
     fn finish(&self, number: u64, head: &str, commit: &str) -> Result {
-        self.set_status(head, "train", "success", &format!("{LANDED}{commit}"))?;
+        self.set_status(head, "train", "success", &landing(number, commit))?;
         if !self.is_at(number, head)? {
             println!("#{number}: stays open, it has new commits");
             return Ok(());
@@ -568,7 +576,7 @@ impl Repo {
         let head = text(&pr["head"]["sha"]);
         // The train closes a PR only after it marked its commit as landed. Another commit means
         // a push came right before the close.
-        if landed(&self.statuses(&head)?).is_some() {
+        if landed(&self.statuses(&head)?, number).is_some() {
             return Ok(false);
         }
         let path = format!("repos/{}/issues/{number}/events", self.name);
@@ -590,9 +598,10 @@ impl Repo {
         let path = format!("repos/{}/pulls/{number}/commits", self.name);
         let pages = gh(&["api", "--paginate", "--slurp", &path])?;
         let commits: Vec<&Value> = list(&pages).iter().flat_map(list).collect();
-        // A push right before the close adds a few commits, not more.
+        // A push right before the close adds a few commits, not more. A stacked PR holds the
+        // commits of the PR below it, so the status must name this PR.
         for commit in commits.iter().rev().take(10) {
-            if landed(&self.statuses(&text(&commit["sha"]))?).is_some() {
+            if landed(&self.statuses(&text(&commit["sha"]))?, number).is_some() {
                 return Ok(true);
             }
         }
@@ -1329,11 +1338,16 @@ mod tests {
     #[test]
     fn a_status_tells_where_a_pr_landed() {
         let status = |state: &str, why: &str| {
-            landed(&json!({"statuses": [{"context": "train", "state": state, "description": why}]}))
+            let statuses =
+                json!({"statuses": [{"context": "train", "state": state, "description": why}]});
+            landed(&statuses, 1)
         };
-        assert_eq!(status("success", "merged as abc"), Some("abc".into()));
-        assert_eq!(status("failure", "merged as abc"), None);
-        assert_eq!(status("success", "merged"), None);
+        assert_eq!(status("success", &landing(1, "abc")), Some("abc".into()));
+        assert_eq!(status("failure", "#1 merged as abc"), None);
+        assert_eq!(status("success", "#1 merged"), None);
+        // Another PR at the same commit landed, not this one.
+        assert_eq!(status("success", "#12 merged as abc"), None);
+        assert_eq!(status("success", "merged as abc"), None);
         let open = Facts {
             landed: Some("abc".into()),
             ..green(&["a"])
