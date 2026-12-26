@@ -92,7 +92,8 @@ macro_rules! script {
             use $crate::wasm::{self, Bump};
 
             #[global_allocator]
-            static MEMORY: Bump = Bump::new();
+            // SAFETY: a program can have only one global allocator, and this one is private.
+            static MEMORY: Bump = unsafe { Bump::new() };
 
             /// The number is `abi::VERSION`. The engine reads it from the name, so that it can
             /// refuse a script before it runs any of it.
@@ -101,7 +102,7 @@ macro_rules! script {
 
             #[unsafe(export_name = "kepler_describe")]
             extern "C" fn describe() {
-                wasm::describe(super::SCRIPT, &MEMORY);
+                wasm::describe(super::SCRIPT);
             }
 
             #[unsafe(export_name = "kepler_heap")]
@@ -111,7 +112,8 @@ macro_rules! script {
 
             #[unsafe(export_name = "kepler_run")]
             extern "C" fn run(entry: u32, cause: u32) {
-                wasm::run(super::SCRIPT, &MEMORY, entry, cause);
+                // SAFETY: only the engine can call this, and it resets the memory right after.
+                unsafe { wasm::run(super::SCRIPT, &MEMORY, entry, cause) };
             }
         }
     };

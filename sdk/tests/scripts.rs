@@ -67,19 +67,24 @@ impl TaskHost for Game {
 /// cargo that runs this test can hold the lock of the usual one.
 fn build(package: &str) -> Vec<u8> {
     let folder = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("scripts");
-    let status = Command::new(env!("CARGO"))
+    let status = cargo(package, &folder).status().unwrap();
+    assert!(status.success(), "{package} doesn't build");
+    let name = package.replace('-', "_") + ".wasm";
+    fs::read(folder.join("wasm32-unknown-unknown/release").join(name)).unwrap()
+}
+
+/// More arguments go to rustc.
+fn cargo(package: &str, folder: &Path) -> Command {
+    let mut cargo = Command::new(env!("CARGO"));
+    cargo
         .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")))
         .args(["rustc", "--quiet", "--locked", "--release", "-p", package])
         .args(["--target", "wasm32-unknown-unknown"])
         .args(["--crate-type", "cdylib", "--target-dir"])
-        .arg(&folder)
+        .arg(folder)
         // The engine resets all memory after a call. The stack has 1 MiB if nobody says otherwise.
-        .args(["--", "-C", "link-arg=-zstack-size=32768"])
-        .status()
-        .unwrap();
-    assert!(status.success(), "{package} doesn't build");
-    let name = package.replace('-', "_") + ".wasm";
-    fs::read(folder.join("wasm32-unknown-unknown/release").join(name)).unwrap()
+        .args(["--", "-C", "link-arg=-zstack-size=32768"]);
+    cargo
 }
 
 fn combat_wasm() -> &'static [u8] {
@@ -451,6 +456,49 @@ fn a_task_cannot_keep_a_nan_or_read_what_it_hides() {
     assert!(both.start("NanTask", &[("mode", text(""))], &game).is_ok());
     let nan = [("mode", text("")), ("more", number(f64::NAN))];
     assert_eq!(both.start("NanTask", &nan, &game), Err(Error::NotANumber));
+}
+
+/// Such a state never comes from a script, but the world can hold damaged bytes. `Cancel` doesn't
+/// save, so only reading can notice it.
+#[test]
+fn a_task_cannot_get_a_nan_from_its_state() {
+    let mut both = Both::mischief();
+    let game = Game::x(0.0);
+    let state = both.start("NanTask", &[("mode", text(""))], &game);
+    let state = state.unwrap().state.unwrap();
+    let mut cancel = |value: f64| {
+        let state = [&value.to_le_bytes(), &state[8..]].concat();
+        both.resume("NanTask", &state, Cause::Cancel, &game)
+    };
+    assert!(cancel(f64::NEG_INFINITY).is_ok());
+    let signaling = f64::from_bits(0x7ff0_0000_0000_0001);
+    for value in [f64::NAN, -f64::NAN, signaling] {
+        assert_eq!(cancel(value), Err(Error::NotANumber));
+    }
+
+    // An `f32`: the last field.
+    let parameters = [("delay", number(1.0)), ("name", text(""))];
+    let state = both.start("Busy", &parameters, &game).unwrap().state;
+    let mut state = state.unwrap();
+    let at = state.len() - 4;
+    assert_eq!(state[at..], 0.1f32.to_le_bytes());
+    state[at..].copy_from_slice(&f32::NAN.to_le_bytes());
+    let result = both.resume("Busy", &state, Cause::Cancel, &game);
+    assert_eq!(result, Err(Error::NotANumber));
+}
+
+/// Otherwise, a script without `unsafe` could get the same memory twice.
+#[test]
+fn safe_code_cannot_reset_the_memory() {
+    // Its own folder, so that it can't disturb the good build of the same crate.
+    let folder = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("refused");
+    let mut cargo = cargo("kepler-test-mischief", &folder);
+    let output = cargo.args(["--cfg", "resets_memory"]).output().unwrap();
+    let errors = String::from_utf8(output.stderr).unwrap();
+    assert!(!output.status.success());
+    // "This needs `unsafe`", for the allocator and for the reset. There is no other error.
+    assert_eq!(errors.matches("error[E0133]").count(), 2, "{errors}");
+    assert_eq!(errors.matches("error[").count(), 2, "{errors}");
 }
 
 fn only_wasm(script: &mut Both, name: &str, x: f64) -> Result<Outcome, Error> {

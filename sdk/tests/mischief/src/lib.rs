@@ -1,5 +1,8 @@
 //! Each entry does one thing that a script should not do, or uses a part that the example doesn't.
 
+// For `resets_memory`, which only a test sets.
+#![allow(unexpected_cfgs)]
+
 use std::{
     collections::HashMap,
     sync::atomic::{AtomicU32, Ordering::Relaxed},
@@ -248,6 +251,17 @@ impl Task for Edited {
     fn start(_: &mut Run) -> Self {
         Self(1)
     }
+}
+
+/// Safe code that resets the memory while it holds some. It must not build, which a test checks.
+#[cfg(resets_memory)]
+pub fn resets_memory() -> [Vec<u8>; 2] {
+    use kepler_sdk::wasm::{Bump, run};
+
+    static MEMORY: Bump = Bump::new();
+    let first = vec![1];
+    run(SCRIPT, &MEMORY, 0, 0);
+    [first, vec![2]]
 }
 
 kepler_sdk::script! {

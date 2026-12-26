@@ -120,8 +120,13 @@ macro_rules! floats {
                 }
                 out.bytes.extend(self.to_le_bytes());
             }
+            /// The bytes can be damaged, or from somewhere else than `write`.
             fn read(input: &mut Reader) -> Self {
-                Self::from_le_bytes(input.take())
+                let value = Self::from_le_bytes(input.take());
+                if value.is_nan() {
+                    input.host.fail(Reason::NotANumber, "");
+                }
+                value
             }
         }
     )+};

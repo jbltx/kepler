@@ -93,7 +93,7 @@ impl Host for Engine {
 }
 
 /// The engine calls this once, and keeps the memory that it leaves as the start of every call.
-pub fn describe(script: Script, memory: &Bump) {
+pub fn describe(script: Script) {
     // Without it, the engine only learns that the script stopped, not why.
     panic::set_hook(Box::new(|info| {
         let text = info.payload_as_str().unwrap_or_default();
@@ -102,12 +102,20 @@ pub fn describe(script: Script, memory: &Bump) {
     for entry in script.entries {
         (entry.describe)(entry.name, &Engine);
     }
-    memory.next.store(0, Relaxed);
 }
 
-pub fn run(script: Script, memory: &Bump, entry: u32, cause: u32) {
+/// Afterwards, `memory` is as it was before. The engine takes any other change of a static for
+/// state that the script keeps.
+///
+/// # Safety
+///
+/// It frees every block that `memory` gave out during the call, also one that the script still
+/// holds, such as in a static. So the engine must reset the whole memory before any more code runs
+/// in it. Only the export in [`crate::script!`] can promise that.
+pub unsafe fn run(script: Script, memory: &Bump, entry: u32, cause: u32) {
+    let before = memory.next.load(Relaxed);
     (script.entries[entry as usize].run)(cause, &Engine);
-    memory.next.store(0, Relaxed);
+    memory.next.store(before, Relaxed);
 }
 
 /// The end of all statics.
@@ -120,14 +128,17 @@ pub fn heap() -> u32 {
 
 /// Gives out memory from front to back. Calls are short, and the engine clears it all after each.
 pub struct Bump {
-    /// 0 at the start of a call.
+    /// The end of the last block. 0 if there was none yet.
     next: AtomicUsize,
 }
 
 impl Bump {
+    /// # Safety
+    ///
+    /// It takes all memory after the statics. So a program can have only one, as its global
+    /// allocator, and nothing else may use that memory. It also can't have threads.
     #[must_use]
-    #[allow(clippy::new_without_default)] // It has to be `const`.
-    pub const fn new() -> Self {
+    pub const unsafe fn new() -> Self {
         Self {
             next: AtomicUsize::new(0),
         }
@@ -145,7 +156,7 @@ impl Bump {
     }
 }
 
-// SAFETY: every block is its own part of the memory after the statics.
+// SAFETY: every block is its own part of the memory after the statics, which `new` reserves for it.
 unsafe impl GlobalAlloc for Bump {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         let next = self.next.load(Relaxed).max(heap() as usize);
