@@ -61,6 +61,31 @@ pub(crate) struct Controller {
     pub last_handle: u64,
 }
 
+/// Current Values during one call. `None` if the controller lacks the attribute.
+type Known = BTreeMap<AttributeId, Option<f64>>;
+
+fn referred(bounds: [Option<Bound>; 2]) -> impl Iterator<Item = AttributeId> {
+    bounds.into_iter().filter_map(|bound| match bound {
+        Some(Bound::Attribute(other)) => Some(other),
+        _ => None,
+    })
+}
+
+/// `min` wins if the bounds cross. NaN if a bound is NaN: there is no telling where it lies.
+fn clamped(value: f64, bounds: [Option<Bound>; 2], known: &Known) -> f64 {
+    let [min, max] = bounds.map(|bound| match bound {
+        Some(Bound::Value(value)) => Some(value),
+        Some(Bound::Attribute(other)) => known[&other],
+        None => None,
+    });
+    let min = min.unwrap_or(f64::NEG_INFINITY);
+    let max = max.unwrap_or(f64::INFINITY);
+    if min.is_nan() || max.is_nan() {
+        return f64::NAN;
+    }
+    clamp(value, min, max)
+}
+
 impl Component for Controller {
     const NAME: &str = "ugas.controller";
 }
@@ -88,6 +113,30 @@ impl Controller {
 
     /// The Current Value: the pipeline of UGAS §5.3, clamped.
     pub fn current(&self, content: &Content, id: AttributeId) -> Option<f64> {
+        let mut known = Known::new();
+        self.evaluate(content, vec![id], &mut known);
+        known[&id]
+    }
+
+    /// Adds the Current Values of these attributes, and of all that their bounds lead to. Each one
+    /// is evaluated once, after its bounds. No recursion: a chain of bounds can be long.
+    fn evaluate(&self, content: &Content, mut open: Vec<AttributeId>, known: &mut Known) {
+        while let Some(&id) = open.last() {
+            if known.contains_key(&id) {
+                open.pop();
+                continue;
+            }
+            let bounds = self.bounds(content, id);
+            let before = open.len();
+            open.extend(referred(bounds).filter(|other| !known.contains_key(other)));
+            if open.len() == before {
+                let value = self.unclamped(content, id);
+                known.insert(id, value.map(|value| clamped(value, bounds, known)));
+            }
+        }
+    }
+
+    fn unclamped(&self, content: &Content, id: AttributeId) -> Option<f64> {
         let mut flat = *self.base.get(&id)?;
         let mut factor = 1.0;
         let mut channels: Vec<(&str, f64)> = vec![];
@@ -122,29 +171,15 @@ impl Controller {
         let factor = channels
             .iter()
             .fold(factor, |product, (_, bonus)| product * (1.0 + bonus));
-        let value = replaced.map_or(flat * factor + post, |(_, value)| value);
-        Some(self.clamped(content, id, value))
+        Some(replaced.map_or(flat * factor + post, |(_, value)| value))
     }
 
-    /// `min` wins if the bounds cross. NaN if a bound is NaN: there is no telling where it lies.
-    fn clamped(&self, content: &Content, id: AttributeId, value: f64) -> f64 {
-        let Some(def) = content
+    /// `min` and `max`.
+    fn bounds(&self, content: &Content, id: AttributeId) -> [Option<Bound>; 2] {
+        content
             .controller(self.config)
             .and_then(|c| c.attributes.get(&id))
-        else {
-            return value;
-        };
-        let resolve = |bound: Option<Bound>| match bound {
-            Some(Bound::Value(value)) => Some(value),
-            Some(Bound::Attribute(other)) => self.current(content, other),
-            None => None,
-        };
-        let min = resolve(def.min).unwrap_or(f64::NEG_INFINITY);
-        let max = resolve(def.max).unwrap_or(f64::INFINITY);
-        if min.is_nan() || max.is_nan() {
-            return f64::NAN;
-        }
-        clamp(value, min, max)
+            .map_or([None, None], |def| [def.min, def.max])
     }
 
     /// One execution. It is one write of the Base Values: clamp, all operations, clamp (UGAS §5.2).
@@ -188,9 +223,13 @@ impl Controller {
         let Some(config) = content.controller(self.config) else {
             return;
         };
+        // What a bound leads to comes before it in the order. So nothing in here changes later.
+        let mut known = Known::new();
         for id in &config.order {
             if writes.iter().any(|(m, _)| m.attribute == *id) {
-                let value = self.clamped(content, *id, self.base[id]);
+                let bounds = self.bounds(content, *id);
+                self.evaluate(content, referred(bounds).collect(), &mut known);
+                let value = clamped(self.base[id], bounds, &known);
                 self.base.insert(*id, value);
             }
         }

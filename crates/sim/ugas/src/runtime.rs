@@ -294,8 +294,10 @@ impl<'w> Runtime<'w> {
             });
         }
 
-        let longer = |end: Option<Time>| match (end, duration) {
-            (Some(end), Some(duration)) => Some(end.max(now.after(duration))),
+        let longer = |running: &Running| match (running.end, duration) {
+            (Some(end), Some(duration)) => {
+                Some(end.max(effect.end(running.start, now.after(duration))))
+            }
             _ => None,
         };
         // The oldest one first.
@@ -315,7 +317,7 @@ impl<'w> Runtime<'w> {
 
         if let (ExecutionPolicy::RunInMerge, Some(handle)) = (effect.execution_policy, first) {
             for merged in gc.running.iter_mut().filter(|r| r.handle == handle) {
-                merged.end = longer(merged.end);
+                merged.end = longer(merged);
                 merged.level = spec.level;
             }
             self.emit(target, spec, handle, EventKind::Merged);
@@ -334,7 +336,7 @@ impl<'w> Runtime<'w> {
                 OverflowPolicy::Reject => return Err(Rejected::AtCap),
                 OverflowPolicy::RefreshDuration => {
                     for running in gc.running.iter_mut().filter(|r| r.effect == spec.effect) {
-                        running.end = longer(running.end);
+                        running.end = longer(running);
                     }
                     self.emit(target, spec, oldest, EventKind::Refreshed);
                     return Ok(Application {
@@ -385,7 +387,9 @@ impl<'w> Runtime<'w> {
             level: instance.level,
             rank,
             start: now,
-            end: instance.duration.map(|length| now.after(length)),
+            end: instance
+                .duration
+                .map(|length| effect.end(now, now.after(length))),
             executions: 0,
         });
         self.emit(target, spec, instance.handle, EventKind::Applied);

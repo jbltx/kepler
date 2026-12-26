@@ -133,6 +133,60 @@ fn a_call_at_an_instant_comes_before_what_is_due() {
     assert_eq!(health(&world, entity), 100.0);
 }
 
+/// These lengths are half units, which `f64` can't hold exactly: UGAS §9.3 rule 7. In the last case
+/// `f64` seconds are coarser than a unit.
+#[test]
+fn an_execution_due_at_the_expiry_happens() {
+    for (period, count, duration) in [
+        (1.0 / 2048.0, 1, 1.0 / 2048.0),
+        (3.0 / 2048.0, 5, 15.0 / 2048.0),
+        (0.295_685_018_75, 3, 0.887_055_056_25),
+        (40_453.6, 2325, 94_054_620.0),
+        (78_747.4, 8249, 649_587_302.6),
+    ] {
+        let mut world = world(vec![
+            burn("Burn", duration, period),
+            lasting("Buff", period),
+        ]);
+        let entity = spawn(&mut world);
+        apply(&mut world, entity, spec("Buff")).unwrap();
+        apply(&mut world, entity, spec("Burn")).unwrap();
+        advance(&mut world, at(duration + 1.0)).unwrap();
+        let events = take(&world);
+        let first = events.iter().find(|e| e.kind == EventKind::Executed);
+        let buff = events.iter().find(|e| e.kind == EventKind::Expired);
+        assert_eq!(first.unwrap().at, buff.unwrap().at, "{period}");
+        let burn = EffectId::of("Burn");
+        let ends: Vec<_> = events.iter().rev().filter(|e| e.effect == burn).collect();
+        assert_eq!(ends[0].kind, EventKind::Expired);
+        assert_eq!(ends[1].kind, EventKind::Executed);
+        assert_eq!(ends[0].at, ends[1].at);
+        assert_eq!(health(&world, entity), 100.0 - f64::from(count), "{period}");
+    }
+}
+
+/// The end is then the sum of two rounded lengths, and the execution is rounded once.
+#[test]
+fn an_execution_due_at_the_end_of_a_merge_happens() {
+    let mut late = 0;
+    for n in 1..200 {
+        let period = 1.0 + f64::from(n) / 700.0;
+        let merging = EffectDef {
+            execution_policy: ExecutionPolicy::RunInMerge,
+            ..burn("Burn", period, period)
+        };
+        let mut world = world(vec![merging]);
+        let entity = spawn(&mut world);
+        apply(&mut world, entity, spec("Burn")).unwrap();
+        advance(&mut world, at(period)).unwrap();
+        apply(&mut world, entity, spec("Burn")).unwrap();
+        late += u32::from(at(period).after(at(period)) < at(2.0 * period));
+        advance(&mut world, at(10.0)).unwrap();
+        assert_eq!(health(&world, entity), 98.0, "{period}");
+    }
+    assert!(late > 0);
+}
+
 #[test]
 fn the_events_of_one_tick_stay_until_the_next() {
     let mut world = world(vec![lasting("Buff", 1.0)]);
@@ -434,6 +488,54 @@ fn a_result_beyond_f64_is_clamped_but_not_used() {
         apply(&mut world, entity, spec("Lost")),
         Err(Rejected::Overflow(_))
     ));
+}
+
+/// Each attribute has the one before it as both bounds, so all of them follow the first. To evaluate
+/// a bound anew for each use would take 2^3000 steps, and a call per link would need a deep stack.
+#[test]
+fn a_long_chain_of_bounds_is_read_once() {
+    const LAST: usize = 3000;
+    let id = |i: usize| AttributeId::of(&format!("Link{i}"));
+    let link = |i: usize| {
+        let bound = (i > 0).then(|| Bound::Attribute(id(i - 1)));
+        AttributeDef {
+            name: format!("Link{i}"),
+            base: i as f64,
+            min: bound,
+            max: bound,
+        }
+    };
+    let on = |i: usize, magnitude: f64| Modifier {
+        attribute: id(i),
+        ..add(magnitude)
+    };
+    let mut hero = hero(None);
+    hero.attributes.extend((0..=LAST).map(link));
+    let effects = vec![
+        EffectDef {
+            modifiers: vec![on(0, 7.0)],
+            ..lasting("Buff", 9.0)
+        },
+        instant("Hit", vec![on(LAST, 1.0), on(0, 5.0), on(LAST / 2, 1.0)]),
+    ];
+    let mut world = World::new();
+    let content = Content::new(effects, vec![hero]).unwrap();
+    install(&mut world, Arc::new(content));
+    let entity = spawn(&mut world);
+    let current = |world: &World, i| view(world, entity).unwrap().current(id(i)).unwrap();
+
+    assert_eq!(current(&world, LAST), 0.0);
+    apply(&mut world, entity, spec("Buff")).unwrap();
+    assert_eq!(current(&world, LAST), 7.0);
+    apply(&mut world, entity, spec("Hit")).unwrap();
+    for i in [0, 1, LAST / 2, LAST] {
+        assert_eq!(current(&world, i), 12.0);
+    }
+    // The write clamped them to what the first one is after it.
+    let view = view(&world, entity).unwrap();
+    assert_eq!(view.base(id(0)), Some(5.0));
+    assert_eq!(view.base(id(LAST / 2)), Some(12.0));
+    assert_eq!(view.base(id(LAST)), Some(12.0));
 }
 
 #[test]

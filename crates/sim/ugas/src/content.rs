@@ -185,6 +185,12 @@ impl EffectDef {
             .filter(|m| self.period.is_none() || m.operation == Operation::Multiply)
     }
 
+    /// When an instance ends: at `end`, or at the execution that is due then.
+    pub(crate) fn end(&self, start: Time, end: Time) -> Time {
+        self.period
+            .map_or(end, |period| end.matched_to(start, period.seconds))
+    }
+
     fn check(&self) -> Result<(), &'static str> {
         match &self.duration {
             Duration::Instant if self.period.is_some() => {

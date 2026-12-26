@@ -50,17 +50,37 @@ impl Time {
         Self(self.0.saturating_add(length.0))
     }
 
-    /// `count` periods, rounded once. Adding a rounded period again and again would drift.
+    /// `count` periods, at least one. Adding a rounded period again and again would drift.
     pub(crate) fn periods(period: f64, count: u64) -> Self {
-        let exact = period * UNITS_PER_SECOND;
-        let whole = round(exact);
-        // Zero for every period that is a whole number of units, however large the count.
-        let rest = round((exact - whole) * count as f64);
-        Self(
-            count
-                .saturating_mul(whole as u64)
-                .saturating_add_signed(rest as i64),
-        )
+        let units = period * UNITS_PER_SECOND;
+        if units == round(units) {
+            // Exact, however large the count.
+            return Self(count.saturating_mul(units as u64));
+        }
+        // Rounded once, and by the same function as a duration, so that halves go the same way.
+        Self::from_seconds(period * count as f64).unwrap_or(Self::MAX)
+    }
+
+    /// This end of an effect with that start and period. If an execution is due at it, but for what
+    /// `f64` loses, it is moved to that execution (UGAS §9.3 rule 7).
+    ///
+    /// Period and duration are rounded before they get here. So the two moments can lie on two sides
+    /// of a half unit, and after some days `f64` seconds are coarser than a unit.
+    pub(crate) fn matched_to(self, start: Self, period: f64) -> Self {
+        let length = Self(self.0.saturating_sub(start.0));
+        let count = round(length.seconds() / period) as u64;
+        if count == 0 || self == Self::MAX {
+            return self;
+        }
+        let execution = start.after(Self::periods(period, count));
+        // One unit for the rounding, and 8 times the relative precision of `f64`. That is far less
+        // than the shortest period.
+        let lost = 1 + (length.0 >> 50);
+        if execution.0.abs_diff(self.0) <= lost {
+            execution
+        } else {
+            self
+        }
     }
 
     /// At least one unit: a duration above zero never ends at once.
@@ -90,6 +110,100 @@ mod tests {
             (1.0 / 9.0, 9 * 3600, 3600.0),
         ] {
             assert_eq!(Time::periods(period, count), at(duration), "{period}");
+        }
+    }
+
+    /// Periods from the shortest one to days, and counts from one to millions.
+    fn many() -> impl Iterator<Item = (u64, u64)> {
+        (0..40_000u64).map(|i| {
+            let mixed = i.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+            let size = 1 << (i % 20);
+            (mixed >> 44, 1 + (mixed & 0xF_FFFF) % size)
+        })
+    }
+
+    #[test]
+    fn one_period_is_as_long_as_its_duration() {
+        let mut halves = 0;
+        for (n, _) in many() {
+            let odd = (2 * n + 1) as f64;
+            for period in [
+                odd / 2048.0,
+                odd / 4096.0,
+                odd * 2.5e-10 + 0.001,
+                odd / 7000.0,
+                odd * 1e-4,
+                odd * 1e3,
+                odd * 1e300,
+            ] {
+                let units = period * UNITS_PER_SECOND;
+                halves += u32::from(units - units.floor() == 0.5);
+                assert_eq!(Time::periods(period, 1), at(period), "{period}");
+            }
+        }
+        assert!(halves > 40_000, "{halves}");
+    }
+
+    #[test]
+    fn many_periods_are_as_long_as_their_duration() {
+        let mut halves = 0;
+        for (n, count) in many() {
+            // Both numbers are exact, and so is their product.
+            let period = (2 * n + 1) as f64 / 2048.0;
+            let duration = period * count as f64;
+            let units = duration * UNITS_PER_SECOND;
+            halves += u32::from(units - units.floor() == 0.5);
+            assert_eq!(
+                Time::periods(period, count),
+                at(duration),
+                "{count} * {period}"
+            );
+        }
+        assert!(halves > 10_000, "{halves}");
+    }
+
+    /// The nearest `f64` to a decimal is what an author writes.
+    #[test]
+    fn a_duration_meets_its_last_execution() {
+        let mut moved = 0;
+        for (n, count) in many() {
+            for (period, scale) in [
+                // Quarters of a nanosecond, which make half units.
+                (800_000 + 2 * n + 1, 4_000_000_000u64),
+                (2 + n, 10_000),
+                (1 + n, 700),
+                (1 + n, 60),
+            ] {
+                let duration = at((period * count) as f64 / scale as f64);
+                let period = period as f64 / scale as f64;
+                let executions = Time::periods(period, count);
+                assert_eq!(
+                    duration.matched_to(Time::ZERO, period),
+                    executions,
+                    "{count} * {period}"
+                );
+                moved += u32::from(duration != executions);
+            }
+        }
+        assert!(moved > 100, "{moved}");
+    }
+
+    #[test]
+    fn other_durations_stay_as_they_are() {
+        for (duration, period) in [
+            (0.25, 0.1),
+            (0.05, 0.1),
+            (0.299_999_999, 0.1),
+            (0.300_000_001, 0.1),
+            (1e300, 0.1),
+            (1e300, 1e300),
+            (1.0, 1e300),
+        ] {
+            assert_eq!(
+                at(duration).matched_to(Time::ZERO, period),
+                at(duration),
+                "{duration}"
+            );
         }
     }
 
