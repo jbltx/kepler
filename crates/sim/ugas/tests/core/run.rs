@@ -140,11 +140,11 @@ impl Player {
                     .map(|n| f64::from(n) * seconds)
                     .take_while(|s| *s < to.seconds());
                 for at in first {
-                    kepler_ugas::advance(&mut self.world, time(at)?);
+                    kepler_ugas::advance(&mut self.world, time(at)?).map_err(|e| e.to_string())?;
                 }
             }
         }
-        kepler_ugas::advance(&mut self.world, to);
+        kepler_ugas::advance(&mut self.world, to).map_err(|e| e.to_string())?;
         self.step()
     }
 
@@ -291,6 +291,7 @@ pub fn run(json: &str, pace: Pace, reload: bool) -> Result<Run, String> {
                 Err(kepler_ugas::Rejected::UnknownEffect) => {
                     return Err(format!("no effect `{}`", entry.apply));
                 }
+                Err(e @ kepler_ugas::Rejected::Overflow(_)) => return Err(e.to_string()),
                 Err(_) => {
                     player.events.push((now, entry.apply.clone(), "rejected"));
                     "rejected"
@@ -306,11 +307,12 @@ pub fn run(json: &str, pace: Pace, reload: bool) -> Result<Run, String> {
         for (entry, handle) in timeline.iter().zip(&handles) {
             let due = entry.remove_at.map(time).transpose()? == Some(now);
             if let (true, Some(handle)) = (due, handle) {
-                kepler_ugas::remove(&mut player.world, player.entity, *handle);
+                kepler_ugas::remove(&mut player.world, player.entity, *handle)
+                    .map_err(|e| e.to_string())?;
                 player.step()?;
             }
         }
-        kepler_ugas::settle(&mut player.world);
+        kepler_ugas::settle(&mut player.world).map_err(|e| e.to_string())?;
         player.step()?;
         for (expect, seen) in expect.iter().zip(&mut observed) {
             let at = expect["at"].as_f64().map(time).transpose()?;

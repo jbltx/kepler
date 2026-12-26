@@ -56,6 +56,7 @@ pub use content::{AttributeId, ControllerId, EffectId, TagId};
 pub use controller::Handle;
 pub use runtime::{
     ActiveCue, Application, CueKind, EffectSpec, Event, EventKind, Events, MissingContent, Outcome,
-    Rejected, View, add_controller, advance, apply, check, install, remove, settle, tick, view,
+    Overflow, Rejected, View, add_controller, advance, apply, check, install, remove, settle, tick,
+    view,
 };
 pub use time::Time;

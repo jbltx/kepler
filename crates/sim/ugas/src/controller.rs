@@ -6,7 +6,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 
-/// Names one application on one controller. A controller never gives the same handle twice.
+/// Names one application on one entity. An entity never gives the same handle twice, also not after it
+/// got another controller.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct Handle(pub(crate) u64);
 
@@ -65,7 +66,8 @@ impl Component for Controller {
 }
 
 impl Controller {
-    pub fn new(id: ControllerId, config: &Config) -> Self {
+    /// `last_handle` is the one of the controller that this one replaces, or 0.
+    pub fn new(id: ControllerId, config: &Config, last_handle: u64) -> Self {
         Self {
             config: id,
             base: config
@@ -75,7 +77,7 @@ impl Controller {
                 .collect(),
             running: vec![],
             waiting: vec![],
-            last_handle: 0,
+            last_handle,
         }
     }
 
@@ -124,7 +126,7 @@ impl Controller {
         Some(self.clamped(content, id, value))
     }
 
-    /// `min` wins if the bounds cross.
+    /// `min` wins if the bounds cross. NaN if a bound is NaN: there is no telling where it lies.
     fn clamped(&self, content: &Content, id: AttributeId, value: f64) -> f64 {
         let Some(def) = content
             .controller(self.config)
@@ -137,15 +139,22 @@ impl Controller {
             Some(Bound::Attribute(other)) => self.current(content, other),
             None => None,
         };
-        clamp(
-            value,
-            resolve(def.min).unwrap_or(f64::NEG_INFINITY),
-            resolve(def.max).unwrap_or(f64::INFINITY),
-        )
+        let min = resolve(def.min).unwrap_or(f64::NEG_INFINITY);
+        let max = resolve(def.max).unwrap_or(f64::INFINITY);
+        if min.is_nan() || max.is_nan() {
+            return f64::NAN;
+        }
+        clamp(value, min, max)
     }
 
     /// One execution. It is one write of the Base Values: clamp, all operations, clamp (UGAS §5.2).
-    pub fn execute(&mut self, content: &Content, effect: &EffectDef) {
+    ///
+    /// An infinity stands for a number beyond `f64`. To clamp or override it gives what UGAS asks
+    /// for, but to calculate on with it doesn't: twice the largest number, halved, isn't infinite.
+    ///
+    /// # Errors
+    /// Names the attribute that has no finite result. The caller drops this controller then.
+    pub fn execute(&mut self, content: &Content, effect: &EffectDef) -> Result<(), AttributeId> {
         let writes: Vec<(&Modifier, f64)> = effect
             .written()
             .filter(|m| self.base.contains_key(&m.attribute))
@@ -157,6 +166,9 @@ impl Controller {
                 .base
                 .get_mut(&modifier.attribute)
                 .expect("filtered above");
+            if modifier.operation != Operation::Override && !base.is_finite() {
+                return Err(modifier.attribute);
+            }
             match modifier.operation {
                 Operation::Add | Operation::AddPost => *base += value,
                 Operation::Multiply => *base *= value,
@@ -164,6 +176,11 @@ impl Controller {
             }
         }
         self.clamp_base(content, &writes);
+        let mut written = writes.iter().map(|(m, _)| m.attribute);
+        match written.find(|id| !self.base[id].is_finite()) {
+            Some(id) => Err(id),
+            None => Ok(()),
+        }
     }
 
     /// Bounds first, so that an attribute is clamped to what its bound is after the write.

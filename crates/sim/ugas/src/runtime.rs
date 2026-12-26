@@ -136,6 +136,7 @@ pub enum Rejected {
     /// A magnitude or the duration has no usable value.
     Magnitude,
     AtCap,
+    Overflow(Overflow),
 }
 
 impl fmt::Display for Rejected {
@@ -147,11 +148,34 @@ impl fmt::Display for Rejected {
             Self::BlockedTag => "the target has a tag that blocks the effect",
             Self::Magnitude => "a magnitude or the duration has no usable value",
             Self::AtCap => "the target has the most instances it may have",
+            Self::Overflow(overflow) => return overflow.fmt(f),
         })
     }
 }
 
 impl std::error::Error for Rejected {}
+
+/// An execution would write a Base Value that isn't a finite number.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Overflow {
+    pub target: Entity,
+    pub effect: EffectId,
+    pub attribute: AttributeId,
+}
+
+impl fmt::Display for Overflow {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "a Base Value would not be finite: {self:?}")
+    }
+}
+
+impl std::error::Error for Overflow {}
+
+impl From<Overflow> for Rejected {
+    fn from(overflow: Overflow) -> Self {
+        Self::Overflow(overflow)
+    }
+}
 
 /// State refers to a definition that the content doesn't have.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -204,6 +228,26 @@ impl<'w> Runtime<'w> {
             .expect("checked by the caller")
     }
 
+    /// Does something to one entity. If it fails, it has changed nothing.
+    fn attempt<T, E>(
+        &mut self,
+        target: Entity,
+        act: impl FnOnce(&mut Self) -> Result<T, E>,
+    ) -> Result<T, E> {
+        let controller = self.controllers.get(target).cloned();
+        let (now, last_rank) = (self.clock.now, self.clock.last_rank);
+        let events = self.events.0.len();
+        let result = act(self);
+        if let (Err(_), Some(controller)) = (&result, controller) {
+            *self.on(target) = controller;
+            self.clock.now = now;
+            self.clock.last_rank = last_rank;
+            self.events.0.truncate(events);
+        }
+        result
+    }
+
+    /// Call it in an [`attempt`](Self::attempt), as all below that can fail.
     fn apply(&mut self, target: Entity, spec: EffectSpec) -> Result<Application, Rejected> {
         let content = self.content.clone();
         let effect = content.effect(spec.effect).ok_or(Rejected::UnknownEffect)?;
@@ -241,7 +285,7 @@ impl<'w> Runtime<'w> {
 
         if effect.duration == Duration::Instant {
             let handle = gc.next_handle();
-            gc.execute(&content, effect);
+            self.write(target, spec.effect)?;
             self.emit(target, spec, handle, EventKind::Applied);
             self.execute_cues(target, spec, handle);
             return Ok(Application {
@@ -315,17 +359,17 @@ impl<'w> Runtime<'w> {
                 self.emit(target, spec, handle, EventKind::Queued);
                 Outcome::Queued
             } else {
-                self.start(target, instance);
+                self.start(target, instance)?;
                 Outcome::Applied
             };
         // After the start, so that no tag and no cue is gone in between.
         if let Some(oldest) = replaced {
-            self.remove(target, oldest);
+            self.remove(target, oldest)?;
         }
         Ok(Application { outcome, handle })
     }
 
-    fn start(&mut self, target: Entity, instance: Waiting) {
+    fn start(&mut self, target: Entity, instance: Waiting) -> Result<(), Overflow> {
         let content = self.content.clone();
         let effect = content.known(instance.effect);
         let now = self.clock.now;
@@ -351,23 +395,39 @@ impl<'w> Runtime<'w> {
             }
         }
         if effect.period.is_some_and(|p| p.execute_on_application) {
-            self.execute(target, spec, instance.handle);
+            self.execute(target, spec, instance.handle)?;
         }
+        Ok(())
     }
 
     /// One execution of a periodic effect.
-    fn execute(&mut self, target: Entity, spec: EffectSpec, handle: Handle) {
-        let content = self.content.clone();
-        self.on(target)
-            .execute(&content, content.known(spec.effect));
+    fn execute(
+        &mut self,
+        target: Entity,
+        spec: EffectSpec,
+        handle: Handle,
+    ) -> Result<(), Overflow> {
+        self.write(target, spec.effect)?;
         self.emit(target, spec, handle, EventKind::Executed);
         self.execute_cues(target, spec, handle);
+        Ok(())
+    }
+
+    fn write(&mut self, target: Entity, effect: EffectId) -> Result<(), Overflow> {
+        let content = self.content.clone();
+        self.on(target)
+            .execute(&content, content.known(effect))
+            .map_err(|attribute| Overflow {
+                target,
+                effect,
+                attribute,
+            })
     }
 
     /// `false` if there is no such instance.
-    fn remove(&mut self, target: Entity, handle: Handle) -> bool {
+    fn remove(&mut self, target: Entity, handle: Handle) -> Result<bool, Overflow> {
         let Some(gc) = self.controllers.get_mut(target) else {
-            return false;
+            return Ok(false);
         };
         if let Some(position) = gc.waiting.iter().position(|w| w.handle == handle) {
             let waiting = gc.waiting.remove(position);
@@ -376,17 +436,17 @@ impl<'w> Runtime<'w> {
                 level: waiting.level,
             };
             self.emit(target, spec, handle, EventKind::Removed);
-            return true;
+            return Ok(true);
         }
         self.end(target, handle, EventKind::Removed)
     }
 
     /// Ends an active instance and starts the one that waits for it.
-    fn end(&mut self, target: Entity, handle: Handle, kind: EventKind) -> bool {
+    fn end(&mut self, target: Entity, handle: Handle, kind: EventKind) -> Result<bool, Overflow> {
         let content = self.content.clone();
         let gc = self.on(target);
         let Some(position) = gc.running.iter().position(|r| r.handle == handle) else {
-            return false;
+            return Ok(false);
         };
         let ended = gc.running.remove(position);
         let next = gc
@@ -405,9 +465,9 @@ impl<'w> Runtime<'w> {
             }
         }
         if let Some(next) = next {
-            self.start(target, next);
+            self.start(target, next)?;
         }
-        true
+        Ok(true)
     }
 
     fn emit(&mut self, target: Entity, spec: EffectSpec, handle: Handle, kind: EventKind) {
@@ -434,7 +494,8 @@ impl<'w> Runtime<'w> {
 
     /// Processes what is due while `is_due` says so, on all controllers together: by time, then
     /// executions before expiries, then by when the instances became active (UGAS §9.3 rule 4).
-    fn run(&mut self, is_due: impl Fn(Time) -> bool) {
+    /// If one fails, those before it have happened.
+    fn run(&mut self, is_due: impl Fn(Time) -> bool) -> Result<(), Overflow> {
         let content = self.content.clone();
         loop {
             let next = self
@@ -447,32 +508,46 @@ impl<'w> Runtime<'w> {
                         Some(at) => (at, Due::Execution),
                         None => (running.end?, Due::Expiry),
                     };
-                    is_due(at).then_some((at, due, running.rank, entity, running.handle))
+                    (at < Time::MAX && is_due(at)).then_some((
+                        at,
+                        due,
+                        running.rank,
+                        entity,
+                        running.handle,
+                    ))
                 })
                 .min_by_key(|(at, due, rank, ..)| (*at, *due, *rank));
             let Some((at, due, _, target, handle)) = next else {
-                return;
+                return Ok(());
             };
-            self.clock.now = at;
-            match due {
-                Due::Execution => {
-                    let running = self
-                        .on(target)
-                        .running
-                        .iter_mut()
-                        .find(|r| r.handle == handle)
-                        .expect("found above");
-                    running.executions += 1;
-                    let spec = EffectSpec {
-                        effect: running.effect,
-                        level: running.level,
-                    };
-                    self.execute(target, spec, handle);
-                }
-                Due::Expiry => {
-                    self.end(target, handle, EventKind::Expired);
-                }
+            self.attempt(target, |runtime| runtime.happen(at, due, target, handle))?;
+        }
+    }
+
+    fn happen(
+        &mut self,
+        at: Time,
+        due: Due,
+        target: Entity,
+        handle: Handle,
+    ) -> Result<(), Overflow> {
+        self.clock.now = at;
+        match due {
+            Due::Execution => {
+                let running = self
+                    .on(target)
+                    .running
+                    .iter_mut()
+                    .find(|r| r.handle == handle)
+                    .expect("found by the caller");
+                running.executions += 1;
+                let spec = EffectSpec {
+                    effect: running.effect,
+                    level: running.level,
+                };
+                self.execute(target, spec, handle)
             }
+            Due::Expiry => self.end(target, handle, EventKind::Expired).map(|_| ()),
         }
     }
 }
@@ -510,7 +585,7 @@ pub fn check(world: &World) -> Result<(), MissingContent> {
 }
 
 /// Gives an entity the attributes and tags of a configuration. It replaces the controller that the
-/// entity has.
+/// entity has, with its effects.
 ///
 /// # Errors
 /// If the content has no such configuration.
@@ -526,48 +601,69 @@ pub fn add_controller(
     let found = content
         .controller(config)
         .ok_or(MissingContent::Controller(config))?;
-    world.insert(entity, Controller::new(config, found));
+    let last_handle = world
+        .read::<Controller>()
+        .get(entity)
+        .map_or(0, |replaced| replaced.last_handle);
+    world.insert(entity, Controller::new(config, found, last_handle));
     Ok(())
 }
 
 /// Applies an effect to an entity, now.
 ///
 /// # Errors
-/// If a test of UGAS §9.1 fails. Nothing has changed then.
+/// If a test of UGAS §9.1 fails, or a Base Value would not be finite. Nothing has changed then.
 pub fn apply(world: &mut World, target: Entity, spec: EffectSpec) -> Result<Application, Rejected> {
-    Runtime::new(world).apply(target, spec)
+    Runtime::new(world).attempt(target, |runtime| runtime.apply(target, spec))
 }
 
 /// Removes an active or waiting effect. `false` if it's gone already.
-pub fn remove(world: &mut World, target: Entity, handle: Handle) -> bool {
-    Runtime::new(world).remove(target, handle)
+///
+/// # Errors
+/// If the effect that waited for it starts, and its execution fails. Nothing has changed then.
+pub fn remove(world: &mut World, target: Entity, handle: Handle) -> Result<bool, Overflow> {
+    Runtime::new(world).attempt(target, |runtime| runtime.remove(target, handle))
 }
 
 /// Moves the clock to `to` and processes everything due before that. What is due at `to` itself
 /// stays: calls made at an instant come first (UGAS §9.3 rule 4). Does nothing if `to` has passed.
-pub fn advance(world: &mut World, to: Time) {
+///
+/// # Errors
+/// If an execution fails. What came before it has happened. The failed one stays due.
+pub fn advance(world: &mut World, to: Time) -> Result<(), Overflow> {
     let mut runtime = Runtime::new(world);
     if to > runtime.clock.now {
-        runtime.run(|at| at < to);
+        runtime.run(|at| at < to)?;
         runtime.clock.now = to;
     }
+    Ok(())
 }
 
 /// Processes what is due at the current instant too. Afterwards, no more calls should be made at it.
-pub fn settle(world: &mut World) {
+///
+/// # Errors
+/// As [`advance`].
+pub fn settle(world: &mut World) -> Result<(), Overflow> {
     let mut runtime = Runtime::new(world);
     let now = runtime.clock.now;
-    runtime.run(|at| at <= now);
+    runtime.run(|at| at <= now)
 }
 
 /// The system that runs UGAS for one tick. Systems that apply effects come before it: their calls
 /// are at the start of the tick.
+///
+/// If an execution fails, the schedule's tick ends with an error that names this system.
 pub fn tick(world: &mut World) {
     {
         let start = world.resource::<Clock>().now;
         world.resource_mut::<Events>().0.retain(|e| e.at >= start);
     }
-    advance(world, Time::from_ticks(world.tick() + 1));
+    if let Err(overflow) = advance(world, Time::from_ticks(world.tick() + 1)) {
+        // A system can't return an error. The schedule makes one from a value that isn't finite.
+        let mut runtime = Runtime::new(world);
+        let base = &mut runtime.on(overflow.target).base;
+        base.insert(overflow.attribute, f64::NAN);
+    }
 }
 
 /// A looping cue that an entity shows now.
@@ -602,6 +698,7 @@ impl View<'_> {
     }
 
     /// The Base Value with all active effects, clamped. `None` if the controller lacks the attribute.
+    /// Not always finite: active effects can take it beyond `f64`.
     #[must_use]
     pub fn current(&self, attribute: AttributeId) -> Option<f64> {
         self.controller.current(&self.content, attribute)

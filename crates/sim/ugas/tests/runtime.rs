@@ -7,8 +7,8 @@ use kepler_ugas::content::{
 };
 use kepler_ugas::{
     AttributeId, ControllerId, EffectId, EffectSpec, Event, EventKind, Events, MissingContent,
-    Rejected, TagId, Time, add_controller, advance, apply, check, install, remove, settle, tick,
-    view,
+    Overflow, Rejected, TagId, Time, add_controller, advance, apply, check, install, remove,
+    settle, tick, view,
 };
 use std::num::NonZeroU32;
 use std::sync::Arc;
@@ -101,10 +101,10 @@ fn controllers_share_one_order_of_events() {
     let buff = apply(&mut world, second, spec("Buff")).unwrap().handle;
     apply(&mut world, second, spec("Burn")).unwrap();
     apply(&mut world, first, spec("Burn")).unwrap();
-    advance(&mut world, at(1.0));
+    advance(&mut world, at(1.0)).unwrap();
     take(&world);
 
-    settle(&mut world);
+    settle(&mut world).unwrap();
     let seen: Vec<_> = take(&world).iter().map(|e| (e.target, e.kind)).collect();
     assert_eq!(
         seen,
@@ -114,7 +114,7 @@ fn controllers_share_one_order_of_events() {
             (second, EventKind::Expired),
         ]
     );
-    assert!(!remove(&mut world, second, buff));
+    assert!(!remove(&mut world, second, buff).unwrap());
 }
 
 #[test]
@@ -128,7 +128,7 @@ fn a_call_at_an_instant_comes_before_what_is_due() {
     }
     // The clock is at 1 s, and the execution due there waits for this tick's calls.
     assert_eq!(health(&world, entity), 100.0);
-    assert!(remove(&mut world, entity, handle));
+    assert!(remove(&mut world, entity, handle).unwrap());
     schedule.tick(&mut world).unwrap();
     assert_eq!(health(&world, entity), 100.0);
 }
@@ -150,8 +150,8 @@ fn the_events_of_one_tick_stay_until_the_next() {
 fn time_never_goes_back() {
     let mut world = world(vec![lasting("Buff", 1.0)]);
     let entity = spawn(&mut world);
-    advance(&mut world, at(2.0));
-    advance(&mut world, at(1.0));
+    advance(&mut world, at(2.0)).unwrap();
+    advance(&mut world, at(1.0)).unwrap();
     apply(&mut world, entity, spec("Buff")).unwrap();
     assert_eq!(take(&world)[0].at, at(2.0));
 }
@@ -273,10 +273,10 @@ fn effects_go_away_with_their_entity() {
     let handle = apply(&mut world, entity, spec("Burn")).unwrap().handle;
     world.despawn(entity);
     take(&world);
-    advance(&mut world, at(5.0));
+    advance(&mut world, at(5.0)).unwrap();
     assert!(take(&world).is_empty());
     assert!(view(&world, entity).is_none());
-    assert!(!remove(&mut world, entity, handle));
+    assert!(!remove(&mut world, entity, handle).unwrap());
     assert_eq!(
         apply(&mut world, entity, spec("Burn")),
         Err(Rejected::NoController)
@@ -296,8 +296,8 @@ fn a_waiting_effect_is_saved_with_its_place() {
     other.load(&one.save().unwrap()).unwrap();
     for world in [&mut one, &mut other] {
         take(world);
-        remove(world, entity, handles[1]);
-        advance(world, at(3.0));
+        remove(world, entity, handles[1]).unwrap();
+        advance(world, at(3.0)).unwrap();
         let seen: Vec<_> = take(world).iter().map(|e| (e.at, e.handle)).collect();
         assert_eq!(
             seen,
@@ -351,6 +351,183 @@ fn a_value_that_grows_past_f64_names_the_system() {
         (system.as_str(), part.as_str()),
         ("ugas", "ugas.controller")
     );
+}
+
+fn change(operation: Operation, magnitude: f64) -> Modifier {
+    Modifier {
+        operation,
+        ..add(magnitude)
+    }
+}
+
+fn instant(name: &str, modifiers: Vec<Modifier>) -> EffectDef {
+    EffectDef {
+        name: name.into(),
+        modifiers,
+        ..EffectDef::default()
+    }
+}
+
+#[test]
+fn an_application_without_a_finite_result_changes_nothing() {
+    let double = || change(Operation::Multiply, 2.0);
+    let largest = || change(Operation::Override, f64::MAX);
+    let queued = |name: &str, modifiers| EffectDef {
+        execution_policy: ExecutionPolicy::RunInSequence,
+        period: Some(Period {
+            seconds: 1.0,
+            execute_on_application: true,
+        }),
+        modifiers,
+        ..lasting(name, 1.0)
+    };
+    let effects = vec![
+        instant(
+            "NaN",
+            vec![largest(), double(), change(Operation::Multiply, 0.0)],
+        ),
+        instant("Infinity", vec![largest(), double()]),
+        instant(
+            "Lost",
+            vec![largest(), double(), change(Operation::Multiply, 0.25)],
+        ),
+        queued("Start", vec![largest(), add(f64::MAX)]),
+    ];
+    let mut world = world(effects);
+    let entity = spawn(&mut world);
+    let before = world.hash().unwrap();
+    for name in ["NaN", "Infinity", "Lost", "Start"] {
+        let overflow = Overflow {
+            target: entity,
+            effect: EffectId::of(name),
+            attribute: AttributeId::of(HEALTH),
+        };
+        assert_eq!(
+            apply(&mut world, entity, spec(name)),
+            Err(Rejected::Overflow(overflow)),
+            "{name}"
+        );
+        assert_eq!(world.hash().unwrap(), before, "{name}");
+    }
+}
+
+/// UGAS §5.2 clamps only after the last operation, so the bound decides here.
+#[test]
+fn a_result_beyond_f64_is_clamped_but_not_used() {
+    let huge = instant("Huge", vec![change(Operation::Multiply, f64::MAX)]);
+    // A small number, but an infinity in between would make it 150.
+    let lost = instant(
+        "Lost",
+        vec![
+            change(Operation::Multiply, f64::MAX),
+            change(Operation::Multiply, 1e-310),
+        ],
+    );
+    let hero = hero(Some(Bound::Value(150.0)));
+    let mut world = World::new();
+    let content = Content::new(vec![huge, lost], vec![hero]).unwrap();
+    install(&mut world, Arc::new(content));
+    let entity = spawn(&mut world);
+    apply(&mut world, entity, spec("Huge")).unwrap();
+    assert_eq!(health(&world, entity), 150.0);
+    assert!(matches!(
+        apply(&mut world, entity, spec("Lost")),
+        Err(Rejected::Overflow(_))
+    ));
+}
+
+#[test]
+fn a_bound_that_is_nan_stops_a_write() {
+    let max = AttributeId::of("MaxHealth");
+    let on_max = |operation, magnitude| Modifier {
+        attribute: max,
+        ..change(operation, magnitude)
+    };
+    let mut hero = hero(Some(Bound::Attribute(max)));
+    hero.attributes.push(AttributeDef {
+        name: "MaxHealth".into(),
+        base: f64::MAX,
+        min: None,
+        max: None,
+    });
+    let curse = EffectDef {
+        modifiers: vec![
+            on_max(Operation::Add, f64::MAX),
+            on_max(Operation::Multiply, 0.0),
+        ],
+        ..lasting("Curse", 1.0)
+    };
+    let mut world = World::new();
+    let content = Content::new(vec![curse, instant("Heal", vec![add(1.0)])], vec![hero]).unwrap();
+    install(&mut world, Arc::new(content));
+    let entity = spawn(&mut world);
+    apply(&mut world, entity, spec("Curse")).unwrap();
+    let before = world.hash().unwrap();
+    assert!(matches!(
+        apply(&mut world, entity, spec("Heal")),
+        Err(Rejected::Overflow(_))
+    ));
+    assert_eq!(world.hash().unwrap(), before);
+}
+
+/// An effect that waits runs its first execution when the one before it ends.
+#[test]
+fn an_end_whose_successor_fails_changes_nothing() {
+    let queued = EffectDef {
+        execution_policy: ExecutionPolicy::RunInSequence,
+        period: Some(Period {
+            seconds: 5.0,
+            execute_on_application: true,
+        }),
+        modifiers: vec![add(f64::MAX)],
+        cues: vec![Tag::new("Cue.Surge")],
+        ..lasting("Surge", 1.0)
+    };
+    let mut world = world(vec![queued]);
+    let entity = spawn(&mut world);
+    let first = apply(&mut world, entity, spec("Surge")).unwrap().handle;
+    apply(&mut world, entity, spec("Surge")).unwrap();
+
+    let before = world.hash().unwrap();
+    let overflow = remove(&mut world, entity, first).unwrap_err();
+    assert_eq!(overflow.effect, EffectId::of("Surge"));
+    assert_eq!(world.hash().unwrap(), before);
+    assert_eq!(advance(&mut world, at(2.0)), Err(overflow));
+    assert_eq!(world.hash().unwrap(), before);
+
+    let schedule = schedule();
+    let error = (0..70).find_map(|_| schedule.tick(&mut world).err());
+    let Some(Error::NonFinite { system, .. }) = error else {
+        panic!("{error:?}");
+    };
+    assert_eq!(system, "ugas");
+}
+
+#[test]
+fn nothing_is_due_when_the_clock_stops() {
+    let endless = EffectDef {
+        duration: Duration::Infinite,
+        ..burn("Endless", 1.0, 1e300)
+    };
+    let mut world = world(vec![endless, burn("Long", 1e300, 1e300)]);
+    let entity = spawn(&mut world);
+    apply(&mut world, entity, spec("Endless")).unwrap();
+    apply(&mut world, entity, spec("Long")).unwrap();
+    advance(&mut world, at(1e300)).unwrap();
+    take(&world);
+    settle(&mut world).unwrap();
+    assert!(take(&world).is_empty());
+}
+
+#[test]
+fn a_handle_of_a_replaced_controller_names_nothing() {
+    let mut world = world(vec![lasting("Buff", 1.0)]);
+    let entity = spawn(&mut world);
+    let old = apply(&mut world, entity, spec("Buff")).unwrap().handle;
+    add_controller(&mut world, entity, ControllerId::of(HERO)).unwrap();
+    let new = apply(&mut world, entity, spec("Buff")).unwrap().handle;
+    assert!(!remove(&mut world, entity, old).unwrap());
+    assert!(remove(&mut world, entity, new).unwrap());
 }
 
 #[test]

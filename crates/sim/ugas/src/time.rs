@@ -12,7 +12,8 @@ const UNITS_PER_TICK: u64 = 100_000_000;
 /// that: there, 3 periods of 0.1 end after a duration of 0.3.
 ///
 /// This is the time resolution that UGAS §9.3 rule 7 asks for: one unit, about 0.17 ns. The clock
-/// runs for 97 years, then it stops.
+/// runs for 97 years, then it stops. The last number stands for all later moments too, so nothing is
+/// ever due at it.
 #[derive(
     Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
 )]
@@ -20,6 +21,7 @@ pub struct Time(u64);
 
 impl Time {
     pub const ZERO: Self = Self(0);
+    pub(crate) const MAX: Self = Self(u64::MAX);
 
     /// The shortest period an effect may have, 1/6000 s. The resolution may not exceed a millionth
     /// of a period.
