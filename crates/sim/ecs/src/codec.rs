@@ -69,9 +69,12 @@ impl Writer {
     }
 
     /// # Errors
-    /// If a float isn't finite or the type can't be encoded.
+    /// If a float isn't finite or the type can't be encoded. Nothing is written then.
     pub fn value<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<()> {
-        value.serialize(self)
+        let start = self.bytes.len();
+        value
+            .serialize(&mut *self)
+            .inspect_err(|_| self.bytes.truncate(start))
     }
 
     /// Raw bytes, with their length.
@@ -314,18 +317,20 @@ impl<'a> Reader<'a> {
     }
 
     /// # Errors
-    /// If the bytes don't hold a `T`.
+    /// If the bytes don't hold a `T`. Nothing is read then.
     pub fn value<T: DeserializeOwned>(&mut self) -> Result<T> {
-        T::deserialize(self)
+        let start = self.bytes;
+        T::deserialize(&mut *self).inspect_err(|_| self.bytes = start)
     }
 
     /// What [`Writer::bytes`] wrote.
     ///
     /// # Errors
-    /// If there are fewer bytes than announced.
+    /// If there are fewer bytes than announced. Nothing is read then.
     pub fn bytes(&mut self) -> Result<&'a [u8]> {
+        let start = self.bytes;
         let length = self.length()?;
-        self.take(length)
+        self.take(length).inspect_err(|_| self.bytes = start)
     }
 
     fn take(&mut self, count: usize) -> Result<&'a [u8]> {
@@ -657,5 +662,18 @@ mod tests {
             encode(&Partial { a: 1, b: None }),
             Err(CodecError::Invalid(_))
         ));
+    }
+
+    #[test]
+    fn an_error_writes_and_reads_nothing() {
+        let mut writer = Writer::new();
+        writer.value(&7u32).unwrap();
+        assert!(writer.value(&(1u32, f32::NAN)).is_err());
+        assert_eq!(writer.as_bytes(), [7, 0, 0, 0]);
+
+        let mut reader = Reader::new(writer.as_bytes());
+        assert!(reader.value::<(u16, bool, u32)>().is_err());
+        assert!(reader.bytes().is_err());
+        assert_eq!(reader.value::<u32>(), Ok(7));
     }
 }
