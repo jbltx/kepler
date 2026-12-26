@@ -49,26 +49,6 @@ jobs:
       - uses: ./.github/actions/setup
       - run: cargo xtask hash-compare ${{ matrix.args }}
 
-  # What a cloud session does before it starts, on a machine without Rust.
-  cloud-setup:
-    needs: changed
-    if: github.event_name == 'workflow_dispatch' || needs.changed.outputs.commits != '0'
-    strategy:
-      fail-fast: false
-      matrix:
-        kind: [sim, present]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - run: sudo rm -rf ~/.cargo ~/.rustup /usr/local/bin/cargo && sudo xtask/cloud/setup.sh ${{ matrix.kind }}
-      - name: A new checkout, as in a session
-        run: |
-          sudo git clone -q . /srv/kepler && cd /srv/kepler
-          time sudo cargo test -p kepler-ecs --locked --quiet
-
   # Changes the code in small ways. A change that no test notices is a missing test.
   mutants:
     needs: changed

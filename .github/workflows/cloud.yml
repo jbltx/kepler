@@ -1,0 +1,36 @@
+name: Cloud setup
+
+# What a cloud session does before it starts, on a machine without Rust.
+on:
+  pull_request:
+    paths: [xtask/cloud/**, .github/workflows/cloud.yml, rust-toolchain.toml]
+  schedule:
+    - cron: "47 2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  setup:
+    strategy:
+      fail-fast: false
+      matrix:
+        kind: [sim, present]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rm -rf ~/.cargo ~/.rustup
+      - run: sudo env -i HOME=/root PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin xtask/cloud/setup.sh ${{ matrix.kind }}
+      - name: The first test in a new checkout
+        run: |
+          sudo git clone -q "$PWD" /srv/kepler
+          cd /srv/kepler
+          time sudo -H cargo test -p kepler-ecs --locked --quiet
+      - name: The first full gate
+        run: |
+          cd /srv/kepler
+          time sudo -H cargo xtask gate

@@ -47,13 +47,25 @@ EOF
     chmod +x "/usr/local/bin/$tool"
 done
 
-step "gate"
-# The gate builds everything a worker needs, and shows that this machine works. If `main` is red,
-# the environment is still useful.
-(cd "$root" && cargo xtask gate) || echo "the gate failed: see above"
+# Builds what the gate needs, the most useful part first. The cloud drops everything if this takes
+# too long, so a part that would run over is cut off. Cargo keeps what it finished, and a session
+# builds the rest when it needs it.
+limit=${KEPLER_SETUP_SECONDS:-240}
+warm() {
+    local left=$((limit - SECONDS))
+    if ((left < 5)); then
+        step "no time left for: cargo $*"
+        return
+    fi
+    step "cargo $*"
+    (cd "$root" && timeout "$left" cargo "$@") || step "not finished: cargo $*"
+}
+warm test --workspace --locked --no-run --quiet
+warm xtask tools
+warm clippy --workspace --all-targets --locked --quiet
+warm xtask hash-compare
+warm test -p kepler-grader --features wasm --locked --no-run --quiet
+warm clippy -p kepler-script -p kepler-grader --features kepler-script/wasm,kepler-grader/wasm --all-targets --locked --quiet
 
 step "done"
 du -sh "$home" | cut -f1
-if ((SECONDS > 270)); then
-    echo "warning: this took ${SECONDS}s. The cloud may not keep it: the limit is about 300s"
-fi
