@@ -74,7 +74,7 @@ Put `Depends on #12` in the description if another PR must merge first. If your 
 | Fixer | Handles one round of findings on one PR, then exits | Request or wait for another review |
 | Coordinator | Splits work, starts the others, orders merges | Write lane code, fix findings |
 
-**If you are the coordinator.** Run `cargo xtask room` before you start a worker or fixer on this machine. If it says no, wait until another one ends. Don't stop one that runs. If the disk is full, tell the owner which build folders it lists.
+**If you are the coordinator.** Run `cargo xtask room` before you start a worker or fixer on this machine. If that one gets its own `CARGO_TARGET_DIR`, set the same for `room`. If it says no, wait until another one ends. Don't stop one that runs. If the disk is full, tell the owner which build folders it lists.
 
 The gates wait until few enough others run on this machine, so a quiet gate may be waiting. Leave it alone.
 

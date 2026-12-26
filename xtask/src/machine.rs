@@ -6,13 +6,18 @@
 //! Nothing here stops what runs already: that could lose somebody's work.
 
 use std::{
+    collections::BTreeSet,
     fs::File,
     path::{Path, PathBuf},
     process::Command,
     time::Duration,
 };
 
-use crate::{Result, run::output, tools};
+use crate::{
+    Result,
+    run::{self, output},
+    tools,
+};
 
 /// How many cores a gate gets. On 10 cores, one gate takes 62 s, two at once 75 s, three 90 s and
 /// four 108 s: a fourth hardly gets more work done per minute.
@@ -36,14 +41,14 @@ struct Machine {
     load: f64,
     /// In percent.
     free_memory: u64,
-    /// In GB.
+    /// In GB, on the disk that builds go to.
     free_disk: u64,
     /// 0 is normal. Only macOS says it without admin rights.
     heat: Option<u64>,
 }
 
 impl Machine {
-    fn read() -> Result<Self> {
+    fn read(builds: &[PathBuf]) -> Result<Self> {
         let (load, free_memory, heat) = if cfg!(target_os = "macos") {
             let load = output("sysctl", &["-n", "vm.loadavg"])?;
             let memory = output("memory_pressure", &["-Q"])?;
@@ -56,7 +61,7 @@ impl Machine {
                 Some(number(&heat)?),
             )
         } else if cfg!(target_os = "linux") {
-            let read = crate::run::read;
+            let read = run::read;
             (
                 number(&read("/proc/loadavg")?)?,
                 free_memory(&read("/proc/meminfo")?)?,
@@ -65,12 +70,15 @@ impl Machine {
         } else {
             return Err("it only knows macOS and Linux".into());
         };
-        let disk = output("df", &["-Pk", "."])?;
+        let mut free_disk = u64::MAX;
+        for folder in builds {
+            free_disk = free_disk.min(free_disk_at(folder)?);
+        }
         Ok(Self {
             cores: cores(),
             load,
             free_memory,
-            free_disk: free_disk(&disk)?,
+            free_disk,
             heat,
         })
     }
@@ -123,9 +131,19 @@ fn free_disk(df: &str) -> Result<u64> {
     Ok(free * 1024 / 1_000_000_000)
 }
 
-/// Says whether one more worker fits on this machine.
+/// The free space in GB on the disk of a folder, which the first build may still have to create.
+fn free_disk_at(folder: &Path) -> Result<u64> {
+    let exists = folder.ancestors().find(|path| path.exists());
+    let exists = exists.ok_or_else(|| format!("no disk for {}", folder.display()))?;
+    let df = Command::new("df").arg("-Pk").arg(exists).output();
+    let df = df.map_err(|e| format!("df: {e}"))?;
+    free_disk(&String::from_utf8_lossy(&df.stdout))
+}
+
+/// Says whether one more worker fits on this machine. It assumes that the worker builds where this
+/// checkout does.
 pub fn room() -> Result {
-    let machine = Machine::read()?;
+    let machine = Machine::read(&run::build_folders(Path::new("."))?)?;
     let heat = match machine.heat {
         None => "unknown",
         Some(0) => "normal",
@@ -135,8 +153,13 @@ pub fn room() -> Result {
         "load {:.1} on {} cores, {}% memory free, {} GB disk free, heat {heat}",
         machine.load, machine.cores, machine.free_memory, machine.free_disk
     );
-    for (folder, size) in build_folders()? {
-        println!("{size:>7.1} GB  {}", folder.display());
+    let checkouts = output("git", &["worktree", "list", "--porcelain"])?;
+    let folders = build_folders(&checkouts, run::build_folders);
+    let mut folders: Vec<_> = folders.iter().map(|f| (size(f), f)).collect();
+    folders.sort_by(|a, b| b.0.unwrap_or(0.0).total_cmp(&a.0.unwrap_or(0.0)));
+    for (size, folder) in folders {
+        let size = size.map_or("?".into(), |size| format!("{size:.1}"));
+        println!("{size:>7} GB  {}", folder.display());
     }
     let problems = machine.problems();
     if problems.is_empty() {
@@ -146,22 +169,40 @@ pub fn room() -> Result {
     Err(format!("no room: {}", problems.join(", ")))
 }
 
-/// The build folders in the checkouts of this repository, with their size in GB, largest first.
-fn build_folders() -> Result<Vec<(PathBuf, f64)>> {
-    let list = output("git", &["worktree", "list", "--porcelain"])?;
-    let mut folders = vec![];
-    for checkout in list.lines().filter_map(|l| l.strip_prefix("worktree ")) {
-        let folder = Path::new(checkout).join("target");
-        if folder.is_dir() {
-            // It fails if a build deletes a file in the meantime, but still prints the sum.
-            let out = Command::new("du").arg("-sk").arg(&folder).output();
-            let out = out.map_err(|e| format!("du: {e}"))?;
-            let size: f64 = number(&String::from_utf8_lossy(&out.stdout))?;
-            folders.push((folder, size * 1024.0 / 1e9));
+/// The build folders of the checkouts that git lists, each one once. `ask` says where cargo builds
+/// in a checkout.
+fn build_folders(
+    checkouts: &str,
+    ask: impl Fn(&Path) -> Result<[PathBuf; 2]>,
+) -> BTreeSet<PathBuf> {
+    let mut folders = BTreeSet::new();
+    let checkouts = checkouts
+        .lines()
+        .filter_map(|l| l.strip_prefix("worktree "));
+    // Git also lists checkouts that somebody deleted by hand.
+    for checkout in checkouts.map(Path::new).filter(|path| path.is_dir()) {
+        // Its agent may build without the settings that this program runs with.
+        let mut found = vec![checkout.join("target")];
+        // A branch from before the code builds nothing.
+        if checkout.join("Cargo.toml").exists() {
+            match ask(checkout) {
+                Ok(asked) => found.extend(asked),
+                Err(why) => println!("can't tell where {} builds: {why}", checkout.display()),
+            }
         }
+        // One folder can have several paths, and `du` doesn't follow a link.
+        let real = found.iter().filter_map(|path| path.canonicalize().ok());
+        folders.extend(real.filter(|path| path.is_dir()));
     }
-    folders.sort_by(|a, b| b.1.total_cmp(&a.1));
-    Ok(folders)
+    folders
+}
+
+/// The size of a folder in GB, if `du` can tell.
+fn size(folder: &Path) -> Option<f64> {
+    // It fails if a build deletes a file in the meantime, but still prints the sum.
+    let out = Command::new("du").arg("-sk").arg(folder).output().ok()?;
+    let size: f64 = number(&String::from_utf8_lossy(&out.stdout)).ok()?;
+    Some(size * 1024.0 / 1e9)
 }
 
 /// Tells the programs that a gate starts that it holds a slot. Its tests start gates too, and
@@ -268,8 +309,40 @@ mod tests {
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]
     fn reads_this_machine() {
-        let machine = Machine::read().unwrap();
+        // `/dev` is a disk of its own, and the folder doesn't exist yet.
+        let builds = [PathBuf::from("/dev/kepler-none/target")];
+        let machine = Machine::read(&builds).unwrap();
         assert!(machine.free_memory <= 100, "{machine:?}");
+        let dev = free_disk(&output("df", &["-Pk", "/dev"]).unwrap());
+        assert_eq!(Ok(machine.free_disk), dev);
+    }
+
+    #[test]
+    fn lists_each_build_folder_once() {
+        let root = std::env::temp_dir().join(format!("kepler-builds-{}", std::process::id()));
+        for folder in ["a/target", "b", "c/target", "empty", "shared", "between"] {
+            std::fs::create_dir_all(root.join(folder)).unwrap();
+        }
+        for checkout in ["a", "b", "c"] {
+            std::fs::write(root.join(checkout).join("Cargo.toml"), "").unwrap();
+        }
+        let root = root.canonicalize().unwrap();
+        let list = ["a", "b", "c", "empty", "gone"].map(|name| {
+            let checkout = root.join(name);
+            format!("worktree {}\nHEAD 0\n\n", checkout.display())
+        });
+        let folders = build_folders(&list.concat(), |checkout| {
+            assert!(!checkout.ends_with("empty") && !checkout.ends_with("gone"));
+            if checkout.ends_with("c") {
+                return Err("cargo doesn't say".into());
+            }
+            Ok([root.join("a/../shared"), root.join("between")])
+        });
+        let expected = ["a/target", "between", "c/target", "shared"].map(|name| root.join(name));
+        assert_eq!(folders, BTreeSet::from(expected));
+        assert!(size(&root).is_some());
+        assert!(size(&root.join("gone")).is_none());
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

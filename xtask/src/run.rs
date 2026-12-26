@@ -39,7 +39,12 @@ pub fn show_command(command: &mut Command) -> Result {
 
 /// Runs a program and returns what it prints, without the last line break.
 pub fn output(program: &str, args: &[&str]) -> Result<String> {
+    output_in(Path::new("."), program, args)
+}
+
+fn output_in(folder: &Path, program: &str, args: &[&str]) -> Result<String> {
     let out = command(program, args)
+        .current_dir(folder)
         .stdin(Stdio::null())
         .output()
         .map_err(|e| failed(program, args, &e.to_string()))?;
@@ -57,12 +62,21 @@ pub fn read(path: impl AsRef<Path>) -> Result<String> {
 
 /// Where cargo puts its builds.
 pub fn target() -> Result<PathBuf> {
-    let text = output(
+    let [target, _] = build_folders(Path::new("."))?;
+    Ok(target)
+}
+
+/// Where cargo puts what it builds in a checkout: the results, and the files in between. That's
+/// one folder, unless somebody sets `build.build-dir`.
+pub fn build_folders(checkout: &Path) -> Result<[PathBuf; 2]> {
+    let text = output_in(
+        checkout,
         "cargo",
         &["metadata", "--no-deps", "--format-version", "1", "--locked"],
     )?;
     let value: serde_json::Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
-    let path = value["target_directory"].as_str();
-    path.map(PathBuf::from)
-        .ok_or_else(|| "no target folder".into())
+    let folder = |name: &str| value[name].as_str().map(PathBuf::from);
+    let target = folder("target_directory").ok_or("no target folder")?;
+    let build = folder("build_directory").unwrap_or_else(|| target.clone());
+    Ok([target, build])
 }
