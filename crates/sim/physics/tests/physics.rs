@@ -243,6 +243,53 @@ fn a_character_stays_when_its_support_is_replaced() {
     assert!((g.height(hero) - before).abs() < 1e-4);
 }
 
+/// Replaces `old` with `last` after 255 others in the same slot, enough for the 8 bits in Jolt's ids
+/// that tell them apart. Then steps, also after a restore into this world and into a new one.
+fn replace_often(g: &mut Game, old: Entity, last: Body) {
+    g.0.despawn(old);
+    for _ in 0..255 {
+        let e = g.ball(15.0, 9.0);
+        g.0.despawn(e);
+    }
+    g.add(last);
+    let snapshot = g.0.save().unwrap();
+    let expected: Vec<u64> = (0..30).map(|_| g.run(1)).collect();
+    let mut fresh = Game(World::new());
+    fresh.0.add_part(Physics::NAME, Physics::default());
+    for g in [&mut *g, &mut fresh] {
+        g.0.load(&snapshot).unwrap();
+        assert_eq!((0..30).map(|_| g.run(1)).collect::<Vec<_>>(), expected);
+    }
+    g.0.load(&snapshot).unwrap();
+    g.run(1);
+}
+
+#[test]
+fn a_character_falls_when_its_support_was_replaced_often() {
+    let (mut g, hero, support, mut block) = hero_on_a_block();
+    block.at.position.x = 15.0;
+    replace_often(&mut g, support, block);
+    let speed = g.physics().velocity(hero).unwrap().y;
+    assert!((speed + 9.81 / 60.0).abs() < 1e-4, "got {speed}");
+}
+
+/// Jolt reuses the contacts of two bodies that didn't move, without a look at their shapes.
+#[test]
+fn a_body_falls_when_its_support_was_replaced_often_by_another_shape() {
+    let mut g = Game::new();
+    let support = |shape| Body::new(shape, Motion::Static, Vec3::Y * 4.0);
+    let half = Vec3::new(1.0, 0.5, 1.0);
+    let block = g.add(support(Shape::Box { half }));
+    let ball = g.ball(0.9, 5.0);
+    g.run(20);
+    let before = g.physics().velocity(ball).unwrap().y;
+    assert!(before.abs() < 1e-2, "got {before}");
+    // Its bounds overlap those of the ball, but the two don't touch.
+    replace_often(&mut g, block, support(Shape::Sphere { radius: 0.6 }));
+    let speed = g.physics().velocity(ball).unwrap().y;
+    assert!(speed < -0.1, "got {speed}");
+}
+
 #[test]
 fn a_removed_slope_no_longer_blocks_a_character() {
     let mut g = Game(World::new());
@@ -295,42 +342,196 @@ fn a_nan_is_found() {
     assert!(matches!(g.0.hash(), Err(Error::NonFinite { .. })));
 }
 
-/// Jolt keeps some of these where the poses don't show them, or not at all.
-#[test]
-fn a_nan_in_a_description_names_the_system_that_wrote_it() {
-    fn add(world: &mut World, motion: Motion, change: fn(&mut Body)) -> Entity {
-        let mut body = Body::new(Shape::Sphere { radius: 0.5 }, motion, Vec3::Y);
-        change(&mut body);
-        let e = world.spawn();
-        world.part_mut::<Physics>(Physics::NAME).add_body(e, body);
-        e
+/// Runs `culprit` as a system, and expects an error with its name.
+fn assert_named(case: &str, culprit: fn(&mut World)) {
+    let mut world = World::new();
+    world.add_part(Physics::NAME, Physics::default());
+    let good = world.save().unwrap();
+    let mut schedule = Schedule::new();
+    schedule.add("culprit", culprit).add("later", |_| ());
+    match schedule.tick(&mut world) {
+        Err(Error::NonFinite { system, .. }) => assert_eq!(system, "culprit", "{case}"),
+        other => panic!("{case}: {other:?}"),
     }
-    let culprits: [fn(&mut World); 5] = [
-        |w| _ = add(w, Motion::Dynamic, |b| b.friction = f32::NAN),
-        |w| _ = add(w, Motion::Dynamic, |b| b.restitution = f32::INFINITY),
-        |w| _ = add(w, Motion::Static, |b| b.linear.x = f32::NAN),
-        |w| {
-            let [a, b] = [(); 2].map(|()| add(w, Motion::Static, |_| ()));
-            w.part_mut::<Physics>(Physics::NAME).add_joint(Joint {
-                a,
-                b,
-                anchor_a: Vec3::X * f32::NAN,
-                anchor_b: Vec3::ZERO,
-                cone: 0.5,
-                twist: [0.0, 0.0],
+    assert!(world.save().is_err(), "{case}: can't be saved");
+    match world.load(&good) {
+        // The culprit added a part.
+        Err(Error::OtherParts { .. }) => (),
+        loaded => {
+            loaded.unwrap();
+            assert_eq!(world.save().unwrap(), good, "{case}: a load repairs it");
+        }
+    }
+}
+
+fn physics(world: &World) -> std::cell::RefMut<'_, Physics> {
+    world.part_mut(Physics::NAME)
+}
+
+fn add_changed(world: &mut World, change: impl FnOnce(&mut Body)) -> Entity {
+    let mut body = Body::new(Shape::Sphere { radius: 0.5 }, Motion::Dynamic, Vec3::Y);
+    change(&mut body);
+    let e = world.spawn();
+    physics(world).add_body(e, body);
+    e
+}
+
+const BAD: [f32; 3] = [f32::NAN, f32::INFINITY, f32::NEG_INFINITY];
+
+#[test]
+fn a_non_finite_body_names_the_system_that_wrote_it() {
+    type Change = fn(&mut Body, f32);
+    let changes: [(&str, Change); 11] = [
+        ("box", |b, bad| {
+            let half = Vec3::new(1.0, bad, 1.0);
+            b.shape = Shape::Box { half };
+        }),
+        ("sphere", |b, bad| b.shape = Shape::Sphere { radius: bad }),
+        ("capsule", |b, bad| {
+            b.shape = Shape::Capsule {
+                half: bad,
+                radius: 0.5,
+            };
+        }),
+        ("capsule radius", |b, bad| {
+            b.shape = Shape::Capsule {
+                half: 0.5,
+                radius: bad,
+            };
+        }),
+        ("position", |b, bad| b.at.position.x = bad),
+        ("rotation", |b, bad| b.at.rotation.w = bad),
+        ("linear", |b, bad| b.linear.y = bad),
+        ("angular", |b, bad| b.angular.z = bad),
+        ("friction", |b, bad| b.friction = bad),
+        ("restitution", |b, bad| b.restitution = bad),
+        ("static", |b, bad| {
+            b.motion = Motion::Static;
+            b.linear.x = bad;
+        }),
+    ];
+    for (name, change) in changes {
+        for bad in BAD {
+            let mut world = World::new();
+            world.add_part(Physics::NAME, Physics::default());
+            let e = add_changed(&mut world, |b| change(b, bad));
+            // The same system may go on with the body.
+            physics(&world).step(&BTreeMap::new());
+            assert!(physics(&world).transform(e).is_some());
+            assert!(
+                matches!(world.save(), Err(Error::NonFinite { .. })),
+                "{name}: {bad}"
+            );
+        }
+    }
+    assert_named("radius", |w| {
+        add_changed(w, |b| b.shape = Shape::Sphere { radius: f32::NAN });
+    });
+    assert_named("removed again", |w| {
+        let e = add_changed(w, |b| b.at.rotation.x = f32::INFINITY);
+        w.despawn(e);
+    });
+    assert_named("used by a joint", |w| {
+        let a = add_changed(w, |b| b.shape = Shape::Sphere { radius: f32::NAN });
+        let b = add_changed(w, |_| ());
+        physics(w).add_joint(joint(a, b));
+        physics(w).step(&BTreeMap::new());
+    });
+}
+
+fn joint(a: Entity, b: Entity) -> Joint {
+    Joint {
+        a,
+        b,
+        anchor_a: Vec3::ZERO,
+        anchor_b: Vec3::ZERO,
+        cone: 0.5,
+        twist: [-0.1, 0.1],
+    }
+}
+
+#[test]
+fn a_non_finite_joint_names_the_system_that_wrote_it() {
+    fn add(world: &mut World, change: fn(&mut Joint, f32)) {
+        for bad in BAD {
+            let [a, b] = [(); 2].map(|()| add_changed(world, |_| ()));
+            let mut joint = joint(a, b);
+            change(&mut joint, bad);
+            physics(world).add_joint(joint);
+        }
+    }
+    assert_named("anchor a", |w| add(w, |j, bad| j.anchor_a.x = bad));
+    assert_named("anchor b", |w| add(w, |j, bad| j.anchor_b.y = bad));
+    assert_named("cone", |w| add(w, |j, bad| j.cone = bad));
+    assert_named("low", |w| add(w, |j, bad| j.twist[0] = bad));
+    assert_named("high", |w| add(w, |j, bad| j.twist[1] = bad));
+}
+
+#[test]
+fn a_non_finite_character_or_walk_names_the_system_that_wrote_it() {
+    fn walk(world: &mut World, bad: [f32; 2]) {
+        let e = world.spawn();
+        physics(world).add_character(e, Vec3::Y);
+        physics(world).step(&BTreeMap::from([(e, bad)]));
+        assert_eq!(physics(world).transform(e).unwrap().position, Vec3::Y);
+        // A good input doesn't hide it.
+        physics(world).step(&BTreeMap::new());
+    }
+    assert_named("position", |w| {
+        let e = w.spawn();
+        physics(w).add_character(e, Vec3::X * f32::NAN);
+    });
+    assert_named("walk x", |w| walk(w, [f32::NAN, 0.0]));
+    assert_named("walk z", |w| walk(w, [0.0, f32::INFINITY]));
+}
+
+#[test]
+fn non_finite_gravity_names_the_system_that_wrote_it() {
+    let along = |axis: Vec3| BAD.map(|bad| Physics::new(axis * bad));
+    for physics in [Vec3::X, Vec3::Y, Vec3::Z].into_iter().flat_map(along) {
+        assert!(physics.check_finite().is_err());
+    }
+    assert_named("gravity", |w| {
+        w.add_part("other", Physics::new(Vec3::new(f32::NAN, 0.0, 0.0)));
+    });
+}
+
+/// Finite values that make no sense are a mistake in the code of the caller.
+#[test]
+fn a_refused_call_changes_nothing() {
+    let mut g = Game::new();
+    let (a, b) = (g.ball(0.0, 1.0), g.ball(2.0, 1.0));
+    let free = g.0.spawn();
+    let before = g.0.save().unwrap();
+    let ball = Body::new(Shape::Sphere { radius: 0.5 }, Motion::Dynamic, Vec3::Y);
+    let flat = Shape::Sphere { radius: 0.0 };
+    let calls: [&dyn Fn(&mut Physics); 6] = [
+        &|p| {
+            let shape = flat.clone();
+            p.add_body(
+                free,
+                Body {
+                    shape,
+                    ..ball.clone()
+                },
+            );
+        },
+        &|p| p.add_body(a, ball.clone()),
+        &|p| p.add_character(a, Vec3::ZERO),
+        &|p| _ = p.add_joint(joint(a, a)),
+        &|p| _ = p.add_joint(joint(a, free)),
+        &|p| {
+            let cone = 4.0;
+            p.add_joint(Joint {
+                cone,
+                ..joint(a, b)
             });
         },
-        |w| w.add_part("other", Physics::new(Vec3::new(0.0, f32::NAN, 0.0))),
     ];
-    for (i, culprit) in culprits.into_iter().enumerate() {
-        let mut world = World::new();
-        world.add_part(Physics::NAME, Physics::default());
-        let mut schedule = Schedule::new();
-        schedule.add("culprit", culprit).add("later", |_| ());
-        match schedule.tick(&mut world) {
-            Err(Error::NonFinite { system, .. }) => assert_eq!(system, "culprit", "case {i}"),
-            other => panic!("case {i}: {other:?}"),
-        }
+    for (i, call) in calls.into_iter().enumerate() {
+        let call = std::panic::AssertUnwindSafe(|| call(&mut g.physics()));
+        assert!(std::panic::catch_unwind(call).is_err(), "call {i}");
+        assert_eq!(g.0.save().unwrap(), before, "call {i}");
     }
 }
 
