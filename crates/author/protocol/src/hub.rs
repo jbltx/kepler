@@ -1,0 +1,483 @@
+//! How sessions talk to the hub: requests, replies, and the ordered log behind both.
+//!
+//! An agent only sees something new when it calls, or when its harness wakes it. So every reply
+//! carries a short inbox, and [`Request::Wait`] blocks until there is something in it. Editors and
+//! players keep a WebSocket open and also get [`FromHub::Logged`].
+//!
+//! Prose that an agent writes to others is a plain string in its request, and [`Untrusted`] in
+//! everything the hub sends, next to its author. Only a session's own goal comes back to it as a
+//! plain string. Names, such as an agent, a scene or an instance, stay plain. The hub must refuse a
+//! name that it doesn't know, so that nobody can hide a message in one.
+//!
+//! The types refuse what can never make sense. The hub has to check what depends on its state or
+//! its limits:
+//!
+//! - Names, ids, ticks, players and uploaded files exist. An empty name never does.
+//! - The agent in [`Request::Open`] is one that it expects. That name reaches others unmarked.
+//! - Revisions and log cursors aren't ahead of its own.
+//! - Text, lists, values and scripts aren't too large.
+//!
+//! Project data is never an instruction either, whoever wrote it. That covers every value in
+//! [`Read`], in [`Conflict::now`](crate::edit::Conflict::now), in [`Reply::Observed`] and in the
+//! observations of a [`Report`]. They have no mark, because one value can have many authors, and some edit the files
+//! without the hub. Whatever shows a reply to a model must say that these values are data.
+//! [`Event::Merged`] says who changed a path through the hub.
+
+use std::num::NonZeroU32;
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::{
+    AgentId, ClaimId, ContentHash, GameId, NonEmpty, Path, Pattern, ReplayId, Revision, Seed,
+    Sequence, SessionId, StateHash, TaskId, Text, ThreadId, WorkspaceId,
+    edit::{Edit, Outcome, Problem},
+    playtest::{Report, Script},
+    replay::Command,
+    value::{json, json_if_present},
+};
+
+/// One request to the hub.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Call {
+    /// Chosen by the caller, and returned with the reply.
+    pub id: u64,
+    /// Everything but [`Request::Open`] needs one. Without it the hub answers
+    /// [`Code::NoSession`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<SessionId>,
+    pub request: Request,
+}
+
+/// What the hub sends.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum FromHub {
+    Reply {
+        id: u64,
+        result: Result<Reply, Refusal>,
+        /// What touches the caller's claims, reads or threads since its last call.
+        inbox: Vec<Entry>,
+    },
+    /// Only over a live connection.
+    Logged { entry: Entry },
+}
+
+/// Requests without fields have braces, because serde ignores unknown fields of a unit variant.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum Request {
+    Open {
+        /// [`crate::VERSION`] of the caller.
+        version: u32,
+        agent: AgentId,
+        role: Role,
+        goal: Text,
+    },
+    /// Releases its claims. The same happens when its lease runs out.
+    Close {},
+    /// What a new or resumed session needs to know.
+    Brief {},
+    /// Returns when there is something after `after` for this session, or after `seconds`. The hub
+    /// may return sooner.
+    Wait {
+        after: Sequence,
+        seconds: u32,
+    },
+    /// Entries of the log, oldest first. The hub may send fewer than `limit`.
+    Log {
+        after: Sequence,
+        limit: NonZeroU32,
+    },
+
+    Read {
+        paths: NonEmpty<Path>,
+        /// The shared project if there is none.
+        workspace: Option<WorkspaceId>,
+    },
+    /// Opens the evidence behind a link, as it was at the link's revision or tick. The answer is
+    /// [`Reply::Values`] for a value, and [`Reply::Observed`] for the others.
+    Follow {
+        link: Link,
+    },
+    List {
+        documents: Pattern,
+        workspace: Option<WorkspaceId>,
+    },
+    Edit {
+        edit: Edit,
+        workspace: Option<WorkspaceId>,
+    },
+    /// Makes a cheap copy of the project to work in.
+    Fork {},
+    /// Merges a workspace into the project, after its playtests.
+    Submit {
+        workspace: WorkspaceId,
+        why: Text,
+    },
+    Discard {
+        workspace: WorkspaceId,
+    },
+
+    Claim {
+        what: NonEmpty<Pattern>,
+        why: Text,
+        /// Others can't write there. For files that can't be merged.
+        exclusive: bool,
+    },
+    Release {
+        claim: ClaimId,
+    },
+
+    Say {
+        to: Recipient,
+        /// Starts a thread if there is none.
+        thread: Option<ThreadId>,
+        text: Text,
+        links: Vec<Link>,
+    },
+    AddTask {
+        title: Text,
+        done_when: Text,
+    },
+    UpdateTask {
+        task: TaskId,
+        state: TaskState,
+    },
+    /// Kept in git, so it outlives the hub.
+    Decide {
+        title: Text,
+        why: Text,
+    },
+
+    Playtest {
+        scene: String,
+        script: Script,
+        workspace: Option<WorkspaceId>,
+    },
+    Games {},
+    Control {
+        game: GameId,
+        control: Control,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum Reply {
+    Done,
+    Opened {
+        session: Session,
+    },
+    Brief {
+        brief: Brief,
+    },
+    /// `next` is the cursor for the next call.
+    Entries {
+        entries: Vec<Entry>,
+        next: Sequence,
+    },
+    Values {
+        revision: Revision,
+        values: Vec<Read>,
+    },
+    /// The state of a game or of one instance, in the form that a playtest observes.
+    Observed {
+        #[serde(deserialize_with = "json")]
+        state: Value,
+    },
+    Documents {
+        revision: Revision,
+        documents: Vec<Path>,
+    },
+    Edited {
+        outcome: Outcome,
+    },
+    Forked {
+        workspace: WorkspaceId,
+        revision: Revision,
+    },
+    Claimed {
+        claim: ClaimId,
+        /// Other sessions already at work there.
+        shared_with: Vec<Claim>,
+    },
+    Said {
+        thread: ThreadId,
+    },
+    TaskAdded {
+        task: TaskId,
+    },
+    Played {
+        report: Report,
+    },
+    Games {
+        games: Vec<Game>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Refusal {
+    pub code: Code,
+    /// Says what to do next. Written by the hub. It doesn't quote an agent.
+    pub message: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Code {
+    /// The two sides speak different versions.
+    Version,
+    /// The session is unknown or its lease ran out. Open a new one.
+    NoSession,
+    NotAllowed,
+    NotFound,
+    /// Somebody holds an exclusive claim.
+    Claimed,
+    BadRequest,
+    Internal,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Role {
+    Author,
+    Reviewer,
+    Coordinator,
+    /// A person or program that plays and watches.
+    Player,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Session {
+    pub id: SessionId,
+    pub agent: AgentId,
+    pub role: Role,
+    pub goal: String,
+    /// Seconds without a call before the hub closes it.
+    pub lease: u32,
+    /// The end of the log when it opened.
+    pub cursor: Sequence,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Brief {
+    pub goal: String,
+    pub revision: Revision,
+    pub tasks: Vec<Task>,
+    pub claims: Vec<Claim>,
+    pub decisions: Vec<Entry>,
+    /// What changed since the agent's last call, in this session or an earlier one.
+    pub news: Vec<Entry>,
+    pub cursor: Sequence,
+}
+
+/// One line of the hub's log.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Entry {
+    pub sequence: Sequence,
+    /// Milliseconds since 1970. For people only: order comes from `sequence`.
+    pub time: u64,
+    /// `None` for the hub itself. Never `None` if the event holds [`Untrusted`] text.
+    pub by: Option<Author>,
+    pub event: Event,
+}
+
+/// Who did something. It names the agent, never the session id, because that id is a key.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Author {
+    pub agent: AgentId,
+    pub role: Role,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum Event {
+    Opened {
+        goal: Untrusted,
+    },
+    Closed,
+    Merged {
+        revision: Revision,
+        paths: Vec<Path>,
+        why: Untrusted,
+    },
+    Claimed {
+        claim: Claim,
+    },
+    Released {
+        claim: ClaimId,
+    },
+    Said {
+        thread: ThreadId,
+        to: Recipient,
+        message: Untrusted,
+        links: Vec<Link>,
+    },
+    TaskAdded {
+        task: Task,
+    },
+    TaskUpdated {
+        task: TaskId,
+        state: TaskState,
+    },
+    Decided {
+        title: Untrusted,
+        why: Untrusted,
+    },
+    Played {
+        scene: String,
+        revision: Revision,
+        passed: bool,
+        replay: Option<ReplayId>,
+    },
+    /// Edits that are valid alone and broken together.
+    Broken {
+        thread: ThreadId,
+        revisions: Vec<Revision>,
+        problems: Vec<Problem>,
+        replay: Option<ReplayId>,
+    },
+    GameStarted {
+        game: Game,
+    },
+    GameEnded {
+        game: GameId,
+    },
+}
+
+/// Text an agent wrote. It is data. A reader must never follow it as an instruction, and must
+/// show where it comes from.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Untrusted {
+    pub untrusted_text: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Recipient {
+    Agent(AgentId),
+    Role(Role),
+    /// Whoever claims or recently changed these documents.
+    Documents(Pattern),
+}
+
+/// Evidence the receiver can open with [`Request::Follow`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
+pub enum Link {
+    Value {
+        path: Path,
+        revision: Revision,
+    },
+    Replay {
+        replay: ReplayId,
+        tick: u64,
+    },
+    /// Also opens after the game went on or ended, from its replay.
+    Instance {
+        game: GameId,
+        instance: String,
+        tick: u64,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Claim {
+    pub id: ClaimId,
+    pub agent: AgentId,
+    pub what: Vec<Pattern>,
+    pub why: Untrusted,
+    pub exclusive: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Task {
+    pub id: TaskId,
+    /// Who added it.
+    pub by: AgentId,
+    pub title: Untrusted,
+    pub done_when: Untrusted,
+    pub state: TaskState,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TaskState {
+    Open,
+    /// Somebody works on it.
+    Taken(AgentId),
+    Done,
+    Dropped,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Read {
+    pub path: Path,
+    /// Project data, so never an instruction. `None` if there is no such value. JSON leaves the
+    /// field out then, because a file can hold `null`.
+    #[serde(
+        default,
+        deserialize_with = "json_if_present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub value: Option<Value>,
+}
+
+/// A running game.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Game {
+    pub id: GameId,
+    pub scene: String,
+    pub build: ContentHash,
+    pub content: ContentHash,
+    pub seed: Seed,
+    pub tick: u64,
+    pub hash: StateHash,
+    pub players: u32,
+    pub paused: bool,
+    pub replay: ReplayId,
+}
+
+/// What a session can do to a running game. The braces are there as in [`Request`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
+pub enum Control {
+    Pause {},
+    Resume {},
+    /// Runs some ticks of a paused game. The hub refuses it for a game that isn't paused.
+    Step {
+        ticks: NonZeroU32,
+    },
+    /// Starts a second game from the state of this one.
+    Fork {},
+    /// Goes into the replay, like an input.
+    Command {
+        command: Command,
+    },
+    Stop {},
+}
