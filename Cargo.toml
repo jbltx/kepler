@@ -1,6 +1,14 @@
 [workspace]
 resolver = "3"
-members = ["crates/*/*", "gates/scenes", "gates/scripts", "xtask"]
+members = [
+    "crates/*/*",
+    "gates/scenes",
+    "gates/scripts",
+    "sdk",
+    "sdk/examples/combat",
+    "sdk/tests/mischief",
+    "xtask",
+]
 
 [workspace.package]
 version = "0.0.0"
@@ -14,6 +22,7 @@ kepler-ecs = { path = "crates/sim/ecs" }
 kepler-math = { path = "crates/sim/math" }
 kepler-physics = { path = "crates/sim/physics" }
 kepler-script = { path = "crates/sim/script" }
+kepler-sdk = { path = "sdk" }
 serde = { version = "1", default-features = false, features = ["derive", "std"] }
 # Numbers must survive a round trip through JSON.
 serde_json = { version = "1", features = ["float_roundtrip"] }
