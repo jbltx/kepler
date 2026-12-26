@@ -266,4 +266,55 @@ mod tests {
             Quat::IDENTITY
         );
     }
+
+    // The numbers below are exact in `f32`, so a wrong sign or operator can't hide in a tolerance.
+
+    #[test]
+    fn vectors_add_subtract_and_blend() {
+        let (a, b) = (Vec3::new(1.0, 2.0, 3.0), Vec3::new(5.0, 10.0, 19.0));
+        assert_eq!(a - b, Vec3::new(-4.0, -8.0, -16.0));
+        assert_eq!(a.lerp(b, 0.25), Vec3::new(2.0, 4.0, 7.0));
+        let mut c = a;
+        c += b;
+        assert_eq!(c, Vec3::new(6.0, 12.0, 22.0));
+        c -= a;
+        assert_eq!(c, b);
+    }
+
+    #[test]
+    fn one_bad_number_makes_a_vector_not_finite() {
+        assert!(Vec3::new(1.0, 2.0, 3.0).is_finite());
+        for bad in [f32::NAN, f32::INFINITY] {
+            assert!(!Vec3::new(bad, 0.0, 0.0).is_finite());
+            assert!(!Vec3::new(0.0, bad, 0.0).is_finite());
+            assert!(!Vec3::new(0.0, 0.0, bad).is_finite());
+        }
+    }
+
+    #[test]
+    fn quaternions_multiply_and_normalize() {
+        let q = |x, y, z, w| Quat { x, y, z, w };
+        let product = q(1.0, 2.0, 3.0, 4.0) * q(5.0, 6.0, 7.0, 8.0);
+        assert_eq!(product, q(24.0, 48.0, 48.0, -6.0));
+        // Its length is 9.
+        let unit = q(2.0, 4.0, 5.0, 6.0).normalized();
+        assert_eq!(unit, q(2.0 / 9.0, 4.0 / 9.0, 5.0 / 9.0, 6.0 / 9.0));
+    }
+
+    #[test]
+    fn a_product_of_transforms_applies_the_right_one_first() {
+        let turn = Transform {
+            position: Vec3::ZERO,
+            rotation: Quat::from_axis_angle(Vec3::Z, core::f32::consts::FRAC_PI_2),
+        };
+        let shift = Transform {
+            position: Vec3::X,
+            rotation: Quat::IDENTITY,
+        };
+        assert!(close((turn * shift).apply(Vec3::X), Vec3::Y * 2.0));
+        assert!(close(
+            (shift * turn).apply(Vec3::X),
+            Vec3::new(1.0, 1.0, 0.0)
+        ));
+    }
 }
