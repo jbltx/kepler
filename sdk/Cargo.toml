@@ -1,0 +1,19 @@
+[package]
+name = "kepler-sdk"
+description = "Write gameplay scripts in Rust"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+kepler-math = { workspace = true }
+
+[dev-dependencies]
+kepler-example-combat = { path = "examples/combat" }
+kepler-script = { workspace = true, features = ["wasm"] }
+kepler-test-mischief = { path = "tests/mischief" }

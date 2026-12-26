@@ -1,0 +1,409 @@
+use std::collections::BTreeMap;
+
+use kepler_math::Pcg32;
+use kepler_sdk::{
+    CaptureTime,
+    abi::{self, Declare},
+};
+
+#[cfg(feature = "wasm")]
+use crate::{Engine, wasm_script::WasmScript};
+use crate::{
+    Error, Failure, Parameter,
+    call::{Call, Change, Effect},
+    native,
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    /// The one who applied the effect.
+    Source,
+    /// The one who has the effect.
+    Target,
+}
+
+/// An attribute that a calculation reads.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Capture {
+    pub side: Side,
+    pub attribute: String,
+    pub time: CaptureTime,
+}
+
+/// What the engine must know about an `ExecCalc_*` before it runs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Calculation {
+    /// Those of the source come first.
+    pub captures: Vec<Capture>,
+    /// `false` if only the server may run it.
+    pub predictable: bool,
+}
+
+/// What wakes a task. All of it is about the owner of the ability.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Wake {
+    Attribute(String),
+    Tag(String),
+    Event(String),
+}
+
+/// What the engine must know about a custom task before it runs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Task {
+    pub wakes: Vec<Wake>,
+}
+
+/// What a calculation needs from the game.
+pub trait ExecutionHost {
+    /// The value of an attribute, read when `capture.time` says. `None` if that side doesn't have
+    /// the attribute.
+    fn capture(&self, capture: &Capture) -> Option<f64>;
+    /// The stream of the effect that executes.
+    fn random(&mut self) -> &mut Pcg32;
+}
+
+/// What a task needs from the game: the owner of the ability.
+pub trait TaskHost {
+    /// The current value. `None` if the owner doesn't have the attribute.
+    fn attribute(&self, name: &str) -> Option<f64>;
+    fn has_tag(&self, tag: &str) -> bool;
+}
+
+/// What a calculation gives back. Nothing of it is in the game yet.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Outcome {
+    /// In the order of the script.
+    pub changes: Vec<Change>,
+    /// How the script marked this execution, such as `Hit.Critical`.
+    pub tags: Vec<String>,
+}
+
+/// Why a waiting task runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cause {
+    /// The one with this index in [`Task::wakes`] happened.
+    Wake(usize),
+    /// The time of [`Step::timer`] is over.
+    Timer,
+    /// The ability is cancelled. The task cleans up and ends.
+    Cancel,
+}
+
+/// What a call of a task gives back.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Step {
+    /// What the world keeps until the next call. `None` if the task has ended.
+    pub state: Option<Vec<u8>>,
+    /// Run it again after this many seconds, with [`Cause::Timer`]. This replaces an earlier timer,
+    /// and `None` changes nothing.
+    pub timer: Option<f64>,
+    /// What to do now, in this order.
+    pub effects: Vec<Effect>,
+}
+
+enum Kind {
+    Calculation(Calculation),
+    Task(Task),
+}
+
+struct Entry {
+    index: u32,
+    kind: Kind,
+}
+
+enum Code {
+    Native(kepler_sdk::Script),
+    #[cfg(feature = "wasm")]
+    Wasm(Box<WasmScript>),
+}
+
+impl Code {
+    fn run(&mut self, entry: u32, cause: u32, call: Call) -> Result<Call, Error> {
+        match self {
+            Self::Native(script) => {
+                let run = script.entries[entry as usize].run;
+                native::run(call, |host| run(cause, host))
+            }
+            #[cfg(feature = "wasm")]
+            Self::Wasm(script) => script.run(entry, cause, call),
+        }
+    }
+}
+
+/// A script crate, as native code or as wasm.
+///
+/// It holds no state of the game. A call that fails changes nothing, and the next one works.
+pub struct Script {
+    code: Code,
+    entries: BTreeMap<String, Entry>,
+}
+
+impl Script {
+    /// Takes the `SCRIPT` of a crate that is compiled into this program. The compiler makes sure
+    /// that it has the right version.
+    ///
+    /// # Errors
+    /// If it offers two things with the same name.
+    pub fn native(script: kepler_sdk::Script) -> Result<Self, Error> {
+        let described = native::run(Call::default(), |host| {
+            for entry in script.entries {
+                (entry.describe)(entry.name, host);
+            }
+        })?;
+        let entries = read(described.declared)?;
+        let code = Code::Native(script);
+        Ok(Self { code, entries })
+    }
+
+    /// Loads a crate that was built for `wasm32-unknown-unknown`.
+    ///
+    /// # Errors
+    /// If it was built for another version of the interface, isn't a valid script, or offers two
+    /// things with the same name.
+    #[cfg(feature = "wasm")]
+    pub fn wasm(engine: &Engine, bytes: &[u8]) -> Result<Self, Error> {
+        let (script, described) = WasmScript::new(engine, bytes)?;
+        let entries = read(described.declared)?;
+        let code = Code::Wasm(Box::new(script));
+        Ok(Self { code, entries })
+    }
+
+    /// Every name that the script offers, sorted.
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.entries.keys().map(String::as_str)
+    }
+
+    #[must_use]
+    pub fn calculation(&self, name: &str) -> Option<&Calculation> {
+        match &self.entries.get(name)?.kind {
+            Kind::Calculation(calculation) => Some(calculation),
+            Kind::Task(_) => None,
+        }
+    }
+
+    #[must_use]
+    pub fn task(&self, name: &str) -> Option<&Task> {
+        match &self.entries.get(name)?.kind {
+            Kind::Task(task) => Some(task),
+            Kind::Calculation(_) => None,
+        }
+    }
+
+    /// Runs a calculation once.
+    ///
+    /// # Errors
+    /// If it isn't there or fails. Then the random stream is where it was.
+    pub fn calculate(
+        &mut self,
+        name: &str,
+        host: &mut impl ExecutionHost,
+    ) -> Result<Outcome, Failure> {
+        let result = self.try_calculate(name, host);
+        result.map_err(|error| failure(name, error))
+    }
+
+    fn try_calculate(
+        &mut self,
+        name: &str,
+        host: &mut impl ExecutionHost,
+    ) -> Result<Outcome, Error> {
+        let Some(Entry {
+            index,
+            kind: Kind::Calculation(calculation),
+        }) = self.entries.get(name)
+        else {
+            return Err(Error::NoFunction(name.into()));
+        };
+        let read = |capture: &Capture| {
+            let value = host.capture(capture);
+            value.ok_or_else(|| Error::UnknownAttribute(capture.attribute.clone()))
+        };
+        let values = calculation.captures.iter().map(read);
+        let call = Call {
+            values: values.collect::<Result<_, _>>()?,
+            random: Some(host.random().clone()),
+            ..Call::default()
+        };
+        let call = self.code.run(*index, abi::START, call.checked()?)?;
+        if let Some(random) = call.random {
+            *host.random() = random;
+        }
+        Ok(Outcome {
+            changes: call.changes,
+            tags: call.marks,
+        })
+    }
+
+    /// Starts a task with the parameters from the game's data.
+    ///
+    /// # Errors
+    /// If it isn't there or fails.
+    pub fn start_task(
+        &mut self,
+        name: &str,
+        parameters: &BTreeMap<String, Parameter>,
+        host: &impl TaskHost,
+    ) -> Result<Step, Failure> {
+        let call = Call {
+            parameters: parameters.clone(),
+            ..Call::default()
+        };
+        let result = self.run_task(name, abi::START, call, host);
+        result.map_err(|error| failure(name, error))
+    }
+
+    /// Runs a waiting task. `state` is what the last [`Step`] gave.
+    ///
+    /// # Errors
+    /// If it isn't there or fails. The caller still has the old state then.
+    pub fn resume_task(
+        &mut self,
+        name: &str,
+        state: &[u8],
+        cause: Cause,
+        host: &impl TaskHost,
+    ) -> Result<Step, Failure> {
+        let call = Call {
+            state: state.into(),
+            ..Call::default()
+        };
+        let cause = match cause {
+            Cause::Wake(index) => match self.task(name) {
+                Some(task) if index < task.wakes.len() => abi::WAKE + number(index),
+                _ => {
+                    let what = format!("{name}, wake {index}");
+                    return Err(failure(name, Error::NoFunction(what)));
+                }
+            },
+            Cause::Timer => abi::TIMER,
+            Cause::Cancel => abi::CANCEL,
+        };
+        let result = self.run_task(name, cause, call, host);
+        result.map_err(|error| failure(name, error))
+    }
+
+    fn run_task(
+        &mut self,
+        name: &str,
+        cause: u32,
+        mut call: Call,
+        host: &impl TaskHost,
+    ) -> Result<Step, Error> {
+        let Some(Entry {
+            index,
+            kind: Kind::Task(task),
+        }) = self.entries.get(name)
+        else {
+            return Err(Error::NoFunction(name.into()));
+        };
+        for wake in &task.wakes {
+            match wake {
+                Wake::Attribute(name) => {
+                    let value = host.attribute(name);
+                    let unknown = || Error::UnknownAttribute(name.clone());
+                    call.values.push(value.ok_or_else(unknown)?);
+                }
+                Wake::Tag(name) => call.tags.push(host.has_tag(name)),
+                Wake::Event(_) => {}
+            }
+        }
+        let call = self.code.run(*index, cause, call.checked()?)?;
+        Ok(Step {
+            // A task that ended has no timer either.
+            timer: call.timer.filter(|_| call.saved.is_some()),
+            state: call.saved,
+            effects: call.effects,
+        })
+    }
+}
+
+fn failure(name: &str, error: Error) -> Failure {
+    let name = name.into();
+    Failure { name, error }
+}
+
+fn number(index: usize) -> u32 {
+    u32::try_from(index).expect("a short list")
+}
+
+/// Reads the script's description of itself.
+fn read(declared: Vec<(Declare, String)>) -> Result<BTreeMap<String, Entry>, Error> {
+    use CaptureTime::{OnApplication, OnExecution};
+
+    let mut entries: Vec<(String, Kind)> = vec![];
+    for (what, name) in declared {
+        match what {
+            Declare::Calculation => {
+                let calculation = Calculation {
+                    captures: vec![],
+                    predictable: true,
+                };
+                entries.push((name, Kind::Calculation(calculation)));
+            }
+            Declare::Task => entries.push((name, Kind::Task(Task { wakes: vec![] }))),
+            Declare::SourceOnApplication => {
+                capture(&mut entries, Side::Source, name, OnApplication)?
+            }
+            Declare::SourceOnExecution => capture(&mut entries, Side::Source, name, OnExecution)?,
+            Declare::TargetOnApplication => {
+                capture(&mut entries, Side::Target, name, OnApplication)?
+            }
+            Declare::TargetOnExecution => capture(&mut entries, Side::Target, name, OnExecution)?,
+            Declare::NotPredictable => last_calculation(&mut entries)?.predictable = false,
+            Declare::WakeOnAttribute => wake(&mut entries, Wake::Attribute(name))?,
+            Declare::WakeOnTag => wake(&mut entries, Wake::Tag(name))?,
+            Declare::WakeOnEvent => wake(&mut entries, Wake::Event(name))?,
+        }
+    }
+    let mut named = BTreeMap::new();
+    for (index, (name, kind)) in entries.into_iter().enumerate() {
+        let index = number(index);
+        if named.insert(name.clone(), Entry { index, kind }).is_some() {
+            return Err(Error::Invalid(format!("it has two entries `{name}`")));
+        }
+    }
+    Ok(named)
+}
+
+/// The SDK never describes itself like this.
+fn unordered() -> Error {
+    Error::Invalid("its description has another order".into())
+}
+
+fn last_calculation(entries: &mut [(String, Kind)]) -> Result<&mut Calculation, Error> {
+    match entries.last_mut() {
+        Some((_, Kind::Calculation(calculation))) => Ok(calculation),
+        _ => Err(unordered()),
+    }
+}
+
+fn capture(
+    entries: &mut [(String, Kind)],
+    side: Side,
+    attribute: String,
+    time: CaptureTime,
+) -> Result<(), Error> {
+    let captures = &mut last_calculation(entries)?.captures;
+    // The script asks by name, so it could never read the second one.
+    let is_same = |c: &Capture| c.side == side && c.attribute == attribute;
+    if captures.iter().any(is_same) {
+        let why = format!("a calculation reads `{attribute}` twice from one side");
+        return Err(Error::Invalid(why));
+    }
+    captures.push(Capture {
+        side,
+        attribute,
+        time,
+    });
+    Ok(())
+}
+
+fn wake(entries: &mut [(String, Kind)], wake: Wake) -> Result<(), Error> {
+    match entries.last_mut() {
+        Some((_, Kind::Task(task))) => {
+            task.wakes.push(wake);
+            Ok(())
+        }
+        _ => Err(unordered()),
+    }
+}

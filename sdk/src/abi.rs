@@ -1,0 +1,132 @@
+//! The interface between a script and the engine. Script authors don't need it.
+//!
+//! A script only calls [`Host`]. As wasm, each function there is an import of the module `kepler`.
+//! As native code, it's a call. Any change here, or in the bytes of [`crate::State`], needs a new
+//! [`VERSION`].
+
+use crate::{ExecCalc, Task, calc, task};
+
+/// Raise it here and in the export name in [`crate::script!`].
+pub const VERSION: u32 = 1;
+
+/// Why an entry runs. For a task, `WAKE + n` means that number `n` of its `WAKES` happened. A
+/// calculation has only `START`.
+pub const START: u32 = 0;
+pub const CANCEL: u32 = 1;
+pub const TIMER: u32 = 2;
+pub const WAKE: u32 = 3;
+
+/// What a script crate offers. [`crate::script!`] makes it.
+#[derive(Clone, Copy)]
+pub struct Script {
+    pub entries: &'static [Entry],
+}
+
+#[derive(Clone, Copy)]
+pub struct Entry {
+    pub name: &'static str,
+    pub describe: fn(&'static str, &dyn Host),
+    pub run: fn(u32, &dyn Host),
+}
+
+impl Entry {
+    #[must_use]
+    pub const fn calculation<T: ExecCalc>(name: &'static str) -> Self {
+        Self {
+            name,
+            describe: calc::describe::<T>,
+            run: calc::run::<T>,
+        }
+    }
+
+    #[must_use]
+    pub const fn task<T: Task>(name: &'static str) -> Self {
+        Self {
+            name,
+            describe: task::describe::<T>,
+            run: task::run::<T>,
+        }
+    }
+}
+
+/// An enum that crosses the interface as a number.
+macro_rules! numbered {
+    ($(#[$meta:meta])* $name:ident { $($(#[$about:meta])* $case:ident),+ $(,)? }) => {
+        $(#[$meta])*
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub enum $name { $($(#[$about])* $case),+ }
+
+        impl $name {
+            #[must_use]
+            pub fn from_number(number: u32) -> Option<Self> {
+                let index = usize::try_from(number).ok()?;
+                [$(Self::$case),+].get(index).copied()
+            }
+
+            #[must_use]
+            pub const fn number(self) -> u32 {
+                self as u32
+            }
+        }
+    };
+}
+
+numbered! {
+    /// A part of what a script offers. The first two start an entry, the others add to it.
+    Declare {
+        Calculation,
+        Task,
+        SourceOnApplication,
+        SourceOnExecution,
+        TargetOnApplication,
+        TargetOnExecution,
+        /// Its name is empty.
+        NotPredictable,
+        WakeOnAttribute,
+        WakeOnTag,
+        WakeOnEvent,
+    }
+}
+
+numbered! {
+    /// How the result of a calculation changes the base value (UGAS 9.5).
+    Operation { Add, Multiply, AddPost, Override }
+}
+
+numbered! {
+    /// What a task asks for. These are the core tasks of UGAS 10.8 with the same names.
+    Action { ApplyEffectToOwner, RemoveEffectFromOwner, ApplyEffectToTarget }
+}
+
+numbered! {
+    /// Why a script gives up.
+    Reason { NotANumber, UnknownAttribute, UnknownTag, BadState, Panic }
+}
+
+/// What the engine does for a script. If one of these can't be done, it doesn't return: the script
+/// ends there, and the engine drops everything that the call did.
+pub trait Host {
+    fn declare(&self, what: Declare, name: &str);
+
+    /// The value of a declared attribute. For a calculation, those of the source come first.
+    fn value(&self, index: u32) -> f64;
+    /// Whether the owner has a declared tag.
+    fn has_tag(&self, index: u32) -> bool;
+    /// A parameter of a task, from the game's data.
+    fn number(&self, name: &str) -> f64;
+    fn text(&self, name: &str) -> String;
+    /// What the task saved last.
+    fn state(&self) -> Vec<u8>;
+
+    fn random(&self) -> f64;
+    fn random_int(&self, min: i64, max: i64) -> i32;
+
+    fn change(&self, operation: Operation, attribute: &str, magnitude: f64);
+    fn mark(&self, tag: &str);
+    fn act(&self, action: Action, effect: &str);
+    fn wake_after(&self, seconds: f64);
+    /// Keeps a task alive. One that doesn't save has ended.
+    fn save(&self, state: &[u8]);
+
+    fn fail(&self, reason: Reason, text: &str) -> !;
+}

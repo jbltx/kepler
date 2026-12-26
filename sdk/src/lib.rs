@@ -1,0 +1,113 @@
+//! Write gameplay scripts in Rust.
+//!
+//! UGAS data covers most of a game. A script fills the gaps that the specification names: a damage
+//! formula is an [`ExecCalc`], and a step of an ability that waits for something is a [`Task`].
+//!
+//! ```
+//! use kepler_sdk::{Capture, ExecCalc, Execution, on_execution};
+//!
+//! struct Smite;
+//!
+//! impl ExecCalc for Smite {
+//!     const SOURCE: &'static [Capture] = &[on_execution("Power")];
+//!     const TARGET: &'static [Capture] = &[on_execution("Armor")];
+//!
+//!     fn execute(calc: &mut Execution) {
+//!         let share = 100.0 / (100.0 + calc.target("Armor"));
+//!         calc.add("Health", -calc.source("Power") * share);
+//!     }
+//! }
+//!
+//! kepler_sdk::script! {
+//!     calculation "ExecCalc_Smite" = Smite;
+//! }
+//! ```
+//!
+//! A script crate is a plain library that depends on this one. `examples/combat` is a whole one.
+//!
+//! Build it as wasm like this. The engine resets a script's memory after each call, so a small stack
+//! makes calls faster: Rust's default is 1 MiB.
+//!
+//! ```sh
+//! cargo rustc --release --target wasm32-unknown-unknown --crate-type cdylib \
+//!     -- -C link-arg=-zstack-size=32768
+//! ```
+//!
+//! # One source, two builds
+//!
+//! The same crate runs as wasm while you edit it and as native code in a release. Both call the
+//! same functions here, so both read, draw and write in the same order. A call that fails changes
+//! nothing in the game.
+//!
+//! | | wasm | native |
+//! |---|---|---|
+//! | NaN in a result or in state, unknown attribute, panic | the same error at the same point | the same |
+//! | Endless loop | stops at the same instruction everywhere | **hangs**: nothing counts instructions |
+//! | Endless recursion, too much memory | an error | **ends the program**, or runs on |
+//! | A `static` that changes | an error, and the change is undone | **stays**: nothing notices |
+//! | Panic with `panic = "abort"` | an error | **ends the program** |
+//!
+//! So run a script as wasm before you ship it as native code.
+//!
+//! # Keep the bits equal
+//!
+//! - Use [`math`] and not `f64::sin`, `f64::max` and the like: platforms can disagree there.
+//! - Use `BTreeMap`. The order of a `HashMap` is random.
+//! - `usize` has 32 bits in wasm. Use `u32` or `u64` for numbers that matter.
+//! - An overflow of an integer panics or wraps, as the build says. Use `wrapping_add` and the like
+//!   if you mean it.
+
+pub mod abi;
+mod calc;
+mod state;
+mod task;
+#[cfg(target_arch = "wasm32")]
+#[doc(hidden)]
+pub mod wasm;
+
+pub use abi::Script;
+pub use calc::{Capture, CaptureTime, ExecCalc, Execution, on_application, on_execution};
+/// Functions on `f64` with the same bits on every platform.
+pub use kepler_math::f64 as math;
+pub use state::{Reader, State, Writer};
+pub use task::{Run, Task, Wake};
+
+/// Says what a crate offers, under the names that the game's data uses. A crate has one.
+///
+/// It makes a constant `SCRIPT`, which a game with native scripts gives to the engine.
+#[macro_export]
+macro_rules! script {
+    ($($kind:ident $name:literal = $type:ty;)*) => {
+        pub const SCRIPT: $crate::Script = $crate::Script {
+            entries: &[$($crate::abi::Entry::$kind::<$type>($name)),*],
+        };
+
+        #[cfg(target_arch = "wasm32")]
+        mod kepler_exports {
+            use $crate::wasm::{self, Bump};
+
+            #[global_allocator]
+            static MEMORY: Bump = Bump::new();
+
+            /// The number is `abi::VERSION`. The engine reads it from the name, so that it can
+            /// refuse a script before it runs any of it.
+            #[unsafe(export_name = "kepler_abi_1")]
+            extern "C" fn version() {}
+
+            #[unsafe(export_name = "kepler_describe")]
+            extern "C" fn describe() {
+                wasm::describe(super::SCRIPT, &MEMORY);
+            }
+
+            #[unsafe(export_name = "kepler_heap")]
+            extern "C" fn heap() -> u32 {
+                wasm::heap()
+            }
+
+            #[unsafe(export_name = "kepler_run")]
+            extern "C" fn run(entry: u32, cause: u32) {
+                wasm::run(super::SCRIPT, &MEMORY, entry, cause);
+            }
+        }
+    };
+}

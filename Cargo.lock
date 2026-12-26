@@ -478,6 +478,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "kepler-example-combat"
+version = "0.0.0"
+dependencies = [
+ "kepler-sdk",
+]
+
+[[package]]
 name = "kepler-grader"
 version = "0.0.0"
 dependencies = [
@@ -527,10 +534,29 @@ dependencies = [
 name = "kepler-script"
 version = "0.0.0"
 dependencies = [
+ "kepler-math",
+ "kepler-sdk",
  "wasm-encoder",
  "wasmparser",
  "wasmtime",
  "xxhash-rust",
+]
+
+[[package]]
+name = "kepler-sdk"
+version = "0.0.0"
+dependencies = [
+ "kepler-example-combat",
+ "kepler-math",
+ "kepler-script",
+ "kepler-test-mischief",
+]
+
+[[package]]
+name = "kepler-test-mischief"
+version = "0.0.0"
+dependencies = [
+ "kepler-sdk",
 ]
 
 [[package]]
