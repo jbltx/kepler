@@ -8,7 +8,11 @@ use std::{
     sync::atomic::{AtomicU32, Ordering::Relaxed},
 };
 
-use kepler_sdk::{Capture, ExecCalc, Execution, Run, State, Task, Wake, on_application, state};
+use kepler_sdk::{
+    Capture, ExecCalc, Execution, Run, Script, State, Task, Wake,
+    abi::{Action, Declare, Entry, Host, Operation, Reason},
+    on_application, state,
+};
 
 /// A calculation that reads `X` from its source.
 macro_rules! calculation {
@@ -264,27 +268,86 @@ pub fn resets_memory() -> [Vec<u8>; 2] {
     [first, vec![2]]
 }
 
-kepler_sdk::script! {
-    calculation "Nan" = Nan;
-    calculation "Undeclared" = Undeclared;
-    calculation "WrongSide" = WrongSide;
-    calculation "Panics" = Panics;
-    calculation "BadRange" = BadRange;
-    calculation "EveryOperation" = EveryOperation;
-    calculation "Counts" = Counts;
-    calculation "Hashes" = Hashes;
-    calculation "Endless" = Endless;
-    calculation "Recursion" = Recursion;
-    calculation "Marks" = Marks;
-    calculation "Changes" = Changes;
-    calculation "LongNan" = LongNan;
-    calculation "LongName" = LongName;
-    calculation "LongPanic" = LongPanic;
-    calculation "Rounds" = Rounds;
-    calculation "Memory" = Memory;
-    calculation "Leftovers" = Leftovers;
-    task "Busy" = Busy;
-    task "NanTask" = NanTask;
-    task "Heavy" = Heavy;
-    task "Edited" = Edited;
+/// Calls the interface itself, as the SDK never does: twice, or in another order. The first value is
+/// the plan. Each of its digits is a call, and the last digit comes first.
+fn raw(_cause: u32, host: &dyn Host) {
+    // A calculation gives back tags, and a task effects.
+    let log = |text: &str| {
+        host.mark(text);
+        host.act(Action::ApplyEffectToOwner, text);
+    };
+    let mut plan = host.value(0) as u32;
+    while plan > 0 {
+        match plan % 16 {
+            1 => log(&String::from_utf8(host.state()).unwrap()),
+            2 => log(&host.text("name")),
+            3 => log(&host.number("count").to_string()),
+            4 => host.save(b"new"),
+            5 => host.save(b""),
+            6 => log(&host.value(1).to_string()),
+            7 => log(&host.has_tag(0).to_string()),
+            8 => log(&host.random().to_string()),
+            9 => log(&host.random_int(0, 100).to_string()),
+            10 => host.change(Operation::Add, "Health", 1.0),
+            11 => host.wake_after(host.value(1)),
+            12 => host.declare(Declare::Task, "late"),
+            13 => host.save(&host.state()),
+            14 => (0..host.value(1) as u32).for_each(|_| _ = host.state()),
+            _ => host.fail(Reason::BadState, ""),
+        }
+        plan /= 16;
+    }
 }
+
+const RAW_CALCULATION: Entry = Entry {
+    name: "RawCalculation",
+    describe: |name, host| {
+        host.declare(Declare::Calculation, name);
+        host.declare(Declare::SourceOnExecution, "Plan");
+        host.declare(Declare::SourceOnExecution, "Count");
+    },
+    run: raw,
+};
+
+const RAW_TASK: Entry = Entry {
+    name: "RawTask",
+    describe: |name, host| {
+        host.declare(Declare::Task, name);
+        host.declare(Declare::WakeOnAttribute, "Plan");
+        host.declare(Declare::WakeOnAttribute, "Count");
+        host.declare(Declare::WakeOnTag, "State.Wet");
+    },
+    run: raw,
+};
+
+/// Written by hand, because `script!` has no way to list the raw entries.
+pub const SCRIPT: Script = Script {
+    entries: &[
+        Entry::calculation::<Nan>("Nan"),
+        Entry::calculation::<Undeclared>("Undeclared"),
+        Entry::calculation::<WrongSide>("WrongSide"),
+        Entry::calculation::<Panics>("Panics"),
+        Entry::calculation::<BadRange>("BadRange"),
+        Entry::calculation::<EveryOperation>("EveryOperation"),
+        Entry::calculation::<Counts>("Counts"),
+        Entry::calculation::<Hashes>("Hashes"),
+        Entry::calculation::<Endless>("Endless"),
+        Entry::calculation::<Recursion>("Recursion"),
+        Entry::calculation::<Marks>("Marks"),
+        Entry::calculation::<Changes>("Changes"),
+        Entry::calculation::<LongNan>("LongNan"),
+        Entry::calculation::<LongName>("LongName"),
+        Entry::calculation::<LongPanic>("LongPanic"),
+        Entry::calculation::<Rounds>("Rounds"),
+        Entry::calculation::<Memory>("Memory"),
+        Entry::calculation::<Leftovers>("Leftovers"),
+        Entry::task::<Busy>("Busy"),
+        Entry::task::<NanTask>("NanTask"),
+        Entry::task::<Heavy>("Heavy"),
+        Entry::task::<Edited>("Edited"),
+        RAW_CALCULATION,
+        RAW_TASK,
+    ],
+};
+
+kepler_sdk::script!(@exports);

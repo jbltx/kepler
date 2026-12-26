@@ -9,7 +9,8 @@ use kepler_sdk::abi::{Action, Declare, Operation, Reason};
 use crate::Error;
 
 /// How much a script can hand the engine in one call, in bytes. Each name, text and saved state
-/// costs its length and [`ITEM_COST`]. A text parameter that the script reads costs the same again.
+/// costs its length and [`ITEM_COST`]. A text parameter that the script reads costs the same again,
+/// and so does the state of a task from the second read on.
 ///
 /// Fuel doesn't count what the engine does with them. This decides what a script does, so it's the
 /// same on every platform, for wasm and for native code.
@@ -64,6 +65,7 @@ pub struct Call {
     pub tags: Vec<bool>,
     pub parameters: BTreeMap<String, Parameter>,
     pub state: Vec<u8>,
+    pub state_was_read: bool,
     /// A task has none.
     pub random: Option<Pcg32>,
 
@@ -127,6 +129,16 @@ impl Call {
             }
             _ => Err(Error::NoParameter(name.into())),
         }
+    }
+
+    /// Each read gives the same bytes, whatever the script saved since. The first one is free: a task
+    /// must be able to read and save any state that it could save before.
+    pub fn state(&mut self) -> Result<Vec<u8>, Error> {
+        if self.state_was_read {
+            self.budget.pay(self.state.len())?;
+        }
+        self.state_was_read = true;
+        Ok(self.state.clone())
     }
 
     fn stream(&mut self) -> Result<&mut Pcg32, Error> {

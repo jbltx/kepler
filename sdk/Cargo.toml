@@ -17,3 +17,4 @@ kepler-math = { workspace = true }
 kepler-example-combat = { path = "examples/combat" }
 kepler-script = { workspace = true, features = ["wasm"] }
 kepler-test-mischief = { path = "tests/mischief" }
+wat = "1.264.0"

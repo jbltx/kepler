@@ -550,6 +550,7 @@ dependencies = [
  "kepler-math",
  "kepler-script",
  "kepler-test-mischief",
+ "wat",
 ]
 
 [[package]]

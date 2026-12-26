@@ -610,6 +610,62 @@ fn a_description_has_a_limit() {
     assert_eq!(Script::native(script).err(), Some(Error::TooMuch));
 }
 
+/// The interface allows calls that the SDK never makes. Both builds must agree on them too.
+#[test]
+fn the_interface_is_the_same_in_any_order() {
+    let mut both = Both::mischief();
+    let parameters = [("name", text("Zoë")), ("count", number(2.0))];
+    let mut results = [0, 0];
+    // Every call of `raw`, except the one that reads the state many times.
+    let calls = || (1..16).filter(|&call| call != 14);
+    for first in calls() {
+        for second in calls() {
+            for third in calls() {
+                let plan = f64::from(first + 16 * second + 256 * third);
+                let values = [("Plan", plan), ("Count", 0.5)];
+                let mut game = Game::new(&values, &values);
+                game.tags = vec!["State.Wet".into()];
+                let start = both.start("RawTask", &parameters, &game);
+                let resume = both.resume("RawTask", b"old", Cause::Timer, &game);
+                let calculation = both.calculate("RawCalculation", &mut game);
+                for ok in [start.is_ok(), resume.is_ok(), calculation.is_ok()] {
+                    results[usize::from(ok)] += 1;
+                }
+            }
+        }
+    }
+    // Many plans end with an error, but not all.
+    assert!(results.iter().all(|&n| n > 1000), "{results:?}");
+}
+
+#[test]
+fn a_task_can_read_its_state_again() {
+    let mut both = Both::mischief();
+    let mut run = |plan: u32, count: usize, state: &[u8]| {
+        let count = f64::from(u32::try_from(count).unwrap());
+        let values = [("Plan", f64::from(plan)), ("Count", count)];
+        both.resume("RawTask", state, Cause::Timer, &Game::new(&[], &values))
+    };
+    // Reads, saves, reads.
+    let step = run(0x141, 0, b"old").unwrap();
+    let old = effect(Action::ApplyEffectToOwner, "old");
+    assert_eq!(step.effects, [old.clone(), old]);
+    assert_eq!(step.state, Some(b"new".into()));
+
+    // The first read is free, the others are not.
+    let state = [b'x'; 1000];
+    let most = 1 + MAX_BYTES / (state.len() + ITEM_COST);
+    assert!(run(14, most, &state).is_ok());
+    assert_eq!(run(14, most + 1, &state), Err(Error::TooMuch));
+    let most = 1 + MAX_BYTES / ITEM_COST;
+    assert!(run(14, most, b"").is_ok());
+    assert_eq!(run(14, most + 1, b""), Err(Error::TooMuch));
+
+    // So the largest state that a task can save doesn't lock it.
+    let state = vec![b'x'; MAX_BYTES - ITEM_COST];
+    assert!(run(13, 0, &state).unwrap().state == Some(state));
+}
+
 /// How many rounds fit in the fuel.
 fn most_rounds(both: &mut Both) -> u32 {
     let (mut fits, mut too_many) = (0, u32::try_from(FUEL).unwrap());
@@ -673,6 +729,55 @@ fn a_script_for_another_version_is_refused() {
         let result = Script::wasm(&Engine::new(), bytes);
         assert!(matches!(result, Err(Error::Invalid(_))));
     }
+}
+
+/// No module may make the engine panic, also not on a 32-bit machine.
+#[test]
+fn a_script_with_another_layout_is_refused() {
+    let load = |globals: &str, heap: &str| {
+        let module = format!(
+            r#"(module
+                (memory (export "memory") 1)
+                {globals}
+                (func (export "kepler_abi_1"))
+                (func (export "kepler_describe"))
+                (func (export "kepler_run") (param i32 i32))
+                (func (export "kepler_heap") {heap}))"#
+        );
+        Script::wasm(&Engine::new(), &wat::parse_str(module).unwrap()).err()
+    };
+    let stack = "(global (mut i32) (i32.const 1024))";
+    let heap = "(result i32) (i32.const 2048)";
+    assert_eq!(load(stack, heap), None);
+    let layout = Some(Error::Invalid("its memory has another layout".into()));
+    for globals in [
+        "",
+        "(global i32 (i32.const 1024))",
+        "(global (mut i32) (i32.const 1024)) (global (mut i32) (i32.const 0))",
+        "(global (mut i32) (i32.const 4096))",
+        "(global (mut i32) (i32.const -1))",
+        "(global (mut i64) (i64.const 1024))",
+        "(global (mut i64) (i64.const 0x100000400))",
+        "(global (mut i64) (i64.const -1))",
+        // The bits of 1024.
+        "(global (mut f32) (f32.const 0x1p-139))",
+        "(global (mut f64) (f64.const 0x1p-1064))",
+    ] {
+        assert_eq!(load(globals, heap), layout, "{globals}");
+    }
+    for heap in [
+        "",
+        "(result i64) (i64.const 2048)",
+        "(result i32) (i32.const 65537)",
+        "(result i32) (i32.const -1)",
+    ] {
+        assert_eq!(load(stack, heap), layout, "{heap}");
+    }
+
+    // A code section that says that it has 4 GiB.
+    let bytes = b"\0asm\x01\0\0\0\x0a\xff\xff\xff\xff\x0f\0";
+    let error = Script::wasm(&Engine::new(), bytes).err();
+    assert_eq!(error, Some(Error::Invalid("a section is cut off".into())));
 }
 
 #[test]

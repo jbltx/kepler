@@ -280,7 +280,7 @@ impl<H: 'static> Instance<H> {
             .call(&mut self.store, &args, &mut results)
             .map_err(|e| explain(&e))?;
         let result = results.first().and_then(Value::new);
-        let globals = values(&self.module, &self.instance, &mut self.store);
+        let globals = self.globals();
         if result.into_iter().chain(globals).any(Value::is_nan) {
             return Err(Error::NotANumber);
         }
@@ -296,12 +296,17 @@ impl<H: 'static> Instance<H> {
         }
         let memory = memory(&self.instance, &mut self.store);
         let memory = memory.map_or_else(Vec::new, |m| m.data(&self.store).to_vec());
-        let globals = values(&self.module, &self.instance, &mut self.store);
+        let globals = self.globals();
         Ok(Saved {
             module: self.module.id,
             memory,
             globals: globals.into_iter().map(Value::bits).collect(),
         })
+    }
+
+    /// The value of each global that can change.
+    pub(crate) fn globals(&mut self) -> Vec<Value> {
+        values(&self.module, &self.instance, &mut self.store)
     }
 
     /// Whether these bytes of the memory are as they were. `false` if the memory has no such bytes.

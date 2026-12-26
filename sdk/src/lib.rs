@@ -87,6 +87,10 @@ macro_rules! script {
             entries: &[$($crate::abi::Entry::$kind::<$type>($name)),*],
         };
 
+        $crate::script!(@exports);
+    };
+    // What the engine calls in a wasm build. It needs a `SCRIPT` next to it.
+    (@exports) => {
         #[cfg(target_arch = "wasm32")]
         mod kepler_exports {
             use $crate::wasm::{self, Bump};

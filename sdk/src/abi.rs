@@ -115,7 +115,8 @@ pub trait Host {
     /// A parameter of a task, from the game's data.
     fn number(&self, name: &str) -> f64;
     fn text(&self, name: &str) -> String;
-    /// What the task saved last.
+    /// What the task saved in an earlier call. Reading it again gives the same bytes, also after
+    /// [`Host::save`]. Only the first read in a call is free.
     fn state(&self) -> Vec<u8>;
 
     fn random(&self) -> f64;

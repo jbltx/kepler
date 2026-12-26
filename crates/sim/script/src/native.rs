@@ -79,7 +79,7 @@ impl Host for Native {
         self.take(name.len(), |call| call.text(name).map(Into::into))
     }
     fn state(&self) -> Vec<u8> {
-        self.with(|call| Ok(call.state.clone()))
+        self.with(Call::state)
     }
     fn random(&self) -> f64 {
         self.with(Call::random)

@@ -47,11 +47,13 @@ impl WasmScript {
         let described = std::mem::take(instance.host_mut());
         let start = instance.save()?;
         // The stack is in front of the statics, and its pointer is the only global.
-        let (Some(Value::I32(heap)), &[stack]) = (heap, &start.globals[..]) else {
+        let globals = instance.globals();
+        let (Some(Value::I32(heap)), &[Value::I32(stack)]) = (heap, &globals[..]) else {
             return Err(Error::Invalid("its memory has another layout".into()));
         };
-        let index = |at: u64| usize::try_from(at).expect("a 32-bit address");
-        let statics = index(stack)..index(heap.cast_unsigned().into());
+        let index = |at: i32| at.cast_unsigned() as usize;
+        let statics = index(stack)..index(heap);
+        // This also refuses addresses outside the memory, or in the wrong order.
         if !instance.is_same(&start, statics.clone()) {
             return Err(Error::Invalid("its memory has another layout".into()));
         }
@@ -147,7 +149,7 @@ fn link(linker: &mut Linker<Data<Call>>) -> wasmtime::Result<()> {
     })?;
     linker.func_wrap(M, "state", |mut c: Context| {
         let call = c.data_mut().host_mut();
-        call.buffer = std::mem::take(&mut call.state);
+        call.buffer = call.state().map_err(stop)?;
         length(&call.buffer)
     })?;
     linker.func_wrap(M, "take", |mut c: Context, to: u32| {
