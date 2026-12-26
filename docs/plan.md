@@ -230,8 +230,17 @@ A finding outside the PR's scope becomes a GitHub issue, linked from the PR.
 1. Take the green, reviewed PRs and order them by dependency.
 2. Combine them in a batch on top of `main` and run the full gates once.
 3. If green, fast-forward `main`. Never force-push. **Since then:** `main` has a ruleset that requires a PR, so the train merges the tested batch through one.
-4. If red, bisect, drop the culprit, start a fresh fixer on it with the log, and merge the rest.
+4. If red, bisect, drop the culprit, start a fresh fixer on it with the log, and merge the rest. **Since then:** the rest gets a train of its own on a new machine, because the bisection ran the culprit's code.
 5. For text conflicts, regenerate lockfiles and generated files. Send anything else to a fresh fixer.
+
+**What the train trusts.** A job without PR code picks the PRs and merges them into one commit. A read-only job runs the gates on it. A third job, which can write but runs no PR code, lands that commit and no other: it knows the hash from the first job.
+
+What is left for reviews, because no split of jobs can stop it:
+- Code in a PR can make its own tests pass.
+- It can blame another PR of its batch when the gates fail. That costs the other PR a retry.
+- It could take the test job's runner token and leave a bad build cache for later test jobs. The nightly build without a cache can show that.
+
+**A limit of the bisection.** It finds a PR that breaks the ones before it, and doesn't check whether a later PR repairs that. So it can refuse #2 in "#1 and #2 only work with #3". Nothing untested lands. #2 passes once #3 is on `main`: set `review` on it again. `Depends on` avoids this.
 
 Batching also saves CI minutes, which are metered on a private repo. One weakness: branch protection may not be available on your plan for a private repo. The train is then a convention, not a lock.
 

@@ -40,7 +40,7 @@ These crates hold game state. The same inputs must give the same bits on every p
 2. A reviewer posts findings and a fixer handles them, until a round finds nothing above P3.
 3. The coordinator sets the commit status `review` on the last commit. A new commit needs a new one:
    `gh api repos/jbltx/kepler/statuses/<sha> -f state=success -f context=review`
-4. The train tests all ready PRs together on top of `main` and merges what passes. If it refuses yours, the status `train` says why.
+4. The train tests all ready PRs together on top of `main` and merges what passes. If it refuses yours, the status `train` says why. A PR that broke the gates there stays out until it has a new commit, or until the coordinator sets `review` again to retry it.
 
 Put `Depends on #12` in the description if another PR must merge first. Changes to `.github/workflows/` are merged by the owner, because GitHub doesn't let a workflow push them.
 

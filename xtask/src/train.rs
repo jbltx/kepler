@@ -1,10 +1,17 @@
 //! The merge train. It merges PRs into `main` that are green and reviewed, tested together.
 //!
-//! It runs as two jobs. The first has a token that can only read, because it runs code from PRs:
-//! it builds the batch on top of `main`, runs the gates, and drops the PRs that break them. The
-//! second can write but runs no code from a PR: it checks the batch again and merges it.
+//! It runs as three jobs, because what ran code from PRs can't be trusted afterwards:
+//! 1. `pick` runs no code from a PR. It chooses the PRs and merges them on top of `main`.
+//! 2. `test` runs the gates on that commit, with a token that can only read. Only two things leave
+//!    it: whether it passed, and which PR it blames if not.
+//! 3. `land` can write but runs no code from a PR. It merges the commit that `pick` chose, or it
+//!    refuses the blamed PR and starts the next train.
 //!
-//! Both use `main`'s copy of this program, so a PR can't change the rules that judge it.
+//! `test` can't change what lands: the commit's hash goes from `pick` to `land` as a job output,
+//! and git checks the content against the hash. What stays possible is that a PR makes its own
+//! tests pass, or blames another PR. Reviews are there for the first, and the second costs a retry.
+//!
+//! All use `main`'s copy of this program, so a PR can't change the rules that judge it.
 //!
 //! A PR is ready when its last commit has
 //! - a successful check `gate`, from CI, and
@@ -12,23 +19,33 @@
 //!
 //! The train leaves a commit status `train` on the PRs that it refuses, with the reason.
 
-use std::path::{Path, PathBuf};
+use std::{
+    io::Write as _,
+    path::{Path, PathBuf},
+};
 
 use serde_json::{Value, json};
 
 use crate::{
     Result,
-    run::{command, output, read, show_command},
+    run::{command, output, show_command},
 };
 
 const LABEL: &str = "gate-change";
+/// The status of a PR that broke a batch. The train leaves it out from then on.
+const BREAKS: &str =
+    "the gates fail with it in the train. Push a fix, or set `review` again to retry";
 /// The app that runs GitHub Actions. Another app or person can't fake a check of it.
 const ACTIONS: u64 = 15368;
 
 /// Changes here can weaken the gates, so they need the owner's label.
 fn is_protected(path: &str) -> bool {
     let folders = ["gates/", ".github/", "xtask/", ".cargo/"];
-    let files = ["crates/sim/clippy.toml", "rust-toolchain.toml"];
+    let files = [
+        "crates/sim/clippy.toml",
+        "rust-toolchain",
+        "rust-toolchain.toml",
+    ];
     folders.iter().any(|f| path.starts_with(f))
         || files.contains(&path)
         || path.split('/').any(|part| part == "golden")
@@ -60,6 +77,8 @@ struct Facts {
     /// The conclusion of the check `gate` on the last commit, if it finished.
     gate: Option<String>,
     reviewed: bool,
+    /// It broke a batch, and nobody set `review` since.
+    broke: bool,
     /// When the owner added the label, if the PR has it.
     label_added: Option<String>,
     /// When the last commit was pushed to the branch, if the PR has the label.
@@ -98,6 +117,7 @@ fn judge(facts: &Facts) -> Verdict {
     }
     match facts.gate.as_deref() {
         None => Verdict::Wait("the check `gate` hasn't finished".into()),
+        Some("success") if facts.broke => Verdict::Wait("it broke a batch".into()),
         Some("success") if facts.reviewed => Verdict::Ready,
         Some("success") => Verdict::Wait("it has no clean review".into()),
         Some(_) => Verdict::Refuse("the check `gate` failed".into()),
@@ -166,43 +186,26 @@ fn merge_all(
     Ok((merged, conflicting))
 }
 
-/// Finds the largest batch that passes. `passes` tells whether `main` plus these PRs is green.
-/// Returns the batch and the PRs that broke it.
-fn settle(
-    mut prs: Vec<Pr>,
-    mut passes: impl FnMut(&[Pr]) -> Result<bool>,
-) -> Result<(Vec<Pr>, Vec<Pr>)> {
-    let mut bad = vec![];
-    let mut main_is_green = false;
-    while !prs.is_empty() && !passes(&prs)? {
-        if !main_is_green {
-            if !passes(&[])? {
-                return Err("`main` itself fails the gates".into());
-            }
-            main_is_green = true;
-        }
-        // The first `good` PRs pass, the first `red` fail.
-        let (mut good, mut red) = (0, prs.len());
-        while red - good > 1 {
-            let middle = usize::midpoint(good, red);
-            if passes(&prs[..middle])? {
-                good = middle;
-            } else {
-                red = middle;
-            }
-        }
-        let culprit = prs.remove(good);
-        let mut gone = vec![culprit.number];
-        bad.push(culprit);
-        // What needs it can't merge either. They get their turn when it's fixed.
-        while let Some(at) = prs
-            .iter()
-            .position(|p| p.needs.iter().any(|n| gone.contains(n)))
-        {
-            gone.push(prs.remove(at).number);
+/// Which PR breaks a batch of `count` that fails. `passes` tells whether `main` plus that many of
+/// its first PRs is green.
+///
+/// The gates pass with all PRs before this one and fail when it joins them. A later PR could have
+/// repaired that. Finding out takes a run per PR, so we don't: `main` gets the repair first, and
+/// the refused PR passes on its next try.
+fn culprit(count: usize, mut passes: impl FnMut(usize) -> Result<bool>) -> Result<usize> {
+    let (mut good, mut red) = (0, count);
+    while red - good > 1 {
+        let middle = usize::midpoint(good, red);
+        if passes(middle)? {
+            good = middle;
+        } else {
+            red = middle;
         }
     }
-    Ok((prs, bad))
+    if good == 0 && !passes(0)? {
+        return Err("`main` itself fails the gates".into());
+    }
+    Ok(good)
 }
 
 fn gh(args: &[&str]) -> Result<Value> {
@@ -232,6 +235,14 @@ fn latest_status<'a>(answer: &'a Value, context: &str) -> Option<&'a Value> {
     list(&answer["statuses"])
         .iter()
         .find(|status| status["context"] == context)
+}
+
+/// Whether the PR broke a batch after its last review. Setting `review` again gives it another try.
+fn broke(statuses: &Value) -> bool {
+    let id = |status: &Value| status["id"].as_u64();
+    latest_status(statuses, "train").is_some_and(|train| {
+        train["description"] == BREAKS && id(train) > latest_status(statuses, "review").and_then(id)
+    })
 }
 
 /// When the owner added the label that the PR has now. Agents that use the owner's account look
@@ -314,6 +325,7 @@ impl Repo {
             fork: value["isCrossRepository"] == true,
             gate: conclusion(&checks),
             reviewed: review.is_some_and(|s| s["state"] == "success"),
+            broke: broke(&statuses),
             label_added,
             pushed,
             files: changed_files(pr)?,
@@ -379,11 +391,15 @@ impl Repo {
         if latest_status(&self.statuses(head)?, context).is_some_and(same) {
             return Ok(());
         }
+        self.post_status(head, context, state, &short)
+    }
+
+    fn post_status(&self, head: &str, context: &str, state: &str, why: &str) -> Result {
         let path = format!("repos/{}/statuses/{head}", self.name);
         let fields = [
             format!("state={state}"),
             format!("context={context}"),
-            format!("description={short}"),
+            format!("description={why}"),
         ];
         output(
             "gh",
@@ -427,43 +443,52 @@ fn fetch_main() -> Result<String> {
     output("git", &["rev-parse", "origin/main"])
 }
 
+fn git(folder: &Path, args: &[&str]) -> Result<String> {
+    let folder = folder.display().to_string();
+    let mut all = vec!["-C", &folder];
+    // Merge commits need an author.
+    all.extend([
+        "-c",
+        "user.name=kepler-train",
+        "-c",
+        "user.email=train@localhost",
+    ]);
+    all.extend(args);
+    output("git", &all)
+}
+
+/// The checkout that this program works on, and its build folder.
+fn here() -> Result<(PathBuf, PathBuf)> {
+    let root = std::env::current_dir().map_err(|e| e.to_string())?;
+    let target = std::env::var_os("CARGO_TARGET_DIR").map_or(root.join("target"), Into::into);
+    Ok((root, target))
+}
+
 /// A checkout of its own, where the train puts a batch together.
 struct Workshop {
+    root: PathBuf,
     folder: PathBuf,
-    base: String,
     target: PathBuf,
 }
 
 impl Workshop {
-    fn new(base: &str) -> Result<Self> {
-        let root = std::env::current_dir().map_err(|e| e.to_string())?;
-        let target = std::env::var_os("CARGO_TARGET_DIR").map_or(root.join("target"), Into::into);
+    fn new((root, target): (PathBuf, PathBuf), commit: &str) -> Result<Self> {
         let folder = target.join("train");
         let path = folder.display().to_string();
-        let _ = output("git", &["worktree", "remove", "--force", &path]);
-        output(
-            "git",
-            &["worktree", "add", "--detach", "--quiet", &path, base],
+        let _ = git(&root, &["worktree", "remove", "--force", &path]);
+        git(
+            &root,
+            &["worktree", "add", "--detach", "--quiet", &path, commit],
         )?;
         Ok(Self {
+            root,
             folder,
-            base: base.into(),
             target,
         })
     }
 
     fn git(&self, args: &[&str]) -> Result<String> {
-        let folder = self.folder.display().to_string();
-        let mut all = vec!["-C", &folder];
-        // Merge commits need an author.
-        all.extend([
-            "-c",
-            "user.name=kepler-train",
-            "-c",
-            "user.email=train@localhost",
-        ]);
-        all.extend(args);
-        output("git", &all)
+        git(&self.folder, args)
     }
 
     /// Merges a PR. Returns `false` if it conflicts.
@@ -494,13 +519,12 @@ impl Workshop {
         command
             .current_dir(&self.folder)
             .env("CARGO_TARGET_DIR", &self.target)
-            // Code from a PR runs here.
             .env_remove("GH_TOKEN")
             .env_remove("GITHUB_TOKEN")
     }
 
-    fn reset(&self) -> Result {
-        self.git(&["reset", "--hard", "--quiet", &self.base])?;
+    fn go_to(&self, commit: &str) -> Result {
+        self.git(&["reset", "--hard", "--quiet", commit])?;
         self.git(&["clean", "-fdq"]).map(|_| ())
     }
 
@@ -521,18 +545,12 @@ impl Workshop {
 impl Drop for Workshop {
     fn drop(&mut self) {
         let path = self.folder.display().to_string();
-        let _ = output("git", &["worktree", "remove", "--force", &path]);
+        let _ = git(&self.root, &["worktree", "remove", "--force", &path]);
     }
 }
 
-struct Batch {
-    base: String,
-    commit: String,
-    prs: Vec<Pr>,
-    refused: Vec<(Pr, String)>,
-}
-
-fn assemble(repo: &Repo) -> Result<Batch> {
+/// Chooses the PRs and merges them, one merge commit each. Runs no code from them.
+fn assemble(repo: &Repo) -> Result<Value> {
     let base = fetch_main()?;
     let (mut ready, mut refused) = (vec![], vec![]);
     for (pr, facts) in repo.open_prs()? {
@@ -553,100 +571,154 @@ fn assemble(repo: &Repo) -> Result<Batch> {
     for pr in blocked {
         println!("#{}: waits, it needs another PR first", pr.number);
     }
-    let mut batch = Batch {
-        commit: base.clone(),
-        base,
-        prs: vec![],
-        refused,
-    };
-    if ready.is_empty() {
-        return Ok(batch);
-    }
-
-    let shop = Workshop::new(&batch.base)?;
-    // First drop what conflicts, so that the gates run on a batch that exists.
-    let (merged, conflicting) = merge_all(ready, &missing, |pr| shop.merge(pr))?;
-    for pr in conflicting {
-        println!("#{}: refused, it conflicts", pr.number);
-        batch
-            .refused
-            .push((pr, "it conflicts with `main` or the batch".into()));
-    }
-    let (prs, bad) = settle(merged, |prs| {
-        shop.reset()?;
-        for pr in prs {
-            if !shop.merge(pr)? {
-                // Without a PR that was dropped, another one can conflict.
-                return Ok(false);
-            }
+    let mut merged = vec![];
+    let mut commit = String::new();
+    if !ready.is_empty() {
+        let shop = Workshop::new(here()?, &base)?;
+        let (good, conflicting) = merge_all(ready, &missing, |pr| shop.merge(pr))?;
+        merged = good;
+        for pr in conflicting {
+            println!("#{}: refused, it conflicts", pr.number);
+            refused.push((pr, "it conflicts with `main` or the batch".into()));
         }
-        let numbers: Vec<String> = prs.iter().map(|pr| format!("#{}", pr.number)).collect();
-        println!("\n== testing main {}", numbers.join(" "));
-        shop.gate()
-    })?;
-    for pr in bad {
-        println!("#{}: refused, it breaks the batch", pr.number);
-        batch
-            .refused
-            .push((pr, "the gates fail with it on top of `main`".into()));
+        if !merged.is_empty() {
+            commit = shop.git(&["rev-parse", "HEAD"])?;
+            // Keeps the commit after the folder is gone.
+            git(&shop.root, &["update-ref", REF, &commit])?;
+        }
     }
-    if !prs.is_empty() {
-        batch.commit = shop.git(&["rev-parse", "HEAD"])?;
-        // Keeps the commit after the folder is gone.
-        output("git", &["update-ref", REF, &batch.commit])?;
-    }
-    batch.prs = prs;
-    Ok(batch)
+    let prs = merged
+        .iter()
+        .map(|pr| json!({ "number": pr.number, "head": pr.head }));
+    let refused = refused
+        .iter()
+        .map(|(pr, why)| json!({ "head": pr.head, "why": why }));
+    Ok(json!({
+        "base": base,
+        "commit": commit,
+        "prs": prs.collect::<Vec<_>>(),
+        "refused": refused.collect::<Vec<_>>(),
+    }))
 }
 
 const REF: &str = "refs/train/batch";
 
+/// Runs the gates on a batch. Returns the PR that breaks it, if one does.
+fn examine(
+    batch: &Value,
+    shop: &Workshop,
+    gate: impl Fn(&Workshop) -> Result<bool>,
+) -> Result<Option<u64>> {
+    let prs = list(&batch["prs"]);
+    let passes = |count: usize| {
+        // Each PR is one merge commit, so the batch without its last PR is the first parent.
+        let commit = format!("{}~{}", text(&batch["commit"]), prs.len() - count);
+        shop.go_to(&commit)?;
+        println!("\n== testing main {}", numbers(&prs[..count]));
+        gate(shop)
+    };
+    // This run decides what lands, so it comes first, before code from another batch ran here.
+    if passes(prs.len())? {
+        return Ok(None);
+    }
+    let at = culprit(prs.len(), passes)?;
+    Ok(prs[at]["number"].as_u64())
+}
+
+fn numbers(prs: &[Value]) -> String {
+    let all: Vec<String> = prs.iter().map(|pr| format!("#{}", pr["number"])).collect();
+    all.join(", ")
+}
+
 pub fn dry_run() -> Result {
     let batch = assemble(&Repo::new()?)?;
-    let numbers: Vec<String> = batch
-        .prs
-        .iter()
-        .map(|pr| format!("#{}", pr.number))
-        .collect();
-    if numbers.is_empty() {
+    let prs = list(&batch["prs"]);
+    if prs.is_empty() {
         println!("dry run: nothing to merge");
-    } else {
-        println!("dry run: would merge {}", numbers.join(", "));
+        return Ok(());
+    }
+    let shop = Workshop::new(here()?, &text(&batch["commit"]))?;
+    match examine(&batch, &shop, Workshop::gate)? {
+        None => println!("dry run: would merge {}", numbers(prs)),
+        Some(number) => println!("dry run: would refuse #{number} and try again without it"),
     }
     Ok(())
 }
 
-pub fn test(file: &str) -> Result {
+pub fn pick(bundle: &str) -> Result {
     let batch = assemble(&Repo::new()?)?;
-    let pr = |pr: &Pr| json!({ "number": pr.number, "head": pr.head });
-    let refused = batch.refused.iter().map(|(refused, why)| {
-        let mut value = pr(refused);
-        value["why"] = json!(why);
-        value
-    });
-    let value = json!({
-        "base": batch.base,
-        "commit": batch.commit,
-        "prs": batch.prs.iter().map(pr).collect::<Vec<_>>(),
-        "refused": refused.collect::<Vec<_>>(),
-    });
-    std::fs::write(file, value.to_string()).map_err(|e| format!("{file}: {e}"))?;
-    if !batch.prs.is_empty() {
-        let range = format!("{}..{REF}", batch.base);
-        output(
-            "git",
-            &["bundle", "create", "--quiet", &bundle(file), &range],
-        )?;
+    let (base, commit) = (text(&batch["base"]), text(&batch["commit"]));
+    if !commit.is_empty() {
+        pack(Path::new("."), bundle, &base)?;
     }
-    Ok(())
+    set_output("batch", &batch.to_string())?;
+    set_output("commit", &commit)
 }
 
-fn bundle(file: &str) -> String {
-    format!("{file}.bundle")
+pub fn test(bundle: &str) -> Result {
+    let batch = picked()?;
+    let (root, target) = here()?;
+    let commit = text(&batch["commit"]);
+    unpack(&root, bundle, &commit)?;
+    let shop = Workshop::new((root, target), &commit)?;
+    let Some(number) = examine(&batch, &shop, Workshop::gate)? else {
+        return Ok(());
+    };
+    set_output("culprit", &number.to_string())?;
+    Err(format!("the gates fail with #{number}"))
 }
 
-pub fn land(file: &str) -> Result {
-    let batch: Value = serde_json::from_str(&read(file)?).map_err(|e| e.to_string())?;
+fn pack(root: &Path, bundle: &str, base: &str) -> Result {
+    let range = format!("{base}..{REF}");
+    git(root, &["bundle", "create", "--quiet", bundle, &range]).map(|_| ())
+}
+
+/// Gets the picked commit from a bundle. Code from a PR could have replaced the bundle, so only
+/// the hash counts.
+fn unpack(root: &Path, bundle: &str, commit: &str) -> Result {
+    let spec = format!("+{REF}:{REF}");
+    git(root, &["fetch", "--quiet", bundle, &spec])?;
+    if git(root, &["rev-parse", REF])? == commit {
+        Ok(())
+    } else {
+        Err(format!(
+            "the bundle doesn't hold {commit}, which was picked"
+        ))
+    }
+}
+
+/// Passes a value to the next job.
+fn set_output(name: &str, value: &str) -> Result {
+    let line = format!("{name}={value}\n");
+    let Some(file) = std::env::var_os("GITHUB_OUTPUT") else {
+        print!("{line}");
+        return Ok(());
+    };
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(file)
+        .and_then(|mut file| file.write_all(line.as_bytes()))
+        .map_err(|e| format!("GITHUB_OUTPUT: {e}"))
+}
+
+fn from_job(name: &str) -> String {
+    std::env::var(name).unwrap_or_default()
+}
+
+/// The batch that the job `pick` chose. It comes as a job output, which no other job can change.
+/// An artifact can be replaced by the job `test`.
+fn picked() -> Result<Value> {
+    serde_json::from_str(&from_job("BATCH")).map_err(|e| format!("BATCH: {e}"))
+}
+
+/// The PR of this batch that the job `test` blames.
+fn blamed<'a>(batch: &'a Value, culprit: &str) -> Option<&'a Value> {
+    let number: u64 = culprit.parse().ok()?;
+    list(&batch["prs"]).iter().find(|pr| pr["number"] == number)
+}
+
+pub fn land(bundle: &str) -> Result {
+    let batch = picked()?;
     let repo = Repo::new()?;
     for refused in list(&batch["refused"]) {
         let (head, why) = (text(&refused["head"]), text(&refused["why"]));
@@ -657,13 +729,34 @@ pub fn land(file: &str) -> Result {
         println!("nothing to merge");
         return Ok(());
     }
+    if from_job("TEST_RESULT") != "success" {
+        let pr = blamed(&batch, &from_job("CULPRIT"))
+            .ok_or("the gates didn't pass, and no PR is to blame. See the job `test`")?;
+        println!("#{}: refused, it breaks the batch", pr["number"]);
+        // Always a new status: the next train compares its age with the review's.
+        repo.post_status(&text(&pr["head"]), "train", "failure", BREAKS)?;
+        // The rest gets a new machine. This ends, because each round leaves out one more PR.
+        return output(
+            "gh",
+            &[
+                "workflow",
+                "run",
+                "train.yml",
+                "--repo",
+                &repo.name,
+                "--ref",
+                "main",
+            ],
+        )
+        .map(|_| ());
+    }
     let (base, commit) = (text(&batch["base"]), text(&batch["commit"]));
     if fetch_main()? != base {
         println!("`main` moved. The next train tests these PRs again");
         return Ok(());
     }
 
-    // The first job ran code from the PRs, so check what it gives us.
+    // Time passed since they were picked.
     let open = repo.open_prs()?;
     let mut prs = vec![];
     for value in wanted {
@@ -686,10 +779,7 @@ pub fn land(file: &str) -> Result {
         println!("#{} needs a PR that isn't before it", prs[at].number);
         return Ok(());
     }
-    let spec = format!("+{REF}:{REF}");
-    let file = Path::new(file).display().to_string();
-    output("git", &["fetch", "--quiet", &bundle(&file), &spec])?;
-    check_history(&base, &commit, &prs)?;
+    unpack(Path::new("."), bundle, &commit)?;
 
     let branch = format!("train/{}", &commit[..10]);
     output(
@@ -703,7 +793,7 @@ pub fn land(file: &str) -> Result {
     )?;
     // PRs that a workflow opens don't start CI. The gates ran on this very commit.
     repo.set_status(&commit, "gate", "success", "passed in the merge train")?;
-    let numbers: Vec<String> = prs.iter().map(|pr| format!("#{}", pr.number)).collect();
+    let numbers = numbers(wanted);
     let body = prs
         .iter()
         .map(|pr| format!("- #{} {}\n", pr.number, pr.title));
@@ -711,7 +801,7 @@ pub fn land(file: &str) -> Result {
         "The gates passed with these together:\n\n{}",
         body.collect::<String>()
     );
-    let title = format!("Merge train: {}", numbers.join(", "));
+    let title = format!("Merge train: {numbers}");
     let url = output(
         "gh",
         &[
@@ -739,47 +829,8 @@ pub fn land(file: &str) -> Result {
     for pr in &prs {
         repo.set_status(&pr.head, "train", "success", "merged")?;
     }
-    println!("merged {} with {url}", numbers.join(", "));
+    println!("merged {numbers} with {url}");
     Ok(())
-}
-
-/// The batch is `main` plus one merge commit per PR, and each holds what git makes of that merge.
-/// Only the lockfile may differ, because the train generates it.
-fn check_history(base: &str, commit: &str, prs: &[Pr]) -> Result {
-    let mut at = commit.to_owned();
-    for pr in prs.iter().rev() {
-        let parents = output("git", &["show", "--no-patch", "--format=%P", &at])?;
-        let (first, second) = parents
-            .split_once(' ')
-            .ok_or("the batch isn't made of merges")?;
-        if second != pr.head {
-            return Err(format!(
-                "the batch doesn't hold #{} as it is now",
-                pr.number
-            ));
-        }
-        let merge = command(
-            "git",
-            &["merge-tree", "--write-tree", "--name-only", first, second],
-        )
-        .output()
-        .map_err(|e| e.to_string())?;
-        let printed = String::from_utf8_lossy(&merge.stdout).into_owned();
-        let tree = printed.lines().next().ok_or("git can't merge this again")?;
-        let differs = output("git", &["diff", "--name-only", "--no-renames", tree, &at])?;
-        if !(differs.is_empty() || differs == "Cargo.lock") {
-            return Err(format!(
-                "the batch changes more than #{}: {differs}",
-                pr.number
-            ));
-        }
-        at = first.to_owned();
-    }
-    if at == base {
-        Ok(())
-    } else {
-        Err("the batch doesn't start at `main`".into())
-    }
 }
 
 #[cfg(test)]
@@ -824,6 +875,10 @@ mod tests {
             ..ready.clone()
         });
         wait(Facts {
+            broke: true,
+            ..ready.clone()
+        });
+        wait(Facts {
             draft: true,
             ..ready.clone()
         });
@@ -851,6 +906,7 @@ mod tests {
             "crates/sim/ecs/clippy.toml",
             "crates/sim/ecs/.clippy.toml",
             ".cargo/config.toml",
+            "rust-toolchain",
             "crates/present/render/golden/a.png",
         ] {
             let facts = green(&["a.rs", file]);
@@ -961,52 +1017,168 @@ mod tests {
     }
 
     #[test]
-    fn finds_the_prs_that_break_a_batch() {
-        let batch = || {
-            vec![
-                pr(1, &[]),
-                pr(2, &[]),
-                pr(3, &[]),
-                pr(4, &[2]),
-                pr(5, &[]),
-                pr(6, &[]),
-            ]
-        };
-        for bad in [
-            vec![],
-            vec![1],
-            vec![2],
-            vec![6],
-            vec![1, 6],
-            vec![2, 5],
-            vec![1, 2, 3, 5, 6],
-        ] {
-            let mut runs = 0;
-            let (good, dropped) = settle(batch(), |prs| {
-                runs += 1;
-                Ok(!prs.iter().any(|pr| bad.contains(&pr.number)))
-            })
-            .unwrap();
-            assert_eq!(numbers(&dropped), bad);
-            let rest: Vec<u64> = (1..=6)
-                .filter(|n| !bad.contains(n) && !(*n == 4 && bad.contains(&2)))
-                .collect();
-            assert_eq!(numbers(&good), rest);
-            assert!(runs <= 1 + 5 * bad.len(), "{runs} runs for {bad:?}");
+    fn finds_the_pr_that_breaks_a_batch() {
+        for count in 1..=9 {
+            for bad in 0..count {
+                let mut runs = 0;
+                let found = culprit(count, |first| {
+                    runs += 1;
+                    Ok(first <= bad)
+                });
+                assert_eq!(found, Ok(bad));
+                assert!(runs <= 5, "{runs} runs for {bad} of {count}");
+            }
         }
     }
 
     #[test]
-    fn two_prs_that_only_break_together() {
-        let (good, dropped) = settle(vec![pr(1, &[]), pr(2, &[]), pr(3, &[])], |prs| {
-            Ok(!(prs.iter().any(|p| p.number == 1) && prs.iter().any(|p| p.number == 3)))
-        })
-        .unwrap();
-        assert_eq!((numbers(&good), numbers(&dropped)), (vec![1, 2], vec![3]));
+    fn a_red_main_blames_no_pr() {
+        assert!(culprit(1, |_| Ok(false)).is_err());
+        assert!(culprit(5, |_| Ok(false)).is_err());
+    }
+
+    /// Runs trains until one lands. Returns what landed and what was refused, in order.
+    fn trains(main: &[u64], mut ready: Vec<u64>, green: fn(&[u64]) -> bool) -> [Vec<u64>; 2] {
+        let mut refused = vec![];
+        let passes = |prs: &[u64]| green(&[main, prs].concat());
+        while !passes(&ready) {
+            let at = culprit(ready.len(), |count| Ok(passes(&ready[..count]))).unwrap();
+            refused.push(ready.remove(at));
+        }
+        [ready, refused]
     }
 
     #[test]
-    fn a_red_main_blames_no_pr() {
-        assert!(settle(vec![pr(1, &[])], |_| Ok(false)).is_err());
+    fn a_pr_refused_too_early_lands_on_its_next_try() {
+        // 1 and 2 only work together with 3. 4 never works.
+        let green = |prs: &[u64]| {
+            let has = |n| prs.contains(&n);
+            !has(4) && (!(has(1) && has(2)) || has(3))
+        };
+        let [landed, refused] = trains(&[], vec![1, 2, 3, 4], green);
+        assert_eq!((&landed[..], &refused[..]), (&[1, 3][..], &[2, 4][..]));
+        assert_eq!(trains(&landed, refused, green), [vec![2], vec![4]]);
+    }
+
+    #[test]
+    fn a_new_review_gives_another_try() {
+        let status = |id: u64, context: &str, why: &str| json!({ "id": id, "context": context, "description": why });
+        let broke = |statuses: [Value; 2]| broke(&json!({ "statuses": statuses }));
+        assert!(broke([status(2, "train", BREAKS), status(1, "review", "")]));
+        assert!(!broke([
+            status(3, "review", ""),
+            status(2, "train", BREAKS)
+        ]));
+        // The train checks the other reasons each time.
+        assert!(!broke([
+            status(2, "train", "it conflicts"),
+            status(1, "review", "")
+        ]));
+    }
+
+    #[test]
+    fn only_a_pr_of_the_batch_can_be_blamed() {
+        let batch = json!({ "prs": [{ "number": 12, "head": "a" }, { "number": 3, "head": "b" }] });
+        assert_eq!(blamed(&batch, "3").unwrap()["head"], "b");
+        for other in ["", "1", "null", "12 3"] {
+            assert!(blamed(&batch, other).is_none(), "{other}");
+        }
+    }
+
+    /// A repository with a batch of three PRs. Each adds a file with its number.
+    struct Fixture {
+        root: PathBuf,
+        batch: Value,
+    }
+
+    impl Fixture {
+        fn new(name: &str) -> Self {
+            let root = std::env::temp_dir().join(format!("kepler-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            std::fs::create_dir_all(&root).unwrap();
+            let run = |args: &[&str]| git(&root, args).unwrap();
+            run(&["init", "--quiet"]);
+            run(&["config", "commit.gpgsign", "false"]);
+            run(&["commit", "--quiet", "--allow-empty", "-m", "main"]);
+            let base = run(&["rev-parse", "HEAD"]);
+            let mut prs = vec![];
+            for number in 1..=3 {
+                run(&["checkout", "--quiet", "--detach", &base]);
+                std::fs::write(root.join(number.to_string()), "").unwrap();
+                run(&["add", "."]);
+                run(&["commit", "--quiet", "-m", "a PR"]);
+                prs.push(Pr {
+                    head: run(&["rev-parse", "HEAD"]),
+                    ..pr(number, &[])
+                });
+            }
+            run(&["checkout", "--quiet", "--detach", &base]);
+            let shop = Workshop::new((root.clone(), root.join("target")), &base).unwrap();
+            for pr in &prs {
+                assert!(shop.merge(pr).unwrap());
+            }
+            let commit = shop.git(&["rev-parse", "HEAD"]).unwrap();
+            run(&["update-ref", REF, &commit]);
+            let prs: Vec<Value> = prs
+                .iter()
+                .map(|pr| json!({ "number": pr.number }))
+                .collect();
+            let batch = json!({ "base": base, "commit": commit, "prs": prs });
+            Self { root, batch }
+        }
+
+        fn shop(&self) -> Workshop {
+            let place = (self.root.clone(), self.root.join("target"));
+            Workshop::new(place, &text(&self.batch["commit"])).unwrap()
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    #[test]
+    fn tests_the_commits_of_the_batch() {
+        let fixture = Fixture::new("examine");
+        let shop = fixture.shop();
+        let seen = std::cell::RefCell::new(vec![]);
+        let blame = |bad: &str| {
+            seen.borrow_mut().clear();
+            examine(&fixture.batch, &shop, |shop| {
+                let has = |n: &&str| shop.folder.join(n).exists();
+                seen.borrow_mut().push(
+                    ["1", "2", "3"]
+                        .iter()
+                        .copied()
+                        .filter(has)
+                        .collect::<String>(),
+                );
+                Ok(!has(&bad))
+            })
+            .unwrap()
+        };
+        assert_eq!(blame("none"), None);
+        assert_eq!(*seen.borrow(), ["123"]);
+        assert_eq!(blame("3"), Some(3));
+        assert_eq!(blame("2"), Some(2));
+        assert_eq!(blame("1"), Some(1));
+        assert_eq!(*seen.borrow(), ["123", "1", ""]);
+    }
+
+    #[test]
+    fn a_replaced_bundle_lands_nothing() {
+        let fixture = Fixture::new("bundle");
+        let root = &fixture.root;
+        let base = text(&fixture.batch["base"]);
+        let commit = text(&fixture.batch["commit"]);
+        let bundle = root.join("batch.bundle").display().to_string();
+        pack(root, &bundle, &base).unwrap();
+        assert_eq!(unpack(root, &bundle, &commit), Ok(()));
+        // The same PRs in a real history, but not what was picked and tested.
+        git(root, &["update-ref", REF, &format!("{commit}~1")]).unwrap();
+        pack(root, &bundle, &base).unwrap();
+        assert!(unpack(root, &bundle, &commit).is_err());
     }
 }
