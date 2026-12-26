@@ -52,6 +52,33 @@ fn refuses_f64_sin() {
 }
 
 #[test]
+fn refuses_f64_sin_in_release_only() {
+    let release = manifest("tests/scripts/release/Cargo.toml");
+    let error = cook("build-release", "store-release")
+        .cook(&release)
+        .unwrap_err();
+    let Error::Lints(text) = &error else {
+        panic!("{error}");
+    };
+    assert!(text.contains("f64::sin"), "{text}");
+    assert!(!folder("store-release").exists());
+}
+
+#[test]
+fn refuses_a_static_from_outside_the_folder() {
+    let escapes = manifest("tests/scripts/escapes/Cargo.toml");
+    let error = cook("build-escapes", "store-escapes")
+        .cook(&escapes)
+        .unwrap_err();
+    let Error::Static { file, line } = &error else {
+        panic!("{error}");
+    };
+    assert!(file.ends_with("escapes/outside.rs"), "{}", file.display());
+    assert_eq!(*line, 5);
+    assert!(!folder("store-escapes").exists());
+}
+
+#[test]
 fn refuses_a_static() {
     let keeps = manifest("tests/scripts/keeps/Cargo.toml");
     let error = cook("build-keeps", "store-keeps").cook(&keeps).unwrap_err();

@@ -17,11 +17,14 @@ pub struct Package {
     pub library: String,
     /// The folder of the library's source.
     pub source: PathBuf,
+    /// The source folders of the libraries it links: the SDK's and those the SDK depends on.
+    pub dependencies: Vec<PathBuf>,
 }
 
-/// Reads the package of `manifest` from `cargo metadata`. A script crate is a library, depends on
-/// `kepler-sdk` only and has no build script: its dependencies could break any rule unseen.
-pub fn package(metadata: &str, manifest: &Path) -> Result<Package, String> {
+/// Reads the package of `manifest` from `cargo metadata`, with its dependencies resolved. A script
+/// crate is a library, depends on the SDK of `sdk`, a canonical path, only, and has no build script:
+/// its dependencies could break any rule unseen. Another crate named `kepler-sdk` is not the SDK.
+pub fn package(metadata: &str, manifest: &Path, sdk: &Path) -> Result<Package, String> {
     let metadata: Value = serde_json::from_str(metadata).map_err(|e| e.to_string())?;
     let packages = metadata["packages"].as_array().ok_or("no packages")?;
     let package = packages
@@ -33,41 +36,105 @@ pub fn package(metadata: &str, manifest: &Path) -> Result<Package, String> {
         })
         .ok_or_else(|| format!("{} has no package", manifest.display()))?;
     let name = package["name"].as_str().unwrap_or_default();
-    for dependency in package["dependencies"].as_array().into_iter().flatten() {
-        let other = dependency["name"].as_str().unwrap_or_default();
-        if dependency["kind"].as_str() != Some("dev") && other != "kepler-sdk" {
+    let nodes = metadata["resolve"]["nodes"]
+        .as_array()
+        .ok_or("no resolve")?;
+    let by_id = |id: &str| packages.iter().find(|p| p["id"] == id);
+    let linked = |id: &str| {
+        nodes
+            .iter()
+            .filter(|n| n["id"] == id)
+            .flat_map(|n| n["deps"].as_array().into_iter().flatten())
+            .filter(|d| {
+                d["dep_kinds"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|k| k["kind"].as_str() != Some("dev"))
+            })
+            .filter_map(|d| d["pkg"].as_str())
+            .collect::<Vec<_>>()
+    };
+    let mut todo = linked(package["id"].as_str().unwrap_or_default());
+    for id in &todo {
+        let other = by_id(id).ok_or_else(|| format!("{id} is not in the metadata"))?;
+        let other_name = other["name"].as_str().unwrap_or_default();
+        let path = Path::new(other["manifest_path"].as_str().unwrap_or_default());
+        if other_name != "kepler-sdk" {
             return Err(format!(
-                "{name} depends on {other}. A script crate depends on kepler-sdk only"
+                "{name} depends on {other_name}. A script crate depends on kepler-sdk only"
+            ));
+        }
+        if !same(path, sdk) {
+            return Err(format!(
+                "{name} depends on the kepler-sdk of {}, not the engine's of {}",
+                path.display(),
+                sdk.display()
             ));
         }
     }
-    let mut library = None;
+    let mut seen = vec![];
+    while let Some(id) = todo.pop() {
+        if !seen.contains(&id) {
+            seen.push(id);
+            todo.extend(linked(id));
+        }
+    }
+    let mut dependencies = vec![];
+    for id in seen {
+        let other = by_id(id).ok_or_else(|| format!("{id} is not in the metadata"))?;
+        let (_, source) = library(other)?;
+        dependencies.push(source);
+    }
+    dependencies.sort();
     for target in package["targets"].as_array().into_iter().flatten() {
-        let kinds: Vec<&str> = target["kind"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .collect();
+        let kinds = kinds(target);
         if kinds.contains(&"custom-build") {
             return Err(format!("{name} has a build script"));
         }
         if kinds.contains(&"proc-macro") {
             return Err(format!("{name} is a procedural macro"));
         }
-        if kinds.iter().any(|k| ["lib", "rlib", "cdylib"].contains(k)) {
-            library = Some(target);
-        }
     }
-    let library = library.ok_or_else(|| format!("{name} has no library"))?;
-    let source = Path::new(library["src_path"].as_str().unwrap_or_default());
+    let (library, source) = library(package)?;
     Ok(Package {
-        library: library["name"]
-            .as_str()
-            .unwrap_or_default()
-            .replace('-', "_"),
-        source: source.parent().unwrap_or(source).to_owned(),
+        library,
+        source,
+        dependencies,
     })
+}
+
+fn kinds(target: &Value) -> Vec<&str> {
+    target["kind"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect()
+}
+
+/// The kinds of a library target. A script crate is refused earlier if it is a `proc-macro`.
+const LIBRARIES: [&str; 6] = ["lib", "rlib", "cdylib", "dylib", "staticlib", "proc-macro"];
+
+/// The name of the library of `package` and the folder of its source.
+fn library(package: &Value) -> Result<(String, PathBuf), String> {
+    let name = package["name"].as_str().unwrap_or_default();
+    let target = package["targets"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|t| kinds(t).iter().any(|k| LIBRARIES.contains(k)))
+        .ok_or_else(|| format!("{name} has no library"))?;
+    let source = Path::new(target["src_path"].as_str().unwrap_or_default());
+    let library = target["name"]
+        .as_str()
+        .unwrap_or_default()
+        .replace('-', "_");
+    Ok((library, canonical(source.parent().unwrap_or(source))))
+}
+
+fn canonical(path: &Path) -> PathBuf {
+    fs::canonicalize(path).unwrap_or_else(|_| path.to_owned())
 }
 
 /// `b` is canonical. Cargo may give a path through a link.
@@ -91,6 +158,55 @@ pub fn statics(folder: &Path) -> Result<(), Error> {
         }
     }
     Ok(())
+}
+
+/// Refuses a `static` in any file that rustc read to build the library, from `dep_info`, cargo's
+/// `.d` file. `#[path]` and `include!` can read a file outside the library's folder. A dependency's
+/// own files are left out. A file that isn't Rust tokens is data for `include_str!` or
+/// `include_bytes!`: rustc refuses to compile it as code.
+pub fn compiled(dep_info: &Path, package: &Package) -> Result<(), Error> {
+    let text = fs::read_to_string(dep_info)?;
+    for file in sources(&text) {
+        let file = canonical(&file);
+        let theirs = package.dependencies.iter().any(|d| file.starts_with(d));
+        if theirs && !file.starts_with(&package.source) {
+            continue;
+        }
+        let Ok(text) = String::from_utf8(fs::read(&file)?) else {
+            continue;
+        };
+        let Ok(tokens) = text.parse::<TokenStream>() else {
+            continue;
+        };
+        if let Some(line) = first_static(tokens) {
+            return Err(Error::Static { file, line });
+        }
+    }
+    Ok(())
+}
+
+/// The files of a `.d` file: `target: file file`, with a space in a name written `\ `.
+fn sources(dep_info: &str) -> Vec<PathBuf> {
+    let mut files = vec![];
+    for line in dep_info.lines().filter(|l| !l.starts_with('#')) {
+        let Some((_, list)) = line.split_once(": ") else {
+            continue;
+        };
+        let mut file = String::new();
+        let mut chars = list.chars().peekable();
+        while let Some(c) = chars.next() {
+            match c {
+                '\\' if chars.peek() == Some(&' ') => file.push(chars.next().unwrap_or(' ')),
+                ' ' if !file.is_empty() => files.push(PathBuf::from(std::mem::take(&mut file))),
+                ' ' => {}
+                c => file.push(c),
+            }
+        }
+        if !file.is_empty() {
+            files.push(PathBuf::from(file));
+        }
+    }
+    files
 }
 
 fn rust_files(folder: &Path, files: &mut Vec<PathBuf>) -> Result<(), Error> {
@@ -154,50 +270,103 @@ mod tests {
         assert_eq!(line("fn f<T: 'static>() {}"), None);
     }
 
-    fn metadata(dependencies: &str, targets: &str) -> String {
-        format!(
-            r#"{{"packages": [{{
-                "name": "kepler-example",
-                "manifest_path": "/game/Cargo.toml",
-                "dependencies": [{dependencies}],
-                "targets": [{targets}]
-            }}]}}"#
-        )
+    const SDK: &str = "/engine/sdk/Cargo.toml";
+
+    /// A crate at `/game` with `links` and `targets`. `links` are `(name, manifest, kind)`. The
+    /// engine's SDK links `kepler-math`.
+    fn metadata(links: &[(&str, &str, &str)], targets: &[serde_json::Value]) -> String {
+        use serde_json::json;
+        let lib = |path: &str| json!([{"name": "x", "kind": ["lib"], "src_path": path}]);
+        let mut packages = vec![
+            json!({"id": "game", "name": "kepler-example", "manifest_path": "/game/Cargo.toml",
+                   "targets": targets}),
+            json!({"id": "math", "name": "kepler-math", "manifest_path": "/engine/math/Cargo.toml",
+                   "targets": lib("/engine/math/src/lib.rs")}),
+        ];
+        let mut deps = vec![];
+        for (i, (name, manifest, kind)) in links.iter().enumerate() {
+            let id = format!("link{i}");
+            let source = manifest.replace("Cargo.toml", "src/lib.rs");
+            packages.push(json!({"id": id, "name": name, "manifest_path": manifest,
+                                 "targets": lib(&source)}));
+            let kind = (!kind.is_empty()).then_some(*kind);
+            deps.push(json!({"pkg": id, "dep_kinds": [{"kind": kind}]}));
+        }
+        let nodes = json!([
+            {"id": "game", "deps": deps},
+            {"id": "link0", "deps": [{"pkg": "math", "dep_kinds": [{"kind": null}]}]},
+        ]);
+        json!({"packages": packages, "resolve": {"nodes": nodes}}).to_string()
     }
 
-    const LIBRARY: &str =
-        r#"{"name": "kepler_example", "kind": ["lib"], "src_path": "/game/src/lib.rs"}"#;
-    const SDK: &str = r#"{"name": "kepler-sdk", "kind": null}"#;
+    fn library() -> serde_json::Value {
+        serde_json::json!({"name": "kepler_example", "kind": ["lib"], "src_path": "/game/src/lib.rs"})
+    }
+
+    const ENGINE: (&str, &str, &str) = ("kepler-sdk", SDK, "");
 
     #[test]
     fn reads_a_script_crate() {
-        let dev = r#"{"name": "wat", "kind": "dev"}"#;
+        // A dev dependency isn't in the library.
+        let dev = ("wat", "/elsewhere/wat/Cargo.toml", "dev");
         let found = package(
-            &metadata(&[SDK, dev].join(","), LIBRARY),
+            &metadata(&[ENGINE, dev], &[library()]),
             "/game/Cargo.toml".as_ref(),
+            SDK.as_ref(),
         );
         let want = Package {
             library: "kepler_example".into(),
             source: "/game/src".into(),
+            dependencies: vec!["/engine/math/src".into(), "/engine/sdk/src".into()],
         };
         assert_eq!(found, Ok(want));
     }
 
     #[test]
     fn refuses_what_is_not_a_script_crate() {
-        let refused = |dependencies: &[&str], targets: &[&str]| {
-            let text = metadata(&dependencies.join(","), &targets.join(","));
-            package(&text, "/game/Cargo.toml".as_ref()).unwrap_err()
+        let refused = |links: &[(&str, &str, &str)], targets: &[serde_json::Value]| {
+            let text = metadata(links, targets);
+            package(&text, "/game/Cargo.toml".as_ref(), SDK.as_ref()).unwrap_err()
         };
-        let serde = r#"{"name": "serde", "kind": null}"#;
-        let tool = r#"{"name": "cc", "kind": "build"}"#;
-        let build = r#"{"name": "build-script-build", "kind": ["custom-build"], "src_path": "/game/build.rs"}"#;
-        let binary = r#"{"name": "game", "kind": ["bin"], "src_path": "/game/src/main.rs"}"#;
-        assert!(refused(&[SDK, serde], &[LIBRARY]).contains("depends on serde"));
-        assert!(refused(&[SDK, tool], &[LIBRARY]).contains("depends on cc"));
-        assert!(refused(&[SDK], &[LIBRARY, build]).contains("build script"));
-        assert!(refused(&[SDK], &[binary]).contains("no library"));
-        let elsewhere = package(&metadata(SDK, LIBRARY), "/other/Cargo.toml".as_ref());
+        let lib = library();
+        let serde = ("serde", "/registry/serde/Cargo.toml", "");
+        let tool = ("cc", "/registry/cc/Cargo.toml", "build");
+        let build = serde_json::json!(
+            {"name": "build-script-build", "kind": ["custom-build"], "src_path": "/game/build.rs"});
+        let binary =
+            serde_json::json!({"name": "game", "kind": ["bin"], "src_path": "/game/src/main.rs"});
+        assert!(refused(&[ENGINE, serde], std::slice::from_ref(&lib)).contains("depends on serde"));
+        assert!(refused(&[ENGINE, tool], std::slice::from_ref(&lib)).contains("depends on cc"));
+        assert!(refused(&[ENGINE], &[lib.clone(), build]).contains("build script"));
+        assert!(refused(&[ENGINE], &[binary]).contains("no library"));
+        let elsewhere = package(
+            &metadata(&[ENGINE], &[lib]),
+            "/other/Cargo.toml".as_ref(),
+            SDK.as_ref(),
+        );
         assert!(elsewhere.unwrap_err().contains("no package"));
+    }
+
+    #[test]
+    fn refuses_another_kepler_sdk() {
+        let refused = |manifest: &str| {
+            let text = metadata(&[("kepler-sdk", manifest, "")], &[library()]);
+            package(&text, "/game/Cargo.toml".as_ref(), SDK.as_ref()).unwrap_err()
+        };
+        // A copy at a path, or from git, that could hold anything.
+        assert!(refused("/game/fake-sdk/Cargo.toml").contains("not the engine's"));
+        assert!(refused("/git/checkouts/kepler-sdk/Cargo.toml").contains("not the engine's"));
+    }
+
+    #[test]
+    fn reads_a_dep_info_file() {
+        let text = "/t/a.wasm: /g/src/lib.rs /g/my\\ dir/x.rs\n\n# env-dep:X\n";
+        assert_eq!(
+            sources(text),
+            [
+                PathBuf::from("/g/src/lib.rs"),
+                PathBuf::from("/g/my dir/x.rs")
+            ]
+        );
     }
 }

@@ -3,13 +3,14 @@
 //! A script crate is a library that depends on `kepler-sdk` only. [`Cook::cook`] refuses it before
 //! it builds anything if:
 //!
-//! - it depends on another crate, or has a build script;
+//! - it depends on another crate than this workspace's `kepler-sdk`, or has a build script;
 //! - its source has a `static`, which a snapshot misses;
 //! - Clippy finds a function, type or macro that `crates/sim/clippy.toml` bans, such as `f64::sin`.
-//!   Clippy looks at the wasm build and at the build for this machine.
+//!   Clippy looks at the release builds for wasm and for this machine, as release is what runs.
 //!
-//! Then it builds the crate for `wasm32-unknown-unknown` with a small stack, loads the result as the
-//! engine does, and puts it in a [`Store`] under the SHA-256 of its bytes. The same source and
+//! Then it builds the crate for `wasm32-unknown-unknown` with a small stack, scans every file that
+//! rustc read for a `static`, also one that `#[path]` or `include!` brought in, loads the result as
+//! the engine does, and puts it in a [`Store`] under the SHA-256 of its bytes. The same source and
 //! toolchain give the same bytes, also in another checkout: cargo passes paths relative to the
 //! workspace.
 
@@ -30,6 +31,9 @@ pub use store::{Hash, Store};
 pub const STACK: u32 = 32 * 1024;
 
 const WASM: &str = "wasm32-unknown-unknown";
+
+/// The SDK that a script crate must use: this workspace's.
+const SDK: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../sdk/Cargo.toml");
 
 /// The rules of `crates/sim`. They are the rules for scripts too.
 const RULES: &str = include_str!("../../../sim/clippy.toml");
@@ -126,6 +130,8 @@ impl Cook {
         self.lints(manifest, Some(WASM))?;
         self.lints(manifest, None)?;
         let bytes = self.build(manifest, &package.library)?;
+        let dep_info = self.release().join(format!("{}.d", package.library));
+        check::compiled(&dep_info, &package)?;
         let script = kepler_script::Script::wasm(&kepler_script::Engine::new(), &bytes)
             .map_err(Error::Load)?;
         let (hash, path) = self.store.put(&bytes)?;
@@ -138,11 +144,13 @@ impl Cook {
 
     fn package(&self, manifest: &Path) -> Result<check::Package, Error> {
         let mut cargo = self.cargo();
-        cargo.args(["metadata", "--format-version", "1", "--no-deps", "--locked"]);
+        cargo.args(["metadata", "--format-version", "1", "--locked"]);
+        cargo.args(["--filter-platform", WASM]);
         cargo.arg("--manifest-path").arg(manifest);
         let metadata = run(cargo).map_err(Error::NotAScript)?;
         let manifest = fs::canonicalize(manifest)?;
-        check::package(&metadata, &manifest).map_err(Error::NotAScript)
+        let sdk = fs::canonicalize(SDK)?;
+        check::package(&metadata, &manifest, &sdk).map_err(Error::NotAScript)
     }
 
     /// `target` is `None` for this machine.
@@ -152,7 +160,8 @@ impl Cook {
         fs::write(folder.join("clippy.toml"), RULES)?;
         let mut cargo = self.cargo();
         cargo
-            .args(["clippy", "--locked", "--quiet", "--lib"])
+            // Release, as the build: `cfg(debug_assertions)` must not hide code from the lints.
+            .args(["clippy", "--locked", "--quiet", "--release", "--lib"])
             .arg("--manifest-path")
             .arg(manifest)
             .arg("--target-dir")
@@ -180,8 +189,11 @@ impl Cook {
             .arg("--")
             .arg(format!("-Clink-arg=-zstack-size={STACK}"));
         run(cargo).map_err(Error::Build)?;
-        let file = self.target_dir.join(WASM).join("release");
-        Ok(fs::read(file.join(format!("{library}.wasm")))?)
+        Ok(fs::read(self.release().join(format!("{library}.wasm")))?)
+    }
+
+    fn release(&self) -> PathBuf {
+        self.target_dir.join(WASM).join("release")
     }
 
     fn cargo(&self) -> Command {

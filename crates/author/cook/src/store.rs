@@ -3,7 +3,7 @@
 use std::{
     fmt, fs, io,
     path::{Path, PathBuf},
-    process,
+    process, thread,
 };
 
 use sha2::{Digest, Sha256};
@@ -49,8 +49,13 @@ impl Store {
         let path = self.path(hash);
         if self.get(hash)?.is_none() {
             fs::create_dir_all(&self.root)?;
-            // Another session can write the same file at the same time.
-            let part = self.root.join(format!("{hash}.{}.part", process::id()));
+            // Another process or thread can write the same file at the same time, so each writes
+            // its own part. A thread runs one `put` at a time.
+            let part = self.root.join(format!(
+                "{hash}.{}.{:?}.part",
+                process::id(),
+                thread::current().id()
+            ));
             fs::write(&part, bytes)?;
             fs::rename(&part, &path)?;
         }
@@ -100,6 +105,32 @@ mod tests {
         assert_eq!(store.put(b"script").unwrap(), (hash, path));
         assert_eq!(store.get(hash).unwrap().as_deref(), Some(&b"script"[..]));
         assert_eq!(store.get(Hash::of(b"other")).unwrap(), None);
+        let _ = fs::remove_dir_all(store.root());
+    }
+
+    #[test]
+    fn threads_put_the_same_bytes() {
+        let store = store("threads");
+        // Large, so that one thread still writes when another renames.
+        let bytes = vec![7; 1 << 20];
+        for _ in 0..20 {
+            let _ = fs::remove_dir_all(store.root());
+            let start = std::sync::Barrier::new(8);
+            thread::scope(|scope| {
+                let puts: Vec<_> = (0..8)
+                    .map(|_| {
+                        scope.spawn(|| {
+                            start.wait();
+                            store.put(&bytes)
+                        })
+                    })
+                    .collect();
+                for put in puts {
+                    put.join().unwrap().unwrap();
+                }
+            });
+            assert_eq!(store.get(Hash::of(&bytes)).unwrap(), Some(bytes.clone()));
+        }
         let _ = fs::remove_dir_all(store.root());
     }
 
