@@ -1,6 +1,7 @@
-use crate::content::{Bound, Config, Content, EffectDef, Modifier, Operation};
-use crate::{AttributeId, ControllerId, EffectId, TagId, Time};
+use crate::content::{AbilityGrant, Bound, Change, Config, Content, EffectDef, Operation};
+use crate::{AbilityId, AttributeId, ControllerId, EffectId, InputId, TagId, Time};
 use kepler_ecs::Component;
+use kepler_math::Pcg32;
 use kepler_math::f64::clamp;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -10,6 +11,23 @@ use std::num::NonZeroU32;
 /// got another controller.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct Handle(pub(crate) u64);
+
+/// Names one grant of an ability on one entity. Later grants have higher ones, and an entity never
+/// gives the same one twice.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct GrantHandle(u64);
+
+/// An ability that an entity has.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Grant {
+    pub handle: GrantHandle,
+    pub ability: AbilityId,
+    pub level: NonZeroU32,
+    pub input: Option<InputId>,
+    /// The active effect that holds the grant and takes it back. `None` if the configuration or a
+    /// call granted it.
+    pub source: Option<Handle>,
+}
 
 /// An active effect.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -24,6 +42,8 @@ pub(crate) struct Running {
     pub end: Option<Time>,
     /// Without the one on application.
     pub executions: u64,
+    /// If the effect has calculations.
+    pub stream: Option<Pcg32>,
 }
 
 impl Running {
@@ -45,6 +65,8 @@ pub(crate) struct Waiting {
     pub level: NonZeroU32,
     /// Evaluated when it was applied. `None` for an infinite effect.
     pub duration: Option<Time>,
+    /// Drawn when it was applied, if the effect has calculations.
+    pub stream: Option<Pcg32>,
 }
 
 /// The attributes and effects of an entity. Tag counts and Current Values follow from these, so
@@ -59,6 +81,11 @@ pub(crate) struct Controller {
     /// In the order they were applied.
     pub waiting: Vec<Waiting>,
     pub last_handle: u64,
+    /// In the order they were made.
+    pub grants: Vec<Grant>,
+    pub last_grant: u64,
+    /// Gives each application that needs one its own stream, and nothing else (UGAS §9.5).
+    pub stream: Pcg32,
 }
 
 /// Current Values during one call. `None` if the controller lacks the attribute.
@@ -91,9 +118,9 @@ impl Component for Controller {
 }
 
 impl Controller {
-    /// `last_handle` is the one of the controller that this one replaces, or 0.
-    pub fn new(id: ControllerId, config: &Config, last_handle: u64) -> Self {
-        Self {
+    /// `replaced` is the controller that the entity has. Its handles aren't given again.
+    pub fn new(id: ControllerId, config: &Config, seed: u64, replaced: Option<&Self>) -> Self {
+        let mut controller = Self {
             config: id,
             base: config
                 .attributes
@@ -102,8 +129,28 @@ impl Controller {
                 .collect(),
             running: vec![],
             waiting: vec![],
-            last_handle,
+            last_handle: replaced.map_or(0, |r| r.last_handle),
+            grants: vec![],
+            last_grant: replaced.map_or(0, |r| r.last_grant),
+            stream: Pcg32::new(seed, 0),
+        };
+        for ability in &config.abilities {
+            controller.grant(*ability, None);
         }
+        controller
+    }
+
+    pub fn grant(&mut self, ability: AbilityGrant, source: Option<Handle>) -> GrantHandle {
+        self.last_grant += 1;
+        let handle = GrantHandle(self.last_grant);
+        self.grants.push(Grant {
+            handle,
+            ability: ability.ability,
+            level: ability.level,
+            input: ability.input,
+            source,
+        });
+        handle
     }
 
     pub fn next_handle(&mut self) -> Handle {
@@ -146,7 +193,7 @@ impl Controller {
             let effect = content.known(instance.effect);
             for modifier in effect.held().filter(|m| m.attribute == id) {
                 // The application failed if there was none.
-                let Some(value) = modifier.magnitude.value() else {
+                let Some(value) = modifier.magnitude.at(content, instance.level) else {
                     continue;
                 };
                 match (modifier.operation, &modifier.channel) {
@@ -182,51 +229,106 @@ impl Controller {
             .map_or([None, None], |def| [def.min, def.max])
     }
 
-    /// One execution. It is one write of the Base Values: clamp, all operations, clamp (UGAS §5.2).
+    /// What the effect's modifiers write in one execution.
+    pub fn changes(&self, content: &Content, effect: &EffectDef, level: NonZeroU32) -> Vec<Change> {
+        effect
+            .written()
+            .filter(|m| self.base.contains_key(&m.attribute))
+            .filter_map(|m| {
+                Some(Change {
+                    attribute: m.attribute,
+                    operation: m.operation,
+                    magnitude: m.magnitude.at(content, level)?,
+                })
+            })
+            .collect()
+    }
+
+    /// One write of the Base Values: clamp, all operations, clamp (UGAS §5.2). It skips attributes
+    /// that the controller lacks.
     ///
     /// An infinity stands for a number beyond `f64`. To clamp or override it gives what UGAS asks
     /// for, but to calculate on with it doesn't: twice the largest number, halved, isn't infinite.
     ///
     /// # Errors
     /// Names the attribute that has no finite result. The caller drops this controller then.
-    pub fn execute(&mut self, content: &Content, effect: &EffectDef) -> Result<(), AttributeId> {
-        let writes: Vec<(&Modifier, f64)> = effect
-            .written()
-            .filter(|m| self.base.contains_key(&m.attribute))
-            .filter_map(|m| Some((m, m.magnitude.value()?)))
-            .collect();
-        self.clamp_base(content, &writes);
-        for (modifier, value) in &writes {
+    pub fn write(
+        &mut self,
+        content: &Content,
+        mut changes: Vec<Change>,
+    ) -> Result<(), AttributeId> {
+        changes.retain(|change| self.base.contains_key(&change.attribute));
+        self.clamp_base(content, &changes);
+        for change in &changes {
             let base = self
                 .base
-                .get_mut(&modifier.attribute)
+                .get_mut(&change.attribute)
                 .expect("filtered above");
-            if modifier.operation != Operation::Override && !base.is_finite() {
-                return Err(modifier.attribute);
+            if change.operation != Operation::Override && !base.is_finite() {
+                return Err(change.attribute);
             }
-            match modifier.operation {
-                Operation::Add | Operation::AddPost => *base += value,
-                Operation::Multiply => *base *= value,
-                Operation::Override => *base = *value,
-            }
+            *base = change.operation.write(*base, change.magnitude);
         }
-        self.clamp_base(content, &writes);
-        let mut written = writes.iter().map(|(m, _)| m.attribute);
+        self.clamp_base(content, &changes);
+        let mut written = changes.iter().map(|c| c.attribute);
         match written.find(|id| !self.base[id].is_finite()) {
             Some(id) => Err(id),
             None => Ok(()),
         }
     }
 
+    /// Whether this cost leaves every attribute at its minimum or above, or at 0 if it has none.
+    /// Nothing is clamped (UGAS §8.3).
+    pub fn affordable(&self, content: &Content, cost: &EffectDef, level: NonZeroU32) -> bool {
+        let has = |id| self.base.contains_key(&id);
+        // Unlike an application, a cost must not name an attribute that the controller lacks.
+        if !cost.modifiers.iter().all(|m| has(m.attribute))
+            || !cost.has_magnitudes(content, level, has)
+        {
+            return false;
+        }
+        let mut changes = self.changes(content, cost, level);
+        if !cost.calculations.is_empty() {
+            // The stream that an application would draw next, from a copy: a check draws nothing.
+            let mut stream = self.stream.clone().derive();
+            for calculation in &cost.calculations {
+                changes.extend(calculation.execute(&mut stream));
+            }
+        }
+        if !changes.iter().all(|c| has(c.attribute)) {
+            return false;
+        }
+        let mut left = BTreeMap::new();
+        for change in changes {
+            let base = left
+                .entry(change.attribute)
+                .or_insert(self.base[&change.attribute]);
+            *base = change.operation.write(*base, change.magnitude);
+            if !base.is_finite() {
+                return false;
+            }
+        }
+        left.iter().all(|(id, value)| {
+            let [min, _] = self.bounds(content, *id);
+            let min = match min {
+                None => 0.0,
+                Some(Bound::Value(min)) => min,
+                // It can be missing if the content changed before a load. Then it is no bound.
+                Some(Bound::Attribute(other)) => self.current(content, other).unwrap_or(0.0),
+            };
+            *value >= min
+        })
+    }
+
     /// Bounds first, so that an attribute is clamped to what its bound is after the write.
-    fn clamp_base(&mut self, content: &Content, writes: &[(&Modifier, f64)]) {
+    fn clamp_base(&mut self, content: &Content, changes: &[Change]) {
         let Some(config) = content.controller(self.config) else {
             return;
         };
         // What a bound leads to comes before it in the order. So nothing in here changes later.
         let mut known = Known::new();
         for id in &config.order {
-            if writes.iter().any(|(m, _)| m.attribute == *id) {
+            if changes.iter().any(|c| c.attribute == *id) {
                 let bounds = self.bounds(content, *id);
                 self.evaluate(content, referred(bounds).collect(), &mut known);
                 let value = clamped(self.base[id], bounds, &known);

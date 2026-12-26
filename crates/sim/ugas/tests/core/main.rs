@@ -12,13 +12,8 @@ use serde_json::{Value, json};
 
 /// What the runtime can't do yet: whole series, or single ids. If one of these passes, take it out.
 const PENDING: &[&str] = &[
-    "D", // random streams and execution calculations
-    "F", // effects applied at an expiry
     "G", // genre packs
-    "H", // granted abilities
-    "M", // curves
     "S", // save documents
-    "W", // removal on application
 ];
 
 fn is_pending(id: &str, pending: &[&str]) -> bool {
@@ -129,6 +124,7 @@ fn spoil(value: &Value) -> Vec<Value> {
         }
         Value::Number(n) => vec![json!(n.as_i64().unwrap() + 1)],
         Value::String(s) => vec![json!(format!("{s}x"))],
+        Value::Bool(b) => vec![json!(!b)],
         Value::Array(items) => {
             let mut all = vec![];
             for (n, item) in items.iter().enumerate() {
@@ -168,7 +164,16 @@ fn a_wrong_expectation_is_a_problem() {
         let observed = run(json, Pace::Jumps, false).unwrap().observed;
         for (expect, seen) in scenario["expect"].as_array().unwrap().iter().zip(observed) {
             for key in [
-                "current", "base", "tags", "all_tags", "count", "outcome", "sequence", "cues",
+                "current",
+                "base",
+                "tags",
+                "all_tags",
+                "count",
+                "outcome",
+                "sequence",
+                "cues",
+                "grants",
+                "affordable",
             ] {
                 let Some(value) = expect.get(key) else {
                     continue;
@@ -203,6 +208,11 @@ fn numbers_are_compared_as_the_corpus_says() {
         json!({"all_tags": {"State.Burning": 0}})
     ));
     assert!(!fits(has, json!({"all_tags": {}})));
+    let grants = |v: Value| json!({"check": "grants", "at": 0, "grants": [v]});
+    let held = json!({"ability": "A", "level": 1, "held_by": "a"});
+    let free = json!({"ability": "A", "level": 1});
+    assert!(fits(grants(held.clone()), grants(held.clone())));
+    assert!(!fits(grants(free), grants(held)));
     // A check that asserts nothing, or something unknown, must not pass.
     assert!(!fits(json!({"check": "state", "at": 0}), json!({})));
     assert!(!fits(

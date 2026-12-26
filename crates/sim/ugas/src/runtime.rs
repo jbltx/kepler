@@ -1,10 +1,12 @@
-use crate::content::{Content, Duration, ExecutionPolicy, OverflowPolicy};
-use crate::controller::{Controller, Handle, Running, Waiting};
+use crate::content::{AbilityGrant, Content, Duration, ExecutionPolicy, OverflowPolicy};
+use crate::controller::{Controller, Grant, GrantHandle, Handle, Running, Waiting};
 use crate::{AttributeId, ControllerId, EffectId, TagId, Time};
 use kepler_ecs::codec::{CodecError, Reader, Writer};
 use kepler_ecs::{Column, Entity, Part, Resource, World};
+use kepler_math::Pcg32;
 use serde::{Deserialize, Serialize};
 use std::cell::{Ref, RefMut};
+use std::collections::BTreeMap;
 use std::fmt;
 use std::num::NonZeroU32;
 use std::sync::Arc;
@@ -51,6 +53,9 @@ pub enum EventKind {
     Merged,
     Queued,
     Refreshed,
+    /// An effect that another one applies when it expires. It changed nothing, and its handle names
+    /// nothing. A call to [`apply`] gets its error back instead.
+    Rejected(Rejected),
     /// Comes right after the event that causes it.
     Cue {
         kind: CueKind,
@@ -125,8 +130,9 @@ pub struct Application {
     pub handle: Handle,
 }
 
-/// Why an application failed. It changed nothing.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Why an application failed. It changed nothing but the entity's random stream: an effect with
+/// calculations draws its own stream from that before any test (UGAS §9.5).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Rejected {
     UnknownEffect,
     /// The entity is gone or has no controller.
@@ -156,7 +162,7 @@ impl fmt::Display for Rejected {
 impl std::error::Error for Rejected {}
 
 /// An execution would write a Base Value that isn't a finite number.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Overflow {
     pub target: Entity,
     pub effect: EffectId,
@@ -182,6 +188,9 @@ impl From<Overflow> for Rejected {
 pub enum MissingContent {
     Controller(ControllerId),
     Effect(EffectId),
+    /// The effect changed: an active instance needs a number that has no value any more, or a random
+    /// stream that the state doesn't have.
+    Values(EffectId),
 }
 
 impl fmt::Display for MissingContent {
@@ -203,6 +212,10 @@ struct Runtime<'w> {
 fn content(world: &World) -> Arc<Content> {
     world.part::<Loaded>(CONTENT).0.clone()
 }
+
+/// The events to come, in the order of UGAS §9.3 rule 4: by time, then executions before expiries,
+/// then by when the instances became active. The rank is different for each instance.
+type Queue = BTreeMap<(Time, Due, u64), (Entity, Handle)>;
 
 /// What an instance does next on its own. At one instant, executions come first.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -228,6 +241,14 @@ impl<'w> Runtime<'w> {
             .expect("checked by the caller")
     }
 
+    /// An instance that is known to be active.
+    fn running(&mut self, target: Entity, handle: Handle) -> &mut Running {
+        let mut running = self.on(target).running.iter_mut();
+        running
+            .find(|r| r.handle == handle)
+            .expect("checked by the caller")
+    }
+
     /// Does something to one entity. If it fails, it has changed nothing.
     fn attempt<T, E>(
         &mut self,
@@ -247,15 +268,33 @@ impl<'w> Runtime<'w> {
         result
     }
 
-    /// Call it in an [`attempt`](Self::attempt), as all below that can fail.
     fn apply(&mut self, target: Entity, spec: EffectSpec) -> Result<Application, Rejected> {
         let content = self.content.clone();
         let effect = content.effect(spec.effect).ok_or(Rejected::UnknownEffect)?;
-        let now = self.clock.now;
         let gc = self
             .controllers
             .get_mut(target)
             .ok_or(Rejected::NoController)?;
+        // Before the tests, so an application that fails has drawn it too.
+        let stream = (!effect.calculations.is_empty()).then(|| gc.stream.derive());
+        self.attempt(target, |runtime| {
+            let application = runtime.make(target, spec, stream)?;
+            runtime.remove_matching(target, spec.effect)?;
+            Ok(application)
+        })
+    }
+
+    /// The application itself. Call it in an [`attempt`](Self::attempt), as all below that can fail.
+    fn make(
+        &mut self,
+        target: Entity,
+        spec: EffectSpec,
+        mut stream: Option<Pcg32>,
+    ) -> Result<Application, Rejected> {
+        let content = self.content.clone();
+        let effect = content.known(spec.effect);
+        let now = self.clock.now;
+        let gc = self.on(target);
 
         // The tests, in the order of UGAS §9.1.
         let has = |tag: &TagId| gc.tag_count(&content, *tag, true) > 0;
@@ -268,24 +307,19 @@ impl<'w> Runtime<'w> {
         let duration = match &effect.duration {
             Duration::HasDuration(length) => Some(
                 length
-                    .value()
+                    .at(&content, spec.level)
                     .and_then(Time::duration)
                     .ok_or(Rejected::Magnitude)?,
             ),
             Duration::Instant | Duration::Infinite => None,
         };
-        // A modifier of an attribute that the target lacks is skipped, so it can't fail either.
-        if effect
-            .modifiers
-            .iter()
-            .any(|m| gc.base.contains_key(&m.attribute) && m.magnitude.value().is_none())
-        {
+        if !effect.has_magnitudes(&content, spec.level, |id| gc.base.contains_key(&id)) {
             return Err(Rejected::Magnitude);
         }
 
         if effect.duration == Duration::Instant {
             let handle = gc.next_handle();
-            self.write(target, spec.effect)?;
+            self.write(target, spec, stream.as_mut())?;
             self.emit(target, spec, handle, EventKind::Applied);
             self.execute_cues(target, spec, handle);
             return Ok(Application {
@@ -354,6 +388,7 @@ impl<'w> Runtime<'w> {
             effect: spec.effect,
             level: spec.level,
             duration,
+            stream,
         };
         let outcome =
             if effect.execution_policy == ExecutionPolicy::RunInSequence && first.is_some() {
@@ -381,7 +416,8 @@ impl<'w> Runtime<'w> {
             effect: instance.effect,
             level: instance.level,
         };
-        self.on(target).running.push(Running {
+        let gc = self.on(target);
+        gc.running.push(Running {
             handle: instance.handle,
             effect: instance.effect,
             level: instance.level,
@@ -391,7 +427,11 @@ impl<'w> Runtime<'w> {
                 .duration
                 .map(|length| effect.end(now, now.after(length))),
             executions: 0,
+            stream: instance.stream,
         });
+        for ability in &effect.granted_abilities {
+            gc.grant(*ability, Some(instance.handle));
+        }
         self.emit(target, spec, instance.handle, EventKind::Applied);
         for cue in &effect.cues {
             if self.on(target).cue_count(&content, cue.id()) == 1 {
@@ -411,21 +451,56 @@ impl<'w> Runtime<'w> {
         spec: EffectSpec,
         handle: Handle,
     ) -> Result<(), Overflow> {
-        self.write(target, spec.effect)?;
+        let mut stream = self.running(target, handle).stream.take();
+        self.write(target, spec, stream.as_mut())?;
+        self.running(target, handle).stream = stream;
         self.emit(target, spec, handle, EventKind::Executed);
         self.execute_cues(target, spec, handle);
         Ok(())
     }
 
-    fn write(&mut self, target: Entity, effect: EffectId) -> Result<(), Overflow> {
+    fn write(
+        &mut self,
+        target: Entity,
+        spec: EffectSpec,
+        stream: Option<&mut Pcg32>,
+    ) -> Result<(), Overflow> {
         let content = self.content.clone();
-        self.on(target)
-            .execute(&content, content.known(effect))
-            .map_err(|attribute| Overflow {
-                target,
-                effect,
-                attribute,
-            })
+        let effect = content.known(spec.effect);
+        let gc = self.on(target);
+        let mut changes = gc.changes(&content, effect, spec.level);
+        if let Some(stream) = stream {
+            for calculation in &effect.calculations {
+                changes.extend(calculation.execute(stream));
+            }
+        }
+        gc.write(&content, changes).map_err(|attribute| Overflow {
+            target,
+            effect: spec.effect,
+            attribute,
+        })
+    }
+
+    /// Removes what an application of this effect removes, after it was made: other effects, those
+    /// that wait first, so that none of them starts (UGAS §9.1).
+    fn remove_matching(&mut self, target: Entity, applied: EffectId) -> Result<(), Overflow> {
+        let content = self.content.clone();
+        let tags = &content.known(applied).remove_effects_with;
+        if tags.is_empty() {
+            return Ok(());
+        }
+        let gc = self.on(target);
+        let waiting = gc.waiting.iter().map(|w| (w.effect, w.handle));
+        let running = gc.running.iter().map(|r| (r.effect, r.handle));
+        let matching: Vec<Handle> = waiting
+            .chain(running)
+            .filter(|(effect, _)| *effect != applied && content.known(*effect).has_one_of(tags))
+            .map(|(_, handle)| handle)
+            .collect();
+        for handle in matching {
+            self.remove(target, handle)?;
+        }
+        Ok(())
     }
 
     /// `false` if there is no such instance.
@@ -442,17 +517,25 @@ impl<'w> Runtime<'w> {
             self.emit(target, spec, handle, EventKind::Removed);
             return Ok(true);
         }
-        self.end(target, handle, EventKind::Removed)
+        let ended = self.end(target, handle, EventKind::Removed)?;
+        Ok(ended.is_some())
     }
 
-    /// Ends an active instance and starts the one that waits for it.
-    fn end(&mut self, target: Entity, handle: Handle, kind: EventKind) -> Result<bool, Overflow> {
+    /// Ends an active instance and starts the one that waits for it. `None` if there is no such
+    /// instance.
+    fn end(
+        &mut self,
+        target: Entity,
+        handle: Handle,
+        kind: EventKind,
+    ) -> Result<Option<EffectSpec>, Overflow> {
         let content = self.content.clone();
         let gc = self.on(target);
         let Some(position) = gc.running.iter().position(|r| r.handle == handle) else {
-            return Ok(false);
+            return Ok(None);
         };
         let ended = gc.running.remove(position);
+        gc.grants.retain(|grant| grant.source != Some(handle));
         let next = gc
             .waiting
             .iter()
@@ -471,7 +554,7 @@ impl<'w> Runtime<'w> {
         if let Some(next) = next {
             self.start(target, next)?;
         }
-        Ok(true)
+        Ok(Some(spec))
     }
 
     fn emit(&mut self, target: Entity, spec: EffectSpec, handle: Handle, kind: EventKind) {
@@ -496,36 +579,47 @@ impl<'w> Runtime<'w> {
         }
     }
 
-    /// Processes what is due while `is_due` says so, on all controllers together: by time, then
-    /// executions before expiries, then by when the instances became active (UGAS §9.3 rule 4).
-    /// If one fails, those before it have happened.
-    fn run(&mut self, is_due: impl Fn(Time) -> bool) -> Result<(), Overflow> {
-        let content = self.content.clone();
-        loop {
-            let next = self
-                .controllers
-                .iter()
-                .flat_map(|(entity, gc)| gc.running.iter().map(move |r| (entity, r)))
-                .filter_map(|(entity, running)| {
-                    let execution = running.next_execution(content.known(running.effect));
-                    let (at, due) = match execution {
-                        Some(at) => (at, Due::Execution),
-                        None => (running.end?, Due::Expiry),
-                    };
-                    (at < Time::MAX && is_due(at)).then_some((
-                        at,
-                        due,
-                        running.rank,
-                        entity,
-                        running.handle,
-                    ))
-                })
-                .min_by_key(|(at, due, rank, ..)| (*at, *due, *rank));
-            let Some((at, due, _, target, handle)) = next else {
-                return Ok(());
-            };
-            self.attempt(target, |runtime| runtime.happen(at, due, target, handle))?;
+    /// Adds the next event of each instance of an entity, if it is due.
+    fn enqueue(&self, target: Entity, is_due: impl Fn(Time) -> bool, queue: &mut Queue) {
+        let Some(gc) = self.controllers.get(target) else {
+            return;
+        };
+        for running in &gc.running {
+            if let Some((at, due)) = self.next(running)
+                && at < Time::MAX
+                && is_due(at)
+            {
+                queue.insert((at, due, running.rank), (target, running.handle));
+            }
         }
+    }
+
+    fn next(&self, running: &Running) -> Option<(Time, Due)> {
+        match running.next_execution(self.content.known(running.effect)) {
+            Some(at) => Some((at, Due::Execution)),
+            None => Some((running.end?, Due::Expiry)),
+        }
+    }
+
+    /// Processes what is due while `is_due` says so, on all controllers together. If one fails, those
+    /// before it have happened.
+    fn run(&mut self, is_due: impl Fn(Time) -> bool) -> Result<(), Overflow> {
+        let mut queue = Queue::new();
+        for (entity, _) in self.controllers.iter() {
+            self.enqueue(entity, &is_due, &mut queue);
+        }
+        while let Some(((at, due, _), (target, handle))) = queue.pop_first() {
+            // What happened since may have ended the instance, or moved its end.
+            let gc = self.on(target);
+            let instance = gc.running.iter().find(|r| r.handle == handle).cloned();
+            if instance.is_none_or(|r| self.next(&r) != Some((at, due))) {
+                continue;
+            }
+            self.attempt(target, |runtime| runtime.happen(at, due, target, handle))?;
+            // An event changes nothing but its own entity.
+            self.enqueue(target, &is_due, &mut queue);
+        }
+        Ok(())
     }
 
     fn happen(
@@ -538,12 +632,7 @@ impl<'w> Runtime<'w> {
         self.clock.now = at;
         match due {
             Due::Execution => {
-                let running = self
-                    .on(target)
-                    .running
-                    .iter_mut()
-                    .find(|r| r.handle == handle)
-                    .expect("found by the caller");
+                let running = self.running(target, handle);
                 running.executions += 1;
                 let spec = EffectSpec {
                     effect: running.effect,
@@ -551,7 +640,27 @@ impl<'w> Runtime<'w> {
                 };
                 self.execute(target, spec, handle)
             }
-            Due::Expiry => self.end(target, handle, EventKind::Expired).map(|_| ()),
+            Due::Expiry => {
+                if let Some(expired) = self.end(target, handle, EventKind::Expired)? {
+                    self.follow_up(target, expired);
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// Applies the expiration effects of an instance that expired. One that fails stops no other
+    /// (UGAS §9.2).
+    fn follow_up(&mut self, target: Entity, expired: EffectSpec) {
+        let content = self.content.clone();
+        for effect in &content.known(expired.effect).expiration_effects {
+            let spec = EffectSpec {
+                effect: *effect,
+                level: expired.level,
+            };
+            if let Err(why) = self.apply(target, spec) {
+                self.emit(target, spec, Handle(0), EventKind::Rejected(why));
+            }
         }
     }
 }
@@ -578,18 +687,22 @@ pub fn check(world: &World) -> Result<(), MissingContent> {
         if content.controller(gc.config).is_none() {
             return Err(MissingContent::Controller(gc.config));
         }
-        let running = gc.running.iter().map(|r| r.effect);
-        for effect in running.chain(gc.waiting.iter().map(|w| w.effect)) {
-            if content.effect(effect).is_none() {
-                return Err(MissingContent::Effect(effect));
+        let running = gc.running.iter().map(|r| (r.effect, r.level, &r.stream));
+        let waiting = gc.waiting.iter().map(|w| (w.effect, w.level, &w.stream));
+        for (id, level, stream) in running.chain(waiting) {
+            let effect = content.effect(id).ok_or(MissingContent::Effect(id))?;
+            if !effect.has_magnitudes(&content, level, |id| gc.base.contains_key(&id))
+                || (stream.is_none() && !effect.calculations.is_empty())
+            {
+                return Err(MissingContent::Values(id));
             }
         }
     }
     Ok(())
 }
 
-/// Gives an entity the attributes and tags of a configuration. It replaces the controller that the
-/// entity has, with its effects.
+/// Gives an entity the attributes, abilities and tags of a configuration. It replaces the controller
+/// that the entity has, with its effects. All random draws on the entity follow from the seed.
 ///
 /// # Errors
 /// If the content has no such configuration.
@@ -600,25 +713,47 @@ pub fn add_controller(
     world: &mut World,
     entity: Entity,
     config: ControllerId,
+    seed: u64,
 ) -> Result<(), MissingContent> {
     let content = content(world);
     let found = content
         .controller(config)
         .ok_or(MissingContent::Controller(config))?;
-    let last_handle = world
-        .read::<Controller>()
-        .get(entity)
-        .map_or(0, |replaced| replaced.last_handle);
-    world.insert(entity, Controller::new(config, found, last_handle));
+    let controller = {
+        let controllers = world.read::<Controller>();
+        Controller::new(config, found, seed, controllers.get(entity))
+    };
+    world.insert(entity, controller);
     Ok(())
+}
+
+/// Grants an ability to an entity, also if it has the ability already. `None` if the entity has no
+/// controller.
+pub fn grant(world: &mut World, target: Entity, ability: AbilityGrant) -> Option<GrantHandle> {
+    let mut controllers = world.write::<Controller>();
+    Some(controllers.get_mut(target)?.grant(ability, None))
+}
+
+/// Takes a grant back. `false` if it's gone already, or if an active effect holds it: remove the
+/// effect then.
+pub fn ungrant(world: &mut World, target: Entity, handle: GrantHandle) -> bool {
+    let mut controllers = world.write::<Controller>();
+    let Some(gc) = controllers.get_mut(target) else {
+        return false;
+    };
+    let before = gc.grants.len();
+    gc.grants
+        .retain(|grant| grant.handle != handle || grant.source.is_some());
+    gc.grants.len() < before
 }
 
 /// Applies an effect to an entity, now.
 ///
 /// # Errors
-/// If a test of UGAS §9.1 fails, or a Base Value would not be finite. Nothing has changed then.
+/// If a test of UGAS §9.1 fails, or a Base Value would not be finite. Nothing has changed then, except
+/// that an effect with calculations has drawn from the entity's random stream.
 pub fn apply(world: &mut World, target: Entity, spec: EffectSpec) -> Result<Application, Rejected> {
-    Runtime::new(world).attempt(target, |runtime| runtime.apply(target, spec))
+    Runtime::new(world).apply(target, spec)
 }
 
 /// Removes an active or waiting effect. `false` if it's gone already.
@@ -718,6 +853,24 @@ impl View<'_> {
     #[must_use]
     pub fn all_tag_count(&self, tag: TagId) -> usize {
         self.controller.tag_count(&self.content, tag, true)
+    }
+
+    /// The abilities of the entity, in the order they were granted.
+    #[must_use]
+    pub fn grants(&self) -> &[Grant] {
+        &self.controller.grants
+    }
+
+    /// Whether the entity can pay this cost, an instant effect. `false` also if it lacks an attribute
+    /// of the cost, or a magnitude has no value.
+    #[must_use]
+    pub fn affordable(&self, cost: EffectSpec) -> bool {
+        self.content.effect(cost.effect).is_some_and(|effect| {
+            effect.duration == Duration::Instant
+                && self
+                    .controller
+                    .affordable(&self.content, effect, cost.level)
+        })
     }
 
     /// One entry per cue, with the first active effect that shows it.
