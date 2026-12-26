@@ -12,18 +12,16 @@ use crate::{Result, machine, run::output};
 const AGENTS: &str = ".claude/worktrees";
 
 pub fn run(only_say: bool) -> Result {
-    let list = output("git", &["worktree", "list", "--porcelain"])?;
-    let checkouts = Checkout::parse(&list);
+    let checkouts = Checkout::all()?;
     // Git lists the main one first.
     let main = &checkouts.first().ok_or("git lists no checkout")?.path;
     let agents = main.join(AGENTS);
-    let used = folders_in_use()?;
     // A checkout that starts from here must not look like finished work.
     output("git", &["fetch", "--quiet", "origin", "main"])?;
     for checkout in checkouts.iter().filter(|c| c.path.starts_with(&agents)) {
         let name = checkout.path.display();
         let size = machine::size(&checkout.path).unwrap_or(0.0);
-        match checkout.reason_to_stay(main, &used) {
+        match checkout.reason_to_stay(main) {
             Err(why) | Ok(Some(why)) => println!("stays    {size:>5.1} GB  {name}: {why}"),
             Ok(None) if only_say => println!("would go {size:>5.1} GB  {name}"),
             Ok(None) => {
@@ -42,10 +40,17 @@ pub fn run(only_say: bool) -> Result {
 struct Checkout {
     path: PathBuf,
     head: String,
+    /// Empty if it's on no branch.
+    branch: String,
     locked: bool,
 }
 
 impl Checkout {
+    fn all() -> Result<Vec<Self>> {
+        let list = output("git", &["worktree", "list", "--porcelain"])?;
+        Ok(Self::parse(&list))
+    }
+
     fn parse(list: &str) -> Vec<Self> {
         let mut all: Vec<Self> = vec![];
         for line in list.lines() {
@@ -58,6 +63,7 @@ impl Checkout {
             } else if let Some(last) = all.last_mut() {
                 match key {
                     "HEAD" => last.head = value.into(),
+                    "branch" => last.branch = value.into(),
                     "locked" => last.locked = true,
                     _ => {}
                 }
@@ -66,22 +72,42 @@ impl Checkout {
         all
     }
 
-    /// The cheap questions come first, GitHub last.
-    fn reason_to_stay(&self, main: &Path, used: &[PathBuf]) -> Result<Option<String>> {
+    fn reason_to_stay(&self, main: &Path) -> Result<Option<String>> {
+        if let Some(why) = self.reason_here(main)? {
+            return Ok(Some(why));
+        }
+        if let Some(why) = self.reason_on_github()? {
+            return Ok(Some(why));
+        }
+        // GitHub takes a while, and somebody may have started to work here in the meantime.
+        self.reason_here(main)
+    }
+
+    /// What this machine knows, as it is now.
+    fn reason_here(&self, main: &Path) -> Result<Option<String>> {
         let stay = |why: &str| Ok(Some(why.to_owned()));
         if self.locked {
             return stay("it's locked");
+        }
+        if !Self::all()?.contains(self) {
+            return stay("somebody just changed it");
+        }
+        if let Some(file) = self.only_here(main)? {
+            return stay(&format!("{file} is only here"));
         }
         let path = self
             .path
             .canonicalize()
             .map_err(|e| format!("can't look into it: {e}"))?;
-        if used.iter().any(|folder| folder.starts_with(&path)) {
+        if folders_in_use()?.iter().any(|f| f.starts_with(&path)) {
             return stay("a program works in it");
         }
-        if let Some(file) = self.only_here(main)? {
-            return stay(&format!("{file} is only here"));
-        }
+        Ok(None)
+    }
+
+    /// Whether its last commit came to `main` with a PR.
+    fn reason_on_github(&self) -> Result<Option<String>> {
+        let stay = |why: &str| Ok(Some(why.to_owned()));
         let is_on_main = ["merge-base", "--is-ancestor", &self.head, "origin/main"];
         if output("git", &is_on_main).is_ok() {
             return stay("it has no work of its own, so somebody may just have started");
@@ -94,6 +120,8 @@ impl Checkout {
         if prs.iter().any(|pr| pr["state"] != "closed") {
             return stay("its PR is open");
         }
+        // GitHub doesn't mark a PR as merged if the train merged it. But the train merges a PR of
+        // its own, whose branch holds this very commit, so GitHub lists that one here.
         let is_merged = |pr: &Value| pr["merged_at"].is_string() && pr["base"]["ref"] == "main";
         if !prs.iter().any(is_merged) {
             return stay("no PR brought its last commit to `main`");
@@ -166,15 +194,16 @@ mod tests {
     fn reads_gits_list() {
         let list = "worktree /a b\nHEAD 12\nbranch refs/heads/main\n\n\
             worktree /c\nHEAD 34\ndetached\nlocked agent (pid 5)\n\nworktree /d\nHEAD 5\nlocked\n";
-        let checkout = |path: &str, head: &str, locked| Checkout {
+        let checkout = |path: &str, head: &str, branch: &str, locked| Checkout {
             path: path.into(),
             head: head.into(),
+            branch: branch.into(),
             locked,
         };
         let expected = [
-            checkout("/a b", "12", false),
-            checkout("/c", "34", true),
-            checkout("/d", "5", true),
+            checkout("/a b", "12", "refs/heads/main", false),
+            checkout("/c", "34", "", true),
+            checkout("/d", "5", "", true),
         ];
         assert_eq!(Checkout::parse(list), expected);
     }

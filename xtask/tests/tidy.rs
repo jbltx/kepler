@@ -8,13 +8,19 @@ use std::{
     process::Command,
 };
 
-/// Knows the PRs of a commit from the file `<commit>`, and no other commit.
+/// Knows the PRs of a commit from the file `<commit>`, and no other commit. Runs `<commit>.sh`
+/// first, for what happens in the meantime.
 const GH: &str = r#"#!/bin/sh
 sha=${2%/pulls}
+if [ -e "$PRS/${sha##*/}.sh" ]; then . "$PRS/${sha##*/}.sh"; fi
 cat "$PRS/${sha##*/}" 2>/dev/null || { echo "No commit found (HTTP 422)" >&2; exit 1; }
 "#;
 const MERGED: &str =
     r#"[{"state":"closed","merged_at":"2026-01-01T00:00:00Z","base":{"ref":"main"}}]"#;
+/// GitHub's answer for the last commit of PR 39, 1a052aa432d4eb71d1dce012d76d727def98713e, without
+/// the other fields. A train merged that PR with its own, 55.
+const LANDED: &str = r#"[{"number":55,"state":"closed","merged_at":"2026-12-26T20:02:37Z",
+    "head":{"ref":"train/678fc920e9"},"base":{"ref":"main"}}]"#;
 
 fn git(folder: &Path, args: &[&str]) -> String {
     let mut git = Command::new("git");
@@ -182,4 +188,48 @@ fn a_copy_of_the_settings_can_go() {
     settings(&agents[1], "{ }");
     let said = fixture.tidy(&fixture.main(), &[]);
     assert!(!agents[0].exists() && agents[1].exists(), "{said}");
+}
+
+#[test]
+fn work_that_a_train_merged_goes() {
+    let fixture = Fixture::new("train");
+    let landed = fixture.agent("landed", Some(LANDED));
+    // GitHub could list the PR itself too, which it only calls closed.
+    let itself = r#"[{"number":39,"state":"closed","merged_at":null,"base":{"ref":"main"}},"#;
+    let both = fixture.agent("both", Some(&LANDED.replacen('[', itself, 1)));
+    let said = fixture.tidy(&fixture.main(), &[]);
+    assert!(!landed.exists() && !both.exists(), "{said}");
+}
+
+#[test]
+fn a_checkout_that_somebody_just_took_stays() {
+    let fixture = Fixture::new("taken");
+    let pid = fixture.root.join("pid");
+    // Each happens while `tidy` asks GitHub about that checkout.
+    let program = format!("sleep 60 >/dev/null 2>&1 & echo $! >'{}'", pid.display());
+    let agents = [
+        ("commit", "git checkout --quiet -b next main"),
+        ("branch", "git checkout --quiet -b other"),
+        ("lock", "git worktree lock ."),
+        ("ignored", "echo 1 >secret"),
+        ("program", &program),
+    ]
+    .map(|(name, does)| {
+        let checkout = fixture.agent(name, Some(MERGED));
+        let head = git(&checkout, &["rev-parse", "HEAD"]);
+        let script = format!("cd '{}' && {{ {does}\n}}\n", checkout.display());
+        fs::write(fixture.root.join(format!("prs/{head}.sh")), script).unwrap();
+        checkout
+    });
+    let said = fixture.tidy(&fixture.main(), &[]);
+    let pid = fs::read_to_string(pid).unwrap();
+    Command::new("kill").arg(pid.trim()).status().unwrap();
+    for checkout in agents {
+        assert!(checkout.exists(), "{}\n{said}", checkout.display());
+    }
+    // `tidy` got as far as GitHub for each, or this would test nothing.
+    let main = fixture.main();
+    git(&main, &["rev-parse", "next", "other"]);
+    let secret = main.join(".claude/worktrees/ignored/secret");
+    assert!(secret.exists(), "{said}");
 }
