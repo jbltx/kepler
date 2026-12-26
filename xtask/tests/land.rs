@@ -10,7 +10,8 @@ use std::{
 
 /// Answers like `gh` for one ready PR. `MOVES` says when somebody else changes `main`, `NOW` and
 /// `LATE` are the PR's commit before and after it closes, `STUCK` keeps it from closing,
-/// `JAMMED` from opening again, and `MUTE` its commit from getting a status.
+/// `JAMMED` from opening again, `GAGGED` from getting a comment, and `MUTE` its commit from
+/// getting a status.
 const GH: &str = r#"#!/bin/sh
 echo "$*" >> "$LOG"
 state() { cat "$LOG.state" 2>/dev/null || echo open; }
@@ -23,6 +24,9 @@ case "$*" in
         body=$(awk '{printf "%s%c%c", $0, 92, 110}' "$LOG.body")
         # `echo` in macOS's `sh` turns `\n` into a line break.
         printf '%s\n' "[{\"headRefName\":\"train/x\",\"body\":\"$body\",\"mergeCommit\":{\"oid\":\"$(cat "$LOG.merge")\"}}]"
+        exit ;;
+    *issues/1/comments*)
+        if [ -e "$LOG.comment" ]; then echo "[[{\"body\":\"$(cat "$LOG.comment")\"}]]"; else echo '[[]]'; fi
         exit ;;
     *issues/1/events*) echo '[[{"id":1,"event":"closed","actor":{"login":"github-actions[bot]"}}]]'; exit ;;
     *pulls/1/commits*)
@@ -60,6 +64,9 @@ case "$1 $2" in
     "pr close")
         if [ "$3" = 1 ] && [ -n "$STUCK" ]; then echo "GitHub is down" >&2; exit 1; fi
         if [ "$3" = 1 ]; then echo closed > "$LOG.state"; fi ;;
+    "pr comment")
+        if [ -n "$GAGGED" ]; then echo "GitHub is down" >&2; exit 1; fi
+        printf '%s' "$7" > "$LOG.comment" ;;
     "pr reopen")
         if [ -n "$JAMMED" ]; then echo "GitHub is down" >&2; exit 1; fi
         echo open > "$LOG.state" ;;
@@ -329,7 +336,8 @@ fn a_push_right_before_the_close_opens_the_pr_again() {
     let log = fixture.log();
     let close = log.find("pr close 1 ").expect(&log);
     assert!(log[close..].contains("pr reopen 1 "), "{log}");
-    assert!(!log.contains("pr comment"), "{log}");
+    // Still true: that commit is on `main`.
+    assert!(log[..close].contains("pr comment 1 "), "{log}");
 }
 
 #[test]
@@ -352,7 +360,7 @@ fn the_next_train_opens_what_stayed_closed() {
     assert!(out.status.success(), "{out:?}");
     let log = fixture.log();
     assert_eq!(log[picked..].matches("pr reopen 1 ").count(), 1, "{log}");
-    assert!(!log.contains("pr comment"), "{log}");
+    assert_eq!(log.matches("pr comment").count(), 1, "{log}");
 }
 
 #[test]
@@ -374,7 +382,6 @@ fn the_next_train_closes_what_stayed_open() {
     let vars = [("BATCH", &batch[..]), ("TEST_RESULT", "skipped")];
     let out = fixture.land(&[&vars[..], &[("STUCK", "yes")]].concat());
     assert!(!out.status.success(), "{out:?}");
-    assert!(!fixture.log().contains("pr comment"), "{out:?}");
 
     let out = fixture.land(&vars);
     assert!(out.status.success(), "{out:?}");
@@ -384,6 +391,30 @@ fn the_next_train_closes_what_stayed_open() {
     assert_eq!(log.matches(&comment).count(), 1, "{log}");
     // It landed once.
     assert_eq!(fixture.main(), main);
+    assert_eq!(log.matches("pr merge").count(), 1, "{log}");
+}
+
+#[test]
+fn the_next_train_comments_what_got_no_comment() {
+    let fixture = Fixture::new("gagged");
+    let out = fixture.land(&[("GAGGED", "yes")]);
+    assert!(!out.status.success(), "{out:?}");
+    let main = fixture.main();
+    // Open, so the next train finds it.
+    assert!(!fixture.log().contains("pr close 1 "), "{out:?}");
+
+    let batch = fixture.pick();
+    let vars = [("BATCH", &batch[..]), ("TEST_RESULT", "skipped")];
+    let out = fixture.land(&vars);
+    assert!(out.status.success(), "{out:?}");
+    let log = fixture.log();
+    let comment = format!("Merged by the train as {main}.");
+    assert_eq!(log.matches(&comment).count(), 2, "one failed: {log}");
+    assert_eq!(
+        fs::read_to_string(fixture.root.join("log.comment")).unwrap(),
+        comment
+    );
+    assert!(log.contains("pr close 1 "), "{log}");
     assert_eq!(log.matches("pr merge").count(), 1, "{log}");
 }
 

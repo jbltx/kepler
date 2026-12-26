@@ -191,8 +191,61 @@ fn closes(body: &str, repo: &str) -> Vec<u64> {
     found
 }
 
-/// The text without its fenced code blocks, where GitHub sees no keywords.
+/// The text without its code and HTML comments, where GitHub sees no keywords.
 fn prose(body: &str) -> String {
+    let text = without_fences(body);
+    let mut kept = String::new();
+    let mut rest = &text[..];
+    // A comment that never ends hides the rest, as on GitHub.
+    while let Some(at) = rest.find("<!--") {
+        kept += &rest[..at];
+        kept.push(' ');
+        rest = rest[at + 4..]
+            .split_once("-->")
+            .map_or("", |(_, after)| after);
+    }
+    kept += rest;
+    without_code_spans(&kept)
+}
+
+/// The text without its code spans. A span ends with as many backticks as it starts with.
+fn without_code_spans(text: &str) -> String {
+    let run = |s: &str| s.len() - s.trim_start_matches('`').len();
+    let mut kept = String::new();
+    let mut rest = text;
+    while let Some(at) = rest.find('`') {
+        kept += &rest[..at];
+        let width = run(&rest[at..]);
+        let after = &rest[at + width..];
+        let mut from = 0;
+        let end = loop {
+            let Some(found) = after[from..].find('`') else {
+                break None;
+            };
+            let start = from + found;
+            let length = run(&after[start..]);
+            if length == width {
+                break Some(start);
+            }
+            from = start + length;
+        };
+        match end {
+            Some(end) => {
+                kept.push(' ');
+                rest = &after[end + width..];
+            }
+            // Backticks that open nothing are text.
+            None => {
+                kept += &rest[at..at + width];
+                rest = after;
+            }
+        }
+    }
+    kept + rest
+}
+
+/// The text without its fenced code blocks.
+fn without_fences(body: &str) -> String {
     let mut fence: Option<char> = None;
     let mut kept = String::new();
     for line in body.lines() {
@@ -491,14 +544,19 @@ impl Repo {
             .is_ok_and(|s| landed(&s).is_some_and(|commit| main_has(&commit)))
     }
 
-    /// Marks a PR that a train merged as `commit`, and closes it. The status comes first: with it,
-    /// no train takes the PR again, and PRs that need it can go. If this stops halfway, the next
-    /// train does it again.
+    /// Marks a PR that a train merged as `commit`, comments where, and closes it. The status comes
+    /// first: with it, no train takes the PR again, and PRs that need it can go. If this stops
+    /// halfway, the PR is still open and the next train does it again.
     fn finish(&self, number: u64, head: &str, commit: &str) -> Result {
         self.set_status(head, "train", "success", &format!("{LANDED}{commit}"))?;
         if !self.is_at(number, head)? {
             println!("#{number}: stays open, it has new commits");
             return Ok(());
+        }
+        // Before the close: no train looks at a closed PR again. A retry finds the comment.
+        let comment = format!("Merged by the train as {commit}.");
+        if !self.has_comment(number, &comment)? {
+            self.pr("comment", number, &["--body", &comment])?;
         }
         self.pr("close", number, &[])?;
         // GitHub can't close only a certain commit. A push right before the close isn't on `main`.
@@ -506,9 +564,16 @@ impl Repo {
             println!("#{number}: opens again, it has new commits");
             return self.pr("reopen", number, &[]);
         }
-        // Not together with the close: if that fails, each try would leave a comment.
-        let comment = format!("Merged by the train as {commit}.");
-        self.pr("comment", number, &["--body", &comment])
+        Ok(())
+    }
+
+    fn has_comment(&self, number: u64, body: &str) -> Result<bool> {
+        let path = format!("repos/{}/issues/{number}/comments", self.name);
+        let pages = gh(&["api", "--paginate", "--slurp", &path])?;
+        Ok(list(&pages)
+            .iter()
+            .flat_map(list)
+            .any(|c| c["body"] == body))
     }
 
     /// What the recent trains merged: each PR and commit that they carried, and the commit on
@@ -1255,6 +1320,10 @@ mod tests {
         let example = "Write it as:\n```md\nCloses #12\n~~~\nfixes #13\n```\nCloses #14";
         assert_eq!(find(example), [14]);
         assert_eq!(find("~~~\nCloses #15\n```\n~~~~\nFixes #16"), [16]);
+        let hidden =
+            "<!-- Closes #17 -->Fixes #18 <!--\nCloses #19\n--> `Closes #20` ``a ` Fixes #21``";
+        assert_eq!(find(hidden), [18]);
+        assert_eq!(find("Use `` ` ``. Closes #22 <!-- fixes #23"), [22]);
         let prs = [
             Pr {
                 closes: vec![2, 3],
