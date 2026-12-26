@@ -5,9 +5,9 @@ use kepler_math::{Quat, Transform, Vec3};
 #[allow(clippy::wildcard_imports)] // Every name starts with JPH_.
 use oxijolt_sys::*;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
-use std::ptr::null;
-use std::sync::Once;
+use std::collections::{BTreeMap, BTreeSet};
+use std::ptr::{null, null_mut};
+use std::sync::{Mutex, MutexGuard, Once, PoisonError};
 
 const MAX_BODIES: usize = 16384;
 const MAX_PAIRS: u32 = 65536;
@@ -42,30 +42,51 @@ struct Structure {
 }
 
 impl Structure {
+    /// Bytes can hold anything, and Jolt trusts what it gets.
     fn is_valid(&self) -> bool {
-        let mut taken = 0;
-        let bodies = self.bodies.values().all(|(id, _)| {
-            taken += 1;
+        let bodies = self.bodies.values().all(|(id, body)| {
             let slot = self.slots.get((id & SLOT_MASK) as usize);
-            slot.is_some_and(|&(sequence, used)| used && *id == body_id(sequence, id & SLOT_MASK))
+            body.fault().is_none()
+                && slot.is_some_and(|&(sequence, used)| {
+                    used && *id == body_id(sequence, id & SLOT_MASK)
+                })
         });
-        let mut ids: Vec<_> = self.joints.iter().map(|j| j.0).collect();
-        ids.sort_unstable();
-        ids.dedup();
+        let joints = self.joints.iter().all(|(id, j)| {
+            j.fault().is_none()
+                && id.0 < self.next_joint
+                && self.bodies.contains_key(&j.a)
+                && self.bodies.contains_key(&j.b)
+        });
+        let characters = self
+            .characters
+            .iter()
+            .all(|(e, c)| c.0 < self.next_character && !self.bodies.contains_key(e));
         bodies
+            && joints
+            && characters
             && self.slots.len() <= MAX_BODIES
-            && taken == self.slots.iter().filter(|s| s.1).count()
-            && ids.len() == self.joints.len()
-            && ids.last().is_none_or(|id| id.0 < self.next_joint)
-            && self.characters.values().all(|c| c.0 < self.next_character)
-            && self.joints.iter().all(|(_, j)| {
-                j.a != j.b && self.bodies.contains_key(&j.a) && self.bodies.contains_key(&j.b)
-            })
+            && self.bodies.len() == self.slots.iter().filter(|s| s.1).count()
+            && all_differ(self.bodies.values().map(|b| b.0))
+            && all_differ(self.joints.iter().map(|j| j.0.0))
+            && all_differ(self.characters.values().map(|c| c.0))
     }
+}
+
+fn all_differ(mut ids: impl Iterator<Item = u32>) -> bool {
+    let mut seen = BTreeSet::new();
+    ids.all(|id| seen.insert(id))
 }
 
 fn body_id(sequence: u8, slot: u32) -> u32 {
     u32::from(sequence) << SLOT_BITS | slot
+}
+
+/// Hold this to create or destroy a Jolt system: joltc keeps all of them in one map of the process,
+/// without a lock. Nothing in a tick uses that map.
+fn lock_systems() -> MutexGuard<'static, ()> {
+    static SYSTEMS: Mutex<()> = Mutex::new(());
+    // It guards no data of ours, so a panic elsewhere leaves nothing broken.
+    SYSTEMS.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// The rigid body world. One entity has at most one body or character.
@@ -74,6 +95,8 @@ pub struct Physics {
     bodies: *mut JPH_BodyInterface,
     jobs: *mut JPH_JobSystem,
     memory: *mut JPH_TempAllocator,
+    /// Accepts everything. Queries write to their filter, and without one all worlds share one.
+    shapes: *mut JPH_ShapeFilter,
     joints: BTreeMap<JointId, *mut JPH_Constraint>,
     characters: BTreeMap<Entity, *mut JPH_CharacterVirtual>,
     structure: Structure,
@@ -186,13 +209,17 @@ impl Physics {
             settings.objectLayerPairFilter = pairs;
             settings.objectVsBroadPhaseLayerFilter =
                 JPH_ObjectVsBroadPhaseLayerFilterTable_Create(layers, 2, pairs, 2);
-            let system = JPH_PhysicsSystem_Create(&raw const settings);
+            let system = {
+                let _lock = lock_systems();
+                JPH_PhysicsSystem_Create(&raw const settings)
+            };
             JPH_PhysicsSystem_SetGravity(system, &vec(gravity));
             Self {
                 system,
                 bodies: JPH_PhysicsSystem_GetBodyInterface(system),
                 jobs: JPH_JobSystemSingleThreaded_Create(0),
                 memory: JPH_TempAllocator_Create(WORK_MEMORY),
+                shapes: JPH_ShapeFilter_Create(null_mut()),
                 joints: BTreeMap::new(),
                 characters: BTreeMap::new(),
                 structure: Structure::default(),
@@ -203,14 +230,14 @@ impl Physics {
     }
 
     /// # Panics
-    /// If the entity already has a body or a character, a dynamic body has a terrain shape, or
-    /// there are too many bodies.
+    /// If the entity already has a body or a character, a dynamic body has a terrain shape, a size
+    /// isn't above zero, the rotation isn't of length one, the friction is negative, or there are
+    /// too many bodies.
     pub fn add_body(&mut self, entity: Entity, body: Body) {
         self.assert_unused(entity);
-        assert!(
-            body.motion == Motion::Static || !matches!(body.shape, Shape::Terrain(_)),
-            "terrain can't move"
-        );
+        if let Some(fault) = body.fault() {
+            panic!("entity {entity}: {fault}");
+        }
         self.touched = true;
         let slots = &mut self.structure.slots;
         let slot = slots.iter().position(|s| !s.1).unwrap_or_else(|| {
@@ -276,9 +303,12 @@ impl Physics {
     }
 
     /// # Panics
-    /// If one of the two entities has no body, or they are the same.
+    /// If one of the two entities has no body, they are the same, or the limits are out of order or
+    /// beyond half a turn.
     pub fn add_joint(&mut self, joint: Joint) -> JointId {
-        assert!(joint.a != joint.b, "a joint needs two bodies");
+        if let Some(fault) = joint.fault() {
+            panic!("{fault}");
+        }
         for e in [joint.a, joint.b] {
             assert!(
                 self.structure.bodies.contains_key(&e),
@@ -385,7 +415,7 @@ impl Physics {
                     null(),
                     null(),
                     null(),
-                    null(),
+                    self.shapes,
                     self.memory,
                 );
             }
@@ -534,12 +564,7 @@ impl Physics {
         unsafe {
             let shape: *mut JPH_Shape =
                 JPH_CapsuleShape_Create(CHARACTER_HALF, CHARACTER_RADIUS).cast();
-            let mut s: JPH_CharacterVirtualSettings = std::mem::zeroed();
-            JPH_CharacterVirtualSettings_Init(&raw mut s);
-            s.base.shape = shape;
-            // The default comes from a counter shared by the whole process.
-            s.ID = id;
-            s.mass = CHARACTER_MASS;
+            let s = character_settings(shape, id);
             let c = JPH_CharacterVirtual_Create(
                 &raw const s,
                 &vec(position),
@@ -622,6 +647,42 @@ impl Physics {
             ))?;
         }
         Ok(())
+    }
+}
+
+/// Jolt's defaults, apart from the shape, the id and the mass. Written out, because
+/// `JPH_CharacterVirtualSettings_Init` leaks an empty shape and its settings on every call.
+fn character_settings(shape: *const JPH_Shape, id: u32) -> JPH_CharacterVirtualSettings {
+    JPH_CharacterVirtualSettings {
+        base: JPH_CharacterBaseSettings {
+            up: vec(Vec3::Y),
+            // Contacts at any height can support the character.
+            supportingVolume: JPH_Plane {
+                normal: vec(Vec3::Y),
+                distance: -1.0e10,
+            },
+            maxSlopeAngle: 50.0 * (std::f32::consts::PI / 180.0),
+            enhancedInternalEdgeRemoval: false,
+            shape,
+        },
+        // Zero would mean the next number of a counter shared by the whole process.
+        ID: id + 1,
+        mass: CHARACTER_MASS,
+        maxStrength: 100.0,
+        shapeOffset: vec(Vec3::ZERO),
+        backFaceMode: JPH_BackFaceMode_CollideWithBackFaces,
+        predictiveContactDistance: 0.1,
+        maxCollisionIterations: 5,
+        maxConstraintIterations: 15,
+        minTimeRemaining: 1.0e-4,
+        collisionTolerance: 1.0e-3,
+        characterPadding: 0.02,
+        maxNumHits: 256,
+        hitReductionCosMaxAngle: 0.999,
+        penetrationRecoverySpeed: 1.0,
+        innerBodyShape: null(),
+        innerBodyIDOverride: u32::MAX,
+        innerBodyLayer: 0,
     }
 }
 
@@ -743,9 +804,114 @@ impl Drop for Physics {
             for (id, _) in self.structure.bodies.values() {
                 JPH_BodyInterface_RemoveAndDestroyBody(self.bodies, *id);
             }
-            JPH_PhysicsSystem_Destroy(self.system);
+            {
+                let _lock = lock_systems();
+                JPH_PhysicsSystem_Destroy(self.system);
+            }
             JPH_JobSystem_Destroy(self.jobs);
             JPH_TempAllocator_Destroy(self.memory);
+            JPH_ShapeFilter_Destroy(self.shapes);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// So that an update of Jolt can't change its defaults without us.
+    #[test]
+    fn character_settings_are_the_defaults_of_jolt() {
+        let _jolt = Physics::default();
+        // SAFETY: Jolt is initialised, and zero is valid for every field. This leaks, once.
+        let theirs = unsafe {
+            let mut s: JPH_CharacterVirtualSettings = std::mem::zeroed();
+            JPH_CharacterVirtualSettings_Init(&raw mut s);
+            s
+        };
+        let mut ours = character_settings(theirs.base.shape, 0);
+        assert_eq!(ours.ID, 1, "zero is not an id");
+        (ours.ID, ours.mass) = (theirs.ID, theirs.mass);
+        assert_eq!(format!("{ours:?}"), format!("{theirs:?}"));
+    }
+
+    fn save_and_load(change: impl FnOnce(&mut Structure)) -> Result<(), CodecError> {
+        let mut entities = kepler_ecs::World::new();
+        let [a, b, c, d] = std::array::from_fn(|_| entities.spawn());
+        let mut p = Physics::default();
+        let ball = Shape::Sphere { radius: 0.5 };
+        for (e, x) in [(a, 0.0), (b, 2.0)] {
+            p.add_body(e, Body::new(ball.clone(), Motion::Dynamic, Vec3::X * x));
+        }
+        let heights = crate::Heights::new(4, 1.0, vec![0.0; 16]).unwrap();
+        let ground = Body::new(Shape::Terrain(heights), Motion::Static, Vec3::Y * -5.0);
+        p.add_body(c, ground);
+        p.add_joint(Joint {
+            a,
+            b,
+            anchor_a: Vec3::X,
+            anchor_b: -Vec3::X,
+            cone: 0.5,
+            twist: [-0.1, 0.1],
+        });
+        p.add_character(d, Vec3::Y * 9.0);
+        change(&mut p.structure);
+
+        let mut out = Writer::new();
+        p.save(&mut out)?;
+        let loaded = Physics::default().load(&mut Reader::new(out.as_bytes()));
+        // Its lists no longer say what Jolt holds, so it can't be dropped.
+        std::mem::forget(p);
+        loaded
+    }
+
+    #[test]
+    fn descriptions_that_jolt_cannot_take_are_an_error() {
+        type Change = fn(&mut Structure);
+        fn body(s: &mut Structure, at: usize) -> &mut (u32, Body) {
+            s.bodies.values_mut().nth(at).unwrap()
+        }
+        fn terrain(s: &mut Structure) -> &mut crate::Heights {
+            match &mut body(s, 2).1.shape {
+                Shape::Terrain(t) => t,
+                _ => unreachable!(),
+            }
+        }
+        assert_eq!(save_and_load(|_| ()), Ok(()));
+        let changes: [(&str, Change); 14] = [
+            ("too few heights", |s| terrain(s).heights.truncate(15)),
+            ("a side too long", |s| terrain(s).side = 64),
+            ("no spacing", |s| terrain(s).spacing = 0.0),
+            ("moving terrain", |s| body(s, 2).1.motion = Motion::Dynamic),
+            ("a negative radius", |s| {
+                body(s, 0).1.shape = Shape::Sphere { radius: -1.0 };
+            }),
+            ("a flat box", |s| {
+                let half = Vec3::new(1.0, 0.0, 1.0);
+                body(s, 0).1.shape = Shape::Box { half };
+            }),
+            ("an empty capsule", |s| {
+                body(s, 0).1.shape = Shape::Capsule {
+                    half: 0.0,
+                    radius: 1.0,
+                };
+            }),
+            ("no rotation", |s| body(s, 0).1.at.rotation.w = 0.0),
+            ("negative friction", |s| body(s, 0).1.friction = -1.0),
+            ("two bodies in a slot", |s| body(s, 0).0 = body(s, 1).0),
+            ("a cone past half a turn", |s| s.joints[0].1.cone = 4.0),
+            ("twist out of order", |s| s.joints[0].1.twist = [0.1, -0.1]),
+            ("a joint to itself", |s| s.joints[0].1.b = s.joints[0].1.a),
+            ("a character with a body", |s| {
+                let (e, c) = (*s.bodies.keys().next().unwrap(), s.characters.pop_last());
+                s.characters.insert(e, c.unwrap().1);
+            }),
+        ];
+        for (name, change) in changes {
+            assert!(
+                matches!(save_and_load(change), Err(CodecError::Invalid(_))),
+                "{name}"
+            );
         }
     }
 }
