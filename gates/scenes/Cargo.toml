@@ -1,0 +1,20 @@
+[package]
+name = "kepler-scenes"
+description = "Fixed scenes whose state hashes every platform must agree on"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[dependencies]
+kepler-ecs = { workspace = true }
+kepler-math = { workspace = true }
+kepler-physics = { workspace = true }
+serde = { workspace = true }
