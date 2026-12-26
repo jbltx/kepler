@@ -6,6 +6,7 @@ use kepler_ugas::content::{
 };
 use kepler_ugas::{AttributeId, TagId};
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
 use serde_json::Value;
 use std::collections::BTreeSet;
 use std::num::NonZeroU32;
@@ -54,10 +55,21 @@ pub struct Entry {
 }
 
 #[derive(Deserialize)]
-#[serde(untagged)]
+#[serde(try_from = "Value", bound = "T: DeserializeOwned")]
 enum NumberOr<T> {
     Number(f64),
     Other(T),
+}
+
+impl<T: DeserializeOwned> TryFrom<Value> for NumberOr<T> {
+    type Error = serde_json::Error;
+
+    fn try_from(json: Value) -> Result<Self, Self::Error> {
+        match json.as_f64() {
+            Some(number) => Ok(Self::Number(number)),
+            None => serde_json::from_value(json).map(Self::Other),
+        }
+    }
 }
 
 #[derive(Deserialize)]
