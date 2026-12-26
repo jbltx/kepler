@@ -167,13 +167,22 @@ impl Checkout {
         for entry in list.split('\0').filter(|e| !e.is_empty()) {
             let (kind, file) = entry.split_at_checked(3).ok_or("git status is unclear")?;
             let is_build = file == "target/" || file.rsplit('/').next() == Some(".DS_Store");
-            let may_go =
-                kind == "!! " && (is_build || is_copy(&self.path.join(file), &main.join(file)));
+            let may_go = kind == "!! " && (is_build || self.has_copy(file, main));
             if !may_go {
                 return Ok(Some(file.to_owned()));
             }
         }
         Ok(None)
+    }
+
+    /// Whether the main checkout has this file too. A link on the way there doesn't count: it can
+    /// lead back into a checkout that goes.
+    fn has_copy(&self, file: &str, main: &Path) -> bool {
+        let copy = main.join(file);
+        let (Ok(main), Ok(real)) = (main.canonicalize(), copy.canonicalize()) else {
+            return false;
+        };
+        real == main.join(file) && is_copy(&self.path.join(file), &copy)
     }
 }
 

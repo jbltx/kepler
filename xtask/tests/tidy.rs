@@ -339,6 +339,30 @@ fn only_small_plain_files_are_compared() {
 }
 
 #[test]
+fn a_copy_behind_a_linked_folder_doesnt_count() {
+    let fixture = Fixture::new("linked");
+    let main = fixture.main();
+    let agent = |name: &str, folder: &str| {
+        let checkout = fixture.agent(name, Some(MERGED));
+        fs::create_dir_all(checkout.join(folder)).unwrap();
+        fs::write(checkout.join(folder).join("secret"), "1").unwrap();
+        checkout
+    };
+    // In the main checkout, this folder is only a link to the agent's.
+    let source = agent("source", "notes");
+    std::os::unix::fs::symlink(source.join("notes"), main.join("notes")).unwrap();
+    // Here it leads into the build folder of another agent, which goes after this one.
+    let copy = agent("copy", "logs");
+    let with_build = agent("with-build", "target/logs");
+    std::os::unix::fs::symlink(with_build.join("target/logs"), main.join("logs")).unwrap();
+
+    let said = fixture.tidy(&main, &[]);
+    for file in [source.join("notes/secret"), copy.join("logs/secret")] {
+        assert!(file.exists(), "{}\n{said}", file.display());
+    }
+}
+
+#[test]
 fn an_open_pr_on_a_later_page_counts() {
     let fixture = Fixture::new("pages");
     // The second page comes only if `tidy` asks for all. `gh` prints them in one list or in two.
