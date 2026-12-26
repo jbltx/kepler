@@ -1,5 +1,7 @@
 use std::fmt;
 
+use crate::MAX_BYTES;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Error {
     /// The script can't be loaded.
@@ -10,6 +12,8 @@ pub enum Error {
     NoFunction(String),
     /// The script used up its fuel. Only wasm has any.
     TooLong,
+    /// The script handed the engine more than [`crate::MAX_BYTES`] in one call.
+    TooMuch,
     /// The script crashed, or asked the host for something that isn't there.
     Crashed(String),
     /// The script panicked, with this message.
@@ -41,6 +45,11 @@ impl fmt::Display for Error {
             ),
             Self::NoFunction(name) => write!(f, "the script has no function `{name}` like this"),
             Self::TooLong => f.write_str("the script ran too long"),
+            Self::TooMuch => write!(
+                f,
+                "the script gave the engine too many or too long names, texts or states in one \
+                 call: the limit is {MAX_BYTES} bytes"
+            ),
             Self::Crashed(why) => write!(f, "the script crashed: {why}"),
             Self::Panicked(message) => write!(f, "the script panicked: {message}"),
             Self::NotANumber => f.write_str("the script or its host gave a NaN"),

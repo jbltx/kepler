@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use kepler_math::Pcg32;
 use kepler_sdk::{
@@ -357,12 +357,30 @@ fn read(declared: Vec<(Declare, String)>) -> Result<BTreeMap<String, Entry>, Err
     }
     let mut named = BTreeMap::new();
     for (index, (name, kind)) in entries.into_iter().enumerate() {
+        if let Kind::Calculation(calculation) = &kind {
+            check_captures(calculation)?;
+        }
         let index = number(index);
         if named.insert(name.clone(), Entry { index, kind }).is_some() {
             return Err(Error::Invalid(format!("it has two entries `{name}`")));
         }
     }
     Ok(named)
+}
+
+/// The script asks by name, so it could never read the second one of the same name.
+fn check_captures(calculation: &Calculation) -> Result<(), Error> {
+    let mut seen = BTreeSet::new();
+    for Capture {
+        side, attribute, ..
+    } in &calculation.captures
+    {
+        if !seen.insert((*side == Side::Target, attribute)) {
+            let why = format!("a calculation reads `{attribute}` twice from one side");
+            return Err(Error::Invalid(why));
+        }
+    }
+    Ok(())
 }
 
 /// The SDK never describes itself like this.
@@ -383,14 +401,7 @@ fn capture(
     attribute: String,
     time: CaptureTime,
 ) -> Result<(), Error> {
-    let captures = &mut last_calculation(entries)?.captures;
-    // The script asks by name, so it could never read the second one.
-    let is_same = |c: &Capture| c.side == side && c.attribute == attribute;
-    if captures.iter().any(is_same) {
-        let why = format!("a calculation reads `{attribute}` twice from one side");
-        return Err(Error::Invalid(why));
-    }
-    captures.push(Capture {
+    last_calculation(entries)?.captures.push(Capture {
         side,
         attribute,
         time,

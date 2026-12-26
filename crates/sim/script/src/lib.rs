@@ -20,7 +20,7 @@ mod wasm;
 #[cfg(feature = "wasm")]
 mod wasm_script;
 
-pub use call::{Change, Effect, Parameter};
+pub use call::{Change, Effect, ITEM_COST, MAX_BYTES, Parameter};
 pub use error::{Error, Failure};
 pub use kepler_sdk::{
     CaptureTime,

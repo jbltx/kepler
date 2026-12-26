@@ -8,6 +8,33 @@ use kepler_sdk::abi::{Action, Declare, Operation, Reason};
 
 use crate::Error;
 
+/// How much a script can hand the engine in one call, in bytes. Each name, text and saved state
+/// costs its length and [`ITEM_COST`]. A text parameter that the script reads costs the same again.
+///
+/// Fuel doesn't count what the engine does with them. This decides what a script does, so it's the
+/// same on every platform, for wasm and for native code.
+pub const MAX_BYTES: usize = 1 << 20;
+
+/// What each item costs on top of its length, so that many empty ones hit the limit too. It covers
+/// what the engine needs to keep one.
+pub const ITEM_COST: usize = 64;
+
+/// How much of [`MAX_BYTES`] a call has used.
+#[derive(Default)]
+pub struct Budget(usize);
+
+impl Budget {
+    /// Call it before the engine reads, copies or looks up something of this length.
+    pub fn pay(&mut self, length: usize) -> Result<(), Error> {
+        let used = self.0.saturating_add(ITEM_COST).saturating_add(length);
+        if used > MAX_BYTES {
+            return Err(Error::TooMuch);
+        }
+        self.0 = used;
+        Ok(())
+    }
+}
+
 /// A value that the game's data gives a task.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Parameter {
@@ -46,6 +73,8 @@ pub struct Call {
     pub effects: Vec<Effect>,
     pub timer: Option<f64>,
     pub saved: Option<Vec<u8>>,
+
+    pub budget: Budget,
 
     /// What wasm copies next into its own memory.
     #[cfg(feature = "wasm")]
@@ -89,9 +118,13 @@ impl Call {
         }
     }
 
-    pub fn text(&self, name: &str) -> Result<&str, Error> {
+    /// This also pays for the copy that the script gets.
+    pub fn text(&mut self, name: &str) -> Result<&str, Error> {
         match self.parameters.get(name) {
-            Some(Parameter::Text(value)) => Ok(value),
+            Some(Parameter::Text(value)) => {
+                self.budget.pay(value.len())?;
+                Ok(value)
+            }
             _ => Err(Error::NoParameter(name.into())),
         }
     }

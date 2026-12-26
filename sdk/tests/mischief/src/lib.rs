@@ -71,6 +71,31 @@ calculation!(Recursion, calc, {
     let x = calc.source("X");
     calc.add("Health", deeper(x));
 });
+// Hands over `X` names of 1000 bytes, or empty ones if `X` is negative.
+calculation!(Marks, calc, {
+    let x = calc.source("X");
+    let tag = "x".repeat(if x < 0.0 { 0 } else { 1000 });
+    for _ in 0..x.abs() as u32 {
+        calc.set_tag(&tag);
+    }
+});
+calculation!(Changes, calc, {
+    let attribute = "x".repeat(1000);
+    for _ in 0..calc.source("X") as u32 {
+        calc.add(&attribute, 1.0);
+    }
+});
+// The limit comes before the check of the number.
+calculation!(LongNan, calc, {
+    calc.add(&"x".repeat(calc.source("X") as usize), f64::NAN);
+});
+calculation!(LongName, calc, {
+    let y = calc.source(&"x".repeat(calc.source("X") as usize));
+    calc.add("Health", y);
+});
+calculation!(LongPanic, calc, {
+    panic!("{}", "x".repeat(calc.source("X") as usize));
+});
 // `X` rounds, so that a test can find where the fuel ends.
 calculation!(Rounds, calc, {
     let mut sum = 0.0;
@@ -187,6 +212,26 @@ impl Task for NanTask {
     }
 }
 
+state! {
+    struct Heavy { bytes: String }
+}
+
+/// Does one thing `count` times.
+impl Task for Heavy {
+    fn start(run: &mut Run) -> Self {
+        let count = run.number("count") as usize;
+        let name = "x".repeat(1000);
+        let mut bytes = String::new();
+        match run.text("what").as_str() {
+            "effects" => (0..count).for_each(|_| run.apply_effect_to_owner(&name)),
+            "numbers" => (0..count).for_each(|_| _ = run.number("count")),
+            "texts" => (0..count).for_each(|_| _ = run.text("long")),
+            _ => bytes = "x".repeat(count),
+        }
+        Self { bytes }
+    }
+}
+
 /// Another layout of the same task, as after an edit.
 struct Edited(u8);
 
@@ -216,10 +261,16 @@ kepler_sdk::script! {
     calculation "Hashes" = Hashes;
     calculation "Endless" = Endless;
     calculation "Recursion" = Recursion;
+    calculation "Marks" = Marks;
+    calculation "Changes" = Changes;
+    calculation "LongNan" = LongNan;
+    calculation "LongName" = LongName;
+    calculation "LongPanic" = LongPanic;
     calculation "Rounds" = Rounds;
     calculation "Memory" = Memory;
     calculation "Leftovers" = Leftovers;
     task "Busy" = Busy;
     task "NanTask" = NanTask;
+    task "Heavy" = Heavy;
     task "Edited" = Edited;
 }

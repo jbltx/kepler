@@ -42,10 +42,15 @@
 //! | | wasm | native |
 //! |---|---|---|
 //! | NaN in a result or in state, unknown attribute, panic | the same error at the same point | the same |
+//! | Too much handed to the engine | the same error at the same point | the same |
 //! | Endless loop | stops at the same instruction everywhere | **hangs**: nothing counts instructions |
-//! | Endless recursion, too much memory | an error | **ends the program**, or runs on |
+//! | Endless recursion, too much memory of its own | an error | **ends the program**, or runs on |
 //! | A `static` that changes | an error, and the change is undone | **stays**: nothing notices |
 //! | Panic with `panic = "abort"` | an error | **ends the program** |
+//!
+//! In one call, a script can hand the engine 1 MiB: names, texts, saved states and the message of a
+//! panic. Each one costs its length in bytes and 64 more. A text parameter costs its length and 64
+//! more too, each time the script reads it.
 //!
 //! So run a script as wasm before you ship it as native code.
 //!

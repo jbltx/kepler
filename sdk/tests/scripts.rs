@@ -12,7 +12,7 @@ use std::{
 use kepler_math::{Pcg32, f64 as math};
 use kepler_script::{
     Action, Calculation, Capture, CaptureTime, Cause, Change, Effect, Engine, Error, ExecutionHost,
-    FUEL, Operation, Outcome, Parameter, Script, Side, Step, TaskHost, Wake,
+    FUEL, ITEM_COST, MAX_BYTES, Operation, Outcome, Parameter, Script, Side, Step, TaskHost, Wake,
 };
 
 /// What the UGAS runtime will be: attributes, tags and a random stream.
@@ -489,6 +489,79 @@ fn a_runaway_script_stops() {
     assert!(only_wasm(&mut both, "Rounds", 5.0).is_ok());
 }
 
+/// Both builds stop at the same item, so `Both` compares them at the limit and after it.
+#[test]
+fn a_script_cannot_hand_over_too_much() {
+    let mut both = Both::mischief();
+    let mut run = |name: &str, x: usize, sign: f64| {
+        let x = f64::from(u32::try_from(x).unwrap());
+        both.calculate(name, &mut Game::x(x * sign))
+    };
+    let most = MAX_BYTES / (1000 + ITEM_COST);
+    assert_eq!(run("Marks", most, 1.0).unwrap().tags.len(), most);
+    assert_eq!(run("Marks", most + 1, 1.0), Err(Error::TooMuch));
+    assert_eq!(run("Changes", most, 1.0).unwrap().changes.len(), most);
+    assert_eq!(run("Changes", most + 1, 1.0), Err(Error::TooMuch));
+    // Empty names cost something too.
+    let most = MAX_BYTES / ITEM_COST;
+    assert_eq!(run("Marks", most, -1.0).unwrap().tags.len(), most);
+    assert_eq!(run("Marks", most + 1, -1.0), Err(Error::TooMuch));
+
+    let longest = MAX_BYTES - ITEM_COST;
+    let text = "x".repeat(longest);
+    for (name, error) in [
+        ("LongNan", Error::NotANumber),
+        ("LongName", Error::UnknownAttribute(text.clone())),
+        ("LongPanic", Error::Panicked(text)),
+    ] {
+        assert!(run(name, longest, 1.0) == Err(error), "{name}");
+        assert_eq!(run(name, longest + 1, 1.0), Err(Error::TooMuch), "{name}");
+    }
+}
+
+#[test]
+fn a_task_cannot_hand_over_too_much() {
+    let mut both = Both::mischief();
+    let game = Game::x(0.0);
+    let long = "x".repeat(1000);
+    let mut run = |what: &str, count: usize| {
+        let count = f64::from(u32::try_from(count).unwrap());
+        let parameters = [
+            ("count", number(count)),
+            ("what", text(what)),
+            ("long", text(&long)),
+        ];
+        both.start("Heavy", &parameters, &game)
+    };
+    let item = |length: usize| length + ITEM_COST;
+    for (what, each, last) in [
+        // At the end, the task saves an empty text: 4 bytes.
+        ("effects", item(1000), item(4)),
+        ("numbers", item("count".len()), item(4)),
+        ("texts", item("long".len()) + item(1000), item(4)),
+        ("state", 1, item(4)),
+    ] {
+        let before = item("count".len()) + item("what".len()) + item(what.len());
+        let most = (MAX_BYTES - before - last) / each;
+        assert!(run(what, most).is_ok(), "{what}");
+        assert_eq!(run(what, most + 1), Err(Error::TooMuch), "{what}");
+    }
+}
+
+#[test]
+fn a_description_has_a_limit() {
+    const NAME: &str = match std::str::from_utf8(&[b'x'; MAX_BYTES]) {
+        Ok(name) => name,
+        Err(_) => unreachable!(),
+    };
+    const ENTRY: kepler_sdk::abi::Entry = kepler_sdk::abi::Entry {
+        name: NAME,
+        ..kepler_example_combat::SCRIPT.entries[0]
+    };
+    let script = kepler_sdk::Script { entries: &[ENTRY] };
+    assert_eq!(Script::native(script).err(), Some(Error::TooMuch));
+}
+
 /// How many rounds fit in the fuel.
 fn most_rounds(both: &mut Both) -> u32 {
     let (mut fits, mut too_many) = (0, u32::try_from(FUEL).unwrap());
@@ -565,6 +638,31 @@ fn a_script_with_two_things_of_one_name_is_refused() {
         error,
         Error::Invalid(format!("it has two entries `{DAMAGE}`"))
     );
+}
+
+#[test]
+fn a_calculation_reads_an_attribute_once_from_each_side() {
+    use kepler_sdk::abi::{Declare, Entry};
+
+    const BOTH_SIDES: Entry = Entry {
+        describe: |name, host| {
+            host.declare(Declare::Calculation, name);
+            host.declare(Declare::SourceOnExecution, "Armor");
+            host.declare(Declare::TargetOnExecution, "Armor");
+        },
+        ..kepler_example_combat::SCRIPT.entries[0]
+    };
+    const TWICE: Entry = Entry {
+        describe: |name, host| {
+            (BOTH_SIDES.describe)(name, host);
+            host.declare(Declare::SourceOnApplication, "Armor");
+        },
+        ..BOTH_SIDES
+    };
+    let load = |entries| Script::native(kepler_sdk::Script { entries }).err();
+    assert_eq!(load(&[BOTH_SIDES]), None);
+    let why = "a calculation reads `Armor` twice from one side";
+    assert_eq!(load(&[TWICE]), Some(Error::Invalid(why.into())));
 }
 
 /// `cargo test --release -p kepler-sdk -- --ignored --nocapture`

@@ -97,9 +97,12 @@ fn part(at: u32, length: usize) -> Range<usize> {
     at..at.saturating_add(length)
 }
 
+/// Everything that a script hands over comes through here.
 fn bytes(caller: &mut Context, at: u32, length: u32) -> wasmtime::Result<Vec<u8>> {
-    let (memory, _) = memory(caller)?;
-    let bytes = memory.get(part(at, length as usize));
+    let (memory, call) = memory(caller)?;
+    let length = length as usize;
+    call.budget.pay(length).map_err(stop)?;
+    let bytes = memory.get(part(at, length));
     let bytes = bytes.ok_or_else(|| crashed("it points outside its memory"))?;
     Ok(bytes.to_vec())
 }
