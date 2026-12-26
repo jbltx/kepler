@@ -34,6 +34,24 @@ These crates hold game state. The same inputs must give the same bits on every p
 - State hashes changed on purpose? Run `cargo xtask golden`, say why in the PR, and ask the owner for the label.
 - Never force-push `main`, and never merge your own PR. The train merges.
 
+## How to describe a change
+
+The train checks both, so a PR without them is refused.
+
+**The PR's title** is a conventional commit, such as `fix(ecs): keep the row order`. It becomes the commit title on `main`. Types: `feat`, `fix`, `perf`, `refactor`, `test`, `docs`, `build`, `ci`, `chore`, `style`, `revert`. A `!` before the colon means that it breaks something. Write your commits the same way.
+
+**A change file** is needed for `feat`, `fix`, `perf` or `!` if the PR changes `crates/`. Add `.changeset/<any-name>.md`, written for somebody who uses the engine:
+
+```markdown
+---
+default: patch
+---
+
+# Rows keep their order after a restore
+```
+
+Write `major`, `minor` or `patch` there. `default` is the whole engine: all crates share one version. At a release, [`knope`](https://knope.tech) turns these files into `CHANGELOG.md` and the next version.
+
 ## How a PR merges
 
 1. CI runs `cargo xtask gate`. The check is named `gate`.

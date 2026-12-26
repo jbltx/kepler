@@ -49,7 +49,7 @@ move() { git -C "$ORIGIN" update-ref refs/heads/main other; }
 case "$1 $2" in
     "repo view") echo '{"nameWithOwner":"a/b","owner":{"login":"a"}}' ;;
     "pr list") if [ "$(state)" = closed ]; then echo '[]'; exit; fi
-        needer=; if [ -n "$NEEDER" ]; then needer=",{\"number\":2,\"title\":\"y\",\"body\":\"Depends on #1\",\"headRefOid\":\"$NEEDER\",\"isDraft\":false}"; fi
+        needer=; if [ -n "$NEEDER" ]; then needer=",{\"number\":2,\"title\":\"chore: y\",\"body\":\"Depends on #1\",\"headRefOid\":\"$NEEDER\",\"isDraft\":false}"; fi
         printf '%s\n' "[{\"number\":${NUMBER:-1},\"title\":\"$TITLE\",\"body\":\"$BODY\",\"headRefOid\":\"$HEAD\",\"isDraft\":$DRAFT,\"closingIssuesReferences\":[$LINKED]}$needer]" ;;
     "pr create")
         take=
@@ -242,7 +242,7 @@ impl Fixture {
             .envs([
                 ("DRAFT", "false"),
                 ("MOVES", "never"),
-                ("TITLE", "x"),
+                ("TITLE", "chore: x"),
                 ("BODY", ""),
                 ("LINKED", ""),
             ])
@@ -443,14 +443,14 @@ fn the_next_train_comments_what_got_no_comment() {
 #[test]
 fn text_from_a_pr_closes_no_issue() {
     let fixture = Fixture::new("title");
-    let out = fixture.land(&[("TITLE", "Fixes #123")]);
+    let out = fixture.land(&[("TITLE", "fix: closes #123")]);
     assert!(out.status.success(), "{out:?}");
     let log = fixture.log();
     assert!(!log.contains("#123"), "{log}");
     // Else GitHub takes the messages of the PR's commits.
     let merge = log.lines().find(|l| l.starts_with("pr merge")).unwrap();
     assert!(
-        merge.contains("--subject Merge train: #1 --body "),
+        merge.contains("--subject chore(train): merge #1 --body "),
         "{merge}"
     );
 }

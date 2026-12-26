@@ -1,0 +1,20 @@
+# Releases. `knope prepare-release` turns the change files in `.changeset` into the next version and
+# the changelog. It only edits files: the result goes through a PR like anything else.
+
+[package]
+versioned_files = ["Cargo.toml"]
+changelog = "CHANGELOG.md"
+
+# The train squashes several PRs into one commit, so only change files tell all.
+[changes]
+ignore_conventional_commits = true
+
+[[workflows]]
+name = "prepare-release"
+
+[[workflows.steps]]
+type = "PrepareRelease"
+
+[[workflows.steps]]
+type = "Command"
+command = "cargo update --workspace --offline"

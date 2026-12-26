@@ -17,6 +17,8 @@
 //! - a successful check `gate`, from CI, and
 //! - a successful commit status `review`, which the coordinator sets after a clean review.
 //!
+//! Its title and its change file must follow the rules in `changes`.
+//!
 //! The train leaves a commit status `train` on the PRs that it refuses, with the reason.
 //!
 //! `main` only takes squashed commits. So a batch becomes one commit, and GitHub doesn't see that
@@ -30,7 +32,7 @@ use std::{
 use serde_json::{Value, json};
 
 use crate::{
-    Result,
+    Result, changes,
     run::{command, output, show_command},
 };
 
@@ -95,6 +97,9 @@ struct Facts {
     /// When the last commit was pushed to the branch, if the PR has the label.
     pushed: Option<String>,
     files: Vec<String>,
+    /// Those of `files` that are new.
+    added: Vec<String>,
+    title: String,
 }
 
 fn judge(facts: &Facts) -> Verdict {
@@ -106,6 +111,9 @@ fn judge(facts: &Facts) -> Verdict {
     }
     if facts.draft {
         return Verdict::Wait("it's a draft".into());
+    }
+    if let Err(why) = changes::judge(&facts.title, &facts.files, &facts.added) {
+        return Verdict::Refuse(why);
     }
     if let Some(file) = facts.files.iter().find(|f| is_protected(f)) {
         let Some(added) = &facts.label_added else {
@@ -385,6 +393,7 @@ impl Repo {
         } else {
             (None, None)
         };
+        fetch(pr)?;
         Ok(Facts {
             draft: value["isDraft"] == true,
             fork: value["isCrossRepository"] == true,
@@ -394,7 +403,9 @@ impl Repo {
             landed: landed(&statuses, pr.number),
             label_added,
             pushed,
-            files: changed_files(pr)?,
+            files: changed_files(pr, &[])?,
+            added: changed_files(pr, &["--diff-filter=A"])?,
+            title: pr.title.clone(),
         })
     }
 
@@ -661,14 +672,13 @@ impl Repo {
     }
 }
 
-/// Fetches the PR and lists what it changes. A renamed file counts as two.
-fn changed_files(pr: &Pr) -> Result<Vec<String>> {
-    fetch(pr)?;
+/// Lists what the PR changes, or only some of it with a filter. A renamed file counts as two.
+fn changed_files(pr: &Pr, filter: &[&str]) -> Result<Vec<String>> {
     let range = format!("origin/main...{}", pr.head);
-    let list = output(
-        "git",
-        &["diff", "--name-only", "--no-renames", "-z", &range],
-    )?;
+    let mut args = vec!["diff", "--name-only", "--no-renames", "-z"];
+    args.extend(filter);
+    args.push(&range);
+    let list = output("git", &args)?;
     Ok(list
         .split('\0')
         .filter(|f| !f.is_empty())
@@ -1155,12 +1165,12 @@ fn title(prs: &[Pr]) -> String {
         }
         _ => {
             let all: Vec<String> = prs.iter().map(|pr| format!("#{}", pr.number)).collect();
-            let title = format!("Merge train: {}", all.join(", "));
+            let title = format!("chore(train): merge {}", all.join(", "));
             // The description lists them all.
             if title.chars().count() <= TITLE_LIMIT {
                 title
             } else {
-                format!("Merge train: {} PRs", prs.len())
+                format!("chore(train): merge {} PRs", prs.len())
             }
         }
     }
@@ -1281,6 +1291,7 @@ mod tests {
             pushed: Some("2026-01-02T00:00:00Z".into()),
             reviewed: true,
             files: files.iter().map(|&f| f.into()).collect(),
+            title: "chore: a".into(),
             ..Facts::default()
         }
     }
@@ -1323,10 +1334,13 @@ mod tests {
             "Fix GH-5",
             "Fix https://x/issues/5",
         ] {
-            assert_eq!(title(&[titled(name)]), "Merge train: #1");
+            assert_eq!(title(&[titled(name)]), "chore(train): merge #1");
             assert!(!describe(&[titled(name)]).contains(name));
         }
-        assert_eq!(title(&[titled("a"), pr(2, &[])]), "Merge train: #1, #2");
+        assert_eq!(
+            title(&[titled("a"), pr(2, &[])]),
+            "chore(train): merge #1, #2"
+        );
         let long = "é".repeat(300);
         let cut = title(&[titled(&long)]);
         assert_eq!(cut.chars().count(), TITLE_LIMIT);
@@ -1338,7 +1352,7 @@ mod tests {
     #[test]
     fn a_large_batch_gets_a_short_title() {
         let prs: Vec<Pr> = (100..150).map(|n| pr(n, &[])).collect();
-        assert_eq!(title(&prs), "Merge train: 50 PRs");
+        assert_eq!(title(&prs), "chore(train): merge 50 PRs");
     }
 
     #[test]
@@ -1404,6 +1418,17 @@ mod tests {
             fork: true,
             ..ready
         });
+    }
+
+    #[test]
+    fn a_pr_says_what_it_changes() {
+        let mut facts = green(&["crates/sim/ecs/src/lib.rs"]);
+        facts.title = "Fix the clock".into();
+        assert!(matches!(judge(&facts), Verdict::Refuse(_)));
+        facts.title = "fix(ecs): keep the row order".into();
+        assert!(matches!(judge(&facts), Verdict::Refuse(_)));
+        facts.added = vec![".changeset/row-order.md".into()];
+        assert_eq!(judge(&facts), Verdict::Ready);
     }
 
     #[test]
