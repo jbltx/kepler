@@ -164,43 +164,35 @@ const SERDE: [&str; 6] = [
     "untagged",
 ];
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Problem {
     Allow,
-    Static,
+    /// With its name, so that an exception for one doesn't cover another.
+    Static(String),
     Skip,
 }
 
 impl Problem {
-    fn code(self) -> &'static str {
+    /// How `exceptions.txt` names it.
+    fn code(&self) -> String {
         match self {
-            Self::Allow => "allow",
-            Self::Static => "static",
-            Self::Skip => "skip",
+            Self::Allow => "allow".into(),
+            Self::Static(name) => format!("static {name}"),
+            Self::Skip => "skip".into(),
         }
     }
 
-    fn text(self) -> &'static str {
+    fn text(&self) -> &'static str {
         match self {
             Self::Allow => "this turns off a determinism lint",
-            Self::Static => "a snapshot misses state in a `static`: keep it in the world",
+            // Its type can hide a lock or a cell behind any name, so no static is fine.
+            Self::Static(_) => {
+                "a snapshot misses state in a `static`. Keep it in the world, or use a `const`"
+            }
             Self::Skip => "a snapshot can't hold a type with this serde attribute",
         }
     }
 }
-
-/// Types that change behind a shared reference. So do the ones that start with `Atomic`.
-const CELLS: [&str; 9] = [
-    "Cell",
-    "RefCell",
-    "UnsafeCell",
-    "OnceCell",
-    "LazyCell",
-    "Mutex",
-    "RwLock",
-    "OnceLock",
-    "LazyLock",
-];
 
 /// The problems in a source file, with their lines. It reads tokens, not Rust, so it's strict: it
 /// also sees code in macros, and refuses a `$name` where it could hide a problem.
@@ -248,15 +240,12 @@ fn scan(tokens: TokenStream, found: &mut Vec<(usize, Problem)>) {
             "serde" if has(&SERDE) || has(&["$"]) => Problem::Skip,
             // `&'static str` isn't an item, and `r#static` is a name.
             "static" if word == "static" && !after_mark('\'') => {
-                // With its value, which can name what the type hides behind an alias.
-                let item = tokens[at..].iter().take_while(|t| !is_mark(t, ';'));
-                let changes = |w: &String| {
-                    CELLS.contains(&w.as_str()) || w.starts_with("Atomic") || w == "mut" || w == "$"
-                };
-                if !words(item.cloned().collect()).iter().any(changes) {
-                    continue;
-                }
-                Problem::Static
+                // With `mut`, or the `ref` of `lazy_static`.
+                let named = tokens[at..].iter().find_map(|token| match token {
+                    TokenTree::Ident(word) => Some(name(word)).filter(|w| w != "mut" && w != "ref"),
+                    _ => None,
+                });
+                Problem::Static(named.unwrap_or_default())
             }
             _ => continue,
         };
@@ -316,11 +305,11 @@ fn corpora(problems: &mut Vec<String>) -> Result {
 mod tests {
     use super::*;
 
-    fn codes(text: &str) -> Vec<(usize, &'static str)> {
+    fn codes(text: &str) -> Vec<(usize, String)> {
         in_source(text)
             .unwrap()
             .iter()
-            .map(|(line, p)| (*line, p.code()))
+            .map(|(line, p)| (*line, p.code().split(' ').next().unwrap().into()))
             .collect()
     }
 
@@ -343,6 +332,16 @@ mod tests {
                 "static N: std::sync::atomic::AtomicU64 = todo!();",
                 "static",
             ),
+            // Nothing here says that it can change.
+            ("static NEXT: Counter = Counter::new(0);", "static"),
+            ("static NEXT: std::sync::Once = f();", "static"),
+            ("static NAMES: [&str; 2] = [\"a\", \"b\"];", "static"),
+            (
+                "thread_local! { static X: Slot = const { f() }; }",
+                "static",
+            ),
+            ("unsafe extern \"C\" { safe static X: u8; }", "static"),
+            ("fn f() { static X: u8 = 0; }", "static"),
             ("struct A { #[serde(default, skip)] x: u8 }", "skip"),
             ("#[cfg_attr(all(), serde(skip_serializing))]", "skip"),
             ("#[serde(\n    default = \"a::b\",\n    skip,\n)]", "skip"),
@@ -355,7 +354,7 @@ mod tests {
             ("#[serde(untagged)]", "skip"),
             ("#[serde (rename(serialize = \")]\"), skip)]", "skip"),
         ] {
-            assert_eq!(codes(text), [(1, expected)], "{text}");
+            assert_eq!(codes(text), [(1, expected.into())], "{text}");
         }
         // Between any two tokens, and in a macro.
         for (text, expected) in [
@@ -385,7 +384,7 @@ mod tests {
         ] {
             for space in [" ", "\t", "\r\n", "/**/", " // a comment\n    "] {
                 let text = text.replace('@', space);
-                let found: Vec<_> = codes(&text).iter().map(|(_, code)| *code).collect();
+                let found: Vec<_> = codes(&text).iter().map(|(_, code)| code.clone()).collect();
                 assert_eq!(found, [expected], "{text}");
             }
         }
@@ -397,7 +396,7 @@ mod tests {
             "b\"\n\\\\\"\n",
         ] {
             let text = format!("{before} static mut X: u8 = 0;");
-            assert_eq!(codes(&text), [(3, "static")], "{text}");
+            assert_eq!(codes(&text), [(3, "static".into())], "{text}");
         }
     }
 
@@ -407,7 +406,7 @@ mod tests {
             "#[allow(clippy::cast_precision_loss)] // Small integers.",
             "#[cfg(all(test, unix))]",
             "const NAME: &'static str = \"x\";",
-            "static NAMES: [&str; 2] = [\"Mutex\", \"x\"];",
+            "fn f<T: Send + 'static>(x: &'static str) {}",
             "// #[allow(clippy::disallowed_types)]",
             "/* static mut X */",
             "let x = items.iter().skip(1);",
@@ -422,6 +421,17 @@ mod tests {
             "let x = r##\"#[serde(skip)] \"# static mut\"##;",
         ] {
             assert_eq!(codes(text), [], "{text}");
+        }
+    }
+
+    #[test]
+    fn an_exception_covers_one_static() {
+        for (text, name) in [
+            ("static A: Once = f();", "static A"),
+            ("static mut A: u8 = 0;", "static A"),
+            ("lazy_static! { static ref A: B = f(); }", "static A"),
+        ] {
+            assert_eq!(in_source(text).unwrap()[0].1.code(), name);
         }
     }
 

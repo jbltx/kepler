@@ -1,9 +1,16 @@
 use std::fmt;
 
-use wasmtime::{Caller, Config, Linker, Store, Trap, Val, ValType};
+use wasmtime::{Caller, Config, Linker, ResourceLimiter, Store, Trap, Val, ValType};
 use xxhash_rust::xxh3::xxh3_64;
 
 use crate::{Host, state};
+
+/// The most memory a script can have, in pages of 64 KiB: 16 MiB. A snapshot copies all of it. Like
+/// the fuel, this decides what a script does, so it's the same on every platform.
+pub const MAX_PAGES: usize = 256;
+const PAGE: usize = 1 << 16;
+/// The most entries in a table. They hold the functions that a script calls through pointers.
+const MAX_TABLE: usize = 1 << 16;
 
 /// Compiles modules. Every module of a game shares one.
 pub struct Engine(wasmtime::Engine);
@@ -160,16 +167,57 @@ pub struct Saved {
     pub globals: Vec<u64>,
 }
 
-/// The host. It is missing only while [`Instance::load`] prepares a new store, where no script runs.
-struct Data<H>(Option<H>);
+struct Data<H> {
+    /// It is missing only while [`Instance::load`] prepares a new store, where no script runs.
+    host: Option<H>,
+    limits: Limits,
+}
 
-impl<H> Data<H> {
+/// wasmtime asks this before it makes or grows a memory or a table.
+struct Limits;
+
+impl ResourceLimiter for Limits {
+    /// With `false`, `memory.grow` gives the script -1.
+    fn memory_growing(
+        &mut self,
+        _: usize,
+        desired: usize,
+        maximum: Option<usize>,
+    ) -> wasmtime::Result<bool> {
+        Ok(desired <= MAX_PAGES * PAGE && maximum.is_none_or(|max| desired <= max))
+    }
+
+    /// This machine has no memory left. A -1 would let the script go on in another way than on
+    /// other machines, so it stops.
+    fn memory_grow_failed(&mut self, error: wasmtime::Error) -> wasmtime::Result<()> {
+        Err(error)
+    }
+
+    /// Only for new tables. The ones of a script can't grow.
+    fn table_growing(
+        &mut self,
+        _: usize,
+        desired: usize,
+        _: Option<usize>,
+    ) -> wasmtime::Result<bool> {
+        Ok(desired <= MAX_TABLE)
+    }
+}
+
+impl<H: 'static> Data<H> {
+    fn store(engine: &wasmtime::Engine, host: Option<H>) -> Store<Self> {
+        let limits = Limits;
+        let mut store = Store::new(engine, Self { host, limits });
+        store.limiter(|data| &mut data.limits);
+        store
+    }
+
     fn host(&self) -> &H {
-        self.0.as_ref().expect("a store in use has its host")
+        self.host.as_ref().expect("a store in use has its host")
     }
 
     fn host_mut(&mut self) -> &mut H {
-        self.0.as_mut().expect("a store in use has its host")
+        self.host.as_mut().expect("a store in use has its host")
     }
 }
 
@@ -184,12 +232,12 @@ pub struct Instance<H: 'static> {
 
 impl<H: Host + 'static> Instance<H> {
     /// # Errors
-    /// If the module needs something that [`Host`] doesn't offer, or starts with a NaN in a global
-    /// that can change.
+    /// If the module needs something that [`Host`] doesn't offer, wants more than [`MAX_PAGES`], or
+    /// starts with a NaN in a global that can change.
     pub fn new(engine: &Engine, module: &Module, host: H) -> Result<Self, Error> {
         let mut linker = Linker::new(&engine.0);
         link(&mut linker).map_err(|e| Error::Invalid(format!("{e:#}")))?;
-        let mut store = Store::new(&engine.0, Data(Some(host)));
+        let mut store = Data::store(&engine.0, Some(host));
         let instance = start(&linker, &mut store, module)?;
         Ok(Self {
             module: module.clone(),
@@ -273,26 +321,29 @@ impl<H: Host + 'static> Instance<H> {
     /// Goes back to a saved state. This also repairs a script that failed. The host stays as it is.
     ///
     /// # Errors
-    /// If the state isn't from this module, or a global in it is a NaN. Then nothing changes.
+    /// If the state isn't from this module, has more than [`MAX_PAGES`], or a global in it is a NaN.
+    /// Then nothing changes.
     pub fn load(&mut self, saved: &Saved) -> Result<(), Error> {
         let wrong = || Error::Invalid("the snapshot is from another script".into());
         if saved.module != self.module.id {
             return Err(wrong());
         }
+        if saved.memory.len() > MAX_PAGES * PAGE {
+            return Err(Error::Invalid("the snapshot has too much memory".into()));
+        }
         // A new instance, because a memory can't shrink. And a new store, because a store keeps
         // all its instances until it goes.
-        let mut store = Store::new(self.store.engine(), Data(None));
+        let mut store = Data::store(self.store.engine(), None);
         let instance = start(&self.linker, &mut store, &self.module)?;
         match memory(&instance, &mut store) {
             Some(memory) => {
                 let size = memory.data_size(&store);
-                let page = 1 << 16;
                 let more = saved.memory.len().checked_sub(size).ok_or_else(wrong)?;
-                if more % page != 0 {
+                if more % PAGE != 0 {
                     return Err(wrong());
                 }
                 memory
-                    .grow(&mut store, (more / page) as u64)
+                    .grow(&mut store, (more / PAGE) as u64)
                     .map_err(|_| wrong())?;
                 memory.data_mut(&mut store).copy_from_slice(&saved.memory);
             }
@@ -316,7 +367,7 @@ impl<H: Host + 'static> Instance<H> {
             }
             global.set(&mut store, value).map_err(|_| wrong())?;
         }
-        store.data_mut().0 = self.store.data_mut().0.take();
+        store.data_mut().host = self.store.data_mut().host.take();
         self.store = store;
         self.instance = instance;
         self.broken = false;

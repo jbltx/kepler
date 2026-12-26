@@ -41,7 +41,7 @@ A folder appears when its first crate does.
 | Random | `ugas-pcg32-v1`, with named streams saved in state |
 | Order | Iteration order is part of the state. A snapshot restores it exactly. |
 | Threads | One world runs on one thread. Other cores run other worlds. |
-| Scripts | Script state lives in the world. CI compares each script as wasm and as native code. |
+| Scripts | Script state lives in the world. A script has at most 16 MiB of memory: `memory.grow` gives -1 at the same page everywhere. CI compares each script as wasm and as native code. |
 
 The gates check this with lints and by comparing state hashes between Linux x64, macOS arm64 and wasm32.
 

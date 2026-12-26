@@ -9,7 +9,7 @@ use std::{
 };
 
 use kepler_math::Pcg32;
-use kepler_script::{Engine, Error, Host, Instance, Module, Value};
+use kepler_script::{Engine, Error, Host, Instance, MAX_PAGES, Module, Value};
 
 const FUEL: u64 = 10_000_000;
 
@@ -670,4 +670,61 @@ fn a_snapshot_of_another_script_is_refused() {
     let mut again = assemble(&text(1)).unwrap();
     again.load(&saved).unwrap();
     assert_eq!(again.save(), Ok(saved));
+}
+
+#[test]
+fn a_script_has_a_page_limit() {
+    let max = i32::try_from(MAX_PAGES).unwrap();
+    // `most` is what the memory's type allows.
+    let with_memory = |pages: i32, most: &str| {
+        assemble(&format!(
+            r#"(module
+                (memory (export "memory") {pages} {most})
+                (func (export "grow") (param i32) (result i32) (memory.grow (local.get 0)))
+                (func (export "size") (result i32) (memory.size)))"#
+        ))
+    };
+    let mut script = with_memory(1, "").unwrap();
+    let start = script.save().unwrap();
+    let mut call = |name, args: &[Value]| script.call(name, args, 1000).unwrap().unwrap();
+    let mut grow = |pages| call("grow", &[Value::I32(pages)]);
+    // The script sees the limit and can go on.
+    for pages in [max, 1000, 65_535, 65_536, -1] {
+        assert_eq!(grow(pages), Value::I32(-1), "{pages}");
+    }
+    assert_eq!(grow(max - 1), Value::I32(1));
+    assert_eq!(grow(1), Value::I32(-1));
+    assert_eq!(grow(0), Value::I32(max));
+    assert_eq!(call("size", &[]), Value::I32(max));
+
+    // The largest snapshot fits. One more page doesn't, and changes nothing.
+    let full = script.save().unwrap();
+    script.load(&start).unwrap();
+    script.load(&full).unwrap();
+    script.load(&start).unwrap();
+    let mut over = full;
+    over.memory.resize((MAX_PAGES + 1) << 16, 0);
+    assert!(matches!(script.load(&over), Err(Error::Invalid(_))));
+    assert_eq!(script.save(), Ok(start));
+
+    // A smaller limit of its own counts too.
+    let mut script = with_memory(1, "2").unwrap();
+    for (pages, result) in [(2, -1), (1, 1), (1, -1)] {
+        let grown = script.call("grow", &[Value::I32(pages)], 1000);
+        assert_eq!(grown, Ok(Some(Value::I32(result))));
+    }
+
+    assert!(with_memory(max, "").is_ok());
+    assert!(matches!(with_memory(max + 1, ""), Err(Error::Invalid(_))));
+}
+
+#[test]
+fn a_script_has_a_table_limit() {
+    let table = |size: u32| {
+        assemble(&format!(
+            r#"(module (table {size} funcref) (func (export "f")))"#
+        ))
+    };
+    assert!(table(1 << 16).is_ok());
+    assert!(matches!(table((1 << 16) + 1), Err(Error::Invalid(_))));
 }

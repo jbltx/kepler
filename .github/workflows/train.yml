@@ -1,7 +1,8 @@
 name: Merge train
 
 on:
-  # After CI of a PR, and after somebody sets the status `review`.
+  # After CI of a PR or of `main`, and after somebody sets the status `review`. `main` counts because
+  # PRs may wait for what the owner merged: a PR that they need, or a repair.
   workflow_run:
     workflows: [CI]
     types: [completed]
@@ -26,6 +27,8 @@ jobs:
     if: >-
       github.event_name == 'workflow_dispatch'
       || (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request')
+      || (github.event_name == 'workflow_run' && github.event.workflow_run.event != 'pull_request'
+          && github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.conclusion == 'success')
       || (github.event_name == 'status' && github.event.context == 'review' && github.event.state == 'success')
     runs-on: ubuntu-24.04
     timeout-minutes: 10

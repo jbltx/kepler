@@ -1,5 +1,6 @@
 # Places in simulation code that may break a rule, one per line: file, rule, ` # ` and the reason.
-# The rules are `allow` (turns off a determinism lint), `static` (state outside the world) and
-# `skip` (a serde attribute that a snapshot can't hold).
-crates/sim/physics/src/jolt.rs static # A lock around a global map in the C bindings. It holds no state.
+# The rules are `allow` (turns off a determinism lint), `static` with its name (state outside the
+# world) and `skip` (a serde attribute that a snapshot can't hold).
+crates/sim/physics/src/jolt.rs static START # Starts Jolt once per process. What it sets up is the same for all worlds.
+crates/sim/physics/src/jolt.rs static SYSTEMS # A lock around a global map in the C bindings. It holds no state.
 crates/sim/physics/tests/physics.rs allow # A test that worlds on different threads do not disturb each other.

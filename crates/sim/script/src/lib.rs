@@ -11,7 +11,7 @@ mod state;
 #[cfg(feature = "wasm")]
 mod wasm;
 #[cfg(feature = "wasm")]
-pub use wasm::{Engine, Error, Instance, Module, Saved, Value};
+pub use wasm::{Engine, Error, Instance, MAX_PAGES, Module, Saved, Value};
 
 /// What a script can do to the game.
 pub trait Host {

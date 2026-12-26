@@ -4,8 +4,8 @@
 //! 1. `pick` runs no code from a PR. It chooses the PRs and merges them on top of `main`.
 //! 2. `test` runs the gates on that commit, with a token that can only read. Only two things leave
 //!    it: whether it passed, and which PR it blames if not.
-//! 3. `land` can write but runs no code from a PR. It merges the commit that `pick` chose, or it
-//!    refuses the blamed PR and starts the next train.
+//! 3. `land` can write but runs no code from a PR. It moves `main` to the commit that `pick` chose.
+//!    If it can't, because a PR broke the gates or something changed since, it starts the next train.
 //!
 //! `test` can't change what lands: the commit's hash goes from `pick` to `land` as a job output,
 //! and git checks the content against the hash. What stays possible is that a PR makes its own
@@ -22,6 +22,7 @@
 use std::{
     io::Write as _,
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 use serde_json::{Value, json};
@@ -330,6 +331,26 @@ impl Repo {
             pushed,
             files: changed_files(pr)?,
         })
+    }
+
+    /// Starts a workflow on `main`.
+    fn start(&self, workflow: &str) -> Result {
+        let args = [
+            "workflow", "run", workflow, "--repo", &self.name, "--ref", "main",
+        ];
+        output("gh", &args).map(|_| ())
+    }
+
+    fn train_pr(&self, url: &str) -> Result<Value> {
+        gh(&[
+            "pr",
+            "view",
+            url,
+            "--repo",
+            &self.name,
+            "--json",
+            "state,mergeCommit",
+        ])
     }
 
     fn statuses(&self, head: &str) -> Result<Value> {
@@ -736,24 +757,30 @@ pub fn land(bundle: &str) -> Result {
         // Always a new status: the next train compares its age with the review's.
         repo.post_status(&text(&pr["head"]), "train", "failure", BREAKS)?;
         // The rest gets a new machine. This ends, because each round leaves out one more PR.
-        return output(
-            "gh",
-            &[
-                "workflow",
-                "run",
-                "train.yml",
-                "--repo",
-                &repo.name,
-                "--ref",
-                "main",
-            ],
-        )
-        .map(|_| ());
+        return repo.start("train.yml");
     }
+    match land_tested(&repo, &batch, bundle)? {
+        End::Merged => Ok(()),
+        End::Changed(why) => {
+            println!("{why}. The next train tests what is ready now");
+            // Nothing else may start one, and other PRs of the batch can be ready.
+            repo.start("train.yml")
+        }
+    }
+}
+
+/// How it went with a batch that passed the gates.
+enum End {
+    Merged,
+    /// The batch is out of date, for this reason. `main` is as it was.
+    Changed(String),
+}
+
+fn land_tested(repo: &Repo, batch: &Value, bundle: &str) -> Result<End> {
+    let wanted = list(&batch["prs"]);
     let (base, commit) = (text(&batch["base"]), text(&batch["commit"]));
     if fetch_main()? != base {
-        println!("`main` moved. The next train tests these PRs again");
-        return Ok(());
+        return Ok(End::Changed("`main` moved".into()));
     }
 
     // Time passed since they were picked.
@@ -765,19 +792,13 @@ pub fn land(bundle: &str) -> Result {
             .find(|(pr, _)| value["number"] == pr.number && value["head"] == pr.head.as_str());
         match found {
             Some((pr, facts)) if judge(facts) == Verdict::Ready => prs.push(pr.clone()),
-            _ => {
-                println!(
-                    "#{} changed. The next train takes the others",
-                    value["number"]
-                );
-                return Ok(());
-            }
+            _ => return Ok(End::Changed(format!("#{} changed", value["number"]))),
         }
     }
     let missing = repo.missing(&prs);
     if let Some(at) = (0..prs.len()).find(|&at| !can_follow(&prs[at], &prs[..at], &missing)) {
-        println!("#{} needs a PR that isn't before it", prs[at].number);
-        return Ok(());
+        let why = format!("#{} needs a PR that isn't before it", prs[at].number);
+        return Ok(End::Changed(why));
     }
     unpack(Path::new("."), bundle, &commit)?;
 
@@ -809,28 +830,83 @@ pub fn land(bundle: &str) -> Result {
             &title, "--body", &body,
         ],
     )?;
-    let merge = [
-        "pr",
-        "merge",
-        &url,
-        "--merge",
-        "--match-head-commit",
-        &commit,
-        "--delete-branch",
-    ];
-    output("gh", &merge)?;
-    let main = fetch_main()?;
-    let tree = |c: &str| output("git", &["rev-parse", &format!("{c}^{{tree}}")]);
-    if tree(&main)? != tree(&commit)? {
-        return Err(format!(
-            "{url} merged, but `main` isn't what the train tested"
-        ));
+    let moved = move_main(repo, &url, &base, &commit);
+    if !matches!(moved, Ok(true)) {
+        // Fails if it merged after all.
+        let _ = output("gh", &["pr", "close", &url]);
+        delete_branch(&branch);
+        moved?;
+        return Ok(End::Changed("`main` moved".into()));
     }
     for pr in &prs {
         repo.set_status(&pr.head, "train", "success", "merged")?;
     }
+    // GitHub marks a PR as merged a moment after its commits are on `main`. Without its branch
+    // before that, it would count as closed.
+    for _ in 0..10 {
+        if repo.train_pr(&url).is_ok_and(|pr| pr["state"] == "MERGED") {
+            delete_branch(&branch);
+            break;
+        }
+        std::thread::sleep(Duration::from_secs(3));
+    }
     println!("merged {numbers} with {url}");
-    Ok(())
+    Ok(End::Merged)
+}
+
+fn delete_branch(branch: &str) {
+    // A branch too many does no harm.
+    let _ = output("git", &["push", "--quiet", "origin", "--delete", branch]);
+}
+
+/// Puts the tested commit on `main`. Returns `false` if `main` moved before.
+///
+/// A push without force is the only way that compares and moves `main` in one step: it fails unless
+/// the commit has all of `main` in its history. Merging a PR checks the PR's commit, not `main`.
+/// The ruleset wants a PR for each change, and the commit has one. GitHub's docs don't say whether
+/// it accepts a push then, so there is a second way.
+fn move_main(repo: &Repo, url: &str, base: &str, commit: &str) -> Result<bool> {
+    let to_main = format!("{commit}:refs/heads/main");
+    let Err(refused) = output("git", &["push", "--quiet", "origin", &to_main]) else {
+        return Ok(true);
+    };
+    let main = fetch_main()?;
+    if main == commit {
+        return Ok(true);
+    }
+    if main != base {
+        return Ok(false);
+    }
+
+    // From here until GitHub merges, `main` can still move, if the owner merges something in these
+    // seconds. With the rule in docs/plan.md, GitHub refuses that. Without it, we can only notice.
+    println!("{refused}\n`main` can't be pushed to, so GitHub merges the PR");
+    let merge = ["pr", "merge", url, "--merge", "--match-head-commit", commit];
+    let merged = output("gh", &merge);
+    let pr = repo.train_pr(url)?;
+    if let Err(why) = merged
+        && pr["state"] != "MERGED"
+    {
+        return if fetch_main()? == base {
+            Err(why)
+        } else {
+            Ok(false)
+        };
+    }
+    fetch_main()?;
+    let tree = |c: &str| output("git", &["rev-parse", &format!("{c}^{{tree}}")]);
+    let tested = tree(commit)?;
+    if tree(&text(&pr["mergeCommit"]["oid"])).is_ok_and(|merged| merged == tested) {
+        return Ok(true);
+    }
+    // What a workflow merges doesn't start CI by itself.
+    let ci = match repo.start("ci.yml") {
+        Ok(()) => "CI now runs the gates on it".into(),
+        Err(why) => format!("and CI didn't start, run it by hand: {why}"),
+    };
+    Err(format!(
+        "{url} merged, but `main` isn't what the train tested: it moved at the same time. {ci}"
+    ))
 }
 
 #[cfg(test)]
