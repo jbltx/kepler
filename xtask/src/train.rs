@@ -398,10 +398,8 @@ impl Repo {
             (None, None)
         };
         fetch(pr)?;
-        let changed = |options: &[&str]| {
-            let range = format!("origin/main...{}", pr.head);
-            changed_files(Path::new("."), &range, options)
-        };
+        let range = format!("origin/main...{}", pr.head);
+        let (files, added) = changed_files(Path::new("."), &range)?;
         Ok(Facts {
             draft: value["isDraft"] == true,
             fork: value["isCrossRepository"] == true,
@@ -411,15 +409,8 @@ impl Repo {
             landed: landed(&statuses, pr.number),
             label_added,
             pushed,
-            // A renamed file counts as two, so a protected one can't move away.
-            files: changed(&["--no-renames"])?,
-            // A file with the content of an old one isn't new. Only exact matches count: change
-            // files are short, so two different ones can look alike.
-            added: changed(&[
-                "--diff-filter=A",
-                "--find-copies=100%",
-                "--find-copies-harder",
-            ])?,
+            files,
+            added,
             title: pr.title.clone(),
         })
     }
@@ -687,17 +678,29 @@ impl Repo {
     }
 }
 
-/// Lists what changes in a range of commits. The options tell `git diff` what counts.
-fn changed_files(folder: &Path, range: &str, options: &[&str]) -> Result<Vec<String>> {
-    let mut args = vec!["diff", "--name-only", "-z"];
-    args.extend(options);
-    args.push(range);
-    let list = git(folder, &args)?;
-    Ok(list
-        .split('\0')
-        .filter(|f| !f.is_empty())
-        .map(str::to_owned)
-        .collect())
+/// Lists all files that a range of commits touches, and those that are new.
+fn changed_files(folder: &Path, range: &str) -> Result<(Vec<String>, Vec<String>)> {
+    let list = |options: &[&str]| -> Result<Vec<String>> {
+        let mut args = vec!["diff", "--name-only", "-z"];
+        args.extend(options);
+        args.push(range);
+        let list = git(folder, &args)?;
+        Ok(list
+            .split('\0')
+            .filter(|f| !f.is_empty())
+            .map(str::to_owned)
+            .collect())
+    };
+    // A renamed file counts as two, so a protected one can't move away.
+    let files = list(&["--no-renames"])?;
+    // A file with the content of an old one isn't new. Only exact matches count: change files are
+    // short, so two different ones can look alike.
+    let added = list(&[
+        "--diff-filter=A",
+        "--find-copies=100%",
+        "--find-copies-harder",
+    ])?;
+    Ok((files, added))
 }
 
 fn fetch(pr: &Pr) -> Result {
@@ -780,8 +783,7 @@ impl Workshop {
         // Git merges the same new file twice without a conflict. Then two PRs share one change
         // file, and the changelog loses one of them.
         let range = format!("{before}..HEAD");
-        let files = changed_files(&self.folder, &range, &["--no-renames"])?;
-        let added = changed_files(&self.folder, &range, &["--no-renames", "--diff-filter=A"])?;
+        let (files, added) = changed_files(&self.folder, &range)?;
         if changes::judge(&pr.title, &files, &added).is_err() {
             self.go_to(&before)?;
             let why = "`main` or the batch already has its change file. Add one of its own";
@@ -1738,13 +1740,13 @@ mod tests {
         let fixture = Fixture::new("shared");
         let (root, shop) = (&fixture.root, fixture.shop());
         let base = text(&fixture.batch["base"]);
-        let fix = |number: u64, from: &str, note: Option<&str>| {
+        let fix = |number: u64, from: &str, note: Option<(&str, &str)>| {
             git(root, &["checkout", "--quiet", "--detach", from]).unwrap();
             std::fs::create_dir_all(root.join("crates")).unwrap();
             std::fs::write(root.join(format!("crates/{number}")), "").unwrap();
-            if let Some(name) = note {
+            if let Some((name, text)) = note {
                 std::fs::create_dir_all(root.join(changes::FOLDER)).unwrap();
-                std::fs::write(root.join(changes::FOLDER).join(name), "the same").unwrap();
+                std::fs::write(root.join(changes::FOLDER).join(name), text).unwrap();
             }
             git(root, &["add", "crates", changes::FOLDER]).unwrap();
             git(root, &["commit", "--quiet", "-m", "a fix"]).unwrap();
@@ -1754,18 +1756,20 @@ mod tests {
                 ..pr(number, &[])
             }
         };
-        let first = fix(4, &base, Some("fix.md"));
+        let first = fix(4, &base, Some(("fix.md", "the same")));
         assert_eq!(shop.add(&first), Ok(None));
         let batch = shop.git(&["rev-parse", "HEAD"]).unwrap();
-        let twin = fix(5, &base, Some("fix.md"));
+        let twin = fix(5, &base, Some(("fix.md", "the same")));
         // Its branch holds the first one's file.
         let stacked = fix(6, &first.head, None);
-        for pr in [twin, stacked] {
+        // New on `main` like the first one's file, but it says nothing else.
+        let copied = fix(7, &first.head, Some(("copy.md", "the same")));
+        for pr in [twin, stacked, copied] {
             let why = shop.add(&pr).unwrap().unwrap();
             assert!(why.contains("change file"), "{why}");
             assert_eq!(shop.git(&["rev-parse", "HEAD"]).unwrap(), batch);
         }
-        let own = fix(7, &first.head, Some("own.md"));
+        let own = fix(8, &first.head, Some(("own.md", "its own")));
         assert_eq!(shop.add(&own), Ok(None));
     }
 
