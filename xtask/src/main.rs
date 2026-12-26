@@ -3,6 +3,7 @@
 mod changes;
 mod gate;
 mod hashes;
+mod machine;
 mod rules;
 mod run;
 mod timings;
@@ -22,6 +23,7 @@ const USAGE: &str = "usage: cargo xtask <command>
       --native         without wasm32
       --release        with a release build
   timings              measures builds against the budgets, after a gate
+  room                 says whether one more worker fits on this machine
   golden               writes new golden hashes. The PR needs the `gate-change` label
   tools                downloads the C++ compiler for wasm32
   train                merges the PRs that are ready
@@ -34,10 +36,12 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let result = run::go_to_root().and_then(|()| match args[..] {
-        ["gate"] => gate::all(),
+        ["gate"] => machine::with_slot(gate::all),
         ["rules"] => rules::check(),
-        ["hash-compare", ref flags @ ..] => hashes::Options::parse(flags).and_then(hashes::compare),
-        ["timings"] => timings::report(),
+        ["hash-compare", ref flags @ ..] => hashes::Options::parse(flags)
+            .and_then(|options| machine::with_slot(|| hashes::compare(options))),
+        ["timings"] => machine::with_slot(timings::report),
+        ["room"] => machine::room(),
         ["golden"] => hashes::write_golden(),
         ["tools"] => tools::wasi_sdk().map(|path| println!("{}", path.display())),
         ["train", "--dry-run"] => train::dry_run(),

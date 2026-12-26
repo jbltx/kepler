@@ -23,6 +23,12 @@ pub fn hex_sha256(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
+/// Where all checkouts on this machine share things.
+pub fn cache() -> Result<PathBuf> {
+    let home = std::env::var("HOME").map_err(|_| "HOME isn't set")?;
+    Ok(Path::new(&home).join(".cache/kepler"))
+}
+
 /// Returns the folder of the wasi-sdk. Downloads it the first time.
 ///
 /// It lives outside `target`, so that all worktrees and CI caches share one.
@@ -36,8 +42,7 @@ pub fn wasi_sdk() -> Result<PathBuf> {
     };
     let host = format!("{arch}-{}", std::env::consts::OS);
     let name = format!("wasi-sdk-{VERSION}-{host}");
-    let home = std::env::var("HOME").map_err(|_| "HOME isn't set")?;
-    let cache = Path::new(&home).join(".cache/kepler");
+    let cache = cache()?;
     let folder = cache.join(&name);
     if folder.join("VERSION").exists() {
         return Ok(folder);
