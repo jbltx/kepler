@@ -1,37 +1,52 @@
-use std::process::{Command, ExitCode};
+//! `cargo xtask <command>`. Run it without a command for the list.
 
-const GATE: [&[&str]; 3] = [
-    &["fmt", "--all", "--check"],
-    &[
-        "clippy",
-        "--workspace",
-        "--all-targets",
-        "--locked",
-        "--",
-        "-D",
-        "warnings",
-    ],
-    &["test", "--workspace", "--locked", "--quiet"],
-];
+mod gate;
+mod hashes;
+mod rules;
+mod run;
+mod tools;
+mod train;
+
+use std::process::ExitCode;
+
+/// A message for the person who runs this.
+type Result<T = ()> = std::result::Result<T, String>;
+
+const USAGE: &str = "usage: cargo xtask <command>
+
+  gate                 every PR gate
+  rules                only the rules that need no build
+  hash-compare         state hashes of the fixed scenes: native, wasm32 and golden
+      --native         without wasm32
+      --release        with a release build
+  golden               writes new golden hashes. The PR needs the `gate-change` label
+  tools                downloads the C++ compiler for wasm32
+  train                merges the PRs that are ready
+      --dry-run        only says what it would do, after running the gates
+      --pick <bundle>  first job: merges the PRs into one commit
+      --test <bundle>  second job: runs the gates on that commit
+      --land <bundle>  third job: puts that commit on `main`, or refuses a PR";
 
 fn main() -> ExitCode {
-    match std::env::args().nth(1).as_deref() {
-        Some("gate") => gate(),
-        _ => {
-            eprintln!("usage: cargo xtask gate");
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let result = run::go_to_root().and_then(|()| match args[..] {
+        ["gate"] => gate::all(),
+        ["rules"] => rules::check(),
+        ["hash-compare", ref flags @ ..] => hashes::Options::parse(flags).and_then(hashes::compare),
+        ["golden"] => hashes::write_golden(),
+        ["tools"] => tools::wasi_sdk().map(|path| println!("{}", path.display())),
+        ["train", "--dry-run"] => train::dry_run(),
+        ["train", "--pick", bundle] => train::pick(bundle),
+        ["train", "--test", bundle] => train::test(bundle),
+        ["train", "--land", bundle] => train::land(bundle),
+        _ => Err(USAGE.into()),
+    });
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(message) => {
+            eprintln!("{message}");
             ExitCode::FAILURE
         }
     }
-}
-
-fn gate() -> ExitCode {
-    for args in GATE {
-        println!("cargo {}", args.join(" "));
-        let status = Command::new("cargo").args(args).status();
-        if !status.is_ok_and(|s| s.success()) {
-            eprintln!("failed: cargo {}", args.join(" "));
-            return ExitCode::FAILURE;
-        }
-    }
-    ExitCode::SUCCESS
 }

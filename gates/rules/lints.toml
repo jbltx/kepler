@@ -1,0 +1,7 @@
+# The lints that the root Cargo.toml must have. `cargo xtask gate` compares them.
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+unused_must_use = "deny"
+
+[workspace.lints.clippy]
+all = { level = "deny", priority = -1 }

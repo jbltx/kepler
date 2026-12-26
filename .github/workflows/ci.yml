@@ -1,0 +1,50 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  # The merge train starts it on `main` if it had to merge something untested.
+  workflow_dispatch:
+
+# This runs code from PRs, so its token can only read.
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # The merge train looks for a check with this name.
+  gate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        id: setup
+        with:
+          cache: gate
+      - run: cargo xtask gate
+      - name: Drop our own crates, which change with every commit
+        if: github.ref == 'refs/heads/main' && steps.setup.outputs.hit != 'true'
+        run: |
+          rm -rf target/hash-compare target/tmp target/train
+          cargo clean --workspace
+          cargo clean --workspace --target wasm32-unknown-unknown
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: github.ref == 'refs/heads/main' && steps.setup.outputs.hit != 'true'
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cache/kepler
+            target
+          key: ${{ steps.setup.outputs.key }}

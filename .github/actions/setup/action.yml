@@ -1,0 +1,30 @@
+name: Set up
+description: The pinned toolchain and the build cache. Only `main` writes the cache, see ci.yml.
+inputs:
+  cache:
+    description: Name of the cache. Empty for none.
+    default: ""
+outputs:
+  hit:
+    description: Whether this exact cache was there
+    value: ${{ steps.cache.outputs.cache-hit }}
+  key:
+    description: The key to save it under
+    value: ${{ steps.cache.outputs.cache-primary-key }}
+runs:
+  using: composite
+  steps:
+    - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      id: cache
+      if: inputs.cache != ''
+      with:
+        path: |
+          ~/.cargo/registry/index
+          ~/.cargo/registry/cache
+          ~/.cache/kepler
+          target
+        key: ${{ inputs.cache }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+        restore-keys: ${{ inputs.cache }}-${{ runner.os }}-${{ runner.arch }}-
+    - name: Install the toolchain from rust-toolchain.toml
+      shell: bash
+      run: rustup toolchain install

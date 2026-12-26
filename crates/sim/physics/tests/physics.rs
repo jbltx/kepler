@@ -559,41 +559,46 @@ fn damaged_bytes_are_an_error() {
     }
 }
 
-/// joltc has globals that aren't made for this. A race shows up rarely here, and reliably when Jolt
-/// is built with ThreadSanitizer.
-#[test]
-fn worlds_live_side_by_side_on_threads() {
-    let play = || {
-        let mut g = Game::new();
-        g.ball(0.0, 2.0);
-        let hero = g.0.spawn();
-        g.physics().add_character(hero, Vec3::new(3.0, 1.0, 0.0));
-        g.run(60)
-    };
-    let expected = play();
-    std::thread::scope(|scope| {
-        for _ in 0..8 {
-            scope.spawn(|| {
-                for _ in 0..20 {
-                    assert_eq!(play(), expected);
-                }
-            });
-        }
-    });
-}
+#[allow(clippy::disallowed_methods)] // No world is ever used by two threads at once.
+mod threads {
+    use super::*;
 
-#[test]
-fn a_world_goes_on_the_same_on_another_thread() {
-    let start = || {
-        let mut g = Game::new();
-        g.ball(0.0, 2.0);
-        let hero = g.0.spawn();
-        g.physics().add_character(hero, Vec3::new(3.0, 1.0, 0.0));
-        g.run(20);
-        g
-    };
-    let expected = start().run(60);
-    let mut moved = start();
-    let there = std::thread::spawn(move || moved.run(60));
-    assert_eq!(there.join().unwrap(), expected);
+    /// joltc has globals that aren't made for this. A race shows up rarely here, and reliably when Jolt
+    /// is built with ThreadSanitizer.
+    #[test]
+    fn worlds_live_side_by_side_on_threads() {
+        let play = || {
+            let mut g = Game::new();
+            g.ball(0.0, 2.0);
+            let hero = g.0.spawn();
+            g.physics().add_character(hero, Vec3::new(3.0, 1.0, 0.0));
+            g.run(60)
+        };
+        let expected = play();
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    for _ in 0..20 {
+                        assert_eq!(play(), expected);
+                    }
+                });
+            }
+        });
+    }
+
+    #[test]
+    fn a_world_goes_on_the_same_on_another_thread() {
+        let start = || {
+            let mut g = Game::new();
+            g.ball(0.0, 2.0);
+            let hero = g.0.spawn();
+            g.physics().add_character(hero, Vec3::new(3.0, 1.0, 0.0));
+            g.run(20);
+            g
+        };
+        let expected = start().run(60);
+        let mut moved = start();
+        let there = std::thread::spawn(move || moved.run(60));
+        assert_eq!(there.join().unwrap(), expected);
+    }
 }

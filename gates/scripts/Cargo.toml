@@ -1,0 +1,28 @@
+[package]
+name = "kepler-grader"
+description = "Checks that scripts give the same bits as wasm and as native code"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+path = "lib.rs"
+test = false
+doctest = false
+
+[features]
+wasm = ["kepler-script/wasm"]
+
+[dev-dependencies]
+kepler-math = { workspace = true }
+kepler-script = { workspace = true }
+wat = "1.264.0"
+
+[[test]]
+name = "grade"
+required-features = ["wasm"]

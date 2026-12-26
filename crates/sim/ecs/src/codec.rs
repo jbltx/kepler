@@ -7,7 +7,7 @@
 //! State can't use the serde attributes `skip`, `skip_serializing`, `skip_deserializing`,
 //! `skip_serializing_if`, `tag` and `untagged`. They drop or add values, and serde doesn't tell the
 //! encoder: even the length of a tuple struct leaves out what is skipped. So they can't be refused
-//! here. The test `complete_state` refuses them in the sources of `crates/sim`.
+//! here. `cargo xtask rules` refuses them in the sources.
 //!
 //! A hand-written `Serialize`, `with` or `into` must write everything its counterpart reads.
 //!

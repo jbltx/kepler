@@ -105,7 +105,7 @@ pub fn digest() -> u64 {
             f64::tanh(y),
             f64::rem(x, b + 0.1),
             f64::round(x),
-            x.sqrt().max(0.0),
+            f64::max(x.sqrt(), 0.0),
         ] {
             add(v.to_bits());
         }

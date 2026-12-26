@@ -1,0 +1,53 @@
+{
+  "math": "09513aee110064b0",
+  "scenes": {
+    "characters": {
+      "marks": [
+        "b178e04335a6839b",
+        "e9abd5c588bf96ed",
+        "656be0246c6d546f",
+        "e1a25bdf31c7ae15",
+        "804c14a4fbaed206",
+        "41c5d41ffd3ccf2a",
+        "3163dc758ab6737e",
+        "6b87c42a71f8565b",
+        "8a5813dd04536bfe",
+        "b8454f7c496c6cd4"
+      ],
+      "sha256": "8274720abd06ee0f2e9ab500046fdfa1d395234b373e231973e5b1c9708d974c",
+      "ticks": 10000
+    },
+    "ragdolls": {
+      "marks": [
+        "9f2b9f983ad6d5c5",
+        "f6d8188e09f000cf",
+        "3c45015ab3327324",
+        "15c07acd86d18c75",
+        "9822f1015c72afc8",
+        "ee584c499554c4a7",
+        "c31a579a484880e9",
+        "c0edebc589c0105a",
+        "de11932b40d299af",
+        "a553a122b03220e4"
+      ],
+      "sha256": "ab3b78bf0f60208affa61ed2730ad4fe2de52607a0af692f326a7d7ec26e04f3",
+      "ticks": 10000
+    },
+    "stack": {
+      "marks": [
+        "de83f6b556274ff2",
+        "011a6909b465e4e4",
+        "ee08c036450fff71",
+        "714c5de8a3f510c0",
+        "4a984748fd5a909b",
+        "6f16e76d8cd8b9e1",
+        "0875cdd13623c356",
+        "56863e34472d2c2b",
+        "b0d19429d99169fe",
+        "b210fd12970b6f1c"
+      ],
+      "sha256": "1c795c3cf95e775770d2ef745c382ef6bb32cf99792f1e5b73f5efc273ac2b6d",
+      "ticks": 10000
+    }
+  }
+}
