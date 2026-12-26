@@ -198,7 +198,7 @@ fn build_folders(
 }
 
 /// The size of a folder in GB, if `du` can tell.
-fn size(folder: &Path) -> Option<f64> {
+pub fn size(folder: &Path) -> Option<f64> {
     // It fails if a build deletes a file in the meantime, but still prints the sum.
     let out = Command::new("du").arg("-sk").arg(folder).output().ok()?;
     let size: f64 = number(&String::from_utf8_lossy(&out.stdout)).ok()?;

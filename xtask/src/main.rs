@@ -6,6 +6,7 @@ mod hashes;
 mod machine;
 mod rules;
 mod run;
+mod tidy;
 mod timings;
 mod tools;
 mod train;
@@ -24,6 +25,8 @@ const USAGE: &str = "usage: cargo xtask <command>
       --release        with a release build
   timings              measures builds against the budgets, after a gate
   room                 says whether one more worker fits on this machine
+  tidy                 removes the checkouts of agents whose PR is merged
+      --dry-run        only says what it would do
   golden               writes new golden hashes. The PR needs the `gate-change` label
   tools                downloads the C++ compiler for wasm32
   train                merges the PRs that are ready
@@ -42,6 +45,8 @@ fn main() -> ExitCode {
             .and_then(|options| machine::with_slot(|| hashes::compare(options))),
         ["timings"] => machine::with_slot(timings::report),
         ["room"] => machine::room(),
+        ["tidy"] => tidy::run(false),
+        ["tidy", "--dry-run"] => tidy::run(true),
         ["golden"] => hashes::write_golden(),
         ["tools"] => tools::wasi_sdk().map(|path| println!("{}", path.display())),
         ["train", "--dry-run"] => train::dry_run(),

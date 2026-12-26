@@ -10,6 +10,7 @@ cargo test -p kepler-ecs         # one crate, while you work
 cargo xtask rules                # the rules that need no build
 cargo xtask hash-compare         # state hashes: native, wasm32 and golden
 cargo xtask room                 # is there room for one more worker here?
+cargo xtask tidy                 # removes the checkouts of agents whose PR is merged
 ```
 
 ## Rules for `crates/sim`
@@ -74,7 +75,9 @@ Put `Depends on #12` in the description if another PR must merge first. If your 
 | Fixer | Handles one round of findings on one PR, then exits | Request or wait for another review |
 | Coordinator | Splits work, starts the others, orders merges | Write lane code, fix findings |
 
-**If you are the coordinator.** Run `cargo xtask room` before you start a worker or fixer on this machine. If that one gets its own `CARGO_TARGET_DIR`, set the same for `room`. If it says no, wait until another one ends. Don't stop one that runs. If the disk is full, tell the owner which build folders it lists.
+**If you are the coordinator.** Run `cargo xtask room` before you start a worker or fixer on this machine. If that one gets its own `CARGO_TARGET_DIR`, set the same for `room`. If it says no, wait until another one ends. Don't stop one that runs.
+
+Run `cargo xtask tidy` after a merge. It removes the checkouts of finished agents, with their build folders, and says why the others stay. If the disk is still too full, tell the owner which build folders `room` lists. Don't delete one by hand.
 
 The gates wait until few enough others run on this machine, so a quiet gate may be waiting. Leave it alone.
 
