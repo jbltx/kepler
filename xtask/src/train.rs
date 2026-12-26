@@ -264,8 +264,7 @@ fn conclusion(checks: &Value) -> Option<String> {
     newest["conclusion"].as_str().map(str::to_owned)
 }
 
-/// The status that counts for a context. GitHub gives the newest first, and `commits/<sha>/status`
-/// gives only the newest.
+/// The status that counts for a context. GitHub gives the newest first.
 fn latest_status<'a>(answer: &'a Value, context: &str) -> Option<&'a Value> {
     list(&answer["statuses"])
         .iter()
@@ -286,13 +285,14 @@ fn landing(number: u64, commit: &str) -> String {
     format!("#{number}{LANDED}{commit}")
 }
 
-/// The commit on `main` that holds this commit of PR `number`, if a train merged that PR.
+/// The commit on `main` that holds this commit of PR `number`, if a train merged that PR. Any
+/// status counts, not only the newest: another PR at the same commit can land or fail after it.
 fn landed(statuses: &Value, number: u64) -> Option<String> {
-    let train = latest_status(statuses, "train").filter(|s| s["state"] == "success")?;
-    let rest = train["description"]
-        .as_str()?
-        .strip_prefix(&format!("#{number}"))?;
-    Some(rest.strip_prefix(LANDED)?.to_owned())
+    let prefix = format!("#{number}{LANDED}");
+    list(&statuses["statuses"])
+        .iter()
+        .filter(|s| s["context"] == "train" && s["state"] == "success")
+        .find_map(|s| Some(s["description"].as_str()?.strip_prefix(&prefix)?.to_owned()))
 }
 
 /// When the owner added the label that the PR has now. Agents that use the owner's account look
@@ -418,8 +418,14 @@ impl Repo {
         ])
     }
 
+    /// Every status of a commit, newest first. `commits/<sha>/status` keeps only the newest of
+    /// each context, and two PRs at one commit each need their landing.
     fn statuses(&self, head: &str) -> Result<Value> {
-        self.api(&format!("commits/{head}/status?per_page=100"))
+        let path = format!("repos/{}/commits/{head}/statuses?per_page=100", self.name);
+        // `--slurp` gives one array per page.
+        let pages = gh(&["api", "--paginate", "--slurp", &path])?;
+        let all: Vec<&Value> = list(&pages).iter().flat_map(list).collect();
+        Ok(json!({ "statuses": all }))
     }
 
     fn label_added(&self, number: u64) -> Result<Option<String>> {
@@ -1348,6 +1354,15 @@ mod tests {
         // Another PR at the same commit landed, not this one.
         assert_eq!(status("success", "#12 merged as abc"), None);
         assert_eq!(status("success", "merged as abc"), None);
+        // Two PRs at one commit: a later status for #2 keeps #1's landing.
+        let train = |state: &str, why: &str| json!({"context": "train", "state": state, "description": why});
+        let both = json!({"statuses": [
+            train("failure", "breaks the gates"), train("success", &landing(2, "def")),
+            train("success", &landing(1, "abc")),
+        ]});
+        assert_eq!(landed(&both, 1), Some("abc".into()));
+        assert_eq!(landed(&both, 2), Some("def".into()));
+        assert_eq!(landed(&both, 3), None);
         let open = Facts {
             landed: Some("abc".into()),
             ..green(&["a"])

@@ -38,6 +38,11 @@ case "$*" in
     "api "*/statuses/*)
         if [ -n "$MUTE" ] && [ "${2##*/}" = "$HEAD" ]; then echo "GitHub is down" >&2; exit 1; fi
         echo "$*" >> "$LOG.statuses"; exit ;;
+    *"/statuses?"*)
+        sha=$(echo "$*" | sed 's/.*commits\/\([^/]*\)\/statuses.*/\1/')
+        # Newest first, like GitHub.
+        train=$(sed -n "s/.*statuses\/$sha .*description=\([#0-9 ]*merged as .*\)/{\"context\":\"train\",\"state\":\"success\",\"description\":\"\1\"},/p" "$LOG.statuses" 2>/dev/null | sed '1!G;h;$!d')
+        echo "[[$train{\"id\":1,\"context\":\"review\",\"state\":\"success\"}]]"; exit ;;
 esac
 main() { git -C "$ORIGIN" rev-parse main; }
 move() { git -C "$ORIGIN" update-ref refs/heads/main other; }
@@ -83,11 +88,6 @@ case "$1 $2" in
         if grep -q "^pr close 1 " "$LOG"; then NOW=${LATE:-$NOW}; fi
         echo "{\"state\":\"$(state)\",\"merged\":false,\"head\":{\"sha\":\"${NOW:-$HEAD}\"}}" ;;
     "api "*check-runs*) echo '{"check_runs":[{"id":1,"conclusion":"success"}]}' ;;
-    "api "*/status\?*)
-        sha=$(echo "$2" | sed 's/.*commits\/\([^/]*\)\/status.*/\1/')
-        merged=$(sed -n "s/.*statuses\/$sha .*description=\([#0-9 ]*merged as .*\)/\1/p" "$LOG.statuses" 2>/dev/null | tail -n 1)
-        train="{\"id\":2,\"context\":\"train\",\"state\":\"success\",\"description\":\"$merged\"},"
-        echo "{\"statuses\":[${merged:+$train}{\"id\":1,\"context\":\"review\",\"state\":\"success\"}]}" ;;
     *) echo '{}' ;;
 esac
 "#;
