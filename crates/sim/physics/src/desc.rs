@@ -64,7 +64,7 @@ impl TryFrom<Grid> for Heights {
 
 impl Heights {
     /// `None` unless there are `side * side` finite heights, `side` is a multiple of 2 from 4 to
-    /// 16384, and `spacing` is above zero.
+    /// 16384, and `spacing` is above zero. So a NaN never gets into a grid.
     #[must_use]
     pub fn new(side: u32, spacing: f32, heights: Vec<f32>) -> Option<Self> {
         let fits = (4..=MAX_SIDE).contains(&side)
@@ -116,8 +116,7 @@ impl Body {
         }
     }
 
-    /// What Jolt can't take, and doesn't check itself. A NaN outside the shape is left
-    /// to the world, which names the system that wrote it.
+    /// What Jolt can't take, and doesn't check itself. `Physics` handles a NaN before this.
     pub(crate) fn fault(&self) -> Option<&'static str> {
         let q = self.at.rotation;
         let length = q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w;

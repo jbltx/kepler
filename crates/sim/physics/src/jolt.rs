@@ -126,7 +126,16 @@ fn lock_systems() -> MutexGuard<'static, ()> {
     SYSTEMS.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+fn is_finite(value: &impl Serialize) -> bool {
+    Writer::checking().value(value) != Err(CodecError::NonFinite)
+}
+
 /// The rigid body world. One entity has at most one body or character.
+///
+/// No call takes a NaN or an infinity, and none panics because of one. The call puts a harmless
+/// finite value in its place, and [`step`](Self::step) does nothing from then on. Every check and
+/// save fails until the next load, so a [`Schedule`](kepler_ecs::Schedule) names the system.
+/// Finite values that make no sense panic at the call, before anything changes.
 pub struct Physics {
     system: *mut JPH_PhysicsSystem,
     bodies: *mut JPH_BodyInterface,
@@ -139,6 +148,8 @@ pub struct Physics {
     structure: Structure,
     gravity: Vec3,
     touched: bool,
+    /// A call got a NaN or an infinity. Not state: nothing can be saved while it is set.
+    refused: bool,
 }
 
 // SAFETY: Jolt objects aren't tied to a thread. `Physics` owns all of its own and shares none, so it
@@ -223,9 +234,11 @@ impl Physics {
     pub const NAME: &str = "kepler.physics";
 
     /// # Panics
-    /// If gravity isn't along Y, or Jolt can't start.
+    /// If gravity is finite but not along Y, or Jolt can't start.
     #[must_use]
     pub fn new(gravity: Vec3) -> Self {
+        let refused = !is_finite(&gravity);
+        let gravity = if refused { Vec3::ZERO } else { gravity };
         assert!(is_vertical(gravity), "gravity must be along Y");
         static START: Once = Once::new();
         // SAFETY: once per process, before anything else in Jolt.
@@ -263,8 +276,18 @@ impl Physics {
                 structure: Structure::default(),
                 gravity,
                 touched: true,
+                refused,
             }
         }
+    }
+
+    /// `value`, or `other` if there is a NaN or an infinity in it. The next check reports that.
+    fn finite_or<T: Serialize>(&mut self, value: T, other: impl FnOnce(&T) -> T) -> T {
+        if is_finite(&value) {
+            return value;
+        }
+        (self.touched, self.refused) = (true, true);
+        other(&value)
     }
 
     /// # Panics
@@ -273,19 +296,24 @@ impl Physics {
     /// too many bodies.
     pub fn add_body(&mut self, entity: Entity, body: Body) {
         self.assert_unused(entity);
+        let slots = &self.structure.slots;
+        let slot = slots.iter().position(|s| !s.1).unwrap_or(slots.len());
+        assert!(slot < MAX_BODIES, "more than {MAX_BODIES} bodies");
+        let sequence = slots.get(slot).map_or(0, |s| s.0).wrapping_add(1);
+        let body = self.finite_or(body, |body| {
+            Body::new(Shape::Sphere { radius: 0.5 }, body.motion, Vec3::ZERO)
+        });
         if let Some(fault) = body.fault() {
             panic!("entity {entity}: {fault}");
         }
         self.touched = true;
-        let slots = &mut self.structure.slots;
-        let slot = slots.iter().position(|s| !s.1).unwrap_or_else(|| {
-            slots.push((0, false));
-            slots.len() - 1
-        });
-        assert!(slot < MAX_BODIES, "more than {MAX_BODIES} bodies");
-        slots[slot] = (slots[slot].0.wrapping_add(1), true);
-        let id = body_id(slots[slot].0, u32::try_from(slot).expect("checked above"));
+        let id = body_id(sequence, u32::try_from(slot).expect("checked above"));
         self.create_body(id, &body);
+        if slot == self.structure.slots.len() {
+            self.structure.slots.push((sequence, true));
+        } else {
+            self.structure.slots[slot] = (sequence, true);
+        }
         self.structure.bodies.insert(entity, (id, body));
     }
 
@@ -344,14 +372,23 @@ impl Physics {
     /// If one of the two entities has no body, they are the same, or the limits are out of order or
     /// beyond half a turn.
     pub fn add_joint(&mut self, joint: Joint) -> JointId {
-        if let Some(fault) = joint.fault() {
-            panic!("{fault}");
-        }
         for e in [joint.a, joint.b] {
             assert!(
                 self.structure.bodies.contains_key(&e),
                 "entity {e} has no body"
             );
+        }
+        assert!(joint.a != joint.b, "a joint needs two bodies");
+        let joint = self.finite_or(joint, |joint| Joint {
+            a: joint.a,
+            b: joint.b,
+            anchor_a: Vec3::ZERO,
+            anchor_b: Vec3::ZERO,
+            cone: 0.0,
+            twist: [0.0, 0.0],
+        });
+        if let Some(fault) = joint.fault() {
+            panic!("{fault}");
         }
         self.touched = true;
         let id = JointId(self.structure.next_joint);
@@ -387,6 +424,7 @@ impl Physics {
     /// If the entity already has a body or a character.
     pub fn add_character(&mut self, entity: Entity, position: Vec3) {
         self.assert_unused(entity);
+        let position = self.finite_or(position, |_| Vec3::ZERO);
         self.touched = true;
         let id = self.structure.next_character;
         self.structure.next_character += 1;
@@ -416,12 +454,16 @@ impl Physics {
 
     /// Moves everything one tick. `walk` gives characters a horizontal velocity, in metres per
     /// second along X and Z. A character without an entry stands still. The order of entries
-    /// doesn't matter.
+    /// doesn't matter. Nothing moves if any entry has a NaN or an infinity.
     ///
     /// # Panics
     /// If there are more contacts than Jolt has room for.
     pub fn step(&mut self, walk: &BTreeMap<Entity, [f32; 2]>) {
         self.touched = true;
+        self.refused |= !walk.values().flatten().all(|v| v.is_finite());
+        if self.refused {
+            return;
+        }
         // SAFETY: all objects are live and belong to this system. Null filters accept everything.
         unsafe {
             let settings = JPH_ExtendedUpdateSettings {
@@ -689,6 +731,9 @@ impl Physics {
 
     /// Every pose and velocity, to find a NaN. Jolt's stream is bytes, so the codec can't see one.
     fn check(&self, out: &mut Writer) -> Result<(), CodecError> {
+        if self.refused {
+            return Err(CodecError::NonFinite);
+        }
         for &(id, _) in self.structure.bodies.values() {
             let (mut linear, mut angular) = (vec(Vec3::ZERO), vec(Vec3::ZERO));
             let mut q = quat(Quat::IDENTITY);
@@ -849,28 +894,13 @@ impl Part for Physics {
                 return Err(refused());
             }
         }
-        self.touched = false;
+        (self.touched, self.refused) = (false, false);
         Ok(())
     }
 
     fn check_finite(&self) -> Result<(), CodecError> {
-        let mut out = Writer::checking();
-        out.value(&self.gravity)?;
-        for (_, body) in self.structure.bodies.values() {
-            let Body {
-                shape: _, // Finite since it was made, and terrain is too long to read every tick.
-                motion: _,
-                at,
-                linear,
-                angular,
-                friction,
-                restitution,
-            } = body;
-            out.value(&(at, linear, angular, friction, restitution))?;
-        }
-        out.value(&self.structure.joints)?;
-        out.value(&self.structure.characters)?;
-        self.check(&mut out)
+        // Gravity and the descriptions are finite since they came in.
+        self.check(&mut Writer::checking())
     }
 
     fn take_touched(&mut self) -> bool {
@@ -1012,6 +1042,18 @@ mod tests {
                 "{name}"
             );
         }
+    }
+
+    #[test]
+    fn a_body_too_many_changes_nothing() {
+        let mut entities = kepler_ecs::World::new();
+        let mut p = Physics::default();
+        p.structure.slots = vec![(1, true); MAX_BODIES];
+        let body = Body::new(Shape::Sphere { radius: 0.5 }, Motion::Static, Vec3::ZERO);
+        let add = std::panic::AssertUnwindSafe(|| p.add_body(entities.spawn(), body));
+        assert!(std::panic::catch_unwind(add).is_err());
+        assert_eq!(p.structure.slots.len(), MAX_BODIES);
+        assert!(p.structure.bodies.is_empty());
     }
 
     #[test]
