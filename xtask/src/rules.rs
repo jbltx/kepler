@@ -149,6 +149,17 @@ fn sources(problems: &mut Vec<String>) -> Result {
     Ok(())
 }
 
+/// What serde can't tell our encoder: it drops a field, or saves what only a self-describing
+/// format can load.
+const SERDE: [&str; 6] = [
+    "skip",
+    "skip_serializing",
+    "skip_deserializing",
+    "skip_serializing_if",
+    "tag",
+    "untagged",
+];
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Problem {
     Allow,
@@ -169,7 +180,7 @@ impl Problem {
         match self {
             Self::Allow => "this turns off a determinism lint",
             Self::Static => "a snapshot misses state in a `static`: keep it in the world",
-            Self::Skip => "a snapshot misses a field that serde skips",
+            Self::Skip => "a snapshot can't hold a type with this serde attribute",
         }
     }
 }
@@ -192,7 +203,7 @@ fn in_source(text: &str) -> Vec<(usize, Problem)> {
         if off && (lint || has("all") || has("style") || has("warnings")) {
             found.push((line(at), Problem::Allow));
         }
-        if has("serde") && (has("skip") || has("skip_serializing") || has("skip_deserializing")) {
+        if has("serde") && SERDE.into_iter().any(has) {
             found.push((line(at), Problem::Skip));
         }
     }
@@ -368,6 +379,12 @@ mod tests {
             ("#[cfg_attr(all(), serde(skip_serializing))]", "skip"),
             ("#[serde(\n    default = \"a::b\",\n    skip,\n)]", "skip"),
             ("#[serde(skip_deserializing)]", "skip"),
+            (
+                "struct C(#[serde(skip_serializing_if = \"f\")] X, u8);",
+                "skip",
+            ),
+            ("#[serde(tag = \"kind\")]", "skip"),
+            ("#[serde(untagged)]", "skip"),
             ("#[serde (rename(serialize = \")]\"), skip)]", "skip"),
         ] {
             assert_eq!(codes(text), [(1, expected)], "{text}");
@@ -395,7 +412,7 @@ mod tests {
             "/* static mut X */",
             "let x = items.iter().skip(1);",
             "#[serde(rename = \"skip\")]",
-            "#[serde(skip_serializing_if = \"Option::is_none\")]",
+            "#[serde(rename_all = \"tag\")]",
             "#[serde(default)] skip: u8",
             "let x = r##\"#[serde(skip)] \"# static mut\"##;",
         ] {
