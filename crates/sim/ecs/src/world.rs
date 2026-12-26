@@ -13,21 +13,24 @@ const FORMAT: u32 = 1;
 const MAGIC: [u8; 4] = *b"KPLR";
 /// No game gets here. A snapshot beyond it is damaged, and would soon overflow the tick.
 const MAX_TICK: u64 = u64::MAX / 2;
+/// Names the tick and the entity table in errors and hashes, so no part may have it.
+const WORLD: &str = "world";
 
 /// State attached to entities. No field may use `#[serde(skip)]`: a snapshot would miss it.
-pub trait Component: Serialize + DeserializeOwned + 'static {
+pub trait Component: Serialize + DeserializeOwned + Send + 'static {
     /// Unique and stable: snapshots and replays refer to the type by this name.
     const NAME: &str;
 }
 
 /// State there is one of. No field may use `#[serde(skip)]`: a snapshot would miss it.
-pub trait Resource: Serialize + DeserializeOwned + 'static {
+pub trait Resource: Serialize + DeserializeOwned + Send + 'static {
     /// Unique and stable, also among components.
     const NAME: &str;
 }
 
-/// State that keeps its own storage, such as a physics world.
-pub trait Part: Any {
+/// State that keeps its own storage, such as a physics world. It is `Send` so that a world can move
+/// to another core.
+pub trait Part: Any + Send {
     /// Writes everything the future of this part depends on, always in the same order.
     ///
     /// # Errors
@@ -161,8 +164,9 @@ impl World {
     /// Adds state that keeps its own storage.
     ///
     /// # Panics
-    /// If the name is taken.
+    /// If the name is taken, or is `world`.
     pub fn add_part<P: Part>(&mut self, name: &'static str, part: P) {
+        assert!(name != WORLD, "`{WORLD}` names the world's own state");
         let before = self.parts.insert(name, RefCell::new(Box::new(part)));
         assert!(before.is_none(), "`{name}` was registered twice");
     }
@@ -286,11 +290,17 @@ impl World {
         Ok(())
     }
 
-    fn body(&self, system: &str) -> Result<Writer, Error> {
+    /// What the world holds besides its parts.
+    fn head(&self, system: &str) -> Result<Writer, Error> {
         let mut out = Writer::new();
         out.value(&self.tick)
             .and_then(|()| out.value(&self.entities))
-            .map_err(|e| at("world", e, system))?;
+            .map_err(|e| at(WORLD, e, system))?;
+        Ok(out)
+    }
+
+    fn body(&self, system: &str) -> Result<Writer, Error> {
+        let mut out = self.head(system)?;
         for (name, part) in &self.parts {
             let mut bytes = Writer::new();
             part.borrow()
@@ -311,21 +321,23 @@ impl World {
         Ok(xxh3_64(self.body("unknown")?.as_bytes()))
     }
 
-    /// The hash of each part, to find out where two states differ.
+    /// The hash of each part, to find out where two states differ. `world` stands for the tick and
+    /// the entity table, whose free list decides future ids. If [`hash`](Self::hash) differs
+    /// between two worlds, something differs here too.
     ///
     /// # Errors
     /// If the state holds a NaN or an infinity.
     pub fn part_hashes(&self) -> Result<BTreeMap<&'static str, u64>, Error> {
-        self.parts
-            .iter()
-            .map(|(name, part)| {
-                let mut out = Writer::new();
-                part.borrow()
-                    .save(&mut out)
-                    .map_err(|e| at(name, e, "unknown"))?;
-                Ok((*name, xxh3_64(out.as_bytes())))
-            })
-            .collect()
+        let head = self.head("unknown")?;
+        let mut hashes = BTreeMap::from([(WORLD, xxh3_64(head.as_bytes()))]);
+        for (name, part) in &self.parts {
+            let mut out = Writer::new();
+            part.borrow()
+                .save(&mut out)
+                .map_err(|e| at(name, e, "unknown"))?;
+            hashes.insert(name, xxh3_64(out.as_bytes()));
+        }
+        Ok(hashes)
     }
 
     /// The whole state as bytes, equal on every platform.
@@ -364,14 +376,14 @@ impl World {
             let part = part.to_owned();
             move |error| Error::Codec { part, error }
         };
-        let tick: u64 = input.value().map_err(codec("world"))?;
-        let entities: Entities = input.value().map_err(codec("world"))?;
+        let tick: u64 = input.value().map_err(codec(WORLD))?;
+        let entities: Entities = input.value().map_err(codec(WORLD))?;
         if !entities.is_valid() || tick > MAX_TICK {
             return Err(Error::NotASnapshot);
         }
         let mut saved = BTreeMap::<String, &[u8]>::new();
         while !input.is_empty() {
-            let name: String = input.value().map_err(codec("world"))?;
+            let name: String = input.value().map_err(codec(WORLD))?;
             let bytes = input.bytes().map_err(codec(&name))?;
             // A save writes each part once, by name.
             if saved

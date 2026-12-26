@@ -368,6 +368,44 @@ fn part_hashes_point_at_the_difference() {
     assert_eq!(changed, ["test.random"]);
 }
 
+/// The entities are the same, but the next one spawned is not.
+#[test]
+fn part_hashes_see_the_free_list_and_the_tick() {
+    let build = |swap: bool| {
+        let mut w = empty();
+        let (a, b) = (w.spawn(), w.spawn());
+        for e in if swap { [b, a] } else { [a, b] } {
+            w.despawn(e);
+        }
+        w
+    };
+    let changed = |a: &World, b: &World| -> Vec<&str> {
+        assert_ne!(a.hash(), b.hash());
+        let (a, b) = (a.part_hashes().unwrap(), b.part_hashes().unwrap());
+        a.keys().filter(|k| a[*k] != b[*k]).copied().collect()
+    };
+    let (a, mut b) = (build(false), build(true));
+    assert_eq!(changed(&a, &b), ["world"]);
+
+    b = build(false);
+    assert_eq!(a.part_hashes(), b.part_hashes());
+    Schedule::new().tick(&mut b).unwrap();
+    assert_eq!(changed(&a, &b), ["world"]);
+}
+
+#[test]
+#[should_panic(expected = "`world` names the world's own state")]
+fn no_part_hides_the_hash_of_the_world() {
+    World::new().add_part("world", Opaque::default());
+}
+
+/// A headless runner moves worlds to other cores. This fails to compile if one can't go.
+const _: () = {
+    const fn can_move<T: Send>() {}
+    can_move::<World>();
+    can_move::<Schedule>();
+};
+
 /// A snapshot with a good checksum, whatever it holds.
 fn craft(tick: u64, generations: &[u32], free: &[u32], parts: &[(&str, &[u8])]) -> Vec<u8> {
     let mut body = Writer::new();
@@ -388,6 +426,7 @@ fn a_crafted_entity_table_is_refused() {
     w.load(&craft(7, &[1, 2], &[1], &[])).unwrap();
     let good = w.save().unwrap();
     for bad in [
+        craft(7, &[0], &[0], &[]),
         craft(7, &[u32::MAX], &[], &[]),
         craft(7, &[u32::MAX - 1], &[0], &[]),
         craft(u64::MAX, &[1, 2], &[1], &[]),
