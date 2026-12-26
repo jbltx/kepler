@@ -1,11 +1,19 @@
 // Runs one scene as wasm and compares it with the native run in a folder.
-// node wasm.mjs <module> <folder> <scene>
+// node wasm.mjs <module> <scene> <folder>
+// node wasm.mjs <module> math, which prints the digest of kepler-math
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 
-const [path, folder, scene] = process.argv.slice(2);
+const [path, scene, folder] = process.argv.slice(2);
 const id = ["stack", "ragdolls", "characters"].indexOf(scene);
 const module = await WebAssembly.compile(readFileSync(path));
+
+if (scene === "math") {
+    const { exports } = await WebAssembly.instantiate(module, {});
+    // An i64 comes out signed.
+    console.log(BigInt.asUintN(64, exports.math()).toString(16).padStart(16, "0"));
+    process.exit(0);
+}
 
 const run = async (ticks, snapshot = Buffer.alloc(0)) => {
     const { exports } = await WebAssembly.instantiate(module, {});

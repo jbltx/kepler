@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{ContentHash, InputValue, Seed, StateHash};
+use crate::{ContentHash, Finite, InputValue, Seed, StateHash};
 
 /// The version of the types in this module.
 pub const FORMAT: u32 = 1;
@@ -80,7 +80,7 @@ pub enum Command {
     SetAttribute {
         instance: String,
         attribute: String,
-        value: f64,
+        value: Finite,
     },
     Destroy {
         instance: String,

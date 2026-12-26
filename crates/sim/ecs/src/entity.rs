@@ -44,8 +44,10 @@ const RETIRED: u32 = u32::MAX - 1;
 impl Entities {
     pub fn spawn(&mut self) -> Entity {
         let index = self.free.pop().unwrap_or_else(|| {
+            // Before the push, so that a full table stays valid.
+            let index = u32::try_from(self.generations.len()).expect("fewer than 2^32 entities");
             self.generations.push(0);
-            u32::try_from(self.generations.len() - 1).expect("fewer than 2^32 entities")
+            index
         });
         let generation = &mut self.generations[index as usize];
         *generation += 1;
@@ -83,7 +85,8 @@ impl Entities {
     }
 
     /// Whether `spawn` and `despawn` can lead here: the free list holds each dead index once,
-    /// except the retired ones, and no generation is past the last.
+    /// except the retired ones, and no generation is past the last. None is 0 either: an index
+    /// is only added for an entity that lives there at once.
     pub fn is_valid(&self) -> bool {
         let mut free = vec![false; self.generations.len()];
         let distinct = self.free.iter().all(|&i| {
@@ -91,11 +94,9 @@ impl Entities {
                 .is_some_and(|seen| !std::mem::replace(seen, true))
         });
         distinct
-            && self
-                .generations
-                .iter()
-                .zip(free)
-                .all(|(&g, free)| g <= RETIRED && free == (!is_alive(g) && g < RETIRED))
+            && self.generations.iter().zip(free).all(|(&g, free)| {
+                (1..=RETIRED).contains(&g) && free == (!is_alive(g) && g < RETIRED)
+            })
     }
 }
 
@@ -125,6 +126,9 @@ mod tests {
     #[test]
     fn impossible_tables_are_invalid() {
         for (generations, free) in [
+            (vec![0], vec![0]),
+            (vec![0], vec![]),
+            (vec![1, 0], vec![1]),
             (vec![u32::MAX], vec![]),
             (vec![RETIRED], vec![0]),
             (vec![2], vec![]),

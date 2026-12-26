@@ -21,6 +21,7 @@ wasm = ["kepler-script/wasm"]
 [dev-dependencies]
 kepler-math = { workspace = true }
 kepler-script = { workspace = true }
+wat = "1.264.0"
 
 [[test]]
 name = "grade"

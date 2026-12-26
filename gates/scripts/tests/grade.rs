@@ -410,3 +410,107 @@ fn mistakes_are_errors() {
         Err(Error::Crashed(_))
     ));
 }
+
+fn assemble(text: &str) -> Result<Instance<Game>, Error> {
+    let engine = Engine::new();
+    let module = Module::new(&engine, &wat::parse_str(text).unwrap())?;
+    Instance::new(&engine, &module, Game::new(1, false))
+}
+
+#[test]
+fn a_snapshot_holds_every_global() {
+    let mut script = assemble(
+        r#"(module
+            (global i64 (i64.const 5))
+            (global $a (mut i32) (i32.const -1))
+            (global $b (mut i64) (i64.const -2))
+            (global $c (mut f32) (f32.const 0.5))
+            (global $d (mut f64) (f64.const 0.25))
+            (func (export "add")
+                (global.set $a (i32.sub (global.get $a) (i32.const 1)))
+                (global.set $b (i64.sub (global.get $b) (i64.const 1)))
+                (global.set $c (f32.add (global.get $c) (f32.const 1)))
+                (global.set $d (f64.add (global.get $d) (f64.const 1))))
+            (func (export "a") (result i32) (global.get $a))
+            (func (export "b") (result i64) (global.get $b))
+            (func (export "c") (result f32) (global.get $c))
+            (func (export "d") (result f64) (global.get $d)))"#,
+    )
+    .unwrap();
+    let start = script.save().unwrap();
+    script.call("add", &[], 1000).unwrap();
+    let later = script.save().unwrap();
+    assert!(start != later);
+    script.call("add", &[], 1000).unwrap();
+    let mut check = |saved, values: [Value; 4]| {
+        script.load(saved).unwrap();
+        assert_eq!(script.save().as_ref(), Ok(saved));
+        for (name, value) in ["a", "b", "c", "d"].into_iter().zip(values) {
+            assert_eq!(script.call(name, &[], 1000), Ok(Some(value)));
+        }
+    };
+    let (i, l, f, d) = (Value::I32, Value::I64, Value::F32, Value::F64);
+    check(&later, [i(-2), l(-3), f(1.5), d(1.25)]);
+    check(&start, [i(-1), l(-2), f(0.5), d(0.25)]);
+
+    // A snapshot that doesn't fit changes nothing.
+    let mut wrong = later.clone();
+    wrong.globals.pop();
+    assert!(matches!(script.load(&wrong), Err(Error::Invalid(_))));
+    assert_eq!(script.save(), Ok(start));
+}
+
+#[test]
+fn state_that_a_snapshot_misses_is_refused() {
+    for (what, text) in [
+        ("a hidden memory", r#"(memory 1) (func (export "f"))"#),
+        (
+            "a second memory",
+            r#"(memory (export "memory") 1) (memory (export "more") 1)"#,
+        ),
+        (
+            "a reference",
+            r#"(global (mut funcref) (ref.null func)) (func (export "f"))"#,
+        ),
+        (
+            "a table",
+            r#"(table 1 funcref)
+               (func (export "f") (table.set (i32.const 0) (ref.null func)))"#,
+        ),
+        (
+            "a dropped segment",
+            r#"(memory (export "memory") 1) (data $d "x")
+               (func (export "f") (data.drop $d))"#,
+        ),
+    ] {
+        let result = assemble(&format!("(module {text})"));
+        assert!(matches!(result, Err(Error::Invalid(_))), "{what}");
+    }
+}
+
+#[test]
+fn a_script_cannot_run_before_the_first_call() {
+    for text in [
+        r#"(import "env" "set_attr" (func $set (param i32 i32 f64)))
+           (func $go (call $set (i32.const 0) (i32.const 0) (f64.const 7)))
+           (func (export "f"))
+           (start $go)"#,
+        r#"(func (export "_start"))"#,
+        r#"(func (export "_initialize"))"#,
+    ] {
+        let result = assemble(&format!("(module {text})"));
+        assert!(matches!(result, Err(Error::Invalid(_))), "{text}");
+    }
+}
+
+#[test]
+fn rollback_does_not_collect_old_instances() {
+    let mut script = assemble(r#"(module (func (export "f")))"#).unwrap();
+    let saved = script.save().unwrap();
+    script.host_mut().set_attr(0, 0, 7.0);
+    // wasmtime allows 10,000 instances in one store.
+    for _ in 0..10_001 {
+        script.load(&saved).unwrap();
+    }
+    assert!(script.host().get(0, 0) == 7.0);
+}

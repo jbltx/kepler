@@ -1,12 +1,13 @@
 use kepler_ecs::codec::{Reader, Writer};
 use kepler_protocol::{
-    ContentHash, InputValue, Path, Pattern, Revision, Seed, SessionId, StateHash,
+    ContentHash, Finite, InputValue, Path, Pattern, Revision, Seed, SessionId, StateHash,
     edit::{Change, Edit},
     hub::{Call, Code, FromHub, Refusal, Reply, Request},
+    path::MAX_DOC,
     playtest::{Script, Step},
     replay::{Command, Entry, Event, FORMAT, Header, Replay, Snapshot},
 };
-use serde_json::{from_value, json, to_value};
+use serde_json::{Value, from_value, json, to_value};
 
 fn path(text: &str) -> Path {
     Path::parse(text).unwrap()
@@ -102,6 +103,42 @@ fn names_are_portable() {
     assert!(Path::parse("a/**").is_err());
 }
 
+/// File systems limit one name to 255 bytes, and Windows limits the full path to 259.
+#[test]
+fn a_document_name_has_a_length_limit() {
+    let name = |length| "a".repeat(length);
+    let nested = |length| format!("{}/{}", name(length - 9), "b/c.json");
+    for longest in [name(MAX_DOC), nested(MAX_DOC)] {
+        assert_eq!(longest.len(), MAX_DOC);
+        assert!(Path::parse(&longest).is_ok(), "{longest}");
+        assert!(Pattern::parse(&longest).is_ok(), "{longest}");
+        // The pointer isn't part of the file name.
+        assert!(Path::parse(&format!("{longest}#/{}", name(300))).is_ok());
+    }
+    for long in [name(MAX_DOC + 1), nested(MAX_DOC + 1), name(256)] {
+        assert!(Path::parse(&long).is_err(), "{long}");
+        assert!(Path::parse(&format!("{long}#/x")).is_err(), "{long}");
+        assert!(from_value::<Path>(json!(long)).is_err(), "{long}");
+        assert!(Pattern::parse(&long).is_err(), "{long}");
+        assert!(Pattern::parse(&format!("{long}/**")).is_err(), "{long}");
+    }
+}
+
+/// `a` can't be a file and a folder.
+#[test]
+fn a_document_overlaps_what_is_below_it() {
+    for (a, b, expected) in [
+        ("a", "a/b.json", true),
+        ("a", "A/b/c.json", true),
+        ("a#/x", "a/b.json#/y", true),
+        ("a", "ab/c.json", false),
+        ("a/b", "a/c.json", false),
+    ] {
+        assert_eq!(path(a).overlaps(&path(b)), expected, "{a} {b}");
+        assert_eq!(path(b).overlaps(&path(a)), expected, "{b} {a}");
+    }
+}
+
 /// On macOS and Windows both spellings open one file.
 #[test]
 fn case_does_not_tell_documents_apart() {
@@ -149,6 +186,13 @@ fn an_array_change_writes_the_whole_array() {
             path: at("a#/map/key")
         }),
         "a#/map/key"
+    );
+    // This may be an object, but the path can't tell. A false conflict is better than a missed one.
+    assert_eq!(
+        writes(Change::Remove {
+            path: at("a#/scores/0")
+        }),
+        "a#/scores"
     );
     assert_eq!(writes(Change::Remove { path: at("a") }), "a");
     let value = json!(1);
@@ -303,6 +347,98 @@ fn replies_survive_json() {
     }
 }
 
+/// Replaces every `untrustedText` object with its bare string.
+fn unmark(value: &Value) -> Value {
+    match value {
+        Value::Object(map) => map.get("untrustedText").cloned().unwrap_or_else(|| {
+            map.iter()
+                .map(|(key, value)| (key.clone(), unmark(value)))
+                .collect()
+        }),
+        Value::Array(list) => list.iter().map(unmark).collect(),
+        other => other.clone(),
+    }
+}
+
+/// Everything the hub sends that holds prose from an agent says so, and names the author.
+#[test]
+fn agent_text_is_marked_untrusted() {
+    let text = |text: &str| json!({ "untrustedText": text });
+    let claim = json!({
+        "id": "c", "agent": "ada", "what": ["a/**"], "why": text("w"), "exclusive": false,
+    });
+    let task = json!({
+        "id": "t", "by": "ada", "title": text("t"), "doneWhen": text("d"), "state": "open",
+    });
+    let entry = |event| {
+        json!({
+            "sequence": 1, "time": 0, "by": { "agent": "ada", "role": "author" }, "event": event,
+        })
+    };
+    let events = [
+        json!({ "type": "opened", "goal": text("g") }),
+        json!({ "type": "merged", "revision": 1, "paths": [], "why": text("w") }),
+        json!({ "type": "claimed", "claim": claim }),
+        json!({
+            "type": "said", "thread": "t", "to": { "agent": "bob" }, "message": text("m"),
+            "links": [],
+        }),
+        json!({ "type": "taskAdded", "task": task }),
+        json!({ "type": "decided", "title": text("t"), "why": text("w") }),
+    ];
+    let mut messages: Vec<Value> = events
+        .into_iter()
+        .map(|event| json!({ "type": "logged", "entry": entry(event) }))
+        .collect();
+    let conflict = json!({
+        "path": "a.json", "now": 1, "revision": 2, "by": "ada", "why": text("w"),
+    });
+    let brief = |tasks: Value, claims: Value| {
+        json!({ "type": "brief", "brief": {
+            "goal": "my own", "revision": 1, "tasks": tasks, "claims": claims, "decisions": [],
+            "news": [], "cursor": 1,
+        } })
+    };
+    for reply in [
+        brief(json!([task]), json!([])),
+        brief(json!([]), json!([claim])),
+        json!({ "type": "claimed", "claim": "c2", "sharedWith": [claim] }),
+        json!({ "type": "edited", "outcome": {
+            "result": "conflict", "revision": 2, "conflicts": [conflict],
+        } }),
+    ] {
+        messages.push(json!({ "type": "reply", "id": 1, "result": { "Ok": reply }, "inbox": [] }));
+    }
+    for message in messages {
+        let parsed: FromHub =
+            from_value(message.clone()).unwrap_or_else(|e| panic!("{e}: {message}"));
+        assert_eq!(to_value(&parsed).unwrap(), message);
+        let bare = unmark(&message);
+        assert!(from_value::<FromHub>(bare.clone()).is_err(), "{bare}");
+    }
+}
+
+/// `serde_json` would write these as `null`, which can't be read back.
+#[test]
+fn numbers_are_finite() {
+    for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        assert_eq!(Finite::new(bad), None);
+        assert!(to_value(InputValue::One(bad)).is_err());
+        assert!(to_value(InputValue::Two([0.0, bad])).is_err());
+
+        // The replay encoding, from a writer that doesn't check.
+        let bytes = bad.to_le_bytes();
+        assert!(Reader::new(&bytes).value::<Finite>().is_err());
+    }
+    for good in [0.0, -1.5, f64::MAX, f64::MIN_POSITIVE] {
+        let number = Finite::new(good).unwrap();
+        let text = serde_json::to_string(&number).unwrap();
+        assert_eq!(serde_json::from_str::<Finite>(&text).unwrap(), number);
+    }
+    let command = json!({ "setAttribute": { "instance": "a", "attribute": "b", "value": null } });
+    assert!(from_value::<Command>(command).is_err());
+}
+
 #[test]
 fn a_replay_survives_both_encodings() {
     let input = [
@@ -342,7 +478,7 @@ fn a_replay_survives_both_encodings() {
                 Event::Command(Command::SetAttribute {
                     instance: "goblin-1".into(),
                     attribute: "Health".into(),
-                    value: 0.1 + 0.2,
+                    value: Finite::new(0.1 + 0.2).unwrap(),
                 }),
             ),
             entry(6, Event::Command(Command::UnloadScene)),

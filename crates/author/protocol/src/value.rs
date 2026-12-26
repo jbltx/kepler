@@ -74,6 +74,41 @@ hex_type! {
     ContentHash([u8; 32], std::convert::identity, std::convert::identity);
 }
 
+/// A number that is never NaN or infinite.
+///
+/// JSON has no such numbers, and `serde_json` writes them as `null` without an error. Use this for
+/// every float in a message or a file.
+#[derive(Clone, Copy, Debug, PartialEq, PartialOrd, Serialize, Deserialize)]
+#[serde(try_from = "f64", into = "f64")]
+pub struct Finite(f64);
+
+impl Finite {
+    /// `None` for NaN and infinity.
+    #[must_use]
+    pub fn new(value: f64) -> Option<Self> {
+        value.is_finite().then_some(Self(value))
+    }
+
+    #[must_use]
+    pub fn get(self) -> f64 {
+        self.0
+    }
+}
+
+impl TryFrom<f64> for Finite {
+    type Error = &'static str;
+
+    fn try_from(value: f64) -> Result<Self, Self::Error> {
+        Self::new(value).ok_or("expected a finite number")
+    }
+}
+
+impl From<Finite> for f64 {
+    fn from(value: Finite) -> Self {
+        value.0
+    }
+}
+
 /// What an input device sends: a key or trigger, or a stick with 2 or 3 axes.
 ///
 /// In JSON it is a number or an array, as in UGAS playtests.

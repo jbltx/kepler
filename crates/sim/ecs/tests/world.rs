@@ -4,6 +4,7 @@ use kepler_math::{Pcg32, Vec3};
 use serde::{Deserialize, Serialize};
 use std::cell::Cell;
 use std::collections::BTreeMap;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Mutex;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -368,6 +369,141 @@ fn part_hashes_point_at_the_difference() {
     assert_eq!(changed, ["test.random"]);
 }
 
+/// The entities are the same, but the next one spawned is not.
+#[test]
+fn part_hashes_see_the_free_list_and_the_tick() {
+    let build = |swap: bool| {
+        let mut w = empty();
+        let (a, b) = (w.spawn(), w.spawn());
+        for e in if swap { [b, a] } else { [a, b] } {
+            w.despawn(e);
+        }
+        w
+    };
+    let changed = |a: &World, b: &World| -> Vec<&str> {
+        assert_ne!(a.hash(), b.hash());
+        let (a, b) = (a.part_hashes().unwrap(), b.part_hashes().unwrap());
+        a.keys().filter(|k| a[*k] != b[*k]).copied().collect()
+    };
+    let (a, mut b) = (build(false), build(true));
+    assert_eq!(changed(&a, &b), ["world"]);
+
+    b = build(false);
+    assert_eq!(a.part_hashes(), b.part_hashes());
+    Schedule::new().tick(&mut b).unwrap();
+    assert_eq!(changed(&a, &b), ["world"]);
+}
+
+#[test]
+#[should_panic(expected = "`world` names the world's own state")]
+fn no_part_hides_the_hash_of_the_world() {
+    World::new().add_part("world", Opaque::default());
+}
+
+/// Every documented panic of a world and a schedule, caught by the caller.
+#[test]
+fn a_caught_panic_changes_nothing() {
+    /// Takes the name of a component of another type.
+    #[derive(Serialize, Deserialize)]
+    struct Impostor(u8);
+    impl Component for Impostor {
+        const NAME: &str = Health::NAME;
+    }
+    impl Resource for Impostor {
+        const NAME: &str = Health::NAME;
+    }
+
+    let (mut schedule, mut world) = game();
+    schedule.tick(&mut world).unwrap();
+    let good = world.save().unwrap();
+    let actions: [fn(&mut World); 11] = [
+        |w| w.register::<Health>(),
+        |w| w.register::<Impostor>(),
+        |w| w.add_part(Health::NAME, Opaque::default()),
+        |w| w.add_part("world", Opaque::default()),
+        |w| w.set_resource(Impostor(0)),
+        |w| drop(w.write::<Impostor>()),
+        |w| drop(w.write::<Inner>()),
+        |w| {
+            w.insert(Entity::from_bits(0), Health { now: 1.0, max: 1.0 });
+        },
+        |w| {
+            w.insert(Entity::from_bits(1 << 32), Impostor(0));
+        },
+        |w| {
+            w.remove::<Impostor>(Entity::from_bits(1 << 32));
+        },
+        |w| {
+            let _reading = w.read::<Health>();
+            drop(w.write::<Health>());
+        },
+    ];
+    for (i, action) in actions.into_iter().enumerate() {
+        let caught = catch_unwind(AssertUnwindSafe(|| action(&mut world)));
+        assert!(caught.is_err(), "action {i} must panic");
+        assert_eq!(world.save().unwrap(), good, "action {i}");
+        // The part kept its type too.
+        assert!(!world.read::<Health>().is_empty());
+    }
+
+    let twice = catch_unwind(AssertUnwindSafe(|| {
+        schedule.add("aim", |_| {});
+    }));
+    assert!(twice.is_err());
+    assert!(schedule.names().eq(["spawn", "aim", "fight", "die"]));
+}
+
+/// A caller that ignores the error must not get a good tick with a NaN in the state.
+#[test]
+fn a_nan_is_reported_until_it_is_gone() {
+    let poisons: [(System, &str); 2] = [
+        (
+            |w| {
+                w.write::<Inner>()
+                    .iter_mut()
+                    .for_each(|(_, i)| i.cell.set(f32::NAN))
+            },
+            Inner::NAME,
+        ),
+        (
+            |w| w.resource_mut::<InnerResource>().0.cell.set(f32::NAN),
+            InnerResource::NAME,
+        ),
+    ];
+    for (poison, part) in poisons {
+        let inner = || Inner {
+            cell: Cell::new(0.0),
+            mutex: Mutex::new(0.0),
+        };
+        let mut world = World::new();
+        world.register::<Inner>();
+        world.set_resource(InnerResource(inner()));
+        let e = world.spawn();
+        world.insert(e, inner());
+        let good = world.save().unwrap();
+        poison(&mut world);
+        for _ in 0..3 {
+            assert_eq!(
+                Schedule::new().tick(&mut world),
+                Err(Error::NonFinite {
+                    system: "before the tick".into(),
+                    part: part.into()
+                })
+            );
+        }
+        assert_eq!(world.tick(), 0);
+        world.load(&good).unwrap();
+        Schedule::new().tick(&mut world).unwrap();
+    }
+}
+
+/// A headless runner moves worlds to other cores. This fails to compile if one can't go.
+const _: () = {
+    const fn can_move<T: Send>() {}
+    can_move::<World>();
+    can_move::<Schedule>();
+};
+
 /// A snapshot with a good checksum, whatever it holds.
 fn craft(tick: u64, generations: &[u32], free: &[u32], parts: &[(&str, &[u8])]) -> Vec<u8> {
     let mut body = Writer::new();
@@ -388,6 +524,7 @@ fn a_crafted_entity_table_is_refused() {
     w.load(&craft(7, &[1, 2], &[1], &[])).unwrap();
     let good = w.save().unwrap();
     for bad in [
+        craft(7, &[0], &[0], &[]),
         craft(7, &[u32::MAX], &[], &[]),
         craft(7, &[u32::MAX - 1], &[0], &[]),
         craft(u64::MAX, &[1, 2], &[1], &[]),

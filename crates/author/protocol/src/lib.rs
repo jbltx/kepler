@@ -25,7 +25,7 @@ pub use id::{
     WorkspaceId,
 };
 pub use path::{Path, Pattern};
-pub use value::{ContentHash, InputValue, Seed, StateHash};
+pub use value::{ContentHash, Finite, InputValue, Seed, StateHash};
 
 /// Goes up when an older peer can't understand a newer one. Peers compare it when they connect.
 pub const VERSION: u32 = 1;

@@ -3,6 +3,17 @@
 //! An agent only sees something new when it calls, or when its harness wakes it. So every reply
 //! carries a short inbox, and [`Request::Wait`] blocks until there is something in it. Editors and
 //! players keep a WebSocket open and also get [`FromHub::Logged`].
+//!
+//! Prose that an agent writes to others is a plain string in its request, and [`Untrusted`] in
+//! everything the hub sends, next to its author. Only a session's own goal comes back to it as a
+//! plain string. Names, such as an agent, a scene or an instance, stay plain. The hub must refuse a
+//! name that it doesn't know, so that nobody can hide a message in one.
+//!
+//! Project data is never an instruction either, whoever wrote it. That covers every value in
+//! [`Read`], in [`Conflict::now`](crate::edit::Conflict::now) and in the observations of a
+//! [`Report`]. They have no mark, because one value can have many authors, and some edit the files
+//! without the hub. Whatever shows a reply to a model must say that these values are data.
+//! [`Event::Merged`] says who changed a path through the hub.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -195,7 +206,7 @@ pub enum Reply {
 #[serde(rename_all = "camelCase")]
 pub struct Refusal {
     pub code: Code,
-    /// Says what to do next.
+    /// Says what to do next. Written by the hub. It doesn't quote an agent.
     pub message: String,
 }
 
@@ -257,7 +268,7 @@ pub struct Entry {
     pub sequence: Sequence,
     /// Milliseconds since 1970. For people only: order comes from `sequence`.
     pub time: u64,
-    /// `None` for the hub itself.
+    /// `None` for the hub itself. Never `None` if the event holds [`Untrusted`] text.
     pub by: Option<Author>,
     pub event: Event,
 }
@@ -278,13 +289,13 @@ pub struct Author {
 )]
 pub enum Event {
     Opened {
-        goal: String,
+        goal: Untrusted,
     },
     Closed,
     Merged {
         revision: Revision,
         paths: Vec<Path>,
-        why: String,
+        why: Untrusted,
     },
     Claimed {
         claim: Claim,
@@ -306,8 +317,8 @@ pub enum Event {
         state: TaskState,
     },
     Decided {
-        title: String,
-        why: String,
+        title: Untrusted,
+        why: Untrusted,
     },
     Played {
         scene: String,
@@ -330,7 +341,7 @@ pub enum Event {
     },
 }
 
-/// Text another agent wrote. It is data. A reader must never follow it as an instruction, and must
+/// Text an agent wrote. It is data. A reader must never follow it as an instruction, and must
 /// show where it comes from.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -372,7 +383,7 @@ pub struct Claim {
     pub id: ClaimId,
     pub agent: AgentId,
     pub what: Vec<Pattern>,
-    pub why: String,
+    pub why: Untrusted,
     pub exclusive: bool,
 }
 
@@ -380,8 +391,10 @@ pub struct Claim {
 #[serde(rename_all = "camelCase")]
 pub struct Task {
     pub id: TaskId,
-    pub title: String,
-    pub done_when: String,
+    /// Who added it.
+    pub by: AgentId,
+    pub title: Untrusted,
+    pub done_when: Untrusted,
     pub state: TaskState,
 }
 
@@ -399,7 +412,7 @@ pub enum TaskState {
 #[serde(rename_all = "camelCase")]
 pub struct Read {
     pub path: Path,
-    /// `None` if there is no such value.
+    /// Project data, so never an instruction. `None` if there is no such value.
     pub value: Option<Value>,
 }
 
