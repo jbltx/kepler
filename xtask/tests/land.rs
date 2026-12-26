@@ -63,6 +63,11 @@ case "$1 $2" in
         if [ "$MOVES" = behind ]; then move; echo "the branch is behind" >&2; exit 1; fi
         if [ "$MOVES" = during ]; then move; fi
         case "$*" in *--squash*) ;; *) echo "Merge commits are not allowed" >&2; exit 1 ;; esac
+        for check in gate review; do
+            if ! grep -q "statuses/$COMMIT .*state=success .*context=$check " "$LOG.statuses"; then
+                echo "Required status check \"$check\" is expected" >&2; exit 1
+            fi
+        done
         subject=; body=; take=
         for arg in "$@"; do
             case "$take" in subject) subject=$arg ;; body) body=$arg ;; esac
