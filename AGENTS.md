@@ -55,7 +55,7 @@ Write `major`, `minor` or `patch` there. `default` is the whole engine: all crat
 ## How a PR merges
 
 1. CI runs `cargo xtask gate`. The check is named `gate`.
-2. A reviewer posts findings and a fixer handles them, until a round finds nothing above P3.
+2. A reviewer posts findings and a fixer handles them. A new round follows only if one of them was a P0 or P1. After P2 or lower, the fixes and green gates are enough.
 3. The coordinator sets the commit status `review` on the last commit. A new commit needs a new one:
    `gh api repos/jbltx/kepler/statuses/<sha> -f state=success -f context=review`
 4. The train tests all ready PRs together on top of `main` and merges what passes as one squashed commit. It then closes your PR, with a link to that commit, and the issues that your description closes. If it refuses yours, the status `train` says why. A PR that broke the gates there stays out until it has a new commit, or until the coordinator sets `review` again to retry it.
