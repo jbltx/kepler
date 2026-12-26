@@ -1,5 +1,5 @@
 use kepler_ecs::codec::{Reader, Writer};
-use kepler_ecs::{Entity, Error, Part, World};
+use kepler_ecs::{Entity, Error, Part, Schedule, World};
 use kepler_math::Vec3;
 use kepler_physics::{Body, Ground, Heights, Joint, Motion, Physics, Shape};
 use std::collections::BTreeMap;
@@ -195,6 +195,80 @@ fn a_character_walks_climbs_a_step_and_stops_at_a_wall() {
     assert_eq!(g.physics().ground(hero), Some(Ground::Firm));
 }
 
+/// A character on one block, after a second of rest.
+fn hero_on_a_block() -> (Game, Entity, Entity, Body) {
+    let mut g = Game::new();
+    let half = Vec3::new(1.0, 0.5, 1.0);
+    let block = Body::new(Shape::Box { half }, Motion::Static, Vec3::Y * 4.0);
+    let support = g.add(block.clone());
+    let hero = g.0.spawn();
+    g.physics().add_character(hero, Vec3::Y * 5.5);
+    g.run(60);
+    assert_eq!(g.physics().ground(hero), Some(Ground::Firm));
+    (g, hero, support, block)
+}
+
+#[test]
+fn a_character_falls_in_the_tick_its_support_goes() {
+    let (mut g, hero, support, _) = hero_on_a_block();
+    let before = g.height(hero);
+    g.0.despawn(support);
+    let snapshot = g.0.save().unwrap();
+    g.run(1);
+    let speed = g.physics().velocity(hero).unwrap().y;
+    assert!((speed + 9.81 / 60.0).abs() < 1e-4, "got {speed}");
+    assert!(g.height(hero) < before - 0.002);
+    assert_eq!(g.physics().ground(hero), Some(Ground::Air));
+
+    // A restore between the removal and the step doesn't lose it.
+    g.0.load(&snapshot).unwrap();
+    let expected: Vec<u64> = (0..120).map(|_| g.run(1)).collect();
+    let mut fresh = Game(World::new());
+    fresh.0.add_part(Physics::NAME, Physics::default());
+    for g in [&mut g, &mut fresh] {
+        g.0.load(&snapshot).unwrap();
+        assert_eq!((0..120).map(|_| g.run(1)).collect::<Vec<_>>(), expected);
+    }
+}
+
+#[test]
+fn a_character_stays_when_its_support_is_replaced() {
+    let (mut g, hero, support, block) = hero_on_a_block();
+    let before = g.height(hero);
+    g.0.despawn(support);
+    g.add(block);
+    g.run(1);
+    assert_eq!(g.physics().ground(hero), Some(Ground::Firm));
+    assert_eq!(g.physics().velocity(hero).unwrap().y, 0.0);
+    assert!((g.height(hero) - before).abs() < 1e-4);
+}
+
+#[test]
+fn a_removed_slope_no_longer_blocks_a_character() {
+    let mut g = Game(World::new());
+    g.0.add_part(Physics::NAME, Physics::default());
+    // Too steep to stand on: 63 degrees, rising along X.
+    let heights = (0..64u8).map(|i| f32::from(i % 8) * 2.0).collect();
+    let slope = g.add(Body::new(
+        Shape::Terrain(Heights::new(8, 1.0, heights).unwrap()),
+        Motion::Static,
+        Vec3::ZERO,
+    ));
+    let hero = g.0.spawn();
+    g.physics().add_character(hero, Vec3::new(0.0, 9.0, 0.0));
+    let walk = BTreeMap::from([(hero, [3.0, 0.0])]);
+    while g.physics().ground(hero) != Some(Ground::TooSteep) {
+        g.physics().step(&walk);
+        assert!(g.height(hero) > 0.0, "missed the slope");
+    }
+    let x = |g: &Game| g.physics().transform(hero).unwrap().position.x;
+    let before = x(&g);
+    g.0.despawn(slope);
+    g.physics().step(&walk);
+    let moved = x(&g) - before;
+    assert!((moved - 3.0 / 60.0).abs() < 1e-4, "moved {moved}");
+}
+
 #[test]
 fn terrain_holds_a_body() {
     let mut g = Game(World::new());
@@ -221,6 +295,51 @@ fn a_nan_is_found() {
     assert!(matches!(g.0.hash(), Err(Error::NonFinite { .. })));
 }
 
+/// Jolt keeps some of these where the poses don't show them, or not at all.
+#[test]
+fn a_nan_in_a_description_names_the_system_that_wrote_it() {
+    fn add(world: &mut World, motion: Motion, change: fn(&mut Body)) -> Entity {
+        let mut body = Body::new(Shape::Sphere { radius: 0.5 }, motion, Vec3::Y);
+        change(&mut body);
+        let e = world.spawn();
+        world.part_mut::<Physics>(Physics::NAME).add_body(e, body);
+        e
+    }
+    let culprits: [fn(&mut World); 5] = [
+        |w| _ = add(w, Motion::Dynamic, |b| b.friction = f32::NAN),
+        |w| _ = add(w, Motion::Dynamic, |b| b.restitution = f32::INFINITY),
+        |w| _ = add(w, Motion::Static, |b| b.linear.x = f32::NAN),
+        |w| {
+            let [a, b] = [(); 2].map(|()| add(w, Motion::Static, |_| ()));
+            w.part_mut::<Physics>(Physics::NAME).add_joint(Joint {
+                a,
+                b,
+                anchor_a: Vec3::X * f32::NAN,
+                anchor_b: Vec3::ZERO,
+                cone: 0.5,
+                twist: [0.0, 0.0],
+            });
+        },
+        |w| w.add_part("other", Physics::new(Vec3::new(0.0, f32::NAN, 0.0))),
+    ];
+    for (i, culprit) in culprits.into_iter().enumerate() {
+        let mut world = World::new();
+        world.add_part(Physics::NAME, Physics::default());
+        let mut schedule = Schedule::new();
+        schedule.add("culprit", culprit).add("later", |_| ());
+        match schedule.tick(&mut world) {
+            Err(Error::NonFinite { system, .. }) => assert_eq!(system, "culprit", "case {i}"),
+            other => panic!("case {i}: {other:?}"),
+        }
+    }
+}
+
+#[test]
+#[should_panic(expected = "gravity must be along Y")]
+fn gravity_must_be_vertical() {
+    let _ = Physics::new(Vec3::new(10.0, 0.0, 0.0));
+}
+
 #[test]
 fn damaged_bytes_are_an_error() {
     let mut g = Game::new();
@@ -237,4 +356,43 @@ fn damaged_bytes_are_an_error() {
             "cut at {cut}"
         );
     }
+}
+
+/// joltc has globals that aren't made for this. A race shows up rarely here, and reliably when Jolt
+/// is built with ThreadSanitizer.
+#[test]
+fn worlds_live_side_by_side_on_threads() {
+    let play = || {
+        let mut g = Game::new();
+        g.ball(0.0, 2.0);
+        let hero = g.0.spawn();
+        g.physics().add_character(hero, Vec3::new(3.0, 1.0, 0.0));
+        g.run(60)
+    };
+    let expected = play();
+    std::thread::scope(|scope| {
+        for _ in 0..8 {
+            scope.spawn(|| {
+                for _ in 0..20 {
+                    assert_eq!(play(), expected);
+                }
+            });
+        }
+    });
+}
+
+#[test]
+fn a_world_goes_on_the_same_on_another_thread() {
+    let start = || {
+        let mut g = Game::new();
+        g.ball(0.0, 2.0);
+        let hero = g.0.spawn();
+        g.physics().add_character(hero, Vec3::new(3.0, 1.0, 0.0));
+        g.run(20);
+        g
+    };
+    let expected = start().run(60);
+    let mut moved = start();
+    let there = std::thread::spawn(move || moved.run(60));
+    assert_eq!(there.join().unwrap(), expected);
 }

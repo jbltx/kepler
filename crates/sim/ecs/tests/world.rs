@@ -1,7 +1,11 @@
 use kepler_ecs::codec::{CodecError, Reader, Writer};
-use kepler_ecs::{Component, Entity, Error, Part, Resource, Schedule, World};
+use kepler_ecs::{Component, Entity, Error, Part, Resource, Schedule, System, World};
 use kepler_math::{Pcg32, Vec3};
 use serde::{Deserialize, Serialize};
+use std::cell::Cell;
+use std::collections::BTreeMap;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::Mutex;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct Position(Vec3);
@@ -215,6 +219,79 @@ fn a_nan_names_the_system_that_wrote_it() {
     assert!(world.save().is_err() && world.hash().is_err());
 }
 
+/// State that can be written through a shared reference.
+#[derive(Serialize, Deserialize)]
+struct Inner {
+    cell: Cell<f32>,
+    mutex: Mutex<f32>,
+}
+impl Component for Inner {
+    const NAME: &str = "test.inner";
+}
+#[derive(Serialize, Deserialize)]
+struct InnerResource(Inner);
+impl Resource for InnerResource {
+    const NAME: &str = "test.inner_resource";
+}
+
+#[test]
+fn a_nan_written_through_a_read_names_the_system_too() {
+    let inner = || Inner {
+        cell: Cell::new(0.0),
+        mutex: Mutex::new(0.0),
+    };
+    let poisons: [(System, &str); 4] = [
+        (
+            |w| {
+                w.read::<Inner>()
+                    .iter()
+                    .for_each(|(_, i)| i.cell.set(f32::NAN))
+            },
+            Inner::NAME,
+        ),
+        (
+            |w| {
+                let first = Entity::from_bits(1 << 32);
+                let column = w.read::<Inner>();
+                column.get(first).unwrap().cell.set(f32::NAN);
+            },
+            Inner::NAME,
+        ),
+        (
+            |w| {
+                let column = w.write::<Inner>();
+                column
+                    .iter()
+                    .for_each(|(_, i)| *i.mutex.lock().unwrap() = f32::NAN);
+            },
+            Inner::NAME,
+        ),
+        (
+            |w| w.resource::<InnerResource>().0.cell.set(f32::NAN),
+            InnerResource::NAME,
+        ),
+    ];
+    for (poison, part) in poisons {
+        let mut world = World::new();
+        world.register::<Inner>();
+        world.set_resource(InnerResource(inner()));
+        let e = world.spawn();
+        world.insert(e, inner());
+        let mut schedule = Schedule::new();
+        schedule
+            .add("before", |_| {})
+            .add("poison", poison)
+            .add("after", |_| {});
+        assert_eq!(
+            schedule.tick(&mut world),
+            Err(Error::NonFinite {
+                system: "poison".into(),
+                part: part.into()
+            })
+        );
+    }
+}
+
 #[test]
 fn a_bad_snapshot_changes_nothing() {
     let (schedule, mut world) = game();
@@ -290,4 +367,248 @@ fn part_hashes_point_at_the_difference() {
         .map(|(k, _)| *k)
         .collect();
     assert_eq!(changed, ["test.random"]);
+}
+
+/// The entities are the same, but the next one spawned is not.
+#[test]
+fn part_hashes_see_the_free_list_and_the_tick() {
+    let build = |swap: bool| {
+        let mut w = empty();
+        let (a, b) = (w.spawn(), w.spawn());
+        for e in if swap { [b, a] } else { [a, b] } {
+            w.despawn(e);
+        }
+        w
+    };
+    let changed = |a: &World, b: &World| -> Vec<&str> {
+        assert_ne!(a.hash(), b.hash());
+        let (a, b) = (a.part_hashes().unwrap(), b.part_hashes().unwrap());
+        a.keys().filter(|k| a[*k] != b[*k]).copied().collect()
+    };
+    let (a, mut b) = (build(false), build(true));
+    assert_eq!(changed(&a, &b), ["world"]);
+
+    b = build(false);
+    assert_eq!(a.part_hashes(), b.part_hashes());
+    Schedule::new().tick(&mut b).unwrap();
+    assert_eq!(changed(&a, &b), ["world"]);
+}
+
+#[test]
+#[should_panic(expected = "`world` names the world's own state")]
+fn no_part_hides_the_hash_of_the_world() {
+    World::new().add_part("world", Opaque::default());
+}
+
+/// Every documented panic of a world and a schedule, caught by the caller.
+#[test]
+fn a_caught_panic_changes_nothing() {
+    /// Takes the name of a component of another type.
+    #[derive(Serialize, Deserialize)]
+    struct Impostor(u8);
+    impl Component for Impostor {
+        const NAME: &str = Health::NAME;
+    }
+    impl Resource for Impostor {
+        const NAME: &str = Health::NAME;
+    }
+
+    let (mut schedule, mut world) = game();
+    schedule.tick(&mut world).unwrap();
+    let good = world.save().unwrap();
+    let actions: [fn(&mut World); 11] = [
+        |w| w.register::<Health>(),
+        |w| w.register::<Impostor>(),
+        |w| w.add_part(Health::NAME, Opaque::default()),
+        |w| w.add_part("world", Opaque::default()),
+        |w| w.set_resource(Impostor(0)),
+        |w| drop(w.write::<Impostor>()),
+        |w| drop(w.write::<Inner>()),
+        |w| {
+            w.insert(Entity::from_bits(0), Health { now: 1.0, max: 1.0 });
+        },
+        |w| {
+            w.insert(Entity::from_bits(1 << 32), Impostor(0));
+        },
+        |w| {
+            w.remove::<Impostor>(Entity::from_bits(1 << 32));
+        },
+        |w| {
+            let _reading = w.read::<Health>();
+            drop(w.write::<Health>());
+        },
+    ];
+    for (i, action) in actions.into_iter().enumerate() {
+        let caught = catch_unwind(AssertUnwindSafe(|| action(&mut world)));
+        assert!(caught.is_err(), "action {i} must panic");
+        assert_eq!(world.save().unwrap(), good, "action {i}");
+        // The part kept its type too.
+        assert!(!world.read::<Health>().is_empty());
+    }
+
+    let twice = catch_unwind(AssertUnwindSafe(|| {
+        schedule.add("aim", |_| {});
+    }));
+    assert!(twice.is_err());
+    assert!(schedule.names().eq(["spawn", "aim", "fight", "die"]));
+}
+
+/// A caller that ignores the error must not get a good tick with a NaN in the state.
+#[test]
+fn a_nan_is_reported_until_it_is_gone() {
+    let poisons: [(System, &str); 2] = [
+        (
+            |w| {
+                w.write::<Inner>()
+                    .iter_mut()
+                    .for_each(|(_, i)| i.cell.set(f32::NAN))
+            },
+            Inner::NAME,
+        ),
+        (
+            |w| w.resource_mut::<InnerResource>().0.cell.set(f32::NAN),
+            InnerResource::NAME,
+        ),
+    ];
+    for (poison, part) in poisons {
+        let inner = || Inner {
+            cell: Cell::new(0.0),
+            mutex: Mutex::new(0.0),
+        };
+        let mut world = World::new();
+        world.register::<Inner>();
+        world.set_resource(InnerResource(inner()));
+        let e = world.spawn();
+        world.insert(e, inner());
+        let good = world.save().unwrap();
+        poison(&mut world);
+        for _ in 0..3 {
+            assert_eq!(
+                Schedule::new().tick(&mut world),
+                Err(Error::NonFinite {
+                    system: "before the tick".into(),
+                    part: part.into()
+                })
+            );
+        }
+        assert_eq!(world.tick(), 0);
+        world.load(&good).unwrap();
+        Schedule::new().tick(&mut world).unwrap();
+    }
+}
+
+/// A headless runner moves worlds to other cores. This fails to compile if one can't go.
+const _: () = {
+    const fn can_move<T: Send>() {}
+    can_move::<World>();
+    can_move::<Schedule>();
+};
+
+/// A snapshot with a good checksum, whatever it holds.
+fn craft(tick: u64, generations: &[u32], free: &[u32], parts: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut body = Writer::new();
+    body.value(&(tick, generations, free)).unwrap();
+    for (name, bytes) in parts {
+        body.value(name).unwrap();
+        body.bytes(bytes).unwrap();
+    }
+    let mut out = b"KPLR\x01\0\0\0".to_vec();
+    out.extend(xxhash_rust::xxh3::xxh3_64(body.as_bytes()).to_le_bytes());
+    out.extend(body.as_bytes());
+    out
+}
+
+#[test]
+fn a_crafted_entity_table_is_refused() {
+    let mut w = World::new();
+    w.load(&craft(7, &[1, 2], &[1], &[])).unwrap();
+    let good = w.save().unwrap();
+    for bad in [
+        craft(7, &[0], &[0], &[]),
+        craft(7, &[u32::MAX], &[], &[]),
+        craft(7, &[u32::MAX - 1], &[0], &[]),
+        craft(u64::MAX, &[1, 2], &[1], &[]),
+    ] {
+        assert_eq!(w.load(&bad), Err(Error::NotASnapshot));
+        assert_eq!(w.save().unwrap(), good);
+    }
+}
+
+/// The small index comes first: without the check it fails here, before the others take 16 GiB.
+#[test]
+fn a_crafted_entity_index_allocates_nothing() {
+    for index in [1u32, u32::MAX - 1, u32::MAX] {
+        let mut column = Writer::new();
+        column
+            .value(&(vec![(index, 1u32)], 1.0f64, 1.0f64))
+            .unwrap();
+        let mut w = World::new();
+        w.register::<Health>();
+        let bytes = craft(0, &[1], &[], &[("test.health", column.as_bytes())]);
+        assert_eq!(
+            w.load(&bytes),
+            Err(Error::Codec {
+                part: "test.health".into(),
+                error: CodecError::Invalid("a repeated or impossible entity".into()),
+            })
+        );
+    }
+}
+
+#[test]
+fn a_crafted_random_stream_is_refused() {
+    let mut w = World::new();
+    w.set_resource(Random(Pcg32::new(42, 0)));
+    let mut stream = Writer::new();
+    stream.value(&(0u64, 0u64, 0u64)).unwrap();
+    let bytes = craft(0, &[], &[], &[("test.random", stream.as_bytes())]);
+    assert!(matches!(w.load(&bytes), Err(Error::Codec { .. })));
+}
+
+#[test]
+fn repeated_or_unordered_parts_are_refused() {
+    let mut w = World::new();
+    w.add_part("test.a", Opaque::default());
+    w.add_part("test.b", Opaque::default());
+    let (one, two) = ([1, 0, 0, 0, 1, 0, 0, 0], [1, 0, 0, 0, 2, 0, 0, 0]);
+    let good = craft(0, &[], &[], &[("test.a", &one), ("test.b", &two)]);
+    w.load(&good).unwrap();
+    for parts in [
+        &[("test.a", &two[..]), ("test.a", &one), ("test.b", &two)][..],
+        &[("test.a", &one), ("test.b", &one), ("test.b", &two)],
+        &[("test.b", &two), ("test.a", &one)],
+    ] {
+        assert_eq!(w.load(&craft(0, &[], &[], parts)), Err(Error::NotASnapshot));
+        assert_eq!(w.save().unwrap(), good);
+    }
+}
+
+#[derive(Default, Serialize, Deserialize)]
+struct Scores(BTreeMap<u8, u8>);
+impl Resource for Scores {
+    const NAME: &str = "test.scores";
+}
+
+/// The map decodes, but a save would write other bytes.
+#[test]
+fn bytes_no_save_writes_are_refused() {
+    let mut w = World::new();
+    w.set_resource(Scores::default());
+    let snapshot = |map: &[u8]| craft(0, &[], &[], &[("test.scores", map)]);
+    let good = snapshot(&[2, 0, 0, 0, 1, 7, 2, 8]);
+    w.load(&good).unwrap();
+    assert_eq!(w.save().unwrap(), good);
+    for (map, why) in [
+        (&[2, 0, 0, 0, 1, 7, 1, 8][..], "not the bytes a save writes"),
+        (&[2, 0, 0, 0, 2, 8, 1, 7], "not the bytes a save writes"),
+        (&[1, 0, 0, 0, 1, 7, 0], "bytes left over"),
+    ] {
+        assert_eq!(
+            w.load(&snapshot(map)),
+            Err(Error::Codec {
+                part: "test.scores".into(),
+                error: CodecError::Invalid(why.into()),
+            })
+        );
+    }
 }
