@@ -1,6 +1,12 @@
 //! Runs each script in `tasks` as wasm and as native code. Both must give the bits of a reference.
 
-use std::{cell::RefCell, fs, path::Path, process::Command};
+use std::{
+    cell::RefCell,
+    fs,
+    panic::{AssertUnwindSafe, catch_unwind},
+    path::Path,
+    process::Command,
+};
 
 use kepler_math::Pcg32;
 use kepler_script::{Engine, Error, Host, Instance, Module, Value};
@@ -482,6 +488,21 @@ fn state_that_a_snapshot_misses_is_refused() {
             r#"(memory (export "memory") 1) (data $d "x")
                (func (export "f") (data.drop $d))"#,
         ),
+        (
+            "a hidden memory behind a function named `memory`",
+            r#"(memory 1)
+               (func (export "memory") (i32.store (i32.const 0) (i32.const 1)))"#,
+        ),
+        (
+            "a shared memory",
+            r#"(memory (export "memory") 1 1 shared)"#,
+        ),
+        (
+            "an object",
+            r#"(type $t (struct (field (mut i32))))
+               (global $o (ref $t) (struct.new $t (i32.const 0)))
+               (func (export "f") (struct.set $t 0 (global.get $o) (i32.const 1)))"#,
+        ),
     ] {
         let result = assemble(&format!("(module {text})"));
         assert!(matches!(result, Err(Error::Invalid(_))), "{what}");
@@ -513,4 +534,140 @@ fn rollback_does_not_collect_old_instances() {
         script.load(&saved).unwrap();
     }
     assert!(script.host().get(0, 0) == 7.0);
+}
+
+#[test]
+fn a_nan_does_not_stay_in_a_global() {
+    for (ty, size) in [("f32", 32), ("f64", 64)] {
+        let module = |start: &str| {
+            format!(
+                r#"(module
+                    (global $g (mut {ty}) ({ty}.const {start}))
+                    (func (export "set") (param i{size})
+                        (global.set $g ({ty}.reinterpret_i{size} (local.get 0)))))"#
+            )
+        };
+        assert!(matches!(assemble(&module("nan")), Err(Error::NotANumber)));
+
+        let mut script = assemble(&module("0.5")).unwrap();
+        let start = script.save().unwrap();
+        let (nan, one) = if size == 32 {
+            let bits = |x: f32| Value::I32(x.to_bits().cast_signed());
+            (bits(f32::NAN), bits(1.0))
+        } else {
+            let bits = |x: f64| Value::I64(x.to_bits().cast_signed());
+            (bits(f64::NAN), bits(1.0))
+        };
+        assert_eq!(script.call("set", &[nan], 1000), Err(Error::NotANumber));
+        assert_eq!(script.save(), Err(Error::Broken));
+        script.load(&start).unwrap();
+        assert_eq!(script.call("set", &[one], 1000), Ok(None));
+
+        // Nor does it come in with a snapshot.
+        let before = script.save().unwrap();
+        let mut bad = start;
+        bad.globals[0] = if size == 32 {
+            f32::NAN.to_bits().into()
+        } else {
+            f64::NAN.to_bits()
+        };
+        assert_eq!(script.load(&bad), Err(Error::NotANumber));
+        assert_eq!(script.save(), Ok(before));
+    }
+}
+
+#[test]
+fn a_nan_does_not_reach_the_script() {
+    let mut script = assemble(
+        r#"(module
+            (import "env" "attr" (func $attr (param i32 i32) (result f64)))
+            (memory (export "memory") 1)
+            (func (export "take") (param f64) (f64.store (i32.const 0) (local.get 0)))
+            (func (export "take_small") (param f32) (f32.store (i32.const 0) (local.get 0)))
+            (func (export "read")
+                (f64.store (i32.const 0) (call $attr (i32.const 0) (i32.const 0)))))"#,
+    )
+    .unwrap();
+    let start = script.save().unwrap();
+    for (name, nan) in [
+        ("take", Value::F64(f64::NAN)),
+        ("take_small", Value::F32(f32::NAN)),
+    ] {
+        assert_eq!(script.call(name, &[nan], 1000), Err(Error::NotANumber));
+        // It didn't run, so it still works.
+        assert_eq!(script.save().as_ref(), Ok(&start));
+    }
+    script.host_mut().set_attr(0, 0, f64::NAN);
+    assert_eq!(script.call("read", &[], 1000), Err(Error::NotANumber));
+}
+
+/// A host that breaks its promises.
+struct Bad;
+
+impl Host for Bad {
+    fn count(&self) -> i32 {
+        panic!("on purpose")
+    }
+    fn attr(&self, _: i32, _: i32) -> Option<f64> {
+        None
+    }
+    fn set_attr(&mut self, _: i32, _: i32, _: f64) -> bool {
+        false
+    }
+    fn roll(&mut self) -> f64 {
+        f64::NAN
+    }
+}
+
+#[test]
+fn a_script_stays_safe_with_a_bad_host() {
+    let text = r#"(module
+        (import "env" "count" (func $count (result i32)))
+        (import "env" "roll" (func $roll (result f64)))
+        (global $g (mut i32) (i32.const 0))
+        (func (export "count") (global.set $g (i32.const 1)) (global.set $g (call $count)))
+        (func (export "roll") (drop (call $roll))))"#;
+    let engine = Engine::new();
+    let module = Module::new(&engine, &wat::parse_str(text).unwrap()).unwrap();
+    let mut script = Instance::new(&engine, &module, Bad).unwrap();
+    let start = script.save().unwrap();
+    assert_eq!(script.call("roll", &[], 1000), Err(Error::NotANumber));
+    script.load(&start).unwrap();
+
+    // A panic leaves the script half done, like any other failure.
+    let call = AssertUnwindSafe(|| script.call("count", &[], 1000));
+    assert!(catch_unwind(call).is_err());
+    assert_eq!(script.save(), Err(Error::Broken));
+    script.load(&start).unwrap();
+    assert_eq!(script.save(), Ok(start));
+}
+
+#[test]
+fn a_result_that_is_not_a_number_is_refused() {
+    let text = r#"(module (func (export "f") (result v128) (v128.const i64x2 0 0)))"#;
+    let result = assemble(text).unwrap().call("f", &[], 1000);
+    assert!(matches!(result, Err(Error::NoFunction(_))), "{result:?}");
+}
+
+#[test]
+fn a_snapshot_of_another_script_is_refused() {
+    let text = |step: i32| {
+        format!(
+            r#"(module
+                (global $g (mut i32) (i32.const 0))
+                (func (export "f")
+                    (global.set $g (i32.add (global.get $g) (i32.const {step})))))"#
+        )
+    };
+    let mut one = assemble(&text(1)).unwrap();
+    let mut two = assemble(&text(2)).unwrap();
+    one.call("f", &[], 1000).unwrap();
+    let (saved, before) = (one.save().unwrap(), two.save().unwrap());
+    assert!(matches!(two.load(&saved), Err(Error::Invalid(_))));
+    assert_eq!(two.save(), Ok(before));
+
+    // The same script fits, also if it was compiled again.
+    let mut again = assemble(&text(1)).unwrap();
+    again.load(&saved).unwrap();
+    assert_eq!(again.save(), Ok(saved));
 }

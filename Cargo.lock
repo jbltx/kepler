@@ -530,6 +530,7 @@ dependencies = [
  "wasm-encoder",
  "wasmparser",
  "wasmtime",
+ "xxhash-rust",
 ]
 
 [[package]]
