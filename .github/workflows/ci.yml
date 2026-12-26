@@ -31,6 +31,24 @@ jobs:
         with:
           cache: gate
       - run: cargo xtask gate
+
+      # Compares with the last run on `main`, in the summary of this job.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: main-timings.json
+          key: timings-${{ github.run_id }}
+          restore-keys: timings-
+      - run: cargo xtask timings
+        env:
+          KEPLER_BASELINE: ${{ github.workspace }}/main-timings.json
+      - if: github.ref == 'refs/heads/main'
+        run: cp target/timings.json main-timings.json
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: github.ref == 'refs/heads/main'
+        with:
+          path: main-timings.json
+          key: timings-${{ github.run_id }}
+
       - name: Drop our own crates, which change with every commit
         if: github.ref == 'refs/heads/main' && steps.setup.outputs.hit != 'true'
         run: |

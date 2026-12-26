@@ -1,0 +1,4 @@
+{
+  "gate": { "what": "PR gates", "seconds": 300 },
+  "edit": { "what": "Edit to test result in `kepler-ecs`", "seconds": 10 }
+}
