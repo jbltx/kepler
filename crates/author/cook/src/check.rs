@@ -19,11 +19,14 @@ pub struct Package {
     pub source: PathBuf,
     /// The source folders of the libraries it links: the SDK's and those the SDK depends on.
     pub dependencies: Vec<PathBuf>,
+    /// The workspace's folder. A `.d` file of a member names its files relative to it.
+    pub root: PathBuf,
 }
 
 /// Reads the package of `manifest` from `cargo metadata`, with its dependencies resolved. A script
-/// crate is a library, depends on the SDK of `sdk`, a canonical path, only, and has no build script:
-/// its dependencies could break any rule unseen. Another crate named `kepler-sdk` is not the SDK.
+/// crate is a library, depends on the SDK of `sdk`, a canonical path, and on nothing else, and has
+/// no build script: its dependencies could break any rule unseen. Another crate named `kepler-sdk`
+/// is not the SDK.
 pub fn package(metadata: &str, manifest: &Path, sdk: &Path) -> Result<Package, String> {
     let metadata: Value = serde_json::from_str(metadata).map_err(|e| e.to_string())?;
     let packages = metadata["packages"].as_array().ok_or("no packages")?;
@@ -56,6 +59,10 @@ pub fn package(metadata: &str, manifest: &Path, sdk: &Path) -> Result<Package, S
             .collect::<Vec<_>>()
     };
     let mut todo = linked(package["id"].as_str().unwrap_or_default());
+    if todo.is_empty() {
+        // It could offer the entries itself, without the SDK's checks.
+        return Err(format!("{name} doesn't depend on kepler-sdk"));
+    }
     for id in &todo {
         let other = by_id(id).ok_or_else(|| format!("{id} is not in the metadata"))?;
         let other_name = other["name"].as_str().unwrap_or_default();
@@ -97,11 +104,39 @@ pub fn package(metadata: &str, manifest: &Path, sdk: &Path) -> Result<Package, S
         }
     }
     let (library, source) = library(package)?;
+    let root = metadata["workspace_root"]
+        .as_str()
+        .ok_or("no workspace_root")?;
     Ok(Package {
         library,
         source,
         dependencies,
+        root: canonical(Path::new(root)),
     })
+}
+
+/// The `.d` file of the library of `manifest`, a canonical path, from the JSON messages of a
+/// `cargo check` or `cargo clippy`. Rustc writes it next to the `.rmeta` file: `lib<name>.rmeta`
+/// gives `<name>.d`.
+pub fn dep_info(messages: &str, manifest: &Path) -> Option<PathBuf> {
+    messages
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|m| m["reason"] == "compiler-artifact")
+        .filter(|m| {
+            m["manifest_path"]
+                .as_str()
+                .is_some_and(|p| same(Path::new(p), manifest))
+        })
+        .filter(|m| kinds(&m["target"]).iter().any(|k| LIBRARIES.contains(k)))
+        .flat_map(|m| m["filenames"].as_array().cloned().unwrap_or_default())
+        .filter_map(|f| f.as_str().map(PathBuf::from))
+        .find(|f| f.extension().is_some_and(|e| e == "rmeta"))
+        .and_then(|rmeta| {
+            let stem = rmeta.file_stem()?.to_str()?;
+            let name = stem.strip_prefix("lib").unwrap_or(stem);
+            Some(rmeta.with_file_name(format!("{name}.d")))
+        })
 }
 
 fn kinds(target: &Value) -> Vec<&str> {
@@ -162,12 +197,12 @@ pub fn statics(folder: &Path) -> Result<(), Error> {
 
 /// Refuses a `static` in any file that rustc read to build the library, from `dep_info`, cargo's
 /// `.d` file. `#[path]` and `include!` can read a file outside the library's folder. A dependency's
-/// own files are left out. A file that isn't Rust tokens is data for `include_str!` or
-/// `include_bytes!`: rustc refuses to compile it as code.
+/// own files are left out. A relative path is relative to the workspace. A file that isn't Rust
+/// tokens is data for `include_str!` or `include_bytes!`: rustc refuses to compile it as code.
 pub fn compiled(dep_info: &Path, package: &Package) -> Result<(), Error> {
     let text = fs::read_to_string(dep_info)?;
     for file in sources(&text) {
-        let file = canonical(&file);
+        let file = canonical(&package.root.join(file));
         let theirs = package.dependencies.iter().any(|d| file.starts_with(d));
         if theirs && !file.starts_with(&package.source) {
             continue;
@@ -296,7 +331,8 @@ mod tests {
             {"id": "game", "deps": deps},
             {"id": "link0", "deps": [{"pkg": "math", "dep_kinds": [{"kind": null}]}]},
         ]);
-        json!({"packages": packages, "resolve": {"nodes": nodes}}).to_string()
+        json!({"packages": packages, "resolve": {"nodes": nodes}, "workspace_root": "/game"})
+            .to_string()
     }
 
     fn library() -> serde_json::Value {
@@ -318,6 +354,7 @@ mod tests {
             library: "kepler_example".into(),
             source: "/game/src".into(),
             dependencies: vec!["/engine/math/src".into(), "/engine/sdk/src".into()],
+            root: "/game".into(),
         };
         assert_eq!(found, Ok(want));
     }
@@ -345,6 +382,46 @@ mod tests {
             SDK.as_ref(),
         );
         assert!(elsewhere.unwrap_err().contains("no package"));
+    }
+
+    #[test]
+    fn refuses_a_crate_without_the_sdk() {
+        let text = metadata(&[], &[library()]);
+        let error = package(&text, "/game/Cargo.toml".as_ref(), SDK.as_ref()).unwrap_err();
+        assert!(error.contains("doesn't depend on kepler-sdk"), "{error}");
+        // A dev dependency on it doesn't count.
+        let text = metadata(&[("kepler-sdk", SDK, "dev")], &[library()]);
+        let error = package(&text, "/game/Cargo.toml".as_ref(), SDK.as_ref()).unwrap_err();
+        assert!(error.contains("doesn't depend on kepler-sdk"), "{error}");
+    }
+
+    #[test]
+    fn finds_the_dep_info_of_a_check() {
+        let artifact = |manifest: &str, kind: &str, file: &str| {
+            serde_json::json!({"reason": "compiler-artifact", "manifest_path": manifest,
+                               "target": {"kind": [kind]}, "filenames": [file]})
+            .to_string()
+        };
+        let messages = [
+            artifact(
+                "/engine/sdk/Cargo.toml",
+                "lib",
+                "/t/sdk/libkepler_sdk-1.rmeta",
+            ),
+            artifact("/game/Cargo.toml", "bin", "/t/game/libgame-2.rmeta"),
+            artifact(
+                "/game/Cargo.toml",
+                "lib",
+                "/t/game/libkepler_example-3.rmeta",
+            ),
+            r#"{"reason":"build-finished","success":true}"#.into(),
+        ]
+        .join("\n");
+        assert_eq!(
+            dep_info(&messages, "/game/Cargo.toml".as_ref()),
+            Some(PathBuf::from("/t/game/kepler_example-3.d"))
+        );
+        assert_eq!(dep_info(&messages, "/other/Cargo.toml".as_ref()), None);
     }
 
     #[test]

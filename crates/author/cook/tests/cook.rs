@@ -3,6 +3,9 @@
 use std::{
     fs,
     path::{Path, PathBuf},
+    sync::mpsc,
+    thread,
+    time::Duration,
 };
 
 use kepler_cook::{Cook, Error, Hash, Store};
@@ -76,6 +79,56 @@ fn refuses_a_static_from_outside_the_folder() {
     assert!(file.ends_with("escapes/outside.rs"), "{}", file.display());
     assert_eq!(*line, 5);
     assert!(!folder("store-escapes").exists());
+}
+
+#[test]
+fn refuses_a_static_in_a_native_build_only() {
+    let _ = fs::remove_dir_all(folder("store-native-escapes"));
+    let native = manifest("tests/scripts/native-escapes/Cargo.toml");
+    let error = cook("build-native-escapes", "store-native-escapes")
+        .cook(&native)
+        .unwrap_err();
+    let Error::Static { file, line } = &error else {
+        panic!("{error}");
+    };
+    assert!(
+        file.ends_with("native-escapes/outside.rs"),
+        "{}",
+        file.display()
+    );
+    assert_eq!(*line, 6);
+    assert!(!folder("store-native-escapes").exists());
+}
+
+#[test]
+fn refuses_a_dependency_of_a_native_build_only() {
+    let _ = fs::remove_dir_all(folder("store-native-dep"));
+    let native = manifest("tests/scripts/native-dep/Cargo.toml");
+    let error = cook("build-native-dep", "store-native-dep")
+        .cook(&native)
+        .unwrap_err();
+    let Error::NotAScript(why) = &error else {
+        panic!("{error}");
+    };
+    assert!(why.contains("depends on kepler-math"), "{why}");
+    assert!(!folder("store-native-dep").exists());
+}
+
+#[test]
+fn waits_for_another_cook_in_the_same_build_folder() {
+    let combat = manifest("../../../sdk/examples/combat/Cargo.toml");
+    let cook = cook("build-wait", "store-wait");
+    // Built once, so that without the lock the next cook ends well within the wait below.
+    cook.cook(&combat).unwrap();
+    let lock = fs::File::open(folder("build-wait").join("kepler-cook/lock")).unwrap();
+    lock.lock().unwrap();
+    let (sender, receiver) = mpsc::channel();
+    let thread = thread::spawn(move || sender.send(cook.cook(&combat).map(|c| c.hash)));
+    let early = receiver.recv_timeout(Duration::from_secs(10));
+    assert!(early.is_err(), "it cooked while another held the lock");
+    lock.unlock().unwrap();
+    receiver.recv().unwrap().unwrap();
+    thread.join().unwrap().unwrap();
 }
 
 #[test]

@@ -493,6 +493,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "kepler-cook-native-dep"
+version = "0.0.0"
+dependencies = [
+ "kepler-math",
+ "kepler-sdk",
+]
+
+[[package]]
+name = "kepler-cook-native-escapes"
+version = "0.0.0"
+dependencies = [
+ "kepler-sdk",
+]
+
+[[package]]
 name = "kepler-cook-release"
 version = "0.0.0"
 dependencies = [
