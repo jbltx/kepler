@@ -21,6 +21,7 @@ publish = false
 kepler-ecs = { path = "crates/sim/ecs" }
 kepler-math = { path = "crates/sim/math" }
 kepler-physics = { path = "crates/sim/physics" }
+kepler-protocol = { path = "crates/author/protocol" }
 kepler-script = { path = "crates/sim/script" }
 kepler-sdk = { path = "sdk" }
 serde = { version = "1", default-features = false, features = ["derive", "std"] }
