@@ -17,6 +17,8 @@ fn keys(check: &str) -> Option<(&'static [&'static str], &'static [&'static str]
             &["at", "after", "before"],
             &["current", "base", "tags", "all_tags", "has_tags"],
         ),
+        "grants" => (&["at", "after", "before"], &["grants"]),
+        "affordable" => (&["at", "cost", "level"], &["affordable"]),
         "active_cues" => (&["at", "after", "before"], &["cues"]),
         "executions" => (&["effect", "until"], &["count"]),
         "application" => (&["id"], &["outcome"]),
@@ -67,6 +69,9 @@ pub fn problem(expect: &Value, seen: &Value) -> Option<String> {
             let held = |tag: &Value| have[tag.as_str().unwrap_or_default()].as_u64() >= Some(1);
             want.as_array()
                 .is_some_and(|tags| !tags.is_empty() && tags.iter().all(held))
+        } else if key == "grants" {
+            // A `held_by` that an entry leaves out means that no effect holds the grant.
+            want == have
         } else {
             matches(want, have, key == "current" || key == "base")
         };

@@ -1,15 +1,18 @@
 //! Reads a scenario. What the runtime can't do yet is an error, never ignored.
 
+use kepler_math::Pcg32;
 use kepler_ugas::content::{
-    AttributeDef, Bound, Content, ControllerDef, Duration, EffectDef, ExecutionPolicy, Magnitude,
-    Modifier, Operation, OverflowPolicy, Period, Tag,
+    AbilityGrant, AttributeDef, Bound, Calculation, Change, Content, ControllerDef, CurveDef,
+    Definitions, Duration, EffectDef, ExecutionPolicy, Magnitude, Modifier, Operation,
+    OverflowPolicy, Period, Tag,
 };
-use kepler_ugas::{AttributeId, TagId};
+use kepler_ugas::{AbilityId, AttributeId, CurveId, EffectId, InputId, TagId};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use std::collections::BTreeSet;
 use std::num::NonZeroU32;
+use std::sync::Arc;
 
 /// The one controller of a scenario.
 pub const CONTROLLER: &str = "controller";
@@ -39,19 +42,82 @@ pub struct World {
     attributes: Vec<Attribute>,
     effects: Vec<Effect>,
     #[serde(default)]
+    curves: Vec<Curve>,
+    #[serde(default)]
+    grants: Vec<Grant>,
+    #[serde(default)]
     owned_tags: Vec<String>,
+    seed: Option<String>,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct Curve {
+    name: String,
+    points: Vec<Point>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Point {
+    r#in: f64,
+    out: f64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Grant {
+    ability_class: String,
+    level: Option<NonZeroU32>,
+    input_id: Option<String>,
+}
+
+/// Applies an effect or grants an ability.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Entry {
     pub at: f64,
-    pub apply: String,
+    apply: Option<String>,
+    grant: Option<String>,
     pub id: Option<String>,
-    pub level: Option<NonZeroU32>,
-    pub remove_at: Option<f64>,
+    level: Option<NonZeroU32>,
+    input: Option<String>,
+    remove_at: Option<f64>,
+    ungrant_at: Option<f64>,
     #[serde(rename = "comment")]
     _comment: Option<String>,
+}
+
+/// What an entry asks for.
+pub enum Call<'a> {
+    Apply(&'a str, NonZeroU32),
+    Grant(AbilityGrant),
+}
+
+impl Entry {
+    pub fn call(&self) -> Result<Call<'_>, String> {
+        let level = self.level.unwrap_or(NonZeroU32::MIN);
+        match (&self.apply, &self.grant) {
+            (Some(effect), None) if self.input.is_none() && self.ungrant_at.is_none() => {
+                Ok(Call::Apply(effect, level))
+            }
+            (None, Some(ability)) if self.remove_at.is_none() => {
+                let input = self.input.as_deref().map(InputId::of);
+                let ability = AbilityId::of(ability);
+                Ok(Call::Grant(AbilityGrant {
+                    ability,
+                    level,
+                    input,
+                }))
+            }
+            _ => Err("an entry has fields that don't fit together".into()),
+        }
+    }
+
+    /// When the instance or the grant is removed.
+    pub fn end(&self) -> Option<f64> {
+        self.remove_at.or(self.ungrant_at)
+    }
 }
 
 #[derive(Deserialize)]
@@ -85,8 +151,8 @@ struct Attribute {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct Effect {
     name: String,
-    duration_policy: String,
-    duration: Option<NumberOr<Curve>>,
+    duration_policy: Option<String>,
+    duration: Option<NumberOr<Scalable>>,
     period: Option<NumberOr<PeriodObject>>,
     #[serde(default)]
     modifiers: Vec<ModifierObject>,
@@ -103,6 +169,43 @@ struct Effect {
     priority: i64,
     #[serde(default)]
     gameplay_cues: Vec<String>,
+    #[serde(default)]
+    effect_tags: Vec<String>,
+    #[serde(default)]
+    remove_effects_with_tags: Vec<String>,
+    #[serde(default)]
+    expiration_effects: Vec<String>,
+    #[serde(default)]
+    granted_abilities: Vec<Grant>,
+    #[serde(default)]
+    executions: Vec<Execution>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Execution {
+    roll: Roll,
+}
+
+/// The one calculation of the corpus.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Roll {
+    attribute: String,
+    min: i64,
+    max: i64,
+    scale: f64,
+}
+
+impl Calculation for Roll {
+    fn execute(&self, random: &mut Pcg32) -> Vec<Change> {
+        let roll = random.next_int(self.min, self.max).expect("a valid range");
+        vec![Change {
+            attribute: AttributeId::of(&self.attribute),
+            operation: Operation::Add,
+            magnitude: self.scale * f64::from(roll),
+        }]
+    }
 }
 
 #[derive(Deserialize)]
@@ -118,35 +221,46 @@ struct PeriodObject {
 struct ModifierObject {
     attribute: String,
     operation: String,
-    magnitude: NumberOr<Curve>,
+    magnitude: NumberOr<Scalable>,
     channel: Option<String>,
 }
 
-/// `World` refuses `curves`, so a curve that is named here doesn't exist.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Curve {
+struct Scalable {
     r#type: String,
     curve: String,
-    #[serde(rename = "value")]
-    _value: Option<f64>,
+    value: Option<f64>,
 }
 
-fn magnitude(json: NumberOr<Curve>) -> Result<Magnitude, String> {
+fn magnitude(json: NumberOr<Scalable>) -> Result<Magnitude, String> {
     match json {
         NumberOr::Number(value) => Ok(Magnitude::Value(value)),
-        NumberOr::Other(c) if c.r#type == "ScalableFloat" => Ok(Magnitude::Unresolved(c.curve)),
-        NumberOr::Other(c) => Err(format!("not supported: a magnitude of type {}", c.r#type)),
+        NumberOr::Other(m) if m.r#type == "ScalableFloat" => Ok(Magnitude::Curve {
+            curve: CurveId::of(&m.curve),
+            factor: m.value.unwrap_or(1.0),
+        }),
+        NumberOr::Other(m) => Err(format!("not supported: a magnitude of type {}", m.r#type)),
     }
+}
+
+fn grants(json: Vec<Grant>) -> Vec<AbilityGrant> {
+    json.into_iter()
+        .map(|g| AbilityGrant {
+            ability: AbilityId::of(&g.ability_class),
+            level: g.level.unwrap_or(NonZeroU32::MIN),
+            input: g.input_id.as_deref().map(InputId::of),
+        })
+        .collect()
 }
 
 fn effect(json: Effect) -> Result<EffectDef, String> {
     let unknown = |what: &str| Err(format!("not supported: {what}"));
-    let duration = match (json.duration_policy.as_str(), json.duration) {
-        ("Instant", None) => Duration::Instant,
-        ("Infinite", None) => Duration::Infinite,
-        ("HasDuration", Some(length)) => Duration::HasDuration(magnitude(length)?),
-        (policy, _) => return unknown(policy),
+    let duration = match (json.duration_policy.as_deref(), json.duration) {
+        (Some("Instant") | None, None) => Duration::Instant,
+        (Some("Infinite"), None) => Duration::Infinite,
+        (Some("HasDuration") | None, Some(length)) => Duration::HasDuration(magnitude(length)?),
+        (policy, _) => return unknown(policy.unwrap_or_default()),
     };
     let modifier = |m: ModifierObject| {
         Ok::<_, String>(Modifier {
@@ -200,6 +314,19 @@ fn effect(json: Effect) -> Result<EffectDef, String> {
         },
         priority: json.priority,
         cues: tags(json.gameplay_cues),
+        calculations: json
+            .executions
+            .into_iter()
+            .map(|e| Arc::new(e.roll) as Arc<dyn Calculation>)
+            .collect(),
+        granted_abilities: grants(json.granted_abilities),
+        effect_tags: tags(json.effect_tags),
+        remove_effects_with: ids(json.remove_effects_with_tags),
+        expiration_effects: json
+            .expiration_effects
+            .iter()
+            .map(|n| EffectId::of(n))
+            .collect(),
     })
 }
 
@@ -220,6 +347,17 @@ impl Scenario {
 }
 
 impl World {
+    /// Required if something draws from it, so that no scenario depends on a seed of our choice.
+    pub fn seed(&self) -> Result<u64, String> {
+        match &self.seed {
+            Some(seed) => seed.parse().map_err(|e| format!("the seed {seed}: {e}")),
+            None if self.effects.iter().any(|e| !e.executions.is_empty()) => {
+                Err("an effect draws, but the world has no seed".into())
+            }
+            None => Ok(0),
+        }
+    }
+
     pub fn content(self) -> Result<Content, String> {
         let bound = |json: Option<NumberOr<String>>| {
             json.map(|b| match b {
@@ -239,6 +377,7 @@ impl World {
                     max: bound(a.max),
                 })
                 .collect(),
+            abilities: grants(self.grants),
             owned_tags: self.owned_tags.iter().map(|n| Tag::new(n)).collect(),
         };
         let effects = self
@@ -246,6 +385,19 @@ impl World {
             .into_iter()
             .map(effect)
             .collect::<Result<_, _>>()?;
-        Content::new(effects, vec![controller]).map_err(|e| e.to_string())
+        let curves = self
+            .curves
+            .into_iter()
+            .map(|c| CurveDef {
+                name: c.name,
+                points: c.points.iter().map(|p| (p.r#in, p.out)).collect(),
+            })
+            .collect();
+        Content::new(Definitions {
+            effects,
+            controllers: vec![controller],
+            curves,
+        })
+        .map_err(|e| e.to_string())
     }
 }

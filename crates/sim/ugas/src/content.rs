@@ -2,9 +2,12 @@
 //! game runs, so it isn't state. State refers to it by id.
 
 use crate::Time;
+use kepler_math::Pcg32;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::num::NonZeroU32;
+use std::sync::Arc;
 use xxhash_rust::xxh3::xxh3_64;
 
 macro_rules! ids {
@@ -22,7 +25,15 @@ macro_rules! ids {
     )+};
 }
 
-ids!(AttributeId, ControllerId, EffectId, TagId);
+ids!(
+    AbilityId,
+    AttributeId,
+    ControllerId,
+    CurveId,
+    EffectId,
+    InputId,
+    TagId
+);
 
 /// A tag such as `State.Debuff.Stunned`, which also counts as `State.Debuff` and `State`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -82,22 +93,98 @@ pub struct AttributeDef {
 pub struct ControllerDef {
     pub name: String,
     pub attributes: Vec<AttributeDef>,
+    /// Granted when the controller is made, in this order.
+    pub abilities: Vec<AbilityGrant>,
     /// Tags that the controller always has.
     pub owned_tags: Vec<Tag>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+/// An ability that a controller or an effect gives.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AbilityGrant {
+    pub ability: AbilityId,
+    pub level: NonZeroU32,
+    /// The input that triggers it.
+    pub input: Option<InputId>,
+}
+
+impl AbilityGrant {
+    /// At level 1, without an input.
+    #[must_use]
+    pub fn new(ability: AbilityId) -> Self {
+        Self {
+            ability,
+            level: NonZeroU32::MIN,
+            input: None,
+        }
+    }
+}
+
+/// Numbers by level: straight lines between the points, flat outside them.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CurveDef {
+    pub name: String,
+    /// The level and the number there. Levels go up.
+    pub points: Vec<(f64, f64)>,
+}
+
+impl CurveDef {
+    fn check(&self) -> Result<(), &'static str> {
+        if self.points.is_empty() {
+            return Err("a curve has at least one point");
+        }
+        if self
+            .points
+            .iter()
+            .any(|(x, y)| !x.is_finite() || !y.is_finite())
+        {
+            return Err("the points of a curve are finite");
+        }
+        if self.points.windows(2).any(|pair| pair[0].0 >= pair[1].0) {
+            return Err("the points of a curve go up");
+        }
+        Ok(())
+    }
+
+    fn at(&self, x: f64) -> f64 {
+        let after = self.points.partition_point(|point| point.0 <= x);
+        if after == 0 {
+            return self.points[0].1;
+        }
+        let (x0, y0) = self.points[after - 1];
+        match self.points.get(after) {
+            Some((x1, y1)) => y0 + (y1 - y0) * (x - x0) / (x1 - x0),
+            None => y0,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Magnitude {
     Value(f64),
-    /// Names something that the content lacks, such as a curve. An application that needs it fails.
-    Unresolved(String),
+    /// The curve at the level of the application, times `factor`. An application fails if the content
+    /// lacks the curve.
+    Curve {
+        curve: CurveId,
+        factor: f64,
+    },
 }
 
 impl Magnitude {
-    pub(crate) fn value(&self) -> Option<f64> {
+    /// `None` if there is no such curve, or no finite result.
+    pub(crate) fn at(&self, content: &Content, level: NonZeroU32) -> Option<f64> {
         match self {
             Self::Value(value) => Some(*value),
-            Self::Unresolved(_) => None,
+            Self::Curve { curve, factor } => {
+                let value = factor * content.curves.get(curve)?.at(f64::from(level.get()));
+                value.is_finite().then_some(value)
+            }
+        }
+    }
+
+    fn is_finite(&self) -> bool {
+        match self {
+            Self::Value(number) | Self::Curve { factor: number, .. } => number.is_finite(),
         }
     }
 }
@@ -108,6 +195,36 @@ pub enum Operation {
     Multiply,
     AddPost,
     Override,
+}
+
+impl Operation {
+    /// What a write makes of a Base Value.
+    pub(crate) fn write(self, base: f64, magnitude: f64) -> f64 {
+        match self {
+            Self::Add | Self::AddPost => base + magnitude,
+            Self::Multiply => base * magnitude,
+            Self::Override => magnitude,
+        }
+    }
+}
+
+/// One change of a Base Value.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Change {
+    pub attribute: AttributeId,
+    pub operation: Operation,
+    pub magnitude: f64,
+}
+
+/// Code that takes part in the executions of an effect, such as a damage roll.
+///
+/// It runs before anything of the execution is written. Its changes are written after the effect's
+/// modifiers, in the same write. The result must depend on nothing but `self` and `random`, and
+/// `self` must never change: a snapshot doesn't hold it.
+pub trait Calculation: fmt::Debug + Send + Sync {
+    /// `random` is the stream of this instance. It is part of the state, and goes on with the next
+    /// execution.
+    fn execute(&self, random: &mut Pcg32) -> Vec<Change>;
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -152,13 +269,19 @@ pub enum OverflowPolicy {
     ReplaceOldest,
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default)]
 pub struct EffectDef {
     pub name: String,
     pub duration: Duration,
     pub period: Option<Period>,
     pub modifiers: Vec<Modifier>,
+    /// They run on each execution, in this order.
+    pub calculations: Vec<Arc<dyn Calculation>>,
     pub granted_tags: Vec<Tag>,
+    /// Each active instance grants these, and takes them back when it ends.
+    pub granted_abilities: Vec<AbilityGrant>,
+    /// They describe the effect, for `remove_effects_with`. The target doesn't get them.
+    pub effect_tags: Vec<Tag>,
     pub required_tags: Vec<TagId>,
     pub blocked_tags: Vec<TagId>,
     pub execution_policy: ExecutionPolicy,
@@ -167,9 +290,33 @@ pub struct EffectDef {
     /// The highest one wins among `Override` modifiers.
     pub priority: i64,
     pub cues: Vec<Tag>,
+    /// An application removes the other effects of the target that grant or carry one of these tags,
+    /// or a tag below one.
+    pub remove_effects_with: Vec<TagId>,
+    /// Applied in this order when an instance expires, but not when it is removed.
+    pub expiration_effects: Vec<EffectId>,
 }
 
 impl EffectDef {
+    /// Whether `remove_effects_with` of another effect means this one.
+    pub(crate) fn has_one_of(&self, tags: &[TagId]) -> bool {
+        let mut own = self.granted_tags.iter().chain(&self.effect_tags);
+        own.any(|own| tags.iter().any(|tag| own.matches(*tag)))
+    }
+
+    /// Whether every number that an application at this level needs has a value. A modifier of an
+    /// attribute that the target lacks is skipped, so it can't fail either.
+    pub(crate) fn has_magnitudes(
+        &self,
+        content: &Content,
+        level: NonZeroU32,
+        has: impl Fn(AttributeId) -> bool,
+    ) -> bool {
+        self.modifiers
+            .iter()
+            .all(|m| !has(m.attribute) || m.magnitude.at(content, level).is_some())
+    }
+
     /// The modifiers that an execution writes to the Base Value.
     pub(crate) fn written(&self) -> impl Iterator<Item = &Modifier> {
         self.modifiers.iter().filter(|m| {
@@ -199,6 +346,12 @@ impl EffectDef {
             Duration::Instant if !self.granted_tags.is_empty() => {
                 return Err("an instant effect can't grant tags");
             }
+            Duration::Instant if !self.granted_abilities.is_empty() => {
+                return Err("an instant effect can't grant abilities");
+            }
+            Duration::Instant | Duration::Infinite if !self.expiration_effects.is_empty() => {
+                return Err("only an effect with a duration expires");
+            }
             Duration::HasDuration(Magnitude::Value(seconds))
                 if Time::duration(*seconds).is_none() =>
             {
@@ -214,11 +367,12 @@ impl EffectDef {
         if self.max_instances == Some(0) {
             return Err("the cap on instances is at least 1");
         }
-        if self
-            .modifiers
-            .iter()
-            .any(|m| m.magnitude.value().is_some_and(|v| !v.is_finite()))
-        {
+        let length = match &self.duration {
+            Duration::HasDuration(length) => Some(length),
+            _ => None,
+        };
+        let mut magnitudes = self.modifiers.iter().map(|m| &m.magnitude).chain(length);
+        if magnitudes.any(|m| !m.is_finite()) {
             return Err("a magnitude is finite");
         }
         Ok(())
@@ -231,6 +385,7 @@ pub(crate) struct Config {
     pub attributes: BTreeMap<AttributeId, AttributeDef>,
     /// Each attribute comes after those that its bounds refer to.
     pub order: Vec<AttributeId>,
+    pub abilities: Vec<AbilityGrant>,
     pub owned_tags: Vec<Tag>,
 }
 
@@ -273,6 +428,7 @@ impl Config {
         Ok(Self {
             attributes,
             order,
+            abilities: def.abilities,
             owned_tags: def.owned_tags,
         })
     }
@@ -280,7 +436,7 @@ impl Config {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InvalidContent {
-    /// The effect or controller.
+    /// The effect, controller or curve.
     pub name: String,
     pub why: &'static str,
 }
@@ -293,23 +449,32 @@ impl fmt::Display for InvalidContent {
 
 impl std::error::Error for InvalidContent {}
 
+/// Everything that designers wrote.
+#[derive(Clone, Debug, Default)]
+pub struct Definitions {
+    pub effects: Vec<EffectDef>,
+    pub controllers: Vec<ControllerDef>,
+    pub curves: Vec<CurveDef>,
+}
+
 /// All definitions of a game, checked.
 #[derive(Debug, Default)]
 pub struct Content {
     effects: BTreeMap<EffectId, EffectDef>,
     controllers: BTreeMap<ControllerId, Config>,
+    curves: BTreeMap<CurveId, CurveDef>,
+    warnings: Vec<InvalidContent>,
 }
+
+const TWICE: &str = "two definitions have this name";
 
 impl Content {
     /// # Errors
-    /// If a definition can't work, or two have the same name.
-    pub fn new(
-        effects: Vec<EffectDef>,
-        controllers: Vec<ControllerDef>,
-    ) -> Result<Self, InvalidContent> {
-        const TWICE: &str = "two definitions have this name";
+    /// If a definition can't work, or two have the same name. What UGAS asks to leave out instead is
+    /// in the [`warnings`](Self::warnings).
+    pub fn new(definitions: Definitions) -> Result<Self, InvalidContent> {
         let mut content = Self::default();
-        for mut effect in effects {
+        for mut effect in definitions.effects {
             let name = effect.name.clone();
             let invalid = |why| InvalidContent {
                 name: name.clone(),
@@ -324,7 +489,7 @@ impl Content {
                 return Err(invalid(TWICE));
             }
         }
-        for controller in controllers {
+        for controller in definitions.controllers {
             let name = controller.name.clone();
             let invalid = |why| InvalidContent {
                 name: name.clone(),
@@ -336,7 +501,56 @@ impl Content {
                 return Err(invalid(TWICE));
             }
         }
+        content.add_curves(definitions.curves);
+        content.drop_unknown_expiration_effects();
         Ok(content)
+    }
+
+    /// UGAS §9.4.2: a curve that can't work is refused, and so are all curves of a repeated name. The
+    /// rest of the content loads.
+    fn add_curves(&mut self, curves: Vec<CurveDef>) {
+        let mut names = BTreeMap::new();
+        for curve in &curves {
+            *names.entry(CurveId::of(&curve.name)).or_insert(0) += 1;
+        }
+        for curve in curves {
+            let id = CurveId::of(&curve.name);
+            let checked = if names[&id] > 1 {
+                Err(TWICE)
+            } else {
+                curve.check()
+            };
+            match checked {
+                Ok(()) => {
+                    self.curves.insert(id, curve);
+                }
+                Err(why) => self.warnings.push(InvalidContent {
+                    name: curve.name,
+                    why,
+                }),
+            }
+        }
+    }
+
+    /// UGAS §9.2: such an entry counts as absent.
+    fn drop_unknown_expiration_effects(&mut self) {
+        let known: BTreeSet<EffectId> = self.effects.keys().copied().collect();
+        for effect in self.effects.values_mut() {
+            let before = effect.expiration_effects.len();
+            effect.expiration_effects.retain(|id| known.contains(id));
+            if effect.expiration_effects.len() < before {
+                self.warnings.push(InvalidContent {
+                    name: effect.name.clone(),
+                    why: "an expiration effect doesn't exist, so it is left out",
+                });
+            }
+        }
+    }
+
+    /// What is wrong, but doesn't stop the rest from working. Show it to the designers.
+    #[must_use]
+    pub fn warnings(&self) -> &[InvalidContent] {
+        &self.warnings
     }
 
     #[must_use]
