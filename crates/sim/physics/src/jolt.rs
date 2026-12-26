@@ -100,13 +100,14 @@ type ContactState = (
 
 /// Jolt makes room for as many contacts as the bytes announce, and takes any byte for a `bool`.
 fn check_character(bytes: &[u8]) -> Result<(), CodecError> {
+    // The last values of Jolt's enums, whose type in C differs between platforms.
+    const IN_AIR: u32 = 3;
+    const DYNAMIC: u8 = 2;
     let mut input = Reader::new(bytes);
     let (ground, _, _, rotation, _, _, contacts): CharacterState = input.value()?;
-    let fits = ground[0] <= JPH_GroundState_InAir as u32
+    let fits = ground[0] <= IN_AIR
         && rotation == Quat::IDENTITY
-        && contacts
-            .iter()
-            .all(|c| u32::from(c.2) <= JPH_MotionType_Dynamic as u32)
+        && contacts.iter().all(|c| c.2 <= DYNAMIC)
         && input.is_empty();
     fits.then_some(())
         .ok_or_else(|| CodecError::Invalid("not the state of a character".into()))

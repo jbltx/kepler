@@ -306,3 +306,19 @@ fn worlds_live_side_by_side_on_threads() {
         }
     });
 }
+
+#[test]
+fn a_world_goes_on_the_same_on_another_thread() {
+    let start = || {
+        let mut g = Game::new();
+        g.ball(0.0, 2.0);
+        let hero = g.0.spawn();
+        g.physics().add_character(hero, Vec3::new(3.0, 1.0, 0.0));
+        g.run(20);
+        g
+    };
+    let expected = start().run(60);
+    let mut moved = start();
+    let there = std::thread::spawn(move || moved.run(60));
+    assert_eq!(there.join().unwrap(), expected);
+}
