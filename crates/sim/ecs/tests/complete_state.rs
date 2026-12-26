@@ -1,13 +1,21 @@
-//! `#[serde(skip)]` hides a field from snapshots and hashes, and serde doesn't tell the encoder.
-//! So the sources are the only place to refuse it.
+//! Some serde attributes hide a field from snapshots and hashes, or write what the reader doesn't
+//! expect, and serde doesn't tell the encoder. So the sources are the only place to refuse them.
 
 use std::path::Path;
 
-/// `skip_serializing_if` is not here: the encoder sees it and returns an error.
-const REFUSED: [&str; 3] = ["skip", "skip_serializing", "skip_deserializing"];
+/// The encoder sees `skip_serializing_if` in a struct, but not in a tuple struct or tuple variant.
+/// `tag` and `untagged` save fine, but need a self-describing format to load.
+const REFUSED: [&str; 6] = [
+    "skip",
+    "skip_serializing",
+    "skip_deserializing",
+    "skip_serializing_if",
+    "tag",
+    "untagged",
+];
 
 /// The refused words inside `serde(...)`, with their line.
-fn skips(source: &str) -> Vec<(usize, String)> {
+fn refused(source: &str) -> Vec<(usize, String)> {
     // Comments may name the attribute. Blank lines keep the numbers right.
     let code: String = source
         .lines()
@@ -53,7 +61,7 @@ fn check(folder: &Path, errors: &mut Vec<String>) -> usize {
             files += check(&path, errors);
         } else if path.extension().is_some_and(|e| e == "rs") && !path.ends_with(file!()) {
             files += 1;
-            for (line, word) in skips(&std::fs::read_to_string(&path).unwrap()) {
+            for (line, word) in refused(&std::fs::read_to_string(&path).unwrap()) {
                 errors.push(format!("{}:{line}: serde({word})", path.display()));
             }
         }
@@ -62,19 +70,19 @@ fn check(folder: &Path, errors: &mut Vec<String>) -> usize {
 }
 
 #[test]
-fn no_state_is_hidden_from_snapshots() {
+fn no_state_misleads_the_encoder() {
     let sim = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let mut errors = vec![];
     assert!(check(sim, &mut errors) > 5, "the sources weren't found");
     assert!(
         errors.is_empty(),
-        "a snapshot misses these fields:\n{}",
+        "a snapshot can't hold these types, see `kepler_ecs::codec`:\n{}",
         errors.join("\n")
     );
 }
 
 #[test]
-fn every_way_to_skip_is_found() {
+fn every_refused_attribute_is_found() {
     for bad in [
         "#[serde(skip)]",
         "#[serde(default, skip)]",
@@ -82,18 +90,20 @@ fn every_way_to_skip_is_found() {
         "#[serde(skip_serializing)]",
         "#[serde(skip_deserializing)]",
         "#[cfg_attr(all(), serde(skip))]",
+        "struct C(#[serde(skip_serializing_if = \"Option::is_none\")] Option<u8>, u8);",
+        "#[serde(tag = \"kind\")]",
+        "#[serde(untagged)]",
         "#[serde (rename(serialize = \")\"), skip)]",
     ] {
-        assert_eq!(skips(&format!("\n{bad} a: u8,")).len(), 1, "{bad}");
+        assert_eq!(refused(&format!("\n{bad} a: u8,")).len(), 1, "{bad}");
     }
-    assert_eq!(skips("\n#[serde(skip)]"), [(2, "skip".into())]);
+    assert_eq!(refused("\n#[serde(skip)]"), [(2, "skip".into())]);
     for good in [
         "// #[serde(skip)]",
-        "#[serde(rename = \"skip\")]",
-        "#[serde(skip_serializing_if = \"Option::is_none\")]",
+        "#[serde(rename = \"skip\", rename_all = \"tag\")]",
         "#[serde(default)] skip: u8",
         "use serde::Serialize; fn skip() {}",
     ] {
-        assert_eq!(skips(good), [], "{good}");
+        assert_eq!(refused(good), [], "{good}");
     }
 }

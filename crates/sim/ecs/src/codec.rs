@@ -4,8 +4,12 @@
 //! Sequences, maps, strings and bytes start with a `u32` length, enums with a `u32` variant.
 //! Field names are not stored: the reader must have the same type.
 //!
-//! State can't use `#[serde(skip)]`. Serde drops such a field without telling the encoder, so it
-//! can't be refused here. The test `complete_state` refuses it in the sources of `crates/sim`.
+//! State can't use the serde attributes `skip`, `skip_serializing`, `skip_deserializing`,
+//! `skip_serializing_if`, `tag` and `untagged`. They drop or add values, and serde doesn't tell the
+//! encoder: even the length of a tuple struct leaves out what is skipped. So they can't be refused
+//! here. The test `complete_state` refuses them in the sources of `crates/sim`.
+//!
+//! A hand-written `Serialize`, `with` or `into` must write everything its counterpart reads.
 
 use serde::de::{self, DeserializeOwned, DeserializeSeed, IntoDeserializer, Visitor};
 use serde::ser::{self, Serialize};
@@ -199,40 +203,42 @@ impl<'a> ser::Serializer for &'a mut Writer {
     }
     fn serialize_seq(self, len: Option<usize>) -> Result<Items<'a>> {
         self.length(len)?;
-        Ok(Items(self))
+        Ok(Items::new(self, len.unwrap_or_default()))
     }
-    fn serialize_tuple(self, _: usize) -> Result<Items<'a>> {
-        Ok(Items(self))
+    fn serialize_tuple(self, len: usize) -> Result<Items<'a>> {
+        Ok(Items::new(self, len))
     }
-    fn serialize_tuple_struct(self, _: &'static str, _: usize) -> Result<Items<'a>> {
-        Ok(Items(self))
+    fn serialize_tuple_struct(self, _: &'static str, len: usize) -> Result<Items<'a>> {
+        Ok(Items::new(self, len))
     }
     fn serialize_tuple_variant(
         self,
         _: &'static str,
         index: u32,
         _: &'static str,
-        _: usize,
+        len: usize,
     ) -> Result<Items<'a>> {
         self.raw(&index.to_le_bytes());
-        Ok(Items(self))
+        Ok(Items::new(self, len))
     }
     fn serialize_map(self, len: Option<usize>) -> Result<Items<'a>> {
         self.length(len)?;
-        Ok(Items(self))
+        let mut items = Items::new(self, len.unwrap_or_default());
+        items.left *= 2;
+        Ok(items)
     }
-    fn serialize_struct(self, _: &'static str, _: usize) -> Result<Items<'a>> {
-        Ok(Items(self))
+    fn serialize_struct(self, _: &'static str, len: usize) -> Result<Items<'a>> {
+        Ok(Items::new(self, len))
     }
     fn serialize_struct_variant(
         self,
         _: &'static str,
         index: u32,
         _: &'static str,
-        _: usize,
+        len: usize,
     ) -> Result<Items<'a>> {
         self.raw(&index.to_le_bytes());
-        Ok(Items(self))
+        Ok(Items::new(self, len))
     }
     fn is_human_readable(&self) -> bool {
         false
@@ -240,7 +246,42 @@ impl<'a> ser::Serializer for &'a mut Writer {
 }
 
 #[doc(hidden)]
-pub struct Items<'a>(&'a mut Writer);
+pub struct Items<'a> {
+    writer: &'a mut Writer,
+    /// Values still to come, by the announced length. A map counts keys and values.
+    left: u64,
+}
+
+impl<'a> Items<'a> {
+    #[inline]
+    fn new(writer: &'a mut Writer, len: usize) -> Self {
+        Self {
+            writer,
+            left: len as u64,
+        }
+    }
+
+    #[inline]
+    fn item<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<()> {
+        self.left = self.left.checked_sub(1).ok_or_else(wrong_length)?;
+        value.serialize(&mut *self.writer)
+    }
+
+    #[inline]
+    fn finish(&self) -> Result<()> {
+        if self.left == 0 {
+            Ok(())
+        } else {
+            Err(wrong_length())
+        }
+    }
+}
+
+/// The reader trusts the length, so it would take the bytes for something else.
+#[cold]
+fn wrong_length() -> CodecError {
+    CodecError::Invalid("a type wrote more or fewer values than it announced".into())
+}
 
 macro_rules! write_items {
     ($($trait:ident: $f:ident),+) => { $(
@@ -249,10 +290,10 @@ macro_rules! write_items {
             type Error = CodecError;
             #[inline]
             fn $f<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<()> {
-                value.serialize(&mut *self.0)
+                self.item(value)
             }
             fn end(self) -> Result<()> {
-                Ok(())
+                self.finish()
             }
         }
     )+ };
@@ -267,14 +308,14 @@ macro_rules! write_fields {
             type Error = CodecError;
             #[inline]
             fn serialize_field<T: Serialize + ?Sized>(&mut self, _: &'static str, value: &T) -> Result<()> {
-                value.serialize(&mut *self.0)
+                self.item(value)
             }
             /// A skipped field would shift every byte after it.
             fn skip_field(&mut self, field: &'static str) -> Result<()> {
                 Err(CodecError::Invalid(format!("field `{field}` is skipped, state must be complete")))
             }
             fn end(self) -> Result<()> {
-                Ok(())
+                self.finish()
             }
         }
     )+ };
@@ -285,13 +326,19 @@ impl ser::SerializeMap for Items<'_> {
     type Ok = ();
     type Error = CodecError;
     fn serialize_key<T: Serialize + ?Sized>(&mut self, key: &T) -> Result<()> {
-        key.serialize(&mut *self.0)
+        if !self.left.is_multiple_of(2) {
+            return Err(wrong_length());
+        }
+        self.item(key)
     }
     fn serialize_value<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<()> {
-        value.serialize(&mut *self.0)
+        if self.left.is_multiple_of(2) {
+            return Err(wrong_length());
+        }
+        self.item(value)
     }
     fn end(self) -> Result<()> {
-        Ok(())
+        self.finish()
     }
 }
 
@@ -650,18 +697,141 @@ mod tests {
         );
     }
 
+    /// What `#[serde(skip_serializing_if)]` does in a struct.
     #[test]
     fn a_skipped_field_is_refused() {
-        #[derive(Serialize)]
-        struct Partial {
-            a: u8,
-            #[serde(skip_serializing_if = "Option::is_none")]
-            b: Option<u8>,
+        use ser::{SerializeStruct, SerializeStructVariant, Serializer};
+        let mut w = Writer::new();
+        let mut fields = w.serialize_struct("S", 1).unwrap();
+        assert!(SerializeStruct::skip_field(&mut fields, "a").is_err());
+        let mut fields = w.serialize_struct_variant("E", 0, "V", 1).unwrap();
+        assert!(SerializeStructVariant::skip_field(&mut fields, "a").is_err());
+    }
+
+    #[test]
+    fn the_announced_length_must_be_true() {
+        use ser::{SerializeMap, Serializer};
+        macro_rules! check {
+            ($($trait:ident $write:ident($($name:expr)?): $new:expr),+ $(,)?) => { $(
+                for (announced, written) in [(0, 0), (2, 2), (2, 1), (1, 2), (0, 1), (1, 0)] {
+                    let mut w = Writer::new();
+                    let new: fn(&mut Writer, usize) -> Result<Items<'_>> = $new;
+                    let mut items = new(&mut w, announced).unwrap();
+                    let result = (0..written)
+                        .try_for_each(|_| ser::$trait::$write(&mut items, $($name,)? &7u8))
+                        .and_then(|()| ser::$trait::end(items));
+                    assert_eq!(
+                        result.is_ok(),
+                        announced == written,
+                        "{}: {written} of {announced}",
+                        stringify!($trait)
+                    );
+                }
+            )+ };
         }
-        assert!(matches!(
-            encode(&Partial { a: 1, b: None }),
-            Err(CodecError::Invalid(_))
+        check!(
+            SerializeSeq serialize_element(): |w, n| w.serialize_seq(Some(n)),
+            SerializeTuple serialize_element(): |w, n| w.serialize_tuple(n),
+            SerializeTupleStruct serialize_field(): |w, n| w.serialize_tuple_struct("T", n),
+            SerializeTupleVariant serialize_field(): |w, n| w.serialize_tuple_variant("E", 0, "V", n),
+            SerializeStruct serialize_field("a"): |w, n| w.serialize_struct("S", n),
+            SerializeStructVariant serialize_field("a"): |w, n| w.serialize_struct_variant("E", 0, "V", n),
+        );
+
+        let map = |announced, calls: &str| {
+            let mut w = Writer::new();
+            let mut map = w.serialize_map(Some(announced))?;
+            for call in calls.chars() {
+                match call {
+                    'k' => map.serialize_key(&1u8)?,
+                    _ => map.serialize_value(&1u8)?,
+                }
+            }
+            SerializeMap::end(map)
+        };
+        for (announced, calls) in [(0, ""), (1, "kv"), (2, "kvkv")] {
+            assert_eq!(map(announced, calls), Ok(()), "{announced} {calls}");
+        }
+        for (announced, calls) in [
+            (1, ""),
+            (1, "k"),
+            (1, "vk"),
+            (1, "kvkv"),
+            (2, "kkvv"),
+            (0, "kv"),
+        ] {
+            assert!(map(announced, calls).is_err(), "{announced} {calls}");
+        }
+    }
+
+    /// The serde attributes that change the encoding, but not what `complete_state` refuses.
+    #[test]
+    fn serde_attributes_survive_or_are_refused() {
+        mod halves {
+            use super::*;
+            pub fn serialize<S: ser::Serializer>(
+                v: &u32,
+                s: S,
+            ) -> std::result::Result<S::Ok, S::Error> {
+                [v >> 16, v & 0xffff].serialize(s)
+            }
+            pub fn deserialize<'de, D: de::Deserializer<'de>>(
+                d: D,
+            ) -> std::result::Result<u32, D::Error> {
+                let [high, low] = <[u32; 2]>::deserialize(d)?;
+                Ok(high << 16 | low)
+            }
+        }
+        #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+        #[serde(transparent)]
+        struct Meters(f32);
+        #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+        #[serde(from = "(u8, Meters)", into = "(u8, Meters)")]
+        struct Converted {
+            meters: Meters,
+            id: u8,
+        }
+        impl From<(u8, Meters)> for Converted {
+            fn from((id, meters): (u8, Meters)) -> Self {
+                Self { meters, id }
+            }
+        }
+        impl From<Converted> for (u8, Meters) {
+            fn from(c: Converted) -> Self {
+                (c.id, c.meters)
+            }
+        }
+        #[derive(Debug, PartialEq, Serialize, Deserialize)]
+        enum Kind {
+            #[serde(rename = "z", alias = "y")]
+            Named(#[serde(with = "halves")] u32, #[serde(default)] Option<u8>),
+            #[serde(other)]
+            Rest,
+        }
+        #[derive(Debug, PartialEq, Serialize, Deserialize)]
+        struct Tuple(
+            Kind,
+            #[serde(with = "halves")] u32,
+            #[serde(default)] Option<u8>,
+        );
+        round_trip(&Tuple(Kind::Named(0x1_0002, None), 0x3_0004, None));
+        round_trip(&(
+            Tuple(Kind::Rest, 5, Some(1)),
+            Converted {
+                meters: Meters(2.5),
+                id: 9,
+            },
         ));
+
+        #[derive(Serialize)]
+        struct Flat {
+            #[serde(flatten)]
+            inner: BTreeMap<String, u8>,
+        }
+        let flat = Flat {
+            inner: BTreeMap::new(),
+        };
+        assert!(matches!(encode(&flat), Err(CodecError::Invalid(_))));
     }
 
     #[test]

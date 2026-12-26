@@ -16,13 +16,13 @@ const MAX_TICK: u64 = u64::MAX / 2;
 /// Names the tick and the entity table in errors and hashes, so no part may have it.
 const WORLD: &str = "world";
 
-/// State attached to entities. No field may use `#[serde(skip)]`: a snapshot would miss it.
+/// State attached to entities. The [codec](crate::codec) lists the serde attributes it may not use.
 pub trait Component: Serialize + DeserializeOwned + Send + 'static {
     /// Unique and stable: snapshots and replays refer to the type by this name.
     const NAME: &str;
 }
 
-/// State there is one of. No field may use `#[serde(skip)]`: a snapshot would miss it.
+/// State there is one of. The [codec](crate::codec) lists the serde attributes it may not use.
 pub trait Resource: Serialize + DeserializeOwned + Send + 'static {
     /// Unique and stable, also among components.
     const NAME: &str;
