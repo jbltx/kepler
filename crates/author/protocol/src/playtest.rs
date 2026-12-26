@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{InputValue, ReplayId, Seed, StateHash};
+use crate::{Finite, InputValue, ReplayId, Seed, StateHash};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -51,7 +51,7 @@ pub struct Set {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Advance {
-    pub advance: f64,
+    pub advance: Finite,
 }
 
 /// Puts the state into the report under a label.
@@ -67,7 +67,7 @@ pub struct Observe {
 pub struct Expect {
     pub expect: String,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub attributes: BTreeMap<String, f64>,
+    pub attributes: BTreeMap<String, Finite>,
     /// Tags it holds.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<String>,
@@ -88,7 +88,7 @@ pub struct Save {
 pub struct Load {
     pub load: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub elapsed: Option<f64>,
+    pub elapsed: Option<Finite>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
