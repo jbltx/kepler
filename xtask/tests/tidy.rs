@@ -1,9 +1,10 @@
 //! Runs `tidy` on a real repository, with a small program in place of GitHub's.
 #![cfg(unix)]
 
+mod common;
+
 use std::{
     fs,
-    os::unix::fs::PermissionsExt as _,
     path::{Path, PathBuf},
     process::{Command, Stdio},
     time::{Duration, Instant},
@@ -95,9 +96,7 @@ impl Fixture {
 
     /// Puts a small program in place of the real one.
     fn fake(&self, name: &str, script: &str) {
-        let path = self.root.join("bin").join(name);
-        fs::write(&path, script).unwrap();
-        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+        common::program(&self.root.join("bin").join(name), script);
     }
 
     /// A checkout that an agent just got: its last commit is on `main` and in a merged PR.
