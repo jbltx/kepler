@@ -38,7 +38,9 @@ struct Structure {
     next_joint: u32,
     next_character: u32,
     characters: BTreeMap<Entity, (u32, Vec3)>,
-    /// Per slot, the last sequence number and whether a body lives there.
+    /// Per slot, the last sequence number and whether a body lives there. A free slot at the last
+    /// number waits for the next step: until then Jolt remembers ids of the last one, in its
+    /// contacts and those of characters, and would take a new body with such an id for the old.
     slots: Vec<(u8, bool)>,
 }
 
@@ -335,9 +337,10 @@ impl Physics {
     pub fn add_body(&mut self, entity: Entity, body: Body) {
         self.assert_unused(entity);
         let slots = &self.structure.slots;
-        let slot = slots.iter().position(|s| !s.1).unwrap_or(slots.len());
+        let slot = slots.iter().position(|&s| !s.1 && s.0 < u8::MAX);
+        let slot = slot.unwrap_or(slots.len());
         assert!(slot < MAX_BODIES, "more than {MAX_BODIES} bodies");
-        let sequence = slots.get(slot).map_or(0, |s| s.0).wrapping_add(1);
+        let sequence = slots.get(slot).map_or(0, |s| s.0) + 1;
         let body = self.finite_or(body, |body| {
             Body::new(Shape::Sphere { radius: 0.5 }, body.motion, Vec3::ZERO)
         });
@@ -570,6 +573,12 @@ impl Physics {
             );
         }
         self.calm_joints();
+        // Now nothing remembers the bodies that were gone before this step.
+        for slot in &mut self.structure.slots {
+            if *slot == (u8::MAX, false) {
+                slot.0 = 0;
+            }
+        }
     }
 
     /// Jolt starts a step from the impulses of the last one. If a joint can't be satisfied, for
@@ -1163,6 +1172,23 @@ mod tests {
         assert!(std::panic::catch_unwind(add).is_err());
         assert_eq!(p.structure.slots.len(), MAX_BODIES);
         assert!(p.structure.bodies.is_empty());
+    }
+
+    #[test]
+    fn a_slot_out_of_numbers_is_free_again_after_a_step() {
+        let mut entities = kepler_ecs::World::new();
+        let e = entities.spawn();
+        let mut p = Physics::default();
+        let body = Body::new(Shape::Sphere { radius: 0.5 }, Motion::Static, Vec3::ZERO);
+        for _ in 0..3 {
+            for _ in 0..256 {
+                p.add_body(e, body.clone());
+                p.remove_body(e);
+            }
+            assert_eq!(p.structure.slots.len(), 2);
+            p.step(&BTreeMap::new());
+            assert_eq!(p.structure.slots[0], (0, false));
+        }
     }
 
     #[test]
