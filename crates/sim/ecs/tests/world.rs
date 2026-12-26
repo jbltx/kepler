@@ -291,3 +291,63 @@ fn part_hashes_point_at_the_difference() {
         .collect();
     assert_eq!(changed, ["test.random"]);
 }
+
+/// A snapshot with a good checksum, whatever it holds.
+fn craft(tick: u64, generations: &[u32], free: &[u32], parts: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut body = Writer::new();
+    body.value(&(tick, generations, free)).unwrap();
+    for (name, bytes) in parts {
+        body.value(name).unwrap();
+        body.bytes(bytes).unwrap();
+    }
+    let mut out = b"KPLR\x01\0\0\0".to_vec();
+    out.extend(xxhash_rust::xxh3::xxh3_64(body.as_bytes()).to_le_bytes());
+    out.extend(body.as_bytes());
+    out
+}
+
+#[test]
+fn a_crafted_entity_table_is_refused() {
+    let mut w = World::new();
+    w.load(&craft(7, &[1, 2], &[1], &[])).unwrap();
+    let good = w.save().unwrap();
+    for bad in [
+        craft(7, &[u32::MAX], &[], &[]),
+        craft(7, &[u32::MAX - 1], &[0], &[]),
+        craft(u64::MAX, &[1, 2], &[1], &[]),
+    ] {
+        assert_eq!(w.load(&bad), Err(Error::NotASnapshot));
+        assert_eq!(w.save().unwrap(), good);
+    }
+}
+
+/// The small index comes first: without the check it fails here, before the others take 16 GiB.
+#[test]
+fn a_crafted_entity_index_allocates_nothing() {
+    for index in [1u32, u32::MAX - 1, u32::MAX] {
+        let mut column = Writer::new();
+        column
+            .value(&(vec![(index, 1u32)], 1.0f64, 1.0f64))
+            .unwrap();
+        let mut w = World::new();
+        w.register::<Health>();
+        let bytes = craft(0, &[1], &[], &[("test.health", column.as_bytes())]);
+        assert_eq!(
+            w.load(&bytes),
+            Err(Error::Codec {
+                part: "test.health".into(),
+                error: CodecError::Invalid("a repeated or impossible entity".into()),
+            })
+        );
+    }
+}
+
+#[test]
+fn a_crafted_random_stream_is_refused() {
+    let mut w = World::new();
+    w.set_resource(Random(Pcg32::new(42, 0)));
+    let mut stream = Writer::new();
+    stream.value(&(0u64, 0u64, 0u64)).unwrap();
+    let bytes = craft(0, &[], &[], &[("test.random", stream.as_bytes())]);
+    assert!(matches!(w.load(&bytes), Err(Error::Codec { .. })));
+}

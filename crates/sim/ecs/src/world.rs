@@ -11,14 +11,16 @@ use xxhash_rust::xxh3::xxh3_64;
 /// Changes whenever the bytes of a snapshot change meaning.
 const FORMAT: u32 = 1;
 const MAGIC: [u8; 4] = *b"KPLR";
+/// No game gets here. A snapshot beyond it is damaged, and would soon overflow the tick.
+const MAX_TICK: u64 = u64::MAX / 2;
 
-/// State attached to entities.
+/// State attached to entities. No field may use `#[serde(skip)]`: a snapshot would miss it.
 pub trait Component: Serialize + DeserializeOwned + 'static {
     /// Unique and stable: snapshots and replays refer to the type by this name.
     const NAME: &str;
 }
 
-/// State there is one of.
+/// State there is one of. No field may use `#[serde(skip)]`: a snapshot would miss it.
 pub trait Resource: Serialize + DeserializeOwned + 'static {
     /// Unique and stable, also among components.
     const NAME: &str;
@@ -359,7 +361,7 @@ impl World {
         };
         let tick: u64 = input.value().map_err(codec("world"))?;
         let entities: Entities = input.value().map_err(codec("world"))?;
-        if !entities.is_valid() {
+        if !entities.is_valid() || tick > MAX_TICK {
             return Err(Error::NotASnapshot);
         }
         let mut saved = BTreeMap::new();
@@ -386,6 +388,7 @@ impl World {
         for (name, part) in &mut self.parts {
             let part = part.get_mut();
             let mut input = Reader::new(saved[*name]);
+            input.index_limit = entities.index_count();
             part.load(&mut input).map_err(codec(name))?;
             if !input.is_empty() {
                 return Err(codec(name)(CodecError::Invalid("bytes left over".into())));

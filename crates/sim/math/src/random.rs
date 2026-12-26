@@ -1,4 +1,5 @@
-use serde::{Deserialize, Serialize};
+use serde::de::Error;
+use serde::{Deserialize, Deserializer, Serialize};
 
 const MULTIPLIER: u64 = 6_364_136_223_846_793_005;
 
@@ -21,8 +22,19 @@ impl core::error::Error for InvalidRange {}
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Pcg32 {
     state: u64,
+    #[serde(deserialize_with = "odd")]
     increment: u64,
     draws: u64,
+}
+
+/// An even increment can make a stream repeat one word, and `next_int` never return.
+fn odd<'de, D: Deserializer<'de>>(input: D) -> Result<u64, D::Error> {
+    let increment = u64::deserialize(input)?;
+    if increment & 1 == 1 {
+        Ok(increment)
+    } else {
+        Err(D::Error::custom("the increment of a random stream is even"))
+    }
 }
 
 impl Pcg32 {

@@ -107,7 +107,9 @@ impl<T: Serialize + DeserializeOwned> Column<T> {
         let mut column = Self::default();
         for entity in entities {
             // `insert` allocates by index, so a damaged one must not get there.
-            if entity.index == EMPTY || column.insert(entity, input.value()?).is_some() {
+            if entity.index as usize >= input.index_limit
+                || column.insert(entity, input.value()?).is_some()
+            {
                 return Err(CodecError::Invalid(
                     "a repeated or impossible entity".into(),
                 ));
