@@ -64,6 +64,8 @@ Write `major`, `minor` or `patch` there. `default` is the whole engine: all crat
 
 The train starts after CI and after a `review` status. After anything else, such as a late label or a draft that is now ready, set `review` again.
 
+The train leaves PRs without the label to the coordinator, who can merge those that only change `xtask/` or docs with `gh pr merge --auto --squash`. Only the coordinator turns auto-merge on: it doesn't look at the label.
+
 Put `Depends on #12` in the description if another PR must merge first. If your branch contains that PR's commits, merge `main` into it afterwards: a squash gives them a new commit. Changes to `.github/workflows/` are merged by the owner, because GitHub doesn't let a workflow push them.
 
 ## Roles

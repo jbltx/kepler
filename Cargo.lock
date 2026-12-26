@@ -561,6 +561,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "kepler-ugas"
+version = "0.0.0"
+dependencies = [
+ "kepler-ecs",
+ "kepler-math",
+ "serde",
+ "serde_json",
+ "xxhash-rust",
+]
+
+[[package]]
 name = "leb128fmt"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

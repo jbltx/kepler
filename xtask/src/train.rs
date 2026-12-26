@@ -1151,6 +1151,8 @@ fn land_tested(repo: &Repo, batch: &Value, bundle: &str) -> Result<End> {
     )?;
     // PRs that a workflow opens don't start CI. The gates ran on this very commit.
     repo.set_status(&commit, "gate", "success", "passed in the merge train")?;
+    // `main` can require this one too. Only reviewed PRs are in the batch, see `judge` above.
+    repo.set_status(&commit, "review", "success", "all its PRs were reviewed")?;
     let numbers = numbers(wanted);
     let (title, body) = (title(&prs), describe(&prs));
     let url = output(

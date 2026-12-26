@@ -1,12 +1,16 @@
 //! Runs the train's last job on a real repository, with a small program in place of GitHub's.
 #![cfg(unix)]
 
+mod common;
+
 use std::{
     fs,
-    os::unix::fs::{MetadataExt as _, PermissionsExt as _},
+    os::unix::fs::MetadataExt as _,
     path::{Path, PathBuf},
     process::{Command, Output},
 };
+
+use common::{copy_program, program};
 
 /// Answers like `gh` for one ready PR. `MOVES` says when somebody else changes `main`, `NOW` and
 /// `LATE` are the PR's commit before and after it closes, `STUCK` keeps it from closing,
@@ -63,6 +67,11 @@ case "$1 $2" in
         if [ "$MOVES" = behind ]; then move; echo "the branch is behind" >&2; exit 1; fi
         if [ "$MOVES" = during ]; then move; fi
         case "$*" in *--squash*) ;; *) echo "Merge commits are not allowed" >&2; exit 1 ;; esac
+        for check in gate review; do
+            if ! grep -q "statuses/$COMMIT .*state=success .*context=$check " "$LOG.statuses"; then
+                echo "Required status check \"$check\" is expected" >&2; exit 1
+            fi
+        done
         subject=; body=; take=
         for arg in "$@"; do
             case "$take" in subject) subject=$arg ;; body) body=$arg ;; esac
@@ -107,11 +116,6 @@ fn git(folder: &Path, args: &[&str]) -> String {
     let out = git.output().unwrap();
     assert!(out.status.success(), "{args:?}: {out:?}");
     String::from_utf8(out.stdout).unwrap().trim().to_owned()
-}
-
-fn program(path: &Path, text: &str) {
-    fs::write(path, text).unwrap();
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
 }
 
 struct Fixture {
@@ -685,7 +689,7 @@ fn the_gates_run_again_after_they_replaced_the_program() {
     let batch = fixture.pick();
     // Like the build in the gates: it takes the running program away. Then the gates fail.
     let program_file = fixture.root.join("xtask");
-    fs::copy(env!("CARGO_BIN_EXE_xtask"), &program_file).unwrap();
+    copy_program(env!("CARGO_BIN_EXE_xtask").as_ref(), &program_file);
     let cargo =
         "#!/bin/sh\necho \"$CARGO_TARGET_DIR\" >> \"$LOG.gates\"\nrm -f \"$BUILT\"\nexit 1\n";
     program(&fixture.root.join("bin/cargo"), cargo);
