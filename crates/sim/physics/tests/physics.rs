@@ -382,6 +382,7 @@ fn worlds_live_side_by_side_on_threads() {
     });
 }
 
+#[allow(clippy::disallowed_methods)] // The world moves; it never runs on two threads.
 #[test]
 fn a_world_goes_on_the_same_on_another_thread() {
     let start = || {
