@@ -54,8 +54,13 @@ case "$1 $2" in
         if [ "$MOVES" = behind ]; then move; echo "the branch is behind" >&2; exit 1; fi
         if [ "$MOVES" = during ]; then move; fi
         case "$*" in *--squash*) ;; *) echo "Merge commits are not allowed" >&2; exit 1 ;; esac
+        subject=; body=; take=
+        for arg in "$@"; do
+            case "$take" in subject) subject=$arg ;; body) body=$arg ;; esac
+            take=; case "$arg" in --subject) take=subject ;; --body) take=body ;; esac
+        done
         tree=$(git -C "$ORIGIN" merge-tree --write-tree main "$COMMIT")
-        merge=$(git -C "$ORIGIN" -c user.name=a -c user.email=a@localhost commit-tree -p "$(main)" -m squash "$tree")
+        merge=$(git -C "$ORIGIN" -c user.name=a -c user.email=a@localhost commit-tree -p "$(main)" -m "$subject" -m "$body" "$tree")
         git -C "$ORIGIN" update-ref refs/heads/main "$merge"
         echo "$merge" > "$LOG.merge" ;;
     "pr view")
@@ -483,6 +488,18 @@ fn the_next_train_marks_what_landed_unmarked() {
     assert!(log.contains("pr close 1 "), "{log}");
     assert_eq!(fixture.main(), main);
     assert_eq!(log.matches("pr merge").count(), 1, "{log}");
+}
+
+#[test]
+fn an_edited_train_description_lands_nothing() {
+    let fixture = Fixture::new("edited");
+    // A merged train's PR, edited after the merge to name the open PR. Its commit doesn't.
+    fs::write(fixture.root.join("log.merge"), &fixture.base).unwrap();
+    let claim = format!("- #1 at {}", fixture.head);
+    fs::write(fixture.root.join("log.body"), &claim).unwrap();
+    let batch = fixture.pick();
+    assert!(batch.contains(r#""landed":[]"#), "{batch}");
+    assert!(batch.contains(r#""number":1}]"#), "{batch}");
 }
 
 #[test]

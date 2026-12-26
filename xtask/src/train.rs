@@ -492,7 +492,7 @@ impl Repo {
     }
 
     /// What the recent trains merged: each PR and commit that they carried, and the commit on
-    /// `main`.
+    /// `main`. Read from that commit's message: anyone can edit a PR's description later.
     fn merged_trains(&self) -> Result<Vec<(u64, String, String)>> {
         let all = gh(&[
             "pr",
@@ -506,15 +506,19 @@ impl Repo {
             "--limit",
             "20",
             "--json",
-            "headRefName,body,mergeCommit",
+            "headRefName,mergeCommit",
         ])?;
         let mut found = vec![];
         for value in list(&all) {
             let commit = text(&value["mergeCommit"]["oid"]);
-            if !text(&value["headRefName"]).starts_with("train/") || commit.is_empty() {
+            if !text(&value["headRefName"]).starts_with("train/")
+                || commit.is_empty()
+                || !main_has(&commit)
+            {
                 continue;
             }
-            for (number, head) in carried(&text(&value["body"])) {
+            let message = output("git", &["log", "-1", "--format=%B", &commit])?;
+            for (number, head) in carried(&message) {
                 found.push((number, head, commit.clone()));
             }
         }
@@ -1112,7 +1116,13 @@ fn title(prs: &[Pr]) -> String {
         }
         _ => {
             let all: Vec<String> = prs.iter().map(|pr| format!("#{}", pr.number)).collect();
-            format!("Merge train: {}", all.join(", "))
+            let title = format!("Merge train: {}", all.join(", "));
+            // The description lists them all.
+            if title.chars().count() <= TITLE_LIMIT {
+                title
+            } else {
+                format!("Merge train: {} PRs", prs.len())
+            }
         }
     }
 }
@@ -1284,6 +1294,12 @@ mod tests {
         assert!(cut.ends_with("é… (#1)"), "{cut}");
         let exact = "a".repeat(TITLE_LIMIT - 5);
         assert_eq!(title(&[titled(&exact)]), format!("{exact} (#1)"));
+    }
+
+    #[test]
+    fn a_large_batch_gets_a_short_title() {
+        let prs: Vec<Pr> = (100..150).map(|n| pr(n, &[])).collect();
+        assert_eq!(title(&prs), "Merge train: 50 PRs");
     }
 
     #[test]
