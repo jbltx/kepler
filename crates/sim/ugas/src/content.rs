@@ -152,6 +152,10 @@ impl CurveDef {
             return self.points[0].1;
         }
         let (x0, y0) = self.points[after - 1];
+        // On a point, the next one plays no part: its difference can be beyond `f64`.
+        if x == x0 {
+            return y0;
+        }
         match self.points.get(after) {
             Some((x1, y1)) => y0 + (y1 - y0) * (x - x0) / (x1 - x0),
             None => y0,

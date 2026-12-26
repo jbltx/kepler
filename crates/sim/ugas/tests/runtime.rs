@@ -1012,6 +1012,25 @@ fn a_curve_without_a_finite_value_fails_the_application() {
 }
 
 #[test]
+fn a_curve_on_a_point_ignores_the_next_point() {
+    let hit = Modifier {
+        magnitude: by_level("Steep", 1.0),
+        ..change(Operation::Override, 0.0)
+    };
+    let content = Content::new(Definitions {
+        effects: vec![instant("Hit", vec![hit])],
+        controllers: vec![hero(None)],
+        curves: vec![curve("Steep", &[(1.0, -f64::MAX), (3.0, f64::MAX)])],
+    });
+    let mut world = World::new();
+    install(&mut world, Arc::new(content.unwrap()));
+    let entity = spawn(&mut world);
+    apply(&mut world, entity, spec("Hit")).unwrap();
+    let health = AttributeId::of(HEALTH);
+    assert_eq!(view(&world, entity).unwrap().base(health), Some(-f64::MAX));
+}
+
+#[test]
 fn a_cost_is_paid_from_the_base_value_down_to_the_minimum() {
     let cost = |name: &str, magnitude| instant(name, vec![add(magnitude)]);
     let on_mana = Modifier {
