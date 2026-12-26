@@ -97,7 +97,7 @@ struct Facts {
     /// When the last commit was pushed to the branch, if the PR has the label.
     pushed: Option<String>,
     files: Vec<String>,
-    /// Those of `files` that are new.
+    /// Those of `files` that are new, not renamed or copied.
     added: Vec<String>,
     title: String,
 }
@@ -403,8 +403,18 @@ impl Repo {
             landed: landed(&statuses, pr.number),
             label_added,
             pushed,
-            files: changed_files(pr, &[])?,
-            added: changed_files(pr, &["--diff-filter=A"])?,
+            // A renamed file counts as two, so a protected one can't move away.
+            files: changed_files(pr, &["--no-renames"])?,
+            // A file with the content of an old one isn't new. Only exact matches count: change
+            // files are short, so two different ones can look alike.
+            added: changed_files(
+                pr,
+                &[
+                    "--diff-filter=A",
+                    "--find-copies=100%",
+                    "--find-copies-harder",
+                ],
+            )?,
             title: pr.title.clone(),
         })
     }
@@ -672,11 +682,11 @@ impl Repo {
     }
 }
 
-/// Lists what the PR changes, or only some of it with a filter. A renamed file counts as two.
-fn changed_files(pr: &Pr, filter: &[&str]) -> Result<Vec<String>> {
+/// Lists what the PR changes. The options tell `git diff` what counts.
+fn changed_files(pr: &Pr, options: &[&str]) -> Result<Vec<String>> {
     let range = format!("origin/main...{}", pr.head);
-    let mut args = vec!["diff", "--name-only", "--no-renames", "-z"];
-    args.extend(filter);
+    let mut args = vec!["diff", "--name-only", "-z"];
+    args.extend(options);
     args.push(&range);
     let list = output("git", &args)?;
     Ok(list

@@ -572,3 +572,48 @@ fn a_stacked_pr_that_another_workflow_closed_stays_closed() {
     let batch = fixture.pick_with(&[("NOW", "newer"), ("LATE", "newer")]);
     assert!(batch.contains(r#""reopen":[]"#), "{batch}");
 }
+
+#[test]
+fn an_old_change_file_under_a_new_name_is_not_new() {
+    let fixture = Fixture::new("notes");
+    let work = fixture.root.join("work");
+    let note = |what: &str| format!("---\ndefault: patch\n---\n\n# {what}\n");
+    let write = |path: &str, text: &str| {
+        let path = work.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    };
+    let commit = || {
+        git(&work, &["add", "--all"]);
+        let args = ["-c", "commit.gpgsign=false", "commit", "-qm", "a"];
+        git(&work, &args);
+        git(&work, &["rev-parse", "HEAD"])
+    };
+    write(".changeset/old.md", &note("Rows keep their order"));
+    let main = commit();
+    git(&work, &["push", "--quiet", "origin", "HEAD:next"]);
+    let origin = fixture.root.join("origin");
+    git(&origin, &["update-ref", "refs/heads/main", &main]);
+
+    let is_refused = |name: &str, change: &dyn Fn()| {
+        git(&work, &["checkout", "--quiet", "--detach", &main]);
+        write("crates/a.rs", name);
+        change();
+        let head = commit();
+        let branch = format!("HEAD:refs/heads/{name}");
+        git(&work, &["push", "--quiet", "origin", &branch]);
+        let batch = fixture.pick_with(&[("TITLE", "fix: a"), ("HEAD", &head)]);
+        batch.contains("add a change file")
+    };
+    let old = work.join(".changeset/old.md");
+    let new = work.join(".changeset/new.md");
+    assert!(is_refused("renamed", &|| fs::rename(&old, &new).unwrap()));
+    assert!(is_refused("copied", &|| {
+        fs::copy(&old, &new).unwrap();
+    }));
+    // Such as a revert, which deletes the old file.
+    assert!(!is_refused("replaced", &|| {
+        fs::remove_file(&old).unwrap();
+        fs::write(&new, note("Rows keep their size")).unwrap();
+    }));
+}

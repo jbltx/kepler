@@ -4,7 +4,7 @@
 //! commit, so titles alone would lose some of them. Change files don't: each PR brings its own, and
 //! `knope` turns them into the changelog and the next version.
 
-use std::path::Path;
+use std::{io::ErrorKind, path::Path};
 
 use crate::{
     Result,
@@ -76,17 +76,33 @@ pub fn check(problems: &mut Vec<String>) -> Result {
             FOLDER,
         ],
     )?;
-    // A deleted file stays listed until the commit.
-    for file in list.split('\0').filter(|f| Path::new(f).is_file()) {
-        if !is_change_file(file) {
-            problems.push(format!("{file}: only change files, `<name>.md`, go here"));
-        } else if !is_change(&read(file)?) {
-            problems.push(format!(
-                "{file}: it must be `---`, `default: major|minor|patch`, `---` and a `# ` title"
-            ));
+    for file in list.split('\0').filter(|f| !f.is_empty()) {
+        if let Some(what) = problem(Path::new("."), file)? {
+            problems.push(format!("{file}: {what}"));
         }
     }
     Ok(())
+}
+
+/// What's wrong with a file that git lists in the folder.
+fn problem(root: &Path, file: &str) -> Result<Option<&'static str>> {
+    let path = root.join(file);
+    // The train counts a link as a change file too, so don't follow it.
+    let is_file = match path.symlink_metadata() {
+        Ok(data) => data.is_file(),
+        // A deleted file stays listed until the commit.
+        Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+            return Ok(None);
+        }
+        Err(e) => return Err(format!("can't read {file}: {e}")),
+    };
+    Ok(if !is_file || !is_change_file(file) {
+        Some("only change files, `<name>.md`, go here")
+    } else if !is_change(&read(path)?) {
+        Some("it must be `---`, `default: major|minor|patch`, `---` and a `# ` title")
+    } else {
+        None
+    })
 }
 
 fn is_change(text: &str) -> bool {
@@ -155,6 +171,23 @@ mod tests {
         assert!(!judge("refactor!: a", &[engine], &[]));
         assert!(judge("refactor: a", &[engine], &[]));
         assert!(judge("fix(train): a", &["xtask/src/train.rs"], &[]));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_a_deleted_file_is_skipped() {
+        let root = std::env::temp_dir().join(format!("kepler-changes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let folder = root.join(FOLDER);
+        std::fs::create_dir_all(folder.join("folder.md")).unwrap();
+        std::fs::write(folder.join("good.md"), "---\ndefault: patch\n---\n# A").unwrap();
+        std::fs::write(folder.join("bad.md"), "A").unwrap();
+        std::os::unix::fs::symlink("nowhere", folder.join("dangling.md")).unwrap();
+        std::os::unix::fs::symlink("good.md", folder.join("link.md")).unwrap();
+        let found = ["good", "deleted", "bad", "dangling", "link", "folder"]
+            .map(|name| problem(&root, &format!("{FOLDER}{name}.md")).map(|p| p.is_some()));
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(found, [false, false, true, true, true, true].map(Ok));
     }
 
     #[test]
