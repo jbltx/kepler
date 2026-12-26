@@ -18,6 +18,9 @@
 //! - a successful commit status `review`, which the coordinator sets after a clean review.
 //!
 //! The train leaves a commit status `train` on the PRs that it refuses, with the reason.
+//!
+//! `main` only takes squashed commits. So a batch becomes one commit, and GitHub doesn't see that
+//! the PRs in it merged. The train closes them, and their status `train` names the commit.
 
 use std::{
     io::Write as _,
@@ -37,6 +40,10 @@ const BREAKS: &str =
     "the gates fail with it in the train. Push a fix, or set `review` again to retry";
 /// The app that runs GitHub Actions. Another app or person can't fake a check of it.
 const ACTIONS: u64 = 15368;
+/// In the status of a PR that is on `main`, after the PR's number. The commit comes next.
+const LANDED: &str = " merged as ";
+/// Who the train acts as on GitHub.
+const BOT: &str = "github-actions[bot]";
 
 /// Changes here can weaken the gates, so they need the owner's label.
 fn is_protected(path: &str) -> bool {
@@ -59,6 +66,8 @@ struct Pr {
     head: String,
     /// PRs that must merge first: `Depends on #12` in the description.
     needs: Vec<u64>,
+    /// Issues to close: those GitHub links, such as with `Closes #12` in the description.
+    closes: Vec<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -79,6 +88,8 @@ struct Facts {
     reviewed: bool,
     /// It broke a batch, and nobody set `review` since.
     broke: bool,
+    /// A train merged this very commit as that one on `main`, but the PR is still open.
+    landed: Option<String>,
     /// When the owner added the label, if the PR has it.
     label_added: Option<String>,
     /// When the last commit was pushed to the branch, if the PR has the label.
@@ -89,6 +100,9 @@ struct Facts {
 fn judge(facts: &Facts) -> Verdict {
     if facts.fork {
         return Verdict::Refuse("it comes from a fork".into());
+    }
+    if facts.landed.is_some() {
+        return Verdict::Wait("it's on `main` already, `land` closes it".into());
     }
     if facts.draft {
         return Verdict::Wait("it's a draft".into());
@@ -140,6 +154,27 @@ fn needs(body: &str) -> Vec<u64> {
             found.extend(digits.parse::<u64>().ok());
         }
     }
+    found.sort_unstable();
+    found.dedup();
+    found
+}
+
+/// The issues of this repository that GitHub would close if the PR merged by itself. GitHub
+/// reads the keywords, so code and comments in the description don't count.
+fn closes(references: &Value, repo: &str) -> Vec<u64> {
+    let mut found: Vec<u64> = list(references)
+        .iter()
+        .filter(|issue| {
+            let place = &issue["repository"];
+            let name = format!(
+                "{}/{}",
+                text(&place["owner"]["login"]),
+                text(&place["name"])
+            );
+            name.eq_ignore_ascii_case(repo)
+        })
+        .filter_map(|issue| issue["number"].as_u64())
+        .collect();
     found.sort_unstable();
     found.dedup();
     found
@@ -229,8 +264,7 @@ fn conclusion(checks: &Value) -> Option<String> {
     newest["conclusion"].as_str().map(str::to_owned)
 }
 
-/// The status that counts for a context. GitHub gives the newest first, and `commits/<sha>/status`
-/// gives only the newest.
+/// The status that counts for a context. GitHub gives the newest first.
 fn latest_status<'a>(answer: &'a Value, context: &str) -> Option<&'a Value> {
     list(&answer["statuses"])
         .iter()
@@ -245,6 +279,22 @@ fn broke(statuses: &Value) -> bool {
     })
 }
 
+/// The status that marks PR `number` as merged as `commit`. A status belongs to a commit, and
+/// other PRs can hold that commit too.
+fn landing(number: u64, commit: &str) -> String {
+    format!("#{number}{LANDED}{commit}")
+}
+
+/// The commit on `main` that holds this commit of PR `number`, if a train merged that PR. Any
+/// status counts, not only the newest: another PR at the same commit can land or fail after it.
+fn landed(statuses: &Value, number: u64) -> Option<String> {
+    let prefix = format!("#{number}{LANDED}");
+    list(&statuses["statuses"])
+        .iter()
+        .filter(|s| s["context"] == "train" && s["state"] == "success")
+        .find_map(|s| Some(s["description"].as_str()?.strip_prefix(&prefix)?.to_owned()))
+}
+
 /// When the owner added the label that the PR has now. Agents that use the owner's account look
 /// the same.
 fn label_added(events: &[&Value], owner: &str) -> Option<String> {
@@ -255,11 +305,23 @@ fn label_added(events: &[&Value], owner: &str) -> Option<String> {
     (newest["actor"]["login"] == owner).then(|| text(&newest["created_at"]))
 }
 
+/// Who closed the PR last, from its events.
+fn closed_by<'a>(events: &[&'a Value]) -> Option<&'a str> {
+    let newest = events
+        .iter()
+        .filter(|e| e["event"] == "closed")
+        .max_by_key(|e| e["id"].as_u64())?;
+    newest["actor"]["login"].as_str()
+}
+
 /// When the branch got the commit that it points at. A commit's own date can be anything.
 fn pushed(activity: &Value, head: &str) -> Option<String> {
     let newest = list(activity).first()?;
     (newest["after"] == head).then(|| text(&newest["timestamp"]))
 }
+
+/// A PR that a train merged: its number, its commit, and the commit on `main`.
+type Train = (u64, String, String);
 
 struct Repo {
     name: String,
@@ -280,7 +342,8 @@ impl Repo {
     }
 
     fn open_prs(&self) -> Result<Vec<(Pr, Facts)>> {
-        let fields = "number,title,body,headRefOid,headRefName,isDraft,isCrossRepository,labels";
+        let fields = "number,title,body,headRefOid,headRefName,isDraft,isCrossRepository,labels,\
+            closingIssuesReferences";
         let all = gh(&[
             "pr", "list", "--repo", &self.name, "--base", "main", "--state", "open", "--limit",
             "200", "--json", fields,
@@ -291,11 +354,13 @@ impl Repo {
             if text(&value["headRefName"]).starts_with("train/") {
                 continue;
             }
+            let body = text(&value["body"]);
             let pr = Pr {
                 number: value["number"].as_u64().ok_or("a PR without a number")?,
                 title: text(&value["title"]),
                 head: text(&value["headRefOid"]),
-                needs: needs(&text(&value["body"])),
+                needs: needs(&body),
+                closes: closes(&value["closingIssuesReferences"], &self.name),
             };
             let facts = self.facts(&pr, value)?;
             prs.push((pr, facts));
@@ -326,6 +391,7 @@ impl Repo {
             gate: conclusion(&checks),
             reviewed: review.is_some_and(|s| s["state"] == "success"),
             broke: broke(&statuses),
+            landed: landed(&statuses, pr.number),
             label_added,
             pushed,
             files: changed_files(pr)?,
@@ -352,8 +418,14 @@ impl Repo {
         ])
     }
 
+    /// Every status of a commit, newest first. `commits/<sha>/status` keeps only the newest of
+    /// each context, and two PRs at one commit each need their landing.
     fn statuses(&self, head: &str) -> Result<Value> {
-        self.api(&format!("commits/{head}/status?per_page=100"))
+        let path = format!("repos/{}/commits/{head}/statuses?per_page=100", self.name);
+        // `--slurp` gives one array per page.
+        let pages = gh(&["api", "--paginate", "--slurp", &path])?;
+        let all: Vec<&Value> = list(&pages).iter().flat_map(list).collect();
+        Ok(json!({ "statuses": all }))
     }
 
     fn label_added(&self, number: u64) -> Result<Option<String>> {
@@ -395,14 +467,172 @@ impl Repo {
         let Ok(pr) = self.api(&format!("pulls/{number}")) else {
             return false;
         };
-        let is_ancestor = |commit: &Value| {
-            let commit = text(commit);
-            let args = ["merge-base", "--is-ancestor", &commit, "origin/main"];
-            output("git", &args).is_ok()
-        };
         // A squash leaves the head out of `main`.
-        pr["merged"] == true
-            && (is_ancestor(&pr["head"]["sha"]) || is_ancestor(&pr["merge_commit_sha"]))
+        if pr["merged"] == true {
+            return main_has(&text(&pr["head"]["sha"])) || main_has(&text(&pr["merge_commit_sha"]));
+        }
+        // The train merged it as a part of a batch.
+        self.statuses(&text(&pr["head"]["sha"]))
+            .is_ok_and(|s| landed(&s, number).is_some_and(|commit| main_has(&commit)))
+    }
+
+    /// Marks a PR that a train merged as `commit`, comments where, and closes it. The status comes
+    /// first: with it, no train takes the PR again, and PRs that need it can go. If this stops
+    /// halfway, the PR is still open and the next train does it again.
+    fn finish(&self, number: u64, head: &str, commit: &str) -> Result {
+        self.set_status(head, "train", "success", &landing(number, commit))?;
+        if !self.is_at(number, head)? {
+            println!("#{number}: stays open, it has new commits");
+            return Ok(());
+        }
+        // Before the close: no train looks at a closed PR again. A retry finds the comment.
+        let comment = format!("Merged by the train as {commit}.");
+        if !self.has_comment(number, &comment)? {
+            self.pr("comment", number, &["--body", &comment])?;
+        }
+        self.pr("close", number, &[])?;
+        // GitHub can't close only a certain commit. A push right before the close isn't on `main`.
+        if !self.is_at(number, head)? {
+            println!("#{number}: opens again, it has new commits");
+            return self.pr("reopen", number, &[]);
+        }
+        Ok(())
+    }
+
+    fn has_comment(&self, number: u64, body: &str) -> Result<bool> {
+        let path = format!("repos/{}/issues/{number}/comments", self.name);
+        let pages = gh(&["api", "--paginate", "--slurp", &path])?;
+        Ok(list(&pages)
+            .iter()
+            .flat_map(list)
+            .any(|c| c["body"] == body))
+    }
+
+    /// What the recent trains merged: each PR and commit that they carried, and the commit on
+    /// `main`. Read from that commit's message: anyone can edit a PR's description later.
+    fn merged_trains(&self) -> Result<Vec<Train>> {
+        let all = gh(&[
+            "pr",
+            "list",
+            "--repo",
+            &self.name,
+            "--base",
+            "main",
+            "--state",
+            "merged",
+            "--limit",
+            "20",
+            "--json",
+            "headRefName,mergeCommit",
+        ])?;
+        let mut found = vec![];
+        for value in list(&all) {
+            let commit = text(&value["mergeCommit"]["oid"]);
+            if !text(&value["headRefName"]).starts_with("train/")
+                || commit.is_empty()
+                || !main_has(&commit)
+            {
+                continue;
+            }
+            let message = output("git", &["log", "-1", "--format=%B", &commit])?;
+            for (number, head) in carried(&message) {
+                found.push((number, head, commit.clone()));
+            }
+        }
+        Ok(found)
+    }
+
+    /// The PRs that a train closed with a commit that isn't on `main`, and then couldn't open
+    /// again. Only the most recent ones: this repairs what the last trains left.
+    fn closed_too_early(&self, trains: &[Train]) -> Result<Vec<u64>> {
+        let all = gh(&[
+            "pr",
+            "list",
+            "--repo",
+            &self.name,
+            "--base",
+            "main",
+            "--state",
+            "closed",
+            "--search",
+            "is:unmerged sort:updated-desc",
+            "--limit",
+            "20",
+            "--json",
+            "number,headRefName",
+        ])?;
+        let mut found = vec![];
+        for value in list(&all) {
+            if text(&value["headRefName"]).starts_with("train/") {
+                continue;
+            }
+            let number = value["number"].as_u64().ok_or("a PR without a number")?;
+            if self.is_closed_too_early(number, trains)? {
+                found.push(number);
+            }
+        }
+        Ok(found)
+    }
+
+    fn is_closed_too_early(&self, number: u64, trains: &[Train]) -> Result<bool> {
+        let pr = self.api(&format!("pulls/{number}"))?;
+        if pr["state"] != "closed" || pr["merged"] == true {
+            return Ok(false);
+        }
+        let head = text(&pr["head"]["sha"]);
+        // The train closes a PR only after it marked its commit as landed. Another commit means
+        // a push came right before the close.
+        if landed(&self.statuses(&head)?, number).is_some() {
+            return Ok(false);
+        }
+        let path = format!("repos/{}/issues/{number}/events", self.name);
+        let pages = gh(&["api", "--paginate", "--slurp", &path])?;
+        let events: Vec<&Value> = list(&pages).iter().flat_map(list).collect();
+        if closed_by(&events) != Some(BOT) {
+            return Ok(false);
+        }
+        // Other workflows close PRs as the same bot. The train marks a commit first.
+        self.landed_before(number, &head, trains)
+    }
+
+    /// Whether a train landed an earlier commit of the PR.
+    fn landed_before(&self, number: u64, head: &str, trains: &[Train]) -> Result<bool> {
+        // A force-push takes that commit out of the PR. The train's commit on `main` still names it.
+        if trains.iter().any(|(n, h, _)| *n == number && h != head) {
+            return Ok(true);
+        }
+        let path = format!("repos/{}/pulls/{number}/commits", self.name);
+        let pages = gh(&["api", "--paginate", "--slurp", &path])?;
+        let commits: Vec<&Value> = list(&pages).iter().flat_map(list).collect();
+        // A push right before the close adds a few commits, not more. A stacked PR holds the
+        // commits of the PR below it, so the status must name this PR.
+        for commit in commits.iter().rev().take(10) {
+            if landed(&self.statuses(&text(&commit["sha"]))?, number).is_some() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Opens a PR again that a train closed too early, if it is still closed.
+    fn reopen(&self, number: u64, trains: &[Train]) -> Result {
+        if !self.is_closed_too_early(number, trains)? {
+            return Ok(());
+        }
+        println!("#{number}: opens again, it has commits that aren't on `main`");
+        self.pr("reopen", number, &[])
+    }
+
+    /// Whether this is still the last commit of the PR.
+    fn is_at(&self, number: u64, head: &str) -> Result<bool> {
+        Ok(self.api(&format!("pulls/{number}"))?["head"]["sha"] == head)
+    }
+
+    fn pr(&self, action: &str, number: u64, more: &[&str]) -> Result {
+        let number = number.to_string();
+        let mut args = vec!["pr", action, &number, "--repo", &self.name];
+        args.extend(more);
+        output("gh", &args).map(|_| ())
     }
 
     fn set_status(&self, head: &str, context: &str, state: &str, why: &str) -> Result {
@@ -448,6 +678,12 @@ fn changed_files(pr: &Pr) -> Result<Vec<String>> {
 
 fn fetch(pr: &Pr) -> Result {
     output("git", &["fetch", "--quiet", "origin", &pr.head]).map(|_| ())
+}
+
+/// Whether a commit is on `main`, as of the last fetch.
+fn main_has(commit: &str) -> bool {
+    let args = ["merge-base", "--is-ancestor", commit, "origin/main"];
+    output("git", &args).is_ok()
 }
 
 fn fetch_main() -> Result<String> {
@@ -572,8 +808,24 @@ impl Drop for Workshop {
 /// Chooses the PRs and merges them, one merge commit each. Runs no code from them.
 fn assemble(repo: &Repo) -> Result<Value> {
     let base = fetch_main()?;
-    let (mut ready, mut refused) = (vec![], vec![]);
-    for (pr, facts) in repo.open_prs()? {
+    let trains = repo.merged_trains()?;
+    // A failure here must not stop the train.
+    let reopen = repo.closed_too_early(&trains).unwrap_or_else(|why| {
+        println!("can't look for closed PRs to open again: {why}");
+        vec![]
+    });
+    let (mut ready, mut refused, mut landed) = (vec![], vec![], vec![]);
+    for (pr, mut facts) in repo.open_prs()? {
+        // A train merged it, but couldn't set its status.
+        if facts.landed.is_none() {
+            facts.landed = trains
+                .iter()
+                .find(|(number, head, _)| *number == pr.number && *head == pr.head)
+                .map(|(.., commit)| commit.clone());
+        }
+        if let Some(commit) = facts.landed.as_ref().filter(|c| main_has(c)) {
+            landed.push(json!({ "number": pr.number, "head": pr.head, "commit": commit }));
+        }
         match judge(&facts) {
             Verdict::Ready => {
                 println!("#{}: ready", pr.number);
@@ -586,7 +838,7 @@ fn assemble(repo: &Repo) -> Result<Value> {
             }
         }
     }
-    let missing = repo.missing(&ready);
+    let missing = still_missing(repo.missing(&ready), &landed);
     let (ready, blocked) = order(ready, &missing);
     for pr in blocked {
         println!("#{}: waits, it needs another PR first", pr.number);
@@ -618,7 +870,15 @@ fn assemble(repo: &Repo) -> Result<Value> {
         "commit": commit,
         "prs": prs.collect::<Vec<_>>(),
         "refused": refused.collect::<Vec<_>>(),
+        "landed": landed,
+        "reopen": reopen,
     }))
+}
+
+/// Leaves out the PRs that landed, though their commit has no status yet that says so.
+fn still_missing(mut missing: Vec<u64>, landed: &[Value]) -> Vec<u64> {
+    missing.retain(|n| !landed.iter().any(|l| l["number"] == *n));
+    missing
 }
 
 const REF: &str = "refs/train/batch";
@@ -740,6 +1000,29 @@ fn blamed<'a>(batch: &'a Value, culprit: &str) -> Option<&'a Value> {
 pub fn land(bundle: &str) -> Result {
     let batch = picked()?;
     let repo = Repo::new()?;
+    // What an earlier train merged but couldn't close. A failure here must not stop this train.
+    let mut closed = Ok(());
+    for pr in list(&batch["landed"]) {
+        let number = pr["number"].as_u64().ok_or("a PR without a number")?;
+        closed = closed.and(repo.finish(number, &text(&pr["head"]), &text(&pr["commit"])));
+    }
+    // What an earlier train closed but couldn't open again.
+    let reopen = list(&batch["reopen"]);
+    if !reopen.is_empty() {
+        // Names what a force-push took out of a PR.
+        match fetch_main().and_then(|_| repo.merged_trains()) {
+            Ok(trains) => {
+                for number in reopen.iter().filter_map(Value::as_u64) {
+                    closed = closed.and(repo.reopen(number, &trains));
+                }
+            }
+            Err(why) => closed = closed.and(Err(why)),
+        }
+    }
+    land_batch(&repo, &batch, bundle).and(closed)
+}
+
+fn land_batch(repo: &Repo, batch: &Value, bundle: &str) -> Result {
     for refused in list(&batch["refused"]) {
         let (head, why) = (text(&refused["head"]), text(&refused["why"]));
         repo.set_status(&head, "train", "failure", &why)?;
@@ -750,7 +1033,7 @@ pub fn land(bundle: &str) -> Result {
         return Ok(());
     }
     if from_job("TEST_RESULT") != "success" {
-        let pr = blamed(&batch, &from_job("CULPRIT"))
+        let pr = blamed(batch, &from_job("CULPRIT"))
             .ok_or("the gates didn't pass, and no PR is to blame. See the job `test`")?;
         println!("#{}: refused, it breaks the batch", pr["number"]);
         // Always a new status: the next train compares its age with the review's.
@@ -758,7 +1041,7 @@ pub fn land(bundle: &str) -> Result {
         // The rest gets a new machine. This ends, because each round leaves out one more PR.
         return repo.start("train.yml");
     }
-    match land_tested(&repo, &batch, bundle)? {
+    match land_tested(repo, batch, bundle)? {
         End::Merged => Ok(()),
         End::Changed(why) => {
             println!("{why}. The next train tests what is ready now");
@@ -794,7 +1077,8 @@ fn land_tested(repo: &Repo, batch: &Value, bundle: &str) -> Result<End> {
             _ => return Ok(End::Changed(format!("#{} changed", value["number"]))),
         }
     }
-    let missing = repo.missing(&prs);
+    // Their status can still be missing, if GitHub was down above.
+    let missing = still_missing(repo.missing(&prs), list(&batch["landed"]));
     if let Some(at) = (0..prs.len()).find(|&at| !can_follow(&prs[at], &prs[..at], &missing)) {
         let why = format!("#{} needs a PR that isn't before it", prs[at].number);
         return Ok(End::Changed(why));
@@ -814,14 +1098,7 @@ fn land_tested(repo: &Repo, batch: &Value, bundle: &str) -> Result<End> {
     // PRs that a workflow opens don't start CI. The gates ran on this very commit.
     repo.set_status(&commit, "gate", "success", "passed in the merge train")?;
     let numbers = numbers(wanted);
-    let body = prs
-        .iter()
-        .map(|pr| format!("- #{} {}\n", pr.number, pr.title));
-    let body = format!(
-        "The gates passed with these together:\n\n{}",
-        body.collect::<String>()
-    );
-    let title = format!("Merge train: {numbers}");
+    let (title, body) = (title(&prs), describe(&prs));
     let url = output(
         "gh",
         &[
@@ -829,20 +1106,93 @@ fn land_tested(repo: &Repo, batch: &Value, bundle: &str) -> Result<End> {
             &title, "--body", &body,
         ],
     )?;
-    let moved = merge_pr(repo, &url, &base, &commit);
-    if !matches!(moved, Ok(true)) {
+    let merged = merge_pr(repo, &url, &base, &commit, [&title, &body]);
+    if !matches!(merged, Ok(Some(_))) {
         // Fails if it merged after all.
         let _ = output("gh", &["pr", "close", &url]);
-        delete_branch(&branch);
-        moved?;
-        return Ok(End::Changed("`main` moved".into()));
-    }
-    for pr in &prs {
-        repo.set_status(&pr.head, "train", "success", "merged")?;
     }
     delete_branch(&branch);
+    let Some(merged) = merged? else {
+        return Ok(End::Changed("`main` moved".into()));
+    };
+    // One that fails must not stop the others, or the alarm below.
+    let mut problem = Ok(());
+    // Without an answer from GitHub, we don't know the commit.
+    for pr in prs.iter().filter(|_| !merged.commit.is_empty()) {
+        problem = problem.and(repo.finish(pr.number, &pr.head, &merged.commit));
+    }
+    if !merged.tested {
+        // What a workflow merges doesn't start CI by itself.
+        let ci = match repo.start("ci.yml") {
+            Ok(()) => "CI now runs the gates on it".into(),
+            Err(why) => format!("and CI didn't start, run it by hand: {why}"),
+        };
+        return Err(format!(
+            "{url} merged, but `main` isn't what the train tested: it moved at the same time. {ci}"
+        ));
+    }
     println!("merged {numbers} with {url}");
-    Ok(End::Merged)
+    problem.map(|()| End::Merged)
+}
+
+/// The most characters GitHub takes in a PR's title.
+const TITLE_LIMIT: usize = 256;
+
+/// The title of the train's PR and of its commit.
+fn title(prs: &[Pr]) -> String {
+    match prs {
+        // `Fixes #12` in a title would close that issue. Only descriptions may.
+        [pr] if !can_name_issue(&pr.title) => {
+            let number = format!(" (#{})", pr.number);
+            // GitHub refuses a longer title, and a PR's own title may already be that long.
+            let room = TITLE_LIMIT - number.chars().count();
+            let mut title: String = pr.title.chars().take(room).collect();
+            if title.len() < pr.title.len() {
+                title.pop();
+                title.push('…');
+            }
+            title + &number
+        }
+        _ => {
+            let all: Vec<String> = prs.iter().map(|pr| format!("#{}", pr.number)).collect();
+            let title = format!("Merge train: {}", all.join(", "));
+            // The description lists them all.
+            if title.chars().count() <= TITLE_LIMIT {
+                title
+            } else {
+                format!("Merge train: {} PRs", prs.len())
+            }
+        }
+    }
+}
+
+/// Whether GitHub could find an issue in it: `#12`, `GH-12` or a link.
+fn can_name_issue(title: &str) -> bool {
+    title.contains('#') || title.contains("://") || title.to_lowercase().contains("gh-")
+}
+
+/// The PRs and commits that a train's description names, from `describe`.
+fn carried(body: &str) -> Vec<(u64, String)> {
+    body.lines()
+        .filter_map(|line| {
+            let (number, head) = line.strip_prefix("- #")?.split_once(" at ")?;
+            Some((number.parse().ok()?, head.to_owned()))
+        })
+        .collect()
+}
+
+/// The description of the train's PR and of its commit. GitHub closes the issues that it names, so
+/// it has no text from the PRs. GitHub shows their titles in the list by itself.
+fn describe(prs: &[Pr]) -> String {
+    let mut body = "The gates passed with these together:\n\n".to_owned();
+    for pr in prs {
+        // `land` of a later train finds them here, if it couldn't mark them as landed.
+        body += &format!("- #{} at {}\n", pr.number, pr.head);
+    }
+    for issue in prs.iter().flat_map(|pr| &pr.closes) {
+        body += &format!("\nCloses #{issue}");
+    }
+    body
 }
 
 fn delete_branch(branch: &str) {
@@ -850,16 +1200,40 @@ fn delete_branch(branch: &str) {
     let _ = output("git", &["push", "--quiet", "origin", "--delete", branch]);
 }
 
-/// Merges the train's PR. Returns `false` if `main` moved before.
+struct Merged {
+    commit: String,
+    /// Whether `main` is now what passed the gates.
+    tested: bool,
+}
+
+/// Merges the train's PR. Returns nothing if `main` moved before.
 ///
 /// The train never pushes to `main`. GitHub compares the PR's commit when it merges, not `main`. So
 /// `main` can still move in the seconds after our check, if the owner merges something. The setting
 /// in docs/architecture.md closes that gap. Without it, we can only notice.
-fn merge_pr(repo: &Repo, url: &str, base: &str, commit: &str) -> Result<bool> {
-    let merge = ["pr", "merge", url, "--merge", "--match-head-commit", commit];
+fn merge_pr(
+    repo: &Repo,
+    url: &str,
+    base: &str,
+    commit: &str,
+    [subject, body]: [&str; 2],
+) -> Result<Option<Merged>> {
+    let merge = [
+        "pr",
+        "merge",
+        url,
+        "--squash",
+        "--match-head-commit",
+        commit,
+        // Without these, GitHub takes the messages of all commits, and `Fixes #12` in one closes it.
+        "--subject",
+        subject,
+        "--body",
+        body,
+    ];
     // Nothing goes between this check and the merge.
     if fetch_main()? != base {
-        return Ok(false);
+        return Ok(None);
     }
     let merged = output("gh", &merge);
     // Without an answer, it counts as untested.
@@ -870,23 +1244,17 @@ fn merge_pr(repo: &Repo, url: &str, base: &str, commit: &str) -> Result<bool> {
         return if fetch_main()? == base {
             Err(why)
         } else {
-            Ok(false)
+            Ok(None)
         };
     }
     fetch_main()?;
     let tree = |c: &str| output("git", &["rev-parse", &format!("{c}^{{tree}}")]);
     let tested = tree(commit)?;
-    if tree(&text(&pr["mergeCommit"]["oid"])).is_ok_and(|merged| merged == tested) {
-        return Ok(true);
-    }
-    // What a workflow merges doesn't start CI by itself.
-    let ci = match repo.start("ci.yml") {
-        Ok(()) => "CI now runs the gates on it".into(),
-        Err(why) => format!("and CI didn't start, run it by hand: {why}"),
-    };
-    Err(format!(
-        "{url} merged, but `main` isn't what the train tested: it moved at the same time. {ci}"
-    ))
+    let merged = text(&pr["mergeCommit"]["oid"]);
+    Ok(Some(Merged {
+        tested: tree(&merged).is_ok_and(|tree| tree == tested),
+        commit: merged,
+    }))
 }
 
 #[cfg(test)]
@@ -897,8 +1265,9 @@ mod tests {
         Pr {
             number,
             title: String::new(),
-            head: String::new(),
+            head: format!("h{number}"),
             needs: needs.to_vec(),
+            closes: vec![],
         }
     }
 
@@ -914,6 +1283,91 @@ mod tests {
             files: files.iter().map(|&f| f.into()).collect(),
             ..Facts::default()
         }
+    }
+
+    #[test]
+    fn a_batch_closes_the_issues_of_its_prs() {
+        let issue = |number: u64, owner: &str, name: &str| json!({"number": number, "repository": {"name": name, "owner": {"login": owner}}});
+        let linked = json!([
+            issue(3, "a", "b"),
+            issue(2, "A", "B"),
+            issue(9, "c", "d"),
+            issue(3, "a", "b")
+        ]);
+        assert_eq!(closes(&linked, "a/b"), [2, 3]);
+        assert!(closes(&Value::Null, "a/b").is_empty());
+        let prs = [
+            Pr {
+                closes: vec![2, 3],
+                ..pr(1, &[])
+            },
+            pr(4, &[]),
+        ];
+        assert!(describe(&prs).ends_with("- #4 at h4\n\nCloses #2\nCloses #3"));
+        assert_eq!(
+            carried(&describe(&prs)),
+            [(1, "h1".into()), (4, "h4".into())]
+        );
+    }
+
+    #[test]
+    fn a_title_closes_no_issue() {
+        let titled = |title: &str| Pr {
+            title: title.into(),
+            ..pr(1, &[])
+        };
+        assert_eq!(title(&[titled("Fix the clock")]), "Fix the clock (#1)");
+        for name in [
+            "Fixes #5",
+            "fix a/b#5",
+            "Fix GH-5",
+            "Fix https://x/issues/5",
+        ] {
+            assert_eq!(title(&[titled(name)]), "Merge train: #1");
+            assert!(!describe(&[titled(name)]).contains(name));
+        }
+        assert_eq!(title(&[titled("a"), pr(2, &[])]), "Merge train: #1, #2");
+        let long = "é".repeat(300);
+        let cut = title(&[titled(&long)]);
+        assert_eq!(cut.chars().count(), TITLE_LIMIT);
+        assert!(cut.ends_with("é… (#1)"), "{cut}");
+        let exact = "a".repeat(TITLE_LIMIT - 5);
+        assert_eq!(title(&[titled(&exact)]), format!("{exact} (#1)"));
+    }
+
+    #[test]
+    fn a_large_batch_gets_a_short_title() {
+        let prs: Vec<Pr> = (100..150).map(|n| pr(n, &[])).collect();
+        assert_eq!(title(&prs), "Merge train: 50 PRs");
+    }
+
+    #[test]
+    fn a_status_tells_where_a_pr_landed() {
+        let status = |state: &str, why: &str| {
+            let statuses =
+                json!({"statuses": [{"context": "train", "state": state, "description": why}]});
+            landed(&statuses, 1)
+        };
+        assert_eq!(status("success", &landing(1, "abc")), Some("abc".into()));
+        assert_eq!(status("failure", "#1 merged as abc"), None);
+        assert_eq!(status("success", "#1 merged"), None);
+        // Another PR at the same commit landed, not this one.
+        assert_eq!(status("success", "#12 merged as abc"), None);
+        assert_eq!(status("success", "merged as abc"), None);
+        // Two PRs at one commit: a later status for #2 keeps #1's landing.
+        let train = |state: &str, why: &str| json!({"context": "train", "state": state, "description": why});
+        let both = json!({"statuses": [
+            train("failure", "breaks the gates"), train("success", &landing(2, "def")),
+            train("success", &landing(1, "abc")),
+        ]});
+        assert_eq!(landed(&both, 1), Some("abc".into()));
+        assert_eq!(landed(&both, 2), Some("def".into()));
+        assert_eq!(landed(&both, 3), None);
+        let open = Facts {
+            landed: Some("abc".into()),
+            ..green(&["a"])
+        };
+        assert!(matches!(judge(&open), Verdict::Wait(_)));
     }
 
     #[test]

@@ -40,11 +40,11 @@ These crates hold game state. The same inputs must give the same bits on every p
 2. A reviewer posts findings and a fixer handles them, until a round finds nothing above P3.
 3. The coordinator sets the commit status `review` on the last commit. A new commit needs a new one:
    `gh api repos/jbltx/kepler/statuses/<sha> -f state=success -f context=review`
-4. The train tests all ready PRs together on top of `main` and merges what passes. If it refuses yours, the status `train` says why. A PR that broke the gates there stays out until it has a new commit, or until the coordinator sets `review` again to retry it.
+4. The train tests all ready PRs together on top of `main` and merges what passes as one squashed commit. It then closes your PR, with a link to that commit, and the issues that your description closes. If it refuses yours, the status `train` says why. A PR that broke the gates there stays out until it has a new commit, or until the coordinator sets `review` again to retry it.
 
 The train starts after CI and after a `review` status. After anything else, such as a late label or a draft that is now ready, set `review` again.
 
-Put `Depends on #12` in the description if another PR must merge first. Changes to `.github/workflows/` are merged by the owner, because GitHub doesn't let a workflow push them.
+Put `Depends on #12` in the description if another PR must merge first. If your branch contains that PR's commits, merge `main` into it afterwards: a squash gives them a new commit. Changes to `.github/workflows/` are merged by the owner, because GitHub doesn't let a workflow push them.
 
 ## Roles
 
