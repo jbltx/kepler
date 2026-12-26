@@ -97,8 +97,6 @@ struct Facts {
     /// When the last commit was pushed to the branch, if the PR has the label.
     pushed: Option<String>,
     files: Vec<String>,
-    /// Those of `files` that are new, not renamed or copied.
-    added: Vec<String>,
     title: String,
 }
 
@@ -112,7 +110,8 @@ fn judge(facts: &Facts) -> Verdict {
     if facts.draft {
         return Verdict::Wait("it's a draft".into());
     }
-    if let Err(why) = changes::judge(&facts.title, &facts.files, &facts.added) {
+    // `files` holds the changes of the PRs below it too. So `Workshop::add` looks for a change file.
+    if let Err(why) = changes::is_noticed(&facts.title) {
         return Verdict::Refuse(why);
     }
     if let Some(file) = facts.files.iter().find(|f| is_protected(f)) {
@@ -399,7 +398,7 @@ impl Repo {
         };
         fetch(pr)?;
         let range = format!("origin/main...{}", pr.head);
-        let (files, added) = changed_files(Path::new("."), &range)?;
+        let (files, _) = changed_files(Path::new("."), &range)?;
         Ok(Facts {
             draft: value["isDraft"] == true,
             fork: value["isCrossRepository"] == true,
@@ -410,7 +409,6 @@ impl Repo {
             label_added,
             pushed,
             files,
-            added,
             title: pr.title.clone(),
         })
     }
@@ -780,16 +778,15 @@ impl Workshop {
         if !self.merge(pr)? {
             return Ok(Some("it conflicts with `main` or the batch".into()));
         }
-        // Git merges the same new file twice without a conflict. Then two PRs share one change
-        // file, and the changelog loses one of them.
+        // Only what the PR adds to the batch counts. A stacked PR holds the change file of the one
+        // below it, and git merges the same new file twice without a conflict.
         let range = format!("{before}..HEAD");
         let (files, added) = changed_files(&self.folder, &range)?;
-        if changes::judge(&pr.title, &files, &added).is_err() {
+        let refused = changes::judge(&pr.title, &files, &added).err();
+        if refused.is_some() {
             self.go_to(&before)?;
-            let why = "`main` or the batch already has its change file. Add one of its own";
-            return Ok(Some(why.into()));
         }
-        Ok(None)
+        Ok(refused)
     }
 
     /// Merges a PR. Returns `false` if it conflicts.
@@ -903,7 +900,7 @@ fn assemble(repo: &Repo) -> Result<Value> {
     }
     let prs = merged
         .iter()
-        .map(|pr| json!({ "number": pr.number, "head": pr.head }));
+        .map(|pr| json!({ "number": pr.number, "head": pr.head, "title": pr.title }));
     let refused = refused
         .iter()
         .map(|(pr, why)| json!({ "head": pr.head, "why": why }));
@@ -1111,9 +1108,12 @@ fn land_tested(repo: &Repo, batch: &Value, bundle: &str) -> Result<End> {
     let open = repo.open_prs()?;
     let mut prs = vec![];
     for value in wanted {
-        let found = open
-            .iter()
-            .find(|(pr, _)| value["number"] == pr.number && value["head"] == pr.head.as_str());
+        // The title decides whether it needs a change file, and only `pick` looks for that.
+        let found = open.iter().find(|(pr, _)| {
+            value["number"] == pr.number
+                && value["head"] == pr.head.as_str()
+                && value["title"] == pr.title.as_str()
+        });
         match found {
             Some((pr, facts)) if judge(facts) == Verdict::Ready => prs.push(pr.clone()),
             _ => return Ok(End::Changed(format!("#{} changed", value["number"]))),
@@ -1453,13 +1453,11 @@ mod tests {
     }
 
     #[test]
-    fn a_pr_says_what_it_changes() {
+    fn a_title_that_says_nothing_is_refused() {
         let mut facts = green(&["crates/sim/ecs/src/lib.rs"]);
         facts.title = "Fix the clock".into();
         assert!(matches!(judge(&facts), Verdict::Refuse(_)));
         facts.title = "fix(ecs): keep the row order".into();
-        assert!(matches!(judge(&facts), Verdict::Refuse(_)));
-        facts.added = vec![".changeset/row-order.md".into()];
         assert_eq!(judge(&facts), Verdict::Ready);
     }
 

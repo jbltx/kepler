@@ -36,7 +36,7 @@ These crates hold game state. The same inputs must give the same bits on every p
 
 ## How to describe a change
 
-The train checks both, so a PR without them is refused.
+The train checks both, so a PR without them is refused. It looks for the change file only once the PR is ready, and compares the PR with `main` and the PRs that merge before it. A new title during a train starts the next one.
 
 **The PR's title** is a conventional commit, such as `fix(ecs): keep the row order`. It becomes the commit title on `main`. Types: `feat`, `fix`, `perf`, `refactor`, `test`, `docs`, `build`, `ci`, `chore`, `style`, `revert`. A `!` before the colon means that it breaks something. Write your commits the same way.
 

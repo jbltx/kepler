@@ -20,7 +20,7 @@ const TYPES: [&str; 11] = [
 
 /// Whether users notice a change with this title. It must be a conventional commit:
 /// `type(scope): what`, with a `!` before the colon if it breaks something.
-fn is_noticed(title: &str) -> Result<bool> {
+pub fn is_noticed(title: &str) -> Result<bool> {
     let wrong = || {
         format!(
             "its title isn't like `fix(ecs): keep the row order`. Types: {}",
@@ -47,12 +47,15 @@ fn is_noticed(title: &str) -> Result<bool> {
 }
 
 /// Whether a PR with this title says enough about its change. `files` are all it touches, `added`
-/// those that are new. The engine is what's in `crates`, so nothing else needs a change file.
+/// those that are new, both without what comes from other PRs. The engine is what's in `crates`, so
+/// nothing else needs a change file.
 pub fn judge(title: &str, files: &[String], added: &[String]) -> Result {
     let noticed = is_noticed(title)?;
     let engine = files.iter().any(|f| f.starts_with("crates/"));
     if noticed && engine && !added.iter().any(|f| is_change_file(f)) {
-        return Err(format!("add a change file to `{FOLDER}`, see AGENTS.md"));
+        return Err(format!(
+            "add a change file of its own to `{FOLDER}`, see AGENTS.md"
+        ));
     }
     Ok(())
 }
