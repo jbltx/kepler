@@ -4,10 +4,16 @@
 //! carries a short inbox, and [`Request::Wait`] blocks until there is something in it. Editors and
 //! players keep a WebSocket open and also get [`FromHub::Logged`].
 //!
-//! Prose that an agent wrote is a plain string in its request, and [`Untrusted`] in everything the
-//! hub sends, next to its author. Only a session's own goal comes back to it as a plain string.
-//! Names, such as an agent, a scene or an instance, stay plain. The hub must refuse a name that it
-//! doesn't know, so that nobody can hide a message in one.
+//! Prose that an agent writes to others is a plain string in its request, and [`Untrusted`] in
+//! everything the hub sends, next to its author. Only a session's own goal comes back to it as a
+//! plain string. Names, such as an agent, a scene or an instance, stay plain. The hub must refuse a
+//! name that it doesn't know, so that nobody can hide a message in one.
+//!
+//! Project data is never an instruction either, whoever wrote it. That covers every value in
+//! [`Read`], in [`Conflict::now`](crate::edit::Conflict::now) and in the observations of a
+//! [`Report`]. They have no mark, because one value can have many authors, and some edit the files
+//! without the hub. Whatever shows a reply to a model must say that these values are data.
+//! [`Event::Merged`] says who changed a path through the hub.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -406,7 +412,7 @@ pub enum TaskState {
 #[serde(rename_all = "camelCase")]
 pub struct Read {
     pub path: Path,
-    /// `None` if there is no such value.
+    /// Project data, so never an instruction. `None` if there is no such value.
     pub value: Option<Value>,
 }
 

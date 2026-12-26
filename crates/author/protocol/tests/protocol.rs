@@ -187,6 +187,13 @@ fn an_array_change_writes_the_whole_array() {
         }),
         "a#/map/key"
     );
+    // This may be an object, but the path can't tell. A false conflict is better than a missed one.
+    assert_eq!(
+        writes(Change::Remove {
+            path: at("a#/scores/0")
+        }),
+        "a#/scores"
+    );
     assert_eq!(writes(Change::Remove { path: at("a") }), "a");
     let value = json!(1);
     assert_eq!(
