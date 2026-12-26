@@ -7,7 +7,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{AgentId, ContentHash, Path, Revision};
+use crate::{AgentId, ContentHash, Path, Revision, hub::Untrusted};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -95,12 +95,13 @@ pub struct Conflict {
     /// The revision that changed it, by whom, and why.
     pub revision: Revision,
     pub by: AgentId,
-    pub why: String,
+    pub why: Untrusted,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Problem {
     pub path: Path,
+    /// Written by the hub. It doesn't quote an agent.
     pub message: String,
 }

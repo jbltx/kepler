@@ -9,9 +9,10 @@ use serde::{Deserialize, Serialize};
 /// `effects/burn.json#/period` is the document `effects/burn.json` and the JSON pointer `/period`.
 ///
 /// Each file or folder name has only ASCII letters, digits, `_`, `-` and `.`. It doesn't end in a
-/// dot, and isn't a Windows device such as `CON.json`. So a document is a valid file on every
-/// platform and always inside the project, and the hub can join it to the project folder. It must
-/// still refuse symbolic links that lead outside.
+/// dot, and isn't a Windows device such as `CON.json`. The whole name of a document, with its
+/// folders, has at most [`MAX_DOC`] characters. So a document is a valid file on every platform and
+/// always inside the project, and the hub can join it to the project folder. It must still refuse
+/// symbolic links that lead outside, and a document whose folder is already a document.
 ///
 /// Two spellings that differ only in case are one document, as on macOS and Windows. `==` compares
 /// the spelling, so use [`Path::overlaps`] to find conflicts.
@@ -22,6 +23,12 @@ pub struct Path {
     /// Empty, or starts with `/`.
     pointer: String,
 }
+
+/// The most characters in the name of a document, with its folders. The pointer doesn't count.
+///
+/// Windows allows 259 for the full path of a file and 247 for a folder. This leaves 120 for the
+/// project folder. It also keeps each name below the 255 bytes that file systems allow.
+pub const MAX_DOC: usize = 128;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BadPath {
@@ -65,7 +72,15 @@ fn check_name(name: &str) -> Result<(), &'static str> {
     Ok(())
 }
 
+fn check_length(doc: &str) -> Result<(), &'static str> {
+    if doc.len() > MAX_DOC {
+        return Err("a document name, with its folders, has at most 128 characters");
+    }
+    Ok(())
+}
+
 fn check_doc(doc: &str) -> Result<(), &'static str> {
+    check_length(doc)?;
     doc.split('/').try_for_each(check_name)
 }
 
@@ -87,7 +102,8 @@ fn check_pointer(pointer: &str) -> Result<(), &'static str> {
 
 impl Path {
     /// # Errors
-    /// If a file or folder name isn't allowed, or the pointer isn't a JSON pointer.
+    /// If the document name is too long, a file or folder name isn't allowed, or the pointer isn't a
+    /// JSON pointer.
     pub fn parse(text: &str) -> Result<Self, BadPath> {
         let (doc, pointer) = match text.split_once('#') {
             Some((doc, pointer)) => (doc, Some(pointer)),
@@ -128,12 +144,21 @@ impl Path {
     }
 
     /// Whether a change to one can change the other: they are equal, or one holds the other.
+    ///
+    /// `a` and `a/b.json` overlap too, because `a` can't be both a file and a folder.
     #[must_use]
     pub fn overlaps(&self, other: &Self) -> bool {
         let holds = |a: &str, b: &str| {
             b.strip_prefix(a)
                 .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
         };
+        let folder_of = |a: &str, b: &str| {
+            let (start, rest) = b.split_at_checked(a.len()).unwrap_or_default();
+            same(a, start) && rest.starts_with('/')
+        };
+        if folder_of(&self.doc, &other.doc) || folder_of(&other.doc, &self.doc) {
+            return true;
+        }
         same(&self.doc, &other.doc)
             && (holds(&self.pointer, &other.pointer) || holds(&other.pointer, &self.pointer))
     }
@@ -165,14 +190,14 @@ impl From<Path> for String {
 /// A set of documents: `abilities/fire/**` or `scenes/*/lights.json`.
 ///
 /// `*` stands for one folder or file name, `**` at the end for everything below. Other names follow
-/// the rules of [`Path`], and case doesn't count.
+/// the rules of [`Path`], and case doesn't count. A pattern has at most [`MAX_DOC`] characters too.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct Pattern(String);
 
 impl Pattern {
     /// # Errors
-    /// If a name isn't allowed in a [`Path`], or `*` is used in another way.
+    /// If the pattern is too long, a name isn't allowed in a [`Path`], or `*` is used in another way.
     pub fn parse(text: &str) -> Result<Self, BadPath> {
         let last = text.split('/').count() - 1;
         let check = |(i, name): (usize, &str)| match name {
@@ -181,7 +206,8 @@ impl Pattern {
             _ if name.contains('*') => Err("`*` stands for a whole name, and `**` only comes last"),
             _ => check_name(name),
         };
-        match text.split('/').enumerate().try_for_each(check) {
+        let names = || text.split('/').enumerate().try_for_each(check);
+        match check_length(text).and_then(|()| names()) {
             Ok(()) => Ok(Self(text.into())),
             Err(reason) => Err(BadPath {
                 path: text.into(),
