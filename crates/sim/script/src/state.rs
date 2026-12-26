@@ -4,7 +4,7 @@
 //! modules that keep state in a place that a snapshot misses.
 
 use wasm_encoder::{ExportKind, ExportSection, Module, RawSection};
-use wasmparser::{Encoding, Operator, Parser, Payload, ValType};
+use wasmparser::{Encoding, ExternalKind, Operator, Parser, Payload, ValType};
 
 /// The export name of a mutable global. A module that takes it already is invalid.
 pub fn global(index: u32) -> String {
@@ -53,7 +53,8 @@ pub fn expose(bytes: &[u8]) -> Result<(Vec<u8>, Vec<String>), String> {
                     if matches!(entry.name, "_start" | "_initialize") {
                         return Err("a script has no start function".into());
                     }
-                    memory_is_exported |= entry.name == "memory";
+                    memory_is_exported |=
+                        entry.name == "memory" && entry.kind == ExternalKind::Memory;
                     exports.export(entry.name, entry.kind.into(), entry.index);
                 }
                 module.section(&exports);

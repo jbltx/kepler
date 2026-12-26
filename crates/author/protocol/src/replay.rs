@@ -3,22 +3,88 @@
 //! These types are also written without field names. A new, removed or reordered field needs a new
 //! [`FORMAT`].
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, ops::Deref};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{ContentHash, Finite, InputValue, Seed, StateHash};
+use crate::{ContentHash, Finite, InputValue, Seed, StateHash, value::unique_keys};
 
 /// The version of the types in this module.
 pub const FORMAT: u32 = 1;
 
+/// A recording whose parts fit together. Read them as fields: `replay.journal`.
+///
+/// Only a run can tell whether the players, instances and questions in the journal exist.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "Recording")]
+pub struct Replay(Recording);
+
+impl Replay {
+    /// # Errors
+    /// If the format isn't [`FORMAT`], ticks are out of order or outside the run, or the run starts
+    /// late without a snapshot.
+    pub fn new(recording: Recording) -> Result<Self, &'static str> {
+        let Recording {
+            header,
+            journal,
+            snapshots,
+            hashes,
+        } = &recording;
+        if header.format != FORMAT {
+            return Err("the replay has another format");
+        }
+        let start = header.start;
+        // The tick after the last one that ran. Input and snapshots can still come before it.
+        let end = u64::try_from(hashes.len())
+            .ok()
+            .and_then(|ticks| start.checked_add(ticks))
+            .ok_or("the run is too long")?;
+        let run = start..=end;
+        if !journal.is_sorted_by_key(|entry| entry.tick) {
+            return Err("the ticks of the journal go down");
+        }
+        if !snapshots.is_sorted_by(|a, b| a.tick < b.tick) {
+            return Err("the ticks of the snapshots don't go up");
+        }
+        let mut ticks = journal
+            .iter()
+            .map(|entry| entry.tick)
+            .chain(snapshots.iter().map(|snapshot| snapshot.tick));
+        if !ticks.all(|tick| run.contains(&tick)) {
+            return Err("the replay has a tick outside its run");
+        }
+        if start > 0 && snapshots.first().is_none_or(|first| first.tick != start) {
+            return Err("a run that starts after tick 0 needs a snapshot of its start");
+        }
+        Ok(Self(recording))
+    }
+}
+
+impl TryFrom<Recording> for Replay {
+    type Error = &'static str;
+
+    fn try_from(recording: Recording) -> Result<Self, Self::Error> {
+        Self::new(recording)
+    }
+}
+
+impl Deref for Replay {
+    type Target = Recording;
+
+    fn deref(&self) -> &Recording {
+        &self.0
+    }
+}
+
+/// The parts of a [`Replay`], before they are checked.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct Replay {
+pub struct Recording {
     pub header: Header,
     /// In the order it happened. Ticks never go down.
     pub journal: Vec<Entry>,
-    /// The first one is where the run starts, unless it starts from the content alone.
+    /// Oldest first, one per tick at most. The first one is where the run starts, unless it starts
+    /// from the content alone.
     pub snapshots: Vec<Snapshot>,
     /// The hash after each tick, from the first tick of the run.
     pub hashes: Vec<StateHash>,
@@ -28,6 +94,7 @@ pub struct Replay {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Header {
+    /// Always [`FORMAT`].
     pub format: u32,
     pub build: ContentHash,
     pub content: ContentHash,
@@ -60,6 +127,7 @@ pub enum Event {
     /// Inputs that changed. The others hold.
     Input {
         player: u32,
+        #[serde(deserialize_with = "unique_keys")]
         values: BTreeMap<String, InputValue>,
     },
     /// An answer from outside, such as a language model's. Those are never the same twice, so the
@@ -75,7 +143,7 @@ pub enum Event {
 
 /// Changes to a running game that aren't input.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub enum Command {
     SetAttribute {
         instance: String,

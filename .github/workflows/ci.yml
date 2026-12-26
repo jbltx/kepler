@@ -4,6 +4,8 @@ on:
   pull_request:
   push:
     branches: [main]
+  # The merge train starts it on `main` if it had to merge something untested.
+  workflow_dispatch:
 
 # This runs code from PRs, so its token can only read.
 permissions:

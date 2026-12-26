@@ -12,7 +12,7 @@ workspace = true
 
 [features]
 # Runs scripts as wasm. Off by default: wasmtime takes a long time to build.
-wasm = ["dep:wasm-encoder", "dep:wasmparser", "dep:wasmtime"]
+wasm = ["dep:wasm-encoder", "dep:wasmparser", "dep:wasmtime", "dep:xxhash-rust"]
 
 [dependencies]
 # The versions that wasmtime uses.
@@ -23,3 +23,5 @@ wasmtime = { version = "=52.0.1", default-features = false, features = [
     "runtime",
     "std",
 ], optional = true }
+# Tells modules apart: the same hash on every platform and in every build.
+xxhash-rust = { version = "0.8", features = ["xxh3"], optional = true }

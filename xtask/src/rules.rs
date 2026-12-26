@@ -5,6 +5,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use proc_macro2::{Ident, TokenStream, TokenTree};
+
 use crate::{
     Result,
     run::{output, read},
@@ -136,7 +138,9 @@ fn sources(problems: &mut Vec<String>) -> Result {
         exceptions.insert(what.trim().to_owned(), why);
     }
     for file in files(&["crates/sim/*.rs", "gates/scenes/*.rs"])? {
-        for (line, problem) in in_source(&read(&file)?) {
+        for (line, problem) in
+            in_source(&read(&file)?).map_err(|e| format!("{}: {e}", file.display()))?
+        {
             let key = format!("{} {}", file.display(), problem.code());
             if exceptions.remove(&key).is_none() {
                 problems.push(format!("{}:{line}: {}", file.display(), problem.text()));
@@ -149,165 +153,128 @@ fn sources(problems: &mut Vec<String>) -> Result {
     Ok(())
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// What serde can't tell our encoder: it drops a field, or saves what only a self-describing
+/// format can load.
+const SERDE: [&str; 6] = [
+    "skip",
+    "skip_serializing",
+    "skip_deserializing",
+    "skip_serializing_if",
+    "tag",
+    "untagged",
+];
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Problem {
     Allow,
-    Static,
+    /// With its name, so that an exception for one doesn't cover another.
+    Static(String),
     Skip,
 }
 
 impl Problem {
-    fn code(self) -> &'static str {
+    /// How `exceptions.txt` names it.
+    fn code(&self) -> String {
         match self {
-            Self::Allow => "allow",
-            Self::Static => "static",
-            Self::Skip => "skip",
+            Self::Allow => "allow".into(),
+            Self::Static(name) => format!("static {name}"),
+            Self::Skip => "skip".into(),
         }
     }
 
-    fn text(self) -> &'static str {
+    fn text(&self) -> &'static str {
         match self {
             Self::Allow => "this turns off a determinism lint",
-            Self::Static => "a snapshot misses state in a `static`: keep it in the world",
-            Self::Skip => "a snapshot misses a field that serde skips",
+            // Its type can hide a lock or a cell behind any name, so no static is fine.
+            Self::Static(_) => {
+                "a snapshot misses state in a `static`. Keep it in the world, or use a `const`"
+            }
+            Self::Skip => "a snapshot can't hold a type with this serde attribute",
         }
     }
 }
 
-/// The problems in a source file, with their lines. It reads words, not Rust, so it's strict: it
-/// also sees code in macros.
-fn in_source(text: &str) -> Vec<(usize, Problem)> {
-    let code = code_only(text);
+/// The problems in a source file, with their lines. It reads tokens, not Rust, so it's strict: it
+/// also sees code in macros, and refuses a `$name` where it could hide a problem.
+fn in_source(text: &str) -> Result<Vec<(usize, Problem)>> {
+    let tokens = text.parse().map_err(|e| format!("not Rust: {e}"))?;
     let mut found = vec![];
-    let line = |at: usize| code[..at].matches('\n').count() + 1;
+    scan(tokens, &mut found);
+    Ok(found)
+}
 
-    for (at, _) in code.match_indices("#") {
-        let Some(attribute) = attribute(&code[at..]) else {
-            continue;
+fn scan(tokens: TokenStream, found: &mut Vec<(usize, Problem)>) {
+    let tokens: Vec<TokenTree> = tokens.into_iter().collect();
+    let mut at = 0;
+    while let Some(token) = tokens.get(at) {
+        let before = at.checked_sub(1).map(|at| &tokens[at]);
+        let after_mark = |mark| before.is_some_and(|t| is_mark(t, mark));
+        at += 1;
+        let word = match token {
+            TokenTree::Group(group) => {
+                scan(group.stream(), found);
+                continue;
+            }
+            TokenTree::Ident(word) => word,
+            _ => continue,
         };
-        let words: Vec<&str> = words(attribute).collect();
-        let has = |word: &str| words.contains(&word);
-        let off = has("allow") || has("expect") || has("warn");
-        let lint = words.iter().any(|w| w.starts_with("disallowed_"));
-        if off && (lint || has("all") || has("style") || has("warnings")) {
-            found.push((line(at), Problem::Allow));
-        }
-        if has("serde") && (has("skip") || has("skip_serializing") || has("skip_deserializing")) {
-            found.push((line(at), Problem::Skip));
-        }
+        // What is in the parentheses after the word.
+        let inside = match tokens.get(at) {
+            Some(TokenTree::Group(group)) => words(group.stream()),
+            _ => vec![],
+        };
+        let has = |wanted: &[&str]| inside.iter().any(|w| wanted.contains(&w.as_str()));
+        let is_lint = |w: &String| w.starts_with("disallowed_");
+        let problem = match name(word).as_str() {
+            // `option.expect(all)` isn't an attribute.
+            "allow" | "expect" | "warn"
+                if !after_mark('.')
+                    && (has(&["all", "style", "warnings", "$"]) || inside.iter().any(is_lint)) =>
+            {
+                // One problem, however many lints it names.
+                at += 1;
+                Problem::Allow
+            }
+            // A macro can put it into an attribute.
+            name if name.starts_with("disallowed_") => Problem::Allow,
+            "serde" if has(&SERDE) || has(&["$"]) => Problem::Skip,
+            // `&'static str` isn't an item, and `r#static` is a name.
+            "static" if word == "static" && !after_mark('\'') => {
+                // With `mut`, or the `ref` of `lazy_static`.
+                let named = tokens[at..].iter().find_map(|token| match token {
+                    TokenTree::Ident(word) => Some(name(word)).filter(|w| w != "mut" && w != "ref"),
+                    _ => None,
+                });
+                Problem::Static(named.unwrap_or_default())
+            }
+            _ => continue,
+        };
+        found.push((word.span().start().line, problem));
     }
-    let cells = [
-        "Cell",
-        "RefCell",
-        "UnsafeCell",
-        "OnceCell",
-        "LazyCell",
-        "Mutex",
-        "RwLock",
-        "OnceLock",
-        "LazyLock",
-        "mut",
-    ];
-    for (at, _) in code.match_indices("static ") {
-        // `&'static str` isn't an item.
-        if code[..at].ends_with(|c: char| c == '\'' || c == '_' || c.is_alphanumeric()) {
-            continue;
-        }
-        let item = code[at..].split(['=', ';']).next().unwrap_or_default();
-        if words(item).any(|w| cells.contains(&w) || w.starts_with("Atomic")) {
-            found.push((line(at), Problem::Static));
-        }
-    }
-    found.sort_by_key(|f| f.0);
-    found
 }
 
-fn words(text: &str) -> impl Iterator<Item = &str> {
-    text.split(|c: char| c != '_' && !c.is_alphanumeric())
-        .filter(|w| !w.is_empty())
+fn is_mark(token: &TokenTree, mark: char) -> bool {
+    matches!(token, TokenTree::Punct(p) if p.as_char() == mark)
 }
 
-/// `#[...]` or `#![...]` at the start of `text`.
-fn attribute(text: &str) -> Option<&str> {
-    let rest = text[1..].trim_start();
-    let rest = rest.strip_prefix('!').unwrap_or(rest).trim_start();
-    let rest = rest.strip_prefix('[')?;
-    let mut depth = 1;
-    for (i, c) in rest.char_indices() {
-        match c {
-            '[' => depth += 1,
-            ']' => depth -= 1,
+/// `r#allow` means `allow`.
+fn name(word: &Ident) -> String {
+    let word = word.to_string();
+    word.strip_prefix("r#").map_or(word.clone(), str::to_owned)
+}
+
+/// All words, also in groups, and a `$` for each part that a macro fills in.
+fn words(tokens: TokenStream) -> Vec<String> {
+    let mut found = vec![];
+    for token in tokens {
+        match token {
+            TokenTree::Group(group) => found.extend(words(group.stream())),
+            TokenTree::Ident(word) => found.push(name(&word)),
+            TokenTree::Punct(mark) if mark.as_char() == '$' => found.push("$".into()),
             _ => {}
         }
-        if depth == 0 {
-            return Some(&rest[..i]);
-        }
     }
-    None
-}
-
-/// Drops comments and what is inside string literals, and keeps the line breaks.
-fn code_only(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let breaks = |part: &str| "\n".repeat(part.matches('\n').count());
-    let mut rest = text;
-    while let Some(c) = rest.chars().next() {
-        let raw = rest.strip_prefix('r').map(|r| r.trim_start_matches('#'));
-        let in_word = out.ends_with(|c: char| c == '_' || c.is_alphanumeric());
-        let length = if rest.starts_with("//") {
-            rest.find('\n').unwrap_or(rest.len())
-        } else if rest.starts_with("/*") {
-            block_comment(rest)
-        } else if raw.is_some_and(|r| r.starts_with('"')) && (!in_word || out.ends_with('b')) {
-            let hashes = rest[1..].len() - raw.map_or(0, str::len);
-            let end = format!("\"{}", "#".repeat(hashes));
-            let start = hashes + 2;
-            rest[start..]
-                .find(&end)
-                .map_or(rest.len(), |at| start + at + end.len())
-        } else if c == '"' {
-            let mut escaped = false;
-            let end = rest[1..].find(|c| {
-                let ends = c == '"' && !escaped;
-                escaped = c == '\\' && !escaped;
-                ends
-            });
-            end.map_or(rest.len(), |at| at + 2)
-        } else if rest.starts_with("'\"'") {
-            3
-        } else if rest.starts_with("'\\\"'") {
-            4
-        } else {
-            out.push(c);
-            rest = &rest[c.len_utf8()..];
-            continue;
-        };
-        out.push_str(&breaks(&rest[..length]));
-        out.push(' ');
-        rest = &rest[length..];
-    }
-    out
-}
-
-/// The length of the comment at the start. They nest.
-fn block_comment(text: &str) -> usize {
-    let mut depth = 0;
-    let mut at = 0;
-    while at < text.len() {
-        if text[at..].starts_with("/*") {
-            depth += 1;
-            at += 2;
-        } else if text[at..].starts_with("*/") {
-            depth -= 1;
-            at += 2;
-        } else {
-            at += text[at..].chars().next().map_or(1, char::len_utf8);
-        }
-        if depth == 0 {
-            break;
-        }
-    }
-    at
+    found
 }
 
 /// The vendored UGAS files are the ones we copied, no more and no less.
@@ -338,10 +305,11 @@ fn corpora(problems: &mut Vec<String>) -> Result {
 mod tests {
     use super::*;
 
-    fn codes(text: &str) -> Vec<(usize, &'static str)> {
+    fn codes(text: &str) -> Vec<(usize, String)> {
         in_source(text)
+            .unwrap()
             .iter()
-            .map(|(line, p)| (*line, p.code()))
+            .map(|(line, p)| (*line, p.code().split(' ').next().unwrap().into()))
             .collect()
     }
 
@@ -364,13 +332,61 @@ mod tests {
                 "static N: std::sync::atomic::AtomicU64 = todo!();",
                 "static",
             ),
+            // Nothing here says that it can change.
+            ("static NEXT: Counter = Counter::new(0);", "static"),
+            ("static NEXT: std::sync::Once = f();", "static"),
+            ("static NAMES: [&str; 2] = [\"a\", \"b\"];", "static"),
+            (
+                "thread_local! { static X: Slot = const { f() }; }",
+                "static",
+            ),
+            ("unsafe extern \"C\" { safe static X: u8; }", "static"),
+            ("fn f() { static X: u8 = 0; }", "static"),
             ("struct A { #[serde(default, skip)] x: u8 }", "skip"),
             ("#[cfg_attr(all(), serde(skip_serializing))]", "skip"),
             ("#[serde(\n    default = \"a::b\",\n    skip,\n)]", "skip"),
             ("#[serde(skip_deserializing)]", "skip"),
+            (
+                "struct C(#[serde(skip_serializing_if = \"f\")] X, u8);",
+                "skip",
+            ),
+            ("#[serde(tag = \"kind\")]", "skip"),
+            ("#[serde(untagged)]", "skip"),
             ("#[serde (rename(serialize = \")]\"), skip)]", "skip"),
         ] {
-            assert_eq!(codes(text), [(1, expected)], "{text}");
+            assert_eq!(codes(text), [(1, expected.into())], "{text}");
+        }
+        // Between any two tokens, and in a macro.
+        for (text, expected) in [
+            ("static@mut@X: u8 = 0;", "static"),
+            ("static@X:@Mutex<u8> = f();", "static"),
+            ("static X: ([u8; 2],@Mutex<u8>) = f();", "static"),
+            ("static X: r#Mutex<u8> = f();", "static"),
+            ("static X: &dyn A<B = Mutex<u8>> = f();", "static"),
+            ("static X: Alias = Alias(Mutex::new(1));", "static"),
+            ("m! {@static@ref X:@Mutex<u8> = f(); }", "static"),
+            (
+                "macro_rules! m { ($t:ty) => { static@X: $t = f(); } }",
+                "static",
+            ),
+            ("#@[@allow@(@clippy@::@disallowed_types@)@]", "allow"),
+            ("#[r#allow(clippy::r#disallowed_types)]", "allow"),
+            (
+                "#[allow(clippy::disallowed_types, clippy::disallowed_methods)]",
+                "allow",
+            ),
+            ("m!(allow@(warnings));", "allow"),
+            ("m!(clippy::disallowed_types);", "allow"),
+            ("macro_rules! m { ($l:path) => { #[allow($l)] } }", "allow"),
+            ("#@[@serde@(@default@,@skip@)@]", "skip"),
+            ("m!(serde@(skip));", "skip"),
+            ("macro_rules! m { ($a:meta) => { #[serde($a)] } }", "skip"),
+        ] {
+            for space in [" ", "\t", "\r\n", "/**/", " // a comment\n    "] {
+                let text = text.replace('@', space);
+                let found: Vec<_> = codes(&text).iter().map(|(_, code)| code.clone()).collect();
+                assert_eq!(found, [expected], "{text}");
+            }
         }
         for before in [
             "\n/* a /* b */\n */",
@@ -380,7 +396,7 @@ mod tests {
             "b\"\n\\\\\"\n",
         ] {
             let text = format!("{before} static mut X: u8 = 0;");
-            assert_eq!(codes(&text), [(3, "static")], "{text}");
+            assert_eq!(codes(&text), [(3, "static".into())], "{text}");
         }
     }
 
@@ -390,17 +406,38 @@ mod tests {
             "#[allow(clippy::cast_precision_loss)] // Small integers.",
             "#[cfg(all(test, unix))]",
             "const NAME: &'static str = \"x\";",
-            "static NAMES: [&str; 2] = [\"Mutex\", \"x\"];",
+            "fn f<T: Send + 'static>(x: &'static str) {}",
             "// #[allow(clippy::disallowed_types)]",
             "/* static mut X */",
             "let x = items.iter().skip(1);",
             "#[serde(rename = \"skip\")]",
-            "#[serde(skip_serializing_if = \"Option::is_none\")]",
+            "#[serde(rename_all = \"tag\")]",
             "#[serde(default)] skip: u8",
+            "/// #[allow(warnings)] static mut X\nstruct A;",
+            "let x = y.expect(all);",
+            "const X: &'static Mutex<u8> = f();",
+            "let r#static = Mutex::new(1);",
+            "macro_rules! m { ($(#[$m:meta])*) => { $(#[$m])* struct A; } }",
             "let x = r##\"#[serde(skip)] \"# static mut\"##;",
         ] {
             assert_eq!(codes(text), [], "{text}");
         }
+    }
+
+    #[test]
+    fn an_exception_covers_one_static() {
+        for (text, name) in [
+            ("static A: Once = f();", "static A"),
+            ("static mut A: u8 = 0;", "static A"),
+            ("lazy_static! { static ref A: B = f(); }", "static A"),
+        ] {
+            assert_eq!(in_source(text).unwrap()[0].1.code(), name);
+        }
+    }
+
+    #[test]
+    fn refuses_what_it_cannot_read() {
+        assert!(in_source("static mut X: u8 = 0; \"").is_err());
     }
 
     #[test]

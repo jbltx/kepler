@@ -16,13 +16,13 @@ const MAX_TICK: u64 = u64::MAX / 2;
 /// Names the tick and the entity table in errors and hashes, so no part may have it.
 const WORLD: &str = "world";
 
-/// State attached to entities. No field may use `#[serde(skip)]`: a snapshot would miss it.
+/// State attached to entities. The [codec](crate::codec) lists the serde attributes it may not use.
 pub trait Component: Serialize + DeserializeOwned + Send + 'static {
     /// Unique and stable: snapshots and replays refer to the type by this name.
     const NAME: &str;
 }
 
-/// State there is one of. No field may use `#[serde(skip)]`: a snapshot would miss it.
+/// State there is one of. The [codec](crate::codec) lists the serde attributes it may not use.
 pub trait Resource: Serialize + DeserializeOwned + Send + 'static {
     /// Unique and stable, also among components.
     const NAME: &str;
@@ -32,6 +32,7 @@ pub trait Resource: Serialize + DeserializeOwned + Send + 'static {
 /// to another core.
 pub trait Part: Any + Send {
     /// Writes everything the future of this part depends on, always in the same order.
+    /// [`load`](Self::load) must accept these bytes and read all of them: only a load finds out.
     ///
     /// # Errors
     /// If a value can't be encoded, or a float is not finite.
@@ -48,10 +49,12 @@ pub trait Part: Any + Send {
         true
     }
 
-    /// Drops what the part holds for a despawned entity.
+    /// Drops what the part holds for a despawned entity. Nothing that [`entities`](Self::entities)
+    /// reports may refer to it afterwards.
     fn despawn(&mut self, _entity: Entity) {}
 
-    /// The entities the part refers to. A snapshot is refused if one of them isn't alive.
+    /// The entities the part refers to. If one of them isn't alive, the world can't be saved, hashed
+    /// or loaded.
     fn entities(&self) -> Vec<Entity> {
         vec![]
     }
@@ -300,24 +303,24 @@ impl World {
     }
 
     /// What the world holds besides its parts.
-    fn head(&self, system: &str) -> Result<Writer, Error> {
+    fn head(&self) -> Result<Writer, Error> {
         let mut out = Writer::new();
-        out.value(&self.tick)
+        check_head(self.tick, &self.entities)
+            .and_then(|()| out.value(&self.tick))
             .and_then(|()| out.value(&self.entities))
-            .map_err(|e| at(WORLD, e, system))?;
+            .map_err(|e| at(WORLD, e, "unknown"))?;
         Ok(out)
     }
 
-    fn body(&self, system: &str) -> Result<Writer, Error> {
-        let mut out = self.head(system)?;
+    fn body(&self) -> Result<Writer, Error> {
+        let mut out = self.head()?;
         for (name, part) in &self.parts {
-            let mut bytes = Writer::new();
-            part.borrow()
-                .save(&mut bytes)
-                .map_err(|e| at(name, e, system))?;
-            out.value(name)
-                .and_then(|()| out.bytes(bytes.as_bytes()))
-                .map_err(|e| at(name, e, system))?;
+            part_bytes(part.borrow().as_ref(), &self.entities)
+                .and_then(|bytes| {
+                    out.value(name)?;
+                    out.bytes(bytes.as_bytes())
+                })
+                .map_err(|e| at(name, e, "unknown"))?;
         }
         Ok(out)
     }
@@ -325,9 +328,9 @@ impl World {
     /// One number for the whole state. Equal states give equal hashes on every platform.
     ///
     /// # Errors
-    /// If the state holds a NaN or an infinity.
+    /// If the state can't be saved, see [`save`](Self::save).
     pub fn hash(&self) -> Result<u64, Error> {
-        Ok(xxh3_64(self.body("unknown")?.as_bytes()))
+        Ok(xxh3_64(self.body()?.as_bytes()))
     }
 
     /// The hash of each part, to find out where two states differ. `world` stands for the tick and
@@ -335,16 +338,14 @@ impl World {
     /// between two worlds, something differs here too.
     ///
     /// # Errors
-    /// If the state holds a NaN or an infinity.
+    /// If the state can't be saved, see [`save`](Self::save).
     pub fn part_hashes(&self) -> Result<BTreeMap<&'static str, u64>, Error> {
-        let head = self.head("unknown")?;
+        let head = self.head()?;
         let mut hashes = BTreeMap::from([(WORLD, xxh3_64(head.as_bytes()))]);
         for (name, part) in &self.parts {
-            let mut out = Writer::new();
-            part.borrow()
-                .save(&mut out)
+            let bytes = part_bytes(part.borrow().as_ref(), &self.entities)
                 .map_err(|e| at(name, e, "unknown"))?;
-            hashes.insert(name, xxh3_64(out.as_bytes()));
+            hashes.insert(name, xxh3_64(bytes.as_bytes()));
         }
         Ok(hashes)
     }
@@ -352,9 +353,10 @@ impl World {
     /// The whole state as bytes, equal on every platform.
     ///
     /// # Errors
-    /// If the state holds a NaN or an infinity.
+    /// If [`load`](Self::load) would refuse the bytes: the state holds a NaN, an infinity or a value
+    /// that the [codec](crate::codec) refuses, or a part refers to an entity that isn't alive.
     pub fn save(&self) -> Result<Vec<u8>, Error> {
-        let body = self.body("unknown")?;
+        let body = self.body()?;
         let mut bytes = Vec::with_capacity(body.as_bytes().len() + 16);
         bytes.extend(MAGIC);
         bytes.extend(FORMAT.to_le_bytes());
@@ -387,9 +389,7 @@ impl World {
         };
         let tick: u64 = input.value().map_err(codec(WORLD))?;
         let entities: Entities = input.value().map_err(codec(WORLD))?;
-        if !entities.is_valid() || tick > MAX_TICK {
-            return Err(Error::NotASnapshot);
-        }
+        check_head(tick, &entities).map_err(|_| Error::NotASnapshot)?;
         let mut saved = BTreeMap::<String, &[u8]>::new();
         while !input.is_empty() {
             let name: String = input.value().map_err(codec(WORLD))?;
@@ -426,14 +426,8 @@ impl World {
             if !input.is_empty() {
                 return Err(codec(name)(CodecError::Invalid("bytes left over".into())));
             }
-            if let Some(gone) = part.entities().iter().find(|e| !entities.contains(**e)) {
-                return Err(codec(name)(CodecError::Invalid(format!(
-                    "entity {gone} isn't alive"
-                ))));
-            }
             // Different bytes can decode to one value, such as a map with a repeated key.
-            let mut again = Writer::new();
-            part.save(&mut again).map_err(codec(name))?;
+            let again = part_bytes(part.as_ref(), &entities).map_err(codec(name))?;
             if again.as_bytes() != saved[*name] {
                 return Err(codec(name)(CodecError::Invalid(
                     "not the bytes a save writes".into(),
@@ -443,6 +437,30 @@ impl World {
         self.tick = tick;
         self.entities = entities;
         Ok(())
+    }
+}
+
+/// What saving, hashing and loading all require of the world's own state. A new rule goes here or in
+/// [`part_bytes`], never into `load` alone: a world would then save what it can't load.
+fn check_head(tick: u64, entities: &Entities) -> Result<(), CodecError> {
+    if tick > MAX_TICK {
+        return Err(CodecError::Invalid(format!("tick {tick} is too high")));
+    }
+    if !entities.is_valid() {
+        return Err(CodecError::Invalid("an impossible entity table".into()));
+    }
+    Ok(())
+}
+
+/// The bytes of a part, if it fits in a world with these entities. See [`check_head`].
+fn part_bytes(part: &dyn Part, entities: &Entities) -> Result<Writer, CodecError> {
+    let mut out = Writer::new();
+    part.save(&mut out)?;
+    // A snapshot stores the length too, so a hash must refuse what is too long for it.
+    Writer::checking().bytes(out.as_bytes())?;
+    match part.entities().iter().find(|e| !entities.contains(**e)) {
+        Some(gone) => Err(CodecError::Invalid(format!("entity {gone} isn't alive"))),
+        None => Ok(out),
     }
 }
 

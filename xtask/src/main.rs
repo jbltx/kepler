@@ -25,8 +25,9 @@ const USAGE: &str = "usage: cargo xtask <command>
   tools                downloads the C++ compiler for wasm32
   train                merges the PRs that are ready
       --dry-run        only says what it would do, after running the gates
-      --test <file>    first half: tests a batch and writes the result
-      --land <file>    second half: merges the batch in the file";
+      --pick <bundle>  first job: merges the PRs into one commit
+      --test <bundle>  second job: runs the gates on that commit
+      --land <bundle>  third job: puts that commit on `main`, or refuses a PR";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -39,8 +40,9 @@ fn main() -> ExitCode {
         ["golden"] => hashes::write_golden(),
         ["tools"] => tools::wasi_sdk().map(|path| println!("{}", path.display())),
         ["train", "--dry-run"] => train::dry_run(),
-        ["train", "--test", file] => train::test(file),
-        ["train", "--land", file] => train::land(file),
+        ["train", "--pick", bundle] => train::pick(bundle),
+        ["train", "--test", bundle] => train::test(bundle),
+        ["train", "--land", bundle] => train::land(bundle),
         _ => Err(USAGE.into()),
     });
     match result {
