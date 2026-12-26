@@ -3,7 +3,7 @@
 use std::{
     collections::BTreeMap,
     fs::{self, File, OpenOptions},
-    io::{self, ErrorKind, Write},
+    io::{self, ErrorKind, Read, Write},
     path::PathBuf,
 };
 
@@ -33,8 +33,10 @@ pub trait Disk: Send {
     /// # Errors
     /// If the disk fails. The same holds for the other methods.
     fn entries(&self, folder: &str) -> io::Result<Vec<(String, Kind)>>;
-    /// `None` if there is no such file.
-    fn read(&self, file: &str) -> io::Result<Option<Vec<u8>>>;
+    /// The first `limit` bytes of a file, or all if it has fewer. `None` if there is no such file.
+    ///
+    /// This must not take memory for the rest: anybody can put a very large file into the project.
+    fn read(&self, file: &str, limit: usize) -> io::Result<Option<Vec<u8>>>;
     /// Makes one folder in a folder that is there. Does nothing if it is there already.
     fn make_folder(&mut self, folder: &str) -> io::Result<()>;
     /// Makes the file if there is none.
@@ -143,11 +145,17 @@ impl Disk for Folder {
         Ok(found)
     }
 
-    fn read(&self, file: &str) -> io::Result<Option<Vec<u8>>> {
-        match fs::read(self.root.join(file)) {
-            Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
-            bytes => bytes.map(Some),
-        }
+    fn read(&self, file: &str, limit: usize) -> io::Result<Option<Vec<u8>>> {
+        let open = match File::open(self.root.join(file)) {
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+            open => open?,
+        };
+        let size = usize::try_from(open.metadata()?.len()).unwrap_or(limit);
+        let mut bytes = Vec::new();
+        // The hub keeps the text, so this must not have room to spare.
+        bytes.try_reserve_exact(size.min(limit))?;
+        open.take(limit as u64).read_to_end(&mut bytes)?;
+        Ok(Some(bytes))
     }
 
     fn make_folder(&mut self, folder: &str) -> io::Result<()> {

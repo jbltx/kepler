@@ -247,11 +247,12 @@ impl Disk for Memory {
             .collect())
     }
 
-    fn read(&self, file: &str) -> io::Result<Option<Vec<u8>>> {
+    fn read(&self, file: &str, limit: usize) -> io::Result<Option<Vec<u8>>> {
         self.works()?;
+        assert!(file == LOG || limit <= (4 << 20) + 1, "all of {file}");
         let tree = self.tree();
         Ok(match tree.find(file).map(|at| &tree.0[at]) {
-            Some(Node::File(bytes)) => Some(bytes.now.clone()),
+            Some(Node::File(bytes)) => Some(bytes.now.iter().copied().take(limit).collect()),
             _ => None,
         })
     }

@@ -1043,6 +1043,50 @@ fn tasks_and_decisions_can_change_with_git() {
     }
 }
 
+/// Git or somebody can leave a copy. The hub must not take it for the task or decision itself.
+#[test]
+fn a_copy_of_a_task_or_decision_is_refused() {
+    let project = Project::new(&[]);
+    let hub = &mut project.open();
+    let mut ada = Agent::join(hub, "ada");
+    let decide = Request::Decide {
+        title: text("a"),
+        why: text("b"),
+    };
+    ada.call(hub, add_task()).unwrap();
+    ada.call(hub, decide).unwrap();
+
+    for folder in [".kepler/tasks", ".kepler/decisions"] {
+        let before = ada.brief(hub);
+        let file = project.files(folder).remove(0);
+        let original = project.text(&file).unwrap();
+        let id = file[folder.len() + 1..].strip_suffix(".json").unwrap();
+        let named = |name: &str| original.replace(&format!("\"{id}\""), &format!("\"{name}\""));
+        for (name, text) in [
+            (format!("{id}.json"), original.clone()),
+            (format!("{id}-2"), original.clone()),
+            // Not an id, also if the file says so itself.
+            (format!("{id}.json"), named(&format!("{id}.json"))),
+            (format!("{id} 2"), named(&format!("{id} 2"))),
+            (String::new(), named("")),
+        ] {
+            let copy = format!("{folder}/{name}.json");
+            project.write(&copy, &text);
+            let refusal = ada.call(hub, Request::Brief {}).unwrap_err();
+            assert!(refusal.message.contains(&copy), "{}", refusal.message);
+            // Nothing happened to the first one.
+            std::fs::remove_file(project.root.join(&copy)).unwrap();
+            let brief = ada.brief(hub);
+            assert_eq!(brief.tasks, before.tasks, "{copy}");
+            assert_eq!(brief.decisions, before.decisions, "{copy}");
+        }
+        // Another file with an id of its own is another task or decision.
+        project.write(&format!("{folder}/by-hand.json"), &named("by-hand"));
+    }
+    let after = ada.brief(hub);
+    assert_eq!((after.tasks.len(), after.decisions.len()), (2, 2));
+}
+
 // The brief
 
 #[test]
@@ -1275,40 +1319,49 @@ fn paths_links_and_claims_have_limits() {
     claimed(ada.call(hub, many(200)));
 }
 
-/// Counts how often the hub lists a folder.
-struct Counting(Folder, Arc<AtomicUsize>);
+/// Counts how often the hub lists a folder, and keeps the size of its largest read of a document.
+struct Counting {
+    folder: Folder,
+    lists: Arc<AtomicUsize>,
+    largest: Arc<AtomicUsize>,
+}
 
 impl Disk for Counting {
     fn entries(&self, folder: &str) -> io::Result<Vec<(String, Kind)>> {
-        self.1.fetch_add(1, Relaxed);
-        self.0.entries(folder)
+        self.lists.fetch_add(1, Relaxed);
+        self.folder.entries(folder)
     }
-    fn read(&self, file: &str) -> io::Result<Option<Vec<u8>>> {
-        self.0.read(file)
+    fn read(&self, file: &str, limit: usize) -> io::Result<Option<Vec<u8>>> {
+        let bytes = self.folder.read(file, limit)?;
+        if file != LOG {
+            let size = bytes.as_ref().map_or(0, Vec::len);
+            self.largest.fetch_max(size, Relaxed);
+        }
+        Ok(bytes)
     }
     fn make_folder(&mut self, folder: &str) -> io::Result<()> {
-        self.0.make_folder(folder)
+        self.folder.make_folder(folder)
     }
     fn append(&mut self, file: &str, bytes: &[u8]) -> io::Result<()> {
-        self.0.append(file, bytes)
+        self.folder.append(file, bytes)
     }
     fn cut(&mut self, file: &str, length: u64) -> io::Result<()> {
-        self.0.cut(file, length)
+        self.folder.cut(file, length)
     }
     fn put(&mut self, file: &str, bytes: &[u8]) -> io::Result<()> {
-        self.0.put(file, bytes)
+        self.folder.put(file, bytes)
     }
     fn rename(&mut self, from: &str, to: &str) -> io::Result<()> {
-        self.0.rename(from, to)
+        self.folder.rename(from, to)
     }
     fn remove(&mut self, file: &str) -> io::Result<()> {
-        self.0.remove(file)
+        self.folder.remove(file)
     }
     fn sync_file(&mut self, file: &str) -> io::Result<()> {
-        self.0.sync_file(file)
+        self.folder.sync_file(file)
     }
     fn sync_folder(&mut self, folder: &str) -> io::Result<()> {
-        self.0.sync_folder(folder)
+        self.folder.sync_folder(folder)
     }
 }
 
@@ -1317,7 +1370,11 @@ impl Disk for Counting {
 fn a_brief_lists_each_folder_once() {
     let project = Project::new(&[]);
     let lists = Arc::new(AtomicUsize::new(0));
-    let disk = Counting(project.folder(), lists.clone());
+    let disk = Counting {
+        folder: project.folder(),
+        lists: lists.clone(),
+        largest: Arc::default(),
+    };
     let hub = &mut project.try_open(disk).unwrap();
     let mut ada = Agent::join(hub, "ada");
     let mut count = |hub: &mut _| {
@@ -1333,4 +1390,45 @@ fn a_brief_lists_each_folder_once() {
     }
     let lists = count(hub);
     assert!(lists < 20, "{lists}");
+}
+
+/// Otherwise one very large file takes all the memory.
+#[test]
+fn a_document_is_read_only_up_to_its_limit() {
+    const LIMIT: usize = 4 << 20;
+    let whole = format!("\"{}\"", "x".repeat(LIMIT - 2));
+    let project = Project::new(&[("a.json", &whole)]);
+    let largest = Arc::new(AtomicUsize::new(0));
+    let disk = Counting {
+        folder: project.folder(),
+        lists: Arc::default(),
+        largest: largest.clone(),
+    };
+    let mut hub = project.try_open(disk).unwrap();
+    let mut ada = Agent::join(&mut hub, "ada");
+    let (_, value) = ada.read(&mut hub, "a.json");
+    assert_eq!(value.unwrap().as_str().unwrap().len(), LIMIT - 2);
+
+    // What fits is valid JSON, so only the size can show that there is more.
+    for more in [1, LIMIT] {
+        project.write("a.json", &format!("{whole}{}", " ".repeat(more)));
+        let request = Request::Read {
+            paths: vec![path("a.json")].try_into().unwrap(),
+            workspace: None,
+        };
+        let refusal = ada.call(&mut hub, request).unwrap_err();
+        assert_eq!(refusal.code, Code::BadRequest);
+        assert!(refusal.message.contains("too large"), "{}", refusal.message);
+    }
+    assert_eq!(largest.load(Relaxed), LIMIT + 1);
+
+    // The log has the document in it, so it is larger, and the next hub still reads all of it.
+    drop(hub);
+    let log = project.text(LOG).unwrap();
+    assert!(log.len() > LIMIT);
+    project.write("a.json", &whole);
+    let hub = &mut project.open();
+    assert!(project.text(LOG).unwrap().starts_with(&log));
+    let value = Agent::join(hub, "ada").read(hub, "a.json").1;
+    assert_eq!(value.unwrap().as_str().unwrap().len(), LIMIT - 2);
 }

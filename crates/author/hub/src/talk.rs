@@ -187,18 +187,18 @@ impl Hub {
         check_text(title)?;
         check_text(why)?;
         let decision = Decision {
+            id: self.new_id()?,
             time: self.host.now(),
             by: by.clone(),
             title: untrusted(title),
             why: untrusted(why),
         };
-        let file = self.new_id()?;
         let decided = Event::Decided {
             title: decision.title.clone(),
             why: decision.why.clone(),
         };
         self.commit(New {
-            files: note(DECISIONS, &file, &decision)?,
+            files: note(DECISIONS, &decision.id, &decision)?,
             time: Some(decision.time),
             ..New::by(id, by, decided)
         })?;

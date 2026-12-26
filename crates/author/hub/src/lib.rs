@@ -154,6 +154,14 @@ fn is_name(agent: &AgentId) -> bool {
     (1..=64).contains(&agent.0.len()) && agent.0.bytes().all(allowed)
 }
 
+/// Whether this can be the id of a task or a decision, and so the name of its file.
+fn is_id(id: &str) -> bool {
+    let allowed = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-';
+    (1..=64).contains(&id.len())
+        && id.bytes().all(allowed)
+        && Path::parse(&format!("{DECISIONS}/{id}.json")).is_ok()
+}
+
 impl Hub {
     /// Opens a project and finishes what an earlier hub couldn't.
     ///
@@ -414,10 +422,7 @@ impl Hub {
 
     fn new_id(&mut self) -> Result<String, Refusal> {
         let id = self.host.id();
-        let allowed = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-';
-        // It becomes the name of a file.
-        let file = Path::parse(&format!("{DECISIONS}/{id}.json"));
-        if (1..=64).contains(&id.len()) && id.bytes().all(allowed) && file.is_ok() {
+        if is_id(&id) {
             return Ok(id);
         }
         refuse(Code::Internal, "the hub's source of ids is broken")

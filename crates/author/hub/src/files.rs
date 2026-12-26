@@ -9,11 +9,13 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use crate::{
     DECISIONS, Hub, LOG, TASKS, data,
     disk::{Blocked, LOCAL, Listed, locate, locate_folder, make_folders, sync_names},
-    is_name, refuse,
+    is_id, is_name, refuse,
     state::{FileVersion, Pending, Record, outside},
 };
 
 const HEADER: &[u8] = b"{\"keplerLog\":1}\n";
+/// How much of a document the hub reads. One byte more than allowed shows that it is too large.
+const READ: usize = data::MAX_BYTES + 1;
 
 /// Something to put into the log.
 #[derive(Default)]
@@ -40,6 +42,8 @@ impl New {
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Decision {
+    /// The name of its file, so that a copy isn't a second decision.
+    pub id: String,
     pub time: u64,
     pub by: Author,
     pub title: Untrusted,
@@ -69,7 +73,8 @@ impl Hub {
                 let message = format!("{name} must be named {LOG}. Rename it by hand");
                 return refuse(Code::Internal, message);
             }
-            Ok((name, true)) => disk(self.disk.read(&name))?.unwrap_or_default(),
+            // The log has no limit: it grows with the project.
+            Ok((name, true)) => disk(self.disk.read(&name, usize::MAX))?.unwrap_or_default(),
             Err(Blocked::Disk(e)) => return disk(Err(e)),
             Err(Blocked::File(why)) => return refuse(Code::Internal, format!("{LOG}: {why}")),
         };
@@ -183,7 +188,7 @@ impl Hub {
                 Err(Blocked::File(_)) => {}
                 Ok((name, exists)) => {
                     let now = if exists {
-                        disk(self.disk.read(&name))?
+                        disk(self.disk.read(&name, READ))?
                     } else {
                         None
                     };
@@ -234,7 +239,7 @@ impl Hub {
             Err(Blocked::File(why)) => return refuse(Code::BadRequest, format!("{doc}: {why}")),
         };
         let bytes = if exists {
-            disk(self.disk.read(&name))?
+            disk(self.disk.read(&name, READ))?
         } else {
             None
         };
@@ -331,12 +336,13 @@ impl Hub {
                 if self.state.latest(&doc) == Some(&text) {
                     continue;
                 }
-                let id = doc[prefix.len()..].trim_end_matches(".json");
+                let id = &doc[prefix.len()..doc.len() - ".json".len()];
                 let mut new = match &text {
                     None if folder == TASKS => self.lost_task(id),
                     None => New::default(),
+                    Some(_) if !is_id(id) => return broken_note(&doc),
                     Some(text) if folder == TASKS => self.found_task(id, read_note(&doc, text)?)?,
-                    Some(text) => found_decision(&doc, read_note(&doc, text)?)?,
+                    Some(text) => found_decision(&doc, id, read_note(&doc, text)?)?,
                 };
                 new.files = vec![FileVersion {
                     doc,
@@ -400,11 +406,12 @@ fn read_note<T: DeserializeOwned>(doc: &str, text: &str) -> Result<T, Refusal> {
     serde_json::from_str(text).or_else(|_| broken_note(doc))
 }
 
-fn found_decision(doc: &str, decision: Decision) -> Result<New, Refusal> {
-    if !is_name(&decision.by.agent) {
+fn found_decision(doc: &str, id: &str, decision: Decision) -> Result<New, Refusal> {
+    if decision.id != id || !is_name(&decision.by.agent) {
         return broken_note(doc);
     }
     let Decision {
+        id: _,
         time,
         by,
         title,
