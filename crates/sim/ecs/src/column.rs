@@ -2,6 +2,7 @@ use crate::Entity;
 use crate::codec::{CodecError, Reader, Writer};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use std::cell::Cell;
 
 const EMPTY: u32 = u32::MAX;
 
@@ -12,7 +13,9 @@ pub struct Column<T> {
     values: Vec<T>,
     /// Entity index to row. Derived from `entities`.
     rows: Vec<u32>,
-    pub(crate) touched: bool,
+    /// Whether a value was handed out since the last check for NaN. Reading counts: a `Cell` or a
+    /// `Mutex` in a component can be written through `&T`.
+    pub(crate) touched: Cell<bool>,
 }
 
 impl<T> Default for Column<T> {
@@ -21,7 +24,7 @@ impl<T> Default for Column<T> {
             entities: vec![],
             values: vec![],
             rows: vec![],
-            touched: false,
+            touched: Cell::new(false),
         }
     }
 }
@@ -49,27 +52,29 @@ impl<T> Column<T> {
 
     #[must_use]
     pub fn get(&self, entity: Entity) -> Option<&T> {
+        self.touched.set(true);
         self.row(entity).map(|row| &self.values[row])
     }
 
     pub fn get_mut(&mut self, entity: Entity) -> Option<&mut T> {
-        self.touched = true;
+        self.touched.set(true);
         self.row(entity).map(|row| &mut self.values[row])
     }
 
     /// In row order.
     pub fn iter(&self) -> impl ExactSizeIterator<Item = (Entity, &T)> {
+        self.touched.set(true);
         self.entities.iter().copied().zip(&self.values)
     }
 
     /// In row order.
     pub fn iter_mut(&mut self) -> impl ExactSizeIterator<Item = (Entity, &mut T)> {
-        self.touched = true;
+        self.touched.set(true);
         self.entities.iter().copied().zip(&mut self.values)
     }
 
     pub(crate) fn insert(&mut self, entity: Entity, value: T) -> Option<T> {
-        self.touched = true;
+        self.touched.set(true);
         if let Some(row) = self.row(entity) {
             return Some(std::mem::replace(&mut self.values[row], value));
         }
@@ -85,7 +90,7 @@ impl<T> Column<T> {
 
     pub(crate) fn remove(&mut self, entity: Entity) -> Option<T> {
         let row = self.row(entity)?;
-        self.touched = true;
+        self.touched.set(true);
         self.rows[entity.index as usize] = EMPTY;
         self.entities.swap_remove(row);
         let value = self.values.swap_remove(row);
@@ -115,7 +120,7 @@ impl<T: Serialize + DeserializeOwned> Column<T> {
                 ));
             }
         }
-        column.touched = false;
+        column.touched.set(false);
         Ok(column)
     }
 

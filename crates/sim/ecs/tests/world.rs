@@ -1,7 +1,10 @@
 use kepler_ecs::codec::{CodecError, Reader, Writer};
-use kepler_ecs::{Component, Entity, Error, Part, Resource, Schedule, World};
+use kepler_ecs::{Component, Entity, Error, Part, Resource, Schedule, System, World};
 use kepler_math::{Pcg32, Vec3};
 use serde::{Deserialize, Serialize};
+use std::cell::Cell;
+use std::collections::BTreeMap;
+use std::sync::Mutex;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct Position(Vec3);
@@ -215,6 +218,79 @@ fn a_nan_names_the_system_that_wrote_it() {
     assert!(world.save().is_err() && world.hash().is_err());
 }
 
+/// State that can be written through a shared reference.
+#[derive(Serialize, Deserialize)]
+struct Inner {
+    cell: Cell<f32>,
+    mutex: Mutex<f32>,
+}
+impl Component for Inner {
+    const NAME: &str = "test.inner";
+}
+#[derive(Serialize, Deserialize)]
+struct InnerResource(Inner);
+impl Resource for InnerResource {
+    const NAME: &str = "test.inner_resource";
+}
+
+#[test]
+fn a_nan_written_through_a_read_names_the_system_too() {
+    let inner = || Inner {
+        cell: Cell::new(0.0),
+        mutex: Mutex::new(0.0),
+    };
+    let poisons: [(System, &str); 4] = [
+        (
+            |w| {
+                w.read::<Inner>()
+                    .iter()
+                    .for_each(|(_, i)| i.cell.set(f32::NAN))
+            },
+            Inner::NAME,
+        ),
+        (
+            |w| {
+                let first = Entity::from_bits(1 << 32);
+                let column = w.read::<Inner>();
+                column.get(first).unwrap().cell.set(f32::NAN);
+            },
+            Inner::NAME,
+        ),
+        (
+            |w| {
+                let column = w.write::<Inner>();
+                column
+                    .iter()
+                    .for_each(|(_, i)| *i.mutex.lock().unwrap() = f32::NAN);
+            },
+            Inner::NAME,
+        ),
+        (
+            |w| w.resource::<InnerResource>().0.cell.set(f32::NAN),
+            InnerResource::NAME,
+        ),
+    ];
+    for (poison, part) in poisons {
+        let mut world = World::new();
+        world.register::<Inner>();
+        world.set_resource(InnerResource(inner()));
+        let e = world.spawn();
+        world.insert(e, inner());
+        let mut schedule = Schedule::new();
+        schedule
+            .add("before", |_| {})
+            .add("poison", poison)
+            .add("after", |_| {});
+        assert_eq!(
+            schedule.tick(&mut world),
+            Err(Error::NonFinite {
+                system: "poison".into(),
+                part: part.into()
+            })
+        );
+    }
+}
+
 #[test]
 fn a_bad_snapshot_changes_nothing() {
     let (schedule, mut world) = game();
@@ -350,4 +426,52 @@ fn a_crafted_random_stream_is_refused() {
     stream.value(&(0u64, 0u64, 0u64)).unwrap();
     let bytes = craft(0, &[], &[], &[("test.random", stream.as_bytes())]);
     assert!(matches!(w.load(&bytes), Err(Error::Codec { .. })));
+}
+
+#[test]
+fn repeated_or_unordered_parts_are_refused() {
+    let mut w = World::new();
+    w.add_part("test.a", Opaque::default());
+    w.add_part("test.b", Opaque::default());
+    let (one, two) = ([1, 0, 0, 0, 1, 0, 0, 0], [1, 0, 0, 0, 2, 0, 0, 0]);
+    let good = craft(0, &[], &[], &[("test.a", &one), ("test.b", &two)]);
+    w.load(&good).unwrap();
+    for parts in [
+        &[("test.a", &two[..]), ("test.a", &one), ("test.b", &two)][..],
+        &[("test.a", &one), ("test.b", &one), ("test.b", &two)],
+        &[("test.b", &two), ("test.a", &one)],
+    ] {
+        assert_eq!(w.load(&craft(0, &[], &[], parts)), Err(Error::NotASnapshot));
+        assert_eq!(w.save().unwrap(), good);
+    }
+}
+
+#[derive(Default, Serialize, Deserialize)]
+struct Scores(BTreeMap<u8, u8>);
+impl Resource for Scores {
+    const NAME: &str = "test.scores";
+}
+
+/// The map decodes, but a save would write other bytes.
+#[test]
+fn bytes_no_save_writes_are_refused() {
+    let mut w = World::new();
+    w.set_resource(Scores::default());
+    let snapshot = |map: &[u8]| craft(0, &[], &[], &[("test.scores", map)]);
+    let good = snapshot(&[2, 0, 0, 0, 1, 7, 2, 8]);
+    w.load(&good).unwrap();
+    assert_eq!(w.save().unwrap(), good);
+    for (map, why) in [
+        (&[2, 0, 0, 0, 1, 7, 1, 8][..], "not the bytes a save writes"),
+        (&[2, 0, 0, 0, 2, 8, 1, 7], "not the bytes a save writes"),
+        (&[1, 0, 0, 0, 1, 7, 0], "bytes left over"),
+    ] {
+        assert_eq!(
+            w.load(&snapshot(map)),
+            Err(Error::Codec {
+                part: "test.scores".into(),
+                error: CodecError::Invalid(why.into()),
+            })
+        );
+    }
 }
