@@ -612,3 +612,50 @@ fn bytes_no_save_writes_are_refused() {
         );
     }
 }
+
+/// A component without data. Its rows cost the bytes of their entities, so it needs no limit.
+#[derive(Serialize, Deserialize)]
+struct Tag;
+impl Component for Tag {
+    const NAME: &str = "test.tag";
+}
+
+#[test]
+fn a_component_without_data_is_saved() {
+    let mut w = World::new();
+    w.register::<Tag>();
+    let e = w.spawn();
+    w.insert(e, Tag);
+    let good = w.save().unwrap();
+    w.remove::<Tag>(e);
+    w.load(&good).unwrap();
+    assert!(w.read::<Tag>().contains(e));
+    assert_eq!(w.save().unwrap(), good);
+}
+
+/// The lengths a snapshot announces are checked before anything is counted or allocated.
+#[test]
+fn crafted_lengths_are_refused() {
+    let long = u32::MAX.to_le_bytes();
+    let mut w = World::new();
+    w.register::<Tag>();
+    let column = craft(0, &[1], &[], &[(Tag::NAME, &long)]);
+    let short = |part: &str| {
+        Err(Error::Codec {
+            part: part.into(),
+            error: CodecError::Short,
+        })
+    };
+    assert_eq!(w.load(&column), short(Tag::NAME));
+
+    // The entity table, then the free list.
+    for head in [
+        [&[0; 8][..], &long].concat(),
+        [&[0; 12][..], &long].concat(),
+    ] {
+        let mut bytes = b"KPLR\x01\0\0\0".to_vec();
+        bytes.extend(xxhash_rust::xxh3::xxh3_64(&head).to_le_bytes());
+        bytes.extend(head);
+        assert_eq!(w.load(&bytes), short("world"));
+    }
+}
