@@ -40,7 +40,7 @@ struct Pr {
     number: u64,
     title: String,
     head: String,
-    /// Open PRs that must merge first: `Depends on #12` in the description.
+    /// PRs that must merge first: `Depends on #12` in the description.
     needs: Vec<u64>,
 }
 
@@ -59,10 +59,11 @@ struct Facts {
     fork: bool,
     /// The conclusion of the check `gate` on the last commit, if it finished.
     gate: Option<String>,
-    gate_started: String,
     reviewed: bool,
-    /// When the owner last added the label, if the PR has it.
+    /// When the owner added the label, if the PR has it.
     label_added: Option<String>,
+    /// When the last commit was pushed to the branch, if the PR has the label.
+    pushed: Option<String>,
     files: Vec<String>,
 }
 
@@ -77,8 +78,12 @@ fn judge(facts: &Facts) -> Verdict {
         let Some(added) = &facts.label_added else {
             return Verdict::Refuse(format!("{file} needs the owner's label `{LABEL}`"));
         };
-        // Times from GitHub are ISO 8601 in UTC, so text order is time order.
-        if !facts.gate_started.is_empty() && *added < facts.gate_started {
+        let Some(pushed) = &facts.pushed else {
+            return Verdict::Wait("GitHub doesn't say when its last commit was pushed".into());
+        };
+        // Times from GitHub are ISO 8601 in UTC, so text order is time order. In the same second
+        // we can't tell what came first.
+        if added <= pushed {
             return Verdict::Refuse(format!(
                 "new commits after the label `{LABEL}`: add it again"
             ));
@@ -120,19 +125,45 @@ fn needs(body: &str) -> Vec<u64> {
     found
 }
 
-/// Orders PRs so that each comes after what it needs, else by number. Returns those that need an
-/// open PR which isn't in the list as well.
-fn order(mut waiting: Vec<Pr>, open: &[u64]) -> (Vec<Pr>, Vec<Pr>) {
+/// Whether each PR that `pr` needs is on `main` or in `before`. `missing` are those not on `main`.
+fn can_follow(pr: &Pr, before: &[Pr], missing: &[u64]) -> bool {
+    pr.needs
+        .iter()
+        .all(|n| !missing.contains(n) || before.iter().any(|b| b.number == *n))
+}
+
+/// Orders PRs so that each comes after what it needs, else by number. Returns those that need a
+/// missing PR which isn't in the list as well.
+fn order(mut waiting: Vec<Pr>, missing: &[u64]) -> (Vec<Pr>, Vec<Pr>) {
     waiting.sort_by_key(|pr| pr.number);
     let mut ordered: Vec<Pr> = vec![];
-    while let Some(next) = waiting.iter().position(|pr| {
-        pr.needs
-            .iter()
-            .all(|n| !open.contains(n) || ordered.iter().any(|o| o.number == *n))
-    }) {
+    while let Some(next) = waiting
+        .iter()
+        .position(|pr| can_follow(pr, &ordered, missing))
+    {
         ordered.push(waiting.remove(next));
     }
     (ordered, waiting)
+}
+
+/// Merges PRs in this order. Returns those that merged and those that conflict. What needs a PR
+/// that didn't merge waits, and so does what needs that one.
+fn merge_all(
+    prs: Vec<Pr>,
+    missing: &[u64],
+    mut merge: impl FnMut(&Pr) -> Result<bool>,
+) -> Result<(Vec<Pr>, Vec<Pr>)> {
+    let (mut merged, mut conflicting) = (vec![], vec![]);
+    for pr in prs {
+        if !can_follow(&pr, &merged, missing) {
+            println!("#{}: waits, it needs a PR that didn't merge", pr.number);
+        } else if merge(&pr)? {
+            merged.push(pr);
+        } else {
+            conflicting.push(pr);
+        }
+    }
+    Ok((merged, conflicting))
 }
 
 /// Finds the largest batch that passes. `passes` tells whether `main` plus these PRs is green.
@@ -187,6 +218,38 @@ fn list(value: &Value) -> &[Value] {
     value.as_array().map_or(&[], Vec::as_slice)
 }
 
+/// The conclusion of the newest check. Opening a PR again starts a second one for the same commit.
+fn conclusion(checks: &Value) -> Option<String> {
+    let newest = list(&checks["check_runs"])
+        .iter()
+        .max_by_key(|check| check["id"].as_u64())?;
+    newest["conclusion"].as_str().map(str::to_owned)
+}
+
+/// The status that counts for a context. GitHub gives the newest first, and `commits/<sha>/status`
+/// gives only the newest.
+fn latest_status<'a>(answer: &'a Value, context: &str) -> Option<&'a Value> {
+    list(&answer["statuses"])
+        .iter()
+        .find(|status| status["context"] == context)
+}
+
+/// When the owner added the label that the PR has now. Agents that use the owner's account look
+/// the same.
+fn label_added(events: &[&Value], owner: &str) -> Option<String> {
+    let newest = events
+        .iter()
+        .filter(|e| e["event"] == "labeled" && e["label"]["name"] == LABEL)
+        .max_by_key(|e| e["id"].as_u64())?;
+    (newest["actor"]["login"] == owner).then(|| text(&newest["created_at"]))
+}
+
+/// When the branch got the commit that it points at. A commit's own date can be anything.
+fn pushed(activity: &Value, head: &str) -> Option<String> {
+    let newest = list(activity).first()?;
+    (newest["after"] == head).then(|| text(&newest["timestamp"]))
+}
+
 struct Repo {
     name: String,
     owner: String,
@@ -231,50 +294,89 @@ impl Repo {
 
     fn facts(&self, pr: &Pr, value: &Value) -> Result<Facts> {
         let checks = self.api(&format!(
-            "commits/{}/check-runs?check_name=gate&app_id={ACTIONS}&filter=latest",
+            "commits/{}/check-runs?check_name=gate&app_id={ACTIONS}&per_page=100",
             pr.head
         ))?;
-        let check = &checks["check_runs"][0];
-        let statuses = self.api(&format!("commits/{}/status", pr.head))?;
-        let reviewed = list(&statuses["statuses"])
-            .iter()
-            .any(|s| s["context"] == "review" && s["state"] == "success");
+        let statuses = self.statuses(&pr.head)?;
+        let review = latest_status(&statuses, "review");
         let labelled = list(&value["labels"]).iter().any(|l| l["name"] == LABEL);
+        let (label_added, pushed) = if labelled {
+            let branch = text(&value["headRefName"]);
+            (
+                self.label_added(pr.number)?,
+                pushed(&self.activity(&branch)?, &pr.head),
+            )
+        } else {
+            (None, None)
+        };
         Ok(Facts {
             draft: value["isDraft"] == true,
             fork: value["isCrossRepository"] == true,
-            gate: check["conclusion"].as_str().map(str::to_owned),
-            gate_started: text(&check["started_at"]),
-            reviewed,
-            label_added: if labelled {
-                self.label_added(pr.number)?
-            } else {
-                None
-            },
+            gate: conclusion(&checks),
+            reviewed: review.is_some_and(|s| s["state"] == "success"),
+            label_added,
+            pushed,
             files: changed_files(pr)?,
         })
     }
 
-    /// When the owner last added the label. Agents that use the owner's account look the same.
+    fn statuses(&self, head: &str) -> Result<Value> {
+        self.api(&format!("commits/{head}/status?per_page=100"))
+    }
+
     fn label_added(&self, number: u64) -> Result<Option<String>> {
         let path = format!("repos/{}/issues/{number}/events", self.name);
         // `--slurp` gives one array per page.
         let pages = gh(&["api", "--paginate", "--slurp", &path])?;
-        let events = list(&pages).iter().flat_map(list);
-        Ok(events
-            .filter(|e| e["event"] == "labeled" && e["label"]["name"] == LABEL)
-            .filter(|e| e["actor"]["login"] == self.owner.as_str())
-            .map(|e| text(&e["created_at"]))
-            .max())
+        let events: Vec<&Value> = list(&pages).iter().flat_map(list).collect();
+        Ok(label_added(&events, &self.owner))
+    }
+
+    /// The last change of a branch.
+    fn activity(&self, branch: &str) -> Result<Value> {
+        let path = format!("repos/{}/activity", self.name);
+        let branch = format!("ref=refs/heads/{branch}");
+        gh(&[
+            "api",
+            "--method",
+            "GET",
+            &path,
+            "-f",
+            &branch,
+            "-f",
+            "per_page=1",
+        ])
+    }
+
+    /// Which of the PRs that these need aren't on `main`: open, closed, or merged into another
+    /// branch.
+    fn missing(&self, prs: &[Pr]) -> Vec<u64> {
+        let mut needs: Vec<u64> = prs.iter().flat_map(|pr| pr.needs.clone()).collect();
+        needs.sort_unstable();
+        needs.dedup();
+        needs.retain(|n| !self.is_on_main(*n));
+        needs
+    }
+
+    fn is_on_main(&self, number: u64) -> bool {
+        // An issue or a wrong number isn't on `main` either. Whoever wrote it can correct it.
+        let Ok(pr) = self.api(&format!("pulls/{number}")) else {
+            return false;
+        };
+        let is_ancestor = |commit: &Value| {
+            let commit = text(commit);
+            let args = ["merge-base", "--is-ancestor", &commit, "origin/main"];
+            output("git", &args).is_ok()
+        };
+        // A squash leaves the head out of `main`.
+        pr["merged"] == true
+            && (is_ancestor(&pr["head"]["sha"]) || is_ancestor(&pr["merge_commit_sha"]))
     }
 
     fn set_status(&self, head: &str, context: &str, state: &str, why: &str) -> Result {
         let short: String = why.chars().take(140).collect();
-        let now = self.api(&format!("commits/{head}/status"))?;
-        let same = |s: &Value| {
-            s["context"] == context && s["state"] == state && s["description"] == short.as_str()
-        };
-        if list(&now["statuses"]).iter().any(same) {
+        let same = |s: &Value| s["state"] == state && s["description"] == short.as_str();
+        if latest_status(&self.statuses(head)?, context).is_some_and(same) {
             return Ok(());
         }
         let path = format!("repos/{}/statuses/{head}", self.name);
@@ -432,9 +534,8 @@ struct Batch {
 
 fn assemble(repo: &Repo) -> Result<Batch> {
     let base = fetch_main()?;
-    let (mut ready, mut refused, mut open) = (vec![], vec![], vec![]);
+    let (mut ready, mut refused) = (vec![], vec![]);
     for (pr, facts) in repo.open_prs()? {
-        open.push(pr.number);
         match judge(&facts) {
             Verdict::Ready => {
                 println!("#{}: ready", pr.number);
@@ -447,7 +548,8 @@ fn assemble(repo: &Repo) -> Result<Batch> {
             }
         }
     }
-    let (ready, blocked) = order(ready, &open);
+    let missing = repo.missing(&ready);
+    let (ready, blocked) = order(ready, &missing);
     for pr in blocked {
         println!("#{}: waits, it needs another PR first", pr.number);
     }
@@ -463,22 +565,12 @@ fn assemble(repo: &Repo) -> Result<Batch> {
 
     let shop = Workshop::new(&batch.base)?;
     // First drop what conflicts, so that the gates run on a batch that exists.
-    let mut merged: Vec<Pr> = vec![];
-    for pr in ready {
-        let blocked = pr
-            .needs
-            .iter()
-            .any(|n| batch.refused.iter().any(|(r, _)| r.number == *n));
-        if blocked {
-            println!("#{}: waits, it needs a refused PR", pr.number);
-        } else if shop.merge(&pr)? {
-            merged.push(pr);
-        } else {
-            println!("#{}: refused, it conflicts", pr.number);
-            batch
-                .refused
-                .push((pr, "it conflicts with `main` or the batch".into()));
-        }
+    let (merged, conflicting) = merge_all(ready, &missing, |pr| shop.merge(pr))?;
+    for pr in conflicting {
+        println!("#{}: refused, it conflicts", pr.number);
+        batch
+            .refused
+            .push((pr, "it conflicts with `main` or the batch".into()));
     }
     let (prs, bad) = settle(merged, |prs| {
         shop.reset()?;
@@ -588,6 +680,11 @@ pub fn land(file: &str) -> Result {
                 return Ok(());
             }
         }
+    }
+    let missing = repo.missing(&prs);
+    if let Some(at) = (0..prs.len()).find(|&at| !can_follow(&prs[at], &prs[..at], &missing)) {
+        println!("#{} needs a PR that isn't before it", prs[at].number);
+        return Ok(());
     }
     let spec = format!("+{REF}:{REF}");
     let file = Path::new(file).display().to_string();
@@ -705,7 +802,7 @@ mod tests {
     fn green(files: &[&str]) -> Facts {
         Facts {
             gate: Some("success".into()),
-            gate_started: "2026-01-02T00:00:00Z".into(),
+            pushed: Some("2026-01-02T00:00:00Z".into()),
             reviewed: true,
             files: files.iter().map(|&f| f.into()).collect(),
             ..Facts::default()
@@ -763,13 +860,81 @@ mod tests {
                 ..facts.clone()
             };
             assert_eq!(judge(&label("2026-01-02T00:00:01Z")), Verdict::Ready);
-            assert!(matches!(
-                judge(&label("2026-01-01T23:59:59Z")),
-                Verdict::Refuse(_)
-            ));
+            for early in ["2026-01-01T23:59:59Z", "2026-01-02T00:00:00Z"] {
+                assert!(matches!(judge(&label(early)), Verdict::Refuse(_)));
+            }
+            let unknown = Facts {
+                pushed: None,
+                ..label("2026-01-02T00:00:01Z")
+            };
+            assert!(matches!(judge(&unknown), Verdict::Wait(_)));
         }
         assert!(!is_protected("docs/gates/a.md"));
         assert!(!is_protected("crates/sim/ecs/src/golden.rs"));
+    }
+
+    #[test]
+    fn the_push_is_the_last_change_of_the_branch() {
+        let change = |after: &str, at: &str| json!({ "after": after, "timestamp": at });
+        let changes = json!([change("b", "2"), change("a", "1")]);
+        assert_eq!(pushed(&changes, "b"), Some("2".into()));
+        // The branch moved on since we listed the PR.
+        assert_eq!(pushed(&changes, "a"), None);
+        assert_eq!(pushed(&json!([]), "a"), None);
+    }
+
+    #[test]
+    fn only_the_owners_label_counts() {
+        let event = |id: u64, event: &str, who: &str, label: &str| {
+            json!({ "id": id, "event": event, "actor": { "login": who },
+                "label": { "name": label }, "created_at": id.to_string() })
+        };
+        let added = |events: &[Value]| label_added(&events.iter().collect::<Vec<_>>(), "owner");
+        let mut events = vec![
+            event(1, "labeled", "owner", LABEL),
+            event(2, "unlabeled", "owner", LABEL),
+            event(3, "labeled", "owner", LABEL),
+            event(4, "labeled", "agent", "bug"),
+        ];
+        assert_eq!(added(&events), Some("3".into()));
+        // The owner took it away and somebody else put it back.
+        events.push(event(5, "unlabeled", "owner", LABEL));
+        events.push(event(6, "labeled", "agent", LABEL));
+        assert_eq!(added(&events), None);
+    }
+
+    #[test]
+    fn the_newest_check_and_status_count() {
+        let check = |id: u64, conclusion: Value| json!({ "id": id, "conclusion": conclusion });
+        let newest = |checks: Value| conclusion(&json!({ "check_runs": checks }));
+        let (old, new) = (check(1, json!("success")), check(2, json!("failure")));
+        assert_eq!(newest(json!([old, new])), Some("failure".into()));
+        assert_eq!(newest(json!([new, old])), Some("failure".into()));
+        assert_eq!(newest(json!([old, check(2, Value::Null)])), None);
+        assert_eq!(newest(json!([])), None);
+
+        let status = |context: &str, state: &str| json!({ "context": context, "state": state });
+        let answer = json!({ "statuses": [
+            status("train", "success"), status("review", "failure"), status("review", "success"),
+        ] });
+        let review = latest_status(&answer, "review").unwrap();
+        assert_eq!(review["state"], "failure");
+        assert!(latest_status(&answer, "gate").is_none());
+    }
+
+    #[test]
+    fn what_needs_a_skipped_pr_waits_too() {
+        let chain = vec![
+            pr(1, &[]),
+            pr(2, &[1]),
+            pr(3, &[2]),
+            pr(4, &[]),
+            pr(5, &[9]),
+        ];
+        // 9 is on `main`.
+        let (merged, conflicting) = merge_all(chain, &[1, 2], |pr| Ok(pr.number != 1)).unwrap();
+        assert_eq!(numbers(&merged), [4, 5]);
+        assert_eq!(numbers(&conflicting), [1]);
     }
 
     #[test]

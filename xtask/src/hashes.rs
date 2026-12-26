@@ -156,16 +156,30 @@ pub fn compare(options: Options) -> Result {
         .join("wasm32-unknown-unknown")
         .join(profile)
         .join("kepler_scenes.wasm");
+    let runner = "gates/scenes/wasm.mjs";
+    let math = output("node", &[runner, &module.display().to_string(), "math"])?;
+    same_math(&got["math"], &math)?;
     each_scene("node", |scene| {
         vec![
-            "gates/scenes/wasm.mjs".into(),
+            runner.into(),
             module.display().to_string(),
-            folder.display().to_string(),
             scene.into(),
+            folder.display().to_string(),
         ]
     })?;
     println!("wasm32: equal to native");
     Ok(())
+}
+
+/// Covers functions that no scene calls.
+fn same_math(native: &Value, wasm: &str) -> Result {
+    if native == wasm {
+        Ok(())
+    } else {
+        Err(format!(
+            "kepler-math as wasm: digest {wasm}, but {native} natively"
+        ))
+    }
 }
 
 /// Says for each scene between which ticks the first difference is.
@@ -213,6 +227,14 @@ pub fn write_golden() -> Result {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn math_must_match_in_wasm() {
+        let native = json!("00ff");
+        assert!(same_math(&native, "00ff").is_ok());
+        assert!(same_math(&native, "00fe").is_err());
+        assert!(same_math(&native, "").is_err());
+    }
 
     #[test]
     fn says_where_a_difference_starts() {

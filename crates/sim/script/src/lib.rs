@@ -7,6 +7,8 @@
 //! one comes with the script SDK.
 
 #[cfg(feature = "wasm")]
+mod state;
+#[cfg(feature = "wasm")]
 mod wasm;
 #[cfg(feature = "wasm")]
 pub use wasm::{Engine, Error, Instance, Module, Saved, Value};
