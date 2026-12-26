@@ -4,12 +4,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use kepler_protocol::{
-    AgentId, Path, Revision, Sequence, SessionId, Text, ThreadId,
+    AgentId, ClaimId, Path, Pattern, Revision, Sequence, SessionId, Text, ThreadId,
     hub::{Author, Claim, Entry, Event, Recipient, Role, Task, Untrusted},
 };
 use serde::{Deserialize, Serialize};
 
-use crate::disk::PRIVATE;
+use crate::{disk::PRIVATE, paths::Paths};
 
 /// One line of the log file. It is there completely or not at all, and so is all that it says.
 #[derive(Default, Serialize, Deserialize)]
@@ -60,6 +60,13 @@ pub(crate) struct Held {
     pub from: Option<SessionId>,
 }
 
+/// Who last changed something, and why.
+pub(crate) struct Changed<'a> {
+    pub revision: Revision,
+    pub by: &'a Author,
+    pub why: &'a Untrusted,
+}
+
 #[derive(Default)]
 pub(crate) struct Thread {
     pub agents: BTreeSet<AgentId>,
@@ -78,6 +85,8 @@ pub(crate) struct State {
     pub decisions: BTreeMap<String, Sequence>,
     pub threads: BTreeMap<ThreadId, Thread>,
     pub claims: Vec<Held>,
+    /// Where each claim is in the log, also after its release.
+    claimed: BTreeMap<ClaimId, Sequence>,
     /// Sessions that opened and didn't close.
     pub open: Vec<Author>,
     pub told: BTreeMap<AgentId, Sequence>,
@@ -96,6 +105,15 @@ impl State {
             .log
             .partition_point(|line| line.entry.sequence <= sequence);
         &self.log[start..]
+    }
+
+    /// What a claim is or was about.
+    pub fn claimed(&self, claim: &ClaimId) -> Option<&[Pattern]> {
+        let at = self.claimed.get(claim)?;
+        match &self.after(Sequence(at.0 - 1)).first()?.entry.event {
+            Event::Claimed { claim } => Some(&claim.what),
+            _ => None,
+        }
     }
 
     /// The place in the log before the first message to an agent by its name.
@@ -125,28 +143,47 @@ impl State {
         self.docs.keys()
     }
 
-    /// The newest edit after `base` that touched `path`.
+    /// The newest edit after `base` of each path that one touched.
     pub fn changed_since(
         &self,
         base: Revision,
-        path: &Path,
-    ) -> Option<(Revision, &Author, &Untrusted)> {
+        touched: BTreeSet<Path>,
+    ) -> BTreeMap<Path, Changed<'_>> {
+        let index = |paths: &BTreeSet<Path>| {
+            let mut index = Paths::default();
+            index.extend(paths.iter().cloned());
+            index
+        };
+        let (mut left, mut found) = (touched, BTreeMap::new());
+        let mut quick = index(&left);
         for line in self.log.iter().rev() {
-            if let Event::Merged {
-                revision,
-                paths,
-                why,
-            } = &line.entry.event
-            {
-                if *revision <= base {
-                    return None;
-                }
-                if paths.iter().any(|p| p.overlaps(path)) {
-                    return Some((*revision, line.entry.by.as_ref()?, why));
+            let (
+                Event::Merged {
+                    revision,
+                    paths,
+                    why,
+                },
+                Some(by),
+            ) = (&line.entry.event, &line.entry.by)
+            else {
+                continue;
+            };
+            if *revision <= base || left.is_empty() {
+                break;
+            }
+            for path in paths {
+                // Rarely true, and each time there are fewer left.
+                if quick.overlaps(path) {
+                    let changed = left.extract_if(.., |touched| touched.overlaps(path));
+                    found.extend(changed.map(|touched| {
+                        let revision = *revision;
+                        (touched, Changed { revision, by, why })
+                    }));
+                    quick = index(&left);
                 }
             }
         }
-        None
+        found
     }
 
     /// Returns the files to write.
@@ -200,6 +237,7 @@ impl State {
             }
             Event::Merged { revision, .. } => self.revision = *revision,
             Event::Claimed { claim } => {
+                self.claimed.insert(claim.id.clone(), entry.sequence);
                 self.claims.extend(entry.by.clone().map(|by| Held {
                     claim: claim.clone(),
                     by,

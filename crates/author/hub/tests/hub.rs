@@ -2,6 +2,15 @@
 
 mod support;
 
+use std::{
+    io,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering::Relaxed},
+    },
+};
+
+use kepler_hub::{Disk, Folder, Kind};
 use kepler_protocol::{
     ClaimId, ContentHash, GameId, ReplayId, Revision, Sequence, SessionId, TaskId, Text, VERSION,
     WorkspaceId,
@@ -1142,4 +1151,186 @@ fn a_reply_has_the_number_of_its_call() {
         request: Request::Brief {},
     });
     assert!(matches!(reply, FromHub::Reply { id: 42, .. }));
+}
+
+// Large requests and projects
+
+/// Paths can overlap, so a small request could ask for the same large value many times.
+#[test]
+fn a_reply_has_a_limited_size() {
+    let large = "x".repeat(3 << 20);
+    let document = json!({ "large": large, "small": 1 }).to_string();
+    let project = Project::new(&[("a.json", &document), ("b.json", r#"{"x":1}"#)]);
+    let hub = &mut project.open();
+    let mut ada = Agent::join(hub, "ada");
+    let mut read = |hub: &mut _, paths: &[&str]| {
+        let paths: Vec<_> = paths.iter().map(|at| path(at)).collect();
+        let request = Request::Read {
+            paths: paths.try_into().unwrap(),
+            workspace: None,
+        };
+        match ada.call(hub, request) {
+            Ok(Reply::Values { values, .. }) => Ok(values
+                .into_iter()
+                .map(|read| read.value)
+                .collect::<Vec<_>>()),
+            other => Err(other.unwrap_err().code),
+        }
+    };
+    let small = ["b.json#/x", "a.json#/small", "b.json", "a.json#/none"];
+    let want = [Some(json!(1)), Some(json!(1)), Some(json!({"x":1})), None];
+    assert_eq!(read(hub, &small), Ok(want.to_vec()));
+    assert!(read(hub, &["a.json", "b.json"]).is_ok());
+    assert_eq!(read(hub, &["a.json", "a.json"]), Err(Code::BadRequest));
+    let twice = ["a.json#/large", "a.json"];
+    assert_eq!(read(hub, &twice), Err(Code::BadRequest));
+
+    // The same for the values of a conflict.
+    let mut bob = Agent::join(hub, "bob");
+    let (base, _) = bob.read(hub, "b.json");
+    project.write("a.json", &document.replace("xxx", "yyy"));
+    let change = || vec![set("b.json#/x", json!(2))];
+    let (now, conflicts) = bob.conflicts(hub, edit(base, &["a.json"], change(), "x"));
+    assert_eq!(conflicts.len(), 1);
+    let request = edit(base, &twice, change(), "x");
+    assert_eq!(bob.code(hub, request), Code::BadRequest);
+    bob.applied(hub, edit(now, &twice, change(), "x"));
+}
+
+#[test]
+fn entries_come_in_parts_of_a_limited_size() {
+    let project = Project::new(&[]);
+    let hub = &mut project.open();
+    let (mut ada, mut bob) = (Agent::join(hub, "ada"), Agent::join(hub, "bob"));
+    bob.read(hub, "a.json");
+    let start = bob.session.cursor;
+    // Each of these has about 250 KiB of paths.
+    let mut base = ada.applied(
+        hub,
+        edit(Revision(0), &[], vec![set("a.json", json!({}))], "x"),
+    );
+    let changes = |n: i32| {
+        let key = |i| format!("a.json#/{i}{}", "k".repeat(1000));
+        (0..250).map(|i| set(&key(i), json!(n))).collect()
+    };
+    for n in 0..20 {
+        base = ada.applied(hub, edit(base, &[], changes(n), "x"));
+    }
+    bob.brief(hub);
+    assert!((10..20).contains(&bob.inbox.len()), "{}", bob.inbox.len());
+    let last = bob.inbox.last().unwrap().sequence;
+    bob.brief(hub);
+    assert_eq!(bob.inbox[0].sequence.0, last.0 + 1);
+
+    let all = |after| Request::Log {
+        after,
+        limit: 100.try_into().unwrap(),
+    };
+    let (first, next) = entries(bob.call(hub, all(start)));
+    assert!((10..20).contains(&first.len()), "{}", first.len());
+    assert_eq!(first.last().unwrap().sequence, next);
+    let (rest, _) = entries(bob.call(hub, all(next)));
+    assert_eq!(rest[0].sequence.0, next.0 + 1);
+}
+
+#[test]
+fn paths_links_and_claims_have_limits() {
+    let project = Project::new(&[("a.json", r#"{"x":1}"#)]);
+    let hub = &mut project.open();
+    let mut ada = Agent::join(hub, "ada");
+    let (revision, _) = ada.read(hub, "a.json#/x");
+
+    let long = |length: usize| format!("a.json#/{}", "k".repeat(length - 1));
+    ada.read(hub, &long(1024));
+    let change = vec![set(&long(1025), json!(1))];
+    assert_eq!(
+        ada.code(hub, edit(revision, &[], change, "x")),
+        Code::BadRequest
+    );
+
+    let say = |count| {
+        let path = path("a.json#/x");
+        Request::Say {
+            to: Recipient::Role(Role::Reviewer),
+            thread: None,
+            text: text("look"),
+            links: vec![Link::Value { path, revision }; count],
+        }
+    };
+    ada.call(hub, say(16)).unwrap();
+    assert_eq!(ada.code(hub, say(17)), Code::BadRequest);
+
+    let many = |count| Request::Claim {
+        what: vec![pattern("a/**"); count].try_into().unwrap(),
+        why: text("work"),
+        exclusive: false,
+    };
+    let (first, _) = claimed(ada.call(hub, many(200)));
+    // Another session of the same agent doesn't help.
+    let mut again = Agent::join(hub, "ada");
+    assert_eq!(again.code(hub, many(57)), Code::BadRequest);
+    claimed(again.call(hub, many(56)));
+    claimed(Agent::join(hub, "bob").call(hub, many(256)));
+    ada.call(hub, Request::Release { claim: first }).unwrap();
+    claimed(ada.call(hub, many(200)));
+}
+
+/// Counts how often the hub lists a folder.
+struct Counting(Folder, Arc<AtomicUsize>);
+
+impl Disk for Counting {
+    fn entries(&self, folder: &str) -> io::Result<Vec<(String, Kind)>> {
+        self.1.fetch_add(1, Relaxed);
+        self.0.entries(folder)
+    }
+    fn read(&self, file: &str) -> io::Result<Option<Vec<u8>>> {
+        self.0.read(file)
+    }
+    fn make_folder(&mut self, folder: &str) -> io::Result<()> {
+        self.0.make_folder(folder)
+    }
+    fn append(&mut self, file: &str, bytes: &[u8]) -> io::Result<()> {
+        self.0.append(file, bytes)
+    }
+    fn cut(&mut self, file: &str, length: u64) -> io::Result<()> {
+        self.0.cut(file, length)
+    }
+    fn put(&mut self, file: &str, bytes: &[u8]) -> io::Result<()> {
+        self.0.put(file, bytes)
+    }
+    fn rename(&mut self, from: &str, to: &str) -> io::Result<()> {
+        self.0.rename(from, to)
+    }
+    fn remove(&mut self, file: &str) -> io::Result<()> {
+        self.0.remove(file)
+    }
+    fn sync_file(&mut self, file: &str) -> io::Result<()> {
+        self.0.sync_file(file)
+    }
+    fn sync_folder(&mut self, folder: &str) -> io::Result<()> {
+        self.0.sync_folder(folder)
+    }
+}
+
+/// Otherwise a folder with many documents takes the square of their number.
+#[test]
+fn a_brief_lists_each_folder_once() {
+    let project = Project::new(&[]);
+    let lists = Arc::new(AtomicUsize::new(0));
+    let disk = Counting(project.folder(), lists.clone());
+    let hub = &mut project.try_open(disk).unwrap();
+    let mut ada = Agent::join(hub, "ada");
+    let mut count = |hub: &mut _| {
+        let before = lists.load(Relaxed);
+        ada.brief(hub);
+        lists.load(Relaxed) - before
+    };
+    count(hub);
+    for i in 0..30 {
+        project.write(&format!("art/{i}.json"), "{}");
+        Agent::join(hub, "bob").read(hub, &format!("art/{i}.json"));
+        Agent::join(hub, "bob").call(hub, add_task()).unwrap();
+    }
+    let lists = count(hub);
+    assert!(lists < 20, "{lists}");
 }

@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::{
     DECISIONS, Hub, LOG, TASKS, data,
-    disk::{Blocked, LOCAL, locate, locate_folder, make_folders, sync_names},
+    disk::{Blocked, LOCAL, Listed, locate, locate_folder, make_folders, sync_names},
     is_name, refuse,
     state::{FileVersion, Pending, Record, outside},
 };
@@ -62,7 +62,7 @@ impl Hub {
             );
             refuse(Code::Internal, message)
         };
-        let bytes = match locate(&*self.disk, LOG) {
+        let bytes = match locate(&*self.disk, &mut Listed::default(), LOG) {
             Ok((_, false)) => vec![],
             // The hub never writes this name. Where case counts, it would start a second log.
             Ok((name, true)) if name != LOG => {
@@ -176,7 +176,7 @@ impl Hub {
     /// Writes the files that the log promises.
     pub(crate) fn finish(&mut self) -> Result<(), Refusal> {
         while let Some(next) = self.pending.first() {
-            match locate(&*self.disk, &next.doc) {
+            match locate(&*self.disk, &mut Listed::default(), &next.doc) {
                 Err(Blocked::Disk(e)) => return disk(Err(e)),
                 // Somebody put a link or a folder there. It stays, and whoever needs the document
                 // is told.
@@ -227,8 +227,8 @@ impl Hub {
     }
 
     /// Reads a file. Gives its name on the disk and its text.
-    fn look(&self, doc: &str) -> Result<(String, Option<String>), Refusal> {
-        let (name, exists) = match locate(&*self.disk, doc) {
+    fn look(&self, listed: &mut Listed, doc: &str) -> Result<(String, Option<String>), Refusal> {
+        let (name, exists) = match locate(&*self.disk, listed, doc) {
             Ok(found) => found,
             Err(Blocked::Disk(e)) => return disk(Err(e)),
             Err(Blocked::File(why)) => return refuse(Code::BadRequest, format!("{doc}: {why}")),
@@ -260,8 +260,9 @@ impl Hub {
     /// With `skip`, it leaves out documents that it can't read.
     pub(crate) fn sync(&mut self, docs: &[String], skip: bool) -> Result<(), Refusal> {
         let (mut files, mut paths) = (Vec::new(), Vec::new());
+        let mut listed = Listed::default();
         for doc in docs {
-            let (name, text) = match self.look(doc) {
+            let (name, text) = match self.look(&mut listed, doc) {
                 Err(refusal) if skip && refusal.code != Code::Internal => continue,
                 found => found?,
             };
@@ -324,8 +325,9 @@ impl Hub {
                 .collect();
             docs.sort();
             docs.dedup();
+            let mut listed = Listed::default();
             for doc in docs {
-                let (_, text) = self.look(&doc)?;
+                let (_, text) = self.look(&mut listed, &doc)?;
                 if self.state.latest(&doc) == Some(&text) {
                     continue;
                 }

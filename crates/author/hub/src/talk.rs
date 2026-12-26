@@ -9,13 +9,15 @@ use kepler_protocol::{
 use serde::Serialize;
 
 use crate::{
-    DECISIONS, Hub, TASKS, check_count, check_text,
+    DECISIONS, Hub, TASKS, check_text,
     files::{Decision, New},
     refuse,
     state::{FileVersion, untrusted},
     unsupported,
 };
 
+/// The most links in one message.
+const MAX_LINKS: usize = 16;
 /// A message to documents also reaches whoever changed them in the last day.
 const RECENT: u64 = 24 * 60 * 60 * 1000;
 
@@ -43,7 +45,11 @@ impl Hub {
         links: Vec<Link>,
     ) -> Result<Reply, Refusal> {
         check_text(text)?;
-        check_count(links.len())?;
+        // The hub reads the document of each one.
+        if links.len() > MAX_LINKS {
+            let message = format!("a message has at most {MAX_LINKS} links. Send several");
+            return refuse(Code::BadRequest, message);
+        }
         if let Recipient::Agent(agent) = &to
             && self.member(agent).is_none()
         {

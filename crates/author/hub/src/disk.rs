@@ -1,6 +1,7 @@
 //! The project's files.
 
 use std::{
+    collections::BTreeMap,
     fs::{self, File, OpenOptions},
     io::{self, ErrorKind, Write},
     path::PathBuf,
@@ -215,13 +216,41 @@ impl From<io::Error> for Blocked {
     }
 }
 
+/// The folders that a call looked into, so that it lists each one once. A folder can have many
+/// documents, and each of them needs the list.
+///
+/// By folder, and then by the name in lower case.
+#[derive(Default)]
+pub(crate) struct Listed(BTreeMap<String, BTreeMap<String, Vec<(String, Kind)>>>);
+
+impl Listed {
+    /// What has this name in a folder, whatever its case.
+    fn find(&mut self, disk: &dyn Disk, folder: &str, name: &str) -> io::Result<&[(String, Kind)]> {
+        if !self.0.contains_key(folder) {
+            let mut names = BTreeMap::<_, Vec<_>>::new();
+            for entry in disk.entries(folder)? {
+                let name = entry.0.to_ascii_lowercase();
+                names.entry(name).or_default().push(entry);
+            }
+            self.0.insert(folder.into(), names);
+        }
+        let names = self.0.get(folder);
+        let same = names.and_then(|names| names.get(&name.to_ascii_lowercase()));
+        Ok(same.map_or(&[], Vec::as_slice))
+    }
+}
+
 /// How the disk spells a document, and whether it is there.
 ///
 /// Case doesn't count in a [`Path`](kepler_protocol::Path), but it does on Linux. This also looks at
 /// each folder on the way, so that no link leads out of the project. A link inside it is refused
 /// too: it would give one document two names, and then conflicts go unseen.
-pub(crate) fn locate(disk: &dyn Disk, doc: &str) -> Result<(String, bool), Blocked> {
-    match find(disk, doc)? {
+pub(crate) fn locate(
+    disk: &dyn Disk,
+    listed: &mut Listed,
+    doc: &str,
+) -> Result<(String, bool), Blocked> {
+    match find(disk, listed, doc)? {
         (_, Some(Kind::Folder)) => Err(Blocked::File("this is a folder")),
         (name, kind) => Ok((name, kind.is_some())),
     }
@@ -229,25 +258,30 @@ pub(crate) fn locate(disk: &dyn Disk, doc: &str) -> Result<(String, bool), Block
 
 /// The same for a folder.
 pub(crate) fn locate_folder(disk: &dyn Disk, folder: &str) -> Result<(String, bool), Blocked> {
-    match find(disk, folder)? {
+    match find(disk, &mut Listed::default(), folder)? {
         (_, Some(Kind::File)) => Err(Blocked::File("this must be a folder")),
         (name, kind) => Ok((name, kind.is_some())),
     }
 }
 
-fn find(disk: &dyn Disk, doc: &str) -> Result<(String, Option<Kind>), Blocked> {
+fn find(
+    disk: &dyn Disk,
+    listed: &mut Listed,
+    doc: &str,
+) -> Result<(String, Option<Kind>), Blocked> {
     let mut last = None;
     let mut found = String::new();
     let mut rest = doc.split('/').peekable();
     while let Some(name) = rest.next() {
-        let entries = disk.entries(&found)?;
-        let mut same = entries.iter().filter(|(e, _)| e.eq_ignore_ascii_case(name));
-        let entry = same.next();
-        if same.next().is_some() {
-            return Err(Blocked::File(
-                "two files or folders differ only in case. Rename one by hand",
-            ));
-        }
+        let entry = match listed.find(disk, &found, name)? {
+            [] => None,
+            [entry] => Some(entry),
+            _ => {
+                return Err(Blocked::File(
+                    "two files or folders differ only in case. Rename one by hand",
+                ));
+            }
+        };
         if !found.is_empty() {
             found.push('/');
         }

@@ -10,11 +10,11 @@ use kepler_protocol::{
 use serde_json::Value;
 
 use crate::{
-    Hub, check_count, check_text, data,
+    Hub, MAX_ITEMS, check_count, check_text, data,
     disk::Kind,
     files::New,
     refuse,
-    state::{FileVersion, Held, is_private, untrusted},
+    state::{self, FileVersion, Held, is_private, untrusted},
     unsupported,
 };
 
@@ -36,6 +36,13 @@ fn check_path(path: &Path) -> Result<(), Refusal> {
         return refuse(
             Code::NotAllowed,
             "this hub only reads and writes `.json` documents yet",
+        );
+    }
+    if path.pointer().len() > data::MAX_POINTER {
+        let most = data::MAX_POINTER;
+        return refuse(
+            Code::BadRequest,
+            format!("a path has at most {most} bytes after its `#`. Use the value that holds it"),
         );
     }
     Ok(())
@@ -70,9 +77,28 @@ impl Hub {
         refuse(Code::NotAllowed, message)
     }
 
-    fn value(&self, path: &Path) -> Option<Value> {
-        let text = self.state.latest(path.doc())?.as_deref()?;
-        data::get(data::parse(text).as_ref(), path)
+    /// The newest values, in the order of `paths`. `None` if they are too large for one reply. One
+    /// value alone never is.
+    fn values(&self, paths: &[Path]) -> Option<Vec<Option<Value>>> {
+        let mut values = vec![None; paths.len()];
+        let mut room = data::MAX_BYTES;
+        for doc in documents(paths) {
+            let text = self.state.latest(&doc).and_then(Option::as_deref);
+            let Some(document) = text.and_then(data::parse) else {
+                continue;
+            };
+            for (path, value) in paths.iter().zip(&mut values) {
+                if path.doc().eq_ignore_ascii_case(&doc)
+                    && let Some(found) = document.pointer(path.pointer())
+                {
+                    if paths.len() > 1 && !data::fits(found, &mut room) {
+                        return None;
+                    }
+                    *value = Some(found.clone());
+                }
+            }
+        }
+        Some(values)
     }
 
     pub(crate) fn read(
@@ -87,11 +113,14 @@ impl Hub {
         check_count(paths.len())?;
         paths.iter().try_for_each(check_path)?;
         self.sync(&documents(paths.iter()), false)?;
-        let values = paths.iter().map(|path| Read {
-            path: path.clone(),
-            value: self.value(path),
-        });
-        let values = values.collect();
+        let Some(values) = self.values(paths) else {
+            return refuse(
+                Code::BadRequest,
+                "these values are too large for one reply. Read fewer at once",
+            );
+        };
+        let values = paths.iter().cloned().zip(values);
+        let values = values.map(|(path, value)| Read { path, value }).collect();
         self.remember(id, paths.iter().cloned());
         Ok(Reply::Values {
             revision: self.state.revision,
@@ -124,8 +153,8 @@ impl Hub {
             );
         };
         let document = text.as_deref().and_then(data::parse);
-        match data::get(document.as_ref(), path) {
-            Some(value) => Ok(value),
+        match document.as_ref().and_then(|d| d.pointer(path.pointer())) {
+            Some(value) => Ok(value.clone()),
             None => refuse(Code::NotFound, "there was no such value at that revision"),
         }
     }
@@ -227,7 +256,7 @@ impl Hub {
         self.check_claims(id, &writes)?;
         self.remember(id, touched.iter().cloned());
 
-        let conflicts = self.conflicts(edit.base, &touched);
+        let conflicts = self.conflicts(edit.base, touched)?;
         if !conflicts.is_empty() {
             return Ok(Reply::Edited {
                 outcome: Outcome::Conflict {
@@ -254,18 +283,25 @@ impl Hub {
     }
 
     /// A session's own edits count too. It may have sent two at once, both from the same value.
-    fn conflicts(&self, base: Revision, touched: &BTreeSet<Path>) -> Vec<Conflict> {
-        let conflict = |path: &Path| {
-            let (revision, by, why) = self.state.changed_since(base, path)?;
-            Some(Conflict {
-                path: path.clone(),
-                now: self.value(path),
-                revision,
-                by: by.agent.clone(),
-                why: why.clone(),
-            })
+    fn conflicts(&self, base: Revision, touched: BTreeSet<Path>) -> Result<Vec<Conflict>, Refusal> {
+        let changed = self.state.changed_since(base, touched);
+        let paths: Vec<_> = changed.keys().cloned().collect();
+        // Some of the conflicts would look like all of them.
+        let Some(values) = self.values(&paths) else {
+            return refuse(
+                Code::BadRequest,
+                "the edit conflicts, and the new values are too large for one reply. Read them in \
+                 parts, and edit less at once",
+            );
         };
-        touched.iter().filter_map(conflict).collect()
+        let conflict = |((path, change), now): ((Path, state::Changed), _)| Conflict {
+            path,
+            now,
+            revision: change.revision,
+            by: change.by.agent.clone(),
+            why: change.why.clone(),
+        };
+        Ok(changed.into_iter().zip(values).map(conflict).collect())
     }
 
     /// Applies the changes in order. Nothing is written yet.
@@ -336,6 +372,16 @@ impl Hub {
         check_count(what.len())?;
         for pattern in &**what {
             self.may_write(id, pattern.as_str())?;
+        }
+        let agent = &self.sessions[id].session.agent;
+        let mine = self.state.claims.iter().map(|held| &held.claim);
+        let mine = mine.filter(|claim| claim.agent == *agent);
+        // Each edit and each inbox looks at all of them.
+        if mine.map(|claim| claim.what.len()).sum::<usize>() + what.len() > MAX_ITEMS {
+            return refuse(
+                Code::BadRequest,
+                format!("an agent claims at most {MAX_ITEMS} patterns at once. Release some first"),
+            );
         }
         let overlaps = |held: &&Held| {
             let hit = |theirs: &Pattern| what.iter().any(|ours| ours.overlaps(theirs));

@@ -24,10 +24,11 @@ mod disk;
 mod edits;
 mod files;
 mod inbox;
+mod paths;
 mod state;
 mod talk;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use kepler_protocol::{
     AgentId, Path, Pattern, Sequence, SessionId, Text, VERSION,
@@ -36,6 +37,7 @@ use kepler_protocol::{
 
 pub use disk::{Disk, Folder, Kind};
 use files::New;
+use paths::Paths;
 use state::{Pending, State, untrusted};
 
 const LOG: &str = ".kepler/local/log.jsonl";
@@ -100,7 +102,7 @@ struct Live {
     /// The news of its next brief start after this.
     news: Sequence,
     briefed: bool,
-    reads: BTreeSet<Path>,
+    reads: Paths,
 }
 
 impl Live {
@@ -351,7 +353,7 @@ impl Hub {
             told,
             news: last.unwrap_or(end),
             briefed: false,
-            reads: BTreeSet::new(),
+            reads: Paths::default(),
         };
         self.sessions.insert(id, live);
         Ok(session)

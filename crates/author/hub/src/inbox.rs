@@ -4,11 +4,11 @@ use std::num::NonZeroU32;
 
 use kepler_protocol::{
     Path, Pattern, Sequence, SessionId,
-    hub::{Brief, Claim, Code, Entry, Event, Recipient, Refusal, Reply, TaskState},
+    hub::{Brief, Code, Entry, Event, Recipient, Refusal, Reply, TaskState},
 };
 
 use crate::{
-    Hub, Live, refuse,
+    Hub, Live, data, refuse,
     state::{Line, State},
 };
 
@@ -16,6 +16,19 @@ use crate::{
 const MAX_INBOX: usize = 20;
 /// The most entries in a reply. Its cursor leads to the rest.
 const MAX_ENTRIES: usize = 200;
+
+/// The first entries of some lines, and whether there are more. At least one, however large it is.
+fn page<'a>(lines: impl Iterator<Item = &'a Line>, most: usize) -> (Vec<Entry>, bool) {
+    let (mut entries, mut room) = (Vec::new(), data::MAX_BYTES);
+    for line in lines {
+        let fits = data::fits(&line.entry, &mut room);
+        if entries.len() == most || !(fits || entries.is_empty()) {
+            return (entries, true);
+        }
+        entries.push(line.entry.clone());
+    }
+    (entries, false)
+}
 
 impl State {
     /// Whether a line touches what a session claims or read, its threads or its tasks.
@@ -27,24 +40,18 @@ impl State {
         };
         let at_work = |what: &[Pattern]| {
             what.iter().any(|w| {
-                live.reads.iter().any(|path| w.matches(path))
+                live.reads.matches(w)
                     || claims().any(|held| held.claim.what.iter().any(|mine| mine.overlaps(w)))
             })
         };
         let changed = |path: &Path| {
-            live.reads.iter().any(|read| read.overlaps(path))
+            live.reads.overlaps(path)
                 || claims().any(|held| held.claim.what.iter().any(|mine| mine.matches(path)))
         };
         match &line.entry.event {
             Event::Merged { paths, .. } => paths.iter().any(changed),
             Event::Claimed { claim } => at_work(&claim.what),
-            Event::Released { claim } => {
-                let claim = self.log.iter().find_map(|line| match &line.entry.event {
-                    Event::Claimed { claim: c } if c.id == *claim => Some(c),
-                    _ => None,
-                });
-                claim.is_some_and(|claim: &Claim| at_work(&claim.what))
-            }
+            Event::Released { claim } => self.claimed(claim).is_some_and(at_work),
             Event::Said { thread, to, .. } => {
                 let thread = self.threads.get(thread);
                 let mine = thread
@@ -76,11 +83,9 @@ impl Hub {
     ) -> (Vec<Entry>, bool) {
         let lines = self.state.after(after).iter();
         let lines = lines.take_while(|line| line.entry.sequence <= until);
-        let mut found = lines
-            .filter(|line| !self.is_own(live, line) && self.state.concerns(live, line))
-            .map(|line| line.entry.clone());
-        let entries = found.by_ref().take(most).collect();
-        (entries, found.next().is_some())
+        let found =
+            lines.filter(|line| !self.is_own(live, line) && self.state.concerns(live, line));
+        page(found, most)
     }
 
     pub(crate) fn take_inbox(&mut self, id: &SessionId, until: Sequence) -> Vec<Entry> {
@@ -137,10 +142,7 @@ impl Hub {
         self.check_cursor(after)?;
         let limit = usize::try_from(limit.get()).unwrap_or(MAX_ENTRIES);
         let lines = self.state.after(after).iter();
-        let entries: Vec<_> = lines
-            .take(limit.min(MAX_ENTRIES))
-            .map(|line| line.entry.clone())
-            .collect();
+        let (entries, _) = page(lines, limit.min(MAX_ENTRIES));
         let next = entries.last().map_or(after, |last| last.sequence);
         Ok(Reply::Entries { entries, next })
     }
@@ -157,13 +159,10 @@ impl Hub {
 
         let live = &self.sessions[id];
         let lines = self.state.after(live.news);
-        let mut news = lines
-            .iter()
-            .filter(|line| line.from.as_ref() != Some(id))
-            .map(|line| line.entry.clone());
-        let first: Vec<_> = news.by_ref().take(MAX_ENTRIES).collect();
-        let cursor = match first.last() {
-            Some(last) if news.next().is_some() => last.sequence,
+        let lines = lines.iter().filter(|line| line.from.as_ref() != Some(id));
+        let (news, more) = page(lines, MAX_ENTRIES);
+        let cursor = match news.last() {
+            Some(last) if more => last.sequence,
             _ => self.state.end(),
         };
         let mut decisions: Vec<_> = self.state.decisions.values().collect();
@@ -180,7 +179,7 @@ impl Hub {
             tasks: tasks.cloned().collect(),
             claims: self.state.claims.iter().map(|h| h.claim.clone()).collect(),
             decisions: decisions.into_iter().filter_map(entry).collect(),
-            news: first,
+            news,
             cursor,
         };
         if let Some(live) = self.sessions.get_mut(id) {
