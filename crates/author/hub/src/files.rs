@@ -1,7 +1,7 @@
 //! Writes the log and the project's files, and notices what others changed there.
 
 use kepler_protocol::{
-    AgentId, Revision, Sequence, SessionId,
+    AgentId, DecisionId, Revision, Sequence, SessionId,
     hub::{Author, Code, Entry, Event, Refusal, Task, TaskState, Untrusted},
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -293,7 +293,7 @@ impl Hub {
         if !paths.is_empty() {
             let merged = Event::Merged {
                 revision: Revision(self.state.revision.0 + 1),
-                paths,
+                paths: paths.into_iter().map(Into::into).collect(),
                 why: Untrusted {
                     untrusted_text: "Changed without the hub, by hand or with git".into(),
                 },
@@ -411,14 +411,21 @@ fn found_decision(doc: &str, id: &str, decision: Decision) -> Result<New, Refusa
         return broken_note(doc);
     }
     let Decision {
-        id: _,
+        id,
         time,
         by,
         title,
         why,
     } = decision;
     Ok(New {
-        entries: vec![(Some(by), Event::Decided { title, why })],
+        entries: vec![(
+            Some(by),
+            Event::Decided {
+                decision: DecisionId(id),
+                title,
+                why,
+            },
+        )],
         time: Some(time),
         ..New::default()
     })

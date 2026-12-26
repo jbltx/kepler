@@ -21,11 +21,13 @@ pub mod replay;
 mod value;
 
 pub use id::{
-    AgentId, ClaimId, GameId, ReplayId, Revision, Sequence, SessionId, TaskId, ThreadId,
-    WorkspaceId,
+    AgentId, ClaimId, DecisionId, GameId, ReplayId, Revision, Sequence, SessionId, TaskId,
+    ThreadId, WorkspaceId,
 };
 pub use path::{Document, Path, Pattern, Place};
-pub use value::{ContentHash, Data, Finite, InputValue, NonEmpty, Seconds, Seed, StateHash, Text};
+pub use value::{
+    Bytes, ContentHash, Data, Finite, InputValue, NonEmpty, Seconds, Seed, StateHash, Text,
+};
 
 /// Goes up when an older peer can't understand a newer one. Peers compare it when they connect.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;

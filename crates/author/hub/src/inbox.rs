@@ -49,7 +49,7 @@ impl State {
                 || claims().any(|held| held.claim.what.iter().any(|mine| mine.matches(path)))
         };
         match &line.entry.event {
-            Event::Merged { paths, .. } => paths.iter().any(changed),
+            Event::Merged { paths, .. } => paths.iter().any(|path| changed(&path.untrusted_path)),
             Event::Claimed { claim } => at_work(&claim.what),
             Event::Released { claim } => self.claimed(claim).is_some_and(at_work),
             Event::Said { thread, to, .. } => {

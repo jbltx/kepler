@@ -20,7 +20,8 @@ use kepler_protocol::{
 };
 use serde_json::{Value, json};
 use support::{
-    Agent, LEASE, LOG, Project, agent, call, edit, insert, open, path, pattern, remove, set, text,
+    Agent, LEASE, LOG, Project, agent, call, changed_by, edit, insert, open, path, pattern, remove,
+    set, text,
 };
 
 fn claim(what: &str, exclusive: bool) -> Request {
@@ -400,7 +401,7 @@ fn a_change_by_hand_conflicts_like_any_other() {
     let (now, conflicts) = ada.conflicts(hub, set_x(base));
     assert_eq!(now, Revision(base.0 + 1));
     assert_eq!(conflicts.len(), 1);
-    assert_eq!(conflicts[0].by, agent("outside-the-hub"));
+    assert_eq!(changed_by(&conflicts[0]).0, agent("outside-the-hub"));
     assert_eq!(conflicts[0].now, Some(json!(2)));
     // Nobody wrote over it, and the hub goes on from it.
     assert_eq!(
@@ -421,7 +422,7 @@ fn a_change_by_hand_conflicts_like_any_other() {
     // An array with another length changed as a whole.
     let stale = vec![set("a.json#/list/0", json!(5))];
     let (_, conflicts) = ada.conflicts(hub, edit(base, &[], stale, "five"));
-    assert_eq!(conflicts[0].by, agent("outside-the-hub"));
+    assert_eq!(changed_by(&conflicts[0]).0, agent("outside-the-hub"));
 
     // A removed file is a change too.
     std::fs::remove_file(project.root.join("a.json")).unwrap();
@@ -447,7 +448,7 @@ fn a_change_while_no_hub_runs_is_noticed() {
         _ => None,
     });
     let outside = agent("outside-the-hub");
-    assert_eq!(change, Some((vec![path("a.json#/x")], outside)));
+    assert_eq!(change, Some((vec![path("a.json#/x").into()], outside)));
     let stale = edit(base, &[], vec![set("a.json#/x", json!(3))], "x");
     ada.conflicts(hub, stale);
 }
@@ -583,7 +584,7 @@ fn an_agent_conflicts_with_itself() {
     let add_one = || edit(base, &[], vec![set("a.json#/count", json!(2))], "one more");
     ada.applied(hub, add_one());
     let (_, conflicts) = ada.conflicts(hub, add_one());
-    assert_eq!(conflicts[0].by, agent("ada"));
+    assert_eq!(changed_by(&conflicts[0]).0, agent("ada"));
 }
 
 /// Somebody read that a document isn't there. Creating it changes that.

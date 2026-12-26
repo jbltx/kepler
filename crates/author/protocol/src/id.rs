@@ -24,6 +24,8 @@ names! {
     SessionId,
     TaskId,
     ClaimId,
+    /// A decision. Others refer to it, and its author can withdraw it.
+    DecisionId,
     ThreadId,
     /// A session's own fork of the project.
     WorkspaceId,

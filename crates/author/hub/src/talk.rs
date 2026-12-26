@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 
 use kepler_protocol::{
-    AgentId, Pattern, SessionId, TaskId, Text, ThreadId,
+    AgentId, DecisionId, Pattern, SessionId, TaskId, Text, ThreadId,
     hub::{Author, Code, Event, Link, Recipient, Refusal, Reply, Role, Task, TaskState},
 };
 use serde::Serialize;
@@ -96,7 +96,7 @@ impl Hub {
         for line in &self.state.log {
             if let (Event::Merged { paths, .. }, Some(by)) = (&line.entry.event, &line.entry.by)
                 && line.entry.time >= since
-                && paths.iter().any(|path| documents.matches(path))
+                && paths.iter().any(|path| documents.matches(&path.untrusted_path))
                 // Whoever edits without the hub has no inbox.
                 && self.member(&by.agent).is_some()
             {
@@ -194,6 +194,7 @@ impl Hub {
             why: untrusted(why),
         };
         let decided = Event::Decided {
+            decision: DecisionId(decision.id.clone()),
             title: decision.title.clone(),
             why: decision.why.clone(),
         };
