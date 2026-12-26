@@ -5,6 +5,7 @@ use kepler_protocol::{
     hub::{Author, Code, Entry, Event, Refusal, Task, TaskState, Untrusted},
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::{Value, json};
 
 use crate::{
     DECISIONS, Hub, LOG, TASKS, data,
@@ -93,7 +94,7 @@ impl Hub {
         };
         let lines = lines.split_inclusive(|b| *b == b'\n');
         for (i, line) in lines.enumerate() {
-            let Ok(record) = serde_json::from_slice::<Record>(line) else {
+            let Some(record) = read_record(line) else {
                 return damaged(i + 2);
             };
             let next = self.state.end().0 + 1;
@@ -395,6 +396,37 @@ impl Hub {
             ..New::default()
         })
     }
+}
+
+/// Reads a line of the log. Lines from protocol version 1 still read: their merged paths are bare
+/// and their decisions have no id. The log keeps them as they are, and new lines follow them.
+fn read_record(line: &[u8]) -> Option<Record> {
+    if let Ok(record) = serde_json::from_slice(line) {
+        return Some(record);
+    }
+    let mut record: Value = serde_json::from_slice(line).ok()?;
+    // A decision is always alone in its record, with its file, which is named by its id.
+    let prefix = format!("{DECISIONS}/");
+    let decision = record["files"].as_array().and_then(|files| {
+        let doc = files.first()?["doc"].as_str()?;
+        let id = doc.strip_prefix(&prefix)?.strip_suffix(".json")?;
+        Some(id.to_owned())
+    });
+    for entry in record.get_mut("entries")?.as_array_mut()? {
+        let event = entry.get_mut("event")?.as_object_mut()?;
+        match event.get("type")?.as_str()? {
+            "merged" => {
+                for path in event.get_mut("paths")?.as_array_mut()? {
+                    *path = json!({ "untrustedPath": path.take() });
+                }
+            }
+            "decided" if !event.contains_key("decision") => {
+                event.insert("decision".into(), Value::String(decision.clone()?));
+            }
+            _ => {}
+        }
+    }
+    serde_json::from_value(record).ok()
 }
 
 fn broken_note<T>(doc: &str) -> Result<T, Refusal> {

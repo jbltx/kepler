@@ -122,7 +122,7 @@ fn refuse<T>(code: Code, message: impl Into<String>) -> Result<T, Refusal> {
 }
 
 fn unsupported<T>() -> Result<T, Refusal> {
-    refuse(Code::NotAllowed, "this hub can't do that yet")
+    refuse(Code::Unsupported, "this hub can't do that yet")
 }
 
 fn check_text(text: &Text) -> Result<(), Refusal> {
