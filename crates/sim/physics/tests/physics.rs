@@ -243,6 +243,53 @@ fn a_character_stays_when_its_support_is_replaced() {
     assert!((g.height(hero) - before).abs() < 1e-4);
 }
 
+/// Replaces `old` with `last` after 255 others in the same slot, enough for the 8 bits in Jolt's ids
+/// that tell them apart. Then steps, also after a restore into this world and into a new one.
+fn replace_often(g: &mut Game, old: Entity, last: Body) {
+    g.0.despawn(old);
+    for _ in 0..255 {
+        let e = g.ball(15.0, 9.0);
+        g.0.despawn(e);
+    }
+    g.add(last);
+    let snapshot = g.0.save().unwrap();
+    let expected: Vec<u64> = (0..30).map(|_| g.run(1)).collect();
+    let mut fresh = Game(World::new());
+    fresh.0.add_part(Physics::NAME, Physics::default());
+    for g in [&mut *g, &mut fresh] {
+        g.0.load(&snapshot).unwrap();
+        assert_eq!((0..30).map(|_| g.run(1)).collect::<Vec<_>>(), expected);
+    }
+    g.0.load(&snapshot).unwrap();
+    g.run(1);
+}
+
+#[test]
+fn a_character_falls_when_its_support_was_replaced_often() {
+    let (mut g, hero, support, mut block) = hero_on_a_block();
+    block.at.position.x = 15.0;
+    replace_often(&mut g, support, block);
+    let speed = g.physics().velocity(hero).unwrap().y;
+    assert!((speed + 9.81 / 60.0).abs() < 1e-4, "got {speed}");
+}
+
+/// Jolt reuses the contacts of two bodies that didn't move, without a look at their shapes.
+#[test]
+fn a_body_falls_when_its_support_was_replaced_often_by_another_shape() {
+    let mut g = Game::new();
+    let support = |shape| Body::new(shape, Motion::Static, Vec3::Y * 4.0);
+    let half = Vec3::new(1.0, 0.5, 1.0);
+    let block = g.add(support(Shape::Box { half }));
+    let ball = g.ball(0.9, 5.0);
+    g.run(20);
+    let before = g.physics().velocity(ball).unwrap().y;
+    assert!(before.abs() < 1e-2, "got {before}");
+    // Its bounds overlap those of the ball, but the two don't touch.
+    replace_often(&mut g, block, support(Shape::Sphere { radius: 0.6 }));
+    let speed = g.physics().velocity(ball).unwrap().y;
+    assert!(speed < -0.1, "got {speed}");
+}
+
 #[test]
 fn a_removed_slope_no_longer_blocks_a_character() {
     let mut g = Game(World::new());
