@@ -10,9 +10,6 @@ publish.workspace = true
 [lints]
 workspace = true
 
-[lib]
-crate-type = ["rlib", "cdylib"]
-
 [dependencies]
 kepler-ecs = { workspace = true }
 kepler-math = { workspace = true }

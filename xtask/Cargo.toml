@@ -1,6 +1,6 @@
 [package]
 name = "xtask"
-description = "The project's own commands: cargo xtask <command>"
+description = "Gates, goldens and the merge train"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,3 +9,7 @@ publish.workspace = true
 
 [lints]
 workspace = true
+
+[dependencies]
+serde_json = { workspace = true }
+sha2 = "0.10"

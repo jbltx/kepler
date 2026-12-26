@@ -1,0 +1,73 @@
+name: Merge train
+
+on:
+  # After CI of a PR, and after somebody sets the status `review`.
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+  status:
+  workflow_dispatch:
+
+permissions: {}
+
+# One at a time. A train takes every PR that is ready, so waiting ones can be dropped.
+concurrency:
+  group: train
+
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_TERM_COLOR: always
+  GH_TOKEN: ${{ github.token }}
+
+jobs:
+  # Runs code from PRs, so its token can only read.
+  test:
+    if: >-
+      github.event_name == 'workflow_dispatch'
+      || (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request')
+      || (github.event_name == 'status' && github.event.context == 'review' && github.event.state == 'success')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      pull-requests: read
+      checks: read
+      statuses: read
+      issues: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+      - uses: ./.github/actions/setup
+        with:
+          cache: gate
+      - run: cargo xtask train --test "$RUNNER_TEMP/batch.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: batch
+          path: ${{ runner.temp }}/batch.json*
+          retention-days: 7
+
+  # Can write, and only runs code from `main`.
+  land:
+    needs: test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+      checks: read
+      statuses: write
+      issues: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: batch
+          path: ${{ runner.temp }}/batch
+      - uses: ./.github/actions/setup
+      - run: cargo xtask train --land "$RUNNER_TEMP/batch/batch.json"

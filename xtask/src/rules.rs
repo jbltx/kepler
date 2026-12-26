@@ -1,0 +1,362 @@
+//! Rules that a compiler can't check.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::{Path, PathBuf},
+};
+
+use crate::{
+    Result,
+    run::{output, read},
+    tools::hex_sha256,
+};
+
+/// Never in the default build of a `sim` crate. A name also stands for `name-...` and `name_...`.
+const BANNED: [&str; 10] = [
+    "wgpu",
+    "egui",
+    "eframe",
+    "winit",
+    "wasmtime",
+    "cranelift",
+    "rand",
+    "getrandom",
+    "rayon",
+    "tokio",
+];
+
+pub fn check() -> Result {
+    let mut problems = vec![];
+    manifests(&mut problems)?;
+    dependencies(&mut problems)?;
+    sources(&mut problems)?;
+    corpora(&mut problems)?;
+    if problems.is_empty() {
+        println!("rules pass");
+        return Ok(());
+    }
+    Err(problems.join("\n"))
+}
+
+/// Files under version control and new ones, without ignored ones.
+fn files(folders: &[&str]) -> Result<Vec<PathBuf>> {
+    let mut args = vec![
+        "ls-files",
+        "-z",
+        "--cached",
+        "--others",
+        "--exclude-standard",
+        "--",
+    ];
+    args.extend(folders);
+    let list = output("git", &args)?;
+    let unique: BTreeSet<&str> = list.split('\0').filter(|f| !f.is_empty()).collect();
+    // A deleted file stays listed until the commit.
+    Ok(unique
+        .into_iter()
+        .map(PathBuf::from)
+        .filter(|f| f.exists())
+        .collect())
+}
+
+/// Nobody turns off the lints: the root's are the ones in `gates`, and each crate uses them.
+fn manifests(problems: &mut Vec<String>) -> Result {
+    let want = read("gates/rules/lints.toml")?;
+    let table: Vec<&str> = want.lines().filter(|l| !l.starts_with('#')).collect();
+    let root = read("Cargo.toml")?;
+    if !root.contains(table.join("\n").trim()) || root.matches("[workspace.lints").count() != 2 {
+        problems.push("Cargo.toml: the lints differ from gates/rules/lints.toml".into());
+    }
+    for file in files(&["*Cargo.toml"])? {
+        let text = read(&file)?;
+        if text.contains("[package]") && !text.contains("[lints]\nworkspace = true") {
+            problems.push(format!(
+                "{}: add `[lints] workspace = true`",
+                file.display()
+            ));
+        }
+    }
+    for file in files(&["*clippy.toml"])? {
+        if file != Path::new("crates/sim/clippy.toml") {
+            problems.push(format!("{}: it would replace the lints", file.display()));
+        }
+    }
+    Ok(())
+}
+
+fn dependencies(problems: &mut Vec<String>) -> Result {
+    for manifest in files(&["crates/sim/*/Cargo.toml"])? {
+        let path = manifest.display().to_string();
+        let tree = output(
+            "cargo",
+            &[
+                "tree",
+                "--locked",
+                "--manifest-path",
+                &path,
+                "--edges",
+                "normal",
+                "--target",
+                "all",
+                "--prefix",
+                "none",
+                "--format",
+                "{p}",
+            ],
+        )?;
+        let names: BTreeSet<&str> = tree.lines().filter_map(|l| l.split(' ').next()).collect();
+        for name in names {
+            if let Some(ban) = banned(name) {
+                problems.push(format!(
+                    "{path}: a sim crate can't depend on {ban} (`{name}`)"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn banned(name: &str) -> Option<&'static str> {
+    BANNED.into_iter().find(|ban| {
+        name.strip_prefix(ban)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(['-', '_']))
+    })
+}
+
+fn sources(problems: &mut Vec<String>) -> Result {
+    let list = read("gates/rules/exceptions.txt")?;
+    let mut exceptions = BTreeMap::new();
+    for line in list
+        .lines()
+        .filter(|l| !l.starts_with('#') && !l.is_empty())
+    {
+        let (what, why) = line
+            .split_once(" # ")
+            .ok_or_else(|| format!("gates/rules/exceptions.txt: no reason: {line}"))?;
+        exceptions.insert(what.trim().to_owned(), why);
+    }
+    for file in files(&["crates/sim/*.rs", "gates/scenes/*.rs"])? {
+        for (line, problem) in in_source(&read(&file)?) {
+            let key = format!("{} {}", file.display(), problem.code());
+            if exceptions.remove(&key).is_none() {
+                problems.push(format!("{}:{line}: {}", file.display(), problem.text()));
+            }
+        }
+    }
+    for (key, _) in exceptions {
+        problems.push(format!("gates/rules/exceptions.txt: not needed: {key}"));
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Problem {
+    Allow,
+    Static,
+    Skip,
+}
+
+impl Problem {
+    fn code(self) -> &'static str {
+        match self {
+            Self::Allow => "allow",
+            Self::Static => "static",
+            Self::Skip => "skip",
+        }
+    }
+
+    fn text(self) -> &'static str {
+        match self {
+            Self::Allow => "this turns off a determinism lint",
+            Self::Static => "a snapshot misses state in a `static`: keep it in the world",
+            Self::Skip => "a snapshot misses a field that serde skips",
+        }
+    }
+}
+
+/// The problems in a source file, with their lines. It reads words, not Rust, so it's strict: it
+/// also sees code in macros.
+fn in_source(text: &str) -> Vec<(usize, Problem)> {
+    let code = without_comments(text);
+    let mut found = vec![];
+    let line = |at: usize| code[..at].matches('\n').count() + 1;
+
+    for (at, _) in code.match_indices("#") {
+        let Some(attribute) = attribute(&code[at..]) else {
+            continue;
+        };
+        let words: Vec<&str> = words(attribute).collect();
+        let has = |word: &str| words.contains(&word);
+        let off = has("allow") || has("expect") || has("warn");
+        let lint = words.iter().any(|w| w.starts_with("disallowed_"));
+        if off && (lint || has("all") || has("style") || has("warnings")) {
+            found.push((line(at), Problem::Allow));
+        }
+        if has("serde") && (has("skip") || has("skip_serializing") || has("skip_deserializing")) {
+            found.push((line(at), Problem::Skip));
+        }
+    }
+    let cells = [
+        "Cell",
+        "RefCell",
+        "UnsafeCell",
+        "OnceCell",
+        "LazyCell",
+        "Mutex",
+        "RwLock",
+        "OnceLock",
+        "LazyLock",
+        "mut",
+    ];
+    for (at, _) in code.match_indices("static ") {
+        // `&'static str` isn't an item.
+        if code[..at].ends_with(|c: char| c == '\'' || c == '_' || c.is_alphanumeric()) {
+            continue;
+        }
+        let item = code[at..].split(['=', ';']).next().unwrap_or_default();
+        if words(item).any(|w| cells.contains(&w) || w.starts_with("Atomic")) {
+            found.push((line(at), Problem::Static));
+        }
+    }
+    found.sort_by_key(|f| f.0);
+    found
+}
+
+fn words(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| c != '_' && !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+}
+
+/// `#[...]` or `#![...]` at the start of `text`.
+fn attribute(text: &str) -> Option<&str> {
+    let rest = text[1..].trim_start();
+    let rest = rest.strip_prefix('!').unwrap_or(rest).trim_start();
+    let rest = rest.strip_prefix('[')?;
+    let mut depth = 1;
+    for (i, c) in rest.char_indices() {
+        match c {
+            '[' => depth += 1,
+            ']' => depth -= 1,
+            _ => {}
+        }
+        if depth == 0 {
+            return Some(&rest[..i]);
+        }
+    }
+    None
+}
+
+/// Replaces comments with spaces and keeps the line breaks. A `//` in a string also counts, which
+/// can only hide the rest of that line.
+fn without_comments(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut depth = 0;
+    for line in text.split_inclusive('\n') {
+        let mut rest = line;
+        while !rest.is_empty() {
+            if rest.starts_with("/*") {
+                depth += 1;
+                rest = &rest[2..];
+            } else if depth > 0 && rest.starts_with("*/") {
+                depth -= 1;
+                rest = &rest[2..];
+            } else if depth == 0 && rest.starts_with("//") {
+                out.push('\n');
+                break;
+            } else {
+                let c = rest.chars().next().unwrap_or(' ');
+                if depth == 0 || c == '\n' {
+                    out.push(c);
+                }
+                rest = &rest[c.len_utf8()..];
+            }
+        }
+    }
+    out
+}
+
+/// The vendored UGAS files are the ones we copied, no more and no less.
+fn corpora(problems: &mut Vec<String>) -> Result {
+    let root = Path::new("gates/ugas");
+    let mut expected = BTreeMap::new();
+    for line in read(root.join("SHA256SUMS"))?.lines() {
+        let (hash, name) = line.split_once("  ").ok_or("SHA256SUMS: a bad line")?;
+        expected.insert(root.join(name), hash.to_owned());
+    }
+    let own = [root.join("SHA256SUMS"), root.join("README.md")];
+    for file in files(&["gates/ugas"])? {
+        if own.contains(&file) {
+            continue;
+        }
+        let bytes = std::fs::read(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+        match expected.remove(&file) {
+            Some(hash) if hash == hex_sha256(&bytes) => {}
+            Some(_) => problems.push(format!("{}: changed", file.display())),
+            None => problems.push(format!("{}: not in SHA256SUMS", file.display())),
+        }
+    }
+    problems.extend(expected.keys().map(|f| format!("{}: missing", f.display())));
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn codes(text: &str) -> Vec<(usize, &'static str)> {
+        in_source(text)
+            .iter()
+            .map(|(line, p)| (*line, p.code()))
+            .collect()
+    }
+
+    #[test]
+    fn finds_ways_around_the_rules() {
+        for (text, expected) in [
+            ("#[allow(clippy::disallowed_types)]", "allow"),
+            (
+                "#![allow(\n    dead_code,\n    clippy::disallowed_methods\n)]",
+                "allow",
+            ),
+            ("#[cfg_attr(test, expect(clippy::all))]", "allow"),
+            ("# [ allow ( clippy :: style ) ]", "allow"),
+            (
+                "static CACHE: Mutex<Vec<u8>> = Mutex::new(vec![]);",
+                "static",
+            ),
+            ("pub static mut X: u8 = 0;", "static"),
+            (
+                "static N: std::sync::atomic::AtomicU64 = todo!();",
+                "static",
+            ),
+            ("struct A { #[serde(default, skip)] x: u8 }", "skip"),
+            ("#[cfg_attr(all(), serde(skip_serializing))]", "skip"),
+        ] {
+            assert_eq!(codes(text), [(1, expected)], "{text}");
+        }
+        assert_eq!(codes("\n/* a\n */ static mut X: u8 = 0;"), [(3, "static")]);
+    }
+
+    #[test]
+    fn leaves_the_rest_alone() {
+        for text in [
+            "#[allow(clippy::cast_precision_loss)] // Small integers.",
+            "#[cfg(all(test, unix))]",
+            "const NAME: &'static str = \"x\";",
+            "static NAMES: [&str; 2] = [\"Mutex\", \"x\"];",
+            "// #[allow(clippy::disallowed_types)]",
+            "/* static mut X */",
+            "let x = items.iter().skip(1);",
+        ] {
+            assert_eq!(codes(text), [], "{text}");
+        }
+    }
+
+    #[test]
+    fn bans_a_family_of_crates() {
+        assert_eq!(banned("wgpu-core"), Some("wgpu"));
+        assert_eq!(banned("wasmtime"), Some("wasmtime"));
+        assert_eq!(banned("operand"), None);
+        assert_eq!(banned("randomize"), None);
+    }
+}

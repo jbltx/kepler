@@ -1,0 +1,3 @@
+# Places in simulation code that may break a rule, one per line: file, rule, ` # ` and the reason.
+# The rules are `allow` (turns off a determinism lint), `static` (state outside the world) and
+# `skip` (a field that serde skips).
