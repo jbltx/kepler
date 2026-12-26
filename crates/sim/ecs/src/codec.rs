@@ -3,6 +3,9 @@
 //! It is fixed-width little-endian, the same on every platform, and it refuses NaN and infinity.
 //! Sequences, maps, strings and bytes start with a `u32` length, enums with a `u32` variant.
 //! Field names are not stored: the reader must have the same type.
+//!
+//! State can't use `#[serde(skip)]`. Serde drops such a field without telling the encoder, so it
+//! can't be refused here. The test `complete_state` refuses it in the sources of `crates/sim`.
 
 use serde::de::{self, DeserializeOwned, DeserializeSeed, IntoDeserializer, Visitor};
 use serde::ser::{self, Serialize};
@@ -292,12 +295,17 @@ impl ser::SerializeMap for Items<'_> {
 /// Decodes what a [`Writer`] encoded.
 pub struct Reader<'a> {
     bytes: &'a [u8],
+    /// Every entity index in the snapshot is below this.
+    pub(crate) index_limit: usize,
 }
 
 impl<'a> Reader<'a> {
     #[must_use]
     pub fn new(bytes: &'a [u8]) -> Self {
-        Self { bytes }
+        Self {
+            bytes,
+            index_limit: u32::MAX as usize,
+        }
     }
 
     #[must_use]

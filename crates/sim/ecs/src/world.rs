@@ -4,21 +4,23 @@ use crate::{Column, Entity, Error};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use std::any::{Any, type_name};
-use std::cell::{Ref, RefCell, RefMut};
+use std::cell::{Cell, Ref, RefCell, RefMut};
 use std::collections::BTreeMap;
 use xxhash_rust::xxh3::xxh3_64;
 
 /// Changes whenever the bytes of a snapshot change meaning.
 const FORMAT: u32 = 1;
 const MAGIC: [u8; 4] = *b"KPLR";
+/// No game gets here. A snapshot beyond it is damaged, and would soon overflow the tick.
+const MAX_TICK: u64 = u64::MAX / 2;
 
-/// State attached to entities.
+/// State attached to entities. No field may use `#[serde(skip)]`: a snapshot would miss it.
 pub trait Component: Serialize + DeserializeOwned + 'static {
     /// Unique and stable: snapshots and replays refer to the type by this name.
     const NAME: &str;
 }
 
-/// State there is one of.
+/// State there is one of. No field may use `#[serde(skip)]`: a snapshot would miss it.
 pub trait Resource: Serialize + DeserializeOwned + 'static {
     /// Unique and stable, also among components.
     const NAME: &str;
@@ -69,7 +71,7 @@ impl<T: Component> Part for Column<T> {
         Ok(())
     }
     fn take_touched(&mut self) -> bool {
-        std::mem::take(&mut self.touched)
+        self.touched.take()
     }
     fn despawn(&mut self, entity: Entity) {
         self.remove(entity);
@@ -81,7 +83,8 @@ impl<T: Component> Part for Column<T> {
 
 struct Single<R> {
     value: R,
-    touched: bool,
+    /// As in [`Column`], reading counts.
+    touched: Cell<bool>,
 }
 
 impl<R: Resource> Part for Single<R> {
@@ -93,7 +96,7 @@ impl<R: Resource> Part for Single<R> {
         Ok(())
     }
     fn take_touched(&mut self) -> bool {
-        std::mem::take(&mut self.touched)
+        self.touched.take()
     }
 }
 
@@ -149,7 +152,7 @@ impl World {
                 R::NAME,
                 Single {
                     value,
-                    touched: true,
+                    touched: Cell::new(true),
                 },
             );
         }
@@ -216,7 +219,10 @@ impl World {
     /// If the resource was never set or is being written.
     #[must_use]
     pub fn resource<R: Resource>(&self) -> Ref<'_, R> {
-        Ref::map(self.part::<Single<R>>(R::NAME), |s| &s.value)
+        Ref::map(self.part::<Single<R>>(R::NAME), |s| {
+            s.touched.set(true);
+            &s.value
+        })
     }
 
     /// # Panics
@@ -224,7 +230,7 @@ impl World {
     #[must_use]
     pub fn resource_mut<R: Resource>(&self) -> RefMut<'_, R> {
         RefMut::map(self.part_mut::<Single<R>>(R::NAME), |s| {
-            s.touched = true;
+            s.touched.set(true);
             &mut s.value
         })
     }
@@ -269,7 +275,7 @@ impl World {
         self.write::<T>().remove(entity)
     }
 
-    /// Looks for NaN and infinity in everything that was written since the last check.
+    /// Looks for NaN and infinity in everything that was used since the last check.
     pub(crate) fn check(&mut self, system: &str) -> Result<(), Error> {
         for (name, part) in &mut self.parts {
             let part = part.get_mut();
@@ -336,12 +342,13 @@ impl World {
         Ok(bytes)
     }
 
-    /// Puts the world in the saved state, whatever it holds now.
+    /// Puts the world in the saved state, whatever it holds now. Only accepts the exact bytes that
+    /// [`save`](Self::save) writes for that state.
     ///
     /// # Errors
     /// If the bytes are damaged, or come from a world with other parts: the world is unchanged
-    /// then. With [`Error::Codec`] a type changed its shape since the save, and the world may be
-    /// half loaded: drop it.
+    /// then. With [`Error::Codec`] a type changed its shape since the save, or no save wrote these
+    /// bytes. The world may be half loaded: drop it.
     pub fn load(&mut self, bytes: &[u8]) -> Result<(), Error> {
         let (header, body) = bytes.split_at_checked(16).ok_or(Error::NotASnapshot)?;
         let mut expected = [0; 16];
@@ -359,13 +366,20 @@ impl World {
         };
         let tick: u64 = input.value().map_err(codec("world"))?;
         let entities: Entities = input.value().map_err(codec("world"))?;
-        if !entities.is_valid() {
+        if !entities.is_valid() || tick > MAX_TICK {
             return Err(Error::NotASnapshot);
         }
-        let mut saved = BTreeMap::new();
+        let mut saved = BTreeMap::<String, &[u8]>::new();
         while !input.is_empty() {
             let name: String = input.value().map_err(codec("world"))?;
             let bytes = input.bytes().map_err(codec(&name))?;
+            // A save writes each part once, by name.
+            if saved
+                .last_key_value()
+                .is_some_and(|(last, _)| *last >= name)
+            {
+                return Err(Error::NotASnapshot);
+            }
             saved.insert(name, bytes);
         }
         let missing: Vec<String> = self
@@ -386,6 +400,7 @@ impl World {
         for (name, part) in &mut self.parts {
             let part = part.get_mut();
             let mut input = Reader::new(saved[*name]);
+            input.index_limit = entities.index_count();
             part.load(&mut input).map_err(codec(name))?;
             if !input.is_empty() {
                 return Err(codec(name)(CodecError::Invalid("bytes left over".into())));
@@ -394,6 +409,14 @@ impl World {
                 return Err(codec(name)(CodecError::Invalid(format!(
                     "entity {gone} isn't alive"
                 ))));
+            }
+            // Different bytes can decode to one value, such as a map with a repeated key.
+            let mut again = Writer::new();
+            part.save(&mut again).map_err(codec(name))?;
+            if again.as_bytes() != saved[*name] {
+                return Err(codec(name)(CodecError::Invalid(
+                    "not the bytes a save writes".into(),
+                )));
             }
         }
         self.tick = tick;
