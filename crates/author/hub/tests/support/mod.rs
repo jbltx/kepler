@@ -13,7 +13,7 @@ use std::{
 use kepler_hub::{Config, Disk, Folder, Host, Hub, Member};
 use kepler_protocol::{
     AgentId, Data, Path, Pattern, Revision, SessionId, Text, VERSION,
-    edit::{Change, Conflict, Edit, Outcome},
+    edit::{Change, ChangedBy, Conflict, Edit, Outcome},
     hub::{Brief, Call, Code, Entry, Event, FromHub, Refusal, Reply, Request, Role, Session},
 };
 use serde_json::Value;
@@ -35,6 +35,15 @@ pub fn text(text: &str) -> Text {
 
 pub fn agent(name: &str) -> AgentId {
     AgentId(name.into())
+}
+
+/// Who made the change that a conflict is about, and why. The hub doesn't report changes outside
+/// it as [`ChangedBy::Outside`] yet.
+pub fn changed_by(conflict: &Conflict) -> (AgentId, String) {
+    match &conflict.by {
+        ChangedBy::Agent { agent, why } => (agent.clone(), why.untrusted_text.clone()),
+        ChangedBy::Outside => panic!("the hub doesn't report outside changes yet"),
+    }
 }
 
 pub fn set(at: &str, value: Value) -> Change {

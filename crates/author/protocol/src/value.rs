@@ -426,3 +426,85 @@ impl<'de> Deserialize<'de> for InputValue {
             .ok_or_else(|| D::Error::custom("expected a finite number, or an array of 2 or 3"))
     }
 }
+
+/// The bytes of a file. JSON has no bytes, so there they are a base64 string, with `=` padding.
+///
+/// Each list of bytes has one spelling: the reader refuses other letters, a missing `=`, and bits
+/// that the last letter doesn't need.
+#[derive(Clone, PartialEq, Eq, Hash, Default)]
+pub struct Bytes(pub Vec<u8>);
+
+impl fmt::Debug for Bytes {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Bytes({} bytes)", self.0.len())
+    }
+}
+
+const BASE64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+fn base64(bytes: &[u8]) -> String {
+    let mut text = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b = [0, 1, 2].map(|i| chunk.get(i).copied().unwrap_or(0));
+        let bits = u32::from(b[0]) << 16 | u32::from(b[1]) << 8 | u32::from(b[2]);
+        for i in 0..4 {
+            if i <= chunk.len() {
+                text.push(char::from(BASE64[(bits >> (18 - 6 * i) & 63) as usize]));
+            } else {
+                text.push('=');
+            }
+        }
+    }
+    text
+}
+
+fn unbase64(text: &str) -> Option<Vec<u8>> {
+    let text = text.as_bytes();
+    if !text.len().is_multiple_of(4) {
+        return None;
+    }
+    let digit = |c: u8| BASE64.iter().position(|&d| d == c).map(|d| d as u32);
+    let mut bytes = Vec::with_capacity(text.len() / 4 * 3);
+    let quads = text.chunks(4);
+    let last = quads.len().saturating_sub(1);
+    for (i, quad) in quads.enumerate() {
+        let padding = quad.iter().rev().take_while(|&&c| c == b'=').count();
+        if padding > 2 || padding > 0 && i != last {
+            return None;
+        }
+        let mut bits = 0;
+        for &c in &quad[..4 - padding] {
+            bits = bits << 6 | digit(c)?;
+        }
+        bits <<= 6 * padding;
+        let kept = 3 - padding;
+        // The bits after the last byte must be zero, or two texts would give the same bytes.
+        if bits & ((1 << (8 * (3 - kept))) - 1) != 0 {
+            return None;
+        }
+        bytes.extend_from_slice(&bits.to_be_bytes()[1..=kept]);
+    }
+    Some(bytes)
+}
+
+impl Serialize for Bytes {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        if s.is_human_readable() {
+            s.serialize_str(&base64(&self.0))
+        } else {
+            self.0.serialize(s)
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Bytes {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        if !d.is_human_readable() {
+            return Vec::deserialize(d).map(Self);
+        }
+        let text = String::deserialize(d)?;
+        unbase64(&text)
+            .map(Self)
+            .ok_or_else(|| D::Error::custom("expected base64 with `=` padding"))
+    }
+}
