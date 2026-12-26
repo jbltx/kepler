@@ -23,7 +23,7 @@ case "$1 $2" in
         if [ "$MOVES" = behind ]; then move; echo "the branch is behind" >&2; exit 1; fi
         if [ "$MOVES" = during ]; then move; fi
         tree=$(git -C "$ORIGIN" merge-tree --write-tree main "$COMMIT")
-        merge=$(git -C "$ORIGIN" commit-tree -p "$(main)" -p "$COMMIT" -m merge "$tree")
+        merge=$(git -C "$ORIGIN" -c user.name=a -c user.email=a@localhost commit-tree -p "$(main)" -p "$COMMIT" -m merge "$tree")
         git -C "$ORIGIN" update-ref refs/heads/main "$merge"
         echo "$merge" > "$LOG.merge" ;;
     "pr view")
