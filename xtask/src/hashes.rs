@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use crate::{
     Result,
-    run::{command, output, read, show, show_command},
+    run::{command, output, read, show, show_command, target},
     tools::{hex_sha256, wasi_sdk},
 };
 
@@ -35,17 +35,6 @@ impl Options {
         }
         Ok(options)
     }
-}
-
-fn target() -> Result<PathBuf> {
-    let text = output(
-        "cargo",
-        &["metadata", "--no-deps", "--format-version", "1", "--locked"],
-    )?;
-    let value: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
-    let path = value["target_directory"].as_str();
-    path.map(PathBuf::from)
-        .ok_or_else(|| "no target folder".into())
 }
 
 /// Runs one program per scene at the same time.

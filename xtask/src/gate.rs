@@ -1,6 +1,6 @@
 use std::time::Instant;
 
-use crate::{Result, hashes, rules, run::show};
+use crate::{Result, hashes, rules, run::show, timings};
 
 fn cargo(args: &'static str) -> impl Fn() -> Result {
     move || show("cargo", &args.split(' ').collect::<Vec<_>>())
@@ -34,8 +34,11 @@ pub fn all() -> Result {
     for (name, step) in steps {
         let start = Instant::now();
         step().map_err(|e| format!("{e}\n\ngate failed: {name}"))?;
-        times.push(format!("{:>7.1} s  {name}", start.elapsed().as_secs_f64()));
+        times.push((name, start.elapsed().as_secs_f64()));
     }
-    println!("\nall gates pass\n{}", times.join("\n"));
-    Ok(())
+    println!("\nall gates pass");
+    for (name, seconds) in &times {
+        println!("{seconds:>7.1} s  {name}");
+    }
+    timings::save(&times)
 }

@@ -4,6 +4,7 @@ mod gate;
 mod hashes;
 mod rules;
 mod run;
+mod timings;
 mod tools;
 mod train;
 
@@ -19,6 +20,7 @@ const USAGE: &str = "usage: cargo xtask <command>
   hash-compare         state hashes of the fixed scenes: native, wasm32 and golden
       --native         without wasm32
       --release        with a release build
+  timings              measures builds against the budgets, after a gate
   golden               writes new golden hashes. The PR needs the `gate-change` label
   tools                downloads the C++ compiler for wasm32
   train                merges the PRs that are ready
@@ -34,6 +36,7 @@ fn main() -> ExitCode {
         ["gate"] => gate::all(),
         ["rules"] => rules::check(),
         ["hash-compare", ref flags @ ..] => hashes::Options::parse(flags).and_then(hashes::compare),
+        ["timings"] => timings::report(),
         ["golden"] => hashes::write_golden(),
         ["tools"] => tools::wasi_sdk().map(|path| println!("{}", path.display())),
         ["train", "--dry-run"] => train::dry_run(),

@@ -1,5 +1,5 @@
 use std::{
-    path::Path,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
 };
 
@@ -53,4 +53,16 @@ pub fn output(program: &str, args: &[&str]) -> Result<String> {
 pub fn read(path: impl AsRef<Path>) -> Result<String> {
     let path = path.as_ref();
     std::fs::read_to_string(path).map_err(|e| format!("can't read {}: {e}", path.display()))
+}
+
+/// Where cargo puts its builds.
+pub fn target() -> Result<PathBuf> {
+    let text = output(
+        "cargo",
+        &["metadata", "--no-deps", "--format-version", "1", "--locked"],
+    )?;
+    let value: serde_json::Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    let path = value["target_directory"].as_str();
+    path.map(PathBuf::from)
+        .ok_or_else(|| "no target folder".into())
 }
