@@ -195,6 +195,80 @@ fn a_character_walks_climbs_a_step_and_stops_at_a_wall() {
     assert_eq!(g.physics().ground(hero), Some(Ground::Firm));
 }
 
+/// A character on one block, after a second of rest.
+fn hero_on_a_block() -> (Game, Entity, Entity, Body) {
+    let mut g = Game::new();
+    let half = Vec3::new(1.0, 0.5, 1.0);
+    let block = Body::new(Shape::Box { half }, Motion::Static, Vec3::Y * 4.0);
+    let support = g.add(block.clone());
+    let hero = g.0.spawn();
+    g.physics().add_character(hero, Vec3::Y * 5.5);
+    g.run(60);
+    assert_eq!(g.physics().ground(hero), Some(Ground::Firm));
+    (g, hero, support, block)
+}
+
+#[test]
+fn a_character_falls_in_the_tick_its_support_goes() {
+    let (mut g, hero, support, _) = hero_on_a_block();
+    let before = g.height(hero);
+    g.0.despawn(support);
+    let snapshot = g.0.save().unwrap();
+    g.run(1);
+    let speed = g.physics().velocity(hero).unwrap().y;
+    assert!((speed + 9.81 / 60.0).abs() < 1e-4, "got {speed}");
+    assert!(g.height(hero) < before - 0.002);
+    assert_eq!(g.physics().ground(hero), Some(Ground::Air));
+
+    // A restore between the removal and the step doesn't lose it.
+    g.0.load(&snapshot).unwrap();
+    let expected: Vec<u64> = (0..120).map(|_| g.run(1)).collect();
+    let mut fresh = Game(World::new());
+    fresh.0.add_part(Physics::NAME, Physics::default());
+    for g in [&mut g, &mut fresh] {
+        g.0.load(&snapshot).unwrap();
+        assert_eq!((0..120).map(|_| g.run(1)).collect::<Vec<_>>(), expected);
+    }
+}
+
+#[test]
+fn a_character_stays_when_its_support_is_replaced() {
+    let (mut g, hero, support, block) = hero_on_a_block();
+    let before = g.height(hero);
+    g.0.despawn(support);
+    g.add(block);
+    g.run(1);
+    assert_eq!(g.physics().ground(hero), Some(Ground::Firm));
+    assert_eq!(g.physics().velocity(hero).unwrap().y, 0.0);
+    assert!((g.height(hero) - before).abs() < 1e-4);
+}
+
+#[test]
+fn a_removed_slope_no_longer_blocks_a_character() {
+    let mut g = Game(World::new());
+    g.0.add_part(Physics::NAME, Physics::default());
+    // Too steep to stand on: 63 degrees, rising along X.
+    let heights = (0..64u8).map(|i| f32::from(i % 8) * 2.0).collect();
+    let slope = g.add(Body::new(
+        Shape::Terrain(Heights::new(8, 1.0, heights).unwrap()),
+        Motion::Static,
+        Vec3::ZERO,
+    ));
+    let hero = g.0.spawn();
+    g.physics().add_character(hero, Vec3::new(0.0, 9.0, 0.0));
+    let walk = BTreeMap::from([(hero, [3.0, 0.0])]);
+    while g.physics().ground(hero) != Some(Ground::TooSteep) {
+        g.physics().step(&walk);
+        assert!(g.height(hero) > 0.0, "missed the slope");
+    }
+    let x = |g: &Game| g.physics().transform(hero).unwrap().position.x;
+    let before = x(&g);
+    g.0.despawn(slope);
+    g.physics().step(&walk);
+    let moved = x(&g) - before;
+    assert!((moved - 3.0 / 60.0).abs() < 1e-4, "moved {moved}");
+}
+
 #[test]
 fn terrain_holds_a_body() {
     let mut g = Game(World::new());

@@ -436,6 +436,16 @@ impl Physics {
             let gravity = vec(self.gravity);
             for (entity, &c) in &self.characters {
                 let [x, z] = walk.get(entity).copied().unwrap_or_default();
+                if self.touched_a_removed_body(c) {
+                    JPH_CharacterVirtual_RefreshContacts2(
+                        c,
+                        null(),
+                        null(),
+                        null(),
+                        self.shapes,
+                        self.memory,
+                    );
+                }
                 JPH_CharacterVirtual_UpdateGroundVelocity(c);
                 let next = if JPH_CharacterBase_GetGroundState(c.cast()) == JPH_GroundState_OnGround
                 {
@@ -463,6 +473,28 @@ impl Physics {
                 "Jolt ran out of room for contacts"
             );
         }
+    }
+
+    /// Jolt keeps the contacts of the last step, and with them the ground, when their body goes.
+    fn touched_a_removed_body(&self, c: *mut JPH_CharacterVirtual) -> bool {
+        // SAFETY: the callers pass a live character, the index is in range, and zero is valid for
+        // every field.
+        let contact = |i| unsafe {
+            let mut out: JPH_CharacterContact = std::mem::zeroed();
+            JPH_CharacterVirtual_GetActiveContact(c, i, &raw mut out);
+            out
+        };
+        // SAFETY: as above.
+        let count = unsafe { JPH_CharacterVirtual_GetNumActiveContacts(c) };
+        (0..count).map(contact).any(|contact| {
+            let slot = contact.bodyB & SLOT_MASK;
+            let live = self.structure.slots.get(slot as usize);
+            // A snapshot has only contacts with a collision, so the others must not count.
+            contact.hadCollision
+                && !live.is_some_and(|&(sequence, used)| {
+                    used && contact.bodyB == body_id(sequence, slot)
+                })
+        })
     }
 
     /// Where the body or character of an entity is.
