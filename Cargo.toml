@@ -14,6 +14,8 @@ kepler-ecs = { path = "crates/sim/ecs" }
 kepler-math = { path = "crates/sim/math" }
 kepler-physics = { path = "crates/sim/physics" }
 serde = { version = "1", default-features = false, features = ["derive", "std"] }
+# Numbers must survive a round trip through JSON.
+serde_json = { version = "1", features = ["float_roundtrip"] }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

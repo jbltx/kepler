@@ -1,0 +1,106 @@
+//! Transactions on project data.
+//!
+//! An edit says what it changes, what its author read, and at which revision. If none of that
+//! changed since, the hub applies the edit on top of the newest revision. Otherwise the author gets
+//! the new values and decides again.
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::{AgentId, ContentHash, Path, Revision};
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Edit {
+    /// The revision the author looked at.
+    pub base: Revision,
+    /// What the author based the edit on. What it writes is checked as well.
+    #[serde(default)]
+    pub reads: Vec<Path>,
+    /// Applied in order, all or none.
+    pub changes: Vec<Change>,
+    /// Shown to whoever runs into this edit later.
+    pub why: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "do", rename_all = "camelCase", deny_unknown_fields)]
+pub enum Change {
+    /// Replaces a value, or a whole document. Creates it if it isn't there, not what holds it.
+    Set { path: Path, value: Value },
+    /// Puts a value into an array, before the index at the end of `path`. `-` means at the end.
+    Insert { path: Path, value: Value },
+    /// Removes a value or a document.
+    Remove { path: Path },
+    /// Replaces a file that isn't data, such as an image. The bytes are uploaded first.
+    SetFile { path: Path, content: ContentHash },
+}
+
+impl Change {
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        match self {
+            Self::Set { path, .. }
+            | Self::Insert { path, .. }
+            | Self::Remove { path }
+            | Self::SetFile { path, .. } => path,
+        }
+    }
+
+    /// The place whose value changes. Compare it with [`Path::overlaps`].
+    ///
+    /// Adding or removing an array element moves the ones after it, so that writes the whole array.
+    #[must_use]
+    pub fn writes(&self) -> Path {
+        let path = self.path();
+        let moves = match self {
+            Self::Insert { .. } => true,
+            Self::Remove { .. } => path
+                .pointer()
+                .rsplit('/')
+                .next()
+                .is_some_and(|key| !key.is_empty() && key.bytes().all(|b| b.is_ascii_digit())),
+            Self::Set { .. } | Self::SetFile { .. } => false,
+        };
+        let array = if moves { path.parent() } else { None };
+        array.unwrap_or_else(|| path.clone())
+    }
+}
+
+/// What became of an edit.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "result", rename_all = "camelCase")]
+pub enum Outcome {
+    Applied {
+        revision: Revision,
+    },
+    /// Somebody changed what the author read or writes. Nothing was applied.
+    Conflict {
+        revision: Revision,
+        conflicts: Vec<Conflict>,
+    },
+    /// The result would break a schema, a reference or a playtest. Nothing was applied.
+    Invalid {
+        problems: Vec<Problem>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Conflict {
+    pub path: Path,
+    /// The value now. `None` if it was removed. JSON `null` can't be told apart, and game data
+    /// doesn't use it.
+    pub now: Option<Value>,
+    /// The revision that changed it, by whom, and why.
+    pub revision: Revision,
+    pub by: AgentId,
+    pub why: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Problem {
+    pub path: Path,
+    pub message: String,
+}
