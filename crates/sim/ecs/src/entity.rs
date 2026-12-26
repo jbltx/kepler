@@ -44,8 +44,10 @@ const RETIRED: u32 = u32::MAX - 1;
 impl Entities {
     pub fn spawn(&mut self) -> Entity {
         let index = self.free.pop().unwrap_or_else(|| {
+            // Before the push, so that a full table stays valid.
+            let index = u32::try_from(self.generations.len()).expect("fewer than 2^32 entities");
             self.generations.push(0);
-            u32::try_from(self.generations.len() - 1).expect("fewer than 2^32 entities")
+            index
         });
         let generation = &mut self.generations[index as usize];
         *generation += 1;
