@@ -110,6 +110,9 @@ pub struct World {
     entities: Entities,
     /// By name, so that registration order never shows.
     parts: BTreeMap<&'static str, RefCell<Box<dyn Part>>>,
+    /// Whether the last check failed. The marks it took are gone, so the next one looks at every
+    /// part. Not state: it only decides where to look for an error.
+    suspect: bool,
 }
 
 fn cast<P: Part>(part: &dyn Part, name: &str) -> bool {
@@ -167,8 +170,12 @@ impl World {
     /// If the name is taken, or is `world`.
     pub fn add_part<P: Part>(&mut self, name: &'static str, part: P) {
         assert!(name != WORLD, "`{WORLD}` names the world's own state");
-        let before = self.parts.insert(name, RefCell::new(Box::new(part)));
-        assert!(before.is_none(), "`{name}` was registered twice");
+        // Checked first: `insert` would already have dropped the other part.
+        assert!(
+            !self.parts.contains_key(name),
+            "`{name}` was registered twice"
+        );
+        self.parts.insert(name, RefCell::new(Box::new(part)));
     }
 
     fn cell(&self, name: &str) -> &RefCell<Box<dyn Part>> {
@@ -281,12 +288,14 @@ impl World {
 
     /// Looks for NaN and infinity in everything that was used since the last check.
     pub(crate) fn check(&mut self, system: &str) -> Result<(), Error> {
+        let suspect = std::mem::replace(&mut self.suspect, true);
         for (name, part) in &mut self.parts {
             let part = part.get_mut();
-            if part.take_touched() {
+            if part.take_touched() || suspect {
                 part.check_finite().map_err(|e| at(name, e, system))?;
             }
         }
+        self.suspect = false;
         Ok(())
     }
 
