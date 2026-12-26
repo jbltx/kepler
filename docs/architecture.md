@@ -49,7 +49,7 @@ The gates check this with lints and by comparing state hashes between Linux x64,
 
 The train merges only through a pull request. It never pushes to `main`.
 
-`main` only takes squashed commits, so a batch becomes one commit with exactly the files that passed the gates. GitHub shows the PRs of a batch as closed, not as merged. Their status `train` names the commit.
+`main` only takes squashed commits, so a batch becomes one commit with exactly the files that passed the gates. GitHub shows the PRs of a batch as closed, not as merged. Their status `train` names the commit. If the train can't close one, the next train does. If somebody pushed to a PR in the meantime, it stays open or opens again.
 
 **A gap of a few seconds stays.** The train checks `main` right before it merges, but [GitHub's merge](https://docs.github.com/en/rest/pulls/pulls#merge-a-pull-request) compares only the PR's commit, not `main`. If the owner merges something in between, `main` gets a combination that nobody tested. The train sees this after the merge, fails, and starts CI on `main`.
 

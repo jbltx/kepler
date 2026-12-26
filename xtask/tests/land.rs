@@ -8,14 +8,15 @@ use std::{
     process::{Command, Output},
 };
 
-/// Answers like `gh` for one ready PR. `MOVES` says when somebody else changes `main`.
+/// Answers like `gh` for one ready PR. `MOVES` says when somebody else changes `main`, `NOW` and
+/// `LATE` are the PR's commit before and after it closes, and `STUCK` keeps it from closing.
 const GH: &str = r#"#!/bin/sh
 echo "$*" >> "$LOG"
 main() { git -C "$ORIGIN" rev-parse main; }
 move() { git -C "$ORIGIN" update-ref refs/heads/main other; }
 case "$1 $2" in
     "repo view") echo '{"nameWithOwner":"a/b","owner":{"login":"a"}}' ;;
-    "pr list") echo "[{\"number\":1,\"title\":\"x\",\"body\":\"\",\"headRefOid\":\"$HEAD\",\"isDraft\":$DRAFT}]" ;;
+    "pr list") echo "[{\"number\":1,\"title\":\"$TITLE\",\"body\":\"\",\"headRefOid\":\"$HEAD\",\"isDraft\":$DRAFT}]" ;;
     "pr create")
         if [ "$MOVES" = before ]; then move; fi
         echo https://github.com/a/b/pull/9 ;;
@@ -30,9 +31,15 @@ case "$1 $2" in
     "pr view")
         if [ -e "$LOG.merge" ]; then echo "{\"state\":\"MERGED\",\"mergeCommit\":{\"oid\":\"$(cat "$LOG.merge")\"}}"
         else echo '{"state":"OPEN","mergeCommit":null}'; fi ;;
-    "api "*/pulls/1) echo "{\"head\":{\"sha\":\"${NOW:-$HEAD}\"}}" ;;
+    "pr close") if [ "$3" = 1 ] && [ -n "$STUCK" ]; then echo "GitHub is down" >&2; exit 1; fi ;;
+    "api "*/pulls/1)
+        if grep -q "^pr close 1 " "$LOG"; then NOW=${LATE:-$NOW}; fi
+        echo "{\"head\":{\"sha\":\"${NOW:-$HEAD}\"}}" ;;
     "api "*check-runs*) echo '{"check_runs":[{"id":1,"conclusion":"success"}]}' ;;
-    "api "*/status\?*) echo '{"statuses":[{"id":1,"context":"review","state":"success"}]}' ;;
+    "api "*/status\?*)
+        merged=$(sed -n "s/.*statuses\/$HEAD .*description=\(merged as .*\)/\1/p" "$LOG" | tail -n 1)
+        train="{\"id\":2,\"context\":\"train\",\"state\":\"success\",\"description\":\"$merged\"},"
+        echo "{\"statuses\":[${merged:+$train}{\"id\":1,\"context\":\"review\",\"state\":\"success\"}]}" ;;
     *) echo '{}' ;;
 esac
 "#;
@@ -138,25 +145,42 @@ impl Fixture {
     }
 
     fn land(&self, vars: &[(&str, &str)]) -> Output {
-        let path = std::env::var("PATH").unwrap();
         let batch = format!(
             r#"{{"base":"{}","commit":"{}","prs":[{{"number":1,"head":"{}"}}],"refused":[]}}"#,
             self.base, self.commit, self.head
         );
+        let vars = [&[("BATCH", &batch[..])], vars].concat();
+        self.train(&["--land", "../bundle"], &vars)
+    }
+
+    /// Runs the job `pick`. Returns the batch.
+    fn pick(&self) -> String {
+        let file = self.root.join("output");
+        fs::write(&file, "").unwrap();
+        let vars = [("GITHUB_OUTPUT", file.to_str().unwrap())];
+        let out = self.train(&["--pick", "../picked"], &vars);
+        assert!(out.status.success(), "{out:?}");
+        let text = fs::read_to_string(&file).unwrap();
+        let batch = text.lines().find_map(|l| l.strip_prefix("batch="));
+        batch.unwrap().to_owned()
+    }
+
+    fn train(&self, args: &[&str], vars: &[(&str, &str)]) -> Output {
+        let path = std::env::var("PATH").unwrap();
         Command::new(env!("CARGO_BIN_EXE_xtask"))
-            .args(["train", "--land", "../bundle"])
+            .arg("train")
+            .args(args)
             .current_dir(self.root.join("work"))
             .env(
                 "PATH",
                 format!("{}:{path}", self.root.join("bin").display()),
             )
-            .env("BATCH", batch)
             .env("TEST_RESULT", "success")
             .env("ORIGIN", self.root.join("origin"))
             .env("LOG", self.root.join("log"))
             .env("HEAD", &self.head)
             .env("COMMIT", &self.commit)
-            .envs([("DRAFT", "false"), ("MOVES", "never")])
+            .envs([("DRAFT", "false"), ("MOVES", "never"), ("TITLE", "x")])
             .envs(vars.iter().copied())
             .output()
             .unwrap()
@@ -259,4 +283,62 @@ fn a_pr_with_newer_commits_stays_open() {
     let out = fixture.land(&[("NOW", "newer")]);
     assert!(out.status.success(), "{out:?}");
     assert!(!fixture.log().contains("pr close"), "{out:?}");
+}
+
+#[test]
+fn a_push_right_before_the_close_opens_the_pr_again() {
+    let fixture = Fixture::new("late");
+    let out = fixture.land(&[("LATE", "newer")]);
+    assert!(out.status.success(), "{out:?}");
+    let log = fixture.log();
+    let close = log.find("pr close 1 ").expect(&log);
+    assert!(log[close..].contains("pr reopen 1 "), "{log}");
+    assert!(!log.contains("pr comment"), "{log}");
+}
+
+#[test]
+fn the_next_train_closes_what_stayed_open() {
+    let fixture = Fixture::new("stuck");
+    let out = fixture.land(&[("STUCK", "yes")]);
+    assert!(!out.status.success(), "{out:?}");
+    let main = fixture.main();
+    let first = fixture.log().len();
+
+    let batch = fixture.pick();
+    let picked = fixture.log().len();
+    let log = fixture.log();
+    for write in ["pr close", "-f state=", "pr comment"] {
+        assert!(!log[first..].contains(write), "`pick` only reads: {log}");
+    }
+
+    // Still stuck: the train says so.
+    let vars = [("BATCH", &batch[..]), ("TEST_RESULT", "skipped")];
+    let out = fixture.land(&[&vars[..], &[("STUCK", "yes")]].concat());
+    assert!(!out.status.success(), "{out:?}");
+    assert!(!fixture.log().contains("pr comment"), "{out:?}");
+
+    let out = fixture.land(&vars);
+    assert!(out.status.success(), "{out:?}");
+    let log = fixture.log();
+    assert!(log[picked..].contains("pr close 1 "), "{log}");
+    let comment = format!("Merged by the train as {main}.");
+    assert_eq!(log.matches(&comment).count(), 1, "{log}");
+    // It landed once.
+    assert_eq!(fixture.main(), main);
+    assert_eq!(log.matches("pr merge").count(), 1, "{log}");
+}
+
+#[test]
+fn text_from_a_pr_closes_no_issue() {
+    let fixture = Fixture::new("title");
+    let out = fixture.land(&[("TITLE", "Fixes #123")]);
+    assert!(out.status.success(), "{out:?}");
+    let log = fixture.log();
+    assert!(!log.contains("#123"), "{log}");
+    // Else GitHub takes the messages of the PR's commits.
+    let merge = log.lines().find(|l| l.starts_with("pr merge")).unwrap();
+    assert!(
+        merge.contains("--subject Merge train: #1 --body "),
+        "{merge}"
+    );
 }
