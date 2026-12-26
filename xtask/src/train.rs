@@ -42,6 +42,8 @@ const BREAKS: &str =
 const ACTIONS: u64 = 15368;
 /// Starts the status of a PR that is on `main`. The commit comes next.
 const LANDED: &str = "merged as ";
+/// Who the train acts as on GitHub.
+const BOT: &str = "github-actions[bot]";
 
 /// Changes here can weaken the gates, so they need the owner's label.
 fn is_protected(path: &str) -> bool {
@@ -306,6 +308,15 @@ fn label_added(events: &[&Value], owner: &str) -> Option<String> {
     (newest["actor"]["login"] == owner).then(|| text(&newest["created_at"]))
 }
 
+/// Who closed the PR last, from its events.
+fn closed_by<'a>(events: &[&'a Value]) -> Option<&'a str> {
+    let newest = events
+        .iter()
+        .filter(|e| e["event"] == "closed")
+        .max_by_key(|e| e["id"].as_u64())?;
+    newest["actor"]["login"].as_str()
+}
+
 /// When the branch got the commit that it points at. A commit's own date can be anything.
 fn pushed(activity: &Value, head: &str) -> Option<String> {
     let newest = list(activity).first()?;
@@ -476,6 +487,63 @@ impl Repo {
         // Not together with the close: if that fails, each try would leave a comment.
         let comment = format!("Merged by the train as {commit}.");
         self.pr("comment", number, &["--body", &comment])
+    }
+
+    /// The PRs that a train closed with a commit that isn't on `main`, and then couldn't open
+    /// again. Only the most recent ones: this repairs what the last trains left.
+    fn closed_too_early(&self) -> Result<Vec<u64>> {
+        let all = gh(&[
+            "pr",
+            "list",
+            "--repo",
+            &self.name,
+            "--base",
+            "main",
+            "--state",
+            "closed",
+            "--search",
+            "is:unmerged sort:updated-desc",
+            "--limit",
+            "20",
+            "--json",
+            "number,headRefName",
+        ])?;
+        let mut found = vec![];
+        for value in list(&all) {
+            if text(&value["headRefName"]).starts_with("train/") {
+                continue;
+            }
+            let number = value["number"].as_u64().ok_or("a PR without a number")?;
+            if self.is_closed_too_early(number)? {
+                found.push(number);
+            }
+        }
+        Ok(found)
+    }
+
+    fn is_closed_too_early(&self, number: u64) -> Result<bool> {
+        let pr = self.api(&format!("pulls/{number}"))?;
+        if pr["state"] != "closed" || pr["merged"] == true {
+            return Ok(false);
+        }
+        // The train closes a PR only after it marked its commit as landed. Another commit means
+        // a push came right before the close.
+        if landed(&self.statuses(&text(&pr["head"]["sha"]))?).is_some() {
+            return Ok(false);
+        }
+        let path = format!("repos/{}/issues/{number}/events", self.name);
+        let pages = gh(&["api", "--paginate", "--slurp", &path])?;
+        let events: Vec<&Value> = list(&pages).iter().flat_map(list).collect();
+        Ok(closed_by(&events) == Some(BOT))
+    }
+
+    /// Opens a PR again that a train closed too early, if it is still closed.
+    fn reopen(&self, number: u64) -> Result {
+        if !self.is_closed_too_early(number)? {
+            return Ok(());
+        }
+        println!("#{number}: opens again, it has commits that aren't on `main`");
+        self.pr("reopen", number, &[])
     }
 
     /// Whether this is still the last commit of the PR.
@@ -663,6 +731,11 @@ impl Drop for Workshop {
 /// Chooses the PRs and merges them, one merge commit each. Runs no code from them.
 fn assemble(repo: &Repo) -> Result<Value> {
     let base = fetch_main()?;
+    // A failure here must not stop the train.
+    let reopen = repo.closed_too_early().unwrap_or_else(|why| {
+        println!("can't look for closed PRs to open again: {why}");
+        vec![]
+    });
     let (mut ready, mut refused, mut landed) = (vec![], vec![], vec![]);
     for (pr, facts) in repo.open_prs()? {
         if let Some(commit) = facts.landed.as_ref().filter(|c| main_has(c)) {
@@ -713,6 +786,7 @@ fn assemble(repo: &Repo) -> Result<Value> {
         "prs": prs.collect::<Vec<_>>(),
         "refused": refused.collect::<Vec<_>>(),
         "landed": landed,
+        "reopen": reopen,
     }))
 }
 
@@ -840,6 +914,10 @@ pub fn land(bundle: &str) -> Result {
     for pr in list(&batch["landed"]) {
         let number = pr["number"].as_u64().ok_or("a PR without a number")?;
         closed = closed.and(repo.finish(number, &text(&pr["head"]), &text(&pr["commit"])));
+    }
+    // What an earlier train closed but couldn't open again.
+    for number in list(&batch["reopen"]).iter().filter_map(Value::as_u64) {
+        closed = closed.and(repo.reopen(number));
     }
     land_batch(&repo, &batch, bundle).and(closed)
 }

@@ -9,14 +9,23 @@ use std::{
 };
 
 /// Answers like `gh` for one ready PR. `MOVES` says when somebody else changes `main`, `NOW` and
-/// `LATE` are the PR's commit before and after it closes, and `STUCK` keeps it from closing.
+/// `LATE` are the PR's commit before and after it closes, `STUCK` keeps it from closing, and
+/// `JAMMED` from opening again.
 const GH: &str = r#"#!/bin/sh
 echo "$*" >> "$LOG"
+state() { cat "$LOG.state" 2>/dev/null || echo open; }
+case "$*" in
+    *"--state closed"*)
+        if [ "$(state)" = closed ]; then echo '[{"number":1,"headRefName":"pr"}]'; else echo '[]'; fi
+        exit ;;
+    *issues/1/events*) echo '[[{"id":1,"event":"closed","actor":{"login":"github-actions[bot]"}}]]'; exit ;;
+esac
 main() { git -C "$ORIGIN" rev-parse main; }
 move() { git -C "$ORIGIN" update-ref refs/heads/main other; }
 case "$1 $2" in
     "repo view") echo '{"nameWithOwner":"a/b","owner":{"login":"a"}}' ;;
-    "pr list") echo "[{\"number\":1,\"title\":\"$TITLE\",\"body\":\"\",\"headRefOid\":\"$HEAD\",\"isDraft\":$DRAFT}]" ;;
+    "pr list") if [ "$(state)" = closed ]; then echo '[]'; exit; fi
+        echo "[{\"number\":1,\"title\":\"$TITLE\",\"body\":\"\",\"headRefOid\":\"$HEAD\",\"isDraft\":$DRAFT}]" ;;
     "pr create")
         if [ "$MOVES" = before ]; then move; fi
         echo https://github.com/a/b/pull/9 ;;
@@ -31,13 +40,19 @@ case "$1 $2" in
     "pr view")
         if [ -e "$LOG.merge" ]; then echo "{\"state\":\"MERGED\",\"mergeCommit\":{\"oid\":\"$(cat "$LOG.merge")\"}}"
         else echo '{"state":"OPEN","mergeCommit":null}'; fi ;;
-    "pr close") if [ "$3" = 1 ] && [ -n "$STUCK" ]; then echo "GitHub is down" >&2; exit 1; fi ;;
+    "pr close")
+        if [ "$3" = 1 ] && [ -n "$STUCK" ]; then echo "GitHub is down" >&2; exit 1; fi
+        if [ "$3" = 1 ]; then echo closed > "$LOG.state"; fi ;;
+    "pr reopen")
+        if [ -n "$JAMMED" ]; then echo "GitHub is down" >&2; exit 1; fi
+        echo open > "$LOG.state" ;;
     "api "*/pulls/1)
         if grep -q "^pr close 1 " "$LOG"; then NOW=${LATE:-$NOW}; fi
-        echo "{\"head\":{\"sha\":\"${NOW:-$HEAD}\"}}" ;;
+        echo "{\"state\":\"$(state)\",\"merged\":false,\"head\":{\"sha\":\"${NOW:-$HEAD}\"}}" ;;
     "api "*check-runs*) echo '{"check_runs":[{"id":1,"conclusion":"success"}]}' ;;
     "api "*/status\?*)
-        merged=$(sed -n "s/.*statuses\/$HEAD .*description=\(merged as .*\)/\1/p" "$LOG" | tail -n 1)
+        sha=$(echo "$2" | sed 's/.*commits\/\([^/]*\)\/status.*/\1/')
+        merged=$(sed -n "s/.*statuses\/$sha .*description=\(merged as .*\)/\1/p" "$LOG" | tail -n 1)
         train="{\"id\":2,\"context\":\"train\",\"state\":\"success\",\"description\":\"$merged\"},"
         echo "{\"statuses\":[${merged:+$train}{\"id\":1,\"context\":\"review\",\"state\":\"success\"}]}" ;;
     *) echo '{}' ;;
@@ -155,10 +170,14 @@ impl Fixture {
 
     /// Runs the job `pick`. Returns the batch.
     fn pick(&self) -> String {
+        self.pick_with(&[])
+    }
+
+    fn pick_with(&self, vars: &[(&str, &str)]) -> String {
         let file = self.root.join("output");
         fs::write(&file, "").unwrap();
-        let vars = [("GITHUB_OUTPUT", file.to_str().unwrap())];
-        let out = self.train(&["--pick", "../picked"], &vars);
+        let output = [("GITHUB_OUTPUT", file.to_str().unwrap())];
+        let out = self.train(&["--pick", "../picked"], &[&output[..], vars].concat());
         assert!(out.status.success(), "{out:?}");
         let text = fs::read_to_string(&file).unwrap();
         let batch = text.lines().find_map(|l| l.strip_prefix("batch="));
@@ -293,6 +312,29 @@ fn a_push_right_before_the_close_opens_the_pr_again() {
     let log = fixture.log();
     let close = log.find("pr close 1 ").expect(&log);
     assert!(log[close..].contains("pr reopen 1 "), "{log}");
+    assert!(!log.contains("pr comment"), "{log}");
+}
+
+#[test]
+fn the_next_train_opens_what_stayed_closed() {
+    let fixture = Fixture::new("jammed");
+    let out = fixture.land(&[("LATE", "newer"), ("JAMMED", "yes")]);
+    assert!(!out.status.success(), "{out:?}");
+    let first = fixture.log().len();
+
+    let batch = fixture.pick_with(&[("LATE", "newer")]);
+    let log = fixture.log();
+    assert!(
+        !log[first..].contains("pr reopen"),
+        "`pick` only reads: {log}"
+    );
+    let picked = log.len();
+
+    let vars = [("BATCH", &batch[..]), ("TEST_RESULT", "skipped")];
+    let out = fixture.land(&[&vars[..], &[("LATE", "newer")]].concat());
+    assert!(out.status.success(), "{out:?}");
+    let log = fixture.log();
+    assert_eq!(log[picked..].matches("pr reopen 1 ").count(), 1, "{log}");
     assert!(!log.contains("pr comment"), "{log}");
 }
 
