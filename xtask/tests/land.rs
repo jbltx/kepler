@@ -3,7 +3,7 @@
 
 use std::{
     fs,
-    os::unix::fs::PermissionsExt as _,
+    os::unix::fs::{MetadataExt as _, PermissionsExt as _},
     path::{Path, PathBuf},
     process::{Command, Output},
 };
@@ -227,8 +227,12 @@ impl Fixture {
     }
 
     fn train(&self, args: &[&str], vars: &[(&str, &str)]) -> Output {
+        self.train_with(env!("CARGO_BIN_EXE_xtask").as_ref(), args, vars)
+    }
+
+    fn train_with(&self, program: &Path, args: &[&str], vars: &[(&str, &str)]) -> Output {
         let path = std::env::var("PATH").unwrap();
-        Command::new(env!("CARGO_BIN_EXE_xtask"))
+        Command::new(program)
             .arg("train")
             .args(args)
             .current_dir(self.root.join("work"))
@@ -236,6 +240,8 @@ impl Fixture {
                 "PATH",
                 format!("{}:{path}", self.root.join("bin").display()),
             )
+            // The train runs these tests too, and works in the folder that it gives them.
+            .env("CARGO_TARGET_DIR", self.root.join("target"))
             .env("TEST_RESULT", "success")
             .env("ORIGIN", self.root.join("origin"))
             .env("LOG", self.root.join("log"))
@@ -671,4 +677,52 @@ fn a_stacked_pr_that_another_workflow_closed_stays_closed() {
     fs::write(fixture.root.join("log.state"), "closed").unwrap();
     let batch = fixture.pick_with(&[("NOW", "newer"), ("LATE", "newer")]);
     assert!(batch.contains(r#""reopen":[]"#), "{batch}");
+}
+
+#[test]
+fn the_gates_run_again_after_they_replaced_the_program() {
+    let fixture = Fixture::new("rebuilt");
+    let batch = fixture.pick();
+    // Like the build in the gates: it takes the running program away. Then the gates fail.
+    let program_file = fixture.root.join("xtask");
+    fs::copy(env!("CARGO_BIN_EXE_xtask"), &program_file).unwrap();
+    let cargo =
+        "#!/bin/sh\necho \"$CARGO_TARGET_DIR\" >> \"$LOG.gates\"\nrm -f \"$BUILT\"\nexit 1\n";
+    program(&fixture.root.join("bin/cargo"), cargo);
+    // The copy from the last train, which macOS doesn't let us overwrite once it ran.
+    let (copy, old) = (
+        fixture.root.join("target/train-xtask"),
+        fixture.root.join("old"),
+    );
+    fs::hard_link(&copy, &old).unwrap();
+    let vars = [
+        ("BATCH", &batch[..]),
+        ("BUILT", program_file.to_str().unwrap()),
+        // The gates run in another folder, where this would be another place.
+        ("CARGO_TARGET_DIR", "../target"),
+    ];
+    let out = fixture.train_with(&program_file, &["--test", "../picked"], &vars);
+    let error = String::from_utf8_lossy(&out.stderr);
+    assert!(error.contains("`main` itself fails"), "{out:?}");
+    // Once for the batch and once for `main`.
+    let gates = fs::read_to_string(fixture.root.join("log.gates")).unwrap();
+    assert_eq!(gates.lines().count(), 2);
+    assert!(gates.lines().all(|l| l.starts_with('/')), "{gates}");
+    let inode = |file: &Path| fs::metadata(file).unwrap().ino();
+    assert_ne!(inode(&copy), inode(&old));
+}
+
+#[test]
+fn a_train_that_cant_copy_itself_leaves_no_checkout() {
+    let fixture = Fixture::new("uncopied");
+    let batch = fixture.pick();
+    // A folder in the place of the copy, so the copy fails.
+    let copy = fixture.root.join("target/train-xtask");
+    fs::remove_file(&copy).unwrap();
+    fs::create_dir(&copy).unwrap();
+    let out = fixture.train(&["--test", "../picked"], &[("BATCH", &batch)]);
+    let error = String::from_utf8_lossy(&out.stderr);
+    assert!(error.contains("can't copy this program"), "{out:?}");
+    let checkouts = git(&fixture.root.join("work"), &["worktree", "list"]);
+    assert_eq!(checkouts.lines().count(), 1, "{checkouts}");
 }
