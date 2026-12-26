@@ -3,7 +3,7 @@
 
 use std::{
     fs,
-    os::unix::fs::PermissionsExt as _,
+    os::unix::fs::{MetadataExt as _, PermissionsExt as _},
     path::{Path, PathBuf},
     process::{Command, Output},
 };
@@ -586,11 +586,20 @@ fn the_gates_run_again_after_they_replaced_the_program() {
     // Like the build in the gates: it takes the running program away. Then the gates fail.
     let program_file = fixture.root.join("xtask");
     fs::copy(env!("CARGO_BIN_EXE_xtask"), &program_file).unwrap();
-    let cargo = "#!/bin/sh\necho run >> \"$LOG.gates\"\nrm -f \"$BUILT\"\nexit 1\n";
+    let cargo =
+        "#!/bin/sh\necho \"$CARGO_TARGET_DIR\" >> \"$LOG.gates\"\nrm -f \"$BUILT\"\nexit 1\n";
     program(&fixture.root.join("bin/cargo"), cargo);
+    // The copy from the last train, which macOS doesn't let us overwrite once it ran.
+    let (copy, old) = (
+        fixture.root.join("target/train-xtask"),
+        fixture.root.join("old"),
+    );
+    fs::hard_link(&copy, &old).unwrap();
     let vars = [
         ("BATCH", &batch[..]),
         ("BUILT", program_file.to_str().unwrap()),
+        // The gates run in another folder, where this would be another place.
+        ("CARGO_TARGET_DIR", "../target"),
     ];
     let out = fixture.train_with(&program_file, &["--test", "../picked"], &vars);
     let error = String::from_utf8_lossy(&out.stderr);
@@ -598,4 +607,22 @@ fn the_gates_run_again_after_they_replaced_the_program() {
     // Once for the batch and once for `main`.
     let gates = fs::read_to_string(fixture.root.join("log.gates")).unwrap();
     assert_eq!(gates.lines().count(), 2);
+    assert!(gates.lines().all(|l| l.starts_with('/')), "{gates}");
+    let inode = |file: &Path| fs::metadata(file).unwrap().ino();
+    assert_ne!(inode(&copy), inode(&old));
+}
+
+#[test]
+fn a_train_that_cant_copy_itself_leaves_no_checkout() {
+    let fixture = Fixture::new("uncopied");
+    let batch = fixture.pick();
+    // A folder in the place of the copy, so the copy fails.
+    let copy = fixture.root.join("target/train-xtask");
+    fs::remove_file(&copy).unwrap();
+    fs::create_dir(&copy).unwrap();
+    let out = fixture.train(&["--test", "../picked"], &[("BATCH", &batch)]);
+    let error = String::from_utf8_lossy(&out.stderr);
+    assert!(error.contains("can't copy this program"), "{out:?}");
+    let checkouts = git(&fixture.root.join("work"), &["worktree", "list"]);
+    assert_eq!(checkouts.lines().count(), 1, "{checkouts}");
 }
