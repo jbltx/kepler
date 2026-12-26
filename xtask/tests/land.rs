@@ -9,8 +9,8 @@ use std::{
 };
 
 /// Answers like `gh` for one ready PR. `MOVES` says when somebody else changes `main`, `NOW` and
-/// `LATE` are the PR's commit before and after it closes, `STUCK` keeps it from closing, and
-/// `JAMMED` from opening again.
+/// `LATE` are the PR's commit before and after it closes, `STUCK` keeps it from closing,
+/// `JAMMED` from opening again, and `MUTE` its commit from getting a status.
 const GH: &str = r#"#!/bin/sh
 echo "$*" >> "$LOG"
 state() { cat "$LOG.state" 2>/dev/null || echo open; }
@@ -18,7 +18,19 @@ case "$*" in
     *"--state closed"*)
         if [ "$(state)" = closed ]; then echo '[{"number":1,"headRefName":"pr"}]'; else echo '[]'; fi
         exit ;;
+    *"--state merged"*)
+        if [ ! -e "$LOG.merge" ]; then echo '[]'; exit; fi
+        body=$(awk '{printf "%s%c%c", $0, 92, 110}' "$LOG.body")
+        # `echo` in macOS's `sh` turns `\n` into a line break.
+        printf '%s\n' "[{\"headRefName\":\"train/x\",\"body\":\"$body\",\"mergeCommit\":{\"oid\":\"$(cat "$LOG.merge")\"}}]"
+        exit ;;
     *issues/1/events*) echo '[[{"id":1,"event":"closed","actor":{"login":"github-actions[bot]"}}]]'; exit ;;
+    *pulls/1/commits*)
+        late=; if [ -n "$LATE" ]; then late=",{\"sha\":\"$LATE\"}"; fi
+        echo "[[{\"sha\":\"$HEAD\"}$late]]"; exit ;;
+    "api "*/statuses/*)
+        if [ -n "$MUTE" ] && [ "${2##*/}" = "$HEAD" ]; then echo "GitHub is down" >&2; exit 1; fi
+        echo "$*" >> "$LOG.statuses"; exit ;;
 esac
 main() { git -C "$ORIGIN" rev-parse main; }
 move() { git -C "$ORIGIN" update-ref refs/heads/main other; }
@@ -27,6 +39,11 @@ case "$1 $2" in
     "pr list") if [ "$(state)" = closed ]; then echo '[]'; exit; fi
         echo "[{\"number\":1,\"title\":\"$TITLE\",\"body\":\"\",\"headRefOid\":\"$HEAD\",\"isDraft\":$DRAFT}]" ;;
     "pr create")
+        take=
+        for arg in "$@"; do
+            if [ -n "$take" ]; then printf '%s\n' "$arg" > "$LOG.body"; take=; fi
+            if [ "$arg" = --body ]; then take=1; fi
+        done
         if [ "$MOVES" = before ]; then move; fi
         echo https://github.com/a/b/pull/9 ;;
     "pr merge")
@@ -52,7 +69,7 @@ case "$1 $2" in
     "api "*check-runs*) echo '{"check_runs":[{"id":1,"conclusion":"success"}]}' ;;
     "api "*/status\?*)
         sha=$(echo "$2" | sed 's/.*commits\/\([^/]*\)\/status.*/\1/')
-        merged=$(sed -n "s/.*statuses\/$sha .*description=\(merged as .*\)/\1/p" "$LOG" | tail -n 1)
+        merged=$(sed -n "s/.*statuses\/$sha .*description=\(merged as .*\)/\1/p" "$LOG.statuses" 2>/dev/null | tail -n 1)
         train="{\"id\":2,\"context\":\"train\",\"state\":\"success\",\"description\":\"$merged\"},"
         echo "{\"statuses\":[${merged:+$train}{\"id\":1,\"context\":\"review\",\"state\":\"success\"}]}" ;;
     *) echo '{}' ;;
@@ -383,4 +400,39 @@ fn text_from_a_pr_closes_no_issue() {
         merge.contains("--subject Merge train: #1 --body "),
         "{merge}"
     );
+}
+
+#[test]
+fn the_next_train_marks_what_landed_unmarked() {
+    let fixture = Fixture::new("mute");
+    let out = fixture.land(&[("MUTE", "yes")]);
+    assert!(!out.status.success(), "{out:?}");
+    let main = fixture.main();
+    assert_ne!(main, fixture.base);
+    assert!(!fixture.log().contains("pr close 1 "), "{out:?}");
+
+    // The train's PR says what it carried, so the PR isn't taken twice.
+    let batch = fixture.pick();
+    assert!(batch.contains(r#""prs":[]"#), "{batch}");
+    let landed = format!(
+        r#""landed":[{{"commit":"{main}","head":"{}","#,
+        fixture.head
+    );
+    assert!(batch.contains(&landed), "{batch}");
+
+    let vars = [("BATCH", &batch[..]), ("TEST_RESULT", "skipped")];
+    let out = fixture.land(&vars);
+    assert!(out.status.success(), "{out:?}");
+    let log = fixture.log();
+    assert!(log.contains("pr close 1 "), "{log}");
+    assert_eq!(fixture.main(), main);
+    assert_eq!(log.matches("pr merge").count(), 1, "{log}");
+}
+
+#[test]
+fn a_pr_that_another_workflow_closed_stays_closed() {
+    let fixture = Fixture::new("stale");
+    fs::write(fixture.root.join("log.state"), "closed").unwrap();
+    let batch = fixture.pick();
+    assert!(batch.contains(r#""reopen":[]"#), "{batch}");
 }

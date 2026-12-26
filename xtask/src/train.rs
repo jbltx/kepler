@@ -164,7 +164,7 @@ fn closes(body: &str, repo: &str) -> Vec<u64> {
     let words = [
         "close", "closes", "closed", "fix", "fixes", "fixed", "resolve", "resolves", "resolved",
     ];
-    let (body, repo) = (body.to_lowercase(), repo.to_lowercase());
+    let (body, repo) = (prose(body).to_lowercase(), repo.to_lowercase());
     let all: Vec<&str> = body.split_whitespace().collect();
     let mut found = vec![];
     for pair in all.windows(2) {
@@ -189,6 +189,28 @@ fn closes(body: &str, repo: &str) -> Vec<u64> {
     found.sort_unstable();
     found.dedup();
     found
+}
+
+/// The text without its fenced code blocks, where GitHub sees no keywords.
+fn prose(body: &str) -> String {
+    let mut fence: Option<char> = None;
+    let mut kept = String::new();
+    for line in body.lines() {
+        let start = line.trim_start();
+        let mark = ['`', '~']
+            .into_iter()
+            .find(|&c| start.starts_with(&c.to_string().repeat(3)));
+        match (fence, mark) {
+            (None, Some(c)) => fence = Some(c),
+            (Some(open), Some(c)) if open == c => fence = None,
+            (None, None) => {
+                kept += line;
+                kept.push('\n');
+            }
+            _ => {}
+        }
+    }
+    kept
 }
 
 /// Whether each PR that `pr` needs is on `main` or in `before`. `missing` are those not on `main`.
@@ -489,6 +511,36 @@ impl Repo {
         self.pr("comment", number, &["--body", &comment])
     }
 
+    /// What the recent trains merged: each PR and commit that they carried, and the commit on
+    /// `main`.
+    fn merged_trains(&self) -> Result<Vec<(u64, String, String)>> {
+        let all = gh(&[
+            "pr",
+            "list",
+            "--repo",
+            &self.name,
+            "--base",
+            "main",
+            "--state",
+            "merged",
+            "--limit",
+            "20",
+            "--json",
+            "headRefName,body,mergeCommit",
+        ])?;
+        let mut found = vec![];
+        for value in list(&all) {
+            let commit = text(&value["mergeCommit"]["oid"]);
+            if !text(&value["headRefName"]).starts_with("train/") || commit.is_empty() {
+                continue;
+            }
+            for (number, head) in carried(&text(&value["body"])) {
+                found.push((number, head, commit.clone()));
+            }
+        }
+        Ok(found)
+    }
+
     /// The PRs that a train closed with a commit that isn't on `main`, and then couldn't open
     /// again. Only the most recent ones: this repairs what the last trains left.
     fn closed_too_early(&self) -> Result<Vec<u64>> {
@@ -534,7 +586,25 @@ impl Repo {
         let path = format!("repos/{}/issues/{number}/events", self.name);
         let pages = gh(&["api", "--paginate", "--slurp", &path])?;
         let events: Vec<&Value> = list(&pages).iter().flat_map(list).collect();
-        Ok(closed_by(&events) == Some(BOT))
+        if closed_by(&events) != Some(BOT) {
+            return Ok(false);
+        }
+        // Other workflows close PRs as the same bot. The train marks a commit first.
+        self.landed_before(number)
+    }
+
+    /// Whether a train marked one of the PR's last commits as landed.
+    fn landed_before(&self, number: u64) -> Result<bool> {
+        let path = format!("repos/{}/pulls/{number}/commits", self.name);
+        let pages = gh(&["api", "--paginate", "--slurp", &path])?;
+        let commits: Vec<&Value> = list(&pages).iter().flat_map(list).collect();
+        // A push right before the close adds a few commits, not more.
+        for commit in commits.iter().rev().take(10) {
+            if landed(&self.statuses(&text(&commit["sha"]))?).is_some() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Opens a PR again that a train closed too early, if it is still closed.
@@ -736,8 +806,16 @@ fn assemble(repo: &Repo) -> Result<Value> {
         println!("can't look for closed PRs to open again: {why}");
         vec![]
     });
+    let trains = repo.merged_trains()?;
     let (mut ready, mut refused, mut landed) = (vec![], vec![], vec![]);
-    for (pr, facts) in repo.open_prs()? {
+    for (pr, mut facts) in repo.open_prs()? {
+        // A train merged it, but couldn't set its status.
+        if facts.landed.is_none() {
+            facts.landed = trains
+                .iter()
+                .find(|(number, head, _)| *number == pr.number && *head == pr.head)
+                .map(|(.., commit)| commit.clone());
+        }
         if let Some(commit) = facts.landed.as_ref().filter(|c| main_has(c)) {
             landed.push(json!({ "number": pr.number, "head": pr.head, "commit": commit }));
         }
@@ -1051,12 +1129,23 @@ fn can_name_issue(title: &str) -> bool {
     title.contains('#') || title.contains("://") || title.to_lowercase().contains("gh-")
 }
 
+/// The PRs and commits that a train's description names, from `describe`.
+fn carried(body: &str) -> Vec<(u64, String)> {
+    body.lines()
+        .filter_map(|line| {
+            let (number, head) = line.strip_prefix("- #")?.split_once(" at ")?;
+            Some((number.parse().ok()?, head.to_owned()))
+        })
+        .collect()
+}
+
 /// The description of the train's PR and of its commit. GitHub closes the issues that it names, so
 /// it has no text from the PRs. GitHub shows their titles in the list by itself.
 fn describe(prs: &[Pr]) -> String {
     let mut body = "The gates passed with these together:\n\n".to_owned();
     for pr in prs {
-        body += &format!("- #{}\n", pr.number);
+        // `land` of a later train finds them here, if it couldn't mark them as landed.
+        body += &format!("- #{} at {}\n", pr.number, pr.head);
     }
     for issue in prs.iter().flat_map(|pr| &pr.closes) {
         body += &format!("\nCloses #{issue}");
@@ -1134,7 +1223,7 @@ mod tests {
         Pr {
             number,
             title: String::new(),
-            head: String::new(),
+            head: format!("h{number}"),
             needs: needs.to_vec(),
             closes: vec![],
         }
@@ -1163,6 +1252,9 @@ mod tests {
         let link = "closes [a/b#7](https://github.com/a/b/issues/7), closes [x](y#8)";
         assert_eq!(find(link), [7]);
         assert!(find("Closes c/d#9 and see #10, a disclosed #11").is_empty());
+        let example = "Write it as:\n```md\nCloses #12\n~~~\nfixes #13\n```\nCloses #14";
+        assert_eq!(find(example), [14]);
+        assert_eq!(find("~~~\nCloses #15\n```\n~~~~\nFixes #16"), [16]);
         let prs = [
             Pr {
                 closes: vec![2, 3],
@@ -1170,7 +1262,11 @@ mod tests {
             },
             pr(4, &[]),
         ];
-        assert!(describe(&prs).ends_with("- #4\n\nCloses #2\nCloses #3"));
+        assert!(describe(&prs).ends_with("- #4 at h4\n\nCloses #2\nCloses #3"));
+        assert_eq!(
+            carried(&describe(&prs)),
+            [(1, "h1".into()), (4, "h4".into())]
+        );
     }
 
     #[test]
