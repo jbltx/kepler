@@ -229,7 +229,7 @@ A finding outside the PR's scope becomes a GitHub issue, linked from the PR.
 **Merge train** (`xtask train`, a GitHub Action that runs one at a time):
 1. Take the green, reviewed PRs and order them by dependency.
 2. Combine them in a batch on top of `main` and run the full gates once.
-3. If green, fast-forward `main`. Never force-push. **Since then:** `main` has a ruleset that requires a PR, so the train opens one for the tested batch first.
+3. If green, fast-forward `main`. Never force-push. **Since then:** `main` has a ruleset that requires a PR, so the train merges the tested batch through one and never pushes to `main`.
 4. If red, bisect, drop the culprit, start a fresh fixer on it with the log, and merge the rest. **Since then:** the rest gets a train of its own on a new machine, because the bisection ran the culprit's code.
 5. For text conflicts, regenerate lockfiles and generated files. Send anything else to a fresh fixer.
 
@@ -240,11 +240,7 @@ What is left for reviews, because no split of jobs can stop it:
 - It can blame another PR of its batch when the gates fail. That costs the other PR a retry.
 - It could take the test job's runner token and leave a bad build cache for later test jobs. The nightly build without a cache can show that.
 
-**If `main` moves while the train runs.** The train pushes the tested commit without force. That fails if `main` has anything the commit doesn't, and then the next train starts. So does it if a PR of the batch changed.
-
-GitHub's docs [ask for an open PR](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/available-rules-for-rulesets#require-a-pull-request-before-merging) and don't say if a push of its commit is fine. We haven't seen a real run yet. If GitHub refuses the push, the train checks `main` again and lets GitHub merge the PR. That leaves a gap of a few seconds, because [a merge](https://docs.github.com/en/rest/pulls/pulls#merge-a-pull-request) can't check `main`. If the owner merges right then, an untested combination lands. The train then fails and starts CI on `main`.
-
-You can close this gap: in the ruleset `main`, add "Require status checks to pass" with the check `gate`, and turn on "Require branches to be up to date before merging". Your own PRs then need a green `gate` and the latest `main` too. GitHub's merge queue would also do it, but it needs a repo [owned by an organization](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/managing-a-merge-queue), on Enterprise Cloud if private.
+**If `main` moves while the train runs.** The train checks `main` right before it merges. If `main` moved, or a PR of the batch changed, the next train starts. A gap of a few seconds stays, see [the merge train](architecture.md#merge-train).
 
 **A limit of the bisection.** It finds a PR that breaks the ones before it, and doesn't check whether a later PR repairs that. So it can refuse #2 in "#1 and #2 only work with #3". Nothing untested lands. #2 passes once #3 is on `main`: set `review` on it again. `Depends on` avoids this.
 

@@ -28,7 +28,6 @@ case "$1 $2" in
         echo "$merge" > "$LOG.merge" ;;
     "pr view")
         if [ -e "$LOG.merge" ]; then echo "{\"state\":\"MERGED\",\"mergeCommit\":{\"oid\":\"$(cat "$LOG.merge")\"}}"
-        elif [ "$(main)" = "$COMMIT" ]; then echo '{"state":"MERGED"}'
         else echo '{"state":"OPEN","mergeCommit":null}'; fi ;;
     "api "*check-runs*) echo '{"check_runs":[{"id":1,"conclusion":"success"}]}' ;;
     "api "*/status\?*) echo '{"statuses":[{"id":1,"context":"review","state":"success"}]}' ;;
@@ -36,9 +35,9 @@ case "$1 $2" in
 esac
 "#;
 
-/// The part of the ruleset that wants a PR.
+/// Like the ruleset: `main` changes only through a PR.
 const HOOK: &str = r#"#!/bin/sh
-if [ "$1" = refs/heads/main ] && [ "$RULESET" = refuses ]; then echo "GH013" >&2; exit 1; fi
+if [ "$1" = refs/heads/main ]; then echo "$1" >> "$LOG.pushed"; exit 1; fi
 "#;
 
 fn git(folder: &Path, args: &[&str]) -> String {
@@ -78,7 +77,6 @@ impl Fixture {
         );
         git(&root, &["init", "--quiet", "-b", "main", "work"]);
         program(&root.join("bin/gh"), GH);
-        program(&root.join("origin/hooks/update"), HOOK);
         let work = root.join("work");
         let run = |args: &[&str]| git(&work, args);
         let commit = |name: &str| {
@@ -127,6 +125,7 @@ impl Fixture {
         run(&["update-ref", "refs/train/batch", &tested]);
         let range = format!("{base}..refs/train/batch");
         run(&["bundle", "create", "--quiet", "../bundle", &range]);
+        program(&root.join("origin/hooks/update"), HOOK);
         Self {
             root,
             base,
@@ -155,11 +154,7 @@ impl Fixture {
             .env("LOG", self.root.join("log"))
             .env("HEAD", &self.head)
             .env("COMMIT", &self.commit)
-            .envs([
-                ("DRAFT", "false"),
-                ("MOVES", "never"),
-                ("RULESET", "accepts"),
-            ])
+            .envs([("DRAFT", "false"), ("MOVES", "never")])
             .envs(vars.iter().copied())
             .output()
             .unwrap()
@@ -184,30 +179,33 @@ impl Fixture {
 }
 
 #[test]
-fn main_becomes_the_tested_commit() {
-    let fixture = Fixture::new("push");
+fn main_gets_what_was_tested_through_a_pr() {
+    let fixture = Fixture::new("merge");
     let out = fixture.land(&[]);
     assert!(out.status.success(), "{out:?}");
-    assert_eq!(fixture.main(), fixture.commit);
+    let origin = fixture.root.join("origin");
+    let tree = |c: &str| git(&origin, &["rev-parse", &format!("{c}^{{tree}}")]);
+    assert_eq!(tree("main"), tree(&fixture.commit));
     let log = fixture.log();
     assert!(
-        !log.contains("workflow run") && !log.contains("pr merge"),
+        log.contains("pr merge") && !log.contains("workflow run"),
         "{log}"
     );
+    assert_eq!(git(&origin, &["branch", "--list", "train/*"]), "");
+    // It didn't even try to push.
+    assert!(!fixture.root.join("log.pushed").exists());
 }
 
 #[test]
-fn a_main_that_moves_is_left_alone() {
-    for ruleset in ["accepts", "refuses"] {
-        let fixture = Fixture::new(&format!("before-{ruleset}"));
-        let out = fixture.land(&[("MOVES", "before"), ("RULESET", ruleset)]);
-        fixture.assert_retries(&out, &fixture.other);
-        let log = fixture.log();
-        assert!(
-            log.contains("pr close") && !log.contains("pr merge"),
-            "{log}"
-        );
-    }
+fn a_main_that_moves_before_the_merge_is_left_alone() {
+    let fixture = Fixture::new("before");
+    let out = fixture.land(&[("MOVES", "before")]);
+    fixture.assert_retries(&out, &fixture.other);
+    let log = fixture.log();
+    assert!(
+        log.contains("pr close") && !log.contains("pr merge"),
+        "{log}"
+    );
 }
 
 #[test]
@@ -226,31 +224,16 @@ fn a_pr_that_changed_starts_a_new_train() {
 }
 
 #[test]
-fn github_merges_if_the_ruleset_refuses_the_push() {
-    let fixture = Fixture::new("merge");
-    let out = fixture.land(&[("RULESET", "refuses")]);
-    assert!(out.status.success(), "{out:?}");
-    let tree = |c: &str| {
-        git(
-            &fixture.root.join("origin"),
-            &["rev-parse", &format!("{c}^{{tree}}")],
-        )
-    };
-    assert_eq!(tree("main"), tree(&fixture.commit));
-    assert!(!fixture.log().contains("workflow run"));
-}
-
-#[test]
 fn a_merge_that_github_refuses_is_tried_again() {
     let fixture = Fixture::new("behind");
-    let out = fixture.land(&[("RULESET", "refuses"), ("MOVES", "behind")]);
+    let out = fixture.land(&[("MOVES", "behind")]);
     fixture.assert_retries(&out, &fixture.other);
 }
 
 #[test]
 fn an_untested_merge_fails_and_gets_the_gates() {
     let fixture = Fixture::new("during");
-    let out = fixture.land(&[("RULESET", "refuses"), ("MOVES", "during")]);
+    let out = fixture.land(&[("MOVES", "during")]);
     assert!(!out.status.success(), "{out:?}");
     let log = fixture.log();
     assert!(log.contains("workflow run ci.yml"), "{log}");

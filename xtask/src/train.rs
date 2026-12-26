@@ -4,8 +4,8 @@
 //! 1. `pick` runs no code from a PR. It chooses the PRs and merges them on top of `main`.
 //! 2. `test` runs the gates on that commit, with a token that can only read. Only two things leave
 //!    it: whether it passed, and which PR it blames if not.
-//! 3. `land` can write but runs no code from a PR. It moves `main` to the commit that `pick` chose.
-//!    If it can't, because a PR broke the gates or something changed since, it starts the next train.
+//! 3. `land` can write but runs no code from a PR. It merges the commit that `pick` chose, through
+//!    a PR of its own. If it can't, because a PR broke the gates or something changed since, it starts the next train.
 //!
 //! `test` can't change what lands: the commit's hash goes from `pick` to `land` as a job output,
 //! and git checks the content against the hash. What stays possible is that a PR makes its own
@@ -22,7 +22,6 @@
 use std::{
     io::Write as _,
     path::{Path, PathBuf},
-    time::Duration,
 };
 
 use serde_json::{Value, json};
@@ -830,7 +829,7 @@ fn land_tested(repo: &Repo, batch: &Value, bundle: &str) -> Result<End> {
             &title, "--body", &body,
         ],
     )?;
-    let moved = move_main(repo, &url, &base, &commit);
+    let moved = merge_pr(repo, &url, &base, &commit);
     if !matches!(moved, Ok(true)) {
         // Fails if it merged after all.
         let _ = output("gh", &["pr", "close", &url]);
@@ -841,15 +840,7 @@ fn land_tested(repo: &Repo, batch: &Value, bundle: &str) -> Result<End> {
     for pr in &prs {
         repo.set_status(&pr.head, "train", "success", "merged")?;
     }
-    // GitHub marks a PR as merged a moment after its commits are on `main`. Without its branch
-    // before that, it would count as closed.
-    for _ in 0..10 {
-        if repo.train_pr(&url).is_ok_and(|pr| pr["state"] == "MERGED") {
-            delete_branch(&branch);
-            break;
-        }
-        std::thread::sleep(Duration::from_secs(3));
-    }
+    delete_branch(&branch);
     println!("merged {numbers} with {url}");
     Ok(End::Merged)
 }
@@ -859,31 +850,20 @@ fn delete_branch(branch: &str) {
     let _ = output("git", &["push", "--quiet", "origin", "--delete", branch]);
 }
 
-/// Puts the tested commit on `main`. Returns `false` if `main` moved before.
+/// Merges the train's PR. Returns `false` if `main` moved before.
 ///
-/// A push without force is the only way that compares and moves `main` in one step: it fails unless
-/// the commit has all of `main` in its history. Merging a PR checks the PR's commit, not `main`.
-/// The ruleset wants a PR for each change, and the commit has one. GitHub's docs don't say whether
-/// it accepts a push then, so there is a second way.
-fn move_main(repo: &Repo, url: &str, base: &str, commit: &str) -> Result<bool> {
-    let to_main = format!("{commit}:refs/heads/main");
-    let Err(refused) = output("git", &["push", "--quiet", "origin", &to_main]) else {
-        return Ok(true);
-    };
-    let main = fetch_main()?;
-    if main == commit {
-        return Ok(true);
-    }
-    if main != base {
+/// The train never pushes to `main`. GitHub compares the PR's commit when it merges, not `main`. So
+/// `main` can still move in the seconds after our check, if the owner merges something. The setting
+/// in docs/architecture.md closes that gap. Without it, we can only notice.
+fn merge_pr(repo: &Repo, url: &str, base: &str, commit: &str) -> Result<bool> {
+    let merge = ["pr", "merge", url, "--merge", "--match-head-commit", commit];
+    // Nothing goes between this check and the merge.
+    if fetch_main()? != base {
         return Ok(false);
     }
-
-    // From here until GitHub merges, `main` can still move, if the owner merges something in these
-    // seconds. With the rule in docs/plan.md, GitHub refuses that. Without it, we can only notice.
-    println!("{refused}\n`main` can't be pushed to, so GitHub merges the PR");
-    let merge = ["pr", "merge", url, "--merge", "--match-head-commit", commit];
     let merged = output("gh", &merge);
-    let pr = repo.train_pr(url)?;
+    // Without an answer, it counts as untested.
+    let pr = repo.train_pr(url).unwrap_or_default();
     if let Err(why) = merged
         && pr["state"] != "MERGED"
     {
