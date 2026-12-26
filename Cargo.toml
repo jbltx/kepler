@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["xtask"]
+members = ["crates/*/*", "xtask"]
 
 [workspace.package]
 version = "0.0.0"
@@ -8,6 +8,10 @@ edition = "2024"
 rust-version = "1.100"
 license = "MIT OR Apache-2.0"
 publish = false
+
+[workspace.dependencies]
+kepler-math = { path = "crates/sim/math" }
+serde = { version = "1", default-features = false, features = ["derive", "std"] }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

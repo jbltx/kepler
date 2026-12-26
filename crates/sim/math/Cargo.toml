@@ -1,0 +1,16 @@
+[package]
+name = "kepler-math"
+description = "Numbers for the simulation: the same bits on every platform"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# Without `arch`, which swaps in platform instructions.
+libm = { version = "0.2", default-features = false }
+serde = { workspace = true }
