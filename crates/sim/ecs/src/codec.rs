@@ -5,7 +5,7 @@
 //! Field names are not stored: the reader must have the same type.
 //!
 //! State can't use `#[serde(skip)]`. Serde drops such a field without telling the encoder, so it
-//! can't be refused here. The test `complete_state` refuses it in the sources of `crates/sim`.
+//! can't be refused here. `cargo xtask rules` refuses it in the sources.
 
 use serde::de::{self, DeserializeOwned, DeserializeSeed, IntoDeserializer, Visitor};
 use serde::ser::{self, Serialize};

@@ -7,6 +7,8 @@ Kepler is a deterministic game engine. Read [docs/architecture.md](docs/architec
 ```bash
 cargo xtask gate                 # every PR gate, run it before you push
 cargo test -p kepler-ecs         # one crate, while you work
+cargo xtask rules                # the rules that need no build
+cargo xtask hash-compare         # state hashes: native, wasm32 and golden
 ```
 
 ## Rules for `crates/sim`
@@ -28,8 +30,19 @@ These crates hold game state. The same inputs must give the same bits on every p
 - A bug fix comes with a test that fails without it.
 - Keep PRs small. One topic each.
 - A change to `kepler-protocol` is its own PR and merges first.
-- Don't touch `gates/`, `.github/` or a golden file. The merge train refuses the PR unless the owner added the `gate-change` label. Never add that label yourself.
+- Don't touch `gates/`, `.github/`, `xtask/`, `.cargo/`, `rust-toolchain.toml`, a `clippy.toml` or a golden file. The merge train refuses the PR unless the owner added the `gate-change` label after your last commit. Never add that label yourself.
+- State hashes changed on purpose? Run `cargo xtask golden`, say why in the PR, and ask the owner for the label.
 - Never force-push `main`, and never merge your own PR. The train merges.
+
+## How a PR merges
+
+1. CI runs `cargo xtask gate`. The check is named `gate`.
+2. A reviewer posts findings and a fixer handles them, until a round finds nothing above P3.
+3. The coordinator sets the commit status `review` on the last commit. A new commit needs a new one:
+   `gh api repos/jbltx/kepler/statuses/<sha> -f state=success -f context=review`
+4. The train tests all ready PRs together on top of `main` and merges what passes. If it refuses yours, the status `train` says why.
+
+Put `Depends on #12` in the description if another PR must merge first. Changes to `.github/workflows/` are merged by the owner, because GitHub doesn't let a workflow push them.
 
 ## Roles
 

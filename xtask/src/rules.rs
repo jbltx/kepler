@@ -177,7 +177,7 @@ impl Problem {
 /// The problems in a source file, with their lines. It reads words, not Rust, so it's strict: it
 /// also sees code in macros.
 fn in_source(text: &str) -> Vec<(usize, Problem)> {
-    let code = without_comments(text);
+    let code = code_only(text);
     let mut found = vec![];
     let line = |at: usize| code[..at].matches('\n').count() + 1;
 
@@ -246,33 +246,68 @@ fn attribute(text: &str) -> Option<&str> {
     None
 }
 
-/// Replaces comments with spaces and keeps the line breaks. A `//` in a string also counts, which
-/// can only hide the rest of that line.
-fn without_comments(text: &str) -> String {
+/// Drops comments and what is inside string literals, and keeps the line breaks.
+fn code_only(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
-    let mut depth = 0;
-    for line in text.split_inclusive('\n') {
-        let mut rest = line;
-        while !rest.is_empty() {
-            if rest.starts_with("/*") {
-                depth += 1;
-                rest = &rest[2..];
-            } else if depth > 0 && rest.starts_with("*/") {
-                depth -= 1;
-                rest = &rest[2..];
-            } else if depth == 0 && rest.starts_with("//") {
-                out.push('\n');
-                break;
-            } else {
-                let c = rest.chars().next().unwrap_or(' ');
-                if depth == 0 || c == '\n' {
-                    out.push(c);
-                }
-                rest = &rest[c.len_utf8()..];
-            }
-        }
+    let breaks = |part: &str| "\n".repeat(part.matches('\n').count());
+    let mut rest = text;
+    while let Some(c) = rest.chars().next() {
+        let raw = rest.strip_prefix('r').map(|r| r.trim_start_matches('#'));
+        let in_word = out.ends_with(|c: char| c == '_' || c.is_alphanumeric());
+        let length = if rest.starts_with("//") {
+            rest.find('\n').unwrap_or(rest.len())
+        } else if rest.starts_with("/*") {
+            block_comment(rest)
+        } else if raw.is_some_and(|r| r.starts_with('"')) && (!in_word || out.ends_with('b')) {
+            let hashes = rest[1..].len() - raw.map_or(0, str::len);
+            let end = format!("\"{}", "#".repeat(hashes));
+            let start = hashes + 2;
+            rest[start..]
+                .find(&end)
+                .map_or(rest.len(), |at| start + at + end.len())
+        } else if c == '"' {
+            let mut escaped = false;
+            let end = rest[1..].find(|c| {
+                let ends = c == '"' && !escaped;
+                escaped = c == '\\' && !escaped;
+                ends
+            });
+            end.map_or(rest.len(), |at| at + 2)
+        } else if rest.starts_with("'\"'") {
+            3
+        } else if rest.starts_with("'\\\"'") {
+            4
+        } else {
+            out.push(c);
+            rest = &rest[c.len_utf8()..];
+            continue;
+        };
+        out.push_str(&breaks(&rest[..length]));
+        out.push(' ');
+        rest = &rest[length..];
     }
     out
+}
+
+/// The length of the comment at the start. They nest.
+fn block_comment(text: &str) -> usize {
+    let mut depth = 0;
+    let mut at = 0;
+    while at < text.len() {
+        if text[at..].starts_with("/*") {
+            depth += 1;
+            at += 2;
+        } else if text[at..].starts_with("*/") {
+            depth -= 1;
+            at += 2;
+        } else {
+            at += text[at..].chars().next().map_or(1, char::len_utf8);
+        }
+        if depth == 0 {
+            break;
+        }
+    }
+    at
 }
 
 /// The vendored UGAS files are the ones we copied, no more and no less.
@@ -331,10 +366,22 @@ mod tests {
             ),
             ("struct A { #[serde(default, skip)] x: u8 }", "skip"),
             ("#[cfg_attr(all(), serde(skip_serializing))]", "skip"),
+            ("#[serde(\n    default = \"a::b\",\n    skip,\n)]", "skip"),
+            ("#[serde(skip_deserializing)]", "skip"),
+            ("#[serde (rename(serialize = \")]\"), skip)]", "skip"),
         ] {
             assert_eq!(codes(text), [(1, expected)], "{text}");
         }
-        assert_eq!(codes("\n/* a\n */ static mut X: u8 = 0;"), [(3, "static")]);
+        for before in [
+            "\n/* a /* b */\n */",
+            "\"\\\"//\"\n\n",
+            "r#\"\"/*\n\"#\n",
+            "'\"'\n\n",
+            "b\"\n\\\\\"\n",
+        ] {
+            let text = format!("{before} static mut X: u8 = 0;");
+            assert_eq!(codes(&text), [(3, "static")], "{text}");
+        }
     }
 
     #[test]
@@ -347,6 +394,10 @@ mod tests {
             "// #[allow(clippy::disallowed_types)]",
             "/* static mut X */",
             "let x = items.iter().skip(1);",
+            "#[serde(rename = \"skip\")]",
+            "#[serde(skip_serializing_if = \"Option::is_none\")]",
+            "#[serde(default)] skip: u8",
+            "let x = r##\"#[serde(skip)] \"# static mut\"##;",
         ] {
             assert_eq!(codes(text), [], "{text}");
         }
