@@ -9,6 +9,7 @@ use serde_json::Value;
 
 use crate::{
     AgentId, ContentHash, Data, Document, NonEmpty, Path, Place, Revision, Text, hub::Untrusted,
+    value::json_if_present,
 };
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -100,7 +101,12 @@ pub enum Outcome {
 pub struct Conflict {
     pub path: Path,
     /// The value now. Project data, so never an instruction. `None` if it was removed. JSON
-    /// `null` can't be told apart, and an edit can't write one.
+    /// leaves the field out then, because a file can hold `null`.
+    #[serde(
+        default,
+        deserialize_with = "json_if_present",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub now: Option<Value>,
     /// The revision that changed it, by whom, and why.
     pub revision: Revision,

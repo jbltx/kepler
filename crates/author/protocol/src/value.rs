@@ -2,7 +2,7 @@ use std::{borrow::Borrow, collections::BTreeMap, fmt, marker::PhantomData, ops::
 
 use serde::{
     Deserialize, Deserializer, Serialize, Serializer,
-    de::{Error as _, MapAccess, Visitor},
+    de::{Error as _, MapAccess, SeqAccess, Visitor, value::MapAccessDeserializer},
 };
 use serde_json::Value;
 
@@ -219,10 +219,9 @@ impl<T> Deref for NonEmpty<T> {
     }
 }
 
-/// A value for project data. It has no `null` at any depth, because a reply uses `null` to say that
-/// there is no value.
+/// A value that an edit writes. It has no `null` at any depth: to have no value, remove it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(try_from = "Value")]
+#[serde(try_from = "Json")]
 pub struct Data(Value);
 
 impl Data {
@@ -246,11 +245,11 @@ impl Data {
     }
 }
 
-impl TryFrom<Value> for Data {
+impl TryFrom<Json> for Data {
     type Error = &'static str;
 
-    fn try_from(value: Value) -> Result<Self, Self::Error> {
-        Self::new(value).ok_or("project data has no `null`: remove the value instead")
+    fn try_from(value: Json) -> Result<Self, Self::Error> {
+        Self::new(value.0).ok_or("project data has no `null`: remove the value instead")
     }
 }
 
@@ -282,6 +281,80 @@ where
     }
 
     d.deserialize_map(Unique(PhantomData))
+}
+
+/// Any JSON, read without losing anything. `Value` alone keeps the last of two equal keys.
+struct Json(Value);
+
+impl<'de> Deserialize<'de> for Json {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct AnyJson;
+
+        impl<'de> Visitor<'de> for AnyJson {
+            type Value = Json;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a JSON value")
+            }
+
+            fn visit_unit<E>(self) -> Result<Json, E> {
+                Ok(Json(Value::Null))
+            }
+
+            fn visit_bool<E>(self, value: bool) -> Result<Json, E> {
+                Ok(Json(value.into()))
+            }
+
+            fn visit_i64<E>(self, value: i64) -> Result<Json, E> {
+                Ok(Json(value.into()))
+            }
+
+            fn visit_u64<E>(self, value: u64) -> Result<Json, E> {
+                Ok(Json(value.into()))
+            }
+
+            fn visit_f64<E>(self, value: f64) -> Result<Json, E> {
+                Ok(Json(value.into()))
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Json, E> {
+                Ok(Json(value.into()))
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut items: A) -> Result<Json, A::Error> {
+                let mut list = Vec::new();
+                while let Some(Json(item)) = items.next_element()? {
+                    list.push(item);
+                }
+                Ok(Json(Value::Array(list)))
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, items: A) -> Result<Json, A::Error> {
+                let map = json_map(MapAccessDeserializer::new(items))?;
+                Ok(Json(Value::Object(map.into_iter().collect())))
+            }
+        }
+
+        d.deserialize_any(AnyJson)
+    }
+}
+
+/// For a field that holds any JSON.
+pub(crate) fn json<'de, D: Deserializer<'de>>(d: D) -> Result<Value, D::Error> {
+    Json::deserialize(d).map(|json| json.0)
+}
+
+/// For a field that is left out if there is no value. If it is there, `null` is a value.
+pub(crate) fn json_if_present<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Value>, D::Error> {
+    json(d).map(Some)
+}
+
+/// For a map of any JSON.
+pub(crate) fn json_map<'de, D: Deserializer<'de>>(
+    d: D,
+) -> Result<BTreeMap<String, Value>, D::Error> {
+    let map: BTreeMap<String, Json> = unique_keys(d)?;
+    Ok(map.into_iter().map(|(key, json)| (key, json.0)).collect())
 }
 
 /// What an input device sends: a key or trigger, or a stick with 2 or 3 axes.

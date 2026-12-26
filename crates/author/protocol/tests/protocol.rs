@@ -1,13 +1,18 @@
 use kepler_ecs::codec::{Reader, Writer};
 use kepler_protocol::{
-    ContentHash, Data, Finite, InputValue, NonEmpty, Path, Pattern, Revision, Seconds, Seed,
-    SessionId, StateHash, Text,
-    edit::{Change, Edit},
-    hub::{Call, Code, Control, FromHub, Refusal, Reply, Request},
+    AgentId, ClaimId, ContentHash, Data, Finite, GameId, InputValue, NonEmpty, Path, Pattern,
+    ReplayId, Revision, Seconds, Seed, Sequence, SessionId, StateHash, TaskId, Text, ThreadId,
+    WorkspaceId,
+    edit::{Change, Conflict, Edit, Outcome, Problem},
+    hub::{
+        self, Author, Brief, Call, Claim, Code, Control, FromHub, Game, Link, Read, Recipient,
+        Refusal, Reply, Request, Role, Session, Task, TaskState, Untrusted,
+    },
     path::MAX_DOC,
-    playtest::{Script, Step},
+    playtest::{Failure, Report, Script, Step},
     replay::{Command, Entry, Event, FORMAT, Header, Recording, Replay, Snapshot},
 };
+use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, from_value, json, to_value};
 
 fn path(text: &str) -> Path {
@@ -442,7 +447,7 @@ fn a_change_has_to_make_sense() {
     change(json!({ "do": "setFile", "path": "a.png", "content": file })).unwrap();
     assert!(change(json!({ "do": "setFile", "path": "a.png#/x", "content": file })).is_err());
 
-    // A reply couldn't tell `null` from a value that isn't there.
+    // An edit removes a value instead.
     for null in [json!(null), json!([1, null]), json!({ "a": { "b": null } })] {
         let set = json!({ "do": "set", "path": "a#/x", "value": &null });
         assert!(change(set).is_err(), "{null}");
@@ -532,21 +537,452 @@ fn every_link_can_be_followed() {
     }
 }
 
+/// Sends a message as text and back.
+fn survives<T: Serialize + DeserializeOwned + PartialEq + std::fmt::Debug>(message: &T) {
+    let text = serde_json::to_string(message).unwrap();
+    let back: T = serde_json::from_str(&text).unwrap_or_else(|e| panic!("{e}: {text}"));
+    assert_eq!(&back, message, "{text}");
+}
+
+/// Values that are easy to lose on the way. `None` is no value.
+fn awkward() -> Vec<Option<Value>> {
+    vec![
+        None,
+        Some(json!(null)),
+        Some(json!([])),
+        Some(json!({})),
+        Some(json!("")),
+        Some(json!(false)),
+        Some(json!([null, [null], { "": null }])),
+        Some(json!([u64::MAX, i64::MIN, -0.0, 1.0, 0.1 + 0.2, f64::MAX])),
+        Some(json!({ "type": "x", "value": "\u{0}\"\u{e9}", "Ok": { "do": 1 } })),
+    ]
+}
+
 #[test]
-fn replies_survive_json() {
+fn every_message_from_the_hub_survives_json() {
+    let agent = || AgentId("ada".into());
+    let text = || Untrusted {
+        untrusted_text: String::new(),
+    };
+    let pattern = || Pattern::parse("a/**").unwrap();
+    let hash = ContentHash([7; 32]);
+    let claim = || Claim {
+        id: ClaimId("c".into()),
+        agent: agent(),
+        what: vec![pattern()],
+        why: text(),
+        exclusive: true,
+    };
+    let task = |state| Task {
+        id: TaskId("t".into()),
+        by: agent(),
+        title: text(),
+        done_when: text(),
+        state,
+    };
+    let game = || Game {
+        id: GameId("g".into()),
+        scene: "arena".into(),
+        build: hash,
+        content: hash,
+        seed: Seed(u64::MAX),
+        tick: u64::MAX,
+        hash: StateHash(0),
+        players: 0,
+        paused: false,
+        replay: ReplayId("r".into()),
+    };
+    let problem = || Problem {
+        path: path("a#/x"),
+        message: "m".into(),
+    };
+    let links = vec![
+        Link::Value {
+            path: path("a#/"),
+            revision: Revision(1),
+        },
+        Link::Replay {
+            replay: ReplayId("r".into()),
+            tick: 0,
+        },
+        Link::Instance {
+            game: GameId("g".into()),
+            instance: "i".into(),
+            tick: 1,
+        },
+    ];
+    let said = |to| hub::Event::Said {
+        thread: ThreadId("t".into()),
+        to,
+        message: text(),
+        links: links.clone(),
+    };
+    let played = |replay| hub::Event::Played {
+        scene: "arena".into(),
+        revision: Revision(1),
+        passed: true,
+        replay,
+    };
+
+    let entries: Vec<hub::Entry> = [
+        hub::Event::Opened { goal: text() },
+        hub::Event::Closed,
+        hub::Event::Merged {
+            revision: Revision(1),
+            paths: vec![path("a")],
+            why: text(),
+        },
+        hub::Event::Claimed { claim: claim() },
+        hub::Event::Released {
+            claim: ClaimId("c".into()),
+        },
+        said(Recipient::Agent(agent())),
+        said(Recipient::Role(Role::Player)),
+        said(Recipient::Documents(pattern())),
+        hub::Event::TaskAdded {
+            task: task(TaskState::Taken(agent())),
+        },
+        hub::Event::TaskUpdated {
+            task: TaskId("t".into()),
+            state: TaskState::Dropped,
+        },
+        hub::Event::Decided {
+            title: text(),
+            why: text(),
+        },
+        played(None),
+        played(Some(ReplayId("r".into()))),
+        hub::Event::Broken {
+            thread: ThreadId("t".into()),
+            revisions: vec![Revision(1)],
+            problems: vec![problem()],
+            replay: None,
+        },
+        hub::Event::GameStarted { game: game() },
+        hub::Event::GameEnded {
+            game: GameId("g".into()),
+        },
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, event)| hub::Entry {
+        sequence: Sequence(u64::MAX),
+        time: 0,
+        by: (i % 2 == 0).then(|| Author {
+            agent: agent(),
+            role: Role::Coordinator,
+        }),
+        event,
+    })
+    .collect();
+
+    let edited = |outcome| Reply::Edited { outcome };
+    let mut replies = vec![
+        Reply::Done,
+        Reply::Opened {
+            session: Session {
+                id: SessionId("s".into()),
+                agent: agent(),
+                role: Role::Author,
+                goal: "g".into(),
+                lease: 60,
+                cursor: Sequence(0),
+            },
+        },
+        Reply::Brief {
+            brief: Brief {
+                goal: "g".into(),
+                revision: Revision(1),
+                tasks: vec![task(TaskState::Open), task(TaskState::Done)],
+                claims: vec![claim()],
+                decisions: entries.clone(),
+                news: vec![],
+                cursor: Sequence(1),
+            },
+        },
+        Reply::Entries {
+            entries: entries.clone(),
+            next: Sequence(2),
+        },
+        Reply::Documents {
+            revision: Revision(1),
+            documents: vec![path("a")],
+        },
+        edited(Outcome::Applied {
+            revision: Revision(1),
+        }),
+        edited(Outcome::Invalid {
+            problems: vec![problem()],
+        }),
+        Reply::Forked {
+            workspace: WorkspaceId("w".into()),
+            revision: Revision(1),
+        },
+        Reply::Claimed {
+            claim: ClaimId("c".into()),
+            shared_with: vec![claim()],
+        },
+        Reply::Said {
+            thread: ThreadId("t".into()),
+        },
+        Reply::TaskAdded {
+            task: TaskId("t".into()),
+        },
+        Reply::Games {
+            games: vec![game()],
+        },
+    ];
+    for value in awkward() {
+        replies.push(Reply::Values {
+            revision: Revision(1),
+            values: vec![Read {
+                path: path("a#/x"),
+                value: value.clone(),
+            }],
+        });
+        replies.push(edited(Outcome::Conflict {
+            revision: Revision(2),
+            conflicts: vec![Conflict {
+                path: path("a#/x"),
+                now: value.clone(),
+                revision: Revision(2),
+                by: agent(),
+                why: text(),
+            }],
+        }));
+        let Some(state) = value else { continue };
+        replies.push(Reply::Observed {
+            state: state.clone(),
+        });
+        replies.push(Reply::Played {
+            report: Report {
+                seed: Seed(0),
+                ticks: 1,
+                hash: StateHash(1),
+                observations: [(String::new(), state)].into(),
+                failures: vec![Failure {
+                    step: 0,
+                    tick: 1,
+                    message: "m".into(),
+                }],
+                replay: None,
+            },
+        });
+    }
+
     let refusal = Refusal {
         code: Code::NoSession,
         message: "open a new session".into(),
     };
-    for result in [Ok(Reply::Done), Err(refusal)] {
-        let reply = FromHub::Reply {
+    for result in replies.into_iter().map(Ok).chain([Err(refusal)]) {
+        survives(&FromHub::Reply {
             id: 3,
             result,
-            inbox: vec![],
-        };
-        let text = serde_json::to_string(&reply).unwrap();
-        assert_eq!(serde_json::from_str::<FromHub>(&text).unwrap(), reply);
+            inbox: entries.clone(),
+        });
     }
+    for entry in entries {
+        survives(&FromHub::Logged { entry });
+    }
+}
+
+#[test]
+fn every_message_to_the_hub_survives_json() {
+    let text = || Text::new("t").unwrap();
+    let workspace = || Some(WorkspaceId("w".into()));
+    let pattern = || Pattern::parse("a/**").unwrap();
+    let game = || GameId("g".into());
+    let mut changes = vec![
+        Change::Remove { path: path("a#/x") },
+        Change::SetFile {
+            path: path("a.png").try_into().unwrap(),
+            content: ContentHash([7; 32]),
+        },
+    ];
+    for value in awkward().into_iter().flatten().filter_map(Data::new) {
+        changes.push(Change::Set {
+            path: path("a#/x"),
+            value: value.clone(),
+        });
+        changes.push(Change::Insert {
+            path: path("a#/x/-").try_into().unwrap(),
+            value,
+        });
+    }
+    let script: Script = from_value(json!({ "seed": "00000000000000ff", "steps": [
+        { "set": { "K": 1, "S": [0.1, -0.7], "T": [1, 2, 3] }, "player": 1 },
+        { "advance": 1.6 },
+        { "expect": "a", "attributes": { "Health": -0.0 }, "tags": ["x"], "without": ["y"] },
+        { "observe": "o" }, { "save": "s" }, { "load": "s" }, { "load": "s", "elapsed": 0 },
+        { "destroy": "a" }, { "unload": true },
+    ] }))
+    .unwrap();
+
+    let mut requests = vec![
+        Request::Open {
+            version: 1,
+            agent: AgentId("ada".into()),
+            role: Role::Reviewer,
+            goal: text(),
+        },
+        Request::Close {},
+        Request::Brief {},
+        Request::Wait {
+            after: Sequence(u64::MAX),
+            seconds: 0,
+        },
+        Request::Log {
+            after: Sequence(0),
+            limit: 1.try_into().unwrap(),
+        },
+        Request::Read {
+            paths: NonEmpty::new(vec![path("a"), path("a#/")]).unwrap(),
+            workspace: None,
+        },
+        Request::Follow {
+            link: Link::Value {
+                path: path("a#/x"),
+                revision: Revision(1),
+            },
+        },
+        Request::List {
+            documents: pattern(),
+            workspace: workspace(),
+        },
+        Request::Edit {
+            edit: Edit {
+                base: Revision(1),
+                reads: vec![],
+                changes: NonEmpty::new(changes).unwrap(),
+                why: text(),
+            },
+            workspace: workspace(),
+        },
+        Request::Fork {},
+        Request::Submit {
+            workspace: WorkspaceId("w".into()),
+            why: text(),
+        },
+        Request::Discard {
+            workspace: WorkspaceId("w".into()),
+        },
+        Request::Claim {
+            what: NonEmpty::new(vec![pattern()]).unwrap(),
+            why: text(),
+            exclusive: false,
+        },
+        Request::Release {
+            claim: ClaimId("c".into()),
+        },
+        Request::Say {
+            to: Recipient::Documents(pattern()),
+            thread: None,
+            text: text(),
+            links: vec![],
+        },
+        Request::AddTask {
+            title: text(),
+            done_when: text(),
+        },
+        Request::UpdateTask {
+            task: TaskId("t".into()),
+            state: TaskState::Done,
+        },
+        Request::Decide {
+            title: text(),
+            why: text(),
+        },
+        Request::Playtest {
+            scene: "arena".into(),
+            script,
+            workspace: None,
+        },
+        Request::Games {},
+    ];
+    let command = |command| Control::Command { command };
+    for control in [
+        Control::Pause {},
+        Control::Resume {},
+        Control::Step {
+            ticks: 1.try_into().unwrap(),
+        },
+        Control::Fork {},
+        Control::Stop {},
+        command(Command::SetAttribute {
+            instance: "a".into(),
+            attribute: "b".into(),
+            value: Finite::new(f64::MIN).unwrap(),
+        }),
+        command(Command::Destroy {
+            instance: "a".into(),
+        }),
+        command(Command::UnloadScene),
+    ] {
+        requests.push(Request::Control {
+            game: game(),
+            control,
+        });
+    }
+    for request in requests {
+        for session in [None, Some(SessionId("s".into()))] {
+            survives(&Call {
+                id: u64::MAX,
+                session,
+                request: request.clone(),
+            });
+        }
+    }
+}
+
+/// The last one would win without an error.
+#[test]
+fn a_value_has_no_key_twice() {
+    fn read<T: DeserializeOwned>(text: &str) -> Result<(), String> {
+        serde_json::from_str::<T>(text)
+            .map(drop)
+            .map_err(|e| e.to_string())
+    }
+    type Reader = fn(&str) -> Result<(), String>;
+
+    let places: [(Reader, &str); 6] = [
+        (
+            read::<Request>,
+            r#"{ "type": "edit", "workspace": null, "edit": { "base": 1, "why": "w", "changes": [
+                { "do": "set", "path": "a", "value": VALUE }] } }"#,
+        ),
+        (
+            read::<Change>,
+            r#"{ "do": "insert", "path": "a#/0", "value": VALUE }"#,
+        ),
+        (read::<Read>, r#"{ "path": "a", "value": VALUE }"#),
+        (
+            read::<Conflict>,
+            r#"{ "path": "a", "now": VALUE, "revision": 1, "by": "ada",
+                "why": { "untrustedText": "w" } }"#,
+        ),
+        (read::<Reply>, r#"{ "type": "observed", "state": VALUE }"#),
+        (
+            read::<Report>,
+            r#"{ "seed": "0000000000000000", "ticks": 1, "hash": "0000000000000000",
+                "observations": { "o": VALUE }, "failures": [], "replay": null }"#,
+        ),
+    ];
+    for (read, place) in places {
+        let read = |value| read(&place.replace("VALUE", value));
+        // The same key in two objects is fine.
+        read(r#"[{ "a": { "a": 1 } }, { "a": 2 }]"#).unwrap();
+        for twice in [
+            r#"{ "Health": 95, "Health": 5 }"#,
+            r#"{ "Health": 95, "\u0048ealth": 95 }"#,
+            r#"{ "x": [1, { "a": 1, "b": 2, "a": 3 }] }"#,
+        ] {
+            let error = read(twice).expect_err(place);
+            assert!(error.contains("a key comes twice"), "{error}");
+        }
+    }
+    let labels = places[5].1.replace("\"o\": VALUE", "\"o\": 1, \"o\": 2");
+    assert!(read::<Report>(&labels).is_err());
 }
 
 /// Replaces every `untrustedText` object with its bare string.

@@ -18,7 +18,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{Finite, InputValue, ReplayId, Seconds, Seed, StateHash, Text, value::unique_keys};
+use crate::{
+    Finite, InputValue, ReplayId, Seconds, Seed, StateHash, Text,
+    value::{json_map, unique_keys},
+};
 
 /// Steps that fit together: each `observe` has its own label, and each `load` comes after a `save`
 /// with its label.
@@ -195,6 +198,7 @@ pub struct Report {
     pub ticks: u64,
     /// The state after the last tick.
     pub hash: StateHash,
+    #[serde(deserialize_with = "json_map")]
     pub observations: BTreeMap<String, Value>,
     /// Empty if the playtest passed. Without an `expect`, a script that runs to its end passes.
     pub failures: Vec<Failure>,

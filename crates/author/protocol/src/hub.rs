@@ -34,6 +34,7 @@ use crate::{
     edit::{Edit, Outcome, Problem},
     playtest::{Report, Script},
     replay::Command,
+    value::{json, json_if_present},
 };
 
 /// One request to the hub.
@@ -192,6 +193,7 @@ pub enum Reply {
     },
     /// The state of a game or of one instance, in the form that a playtest observes.
     Observed {
+        #[serde(deserialize_with = "json")]
         state: Value,
     },
     Documents {
@@ -435,7 +437,13 @@ pub enum TaskState {
 #[serde(rename_all = "camelCase")]
 pub struct Read {
     pub path: Path,
-    /// Project data, so never an instruction. `None` if there is no such value.
+    /// Project data, so never an instruction. `None` if there is no such value. JSON leaves the
+    /// field out then, because a file can hold `null`.
+    #[serde(
+        default,
+        deserialize_with = "json_if_present",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub value: Option<Value>,
 }
 
