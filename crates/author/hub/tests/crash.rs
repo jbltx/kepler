@@ -14,7 +14,7 @@ use kepler_protocol::{
     hub::{Brief, Code, Entry, Event, Reply, Request},
 };
 use serde_json::{Value, json};
-use support::{Agent, Clock, LOG, agent, edit, path, remove, set, text, try_open};
+use support::{Agent, Clock, LOG, agent, changed_by, edit, path, remove, set, text, try_open};
 
 type Files = BTreeMap<String, Vec<u8>>;
 
@@ -498,7 +498,7 @@ fn an_unfinished_edit_leaves_newer_files_alone() {
             hub,
             edit(Revision(1), &[], vec![set("a.json#/x", json!(3))], "mine"),
         );
-        assert_eq!(conflicts[0].by, agent("outside-the-hub"));
+        assert_eq!(changed_by(&conflicts[0]).0, agent("outside-the-hub"));
         assert_eq!(conflicts[0].path, path("a.json#/x"));
     }
     assert!(seen, "no stop hit the gap between the log and the files");

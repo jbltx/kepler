@@ -171,7 +171,7 @@ impl State {
             if *revision <= base || left.is_empty() {
                 break;
             }
-            for path in paths {
+            for path in paths.iter().map(|path| &path.untrusted_path) {
                 // Rarely true, and each time there are fewer left.
                 if quick.overlaps(path) {
                     let changed = left.extract_if(.., |touched| touched.overlaps(path));
@@ -279,7 +279,9 @@ impl State {
                 }
             }
             // Nothing makes these yet.
-            Event::Played { .. }
+            Event::ChangedOutside { .. }
+            | Event::Withdrawn { .. }
+            | Event::Played { .. }
             | Event::Broken { .. }
             | Event::GameStarted { .. }
             | Event::GameEnded { .. } => {}

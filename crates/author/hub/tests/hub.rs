@@ -12,15 +12,16 @@ use std::{
 
 use kepler_hub::{Disk, Folder, Kind};
 use kepler_protocol::{
-    ClaimId, ContentHash, GameId, ReplayId, Revision, Sequence, SessionId, TaskId, Text, VERSION,
-    WorkspaceId,
+    Bytes, ClaimId, ContentHash, DecisionId, GameId, ReplayId, Revision, Sequence, SessionId,
+    TaskId, Text, VERSION, WorkspaceId,
     edit::Change,
     hub::{Code, Control, Entry, Event, FromHub, Link, Recipient, Reply, Request, Role, TaskState},
     playtest::Script,
 };
 use serde_json::{Value, json};
 use support::{
-    Agent, LEASE, LOG, Project, agent, call, edit, insert, open, path, pattern, remove, set, text,
+    Agent, LEASE, LOG, Project, agent, call, changed_by, edit, insert, open, path, pattern, remove,
+    set, text,
 };
 
 fn claim(what: &str, exclusive: bool) -> Request {
@@ -124,7 +125,7 @@ fn a_silent_session_ends_and_releases_its_claims() {
 
     // Each call renews the lease, also one that is refused.
     project.clock.pass(u64::from(LEASE) - 1);
-    assert_eq!(ada.code(hub, Request::Fork {}), Code::NotAllowed);
+    assert_eq!(ada.code(hub, Request::Fork {}), Code::Unsupported);
     bob.brief(hub);
     project.clock.pass(u64::from(LEASE) - 1);
     assert_eq!(bob.brief(hub).claims.len(), 1);
@@ -400,7 +401,7 @@ fn a_change_by_hand_conflicts_like_any_other() {
     let (now, conflicts) = ada.conflicts(hub, set_x(base));
     assert_eq!(now, Revision(base.0 + 1));
     assert_eq!(conflicts.len(), 1);
-    assert_eq!(conflicts[0].by, agent("outside-the-hub"));
+    assert_eq!(changed_by(&conflicts[0]).0, agent("outside-the-hub"));
     assert_eq!(conflicts[0].now, Some(json!(2)));
     // Nobody wrote over it, and the hub goes on from it.
     assert_eq!(
@@ -421,7 +422,7 @@ fn a_change_by_hand_conflicts_like_any_other() {
     // An array with another length changed as a whole.
     let stale = vec![set("a.json#/list/0", json!(5))];
     let (_, conflicts) = ada.conflicts(hub, edit(base, &[], stale, "five"));
-    assert_eq!(conflicts[0].by, agent("outside-the-hub"));
+    assert_eq!(changed_by(&conflicts[0]).0, agent("outside-the-hub"));
 
     // A removed file is a change too.
     std::fs::remove_file(project.root.join("a.json")).unwrap();
@@ -447,7 +448,7 @@ fn a_change_while_no_hub_runs_is_noticed() {
         _ => None,
     });
     let outside = agent("outside-the-hub");
-    assert_eq!(change, Some((vec![path("a.json#/x")], outside)));
+    assert_eq!(change, Some((vec![path("a.json#/x").into()], outside)));
     let stale = edit(base, &[], vec![set("a.json#/x", json!(3))], "x");
     ada.conflicts(hub, stale);
 }
@@ -583,7 +584,7 @@ fn an_agent_conflicts_with_itself() {
     let add_one = || edit(base, &[], vec![set("a.json#/count", json!(2))], "one more");
     ada.applied(hub, add_one());
     let (_, conflicts) = ada.conflicts(hub, add_one());
-    assert_eq!(conflicts[0].by, agent("ada"));
+    assert_eq!(changed_by(&conflicts[0]).0, agent("ada"));
 }
 
 /// Somebody read that a document isn't there. Creating it changes that.
@@ -788,7 +789,7 @@ fn a_message_names_only_what_exists() {
                 replay: ReplayId("r".into()),
                 tick: 1,
             },
-            Code::NotAllowed,
+            Code::Unsupported,
         ),
     ] {
         assert_eq!(code(everybody(), None, vec![link.clone()]), Err(want));
@@ -945,6 +946,27 @@ fn two_agents_do_not_take_one_task() {
     assert_eq!(bob.code(hub, missing), Code::NotFound);
 }
 
+/// An agent names a decision by the id it got back, so the brief must know that id.
+#[test]
+fn a_decision_answers_with_the_id_of_its_event() {
+    let project = Project::new(&[]);
+    let hub = &mut project.open();
+    let mut ada = Agent::join(hub, "ada");
+    let decide = Request::Decide {
+        title: text("a"),
+        why: text("b"),
+    };
+    let answered = match ada.call(hub, decide) {
+        Ok(Reply::Decided { decision }) => decision,
+        other => panic!("{other:?}"),
+    };
+    let decisions = ada.brief(hub).decisions;
+    assert!(
+        matches!(&decisions[..], [Entry { event: Event::Decided { decision, .. }, .. }] if *decision == answered),
+        "{decisions:?}"
+    );
+}
+
 /// What git has is enough for a hub on another machine, which has no log.
 #[test]
 fn tasks_and_decisions_outlive_the_hub_and_its_log() {
@@ -993,6 +1015,63 @@ fn tasks_and_decisions_outlive_the_hub_and_its_log() {
         parts.collect()
     };
     assert_eq!(what(&brief.decisions), what(&before.decisions));
+}
+
+/// Protocol version 1 wrote bare paths and decisions without an id. Such a log still opens.
+#[test]
+fn a_log_from_version_1_still_reads() {
+    let project = Project::new(&[("a.json", "{}")]);
+    let all = Request::Log {
+        after: Sequence(0),
+        limit: 100.try_into().unwrap(),
+    };
+    let (before, decisions) = {
+        let hub = &mut project.open();
+        let mut ada = Agent::join(hub, "ada");
+        let change = vec![set("a.json#/x", json!(1))];
+        ada.applied(hub, edit(Revision(0), &[], change, "x"));
+        let decide = Request::Decide {
+            title: text("first"),
+            why: text("because"),
+        };
+        ada.call(hub, decide).unwrap();
+        (
+            entries(ada.call(hub, all.clone())).0,
+            ada.brief(hub).decisions,
+        )
+    };
+    assert_eq!(decisions.len(), 1);
+
+    // Turns each line back into what version 1 wrote.
+    let log = project.text(LOG).unwrap();
+    let mut lines = log.lines();
+    let mut old = format!("{}\n", lines.next().unwrap());
+    for line in lines {
+        let mut record: Value = serde_json::from_str(line).unwrap();
+        let entries = record.get_mut("entries").and_then(Value::as_array_mut);
+        for entry in entries.into_iter().flatten() {
+            let event = entry["event"].as_object_mut().unwrap();
+            if let Some(paths) = event.get_mut("paths") {
+                for path in paths.as_array_mut().unwrap() {
+                    *path = path["untrustedPath"].take();
+                }
+            }
+            if event["type"] == "decided" {
+                event.remove("decision").unwrap();
+            }
+        }
+        old.push_str(&format!("{record}\n"));
+    }
+    assert!(old.contains(r#""paths":["a.json#/x"]"#), "{old}");
+    project.write(LOG, &old);
+
+    let hub = &mut project.open();
+    let mut bob = Agent::join(hub, "bob");
+    assert_eq!(bob.brief(hub).decisions, decisions);
+    let after = entries(bob.call(hub, all)).0;
+    assert_eq!(after[..before.len()], before[..]);
+    // The old lines stay, and new ones follow them.
+    assert!(project.text(LOG).unwrap().starts_with(&old));
 }
 
 #[test]
@@ -1157,6 +1236,17 @@ fn what_is_not_there_yet_is_refused() {
             script: Script::new(None, vec![]).unwrap(),
             workspace: None,
         },
+        Request::ReadFile {
+            document: path("a.json").try_into().unwrap(),
+            workspace: None,
+        },
+        Request::Upload {
+            bytes: Bytes(vec![1, 2, 3]),
+        },
+        Request::Withdraw {
+            decision: DecisionId("d".into()),
+            why: text("x"),
+        },
         Request::Games {},
         Request::Control {
             game: GameId("g".into()),
@@ -1180,7 +1270,7 @@ fn what_is_not_there_yet_is_refused() {
         in_fork,
     ] {
         let refusal = ada.call(hub, request.clone()).unwrap_err();
-        assert_eq!(refusal.code, Code::NotAllowed, "{request:?}");
+        assert_eq!(refusal.code, Code::Unsupported, "{request:?}");
         assert!(refusal.message.contains("yet"), "{}", refusal.message);
     }
     assert_eq!(project.text("a.json").as_deref(), Some("{}"));

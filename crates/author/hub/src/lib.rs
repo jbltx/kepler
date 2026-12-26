@@ -122,10 +122,7 @@ fn refuse<T>(code: Code, message: impl Into<String>) -> Result<T, Refusal> {
 }
 
 fn unsupported<T>() -> Result<T, Refusal> {
-    refuse(
-        Code::NotAllowed,
-        "this hub doesn't support workspaces, playtests and running games yet",
-    )
+    refuse(Code::Unsupported, "this hub can't do that yet")
 }
 
 fn check_text(text: &Text) -> Result<(), Refusal> {
@@ -303,6 +300,9 @@ impl Hub {
             Request::Fork {}
             | Request::Submit { .. }
             | Request::Discard { .. }
+            | Request::ReadFile { .. }
+            | Request::Upload { .. }
+            | Request::Withdraw { .. }
             | Request::Playtest { .. }
             | Request::Games {}
             | Request::Control { .. } => unsupported(),

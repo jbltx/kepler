@@ -7,7 +7,7 @@ use kepler_protocol::{
     hub::{Event, Link, Recipient, Reply, Request},
 };
 use serde_json::json;
-use support::{Agent, Project, agent, edit, path, pattern, set, text};
+use support::{Agent, Project, agent, changed_by, edit, path, pattern, set, text};
 
 const BURN: &str = "effects/burn.json";
 
@@ -49,8 +49,10 @@ fn two_agents_conflict_and_settle_it() {
     assert_eq!(conflict.path, path("effects/burn.json#/period"));
     assert_eq!(conflict.now, Some(json!(0.5)));
     assert_eq!(conflict.revision, first);
-    assert_eq!(conflict.by, agent("ada"));
-    assert_eq!(conflict.why.untrusted_text, "fire feels slow");
+    assert_eq!(
+        changed_by(conflict),
+        (agent("ada"), "fire feels slow".into())
+    );
     // Nothing of it was applied. His inbox tells the same story.
     assert_eq!(
         project.json(BURN),
@@ -115,12 +117,11 @@ fn two_agents_conflict_and_settle_it() {
             "too strong with this period",
         ),
     );
-    assert_eq!(conflicts[0].by, agent("bob"));
-    assert_eq!(conflicts[0].now, Some(json!(6)));
     assert_eq!(
-        conflicts[0].why.untrusted_text,
-        "a bit stronger, agreed with ada"
+        changed_by(&conflicts[0]),
+        (agent("bob"), "a bit stronger, agreed with ada".into())
     );
+    assert_eq!(conflicts[0].now, Some(json!(6)));
     assert!(matches!(ada.heard()[..], [Event::Merged { revision, .. }] if *revision == second));
     assert_eq!(project.json(BURN), Some(both));
 }
