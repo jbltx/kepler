@@ -38,6 +38,9 @@ pub(crate) struct Entities {
     free: Vec<u32>,
 }
 
+/// An index whose entity had this generation is never used again.
+const RETIRED: u32 = u32::MAX - 1;
+
 impl Entities {
     pub fn spawn(&mut self) -> Entity {
         let index = self.free.pop().unwrap_or_else(|| {
@@ -59,7 +62,7 @@ impl Entities {
         let generation = &mut self.generations[entity.index as usize];
         *generation += 1;
         // An index that ran out of generations retires, so that no handle is ever reused.
-        if *generation < u32::MAX - 1 {
+        if *generation < RETIRED {
             self.free.push(entity.index);
         }
         true
@@ -74,19 +77,68 @@ impl Entities {
         self.generations.iter().filter(|g| is_alive(**g)).count()
     }
 
-    /// Whether the free list holds exactly dead, distinct indices.
+    /// How many indices were ever used.
+    pub fn index_count(&self) -> usize {
+        self.generations.len()
+    }
+
+    /// Whether `spawn` and `despawn` can lead here: the free list holds each dead index once,
+    /// except the retired ones, and no generation is past the last.
     pub fn is_valid(&self) -> bool {
-        let mut seen = vec![false; self.generations.len()];
-        self.free.iter().all(|&i| {
-            let i = i as usize;
-            i < seen.len()
-                && !is_alive(self.generations[i])
-                && !std::mem::replace(&mut seen[i], true)
-        })
+        let mut free = vec![false; self.generations.len()];
+        let distinct = self.free.iter().all(|&i| {
+            free.get_mut(i as usize)
+                .is_some_and(|seen| !std::mem::replace(seen, true))
+        });
+        distinct
+            && self
+                .generations
+                .iter()
+                .zip(free)
+                .all(|(&g, free)| g <= RETIRED && free == (!is_alive(g) && g < RETIRED))
     }
 }
 
 /// Generations are odd while the entity lives.
 fn is_alive(generation: u32) -> bool {
     !generation.is_multiple_of(2)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_index_retires_after_its_last_generation() {
+        let mut entities = Entities {
+            generations: vec![RETIRED - 2],
+            free: vec![0],
+        };
+        assert!(entities.is_valid());
+        let last = entities.spawn();
+        assert!(entities.is_valid());
+        assert!(entities.despawn(last));
+        assert!(entities.is_valid());
+        assert_eq!(entities.spawn().index, 1);
+    }
+
+    #[test]
+    fn impossible_tables_are_invalid() {
+        for (generations, free) in [
+            (vec![u32::MAX], vec![]),
+            (vec![RETIRED], vec![0]),
+            (vec![2], vec![]),
+            (vec![1], vec![0]),
+            (vec![2], vec![0, 0]),
+            (vec![2], vec![0, 1]),
+        ] {
+            let entities = Entities { generations, free };
+            assert!(
+                !entities.is_valid(),
+                "{:?} {:?}",
+                entities.generations,
+                entities.free
+            );
+        }
+    }
 }
