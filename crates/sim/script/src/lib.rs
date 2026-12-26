@@ -1,19 +1,40 @@
 //! Runs gameplay scripts.
 //!
-//! A script is a Rust crate. It is built as wasm while people and agents edit it, and as native
-//! code for release. Both must give the same bits, which `gates/scripts` checks.
+//! A script is a Rust crate that uses `kepler-sdk`. It is built as wasm while people and agents edit
+//! it, and as native code for release. Both must give the same bits, which the tests of
+//! `kepler-sdk` check.
 //!
-//! This is the start of the crate: the smallest interface that the trial scripts needed. The real
-//! one comes with the script SDK.
+//! A [`Script`] runs either build. The UGAS runtime implements [`ExecutionHost`] and [`TaskHost`]
+//! for it. The rules for script authors, and what native code can't promise, are in `kepler-sdk`.
+//!
+//! [`Host`], [`Instance`] and what they use are the older and smaller interface of `gates/scripts`.
 
+mod call;
+mod error;
+mod native;
+mod script;
 #[cfg(feature = "wasm")]
 mod state;
 #[cfg(feature = "wasm")]
 mod wasm;
 #[cfg(feature = "wasm")]
-pub use wasm::{Engine, Error, Instance, MAX_PAGES, Module, Saved, Value};
+mod wasm_script;
 
-/// What a script can do to the game.
+pub use call::{Change, Effect, ITEM_COST, MAX_BYTES, Parameter};
+pub use error::{Error, Failure};
+pub use kepler_sdk::{
+    CaptureTime,
+    abi::{Action, Operation},
+};
+pub use script::{
+    Calculation, Capture, Cause, ExecutionHost, Outcome, Script, Side, Step, Task, TaskHost, Wake,
+};
+#[cfg(feature = "wasm")]
+pub use wasm::{Engine, Instance, MAX_PAGES, Module, Saved, Value};
+#[cfg(feature = "wasm")]
+pub use wasm_script::FUEL;
+
+/// What a script of `gates/scripts` can do to the game.
 pub trait Host {
     fn count(&self) -> i32;
     /// `None` if there is no such entity or attribute.
