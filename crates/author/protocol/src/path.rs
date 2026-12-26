@@ -9,10 +9,14 @@ use serde::{Deserialize, Serialize};
 /// `effects/burn.json#/period` is the document `effects/burn.json` and the JSON pointer `/period`.
 ///
 /// Each file or folder name has only ASCII letters, digits, `_`, `-` and `.`. It doesn't end in a
-/// dot, and isn't a Windows device such as `CON.json`. The whole name of a document, with its
+/// dot, and isn't `.git` or a Windows device such as `CON.json`. The whole name of a document, with its
 /// folders, has at most [`MAX_DOC`] characters. So a document is a valid file on every platform and
 /// always inside the project, and the hub can join it to the project folder. It must still refuse
 /// symbolic links that lead outside, and a document whose folder is already a document.
+///
+/// A path that parses isn't always safe to write. Build scripts, CI workflows and agent settings
+/// can run code or change the gates, and no list of names covers them all. The hub has to check
+/// that a session may write them.
 ///
 /// Two spellings that differ only in case are one document, as on macOS and Windows. `==` compares
 /// the spelling, so use [`Path::overlaps`] to find conflicts.
@@ -58,6 +62,11 @@ fn check_name(name: &str) -> Result<(), &'static str> {
     // This also refuses `.` and `..`. Windows drops the dot, so `a.` and `a` would be one file.
     if name.ends_with('.') {
         return Err("a file or folder name can't end in a dot");
+    }
+    // Git runs hooks and commands from here. The rules above refuse its other spellings on Windows:
+    // `.git.`, `.git ` and `GIT~1`.
+    if same(name, ".git") {
+        return Err("`.git` belongs to git, not to the project");
     }
     // Windows opens the device whatever the extension.
     let stem = name.split('.').next().unwrap_or_default();
@@ -185,6 +194,50 @@ impl From<Path> for String {
     fn from(path: Path) -> Self {
         path.to_string()
     }
+}
+
+macro_rules! narrow_paths {
+    ($($(#[$doc:meta])* $name:ident($check:expr, $reason:literal);)*) => {$(
+        $(#[$doc])*
+        #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+        #[serde(try_from = "Path")]
+        pub struct $name(Path);
+
+        impl $name {
+            #[must_use]
+            pub fn path(&self) -> &Path {
+                &self.0
+            }
+        }
+
+        impl TryFrom<Path> for $name {
+            type Error = BadPath;
+            fn try_from(path: Path) -> Result<Self, BadPath> {
+                if $check(&path) {
+                    return Ok(Self(path));
+                }
+                Err(BadPath { path: path.to_string(), reason: $reason })
+            }
+        }
+    )*};
+}
+
+narrow_paths! {
+    /// The path of a whole document, without a pointer.
+    Document(|path: &Path| path.pointer().is_empty(), "expected a whole document, without `#`");
+    /// A place in an array: the pointer ends in an index, or in `-` for the end.
+    ///
+    /// The hub must check that there is an array, and that the index isn't past its end.
+    Place(is_place, "expected a pointer that ends in an array index or `-`");
+}
+
+fn is_place(path: &Path) -> bool {
+    let Some((_, key)) = path.pointer().rsplit_once('/') else {
+        return false;
+    };
+    // JSON pointers have no leading zeros.
+    let index = key == "0" || !key.starts_with('0') && key.bytes().all(|b| b.is_ascii_digit());
+    key == "-" || index && !key.is_empty()
 }
 
 /// A set of documents: `abilities/fire/**` or `scenes/*/lights.json`.
