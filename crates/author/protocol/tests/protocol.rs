@@ -3,6 +3,7 @@ use kepler_protocol::{
     ContentHash, InputValue, Path, Pattern, Revision, Seed, SessionId, StateHash,
     edit::{Change, Edit},
     hub::{Call, Code, FromHub, Refusal, Reply, Request},
+    path::MAX_DOC,
     playtest::{Script, Step},
     replay::{Command, Entry, Event, FORMAT, Header, Replay, Snapshot},
 };
@@ -100,6 +101,42 @@ fn names_are_portable() {
     // Only a pattern can hold `*`.
     assert!(Path::parse("a/*").is_err());
     assert!(Path::parse("a/**").is_err());
+}
+
+/// File systems limit one name to 255 bytes, and Windows limits the full path to 259.
+#[test]
+fn a_document_name_has_a_length_limit() {
+    let name = |length| "a".repeat(length);
+    let nested = |length| format!("{}/{}", name(length - 9), "b/c.json");
+    for longest in [name(MAX_DOC), nested(MAX_DOC)] {
+        assert_eq!(longest.len(), MAX_DOC);
+        assert!(Path::parse(&longest).is_ok(), "{longest}");
+        assert!(Pattern::parse(&longest).is_ok(), "{longest}");
+        // The pointer isn't part of the file name.
+        assert!(Path::parse(&format!("{longest}#/{}", name(300))).is_ok());
+    }
+    for long in [name(MAX_DOC + 1), nested(MAX_DOC + 1), name(256)] {
+        assert!(Path::parse(&long).is_err(), "{long}");
+        assert!(Path::parse(&format!("{long}#/x")).is_err(), "{long}");
+        assert!(from_value::<Path>(json!(long)).is_err(), "{long}");
+        assert!(Pattern::parse(&long).is_err(), "{long}");
+        assert!(Pattern::parse(&format!("{long}/**")).is_err(), "{long}");
+    }
+}
+
+/// `a` can't be a file and a folder.
+#[test]
+fn a_document_overlaps_what_is_below_it() {
+    for (a, b, expected) in [
+        ("a", "a/b.json", true),
+        ("a", "A/b/c.json", true),
+        ("a#/x", "a/b.json#/y", true),
+        ("a", "ab/c.json", false),
+        ("a/b", "a/c.json", false),
+    ] {
+        assert_eq!(path(a).overlaps(&path(b)), expected, "{a} {b}");
+        assert_eq!(path(b).overlaps(&path(a)), expected, "{b} {a}");
+    }
 }
 
 /// On macOS and Windows both spellings open one file.
