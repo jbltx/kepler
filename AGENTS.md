@@ -50,7 +50,7 @@ default: patch
 # Rows keep their order after a restore
 ```
 
-Write `major`, `minor` or `patch` there. `default` is the whole engine: all crates share one version. At a release, [`knope`](https://knope.tech) turns these files into `CHANGELOG.md` and the next version.
+Write `major`, `minor` or `patch` there. `default` is the whole engine: all crates share one version. Keep the change files of other PRs, also of those below yours in a stack, unless you revert the change. At a release, [`knope`](https://knope.tech) turns these files into `CHANGELOG.md` and the next version.
 
 ## How a PR merges
 
