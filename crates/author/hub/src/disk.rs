@@ -22,8 +22,10 @@ pub enum Kind {
 /// How the hub reaches the project's files. Names are relative to the project, with `/` between
 /// folders. A test can put its own disk here, one that fails.
 ///
-/// Each write is on the disk when its method returns, and creates the folders it needs. A crash can
-/// leave half of an `append` or a `put`, but never half of a `rename`.
+/// A write is safe from a power cut only after a sync: `sync_file` for what is in a file, and
+/// `sync_folder` for the names in a folder, so for each new, renamed or removed file and folder.
+/// Without a power cut, a crash can leave half of an `append` or a `put`, but never half of
+/// anything else.
 pub trait Disk: Send {
     /// What is in a folder. The project itself is `""`. Nothing if there is no such folder.
     ///
@@ -32,6 +34,9 @@ pub trait Disk: Send {
     fn entries(&self, folder: &str) -> io::Result<Vec<(String, Kind)>>;
     /// `None` if there is no such file.
     fn read(&self, file: &str) -> io::Result<Option<Vec<u8>>>;
+    /// Makes one folder in a folder that is there. Does nothing if it is there already.
+    fn make_folder(&mut self, folder: &str) -> io::Result<()>;
+    /// Makes the file if there is none.
     fn append(&mut self, file: &str, bytes: &[u8]) -> io::Result<()>;
     /// Drops what comes after the first `length` bytes.
     fn cut(&mut self, file: &str, length: u64) -> io::Result<()>;
@@ -40,6 +45,29 @@ pub trait Disk: Send {
     /// Replaces `to` if it exists.
     fn rename(&mut self, from: &str, to: &str) -> io::Result<()>;
     fn remove(&mut self, file: &str) -> io::Result<()>;
+    fn sync_file(&mut self, file: &str) -> io::Result<()>;
+    /// Does nothing if there is no such folder: then the folder above has the news.
+    fn sync_folder(&mut self, folder: &str) -> io::Result<()>;
+}
+
+/// The folders on the way to a file, from the project itself on.
+fn folders(file: &str) -> impl Iterator<Item = &str> {
+    let below = file.match_indices('/').map(|(end, _)| &file[..end]);
+    std::iter::once("").chain(below)
+}
+
+pub(crate) fn make_folders(disk: &mut dyn Disk, file: &str) -> io::Result<()> {
+    folders(file)
+        .skip(1)
+        .try_for_each(|folder| disk.make_folder(folder))
+}
+
+/// Makes a new, renamed or removed name survive a power cut.
+///
+/// This syncs each folder on the way, also one that was there before: whoever made it maybe didn't
+/// sync it.
+pub(crate) fn sync_names(disk: &mut dyn Disk, file: &str) -> io::Result<()> {
+    folders(file).try_for_each(|folder| disk.sync_folder(folder))
 }
 
 /// A project in a folder. While it is open, no other hub can open it.
@@ -79,24 +107,11 @@ impl Folder {
             fs::TryLockError::Error(e) => e,
         })?;
         let mut folder = Self { root, _lock: lock };
-        folder.put(&format!("{LOCAL}/.gitignore"), b"*\n")?;
+        // The first write to the log syncs the names of all these.
+        let ignore = format!("{LOCAL}/.gitignore");
+        folder.put(&ignore, b"*\n")?;
+        folder.sync_file(&ignore)?;
         Ok(folder)
-    }
-
-    fn make_parent(&self, file: &str) -> io::Result<()> {
-        match file.rsplit_once('/') {
-            Some((folder, _)) => fs::create_dir_all(self.root.join(folder)),
-            None => Ok(()),
-        }
-    }
-
-    /// Makes a new, renamed or removed name survive a power cut. Windows has no such call.
-    fn sync_parent(&self, file: &str) -> io::Result<()> {
-        if cfg!(unix) {
-            let folder = file.rsplit_once('/').map_or("", |(folder, _)| folder);
-            File::open(self.root.join(folder))?.sync_all()?;
-        }
-        Ok(())
     }
 }
 
@@ -134,46 +149,57 @@ impl Disk for Folder {
         }
     }
 
-    fn append(&mut self, file: &str, bytes: &[u8]) -> io::Result<()> {
-        self.make_parent(file)?;
-        let path = self.root.join(file);
-        let is_new = !path.exists();
-        let mut open = OpenOptions::new().create(true).append(true).open(path)?;
-        open.write_all(bytes)?;
-        open.sync_all()?;
-        if is_new {
-            self.sync_parent(file)?;
+    fn make_folder(&mut self, folder: &str) -> io::Result<()> {
+        match fs::create_dir(self.root.join(folder)) {
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => Ok(()),
+            made => made,
         }
-        Ok(())
+    }
+
+    fn append(&mut self, file: &str, bytes: &[u8]) -> io::Result<()> {
+        let path = self.root.join(file);
+        let mut open = OpenOptions::new().create(true).append(true).open(path)?;
+        open.write_all(bytes)
     }
 
     fn cut(&mut self, file: &str, length: u64) -> io::Result<()> {
         let open = OpenOptions::new().write(true).open(self.root.join(file))?;
-        open.set_len(length)?;
-        open.sync_all()
+        open.set_len(length)
     }
 
     fn put(&mut self, file: &str, bytes: &[u8]) -> io::Result<()> {
-        self.make_parent(file)?;
         let path = self.root.join(file);
         match fs::remove_file(&path) {
             Err(e) if e.kind() != ErrorKind::NotFound => return Err(e),
             _ => {}
         }
         let mut open = OpenOptions::new().create_new(true).write(true).open(path)?;
-        open.write_all(bytes)?;
-        open.sync_all()
+        open.write_all(bytes)
     }
 
     fn rename(&mut self, from: &str, to: &str) -> io::Result<()> {
-        self.make_parent(to)?;
-        fs::rename(self.root.join(from), self.root.join(to))?;
-        self.sync_parent(to)
+        fs::rename(self.root.join(from), self.root.join(to))
     }
 
     fn remove(&mut self, file: &str) -> io::Result<()> {
-        fs::remove_file(self.root.join(file))?;
-        self.sync_parent(file)
+        fs::remove_file(self.root.join(file))
+    }
+
+    fn sync_file(&mut self, file: &str) -> io::Result<()> {
+        // Windows syncs only a file that is open for writing.
+        let open = OpenOptions::new().write(true).open(self.root.join(file))?;
+        open.sync_all()
+    }
+
+    fn sync_folder(&mut self, folder: &str) -> io::Result<()> {
+        // Windows has no such call.
+        if cfg!(unix) {
+            match File::open(self.root.join(folder)) {
+                Err(e) if e.kind() == ErrorKind::NotFound => {}
+                open => open?.sync_all()?,
+            }
+        }
+        Ok(())
     }
 }
 
@@ -195,6 +221,22 @@ impl From<io::Error> for Blocked {
 /// each folder on the way, so that no link leads out of the project. A link inside it is refused
 /// too: it would give one document two names, and then conflicts go unseen.
 pub(crate) fn locate(disk: &dyn Disk, doc: &str) -> Result<(String, bool), Blocked> {
+    match find(disk, doc)? {
+        (_, Some(Kind::Folder)) => Err(Blocked::File("this is a folder")),
+        (name, kind) => Ok((name, kind.is_some())),
+    }
+}
+
+/// The same for a folder.
+pub(crate) fn locate_folder(disk: &dyn Disk, folder: &str) -> Result<(String, bool), Blocked> {
+    match find(disk, folder)? {
+        (_, Some(Kind::File)) => Err(Blocked::File("this must be a folder")),
+        (name, kind) => Ok((name, kind.is_some())),
+    }
+}
+
+fn find(disk: &dyn Disk, doc: &str) -> Result<(String, Option<Kind>), Blocked> {
+    let mut last = None;
     let mut found = String::new();
     let mut rest = doc.split('/').peekable();
     while let Some(name) = rest.next() {
@@ -216,7 +258,7 @@ pub(crate) fn locate(disk: &dyn Disk, doc: &str) -> Result<(String, bool), Block
                     found.push('/');
                     found.push_str(name);
                 }
-                return Ok((found, false));
+                return Ok((found, None));
             }
             (Some((_, Kind::Other)), _) => {
                 return Err(Blocked::File("the hub doesn't follow links"));
@@ -224,9 +266,11 @@ pub(crate) fn locate(disk: &dyn Disk, doc: &str) -> Result<(String, bool), Block
             (Some((_, Kind::File)), true) => {
                 return Err(Blocked::File("one of its folders is a document"));
             }
-            (Some((_, Kind::Folder)), false) => return Err(Blocked::File("this is a folder")),
-            (Some((name, _)), _) => found.push_str(name),
+            (Some((name, kind)), _) => {
+                found.push_str(name);
+                last = Some(*kind);
+            }
         }
     }
-    Ok((found, true))
+    Ok((found, last))
 }

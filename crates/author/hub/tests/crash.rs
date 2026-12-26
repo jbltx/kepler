@@ -27,119 +27,278 @@ enum How {
     All,
 }
 
-/// A disk in memory. It fails at one write, and at everything after it until it is repaired.
+/// What a power cut takes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Loss {
+    /// There was none: only the hub stopped.
+    Nothing,
+    /// What is in files that weren't synced. All names stay.
+    Contents,
+    /// Also each name in a folder that wasn't synced since.
+    All,
+}
+
+const LOSSES: [Loss; 3] = [Loss::Nothing, Loss::Contents, Loss::All];
+
+/// What a file or folder holds now, and what it held at its last sync.
+#[derive(Clone, Default)]
+struct Synced<T> {
+    now: T,
+    kept: T,
+}
+
+#[derive(Clone)]
+enum Node {
+    File(Synced<Vec<u8>>),
+    /// The places of its files and folders in [`Tree`], by name.
+    Folder(Synced<BTreeMap<String, usize>>),
+}
+
+/// Files and folders. The first one is the project.
+#[derive(Clone)]
+struct Tree(Vec<Node>);
+
+impl From<Files> for Tree {
+    fn from(files: Files) -> Self {
+        let mut tree = Self(vec![Node::Folder(Synced::default())]);
+        for (name, bytes) in files {
+            tree.write_by_hand(&name, &bytes);
+        }
+        tree
+    }
+}
+
+impl Tree {
+    fn find(&self, name: &str) -> Option<usize> {
+        let mut parts = name.split('/').filter(|part| !part.is_empty());
+        parts.try_fold(0, |at, part| match &self.0[at] {
+            Node::Folder(names) => names.now.get(part).copied(),
+            Node::File(_) => None,
+        })
+    }
+
+    /// The names in the folder of a file, and the file's own name. Panics if there is no such
+    /// folder, as the hub has to make it.
+    fn folder_of<'a>(&mut self, file: &'a str) -> (&mut BTreeMap<String, usize>, &'a str) {
+        let (folder, name) = file.rsplit_once('/').unwrap_or(("", file));
+        let at = self.find(folder);
+        match at.map(|at| &mut self.0[at]) {
+            Some(Node::Folder(names)) => (&mut names.now, name),
+            _ => panic!("{folder} isn't a folder"),
+        }
+    }
+
+    fn add(&mut self, name: &str, node: Node) {
+        self.0.push(node);
+        let at = self.0.len() - 1;
+        let (names, name) = self.folder_of(name);
+        names.insert(name.into(), at);
+    }
+
+    fn make_folder(&mut self, folder: &str) {
+        if self.find(folder).is_none() {
+            self.add(folder, Node::Folder(Synced::default()));
+        }
+    }
+
+    fn bytes(&mut self, file: &str) -> &mut Vec<u8> {
+        if self.find(file).is_none() {
+            self.add(file, Node::File(Synced::default()));
+        }
+        let at = self.find(file).unwrap();
+        match &mut self.0[at] {
+            Node::File(bytes) => &mut bytes.now,
+            Node::Folder(_) => panic!("{file} is a folder"),
+        }
+    }
+
+    /// A new file with an old name, not new bytes in the old file.
+    fn put(&mut self, file: &str, bytes: &[u8]) {
+        self.add(file, Node::File(Synced::default()));
+        *self.bytes(file) = bytes.to_vec();
+    }
+
+    fn rename(&mut self, from: &str, to: &str) {
+        let (names, name) = self.folder_of(from);
+        let at = names.remove(name).unwrap();
+        let (names, name) = self.folder_of(to);
+        names.insert(name.into(), at);
+    }
+
+    fn sync(&mut self, name: &str) {
+        match self.find(name).map(|at| &mut self.0[at]) {
+            Some(Node::File(bytes)) => bytes.kept = bytes.now.clone(),
+            Some(Node::Folder(names)) => names.kept = names.now.clone(),
+            None => {}
+        }
+    }
+
+    /// Somebody else writes a file, and a power cut doesn't take it.
+    fn write_by_hand(&mut self, file: &str, bytes: &[u8]) {
+        let folders: Vec<_> = file.match_indices('/').map(|(i, _)| &file[..i]).collect();
+        for folder in &folders {
+            self.make_folder(folder);
+        }
+        self.put(file, bytes);
+        for name in [""].iter().chain(&folders).chain([&file]) {
+            self.sync(name);
+        }
+    }
+
+    fn cut_power(&mut self, loss: Loss) {
+        for node in &mut self.0 {
+            match node {
+                Node::File(bytes) if loss != Loss::Nothing => bytes.now = bytes.kept.clone(),
+                Node::Folder(names) if loss == Loss::All => names.now = names.kept.clone(),
+                _ => {}
+            }
+        }
+    }
+
+    fn files(&self) -> Files {
+        let mut files = Files::new();
+        let mut folders = vec![(String::new(), 0)];
+        while let Some((prefix, at)) = folders.pop() {
+            match &self.0[at] {
+                Node::File(bytes) => drop(files.insert(prefix, bytes.now.clone())),
+                Node::Folder(names) => folders.extend(names.now.iter().map(|(name, at)| {
+                    let slash = if prefix.is_empty() { "" } else { "/" };
+                    (format!("{prefix}{slash}{name}"), *at)
+                })),
+            }
+        }
+        files
+    }
+}
+
+/// A disk in memory, where case counts. It fails at one write or sync, and at everything after it
+/// until it is repaired.
 #[derive(Clone)]
 struct Memory {
-    files: Arc<Mutex<Files>>,
+    tree: Arc<Mutex<Tree>>,
     /// Writes until it fails.
     left: Arc<Mutex<Option<usize>>>,
     how: How,
 }
 
 impl Memory {
-    fn new(files: Files, left: Option<usize>, how: How) -> Self {
+    fn new(tree: impl Into<Tree>, left: Option<usize>, how: How) -> Self {
         Self {
-            files: Arc::new(Mutex::new(files)),
+            tree: Arc::new(Mutex::new(tree.into())),
             left: Arc::new(Mutex::new(left)),
             how,
         }
     }
 
-    fn files(&self) -> MutexGuard<'_, Files> {
-        self.files.lock().unwrap()
+    fn tree(&self) -> MutexGuard<'_, Tree> {
+        self.tree.lock().unwrap()
+    }
+
+    fn files(&self) -> Files {
+        self.tree().files()
     }
 
     fn failed(&self) -> bool {
         *self.left.lock().unwrap() == Some(0)
     }
 
+    fn works(&self) -> io::Result<()> {
+        if self.failed() {
+            return Err(io::Error::other("the disk is gone"));
+        }
+        Ok(())
+    }
+
     fn repair(&self) {
         *self.left.lock().unwrap() = None;
     }
 
-    fn write(&self, half: impl FnOnce(&mut Files), all: impl FnOnce(&mut Files)) -> io::Result<()> {
-        let broken = Err(io::Error::other("the disk is gone"));
-        if self.failed() {
-            return broken;
-        }
+    fn write(&self, half: impl FnOnce(&mut Tree), all: impl FnOnce(&mut Tree)) -> io::Result<()> {
+        self.works()?;
         let mut left = self.left.lock().unwrap();
         *left = left.map(|left| left - 1);
         if *left != Some(0) {
-            all(&mut self.files());
+            all(&mut self.tree());
             return Ok(());
         }
         match self.how {
             How::Nothing => {}
-            How::Half => half(&mut self.files()),
-            How::All => all(&mut self.files()),
+            How::Half => half(&mut self.tree()),
+            How::All => all(&mut self.tree()),
         }
-        broken
+        Err(io::Error::other("the disk is gone"))
     }
 }
 
 impl Disk for Memory {
     fn entries(&self, folder: &str) -> io::Result<Vec<(String, Kind)>> {
-        if self.failed() {
-            return Err(io::Error::other("the disk is gone"));
-        }
-        let mut found = BTreeMap::new();
-        for name in self.files().keys() {
-            let below = match folder {
-                "" => Some(name.as_str()),
-                _ => name.strip_prefix(folder).and_then(|n| n.strip_prefix('/')),
-            };
-            match below.map(|below| below.split_once('/').ok_or(below)) {
-                Some(Ok((folder, _))) => found.insert(folder.to_string(), Kind::Folder),
-                Some(Err(file)) => found.insert(file.to_string(), Kind::File),
-                None => None,
-            };
-        }
-        Ok(found.into_iter().collect())
+        self.works()?;
+        let tree = self.tree();
+        let Some(Node::Folder(names)) = tree.find(folder).map(|at| &tree.0[at]) else {
+            return Ok(vec![]);
+        };
+        let kind = |at: usize| match tree.0[at] {
+            Node::File(_) => Kind::File,
+            Node::Folder(_) => Kind::Folder,
+        };
+        let entries = names.now.iter();
+        Ok(entries
+            .map(|(name, at)| (name.clone(), kind(*at)))
+            .collect())
     }
 
     fn read(&self, file: &str) -> io::Result<Option<Vec<u8>>> {
-        if self.failed() {
-            return Err(io::Error::other("the disk is gone"));
-        }
-        Ok(self.files().get(file).cloned())
+        self.works()?;
+        let tree = self.tree();
+        Ok(match tree.find(file).map(|at| &tree.0[at]) {
+            Some(Node::File(bytes)) => Some(bytes.now.clone()),
+            _ => None,
+        })
+    }
+
+    fn make_folder(&mut self, folder: &str) -> io::Result<()> {
+        self.write(|_| {}, |tree| tree.make_folder(folder))
     }
 
     fn append(&mut self, file: &str, bytes: &[u8]) -> io::Result<()> {
-        let add = |bytes: &[u8]| {
-            let (file, bytes) = (file.to_string(), bytes.to_vec());
-            move |files: &mut Files| files.entry(file).or_default().extend(bytes)
-        };
-        self.write(add(&bytes[..bytes.len() / 2]), add(bytes))
+        self.write(
+            |tree| tree.bytes(file).extend(&bytes[..bytes.len() / 2]),
+            |tree| tree.bytes(file).extend(bytes),
+        )
     }
 
     fn cut(&mut self, file: &str, length: u64) -> io::Result<()> {
         let length = usize::try_from(length).unwrap();
-        self.write(
-            |_| {},
-            |files| files.get_mut(file).unwrap().truncate(length),
-        )
+        self.write(|_| {}, |tree| tree.bytes(file).truncate(length))
     }
 
     fn put(&mut self, file: &str, bytes: &[u8]) -> io::Result<()> {
-        let half = bytes[..bytes.len() / 2].to_vec();
         self.write(
-            |files| drop(files.insert(file.into(), half)),
-            |files| drop(files.insert(file.into(), bytes.to_vec())),
+            |tree| tree.put(file, &bytes[..bytes.len() / 2]),
+            |tree| tree.put(file, bytes),
         )
     }
 
     fn rename(&mut self, from: &str, to: &str) -> io::Result<()> {
+        self.write(|_| {}, |tree| tree.rename(from, to))
+    }
+
+    fn remove(&mut self, file: &str) -> io::Result<()> {
         self.write(
             |_| {},
-            |files| {
-                let bytes = files.remove(from).unwrap();
-                files.insert(to.into(), bytes);
+            |tree| {
+                let (names, name) = tree.folder_of(file);
+                names.remove(name).unwrap();
             },
         )
     }
 
-    fn remove(&mut self, file: &str) -> io::Result<()> {
-        self.write(|_| {}, |files| drop(files.remove(file).unwrap()))
+    fn sync_file(&mut self, file: &str) -> io::Result<()> {
+        self.write(|_| {}, |tree| tree.sync(file))
+    }
+
+    fn sync_folder(&mut self, folder: &str) -> io::Result<()> {
+        self.write(|_| {}, |tree| tree.sync(folder))
     }
 }
 
@@ -219,7 +378,7 @@ fn check(disk: &Memory, clock: &Clock, answered: &Answered, when: &str) {
     let edited = brief.revision == Revision(1);
     assert!(edited || brief.revision == Revision(0), "{when}");
     assert!(edited || !answered.edited, "{when}: the edit is lost");
-    let files = disk.files().clone();
+    let files = disk.files();
     let x = Some(json!({ "x": if edited { 2 } else { 1 } }));
     assert_eq!(json_of(&files, "a.json"), x, "{when}");
     assert_eq!(json_of(&files, "b.json"), x, "{when}");
@@ -264,6 +423,7 @@ fn check(disk: &Memory, clock: &Clock, answered: &Answered, when: &str) {
     assert_eq!(json_of(&disk.files(), "a.json"), Some(json!({ "x": 3 })));
 }
 
+/// The hub stops at each write and sync, or not at all. Then the power goes, or it doesn't.
 #[test]
 fn a_hub_can_stop_at_any_write() {
     for how in [How::Nothing, How::Half, How::All] {
@@ -272,29 +432,39 @@ fn a_hub_can_stop_at_any_write() {
             let clock = Clock::default();
             let disk = Memory::new(start(), Some(first), how);
             let answered = work(disk.clone(), &clock);
+            for loss in LOSSES {
+                let mut left = disk.tree().clone();
+                left.cut_power(loss);
+                let when = format!("{how:?} at write {first}, lost {loss:?}");
+                stop_again(&left, how, &clock, &answered, &when);
+            }
             if !disk.failed() {
                 assert!(answered.edited && answered.task && answered.decided);
                 break;
             }
             stops += 1;
-            let left = disk.files().clone();
-
-            // The next hub can stop too, while it cleans up.
-            for second in 1.. {
-                let disk = Memory::new(left.clone(), Some(second), how);
-                let opened = try_open(disk.clone(), &clock).is_ok();
-                let failed = disk.failed();
-                disk.repair();
-                let when = format!("{how:?} at write {first}, then at {second}");
-                check(&disk, &clock, &answered, &when);
-                if !failed {
-                    assert!(opened, "{when}");
-                    break;
-                }
-            }
         }
         // The log's header, then the lines and files of four calls.
         assert!(stops > 15, "only {stops} writes");
+    }
+}
+
+/// The next hub can stop too, while it cleans up.
+fn stop_again(left: &Tree, how: How, clock: &Clock, answered: &Answered, when: &str) {
+    for second in 1.. {
+        let disk = Memory::new(left.clone(), Some(second), how);
+        let opened = try_open(disk.clone(), clock).is_ok();
+        let failed = disk.failed();
+        for loss in LOSSES {
+            let mut left = disk.tree().clone();
+            left.cut_power(loss);
+            let when = format!("{when}, then at {second}, lost {loss:?}");
+            check(&Memory::new(left, None, how), clock, answered, &when);
+        }
+        if !failed {
+            assert!(opened, "{when}");
+            break;
+        }
     }
 }
 
@@ -314,8 +484,7 @@ fn an_unfinished_edit_leaves_newer_files_alone() {
         }
         seen = true;
         disk.repair();
-        disk.files()
-            .insert("a.json".into(), br#"{"x":"by hand"}"#.to_vec());
+        disk.tree().write_by_hand("a.json", br#"{"x":"by hand"}"#);
 
         let hub = &mut try_open(disk.clone(), &clock).unwrap();
         let mut bob = Agent::join(hub, "bob");
@@ -346,7 +515,7 @@ fn a_file_that_somebody_put_back_stays() {
         ada.applied(hub, edit(Revision(0), &[], change, "last"));
     }
     let before = start().remove("a.json").unwrap();
-    disk.files().insert("a.json".into(), before.clone());
+    disk.tree().write_by_hand("a.json", &before);
     let hub = &mut try_open(disk.clone(), &clock).unwrap();
     let mut bob = Agent::join(hub, "bob");
     assert_eq!(bob.read(hub, "a.json#/x"), (Revision(2), Some(json!(1))));
@@ -356,7 +525,7 @@ fn a_file_that_somebody_put_back_stays() {
 /// A full disk isn't a crash: the same hub goes on once there is room.
 #[test]
 fn a_hub_goes_on_when_its_disk_does() {
-    for how in [How::Nothing, How::Half] {
+    for how in [How::Nothing, How::Half, How::All] {
         for stop in 1.. {
             let clock = Clock::default();
             let disk = Memory::new(start(), None, how);
@@ -380,6 +549,9 @@ fn a_hub_goes_on_when_its_disk_does() {
             assert_eq!(json_of(&disk.files(), "a.json"), Some(json!({ "x": x })));
             // The log is whole: another hub can read it.
             let live = log(hub, &mut ada);
+            // Also after a power cut: what the hub tried twice is synced.
+            disk.tree().cut_power(Loss::All);
+            assert_eq!(json_of(&disk.files(), "a.json"), Some(json!({ "x": x })));
             let hub = &mut try_open(disk.clone(), &clock).unwrap();
             let mut bob = Agent::join(hub, "bob");
             let after = log(hub, &mut bob);
@@ -412,9 +584,50 @@ fn a_damaged_log_is_not_used() {
     other[0] = b"{\"keplerLog\":2}\n";
     for bad in [gone, broken, other, vec![b"my notes"]] {
         let bad = bad.concat();
-        disk.files().insert(LOG.into(), bad.clone());
+        disk.tree().write_by_hand(LOG, &bad);
         let refusal = try_open(disk.clone(), &clock).err().unwrap();
         assert!(refusal.message.contains(LOG), "{}", refusal.message);
         assert_eq!(disk.files()[LOG], bad, "it is left as it was");
     }
+}
+
+/// On a disk where case counts, the hub would write to a second log and never open again.
+#[test]
+fn a_log_with_another_name_is_not_used() {
+    let clock = Clock::default();
+    let disk = Memory::new(start(), None, How::Nothing);
+    work(disk.clone(), &clock);
+    let mut files = disk.files();
+    let good = files.remove(LOG).unwrap();
+    for name in [".kepler/local/Log.jsonl", ".kepler/Local/log.jsonl"] {
+        let mut files = files.clone();
+        files.retain(|file, _| !file.starts_with(".kepler/local/"));
+        files.insert(name.into(), good.clone());
+        let disk = Memory::new(files.clone(), None, How::Nothing);
+        let refusal = try_open(disk.clone(), &clock).err().unwrap();
+        assert!(refusal.message.contains(name), "{}", refusal.message);
+        assert_eq!(disk.files(), files, "all is left as it was");
+
+        disk.tree().write_by_hand(LOG, &good);
+        let refusal = try_open(disk.clone(), &clock).err().unwrap();
+        assert!(refusal.message.contains("differ only in case"));
+    }
+}
+
+#[test]
+fn notes_are_found_in_folders_of_any_case() {
+    let clock = Clock::default();
+    let disk = Memory::new(start(), None, How::Nothing);
+    work(disk.clone(), &clock);
+    // As it comes with git: without a log.
+    let files = disk.files().into_iter();
+    let files = files.filter(|(name, _)| !name.starts_with(".kepler/local/"));
+    let files = files.map(|(name, bytes)| {
+        let name = name.replace("/tasks/", "/Tasks/");
+        (name.replace("/decisions/", "/Decisions/"), bytes)
+    });
+    let disk = Memory::new(files.collect::<Files>(), None, How::Nothing);
+    let hub = &mut try_open(disk.clone(), &clock).unwrap();
+    let brief = Agent::join(hub, "bob").brief(hub);
+    assert_eq!((brief.tasks.len(), brief.decisions.len()), (1, 1));
 }

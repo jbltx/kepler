@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::{
     DECISIONS, Hub, LOG, TASKS, data,
-    disk::{Blocked, LOCAL, locate},
+    disk::{Blocked, LOCAL, locate, locate_folder, make_folders, sync_names},
     is_name, refuse,
     state::{FileVersion, Pending, Record, outside},
 };
@@ -64,6 +64,11 @@ impl Hub {
         };
         let bytes = match locate(&*self.disk, LOG) {
             Ok((_, false)) => vec![],
+            // The hub never writes this name. Where case counts, it would start a second log.
+            Ok((name, true)) if name != LOG => {
+                let message = format!("{name} must be named {LOG}. Rename it by hand");
+                return refuse(Code::Internal, message);
+            }
             Ok((name, true)) => disk(self.disk.read(&name))?.unwrap_or_default(),
             Err(Blocked::Disk(e)) => return disk(Err(e)),
             Err(Blocked::File(why)) => return refuse(Code::Internal, format!("{LOG}: {why}")),
@@ -97,15 +102,28 @@ impl Hub {
             self.pending.extend(self.state.apply(record, None));
         }
         self.unmarked = !self.pending.is_empty();
+        if self.unmarked {
+            // Maybe the last hub stopped before it synced this line, and the line must be safe
+            // before the files change.
+            self.append(&[])?;
+        }
         Ok(())
     }
 
     fn append(&mut self, line: &[u8]) -> Result<(), Refusal> {
+        if !self.log_named {
+            disk(make_folders(&mut *self.disk, LOG))?;
+        }
         if self.torn {
             disk(self.disk.cut(LOG, self.log_length))?;
         }
         self.torn = true;
         disk(self.disk.append(LOG, line))?;
+        disk(self.disk.sync_file(LOG))?;
+        if !self.log_named {
+            disk(sync_names(&mut *self.disk, LOG))?;
+            self.log_named = true;
+        }
         self.torn = false;
         self.log_length += line.len() as u64;
         Ok(())
@@ -172,15 +190,25 @@ impl Hub {
                     let Pending { before, after, .. } = next;
                     // Anything else is newer than this edit. The next look at the document sees it
                     // as a change from outside.
-                    if now.as_deref() == before.as_deref().map(str::as_bytes) && before != after {
+                    let is = |text: &Option<String>| {
+                        now.as_deref() == text.as_deref().map(str::as_bytes)
+                    };
+                    // If the file is as promised already, an earlier try stopped before it synced
+                    // all of it. So this does it again.
+                    if before != after && (is(before) || is(after)) {
                         match after {
                             Some(text) => {
                                 let new = format!("{LOCAL}/new");
+                                disk(make_folders(&mut *self.disk, &new))?;
                                 disk(self.disk.put(&new, text.as_bytes()))?;
+                                disk(self.disk.sync_file(&new))?;
+                                disk(make_folders(&mut *self.disk, &name))?;
                                 disk(self.disk.rename(&new, &name))?;
                             }
-                            None => disk(self.disk.remove(&name))?,
+                            None if exists => disk(self.disk.remove(&name))?,
+                            None => {}
                         }
+                        disk(sync_names(&mut *self.disk, &name))?;
                     }
                 }
             }
@@ -276,7 +304,14 @@ impl Hub {
     /// Takes over tasks and decisions that came with git or were changed by hand.
     pub(crate) fn sync_notes(&mut self) -> Result<(), Refusal> {
         for folder in [TASKS, DECISIONS] {
-            let entries = disk(self.disk.entries(folder))?;
+            let entries = match locate_folder(&*self.disk, folder) {
+                Ok((_, false)) => vec![],
+                Ok((name, true)) => disk(self.disk.entries(&name))?,
+                Err(Blocked::Disk(e)) => return disk(Err(e)),
+                Err(Blocked::File(why)) => {
+                    return refuse(Code::Internal, format!("{folder}: {why}"));
+                }
+            };
             let there = entries
                 .into_iter()
                 .map(|(name, _)| format!("{folder}/{name}"));

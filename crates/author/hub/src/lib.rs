@@ -84,6 +84,8 @@ pub struct Hub {
     log_length: u64,
     /// There may be half a line after `log_length`.
     torn: bool,
+    /// This hub synced the log's name and its folders.
+    log_named: bool,
     /// Files that the log promises and that aren't written yet.
     pending: Vec<Pending>,
     /// The log doesn't say yet that the last files are written.
@@ -170,6 +172,7 @@ impl Hub {
             sessions: BTreeMap::new(),
             log_length: 0,
             torn: false,
+            log_named: false,
             pending: vec![],
             unmarked: false,
         };
