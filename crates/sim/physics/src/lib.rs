@@ -11,6 +11,7 @@
 
 mod desc;
 mod jolt;
+pub mod limits;
 
 pub use desc::{Body, Ground, Heights, Joint, JointId, Motion, Shape};
 pub use jolt::Physics;
