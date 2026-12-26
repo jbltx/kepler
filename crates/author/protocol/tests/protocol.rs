@@ -103,6 +103,32 @@ fn names_are_portable() {
     assert!(Path::parse("a/**").is_err());
 }
 
+/// Who writes there can make git run commands.
+#[test]
+fn git_metadata_is_not_a_document() {
+    for bad in [
+        ".git",
+        ".git/config",
+        ".GIT/hooks/pre-commit",
+        "blocks/fire/.Git/config",
+        "blocks/fire/.git",
+        // Windows opens `.git` for these.
+        ".git./config",
+        ".git /config",
+        ".git::$INDEX_ALLOCATION/config",
+        "GIT~1/config",
+    ] {
+        assert!(Path::parse(bad).is_err(), "{bad:?}");
+        assert!(from_value::<Path>(json!(bad)).is_err(), "{bad:?}");
+        assert!(Pattern::parse(bad).is_err(), "{bad:?}");
+        assert!(Pattern::parse(&format!("{bad}/**")).is_err(), "{bad:?}");
+    }
+    for good in [".gitignore", "a/.gitattributes", "git/config", "a.git"] {
+        assert!(Path::parse(good).is_ok(), "{good:?}");
+        assert!(Pattern::parse(good).is_ok(), "{good:?}");
+    }
+}
+
 /// File systems limit one name to 255 bytes, and Windows limits the full path to 259.
 #[test]
 fn a_document_name_has_a_length_limit() {
@@ -328,6 +354,25 @@ fn requests_refuse_what_they_do_not_know() {
     assert!(from_value::<Request>(outside).is_err());
     let task = json!({ "type": "addTask", "title": "t", "doneWhen": "d" });
     from_value::<Request>(task).unwrap();
+}
+
+/// A link is evidence only if its receiver can open it.
+#[test]
+fn every_link_can_be_followed() {
+    let value = json!({ "type": "value", "path": "e/burn.json#/period", "revision": 4 });
+    let replay = json!({ "type": "replay", "replay": "r", "tick": 9 });
+    let instance = json!({ "type": "instance", "game": "g", "instance": "goblin-1", "tick": 9 });
+    let values = json!({ "type": "values", "revision": 4, "values": [
+        { "path": "e/burn.json#/period", "value": 0.5 },
+    ] });
+    let observed = json!({ "type": "observed", "state": { "Health": 95 } });
+    for (link, reply) in [(value, &values), (replay, &observed), (instance, &observed)] {
+        let request = json!({ "type": "follow", "link": link });
+        let parsed: Request = from_value(request.clone()).unwrap();
+        assert_eq!(to_value(&parsed).unwrap(), request);
+        let parsed: Reply = from_value(reply.clone()).unwrap();
+        assert_eq!(to_value(&parsed).unwrap(), *reply);
+    }
 }
 
 #[test]

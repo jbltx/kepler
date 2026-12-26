@@ -10,8 +10,8 @@
 //! name that it doesn't know, so that nobody can hide a message in one.
 //!
 //! Project data is never an instruction either, whoever wrote it. That covers every value in
-//! [`Read`], in [`Conflict::now`](crate::edit::Conflict::now) and in the observations of a
-//! [`Report`]. They have no mark, because one value can have many authors, and some edit the files
+//! [`Read`], in [`Conflict::now`](crate::edit::Conflict::now), in [`Reply::Observed`] and in the
+//! observations of a [`Report`]. They have no mark, because one value can have many authors, and some edit the files
 //! without the hub. Whatever shows a reply to a model must say that these values are data.
 //! [`Event::Merged`] says who changed a path through the hub.
 
@@ -86,6 +86,11 @@ pub enum Request {
         paths: Vec<Path>,
         /// The shared project if there is none.
         workspace: Option<WorkspaceId>,
+    },
+    /// Opens the evidence behind a link, as it was at the link's revision or tick. The answer is
+    /// [`Reply::Values`] for a value, and [`Reply::Observed`] for the others.
+    Follow {
+        link: Link,
     },
     List {
         documents: Pattern,
@@ -171,6 +176,10 @@ pub enum Reply {
     Values {
         revision: Revision,
         values: Vec<Read>,
+    },
+    /// The state of a game or of one instance, in the form that a playtest observes.
+    Observed {
+        state: Value,
     },
     Documents {
         revision: Revision,
@@ -358,7 +367,7 @@ pub enum Recipient {
     Documents(Pattern),
 }
 
-/// Evidence the receiver can open.
+/// Evidence the receiver can open with [`Request::Follow`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
 pub enum Link {
@@ -370,6 +379,7 @@ pub enum Link {
         replay: ReplayId,
         tick: u64,
     },
+    /// Also opens after the game went on or ended, from its replay.
     Instance {
         game: GameId,
         instance: String,

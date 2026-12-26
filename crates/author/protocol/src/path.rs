@@ -9,10 +9,14 @@ use serde::{Deserialize, Serialize};
 /// `effects/burn.json#/period` is the document `effects/burn.json` and the JSON pointer `/period`.
 ///
 /// Each file or folder name has only ASCII letters, digits, `_`, `-` and `.`. It doesn't end in a
-/// dot, and isn't a Windows device such as `CON.json`. The whole name of a document, with its
+/// dot, and isn't `.git` or a Windows device such as `CON.json`. The whole name of a document, with its
 /// folders, has at most [`MAX_DOC`] characters. So a document is a valid file on every platform and
 /// always inside the project, and the hub can join it to the project folder. It must still refuse
 /// symbolic links that lead outside, and a document whose folder is already a document.
+///
+/// A path that parses isn't always safe to write. Build scripts, CI workflows and agent settings
+/// can run code or change the gates, and no list of names covers them all. The hub has to check
+/// that a session may write them.
 ///
 /// Two spellings that differ only in case are one document, as on macOS and Windows. `==` compares
 /// the spelling, so use [`Path::overlaps`] to find conflicts.
@@ -58,6 +62,11 @@ fn check_name(name: &str) -> Result<(), &'static str> {
     // This also refuses `.` and `..`. Windows drops the dot, so `a.` and `a` would be one file.
     if name.ends_with('.') {
         return Err("a file or folder name can't end in a dot");
+    }
+    // Git runs hooks and commands from here. The rules above refuse its other spellings on Windows:
+    // `.git.`, `.git ` and `GIT~1`.
+    if same(name, ".git") {
+        return Err("`.git` belongs to git, not to the project");
     }
     // Windows opens the device whatever the extension.
     let stem = name.split('.').next().unwrap_or_default();
