@@ -312,6 +312,9 @@ fn pushed(activity: &Value, head: &str) -> Option<String> {
     (newest["after"] == head).then(|| text(&newest["timestamp"]))
 }
 
+/// A PR that a train merged: its number, its commit, and the commit on `main`.
+type Train = (u64, String, String);
+
 struct Repo {
     name: String,
     owner: String,
@@ -493,7 +496,7 @@ impl Repo {
 
     /// What the recent trains merged: each PR and commit that they carried, and the commit on
     /// `main`. Read from that commit's message: anyone can edit a PR's description later.
-    fn merged_trains(&self) -> Result<Vec<(u64, String, String)>> {
+    fn merged_trains(&self) -> Result<Vec<Train>> {
         let all = gh(&[
             "pr",
             "list",
@@ -527,7 +530,7 @@ impl Repo {
 
     /// The PRs that a train closed with a commit that isn't on `main`, and then couldn't open
     /// again. Only the most recent ones: this repairs what the last trains left.
-    fn closed_too_early(&self) -> Result<Vec<u64>> {
+    fn closed_too_early(&self, trains: &[Train]) -> Result<Vec<u64>> {
         let all = gh(&[
             "pr",
             "list",
@@ -550,21 +553,22 @@ impl Repo {
                 continue;
             }
             let number = value["number"].as_u64().ok_or("a PR without a number")?;
-            if self.is_closed_too_early(number)? {
+            if self.is_closed_too_early(number, trains)? {
                 found.push(number);
             }
         }
         Ok(found)
     }
 
-    fn is_closed_too_early(&self, number: u64) -> Result<bool> {
+    fn is_closed_too_early(&self, number: u64, trains: &[Train]) -> Result<bool> {
         let pr = self.api(&format!("pulls/{number}"))?;
         if pr["state"] != "closed" || pr["merged"] == true {
             return Ok(false);
         }
+        let head = text(&pr["head"]["sha"]);
         // The train closes a PR only after it marked its commit as landed. Another commit means
         // a push came right before the close.
-        if landed(&self.statuses(&text(&pr["head"]["sha"]))?).is_some() {
+        if landed(&self.statuses(&head)?).is_some() {
             return Ok(false);
         }
         let path = format!("repos/{}/issues/{number}/events", self.name);
@@ -574,11 +578,15 @@ impl Repo {
             return Ok(false);
         }
         // Other workflows close PRs as the same bot. The train marks a commit first.
-        self.landed_before(number)
+        self.landed_before(number, &head, trains)
     }
 
-    /// Whether a train marked one of the PR's last commits as landed.
-    fn landed_before(&self, number: u64) -> Result<bool> {
+    /// Whether a train landed an earlier commit of the PR.
+    fn landed_before(&self, number: u64, head: &str, trains: &[Train]) -> Result<bool> {
+        // A force-push takes that commit out of the PR. The train's commit on `main` still names it.
+        if trains.iter().any(|(n, h, _)| *n == number && h != head) {
+            return Ok(true);
+        }
         let path = format!("repos/{}/pulls/{number}/commits", self.name);
         let pages = gh(&["api", "--paginate", "--slurp", &path])?;
         let commits: Vec<&Value> = list(&pages).iter().flat_map(list).collect();
@@ -592,8 +600,8 @@ impl Repo {
     }
 
     /// Opens a PR again that a train closed too early, if it is still closed.
-    fn reopen(&self, number: u64) -> Result {
-        if !self.is_closed_too_early(number)? {
+    fn reopen(&self, number: u64, trains: &[Train]) -> Result {
+        if !self.is_closed_too_early(number, trains)? {
             return Ok(());
         }
         println!("#{number}: opens again, it has commits that aren't on `main`");
@@ -785,12 +793,12 @@ impl Drop for Workshop {
 /// Chooses the PRs and merges them, one merge commit each. Runs no code from them.
 fn assemble(repo: &Repo) -> Result<Value> {
     let base = fetch_main()?;
+    let trains = repo.merged_trains()?;
     // A failure here must not stop the train.
-    let reopen = repo.closed_too_early().unwrap_or_else(|why| {
+    let reopen = repo.closed_too_early(&trains).unwrap_or_else(|why| {
         println!("can't look for closed PRs to open again: {why}");
         vec![]
     });
-    let trains = repo.merged_trains()?;
     let (mut ready, mut refused, mut landed) = (vec![], vec![], vec![]);
     for (pr, mut facts) in repo.open_prs()? {
         // A train merged it, but couldn't set its status.
@@ -815,7 +823,7 @@ fn assemble(repo: &Repo) -> Result<Value> {
             }
         }
     }
-    let missing = repo.missing(&ready);
+    let missing = still_missing(repo.missing(&ready), &landed);
     let (ready, blocked) = order(ready, &missing);
     for pr in blocked {
         println!("#{}: waits, it needs another PR first", pr.number);
@@ -850,6 +858,12 @@ fn assemble(repo: &Repo) -> Result<Value> {
         "landed": landed,
         "reopen": reopen,
     }))
+}
+
+/// Leaves out the PRs that landed, though their commit has no status yet that says so.
+fn still_missing(mut missing: Vec<u64>, landed: &[Value]) -> Vec<u64> {
+    missing.retain(|n| !landed.iter().any(|l| l["number"] == *n));
+    missing
 }
 
 const REF: &str = "refs/train/batch";
@@ -978,8 +992,17 @@ pub fn land(bundle: &str) -> Result {
         closed = closed.and(repo.finish(number, &text(&pr["head"]), &text(&pr["commit"])));
     }
     // What an earlier train closed but couldn't open again.
-    for number in list(&batch["reopen"]).iter().filter_map(Value::as_u64) {
-        closed = closed.and(repo.reopen(number));
+    let reopen = list(&batch["reopen"]);
+    if !reopen.is_empty() {
+        // Names what a force-push took out of a PR.
+        match fetch_main().and_then(|_| repo.merged_trains()) {
+            Ok(trains) => {
+                for number in reopen.iter().filter_map(Value::as_u64) {
+                    closed = closed.and(repo.reopen(number, &trains));
+                }
+            }
+            Err(why) => closed = closed.and(Err(why)),
+        }
     }
     land_batch(&repo, &batch, bundle).and(closed)
 }
@@ -1039,7 +1062,8 @@ fn land_tested(repo: &Repo, batch: &Value, bundle: &str) -> Result<End> {
             _ => return Ok(End::Changed(format!("#{} changed", value["number"]))),
         }
     }
-    let missing = repo.missing(&prs);
+    // Their status can still be missing, if GitHub was down above.
+    let missing = still_missing(repo.missing(&prs), list(&batch["landed"]));
     if let Some(at) = (0..prs.len()).find(|&at| !can_follow(&prs[at], &prs[..at], &missing)) {
         let why = format!("#{} needs a PR that isn't before it", prs[at].number);
         return Ok(End::Changed(why));

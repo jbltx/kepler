@@ -12,6 +12,7 @@ use std::{
 /// `LATE` are the PR's commit before and after it closes, `STUCK` keeps it from closing,
 /// `JAMMED` from opening again, `GAGGED` from getting a comment, and `MUTE` its commit from
 /// getting a status. `BODY` is the PR's description and `LINKED` the issues GitHub says it closes.
+/// `FORCED` drops `HEAD` from the PR's commits, and `NEEDER` is the commit of a PR #2 that needs it.
 const GH: &str = r#"#!/bin/sh
 echo "$*" >> "$LOG"
 state() { cat "$LOG.state" 2>/dev/null || echo open; }
@@ -30,6 +31,7 @@ case "$*" in
         exit ;;
     *issues/1/events*) echo '[[{"id":1,"event":"closed","actor":{"login":"github-actions[bot]"}}]]'; exit ;;
     *pulls/1/commits*)
+        if [ -n "$FORCED" ]; then echo "[[{\"sha\":\"$LATE\"}]]"; exit; fi
         late=; if [ -n "$LATE" ]; then late=",{\"sha\":\"$LATE\"}"; fi
         echo "[[{\"sha\":\"$HEAD\"}$late]]"; exit ;;
     "api "*/statuses/*)
@@ -41,7 +43,8 @@ move() { git -C "$ORIGIN" update-ref refs/heads/main other; }
 case "$1 $2" in
     "repo view") echo '{"nameWithOwner":"a/b","owner":{"login":"a"}}' ;;
     "pr list") if [ "$(state)" = closed ]; then echo '[]'; exit; fi
-        printf '%s\n' "[{\"number\":1,\"title\":\"$TITLE\",\"body\":\"$BODY\",\"headRefOid\":\"$HEAD\",\"isDraft\":$DRAFT,\"closingIssuesReferences\":[$LINKED]}]" ;;
+        needer=; if [ -n "$NEEDER" ]; then needer=",{\"number\":2,\"title\":\"y\",\"body\":\"Depends on #1\",\"headRefOid\":\"$NEEDER\",\"isDraft\":false}"; fi
+        printf '%s\n' "[{\"number\":1,\"title\":\"$TITLE\",\"body\":\"$BODY\",\"headRefOid\":\"$HEAD\",\"isDraft\":$DRAFT,\"closingIssuesReferences\":[$LINKED]}$needer]" ;;
     "pr create")
         take=
         for arg in "$@"; do
@@ -488,6 +491,36 @@ fn the_next_train_marks_what_landed_unmarked() {
     assert!(log.contains("pr close 1 "), "{log}");
     assert_eq!(fixture.main(), main);
     assert_eq!(log.matches("pr merge").count(), 1, "{log}");
+}
+
+#[test]
+fn what_needs_an_unmarked_landing_can_go() {
+    let fixture = Fixture::new("needer");
+    let out = fixture.land(&[("MUTE", "yes")]);
+    assert!(!out.status.success(), "{out:?}");
+
+    // #1 is on `main`, though no status says so yet.
+    let batch = fixture.pick_with(&[("NEEDER", &fixture.other)]);
+    let needer = format!(r#""prs":[{{"head":"{}","number":2}}]"#, fixture.other);
+    assert!(batch.contains(&needer), "{batch}");
+}
+
+#[test]
+fn the_next_train_opens_what_a_force_push_left_closed() {
+    let fixture = Fixture::new("forced");
+    let out = fixture.land(&[("LATE", "newer"), ("JAMMED", "yes")]);
+    assert!(!out.status.success(), "{out:?}");
+
+    // The landed commit isn't in the PR anymore. The train's commit on `main` still names it.
+    let forced = [("LATE", "newer"), ("FORCED", "yes")];
+    let batch = fixture.pick_with(&forced);
+    assert!(batch.contains(r#""reopen":[1]"#), "{batch}");
+    let picked = fixture.log().len();
+
+    let vars = [("BATCH", &batch[..]), ("TEST_RESULT", "skipped")];
+    let out = fixture.land(&[&vars[..], &forced[..]].concat());
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(fixture.log()[picked..].matches("pr reopen 1 ").count(), 1);
 }
 
 #[test]
