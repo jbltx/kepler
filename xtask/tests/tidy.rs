@@ -5,7 +5,8 @@ use std::{
     fs,
     os::unix::fs::PermissionsExt as _,
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Stdio},
+    time::{Duration, Instant},
 };
 
 /// Knows the PRs of a commit from the file `<commit>`, and no other commit. Runs `<commit>.sh`
@@ -45,14 +46,13 @@ impl Fixture {
         for folder in ["bin", "prs"] {
             fs::create_dir_all(root.join(folder)).unwrap();
         }
-        fs::write(root.join("bin/gh"), GH).unwrap();
-        fs::set_permissions(root.join("bin/gh"), fs::Permissions::from_mode(0o755)).unwrap();
         git(
             &root,
             &["init", "--quiet", "--bare", "-b", "main", "origin"],
         );
         git(&root, &["init", "--quiet", "-b", "main", "work"]);
         let this = Self { root };
+        this.fake("gh", GH);
         let ignored = "/target\n/.claude/worktrees/\n/.claude/settings.local.json\nsecret\n";
         fs::write(this.main().join(".gitignore"), ignored).unwrap();
         this.commit(&this.main());
@@ -93,19 +93,51 @@ impl Fixture {
         checkout
     }
 
+    /// Puts a small program in place of the real one.
+    fn fake(&self, name: &str, script: &str) {
+        let path = self.root.join("bin").join(name);
+        fs::write(&path, script).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    /// A checkout that an agent just got: its last commit is on `main` and in a merged PR.
+    fn started(&self, name: &str) -> PathBuf {
+        let checkout = self.agent(name, None);
+        git(&checkout, &["reset", "--quiet", "--hard", "main"]);
+        let head = git(&checkout, &["rev-parse", "HEAD"]);
+        fs::write(self.root.join("prs").join(head), MERGED).unwrap();
+        checkout
+    }
+
     fn tidy(&self, from: &Path, args: &[&str]) -> String {
+        let out = self.try_tidy(from, args);
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    }
+
+    fn try_tidy(&self, from: &Path, args: &[&str]) -> std::process::Output {
         let path = std::env::var("PATH").unwrap();
         let bin = self.root.join("bin");
-        let out = Command::new(env!("CARGO_BIN_EXE_xtask"))
+        let mut tidy = Command::new(env!("CARGO_BIN_EXE_xtask"))
             .arg("tidy")
             .args(args)
             .current_dir(from)
             .env("PATH", format!("{}:{path}", bin.display()))
             .env("PRS", self.root.join("prs"))
-            .output()
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
             .unwrap();
-        assert!(out.status.success(), "{out:?}");
-        String::from_utf8(out.stdout).unwrap()
+        let start = Instant::now();
+        while tidy.try_wait().unwrap().is_none() {
+            if start.elapsed() > Duration::from_secs(60) {
+                tidy.kill().unwrap();
+                tidy.wait().unwrap();
+                panic!("`tidy` hangs");
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        tidy.wait_with_output().unwrap()
     }
 }
 
@@ -155,11 +187,7 @@ fn a_checkout_that_somebody_needs_stays() {
         .current_dir(used.join("target"))
         .spawn()
         .unwrap();
-    // On `main`, and in a merged PR like everything there.
-    let started = agent("started");
-    git(&started, &["reset", "--quiet", "--hard", "main"]);
-    let head = git(&started, &["rev-parse", "HEAD"]);
-    fs::write(fixture.root.join("prs").join(head), MERGED).unwrap();
+    let started = fixture.started("started");
     // Not in the folder for agents.
     let own = fixture.root.join("own");
     git(
@@ -232,4 +260,111 @@ fn a_checkout_that_somebody_just_took_stays() {
     git(&main, &["rev-parse", "next", "other"]);
     let secret = main.join(".claude/worktrees/ignored/secret");
     assert!(secret.exists(), "{said}");
+}
+
+#[test]
+fn a_checkout_stays_if_git_cant_compare_it() {
+    let fixture = Fixture::new("compare");
+    let started = fixture.started("started");
+    let broken = r#"#!/bin/sh
+if [ "$1" = merge-base ]; then echo "fatal: broken" >&2; exit 128; fi
+PATH=${PATH#*:} exec git "$@"
+"#;
+    fixture.fake("git", broken);
+    let said = fixture.tidy(&fixture.main(), &[]);
+    assert!(started.exists(), "{said}");
+}
+
+#[test]
+fn an_old_origin_main_is_brought_up_to_date() {
+    let fixture = Fixture::new("old");
+    let main = fixture.main();
+    // With this setting, `git fetch origin main` leaves `origin/main` as it is.
+    let other = "+refs/heads/other:refs/remotes/origin/other";
+    git(&main, &["config", "remote.origin.fetch", other]);
+    let before = git(&main, &["rev-parse", "main"]);
+    fixture.commit(&main);
+    git(&main, &["push", "--quiet", "origin", "main"]);
+    git(&main, &["update-ref", "refs/remotes/origin/main", &before]);
+    let started = fixture.started("started");
+    let said = fixture.tidy(&main, &[]);
+    assert!(started.exists(), "{said}");
+}
+
+#[test]
+fn nothing_goes_without_the_whole_history() {
+    let fixture = Fixture::new("shallow");
+    let main = fixture.main();
+    let started = fixture.started("started");
+    fixture.commit(&main);
+    git(&main, &["push", "--quiet", "origin", "main"]);
+    let url = format!("file://{}", fixture.root.join("origin").display());
+    git(&main, &["remote", "set-url", "origin", &url]);
+    git(&main, &["fetch", "--quiet", "--depth=1", "origin", "main"]);
+    let out = fixture.try_tidy(&main, &[]);
+    assert!(!out.status.success() && started.exists(), "{out:?}");
+}
+
+#[test]
+fn only_small_plain_files_are_compared() {
+    let fixture = Fixture::new("plain");
+    let main = fixture.main();
+    let pipe = fixture.root.join("pipe");
+    let make_pipe = |path: &Path| {
+        let made = Command::new("mkfifo").arg(path).status().unwrap();
+        assert!(made.success());
+    };
+    make_pipe(&pipe);
+    // To read a pipe that nobody writes to takes forever.
+    let changed = fixture.agent("changed", Some(MERGED));
+    fs::remove_file(changed.join("changed")).unwrap();
+    make_pipe(&changed.join("changed"));
+    let link = fixture.agent("link", Some(MERGED));
+    std::os::unix::fs::symlink(&pipe, link.join("secret")).unwrap();
+    let large = fixture.agent("large", Some(MERGED));
+    fs::create_dir_all(large.join(".claude")).unwrap();
+    for checkout in [&main, &large] {
+        let file = fs::File::create(checkout.join(".claude/settings.local.json")).unwrap();
+        file.set_len(2 * 1024 * 1024).unwrap();
+    }
+    // The other way round, the copy in the main checkout is only a link to this file.
+    let source = fixture.agent("source", Some(MERGED));
+    fs::write(source.join("secret"), "1").unwrap();
+    std::os::unix::fs::symlink(source.join("secret"), main.join("secret")).unwrap();
+
+    let said = fixture.tidy(&main, &[]);
+    for checkout in [changed, link, large, source] {
+        assert!(checkout.exists(), "{}\n{said}", checkout.display());
+    }
+}
+
+#[test]
+fn an_open_pr_on_a_later_page_counts() {
+    let fixture = Fixture::new("pages");
+    // The second page comes only if `tidy` asks for all. `gh` prints them in one list or in two.
+    let open = r#"[{"state":"open"}]"#;
+    let one_list = MERGED.replace(']', r#",{"state":"open"}]"#);
+    let agents = [("one", one_list), ("two", format!("{MERGED}{open}"))].map(|(name, all)| {
+        let checkout = fixture.agent(name, Some(MERGED));
+        let head = git(&checkout, &["rev-parse", "HEAD"]);
+        let script = format!("case \"$*\" in *--paginate*) echo '{all}'; exit;; esac\n");
+        fs::write(fixture.root.join(format!("prs/{head}.sh")), script).unwrap();
+        checkout
+    });
+    let said = fixture.tidy(&fixture.main(), &[]);
+    for checkout in agents {
+        assert!(checkout.exists(), "{}\n{said}", checkout.display());
+    }
+    assert_eq!(said.matches("its PR is open").count(), 2, "{said}");
+}
+
+/// Linux has its own list, without `lsof`.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_list_of_programs_that_was_cut_off_doesnt_count() {
+    let fixture = Fixture::new("cut-off");
+    let done = fixture.agent("done", Some(MERGED));
+    fixture.fake("lsof", "#!/bin/sh\necho \"n$(pwd -P)\"\nkill -9 $$\n");
+    let said = fixture.tidy(&fixture.main(), &[]);
+    assert!(done.exists(), "{said}");
 }

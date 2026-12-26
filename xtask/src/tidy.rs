@@ -6,18 +6,31 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-use crate::{Result, machine, run::output};
+use crate::{
+    Result, machine,
+    run::{command, output},
+};
 
 /// Where agents get their checkouts, in the main one.
 const AGENTS: &str = ".claude/worktrees";
+
+/// In bytes. A larger file counts as only here, so that nobody has to read it whole.
+const LARGEST_COPY: u64 = 1024 * 1024;
 
 pub fn run(only_say: bool) -> Result {
     let checkouts = Checkout::all()?;
     // Git lists the main one first.
     let main = &checkouts.first().ok_or("git lists no checkout")?.path;
     let agents = main.join(AGENTS);
-    // A checkout that starts from here must not look like finished work.
-    output("git", &["fetch", "--quiet", "origin", "main"])?;
+    // A checkout that starts from here must not look like finished work. Without the full names,
+    // git may leave an old `origin/main`, depending on its settings.
+    let to_ours = "+refs/heads/main:refs/remotes/origin/main";
+    output("git", &["fetch", "--quiet", "origin", to_ours])?;
+    if output("git", &["rev-parse", "--is-shallow-repository"])? != "false" {
+        return Err(
+            "git has only a part of the history, so it can't tell what is on `main`".into(),
+        );
+    }
     for checkout in checkouts.iter().filter(|c| c.path.starts_with(&agents)) {
         let name = checkout.path.display();
         let size = machine::size(&checkout.path).unwrap_or(0.0);
@@ -109,14 +122,22 @@ impl Checkout {
     fn reason_on_github(&self) -> Result<Option<String>> {
         let stay = |why: &str| Ok(Some(why.to_owned()));
         let is_on_main = ["merge-base", "--is-ancestor", &self.head, "origin/main"];
-        if output("git", &is_on_main).is_ok() {
-            return stay("it has no work of its own, so somebody may just have started");
+        let answer = command("git", &is_on_main).output();
+        match answer.map_err(|e| format!("git: {e}"))?.status.code() {
+            Some(0) => return stay("it has no work of its own, so somebody may just have started"),
+            // Only this one means no. All others are errors.
+            Some(1) => {}
+            _ => return stay("git can't tell if its last commit is on `main`"),
         }
         let path = format!("repos/{{owner}}/{{repo}}/commits/{}/pulls", self.head);
-        let prs = output("gh", &["api", &path])
+        let pages = output("gh", &["api", &path, "--paginate"])
             .map_err(|_| "GitHub doesn't know its last commit, or doesn't answer")?;
-        let prs: Value = serde_json::from_str(&prs).map_err(|e| e.to_string())?;
-        let prs = prs.as_array().map_or(&[][..], Vec::as_slice);
+        // Some versions of `gh` print one list per page, others a single one.
+        let pages = serde_json::Deserializer::from_str(&pages).into_iter::<Vec<Value>>();
+        let pages: Vec<_> = pages
+            .map(|page| page.map_err(|e| e.to_string()))
+            .collect::<Result<_>>()?;
+        let prs = pages.concat();
         if prs.iter().any(|pr| pr["state"] != "closed") {
             return stay("its PR is open");
         }
@@ -146,15 +167,25 @@ impl Checkout {
         for entry in list.split('\0').filter(|e| !e.is_empty()) {
             let (kind, file) = entry.split_at_checked(3).ok_or("git status is unclear")?;
             let is_build = file == "target/" || file.rsplit('/').next() == Some(".DS_Store");
-            let read = |folder: &Path| std::fs::read(folder.join(file)).ok();
-            let mine = read(&self.path);
-            let is_copy = mine.is_some() && mine == read(main);
-            if kind != "!! " || !(is_build || is_copy) {
+            let may_go =
+                kind == "!! " && (is_build || is_copy(&self.path.join(file), &main.join(file)));
+            if !may_go {
                 return Ok(Some(file.to_owned()));
             }
         }
         Ok(None)
     }
+}
+
+/// Whether both are small files with the same content. A link isn't one: it can lead to something
+/// that never ends, or to the other file.
+fn is_copy(a: &Path, b: &Path) -> bool {
+    let size = |path: &Path| {
+        let about = std::fs::symlink_metadata(path).ok()?;
+        (about.is_file() && about.len() <= LARGEST_COPY).then_some(about.len())
+    };
+    let read = |path: &Path| std::fs::read(path).ok();
+    size(a).is_some() && size(a) == size(b) && read(a).is_some_and(|text| read(b) == Some(text))
 }
 
 /// The folders that programs work in, for all programs that we may ask about.
@@ -170,6 +201,9 @@ fn folders_in_use() -> Result<Vec<PathBuf>> {
             .args(["-a", "-d", "cwd", "-F", "n"])
             .output()
             .map_err(|e| format!("lsof: {e}"))?;
+        if list.status.code().is_none() {
+            return Err("lsof was stopped, so its list isn't complete".into());
+        }
         String::from_utf8_lossy(&list.stdout)
             .lines()
             .filter_map(|line| line.strip_prefix('n'))
