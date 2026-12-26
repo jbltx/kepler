@@ -469,6 +469,30 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 
 [[package]]
+name = "kepler-cook"
+version = "0.0.0"
+dependencies = [
+ "kepler-script",
+ "proc-macro2",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
+name = "kepler-cook-keeps"
+version = "0.0.0"
+dependencies = [
+ "kepler-sdk",
+]
+
+[[package]]
+name = "kepler-cook-sine"
+version = "0.0.0"
+dependencies = [
+ "kepler-sdk",
+]
+
+[[package]]
 name = "kepler-ecs"
 version = "0.0.0"
 dependencies = [
