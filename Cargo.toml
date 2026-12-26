@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*/*", "xtask"]
+members = ["crates/*/*", "gates/scenes", "xtask"]
 
 [workspace.package]
 version = "0.0.0"
@@ -10,7 +10,9 @@ license = "MIT OR Apache-2.0"
 publish = false
 
 [workspace.dependencies]
+kepler-ecs = { path = "crates/sim/ecs" }
 kepler-math = { path = "crates/sim/math" }
+kepler-physics = { path = "crates/sim/physics" }
 serde = { version = "1", default-features = false, features = ["derive", "std"] }
 
 [workspace.lints.rust]

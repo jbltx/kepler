@@ -1,0 +1,18 @@
+[package]
+name = "kepler-physics"
+description = "Rigid bodies, joints and characters on Jolt, with exact rollback"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+kepler-ecs = { workspace = true }
+kepler-math = { workspace = true }
+# Pinned, and built from source: no `prebuilt` feature.
+oxijolt-sys = { version = "=2.0.1", default-features = false, features = ["cross-platform-deterministic"] }
+serde = { workspace = true }
