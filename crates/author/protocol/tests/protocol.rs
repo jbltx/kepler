@@ -53,6 +53,75 @@ fn a_path_stays_inside_the_project() {
     }
 }
 
+/// A name has to work as a file on every platform, in a path and in a pattern.
+#[test]
+fn names_are_portable() {
+    for good in [
+        "effects/GE_Burn.json",
+        "README.md",
+        ".gitignore",
+        "a-b/v1.2.json",
+        // Close to a device name, but not one.
+        "console.json",
+        "com.json",
+        "COM10",
+        "a.con",
+    ] {
+        assert!(Path::parse(good).is_ok(), "{good:?}");
+        assert!(Pattern::parse(good).is_ok(), "{good:?}");
+    }
+    for bad in [
+        "levels/CON.json",
+        "con",
+        "aux/a.json",
+        "Nul.tar.gz",
+        "prn.",
+        "COM1",
+        "com0.json",
+        "lpt9.txt",
+        "a?b.json",
+        "a*b.json",
+        "a<b",
+        "a>b",
+        "a|b",
+        "a\"b",
+        "a:b",
+        "a\\b",
+        "a b.json",
+        "GE_BUR~1.JSO",
+        // `é` as one character, and as `e` with an accent.
+        "caf\u{e9}.json",
+        "cafe\u{301}.json",
+    ] {
+        assert!(Path::parse(bad).is_err(), "{bad:?}");
+        assert!(Pattern::parse(bad).is_err(), "{bad:?}");
+        assert!(Pattern::parse(&format!("{bad}/**")).is_err(), "{bad:?}");
+    }
+    // Only a pattern can hold `*`.
+    assert!(Path::parse("a/*").is_err());
+    assert!(Path::parse("a/**").is_err());
+}
+
+/// On macOS and Windows both spellings open one file.
+#[test]
+fn case_does_not_tell_documents_apart() {
+    let (upper, lower) = (path("Scenes/Level.json"), path("scenes/level.json"));
+    assert!(upper.overlaps(&lower));
+    assert!(path("Scenes/Level.json#/a").overlaps(&lower));
+    // The author's spelling is kept, and keys in a document do have a case.
+    assert_eq!(upper.to_string(), "Scenes/Level.json");
+    assert!(!path("a.json#/Key").overlaps(&path("a.json#/key")));
+
+    let pattern = |text| Pattern::parse(text).unwrap();
+    for text in ["SCENES/**", "SCENES/*", "*/LEVEL.json", "scenes/level.JSON"] {
+        assert!(pattern(text).matches(&upper), "{text}");
+        assert!(
+            pattern(text).overlaps(&pattern("scenes/level.json")),
+            "{text}"
+        );
+    }
+}
+
 #[test]
 fn paths_overlap_when_one_holds_the_other() {
     let burn = path("e/burn.json#/period");

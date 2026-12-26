@@ -8,9 +8,13 @@ use serde::{Deserialize, Serialize};
 ///
 /// `effects/burn.json#/period` is the document `effects/burn.json` and the JSON pointer `/period`.
 ///
-/// The document is always inside the project: a path that is absolute, or that holds `..`, `\` or
-/// `:`, doesn't parse. So the hub can join it to the project folder. It must still refuse symbolic
-/// links that lead outside.
+/// Each file or folder name has only ASCII letters, digits, `_`, `-` and `.`. It doesn't end in a
+/// dot, and isn't a Windows device such as `CON.json`. So a document is a valid file on every
+/// platform and always inside the project, and the hub can join it to the project folder. It must
+/// still refuse symbolic links that lead outside.
+///
+/// Two spellings that differ only in case are one document, as on macOS and Windows. `==` compares
+/// the spelling, so use [`Path::overlaps`] to find conflicts.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct Path {
@@ -33,19 +37,41 @@ impl fmt::Display for BadPath {
 
 impl std::error::Error for BadPath {}
 
-fn check_doc(doc: &str) -> Result<(), &'static str> {
-    if doc.is_empty() {
-        return Err("it names no document");
+/// Checks one file or folder name.
+fn check_name(name: &str) -> Result<(), &'static str> {
+    if name.is_empty() {
+        return Err("a file or folder name is missing");
     }
-    if doc.contains(['\\', ':', '#']) || doc.contains(char::is_control) {
-        return Err("a document can't contain `\\`, `:`, `#` or control characters");
+    // Outside ASCII, file systems disagree on which spellings are one file: `é` has two on macOS.
+    // `~` is out because Windows has short names: `GE_BUR~1.JSO` can be `GE_Burning.json`.
+    let allowed = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.');
+    if !name.chars().all(allowed) {
+        return Err("a file or folder name has only ASCII letters, digits, `_`, `-` and `.`");
     }
-    // Windows drops a dot or space at the end, so `a.` and `a` would be one file.
-    let bad = |s: &str| s.is_empty() || s.ends_with(['.', ' ']) || s.starts_with(' ');
-    if doc.split('/').any(bad) {
-        return Err("each part between `/` needs a name that doesn't end in a dot or space");
+    // This also refuses `.` and `..`. Windows drops the dot, so `a.` and `a` would be one file.
+    if name.ends_with('.') {
+        return Err("a file or folder name can't end in a dot");
+    }
+    // Windows opens the device whatever the extension.
+    let stem = name.split('.').next().unwrap_or_default();
+    let stem = stem.to_ascii_lowercase();
+    let port = |s: &str| s.len() == 1 && s.as_bytes()[0].is_ascii_digit();
+    let numbered = stem
+        .strip_prefix("com")
+        .or_else(|| stem.strip_prefix("lpt"));
+    if matches!(stem.as_str(), "con" | "prn" | "aux" | "nul") || numbered.is_some_and(port) {
+        return Err("Windows reserves this name for a device");
     }
     Ok(())
+}
+
+fn check_doc(doc: &str) -> Result<(), &'static str> {
+    doc.split('/').try_for_each(check_name)
+}
+
+/// Whether two names are one file where case doesn't count. Names are ASCII, so this is exact.
+fn same(a: &str, b: &str) -> bool {
+    a.eq_ignore_ascii_case(b)
 }
 
 fn check_pointer(pointer: &str) -> Result<(), &'static str> {
@@ -61,7 +87,7 @@ fn check_pointer(pointer: &str) -> Result<(), &'static str> {
 
 impl Path {
     /// # Errors
-    /// If the document could lie outside the project, or the pointer isn't a JSON pointer.
+    /// If a file or folder name isn't allowed, or the pointer isn't a JSON pointer.
     pub fn parse(text: &str) -> Result<Self, BadPath> {
         let (doc, pointer) = match text.split_once('#') {
             Some((doc, pointer)) => (doc, Some(pointer)),
@@ -79,7 +105,7 @@ impl Path {
         })
     }
 
-    /// The document, relative to the project, with `/` between folders.
+    /// The document, relative to the project, with `/` between folders, as its author spelled it.
     #[must_use]
     pub fn doc(&self) -> &str {
         &self.doc
@@ -108,7 +134,7 @@ impl Path {
             b.strip_prefix(a)
                 .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
         };
-        self.doc == other.doc
+        same(&self.doc, &other.doc)
             && (holds(&self.pointer, &other.pointer) || holds(&other.pointer, &self.pointer))
     }
 }
@@ -138,29 +164,26 @@ impl From<Path> for String {
 
 /// A set of documents: `abilities/fire/**` or `scenes/*/lights.json`.
 ///
-/// `*` stands for one folder or file name, `**` at the end for everything below.
+/// `*` stands for one folder or file name, `**` at the end for everything below. Other names follow
+/// the rules of [`Path`], and case doesn't count.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct Pattern(String);
 
 impl Pattern {
     /// # Errors
-    /// If it could match outside the project, or uses `*` in another way.
+    /// If a name isn't allowed in a [`Path`], or `*` is used in another way.
     pub fn parse(text: &str) -> Result<Self, BadPath> {
-        let parts: Vec<&str> = text.split('/').collect();
-        let star = |(i, part): (usize, &&str)| match *part {
-            "*" => true,
-            "**" => i + 1 == parts.len(),
-            _ => !part.contains('*'),
+        let last = text.split('/').count() - 1;
+        let check = |(i, name): (usize, &str)| match name {
+            "*" => Ok(()),
+            "**" if i == last => Ok(()),
+            _ if name.contains('*') => Err("`*` stands for a whole name, and `**` only comes last"),
+            _ => check_name(name),
         };
-        let reason = if parts.iter().enumerate().all(star) {
-            check_doc(text).err()
-        } else {
-            Some("`*` stands for a whole name, and `**` only comes last")
-        };
-        match reason {
-            None => Ok(Self(text.into())),
-            Some(reason) => Err(BadPath {
+        match text.split('/').enumerate().try_for_each(check) {
+            Ok(()) => Ok(Self(text.into())),
+            Err(reason) => Err(BadPath {
                 path: text.into(),
                 reason,
             }),
@@ -174,26 +197,25 @@ impl Pattern {
 
     #[must_use]
     pub fn matches(&self, path: &Path) -> bool {
-        // A document has no `*`-only name that isn't literal, so a path is a pattern of itself.
-        overlap(&self.0, path.doc(), false)
+        // A document can't contain `*`, so it is a pattern that only matches itself.
+        overlap(&self.0, path.doc())
     }
 
     /// Whether some document could match both.
     #[must_use]
     pub fn overlaps(&self, other: &Self) -> bool {
-        overlap(&self.0, &other.0, true)
+        overlap(&self.0, &other.0)
     }
 }
 
-fn overlap(a: &str, b: &str, b_is_pattern: bool) -> bool {
+fn overlap(a: &str, b: &str) -> bool {
     let (mut a, mut b) = (a.split('/'), b.split('/'));
     loop {
         match (a.next(), b.next()) {
             (None, None) => return true,
             // `**` needs at least one name below the folder.
-            (Some("**"), Some(_)) => return true,
-            (Some(_), Some("**")) if b_is_pattern => return true,
-            (Some(x), Some(y)) if x == y || x == "*" || (b_is_pattern && y == "*") => {}
+            (Some("**"), Some(_)) | (Some(_), Some("**")) => return true,
+            (Some(x), Some(y)) if same(x, y) || x == "*" || y == "*" => {}
             _ => return false,
         }
     }
