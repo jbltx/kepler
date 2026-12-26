@@ -716,7 +716,9 @@ fn git(folder: &Path, args: &[&str]) -> Result<String> {
 /// The checkout that this program works on, and its build folder.
 fn here() -> Result<(PathBuf, PathBuf)> {
     let root = std::env::current_dir().map_err(|e| e.to_string())?;
-    let target = std::env::var_os("CARGO_TARGET_DIR").map_or(root.join("target"), Into::into);
+    let target = std::env::var_os("CARGO_TARGET_DIR").unwrap_or_else(|| "target".into());
+    // Absolute, because the gates run in another folder.
+    let target = root.join(target);
     Ok((root, target))
 }
 
@@ -725,10 +727,22 @@ struct Workshop {
     root: PathBuf,
     folder: PathBuf,
     target: PathBuf,
+    /// A copy of this program. The gates build it again from the batch, in the same place, so the
+    /// original is gone or changed after the first run.
+    program: PathBuf,
 }
 
 impl Workshop {
     fn new((root, target): (PathBuf, PathBuf), commit: &str) -> Result<Self> {
+        // Before the checkout, which nothing removes if this fails.
+        let name = format!("train-xtask{}", std::env::consts::EXE_SUFFIX);
+        let program = target.join(name);
+        // macOS kills a program whose file was overwritten after it ran, so make a new file.
+        let _ = std::fs::remove_file(&program);
+        std::fs::create_dir_all(&target)
+            .and_then(|()| std::env::current_exe())
+            .and_then(|this| std::fs::copy(this, &program))
+            .map_err(|e| format!("can't copy this program: {e}"))?;
         let folder = target.join("train");
         let path = folder.display().to_string();
         let _ = git(&root, &["worktree", "remove", "--force", &path]);
@@ -740,6 +754,7 @@ impl Workshop {
             root,
             folder,
             target,
+            program,
         })
     }
 
@@ -786,15 +801,12 @@ impl Workshop {
 
     /// Runs the gates of this program on what is in the folder.
     fn gate(&self) -> Result<bool> {
-        let program = std::env::current_exe().map_err(|e| e.to_string())?;
-        let mut gate = command(&program.display().to_string(), &["gate"]);
-        match show_command(self.inside(&mut gate)) {
-            Ok(()) => Ok(true),
-            Err(e) => {
-                println!("{e}");
-                Ok(false)
-            }
-        }
+        let mut gate = command(&self.program.display().to_string(), &["gate"]);
+        // Gates that can't start say nothing about a PR.
+        let status = self.inside(&mut gate).status();
+        Ok(status
+            .map_err(|e| format!("can't run the gates: {e}"))?
+            .success())
     }
 }
 
