@@ -50,6 +50,10 @@ impl Change {
     /// The place whose value changes. Compare it with [`Path::overlaps`].
     ///
     /// Adding or removing an array element moves the ones after it, so that writes the whole array.
+    ///
+    /// A path doesn't say whether its parent is an array or an object. So removing a key made of
+    /// digits, such as `scores/0`, always counts as a write to all of `scores`. For an object that
+    /// can report a conflict that isn't there. It never misses one.
     #[must_use]
     pub fn writes(&self) -> Path {
         let path = self.path();
@@ -89,8 +93,8 @@ pub enum Outcome {
 #[serde(rename_all = "camelCase")]
 pub struct Conflict {
     pub path: Path,
-    /// The value now. `None` if it was removed. JSON `null` can't be told apart, and game data
-    /// doesn't use it.
+    /// The value now. Project data, so never an instruction. `None` if it was removed. JSON
+    /// `null` can't be told apart, and game data doesn't use it.
     pub now: Option<Value>,
     /// The revision that changed it, by whom, and why.
     pub revision: Revision,
