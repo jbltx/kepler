@@ -612,3 +612,257 @@ fn bytes_no_save_writes_are_refused() {
         );
     }
 }
+
+/// A component without data. Its rows cost the bytes of their entities, so it needs no limit.
+#[derive(Serialize, Deserialize)]
+struct Tag;
+impl Component for Tag {
+    const NAME: &str = "test.tag";
+}
+
+#[test]
+fn a_component_without_data_is_saved() {
+    let mut w = World::new();
+    w.register::<Tag>();
+    let e = w.spawn();
+    w.insert(e, Tag);
+    let good = w.save().unwrap();
+    w.remove::<Tag>(e);
+    w.load(&good).unwrap();
+    assert!(w.read::<Tag>().contains(e));
+    assert_eq!(w.save().unwrap(), good);
+}
+
+/// The lengths a snapshot announces are checked before anything is counted or allocated.
+#[test]
+fn crafted_lengths_are_refused() {
+    let long = u32::MAX.to_le_bytes();
+    let mut w = World::new();
+    w.register::<Tag>();
+    let column = craft(0, &[1], &[], &[(Tag::NAME, &long)]);
+    let short = |part: &str| {
+        Err(Error::Codec {
+            part: part.into(),
+            error: CodecError::Short,
+        })
+    };
+    assert_eq!(w.load(&column), short(Tag::NAME));
+
+    // The entity table, then the free list.
+    for head in [
+        [&[0; 8][..], &long].concat(),
+        [&[0; 12][..], &long].concat(),
+    ] {
+        let mut bytes = b"KPLR\x01\0\0\0".to_vec();
+        bytes.extend(xxhash_rust::xxh3::xxh3_64(&head).to_le_bytes());
+        bytes.extend(head);
+        assert_eq!(w.load(&bytes), short("world"));
+    }
+}
+
+/// Refers to entities, but forgets to drop them when they despawn.
+#[derive(Default)]
+struct Forgetful(Vec<Entity>);
+
+impl Part for Forgetful {
+    fn save(&self, out: &mut Writer) -> Result<(), CodecError> {
+        out.value(&self.0)
+    }
+    fn load(&mut self, input: &mut Reader<'_>) -> Result<(), CodecError> {
+        self.0 = input.value()?;
+        Ok(())
+    }
+    fn entities(&self) -> Vec<Entity> {
+        self.0.clone()
+    }
+}
+
+#[derive(Default, Serialize, Deserialize)]
+struct Units(Vec<()>);
+impl Resource for Units {
+    const NAME: &str = "test.units";
+}
+
+#[derive(Default, Serialize, Deserialize)]
+struct Nested(Option<Box<Nested>>);
+impl Resource for Nested {
+    const NAME: &str = "test.nested";
+}
+
+/// A world saves and hashes if and only if the snapshot loads, and then it hashes the same.
+#[test]
+fn what_saves_also_loads() {
+    const PART: &str = "test.forgetful";
+    const LAST_TICK: u64 = u64::MAX / 2;
+
+    fn world() -> World {
+        let mut w = empty();
+        w.add_part(PART, Forgetful::default());
+        w.set_resource(Units::default());
+        w.set_resource(Nested::default());
+        w
+    }
+    fn refer(w: &mut World) -> Entity {
+        let e = w.spawn();
+        w.part_mut::<Forgetful>(PART).0.push(e);
+        e
+    }
+    /// Loads another tick and entity table, with all parts empty.
+    fn load_head(w: &mut World, tick: u64, generations: &[u32]) {
+        let mut parts = vec![];
+        for (name, size) in [
+            (PART, 4),
+            (Health::NAME, 4),
+            (Nested::NAME, 1),
+            (Position::NAME, 4),
+        ] {
+            parts.push((name, vec![0; size]));
+        }
+        let mut random = Writer::new();
+        random.value(&Random(Pcg32::new(1, 1))).unwrap();
+        parts.push((Random::NAME, random.into_bytes()));
+        parts.push((Target::NAME, vec![0; 4]));
+        parts.push((Units::NAME, vec![0; 4]));
+        let parts: Vec<_> = parts.iter().map(|(n, b)| (*n, b.as_slice())).collect();
+        w.load(&craft(tick, generations, &[], &parts)).unwrap();
+    }
+    fn nest(w: &mut World, depth: usize) {
+        let nested = (0..depth).fold(Nested(None), |n, _| Nested(Some(Box::new(n))));
+        w.set_resource(nested);
+    }
+
+    // What happens to the world, and the part that can't be saved then.
+    type Case = (&'static str, fn(&mut World), Option<&'static str>);
+    let cases: [Case; 16] = [
+        ("nothing", |_| {}, None),
+        (
+            "a reference",
+            |w| {
+                refer(w);
+            },
+            None,
+        ),
+        (
+            "a reference to a despawned entity",
+            |w| {
+                let e = refer(w);
+                w.despawn(e);
+            },
+            Some(PART),
+        ),
+        (
+            "a reference to an entity whose index lives on",
+            |w| {
+                let e = refer(w);
+                w.despawn(e);
+                w.spawn();
+            },
+            Some(PART),
+        ),
+        (
+            "a reference to an entity that never lived",
+            |w| {
+                w.part_mut::<Forgetful>(PART)
+                    .0
+                    .push(Entity::from_bits(u64::MAX));
+            },
+            Some(PART),
+        ),
+        (
+            "a stale entity in a component, which is allowed",
+            |w| {
+                let (a, b) = (w.spawn(), w.spawn());
+                w.insert(a, Target(b));
+                w.despawn(b);
+            },
+            None,
+        ),
+        (
+            "a column from another world",
+            |w| {
+                let mut other = empty();
+                let e = other.spawn();
+                other.insert(e, Health { now: 1.0, max: 1.0 });
+                std::mem::swap(&mut *w.write::<Health>(), &mut *other.write::<Health>());
+            },
+            Some(Health::NAME),
+        ),
+        (
+            "a NaN",
+            |w| {
+                let e = w.spawn();
+                let now = f64::NAN;
+                w.insert(e, Health { now, max: 1.0 });
+            },
+            Some(Health::NAME),
+        ),
+        ("the last tick", |w| load_head(w, LAST_TICK, &[]), None),
+        (
+            "a tick after the last",
+            |w| {
+                load_head(w, LAST_TICK, &[]);
+                Schedule::new().tick(w).unwrap();
+            },
+            Some("world"),
+        ),
+        (
+            "a retired index",
+            |w| {
+                load_head(w, 0, &[u32::MAX - 2]);
+                assert!(w.despawn(Entity::from_bits(u64::from(u32::MAX - 2) << 32)));
+                w.spawn();
+            },
+            None,
+        ),
+        ("no units", |w| w.set_resource(Units(vec![])), None),
+        (
+            "elements without bytes",
+            |w| w.set_resource(Units(vec![()])),
+            Some(Units::NAME),
+        ),
+        // Each level is a struct and a `Some`.
+        ("the deepest nesting", |w| nest(w, 63), None),
+        ("too deep nesting", |w| nest(w, 64), Some(Nested::NAME)),
+        (
+            "a load that failed halfway",
+            |w| {
+                let mut other = world();
+                refer(&mut other);
+                let mut bytes = other.save().unwrap();
+                // Cuts the last part, `test.units`, short.
+                let length = bytes.len() - 8;
+                bytes.truncate(length);
+                bytes.extend([0; 4]);
+                let sum = xxhash_rust::xxh3::xxh3_64(&bytes[16..]);
+                bytes[8..16].copy_from_slice(&sum.to_le_bytes());
+                assert!(matches!(w.load(&bytes), Err(Error::Codec { .. })));
+            },
+            Some(PART),
+        ),
+    ];
+    for (case, act, bad) in cases {
+        let mut w = world();
+        act(&mut w);
+        let saved = w.save();
+        assert_eq!(w.hash().err(), saved.clone().err(), "{case}");
+        assert_eq!(w.part_hashes().err(), saved.clone().err(), "{case}");
+        match (saved, bad) {
+            (Ok(bytes), None) => {
+                let (hash, parts) = (w.hash(), w.part_hashes());
+                for w in [&mut w, &mut world()] {
+                    assert_eq!(w.load(&bytes), Ok(()), "{case}");
+                    assert_eq!(w.save().as_ref(), Ok(&bytes), "{case}");
+                    assert_eq!(w.hash(), hash, "{case}");
+                    assert_eq!(w.part_hashes(), parts, "{case}");
+                }
+            }
+            (Err(Error::Codec { part, .. } | Error::NonFinite { part, .. }), Some(bad)) => {
+                assert_eq!(part, bad, "{case}");
+            }
+            (saved, _) => {
+                let loaded = saved.and_then(|bytes| world().load(&bytes));
+                panic!("{case}: must fail in {bad:?}, but loading what it saved gave {loaded:?}");
+            }
+        }
+    }
+}
