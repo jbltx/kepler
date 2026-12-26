@@ -9,6 +9,7 @@ cargo xtask gate                 # every PR gate, run it before you push
 cargo test -p kepler-ecs         # one crate, while you work
 cargo xtask rules                # the rules that need no build
 cargo xtask hash-compare         # state hashes: native, wasm32 and golden
+cargo xtask room                 # is there room for one more worker here?
 ```
 
 ## Rules for `crates/sim`
@@ -72,6 +73,10 @@ Put `Depends on #12` in the description if another PR must merge first. If your 
 | Reviewer | Posts findings ranked by severity | Change code |
 | Fixer | Handles one round of findings on one PR, then exits | Request or wait for another review |
 | Coordinator | Splits work, starts the others, orders merges | Write lane code, fix findings |
+
+**If you are the coordinator.** Run `cargo xtask room` before you start a worker or fixer on this machine. If it says no, wait until another one ends. Don't stop one that runs. If the disk is full, tell the owner which build folders it lists.
+
+The gates wait until few enough others run on this machine, so a quiet gate may be waiting. Leave it alone.
 
 **If you are a fixer.** Check each finding against the code first. Fix the valid ones, with a test. Answer the wrong ones with a reason. Run the gates, push, reply to every thread and resolve it. A finding outside the PR's scope becomes an issue, linked from the PR.
 

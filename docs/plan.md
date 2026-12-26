@@ -15,7 +15,7 @@ Your decisions:
 | Hosting | Private, personal account. We write our own merge queue. |
 | First milestone | Playable vertical slice |
 | Autonomy | Merge when gates pass. I stop at milestone ends and for gate changes. |
-| Workers and fixers | Cloud sessions. A fresh fixer for each review round. |
+| Workers and fixers | Cloud sessions. A fresh fixer for each review round. **Since then:** M1 starts on the Mac, and the cloud follows when the Mac gets too small. |
 | Scripting | Rust, wasm while authoring and native when shipped |
 
 ## Technology choices
@@ -209,7 +209,7 @@ Four roles. Nobody reviews or fixes their own work.
 
 **Review loop, per PR:**
 1. The worker's PR has green gates. The coordinator starts a review.
-2. If nothing above P3 is left, the PR goes to the merge train.
+2. If nothing above P3 is left, the PR goes to the merge train. **Since then:** a new round only follows a P0 or P1. After P2 or lower, the fixes and green gates are enough.
 3. Otherwise the coordinator starts a fresh fixer. Its brief holds only the PR, the issue, the findings and the worker guide. It gets no history from the worker or from earlier fixers.
 4. The fixer checks each finding against the code. It fixes the valid ones with a test and answers the wrong ones with a reason. It then runs the gates, pushes, replies to every thread and resolves it.
 5. Back to step 1 with a new review. After ten rounds I stop and ask you.
@@ -218,7 +218,7 @@ A finding outside the PR's scope becomes a GitHub issue, linked from the PR.
 
 **Fixers also handle merge train failures.** A PR that the train drops, for a red gate or a conflict it can't resolve, gets a fresh fixer with the failing log. The fixed PR is reviewed again before it returns to the train.
 
-**Path ownership.** Two workers never own the same path. A fixer inherits the paths of its PR, and only one agent writes to a branch at a time. A change to `kepler-protocol` is its own PR and merges first. The limit of 4 parallel sessions counts workers and fixers together, and fixers go first so that open PRs finish.
+**Path ownership.** Two workers never own the same path. A fixer inherits the paths of its PR, and only one agent writes to a branch at a time. A change to `kepler-protocol` is its own PR and merges first. The limit of 4 parallel sessions counts workers and fixers together, and fixers go first so that open PRs finish. **Since then:** on one machine, the coordinator also asks `cargo xtask room` before each start, and gates wait for a slot.
 
 **Gates on every PR** (Linux): format, clippy, determinism lints, tests, UGAS corpora, hash comparison between x64 and wasm32, dependency and license check. A bug fix must include a test that fails without it.
 
