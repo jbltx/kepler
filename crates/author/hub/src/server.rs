@@ -1,0 +1,344 @@
+//! The hub on this machine's own network address, for the programs of one user.
+//!
+//! Everything goes over a WebSocket: a client sends a [`Call`] as text and gets a [`FromHub`]. It
+//! can send the next one after the answer.
+//!
+//! **Who gets in.** Only programs that can read the project's `.kepler/local/address.json`, so those
+//! of the same user. Web pages can call this address too, also under a name of their own that leads
+//! here. So the hub refuses a request with an `Origin`, which browsers always send with a
+//! WebSocket, and one for another `Host`. There is no answer to other HTTP requests.
+//!
+//! The token doesn't say which agent somebody is. The agents of one user could take each other's
+//! name, as they could change each other's files.
+//!
+//! **Slow clients.** Each connection has its own thread, and each step has a time limit. The hub
+//! itself is on the [owner](crate::owner)'s thread, which never waits for one of them.
+
+use std::{
+    io::ErrorKind,
+    net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream},
+    path::Path,
+    sync::{
+        Arc, Condvar, Mutex, PoisonError,
+        mpsc::{Sender, channel},
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+use kepler_protocol::{
+    VERSION,
+    hub::{Call, Code, FromHub, Refusal},
+};
+use serde::Deserialize;
+use tungstenite::{
+    Message, accept_hdr_with_config,
+    handshake::server::{ErrorResponse, Request, Response},
+    http::{HeaderValue, StatusCode, header},
+    protocol::WebSocketConfig,
+};
+
+use crate::{
+    Client, Config, Folder, Hub,
+    machine::Machine,
+    owner::{Job, Owner},
+    private::{ADDRESS, Address, is_same, secret, write_private},
+    timed::Timed,
+};
+
+/// The header with the hub's proof.
+pub(crate) const PROOF: &str = "kepler-proof";
+/// The most bytes in one message to the hub. An edit can hold a whole document, which has 4 MiB.
+pub const MAX_MESSAGE: usize = 8 << 20;
+/// How long a second hub looks for the first one, which maybe starts right now.
+const SEARCH: Duration = Duration::from_secs(10);
+
+/// What a client may use up.
+#[derive(Clone, Debug)]
+pub struct Limits {
+    /// Connections that didn't show the token yet. More of them wait in line.
+    pub strangers: usize,
+    /// How long one has to show it.
+    pub handshake: Duration,
+    /// Connections that did. More of them are refused.
+    pub clients: usize,
+    /// How long one may be silent, or take to send a message. A ping counts as one.
+    pub idle: Duration,
+    /// How long one may take to receive a reply.
+    pub send: Duration,
+    /// How long a [`Wait`](kepler_protocol::hub::Request::Wait) lasts at most. It is also never
+    /// longer than half a lease.
+    pub wait: Duration,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            strangers: 32,
+            handshake: Duration::from_secs(5),
+            clients: 128,
+            idle: Duration::from_secs(60),
+            send: Duration::from_secs(30),
+            wait: Duration::from_secs(60),
+        }
+    }
+}
+
+/// The project's hub: this one, or one that runs already.
+pub enum Found {
+    Here(Box<Server>),
+    There(SocketAddr),
+}
+
+/// A hub that listens, but doesn't answer before [`Server::run`].
+pub struct Server {
+    hub: Hub,
+    listener: TcpListener,
+    door: Arc<Door>,
+}
+
+impl Server {
+    /// Starts the hub of a project, unless one runs.
+    ///
+    /// # Errors
+    /// If the project isn't ready for a hub, or one has it open and doesn't answer.
+    pub fn start(project: &Path, limits: Limits) -> Result<Found, String> {
+        let config = Config::read(project)?;
+        let end = Instant::now() + SEARCH;
+        loop {
+            // The lock decides which one is first. It goes away with its process, also in a crash.
+            match Folder::open(project) {
+                Ok(folder) => {
+                    {
+                        let server = Self::listen(project, folder, config, limits)?;
+                        return Ok(Found::Here(Box::new(server)));
+                    };
+                }
+                Err(e) if e.kind() == ErrorKind::ResourceBusy => {}
+                Err(e) => return Err(format!("the hub can't open {}: {e}", project.display())),
+            }
+            match Client::connect(project) {
+                Ok(client) => return Ok(Found::There(client.address())),
+                Err(e) if Instant::now() > end => {
+                    return Err(format!("another hub has this project open, but: {e}"));
+                }
+                // It has the lock, and it doesn't listen yet.
+                Err(_) => thread::sleep(Duration::from_millis(20)),
+            }
+        }
+    }
+
+    fn listen(
+        project: &Path,
+        folder: Folder,
+        config: Config,
+        limits: Limits,
+    ) -> Result<Self, String> {
+        let hub = Hub::open(Box::new(folder), Box::new(Machine), config).map_err(|e| e.message)?;
+        let ready = || {
+            let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+            let address = Address {
+                port: listener.local_addr()?.port(),
+                token: secret()?,
+                proof: secret()?,
+            };
+            // Last, because it says that the hub is ready.
+            write_private(&project.join(ADDRESS), &serde_json::to_vec(&address)?)?;
+            Ok((listener, address))
+        };
+        let (listener, address) =
+            ready().map_err(|e: std::io::Error| format!("the hub can't listen: {e}"))?;
+        let clients = Slots::new(limits.clients);
+        Ok(Self {
+            hub,
+            listener,
+            door: Arc::new(Door {
+                address,
+                limits,
+                clients,
+            }),
+        })
+    }
+
+    #[must_use]
+    pub fn address(&self) -> SocketAddr {
+        (Ipv4Addr::LOCALHOST, self.door.address.port).into()
+    }
+
+    /// Answers calls until the process ends.
+    ///
+    /// # Errors
+    /// If the machine has no thread for it.
+    pub fn run(self) -> std::io::Result<()> {
+        let Self {
+            hub,
+            listener,
+            door,
+        } = self;
+        let owner = Owner::new(hub, door.limits.wait);
+        let (jobs, calls) = channel();
+        thread::Builder::new().spawn(move || accept(&listener, &door, &jobs))?;
+        // If the owner panics, the process must end with it, and so it has this thread.
+        owner.run(&calls);
+        Ok(())
+    }
+}
+
+fn accept(listener: &TcpListener, door: &Arc<Door>, jobs: &Sender<Job>) {
+    let strangers = Slots::new(door.limits.strangers);
+    loop {
+        let stranger = strangers.wait();
+        let Ok((stream, _)) = listener.accept() else {
+            // Usually too many open files. Some close soon.
+            thread::sleep(Duration::from_millis(50));
+            continue;
+        };
+        let (door, jobs) = (Arc::clone(door), jobs.clone());
+        let client = move || {
+            // An error means that the client is gone, or that it broke a rule. Its connection
+            // closes, and that is all that it needs to know.
+            let _ = serve(stream, stranger, &door, &jobs);
+        };
+        // Without a thread for it, its connection closes too.
+        let _ = thread::Builder::new().spawn(client);
+    }
+}
+
+fn serve(
+    stream: TcpStream,
+    stranger: Slot,
+    door: &Door,
+    jobs: &Sender<Job>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut client = None;
+    let check = |request: &Request, mut response: Response| {
+        door.check(request)?;
+        client = door.clients.take();
+        if client.is_none() {
+            return Err(turn_away(StatusCode::SERVICE_UNAVAILABLE));
+        }
+        let proof = HeaderValue::from_str(&door.address.proof);
+        let proof = proof.map_err(|_| turn_away(StatusCode::INTERNAL_SERVER_ERROR))?;
+        response.headers_mut().insert(PROOF, proof);
+        Ok(response)
+    };
+    // The size is checked while the message comes in. The handshake has a limit of its own.
+    let config = WebSocketConfig::default()
+        .read_buffer_size(16 << 10)
+        .max_message_size(Some(MAX_MESSAGE))
+        .max_frame_size(Some(MAX_MESSAGE));
+    let stream = Timed::new(stream, door.limits.handshake)?;
+    let accepted = accept_hdr_with_config(stream, check, Some(config));
+    let mut socket = accepted.map_err(|e| e.to_string())?;
+    drop(stranger);
+
+    loop {
+        socket.get_mut().allow(door.limits.idle);
+        let text = match socket.read()? {
+            Message::Text(text) => text,
+            Message::Binary(_) => return Err("the hub speaks JSON".into()),
+            // The library answers these.
+            _ => continue,
+        };
+        let reply = match serde_json::from_str::<Call>(&text) {
+            Ok(call) => {
+                let (reply, answer) = channel();
+                jobs.send(Job { call, reply })?;
+                answer.recv()?
+            }
+            Err(_) => misunderstood(&text)?,
+        };
+        drop(text);
+        socket.get_mut().allow(door.limits.send);
+        socket.send(Message::text(serde_json::to_string(&reply)?))?;
+    }
+}
+
+/// Answers a text that isn't a call. Without an id, nobody could tell what the answer is for.
+fn misunderstood(text: &str) -> serde_json::Result<FromHub> {
+    #[derive(Deserialize)]
+    struct Id {
+        id: u64,
+    }
+    let Id { id } = serde_json::from_str(text)?;
+    Ok(FromHub::Reply {
+        id,
+        result: Err(Refusal {
+            code: Code::BadRequest,
+            message: format!("this isn't a call of version {VERSION} of the protocol"),
+        }),
+        inbox: vec![],
+    })
+}
+
+/// Decides who gets in.
+struct Door {
+    address: Address,
+    limits: Limits,
+    clients: Arc<Slots>,
+}
+
+impl Door {
+    fn check(&self, request: &Request) -> Result<(), ErrorResponse> {
+        let headers = request.headers();
+        // Two of one kind are a trick.
+        let only = |name| {
+            let mut all = headers.get_all(name).iter();
+            all.next().filter(|_| all.next().is_none())
+        };
+        let host = format!("{}:{}", Ipv4Addr::LOCALHOST, self.address.port);
+        let is_here = only(header::HOST).is_some_and(|found| *found == *host);
+        if !is_here || headers.contains_key(header::ORIGIN) {
+            return Err(turn_away(StatusCode::FORBIDDEN));
+        }
+        let expected = format!("Bearer {}", self.address.token);
+        let shown = only(header::AUTHORIZATION);
+        if !shown.is_some_and(|shown| is_same(shown.as_bytes(), expected.as_bytes())) {
+            return Err(turn_away(StatusCode::UNAUTHORIZED));
+        }
+        Ok(())
+    }
+}
+
+fn turn_away(status: StatusCode) -> ErrorResponse {
+    let mut response = ErrorResponse::new(None);
+    *response.status_mut() = status;
+    response
+}
+
+/// Counts connections.
+struct Slots {
+    free: Mutex<usize>,
+    freed: Condvar,
+}
+
+struct Slot(Arc<Slots>);
+
+impl Slots {
+    fn new(count: usize) -> Arc<Self> {
+        Arc::new(Self {
+            free: Mutex::new(count),
+            freed: Condvar::new(),
+        })
+    }
+
+    fn take(self: &Arc<Self>) -> Option<Slot> {
+        let mut free = self.free.lock().unwrap_or_else(PoisonError::into_inner);
+        *free = free.checked_sub(1)?;
+        Some(Slot(Arc::clone(self)))
+    }
+
+    fn wait(self: &Arc<Self>) -> Slot {
+        let free = self.free.lock().unwrap_or_else(PoisonError::into_inner);
+        let free = self.freed.wait_while(free, |free| *free == 0);
+        *free.unwrap_or_else(PoisonError::into_inner) -= 1;
+        Slot(Arc::clone(self))
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        *self.0.free.lock().unwrap_or_else(PoisonError::into_inner) += 1;
+        self.0.freed.notify_one();
+    }
+}
