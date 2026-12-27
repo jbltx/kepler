@@ -6,10 +6,16 @@ use std::{
     io::{BufRead, BufReader, Write},
     path::PathBuf,
     process::{Child, Command, Output, Stdio},
-    sync::atomic::{AtomicU32, Ordering::SeqCst},
+    sync::{
+        LazyLock,
+        atomic::{AtomicU32, Ordering::SeqCst},
+    },
 };
 
 use serde_json::{Value, json};
+
+pub static ARENA: LazyLock<PathBuf> =
+    LazyLock::new(|| PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../games/arena")));
 
 pub struct Project {
     pub root: PathBuf,
@@ -36,6 +42,24 @@ impl Project {
             project.write(file, value);
         }
         project
+    }
+
+    /// A copy of `games/arena` as it is in the repo.
+    pub fn arena() -> Self {
+        let project = Self::new(&[]);
+        for folder in ["entities", "playtests"] {
+            fs::create_dir(project.root.join(folder)).unwrap();
+            for file in fs::read_dir(ARENA.join(folder)).unwrap() {
+                let file = file.unwrap();
+                let to = project.root.join(folder).join(file.file_name());
+                fs::copy(file.path(), to).unwrap();
+            }
+        }
+        project
+    }
+
+    pub fn text(&self, file: &str) -> String {
+        fs::read_to_string(self.root.join(file)).unwrap()
     }
 
     pub fn write(&self, file: &str, value: &Value) {
@@ -199,24 +223,4 @@ pub fn events(entries: &Value) -> Vec<&str> {
     entries
         .map(|entry| entry["event"]["type"].as_str().unwrap())
         .collect()
-}
-
-/// The documents of arena. The hub only knows JSON, so each is a file of that.
-pub fn arena() -> Vec<(String, Value)> {
-    let mut files = Vec::new();
-    for (name, text) in kepler_arena::DOCUMENTS {
-        let name = name.trim_end_matches(".yaml");
-        let read = kepler_content::check(name, text, kepler_content::Format::Yaml);
-        for (i, document) in read.documents.iter().enumerate() {
-            let mut value = serde_json::to_value(&document.value).unwrap();
-            value["kind"] = document.kind.name().into();
-            let number = if i == 0 {
-                String::new()
-            } else {
-                format!("_{i}")
-            };
-            files.push((format!("entities/{name}{number}.json"), value));
-        }
-    }
-    files
 }

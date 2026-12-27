@@ -70,7 +70,8 @@ impl Load for Loader {
     ) -> Result<Loaded, Vec<String>> {
         let reports = documents
             .iter()
-            .map(|(name, text)| check(name, text, Format::Json));
+            // The hub gives only documents whose format has a name.
+            .map(|(name, text)| check(name, text, Format::of(name).unwrap_or(Format::Yaml)));
         let loaded = load(reports.collect());
         let mut names = Names {
             inputs: BTreeSet::new(),

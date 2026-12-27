@@ -15,7 +15,7 @@ use std::{
 };
 
 use serde_json::{Value, json};
-use support::{Project, arena};
+use support::Project;
 
 const BURN: &str = "effects/burn.json";
 const LONG: Duration = Duration::from_secs(60);
@@ -345,9 +345,7 @@ fn two_agents_in_workspaces_conflict_and_both_merge() {
 /// Short, with the verdict first and only what changed after the first look.
 #[test]
 fn an_agent_plays_the_game_and_reads_what_happened() {
-    let files = arena();
-    let files: Vec<_> = files.iter().map(|(f, v)| (&**f, v.clone())).collect();
-    let project = Project::new(&files);
+    let project = Project::arena();
     let _hub = project.serve();
     let mut ada = Client::started(&project, "ada");
     let script = |health| {

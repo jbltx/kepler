@@ -480,11 +480,6 @@ fn what_can_not_play_is_refused() {
         }
         other => panic!("{other:?}"),
     }
-    // The hub can't show it to anybody, so it doesn't play without it.
-    project.write("game/more.yaml", "a: 1");
-    let yaml = ada.ask(playtest("Arena", &nothing, None)).unwrap_err();
-    assert_eq!(yaml.code, Code::Unsupported);
-    assert!(yaml.message.contains("game/more.yaml"), "{}", yaml.message);
 }
 
 /// A change by hand counts too, and a file that is broken right now is no game.
@@ -498,5 +493,10 @@ fn a_playtest_sees_what_is_in_the_files() {
     assert!(after.passed() && after.revision > first.revision);
     project.write(RULES, "{");
     let broken = ada.ask(playtest("Arena", &json!({ "steps": [] }), None));
-    assert!(broken.unwrap_err().message.contains("valid JSON"));
+    assert!(
+        broken
+            .unwrap_err()
+            .message
+            .contains("can't read game/rules.json: it isn't valid JSON")
+    );
 }

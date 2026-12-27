@@ -198,7 +198,11 @@ impl Hub {
         }
         let hashed = check_script(&script)?;
         let (revision, texts) = self.texts(id, documents, workspace.as_ref())?;
-        let parts = texts.iter().flat_map(|(doc, text)| [&**doc, &**text]);
+        let meanings: Vec<_> = texts
+            .iter()
+            .map(|(doc, text)| (data::stem(doc), data::meaning(doc, text)))
+            .collect();
+        let parts = meanings.iter().flat_map(|(doc, text)| [*doc, &**text]);
         Ok(Run {
             call,
             session: id.clone(),
@@ -228,16 +232,6 @@ impl Hub {
             self.workspace(id, workspace)?;
         }
         let mut paths = self.matching(documents, None)?;
-        let is_yaml = |path: &&Path| {
-            let name = path.doc().to_ascii_lowercase();
-            [".yaml", ".yml"].iter().any(|end| name.ends_with(end))
-        };
-        if let Some(path) = paths.iter().find(is_yaml) {
-            // Without it, this would be another game than its author sees.
-            let doc = path.doc();
-            let why = format!("{doc} is YAML, and this hub only knows `.json` documents yet");
-            return refuse(Code::Unsupported, why);
-        }
         let known = self.state.names().filter_map(|name| Path::parse(name).ok());
         paths.extend(known);
         let is_wanted = |path: &Path| documents.matches(path) && data::is_data(path);
