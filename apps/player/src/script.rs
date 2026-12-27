@@ -2,6 +2,7 @@
 //! `games/arena/playtests`. What they `observe` is for tests and is left out here.
 
 use crate::Result;
+use kepler_arena::ScriptClock;
 use serde::Deserialize;
 use std::{collections::BTreeMap, path::Path};
 
@@ -37,7 +38,7 @@ pub fn read(path: &Path) -> Result<Vec<Press>> {
 
 fn parse(text: &str) -> std::result::Result<Vec<Press>, String> {
     let script: Script = serde_json::from_str(text).map_err(|e| e.to_string())?;
-    let (mut tick, mut presses) = (0_u64, vec![]);
+    let (mut clock, mut tick, mut presses) = (ScriptClock::default(), 0, vec![]);
     for step in script.steps {
         match step {
             Step::Set(keys) => presses.extend(keys.into_iter().map(|(key, value)| Press {
@@ -45,13 +46,12 @@ fn parse(text: &str) -> std::result::Result<Vec<Press>, String> {
                 key,
                 down: value != 0.0,
             })),
-            Step::Advance(seconds) if (0.0..=86_400.0).contains(&seconds) => {
-                tick += (seconds * 60.0).round() as u64;
-            }
             Step::Advance(seconds) => {
-                return Err(format!(
-                    "`advance` can't be {seconds}: use 0 to 86400 seconds"
-                ));
+                let is_allowed = (0.0..=86_400.0).contains(&seconds);
+                let now = is_allowed.then(|| clock.advance(seconds)).flatten();
+                tick = now.ok_or_else(|| {
+                    format!("`advance` can't be {seconds}: use 0 to 86400 seconds")
+                })?;
             }
             Step::Observe(_) => {}
         }
@@ -78,6 +78,24 @@ mod tests {
             press(396, "Key.W", false),
         ];
         assert_eq!(parse(text).unwrap(), want);
+    }
+
+    #[test]
+    fn short_steps_press_the_keys_at_the_same_ticks() {
+        let script = |first: &str, second: &str| {
+            let text = format!(
+                r#"{{"steps": [{{"set": {{"Key.W": 1}}}}, {first}, {{"set": {{"Key.W": 0}}}},
+                              {second}, {{"set": {{"Key.A": 1}}}}]}}"#
+            );
+            parse(&text).unwrap()
+        };
+        let times = |count, seconds| vec![format!(r#"{{"advance": {seconds}}}"#); count].join(",");
+        let whole = script(&times(1, 1.0), &times(1, 0.5));
+        let ticks: Vec<u64> = whole.iter().map(|press| press.tick).collect();
+        assert_eq!(ticks, [0, 60, 90]);
+        // The second is shorter than half a tick.
+        assert_eq!(script(&times(100, 0.01), &times(100, 0.005)), whole);
+        assert_eq!(script(&times(3, 0.333_333_333), &times(4, 0.125)), whole);
     }
 
     #[test]

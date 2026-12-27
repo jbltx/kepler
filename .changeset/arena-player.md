@@ -10,4 +10,4 @@ default: minor
 - The physics pile is now behind an option: `--bodies 300`, or `?bodies=300` on the page.
 - Other keys: P pauses instead of Space, and Enter starts again instead of R. The documents of arena use Space and R.
 - `kepler-render`: `Renderer::draw_with_signs` also draws signs, such as bars. They have their own color, without light or shadows.
-- `kepler-arena`: `Arena::happened` tells casts and hits. `Actor` also has the Mana, and whether it casts, burns or waits for a cooldown. `Keys::release` lets go of all keys.
+- `kepler-arena`: `Arena::happened` tells casts and hits. `Actor` also has the Mana, and whether it casts, burns or waits for a cooldown. `Keys::release` lets go of all keys. `ScriptClock` turns the seconds of a playtest into ticks.
