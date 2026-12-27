@@ -160,7 +160,10 @@ impl Link {
                     _ => return Err("the hub answered something else".into()),
                 }
             }
-            Ask::Follow(link) => match self.call(Request::Follow { link })? {
+            Ask::Follow(link) => match self.call(Request::Follow {
+                link,
+                after: Sequence(0),
+            })? {
                 Reply::Values {
                     revision,
                     mut values,

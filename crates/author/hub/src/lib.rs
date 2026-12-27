@@ -54,6 +54,7 @@ mod state;
 mod submit;
 mod talk;
 mod timed;
+mod tokens;
 mod workspace;
 mod yaml;
 
@@ -61,7 +62,9 @@ use std::collections::BTreeMap;
 
 use kepler_protocol::{
     AgentId, Path, Pattern, Sequence, SessionId, Text, VERSION,
-    hub::{Author, Call, Code, Entry, Event, FromHub, Refusal, Reply, Request, Role, Session},
+    hub::{
+        Author, Call, Code, Entry, Event, FromHub, Link, Refusal, Reply, Request, Role, Session,
+    },
 };
 use serde::Deserialize;
 
@@ -75,6 +78,7 @@ pub use players::{Playtests, Program};
 pub use private::write_private;
 pub use server::{Found, Limits, MAX_MESSAGE, Server};
 use state::{Pending, State, untrusted};
+pub use tokens::{Token, Tokens};
 
 const LOG: &str = ".kepler/local/log.jsonl";
 const TASKS: &str = ".kepler/tasks";
@@ -172,6 +176,15 @@ fn refuse<T>(code: Code, message: impl Into<String>) -> Result<T, Refusal> {
 
 fn unsupported<T>() -> Result<T, Refusal> {
     refuse(Code::Unsupported, "this hub can't do that yet")
+}
+
+/// Better than to take links that nobody finds again.
+fn no_links(links: &[Link]) -> Result<(), Refusal> {
+    if links.is_empty() {
+        Ok(())
+    } else {
+        unsupported()
+    }
 }
 
 fn check_text(text: &Text) -> Result<(), Refusal> {
@@ -349,7 +362,7 @@ impl Hub {
             Request::Wait { after, .. } => self.wait(id, after),
             Request::Log { after, limit } => self.log(after, limit),
             Request::Read { paths, workspace } => self.read(id, &paths, workspace.as_ref()),
-            Request::Follow { link } => self.follow(&link),
+            Request::Follow { link, .. } => self.follow(&link),
             Request::List {
                 documents,
                 workspace,
@@ -371,7 +384,14 @@ impl Hub {
             Request::UpdateTask { task, state } => self.update_task(id, by, &task, state),
             Request::Decide { title, why } => self.decide(id, by, &title, &why),
             Request::Fork {} => self.fork(id),
-            Request::Submit { workspace, why } => self.submit(id, &workspace, &why),
+            Request::Submit {
+                workspace,
+                why,
+                links,
+            } => {
+                no_links(&links)?;
+                self.submit(id, &workspace, &why)
+            }
             Request::Discard { workspace } => self.discard(id, workspace),
             Request::Playtest { .. } => refuse(Code::Unsupported, "this hub has no game to play"),
             Request::ReadFile { .. }

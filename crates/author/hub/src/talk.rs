@@ -60,7 +60,7 @@ impl Hub {
                 Link::Value { path, revision } => {
                     self.follow_value(path, *revision)?;
                 }
-                Link::Replay { .. } | Link::Instance { .. } => return unsupported(),
+                _ => return unsupported(),
             }
         }
         let thread = match thread {

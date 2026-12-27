@@ -70,6 +70,7 @@ pub fn edit(base: Revision, reads: &[&str], changes: Vec<Change>, why: &str) -> 
             reads: reads.iter().map(|read| path(read)).collect(),
             changes: changes.try_into().unwrap(),
             why: text(why),
+            links: vec![],
         },
         workspace: None,
     }

@@ -8,7 +8,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
-    AgentId, ContentHash, Data, Document, NonEmpty, Path, Place, Revision, Text, hub::Untrusted,
+    AgentId, ContentHash, Data, Document, NonEmpty, Path, Place, Revision, Text,
+    hub::{Link, Untrusted},
     value::json_if_present,
 };
 
@@ -24,6 +25,9 @@ pub struct Edit {
     pub changes: NonEmpty<Change>,
     /// Shown to whoever runs into this edit later.
     pub why: Text,
+    /// What led to it, such as the thread that agreed on it.
+    #[serde(default)]
+    pub links: Vec<Link>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
