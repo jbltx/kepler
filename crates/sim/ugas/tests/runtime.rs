@@ -8,9 +8,9 @@ use kepler_ugas::content::{
     Magnitude, Modifier, Operation, OverflowPolicy, Period, Tag,
 };
 use kepler_ugas::{
-    AbilityId, AttributeId, ControllerId, CurveId, EffectId, EffectSpec, Event, EventKind, Events,
-    MissingContent, Overflow, Rejected, TagId, Time, add_controller, advance, apply, check, grant,
-    install, remove, settle, tick, ungrant, view,
+    AbilityId, ActiveEffect, AttributeId, ControllerId, CurveId, EffectId, EffectSpec, Event,
+    EventKind, Events, MissingContent, Overflow, Rejected, TagId, Time, add_controller, advance,
+    apply, check, grant, install, remove, settle, tick, ungrant, view,
 };
 use std::num::NonZeroU32;
 use std::sync::Arc;
@@ -269,6 +269,55 @@ fn a_merge_takes_the_latest_level() {
     let second = apply(&mut world, entity, merged).unwrap();
     assert_eq!(first.handle, second.handle);
     assert_eq!(view(&world, entity).unwrap().active_cues()[0].level, level);
+}
+
+#[test]
+fn a_view_lists_attributes_and_active_effects() {
+    let queued = EffectDef {
+        execution_policy: ExecutionPolicy::RunInSequence,
+        ..lasting("Queued", 2.0)
+    };
+    let endless = EffectDef {
+        duration: Duration::Infinite,
+        ..lasting("Endless", 1.0)
+    };
+    let mut world = world(vec![queued, endless]);
+    let entity = spawn(&mut world);
+    let level = NonZeroU32::new(3).unwrap();
+    let mut handle = |name, level| {
+        let spec = EffectSpec {
+            level,
+            ..spec(name)
+        };
+        apply(&mut world, entity, spec).unwrap().handle
+    };
+    let first = handle("Queued", level);
+    handle("Queued", level);
+    let last = handle("Endless", NonZeroU32::MIN);
+
+    let view = view(&world, entity).unwrap();
+    assert!(view.attributes().any(|name| name == "Health"));
+    assert!(
+        view.attributes()
+            .all(|a| view.base(AttributeId::of(a)).is_some())
+    );
+    assert_eq!(
+        view.effects().collect::<Vec<_>>(),
+        [
+            ActiveEffect {
+                handle: first,
+                effect: EffectId::of("Queued"),
+                level,
+                end: Some(at(2.0)),
+            },
+            ActiveEffect {
+                handle: last,
+                effect: EffectId::of("Endless"),
+                level: NonZeroU32::MIN,
+                end: None,
+            },
+        ]
+    );
 }
 
 /// UGAS §5.2: a write clamps a bound before the attribute that it bounds, whatever comes first in

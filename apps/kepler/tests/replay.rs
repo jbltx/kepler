@@ -1,4 +1,4 @@
-//! `kepler play` records a run, and `kepler replay check` plays it again.
+//! `kepler play` records a run, and `kepler replay` checks it, branches it and compares two.
 
 use std::{
     fs,
@@ -249,6 +249,37 @@ fn help_and_wrong_arguments() {
             "say which script has the scene, with --script",
         ),
         (&["replay", "undo"], "there is no command `undo`"),
+        (&["replay", "check", "a", "b"], "unexpected argument \"b\""),
+        (
+            &["replay", "check", "a", "--out", "b"],
+            "invalid option '--out'",
+        ),
+        (
+            &["replay", "check", "a", "--script", "b", "--script", "c"],
+            "invalid option '--script'",
+        ),
+        (&["replay", "branch"], "say which replay to branch"),
+        (
+            &["replay", "branch", "a"],
+            "say where it branches, such as @120",
+        ),
+        (
+            &["replay", "branch", "a", "120"],
+            "`120` is no tick: write it as @120",
+        ),
+        (
+            &["replay", "branch", "a", "@-1"],
+            "`@-1` is no tick: write it as @120",
+        ),
+        (
+            &["replay", "branch", "a", "@1"],
+            "say what changes, with --scene or --steps",
+        ),
+        (
+            &["replay", "branch", "a", "@1", "--steps", "b"],
+            "say which script has the scene, with --script",
+        ),
+        (&["replay", "diff", "a"], "say which two replays to compare"),
         (&["play", "--script", &missing], &missing),
     ] {
         let (code, _, err) = kepler(args);
@@ -262,5 +293,450 @@ fn help_and_wrong_arguments() {
     assert!(
         err.starts_with(&format!("{broken}: missing field `scene`")),
         "{err}"
+    );
+}
+
+/// Plays a script, and gives the path of its replay.
+#[track_caller]
+fn recorded(folder: &Folder, name: &str, script: &Value) -> (String, String) {
+    let path = folder.write(&format!("{name}.json"), script);
+    let (code, _, err) = kepler(&["play", "--script", &path]);
+    assert_eq!((code, err.as_str()), (0, ""));
+    (path, folder.path(&format!("{name}.replay")))
+}
+
+/// The JSON that a command prints with `--json`, and its exit code.
+#[track_caller]
+fn answer(args: &[&str]) -> (i32, Value) {
+    let args = [args, &["--json"]].concat();
+    let (code, out, err) = kepler(&args);
+    assert_eq!(err, "");
+    assert_eq!(out.lines().count(), 1);
+    (code, serde_json::from_str(&out).unwrap())
+}
+
+/// "What if damage were 20?"
+#[test]
+fn a_branch_with_more_damage() {
+    let folder = Folder::new();
+    let (weak, replay) = recorded(&folder, "weak", &script(5.0, 70.0));
+    let strong = folder.write("strong.json", &script(20.0, 0.0));
+    let before = fs::read(&replay).unwrap();
+
+    // One of the six executions has happened.
+    let args = [
+        "replay", "branch", &replay, "@40", "--script", &weak, "--scene", &strong,
+    ];
+    let (code, out, err) = kepler(&args);
+    assert_eq!((code, err.as_str()), (0, ""));
+    let branch = folder.path("weak@40.replay");
+    assert_eq!(
+        out,
+        format!("recorded ticks 40 to 1200 in {branch}, with other content\n")
+    );
+    assert_eq!(fs::read(&replay).unwrap(), before);
+
+    let (code, out, _) = kepler(&["replay", "check", &branch, "--script", &strong]);
+    assert_eq!(code, 0);
+    assert!(
+        out.starts_with(
+            "the run is the same: 1160 ticks, 2 snapshots\nit goes on from tick 40 of run "
+        ),
+        "{out}"
+    );
+    let (code, _, err) = kepler(&["replay", "check", &branch, "--script", &weak]);
+    assert_eq!(code, 1);
+    assert!(err.contains("was recorded with content"), "{err}");
+
+    let (code, out, err) = kepler(&[
+        "replay", "diff", &replay, &branch, "--script", &weak, "--script", &strong,
+    ]);
+    assert_eq!((code, err.as_str()), (1, ""));
+    let lines: Vec<&str> = out.lines().collect();
+    assert!(lines[0].starts_with("different content: "), "{out}");
+    assert_eq!(
+        lines[1..],
+        [
+            "b goes on from tick 40 of a",
+            "first difference at tick 61",
+            "different parts: ugas.controller",
+            "hero.Health: 90 in a, 75 in b",
+            "hero.Health.base: 90 in a, 75 in b",
+        ]
+    );
+
+    // The other way round, and as JSON.
+    let (code, found) = answer(&[
+        "replay", "diff", &branch, &replay, "--script", &strong, "--script", &weak,
+    ]);
+    assert_eq!(code, 1);
+    assert_eq!(found["same"], json!(false));
+    assert_eq!(
+        found["shared"],
+        json!({"first": 40, "last": 1200, "differs": 61})
+    );
+    assert_eq!(found["a"]["ticks"], json!([40, 1200]));
+    assert_eq!(found["a"]["origin"]["run"], found["b"]["run"]);
+    assert_eq!(found["a"]["origin"]["tick"], 40);
+    assert_eq!(found["b"]["origin"], Value::Null);
+    assert_eq!(found["header"][0]["what"], "content");
+    assert_eq!(
+        found["a"]["origin"]["content"], found["header"][0]["b"],
+        "the content that the branch left"
+    );
+    assert_eq!(found["inputs"], Value::Null);
+    assert_eq!(
+        found["state"],
+        json!({"parts": ["ugas.controller"], "values": [
+            {"entity": "hero", "name": "Health", "kind": "current", "a": 75.0, "b": 90.0},
+            {"entity": "hero", "name": "Health", "kind": "base", "a": 75.0, "b": 90.0},
+        ]})
+    );
+    let (_, out, _) = kepler(&["replay", "diff", &branch, &replay]);
+    assert!(out.contains("\na goes on from tick 40 of b\n"), "{out}");
+}
+
+#[test]
+fn a_branch_with_other_steps() {
+    let folder = Folder::new();
+    let (burn, replay) = recorded(&folder, "burn", &script(5.0, 70.0));
+    let steps = folder.write(
+        "steps.json",
+        &json!([
+            {"set": {"apply": {"effect": "GE_Burn", "to": "hero"}}},
+            {"advance": 31},
+            {"observe": "hero.Health", "expect": 1},
+            {"observe": "hero.Health.base", "expect": 85}
+        ]),
+    );
+    let out = folder.path("twice.replay");
+    let args = [
+        "replay", "branch", &replay, "@40", "--script", &burn, "--steps", &steps, "--out", &out,
+    ];
+    let (code, text, err) = kepler(&args);
+    assert_eq!((code, err.as_str()), (1, ""));
+    assert_eq!(
+        text,
+        format!(
+            "@71 hero.Health = 85, expected 1\n@71 hero.Health.base = 85\n\
+             recorded ticks 40 to 71 in {out}, with the same content\n"
+        )
+    );
+    // The older branch is replaced.
+    let (code, found) = answer(&args);
+    assert_eq!(code, 1);
+    assert_eq!(found["replay"], json!(out));
+    assert_eq!(found["ticks"], json!([40, 71]));
+    assert_eq!(found["origin"]["content"], found["content"]);
+    assert_eq!(
+        found["printed"],
+        json!([
+            {"tick": 71, "path": "hero.Health", "value": 85.0, "expected": 1.0},
+            {"tick": 71, "path": "hero.Health.base", "value": 85.0},
+        ])
+    );
+
+    let (code, text, _) = kepler(&["replay", "diff", &replay, &out, "--script", &burn]);
+    assert_eq!(code, 1);
+    assert_eq!(
+        text,
+        "b goes on from tick 40 of a\n\
+         first difference at tick 40, the first one that both have\n\
+         a has ticks 0 to 1200, b has ticks 40 to 71\n\
+         input in b: {\"apply\":{\"effect\":\"GE_Burn\",\"level\":null,\"to\":\"hero\"}}\n\
+         different parts: ugas.clock, ugas.controller, ugas.events\n\
+         hero (active effects): GE_Burn until 3 s in a, GE_Burn until 3 s, GE_Burn until 3.6666666666666665 s in b\n"
+    );
+}
+
+/// An input that the run had at the very tick is in the state of the branch already.
+/// Attributes with names that look like other values, where only the hidden value differs.
+#[test]
+fn diff_tells_values_with_similar_names_apart() {
+    let folder = Folder::new();
+    let run = |file: &str, steps: &Value| {
+        let mut script = script(0.0, 0.0);
+        script["scene"]["effects"] = json!([
+            {"name": "GE_Name", "duration": "infinite",
+             "modifiers": [{"attribute": "effects", "operation": "add", "value": 1.0}]},
+            {"name": "GE_Base", "duration": "infinite",
+             "modifiers": [{"attribute": "Health.base", "operation": "add", "value": 1.0}]},
+            {"name": "nothing", "duration": "infinite"}
+        ]);
+        script["scene"]["controllers"][0]["attributes"] = json!([
+            {"name": "Health", "base": 1.0}, {"name": "Health.base", "base": 2.0},
+            {"name": "effects", "base": 3.0}
+        ]);
+        script["steps"] = steps.clone();
+        recorded(&folder, file, &script)
+    };
+    let apply = |effect: &str| json!([{"set": {"apply": {"effect": effect, "to": "hero"}}}, {"advance": 1}]);
+    let (script, none) = run("none", &json!([{"advance": 1}]));
+    for (file, effect, line, value) in [
+        (
+            "name",
+            "GE_Name",
+            Some("hero.effects: 3 in a, 4 in b"),
+            json!({"entity": "hero", "name": "effects", "kind": "current", "a": 3.0, "b": 4.0}),
+        ),
+        (
+            "base",
+            "GE_Base",
+            Some("hero.\"Health.base\": 2 in a, 3 in b"),
+            json!({"entity": "hero", "name": "Health.base", "kind": "current", "a": 2.0, "b": 3.0}),
+        ),
+        ("nothing", "nothing", None, Value::Null),
+    ] {
+        let (_, other) = run(file, &apply(effect));
+        let args = ["replay", "diff", &none, &other, "--script", &script];
+        let (code, out, _) = kepler(&args);
+        assert_eq!(code, 1);
+        let effects = format!("hero (active effects): (nothing) in a, {effect} in b");
+        let mut lines: Vec<&str> = line.into_iter().collect();
+        lines.push(&effects);
+        assert!(out.ends_with(&format!("\n{}\n", lines.join("\n"))), "{out}");
+
+        let mut values = vec![value];
+        values.retain(|value| !value.is_null());
+        values
+            .push(json!({"entity": "hero", "name": null, "kind": "effects", "a": "", "b": effect}));
+        assert_eq!(answer(&args).1["state"]["values"], json!(values));
+    }
+}
+
+#[test]
+fn a_branch_at_an_input_keeps_it() {
+    let folder = Folder::new();
+    let (burn, replay) = recorded(&folder, "burn", &script(5.0, 70.0));
+    let again = json!([{"set": {"apply": {"effect": "GE_Burn", "to": "hero"}}}]);
+    let again = folder.write("again.json", &again);
+    let branch = folder.path("burn@0.replay");
+    let args = [
+        "replay", "branch", &replay, "@0", "--script", &burn, "--steps", &again,
+    ];
+    assert_eq!(kepler(&args).0, 0);
+    let one = json!([{"apply": {"effect": "GE_Burn", "to": "hero", "level": null}}]);
+    let (_, found) = answer(&["replay", "diff", &replay, &branch]);
+    assert_eq!(found["inputs"], json!({"a": [], "b": one}));
+    assert_eq!(found["state"], Value::Null);
+    let (_, found) = answer(&["replay", "diff", &branch, &replay]);
+    assert_eq!(found["inputs"], json!({"a": one, "b": []}));
+}
+
+#[test]
+fn a_branch_never_replaces_its_replay_or_another_file() {
+    let folder = Folder::new();
+    let (burn, replay) = recorded(&folder, "burn", &script(5.0, 70.0));
+    let before = fs::read(&replay).unwrap();
+    let hard = folder.path("hard.replay");
+    fs::hard_link(&replay, &hard).unwrap();
+    let steps = folder.write("steps.json", &json!([]));
+    for (out, why) in [
+        (&replay, "this is the replay to branch, so it is kept"),
+        (&hard, "this is the replay to branch, so it is kept"),
+        (&burn, "this file exists and isn't a replay, so it is kept"),
+    ] {
+        let kept = fs::read(out).unwrap();
+        let (code, _, err) = kepler(&[
+            "replay", "branch", &replay, "@40", "--script", &burn, "--steps", &steps, "--out", out,
+        ]);
+        assert_eq!(code, 2);
+        assert!(err.starts_with(&format!("{out}: {why}")), "{err}");
+        assert_eq!(fs::read(out).unwrap(), kept);
+    }
+    assert_eq!(fs::read(&replay).unwrap(), before);
+}
+
+#[test]
+fn a_branch_that_cannot_run_writes_nothing() {
+    let folder = Folder::new();
+    let (burn, replay) = recorded(&folder, "burn", &script(5.0, 70.0));
+    let mut healthy = script(5.0, 70.0);
+    healthy["scene"]["controllers"][0]["attributes"][0]["base"] = json!(200.0);
+    let healthy = folder.write("healthy.json", &healthy);
+    let mut without = script(5.0, 70.0);
+    without["scene"]["effects"] = json!([]);
+    let without = folder.write("without.json", &without);
+    let steps = folder.write("steps.json", &json!([{"observe": "hero.Mana"}]));
+    let typo = folder.write("typo.json", &json!([{"advnace": 1}]));
+    let branch = |tick: &str, option: &str, file: &str| {
+        kepler(&[
+            "replay", "branch", &replay, tick, "--script", &burn, option, file,
+        ])
+    };
+    for (tick, option, file, code, why) in [
+        (
+            "@40",
+            "--scene",
+            &healthy,
+            2,
+            "a run that goes on can't change the attributes of `GC_Hero` or their base values",
+        ),
+        (
+            "@40",
+            "--scene",
+            &without,
+            2,
+            "tick 40: the snapshot doesn't fit: the content lacks",
+        ),
+        (
+            "@40",
+            "--steps",
+            &steps,
+            2,
+            "step 1: `hero.Mana` is no value",
+        ),
+        (
+            "@40",
+            "--steps",
+            &typo,
+            2,
+            &format!("{typo}: unknown field"),
+        ),
+        (
+            "@1201",
+            "--steps",
+            &steps,
+            2,
+            "the run has no tick 1201: it goes from tick 0 to 1200",
+        ),
+    ] {
+        let (found, out, err) = branch(tick, option, file);
+        assert_eq!((found, out.as_str()), (code, ""), "{err}");
+        assert!(err.starts_with(why), "{err}");
+    }
+    assert!(fs::metadata(folder.path("burn@40.replay")).is_err());
+
+    // The script must be the one of the replay.
+    let (code, _, err) = kepler(&[
+        "replay", "branch", &replay, "@40", "--script", &healthy, "--scene", &burn,
+    ]);
+    assert_eq!(code, 1);
+    assert!(err.contains("was recorded with content"), "{err}");
+}
+
+#[test]
+fn diff_of_runs_with_the_same_states() {
+    let folder = Folder::new();
+    let (burn, replay) = recorded(&folder, "burn", &script(5.0, 70.0));
+    let same = "the same states from tick 0 to 1200\n";
+    let (code, out, _) = kepler(&["replay", "diff", &replay, &replay]);
+    assert_eq!((code, out.as_str()), (0, same));
+
+    // Another scene and seed, which change no state.
+    let mut other = script(5.0, 70.0);
+    other["scene"]["effects"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"name": "GE_Unused"}));
+    let (unused, other) = recorded(&folder, "other", &other);
+    let (code, out, _) = kepler(&["replay", "diff", &replay, &other]);
+    assert_eq!(code, 0);
+    assert!(out.starts_with("different content: "), "{out}");
+    assert!(out.ends_with(same), "{out}");
+    let (code, found) = answer(&["replay", "diff", &replay, &other]);
+    assert_eq!((code, &found["same"]), (0, &json!(true)));
+
+    // One script doesn't fit both.
+    let (code, _, err) = kepler(&["replay", "diff", &replay, &other, "--script", &burn]);
+    assert_eq!(code, 1);
+    assert!(err.starts_with(&format!("{other}: ")), "{err}");
+    assert!(err.trim_end().ends_with("by a second --script"), "{err}");
+    let (code, _, err) = kepler(&[
+        "replay", "diff", &replay, &other, "--script", &unused, "--script", &burn,
+    ]);
+    assert_eq!(code, 1);
+    assert!(err.starts_with(&format!("{replay}: ")), "{err}");
+}
+
+#[test]
+fn diff_of_runs_with_other_ticks_or_seeds() {
+    let folder = Folder::new();
+    let (_, long) = recorded(&folder, "long", &script(5.0, 70.0));
+    let mut short = script(5.0, 100.0);
+    short["steps"][1]["advance"] = json!(20);
+    let (short_script, short) = recorded(&folder, "short", &short);
+    let ends = "a has ticks 0 to 1200, b has ticks 0 to 20\n";
+    let (code, out, _) = kepler(&["replay", "diff", &long, &short]);
+    assert_eq!(code, 1);
+    assert_eq!(out, format!("the same states from tick 0 to 20\n{ends}"));
+
+    let steps = folder.write("steps.json", &json!([{"advance": 5}]));
+    assert_eq!(
+        kepler(&[
+            "replay",
+            "branch",
+            &long,
+            "@30",
+            "--script",
+            &short_script,
+            "--steps",
+            &steps,
+        ])
+        .0,
+        0
+    );
+    let (code, out, _) = kepler(&["replay", "diff", &short, &folder.path("long@30.replay")]);
+    assert_eq!(code, 1);
+    assert_eq!(
+        out,
+        "no tick in common: a has ticks 0 to 20, b has ticks 30 to 35\n"
+    );
+
+    let mut seed = script(5.0, 70.0);
+    seed["seed"] = json!(8);
+    let (seed_script, seed) = recorded(&folder, "seed", &seed);
+    let (code, out, _) = kepler(&["replay", "diff", &long, &seed, "--script", &seed_script]);
+    assert_eq!(code, 1);
+    assert_eq!(
+        out,
+        "different seed: 0000000000000007 in a, 0000000000000008 in b\n\
+         first difference at tick 0, the first one that both have\n\
+         different parts: ugas.controller\n\
+         no attribute or active effect differs\n"
+    );
+    let (_, out, _) = kepler(&["replay", "diff", &long, &seed]);
+    assert!(out.ends_with("give the scene with --script to see what differs\n"));
+}
+
+#[test]
+fn a_damaged_replay_has_no_branch_and_no_diff() {
+    let folder = Folder::new();
+    let (burn, replay) = recorded(&folder, "burn", &script(5.0, 70.0));
+    let mut bytes = fs::read(&replay).unwrap();
+    *bytes.last_mut().unwrap() ^= 1;
+    let damaged = folder.path("damaged.replay");
+    fs::write(&damaged, &bytes).unwrap();
+    // Format 1 had no branches.
+    bytes[4..8].copy_from_slice(&1u32.to_le_bytes());
+    let old = folder.path("old.replay");
+    fs::write(&old, &bytes).unwrap();
+    for (file, why) in [
+        (&damaged, "the replay is damaged: its checksum is wrong"),
+        (&old, "the replay has format 1, and this build reads format"),
+    ] {
+        for args in [
+            &["replay", "diff", &replay, file][..],
+            &["replay", "diff", file, &replay],
+            &[
+                "replay", "branch", file, "@1", "--script", &burn, "--scene", &burn,
+            ],
+        ] {
+            let (code, out, err) = kepler(args);
+            assert_eq!((code, out.as_str()), (1, ""));
+            assert!(err.starts_with(&format!("{file}: {why}")), "{err}");
+        }
+    }
+}
+
+#[test]
+fn check_answers_in_json() {
+    let folder = Folder::new();
+    let (burn, replay) = recorded(&folder, "burn", &script(5.0, 70.0));
+    let (code, found) = answer(&["replay", "check", &replay, "--script", &burn]);
+    assert_eq!(code, 0);
+    assert_eq!(
+        found,
+        json!({"same": true, "ticks": [0, 1200], "snapshots": 3, "origin": null})
     );
 }

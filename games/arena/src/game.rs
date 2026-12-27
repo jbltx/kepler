@@ -286,7 +286,8 @@ impl Arena {
     }
 
     /// Somebody as a UGAS save document. It has none of the effects of a region: the document can't
-    /// say yet which regions it is in, and a load elsewhere must not leave it burning for good.
+    /// say yet which regions it is in, and a load elsewhere must not leave it burning for good. That
+    /// includes an effect from elsewhere that a region's merged into: leaving would end it, too.
     ///
     /// UGAS §14.2 also wants what is due at this instant to happen first, so this can change the world.
     ///
