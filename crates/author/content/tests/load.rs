@@ -156,10 +156,10 @@ fn the_arena_plays_cast_fireball_from_its_documents() {
             for _ in 0..(seconds * 60.0).round() as u32 {
                 play.schedule.tick(&mut play.world).unwrap();
             }
-        } else {
+        } else if let Some(label) = step["observe"].as_str() {
             let healths = ["player-1", "goblin-1", "goblin-2"];
             seen.push((
-                step["observe"].as_str().unwrap(),
+                label,
                 play.value("player-1", "Mana").unwrap(),
                 healths.map(|entity| play.value(entity, "Health").unwrap()),
                 play.has("player-1", "Cooldown.Ability.Fireball"),

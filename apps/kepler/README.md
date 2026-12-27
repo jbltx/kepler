@@ -49,7 +49,27 @@ A workspace is an agent's own copy of the project, to try edits before others se
 - After `fork`, the agent reads and edits in its workspace. What others merge shows up there by itself, unless it touches what the workspace read or changed. Then the workspace stays where it was, and `read` and `list` say so.
 - `submit` merges all its edits as one, or nothing if there is a conflict. Then the agent sends an edit that names each path of the conflict, or its whole document, and submits again. That edit replaces what the workspace had changed at these paths.
 - A workspace outlives its session and a restart of the hub. It ends when it is submitted or discarded, or a week after its last edit. An agent has at most four. Each rests on at most 256 documents, so that one edit can always settle a conflict. If the answer to a `fork` got lost, a later `fork` names the workspaces once there are four, and the tool can `discard` one by its name.
-- Nothing plays the game before a merge yet.
+- If the project has playtests in `playtests/`, `submit` runs them all on the merged result first, in the scene `Arena`. If one gives something else, nothing merges, and the answer names the `expect` with the value of now. Whoever wants that value changes the playtest in the same workspace and submits again. Others go on meanwhile. If they merge something that changes the game too, the playtests run again on that.
+- In such a project, an edit of `entities/` or `playtests/` needs a workspace. The hub refuses it otherwise.
+- The hub doesn't check changes that somebody makes in the files by hand.
+
+### Playtests
+
+A playtest is a script that plays the game without a window: hold keys, let time pass, and say what you expect. The tool `playtest` runs one, and so does `kepler hub playtest`. In a workspace it plays the workspace.
+
+- The answer says whether each `expect` was right, or the first that wasn't, with the value and the tick. Then comes what `observe` saw.
+- The game must be the arena, with its UGAS documents in `entities/`, as `.yaml`, `.yml` or `.json` files.
+- The hub starts a second `kepler` for the games and keeps it, with the documents that it loaded. A crash or a playtest that takes over 30 seconds ends only that one. Two playtests run at once. Four more of an agent can wait, and others are refused.
+- The game is deterministic. So the hub gives the stored result if an equal script already ran on the same files, and says so. Any change of a file in `entities/` runs it again, also a new comment. After you build another `kepler`, start the hub again: it forgets the results then.
+- Each result is in the log, with the revision and the state hash.
+
+### Files
+
+The hub reads and writes JSON and YAML. Agents see the same values in both.
+
+- An edit changes only its own lines of a file. Comments and the order of keys stay. Who removes an entry also removes the comment on its line.
+- Several YAML documents in one file are an array: `entities/arena_controllers.yaml#/1/name` is the name of the second one.
+- The hub refuses files with anchors, aliases or tags, with a key that comes twice, or with a key that isn't text. The message says where.
 
 ### Good to know
 

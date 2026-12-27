@@ -6,26 +6,94 @@ use kepler_protocol::{Path, edit::Change, hub::Read};
 use serde::Serialize;
 use serde_json::Value;
 
+use crate::yaml::{self, Style};
+
 /// The most bytes in one document, and in the values or entries of one reply.
 pub(crate) const MAX_BYTES: usize = 4 << 20;
 /// The most bytes of a path after its `#`.
 pub(crate) const MAX_POINTER: usize = 1 << 10;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Format {
+    Json,
+    Yaml,
+}
+
+/// By the end of the document's name. `None` if the hub can't read it.
+fn format(doc: &str) -> Option<Format> {
+    let (start, end) = doc.rsplit_once('.')?;
+    let is = |name: &str| !start.is_empty() && end.eq_ignore_ascii_case(name);
+    match () {
+        () if is("json") => Some(Format::Json),
+        () if is("yaml") || is("yml") => Some(Format::Yaml),
+        () => None,
+    }
+}
+
 pub(crate) fn is_data(path: &Path) -> bool {
-    let name = path.doc().as_bytes();
-    name.len() > 5 && name[name.len() - 5..].eq_ignore_ascii_case(b".json")
+    format(path.doc()).is_some()
+}
+
+/// The value of a document. The error says why it has none, and quotes nothing of it.
+pub(crate) fn read(doc: &str, text: &str) -> Result<Value, String> {
+    match format(doc) {
+        Some(Format::Json) => parse_json(text)
+            .ok_or_else(|| "it isn't valid JSON, has a key twice or is nested too deep".into()),
+        Some(Format::Yaml) => yaml::read(text).map(|yaml| yaml.value()),
+        None => Err("the hub can't read files of this type".into()),
+    }
+}
+
+pub(crate) fn parse(doc: &str, text: &str) -> Option<Value> {
+    read(doc, text).ok()
 }
 
 /// `None` if it isn't JSON, or if a key comes twice. Rewriting such a file would lose one of them.
-pub(crate) fn parse(text: &str) -> Option<Value> {
+fn parse_json(text: &str) -> Option<Value> {
     serde_json::from_str::<serde::de::IgnoredAny>(text).ok()?;
     // `Value` keeps the last of two equal keys. The protocol's types refuse them.
     let read: Read = serde_json::from_str(&format!(r#"{{"path":"a","value":{text}}}"#)).ok()?;
     read.value
 }
 
+/// The text of a document with a new value. What didn't change stays as it is in the old text.
+pub(crate) fn render(doc: &str, old: Option<&str>, value: &Value) -> Result<String, &'static str> {
+    const TOO_MUCH: &str = "it would be too large or nested too deep";
+    let is_right =
+        |text: &String| text.len() <= MAX_BYTES && parse(doc, text).as_ref() == Some(value);
+    if let Some(old) = old
+        && parse(doc, old).as_ref() == Some(value)
+    {
+        return Ok(old.into());
+    }
+    if format(doc) != Some(Format::Yaml) {
+        let text = old.and_then(|old| yaml::edit(old, value, Style::Json));
+        let text = text.filter(is_right).or_else(|| render_json(value));
+        return text.ok_or(TOO_MUCH);
+    }
+    // An array of one would be the same text as that one alone.
+    let old = old.and_then(|old| Some((old, yaml::read(old).ok()?.has_several())));
+    let old = match (old, value) {
+        (Some((_, true)), Value::Array(documents)) if documents.len() < 2 => {
+            return Err(
+                "a YAML file with several documents keeps at least two. To keep one, set the whole \
+                 file to that document",
+            );
+        }
+        (Some((_, true)), other) if !other.is_array() => None,
+        (old, _) => old.map(|(old, _)| old),
+    };
+    let edited = old.and_then(|old| yaml::edit(old, value, Style::Yaml));
+    let again = || old.and_then(|old| yaml::write_again(old, value));
+    edited
+        .filter(is_right)
+        .or_else(|| again().filter(is_right))
+        .or_else(|| yaml::write(value).filter(is_right))
+        .ok_or(TOO_MUCH)
+}
+
 /// `None` if the hub couldn't read it back, for example because it is nested too deep.
-pub(crate) fn render(value: &Value) -> Option<String> {
+fn render_json(value: &Value) -> Option<String> {
     let mut writer = Limited {
         to: Vec::new(),
         room: MAX_BYTES,
@@ -33,7 +101,7 @@ pub(crate) fn render(value: &Value) -> Option<String> {
     serde_json::to_writer_pretty(&mut writer, value).ok()?;
     writer.write_all(b"\n").ok()?;
     let text = String::from_utf8(writer.to).ok()?;
-    (parse(&text).as_ref() == Some(value)).then_some(text)
+    (parse_json(&text).as_ref() == Some(value)).then_some(text)
 }
 
 /// Takes the size of a value from `room`. `false` if there isn't enough.
@@ -221,12 +289,33 @@ mod tests {
     #[test]
     fn rendering_stops_at_the_limit() {
         let deep = (0..100).fold(json!(vec![1; 50_000]), |value, _| json!([value]));
-        assert_eq!(render(&deep), None);
+        assert_eq!(render_json(&deep), None);
         let mut writer = Limited {
             to: Vec::new(),
             room: 1000,
         };
         assert!(serde_json::to_writer_pretty(&mut writer, &deep).is_err());
         assert!(writer.to.len() <= 1000);
+    }
+
+    /// An edit of a playtest doesn't lay out the whole file anew.
+    #[test]
+    fn an_edit_of_json_keeps_its_layout() {
+        let old = "{ \"steps\": [\n    { \"advance\": 0.10 },\n    { \"x\": \"\u{e9}\" }\n] }";
+        let mut value = parse("a.json", old).unwrap();
+        value["steps"][1]["x"] = json!(35);
+        value["steps"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({ "y": "z" }));
+        let new = render("a.json", Some(old), &value).unwrap();
+        let want = "{ \"steps\": [\n    { \"advance\": 0.10 },\n    { \"x\": 35 },\n    \
+                    { \"y\": \"z\" }\n] }";
+        assert_eq!(new, want);
+        // YAML can't have tabs there. The hub still writes the right value.
+        let tabs = "{\n\t\"a\": 1\n}";
+        let value = json!({ "a": 2 });
+        let new = render("a.json", Some(tabs), &value).unwrap();
+        assert_eq!(parse("a.json", &new), Some(value));
     }
 }
