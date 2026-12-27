@@ -38,7 +38,7 @@ getrandom = "0.4"
 lexopt = "0.3"
 # Graphics, only for `crates/present` and the apps. Metal on a Mac, Vulkan elsewhere.
 wgpu = { version = "31.0.1", default-features = false, features = ["std", "wgsl", "metal", "vulkan"] }
-# X11 also works on Wayland desktops, and builds much faster than both.
+# X11 also works on Wayland desktops, and needs fewer dependencies than both.
 winit = { version = "0.30.13", default-features = false, features = ["rwh_06", "x11"] }
 bytemuck = { version = "1.25", features = ["derive"] }
 pollster = "1"
