@@ -1,0 +1,171 @@
+//! An agent's program, such as Claude Code, that uses the hub as tools over the real protocol.
+
+use std::{
+    io::{BufRead, BufReader, Write},
+    process::{Child, ChildStdin, Stdio},
+    sync::{
+        Arc, Mutex,
+        mpsc::{Receiver, channel},
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+use serde_json::{Value, json};
+
+use super::Project;
+
+pub const LONG: Duration = Duration::from_secs(60);
+
+/// The program of an agent, such as Claude Code.
+pub struct Client {
+    pub child: Child,
+    pub to: Option<ChildStdin>,
+    pub from: Receiver<Value>,
+    /// The client reads nothing while a test holds this.
+    pub ears: Arc<Mutex<()>>,
+    pub ids: u64,
+    pub modern: bool,
+}
+
+pub fn meta() -> Value {
+    json!({
+        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        "io.modelcontextprotocol/clientCapabilities": {},
+    })
+}
+
+impl Drop for Client {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+impl Client {
+    pub fn new(project: &Project, agent: &str) -> Self {
+        let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_kepler"));
+        command.args(["mcp", "--as", agent, "--project"]);
+        command.arg(&project.root).current_dir("/");
+        command.stdin(Stdio::piped()).stdout(Stdio::piped());
+        let mut child = command.spawn().unwrap();
+        let out = BufReader::new(child.stdout.take().unwrap());
+        let (lines, from) = channel();
+        let ears = Arc::new(Mutex::new(()));
+        let hears = Arc::clone(&ears);
+        thread::spawn(move || {
+            for line in out.lines().map_while(Result::ok) {
+                drop(hears.lock());
+                // Nothing but the protocol comes here.
+                let message: Value = serde_json::from_str(&line).unwrap();
+                assert_eq!(message["jsonrpc"], "2.0");
+                if lines.send(message).is_err() {
+                    return;
+                }
+            }
+        });
+        Self {
+            to: child.stdin.take(),
+            child,
+            from,
+            ears,
+            ids: 0,
+            modern: true,
+        }
+    }
+
+    /// With a session.
+    pub fn started(project: &Project, agent: &str) -> Self {
+        let mut client = Self::new(project, agent);
+        let brief = client.ok("start", json!({ "goal": format!("the goal of {agent}") }));
+        assert!(brief.contains("you work here as"), "{brief}");
+        client
+    }
+
+    pub fn write(&mut self, bytes: &[u8]) {
+        let to = self.to.as_mut().unwrap();
+        to.write_all(bytes).unwrap();
+        to.write_all(b"\n").unwrap();
+    }
+
+    pub fn read(&self) -> Value {
+        self.from.recv_timeout(LONG).expect("no answer")
+    }
+
+    /// Sends a request and gives its id.
+    pub fn send(&mut self, method: &str, mut params: Value) -> u64 {
+        self.ids += 1;
+        if self.modern {
+            params["_meta"] = meta();
+        }
+        let request =
+            json!({ "jsonrpc": "2.0", "id": self.ids, "method": method, "params": params });
+        self.write(request.to_string().as_bytes());
+        self.ids
+    }
+
+    pub fn ask(&mut self, method: &str, params: Value) -> Value {
+        let id = self.send(method, params);
+        let answer = self.read();
+        assert_eq!(answer["id"], id, "{answer}");
+        answer
+    }
+
+    pub fn start_call(&mut self, tool: &str, arguments: Value) -> u64 {
+        self.send(
+            "tools/call",
+            json!({ "name": tool, "arguments": arguments }),
+        )
+    }
+
+    /// Whether a tool failed, and its text.
+    pub fn call(&mut self, tool: &str, arguments: Value) -> (bool, String) {
+        let id = self.start_call(tool, arguments);
+        self.result(id)
+    }
+
+    pub fn result(&self, id: u64) -> (bool, String) {
+        let answer = self.read();
+        assert_eq!(answer["id"], id, "{answer}");
+        let result = &answer["result"];
+        let text = result["content"][0]["text"].as_str().unwrap().to_owned();
+        (result["isError"].as_bool().unwrap(), text)
+    }
+
+    pub fn ok(&mut self, tool: &str, arguments: Value) -> String {
+        let (failed, text) = self.call(tool, arguments);
+        assert!(!failed, "{tool}: {text}");
+        text
+    }
+
+    pub fn fails(&mut self, tool: &str, arguments: Value) -> String {
+        let (failed, text) = self.call(tool, arguments);
+        assert!(failed, "{tool}: {text}");
+        text
+    }
+
+    pub fn cancel(&mut self, id: u64) {
+        let params = json!({ "requestId": id });
+        let note =
+            json!({ "jsonrpc": "2.0", "method": "notifications/cancelled", "params": params });
+        self.write(note.to_string().as_bytes());
+    }
+
+    pub fn ends(&mut self) {
+        let end = Instant::now() + LONG;
+        while self.child.try_wait().unwrap().is_none() {
+            assert!(Instant::now() < end, "it doesn't end");
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+}
+
+/// What stands after some words, up to the next space or line.
+pub fn after<'a>(text: &'a str, words: &str) -> &'a str {
+    let (_, rest) = text.split_once(words).unwrap_or_else(|| panic!("{text}"));
+    rest.split([' ', '\n', ')']).next().unwrap()
+}
+
+pub fn revision(text: &str) -> u64 {
+    after(text, "revision ").parse().unwrap()
+}

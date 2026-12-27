@@ -28,3 +28,8 @@ serde_json = { workspace = true }
 [[example]]
 name = "arena_digest"
 crate-type = ["cdylib"]
+
+# The same, for replays with other documents.
+[[example]]
+name = "arena_replay"
+crate-type = ["cdylib"]

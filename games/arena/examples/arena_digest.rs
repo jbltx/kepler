@@ -25,35 +25,51 @@ pub enum Step {
 }
 
 /// The steps of a playtest document, without its `expect`: the hub checks those.
-pub fn steps(setup: &Setup, script: &str) -> Vec<Step> {
-    let script: serde_json::Value = serde_json::from_str(script).unwrap();
+///
+/// # Errors
+/// If the document isn't a playtest. A caller of `arena_replay` can pass any text.
+pub fn steps(setup: &Setup, script: &str) -> Result<Vec<Step>, String> {
+    let script: serde_json::Value =
+        serde_json::from_str(script).map_err(|e| format!("the script: {e}"))?;
+    let steps = script["steps"]
+        .as_array()
+        .ok_or("the script has no array of steps")?;
     let mut keys = Keys::new(setup);
     let (mut clock, mut tick) = (ScriptClock::default(), 0);
-    let steps = script["steps"].as_array().unwrap().iter();
-    let steps = steps.filter(|step| step["expect"].is_null()).map(|step| {
-        if let Some(set) = step["set"].as_object() {
-            let inputs = set.iter();
-            Step::Inputs(
-                inputs
-                    .flat_map(|(key, value)| keys.set(key, value.as_f64().unwrap() != 0.0))
-                    .collect(),
-            )
-        } else if let Some(seconds) = step["advance"].as_f64() {
-            let before = tick;
-            tick = clock.advance(seconds).unwrap();
-            Step::Ticks(tick - before)
-        } else {
-            Step::Observe(step["observe"].as_str().unwrap().to_owned())
-        }
-    });
-    steps.collect()
+    let steps = steps.iter().filter(|step| step["expect"].is_null());
+    steps
+        .map(|step| {
+            if let Some(set) = step["set"].as_object() {
+                let mut inputs = vec![];
+                for (key, value) in set {
+                    let value = value
+                        .as_f64()
+                        .ok_or_else(|| format!("{key} is set to {value}, not a number"))?;
+                    inputs.extend(keys.set(key, value != 0.0));
+                }
+                Ok(Step::Inputs(inputs))
+            } else if let Some(seconds) = step["advance"].as_f64() {
+                let before = tick;
+                tick = clock
+                    .advance(seconds)
+                    .ok_or_else(|| format!("can't advance {seconds} seconds"))?;
+                Ok(Step::Ticks(tick - before))
+            } else if let Some(label) = step["observe"].as_str() {
+                Ok(Step::Observe(label.to_owned()))
+            } else {
+                Err(format!(
+                    "a step that sets, advances or observes nothing: {step}"
+                ))
+            }
+        })
+        .collect()
 }
 
 /// Runs a playtest. `see` gets the game at each `observe`, with its label, and after each tick,
 /// without one.
 pub fn run(setup: &Arc<Setup>, script: &str, mut see: impl FnMut(Option<&str>, &Arena)) {
     let mut arena = Arena::new(setup, 7);
-    for step in steps(setup, script) {
+    for step in steps(setup, script).expect("a playtest") {
         match step {
             Step::Inputs(inputs) => inputs.iter().for_each(|i| arena.input(i).unwrap()),
             Step::Ticks(ticks) => {
