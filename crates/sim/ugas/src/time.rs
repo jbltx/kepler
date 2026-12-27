@@ -61,26 +61,9 @@ impl Time {
         Self::from_seconds(period * count as f64).unwrap_or(Self::MAX)
     }
 
-    /// This end of an effect with that start and period. If an execution is due at it, but for what
-    /// `f64` loses, it is moved to that execution (UGAS §9.3 rule 7).
-    ///
-    /// Period and duration are rounded before they get here. So the two moments can lie on two sides
-    /// of a half unit, and after some days `f64` seconds are coarser than a unit.
-    pub(crate) fn matched_to(self, start: Self, period: f64) -> Self {
-        let length = Self(self.0.saturating_sub(start.0));
-        let count = round(length.seconds() / period) as u64;
-        if count == 0 || self == Self::MAX {
-            return self;
-        }
-        let execution = start.after(Self::periods(period, count));
-        // One unit for the rounding, and 8 times the relative precision of `f64`. That is far less
-        // than the shortest period.
-        let lost = 1 + (length.0 >> 50);
-        if execution.0.abs_diff(self.0) <= lost {
-            execution
-        } else {
-            self
-        }
+    /// Zero if `earlier` is later.
+    pub(crate) fn since(self, earlier: Self) -> Self {
+        Self(self.0.saturating_sub(earlier.0))
     }
 
     /// At least one unit: a duration above zero never ends at once.
@@ -90,12 +73,86 @@ impl Time {
     }
 }
 
+/// When a periodic effect executes.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Schedule {
+    pub start: Time,
+    /// How much of the schedule had passed at `start`. Zero, unless a save document brought an effect
+    /// that began before the clock did.
+    pub age: Time,
+    /// In seconds.
+    pub period: f64,
+}
+
+impl Schedule {
+    /// When the execution with this number is due, from 1 on.
+    pub fn execution(self, number: u64) -> Time {
+        match Time::periods(self.period, number) {
+            Time::MAX => Time::MAX,
+            due => self.start.after(due.since(self.age)),
+        }
+    }
+
+    /// The time from the execution with this number until `now`, or from the beginning for 0.
+    pub fn elapsed_since(self, number: u64, now: Time) -> Time {
+        let elapsed = now.since(self.start).after(self.age);
+        elapsed.since(Time::periods(self.period, number))
+    }
+
+    /// The number of the last execution that is due at `stop` or before, if those up to `done` are.
+    /// It takes at most 64 steps, however long the time is.
+    pub fn executions_until(self, done: u64, stop: Time) -> u64 {
+        let (mut last, mut beyond) = (done, u64::MAX);
+        while beyond - last > 1 {
+            let middle = last + (beyond - last) / 2;
+            let due = self.execution(middle);
+            // Nothing is ever due at `MAX`.
+            if due <= stop && due < Time::MAX {
+                last = middle;
+            } else {
+                beyond = middle;
+            }
+        }
+        last
+    }
+
+    /// This end of the effect. If an execution is due at it, but for what `f64` loses, it is moved to
+    /// that execution (UGAS §9.3 rule 7).
+    ///
+    /// Period and duration are rounded before they get here. So the two moments can lie on two sides
+    /// of a half unit, and after some days `f64` seconds are coarser than a unit.
+    pub fn matched(self, end: Time) -> Time {
+        let length = end.since(self.start).after(self.age);
+        let count = round(length.seconds() / self.period) as u64;
+        if count == 0 || end == Time::MAX {
+            return end;
+        }
+        let execution = self.execution(count);
+        // One unit for the rounding, one more for the two numbers of a document, and 8 times the
+        // relative precision of `f64`. That is far less than the shortest period.
+        let lost = 1 + u64::from(self.age > Time::ZERO) + (length.0 >> 50);
+        if execution.0.abs_diff(end.0) <= lost {
+            execution
+        } else {
+            end
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn at(seconds: f64) -> Time {
         Time::from_seconds(seconds).unwrap()
+    }
+
+    fn from_zero(period: f64) -> Schedule {
+        Schedule {
+            start: Time::ZERO,
+            age: Time::ZERO,
+            period,
+        }
     }
 
     #[test]
@@ -178,7 +235,7 @@ mod tests {
                 let period = period as f64 / scale as f64;
                 let executions = Time::periods(period, count);
                 assert_eq!(
-                    duration.matched_to(Time::ZERO, period),
+                    from_zero(period).matched(duration),
                     executions,
                     "{count} * {period}"
                 );
@@ -200,7 +257,7 @@ mod tests {
             (1.0, 1e300),
         ] {
             assert_eq!(
-                at(duration).matched_to(Time::ZERO, period),
+                from_zero(period).matched(at(duration)),
                 at(duration),
                 "{duration}"
             );
@@ -226,5 +283,27 @@ mod tests {
         assert_eq!(at(1e300).after(at(1.0)), Time(u64::MAX));
         assert_eq!(Time::periods(1e300, 2), Time(u64::MAX));
         assert_eq!(Time::from_ticks(u64::MAX), Time(u64::MAX));
+    }
+
+    /// Counting one by one is the definition.
+    #[test]
+    fn counted_executions_are_those_that_are_due() {
+        for (n, _) in many().take(300) {
+            let period = (1 + n) as f64 / 7e5;
+            let schedule = Schedule {
+                start: at(1.0),
+                age: at(period * 3.5),
+                period,
+            };
+            for stop in [0.9, 1.0, 1.0 + period / 2.0, 2.0, 1.0 + period * 40.0] {
+                let stop = at(stop);
+                let slow = (4..).take_while(|n| schedule.execution(*n) <= stop).count();
+                let fast = schedule.executions_until(3, stop) - 3;
+                assert_eq!(fast, slow as u64, "{period}");
+            }
+        }
+        let shortest = from_zero(1.0 / 6000.0);
+        let all = shortest.executions_until(0, Time::MAX);
+        assert_eq!(all, (u64::MAX - 1) / 1_000_000);
     }
 }

@@ -1,7 +1,7 @@
 //! Attributes, effects, tags and granted abilities, as [UGAS](https://github.com/jbltx/UGAS) specifies them.
 //!
 //! All state is in the world, so snapshots and hashes cover it. The [`content`], which designers
-//! write, isn't state.
+//! write, isn't state. [`save`] turns the state of one entity into a portable document and back.
 //!
 //! ```
 //! use kepler_ecs::{Schedule, World};
@@ -22,11 +22,14 @@
 //! };
 //! let hero = ControllerDef {
 //!     name: "GC_Hero".into(),
-//!     attributes: vec![AttributeDef {
-//!         name: "Health".into(),
-//!         base: 100.0,
-//!         min: Some(Bound::Value(0.0)),
-//!         max: None,
+//!     attribute_sets: vec![AttributeSet {
+//!         name: "Vitals".into(),
+//!         attributes: vec![AttributeDef {
+//!             name: "Health".into(),
+//!             base: 100.0,
+//!             min: Some(Bound::Value(0.0)),
+//!             max: None,
+//!         }],
 //!     }],
 //!     ..ControllerDef::default()
 //! };
@@ -56,6 +59,7 @@
 pub mod content;
 mod controller;
 mod runtime;
+pub mod save;
 mod time;
 
 pub use content::{AbilityId, AttributeId, ControllerId, CurveId, EffectId, InputId, TagId};

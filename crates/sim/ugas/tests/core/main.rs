@@ -7,13 +7,15 @@ mod scenario;
 
 use compare::problem;
 use corpus::{MANIFEST, SCENARIOS};
-use run::{Pace, run};
+use kepler_ugas::Time;
+use kepler_ugas::save::{Snapshot, advance};
+use run::{Pace, Reload, run};
 use serde_json::{Value, json};
 
 /// What the runtime can't do yet: whole series, or single ids. If one of these passes, take it out.
 const PENDING: &[&str] = &[
-    "G", // genre packs
-    "S", // save documents
+    "G",                                              // genre packs
+    "S44-a-pack-world-saves-the-attributes-it-keeps", // a genre pack too
 ];
 
 fn is_pending(id: &str, pending: &[&str]) -> bool {
@@ -25,7 +27,7 @@ fn is_pending(id: &str, pending: &[&str]) -> bool {
 /// What is wrong with a scenario. Empty if it passes.
 fn problems(json: &str) -> Vec<String> {
     let expect = serde_json::from_str::<Value>(json).unwrap()["expect"].clone();
-    match run(json, Pace::Ticks, false) {
+    match run(json, Pace::Ticks, Reload::Never) {
         Err(why) => vec![why],
         Ok(run) => {
             let expect = expect.as_array().unwrap();
@@ -93,11 +95,11 @@ fn the_corpus_passes_except_what_is_pending() {
 #[test]
 fn the_pace_of_time_changes_nothing() {
     for (id, json) in active() {
-        let ticks = run(json, Pace::Ticks, false).unwrap().observed;
+        let ticks = run(json, Pace::Ticks, Reload::Never).unwrap().observed;
         for pace in [Pace::Jumps, Pace::Steps(0.1), Pace::Steps(0.37)] {
             assert_eq!(
                 ticks,
-                run(json, pace, false).unwrap().observed,
+                run(json, pace, Reload::Never).unwrap().observed,
                 "{id}, {pace:?}"
             );
         }
@@ -108,11 +110,95 @@ fn the_pace_of_time_changes_nothing() {
 #[test]
 fn a_save_and_a_load_anywhere_change_nothing() {
     for (id, json) in active() {
-        let plain = run(json, Pace::Ticks, false).unwrap();
-        let reloaded = run(json, Pace::Ticks, true).unwrap();
+        let plain = run(json, Pace::Ticks, Reload::Never).unwrap();
+        let reloaded = run(json, Pace::Ticks, Reload::World).unwrap();
         assert_eq!(plain.observed, reloaded.observed, "{id}");
         assert_eq!(plain.hashes, reloaded.hashes, "{id}");
     }
+}
+
+/// The round-trip pass of the corpus. Also for the scenarios that have documents of their own.
+#[test]
+fn a_document_at_any_instant_changes_nothing() {
+    for (id, json) in active() {
+        let plain = run(json, Pace::Ticks, Reload::Never).unwrap();
+        let reloaded = run(json, Pace::Ticks, Reload::Document).unwrap();
+        assert_eq!(plain.observed, reloaded.observed, "{id}");
+        for (plain, reloaded) in plain.moments.iter().zip(&reloaded.moments) {
+            assert_eq!(plain.document, reloaded.document, "{id}, {:?}", plain.at);
+        }
+    }
+}
+
+/// A document without what an advance leaves as it was: the writes, and the streams that they draw
+/// from.
+fn structure(document: &Snapshot) -> Snapshot {
+    let mut document = document.clone();
+    for attribute in document
+        .attribute_sets
+        .iter_mut()
+        .flat_map(|s| &mut s.attributes)
+    {
+        attribute.base_value = 0.0;
+        attribute.current_value = None;
+    }
+    for record in &mut document.active_effects {
+        record.stream = None;
+        if let Some(state) = &mut record.periodic_state {
+            state.execution_count = 0;
+        }
+    }
+    document
+}
+
+/// The advance pass of the corpus: between two calls, an advance gives what the world does, at once
+/// and in small steps.
+#[test]
+fn time_away_is_like_time_in_the_world() {
+    let mut compared = 0;
+    for (id, json) in active() {
+        // An advance only lists the effects that these apply.
+        if json.contains("expirationEffects") {
+            continue;
+        }
+        let run = run(json, Pace::Jumps, Reload::Never).unwrap();
+        for (n, start) in run.moments.iter().enumerate() {
+            let quiet = run.moments[n + 1..].iter().take_while(|m| !m.has_calls);
+            for end in quiet {
+                let away = end.at.seconds() - start.at.seconds();
+                let whole = advance(&run.content, &start.document, away, None).unwrap();
+                let live = structure(&end.document);
+                assert_eq!(structure(&whole.document), live, "{id}, {away} s");
+
+                let mut listed: Vec<&str> = vec![];
+                for missed in &whole.executions {
+                    let name = missed.record.effect_class.as_str();
+                    listed.extend((0..missed.count).map(|_| name));
+                }
+                let seen = run.executions.iter();
+                let seen = seen.filter(|(at, _)| start.at < *at && *at <= end.at);
+                let mut seen: Vec<&str> = seen.map(|(_, effect)| effect.as_str()).collect();
+                listed.sort_unstable();
+                seen.sort_unstable();
+                assert_eq!(listed, seen, "{id}, {away} s");
+
+                let (mut steps, mut left) = (start.document.clone(), away);
+                let mut count = 0;
+                while left > 0.0 {
+                    let step = if left > 0.07 { 0.07 } else { left };
+                    let next = advance(&run.content, &steps, step, None).unwrap();
+                    count += next.executions.iter().map(|e| e.count).sum::<u64>();
+                    steps = next.document;
+                    left = Time::from_seconds(left - step).unwrap().seconds();
+                }
+                assert_eq!(steps, whole.document, "{id}, {away} s in steps");
+                assert_eq!(count, seen.len() as u64, "{id}, {away} s in steps");
+                compared += 1;
+            }
+        }
+    }
+    println!("{compared} stretches of time");
+    assert!(compared > 300, "{compared}");
 }
 
 /// Changes every value that an expectation asserts, one at a time.
@@ -161,7 +247,7 @@ fn a_wrong_expectation_is_a_problem() {
     let mut spoiled = 0;
     for (id, json) in active() {
         let scenario: Value = serde_json::from_str(json).unwrap();
-        let observed = run(json, Pace::Jumps, false).unwrap().observed;
+        let observed = run(json, Pace::Jumps, Reload::Never).unwrap().observed;
         for (expect, seen) in scenario["expect"].as_array().unwrap().iter().zip(observed) {
             for key in [
                 "current",
@@ -174,11 +260,30 @@ fn a_wrong_expectation_is_a_problem() {
                 "cues",
                 "grants",
                 "affordable",
+                "list",
+                "expirations",
+                "effects",
+                "stream",
+                "copies",
+                "activation_order",
+                "capture_timestamp",
+                "last_handles",
+                "reason",
+                "issues_grant_handles",
             ] {
                 let Some(value) = expect.get(key) else {
                     continue;
                 };
-                for bad in spoil(value) {
+                let mut wrong = spoil(value);
+                // A record that says less asserts that the document has less.
+                if let ("effects", Some(first)) = (key, value.get(0)) {
+                    for field in first.as_object().unwrap().keys().filter(|f| *f != "stream") {
+                        let mut less = value.clone();
+                        less[0].as_object_mut().unwrap().remove(field);
+                        wrong.push(less);
+                    }
+                }
+                for bad in wrong {
                     let mut expect = expect.clone();
                     expect[key] = bad;
                     assert!(problem(&expect, &seen).is_some(), "{id}: {expect}");
