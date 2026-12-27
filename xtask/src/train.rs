@@ -241,7 +241,8 @@ const NEXT_SENTENCE: [&str; 8] = [
 ];
 
 /// The text up to the end of its first sentence: a `.`, `;`, `!` or `?` before a space or the end
-/// of the line, or a word in `NEXT_SENTENCE`. A `.` in a URL doesn't end it.
+/// of the line, or a word in `NEXT_SENTENCE` that starts a word. A `.` in a URL doesn't end it,
+/// and neither does a word inside a URL, such as `bugfixes` or `/fixes/`.
 fn first_sentence(text: &str) -> &str {
     let mut end = text.len();
     for (at, c) in text.char_indices() {
@@ -252,7 +253,13 @@ fn first_sentence(text: &str) -> &str {
         }
     }
     for word in NEXT_SENTENCE {
-        if let Some(at) = text[..end].find(word) {
+        let starts_word = |&(at, _): &(usize, &str)| {
+            text[..at]
+                .chars()
+                .next_back()
+                .is_none_or(|c| c.is_whitespace() || matches!(c, ',' | '('))
+        };
+        if let Some((at, _)) = text[..end].match_indices(word).find(starts_word) {
             end = at;
         }
     }
@@ -2147,6 +2154,15 @@ mod tests {
         assert_eq!(needs("Depends on #12 (fixes #3)"), [12]);
         assert_eq!(needs("Depends on https://github.com/a/b/pull/12."), [12]);
         assert_eq!(needs("Depends on #12.\nDepends on #14"), [12, 14]);
+        assert_eq!(
+            needs("Depends on https://github.com/a/bugfixes/pull/12"),
+            [12]
+        );
+        assert_eq!(
+            needs("Depends on https://github.com/a/fixes/pull/12."),
+            [12]
+        );
+        assert_eq!(needs("Depends on #12,closes #3"), [12]);
     }
 
     #[test]
