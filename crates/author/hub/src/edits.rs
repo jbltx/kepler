@@ -15,7 +15,6 @@ use crate::{
     files::New,
     refuse,
     state::{Changed, FileVersion, Held, is_private, untrusted},
-    unsupported,
     workspace::{Step, Workspace, holds},
 };
 
@@ -245,20 +244,6 @@ impl Hub {
         }
     }
 
-    pub(crate) fn follow(&mut self, link: &Link) -> Result<Reply, Refusal> {
-        let Link::Value { path, revision } = link else {
-            return unsupported();
-        };
-        let value = self.follow_value(path, *revision)?;
-        Ok(Reply::Values {
-            revision: *revision,
-            values: vec![Read {
-                path: path.clone(),
-                value: Some(value),
-            }],
-        })
-    }
-
     pub(crate) fn list(
         &mut self,
         id: &SessionId,
@@ -379,6 +364,7 @@ impl Hub {
             self.workspace(id, workspace)?;
         }
         check_text(&edit.why)?;
+        self.check_links(&edit.links)?;
         check_count(edit.reads.len())?;
         check_count(edit.changes.len())?;
         if edit.base > self.state.revision {
@@ -418,6 +404,8 @@ impl Hub {
             revision,
             paths: writes.into_iter().map(Into::into).collect(),
             why: untrusted(&edit.why),
+            links: edit.links.clone(),
+            workspace: None,
         };
         self.commit(New {
             files,
@@ -469,6 +457,7 @@ impl Hub {
                 dropped,
                 changes: edit.changes.to_vec(),
                 why: untrusted(&edit.why),
+                links: edit.links.clone(),
             }),
             ..New::default()
         })?;
@@ -483,8 +472,10 @@ impl Hub {
         id: &SessionId,
         name: &WorkspaceId,
         why: &Text,
+        links: &[Link],
     ) -> Result<Reply, Refusal> {
-        match self.merge_of(id, name, why)? {
+        self.check_links(links)?;
+        match self.merge_of(id, name, why, links)? {
             Ok(merge) => {
                 self.commit(merge)?;
                 let revision = self.state.revision;
@@ -496,12 +487,14 @@ impl Hub {
         }
     }
 
-    /// What a submit would put into the log now, or the reply with its conflicts.
+    /// What a submit would put into the log now, or the reply with its conflicts. Somebody checked
+    /// the links already.
     pub(crate) fn merge_of(
         &mut self,
         id: &SessionId,
         name: &WorkspaceId,
         why: &Text,
+        links: &[Link],
     ) -> Result<Result<New, Reply>, Refusal> {
         check_text(why)?;
         let docs = documents(&self.workspace(id, name)?.touched);
@@ -532,6 +525,8 @@ impl Hub {
             revision,
             paths: writes.into_iter().map(Into::into).collect(),
             why: untrusted(why),
+            links: links.to_vec(),
+            workspace: Some(name.clone()),
         };
         Ok(Ok(New {
             files,

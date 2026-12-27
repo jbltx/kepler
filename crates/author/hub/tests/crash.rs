@@ -490,6 +490,7 @@ fn a_submit_happens_completely_or_not_at_all() {
             let submit = Request::Submit {
                 workspace,
                 why: text("a fork"),
+                links: vec![],
             };
             let disk = Memory::new(disk.tree().clone(), Some(stop), how);
             let answered = try_open(disk.clone(), &clock).is_ok_and(|mut hub| {
@@ -604,6 +605,7 @@ fn a_conflict_is_settled_completely_or_not_at_all() {
                 let submit = Request::Submit {
                     workspace: mine.clone(),
                     why: text("a fork"),
+                    links: vec![],
                 };
                 if settled {
                     ada.applied(hub, submit);

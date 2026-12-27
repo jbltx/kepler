@@ -43,6 +43,7 @@ fn submit(name: &WorkspaceId, why: &str) -> Request {
     Request::Submit {
         workspace: name.clone(),
         why: text(why),
+        links: vec![],
     }
 }
 

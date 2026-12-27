@@ -396,6 +396,7 @@ fn requests_refuse_what_they_do_not_know() {
     let call = json!({ "id": 1, "session": "s", "request": { "type": "edit", "workspace": null, "edit": {
         "base": 4, "reads": ["e/burn.json#/duration"], "why": "burn felt slow",
         "changes": [{ "do": "set", "path": "e/burn.json#/period", "value": 0.5 }],
+        "links": [],
     } } });
     let parsed: Call = from_value(call.clone()).unwrap();
     let edit = Edit {
@@ -407,6 +408,7 @@ fn requests_refuse_what_they_do_not_know() {
         }])
         .unwrap(),
         why: Text::new("burn felt slow").unwrap(),
+        links: vec![],
     };
     assert_eq!(parsed.session, Some(SessionId("s".into())));
     assert_eq!(
@@ -530,7 +532,7 @@ fn every_link_can_be_followed() {
     ] });
     let observed = json!({ "type": "observed", "state": { "Health": 95 } });
     for (link, reply) in [(value, &values), (replay, &observed), (instance, &observed)] {
-        let request = json!({ "type": "follow", "link": link });
+        let request = json!({ "type": "follow", "link": link, "after": 0 });
         let parsed: Request = from_value(request.clone()).unwrap();
         assert_eq!(to_value(&parsed).unwrap(), request);
         let parsed: Reply = from_value(reply.clone()).unwrap();
@@ -612,6 +614,18 @@ fn every_message_from_the_hub_survives_json() {
             instance: "i".into(),
             tick: 1,
         },
+        Link::Thread {
+            thread: ThreadId("t".into()),
+        },
+        Link::Decision {
+            decision: DecisionId("d".into()),
+        },
+        Link::Task {
+            task: TaskId("t".into()),
+        },
+        Link::Script {
+            script: ContentHash([3; 32]),
+        },
     ];
     let said = |to| hub::Event::Said {
         thread: ThreadId("t".into()),
@@ -656,6 +670,8 @@ fn every_message_from_the_hub_survives_json() {
             revision: Revision(1),
             paths: vec![path("a").into()],
             why: text(),
+            links: links.clone(),
+            workspace: Some(WorkspaceId("w".into())),
         },
         hub::Event::ChangedOutside {
             revision: Revision(2),
@@ -808,6 +824,9 @@ fn every_message_from_the_hub_survives_json() {
             decision: DecisionId("d".into()),
         },
         Reply::Uploaded { content: hash },
+        Reply::Script {
+            script: from_value(json!({ "steps": [{ "advance": 0.1 }] })).unwrap(),
+        },
         Reply::Games {
             games: vec![game()],
         },
@@ -947,6 +966,13 @@ fn every_message_to_the_hub_survives_json() {
                 path: path("a#/x"),
                 revision: Revision(1),
             },
+            after: Sequence(0),
+        },
+        Request::Follow {
+            link: Link::Thread {
+                thread: ThreadId("t".into()),
+            },
+            after: Sequence(u64::MAX),
         },
         Request::List {
             documents: pattern(),
@@ -968,6 +994,9 @@ fn every_message_to_the_hub_survives_json() {
                 reads: vec![],
                 changes: NonEmpty::new(changes).unwrap(),
                 why: text(),
+                links: vec![Link::Task {
+                    task: TaskId("t".into()),
+                }],
             },
             workspace: workspace(),
         },
@@ -975,6 +1004,9 @@ fn every_message_to_the_hub_survives_json() {
         Request::Submit {
             workspace: WorkspaceId("w".into()),
             why: text(),
+            links: vec![Link::Thread {
+                thread: ThreadId("t".into()),
+            }],
         },
         Request::Discard {
             workspace: WorkspaceId("w".into()),
@@ -1135,7 +1167,10 @@ fn agent_text_is_marked_untrusted() {
     };
     let events = [
         json!({ "type": "opened", "goal": text("g") }),
-        json!({ "type": "merged", "revision": 1, "paths": [], "why": text("w") }),
+        json!({
+            "type": "merged", "revision": 1, "paths": [], "why": text("w"), "links": [],
+            "workspace": null,
+        }),
         json!({ "type": "withdrawn", "decision": "d", "why": text("w") }),
         json!({ "type": "claimed", "claim": claim }),
         json!({
@@ -1194,7 +1229,7 @@ fn paths_in_the_log_are_marked() {
             ada,
             json!({
                 "type": "merged", "revision": 1, "paths": marked,
-                "why": { "untrustedText": "w" },
+                "why": { "untrustedText": "w" }, "links": [], "workspace": "x",
             }),
         ),
         entry(
@@ -1216,6 +1251,8 @@ fn paths_in_the_log_are_marked() {
         why: Untrusted {
             untrusted_text: "w".into(),
         },
+        links: vec![],
+        workspace: None,
     };
     let json = to_value(&merged).unwrap();
     assert_eq!(json["paths"], marked);
@@ -1264,6 +1301,85 @@ fn conflicts_and_lost_playtests_read_from_the_log() {
             assert!(from_value::<hub::Event>(bare.clone()).is_err(), "{bare}");
         }
     }
+}
+
+/// An audit follows a change to the talk, the decision or the task that led to it.
+#[test]
+fn a_change_says_what_led_to_it() {
+    let hash = "07".repeat(32);
+    let links = json!([
+        { "type": "thread", "thread": "t1" }, { "type": "decision", "decision": "d1" },
+        { "type": "task", "task": "k1" }, { "type": "script", "script": hash },
+    ]);
+    let edit = json!({ "type": "edit", "workspace": null, "edit": {
+        "base": 1, "reads": [], "changes": [{ "do": "remove", "path": "a.json" }], "why": "w",
+        "links": links,
+    } });
+    let submit = json!({ "type": "submit", "workspace": "w", "why": "w", "links": links });
+    for mut request in [edit, submit] {
+        let parsed: Request = from_value(request.clone()).unwrap();
+        assert_eq!(to_value(&parsed).unwrap(), request);
+        // Nobody has to link to anything.
+        let holder = match request.get_mut("edit") {
+            Some(edit) => edit,
+            None => &mut request,
+        };
+        holder.as_object_mut().unwrap().remove("links");
+        let parsed: Request = from_value(request).unwrap();
+        let (Request::Edit {
+            edit: Edit { links, .. },
+            ..
+        }
+        | Request::Submit { links, .. }) = parsed
+        else {
+            panic!("{parsed:?}")
+        };
+        assert_eq!(links, []);
+    }
+    for bad in [
+        json!({ "type": "thread" }),
+        json!({ "type": "task", "task": "k1", "revision": 1 }),
+        json!({ "type": "script", "script": "07" }),
+    ] {
+        assert!(from_value::<Link>(bad.clone()).is_err(), "{bad}");
+    }
+
+    // A long thread comes in parts, and the first one needs no cursor.
+    let mut follow = json!({ "type": "follow", "link": links[0] });
+    let first: Request = from_value(follow.clone()).unwrap();
+    assert!(
+        matches!(
+            first,
+            Request::Follow {
+                after: Sequence(0),
+                ..
+            }
+        ),
+        "{first:?}"
+    );
+    follow["after"] = json!(7);
+    let next: Request = from_value(follow.clone()).unwrap();
+    assert!(
+        matches!(
+            next,
+            Request::Follow {
+                after: Sequence(7),
+                ..
+            }
+        ),
+        "{next:?}"
+    );
+    assert_eq!(to_value(&next).unwrap(), follow);
+
+    // Logs from before this have merges without either.
+    let old = json!({
+        "type": "merged", "revision": 1, "paths": [], "why": { "untrustedText": "w" },
+    });
+    let old: hub::Event = from_value(old).unwrap();
+    assert!(
+        matches!(&old, hub::Event::Merged { links, workspace: None, .. } if links.is_empty()),
+        "{old:?}"
+    );
 }
 
 /// So that an agent can tell a hub that can't do it yet from one that won't let it.
