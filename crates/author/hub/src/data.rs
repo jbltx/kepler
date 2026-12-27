@@ -56,26 +56,6 @@ fn parse_json(text: &str) -> Option<Value> {
     read.value
 }
 
-/// What a document says, whatever its format: the same for the same value. Comments, the order of
-/// keys and the format don't count.
-///
-/// Only a YAML document with a scalar that a game may read in another way stands for itself.
-pub(crate) fn meaning(doc: &str, text: &str) -> String {
-    let value = match format(doc) {
-        Some(Format::Yaml) => match yaml::read(text) {
-            Ok(yaml) if !yaml.is_odd => Some(yaml.value()),
-            _ => None,
-        },
-        _ => parse(doc, text),
-    };
-    value.map_or_else(|| text.into(), |value| value.to_string())
-}
-
-/// The name of a document without its format.
-pub(crate) fn stem(doc: &str) -> &str {
-    doc.rsplit_once('.').map_or(doc, |(stem, _)| stem)
-}
-
 /// The text of a document with a new value. What didn't change stays as it is in the old text.
 pub(crate) fn render(doc: &str, old: Option<&str>, value: &Value) -> Result<String, &'static str> {
     const TOO_MUCH: &str = "it would be too large or nested too deep";
@@ -316,25 +296,6 @@ mod tests {
         };
         assert!(serde_json::to_writer_pretty(&mut writer, &deep).is_err());
         assert!(writer.to.len() <= 1000);
-    }
-
-    #[test]
-    fn the_format_has_no_meaning() {
-        let same = [
-            ("a.json", r#"{"b":[1,"x"],"a":null}"#),
-            ("a.json", "{ \"a\": null,\n  \"b\": [1, \"x\"] }"),
-            ("a.yaml", "a:\nb: [1, x] # why\n"),
-            ("a.YML", "b:\n  - 1\n  - 'x'\na: ~\n"),
-        ];
-        for (doc, text) in same {
-            assert_eq!(
-                (stem(doc), &*meaning(doc, text)),
-                ("a", r#"{"a":null,"b":[1,"x"]}"#)
-            );
-        }
-        // A game refuses one of these two, so they must not share a result.
-        assert_ne!(meaning("a.yaml", "a: on"), meaning("a.yaml", "a: 'on'"));
-        assert_ne!(meaning("a.yaml", "a: 010"), meaning("a.yaml", "a: 10"));
     }
 
     /// An edit of a playtest doesn't lay out the whole file anew.

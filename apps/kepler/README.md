@@ -60,7 +60,7 @@ A playtest is a script that plays the game without a window: hold keys, let time
 - The answer says whether each `expect` was right, or the first that wasn't, with the value and the tick. Then comes what `observe` saw.
 - The game must be the arena, with its UGAS documents in `entities/`, as `.yaml`, `.yml` or `.json` files.
 - The hub starts a second `kepler` for the games and keeps it, with the documents that it loaded. A crash or a playtest that takes over 30 seconds ends only that one. Two playtests run at once. Four more of an agent can wait, and others are refused.
-- The game is deterministic. So the hub gives the stored result if an equal script already ran on equal documents, and says so. After you build another `kepler`, start the hub again: it forgets the results then.
+- The game is deterministic. So the hub gives the stored result if an equal script already ran on the same files, and says so. Any change of a file in `entities/` runs it again, also a new comment. After you build another `kepler`, start the hub again: it forgets the results then.
 - Each result is in the log, with the revision and the state hash.
 
 ### Files

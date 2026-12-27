@@ -92,6 +92,18 @@ fn about(doc: &str, refusal: Refusal) -> Refusal {
     }
 }
 
+/// The hub can't tell which playtests there are. That must not look as if there were none.
+fn unknown(game: &Playtests, end: &str, refusal: Refusal) -> Refusal {
+    let scripts = game.scripts.as_str();
+    Refusal {
+        message: format!(
+            "the hub can't get the playtests in {scripts}, and the game must pass them: {}. {end}",
+            refusal.message
+        ),
+        ..refusal
+    }
+}
+
 impl Submit {
     /// Remembers what a playtest gave. Some results end the submit at once.
     pub fn ended(&mut self, run: &Run, played: &Result<Played, Refusal>) -> Option<Next> {
@@ -214,17 +226,17 @@ impl Submits {
         }
     }
 
-    /// Goes on with a submit. Returns the playtests that have to run now.
-    pub fn go_on(&mut self, hub: &mut Hub, id: u64, game: &Playtests) -> Vec<Run> {
+    /// Goes on with a submit. Returns the playtests that have to run now, or `None` if it ended.
+    pub fn go_on(&mut self, hub: &mut Hub, id: u64, game: &Playtests) -> Option<Vec<Run>> {
         let mut runs = Vec::new();
         while let Some(i) = self.all.iter().position(|submit| submit.id == id) {
             match hub.next_of(&mut self.all[i], game) {
-                Next::Wait => break,
+                Next::Wait => return Some(runs),
                 Next::Play(run) => runs.push(*run),
                 end => self.all.remove(i).end(hub, end),
             }
         }
-        runs
+        None
     }
 }
 
@@ -253,7 +265,9 @@ impl Hub {
             return Ok(Next::Merge(merge));
         }
         let revision = self.state.revision;
-        let (_, scripts) = self.texts(id, &game.scripts, Some(workspace))?;
+        let (_, scripts) = self
+            .texts(id, &game.scripts, Some(workspace))
+            .map_err(|refusal| unknown(game, "Nothing was merged", refusal))?;
         let (_, documents) = self.texts(id, &game.documents, Some(workspace))?;
         if self.state.revision != revision {
             // `texts` found a change by hand, so `merge` is old. The next look has both new.
@@ -349,12 +363,22 @@ impl Hub {
         Ok(Next::Answer(Ok(Reply::Edited { outcome })))
     }
 
-    /// Whether an edit of the project itself has to go through a workspace instead.
-    pub(crate) fn skips_playtests(&self, edit: &Edit, game: &Playtests) -> bool {
-        edit.changes.iter().any(|change| game.has(change.path()))
-            && self
-                .matching(&game.scripts, None)
-                .is_ok_and(|scripts| scripts.iter().any(data::is_data))
+    /// Refuses an edit of the project itself that has to go through a workspace instead.
+    pub(crate) fn check_direct(&self, edit: &Edit, game: &Playtests) -> Result<(), Refusal> {
+        if !edit.changes.iter().any(|change| game.has(change.path())) {
+            return Ok(());
+        }
+        let scripts = self
+            .matching(&game.scripts, None)
+            .map_err(|refusal| unknown(game, "Nothing was changed", refusal))?;
+        if scripts.iter().any(data::is_data) {
+            return refuse(
+                Code::NotAllowed,
+                "this project has playtests, and an edit of the game must pass them. Fork a \
+                 workspace, edit there and submit it. Nothing was changed",
+            );
+        }
+        Ok(())
     }
 }
 

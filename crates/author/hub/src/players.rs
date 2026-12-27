@@ -267,14 +267,20 @@ impl Players {
         }
     }
 
-    /// Whether an edit has to go through a workspace, so that the playtests run.
-    pub fn refuses(&self, hub: &Hub, edit: &Edit) -> bool {
-        hub.skips_playtests(edit, &self.game)
+    /// Refuses an edit that has to go through a workspace, so that the playtests run.
+    pub fn check_direct(&self, hub: &Hub, edit: &Edit) -> Result<(), Refusal> {
+        hub.check_direct(edit, &self.game)
     }
 
     /// A submit has at most [`AT_ONCE`] playtests in the queue, so they don't keep others out.
     fn go_on_with(&mut self, hub: &mut Hub, id: u64, now: Instant) {
-        for run in self.submits.go_on(hub, id, &self.game) {
+        let Some(runs) = self.submits.go_on(hub, id, &self.game) else {
+            // Nobody needs the others of a submit that ended.
+            let is_its = |to: &To| matches!(to, To::Submit(of) if *of == id);
+            self.queue.retain(|(turn, _)| !is_its(&turn.to));
+            return;
+        };
+        for run in runs {
             let to = To::Submit(id);
             self.queue.push_back((Turn { run, to }, now + PATIENCE));
         }

@@ -7,6 +7,10 @@
 //! **Equal runs.** The engine is deterministic, so the same script on the same documents gives the
 //! same result. The hub keeps results by a hash of these. They end with the hub, because the next one
 //! may come with another build of the engine.
+//!
+//! The same documents are those with the same names and the same text, to the byte. The hub may read
+//! the same values in two texts that differ, but only the game knows whether it does too. So a new
+//! comment runs a playtest again.
 
 use std::collections::{BTreeMap, VecDeque};
 
@@ -120,13 +124,9 @@ fn hash<'a>(parts: impl IntoIterator<Item = &'a str>) -> ContentHash {
     ContentHash(hash.finalize().into())
 }
 
-/// What the documents of a game say. Neither their formats nor their comments count.
+/// Which documents a game has: their names and their texts, to the byte.
 pub(crate) fn content_of(texts: &BTreeMap<String, String>) -> ContentHash {
-    let meanings: Vec<_> = texts
-        .iter()
-        .map(|(doc, text)| (data::stem(doc), data::meaning(doc, text)))
-        .collect();
-    hash(meanings.iter().flat_map(|(doc, text)| [*doc, &**text]))
+    hash(texts.iter().flat_map(|(doc, text)| [&**doc, &**text]))
 }
 
 /// A name goes into the log without a mark, so it must not have room for a message.
@@ -528,6 +528,89 @@ mod tests {
         match begin(hub, session, seconds) {
             Begun::Run(run) => run,
             Begun::Answered(answer) => panic!("{answer:?}"),
+        }
+    }
+
+    /// The result for one of two such projects says nothing about the other, though the hub may read
+    /// the same values in both.
+    #[test]
+    fn only_the_same_files_share_a_result() {
+        let (mut hub, _, project) = hub();
+        let ada = join(&mut hub);
+        let game = project.0.join("game");
+        std::fs::create_dir(&game).unwrap();
+        let mut content = |files: &[(&str, &str)]| {
+            for (name, text) in files {
+                std::fs::write(game.join(name), text).unwrap();
+            }
+            let content = run(&mut hub, &ada, 1).order.content;
+            for (name, _) in files {
+                std::fs::remove_file(game.join(name)).unwrap();
+            }
+            content
+        };
+        for (one, other) in [
+            // Several documents, and an array of them.
+            ("a: 1\n---\na: 2\n", "- a: 1\n- a: 2\n"),
+            ("a: 1\n---\nnull\n", "[{ a: 1 }, null]\n"),
+            // An empty document, and one that is written.
+            ("a: 1\n---\n", "a: 1\n---\n~\n"),
+            // Scalars that YAML 1.1 and 1.2 read differently.
+            ("a: on", "a: 'on'"),
+            ("a: yes", "a: true"),
+            ("a: 010", "a: 10"),
+            ("a: 1e3", "a: 1000.0"),
+            ("a: 0o17", "a: 15"),
+            // Forms of a number, also one that a double can't hold.
+            ("a: 1", "a: 1.0"),
+            ("a: 0", "a: -0.0"),
+            ("a: 9007199254740993", "a: 9007199254740992"),
+            ("a: 18446744073709551616", "a: 18446744073709551615"),
+            ("a: 1\nb: 2", "b: 2\na: 1"),
+        ] {
+            let (one, other) = ([("a.yaml", one)], [("a.yaml", other)]);
+            assert_eq!(content(&one), content(&one));
+            assert_ne!(content(&one), content(&other), "{one:?} {other:?}");
+        }
+        // The name decides the format, and the order of the files.
+        let (x, y) = (r#"{"a":1e16}"#, r#"{"a":2}"#);
+        for (one, other) in [
+            (vec![("a.json", x)], vec![("a.yaml", x)]),
+            (vec![("a.json", x)], vec![("b.json", x)]),
+            (
+                vec![("a.json", x), ("a.yaml", y)],
+                vec![("a.json", y), ("a.yaml", x)],
+            ),
+            (
+                vec![("a.json", x), ("a.yaml", y)],
+                vec![("a.yaml", x), ("a.yml", y)],
+            ),
+        ] {
+            assert_ne!(content(&one), content(&other), "{one:?} {other:?}");
+        }
+    }
+
+    /// The hub can't say what these mean, so it neither plays them nor looks for a result.
+    #[test]
+    fn files_that_the_hub_cannot_read_have_no_result() {
+        let (mut hub, _, project) = hub();
+        let ada = join(&mut hub);
+        let file = project.0.join("game/a.yaml");
+        std::fs::create_dir(project.0.join("game")).unwrap();
+        std::fs::write(&file, "a: 1\nb: 1\n").unwrap();
+        let playing = run(&mut hub, &ada, 1);
+        hub.end_playtest(playing, Ok(Played::Report(report(1))));
+        for text in [
+            "a: 1\na: 1\nb: 1\n",
+            "a: &x 1\nb: *x\n",
+            "a: !!int 1\nb: 1\n",
+            "# empty\n",
+        ] {
+            std::fs::write(&file, text).unwrap();
+            let Begun::Answered(FromHub::Reply { result, .. }) = begin(&mut hub, &ada, 1) else {
+                panic!("it would play {text}")
+            };
+            assert_eq!(result.unwrap_err().code, Code::BadRequest, "{text}");
         }
     }
 

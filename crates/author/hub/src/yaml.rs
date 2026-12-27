@@ -58,9 +58,6 @@ impl Entry {
 pub(crate) struct Yaml {
     /// Each document, and where its `---` is or would be.
     documents: Vec<(usize, Node)>,
-    /// Some scalar means something else in YAML 1.1, or isn't written as in JSON. A game may refuse
-    /// it, or read it in another way than the hub.
-    pub is_odd: bool,
 }
 
 impl Node {
@@ -110,7 +107,6 @@ pub(crate) fn read(text: &str) -> Result<Yaml, String> {
         // The library counts characters.
         places: text.char_indices().map(|(at, _)| at).collect(),
         open: vec![],
-        is_odd: false,
     };
     let mut documents = Vec::new();
     let mut start = 0;
@@ -134,10 +130,7 @@ pub(crate) fn read(text: &str) -> Result<Yaml, String> {
     if documents.is_empty() {
         return Err("it holds no document".into());
     }
-    Ok(Yaml {
-        documents,
-        is_odd: reader.is_odd,
-    })
+    Ok(Yaml { documents })
 }
 
 fn place(marker: &Marker) -> String {
@@ -156,7 +149,6 @@ struct Reader<'a> {
     text: &'a str,
     places: Vec<usize>,
     open: Vec<Open>,
-    is_odd: bool,
 }
 
 impl Reader<'_> {
@@ -222,9 +214,7 @@ impl Reader<'_> {
             }
             Event::Scalar(text, style, ..) => {
                 let value = if style == ScalarStyle::Plain {
-                    let value = plain(&text)?;
-                    self.is_odd |= !is_clear(&text, &value);
-                    value
+                    plain(&text)?
                 } else {
                     Value::String(text.into_owned())
                 };
@@ -326,19 +316,6 @@ fn plain(text: &str) -> Result<Value, &'static str> {
 
 fn all(text: &str, is_it: impl Fn(char) -> bool) -> bool {
     !text.is_empty() && text.chars().all(is_it)
-}
-
-/// Whether each reader of YAML gives this scalar the same meaning. `false` if in doubt.
-fn is_clear(text: &str, value: &Value) -> bool {
-    match value {
-        Value::Number(_) => {
-            !text.contains(['e', 'E']) && serde_json::from_str::<Number>(text).is_ok()
-        }
-        Value::String(_) => {
-            !text.starts_with(|c: char| c.is_ascii_digit() || "+-.=<".contains(c)) && !is_word(text)
-        }
-        _ => true,
-    }
 }
 
 /// Words that some readers take for `true`, `false` or `null`.
@@ -1063,6 +1040,20 @@ last: |
         );
     }
 
+    /// Whether each reader of YAML gives this scalar the same meaning. `false` if in doubt.
+    fn is_clear(text: &str, value: &Value) -> bool {
+        match value {
+            Value::Number(_) => {
+                !text.contains(['e', 'E']) && serde_json::from_str::<Number>(text).is_ok()
+            }
+            Value::String(_) => {
+                !text.starts_with(|c: char| c.is_ascii_digit() || "+-.=<".contains(c))
+                    && !is_word(text)
+            }
+            _ => true,
+        }
+    }
+
     /// Each text that a reader could take for something else is in quotes.
     #[test]
     fn a_text_stays_a_text() {
@@ -1108,7 +1099,11 @@ last: |
             let out = write(&new).unwrap();
             let read = read(&out).unwrap_or_else(|e| panic!("{e}\n{out}"));
             assert_eq!(read.value(), new, "{out}");
-            assert!(!read.is_odd, "{out}");
+            for event in Parser::new_from_str(&out) {
+                if let (Event::Scalar(text, ScalarStyle::Plain, ..), _) = event.unwrap() {
+                    assert!(is_clear(&text, &plain(&text).unwrap()), "{out}");
+                }
+            }
         }
         for number in [json!(1e300), json!(-2.5e-9), json!(u64::MAX), json!(-0.0)] {
             assert_eq!(value(&write(&number).unwrap()), number);
