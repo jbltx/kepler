@@ -44,6 +44,8 @@ serde_json = { version = "1", features = ["float_roundtrip"] }
 getrandom = "0.4"
 sha2 = "0.10"
 lexopt = "0.3"
+# Reads `block.toml`. The order of keys stays, because it goes into the documents of a game.
+toml = { version = "1.2", default-features = false, features = ["parse", "preserve_order", "serde", "std"] }
 # Graphics, only for `crates/present` and the apps. Metal on a Mac, WebGPU in a browser, Vulkan elsewhere.
 wgpu = { version = "31.0.1", default-features = false, features = ["std", "wgsl", "metal", "vulkan", "webgpu"] }
 # X11 also works on Wayland desktops, and needs fewer dependencies than both.
