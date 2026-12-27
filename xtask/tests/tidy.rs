@@ -535,6 +535,11 @@ fn a_late_change_stays() {
             "mv target \"$hooks/docs\"; ln -s \"$hooks/docs\" target; echo 1 >\"$hooks/docs/page\"",
             "target is only here",
         ),
+        (
+            "late-listed",
+            "git -C ../../.. worktree add --quiet -f --detach \"$PWD/target/new\"",
+            "somebody just made a new checkout there",
+        ),
     ];
     each(&changes, |&(name, change, why)| {
         let fixture = Fixture::new(name);
@@ -543,8 +548,15 @@ fn a_late_change_stays() {
         fs::write(fixture.root.join("late.sh"), change).unwrap();
         let said = fixture.tidy(&fixture.main(), &[]);
         assert!(said.contains(why), "{name}: {said}");
-        // It has its old name again.
+        // It has its old name again, except if git would then lose the new checkout.
         match name {
+            "late-listed" => {
+                let (_, aside) = said.split_once("The rest is now in ").unwrap();
+                let new = Path::new(aside.lines().next().unwrap()).join("target/new");
+                git(&new, &["rev-parse", "HEAD"]);
+                let list = git(&fixture.main(), &["worktree", "list"]);
+                assert!(list.contains(new.to_str().unwrap()), "{list}\n{said}");
+            }
             "late-new" => assert!(late.join("docs/note").exists(), "{said}"),
             "late-edit" => assert_eq!(fs::read(late.join("docs/page")).unwrap(), b"2\n"),
             _ => assert!(fixture.root.join("docs/page").exists(), "{name}: {said}"),
@@ -565,6 +577,9 @@ fn a_file_saved_to_the_old_path_stays() {
         let said = fixture.tidy(&fixture.main(), &[]);
         assert_eq!(fs::read(old.join("docs/page")).unwrap(), b"2\n", "{said}");
         assert_eq!(more.is_empty(), said.starts_with("removed"), "{said}");
+        // Each run says once that the old path is there.
+        let report = format!("worktrees/{name}: git doesn't know it");
+        assert_eq!(more.is_empty(), said.contains(&report), "{said}");
         if !more.is_empty() {
             let (_, aside) = said.split_once("The rest is now in ").unwrap();
             let aside = Path::new(aside.lines().next().unwrap());

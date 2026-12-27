@@ -39,19 +39,28 @@ pub fn run(only_say: bool) -> Result {
             "git has only a part of the history, so it can't tell what is on `main`".into(),
         );
     }
+    let mut stayed: Vec<&Path> = vec![];
     for checkout in checkouts.iter().filter(|c| c.path.starts_with(&agents)) {
         let name = checkout.path.display();
         let size = machine::size(&checkout.path).unwrap_or(0.0);
-        match checkout.reason_to_stay(main) {
-            Err(why) | Ok(Some(why)) => println!("stays    {size:>5.1} GB  {name}: {why}"),
-            Ok(None) if only_say => println!("would go {size:>5.1} GB  {name}"),
+        let why = match checkout.reason_to_stay(main) {
+            Err(why) | Ok(Some(why)) => why,
+            Ok(None) if only_say => {
+                println!("would go {size:>5.1} GB  {name}");
+                continue;
+            }
             Ok(None) => match checkout.remove(main) {
-                Ok(()) => println!("removed  {size:>5.1} GB  {name}"),
-                Err(why) => println!("stays    {size:>5.1} GB  {name}: {why}"),
+                Ok(()) => {
+                    println!("removed  {size:>5.1} GB  {name}");
+                    continue;
+                }
+                Err(why) => why,
             },
-        }
+        };
+        println!("stays    {size:>5.1} GB  {name}: {why}");
+        stayed.push(&checkout.path);
     }
-    for folder in unknown(&agents, &checkouts)? {
+    for folder in unknown(&agents, &stayed)? {
         let size = machine::size(&folder).unwrap_or(0.0);
         let name = folder.display();
         println!("stays    {size:>5.1} GB  {name}: git doesn't know it, so look into it yourself");
@@ -60,8 +69,8 @@ pub fn run(only_say: bool) -> Result {
 }
 
 /// The folders for agents that git doesn't list, such as what an earlier run left. Nothing proves
-/// which commit they belong to.
-fn unknown(agents: &Path, handled: &[Checkout]) -> Result<Vec<PathBuf>> {
+/// which commit they belong to. Leaves out what this run already said about those that `stayed`.
+fn unknown(agents: &Path, stayed: &[&Path]) -> Result<Vec<PathBuf>> {
     let entries = match std::fs::read_dir(agents) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
         entries => entries.map_err(|e| format!("{}: {e}", agents.display()))?,
@@ -71,11 +80,13 @@ fn unknown(agents: &Path, handled: &[Checkout]) -> Result<Vec<PathBuf>> {
         .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
         .map(|entry| entry.path())
         .collect();
-    // Somebody may have made one since the first list.
+    // Not the first list: since then, somebody may have made a checkout, or a folder in place of one
+    // that is gone.
     let now = Checkout::all()?;
     folders.retain(|folder| {
-        let mut known = handled.iter().chain(&now);
-        !known.any(|checkout| checkout.path.starts_with(folder))
+        let listed = now.iter().map(|checkout| checkout.path.as_path());
+        let mut known = listed.chain(stayed.iter().copied());
+        !known.any(|path| path.starts_with(folder))
     });
     folders.sort();
     Ok(folders)
@@ -136,7 +147,7 @@ impl Checkout {
         let Err(why) = output("git", &["worktree", "remove", &path]) else {
             return Ok(());
         };
-        if self.is_listed()? {
+        if Self::is_listed(&self.path)? {
             return Err(why);
         }
         // Git forgets a checkout even if it can't remove all of it, so no later run would know
@@ -146,9 +157,9 @@ impl Checkout {
     }
 
     /// Whether git knows a checkout at this place, or in it.
-    fn is_listed(&self) -> Result<bool> {
+    fn is_listed(place: &Path) -> Result<bool> {
         let all = Self::all()?;
-        Ok(all.iter().any(|other| other.path.starts_with(&self.path)))
+        Ok(all.iter().any(|other| other.path.starts_with(place)))
     }
 
     fn remove_rest(&self, main: &Path, pointer: &[u8]) -> Result {
@@ -164,9 +175,12 @@ impl Checkout {
         let aside = PathBuf::from(aside);
         move_folder(&self.path, &aside).map_err(|e| e.to_string())?;
         self.remove_aside(main, &aside, pointer).map_err(|why| {
-            match move_folder(&aside, &self.path) {
-                Ok(()) => why,
-                Err(_) => format!("{why}. The rest is now in {}", aside.display()),
+            // Git would lose a checkout that somebody made in there.
+            let may_move = Self::is_listed(&aside) == Ok(false);
+            if may_move && move_folder(&aside, &self.path).is_ok() {
+                why
+            } else {
+                format!("{why}. The rest is now in {}", aside.display())
             }
         })
     }
@@ -174,8 +188,10 @@ impl Checkout {
     fn remove_aside(&self, main: &Path, aside: &Path, pointer: &[u8]) -> Result {
         let mut last = String::new();
         for _ in 0..TRIES {
+            let leftovers = Leftovers::find(aside, &self.head, pointer)?;
+            // After the look, which takes a while and doesn't see what is in the build folder.
             self.check_place(main, aside)?;
-            match Leftovers::find(aside, &self.head, pointer)?.remove() {
+            match leftovers.remove() {
                 Ok(()) => return Ok(()),
                 Err(e) => last = e.to_string(),
             }
@@ -193,7 +209,7 @@ impl Checkout {
         if !inside.starts_with(AGENTS) || path != real(main)?.join(inside) {
             return Err("a link leads to another place".into());
         }
-        if self.is_listed()? {
+        if Self::is_listed(&self.path)? || Self::is_listed(place)? {
             return Err("somebody just made a new checkout there".into());
         }
         if folders_in_use()?.iter().any(|f| f.starts_with(&path)) {
