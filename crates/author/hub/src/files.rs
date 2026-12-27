@@ -3,6 +3,7 @@
 use kepler_protocol::{
     AgentId, DecisionId, Path, Revision, Sequence, SessionId,
     hub::{Author, Code, Entry, Event, Refusal, Task, TaskState, Untrusted},
+    playtest::Script,
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -35,6 +36,7 @@ pub(crate) struct New {
     /// When a decision was made. Now if there is none.
     pub decided: Option<u64>,
     pub workspace: Option<Step>,
+    pub script: Option<Script>,
 }
 
 impl New {
@@ -178,6 +180,7 @@ impl Hub {
             files: new.files,
             readers: new.readers,
             workspace: new.workspace,
+            script: new.script,
             done: false,
         };
         self.append_record(&record)?;
@@ -420,10 +423,16 @@ impl Hub {
 /// Reads a line of the log. Lines from protocol version 1 still read: their merged paths are bare
 /// and their decisions have no id. The log keeps them as they are, and new lines follow them.
 ///
-/// Changes without the hub were merges by an agent of their own until [`Event::ChangedOutside`].
+/// Changes without the hub were merges by an agent of their own until [`Event::ChangedOutside`]. And
+/// a merge didn't name its workspace itself, only its line did.
 fn read_record(line: &[u8]) -> Option<Record> {
     let mut record = read_versions(line)?;
     for entry in &mut record.entries {
+        if let (Event::Merged { workspace, .. }, Some(Step::Ended { workspace: ended })) =
+            (&mut entry.event, &record.workspace)
+        {
+            *workspace = Some(ended.clone());
+        }
         if let Event::Merged {
             revision, paths, ..
         } = &mut entry.event

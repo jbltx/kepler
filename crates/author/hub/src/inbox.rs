@@ -15,10 +15,10 @@ use crate::{
 /// The most entries in an inbox. The next one has the rest.
 const MAX_INBOX: usize = 20;
 /// The most entries in a reply. Its cursor leads to the rest.
-const MAX_ENTRIES: usize = 200;
+pub(crate) const MAX_ENTRIES: usize = 200;
 
 /// The first entries of some lines, and whether there are more. At least one, however large it is.
-fn page<'a>(lines: impl Iterator<Item = &'a Line>, most: usize) -> (Vec<Entry>, bool) {
+pub(crate) fn page<'a>(lines: impl Iterator<Item = &'a Line>, most: usize) -> (Vec<Entry>, bool) {
     let (mut entries, mut room) = (Vec::new(), data::MAX_BYTES);
     for line in lines {
         let fits = data::fits(&line.entry, &mut room);
@@ -117,7 +117,7 @@ impl Hub {
         }
     }
 
-    fn check_cursor(&self, after: Sequence) -> Result<(), Refusal> {
+    pub(crate) fn check_cursor(&self, after: Sequence) -> Result<(), Refusal> {
         if after > self.state.end() {
             return refuse(Code::BadRequest, "the cursor is ahead of the hub's log");
         }

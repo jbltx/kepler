@@ -394,7 +394,7 @@ impl Hub {
             reused,
             replay: None,
         };
-        self.commit(New::by(&run.session, run.by.clone(), event))
+        self.commit_run(run, event)
     }
 
     /// Logs a playtest that gave no result, so that an audit sees it too.
@@ -409,7 +409,16 @@ impl Hub {
             seed: run.order.seed,
             why,
         };
-        self.commit(New::by(&run.session, run.by.clone(), event))
+        self.commit_run(run, event)
+    }
+
+    /// The first time, with the script if no document has it.
+    fn commit_run(&mut self, run: &Run, event: Event) -> Result<(), Refusal> {
+        let is_new = run.document.is_none() && !self.state.scripts.contains_key(&run.script);
+        self.commit(New {
+            script: is_new.then(|| run.order.script.clone()),
+            ..New::by(&run.session, run.by.clone(), event)
+        })
     }
 
     /// Keeps and logs what a playtest of a submit gave. The submit has its own answer.
