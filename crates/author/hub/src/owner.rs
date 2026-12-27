@@ -498,6 +498,66 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_playtest_that_can_not_run_is_not_skipped() {
+        use std::os::unix::fs::symlink;
+        let script = r#"{ "steps": [{ "advance": 1 }] }"#;
+        let elsewhere = |project: &Project| {
+            let folder = project.0.join("elsewhere");
+            std::fs::create_dir(&folder).unwrap();
+            std::fs::write(folder.join("a.json"), script).unwrap();
+            folder
+        };
+        type Make = fn(&Project, &std::path::Path);
+        let cases: [(&str, Make); 3] = [
+            ("playtests/walk into lava.json", |project, _| {
+                write_playtests(project, &[("walk into lava.json", "{}")]);
+            }),
+            ("playtests/a.json", |project, folder| {
+                write_playtests(project, &[]);
+                symlink(folder.join("a.json"), project.0.join("playtests/a.json")).unwrap();
+            }),
+            ("playtests", |project, folder| {
+                symlink(folder, project.0.join("playtests")).unwrap();
+            }),
+        ];
+        for (name, make) in cases {
+            let (mut owner, project) = owner(600);
+            make(&project, &elsewhere(&project));
+            let _ended = play_with(&mut owner, Arc::new(park));
+            let (ada, _) = join(&mut owner, "ada");
+            let direct = send(&mut owner, Some(&ada), edit("game/rules.json", None));
+            let submitted = submit(&mut owner, &ada);
+            for (answer, end) in [(direct, "changed"), (submitted, "merged")] {
+                let message = result(&answer).unwrap_err().message;
+                assert!(
+                    message.starts_with("the hub can't get the playtests in playtests/**"),
+                    "{message}"
+                );
+                assert!(message.contains(&format!("`{name}` ")), "{message}");
+                assert!(message.contains("can't run"), "{message}");
+                assert!(
+                    message.ends_with(&format!("Nothing was {end}")),
+                    "{message}"
+                );
+            }
+            assert!(!project.0.join("game").exists());
+        }
+    }
+
+    #[test]
+    fn a_file_that_is_no_playtest_may_have_any_name() {
+        let (mut owner, project) = owner(600);
+        write_playtests(&project, &[("read me.txt", "")]);
+        let _ended = play_with(&mut owner, Arc::new(park));
+        let (ada, _) = join(&mut owner, "ada");
+        let submitted = submit(&mut owner, &ada);
+        assert!(matches!(result(&submitted), Ok(Reply::Edited { .. })));
+        let direct = send(&mut owner, Some(&ada), edit("game/other.json", None));
+        assert!(matches!(result(&direct), Ok(Reply::Edited { .. })));
+    }
+
     fn write_playtests(project: &Project, scripts: &[(&str, &str)]) {
         std::fs::create_dir(project.0.join("playtests")).unwrap();
         for (name, script) in scripts {

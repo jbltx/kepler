@@ -22,6 +22,28 @@ use crate::{
 /// The most documents in one reply.
 const MAX_DOCUMENTS: usize = 10_000;
 
+/// Whether an entry that has no valid name sits where the pattern could match it. Such an entry
+/// can't equal a name in the pattern, so only `*` and `**` reach it. The walk only enters a folder
+/// whose names the pattern matches.
+fn could_hold(pattern: &Pattern, folder: &str, name: &str, kind: Kind) -> bool {
+    let depth = if folder.is_empty() {
+        0
+    } else {
+        folder.split('/').count()
+    };
+    let parts: Vec<&str> = pattern.as_str().split('/').collect();
+    // Only a file with the name of a data format can be a playtest.
+    let file = kind != Kind::Folder && data::has_data_name(name);
+    let folder = kind != Kind::File;
+    let is_last = depth + 1 == parts.len();
+    match parts.get(depth) {
+        _ if parts.iter().take(depth).any(|part| *part == "**") => file || folder,
+        Some(&"**") => file || folder,
+        Some(&"*") => file && is_last || folder && !is_last,
+        _ => false,
+    }
+}
+
 /// The documents of some paths, each one once.
 pub(crate) fn documents<'a>(paths: impl IntoIterator<Item = &'a Path>) -> Vec<String> {
     let docs = paths.into_iter().map(|path| path.doc());
@@ -253,6 +275,21 @@ impl Hub {
         pattern: &Pattern,
         workspace: Option<&Workspace>,
     ) -> Result<Vec<Path>, Refusal> {
+        self.walk(pattern, workspace, false)
+    }
+
+    /// The playtests in the project. A file that could be one but that the hub can't read is an
+    /// error, and not passed over: a playtest that doesn't run lets a broken game merge.
+    pub(crate) fn playtests(&self, pattern: &Pattern) -> Result<Vec<Path>, Refusal> {
+        self.walk(pattern, None, true)
+    }
+
+    fn walk(
+        &self,
+        pattern: &Pattern,
+        workspace: Option<&Workspace>,
+        strict: bool,
+    ) -> Result<Vec<Path>, Refusal> {
         let is_wanted = |path: &Path| !is_private(path.doc()) && pattern.matches(path);
         let mut documents = Vec::new();
         if workspace.is_some() {
@@ -277,15 +314,34 @@ impl Hub {
                 };
                 // What has no valid name isn't a document, such as `.git`.
                 let Ok(path) = Path::parse(&name) else {
+                    if strict && could_hold(pattern, &folder, &name, kind) {
+                        return refuse(
+                            Code::BadRequest,
+                            format!(
+                                "`{name}` has no valid name, so it can't run. A name has only \
+                                 ASCII letters, digits, `_`, `-` and `.`. Rename it"
+                            ),
+                        );
+                    }
                     continue;
                 };
                 let below = Pattern::parse(&format!("{name}/**"));
+                let is_below = || below.as_ref().is_ok_and(|below| below.overlaps(pattern));
                 match kind {
                     _ if is_private(&name) => {}
+                    Kind::Other if strict && (pattern.matches(&path) || is_below()) => {
+                        return refuse(
+                            Code::BadRequest,
+                            format!(
+                                "`{name}` is a link or another special file, so it can't run. \
+                                 The hub doesn't follow links. Put the file there instead"
+                            ),
+                        );
+                    }
                     Kind::File if pattern.matches(&path) && !is_known(&path) => {
                         documents.push(path);
                     }
-                    Kind::Folder if below.is_ok_and(|below| below.overlaps(pattern)) => {
+                    Kind::Folder if is_below() => {
                         folders.push(name);
                     }
                     _ => {}

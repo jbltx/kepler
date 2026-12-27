@@ -19,6 +19,11 @@ enum Format {
     Yaml,
 }
 
+/// Whether a file with this name would be data, also if the name isn't valid for a document.
+pub(crate) fn has_data_name(name: &str) -> bool {
+    format(name).is_some()
+}
+
 /// By the end of the document's name. `None` if the hub can't read it.
 fn format(doc: &str) -> Option<Format> {
     let (start, end) = doc.rsplit_once('.')?;
