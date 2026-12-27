@@ -594,3 +594,12 @@ fn regions_load_in_place_and_apart() {
     part.load(&mut Reader::new(&saved)).unwrap();
     assert_eq!(part.inside(id), [e]);
 }
+
+/// `add` refuses a NaN, so a world never needs to scan the regions for one.
+#[test]
+fn regions_never_ask_for_a_nan_scan() {
+    let mut part = Regions::default();
+    assert!(!part.take_touched());
+    part.add(zone(0.0)).unwrap();
+    assert!(!part.take_touched());
+}
