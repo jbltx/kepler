@@ -27,12 +27,17 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # A PR runs on a merge commit. Its first parent is `main`, which the mutants compare with.
+          fetch-depth: 2
           persist-credentials: false
       - uses: ./.github/actions/setup
         id: setup
         with:
           cache: gate
       - run: cargo xtask gate
+        env:
+          # On `main`, the change is already in: there is nothing to mutate.
+          KEPLER_DIFF_BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || 'HEAD' }}
 
       # Compares with the last run on `main`, in the summary of this job.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

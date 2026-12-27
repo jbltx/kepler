@@ -1,0 +1,3 @@
+# Mutants that no test can catch, because they change nothing that anybody can see. One per line:
+# file, the mutation as `cargo xtask mutants` names it, ` # ` and the reason. An entry counts for
+# every line of that file with the same mutation.

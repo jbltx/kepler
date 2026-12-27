@@ -7,6 +7,7 @@ mod gate;
 mod hashes;
 mod leftovers;
 mod machine;
+mod mutants;
 mod rules;
 mod run;
 mod tidy;
@@ -26,6 +27,7 @@ const USAGE: &str = "usage: cargo xtask <command>
   hash-compare         state hashes of the fixed scenes: native, wasm32 and golden
       --native         without wasm32
       --release        with a release build
+  mutants              mutates the changed lines of `crates/sim`: a test must catch each
   timings              measures builds against the budgets, after a gate
   room                 says whether one more worker fits on this machine
   tidy                 removes the checkouts of agents whose PR is merged
@@ -49,6 +51,7 @@ fn main() -> ExitCode {
         ["rules"] => rules::check(),
         ["hash-compare", ref flags @ ..] => hashes::Options::parse(flags)
             .and_then(|options| machine::with_slot(|| hashes::compare(options))),
+        ["mutants"] => machine::with_slot(mutants::check),
         ["timings"] => machine::with_slot(timings::report),
         ["room"] => machine::room(),
         ["tidy"] => tidy::run(false),

@@ -1,6 +1,6 @@
 use std::time::Instant;
 
-use crate::{Result, coverage, hashes, rules, run::show, timings};
+use crate::{Result, coverage, hashes, mutants, rules, run::show, timings};
 
 fn cargo(args: &'static str) -> impl Fn() -> Result {
     move || show("cargo", &args.split(' ').collect::<Vec<_>>())
@@ -8,7 +8,7 @@ fn cargo(args: &'static str) -> impl Fn() -> Result {
 
 /// Every PR gate, cheapest first.
 pub fn all() -> Result {
-    let steps: [(&str, &dyn Fn() -> Result); 7] = [
+    let steps: [(&str, &dyn Fn() -> Result); 8] = [
         ("format", &cargo("fmt --all --check")),
         ("rules", &rules::check),
         (
@@ -30,6 +30,8 @@ pub fn all() -> Result {
         ("state hashes", &|| {
             hashes::compare(hashes::Options::default())
         }),
+        // Last, because it runs the tests of a crate once per mutant.
+        ("mutants", &mutants::check),
     ];
     let mut times = vec![];
     for (name, step) in steps {
