@@ -1,4 +1,4 @@
-//! What a game's designers write: effects and controller configurations. It never changes while the
+//! What a game's designers write: effects, abilities and controller configurations. It never changes while the
 //! game runs, so it isn't state. State refers to it by id.
 
 use crate::time::{Schedule, Time};
@@ -33,7 +33,8 @@ ids!(
     CurveId,
     EffectId,
     InputId,
-    TagId
+    TagId,
+    TeamId
 );
 
 /// A tag such as `State.Debuff.Stunned`, which also counts as `State.Debuff` and `State`.
@@ -107,6 +108,8 @@ pub struct ControllerDef {
     pub abilities: Vec<AbilityGrant>,
     /// Tags that the controller always has.
     pub owned_tags: Vec<Tag>,
+    /// The side it is on. Two different teams are hostile.
+    pub team: Option<String>,
 }
 
 /// An ability that a controller or an effect gives.
@@ -420,9 +423,143 @@ impl EffectDef {
     }
 }
 
+/// Whom an ability may hit, seen from its owner (UGAS §17.2).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Affiliation {
+    Any,
+    /// The same team, and always the owner itself.
+    Allied,
+    /// Another team.
+    Hostile,
+    /// Somebody else, and one of the two has no team.
+    Neutral,
+    SelfOnly,
+    #[default]
+    ExcludeSelf,
+}
+
+/// One step of an ability.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Task {
+    /// Goes on after this many seconds. Zero is no wait.
+    WaitDelay(f64),
+    ApplyEffectToOwner(EffectId),
+    /// Removes all instances, active and waiting. It also runs if the ability is cancelled before it.
+    RemoveEffectFromOwner(EffectId),
+    /// Applies the effect to the target of the activation. If that names none, to the nearest one.
+    /// If nobody fits, it does nothing.
+    ApplyEffectToTarget {
+        effect: EffectId,
+        /// `None` takes the one of the ability.
+        max_range: Option<f64>,
+        /// `None` takes the target of the ability.
+        affiliation: Option<Affiliation>,
+    },
+    /// Something to see or hear, such as `PlayMontage`. The simulation only sends an event. Any type
+    /// that isn't in UGAS's list of these makes the ability unusable: nobody would run it.
+    Presentation(String),
+}
+
+/// The types of UGAS §10.7 that a runtime may skip.
+const PRESENTATION: [&str; 5] = [
+    "PlayMontage",
+    "PlayMontageAndWait",
+    "SpawnProjectile",
+    "WaitTargetData",
+    "WaitConfirm",
+];
+
+/// Something that a controller can do. One grant of it runs at most once at a time.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AbilityDef {
+    pub name: String,
+    /// They describe the ability. The owner doesn't get them.
+    pub ability_tags: Vec<Tag>,
+    /// While it runs, abilities with one of these tags, or a tag below one, can't start.
+    pub block_abilities_with: Vec<TagId>,
+    /// When it starts, it cancels the abilities with one of these tags, or a tag below one.
+    pub cancel_abilities_with: Vec<TagId>,
+    pub required_tags: Vec<TagId>,
+    pub blocked_tags: Vec<TagId>,
+    /// The owner has them while the ability runs.
+    pub owned_tags: Vec<Tag>,
+    /// An instant effect.
+    pub cost: Option<EffectId>,
+    /// An effect that grants a tag below `Cooldown`. The ability can't start while the owner has it.
+    pub cooldown: Option<EffectId>,
+    /// How far away the target may be. `None` and 0 set no limit.
+    pub max_range: Option<f64>,
+    /// Whom an activation may name.
+    pub target: Option<Affiliation>,
+    pub tasks: Vec<Task>,
+}
+
+fn is_range(range: Option<f64>) -> bool {
+    range.is_none_or(|range| range.is_finite() && range >= 0.0)
+}
+
+impl AbilityDef {
+    /// Whether `block_abilities_with` or `cancel_abilities_with` of another ability means this one.
+    pub(crate) fn has_one_of(&self, tags: &[TagId]) -> bool {
+        let mut own = self.ability_tags.iter();
+        own.any(|own| tags.iter().any(|tag| own.matches(*tag)))
+    }
+
+    /// What makes a runtime refuse to grant it (UGAS §8.3 and §10.7).
+    fn check(&self, effects: &BTreeMap<EffectId, EffectDef>) -> Result<(), &'static str> {
+        if let Some(cost) = &self.cost {
+            let cost = effects.get(cost).ok_or("its cost doesn't exist")?;
+            if cost.duration != Duration::Instant {
+                return Err("its cost isn't instant");
+            }
+            if !cost.remove_effects_with.is_empty() {
+                return Err("its cost removes effects");
+            }
+        }
+        if let Some(cooldown) = &self.cooldown {
+            let cooldown = effects.get(cooldown).ok_or("its cooldown doesn't exist")?;
+            let prefix = TagId::of("Cooldown");
+            let mut tags = cooldown.granted_tags.iter();
+            // An instant effect grants no tags.
+            if !tags.any(|tag| tag.id() != prefix && tag.matches(prefix)) {
+                return Err("its cooldown grants no tag below `Cooldown`");
+            }
+            if !cooldown.remove_effects_with.is_empty() {
+                return Err("its cooldown removes effects");
+            }
+        }
+        if !is_range(self.max_range) {
+            return Err("a range is finite and not negative");
+        }
+        for task in &self.tasks {
+            match task {
+                Task::WaitDelay(seconds) if !(seconds.is_finite() && *seconds >= 0.0) => {
+                    return Err("a wait is finite and not negative");
+                }
+                Task::ApplyEffectToTarget { max_range, .. } if !is_range(*max_range) => {
+                    return Err("a range is finite and not negative");
+                }
+                Task::ApplyEffectToOwner(effect)
+                | Task::RemoveEffectFromOwner(effect)
+                | Task::ApplyEffectToTarget { effect, .. }
+                    if !effects.contains_key(effect) =>
+                {
+                    return Err("the effect of a task doesn't exist");
+                }
+                Task::Presentation(kind) if !PRESENTATION.contains(&kind.as_str()) => {
+                    return Err("this crate can't run one of its tasks");
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+}
+
 /// A controller configuration, ready to use.
 #[derive(Debug)]
 pub(crate) struct Config {
+    pub name: String,
     pub attributes: BTreeMap<AttributeId, AttributeDef>,
     /// Each attribute comes after those that its bounds refer to.
     pub order: Vec<AttributeId>,
@@ -430,10 +567,14 @@ pub(crate) struct Config {
     pub sets: Vec<(String, Vec<AttributeId>)>,
     pub abilities: Vec<AbilityGrant>,
     pub owned_tags: Vec<Tag>,
+    pub team: Option<TeamId>,
 }
 
 impl Config {
     fn new(def: ControllerDef) -> Result<Self, &'static str> {
+        if def.team.as_deref() == Some("") {
+            return Err("a team has a name");
+        }
         let mut attributes = BTreeMap::new();
         let mut sets: Vec<(String, Vec<AttributeId>)> = vec![];
         for set in &def.attribute_sets {
@@ -477,11 +618,13 @@ impl Config {
             }
         }
         Ok(Self {
+            name: def.name,
             attributes,
             order,
             sets,
             abilities: def.abilities,
             owned_tags: def.owned_tags,
+            team: def.team.as_deref().map(TeamId::of),
         })
     }
 
@@ -494,7 +637,7 @@ impl Config {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InvalidContent {
-    /// The effect, controller or curve.
+    /// The effect, ability, controller or curve.
     pub name: String,
     pub why: &'static str,
 }
@@ -513,9 +656,9 @@ pub struct Definitions {
     pub effects: Vec<EffectDef>,
     pub controllers: Vec<ControllerDef>,
     pub curves: Vec<CurveDef>,
-    /// The names of all abilities. Save documents need them: state only has the ids.
-    pub abilities: Vec<String>,
-    /// The names of all inputs that trigger an ability, for save documents too.
+    pub abilities: Vec<AbilityDef>,
+    /// The names of all inputs that trigger an ability. Save documents need them: state only has the
+    /// ids.
     pub inputs: Vec<String>,
 }
 
@@ -525,7 +668,7 @@ pub struct Content {
     effects: BTreeMap<EffectId, EffectDef>,
     controllers: BTreeMap<ControllerId, Config>,
     curves: BTreeMap<CurveId, CurveDef>,
-    abilities: BTreeMap<AbilityId, String>,
+    abilities: BTreeMap<AbilityId, AbilityDef>,
     inputs: BTreeMap<InputId, String>,
     warnings: Vec<InvalidContent>,
 }
@@ -566,8 +709,7 @@ impl Content {
             }
         }
         content.add_curves(definitions.curves);
-        let abilities = definitions.abilities.into_iter();
-        content.abilities = abilities.map(|name| (AbilityId::of(&name), name)).collect();
+        content.add_abilities(definitions.abilities)?;
         let inputs = definitions.inputs.into_iter();
         content.inputs = inputs.map(|name| (InputId::of(&name), name)).collect();
         content.drop_unknown_expiration_effects();
@@ -600,6 +742,39 @@ impl Content {
         }
     }
 
+    /// UGAS §4.3: an ability that can't work isn't granted, by nobody. The rest goes on without it.
+    fn add_abilities(&mut self, abilities: Vec<AbilityDef>) -> Result<(), InvalidContent> {
+        let mut names = BTreeSet::new();
+        for ability in abilities {
+            let name = ability.name.clone();
+            let id = AbilityId::of(&name);
+            if !names.insert(id) {
+                return Err(InvalidContent { name, why: TWICE });
+            }
+            match ability.check(&self.effects) {
+                Ok(()) => {
+                    self.abilities.insert(id, ability);
+                }
+                Err(why) => self.warnings.push(InvalidContent { name, why }),
+            }
+        }
+        let effects = self.effects.values_mut();
+        let effects = effects.map(|e| (&e.name, &mut e.granted_abilities));
+        let controllers = self.controllers.values_mut();
+        let controllers = controllers.map(|c| (&c.name, &mut c.abilities));
+        for (name, grants) in effects.chain(controllers) {
+            let before = grants.len();
+            grants.retain(|grant| self.abilities.contains_key(&grant.ability));
+            if grants.len() < before {
+                self.warnings.push(InvalidContent {
+                    name: name.clone(),
+                    why: "an ability that it grants doesn't exist or can't work, so it is left out",
+                });
+            }
+        }
+        Ok(())
+    }
+
     /// UGAS §9.2: such an entry counts as absent.
     fn drop_unknown_expiration_effects(&mut self) {
         let known: BTreeSet<EffectId> = self.effects.keys().copied().collect();
@@ -630,8 +805,10 @@ impl Content {
         self.controllers.get(&id)
     }
 
-    pub(crate) fn ability(&self, id: AbilityId) -> Option<&str> {
-        self.abilities.get(&id).map(String::as_str)
+    /// `None` also for an ability that can't work: see the [`warnings`](Self::warnings).
+    #[must_use]
+    pub fn ability(&self, id: AbilityId) -> Option<&AbilityDef> {
+        self.abilities.get(&id)
     }
 
     pub(crate) fn input(&self, id: InputId) -> Option<&str> {
@@ -647,6 +824,12 @@ impl Content {
     pub(crate) fn known(&self, id: EffectId) -> &EffectDef {
         self.effect(id)
             .expect("the content has every effect in use: call `check` after a load")
+    }
+
+    /// The ability of a grant.
+    pub(crate) fn granted(&self, id: AbilityId) -> &AbilityDef {
+        self.ability(id)
+            .expect("the content has every granted ability: call `check` after a load")
     }
 }
 
