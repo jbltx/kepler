@@ -50,6 +50,18 @@ services:
 
 Docker's ports go around the firewall rules of many Linux systems. An address like `7878:7878` opens the port on every network of the machine.
 
+**6. Check that the hub sees each machine's own address.** It limits what one address may try before it shows a token: 8 connections at once, and 20 new ones a second. If all machines seem to come from one address, these limits hold for all of them together, and one stranger can keep everybody out.
+
+| Setup | The hub sees |
+|---|---|
+| Docker Engine on Linux, with a published port | the client's address, if Docker's iptables rules handle the port. Its `userland-proxy` gives its own |
+| `network_mode: host` on Linux | the client's address |
+| A VPN such as WireGuard or Tailscale, routed to the machine | the client's VPN address |
+| Docker Desktop on macOS or Windows | Docker's gateway, for every client |
+| A NAT, a load balancer or a proxy in front of the hub | that box's address, for every client |
+
+In the last two cases, add `--shared-address` to `command` in `compose.yaml`. It turns off the limits of one address. The limits of all connections without a token together, and those of each agent, still hold. Then keep strangers out with a VPN or a firewall.
+
 ## Join it
 
 Give the agent's machine its token over a safe way, such as a password manager. Then, on that machine:
@@ -84,5 +96,6 @@ It stops at once, also for connections that are open. What the agent changed sta
 - **A backup** is a copy of the project's folder. `.kepler/local` has the log and the hashes of the tokens. Git ignores it.
 - **One hub per project.** Don't run another one on the same folder outside of the container.
 - **What an agent can do.** Everybody with a token can read all JSON and YAML files of the project outside `.kepler`, and can fill the disk. Keep secrets out of the project. `writes` in `hub.json` limits only what it changes.
+- **Memory and disk.** The hub keeps only the newest version of each document in memory, and logs what changed. But there is no limit yet on what one agent adds to the log, or on its sessions: an agent with a token can fill the disk, and slowly the memory. Watch the size of `.kepler/local/log.jsonl`, and withdraw the token of an agent that goes wild. [#72](https://github.com/jbltx/kepler/issues/72) is about the rest.
 - **A project from a stranger.** Look at `token list` before you start its hub. An archive can bring tokens that the stranger knows.
 - **The internet.** Nobody has tested the hub there. Behind a VPN, only machines that you know can try to get in.

@@ -39,6 +39,8 @@ const USAGE: &str = "usage: kepler hub <command>
       --listen <ip>:<port>       lets agents on other machines in too, with TLS and a token each.
       --cert <pem> --key <pem>   Needs all three, and at least one `token add` before. The hub reads
                                  the certificate once, at its start
+      --shared-address           all other machines seem to come from one address, such as behind
+                                 Docker Desktop or a NAT. Turns off the limits of one address
   open --role <role> <goal>      starts a session, and ends the last one of this agent
   brief                          goal, tasks, claims, decisions, and what happened since the last call
   read <path>...                 values, such as `effects/burn.json#/period`
@@ -169,6 +171,7 @@ struct Options {
     listen: Option<SocketAddr>,
     certificate: Option<PathBuf>,
     key: Option<PathBuf>,
+    shared_address: bool,
 }
 
 impl Options {
@@ -204,6 +207,10 @@ impl Options {
                 Arg::Long("key") => {
                     only("serve")?;
                     options.key = Some(args.value()?.into());
+                }
+                Arg::Long("shared-address") => {
+                    only("serve")?;
+                    options.shared_address = true;
                 }
                 Arg::Long("json") => options.format = Some(Format::Json),
                 Arg::Long("text") => options.format = Some(Format::Text),
@@ -286,7 +293,16 @@ impl Options {
                 return Err(wrong(why));
             }
         };
-        serve(&project, others.as_ref(), format)
+        if self.shared_address && others.is_none() {
+            return Err(wrong(
+                "--shared-address is about other machines. Use it with --listen",
+            ));
+        }
+        let limits = Limits {
+            by_address: !self.shared_address,
+            ..Limits::default()
+        };
+        serve(&project, others.as_ref(), limits, format)
     }
 
     fn token(&self, project: &Path, format: Format) -> Result<u8> {
@@ -479,10 +495,10 @@ fn read_input<T: DeserializeOwned>() -> Result<T> {
     serde_json::from_slice(&text).map_err(|e| wrong(format!("the input isn't right: {e}")))
 }
 
-fn serve(project: &Path, others: Option<&Others>, format: Format) -> Result<u8> {
+fn serve(project: &Path, others: Option<&Others>, limits: Limits, format: Format) -> Result<u8> {
     let failed = |why| Failure(FAILED, why);
     let playtests = player::playtests().map_err(failed)?;
-    let mut found = Server::start(project, Limits::default(), Some(playtests)).map_err(failed)?;
+    let mut found = Server::start(project, limits, Some(playtests)).map_err(failed)?;
     let outside = match (&mut found, others) {
         (_, None) => None,
         (Found::Here(server), Some(others)) => Some(server.let_others_in(others).map_err(failed)?),
