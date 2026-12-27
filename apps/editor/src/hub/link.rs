@@ -233,6 +233,12 @@ impl Connection {
     pub fn heard(&self) -> Vec<Heard> {
         self.heard.try_iter().collect()
     }
+
+    /// Waits for the next thing that arrives.
+    #[cfg(test)]
+    pub fn hears(&self, limit: std::time::Duration) -> Option<Heard> {
+        self.heard.recv_timeout(limit).ok()
+    }
 }
 
 impl Drop for Connection {

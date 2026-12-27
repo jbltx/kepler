@@ -7,7 +7,8 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    time::{Duration, Instant},
+    sync::mpsc::channel,
+    time::Duration,
 };
 
 /// Knows the PRs of a commit from the file `<commit>`, and no other commit. Runs `<commit>.sh`
@@ -154,7 +155,7 @@ impl Fixture {
     fn try_tidy(&self, from: &Path, args: &[&str]) -> std::process::Output {
         let path = std::env::var("PATH").unwrap();
         let bin = self.root.join("bin");
-        let mut tidy = Command::new(env!("CARGO_BIN_EXE_xtask"))
+        let tidy = Command::new(env!("CARGO_BIN_EXE_xtask"))
             .arg("tidy")
             .args(args)
             .current_dir(from)
@@ -164,16 +165,14 @@ impl Fixture {
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        let start = Instant::now();
-        while tidy.try_wait().unwrap().is_none() {
-            if start.elapsed() > Duration::from_secs(60) {
-                tidy.kill().unwrap();
-                tidy.wait().unwrap();
-                panic!("`tidy` hangs");
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        tidy.wait_with_output().unwrap()
+        let id = tidy.id().to_string();
+        let (tell, ended) = channel();
+        std::thread::spawn(move || tell.send(tidy.wait_with_output()));
+        let Ok(out) = ended.recv_timeout(Duration::from_secs(60)) else {
+            Command::new("kill").args(["-KILL", &id]).status().unwrap();
+            panic!("`tidy` hangs");
+        };
+        out.unwrap()
     }
 }
 

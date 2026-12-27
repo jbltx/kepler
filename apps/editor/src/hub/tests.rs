@@ -666,15 +666,13 @@ fn the_connection_works_on_its_own_thread_and_says_goodbye() {
     let project = Project::new();
     let connection = Connection::start(project.editor());
     connection.ask(Ask::Documents);
-    let end = Instant::now() + Duration::from_secs(20);
     let mut heard = vec![];
     // News comes too, without being asked.
     while !(heard.iter().any(|h| matches!(h, Heard::Documents(_)))
         && heard.iter().any(|h| matches!(h, Heard::Entries(_))))
     {
-        assert!(Instant::now() < end, "{heard:?}");
-        heard.extend(connection.heard());
-        thread::sleep(Duration::from_millis(20));
+        let next = connection.hears(Duration::from_secs(60));
+        heard.push(next.unwrap_or_else(|| panic!("only {heard:?}")));
     }
     drop(connection);
     let mut desk = Desk::new();
@@ -786,7 +784,6 @@ fn the_editor_shows_the_hub_and_follows_a_replay_link() {
                 shown.push('\n');
             }
         }
-        thread::sleep(Duration::from_millis(20));
     }
     assert!(shown.contains("mia"));
     editor.follow(&Target::Replay {

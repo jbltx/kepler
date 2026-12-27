@@ -21,6 +21,8 @@
 //! - a successful check `gate`, from CI, and
 //! - a successful commit status `review`, which the coordinator sets after a clean review.
 //!
+//! The PR also needs a record of that review, or a reason why there was none: see `review`.
+//!
 //! Its title and its change file must follow the rules in `changes`.
 //!
 //! The train leaves a commit status `train` on the PRs that it refuses, with the reason.
@@ -37,6 +39,7 @@ use serde_json::{Value, json};
 
 use crate::{
     Result, baselines, changes,
+    review::{self, Record},
     run::{command, output, show_command},
 };
 
@@ -44,6 +47,8 @@ const LABEL: &str = "gate-change";
 /// The status of a PR that broke a batch. The train leaves it out from then on.
 const BREAKS: &str =
     "the gates fail with it in the train. Push a fix, or set `review` again to retry";
+/// The status of a PR that has the status `review`, but nothing that shows a review.
+const NO_RECORD: &str = "no comment `Review round ...` with [P0] to [P3] or `No findings`, and no `No review: <reason>`. Add one and set `review` again";
 /// The app that runs GitHub Actions. Another app or person can't fake a check of it.
 const ACTIONS: u64 = 15368;
 /// In the status of a PR that is on `main`, after the PR's number. The commit comes next.
@@ -58,7 +63,7 @@ const BASELINES: &str = "baselines/";
 const BOT: &str = "github-actions[bot]";
 
 /// Changes here can weaken the gates, so they need the owner's label.
-fn is_protected(path: &str) -> bool {
+pub fn is_protected(path: &str) -> bool {
     let folders = ["gates/", ".github/", "xtask/", ".cargo/"];
     let files = [
         "crates/sim/clippy.toml",
@@ -80,6 +85,8 @@ struct Pr {
     needs: Vec<u64>,
     /// Issues to close: those GitHub links, such as with `Closes #12` in the description.
     closes: Vec<u64>,
+    /// Nobody reviewed it, and its description says why. `Workshop::add` checks if that's fine.
+    unreviewed: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -98,6 +105,8 @@ struct Facts {
     /// The conclusion of the check `gate` on the last commit, if it finished.
     gate: Option<String>,
     reviewed: bool,
+    /// Whether a comment holds the review. Only read if `reviewed`.
+    record: Record,
     /// It broke a batch, and nobody set `review` since.
     broke: bool,
     /// A train merged this very commit as that one on `main`, but the PR is still open.
@@ -149,14 +158,29 @@ fn judge(facts: &Facts) -> Verdict {
     match facts.gate.as_deref() {
         None => Verdict::Wait("the check `gate` hasn't finished".into()),
         Some("success") if facts.broke => Verdict::Wait("it broke a batch".into()),
+        // Before the status, the review may still be on its way.
+        Some("success") if facts.reviewed && facts.record == Record::Missing => {
+            Verdict::Refuse(NO_RECORD.into())
+        }
         Some("success") if facts.reviewed => Verdict::Ready,
         Some("success") => Verdict::Wait("it has no clean review".into()),
         Some(_) => Verdict::Refuse("the check `gate` failed".into()),
     }
 }
 
+/// The accounts that set the status `review` of a commit. Only who can write to the repository can.
+fn reviewers(statuses: &Value) -> Vec<&str> {
+    list(&statuses["statuses"])
+        .iter()
+        .filter(|status| status["context"] == "review")
+        .filter_map(|status| status["creator"]["login"].as_str())
+        // A workflow isn't a reviewer.
+        .filter(|who| *who != BOT)
+        .collect()
+}
+
 /// Finds `Depends on #12` and `Depends on https://github.com/a/b/pull/12`.
-fn needs(body: &str) -> Vec<u64> {
+pub fn needs(body: &str) -> Vec<u64> {
     let mut found = vec![];
     for line in body.lines() {
         let line = line.trim_start_matches(['-', '*', ' ']).to_lowercase();
@@ -399,14 +423,16 @@ impl Repo {
                 continue;
             }
             let body = text(&value["body"]);
-            let pr = Pr {
+            let mut pr = Pr {
                 number: value["number"].as_u64().ok_or("a PR without a number")?,
                 title: text(&value["title"]),
                 head: text(&value["headRefOid"]),
                 needs: needs(&body),
                 closes: closes(&value["closingIssuesReferences"], &self.name),
+                unreviewed: false,
             };
             let facts = self.facts(&pr, value)?;
+            pr.unreviewed = facts.record == Record::Excuse;
             prs.push((pr, facts));
         }
         Ok(prs)
@@ -416,6 +442,16 @@ impl Repo {
         let checks = self.gate_checks(&pr.head)?;
         let statuses = self.statuses(&pr.head)?;
         let review = latest_status(&statuses, "review");
+        let reviewed = review.is_some_and(|s| s["state"] == "success");
+        let record = if reviewed {
+            let mut trusted = reviewers(&statuses);
+            trusted.push(&self.owner);
+            let comments = self.comments(pr.number)?;
+            let comments: Vec<&Value> = list(&comments).iter().flat_map(list).collect();
+            review::record(&comments, &trusted, &text(&value["body"]))
+        } else {
+            Record::Missing
+        };
         let labelled = list(&value["labels"]).iter().any(|l| l["name"] == LABEL);
         let (label_added, pushed) = if labelled {
             let branch = text(&value["headRefName"]);
@@ -433,7 +469,8 @@ impl Repo {
             draft: value["isDraft"] == true,
             fork: value["isCrossRepository"] == true,
             gate: conclusion(&checks),
-            reviewed: review.is_some_and(|s| s["state"] == "success"),
+            reviewed,
+            record,
             broke: broke(&statuses),
             landed: landed(&statuses, pr.number),
             label_added,
@@ -595,10 +632,14 @@ impl Repo {
         Ok(())
     }
 
+    /// One array per page.
+    fn comments(&self, number: u64) -> Result<Value> {
+        let path = format!("repos/{}/issues/{number}/comments?per_page=100", self.name);
+        gh(&["api", "--paginate", "--slurp", &path])
+    }
+
     fn has_comment(&self, number: u64, body: &str) -> Result<bool> {
-        let path = format!("repos/{}/issues/{number}/comments", self.name);
-        let pages = gh(&["api", "--paginate", "--slurp", &path])?;
-        Ok(list(&pages)
+        Ok(list(&self.comments(number)?)
             .iter()
             .flat_map(list)
             .any(|c| c["body"] == body))
@@ -808,6 +849,24 @@ fn changed_files(folder: &Path, range: &str) -> Result<(Vec<String>, Vec<String>
     Ok((files, added))
 }
 
+/// All files that a range of commits touches, with how many lines it adds and removes. A file that
+/// isn't text counts as too many.
+fn changed_lines(folder: &Path, range: &str) -> Result<Vec<(String, u64)>> {
+    let list = git(folder, &["diff", "--numstat", "--no-renames", "-z", range])?;
+    let line = |line: &str| {
+        let mut parts = line.splitn(3, '\t');
+        let mut count = || parts.next().and_then(|n| n.parse::<u64>().ok());
+        let lines = count()
+            .zip(count())
+            .map_or(u64::MAX, |(new, old)| new + old);
+        Some((parts.next()?.to_owned(), lines))
+    };
+    list.split('\0')
+        .filter(|l| !l.is_empty())
+        .map(|l| line(l).ok_or_else(|| format!("git diff: a strange line: {l}")))
+        .collect()
+}
+
 fn fetch(pr: &Pr) -> Result {
     output("git", &["fetch", "--quiet", "origin", &pr.head]).map(|_| ())
 }
@@ -904,7 +963,12 @@ impl Workshop {
         // below it, and git merges the same new file twice without a conflict.
         let range = format!("{before}..HEAD");
         let (files, added) = changed_files(&self.folder, &range)?;
-        let refused = changes::judge(&pr.title, &files, &added).err();
+        let mut judged = changes::judge(&pr.title, &files, &added);
+        if pr.unreviewed {
+            let lines = changed_lines(&self.folder, &range)?;
+            judged = judged.and_then(|()| review::can_skip(&pr.title, &lines));
+        }
+        let refused = judged.err();
         if refused.is_some() {
             self.go_to(&before)?;
         }
@@ -1619,6 +1683,7 @@ mod tests {
             head: format!("h{number}"),
             needs: needs.to_vec(),
             closes: vec![],
+            unreviewed: false,
         }
     }
 
@@ -1631,6 +1696,7 @@ mod tests {
             gate: Some("success".into()),
             pushed: Some("2026-01-02T00:00:00Z".into()),
             reviewed: true,
+            record: Record::Review,
             files: files.iter().map(|&f| f.into()).collect(),
             title: "chore: a".into(),
             ..Facts::default()
@@ -1785,6 +1851,22 @@ mod tests {
             ..ready.clone()
         });
         refuse(Facts {
+            record: Record::Missing,
+            ..ready.clone()
+        });
+        // `Workshop::add` looks at what an excuse is for.
+        let excused = Facts {
+            record: Record::Excuse,
+            ..ready.clone()
+        };
+        assert_eq!(judge(&excused), Verdict::Ready);
+        // Its review isn't done.
+        wait(Facts {
+            reviewed: false,
+            record: Record::Missing,
+            ..ready.clone()
+        });
+        refuse(Facts {
             gate: Some("failure".into()),
             ..ready.clone()
         });
@@ -1796,6 +1878,19 @@ mod tests {
             fork: true,
             ..ready
         });
+    }
+
+    #[test]
+    fn who_sets_the_status_can_review() {
+        let status =
+            |context: &str, who: &str| json!({ "context": context, "creator": { "login": who } });
+        let all = [
+            status("train", "other"),
+            status("review", BOT),
+            status("review", "coordinator"),
+        ];
+        assert_eq!(reviewers(&json!({ "statuses": all })), ["coordinator"]);
+        assert_eq!(short(NO_RECORD), NO_RECORD);
     }
 
     #[test]
