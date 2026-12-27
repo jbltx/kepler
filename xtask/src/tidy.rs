@@ -2,12 +2,17 @@
 //!
 //! A checkout stays if anything in it could still matter to somebody. It says why.
 
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 use serde_json::Value;
 
 use crate::{
-    Result, machine,
+    Result,
+    leftovers::Leftovers,
+    machine,
     run::{command, output},
 };
 
@@ -16,6 +21,9 @@ const AGENTS: &str = ".claude/worktrees";
 
 /// In bytes. A larger file counts as only here, so that nobody has to read it whole.
 const LARGEST_COPY: u64 = 1024 * 1024;
+
+/// How often to try to remove what git left. Finder may write a `.DS_Store` each time.
+const TRIES: u32 = 5;
 
 pub fn run(only_say: bool) -> Result {
     let checkouts = Checkout::all()?;
@@ -31,22 +39,57 @@ pub fn run(only_say: bool) -> Result {
             "git has only a part of the history, so it can't tell what is on `main`".into(),
         );
     }
+    let mut stayed: Vec<&Path> = vec![];
     for checkout in checkouts.iter().filter(|c| c.path.starts_with(&agents)) {
         let name = checkout.path.display();
         let size = machine::size(&checkout.path).unwrap_or(0.0);
-        match checkout.reason_to_stay(main) {
-            Err(why) | Ok(Some(why)) => println!("stays    {size:>5.1} GB  {name}: {why}"),
-            Ok(None) if only_say => println!("would go {size:>5.1} GB  {name}"),
-            Ok(None) => {
-                // Without `--force`, git checks once more that nothing would get lost.
-                match output("git", &["worktree", "remove", &name.to_string()]) {
-                    Ok(_) => println!("removed  {size:>5.1} GB  {name}"),
-                    Err(why) => println!("stays    {size:>5.1} GB  {name}: {why}"),
-                }
+        let why = match checkout.reason_to_stay(main) {
+            Err(why) | Ok(Some(why)) => why,
+            Ok(None) if only_say => {
+                println!("would go {size:>5.1} GB  {name}");
+                continue;
             }
-        }
+            Ok(None) => match checkout.remove(main) {
+                Ok(()) => {
+                    println!("removed  {size:>5.1} GB  {name}");
+                    continue;
+                }
+                Err(why) => why,
+            },
+        };
+        println!("stays    {size:>5.1} GB  {name}: {why}");
+        stayed.push(&checkout.path);
+    }
+    for folder in unknown(&agents, &stayed)? {
+        let size = machine::size(&folder).unwrap_or(0.0);
+        let name = folder.display();
+        println!("stays    {size:>5.1} GB  {name}: git doesn't know it, so look into it yourself");
     }
     Ok(())
+}
+
+/// The folders for agents that git doesn't list, such as what an earlier run left. Nothing proves
+/// which commit they belong to. Leaves out what this run already said about those that `stayed`.
+fn unknown(agents: &Path, stayed: &[&Path]) -> Result<Vec<PathBuf>> {
+    let entries = match std::fs::read_dir(agents) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
+        entries => entries.map_err(|e| format!("{}: {e}", agents.display()))?,
+    };
+    let mut folders: Vec<PathBuf> = entries
+        .flatten()
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+        .map(|entry| entry.path())
+        .collect();
+    // Not the first list: since then, somebody may have made a checkout, or a folder in place of one
+    // that is gone.
+    let now = Checkout::all()?;
+    folders.retain(|folder| {
+        let listed = now.iter().map(|checkout| checkout.path.as_path());
+        let mut known = listed.chain(stayed.iter().copied());
+        !known.any(|path| path.starts_with(folder))
+    });
+    folders.sort();
+    Ok(folders)
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -94,6 +137,85 @@ impl Checkout {
         }
         // GitHub takes a while, and somebody may have started to work here in the meantime.
         self.reason_here(main)
+    }
+
+    /// Only for a checkout that has no reason to stay.
+    fn remove(&self, main: &Path) -> Result {
+        let pointer = std::fs::read(self.path.join(".git")).map_err(|e| format!(".git: {e}"))?;
+        // Without `--force`, git checks once more that nothing would get lost.
+        let path = self.path.display().to_string();
+        let Err(why) = output("git", &["worktree", "remove", &path]) else {
+            return Ok(());
+        };
+        if Self::is_listed(&self.path)? {
+            return Err(why);
+        }
+        // Git forgets a checkout even if it can't remove all of it, so no later run would know
+        // what this folder is.
+        self.remove_rest(main, &pointer)
+            .map_err(|why| format!("git removed only a part of it, and the rest can't go: {why}"))
+    }
+
+    /// Whether git knows a checkout at this place, or in it.
+    fn is_listed(place: &Path) -> Result<bool> {
+        let all = Self::all()?;
+        Ok(all.iter().any(|other| other.path.starts_with(place)))
+    }
+
+    fn remove_rest(&self, main: &Path, pointer: &[u8]) -> Result {
+        // An error counts as still there.
+        if let Ok(false) = self.path.try_exists() {
+            return Ok(());
+        }
+        self.check_place(main, &self.path)?;
+        // What a program still saves to the old path can't get lost then. If this run is stopped,
+        // the next one reports the new folder.
+        let mut aside = self.path.clone().into_os_string();
+        aside.push(format!(".rest-{}", std::process::id()));
+        let aside = PathBuf::from(aside);
+        move_folder(&self.path, &aside).map_err(|e| e.to_string())?;
+        self.remove_aside(main, &aside, pointer).map_err(|why| {
+            // Git would lose a checkout that somebody made in there.
+            let may_move = Self::is_listed(&aside) == Ok(false);
+            if may_move && move_folder(&aside, &self.path).is_ok() {
+                why
+            } else {
+                format!("{why}. The rest is now in {}", aside.display())
+            }
+        })
+    }
+
+    fn remove_aside(&self, main: &Path, aside: &Path, pointer: &[u8]) -> Result {
+        let mut last = String::new();
+        for _ in 0..TRIES {
+            let leftovers = Leftovers::find(aside, &self.head, pointer)?;
+            // After the look, which takes a while and doesn't see what is in the build folder.
+            self.check_place(main, aside)?;
+            match leftovers.remove() {
+                Ok(()) => return Ok(()),
+                Err(e) => last = e.to_string(),
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        Err(format!("{last}, also after {TRIES} tries"))
+    }
+
+    /// Fails if the folder, which is at `place` now, isn't really in the one for agents, or if
+    /// somebody has it.
+    fn check_place(&self, main: &Path, place: &Path) -> Result {
+        let real = |path: &Path| path.canonicalize().map_err(|e| e.to_string());
+        let inside = place.strip_prefix(main).map_err(|e| e.to_string())?;
+        let path = real(place)?;
+        if !inside.starts_with(AGENTS) || path != real(main)?.join(inside) {
+            return Err("a link leads to another place".into());
+        }
+        if Self::is_listed(&self.path)? || Self::is_listed(place)? {
+            return Err("somebody just made a new checkout there".into());
+        }
+        if folders_in_use()?.iter().any(|f| f.starts_with(&path)) {
+            return Err("a program works in it".into());
+        }
+        Ok(())
     }
 
     /// What this machine knows, as it is now.
@@ -184,6 +306,15 @@ impl Checkout {
         };
         real == main.join(file) && is_copy(&self.path.join(file), &copy)
     }
+}
+
+/// Gives a folder a new name, in one step. Fails if something has that name already.
+fn move_folder(from: &Path, to: &Path) -> std::io::Result<()> {
+    // This takes the name. A folder can then replace it only while it's empty.
+    std::fs::create_dir(to)?;
+    std::fs::rename(from, to).inspect_err(|_| {
+        let _ = std::fs::remove_dir(to);
+    })
 }
 
 /// Whether both are small files with the same content. A link isn't one: it can lead to something

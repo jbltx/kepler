@@ -3,6 +3,7 @@
 mod changes;
 mod gate;
 mod hashes;
+mod leftovers;
 mod machine;
 mod rules;
 mod run;
