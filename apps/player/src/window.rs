@@ -3,6 +3,7 @@ use crate::file;
 use crate::{
     Result,
     arena::ArenaShow,
+    calm::Calm,
     follow::Follow,
     keys,
     orbit::Orbit,
@@ -141,6 +142,8 @@ struct App<S: Show, C> {
     cursor: Option<PhysicalPosition<f64>>,
     /// Then a key is for the system or the browser.
     is_command: bool,
+    /// Wheel events that still come after C.
+    calm: Calm,
     failed: Option<Box<dyn std::error::Error>>,
 }
 
@@ -231,6 +234,7 @@ impl<S: Show, C: Controls<S::Game>> App<S, C> {
             open: None,
             cursor: None,
             is_command: false,
+            calm: Calm::default(),
             failed: None,
         };
         arrive(&app.player, &mut app.controls);
@@ -309,7 +313,10 @@ impl<S: Show, C: Controls<S::Game>> App<S, C> {
                         self.controls.release();
                         arrive(&self.player, &mut self.controls);
                     }
-                    Key::Character("c" | "C") => self.controls.reset(),
+                    Key::Character("c" | "C") => {
+                        self.controls.reset();
+                        self.calm.reset(Instant::now());
+                    }
                     Key::Character("v" | "V") => {
                         save(&self.player, self.replay.as_deref());
                         // Playing it again took a while, and that time doesn't count.
@@ -331,6 +338,11 @@ impl<S: Show, C: Controls<S::Game>> App<S, C> {
                     self.controls
                         .mouse(way(position.x, from.x), way(position.y, from.y));
                 }
+            }
+            WindowEvent::MouseWheel { .. } | WindowEvent::PinchGesture { .. }
+                if !self.calm.zooms(Instant::now()) =>
+            {
+                return Ok(());
             }
             WindowEvent::MouseWheel { delta, .. } => self.controls.zoom(match delta {
                 MouseScrollDelta::LineDelta(_, y) => y,

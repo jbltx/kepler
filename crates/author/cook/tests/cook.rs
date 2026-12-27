@@ -397,6 +397,77 @@ fn refuses_what_asks_the_machine_in_a_native_build_only() {
     assert!(!folder("store-asks").exists());
 }
 
+/// In wasm an address is the same in each run, so only the native pass can see these.
+#[test]
+fn refuses_an_address_as_a_number_in_a_native_build_only() {
+    let cook = cook("build-addresses", "store-addresses");
+    let refused = |value: &str| {
+        let value = format!(
+            "{{ #[cfg(target_arch = \"wasm32\")] {{ 1.0 }} \
+             #[cfg(not(target_arch = \"wasm32\"))] {{ {value} }} }}"
+        );
+        let more = "use kepler_sdk::prelude::*;";
+        let script = script(&folder("addresses"), &calculation(&value, more));
+        cook.cook(&script).unwrap_err()
+    };
+    for (value, why) in [
+        (
+            "{ let x = 1u8; let odd = &raw const x as usize; f64::from(u8::from(odd % 2 == 1)) }",
+            "implicitly exposes pointer provenance",
+        ),
+        (
+            "{ let x = vec![1u8]; f64::from(x.as_ptr() as u32 % 2) }",
+            "implicitly exposes pointer provenance",
+        ),
+        (
+            "{ let x = 1u8; let text = format!(\"{:p}\", &x); f64::from(u8::from(text.ends_with('0'))) }",
+            "pointer formatting",
+        ),
+        (
+            "{ let x = 1u8; let text = format!(\"{:?}\", &raw const x); f64::from(u8::from(text.ends_with('0'))) }",
+            "pointer formatting",
+        ),
+        (
+            "{ fn f() {} let odd = f as usize; f64::from(u8::from(odd % 2 == 1)) }",
+            "casting function pointer",
+        ),
+    ] {
+        let error = refused(value);
+        let Error::Lints(text) = &error else {
+            panic!("{value}: {error}");
+        };
+        assert!(text.contains(why), "{value}: {error}");
+        assert!(text.contains("differs in each run"), "{value}: {error}");
+    }
+    let error = refused("{ let x = 1u8; f64::from(u8::from((&raw const x).addr() % 2 == 1)) }");
+    let Error::Address { line, .. } = &error else {
+        panic!("{error}");
+    };
+    assert_eq!(*line, 7);
+    assert!(!folder("store-addresses").exists());
+}
+
+/// The native pass runs with `RUSTC_BOOTSTRAP`, but a shipped game builds its scripts on stable.
+#[test]
+fn refuses_an_unstable_feature_in_a_native_build_only() {
+    let _ = fs::remove_dir_all(folder("store-unstable"));
+    let value = "{ #[cfg(target_arch = \"wasm32\")] { 1.0 } \
+                 #[cfg(not(target_arch = \"wasm32\"))] { let x: Option<f64> = try { 1.0 }; x.unwrap_or(0.0) } }";
+    let source = calculation(value, "use kepler_sdk::prelude::*;").replace(
+        "#![no_std]",
+        "#![no_std]\n#![cfg_attr(not(target_arch = \"wasm32\"), feature(try_blocks))]",
+    );
+    let script = script(&folder("unstable"), &source);
+    let error = cook("build-unstable", "store-unstable")
+        .cook(&script)
+        .unwrap_err();
+    let Error::Lints(text) = &error else {
+        panic!("{error}");
+    };
+    assert!(text.contains("try_blocks"), "{text}");
+    assert!(!folder("store-unstable").exists());
+}
+
 #[test]
 fn refuses_a_script_with_std() {
     let source = calculation("1.0", "").replace("#![no_std]", "#![cfg_attr(not(test), no_std)]");
