@@ -1,6 +1,11 @@
 //! The state of the editor and its UI. It knows no window and no graphics card.
 
-use crate::{orbit::Orbit, scrubber::Scrubber, show::Show};
+use crate::{
+    hub::{Connection, Desk},
+    orbit::Orbit,
+    scrubber::Scrubber,
+    show::Show,
+};
 use egui::{Align, Key, Layout, Panel, Pos2, Rect, RichText, ScrollArea, Sense, Stroke, Vec2};
 use kepler_ecs::Entity;
 use kepler_math::Vec3;
@@ -29,6 +34,8 @@ pub struct Editor<G: Show> {
     /// Time that passed since the last tick.
     owed: u64,
     trouble: Option<String>,
+    /// The project's hub, if the editor is one of its sessions.
+    hub: Option<(Desk, Connection)>,
 }
 
 impl<G: Show> Editor<G> {
@@ -42,7 +49,14 @@ impl<G: Show> Editor<G> {
             playing: false,
             owed: 0,
             trouble: None,
+            hub: None,
         }
+    }
+
+    /// Shows the hub's sessions, news and documents, and sends edits to it.
+    pub fn with_hub(mut self, connection: Connection) -> Self {
+        self.hub = Some((Desk::new(), connection));
+        self
     }
 
     pub fn run(&self) -> &Scrubber<G> {
@@ -125,7 +139,38 @@ impl<G: Show> Editor<G> {
         Panel::right("inspector")
             .default_size(300.0)
             .show(ui, |ui| self.inspector(ui));
+        self.hub(ui);
         self.viewport(ui, picture)
+    }
+
+    /// Opens what a line of the hub's news points at.
+    #[cfg(test)]
+    pub fn follow(&mut self, target: &crate::hub::news::Target) {
+        if let Some((desk, _)) = &mut self.hub {
+            desk.go(target);
+        }
+    }
+
+    fn hub(&mut self, ui: &mut egui::Ui) {
+        let Some((desk, connection)) = &mut self.hub else {
+            return;
+        };
+        for heard in connection.heard() {
+            desk.hear(heard);
+        }
+        Panel::right("hub")
+            .default_size(340.0)
+            .show(ui, |ui| desk.ui(ui));
+        for ask in desk.take_asks() {
+            connection.ask(ask);
+        }
+        let jump = desk.take_jump();
+        // News comes without any input.
+        ui.ctx().request_repaint_after(Duration::from_millis(250));
+        if let Some(tick) = jump {
+            self.playing = false;
+            self.go_to(tick.clamp(self.run.first(), self.run.last()));
+        }
     }
 
     fn keys(&mut self, ui: &egui::Ui) {
