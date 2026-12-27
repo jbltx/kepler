@@ -1,4 +1,4 @@
-//! Attributes, effects and tags, as [UGAS](https://github.com/jbltx/UGAS) specifies them.
+//! Attributes, effects, tags and granted abilities, as [UGAS](https://github.com/jbltx/UGAS) specifies them.
 //!
 //! All state is in the world, so snapshots and hashes cover it. The [`content`], which designers
 //! write, isn't state.
@@ -28,13 +28,19 @@
 //!         min: Some(Bound::Value(0.0)),
 //!         max: None,
 //!     }],
-//!     owned_tags: vec![],
+//!     ..ControllerDef::default()
 //! };
 //!
 //! let mut world = World::new();
-//! kepler_ugas::install(&mut world, Arc::new(Content::new(vec![burn], vec![hero])?));
+//! let content = Content::new(Definitions {
+//!     effects: vec![burn],
+//!     controllers: vec![hero],
+//!     ..Definitions::default()
+//! })?;
+//! kepler_ugas::install(&mut world, Arc::new(content));
 //! let entity = world.spawn();
-//! kepler_ugas::add_controller(&mut world, entity, ControllerId::of("GC_Hero"))?;
+//! let seed = 7;
+//! kepler_ugas::add_controller(&mut world, entity, ControllerId::of("GC_Hero"), seed)?;
 //! kepler_ugas::apply(&mut world, entity, EffectSpec::new(EffectId::of("GE_Burn")))?;
 //!
 //! let mut schedule = Schedule::new();
@@ -52,11 +58,11 @@ mod controller;
 mod runtime;
 mod time;
 
-pub use content::{AttributeId, ControllerId, EffectId, TagId};
-pub use controller::Handle;
+pub use content::{AbilityId, AttributeId, ControllerId, CurveId, EffectId, InputId, TagId};
+pub use controller::{Grant, GrantHandle, Handle};
 pub use runtime::{
     ActiveCue, Application, CueKind, EffectSpec, Event, EventKind, Events, MissingContent, Outcome,
-    Overflow, Rejected, View, add_controller, advance, apply, check, install, remove, settle, tick,
-    view,
+    Overflow, Rejected, View, add_controller, advance, apply, check, grant, install, remove,
+    settle, tick, ungrant, view,
 };
 pub use time::Time;

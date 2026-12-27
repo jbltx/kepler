@@ -1,20 +1,23 @@
 //! What the corpus of one controller can't show.
 
 use kepler_ecs::{Entity, Error, Schedule, World};
+use kepler_math::Pcg32;
 use kepler_ugas::content::{
-    AttributeDef, Bound, Content, ControllerDef, Duration, EffectDef, ExecutionPolicy, Magnitude,
-    Modifier, Operation, Period, Tag,
+    AbilityGrant, AttributeDef, Bound, Calculation, Change, Content, ControllerDef, CurveDef,
+    Definitions, Duration, EffectDef, ExecutionPolicy, InvalidContent, Magnitude, Modifier,
+    Operation, OverflowPolicy, Period, Tag,
 };
 use kepler_ugas::{
-    AttributeId, ControllerId, EffectId, EffectSpec, Event, EventKind, Events, MissingContent,
-    Overflow, Rejected, TagId, Time, add_controller, advance, apply, check, install, remove,
-    settle, tick, view,
+    AbilityId, AttributeId, ControllerId, CurveId, EffectId, EffectSpec, Event, EventKind, Events,
+    MissingContent, Overflow, Rejected, TagId, Time, add_controller, advance, apply, check, grant,
+    install, remove, settle, tick, ungrant, view,
 };
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
 const HERO: &str = "GC_Hero";
 const HEALTH: &str = "Health";
+const SEED: u64 = 42;
 
 fn add(magnitude: f64) -> Modifier {
     Modifier {
@@ -53,20 +56,46 @@ fn hero(max: Option<Bound>) -> ControllerDef {
             min: None,
             max,
         }],
+        abilities: vec![],
         owned_tags: vec![Tag::new("Team.Red")],
     }
 }
 
+fn content(
+    effects: Vec<EffectDef>,
+    controllers: Vec<ControllerDef>,
+) -> Result<Content, InvalidContent> {
+    Content::new(Definitions {
+        effects,
+        controllers,
+        ..Definitions::default()
+    })
+}
+
 fn world(effects: Vec<EffectDef>) -> World {
-    let content = Content::new(effects, vec![hero(None)]).unwrap();
+    let content = content(effects, vec![hero(None)]).unwrap();
     let mut world = World::new();
     install(&mut world, Arc::new(content));
     world
 }
 
+fn by_level(curve: &str, factor: f64) -> Magnitude {
+    Magnitude::Curve {
+        curve: CurveId::of(curve),
+        factor,
+    }
+}
+
+fn curve(name: &str, points: &[(f64, f64)]) -> CurveDef {
+    CurveDef {
+        name: name.into(),
+        points: points.to_vec(),
+    }
+}
+
 fn spawn(world: &mut World) -> Entity {
     let entity = world.spawn();
-    add_controller(world, entity, ControllerId::of(HERO)).unwrap();
+    add_controller(world, entity, ControllerId::of(HERO), SEED).unwrap();
     entity
 }
 
@@ -258,10 +287,7 @@ fn a_write_clamps_bounds_first() {
         },
     ];
     let mut world = World::new();
-    install(
-        &mut world,
-        Arc::new(Content::new(effects, vec![hero]).unwrap()),
-    );
+    install(&mut world, Arc::new(content(effects, vec![hero]).unwrap()));
     let entity = spawn(&mut world);
     apply(&mut world, entity, spec("Curse")).unwrap();
     apply(&mut world, entity, spec("Feast")).unwrap();
@@ -272,8 +298,9 @@ fn a_write_clamps_bounds_first() {
 
 #[test]
 fn a_failed_application_changes_nothing() {
+    let unresolved = by_level("Lost", 1.0);
     let broken = Modifier {
-        magnitude: Magnitude::Unresolved("Lost".into()),
+        magnitude: unresolved,
         ..add(0.0)
     };
     let mut world = world(vec![
@@ -283,7 +310,7 @@ fn a_failed_application_changes_nothing() {
             ..EffectDef::default()
         },
         EffectDef {
-            duration: Duration::HasDuration(Magnitude::Unresolved("Lost".into())),
+            duration: Duration::HasDuration(unresolved),
             ..lasting("LostLength", 1.0)
         },
         EffectDef {
@@ -479,7 +506,7 @@ fn a_result_beyond_f64_is_clamped_but_not_used() {
     );
     let hero = hero(Some(Bound::Value(150.0)));
     let mut world = World::new();
-    let content = Content::new(vec![huge, lost], vec![hero]).unwrap();
+    let content = content(vec![huge, lost], vec![hero]).unwrap();
     install(&mut world, Arc::new(content));
     let entity = spawn(&mut world);
     apply(&mut world, entity, spec("Huge")).unwrap();
@@ -519,7 +546,7 @@ fn a_long_chain_of_bounds_is_read_once() {
         instant("Hit", vec![on(LAST, 1.0), on(0, 5.0), on(LAST / 2, 1.0)]),
     ];
     let mut world = World::new();
-    let content = Content::new(effects, vec![hero]).unwrap();
+    let content = content(effects, vec![hero]).unwrap();
     install(&mut world, Arc::new(content));
     let entity = spawn(&mut world);
     let current = |world: &World, i| view(world, entity).unwrap().current(id(i)).unwrap();
@@ -560,7 +587,7 @@ fn a_bound_that_is_nan_stops_a_write() {
         ..lasting("Curse", 1.0)
     };
     let mut world = World::new();
-    let content = Content::new(vec![curse, instant("Heal", vec![add(1.0)])], vec![hero]).unwrap();
+    let content = content(vec![curse, instant("Heal", vec![add(1.0)])], vec![hero]).unwrap();
     install(&mut world, Arc::new(content));
     let entity = spawn(&mut world);
     apply(&mut world, entity, spec("Curse")).unwrap();
@@ -626,7 +653,7 @@ fn a_handle_of_a_replaced_controller_names_nothing() {
     let mut world = world(vec![lasting("Buff", 1.0)]);
     let entity = spawn(&mut world);
     let old = apply(&mut world, entity, spec("Buff")).unwrap().handle;
-    add_controller(&mut world, entity, ControllerId::of(HERO)).unwrap();
+    add_controller(&mut world, entity, ControllerId::of(HERO), SEED).unwrap();
     let new = apply(&mut world, entity, spec("Buff")).unwrap().handle;
     assert!(!remove(&mut world, entity, old).unwrap());
     assert!(remove(&mut world, entity, new).unwrap());
@@ -650,6 +677,19 @@ fn content_that_cannot_work_is_refused() {
             granted_tags: vec![Tag::new("State")],
             ..lasting("A", 1.0)
         })],
+        vec![instant(EffectDef {
+            granted_abilities: vec![AbilityGrant::new(AbilityId::of("Strike"))],
+            ..lasting("A", 1.0)
+        })],
+        vec![EffectDef {
+            duration: Duration::Infinite,
+            expiration_effects: vec![EffectId::of("A")],
+            ..lasting("A", 1.0)
+        }],
+        vec![EffectDef {
+            duration: Duration::HasDuration(by_level("Curve", f64::NAN)),
+            ..lasting("A", 1.0)
+        }],
         vec![EffectDef {
             max_instances: Some(0),
             ..lasting("A", 1.0)
@@ -659,7 +699,7 @@ fn content_that_cannot_work_is_refused() {
             ..lasting("A", 1.0)
         }],
     ] {
-        let error = Content::new(effects.clone(), vec![]).unwrap_err();
+        let error = content(effects.clone(), vec![]).unwrap_err();
         assert_eq!(error.name, "A", "{effects:?}");
     }
 
@@ -684,7 +724,428 @@ fn content_that_cannot_work_is_refused() {
         vec![circle],
         vec![endless],
     ] {
-        let error = Content::new(vec![], controllers.clone()).unwrap_err();
+        let error = content(vec![], controllers.clone()).unwrap_err();
         assert_eq!(error.name, HERO, "{controllers:?}");
     }
+}
+
+/// Takes 1 to 6 health.
+#[derive(Debug)]
+struct Roll;
+
+impl Calculation for Roll {
+    fn execute(&self, random: &mut Pcg32) -> Vec<Change> {
+        vec![Change {
+            attribute: AttributeId::of(HEALTH),
+            operation: Operation::Add,
+            magnitude: -f64::from(random.next_int(1, 7).unwrap()),
+        }]
+    }
+}
+
+fn rolls(effect: EffectDef) -> EffectDef {
+    EffectDef {
+        calculations: vec![Arc::new(Roll)],
+        ..effect
+    }
+}
+
+/// UGAS §9.5 rule 3: the stream of the application is drawn before the tests, whatever they say.
+#[test]
+fn a_failed_application_that_draws_changes_only_the_stream() {
+    let strike = AbilityGrant::new(AbilityId::of("Strike"));
+    let effects = vec![
+        lasting("Other", 9.0),
+        rolls(EffectDef {
+            blocked_tags: vec![TagId::of("Team")],
+            ..lasting("Blocked", 1.0)
+        }),
+        rolls(EffectDef {
+            modifiers: vec![Modifier {
+                magnitude: by_level("Lost", 1.0),
+                ..add(0.0)
+            }],
+            ..lasting("Lost", 1.0)
+        }),
+        // It fails after it became active and granted its ability.
+        rolls(EffectDef {
+            modifiers: vec![change(Operation::Override, f64::MAX), add(f64::MAX)],
+            period: Some(Period {
+                seconds: 1.0,
+                execute_on_application: true,
+            }),
+            granted_abilities: vec![strike],
+            granted_tags: vec![Tag::new("State.Surge")],
+            ..lasting("Overflow", 1.0)
+        }),
+    ];
+    let hash_after = |names: &[&str]| {
+        let mut world = world(effects.clone());
+        let entity = spawn(&mut world);
+        apply(&mut world, entity, spec("Other")).unwrap();
+        for name in names {
+            apply(&mut world, entity, spec(name)).unwrap_err();
+        }
+        world.hash().unwrap()
+    };
+    let one = hash_after(&["Blocked"]);
+    assert_ne!(one, hash_after(&[]));
+    assert_eq!(one, hash_after(&["Lost"]));
+    assert_eq!(one, hash_after(&["Overflow"]));
+    assert_ne!(one, hash_after(&["Overflow", "Overflow"]));
+}
+
+/// The replaced instance ends last, and the one that waited for it can't start.
+#[test]
+fn a_failure_at_the_end_of_an_application_undoes_all_of_it() {
+    let effects = vec![
+        EffectDef {
+            granted_tags: vec![Tag::new("State.Wet")],
+            ..lasting("Wet", 9.0)
+        },
+        EffectDef {
+            execution_policy: ExecutionPolicy::RunInSequence,
+            max_instances: Some(2),
+            overflow_policy: OverflowPolicy::ReplaceOldest,
+            period: Some(Period {
+                seconds: 5.0,
+                execute_on_application: true,
+            }),
+            modifiers: vec![Modifier {
+                magnitude: by_level("Power", f64::MAX),
+                ..add(0.0)
+            }],
+            granted_abilities: vec![AbilityGrant::new(AbilityId::of("Strike"))],
+            remove_effects_with: vec![TagId::of("State")],
+            ..lasting("Surge", 9.0)
+        },
+        // One more write of this size isn't finite.
+        instant("Fill", vec![change(Operation::Override, f64::MAX)]),
+    ];
+    let content = Content::new(Definitions {
+        effects,
+        controllers: vec![hero(None)],
+        curves: vec![curve("Power", &[(1.0, 0.0), (2.0, 1.0)])],
+    });
+    let mut world = World::new();
+    install(&mut world, Arc::new(content.unwrap()));
+    let entity = spawn(&mut world);
+    let strong = EffectSpec {
+        level: NonZeroU32::new(2).unwrap(),
+        ..spec("Surge")
+    };
+    apply(&mut world, entity, spec("Fill")).unwrap();
+    apply(&mut world, entity, spec("Surge")).unwrap();
+    apply(&mut world, entity, strong).unwrap();
+    apply(&mut world, entity, spec("Wet")).unwrap();
+    let before = world.hash().unwrap();
+    assert!(matches!(
+        apply(&mut world, entity, spec("Surge")),
+        Err(Rejected::Overflow(_))
+    ));
+    assert_eq!(world.hash().unwrap(), before);
+}
+
+#[test]
+fn an_effect_takes_its_grants_with_it_and_nobody_else_can() {
+    let strike = AbilityGrant::new(AbilityId::of("Strike"));
+    let sword = EffectDef {
+        granted_abilities: vec![strike],
+        ..lasting("Sword", 9.0)
+    };
+    let mut hero = hero(None);
+    hero.abilities.push(strike);
+    let mut world = World::new();
+    install(
+        &mut world,
+        Arc::new(content(vec![sword], vec![hero]).unwrap()),
+    );
+    let entity = spawn(&mut world);
+    let sword = apply(&mut world, entity, spec("Sword")).unwrap().handle;
+    let called = grant(&mut world, entity, strike).unwrap();
+    let grants = view(&world, entity).unwrap().grants().to_vec();
+    let sources: Vec<_> = grants.iter().map(|g| g.source).collect();
+    assert_eq!(sources, [None, Some(sword), None]);
+
+    let before = world.hash().unwrap();
+    assert!(!ungrant(&mut world, entity, grants[1].handle));
+    assert_eq!(world.hash().unwrap(), before);
+    assert!(ungrant(&mut world, entity, called));
+    assert!(!ungrant(&mut world, entity, called));
+    assert!(remove(&mut world, entity, sword).unwrap());
+    assert_eq!(view(&world, entity).unwrap().grants(), &grants[..1]);
+
+    // Not even another controller gives a handle again.
+    add_controller(&mut world, entity, ControllerId::of(HERO), SEED).unwrap();
+    let new = view(&world, entity).unwrap().grants()[0].handle;
+    assert!(grants.iter().all(|g| g.handle < new) && called < new);
+    let bare = world.spawn();
+    assert_eq!(grant(&mut world, bare, strike), None);
+    assert!(!ungrant(&mut world, bare, new));
+}
+
+/// The applications of an expiry come before the next expiry of the instant, so they can change it.
+#[test]
+fn an_expiration_effect_can_keep_or_remove_what_ends_at_that_instant() {
+    let effects = vec![
+        EffectDef {
+            expiration_effects: ["Kept", "Cleanse", "First"].map(EffectId::of).to_vec(),
+            ..lasting("First", 1.0)
+        },
+        EffectDef {
+            execution_policy: ExecutionPolicy::RunInMerge,
+            ..lasting("Kept", 1.0)
+        },
+        EffectDef {
+            effect_tags: vec![Tag::new("Magic.Dark")],
+            ..lasting("Gone", 1.0)
+        },
+        EffectDef {
+            remove_effects_with: vec![TagId::of("Magic")],
+            ..instant("Cleanse", vec![])
+        },
+    ];
+    let mut world = world(effects);
+    let entity = spawn(&mut world);
+    for name in ["First", "Kept", "Gone"] {
+        apply(&mut world, entity, spec(name)).unwrap();
+    }
+    take(&world);
+    advance(&mut world, at(2.5)).unwrap();
+    let events = take(&world);
+    let of = |name: &str| -> Vec<_> {
+        let of = events.iter().filter(|e| e.effect == EffectId::of(name));
+        of.map(|e| (e.at, e.kind)).collect()
+    };
+    let (one, two) = (at(1.0), at(2.0));
+    // At 2 s it became active before the new `First`, so it ends before that applies it again.
+    assert_eq!(
+        of("Kept"),
+        [
+            (one, EventKind::Merged),
+            (two, EventKind::Expired),
+            (two, EventKind::Applied)
+        ]
+    );
+    assert_eq!(of("Gone"), [(one, EventKind::Removed)]);
+    // It applies itself again, each time it ends.
+    let again = [EventKind::Expired, EventKind::Applied];
+    let first: Vec<_> = [one, two]
+        .into_iter()
+        .flat_map(|at| again.map(|kind| (at, kind)))
+        .collect();
+    assert_eq!(of("First"), first);
+}
+
+#[test]
+fn an_expiration_effect_that_fails_changes_nothing_and_says_why() {
+    let effects = vec![
+        EffectDef {
+            expiration_effects: ["Overflow", "Hit"].map(EffectId::of).to_vec(),
+            ..lasting("Bomb", 1.0)
+        },
+        instant(
+            "Overflow",
+            vec![change(Operation::Override, f64::MAX), add(f64::MAX)],
+        ),
+        instant("Hit", vec![add(-1.0)]),
+    ];
+    let mut world = world(effects);
+    let entity = spawn(&mut world);
+    apply(&mut world, entity, spec("Bomb")).unwrap();
+    advance(&mut world, at(1.5)).unwrap();
+    assert_eq!(health(&world, entity), 99.0);
+    let overflow = Overflow {
+        target: entity,
+        effect: EffectId::of("Overflow"),
+        attribute: AttributeId::of(HEALTH),
+    };
+    let failed = EventKind::Rejected(Rejected::Overflow(overflow));
+    assert!(take(&world).iter().any(|e| e.kind == failed));
+}
+
+#[test]
+fn content_that_is_left_out_is_reported() {
+    let content = Content::new(Definitions {
+        effects: vec![EffectDef {
+            expiration_effects: ["Nothing", "Bomb"].map(EffectId::of).to_vec(),
+            ..lasting("Bomb", 1.0)
+        }],
+        controllers: vec![],
+        curves: vec![
+            curve("Fine", &[(1.0, 1.0)]),
+            curve("Empty", &[]),
+            curve("Level", &[(1.0, 1.0), (1.0, 2.0)]),
+            curve("Endless", &[(1.0, f64::INFINITY)]),
+            curve("Twice", &[(1.0, 1.0)]),
+            curve("Twice", &[(1.0, 1.0)]),
+        ],
+    })
+    .unwrap();
+    let names: Vec<_> = content.warnings().iter().map(|w| w.name.as_str()).collect();
+    assert_eq!(
+        names,
+        ["Empty", "Level", "Endless", "Twice", "Twice", "Bomb"]
+    );
+}
+
+#[test]
+fn a_curve_without_a_finite_value_fails_the_application() {
+    let hit = Modifier {
+        magnitude: by_level("Steep", 1.0),
+        ..add(0.0)
+    };
+    let content = Content::new(Definitions {
+        effects: vec![instant("Hit", vec![hit])],
+        controllers: vec![hero(None)],
+        curves: vec![curve("Steep", &[(1.0, -f64::MAX), (3.0, f64::MAX)])],
+    });
+    let mut world = World::new();
+    install(&mut world, Arc::new(content.unwrap()));
+    let entity = spawn(&mut world);
+    let level = NonZeroU32::new(2).unwrap();
+    let hit = EffectSpec {
+        level,
+        ..spec("Hit")
+    };
+    assert_eq!(apply(&mut world, entity, hit), Err(Rejected::Magnitude));
+}
+
+#[test]
+fn a_curve_on_a_point_ignores_the_next_point() {
+    let hit = Modifier {
+        magnitude: by_level("Steep", 1.0),
+        ..change(Operation::Override, 0.0)
+    };
+    let content = Content::new(Definitions {
+        effects: vec![instant("Hit", vec![hit])],
+        controllers: vec![hero(None)],
+        curves: vec![curve("Steep", &[(1.0, -f64::MAX), (3.0, f64::MAX)])],
+    });
+    let mut world = World::new();
+    install(&mut world, Arc::new(content.unwrap()));
+    let entity = spawn(&mut world);
+    apply(&mut world, entity, spec("Hit")).unwrap();
+    let health = AttributeId::of(HEALTH);
+    assert_eq!(view(&world, entity).unwrap().base(health), Some(-f64::MAX));
+}
+
+#[test]
+fn a_cost_is_paid_from_the_base_value_down_to_the_minimum() {
+    let cost = |name: &str, magnitude| instant(name, vec![add(magnitude)]);
+    let on_mana = Modifier {
+        attribute: AttributeId::of("Mana"),
+        ..add(-1.0)
+    };
+    let effects = vec![
+        cost("All", -70.0),
+        cost("TooMuch", -70.5),
+        instant("Refunded", vec![add(-80.0), add(20.0)]),
+        instant("NoMana", vec![on_mana]),
+        EffectDef {
+            modifiers: vec![add(-1.0)],
+            ..lasting("Timed", 1.0)
+        },
+        EffectDef {
+            modifiers: vec![add(500.0)],
+            ..lasting("Buff", 1.0)
+        },
+    ];
+    let mut hero = hero(None);
+    hero.attributes[0].min = Some(Bound::Attribute(AttributeId::of("Reserve")));
+    hero.attributes.push(AttributeDef {
+        name: "Reserve".into(),
+        base: 30.0,
+        min: None,
+        max: None,
+    });
+    let mut world = World::new();
+    install(&mut world, Arc::new(content(effects, vec![hero]).unwrap()));
+    let entity = spawn(&mut world);
+    // It raises the Current Value, which pays nothing.
+    apply(&mut world, entity, spec("Buff")).unwrap();
+    let view = view(&world, entity).unwrap();
+    for (name, affordable) in [
+        ("All", true),
+        ("TooMuch", false),
+        ("Refunded", true),
+        ("NoMana", false),
+        ("Timed", false),
+        ("Unknown", false),
+    ] {
+        assert_eq!(view.affordable(spec(name)), affordable, "{name}");
+    }
+}
+
+/// Takes 200 health.
+#[derive(Debug)]
+struct Drain;
+
+impl Calculation for Drain {
+    fn execute(&self, _: &mut Pcg32) -> Vec<Change> {
+        vec![Change {
+            attribute: AttributeId::of(HEALTH),
+            operation: Operation::Add,
+            magnitude: -200.0,
+        }]
+    }
+}
+
+#[test]
+fn a_cost_counts_its_calculations() {
+    let drain = EffectDef {
+        calculations: vec![Arc::new(Drain)],
+        ..instant("Drain", vec![])
+    };
+    let mut world = world(vec![drain, rolls(instant("Roll", vec![]))]);
+    let entity = spawn(&mut world);
+    let before = world.save().unwrap();
+    let view = view(&world, entity).unwrap();
+    assert!(!view.affordable(spec("Drain")));
+    assert!(view.affordable(spec("Roll")));
+    drop(view);
+    assert_eq!(world.save().unwrap(), before);
+}
+
+#[test]
+fn a_changed_effect_that_lacks_a_value_is_found_after_a_load() {
+    let mut old = world(vec![lasting("Buff", 1.0)]);
+    let entity = spawn(&mut old);
+    apply(&mut old, entity, spec("Buff")).unwrap();
+    let save = old.save().unwrap();
+    let curved = Modifier {
+        magnitude: by_level("Lost", 1.0),
+        ..add(0.0)
+    };
+    for changed in [
+        rolls(lasting("Buff", 1.0)),
+        EffectDef {
+            modifiers: vec![curved],
+            ..lasting("Buff", 1.0)
+        },
+    ] {
+        let mut new = world(vec![changed]);
+        new.load(&save).unwrap();
+        let buff = EffectId::of("Buff");
+        assert_eq!(check(&new), Err(MissingContent::Values(buff)));
+    }
+}
+
+#[test]
+fn a_cost_can_be_checked_if_its_new_minimum_is_not_in_the_state() {
+    let cost = || vec![instant("Cost", vec![add(-100.0)])];
+    let mut old = world(cost());
+    let entity = spawn(&mut old);
+    let mut changed = hero(None);
+    changed.attributes[0].min = Some(Bound::Attribute(AttributeId::of("Reserve")));
+    changed.attributes.push(AttributeDef {
+        name: "Reserve".into(),
+        base: 30.0,
+        min: None,
+        max: None,
+    });
+    let mut new = World::new();
+    install(&mut new, Arc::new(content(cost(), vec![changed]).unwrap()));
+    new.load(&old.save().unwrap()).unwrap();
+    assert!(view(&new, entity).unwrap().affordable(spec("Cost")));
 }
