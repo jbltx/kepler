@@ -18,8 +18,10 @@ epaint_default_fonts = { workspace = true }
 kepler-arena = { workspace = true }
 kepler-content = { workspace = true }
 kepler-ecs = { workspace = true }
+kepler-hub = { workspace = true }
 kepler-math = { workspace = true }
 kepler-physics = { workspace = true }
+kepler-protocol = { workspace = true }
 kepler-render = { workspace = true }
 kepler-replay = { workspace = true }
 kepler-ugas = { workspace = true }
