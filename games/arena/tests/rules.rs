@@ -251,6 +251,97 @@ fn leaving_takes_back_only_what_the_region_gave() {
     assert_eq!(applied(&arena), nothing);
 }
 
+/// What the lava does with a second application, and how often the player burns in `First`, in both
+/// regions, and in `Second` alone. Then how often after `First` alone, if an effect from elsewhere was
+/// there before.
+const POLICIES: [(&str, [usize; 3], usize); 6] = [
+    ("executionPolicy: RunInParallel", [1, 2, 1], 1),
+    // One runs, and the other waits.
+    ("executionPolicy: RunInSequence", [1, 1, 1], 1),
+    // UGAS §17.4 rule 1: who shares an effect loses it when the first region is left. Its scenario
+    // E31 is the same walk.
+    ("executionPolicy: RunInMerge", [1, 1, 0], 0),
+    // UGAS §9.6: a refresh refers to the oldest one, as a merge does.
+    (
+        "maxInstances: 1\noverflowPolicy: RefreshDuration",
+        [1, 1, 0],
+        0,
+    ),
+    (
+        "maxInstances: 1\noverflowPolicy: ReplaceOldest",
+        [1, 1, 1],
+        0,
+    ),
+    // `Second` applied nothing, and doesn't try again.
+    ("maxInstances: 1\noverflowPolicy: Reject", [1, 1, 0], 1),
+];
+
+/// A game where the lava has this policy, and `First` and `Second` both burn.
+fn burning(policy: &str, second: &str) -> Arena {
+    let regions = format!(
+        "regions:
+  - {{name: First, shape: Box, origin: [2.5, 0, 0], halfExtents: [1, 1, 1], appliedEffects: [LavaBurnEffect]}}
+  - {{name: Second, shape: Box, origin: [{second}, 0, 0], halfExtents: [1, 1, 1], appliedEffects: [LavaBurnEffect]}}
+"
+    );
+    let policy = format!("{policy}\nperiod:\n");
+    let mut arena = start(&[
+        ("arena_scene.yaml", "regions:\n", &regions),
+        ("lava_burn_effect.yaml", "period:\n", &policy),
+    ]);
+    arena.input(&Input::Move([1.0, 0.0])).unwrap();
+    arena
+}
+
+#[test]
+fn overlapping_regions_share_an_effect_as_its_policy_says() {
+    for (policy, [first, both, second], _) in POLICIES {
+        let mut arena = burning(policy, "3.5");
+        let mut seen = vec![];
+        for _ in 0..90 {
+            // Each tick runs in another game, which has only the snapshot.
+            let snapshot = arena.world().save().unwrap();
+            arena = burning(policy, "3.5");
+            arena.world_mut().load(&snapshot).unwrap();
+            ticks(&mut arena, 1);
+            let now = (
+                arena.regions_of("player-1").join(" "),
+                count(&arena, "State.Debuff.Burning"),
+            );
+            if seen.last() != Some(&now) {
+                seen.push(now);
+            }
+        }
+        let row = |regions: &str, burns| (regions.to_owned(), burns);
+        let expected = [
+            row("", 0),
+            row("First", first),
+            row("First Second", both),
+            row("Second", second),
+            row("", 0),
+        ];
+        assert_eq!(seen, expected, "{policy}");
+    }
+}
+
+/// A save document made in the region has what is left after the region.
+#[test]
+fn an_effect_from_elsewhere_stays_unless_the_region_shares_it() {
+    for (policy, _, left) in POLICIES {
+        let mut arena = burning(policy, "100");
+        let player = arena.entity("player-1").unwrap();
+        let burn = EffectSpec::new(EffectId::of("LavaBurnEffect"));
+        apply(arena.world_mut(), player, burn).unwrap();
+        ticks(&mut arena, 30);
+        assert_eq!(arena.regions_of("player-1"), ["First"]);
+        let document = arena.save_document("player-1").unwrap();
+        assert_eq!(document.active_effects.len(), left, "{policy}");
+        ticks(&mut arena, 30);
+        assert!(arena.regions_of("player-1").is_empty());
+        assert_eq!(count(&arena, "State.Debuff.Burning"), left, "{policy}");
+    }
+}
+
 /// The lava now takes so much that a second one beyond the first is no number any more. It waits for
 /// the first to end, so the first can't end either.
 #[test]

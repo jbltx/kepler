@@ -8,7 +8,12 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 /// What each region applied to each entity that is inside, in the order it applied it. Leaving takes
-/// back exactly these, and not the same effect from somewhere else.
+/// back exactly these.
+///
+/// With `RunInMerge` or `RefreshDuration`, an application can answer with an effect that was there
+/// already, from another region or an ability. Then leaving takes that one from all of them, also from
+/// a region that the entity is still in. UGAS wants this (§9.6, §17.4 rule 1). So an effect that
+/// regions or abilities share should keep `RunInParallel`, where each has its own.
 #[derive(Default, Serialize, Deserialize)]
 pub(crate) struct Applied(BTreeMap<(RegionId, Entity), Vec<Handle>>);
 
