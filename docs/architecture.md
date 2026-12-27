@@ -54,6 +54,10 @@ The gates check this with lints and by comparing state hashes between Linux x64,
 
 **Rules.** `cargo xtask rules` needs no build. It refuses `static` and hidden lints in `crates/sim`, and `thread::sleep` in the tests of any crate, unless `gates/rules/exceptions.txt` lists the place with a reason. In `gates/` it refuses `env!("CARGO_MANIFEST_DIR")`: checkouts can share a build folder, and a gate would then test the files of another one.
 
+**Dependencies.** `cargo xtask licenses` refuses a dependency whose license isn't in `gates/rules/deny.toml`, and one that doesn't come from crates.io. If a PR changes the versions in `Cargo.lock`, it also looks up the new ones in the [list of known security problems](https://rustsec.org). A problem that somebody reports today in an old dependency fails only the nightly run, not every PR.
+
+**The web page.** The part `checks` lints the code that only a browser runs, builds the page of the player, and plays arena on both sides: as wasm in Node and natively. The states and replays must be the same.
+
 **Baselines.** Some gates measure a number per crate and keep `main`'s numbers in `gates/baselines/<gate>.json`. A PR fails if a number gets worse than that, beyond a small tolerance for noise. A new crate passes and starts at its first number.
 
 Baselines only get stricter. After a merge, the train writes the numbers that got better, through a PR of its own that changes nothing else. Only the owner makes one looser, in a PR with the label `gate-change`.
@@ -73,6 +77,10 @@ The train merges only through a pull request. It never pushes to `main`.
 **Each PR has a review on record.** The status `review` only says that the coordinator is done. So the train also looks for a comment with the review, or for a `No review: <reason>` line on a small change. [AGENTS.md](../AGENTS.md) has the format. The repository is public, so comments of strangers don't count.
 
 **What CI just tested isn't tested again.** CI tests a PR merged into `main`. The job `gate` leaves a note on its check that names that merge commit. If the batch would land the same files, the train merges it without a test. That works for one PR, or for a stack, while `main` stays the same. `gates/baselines/` may differ if the numbers that CI measured hold the new baselines too. A batch that changes a protected file is always tested. The numbers of CI also make the baselines stricter.
+
+**A change of the gates is tested with its own gates.** If a PR in the batch changes `xtask/` and has the owner's label, the train builds `xtask` from the batch and runs those gates. Otherwise a new rule could never land together with its exceptions. The train only takes their pass or fail. Which PRs may merge, and which one broke a batch, is decided by the `xtask` of `main`.
+
+**A refusal is checked twice.** The train posts it minutes after it chose the PRs. So it looks at each refused PR again first, and says nothing if a label, a review or a green `gate` came in between. If the PR is ready now, the next train starts.
 
 **A gap of a few seconds stays.** The train checks `main` right before it merges, but [GitHub's merge](https://docs.github.com/en/rest/pulls/pulls#merge-a-pull-request) compares only the PR's commit, not `main`. If the owner merges something in between, `main` gets a combination that nobody tested. The train sees this after the merge, fails, and starts CI on `main`.
 

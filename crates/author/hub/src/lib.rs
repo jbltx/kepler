@@ -89,7 +89,7 @@ pub use machine::CONFIG;
 pub use past::{Past, WorkspaceChange, WorkspaceStep};
 use paths::Paths;
 pub use players::{Playtests, Program, Scenes};
-pub use private::write_private;
+pub use private::{open_lock, private_folder, write_private};
 pub use rate::Rate;
 pub use server::{Found, Limits, MAX_MESSAGE, Others, Server};
 use state::{Pending, State, untrusted};

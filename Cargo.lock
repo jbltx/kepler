@@ -1371,6 +1371,7 @@ name = "kepler"
 version = "0.0.0"
 dependencies = [
  "kepler-arena",
+ "kepler-audit",
  "kepler-blocks",
  "kepler-content",
  "kepler-hub",
@@ -1399,6 +1400,16 @@ dependencies = [
  "serde",
  "serde_json",
  "xxhash-rust",
+]
+
+[[package]]
+name = "kepler-audit"
+version = "0.0.0"
+dependencies = [
+ "kepler-hub",
+ "kepler-protocol",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -1645,10 +1656,15 @@ dependencies = [
 name = "kepler-scenes"
 version = "0.0.0"
 dependencies = [
+ "kepler-arena",
  "kepler-ecs",
  "kepler-math",
  "kepler-physics",
+ "kepler-replay",
+ "kepler-spatial",
+ "kepler-ugas",
  "serde",
+ "serde_json",
 ]
 
 [[package]]

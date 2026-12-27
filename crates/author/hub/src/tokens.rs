@@ -14,9 +14,11 @@
 
 use std::{
     collections::BTreeSet,
-    fs::{self, File, OpenOptions},
+    fs::{self, File, TryLockError},
     io::{self, ErrorKind, Read},
     path::{Path, PathBuf},
+    thread,
+    time::{Duration, Instant},
 };
 
 use kepler_protocol::{
@@ -28,7 +30,7 @@ use sha2::{Digest, Sha256};
 
 use crate::{
     CONFIG, Config, Hub,
-    private::{is_same, secret, write_private},
+    private::{is_same, open_lock, private_folder, secret, write_private},
 };
 
 const FOLDERS: [&str; 2] = [".kepler", ".kepler/local"];
@@ -38,6 +40,8 @@ const LOCK: &str = ".kepler/local/tokens.lock";
 const START: &str = "kepler_";
 /// The most bytes that a file with tokens can have.
 const MAX_FILE: u64 = 1 << 20;
+/// How long a command waits for another one that changes the tokens. That takes milliseconds.
+const PATIENCE: Duration = Duration::from_secs(5);
 const TOO_LARGE: &str = "the file would have more than 1 MiB";
 
 /// What an agent shows to a hub. It has no `Debug` and no `Display`, so that no message can show it by
@@ -243,7 +247,7 @@ impl Tokens {
     ) -> Result<(), String> {
         self.refuse_links()?;
         // Two commands at once must not undo each other.
-        let _lock = self.lock().map_err(|e| format!("{LOCK}: {e}"))?;
+        let _lock = self.lock(PATIENCE).map_err(|e| format!("{LOCK}: {e}"))?;
         let mut stored = self.read()?;
         change(&mut stored.tokens)?;
         let text = serde_json::to_vec(&stored).map_err(|e| e.to_string())?;
@@ -255,16 +259,27 @@ impl Tokens {
         written.map_err(|e| format!("{TOKENS}: {e}"))
     }
 
-    fn lock(&self) -> io::Result<File> {
-        let [_, local] = FOLDERS;
-        fs::create_dir_all(self.project.join(local))?;
+    /// Gives up in the end. Whoever withdraws a token must hear that it still works.
+    fn lock(&self, patience: Duration) -> io::Result<File> {
+        let local = private_folder(&self.project)?;
         // A hub does the same, but maybe there was none yet.
-        write_private(&self.project.join(local).join(".gitignore"), b"*\n")?;
-        let mut options = OpenOptions::new();
-        options.create(true).truncate(false).write(true);
-        let lock = options.open(self.project.join(LOCK))?;
-        lock.lock()?;
-        Ok(lock)
+        write_private(&local.join(".gitignore"), b"*\n")?;
+        let lock = open_lock(&self.project.join(LOCK))?;
+        let end = Instant::now() + patience;
+        loop {
+            match lock.try_lock() {
+                Ok(()) => return Ok(lock),
+                Err(TryLockError::Error(e)) => return Err(e),
+                Err(TryLockError::WouldBlock) if Instant::now() >= end => {
+                    return Err(io::Error::new(
+                        ErrorKind::ResourceBusy,
+                        "another program holds this file, so no token changed. End that program, \
+                         then try again",
+                    ));
+                }
+                Err(TryLockError::WouldBlock) => thread::sleep(Duration::from_millis(20)),
+            }
+        }
     }
 
     /// A project from a stranger must not send us to files somewhere else.
@@ -350,5 +365,18 @@ mod tests {
         }
         fs::remove_file(&file).unwrap();
         assert!(Token::find(None, Some(&file)).is_err());
+    }
+    #[test]
+    fn a_command_does_not_wait_forever_for_the_lock() {
+        let name = format!("kepler-tokens-{}", secret().unwrap());
+        let project = std::env::temp_dir().join(name);
+        fs::create_dir(&project).unwrap();
+        let tokens = Tokens::of(&project);
+        let held = tokens.lock(PATIENCE).unwrap();
+        let why = tokens.lock(Duration::ZERO).unwrap_err();
+        assert_eq!(why.kind(), ErrorKind::ResourceBusy);
+        drop(held);
+        assert!(tokens.lock(Duration::ZERO).is_ok());
+        fs::remove_dir_all(&project).unwrap();
     }
 }

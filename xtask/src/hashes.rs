@@ -2,7 +2,11 @@
 //!
 //! Every platform must match the golden file. So two platforms that pass also match each other.
 
-use std::{collections::BTreeMap, path::PathBuf, thread};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
+    thread,
+};
 
 use serde_json::{Value, json};
 
@@ -13,7 +17,6 @@ use crate::{
 };
 
 const GOLDEN: &str = "gates/golden/hashes.json";
-const SCENES: [&str; 3] = ["stack", "ragdolls", "characters"];
 /// How many hashes the golden file holds per scene, to say where a difference starts.
 const MARKS: usize = 10;
 
@@ -38,21 +41,28 @@ impl Options {
 }
 
 /// Runs one program per scene at the same time.
-fn each_scene(program: &str, args: impl Fn(&str) -> Vec<String> + Sync) -> Result {
+fn each_scene(
+    scenes: &[String],
+    program: &str,
+    args: impl Fn(&str) -> Vec<String> + Sync,
+) -> Result {
     let args = &args;
     thread::scope(|scope| {
-        let runs = SCENES.map(|scene| {
-            scope.spawn(move || {
-                let args = args(scene);
-                let args: Vec<&str> = args.iter().map(String::as_str).collect();
-                output(program, &args).map(|text| println!("{text}"))
+        let runs: Vec<_> = scenes
+            .iter()
+            .map(|scene| {
+                scope.spawn(move || {
+                    let args = args(scene);
+                    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+                    output(program, &args).map(|text| println!("{text}"))
+                })
             })
-        });
-        let results = runs.map(|run| {
+            .collect();
+        let results = runs.into_iter().map(|run| {
             run.join()
                 .unwrap_or_else(|_| Err("a scene run died".into()))
         });
-        let errors: Vec<String> = results.into_iter().filter_map(Result::err).collect();
+        let errors: Vec<String> = results.filter_map(Result::err).collect();
         if errors.is_empty() {
             Ok(())
         } else {
@@ -82,12 +92,14 @@ fn native(options: Options) -> Result<(PathBuf, Value)> {
     let profile = if options.release { "release" } else { "debug" };
     let name = format!("kepler-scenes{}", std::env::consts::EXE_SUFFIX);
     let program = target.join(profile).join(name).display().to_string();
-    each_scene(&program, |scene| {
+    let names = output(&program, &["names"])?;
+    let names: Vec<String> = names.split(' ').map(str::to_owned).collect();
+    each_scene(&names, &program, |scene| {
         vec![scene.into(), folder.display().to_string()]
     })?;
 
     let mut scenes = BTreeMap::new();
-    for scene in SCENES {
+    for scene in names {
         let file = folder.join(format!("{scene}.hashes"));
         let bytes = std::fs::read(&file).map_err(|e| format!("{}: {e}", file.display()))?;
         let (words, _) = bytes.as_chunks::<8>();
@@ -148,7 +160,9 @@ pub fn compare(options: Options) -> Result {
     let runner = "gates/scenes/wasm.mjs";
     let math = output("node", &[runner, &module.display().to_string(), "math"])?;
     same_math(&got["math"], &math)?;
-    each_scene("node", |scene| {
+    let scenes = got["scenes"].as_object().ok_or("no scenes")?;
+    let names: Vec<String> = scenes.keys().cloned().collect();
+    each_scene(&names, "node", |scene| {
         vec![
             runner.into(),
             module.display().to_string(),
@@ -177,7 +191,13 @@ fn differences(golden: &Value, got: &Value) -> Vec<String> {
     if golden["math"] != got["math"] {
         found.push("kepler-math gives other bits than the golden file".into());
     }
-    for scene in SCENES {
+    let none = serde_json::Map::new();
+    let scenes = |run: &Value| run["scenes"].as_object().unwrap_or(&none).clone();
+    let names: BTreeSet<String> = [golden, got]
+        .iter()
+        .flat_map(|run| scenes(run).into_iter().map(|(name, _)| name))
+        .collect();
+    for scene in &names {
         let (want, got) = (&golden["scenes"][scene], &got["scenes"][scene]);
         if want == got {
             continue;
@@ -188,7 +208,7 @@ fn differences(golden: &Value, got: &Value) -> Vec<String> {
         let ticks = got["ticks"].as_u64().unwrap_or(0);
         if want["ticks"] != got["ticks"] || a.len() != b.len() {
             found.push(format!(
-                "{scene}: the golden file has another number of ticks"
+                "{scene}: the golden file has another number of ticks, or one of the two lacks it"
             ));
             continue;
         }
