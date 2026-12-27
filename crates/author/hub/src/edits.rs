@@ -13,7 +13,7 @@ use crate::{
     Hub, MAX_ITEMS, check_count, check_text, data,
     disk::Kind,
     files::New,
-    refuse,
+    names, refuse,
     state::{Changed, Held, is_private, untrusted},
     versions::{Content, FileVersion, Known, Stored},
     workspace::{Step, Workspace, holds},
@@ -65,7 +65,7 @@ pub(crate) fn documents<'a>(paths: impl IntoIterator<Item = &'a Path>) -> Vec<St
     docs.into_values().map(Into::into).collect()
 }
 
-fn check_path(path: &Path) -> Result<(), Refusal> {
+pub(crate) fn check_path(path: &Path) -> Result<(), Refusal> {
     if is_private(path.doc()) {
         return refuse(Code::NotAllowed, "`.kepler` belongs to the hub");
     }
@@ -132,7 +132,11 @@ impl Hub {
 
     /// A document as it is now, or as a workspace has it. Each answer about a workspace comes from
     /// here, so that they fit together.
-    fn document(&self, doc: &str, workspace: Option<&Workspace>) -> Result<Option<Value>, Refusal> {
+    pub(crate) fn document(
+        &self,
+        doc: &str,
+        workspace: Option<&Workspace>,
+    ) -> Result<Option<Value>, Refusal> {
         let text = self.content(doc, workspace)?;
         let mut document = text.and_then(|text| data::parse(doc, &text));
         for change in workspace.iter().flat_map(|w| w.changes_in(doc)) {
@@ -165,7 +169,7 @@ impl Hub {
 
     /// The values now or in a workspace, in the order of `paths`. `None` if they are too large for
     /// one reply. One value alone never is.
-    fn values(
+    pub(crate) fn values(
         &self,
         paths: &[Path],
         workspace: Option<&Workspace>,
@@ -207,6 +211,7 @@ impl Hub {
             None => None,
         };
         let revision = workspace.map_or(self.state.revision, |workspace| workspace.base);
+        let paths = &self.resolve_paths(paths, workspace)?;
         let Some(values) = self.values(paths, workspace)? else {
             return refuse(
                 Code::BadRequest,
@@ -220,7 +225,7 @@ impl Hub {
     }
 
     /// Later changes to these paths go into the session's inbox.
-    fn remember(&mut self, id: &SessionId, paths: impl IntoIterator<Item = Path>) {
+    pub(crate) fn remember(&mut self, id: &SessionId, paths: impl IntoIterator<Item = Path>) {
         if let Some(live) = self.sessions.get_mut(id) {
             live.reads.extend(paths);
         }
@@ -237,6 +242,12 @@ impl Hub {
             return refuse(Code::BadRequest, "the hub isn't at that revision yet");
         }
         self.sync(&documents([path]), false)?;
+        // A name means the element that had it at that revision.
+        let whole = Path::parse(path.doc()).or_else(|e| refuse(Code::Internal, e.to_string()))?;
+        let path = &match self.state.value(&*self.disk, &whole, revision)? {
+            Known::Value(document) => names::resolve(Some(&document), path)?,
+            _ => path.clone(),
+        };
         match self.state.value(&*self.disk, path, revision)? {
             Known::Value(value) => Ok(value),
             Known::Unseen => refuse(
@@ -391,9 +402,14 @@ impl Hub {
         }
 
         // From here on, the hub knows what is really in the files.
+        let paths = edit
+            .reads
+            .iter()
+            .chain(edit.changes.iter().map(Change::path));
+        self.sync(&documents(paths), false)?;
+        let edit = &self.resolve_edit(id, edit, workspace)?;
         let writes: BTreeSet<Path> = edit.changes.iter().map(Change::writes).collect();
         let touched: BTreeSet<Path> = edit.reads.iter().chain(&writes).cloned().collect();
-        self.sync(&documents(&touched), false)?;
         self.check_claims(id, &writes)?;
         self.remember(id, touched.iter().cloned());
 
@@ -550,7 +566,7 @@ impl Hub {
     ///
     /// The log keeps it, with the base that the author saw, its workspace and whether it was a
     /// submit, so that an audit can count conflicts later.
-    fn conflict(
+    pub(crate) fn conflict(
         &mut self,
         id: &SessionId,
         (base, workspace, submit): (Revision, Option<&WorkspaceId>, bool),
@@ -598,7 +614,7 @@ impl Hub {
 
     /// Applies changes to some documents in order, first the `kept` ones of a workspace. Nothing is
     /// written yet.
-    fn changed_files(
+    pub(crate) fn changed_files(
         &self,
         docs: &[String],
         kept: &[Change],
@@ -651,7 +667,11 @@ impl Hub {
         Ok(files)
     }
 
-    fn check_claims(&self, id: &SessionId, writes: &BTreeSet<Path>) -> Result<(), Refusal> {
+    pub(crate) fn check_claims(
+        &self,
+        id: &SessionId,
+        writes: &BTreeSet<Path>,
+    ) -> Result<(), Refusal> {
         let blocks = |held: &&Held| {
             let claim = &held.claim;
             let hit = |path: &Path| claim.what.iter().any(|what| what.matches(path));

@@ -491,6 +491,7 @@ mod tests {
             scripts: Pattern::parse("playtests/**").unwrap(),
             scene: "Arena".into(),
             program: Arc::new(|| Err(io::Error::other("nothing plays here"))),
+            scenes: Arc::new(|_, _| vec![]),
             longest: PATIENCE,
         };
         let open = json!({ "type": "open", "version": VERSION, "agent": "ada", "role": "author",
