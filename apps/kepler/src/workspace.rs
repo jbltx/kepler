@@ -26,7 +26,16 @@ pub fn aim(request: &mut Request, current: Option<&WorkspaceId>) -> Result<(), &
         Request::Read { workspace, .. }
         | Request::List { workspace, .. }
         | Request::Edit { workspace, .. }
+        | Request::Scenes { workspace }
         | Request::Playtest { workspace, .. } => *workspace = current.cloned(),
+        Request::Settle { workspace, .. } => {
+            *workspace = current
+                .ok_or(
+                    "you are in no workspace. Outside one, a conflict changed nothing: read the \
+                     new values and edit again from their revision",
+                )?
+                .clone();
+        }
         // The agent named another one, such as one whose `fork` was never answered.
         Request::Discard { workspace } if *workspace != self::current() => {}
         Request::Submit { workspace, .. } | Request::Discard { workspace } => {
@@ -68,6 +77,8 @@ pub fn follow(
             Request::Read { .. }
             | Request::List { .. }
             | Request::Edit { .. }
+            | Request::Settle { .. }
+            | Request::Scenes { .. }
             | Request::Playtest { .. }
             | Request::Submit { .. }
             | Request::Discard { .. },
@@ -128,6 +139,8 @@ impl<'a> Inside<'a> {
             Request::Read { .. }
                 | Request::List { .. }
                 | Request::Edit { .. }
+                | Request::Settle { .. }
+                | Request::Scenes { .. }
                 | Request::Playtest { .. }
                 | Request::Submit { .. }
                 | Request::Brief {}
@@ -173,15 +186,25 @@ impl<'a> Inside<'a> {
                 revision.0
             ),
             (
+                Request::Settle { .. },
+                Reply::Edited {
+                    outcome: Outcome::Applied { revision },
+                },
+            ) => format!(
+                "settled in your workspace, which is at revision {} now. `submit` it when you \
+                 are ready\n",
+                revision.0
+            ),
+            (
                 _,
                 Reply::Edited {
                     outcome: Outcome::Conflict { revision, .. },
                 },
             ) => format!(
-                "{text}To settle it, send an edit with base {} that names all these paths, in \
-                 `reads` or `changes`. A whole document stands for all paths in it. The \
-                 edit replaces what your workspace changed at these paths, so write that again if \
-                 you still want it. Your other changes stay.\n",
+                "{text}To settle it, call `settle` with base {0} and each of these paths: `theirs` \
+                 drops what your workspace changed there, `mine` keeps it. A whole document \
+                 stands for all paths in it. Your other changes stay. Or send an edit with base \
+                 {0} that names all these paths, in `reads` or `changes`.\n",
                 revision.0
             ),
             (_, Reply::Brief { .. }) => format!(

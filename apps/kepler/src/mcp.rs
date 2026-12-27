@@ -17,6 +17,7 @@
 //! **News** counts as heard once a result with it was written, never before. So nothing is lost
 //! with a cancelled call.
 
+mod fields;
 mod member;
 mod text;
 mod tools;
