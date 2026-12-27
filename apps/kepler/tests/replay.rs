@@ -93,7 +93,9 @@ fn a_recorded_run_checks_out() {
 
     let (code, out, err) = kepler(&["replay", "check", &replay, "--script", &burn]);
     assert_eq!((code, err.as_str()), (0, ""));
-    assert_eq!(out, "the run is the same: 1200 ticks, 3 snapshots\n");
+    let (same, hash) = out.split_once(", state hash ").unwrap();
+    assert_eq!(same, "the run is the same: 1200 ticks, 3 snapshots");
+    assert_eq!(hash.len(), "0123456789abcdef at the end\n".len(), "{out}");
 }
 
 #[test]
@@ -339,9 +341,8 @@ fn a_branch_with_more_damage() {
     let (code, out, _) = kepler(&["replay", "check", &branch, "--script", &strong]);
     assert_eq!(code, 0);
     assert!(
-        out.starts_with(
-            "the run is the same: 1160 ticks, 2 snapshots\nit goes on from tick 40 of run "
-        ),
+        out.starts_with("the run is the same: 1160 ticks, 2 snapshots, state hash ")
+            && out.contains(" at the end\nit goes on from tick 40 of run "),
         "{out}"
     );
     let (code, _, err) = kepler(&["replay", "check", &branch, "--script", &weak]);
@@ -738,9 +739,12 @@ fn check_answers_in_json() {
     let (burn, replay) = recorded(&folder, "burn", &script(5.0, 70.0));
     let (code, found) = answer(&["replay", "check", &replay, "--script", &burn]);
     assert_eq!(code, 0);
+    let bytes = fs::read(&replay).unwrap();
+    let run = kepler_replay::Replay::<kepler_replay::ugas::Input>::from_bytes(&bytes).unwrap();
+    let hash = format!("{:016x}", run.hashes.last().unwrap());
     assert_eq!(
         found,
-        json!({"same": true, "ticks": [0, 1200], "snapshots": 3, "origin": null})
+        json!({"same": true, "ticks": [0, 1200], "snapshots": 3, "hash": hash, "origin": null})
     );
 }
 
