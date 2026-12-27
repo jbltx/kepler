@@ -1111,9 +1111,23 @@ last: |
         assert_eq!(write(&json!(1e300)).unwrap(), "1.0e+300\n");
     }
 
+    /// The last resort, for a layout that an edit can't change in place.
+    #[test]
+    fn a_file_that_is_written_anew_keeps_the_comments_at_its_top() {
+        let old = "# Why this file exists\n\na: 1 # gone\n---\na: 2\n";
+        let new = json!([{ "b": [1] }, { "a": 3 }]);
+        let out = write_again(old, &new).unwrap();
+        assert_eq!(out, "# Why this file exists\n\nb: [1]\n---\na: 3\n");
+        assert_eq!(value(&out), new);
+        let one = write_again(old, &json!({ "a": 1 })).unwrap();
+        assert_eq!(one, "# Why this file exists\n\na: 1\n");
+    }
+
     #[test]
     fn what_has_no_clear_value_is_refused() {
         for (text, why) in [
+            ("? a", "keys with `?`"),
+            ("a: 0xFFFFFFFFFFFFFFFFFF", "a number is too large"),
             (
                 "a: 1\na: 2",
                 "a key comes twice in one map at line 2 column 1",

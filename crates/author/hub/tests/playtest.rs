@@ -868,3 +868,99 @@ fn a_game_with_playtests_changes_only_through_a_submit() {
     assert!(project.text("docs/a.json").is_some());
     assert_eq!(project.text(RULES).unwrap(), r#"{"damage":1}"#);
 }
+
+impl Agent {
+    /// Another connection of the same session.
+    fn again(&self, project: &Project) -> Self {
+        Self {
+            client: Client::connect(&project.root).unwrap(),
+            session: self.session.clone(),
+        }
+    }
+}
+
+#[test]
+fn a_submit_needs_its_own_workspace_and_its_session() {
+    let rules = json!({ "damage": 1, "trouble": "slow" });
+    let project = guarded(&rules, &[("a", script(60, 40.0))]);
+    let (mut ada, mut bob) = (Agent::join(&project, "ada"), Agent::join(&project, "bob"));
+    let mine = ada.fork_with(1.0);
+    assert_eq!(bob.submit(&mine).unwrap_err().code, Code::NotFound);
+
+    // The second one doesn't merge twice, and the first one goes on.
+    let mut other = ada.again(&project);
+    let result = while_ada_submits(&mut ada, &mine, || {
+        let refusal = other.submit(&mine).unwrap_err();
+        assert!(
+            refusal.message.contains("already on its way"),
+            "{refusal:?}"
+        );
+    });
+    assert!(applied(&result), "{result:?}");
+
+    // Nobody is there any more to hear of a merge, so there is none.
+    let mine = ada.fork();
+    ada.change(Revision(1), "game/new.json", json!(1), Some(&mine));
+    let result = while_ada_submits(&mut ada, &mine, || {
+        assert!(other.ask(Request::Close {}).is_ok());
+    });
+    assert_eq!(result.unwrap_err().code, Code::NoSession);
+    assert_eq!(project.text("game/new.json"), None);
+    assert_eq!(ada.submit(&mine).unwrap_err().code, Code::NoSession);
+    let direct = edit(Revision(1), &[], vec![set(RULES, json!({}))], "x");
+    assert_eq!(ada.ask(direct).unwrap_err().code, Code::NoSession);
+
+    // The workspace waits for her.
+    let mut ada = Agent::join(&project, "ada");
+    assert!(applied(&ada.submit(&mine)));
+    assert_eq!(project.text("game/new.json").unwrap().trim(), "1");
+}
+
+/// Two playtests hold both processes, and one of them is what the submit wants to play too.
+#[test]
+fn a_submit_takes_the_result_of_an_equal_playtest_that_ends_first() {
+    let rules = json!({ "damage": 1, "trouble": "slow" });
+    let project = guarded(&rules, &[("a", script(60, 40.0))]);
+    let (mut ada, mut bob) = (Agent::join(&project, "ada"), Agent::join(&project, "bob"));
+    let mine = ada.fork_with(1.0);
+    let mut other = ada.again(&project);
+    let equal = playtest("Arena", &script(60, 40.0), Some(&mine));
+    let result = thread::scope(|scope| {
+        scope.spawn(|| bob.play(80, 20.0, None));
+        scope.spawn(|| other.ask(equal).unwrap());
+        thread::sleep(Duration::from_millis(400));
+        ada.submit(&mine)
+    });
+    assert!(applied(&result), "{result:?}");
+    assert_eq!(
+        ada.played().last().unwrap(),
+        &("playtests/a.json".into(), None, true)
+    );
+}
+
+#[test]
+fn a_submit_gives_up_if_the_game_never_stands_still() {
+    let rules = json!({ "damage": 1, "trouble": "slow" });
+    let project = guarded(&rules, &[("a", script(15, 85.0))]);
+    let mut ada = Agent::join(&project, "ada");
+    let mine = ada.fork_with(1.0);
+    let result = thread::scope(|scope| {
+        let submit = scope.spawn(|| ada.submit(&mine));
+        for i in 0.. {
+            if submit.is_finished() {
+                break;
+            }
+            project.write("game/other.json", &i.to_string());
+            thread::sleep(Duration::from_millis(20));
+        }
+        submit.join().unwrap()
+    });
+    let refusal = result.unwrap_err();
+    assert!(
+        refusal.message.contains("again and again"),
+        "{}",
+        refusal.message
+    );
+    // It works once nobody does that any more.
+    assert!(applied(&ada.submit(&mine)));
+}
