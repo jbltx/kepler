@@ -1,6 +1,6 @@
 //! Where a block of a game came from.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -26,6 +26,8 @@ pub struct Origin {
 struct Written {
     #[serde(flatten)]
     origin: Origin,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    without: BTreeSet<String>,
     /// Of all files of the copy. An update takes what differs from the copy for a change of the
     /// game, so a copy that somebody edited would give a wrong merge without a word.
     sha256: String,
@@ -36,13 +38,21 @@ struct Written {
 pub struct Kept {
     pub block: Block,
     pub origin: Origin,
+    /// The files of the block that the game didn't take. If it has a file there, that one isn't of the
+    /// block.
+    pub without: BTreeSet<String>,
 }
 
 /// The files to keep of a block, by their path in the game.
-pub(crate) fn keep(block: &Block, origin: &Origin) -> BTreeMap<String, String> {
+pub(crate) fn keep(
+    block: &Block,
+    origin: &Origin,
+    without: &BTreeSet<String>,
+) -> BTreeMap<String, String> {
     let folder = format!("{KEPT}/{}", block.manifest.name);
     let written = Written {
         origin: origin.clone(),
+        without: without.clone(),
         sha256: digest(&block.files),
     };
     let written = serde_json::to_string_pretty(&written).unwrap_or_default() + "\n";
@@ -89,8 +99,11 @@ impl Game {
             )));
         }
         let block = Block::from_files(files)?;
-        let origin = written.origin;
-        Ok(Kept { block, origin })
+        Ok(Kept {
+            block,
+            origin: written.origin,
+            without: written.without,
+        })
     }
 }
 

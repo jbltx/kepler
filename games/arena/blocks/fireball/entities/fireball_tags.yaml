@@ -1,0 +1,43 @@
+# The tags that the fireball uses. If the game registers one of them already, see KB.md.
+
+$schema: https://ugas.jbltx.com/v1.0.0-draft.37/schemas/gameplay_tag.json
+tags:
+  - tag: Ability.Magic.Fireball
+    description: Fireball spell ability
+    allowMultiple: false
+
+  - tag: Ability.Offensive
+    description: Ability that deals damage
+    allowMultiple: true
+
+  - tag: State.CanCast
+    description: Entity is able to cast spells
+    allowMultiple: false
+
+  - tag: State.Silenced
+    description: Entity is silenced and cannot activate magic abilities
+    allowMultiple: false
+
+  - tag: State.Stunned
+    description: Entity is stunned and cannot activate abilities
+    allowMultiple: false
+
+  - tag: State.Disarmed.Magic
+    description: Entity cannot use magic abilities
+    allowMultiple: false
+
+  - tag: State.Casting
+    description: Entity is casting a spell
+    allowMultiple: false
+
+  - tag: State.Busy
+    description: Entity is performing an action
+    allowMultiple: false
+
+  - tag: Cooldown.Ability.Fireball
+    description: Fireball is on cooldown
+    allowMultiple: false
+
+  - tag: GameplayCue.Character.Damage
+    description: Plays hit feedback when a character takes damage
+    allowMultiple: false

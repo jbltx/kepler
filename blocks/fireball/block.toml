@@ -1,0 +1,34 @@
+name = "fireball"
+version = "1.0.0"
+about = "A spell that costs Mana and hits the nearest enemy after half a second."
+license = "MIT"
+adds = [
+    "entities/damage_by_level_curve.yaml",
+    "entities/damage_effect.yaml",
+    "entities/fireball_ability.yaml",
+    "entities/fireball_cooldown_effect.yaml",
+    "entities/fireball_tags.yaml",
+    "entities/mana_cost_effect.yaml",
+    "entities/spellcasting_attribute_set.yaml",
+    "playtests/cast-fireball.json",
+]
+
+[needs]
+attributes = ["Health"]
+tags = ["State.Dead"]
+inputActions = ["Fire"]
+
+[[insert]]
+into = "controller"
+list = "attributeSets"
+value = { name = "SpellcastingSet" }
+
+[[insert]]
+into = "controller"
+list = "abilities"
+value = { abilityClass = "FireballAbility", level = 1, inputId = "Fire" }
+
+[[insert]]
+into = "controller"
+list = "ownedTags"
+value = "State.CanCast"

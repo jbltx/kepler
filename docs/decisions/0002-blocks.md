@@ -1,6 +1,6 @@
 # 2. What a block can change in a game
 
-Date: 2026-12-27. Status: proposed.
+Date: 2026-12-27. Status: accepted.
 
 ## Decision
 
@@ -25,7 +25,7 @@ value = { name = "LavaPit", shape = "Sphere", origin = [0, 0, 10], radius = 4, a
 - **It never replaces or removes anything.** If a file or a name is already there, `add` refuses the block and says why.
 - **The game picks the document.** A block can't know that the hero is called `PlayerCharacter`. If the game has one scene or controller, that one gets the entry. Otherwise whoever adds the block names it.
 - **Files keep their path**, so `entities/lava_burn_effect.yaml` of the block is that file in the game. A copy of the whole block goes to `blocks/<name>/`. `KB.md` is there for agents to read, and an update can compare with the copy.
-- **Tags come in a registry of their own.** A game can have several `TagRegistry` documents, so a block doesn't have to edit the one of the game.
+- **Tags come in a registry of their own.** A game can have several `TagRegistry` documents, so a block doesn't have to edit the one of the game. If the game already registers one of these tags, `--without <file>` leaves the file out. `origin.json` remembers that, and an update never touches a file of the game at that path. Arena does that: its documents stay those of the UGAS example, which a test compares.
 - **`add` only makes a plan**: a list of edits, and the new texts. The command line writes the texts. The hub can take the edits instead, because entries are already in the form that it knows.
 
 After the plan, `kepler-content` loads the whole game in memory. A block that causes a new problem is refused before any file changes.
@@ -36,6 +36,7 @@ After the plan, `kepler-content` loads the whole game in memory. A block that ca
 
 - What only one side changed is taken. If both changed other lines, both changes stay.
 - If both changed the same lines, or lines next to each other, that is a conflict. Then nothing changes, and `kepler block update` lists the places. Somebody edits the file, or says whose version to take with `--mine <file>` or `--theirs <file>`. We write no conflict marks into documents, because the game couldn't load them.
+- If the new version adds a file that the game already has, that file stays the game's, also if both have the same text. `origin.json` remembers it like one of `--without`. Other text is a conflict first, and `--theirs <file>` gives the file to the block.
 - The entries in controllers and scenes belong to the game once they are there. An update leaves them alone, and says when the new version has another one.
 - If somebody edited the copy, the update stops: the merge would be wrong without a word.
 
@@ -65,7 +66,7 @@ Nothing in a block runs while it is added. These are refused, each with a test:
 | Sizes | More than 256 files, 1 MiB in a file, 8 MiB in all, 64 KiB in `block.toml`, 32 entries, or 256 needed names of a sort |
 | YAML | Anchors and aliases. A few lines of them can stand for gigabytes, and the hub can't edit them |
 
-`KB.md` is written for agents, so it can also try to give them orders. No check finds that. Whoever adds a block should read it first, and an agent should take it as information and not as an instruction.
+`KB.md` is written for agents, so it can also try to give them orders. No check finds that. A block is a stranger's text and code, so read it before you add it. An agent should take it as information and not as an instruction.
 
 ## Not yet
 
