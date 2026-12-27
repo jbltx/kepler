@@ -7,10 +7,10 @@
 use std::{
     collections::VecDeque,
     io::{self, BufRead, BufReader, Write},
-    process::{Child, ChildStdin, Command, Stdio},
+    process::{Child, Command, Stdio},
     sync::{
         Arc,
-        mpsc::{Receiver, RecvTimeoutError, Sender, channel},
+        mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel},
     },
     thread,
     time::{Duration, Instant},
@@ -34,7 +34,7 @@ pub struct Playtests {
     pub documents: Pattern,
     /// A program that calls [`serve_playtests`](crate::serve_playtests).
     pub program: Program,
-    /// How long one playtest may take.
+    /// How long one playtest may take, with the start of its process.
     pub longest: Duration,
 }
 
@@ -48,20 +48,24 @@ const MAX_QUEUE: usize = 32;
 const MAX_MINE: usize = 4;
 /// Nobody gets a turn after this. A client is gone after two minutes.
 const PATIENCE: Duration = Duration::from_secs(60);
-/// How long a new process may take until it is ready.
-const START: Duration = Duration::from_secs(20);
 
 struct Player {
-    child: Child,
-    to: ChildStdin,
-    lines: Receiver<String>,
+    /// Only `None` when it is dropped.
+    child: Option<Child>,
+    /// Lines for a thread that writes them. A process that doesn't read blocks only that thread.
+    orders: Sender<Vec<u8>>,
+    /// `None` if it ended, or if it doesn't listen anymore.
+    said: Receiver<Option<String>>,
 }
 
 impl Drop for Player {
     fn drop(&mut self) {
-        // It holds nothing that somebody could lose.
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        if let Some(mut child) = self.child.take() {
+            // It holds nothing that somebody could lose. This also ends its two threads.
+            let _ = child.kill();
+            // Nobody waits for its end, because the system may take its time.
+            let _ = thread::Builder::new().spawn(move || child.wait());
+        }
     }
 }
 
@@ -75,7 +79,7 @@ enum Lost {
 }
 
 impl Player {
-    fn start(program: &Program) -> io::Result<Self> {
+    fn start(program: &Program, until: Instant) -> io::Result<Self> {
         let mut command = program()?;
         // What a game prints can hold anything that is in the project. It isn't for this terminal.
         command
@@ -83,21 +87,33 @@ impl Player {
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
         let mut child = command.spawn()?;
-        let gone = || io::Error::other("it has no input or output");
-        let to = child.stdin.take().ok_or_else(gone)?;
-        let from = child.stdout.take().ok_or_else(gone)?;
-        let (line, lines) = channel();
+        let (to, from) = (child.stdin.take(), child.stdout.take());
+        let (orders, lines) = channel::<Vec<u8>>();
+        let (say, said) = channel();
         // From here on, it is stopped if something fails.
-        let player = Self { child, to, lines };
+        let player = Self {
+            child: Some(child),
+            orders,
+            said,
+        };
+        let gone = || io::Error::other("it has no input or output");
+        let (mut to, from) = (to.ok_or_else(gone)?, from.ok_or_else(gone)?);
+        let deaf = say.clone();
+        thread::Builder::new().spawn(move || {
+            if lines.iter().any(|line| to.write_all(&line).is_err()) {
+                let _ = deaf.send(None);
+            }
+        })?;
         thread::Builder::new().spawn(move || {
             let mut from = BufReader::new(from).lines().map_while(Result::ok);
             // Ends when the process does.
-            if from.any(|line| line == HELLO) && line.send(HELLO.into()).is_ok() {
-                from.map_while(|answer| line.send(answer).ok())
+            if from.any(|line| line == HELLO) && say.send(Some(HELLO.into())).is_ok() {
+                from.map_while(|answer| say.send(Some(answer)).ok())
                     .for_each(drop);
             }
+            let _ = say.send(None);
         })?;
-        match player.lines.recv_timeout(START) {
+        match player.hear(until) {
             Ok(_) => Ok(player),
             Err(_) => Err(io::Error::other(
                 "it isn't a player, or it isn't ready in time",
@@ -105,16 +121,26 @@ impl Player {
         }
     }
 
-    fn play(&mut self, order: &Order, longest: Duration) -> Result<Played, Lost> {
+    /// The next line that it says.
+    fn hear(&self, until: Instant) -> Result<String, Lost> {
+        let left = until.saturating_duration_since(Instant::now());
+        match self.said.recv_timeout(left) {
+            Ok(Some(line)) => Ok(line),
+            Ok(None) | Err(RecvTimeoutError::Disconnected) => Err(Lost::Broken),
+            Err(RecvTimeoutError::Timeout) => Err(Lost::Late),
+        }
+    }
+
+    /// Whether it still runs and said nothing since its last answer.
+    fn is_ready(&self) -> bool {
+        matches!(self.said.try_recv(), Err(TryRecvError::Empty))
+    }
+
+    fn play(&self, order: &Order, until: Instant) -> Result<Played, Lost> {
         let mut line = serde_json::to_vec(order).map_err(|_| Lost::Broken)?;
         line.push(b'\n');
-        // It reads on a thread of its own, so this doesn't wait for a game.
-        self.to.write_all(&line).map_err(|_| Lost::Broken)?;
-        let answer = self.lines.recv_timeout(longest).map_err(|e| match e {
-            RecvTimeoutError::Timeout => Lost::Late,
-            RecvTimeoutError::Disconnected => Lost::Broken,
-        })?;
-        serde_json::from_str(&answer).map_err(|_| Lost::Broken)
+        self.orders.send(line).map_err(|_| Lost::Broken)?;
+        serde_json::from_str(&self.hear(until)?).map_err(|_| Lost::Broken)
     }
 }
 
@@ -142,6 +168,7 @@ struct Lane {
 pub(crate) struct Players {
     documents: Pattern,
     lanes: Vec<Lane>,
+    /// Each with the end of its patience. The first one is the next to end.
     queue: VecDeque<(Turn, Instant)>,
 }
 
@@ -205,8 +232,9 @@ impl Players {
             let _ = reply.send(hub.end_playtest(run, Err(refusal(Code::NotAllowed, why))));
             return;
         }
-        self.queue.push_back((Turn { run, reply }, Instant::now()));
-        self.go_on(hub);
+        let now = Instant::now();
+        self.queue.push_back((Turn { run, reply }, now + PATIENCE));
+        self.go_on(hub, now);
     }
 
     pub fn ended(&mut self, hub: &mut Hub, ended: Ended) {
@@ -217,20 +245,27 @@ impl Players {
         } = ended;
         self.lanes[lane].is_free = true;
         let _ = reply.send(hub.end_playtest(run, played));
-        self.go_on(hub);
+        self.go_on(hub, Instant::now());
     }
 
-    /// Starts who waits, as long as there is room.
-    fn go_on(&mut self, hub: &mut Hub) {
-        while self.lanes.iter().any(|lane| lane.is_free)
-            && let Some((Turn { run, reply }, since)) = self.queue.pop_front()
+    /// When somebody in the queue has waited long enough. [`Self::go_on`] is due then.
+    pub fn until(&self) -> Option<Instant> {
+        self.queue.front().map(|(_, until)| *until)
+    }
+
+    /// Starts who waits, as long as there is room, and refuses who waited too long.
+    pub fn go_on(&mut self, hub: &mut Hub, now: Instant) {
+        let is_free = |lanes: &[Lane]| lanes.iter().any(|lane| lane.is_free);
+        while let Some((Turn { run, reply }, until)) = self
+            .queue
+            .pop_front_if(|(_, until)| *until <= now || is_free(&self.lanes))
         {
             // Maybe an equal one ended since.
             if let Some(report) = hub.known_result(&run) {
                 let _ = reply.send(hub.end_reused(run, report));
                 continue;
             }
-            if since.elapsed() > PATIENCE {
+            if until <= now {
                 let why = "other playtests took too long, so this one didn't run. Try again";
                 let _ = reply.send(hub.end_playtest(run, Err(refusal(Code::Internal, why))));
                 continue;
@@ -255,12 +290,14 @@ fn play(
     order: &Order,
     longest: Duration,
 ) -> Result<Played, Refusal> {
-    let mut ready = match player.take() {
+    // For all of it. Whatever fails until then, the process is stopped and the lane goes on.
+    let until = Instant::now() + longest;
+    let ready = match player.take().filter(Player::is_ready) {
         Some(ready) => ready,
-        None => Player::start(program).map_err(|e| explain(&Lost::NoStart(e), longest))?,
+        None => Player::start(program, until).map_err(|e| explain(&Lost::NoStart(e), longest))?,
     };
     // One that got lost isn't used again.
-    let played = ready.play(order, longest);
+    let played = ready.play(order, until);
     let played = played.map_err(|lost| explain(&lost, longest))?;
     *player = Some(ready);
     Ok(played)

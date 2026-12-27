@@ -6,6 +6,7 @@ mod support;
 use std::{
     collections::BTreeMap,
     env,
+    io::{self, Write},
     process::{self, Command},
     sync::{
         Arc,
@@ -30,9 +31,23 @@ const RULES: &str = "game/rules.json";
 /// Not a test. The hub starts this program with only this one, and a variable that says why.
 #[test]
 fn player() {
-    if env::var_os(PLAYER).is_some() {
-        serve_playtests(&Loader).unwrap();
+    let Ok(kind) = env::var(PLAYER) else { return };
+    match &*kind {
+        "good" => return serve_playtests(&Loader).unwrap(),
+        "silent" => {}
+        _ => println!("\nkepler player 1"),
     }
+    match &*kind {
+        "gone" => process::exit(0),
+        "half" => {
+            io::stdin().read_line(&mut String::new()).unwrap();
+            print!(r#"{{"Report":{{"seed":"#);
+        }
+        // "silent" and "deaf" never read.
+        _ => {}
+    }
+    io::stdout().flush().unwrap();
+    thread::sleep(Duration::from_secs(60));
 }
 
 /// A hero whose Health goes down with each tick. Its document can also ask for trouble.
@@ -43,6 +58,7 @@ struct Rules {
     trouble: String,
     /// How many worlds this process loaded with this one.
     loads: u32,
+    health: f64,
 }
 
 struct Hero {
@@ -65,13 +81,16 @@ impl Load for Loader {
             .get(RULES)
             .ok_or([format!("{RULES} is missing")])?;
         let rules: Value = serde_json::from_str(rules).unwrap();
-        if scene != "Arena" {
-            return Err(vec![format!("there is no scene {scene}")]);
-        }
+        let health = match scene {
+            "Arena" => 100.0,
+            "Cave" => 50.0,
+            _ => return Err(vec![format!("there is no scene {scene}")]),
+        };
         Ok(Rules {
             damage: rules["damage"].as_f64().ok_or(["no damage".to_owned()])?,
             trouble: rules["trouble"].as_str().unwrap_or_default().into(),
             loads: LOADS.fetch_add(1, SeqCst) + 1,
+            health,
         })
     }
 }
@@ -84,7 +103,7 @@ impl World for Rules {
             damage: self.damage,
             trouble: self.trouble.clone(),
             loads: self.loads,
-            health: 100.0 + seed.0 as f64,
+            health: self.health + seed.0 as f64,
         }
     }
 }
@@ -127,17 +146,30 @@ impl Game for Hero {
 }
 
 fn project(rules: &Value) -> Project {
+    project_with(rules, "good")
+}
+
+/// The first two processes are of this kind, and all others are good.
+fn project_with(rules: &Value, kind: &'static str) -> Project {
     let member = |name| json!({ "agent": name, "roles": ["author"], "writes": ["**"] });
     let config = json!({ "members": [member("ada"), member("bob")] });
     let project = Project::new(&[
         (".kepler/hub.json", &config.to_string()),
         (RULES, &rules.to_string()),
     ]);
-    let program = || {
+    let starts = AtomicU32::new(0);
+    let program = move || {
+        let is_first = starts.fetch_add(1, SeqCst) < 2;
+        if is_first && kind == "closed" {
+            let mut command = Command::new("sh");
+            let script = "echo 'kepler player 1'; exec <&-; exec sleep 60";
+            command.args(["-c", script]);
+            return Ok(command);
+        }
         let mut command = Command::new(env::current_exe()?);
         command
             .args(["player", "--exact", "--nocapture"])
-            .env(PLAYER, "1");
+            .env(PLAYER, if is_first { kind } else { "good" });
         Ok(command)
     };
     let playtests = Playtests {
@@ -410,6 +442,71 @@ fn a_crash_and_an_endless_game_stop_only_themselves() {
     // What didn't end has no result.
     let played = |entry: &&Entry| matches!(entry.event, Event::Played { .. });
     assert_eq!(ada.log().iter().filter(played).count(), 3);
+}
+
+/// Two bad processes take both lanes. Then it must go on with good ones.
+fn goes_on_after(kind: &'static str, message: &str) {
+    // Much more than fits into a pipe, so a write waits for its reader.
+    let filler = "x".repeat(1 << 20);
+    let project = project_with(&json!({ "damage": 1, "filler": filler }), kind);
+    let mut ada = Agent::join(&project, "ada");
+    let began = Instant::now();
+    let calls = [1, 2].map(|i| {
+        let mut client = Client::connect(&project.root).unwrap();
+        let script = json!({ "steps": [{ "advance": i }] });
+        let (session, request) = (ada.session.clone(), playtest("Arena", &script, None));
+        thread::spawn(move || client.call(Some(&session), request).unwrap().0)
+    });
+    for call in calls {
+        let refusal = call.join().unwrap().unwrap_err();
+        assert!(refusal.message.contains(message), "{}", refusal.message);
+    }
+    // The limit is two seconds, and the rest is for a busy machine.
+    assert!(began.elapsed() < Duration::from_secs(20));
+    assert!(ada.play(30, 70.0, None).passed());
+}
+
+#[test]
+fn a_player_that_never_reads_is_stopped() {
+    goes_on_after("deaf", "longer than 2 seconds");
+}
+
+#[test]
+fn a_player_that_never_says_hello_is_stopped() {
+    goes_on_after("silent", "can't start the program");
+}
+
+#[test]
+fn a_player_that_answers_half_is_stopped() {
+    goes_on_after("half", "longer than 2 seconds");
+}
+
+#[test]
+fn a_player_that_ends_early_is_replaced() {
+    goes_on_after("gone", "crashed");
+}
+
+/// It still runs, but only the write can tell that it doesn't listen.
+#[cfg(unix)]
+#[test]
+fn a_player_that_closes_its_input_is_replaced() {
+    goes_on_after("closed", "crashed");
+}
+
+#[test]
+fn an_equal_script_on_another_scene_is_another_run() {
+    let project = project(&json!({ "damage": 1 }));
+    let mut ada = Agent::join(&project, "ada");
+    let script = json!({ "steps": [{ "advance": 0.5 }] });
+    let mut play = |scene| match ada.ask(playtest(scene, &script, None)) {
+        Ok(Reply::Played { report, reused, .. }) => (report.hash, reused),
+        other => panic!("{other:?}"),
+    };
+    let hash = |health: f64| StateHash(health.to_bits());
+    assert_eq!(play("Arena"), (hash(70.0), false));
+    assert_eq!(play("Cave"), (hash(20.0), false));
+    assert_eq!(play("Arena"), (hash(70.0), true));
+    assert_eq!(play("Cave"), (hash(20.0), true));
 }
 
 #[test]

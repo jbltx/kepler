@@ -255,8 +255,8 @@ pub enum Reply {
     Played {
         /// The state that it ran on, as in [`Event::Played`].
         revision: Revision,
-        /// The same script already ran on the same content with the same seed. So nothing ran again,
-        /// and this is the result from then.
+        /// The same script already ran on the same scene and content with the same seed. So nothing
+        /// ran again, and this is the result from then.
         reused: bool,
         report: Report,
     },
@@ -404,8 +404,8 @@ pub enum Event {
         decision: DecisionId,
         why: Untrusted,
     },
-    /// A playtest ended. Equal hashes of script and content, and an equal seed, always give an equal
-    /// result.
+    /// A playtest ended. An equal scene, equal hashes of script and content, and an equal seed always
+    /// give an equal result.
     Played {
         scene: String,
         /// The document that has the script. `None` if it came with a [`Request::Playtest`].
