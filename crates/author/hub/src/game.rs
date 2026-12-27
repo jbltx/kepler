@@ -25,8 +25,18 @@ pub(crate) const HELLO: &str = "kepler player 1";
 /// The most worlds that one process keeps, and the most bytes in all of their documents.
 const MAX_WORLDS: usize = 8;
 const MAX_KEPT: usize = 32 << 20;
-/// The most failures in a report. A script can go on after one.
+/// The most failures, or problems of the documents, in one answer.
 const MAX_FAILURES: usize = 20;
+/// The most bytes of each. They hold names from the project, and those have no limit.
+const MAX_WHY: usize = 1 << 10;
+
+fn short(mut why: String) -> String {
+    if why.len() > MAX_WHY {
+        why.truncate(why.floor_char_boundary(MAX_WHY));
+        why += " ...";
+    }
+    why
+}
 
 /// Makes worlds from the documents of a project.
 pub trait Load {
@@ -165,7 +175,10 @@ impl<'a, L: Load> Worlds<'a, L> {
                     size: order.documents.values().map(String::len).sum(),
                     world,
                 },
-                Err(problems) => return Played::Unplayable(problems),
+                Err(problems) => {
+                    let problems = problems.into_iter().take(MAX_FAILURES);
+                    return Played::Unplayable(problems.map(short).collect());
+                }
             },
         };
         let played = play(kept.world.start(order.seed), order);
@@ -231,7 +244,7 @@ fn play(mut game: impl Game, order: &Order) -> Result<Report, String> {
                             step: i,
                             tick: report.ticks,
                             message: Untrusted {
-                                untrusted_text: why,
+                                untrusted_text: short(why),
                             },
                         });
                     }
@@ -501,5 +514,15 @@ mod tests {
     fn documents_that_make_no_game_say_why() {
         let played = answers(&Loader::default(), &[order("x", &json!([]))]);
         assert!(matches!(&played[0], Played::Unplayable(why) if why[0].starts_with("most.json: ")));
+    }
+
+    #[test]
+    fn a_name_can_not_fill_a_report() {
+        assert_eq!(short("a".repeat(MAX_WHY)).len(), MAX_WHY);
+        let cut = short(format!("a{}", "é".repeat(MAX_WHY)));
+        assert_eq!(cut.len(), MAX_WHY - 1 + " ...".len());
+        let step = json!({ "expect": "one", "attributes": { "Count": 1 } });
+        let failures = report(&json!(vec![step; MAX_FAILURES + 1])).failures;
+        assert_eq!(failures.len(), MAX_FAILURES);
     }
 }
