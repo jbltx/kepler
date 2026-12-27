@@ -40,12 +40,12 @@ pub fn meta() -> Value {
 impl Drop for Client {
     fn drop(&mut self) {
         drop(self.to.take());
-        let end = Instant::now() + LONG;
+        let end = std::time::Instant::now() + LONG;
         let ended = loop {
             // Its output closes when it ends.
             match self
                 .from
-                .recv_timeout(end.saturating_duration_since(Instant::now()))
+                .recv_timeout(end.saturating_duration_since(std::time::Instant::now()))
             {
                 Ok(_) => {}
                 Err(e) => break e == RecvTimeoutError::Disconnected,
