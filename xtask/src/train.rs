@@ -212,7 +212,8 @@ fn reviewers(statuses: &Value) -> Vec<&str> {
         .collect()
 }
 
-/// Finds `Depends on #12` and `Depends on https://github.com/a/b/pull/12`.
+/// Finds `Depends on #12` and `Depends on https://github.com/a/b/pull/12`. Reads only the first
+/// sentence, so `Depends on #12. Part of #3.` needs #12 alone.
 pub fn needs(body: &str) -> Vec<u64> {
     let mut found = vec![];
     for line in body.lines() {
@@ -220,6 +221,7 @@ pub fn needs(body: &str) -> Vec<u64> {
         let Some(rest) = line.strip_prefix("depends on") else {
             continue;
         };
+        let rest = first_sentence(rest);
         for (at, mark) in rest.match_indices("/pull/").chain(rest.match_indices('#')) {
             let digits: String = rest[at + mark.len()..]
                 .chars()
@@ -231,6 +233,39 @@ pub fn needs(body: &str) -> Vec<u64> {
     found.sort_unstable();
     found.dedup();
     found
+}
+
+/// Words that start another sentence in the same line, such as `Depends on #12, part of #3`.
+const NEXT_SENTENCE: [&str; 8] = [
+    "part of", "closes", "fixes", "resolves", "see ", "refs ", "related", "follow",
+];
+
+/// The text up to the end of its first sentence: a `.`, `;`, `!` or `?` before a space or the end
+/// of the line, or a word in `NEXT_SENTENCE`. A `.` in a URL doesn't end it.
+fn first_sentence(text: &str) -> &str {
+    let mut end = text.len();
+    for (at, c) in text.char_indices() {
+        let next = text[at + c.len_utf8()..].chars().next();
+        if matches!(c, '.' | ';' | '!' | '?') && next.is_none_or(char::is_whitespace) {
+            end = at;
+            break;
+        }
+    }
+    for word in NEXT_SENTENCE {
+        if let Some(at) = text[..end].find(word) {
+            end = at;
+        }
+    }
+    &text[..end]
+}
+
+/// Why a PR that needs a PR not on `main` waits. A number that is an issue never lands, so that
+/// one says so: whoever wrote it can correct it.
+fn blocked_why(pr: &Pr, issues: &[u64]) -> String {
+    match pr.needs.iter().find(|n| issues.contains(n)) {
+        Some(n) => format!("#{n} is an issue, not a PR"),
+        None => "it needs another PR first".to_owned(),
+    }
 }
 
 /// The issues of this repository that GitHub would close if the PR merged by itself. GitHub
@@ -628,6 +663,18 @@ impl Repo {
         needs.dedup();
         needs.retain(|n| !self.is_on_main(*n));
         needs
+    }
+
+    /// Which of these numbers are issues, not PRs. GitHub lists PRs as issues too, with a link.
+    fn issues(&self, numbers: &[u64]) -> Vec<u64> {
+        numbers
+            .iter()
+            .copied()
+            .filter(|n| {
+                self.api(&format!("issues/{n}"))
+                    .is_ok_and(|issue| issue.get("pull_request").is_none_or(Value::is_null))
+            })
+            .collect()
     }
 
     fn is_on_main(&self, number: u64) -> bool {
@@ -1119,8 +1166,13 @@ fn assemble(repo: &Repo) -> Result<Value> {
     }
     let missing = still_missing(repo.missing(&ready), &landed);
     let (ready, blocked) = order(ready, &missing);
+    let issues = if blocked.is_empty() {
+        vec![]
+    } else {
+        repo.issues(&missing)
+    };
     for pr in blocked {
-        println!("#{}: waits, it needs another PR first", pr.number);
+        println!("#{}: waits, {}", pr.number, blocked_why(&pr, &issues));
     }
     let mut merged = vec![];
     let mut commit = String::new();
@@ -2084,6 +2136,29 @@ mod tests {
         let body = "Adds x.\n\nDepends on #12 and https://github.com/a/b/pull/7.\n- depends on #9\nSee #3.";
         assert_eq!(needs(body), [7, 9, 12]);
         assert!(needs("It depends on #4.").is_empty());
+    }
+
+    #[test]
+    fn reads_only_the_first_sentence_of_dependencies() {
+        assert_eq!(needs("Depends on #257. Part of #235."), [257]);
+        assert_eq!(needs("Depends on #12, #13. See #3."), [12, 13]);
+        assert_eq!(needs("Depends on #12 and #13; closes #4"), [12, 13]);
+        assert_eq!(needs("Depends on #12, part of #3"), [12]);
+        assert_eq!(needs("Depends on #12 (fixes #3)"), [12]);
+        assert_eq!(needs("Depends on https://github.com/a/b/pull/12."), [12]);
+        assert_eq!(needs("Depends on #12.\nDepends on #14"), [12, 14]);
+    }
+
+    #[test]
+    fn a_needed_issue_says_so() {
+        assert_eq!(
+            blocked_why(&pr(2, &[235, 257]), &[235]),
+            "#235 is an issue, not a PR"
+        );
+        assert_eq!(
+            blocked_why(&pr(2, &[257]), &[235]),
+            "it needs another PR first"
+        );
     }
 
     #[test]
