@@ -166,8 +166,19 @@ impl CurveDef {
         }
         // The value lies between two finite numbers, but a step on the way to it was beyond `f64`.
         // This way none is. It rounds differently, so it isn't for ordinary curves.
-        let part = (x / 2.0 - x0 / 2.0) / (x1 / 2.0 - x0 / 2.0);
-        let value = y0 * (1.0 - part) + y1 * part;
+        let scale = if run.is_finite() { 1.0 } else { 0.5 };
+        let run = x1 * scale - x0 * scale;
+        // Each point's share comes from its own distance. As one minus the other weight, a small
+        // weight would round to zero, and the point can still be large.
+        let share = |y: f64, distance: f64| {
+            if distance > 1.0 {
+                y * (distance / run)
+            } else {
+                // The weight alone can be too small for `f64`.
+                y * distance / run
+            }
+        };
+        let value = share(y0, x1 * scale - x * scale) + share(y1, x * scale - x0 * scale);
         clamp(value, min(y0, y1), max(y0, y1))
     }
 }
@@ -579,5 +590,194 @@ impl Content {
     pub(crate) fn known(&self, id: EffectId) -> &EffectDef {
         self.effect(id)
             .expect("the content has every effect in use: call `check` after a load")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An exact number: the sum of `limb[i] * 2^(32 * i)`, in a unit that the caller knows.
+    #[derive(Clone)]
+    struct Exact(Vec<i128>);
+
+    impl Exact {
+        /// In units of 2^-1074, so every finite `f64` is a whole number.
+        fn new(value: f64) -> Self {
+            let bits = value.to_bits();
+            let exponent = (bits >> 52 & 0x7ff) as usize;
+            let fraction = i128::from(bits & ((1 << 52) - 1));
+            let (mantissa, shift) = match exponent {
+                0 => (fraction, 0),
+                _ => (fraction | 1 << 52, exponent - 1),
+            };
+            let mantissa = if value < 0.0 { -mantissa } else { mantissa };
+            let mut limbs = vec![0; shift / 32];
+            limbs.push(mantissa << (shift % 32));
+            Self(limbs).carried()
+        }
+
+        /// Every limb but the last one is in `0..2^32`, so the last one has the sign.
+        fn carried(mut self) -> Self {
+            let mut i = 0;
+            while i < self.0.len() {
+                let carry = self.0[i] >> 32;
+                if carry != 0 && !(carry == -1 && i + 1 == self.0.len()) {
+                    self.0[i] &= 0xffff_ffff;
+                    match self.0.get_mut(i + 1) {
+                        Some(next) => *next += carry,
+                        None => self.0.push(carry),
+                    }
+                }
+                i += 1;
+            }
+            while self.0.last() == Some(&0) {
+                self.0.pop();
+            }
+            self
+        }
+
+        fn plus(&self, other: &Self, sign: i128) -> Self {
+            let limb = |of: &Self, i: usize| of.0.get(i).copied().unwrap_or(0);
+            let length = self.0.len().max(other.0.len());
+            let sum = (0..length).map(|i| limb(self, i) + sign * limb(other, i));
+            Self(sum.collect()).carried()
+        }
+
+        fn times(&self, other: &Self) -> Self {
+            let mut product = vec![0; self.0.len() + other.0.len()];
+            for (i, a) in self.0.iter().enumerate().filter(|(_, a)| **a != 0) {
+                for (j, b) in other.0.iter().enumerate() {
+                    product[i + j] += a * b;
+                }
+            }
+            Self(product).carried()
+        }
+
+        fn is_negative(&self) -> bool {
+            self.0.last().is_some_and(|limb| *limb < 0)
+        }
+
+        fn abs(&self) -> Self {
+            match self.is_negative() {
+                true => Self(Vec::new()).plus(self, -1),
+                false => self.clone(),
+            }
+        }
+    }
+
+    /// Whether `value` is the exact one but for a few roundings of the two shares.
+    fn is_close(value: f64, x: f64, (x0, y0): (f64, f64), (x1, y1): (f64, f64)) -> bool {
+        let [value, x, x0, y0, x1, y1] = [value, x, x0, y0, x1, y1].map(Exact::new);
+        // Everything is multiplied by the run, so nothing is divided.
+        let run = x1.plus(&x0, -1);
+        let first = y0.times(&x1.plus(&x, -1));
+        let second = y1.times(&x.plus(&x0, -1));
+        let error = value.times(&run).plus(&first.plus(&second, 1), -1).abs();
+        // `error <= shares * 2^-50 + run * 2^-1073`: the last part is for results near zero.
+        let shares = first.abs().plus(&second.abs(), 1);
+        let limit = shares.plus(&run.times(&Exact(vec![0, 1 << 19])), 1);
+        let limit_error = error.times(&Exact(vec![0, 1 << 18]));
+        !limit.plus(&limit_error, -1).is_negative()
+    }
+
+    fn at(x: f64, points: [(f64, f64); 2]) -> f64 {
+        let curve = CurveDef {
+            name: String::new(),
+            points: points.to_vec(),
+        };
+        curve.check().unwrap();
+        curve.at(x)
+    }
+
+    #[test]
+    fn the_exact_check_knows_right_from_wrong() {
+        let near = |value| is_close(value, 2.0, (1.0, -3.0), (5.0, 5.0));
+        assert!(near(-1.0) && near(-1.0 - f64::EPSILON));
+        assert!(!near(-1.0 + 1e-13) && !near(-1.0 - 1e-13) && !near(1.0) && !near(0.0));
+        let max = f64::MAX;
+        let near = |value| is_close(value, 0.0, (-max, max), (max, -max / 2.0));
+        assert!(near(max / 4.0) && !near(max / 4.0 * (1.0 + 1e-13)) && !near(-max / 4.0));
+    }
+
+    #[test]
+    fn a_point_keeps_its_share_next_to_the_other_point() {
+        let max = f64::MAX;
+        let next = 1.0 + f64::EPSILON;
+        for (x, points, value) in [
+            (1.0, [(-1e20, 1e300), (2.0, 0.0)], 1e280),
+            (1.0, [(-1e20, -1e300), (2.0, 0.0)], -1e280),
+            (2.0, [(1.0, 0.0), (1e20, 1e300)], 1e280),
+            // The weight of the first point is 2^-1076, which `f64` lacks.
+            (1.0, [(-max, max), (next, 0.0)], f64::EPSILON),
+        ] {
+            let seen = at(x, points);
+            assert!((seen / value - 1.0).abs() < 1e-15, "{points:?}: {seen}");
+            assert!(is_close(seen, x, points[0], points[1]), "{points:?}");
+        }
+    }
+
+    #[test]
+    fn a_curve_is_close_to_the_exact_value() {
+        let mut numbers = vec![0.0];
+        for size in [
+            f64::from_bits(1),
+            f64::MIN_POSITIVE,
+            1e-300,
+            1e-20,
+            0.3,
+            1.0,
+            2.0,
+            7.0,
+            4_294_967_295.0,
+            1e20,
+            1e155,
+            1e292,
+            1e300,
+            f64::MAX / 2.0,
+            f64::MAX,
+        ] {
+            numbers.extend([size, -size]);
+        }
+        let mut random = Pcg32::new(100, 0);
+        let mut pick = |from: &[f64]| from[random.next_u32() as usize % from.len()];
+        let (mut far, mut wide, mut ordinary) = (0, 0, 0);
+        for _ in 0..60_000 {
+            let mut levels = [pick(&numbers), pick(&numbers), pick(&numbers)];
+            // Often, the level is right next to one of the points.
+            match pick(&[0.0, 1.0, 2.0]) {
+                0.0 => levels[1] = levels[0].next_up(),
+                1.0 => levels[1] = levels[2].next_down(),
+                _ => {}
+            }
+            let [x0, x, x1] = levels;
+            if !(x0 < x && x < x1 && x0.is_finite() && x1.is_finite()) {
+                continue;
+            }
+            let (y0, y1) = (pick(&numbers), pick(&numbers));
+            let points = [(x0, y0), (x1, y1)];
+            let seen = at(x, points);
+            let (rise, run) = ((y1 - y0) * (x - x0), x1 - x0);
+            if rise.is_finite() && run.is_finite() {
+                let old = y0 + (y1 - y0) * (x - x0) / (x1 - x0);
+                assert_eq!(seen.to_bits(), old.to_bits(), "{x} in {points:?}");
+                ordinary += 1;
+                continue;
+            }
+            assert!(
+                is_close(seen, x, points[0], points[1]),
+                "{x} in {points:?}: {seen}"
+            );
+            assert!(
+                min(y0, y1) <= seen && seen <= max(y0, y1),
+                "{x} in {points:?}"
+            );
+            far += 1;
+            wide += u32::from(run.is_infinite());
+        }
+        assert!(
+            far > 2_000 && wide > 200 && ordinary > 2_000,
+            "{far} {wide} {ordinary}"
+        );
     }
 }
