@@ -1,5 +1,6 @@
 //! `kepler <command>`. Run it without a command for the list.
 
+mod block;
 mod games;
 mod hub;
 mod mcp;
@@ -14,6 +15,7 @@ use std::process::ExitCode;
 
 const USAGE: &str = "usage: kepler <command>
 
+  block    adds reusable parts to a game, and updates them
   hub      lets several agents work on one game
   mcp      gives an agent the hub as tools, over the Model Context Protocol
   play     runs a script on a scene or on arena, and records a replay
@@ -22,6 +24,7 @@ const USAGE: &str = "usage: kepler <command>
 fn main() -> ExitCode {
     let mut args = lexopt::Parser::from_env();
     match args.next() {
+        Ok(Some(lexopt::Arg::Value(command))) if command == "block" => block::run(args),
         Ok(Some(lexopt::Arg::Value(command))) if command == "hub" => hub::run(args),
         Ok(Some(lexopt::Arg::Value(command))) if command == "mcp" => mcp::run(args),
         Ok(Some(lexopt::Arg::Value(command))) if command == "play" => play::run(args),

@@ -2,12 +2,13 @@
 
 use std::collections::BTreeMap;
 
-use kepler_content::{Document, Format, Kind, Report, Value, check};
+use kepler_content::{Document, Format, Kind, MAX_TEXT, Report, Value, check};
 use kepler_protocol::{Path, Place, edit::Change};
 use serde_json::json;
 
 use crate::game::KEPT;
-use crate::{Block, Game, Holder, Insert, Needs, Refused, insert};
+use crate::origin::keep;
+use crate::{Block, Game, Holder, Insert, Needs, Origin, Refused, insert};
 
 /// Which documents of the game get the entries of a block. A name isn't needed if there is only one
 /// such document.
@@ -20,31 +21,80 @@ pub struct Targets {
 /// One change to a game.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Edit {
-    /// A new file with this text.
+    /// A file with this text, a new one or in place of the old one.
     File { path: Path, text: String },
+    /// No such file anymore.
+    Remove { path: Path },
     /// A change inside a document, as the hub takes it.
     Value(Change),
 }
 
-/// What to do to add a block. Nothing happened yet.
-#[derive(Clone, Debug, PartialEq)]
+/// What to do to add or update a block. Nothing happened yet.
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Plan {
     /// In this order.
     pub edits: Vec<Edit>,
-    /// The same as whole files: each one that is new or changes, with its new text.
-    pub texts: BTreeMap<String, String>,
+    /// The same as whole files: each one that changes, with its new text. `None` if it goes away.
+    pub texts: BTreeMap<String, Option<String>>,
+}
+
+impl Plan {
+    /// Plans new texts of whole files, and makes the change in `game`.
+    pub(crate) fn of_texts(
+        texts: BTreeMap<String, Option<String>>,
+        game: &mut Game,
+    ) -> Result<Self, Refused> {
+        let mut problems = vec![];
+        let mut edits = vec![];
+        // First what goes away: a new file can have its name in other letters.
+        let (gone, new): (Vec<_>, Vec<_>) = texts.iter().partition(|(_, text)| text.is_none());
+        for (file, text) in gone.into_iter().chain(new) {
+            // The path of a copy is longer than that in the block.
+            let path = match Path::parse(file) {
+                Ok(path) => path,
+                Err(why) => {
+                    problems.push(why.to_string());
+                    continue;
+                }
+            };
+            let Some(text) = text else {
+                game.names.remove(file);
+                game.files.remove(file);
+                edits.push(Edit::Remove { path });
+                continue;
+            };
+            // The game could write it, but never read it again.
+            if text.len() > MAX_TEXT {
+                problems.push(format!("{file}: it would have more than {MAX_TEXT} bytes"));
+                continue;
+            }
+            if !game.files.contains_key(file)
+                && let Err(why) = game.names.add(file)
+            {
+                problems.push(why);
+                continue;
+            }
+            game.files.insert(file.clone(), text.clone());
+            edits.push(Edit::File {
+                path,
+                text: text.clone(),
+            });
+        }
+        problems.extend(game.too_many());
+        Refused::unless(problems, Self { edits, texts })
+    }
 }
 
 /// Plans to add a block to a game. It touches no files.
 ///
 /// The files of the block come to the same path in the game. A copy of the whole block goes to
-/// `blocks/<name>/`, for an update to compare with, and because `KB.md` is there. Then each entry of
-/// `insert` goes to the end of its list.
+/// `blocks/<name>/`, for an update to compare with, and because `KB.md` is there. `origin` is where it
+/// comes from. Then each entry of `insert` goes to the end of its list.
 ///
 /// # Errors
 /// If a file is already there, the game lacks a name that the block needs, it isn't clear which
 /// document gets an entry, or the documents don't fit together afterwards. It says all that it finds.
-pub fn add(block: &Block, game: &Game, into: &Targets) -> Result<Plan, Refused> {
+pub fn add(block: &Block, game: &Game, origin: &Origin, into: &Targets) -> Result<Plan, Refused> {
     let name = &block.manifest.name;
     let kept = format!("{KEPT}/{name}/");
     if game.files.keys().any(|file| file.starts_with(&kept)) {
@@ -53,60 +103,52 @@ pub fn add(block: &Block, game: &Game, into: &Targets) -> Result<Plan, Refused> 
     let before = game.reports();
     let mut problems = missing(&block.manifest.needs, &before);
 
-    let mut after = game.clone();
-    let mut edits = vec![];
+    let own = block.added();
+    let own = own.map(|(file, text)| (file.to_owned(), text.to_owned()));
+    let mut names = game.names.clone();
     let mut texts = BTreeMap::new();
-    let copies = block.files.iter();
-    let copies = copies.map(|(file, text)| (format!("{kept}{file}"), text.as_str()));
-    let own = block.added().map(|(file, text)| (file.to_owned(), text));
-    for (file, text) in own.chain(copies) {
-        // A copy has a longer path than the file in the block.
-        let path = match Path::parse(&file) {
-            Ok(path) => path,
-            Err(why) => {
-                problems.push(why.to_string());
-                continue;
-            }
-        };
-        if let Err(why) = after.names.add(&file) {
-            problems.push(why);
-            continue;
+    for (file, text) in own.chain(keep(block, origin)) {
+        match names.add(&file) {
+            Ok(()) => drop(texts.insert(file, Some(text))),
+            Err(why) => problems.push(why),
         }
-        let text = text.to_owned();
-        edits.push(Edit::File {
-            path,
-            text: text.clone(),
-        });
-        texts.insert(file.clone(), text.clone());
-        after.files.insert(file, text);
     }
+    let mut after = game.clone();
+    let mut plan = Plan::of_texts(texts, &mut after).unwrap_or_else(|Refused(more)| {
+        problems.extend(more);
+        Plan::default()
+    });
     for (i, entry) in block.manifest.inserts.iter().enumerate() {
         match put(entry, &before, &mut after, into) {
             Ok(None) => {}
             Ok(Some((change, file))) => {
-                texts.insert(file.clone(), after.files[&file].clone());
-                edits.push(Edit::Value(change));
+                let text = after.files[&file].clone();
+                plan.texts.insert(file, Some(text));
+                plan.edits.push(Edit::Value(change));
             }
             Err(why) => problems.push(format!("insert[{i}]: {why}")),
         }
     }
     Refused::unless(problems, ())?;
+    check_whole(game, &after, "with this block")?;
+    Ok(plan)
+}
 
-    let known = game.load();
+/// Whether the documents of a changed game still fit together. What was wrong before isn't the fault
+/// of the change.
+pub(crate) fn check_whole(before: &Game, after: &Game, when: &str) -> Result<(), Refused> {
+    let known = before.load();
     if known.more {
         let why = "the game has too many problems to see new ones. Solve them first";
         return Err(Refused::one(why));
     }
     let new = after.load().problems.into_iter();
     let new = new.filter(|problem| !known.problems.contains(problem));
-    Refused::unless(
-        new.map(|p| format!("with this block: {p}")).collect(),
-        Plan { edits, texts },
-    )
+    Refused::unless(new.map(|p| format!("{when}: {p}")).collect(), ())
 }
 
 /// What the block needs and the game doesn't have.
-fn missing(needs: &Needs, reports: &[Report]) -> Vec<String> {
+pub(crate) fn missing(needs: &Needs, reports: &[Report]) -> Vec<String> {
     let documents = || reports.iter().flat_map(|report| &report.documents);
     let of = |kind: Kind| documents().filter(move |document| document.kind == kind);
     let inside = |kind: Kind, list: &'static str, key: &'static str| {
@@ -241,6 +283,9 @@ fn holder<'r>(
     let names: Vec<_> = all.iter().filter_map(|d| d.name()).collect();
     let names = names.join(", ");
     match (wanted, &all[..]) {
+        (_, []) if !reports.iter().all(Report::is_valid) => {
+            Err(format!("the game has no {what} that can be read"))
+        }
         (_, []) => Err(format!("the game has no {what}")),
         (Some(name), all) => {
             let found = all.iter().find(|d| d.name() == Some(name));

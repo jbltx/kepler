@@ -100,24 +100,24 @@ impl Game {
         Refused::unless(self.changes(Self::read(root)?, plan), ())?;
         let mut folders = vec![];
         let mut done = vec![];
-        for (name, text) in &plan.texts {
+        // First what goes away: a new file can have its name in other letters.
+        let (gone, new): (Vec<_>, Vec<_>) = plan.texts.iter().partition(|(_, new)| new.is_none());
+        for (name, text) in gone.into_iter().chain(new) {
             before_each(name);
-            let old = self.files.get(name);
-            let written = make_folders(root, name, &mut folders).and_then(|()| match old {
-                Some(old) => replace(root, name, old, text),
-                None => create(&root.join(name), text),
-            });
+            let old = self.files.get(name).map(String::as_str);
+            let text = text.as_deref();
+            let ready = match text {
+                Some(_) => make_folders(root, name, &mut folders),
+                None => Ok(()),
+            };
+            let written = ready.and_then(|()| put(root, name, old, text));
             let Err(why) = written else {
                 done.push((name, old, text));
                 continue;
             };
             let mut problems = vec![format!("{name}: {why}")];
             for (name, old, text) in done.into_iter().rev() {
-                let undone = match old {
-                    Some(old) => replace(root, name, text, old),
-                    None => remove(root, name, text),
-                };
-                if let Err(why) = undone {
+                if let Err(why) = put(root, name, text, old) {
                     problems.push(format!("{name}: can't undo the change: {why}"));
                 }
             }
@@ -126,6 +126,16 @@ impl Game {
                 let _ = fs::remove_dir(folder);
             }
             return Err(Refused(problems));
+        }
+        for (name, _) in plan.texts.iter().filter(|(_, text)| text.is_none()) {
+            // Folders that are empty now, but not `entities` itself.
+            let mut folder = name.as_str();
+            while let Some((above, _)) = folder.rsplit_once('/')
+                && above.contains('/')
+                && fs::remove_dir(root.join(above)).is_ok()
+            {
+                folder = above;
+            }
         }
         Ok(())
     }
@@ -137,8 +147,12 @@ impl Game {
         let changed = all.into_iter();
         let changed = changed.filter(|name| self.files.get(*name) != now.files.get(*name));
         let mut problems: Vec<_> = changed.map(|name| format!("{name}: {CHANGED}")).collect();
+        let (gone, new): (Vec<_>, Vec<_>) = plan.texts.iter().partition(|(_, new)| new.is_none());
+        for (name, _) in gone {
+            now.names.remove(name);
+        }
         // Links and other files have no text here, but they can be in the way.
-        for name in plan.texts.keys() {
+        for (name, _) in new {
             if !self.files.contains_key(name)
                 && !now.files.contains_key(name)
                 && let Err(why) = now.names.add(name)
@@ -158,6 +172,18 @@ impl Game {
             .filter(|(name, _)| name.starts_with(&below));
         files
             .filter_map(|(name, text)| Some(check(name, text, Format::of(name)?)))
+            .collect()
+    }
+
+    /// Why [`read`](Self::read) would refuse this game, apart from the size of its texts.
+    pub(crate) fn too_many(&self) -> Vec<String> {
+        let folders = FOLDERS.iter().filter(|folder| {
+            let below = format!("{folder}/");
+            let names = self.names.0.keys();
+            names.filter(|name| name.starts_with(&below)).count() > MOST
+        });
+        folders
+            .map(|folder| format!("`{folder}` would have more than {MOST} files and folders"))
             .collect()
     }
 
@@ -183,6 +209,17 @@ fn make_folders(root: &Path, name: &str, made: &mut Vec<PathBuf>) -> Result<(), 
         }
     }
     Ok(())
+}
+
+/// Changes a file from one text to another. `None` is no file. If it isn't as in `old`, somebody else
+/// was there, and it stays as it is.
+fn put(root: &Path, name: &str, old: Option<&str>, new: Option<&str>) -> Result<(), String> {
+    match (old, new) {
+        (Some(old), Some(new)) => replace(root, name, old, new),
+        (None, Some(new)) => create(&root.join(name), new),
+        (Some(old), None) => remove(root, name, old),
+        (None, None) => Ok(()),
+    }
 }
 
 /// Makes a new file with this text, or none. It never touches one that is there.
@@ -255,6 +292,10 @@ impl Names {
         ends.try_for_each(|(end, _)| self.one(&file[..end], true))
     }
 
+    pub fn remove(&mut self, file: &str) {
+        self.0.remove(&file.to_lowercase());
+    }
+
     fn one(&mut self, name: &str, is_folder: bool) -> Result<(), String> {
         let Some(old) = self.0.get(&name.to_lowercase()) else {
             let spelled = name.to_owned();
@@ -287,7 +328,7 @@ mod tests {
             let root = std::env::temp_dir().join(name);
             let _ = fs::remove_dir_all(&root);
             fs::create_dir_all(root.join(DOCUMENTS)).unwrap();
-            for name in ["entities/b.yaml", "entities/d.yaml"] {
+            for name in ["entities/b.yaml", "entities/d.yaml", "entities/z.yaml"] {
                 fs::write(root.join(name), "old").unwrap();
             }
             Self(root)
@@ -310,7 +351,7 @@ mod tests {
         }
     }
 
-    /// New files and changed ones, in turn.
+    /// New files and changed ones, in turn, and one that goes away. That one is the first.
     fn plan() -> Plan {
         let names = [
             "blocks/x/entities/a.yaml",
@@ -320,9 +361,11 @@ mod tests {
             "entities/d.yaml",
             "playtests/e.json",
         ];
+        let mut texts: BTreeMap<_, _> = names.map(|name| (name.into(), Some("new".into()))).into();
+        texts.insert("entities/z.yaml".into(), None);
         Plan {
             edits: vec![],
-            texts: names.map(|name| (name.into(), "new".into())).into(),
+            texts,
         }
     }
 
@@ -360,8 +403,14 @@ mod tests {
         let root = &folder.0;
         let game = Game::read(root).unwrap();
         let mut expected = folder.all();
-        // One that the write made, one that it changed, and one that makes it fail.
-        let theirs = ["entities/a.yaml", "entities/b.yaml", "playtests/e.json"];
+        // One that the write made, one that it changed, one that it removed, and one that makes it
+        // fail.
+        let theirs = [
+            "entities/a.yaml",
+            "entities/b.yaml",
+            "entities/z.yaml",
+            "playtests/e.json",
+        ];
         let result = game.write_with(root, &plan(), |name| {
             if name == "playtests/e.json" {
                 fs::create_dir(root.join("playtests")).unwrap();
@@ -372,9 +421,40 @@ mod tests {
         });
         let Refused(problems) = result.unwrap_err();
         let undo = |name| format!("{name}: can't undo the change: {CHANGED}");
-        assert_eq!(problems[1..], [undo(theirs[1]), undo(theirs[0])]);
+        assert_eq!(problems[1..3], [undo(theirs[1]), undo(theirs[0])]);
+        assert!(
+            problems.len() == 4 && problems[3].starts_with("entities/z.yaml: can't undo"),
+            "{problems:?}"
+        );
         expected.insert("playtests".into(), None);
         expected.extend(theirs.map(|name| (name.into(), Some("theirs".into()))));
+        assert_eq!(folder.all(), expected);
+    }
+
+    #[test]
+    fn a_folder_goes_away_with_its_last_file() {
+        let folder = Folder::new("empty");
+        let root = &folder.0;
+        let names = [
+            "entities/x/y/a.yaml",
+            "entities/w/a.yaml",
+            "playtests/a.json",
+        ];
+        for name in names {
+            fs::create_dir_all(root.join(name).parent().unwrap()).unwrap();
+            fs::write(root.join(name), "old").unwrap();
+        }
+        fs::write(root.join("entities/w/icon.png"), "").unwrap();
+        let game = Game::read(root).unwrap();
+        let mut expected = folder.all();
+        let plan = Plan {
+            edits: vec![],
+            texts: names.map(|name| (name.into(), None)).into(),
+        };
+        game.write(root, &plan).unwrap();
+        for name in names.iter().chain(&["entities/x/y", "entities/x"]) {
+            expected.remove(*name);
+        }
         assert_eq!(folder.all(), expected);
     }
 
