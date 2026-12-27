@@ -18,8 +18,9 @@ pub use document::{
 
 use crate::content::{Config, Content, Duration, EffectDef, ExecutionPolicy};
 use crate::controller::{Controller, Grant, GrantHandle, Handle, Running, Source, Waiting};
-use crate::runtime::{Clock, MissingContent, Overflow, Runtime, content, settle};
+use crate::runtime::{Clock, MissingContent, Overflow, Runtime, content, notes, settle};
 use crate::time::{Schedule, Time};
+use crate::trace::Noted;
 use crate::{AbilityId, AttributeId, EffectId, InputId};
 use kepler_ecs::{Entity, World};
 use kepler_math::Pcg32;
@@ -587,6 +588,7 @@ pub fn restore(
     check_values(&content, &restored, document)?;
     clock.last_rank += restored.running.len() as u64;
     *gc = restored;
+    notes(world).add(entity, Noted::Reset);
     Ok(())
 }
 

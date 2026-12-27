@@ -6,7 +6,8 @@ use std::{
     process::ExitCode,
 };
 
-use kepler_replay::ugas::{Input, Ugas};
+use kepler_replay::ugas::{Input, Operation, Ugas};
+use kepler_replay::why::{Applied, Cause, Clamp, Side, Unexplained, Why, why};
 use kepler_replay::{
     Differences, Diverged, Fork, Header, Place, Reading, Replay, Value, compare, differences, play,
     seek,
@@ -39,6 +40,13 @@ const USAGE: &str = "usage: kepler replay <command>
       finds the first tick whose states differ, and with the script also what differs there. If the
       runs have different scenes, give the script of a, then that of b
 
+  why <replay> <entity>.<attribute> @<tick> --script <file> [--changes <n>]
+      explains a value: what changed the base value, what active effects make of it, what holds it
+      at a bound, and which input, ability and effect is behind each. A change has the first tick
+      that shows it, so what tick 41 did is at tick 42
+      --changes <n>   shows the last <n> changes of the base value, 10 without it. The others are
+                      counted
+
 A script only gives the scene that the run was recorded with. Its own steps don't matter.
 
   --json   prints one line of JSON. Errors stay text
@@ -48,6 +56,9 @@ Exit codes:
   1  they aren't, or a value of a branch wasn't the expected one. Or a replay comes from another
      build or content, or is damaged
   2  wrong arguments, or a script that can't run";
+
+/// So many changes of a base value are still quick to read.
+const CHANGES: usize = 10;
 
 pub fn run(mut args: Parser) -> ExitCode {
     exit(parse(&mut args).and_then(answer), "replay")
@@ -63,6 +74,13 @@ enum Command {
     Diff {
         replays: [PathBuf; 2],
         scripts: Vec<PathBuf>,
+    },
+    Why {
+        replay: PathBuf,
+        path: String,
+        tick: u64,
+        script: PathBuf,
+        changes: usize,
     },
 }
 
@@ -80,14 +98,18 @@ fn parse(args: &mut Parser) -> Result<(Command, Format), Failure> {
     let (mut command, mut files) = (None, Vec::<PathBuf>::new());
     let (mut tick, mut scripts) = (None, Vec::<PathBuf>::new());
     let (mut scene, mut steps, mut out) = (None, None, None);
+    let (mut value_path, mut changes) = (None, None);
     while let Some(arg) = args.next()? {
         let name = command.as_deref().unwrap_or_default();
-        let (branches, diffs) = (name == "branch", name == "diff");
+        let (branches, diffs, asks) = (name == "branch", name == "diff", name == "why");
         match arg {
             Arg::Long("help") | Arg::Short('h') => return Ok((Command::Help, format)),
             Arg::Long("json") => format = Format::Json,
             Arg::Value(value) if command.is_none() => command = Some(value.string()?),
-            Arg::Value(value) if branches && files.len() == 1 && tick.is_none() => {
+            Arg::Value(value) if asks && files.len() == 1 && value_path.is_none() => {
+                value_path = Some(value.string()?);
+            }
+            Arg::Value(value) if (branches || asks) && files.len() == 1 && tick.is_none() => {
                 tick = Some(parse_tick(&value.string()?)?);
             }
             Arg::Value(value) if files.len() < if diffs { 2 } else { 1 } => {
@@ -99,6 +121,7 @@ fn parse(args: &mut Parser) -> Result<(Command, Format), Failure> {
             Arg::Long("scene") if branches => scene = Some(PathBuf::from(args.value()?)),
             Arg::Long("steps") if branches => steps = Some(PathBuf::from(args.value()?)),
             Arg::Long("out") if branches => out = Some(PathBuf::from(args.value()?)),
+            Arg::Long("changes") if asks => changes = Some(args.value()?.parse()?),
             other => return Err(other.unexpected().into()),
         }
     }
@@ -134,6 +157,14 @@ fn parse(args: &mut Parser) -> Result<(Command, Format), Failure> {
                 scripts,
             }
         }
+        Some("why") => Command::Why {
+            replay: file("say which replay to ask")?,
+            path: value_path
+                .ok_or_else(|| wrong("say which value to explain, such as hero.Health"))?,
+            tick: tick.ok_or_else(|| wrong("say at which tick, such as @120"))?,
+            script: script?,
+            changes: changes.unwrap_or(CHANGES),
+        },
         Some(other) => return Err(wrong(format!("there is no command `{other}`"))),
     };
     Ok((command, format))
@@ -160,6 +191,13 @@ fn answer((command, format): (Command, Format)) -> Result<u8, Failure> {
         Command::Check { replay, script } => check(&replay, &script)?,
         Command::Branch(options) => branch(&options)?,
         Command::Diff { replays, scripts } => diff(&replays, &scripts)?,
+        Command::Why {
+            replay,
+            path,
+            tick,
+            script,
+            changes,
+        } => explain(&replay, &path, tick, &script, changes)?,
     };
     let text = match format {
         Format::Json => answer.json.to_string(),
@@ -409,6 +447,119 @@ fn diff(paths: &[PathBuf; 2], scripts: &[PathBuf]) -> Result<Answer, Failure> {
             "inputs": inputs,
             "state": found.as_ref().map(state),
         }),
+    })
+}
+
+fn explain(
+    path: &Path,
+    value: &str,
+    tick: u64,
+    script: &Path,
+    changes: usize,
+) -> Result<Answer, Failure> {
+    let script = Script::read(script)?;
+    let replay = read(path)?;
+    fits(path, &replay, &script)?;
+    let seed = replay.header.seed;
+    script.start(seed)?;
+    let fresh = || script.start(seed).expect("the scene started once");
+    let why = why(&replay, fresh, value, tick, changes).map_err(|e| match e {
+        Unexplained::Path(_) | Unexplained::Diverged(Diverged::NoTick { .. }) => wrong(e),
+        Unexplained::Diverged(_) => failed(path, e),
+    })?;
+    let mut lines = vec![why.to_string()];
+    if let Some(origin) = &replay.origin {
+        lines.push(format!(
+            "the replay begins at tick {}: ask run {:016x} for what came before",
+            origin.tick, origin.run
+        ));
+    }
+    let mut json = reasons(&why);
+    json["origin"] = origin(&replay);
+    Ok(Answer {
+        code: DONE,
+        lines,
+        json,
+    })
+}
+
+/// A number, or text if it is infinite: JSON has no number for that.
+fn number(value: f64) -> serde_json::Value {
+    match Value::from(value) {
+        Value::Number(number) => json!(number),
+        Value::Text(text) => json!(text),
+    }
+}
+
+fn reasons(why: &Why<Input>) -> serde_json::Value {
+    let changes = why.changes.iter().map(|change| {
+        let parts = change.parts.iter().map(|(operation, value)| {
+            json!({ "operation": Operation::from(*operation), "value": value })
+        });
+        json!({
+            "tick": change.tick,
+            "from": change.from,
+            "clampedFirst": change.clamped_first.as_ref().map(clamp),
+            "parts": parts.collect::<Vec<_>>(),
+            "clamped": change.clamped.as_ref().map(clamp),
+            "to": change.to,
+            "by": applied(&change.by),
+        })
+    });
+    let modifiers = why.modifiers.iter().map(|modifier| {
+        json!({
+            "operation": Operation::from(modifier.operation),
+            "value": modifier.value,
+            "channel": modifier.channel,
+            "counts": modifier.to.is_some(),
+            "to": modifier.to.map(number),
+            "by": applied(&modifier.by),
+        })
+    });
+    json!({
+        "entity": why.entity,
+        "attribute": why.attribute,
+        "tick": why.tick,
+        "value": number(why.value),
+        "base": {
+            "since": why.since,
+            "start": why.start,
+            "earlier": why.earlier,
+            "changes": changes.collect::<Vec<_>>(),
+            "idle": why.idle,
+            "value": why.base,
+        },
+        "modifiers": modifiers.collect::<Vec<_>>(),
+        "clamped": why.clamped.as_ref().map(clamp),
+    })
+}
+
+fn clamp(clamp: &Clamp) -> serde_json::Value {
+    let side = match clamp.side {
+        Side::Min => "min",
+        Side::Max => "max",
+    };
+    json!({ "bound": side, "to": number(clamp.to), "attribute": clamp.by })
+}
+
+fn applied(applied: &Applied<Input>) -> serde_json::Value {
+    let (cause, input) = match &applied.cause {
+        Cause::Input(input) => ("input", Some(input)),
+        Cause::Game => ("game", None),
+        Cause::Before => ("before", None),
+    };
+    json!({
+        "effect": applied.effect,
+        "level": applied.level,
+        "tick": applied.tick,
+        "after": applied.after,
+        "cast": applied.cast.as_ref().map(|cast| json!({
+            "ability": cast.ability,
+            "owner": cast.owner,
+            "tick": cast.tick,
+        })),
+        "cause": cause,
+        "input": input,
     })
 }
 

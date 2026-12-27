@@ -619,11 +619,24 @@ fn every_message_from_the_hub_survives_json() {
         message: text(),
         links: links.clone(),
     };
-    let played = |replay| hub::Event::Played {
+    let played = |failure: Option<Failure>, replay| hub::Event::Played {
         scene: "arena".into(),
+        document: failure.is_some().then(|| path("a.json").into()),
+        script: ContentHash([1; 32]),
+        content: ContentHash([2; 32]),
         revision: Revision(1),
-        passed: true,
+        workspace: failure.is_none().then(|| WorkspaceId("w".into())),
+        seed: Seed(u64::MAX),
+        ticks: 1,
+        hash: StateHash(1),
+        reused: failure.is_none(),
+        failure,
         replay,
+    };
+    let failure = || Failure {
+        step: 0,
+        tick: 1,
+        message: text(),
     };
 
     let entries: Vec<hub::Entry> = [
@@ -661,8 +674,8 @@ fn every_message_from_the_hub_survives_json() {
             decision: DecisionId("d".into()),
             why: text(),
         },
-        played(None),
-        played(Some(ReplayId("r".into()))),
+        played(None, None),
+        played(Some(failure()), Some(ReplayId("r".into()))),
         hub::Event::Broken {
             thread: ThreadId("t".into()),
             revisions: vec![Revision(1)],
@@ -690,6 +703,10 @@ fn every_message_from_the_hub_survives_json() {
     let edited = |outcome| Reply::Edited { outcome };
     let mut replies = vec![
         Reply::Done,
+        Reply::Unplayable {
+            revision: Revision(1),
+            problems: vec![text()],
+        },
         Reply::Opened {
             session: Session {
                 id: SessionId("s".into()),
@@ -779,16 +796,14 @@ fn every_message_from_the_hub_survives_json() {
             state: state.clone(),
         });
         replies.push(Reply::Played {
+            revision: Revision(1),
+            reused: true,
             report: Report {
                 seed: Seed(0),
                 ticks: 1,
                 hash: StateHash(1),
                 observations: [(String::new(), state)].into(),
-                failures: vec![Failure {
-                    step: 0,
-                    tick: 1,
-                    message: "m".into(),
-                }],
+                failures: vec![failure()],
                 replay: None,
             },
         });

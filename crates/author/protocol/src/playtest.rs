@@ -20,6 +20,7 @@ use serde_json::Value;
 
 use crate::{
     Finite, InputValue, ReplayId, Seconds, Seed, StateHash, Text,
+    hub::Untrusted,
     value::{json_map, unique_keys},
 };
 
@@ -211,5 +212,7 @@ pub struct Failure {
     /// Index in [`Script::steps`].
     pub step: u32,
     pub tick: u64,
-    pub message: String,
+    /// What was expected, and the value. It can name what somebody else wrote: a script or an
+    /// instance of the project.
+    pub message: Untrusted,
 }
