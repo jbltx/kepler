@@ -11,6 +11,9 @@ use std::fmt;
 
 /// A world with its systems, and the inputs that it takes.
 pub trait Game {
+    /// Tells the replays of this game from those of others.
+    const NAME: &'static str;
+
     /// Something from outside the simulation, such as a button or an agent's call.
     type Input: Clone + fmt::Debug + Serialize + DeserializeOwned;
     /// An input that this game can't take. It changed nothing.
@@ -60,6 +63,7 @@ impl<G: Game> Recorder<G> {
         Self {
             game,
             replay: Replay {
+                game: G::NAME.into(),
                 header,
                 origin: None,
                 inputs: Vec::new(),
@@ -200,8 +204,7 @@ pub fn play<G: Game>(
     mut game: G,
     fresh: impl Fn() -> G,
 ) -> Result<G, Diverged<G::Error>> {
-    begin(replay, &mut game)?;
-    go_on(replay, &mut game, replay.first(), replay.last())?;
+    watch(replay, &mut game, replay.last(), |_, _| ())?;
     for snapshot in &replay.snapshots {
         restore(replay, &mut fresh(), snapshot)?;
     }
@@ -225,26 +228,41 @@ pub fn seek<G: Game>(
     if !(first..=last).contains(&tick) {
         return Err(Diverged::NoTick { tick, first, last });
     }
-    let from = match replay.snapshot_before(tick) {
+    match replay.snapshot_before(tick) {
         Some(snapshot) => {
             restore(replay, &mut game, snapshot)?;
-            snapshot.tick
+            go_on(replay, &mut game, snapshot.tick, tick, &mut |_, _| ())?;
         }
-        None => {
-            begin(replay, &mut game)?;
-            first
-        }
-    };
-    go_on(replay, &mut game, from, tick)?;
+        None => watch(replay, &mut game, tick, |_, _| ())?,
+    }
     Ok(game)
 }
 
-/// Brings a fresh game to the first tick of a replay.
-fn begin<G: Game>(replay: &Replay<G::Input>, game: &mut G) -> Result<(), Diverged<G::Error>> {
+/// What just happened to a game that [`watch`] plays.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Step {
+    /// It is in the state that the replay begins with.
+    Begin,
+    /// It took the input with this index.
+    Input(usize),
+    /// It ran a tick.
+    Tick,
+}
+
+/// Plays a replay on a fresh game from its first tick up to `to`, and calls `see` after each step.
+/// Each hash must be the recorded one, so `see` can't change the state.
+pub(crate) fn watch<G: Game>(
+    replay: &Replay<G::Input>,
+    game: &mut G,
+    to: u64,
+    mut see: impl FnMut(&mut G, Step),
+) -> Result<(), Diverged<G::Error>> {
     if let Some(origin) = &replay.origin {
         load(game, origin.tick, &origin.state)?;
     }
-    enter(replay, game, replay.first())
+    see(game, Step::Begin);
+    enter(replay, game, replay.first(), &mut see)?;
+    go_on(replay, game, replay.first(), to, &mut see)
 }
 
 /// Runs the ticks after `from`, up to `to`.
@@ -253,11 +271,13 @@ fn go_on<G: Game>(
     game: &mut G,
     from: u64,
     to: u64,
+    see: &mut impl FnMut(&mut G, Step),
 ) -> Result<(), Diverged<G::Error>> {
     for tick in from..to {
         game.tick()
             .map_err(|error| Diverged::State { tick, error })?;
-        enter(replay, game, tick + 1)?;
+        see(game, Step::Tick);
+        enter(replay, game, tick + 1, see)?;
     }
     Ok(())
 }
@@ -267,10 +287,13 @@ fn enter<G: Game>(
     replay: &Replay<G::Input>,
     game: &mut G,
     tick: u64,
+    see: &mut impl FnMut(&mut G, Step),
 ) -> Result<(), Diverged<G::Error>> {
-    for input in replay.inputs_at(tick) {
+    let first = replay.inputs.partition_point(|i| i.tick < tick);
+    for (index, input) in (first..).zip(replay.inputs_at(tick)) {
         game.input(input)
             .map_err(|error| Diverged::Input { tick, error })?;
+        see(game, Step::Input(index));
     }
     let now = hash(game, tick)?;
     match replay.hash_at(tick) {

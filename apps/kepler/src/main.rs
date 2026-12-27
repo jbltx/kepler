@@ -1,5 +1,6 @@
 //! `kepler <command>`. Run it without a command for the list.
 
+mod games;
 mod hub;
 mod mcp;
 mod play;
@@ -15,8 +16,8 @@ const USAGE: &str = "usage: kepler <command>
 
   hub      lets several agents work on one game
   mcp      gives an agent the hub as tools, over the Model Context Protocol
-  play     runs a script on a scene and records a replay
-  replay   checks a recorded run, branches it, or compares two";
+  play     runs a script on a scene or on arena, and records a replay
+  replay   checks a recorded run, branches it, compares two, or explains a value";
 
 fn main() -> ExitCode {
     let mut args = lexopt::Parser::from_env();

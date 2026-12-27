@@ -9,6 +9,12 @@
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
+    process::{Command, Stdio},
+    sync::{
+        Mutex, PoisonError,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Instant,
 };
 
 use serde_json::Value;
@@ -70,7 +76,9 @@ pub fn wrap_rustc() -> Option<std::process::ExitCode> {
     ))
 }
 
-const TESTS: [&str; 4] = ["test", "--workspace", "--locked", "--quiet"];
+/// How many test programs run at once. Many of them mostly wait, or have one long test. So two keep
+/// the two cores of CI's machine busy. More would break tests that expect answers in time.
+const AT_ONCE: usize = 2;
 
 /// The host, such as `aarch64-apple-darwin`, and the folder of its LLVM tools.
 fn host() -> Result<(String, PathBuf)> {
@@ -103,27 +111,46 @@ pub fn tests() -> Result {
         .iter()
         .flat_map(|c| c.targets.iter().map(String::as_str))
         .collect();
-    let cargo = |args: &[&str]| {
-        let mut cargo = command("cargo", args);
-        cargo
+    let with_coverage = |program: &str, args: &[&str]| {
+        let mut command = command(program, args);
+        command
             .env("CARGO_TARGET_DIR", &folder)
             .env("RUSTC_WRAPPER", &this)
             .env(WRAP, ours.join(","))
             .env(HOST, &host)
             .env("LLVM_PROFILE_FILE", folder.join("kepler-%p-%10m.profraw"));
-        cargo
+        command
     };
-    show_command(&mut cargo(&TESTS))?;
+    let cargo = |args: &[&str]| with_coverage("cargo", args);
+    let start = Instant::now();
+    let build = cargo(&[
+        "test",
+        "--workspace",
+        "--locked",
+        "--no-run",
+        "--message-format=json-render-diagnostics",
+    ])
+    .stderr(Stdio::inherit())
+    .output()
+    .map_err(|e| format!("can't build the tests: {e}"))?;
+    let built = String::from_utf8_lossy(&build.stdout);
+    let binaries = built_executables(build.status.success(), &built)?;
+    println!("{:.1} s to build the tests", start.elapsed().as_secs_f64());
 
-    // Builds nothing new: it lists what the tests ran.
-    let listed = cargo(&[&TESTS[..3], &["--no-run", "--message-format=json"]].concat())
-        .output()
-        .map_err(|e| format!("can't list the test binaries: {e}"))?;
-    let binaries = listed_executables(
-        listed.status.success(),
-        &String::from_utf8_lossy(&listed.stdout),
-        &String::from_utf8_lossy(&listed.stderr),
-    )?;
+    run_all(&test_programs(&built), |test| {
+        // As cargo runs it.
+        let mut run = with_coverage(&test.program, &["--quiet"]);
+        run.current_dir(&test.folder)
+            .env("CARGO_MANIFEST_DIR", &test.folder);
+        run
+    })?;
+    show_command(&mut cargo(&[
+        "test",
+        "--workspace",
+        "--locked",
+        "--quiet",
+        "--doc",
+    ]))?;
 
     let profiles = folder.join("profiles.txt");
     let data = folder.join("kepler.profdata");
@@ -191,22 +218,87 @@ fn remove_profiles(folder: &Path) -> Result {
 }
 
 /// The executables of a `cargo test --no-run`. A failed build lists only some of them, and its
-/// coverage would be partial, so it fails with cargo's words.
-fn listed_executables(success: bool, stdout: &str, stderr: &str) -> Result<Vec<String>> {
+/// coverage would be partial.
+fn built_executables(success: bool, messages: &str) -> Result<Vec<String>> {
     if !success {
-        return Err(format!("can't list the test binaries:\n{stderr}"));
+        return Err("the tests don't build".into());
     }
-    Ok(executables(stdout))
+    Ok(artifacts(messages)
+        .filter_map(|m| m["executable"].as_str().map(str::to_owned))
+        .collect())
 }
 
-/// The executables in cargo's JSON messages: test binaries, and the programs that tests start.
-fn executables(messages: &str) -> Vec<String> {
+/// What cargo built, from its JSON messages: test programs, and the programs that tests start.
+fn artifacts(messages: &str) -> impl Iterator<Item = Value> {
     messages
         .lines()
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
         .filter(|m| m["reason"] == "compiler-artifact")
-        .filter_map(|m| m["executable"].as_str().map(str::to_owned))
+}
+
+#[derive(Debug, PartialEq)]
+struct TestProgram {
+    /// The crate's folder and the test's name.
+    name: String,
+    program: String,
+    /// Where cargo runs it.
+    folder: PathBuf,
+}
+
+fn test_programs(messages: &str) -> Vec<TestProgram> {
+    artifacts(messages)
+        .filter(|m| m["profile"]["test"] == true)
+        .filter_map(|m| {
+            let folder = Path::new(m["manifest_path"].as_str()?).parent()?;
+            let owner = folder.file_name()?.display();
+            Some(TestProgram {
+                name: format!("{owner}/{}", m["target"]["name"].as_str()?),
+                program: m["executable"].as_str()?.to_owned(),
+                folder: folder.to_owned(),
+            })
+        })
         .collect()
+}
+
+/// Runs all test programs, a few at once, and shows what each one printed when it ends. Runs the
+/// rest too if one fails.
+fn run_all(tests: &[TestProgram], start: impl Fn(&TestProgram) -> Command + Sync) -> Result {
+    if tests.is_empty() {
+        return Err("cargo built no tests".into());
+    }
+    let (next, failed) = (AtomicUsize::new(0), Mutex::new(vec![]));
+    std::thread::scope(|scope| {
+        for _ in 0..AT_ONCE {
+            scope.spawn(|| {
+                while let Some(test) = tests.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    let since = Instant::now();
+                    let out = start(test).output();
+                    let seconds = since.elapsed().as_secs_f64();
+                    let (passed, text) = match out {
+                        Ok(out) => {
+                            let both = [out.stdout, out.stderr].concat();
+                            (
+                                out.status.success(),
+                                String::from_utf8_lossy(&both).into_owned(),
+                            )
+                        }
+                        Err(e) => (false, e.to_string()),
+                    };
+                    // One call, so that two programs don't mix their lines.
+                    println!("{seconds:>7.1} s  {}\n{}", test.name, text.trim());
+                    if !passed {
+                        let mut failed = failed.lock().unwrap_or_else(PoisonError::into_inner);
+                        failed.push(test.name.as_str());
+                    }
+                }
+            });
+        }
+    });
+    let failed = failed.into_inner().unwrap_or_else(PoisonError::into_inner);
+    if failed.is_empty() {
+        return Ok(());
+    }
+    Err(format!("these tests failed: {}", failed.join(", ")))
 }
 
 struct Crate {
@@ -318,13 +410,61 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_build_fails_with_what_cargo_said() {
-        let artifact = r#"{"reason":"compiler-artifact","executable":"/t/debug/deps/a-1"}"#;
-        let why = listed_executables(false, artifact, "error[E0425]: no `x`").unwrap_err();
-        assert!(why.contains("error[E0425]: no `x`"), "{why}");
+    fn runs_the_tests_that_cargo_built() {
+        let built = |name: &str, test: bool, executable: Value| {
+            serde_json::json!({
+                "reason": "compiler-artifact",
+                "manifest_path": "/w/crates/hub/Cargo.toml",
+                "target": { "name": name },
+                "profile": { "test": test },
+                "executable": executable,
+            })
+        };
+        let messages = [
+            built("hub", false, Value::Null),
+            built("program", false, "/t/program".into()),
+            built("crash", true, "/t/crash-1".into()),
+            serde_json::json!({ "reason": "build-finished", "success": true }),
+        ]
+        .map(|m| m.to_string())
+        .join("\n");
+        // Coverage needs the programs that tests start, too.
         assert_eq!(
-            listed_executables(true, artifact, "").unwrap(),
-            ["/t/debug/deps/a-1"]
+            built_executables(true, &messages).unwrap(),
+            ["/t/program", "/t/crash-1"]
         );
+        assert!(built_executables(false, &messages).is_err());
+        assert_eq!(
+            test_programs(&messages),
+            [TestProgram {
+                name: "hub/crash".into(),
+                program: "/t/crash-1".into(),
+                folder: "/w/crates/hub".into(),
+            }]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn names_each_test_program_that_fails() {
+        let tests: Vec<TestProgram> = ["0", "1", "0", "3", "none"]
+            .iter()
+            .enumerate()
+            .map(|(i, code)| TestProgram {
+                name: format!("test{i}"),
+                program: (*code).into(),
+                folder: "/".into(),
+            })
+            .collect();
+        let start = |test: &TestProgram| match test.program.as_str() {
+            "none" => command("/no/such/program", &[]),
+            code => command("sh", &["-c", &format!("exit {code}")]),
+        };
+        let why = run_all(&tests, start).unwrap_err();
+        for (i, fails) in [false, true, false, true, true].into_iter().enumerate() {
+            assert_eq!(why.contains(&format!("test{i}")), fails, "{why}");
+        }
+        assert_eq!(run_all(&tests[..1], start), Ok(()));
+        assert!(run_all(&[], start).is_err());
     }
 }

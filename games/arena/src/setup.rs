@@ -2,13 +2,16 @@
 
 use crate::game::{BODY, middle};
 use crate::input::{self, Actions, problem};
-use kepler_content::{Format, Kind, Load, Problem, Scene, check, load};
+use kepler_content::{Document, Format, Kind, Load, Problem, Scene, Value, check, load};
 use kepler_math::{Transform, Vec3};
+use kepler_replay::Header;
 use kepler_spatial::Region;
 use kepler_ugas::ControllerId;
 use kepler_ugas::content::{Bound, Content, ControllerDef};
+use std::collections::BTreeSet;
 use std::fmt;
 use std::sync::Arc;
+use xxhash_rust::xxh3::xxh3_64;
 
 macro_rules! documents {
     ($($name:literal),+ $(,)?) => {
@@ -62,6 +65,11 @@ pub struct Setup {
     pub(crate) player: usize,
     /// For each placement the largest Mana that it can have, if its documents have a number for it.
     pub(crate) most_mana: Vec<Option<f64>>,
+    /// For each placement what it has from the start, without the bounds of its attributes.
+    starts: Vec<ControllerDef>,
+    /// Of the registry, with those that hold others, such as `State` for `State.Dead`.
+    tags: BTreeSet<String>,
+    hash: u64,
     notes: Vec<Problem>,
 }
 
@@ -129,6 +137,12 @@ impl Setup {
         let most_mana = placements
             .map(|p| most_mana(&game.definitions.controllers, p.config))
             .collect();
+        let placements = scene.placements.iter();
+        let starts = placements
+            .map(|p| start(&game.definitions.controllers, p.config))
+            .collect();
+        let tags = tags(&game.documents);
+        let hash = hash(&game.documents);
         let content = Content::new(game.definitions).expect("`load` checked it");
         Ok(Self {
             content: Arc::new(content),
@@ -137,8 +151,57 @@ impl Setup {
             regions,
             player,
             most_mana,
+            starts,
+            tags,
+            hash,
             notes,
         })
+    }
+
+    /// What a replay with these documents depends on. Every value in them counts, also a description.
+    /// Comments, the order of keys, and how the documents are spread over files don't.
+    #[must_use]
+    pub fn header(&self, seed: u64) -> Header {
+        Header {
+            build: kepler_replay::build(),
+            content: self.hash,
+            scripts: 0,
+            seed,
+        }
+    }
+
+    /// Whether a game with the documents of `before` can go on with these. The scene, and what a
+    /// controller starts with, are in the state, so a change to them would do nothing.
+    ///
+    /// # Errors
+    /// Says what such a game can't change.
+    pub fn can_follow(&self, before: &Self) -> Result<(), String> {
+        let fail = |what: &str| {
+            Err(format!(
+                "a run that goes on can't change {what}: the state has them since tick 0. Play the \
+                 changed documents from the start instead"
+            ))
+        };
+        let (now, then) = (&self.scene, &before.scene);
+        if now.placements != then.placements || now.regions != then.regions {
+            return fail("the placements or regions of the scene");
+        }
+        for (i, placement) in now.placements.iter().enumerate() {
+            if self.starts[i] != before.starts[i] {
+                let name = &placement.controller;
+                return fail(&format!(
+                    "the attributes of `{name}`, their Base Values, its abilities or its tags"
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether the documents list this tag or one below it. Nobody can hold another one, so a script
+    /// that names one has a typo.
+    #[must_use]
+    pub fn has_tag(&self, tag: &str) -> bool {
+        self.tags.contains(tag)
     }
 
     /// What the documents say and the game doesn't do yet.
@@ -152,6 +215,92 @@ impl Setup {
     pub fn scene(&self) -> &Scene {
         &self.scene
     }
+}
+
+fn start(controllers: &[ControllerDef], config: ControllerId) -> ControllerDef {
+    let mut controllers = controllers.iter();
+    let controller = controllers.find(|c| ControllerId::of(&c.name) == config);
+    let mut controller = controller.expect("`load` checked it").clone();
+    let sets = controller.attribute_sets.iter_mut();
+    for attribute in sets.flat_map(|set| &mut set.attributes) {
+        (attribute.min, attribute.max) = (None, None);
+    }
+    controller
+}
+
+fn tags(documents: &[Document]) -> BTreeSet<String> {
+    let registries = documents.iter().filter(|d| d.kind == Kind::GameplayTag);
+    let mut found = BTreeSet::new();
+    for registry in registries {
+        texts(&registry.value, "tag", &mut found);
+    }
+    for tag in found.clone() {
+        let ends = tag.match_indices('.').map(|(end, _)| tag[..end].to_owned());
+        found.extend(ends);
+    }
+    found
+}
+
+/// Collects each text with this key.
+fn texts(value: &Value, key: &str, found: &mut BTreeSet<String>) {
+    for item in value.as_list().unwrap_or_default() {
+        texts(item, key, found);
+    }
+    for (name, value) in value.as_map().iter().flat_map(|map| map.iter()) {
+        match value.as_text() {
+            Some(text) if name == key => {
+                found.insert(text.into());
+            }
+            _ => texts(value, key, found),
+        }
+    }
+}
+
+/// The documents come by kind and name, whatever files they were in.
+fn hash(documents: &[Document]) -> u64 {
+    let mut bytes = vec![];
+    for document in documents {
+        write_text(document.kind.name(), &mut bytes);
+        write(&document.value, &mut bytes);
+    }
+    xxh3_64(&bytes)
+}
+
+/// Writes a value in the one form that all equal values share. Two different ones never look the same.
+fn write(value: &Value, to: &mut Vec<u8>) {
+    match value {
+        Value::Null => to.push(0),
+        Value::Bool(value) => to.extend([1, u8::from(*value)]),
+        Value::Number(value) => {
+            to.push(2);
+            // Adding zero turns -0 into 0, which is equal to it.
+            to.extend((value + 0.0).to_bits().to_le_bytes());
+        }
+        Value::Text(value) => {
+            to.push(3);
+            write_text(value, to);
+        }
+        Value::List(items) => {
+            to.push(4);
+            to.extend((items.len() as u64).to_le_bytes());
+            items.iter().for_each(|item| write(item, to));
+        }
+        Value::Map(map) => {
+            let mut entries: Vec<_> = map.iter().collect();
+            entries.sort_by_key(|(key, _)| *key);
+            to.push(5);
+            to.extend((entries.len() as u64).to_le_bytes());
+            for (key, value) in entries {
+                write_text(key, to);
+                write(value, to);
+            }
+        }
+    }
+}
+
+fn write_text(text: &str, to: &mut Vec<u8>) {
+    to.extend((text.len() as u64).to_le_bytes());
+    to.extend(text.as_bytes());
 }
 
 fn most_mana(controllers: &[ControllerDef], config: ControllerId) -> Option<f64> {

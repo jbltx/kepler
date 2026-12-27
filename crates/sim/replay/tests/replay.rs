@@ -1,8 +1,8 @@
 use kepler_ecs::{Component, World};
-use kepler_replay::ugas::{Input, Scene, Ugas, Wrong};
+use kepler_replay::ugas::{Input, Refusal, Scene, Ugas, Wrong};
 use kepler_replay::{
     Diverged, FORMAT, Fork, Game, Header, Recorder, Refused, Replay, Snapshot, Timed, Unreadable,
-    What, play,
+    What, game_of, play,
 };
 use kepler_ugas::Rejected;
 use serde::{Deserialize, Serialize};
@@ -188,12 +188,27 @@ fn a_damaged_file_is_refused() {
         "the replay is damaged: its checksum is wrong"
     );
     assert_eq!(read(&bytes[..10]).to_string(), "not a replay file");
+    for bad in [&bytes[..10], &newer, &flipped] {
+        assert_eq!(game_of(bad).unwrap_err(), read(bad));
+    }
 
     // Inputs of another game.
     assert!(matches!(
         Replay::<u8>::from_bytes(&bytes).unwrap_err(),
         Unreadable::Damaged(_)
     ));
+}
+
+#[test]
+fn a_file_says_which_game_it_is_of() {
+    let replay = record(&scene());
+    assert_eq!(replay.game, "scene");
+    assert_eq!(game_of(&replay.to_bytes().unwrap()).unwrap(), "scene");
+    // Also if this program doesn't know the game, and so not its inputs.
+    let mut recorder = Recorder::new(Falling::new(), header(&scene()), 1);
+    recorder.input(0.5).unwrap();
+    let falling = recorder.finish().unwrap().0.to_bytes().unwrap();
+    assert_eq!(game_of(&falling).unwrap(), "falling");
 }
 
 /// Bytes with a right checksum, whose content breaks a rule.
@@ -232,6 +247,7 @@ fn a_file_that_breaks_a_rule_is_refused() {
 fn bytes_after_the_end_are_refused() {
     // A replay of `u8` inputs reads as one of `()` inputs with bytes left over.
     let replay = Replay::<u8> {
+        game: String::new(),
         header: Header {
             build: 0,
             content: 0,
@@ -452,7 +468,7 @@ fn what_ugas_rejects_is_recorded() {
     recorder.input(apply("GE_Huge", "hero")).unwrap();
     assert!(matches!(
         recorder.game().rejected(),
-        Some(Rejected::Overflow(_))
+        Some(Refusal::Effect(Rejected::Overflow(_)))
     ));
     recorder
         .input(Input::Apply {
@@ -559,6 +575,8 @@ impl Falling {
 }
 
 impl Game for Falling {
+    const NAME: &'static str = "falling";
+
     type Input = f64;
     type Error = String;
 

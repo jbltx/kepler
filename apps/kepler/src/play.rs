@@ -1,4 +1,4 @@
-//! `kepler play --script`: runs the steps of a script on a UGAS scene and records a replay.
+//! `kepler play --script`: runs the steps of a script on a UGAS scene or on arena, and records a replay.
 
 use std::{
     fmt,
@@ -9,11 +9,14 @@ use std::{
 };
 
 use kepler_replay::ugas::{Input, Scene, Ugas};
-use kepler_replay::{Header, Recorder, Replay, is_replay};
-use lexopt::{Arg, Parser};
+use kepler_replay::{Game, Recorder, Replay, is_replay};
+use lexopt::{Arg, Parser, ValueExt};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
-const USAGE: &str = "usage: kepler play --script <file> [--out <file>]
+use crate::games::{self, Start};
+
+const USAGE: &str =
+    "usage: kepler play --script <file> [--game arena [--documents <folder>]] [--out <file>]
 
 Runs the steps of a script and records them. A script is JSON:
 
@@ -24,11 +27,25 @@ Runs the steps of a script and records them. A script is JSON:
              {\"advance\": 60},
              {\"observe\": \"hero.Health\", \"expect\": 95}]}
 
-  set        gives the scene an input
+  set        gives the scene an input: `apply` as above, or `cast`, such as
+             {\"cast\": {\"ability\": \"GA_Fireball\", \"by\": \"goblin\", \"at\": \"hero\"}}
   advance    runs that many ticks, 60 a second
   observe    prints a value: <entity>.<attribute>, or <entity>.<attribute>.base.
              With `expect`, a different value fails. If names with dots make it mean two values,
              it is refused
+
+A controller lists its abilities, and the scene has them, such as
+
+  \"abilities\": [{\"name\": \"GA_Fireball\", \"cost\": \"GE_Cost\", \"cooldown\": \"GE_Cooldown\",
+                 \"tasks\": [{\"wait\": 0.5}, {\"apply_to_target\": \"GE_Damage\"}]}]
+
+A cost is an instant effect. A cooldown grants a tag below `Cooldown`.
+
+  --game arena   plays arena instead. The script is a UGAS playtest, such as those in
+                 games/arena/playtests: `set` presses keys, `advance` takes seconds, `observe`
+                 prints the tick, and `expect` fails if an attribute or tag isn't as it says
+  --documents <folder>
+                 the documents of arena, if not those that this program was built with
 
   --out <file>   where the replay goes. Otherwise next to the script, as <script>.replay.
                  An older replay there is replaced. Any other file with something in it is kept,
@@ -72,37 +89,51 @@ pub fn exit(result: Result<u8, Failure>, command: &str) -> ExitCode {
 }
 
 pub fn run(mut args: Parser) -> ExitCode {
-    exit(parse(&mut args).and_then(play), "play")
+    let played = parse(&mut args).and_then(|options| match options {
+        Some(options) => (games::find(&options.game).map_err(wrong)?.play)(&options),
+        None => {
+            println!("{USAGE}");
+            Ok(DONE)
+        }
+    });
+    exit(played, "play")
 }
 
-struct Options {
+pub struct Options {
+    game: String,
     script: PathBuf,
+    documents: Option<PathBuf>,
     out: Option<PathBuf>,
 }
 
 fn parse(args: &mut Parser) -> Result<Option<Options>, Failure> {
-    let (mut script, mut out) = (None, None);
+    let mut game = Ugas::NAME.to_owned();
+    let (mut script, mut documents, mut out) = (None, None, None);
     while let Some(arg) = args.next()? {
         match arg {
             Arg::Long("help") | Arg::Short('h') => return Ok(None),
             Arg::Long("script") => script = Some(PathBuf::from(args.value()?)),
+            Arg::Long("game") => game = args.value()?.string()?,
+            Arg::Long("documents") => documents = Some(PathBuf::from(args.value()?)),
             Arg::Long("out") => out = Some(PathBuf::from(args.value()?)),
             other => return Err(other.unexpected().into()),
         }
     }
     let script = script.ok_or_else(|| wrong("say which script to play with --script <file>"))?;
-    Ok(Some(Options { script, out }))
+    Ok(Some(Options {
+        game,
+        script,
+        documents,
+        out,
+    }))
 }
 
-fn play(options: Option<Options>) -> Result<u8, Failure> {
-    let Some(Options { script: path, out }) = options else {
-        println!("{USAGE}");
-        return Ok(DONE);
-    };
+pub fn play<S: Start>(options: &Options) -> Result<u8, Failure> {
+    let path = &options.script;
+    let out = options.out.clone();
     let out = out.unwrap_or_else(|| path.with_extension("replay"));
-    let script = Script::read(&path)?;
     may_replace(&out)?;
-    let played = script.play()?;
+    let played = S::play(path, options.documents.as_deref())?;
     write(&out, &played.replay)?;
     for line in &played.lines {
         println!("{line}");
@@ -115,7 +146,7 @@ fn play(options: Option<Options>) -> Result<u8, Failure> {
     Ok(if played.wrong == 0 { DONE } else { FAILED })
 }
 
-pub fn write(out: &Path, replay: &Replay<Input>) -> Result<(), Failure> {
+pub fn write(out: &Path, replay: &Replay<impl Serialize>) -> Result<(), Failure> {
     let bytes = replay.to_bytes().map_err(wrong)?;
     fs::write(out, bytes).map_err(|e| Failure(FAILED, format!("{}: {e}", out.display())))
 }
@@ -157,7 +188,7 @@ pub fn read_json<T: DeserializeOwned>(path: &Path) -> Result<T, Failure> {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Script {
-    pub seed: u64,
+    seed: u64,
     pub scene: Scene,
     #[serde(default)]
     steps: Vec<Step>,
@@ -190,6 +221,14 @@ pub enum Line {
         step: usize,
         refused: String,
     },
+    /// An `observe` of a playtest.
+    Label { tick: u64, label: String },
+    /// An `expect` of a playtest that doesn't hold.
+    Unexpected {
+        tick: u64,
+        step: usize,
+        unexpected: String,
+    },
 }
 
 impl fmt::Display for Line {
@@ -209,13 +248,19 @@ impl fmt::Display for Line {
                 step,
                 refused,
             } => write!(f, "@{tick} step {step}: UGAS refused it: {refused}"),
+            Self::Label { tick, label } => write!(f, "@{tick} {label}"),
+            Self::Unexpected {
+                tick,
+                step,
+                unexpected,
+            } => write!(f, "@{tick} step {step}: {unexpected}"),
         }
     }
 }
 
 /// A script that ran.
-pub struct Played {
-    pub replay: Replay<Input>,
+pub struct Played<I> {
+    pub replay: Replay<I>,
     /// What it printed.
     pub lines: Vec<Line>,
     /// How many values weren't the expected ones.
@@ -223,34 +268,19 @@ pub struct Played {
 }
 
 impl Script {
-    pub fn read(path: &Path) -> Result<Self, Failure> {
-        read_json(path)
-    }
-
-    /// What a replay of this script depends on.
-    pub fn header(&self) -> Result<Header, Failure> {
-        Ok(Header {
-            build: kepler_replay::build(),
-            content: self.scene.hash().map_err(wrong)?,
-            scripts: 0,
-            seed: self.seed,
-        })
-    }
-
-    /// The scene at tick 0.
-    pub fn start(&self, seed: u64) -> Result<Ugas, Failure> {
-        Ugas::new(&self.scene, seed).map_err(|e| wrong(format!("the scene can't start: {e}")))
-    }
-
-    pub fn play(&self) -> Result<Played, Failure> {
-        let mut recorder = Recorder::new(self.start(self.seed)?, self.header()?, EVERY);
+    pub fn play(&self) -> Result<Played<Input>, Failure> {
+        let seed = self.seed;
+        let mut recorder = Recorder::new(self.start(seed)?, self.header(seed)?, EVERY);
         let lines = run_steps(&mut recorder, &self.steps)?;
         Played::end(recorder, lines)
     }
 }
 
-impl Played {
-    pub fn end(recorder: Recorder<Ugas>, lines: Vec<Line>) -> Result<Self, Failure> {
+impl<I> Played<I> {
+    pub fn end<G: Game<Input = I>>(
+        recorder: Recorder<G>,
+        lines: Vec<Line>,
+    ) -> Result<Self, Failure> {
         let (replay, _) = recorder.finish().map_err(wrong)?;
         let is_wrong = |line: &&Line| {
             matches!(
@@ -258,7 +288,7 @@ impl Played {
                 Line::Observed {
                     expected: Some(_),
                     ..
-                }
+                } | Line::Unexpected { .. }
             )
         };
         Ok(Self {
@@ -337,7 +367,7 @@ mod tests {
     }
 
     /// The lines as they are printed.
-    fn lines(played: &Played) -> Vec<String> {
+    fn lines(played: &Played<Input>) -> Vec<String> {
         played.lines.iter().map(ToString::to_string).collect()
     }
 
@@ -435,15 +465,19 @@ mod tests {
             "scene": {
                 "effects": [{"name": "GE_Burn", "duration": {"seconds": 3.0},
                              "period": {"seconds": 0.5, "execute_on_application": true},
-                             "modifiers": [{"attribute": "Health", "operation": "add", "value": -5.0}],
-                             "granted_tags": ["State.Burning"]}],
-                "controllers": [{"name": "GC_Hero", "attributes": [
+                             "modifiers": [{"attribute": "Health", "operation": "add", "value": -5.0,
+                                            "channel": "Fire"}],
+                             "granted_tags": ["Cooldown.Burn"]}],
+                "abilities": [{"name": "GA_Burn", "cooldown": "GE_Burn",
+                               "tasks": [{"wait": 0.5}, {"apply_to_target": "GE_Burn"}]}],
+                "controllers": [{"name": "GC_Hero", "abilities": ["GA_Burn"], "attributes": [
                     {"name": "Health", "base": 100.0, "min": 0.0, "max": 100.0}]}],
                 "entities": [{"name": "hero", "controller": "GC_Hero"}]
             },
             "steps": [{"set": {"apply": {"effect": "GE_Burn", "to": "hero", "level": 2}}},
                       {"advance": 1},
-                      {"observe": "hero.Health", "expect": 95.0}]
+                      {"observe": "hero.Health", "expect": 95.0},
+                      {"set": {"cast": {"ability": "GA_Burn", "by": "hero", "at": "hero"}}}]
         });
         assert!(parse(&whole.to_string()).is_ok());
         for object in [
@@ -453,6 +487,8 @@ mod tests {
             "/scene/effects/0/duration",
             "/scene/effects/0/period",
             "/scene/effects/0/modifiers/0",
+            "/scene/abilities/0",
+            "/scene/abilities/0/tasks/0",
             "/scene/controllers/0",
             "/scene/controllers/0/attributes/0",
             "/scene/entities/0",
@@ -461,6 +497,8 @@ mod tests {
             "/steps/0/set/apply",
             "/steps/1",
             "/steps/2",
+            "/steps/3/set",
+            "/steps/3/set/cast",
         ] {
             let mut typo = whole.clone();
             typo.pointer_mut(object).unwrap()["typo"] = 1.into();

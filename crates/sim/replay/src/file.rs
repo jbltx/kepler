@@ -9,12 +9,38 @@ use xxhash_rust::xxh3::xxh3_64;
 const MAGIC: [u8; 4] = *b"KRPL";
 
 /// The version of the file format. A reader refuses every other one, with both numbers.
-pub const FORMAT: u32 = 2;
+pub const FORMAT: u32 = 3;
 
 /// Whether a file that starts with these bytes is a replay, of any [`FORMAT`] and maybe damaged.
 #[must_use]
 pub fn is_replay(start: &[u8]) -> bool {
     start.starts_with(&MAGIC)
+}
+
+/// The [`NAME`](crate::Game::NAME) of the game that a replay is of. It says how to read the inputs.
+///
+/// # Errors
+/// If these aren't the bytes of a replay in this [`FORMAT`], or they are damaged.
+pub fn game_of(bytes: &[u8]) -> Result<String, Unreadable> {
+    // The first field of a `Replay`.
+    let game = Reader::new(checked(bytes)?).value();
+    game.map_err(|e| Unreadable::Damaged(e.to_string()))
+}
+
+/// The bytes after the head, if they are still those that were written.
+fn checked(bytes: &[u8]) -> Result<&[u8], Unreadable> {
+    let (head, body) = bytes.split_at_checked(16).ok_or(Unreadable::NotAReplay)?;
+    if !is_replay(head) {
+        return Err(Unreadable::NotAReplay);
+    }
+    let format = u32::from_le_bytes([head[4], head[5], head[6], head[7]]);
+    if format != FORMAT {
+        return Err(Unreadable::Format(format));
+    }
+    if head[8..] != xxh3_64(body).to_le_bytes() {
+        return Err(Unreadable::Damaged("its checksum is wrong".into()));
+    }
+    Ok(body)
 }
 
 /// What a run depends on besides its inputs. Another value means the hashes can't match.
@@ -62,6 +88,8 @@ pub struct Origin {
 /// and snapshot are taken, then the next tick runs. The last tick runs no more.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Replay<I> {
+    /// Which game it is of. [`game_of`] reads only this, so it stays the first field.
+    pub game: String,
     pub header: Header,
     /// `None` if the run began at tick 0.
     pub origin: Option<Origin>,
@@ -199,18 +227,7 @@ impl<I: DeserializeOwned> Replay<I> {
     /// # Errors
     /// If these aren't the bytes of a replay in this [`FORMAT`], or they are damaged.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, Unreadable> {
-        let (head, body) = bytes.split_at_checked(16).ok_or(Unreadable::NotAReplay)?;
-        if !is_replay(head) {
-            return Err(Unreadable::NotAReplay);
-        }
-        let format = u32::from_le_bytes([head[4], head[5], head[6], head[7]]);
-        if format != FORMAT {
-            return Err(Unreadable::Format(format));
-        }
-        if head[8..] != xxh3_64(body).to_le_bytes() {
-            return Err(Unreadable::Damaged("its checksum is wrong".into()));
-        }
-        let mut reader = Reader::new(body);
+        let mut reader = Reader::new(checked(bytes)?);
         let replay: Self = reader
             .value()
             .map_err(|e| Unreadable::Damaged(e.to_string()))?;

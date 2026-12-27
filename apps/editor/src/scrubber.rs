@@ -264,6 +264,8 @@ mod tests {
     struct Picky(World);
 
     impl Game for Picky {
+        const NAME: &'static str = "picky";
+
         type Input = u8;
         type Error = String;
         fn input(&mut self, input: &u8) -> Result<(), String> {
