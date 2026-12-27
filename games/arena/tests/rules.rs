@@ -53,10 +53,14 @@ fn is_near([x, z]: [f32; 2], [other_x, other_z]: [f32; 2]) -> bool {
 fn the_documents_in_memory_are_those_of_the_folder() {
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("entities");
     let reports = check_folder(&folder).unwrap();
-    // A report names its text in each of its documents.
+    // A text without a document, such as one with only comments, still has a problem that names it.
     let mut files: Vec<_> = reports
         .iter()
-        .map(|report| &report.documents[0].source[..])
+        .filter_map(|report| {
+            let documents = report.documents.iter().map(|d| &d.source[..]);
+            let mut names = documents.chain(report.problems.iter().map(|p| &p.source[..]));
+            names.next()
+        })
         .collect();
     files.sort_unstable();
     assert_eq!(files, DOCUMENTS.map(|(name, _)| name));
