@@ -1230,6 +1230,7 @@ dependencies = [
  "kepler-hub",
  "kepler-protocol",
  "kepler-replay",
+ "kepler-ugas",
  "lexopt",
  "serde",
  "serde_json",
