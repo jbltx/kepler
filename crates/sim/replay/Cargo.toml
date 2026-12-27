@@ -1,0 +1,20 @@
+[package]
+name = "kepler-replay"
+description = "Records a run and plays it again, with a state hash per tick"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+kepler-ecs = { workspace = true }
+kepler-ugas = { workspace = true }
+serde = { workspace = true }
+xxhash-rust = { version = "0.8", features = ["xxh3"] }
+
+[dev-dependencies]
+serde_json = { workspace = true }
