@@ -1,5 +1,6 @@
 //! The tools that an agent sees, and what it can send to them.
 
+use kepler_audit::Target;
 use kepler_protocol::{
     AgentId, ClaimId, NonEmpty, Path, Pattern, Revision, Seed, TaskId, Text, ThreadId, WorkspaceId,
     edit::Edit,
@@ -54,7 +55,13 @@ Run in order. Each has one of these: \
 `{\"observe\": \"in lava\"}` puts the state into the answer under this label.";
 
 pub enum Tool {
-    Start { role: Role, goal: Text },
+    Start {
+        role: Role,
+        goal: Text,
+    },
+    /// Reads the log, and no hub.
+    Audit(Target),
+    Retro,
     Read(Vec<Path>, Revision),
     Wait(u32),
     Ask(Request),
@@ -216,6 +223,20 @@ pub fn list() -> Value {
             json!({ "title": text("The decision."), "why": why() }),
         ),
         tool(
+            "audit",
+            "Follows a value back to the edits that made it: who, when and why, the goal and claims of that session, the steps in its workspace, the threads, decisions and tasks that led there, conflicts, the playtests that ran on it, and whether it was taken back. It only reads the log, so it needs no session.",
+            true,
+            &["what"],
+            json!({ "what": text("A path such as `effects/burn.json#/damage`, the same with `@12` as it was at revision 12, `r12` for the edit that made revision 12, `#40` for an entry of the log, or a time in UTC such as `2026-12-27T14:17Z`.") }),
+        ),
+        tool(
+            "retro",
+            "Counts what slowed the agents down: conflicts, refused calls, edits taken back, workspaces thrown away, failed playtests, and time spent waiting for answers or after conflicts. It only reads the log, so it needs no session.",
+            true,
+            &[],
+            json!({}),
+        ),
+        tool(
             "wait",
             "Returns as soon as there is news for you, such as an answer or a change to what you claimed or read. Use it only if you can't go on without it: other results bring news too.",
             true,
@@ -331,6 +352,12 @@ struct Decide {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct Audit {
+    what: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Wait {
     #[serde(default = "wait")]
     seconds: u32,
@@ -420,6 +447,10 @@ pub fn parse(name: &str, message: &[u8], me: &AgentId) -> Option<Result<Tool, St
         "update_task" => arguments(message).and_then(|update| update_task(update, me)),
         "decide" => arguments(message)
             .map(|Decide { title, why }| Tool::Ask(Request::Decide { title, why })),
+        "audit" => {
+            arguments(message).and_then(|Audit { what }| Target::parse(&what).map(Tool::Audit))
+        }
+        "retro" => arguments(message).map(|Nothing {}| Tool::Retro),
         "wait" => arguments(message).map(|Wait { seconds }| Tool::Wait(seconds.min(MAX_WAIT))),
         _ => return None,
     })
