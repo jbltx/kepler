@@ -1240,6 +1240,7 @@ dependencies = [
  "kepler-example-combat",
  "kepler-math",
  "kepler-script",
+ "kepler-test-engine",
  "kepler-test-mischief",
  "wat",
 ]
@@ -1251,6 +1252,16 @@ dependencies = [
  "kepler-ecs",
  "kepler-math",
  "kepler-physics",
+ "serde",
+]
+
+[[package]]
+name = "kepler-test-engine"
+version = "0.0.0"
+dependencies = [
+ "kepler-ecs",
+ "kepler-math",
+ "kepler-script",
  "serde",
 ]
 

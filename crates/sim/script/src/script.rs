@@ -6,8 +6,15 @@ use kepler_sdk::{
     abi::{self, Declare},
 };
 
+#[cfg(all(feature = "wasm", not(target_arch = "wasm32")))]
+use crate::wasm::Module;
+#[cfg(all(feature = "wasm", target_arch = "wasm32"))]
+use crate::web::Module;
 #[cfg(feature = "wasm")]
-use crate::{Engine, wasm_script::WasmScript};
+use crate::{
+    Engine,
+    wasm_script::{self, WasmScript},
+};
 use crate::{
     Error, Failure, Parameter,
     call::{Call, Change, Effect},
@@ -155,14 +162,29 @@ impl Script {
         Ok(Self { code, entries })
     }
 
-    /// Loads a crate that was built for `wasm32-unknown-unknown`.
+    /// Loads a crate that was built for `wasm32-unknown-unknown`, at once. A browser can't, so
+    /// there only [`Script::load`] exists.
     ///
     /// # Errors
     /// If it was built for another version of the interface, isn't a valid script, or offers two
     /// things with the same name.
-    #[cfg(feature = "wasm")]
+    #[cfg(all(feature = "wasm", not(target_arch = "wasm32")))]
     pub fn wasm(engine: &Engine, bytes: &[u8]) -> Result<Self, Error> {
-        let (script, described) = WasmScript::new(engine, bytes)?;
+        Self::ready(&wasm_script::compile(engine, bytes)?)
+    }
+
+    /// Starts to load a crate that was built for `wasm32-unknown-unknown`. A browser compiles it in
+    /// the background, so do this before the first tick: a tick can't wait. The other functions of
+    /// a script don't wait for anything.
+    #[cfg(feature = "wasm")]
+    #[must_use]
+    pub fn load(engine: &Engine, bytes: &[u8]) -> Loading {
+        Loading(Some(wasm_script::compile(engine, bytes)))
+    }
+
+    #[cfg(feature = "wasm")]
+    fn ready(module: &Module) -> Result<Self, Error> {
+        let (script, described) = WasmScript::new(module)?;
         let entries = read(described.declared)?;
         let code = Code::Wasm(Box::new(script));
         Ok(Self { code, entries })
@@ -314,6 +336,25 @@ impl Script {
             state: call.saved,
             effects: call.effects,
         })
+    }
+}
+
+/// A script that the engine is compiling, from [`Script::load`].
+#[cfg(feature = "wasm")]
+pub struct Loading(Option<Result<Module, Error>>);
+
+#[cfg(feature = "wasm")]
+impl Loading {
+    /// Gives the script or its error once, and `None` before and after. Ask again in the next frame
+    /// of the loading screen: a browser goes on only when the engine isn't running.
+    pub fn poll(&mut self) -> Option<Result<Script, Error>> {
+        if let Some(Ok(module)) = &self.0 {
+            // Not ready is `None`, which keeps the module.
+            if let Err(error) = module.ready()? {
+                self.0 = Some(Err(error));
+            }
+        }
+        Some(self.0.take()?.and_then(|module| Script::ready(&module)))
     }
 }
 

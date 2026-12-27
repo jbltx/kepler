@@ -1,91 +1,18 @@
 //! Runs the same scripts as native code and as wasm, and compares all that they do bit for bit.
 
-use std::{
-    collections::BTreeMap,
-    fs,
-    path::{Path, PathBuf},
-    process::Command,
-    sync::OnceLock,
-    time::Instant,
-};
+mod build;
+
+use std::{path::PathBuf, sync::OnceLock, time::Instant};
 
 use kepler_math::{Pcg32, f64 as math};
 use kepler_script::{
-    Action, Calculation, Capture, CaptureTime, Cause, Change, Effect, Engine, Error, ExecutionHost,
-    FUEL, ITEM_COST, MAX_BYTES, Operation, Outcome, Parameter, Script, Side, Step, TaskHost, Wake,
+    Action, Calculation, Capture, CaptureTime, Cause, Change, Effect, Engine, Error, FUEL,
+    ITEM_COST, Instance, MAX_BYTES, MAX_DEPTH, Module, Operation, Outcome, Parameter, Script, Side,
+    Step, Value, Wake,
 };
+use kepler_test_engine::{DAMAGE, Game, THRESHOLD, fight};
 
-/// What the UGAS runtime will be: attributes, tags and a random stream.
-#[derive(Clone, Debug)]
-struct Game {
-    source: BTreeMap<String, f64>,
-    /// Also the owner of a task.
-    target: BTreeMap<String, f64>,
-    tags: Vec<String>,
-    random: Pcg32,
-}
-
-impl Game {
-    fn new(source: &[(&str, f64)], target: &[(&str, f64)]) -> Self {
-        let map = |list: &[(&str, f64)]| list.iter().map(|&(n, v)| (n.into(), v)).collect();
-        Self {
-            source: map(source),
-            target: map(target),
-            tags: vec![],
-            random: Pcg32::new(42, 0),
-        }
-    }
-
-    fn x(value: f64) -> Self {
-        Self::new(&[("X", value)], &[("Health", 100.0), ("Mana", 8.0)])
-    }
-}
-
-impl ExecutionHost for Game {
-    fn capture(&self, capture: &Capture) -> Option<f64> {
-        let side = match capture.side {
-            Side::Source => &self.source,
-            Side::Target => &self.target,
-        };
-        side.get(&capture.attribute).copied()
-    }
-    fn random(&mut self) -> &mut Pcg32 {
-        &mut self.random
-    }
-}
-
-impl TaskHost for Game {
-    fn attribute(&self, name: &str) -> Option<f64> {
-        self.target.get(name).copied()
-    }
-    fn has_tag(&self, tag: &str) -> bool {
-        self.tags.iter().any(|t| t == tag)
-    }
-}
-
-/// Builds a script crate as people will: for wasm, optimized. It uses its own folder, because the
-/// cargo that runs this test can hold the lock of the usual one.
-fn build(package: &str) -> Vec<u8> {
-    let folder = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("scripts");
-    let status = cargo(package, &folder).status().unwrap();
-    assert!(status.success(), "{package} doesn't build");
-    let name = package.replace('-', "_") + ".wasm";
-    fs::read(folder.join("wasm32-unknown-unknown/release").join(name)).unwrap()
-}
-
-/// More arguments go to rustc.
-fn cargo(package: &str, folder: &Path) -> Command {
-    let mut cargo = Command::new(env!("CARGO"));
-    cargo
-        .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")))
-        .args(["rustc", "--quiet", "--locked", "--release", "-p", package])
-        .args(["--target", "wasm32-unknown-unknown"])
-        .args(["--crate-type", "cdylib", "--target-dir"])
-        .arg(folder)
-        // The engine resets all memory after a call. The stack has 1 MiB if nobody says otherwise.
-        .args(["--", "-C", "link-arg=-zstack-size=32768"]);
-    cargo
-}
+use build::{build, cargo};
 
 fn combat_wasm() -> &'static [u8] {
     static BYTES: OnceLock<Vec<u8>> = OnceLock::new();
@@ -193,22 +120,6 @@ fn number(value: f64) -> Parameter {
 
 fn text(value: &str) -> Parameter {
     Parameter::Text(value.into())
-}
-
-const DAMAGE: &str = "ExecCalc_ArmorPenetration";
-const THRESHOLD: &str = "WaitForHealthThreshold";
-
-fn fight(random: &mut Pcg32) -> Game {
-    let mut any = |most: f64| f64::from(random.next_f32()) * most;
-    let source = [
-        ("AttackPower", any(500.0)),
-        ("ArmorPenetrationFlat", any(80.0)),
-        ("ArmorPenetrationPercent", any(1.0)),
-        ("CriticalChance", any(1.0)),
-        ("CriticalDamage", any(3.0)),
-    ];
-    let target = [("Armor", any(300.0)), ("DamageReduction", any(1.0))];
-    Game::new(&source, &target)
 }
 
 /// The formula of UGAS 15.4, written again without the SDK.
@@ -528,10 +439,10 @@ fn a_runaway_script_stops() {
     assert_eq!(named("Endless", result), Err(Error::TooLong));
     assert_eq!(game.random, before.random);
     let deep = only_wasm(&mut both, "Recursion", 0.0);
-    assert!(
-        matches!(deep, Err(Error::Crashed(_) | Error::TooLong)),
-        "{deep:?}"
-    );
+    assert_eq!(deep, Err(Error::TooDeep));
+    // Clearing memory costs its length. If it didn't, this would run for minutes.
+    let fills = only_wasm(&mut both, "Fills", 8e6);
+    assert_eq!(fills, Err(Error::TooLong));
     let much = only_wasm(&mut both, "Memory", 1e9);
     assert!(matches!(much, Err(Error::Crashed(_))), "{much:?}");
     assert!(only_wasm(&mut both, "Rounds", 5.0).is_ok());
@@ -818,22 +729,151 @@ fn a_calculation_reads_an_attribute_once_from_each_side() {
     assert_eq!(load(&[TWICE]), Some(Error::Invalid(why.into())));
 }
 
+#[test]
+fn a_loading_script_comes_once() {
+    let engine = Engine::new();
+    let mut loading = Script::load(&engine, combat_wasm());
+    let script = loading.poll().unwrap().unwrap();
+    assert!(script.names().eq([DAMAGE, THRESHOLD]));
+    assert!(loading.poll().is_none());
+    let mut loading = Script::load(&engine, b"hello");
+    assert!(matches!(loading.poll(), Some(Err(Error::Invalid(_)))));
+    assert!(loading.poll().is_none());
+}
+
+/// The bits don't depend on the machine or on the engine that runs the wasm.
+#[test]
+fn a_nan_from_a_calculation_has_the_usual_bits() {
+    let mut both = Both::mischief();
+    let outcome = only_wasm(&mut both, "NanBits", 1.0).unwrap();
+    let bits = |name: &str| -> Vec<u32> {
+        let changes = outcome.changes.iter().filter(|c| c.attribute == name);
+        changes.map(|c| c.magnitude as u32).collect()
+    };
+    let calculated = [0x7ff8_0000; 12];
+    // The negative of a NaN, its absolute value, a 1 with its sign, and a copy of an odd one.
+    let others = [0xfff8_0000, 0x7ff8_0000, 0x3ff0_0000, 0xfff4_0000];
+    assert_eq!(bits("High"), [&calculated[..], &others].concat());
+    assert_eq!(bits("Low"), [&[0; 15][..], &[0xdead_beef]].concat());
+    let small = [&[0x7fc0_0000; 10][..], &[0x3f80_0000, 0xffa0_beef]].concat();
+    assert_eq!(bits("Small"), small);
+}
+
+struct Nobody;
+
+impl kepler_script::Host for Nobody {
+    fn count(&self) -> i32 {
+        0
+    }
+    fn attr(&self, _: i32, _: i32) -> Option<f64> {
+        None
+    }
+    fn set_attr(&mut self, _: i32, _: i32, _: f64) -> bool {
+        false
+    }
+    fn roll(&mut self) -> f64 {
+        0.0
+    }
+}
+
+/// Calls the function `f` of a module with one number.
+fn call(module: &str, x: i32, fuel: u64) -> Result<Option<Value>, Error> {
+    let engine = Engine::new();
+    let module = Module::new(&engine, &wat::parse_str(module).unwrap()).unwrap();
+    let mut script = Instance::new(&engine, &module, Nobody).unwrap();
+    script.call("f", &[Value::I32(x)], fuel)
+}
+
+/// The numbers here follow from the wasm alone, so they are the same on every machine.
+#[test]
+fn a_script_stops_at_an_exact_place() {
+    // 64 bytes, and 16 for each of the parameter, two locals of the engine and three operands.
+    let deep = r#"(module (func $f (export "f") (param i32) (result i32)
+        (if (result i32) (local.get 0)
+            (then (i32.add
+                (i32.const 1)
+                (call $f (i32.sub (local.get 0) (i32.const 1)))))
+            (else (i32.const 0)))))"#;
+    let most = MAX_DEPTH / (64 + 16 * 6) - 1;
+    assert_eq!(call(deep, most, 1_000_000), Ok(Some(Value::I32(most))));
+    assert_eq!(call(deep, most + 1, 1_000_000), Err(Error::TooDeep));
+
+    // Leaving in the middle gives the space back too. Each round calls once.
+    let leaves = r#"(module
+        (func $early (param i32) (result i32)
+            (loop (br_if 1 (i32.const 5) (local.get 0)) (return (i32.const 7)))
+            (unreachable))
+        (func (export "f") (param i32) (result i32) (local i32)
+            (loop
+                (local.set 1 (i32.add (local.get 1)
+                    (call $early (i32.and (local.get 0) (i32.const 1)))))
+                (br_if 0 (local.tee 0 (i32.sub (local.get 0) (i32.const 1)))))
+            (local.get 1)))"#;
+    assert_eq!(
+        call(leaves, 10_000, 1_000_000),
+        Ok(Some(Value::I32(60_000)))
+    );
+
+    // Five instructions in each round, and one at the end.
+    let counts = r#"(module (func (export "f") (param i32) (result i32)
+        (loop (br_if 0 (local.tee 0 (i32.sub (local.get 0) (i32.const 1)))))
+        (local.get 0)))"#;
+    let cost = 1000 * 5 + 1;
+    assert_eq!(call(counts, 1000, cost), Ok(Some(Value::I32(0))));
+    assert_eq!(call(counts, 1000, cost - 1), Err(Error::TooLong));
+
+    // Clearing memory: four instructions and an eighth of the length, then the result.
+    let clears = r#"(module (memory (export "memory") 1)
+        (func (export "f") (param i32) (result i32)
+            (memory.fill (i32.const 0) (i32.const 0) (local.get 0))
+            (local.get 0)))"#;
+    let cost = 4 + 8000 / 8 + 1;
+    assert_eq!(call(clears, 8000, cost), Ok(Some(Value::I32(8000))));
+    assert_eq!(call(clears, 8000, cost - 1), Err(Error::TooLong));
+    // Outside the memory, which costs too.
+    assert!(matches!(
+        call(clears, 80_000, 100_000),
+        Err(Error::Crashed(_))
+    ));
+    assert_eq!(call(clears, -1, 100_000), Err(Error::TooLong));
+}
+
 /// `cargo test --release -p kepler-sdk -- --ignored --nocapture`
 #[test]
 #[ignore = "it measures, and checks nothing"]
 fn time_per_calculation() {
-    const CALLS: u32 = 200_000;
-    let Both { native, wasm } = Both::combat();
-    for (name, mut script) in [("native", native), ("wasm", wasm)] {
-        let mut game = fight(&mut Pcg32::new(7, 1));
-        let mut best = f64::INFINITY;
-        for _ in 0..5 {
-            let start = Instant::now();
-            for _ in 0..CALLS {
-                std::hint::black_box(script.calculate(DAMAGE, &mut game).unwrap());
-            }
-            best = best.min(start.elapsed().as_secs_f64());
+    let bytes = [combat_wasm(), mischief_wasm()];
+    let mut load = f64::INFINITY;
+    for _ in 0..5 {
+        let start = Instant::now();
+        for bytes in bytes {
+            std::hint::black_box(Script::wasm(&Engine::new(), bytes).unwrap());
         }
-        println!("{name}: {:.0} ns per call", best / f64::from(CALLS) * 1e9);
+        load = load.min(start.elapsed().as_secs_f64());
+    }
+    println!("loading both scripts: {:.1} ms", load * 1e3);
+
+    let (combat, mischief) = (Both::combat(), Both::mischief());
+    let builds = [
+        ("native", combat.native, mischief.native),
+        ("wasm", combat.wasm, mischief.wasm),
+    ];
+    for (build, combat, mischief) in builds {
+        let fight = fight(&mut Pcg32::new(7, 1));
+        for (mut script, name, mut game, calls) in [
+            (combat, DAMAGE, fight, 200_000),
+            (mischief, "Work", Game::x(1e5), 100),
+        ] {
+            let mut best = f64::INFINITY;
+            for _ in 0..5 {
+                let start = Instant::now();
+                for _ in 0..calls {
+                    std::hint::black_box(script.calculate(name, &mut game).unwrap());
+                }
+                best = best.min(start.elapsed().as_secs_f64());
+            }
+            let time = best / f64::from(calls) * 1e6;
+            println!("{build}, {name}: {time:.2} microseconds per call");
+        }
     }
 }

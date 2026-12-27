@@ -12,6 +12,8 @@ pub enum Error {
     NoFunction(String),
     /// The script used up its fuel. Only wasm has any.
     TooLong,
+    /// Too many calls of the script were inside each other. Only wasm counts them.
+    TooDeep,
     /// The script handed the engine more than [`crate::MAX_BYTES`] in one call.
     TooMuch,
     /// The script crashed, or asked the host for something that isn't there.
@@ -30,6 +32,10 @@ pub enum Error {
     BadState,
     /// The script changed a `static`. Only wasm notices.
     KeepsState,
+    /// The machine has too little memory, or something else that isn't the script's fault. On another
+    /// machine the script would go on, so the game can't: a player who took this for a failed
+    /// script would leave the state that the others have. Only wasm notices.
+    Machine(String),
     /// The last call failed, so the script's memory can be half changed. Load a snapshot first.
     Broken,
 }
@@ -45,6 +51,7 @@ impl fmt::Display for Error {
             ),
             Self::NoFunction(name) => write!(f, "the script has no function `{name}` like this"),
             Self::TooLong => f.write_str("the script ran too long"),
+            Self::TooDeep => f.write_str("the script's calls went too deep into each other"),
             Self::TooMuch => write!(
                 f,
                 "the script gave the engine too many or too long names, texts or states in one \
@@ -71,12 +78,43 @@ impl fmt::Display for Error {
                 "the script changed a `static`, which a snapshot misses: keep state in the task. \
                  A `HashMap` does this too: use a `BTreeMap`",
             ),
+            Self::Machine(why) => {
+                write!(
+                    f,
+                    "this machine can't run the script, so the game must stop: {why}"
+                )
+            }
             Self::Broken => f.write_str("the script failed before and needs a snapshot"),
         }
     }
 }
 
 impl std::error::Error for Error {}
+
+/// For a part of the module that is outside its memory or table from the start.
+#[cfg(feature = "wasm")]
+pub const NO_ROOM: &str = "its data doesn't fit in its memory";
+
+#[cfg(feature = "wasm")]
+pub fn machine(why: &str) -> Error {
+    Error::Machine(why.into())
+}
+
+/// Why wasm stopped, from what the engine's globals say. Each engine words its own errors
+/// differently, so their text isn't here.
+#[cfg(feature = "wasm")]
+pub fn trapped(fuel: i32, depth: i32, no_memory: i32) -> Error {
+    if no_memory != 0 {
+        machine("it has no memory left")
+    } else if fuel < 0 {
+        Error::TooLong
+    } else if depth < 0 {
+        Error::TooDeep
+    } else {
+        let why = "it had no memory left, or it used memory that isn't its own";
+        Error::Crashed(why.into())
+    }
+}
 
 /// An error in a calculation or a task, with its name.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -92,3 +130,18 @@ impl fmt::Display for Failure {
 }
 
 impl std::error::Error for Failure {}
+
+#[cfg(all(test, feature = "wasm"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_machine_without_memory_is_not_the_script_s_fault() {
+        let error = trapped(-1, -1, 1);
+        assert!(matches!(error, Error::Machine(_)));
+        assert!(error.to_string().contains("the game must stop"));
+        assert_eq!(trapped(-1, 5, 0), Error::TooLong);
+        assert_eq!(trapped(0, -5, 0), Error::TooDeep);
+        assert!(matches!(trapped(0, 0, 0), Error::Crashed(_)));
+    }
+}

@@ -37,14 +37,16 @@
 //!
 //! The same crate runs as wasm while you edit it and as native code in a release. Both call the
 //! same functions here, so both read, draw and write in the same order. A call that fails changes
-//! nothing in the game.
+//! nothing in the game. A release for browsers runs the wasm, with the same limits as the editor.
 //!
 //! | | wasm | native |
 //! |---|---|---|
 //! | NaN in a result or in state, unknown attribute, panic | the same error at the same point | the same |
 //! | Too much handed to the engine | the same error at the same point | the same |
 //! | Endless loop | stops at the same instruction everywhere | **hangs**: nothing counts instructions |
-//! | Endless recursion, too much memory of its own | an error | **ends the program**, or runs on |
+//! | Endless recursion | stops at the same call everywhere | **ends the program** |
+//! | Too much memory of its own | an error | **ends the program**, or runs on |
+//! | The bits of a NaN, as `to_bits` shows them | the same everywhere | **differ** between machines |
 //! | A `static` that changes | an error, and the change is undone | **stays**: nothing notices |
 //! | Panic with `panic = "abort"` | an error | **ends the program** |
 //!
