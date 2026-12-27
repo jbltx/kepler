@@ -205,7 +205,7 @@ The only change made so far outside the scratchpad is the `wasm32-unknown-unknow
 | M3. Multiplayer | Client-server with UGAS prediction, then peer-to-peer rollback through a relay |
 | M4. Platforms | Windows, Linux, Android and iOS packaging, web editor, wasm64 |
 
-I'll plan each one when we reach it. LLM calls are never deterministic, so the replay journal records their answers as inputs.
+I'll plan each one when we reach it. M2 has [its own plan](plan-m2.md). LLM calls are never deterministic, so the replay journal records their answers as inputs.
 
 ## Autonomous development
 
@@ -320,4 +320,4 @@ cargo xtask timings         # build and test times against the budgets
 
 I also open one PR that breaks a determinism rule, one that edits a golden file and one clean PR. The first two must be refused and the third must merge by itself.
 
-M1 is done when the acceptance demo passes and `cargo xtask gate --full` is green. I then stop and show you.
+M1 is done when the acceptance demo passes and the full gate is green: `cargo xtask gate`, `cargo xtask hash-compare --release` and `cargo xtask timings`. I then stop and show you. **Since then:** M1 was done on 2026-12-27, see [its retrospective](retrospectives/m1.md).

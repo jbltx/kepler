@@ -54,6 +54,7 @@ mod state;
 mod submit;
 mod talk;
 mod timed;
+mod tokens;
 mod workspace;
 mod yaml;
 
@@ -75,6 +76,7 @@ pub use players::{Playtests, Program};
 pub use private::write_private;
 pub use server::{Found, Limits, MAX_MESSAGE, Server};
 use state::{Pending, State, untrusted};
+pub use tokens::{Token, Tokens};
 
 const LOG: &str = ".kepler/local/log.jsonl";
 const TASKS: &str = ".kepler/tasks";
