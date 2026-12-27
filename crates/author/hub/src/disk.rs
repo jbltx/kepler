@@ -18,6 +18,10 @@ pub enum Kind {
     Folder,
     /// A link, a device or anything else that the hub must not follow.
     Other,
+    /// Anything with a name that isn't Unicode. The name has U+FFFD in place of those bytes, so it
+    /// opens nothing and is no document. It is listed so that a check that must not skip a file
+    /// sees it.
+    BadName,
 }
 
 /// How the hub reaches the project's files. Names are relative to the project, with `/` between
@@ -129,17 +133,13 @@ impl Disk for Folder {
             let item = item?;
             // This doesn't follow links.
             let kind = item.file_type()?;
-            // A name that isn't Unicode can't be the name of a document.
-            if let Ok(name) = item.file_name().into_string() {
-                let kind = if kind.is_file() {
-                    Kind::File
-                } else if kind.is_dir() {
-                    Kind::Folder
-                } else {
-                    Kind::Other
-                };
-                found.push((name, kind));
-            }
+            let kind = match item.file_name().into_string() {
+                Ok(name) if kind.is_file() => (name, Kind::File),
+                Ok(name) if kind.is_dir() => (name, Kind::Folder),
+                Ok(name) => (name, Kind::Other),
+                Err(name) => (name.to_string_lossy().into_owned(), Kind::BadName),
+            };
+            found.push(kind);
         }
         found.sort_by(|a, b| a.0.cmp(&b.0));
         Ok(found)
@@ -237,6 +237,10 @@ impl Listed {
         if !self.0.contains_key(folder) {
             let mut names = BTreeMap::<_, Vec<_>>::new();
             for entry in disk.entries(folder)? {
+                // Such a name is no document, and it can't be opened.
+                if entry.1 == Kind::BadName {
+                    continue;
+                }
                 let name = entry.0.to_ascii_lowercase();
                 names.entry(name).or_default().push(entry);
             }

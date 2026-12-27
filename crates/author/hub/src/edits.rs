@@ -22,6 +22,42 @@ use crate::{
 /// The most documents in one reply.
 const MAX_DOCUMENTS: usize = 10_000;
 
+/// Whether an entry that has no valid name sits where the pattern could match it. Such an entry
+/// can't equal a name in the pattern, so only `*` and `**` reach it. The walk only enters a folder
+/// whose names the pattern matches.
+fn could_hold(pattern: &Pattern, folder: &str, name: &str, kind: Kind) -> bool {
+    let depth = if folder.is_empty() {
+        0
+    } else {
+        folder.split('/').count()
+    };
+    let parts: Vec<&str> = pattern.as_str().split('/').collect();
+    // Only a file with the name of a data format can be a playtest.
+    let file = kind != Kind::Folder && data::has_data_name(name);
+    let folder = kind != Kind::File;
+    let is_last = depth + 1 == parts.len();
+    match parts.get(depth) {
+        _ if parts.iter().take(depth).any(|part| *part == "**") => file || folder,
+        Some(&"**") => file || folder,
+        Some(&"*") => file && is_last || folder && !is_last,
+        _ => false,
+    }
+}
+
+/// Whether the pattern could match something below this folder. Not with a pattern `{folder}/**`:
+/// that can be too long for a pattern while the folder's name is still valid.
+fn reaches(pattern: &Pattern, folder: &Path) -> bool {
+    let mut parts = pattern.as_str().split('/');
+    for name in folder.doc().split('/') {
+        match parts.next() {
+            Some("**") => return true,
+            Some(part) if part == "*" || part.eq_ignore_ascii_case(name) => {}
+            _ => return false,
+        }
+    }
+    parts.next().is_some()
+}
+
 /// The documents of some paths, each one once.
 pub(crate) fn documents<'a>(paths: impl IntoIterator<Item = &'a Path>) -> Vec<String> {
     let docs = paths.into_iter().map(|path| path.doc());
@@ -253,6 +289,21 @@ impl Hub {
         pattern: &Pattern,
         workspace: Option<&Workspace>,
     ) -> Result<Vec<Path>, Refusal> {
+        self.walk(pattern, workspace, false)
+    }
+
+    /// The playtests in the project. A file that could be one but that the hub can't read is an
+    /// error, and not passed over: a playtest that doesn't run lets a broken game merge.
+    pub(crate) fn playtests(&self, pattern: &Pattern) -> Result<Vec<Path>, Refusal> {
+        self.walk(pattern, None, true)
+    }
+
+    fn walk(
+        &self,
+        pattern: &Pattern,
+        workspace: Option<&Workspace>,
+        strict: bool,
+    ) -> Result<Vec<Path>, Refusal> {
         let is_wanted = |path: &Path| !is_private(path.doc()) && pattern.matches(path);
         let mut documents = Vec::new();
         if workspace.is_some() {
@@ -276,16 +327,32 @@ impl Hub {
                     format!("{folder}/{name}")
                 };
                 // What has no valid name isn't a document, such as `.git`.
-                let Ok(path) = Path::parse(&name) else {
-                    continue;
+                let path = match Path::parse(&name) {
+                    Ok(path) => path,
+                    Err(bad) if strict && could_hold(pattern, &folder, &name, kind) => {
+                        return refuse(
+                            Code::BadRequest,
+                            format!("`{name}` can't run: {}. Rename it", bad.reason),
+                        );
+                    }
+                    Err(_) => continue,
                 };
-                let below = Pattern::parse(&format!("{name}/**"));
+                let is_below = || reaches(pattern, &path);
                 match kind {
                     _ if is_private(&name) => {}
+                    Kind::Other if strict && (pattern.matches(&path) || is_below()) => {
+                        return refuse(
+                            Code::BadRequest,
+                            format!(
+                                "`{name}` is a link or another special file, so it can't run. \
+                                 The hub doesn't follow links. Put the file there instead"
+                            ),
+                        );
+                    }
                     Kind::File if pattern.matches(&path) && !is_known(&path) => {
                         documents.push(path);
                     }
-                    Kind::Folder if below.is_ok_and(|below| below.overlaps(pattern)) => {
+                    Kind::Folder if is_below() => {
                         folders.push(name);
                     }
                     _ => {}
