@@ -47,7 +47,12 @@ fn too_many_contacts_is_an_error_until_a_load() {
     schedule.add("crowd", step).add("later", |_| ());
 
     let assert_crowded = |result: Result<(), Error>| match result {
-        Err(Error::Codec { part, error }) => {
+        Err(Error::Codec {
+            system,
+            part,
+            error,
+        }) => {
+            assert_eq!(system, "crowd", "the system that stepped");
             assert_eq!(part, Physics::NAME);
             assert!(error.to_string().contains("contacts"), "{error}");
         }
