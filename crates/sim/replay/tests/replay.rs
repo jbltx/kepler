@@ -1,8 +1,8 @@
 use kepler_ecs::{Component, World};
 use kepler_replay::ugas::{Input, Scene, Ugas, Wrong};
 use kepler_replay::{
-    Diverged, FORMAT, Game, Header, Recorder, Refused, Replay, Snapshot, Timed, Unreadable, What,
-    play,
+    Diverged, FORMAT, Fork, Game, Header, Recorder, Refused, Replay, Snapshot, Timed, Unreadable,
+    What, play,
 };
 use kepler_ugas::Rejected;
 use serde::{Deserialize, Serialize};
@@ -238,6 +238,7 @@ fn bytes_after_the_end_are_refused() {
             scripts: 0,
             seed: 0,
         },
+        origin: None,
         inputs: vec![Timed { tick: 0, input: 5 }],
         snapshots: Vec::new(),
         hashes: vec![0],
@@ -260,6 +261,12 @@ fn no_damage_panics() {
     recorder.input(apply("GE_Burn", "hero")).unwrap();
     recorder.advance(3).unwrap();
     let replay = recorder.finish().unwrap().0;
+    // A branch has all that a plain run has, and its origin.
+    let fork = Fork::new(&replay, fresh(&scene)(), 1).unwrap();
+    let mut branch = fork.start(fresh(&scene)(), header(&scene), 2).unwrap();
+    branch.input(apply("GE_Armor", "hero")).unwrap();
+    branch.follow(&replay).unwrap();
+    let replay = branch.finish().unwrap().0;
     let bytes = replay.to_bytes().unwrap();
     let sealed = |mut bytes: Vec<u8>| {
         let sum = xxhash_rust::xxh3::xxh3_64(&bytes[16..]);
@@ -358,6 +365,21 @@ fn a_wrong_snapshot_diverges() {
     let diverged = play(&swapped, fresh(&scene)(), fresh(&scene))
         .err()
         .unwrap();
+    assert_eq!(
+        diverged.to_string(),
+        "tick 30: the snapshot is one of tick 0"
+    );
+
+    // Tick 30 of a run without inputs.
+    let mut other = replay.clone();
+    other.snapshots[1].bytes = {
+        let mut game = fresh(&scene)();
+        for _ in 0..30 {
+            game.tick().unwrap();
+        }
+        game.world().save().unwrap()
+    };
+    let diverged = play(&other, fresh(&scene)(), fresh(&scene)).err().unwrap();
     assert!(matches!(diverged, Diverged::Snapshot { tick: 30, .. }));
     assert!(
         diverged
@@ -380,7 +402,14 @@ fn a_wrong_snapshot_diverges() {
         tick: 95,
         bytes: Vec::new(),
     });
-    late.snapshots[4].bytes = late.snapshots[3].bytes.clone();
+    late.snapshots[4].bytes = {
+        let mut game = fresh(&scene)();
+        game.world_mut().load(&late.snapshots[3].bytes).unwrap();
+        for _ in 90..95 {
+            game.tick().unwrap();
+        }
+        game.world().save().unwrap()
+    };
     let diverged = play(&late, fresh(&scene)(), fresh(&scene)).err().unwrap();
     assert_eq!(
         diverged.to_string(),

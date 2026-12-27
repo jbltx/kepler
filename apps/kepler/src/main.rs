@@ -15,7 +15,7 @@ const USAGE: &str = "usage: kepler <command>
   hub      lets several agents work on one game
   mcp      gives an agent the hub as tools, over the Model Context Protocol
   play     runs a script on a scene and records a replay
-  replay   checks a recorded run";
+  replay   checks a recorded run, branches it, or compares two";
 
 fn main() -> ExitCode {
     let mut args = lexopt::Parser::from_env();
