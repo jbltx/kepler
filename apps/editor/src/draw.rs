@@ -152,4 +152,34 @@ mod tests {
             assert_eq!(panel, [want.r(), want.g(), want.b()], "{theme:?}");
         }
     }
+
+    /// The scene has one pixel for each pixel of the window, so nothing blurs it.
+    #[test]
+    fn the_scene_arrives_as_it_was_drawn() {
+        let Some(gpu) = crate::painter::tests::gpu() else {
+            return;
+        };
+        let size = [1000, 700];
+        // The viewport is at the top, on the right of the list.
+        for (scale, left) in [(1.0, 170), (1.25, 212), (1.5, 256), (2.0, 340)] {
+            let canvas = Canvas::new(&gpu, size);
+            let mut drawing = Drawing::new(&gpu, Canvas::FORMAT, egui::Context::default(), None);
+            let mut editor = Editor::new(record(3, 1, usize::MAX).unwrap());
+            for _ in 0..2 {
+                let input = crate::picture::input(size, scale);
+                drawing.draw(&gpu, &canvas.frame(), input, &mut editor);
+            }
+            let window = canvas.read(&gpu).unwrap();
+            let scene = drawing.canvas.read(&gpu).unwrap();
+            let [width, height] = drawing.canvas.frame().size().map(|side| side as usize);
+            // Without the lines of the panels around it.
+            for y in 2..height - 2 {
+                let row = |pixels: &[u8], start: usize| {
+                    pixels[(start + 2) * 4..(start + width - 2) * 4].to_vec()
+                };
+                let same = row(&window, y * 1000 + left) == row(&scene, y * width);
+                assert!(same, "row {y} at scale {scale}");
+            }
+        }
+    }
 }

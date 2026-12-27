@@ -291,7 +291,7 @@ impl<G: Show> Editor<G> {
     }
 
     fn viewport(&mut self, ui: &mut egui::Ui, picture: egui::TextureId) -> Rect {
-        let rect = ui.available_rect_before_wrap();
+        let rect = whole_pixels(ui.available_rect_before_wrap(), ui.pixels_per_point());
         let response = ui.allocate_rect(rect, Sense::click_and_drag());
         let way = response.drag_delta();
         self.orbit.turn(way.x, way.y);
@@ -325,6 +325,13 @@ impl<G: Show> Editor<G> {
         }
         rect
     }
+}
+
+/// The pixels with their middle inside of `rect`, which are those that a graphics card fills.
+/// Between pixels the picture would get blurred, and more would hide the line of a panel.
+fn whole_pixels(rect: Rect, scale: f32) -> Rect {
+    let edge = |at: Pos2| (at * scale - Vec2::splat(0.5)).ceil() / scale;
+    Rect::from_min_max(edge(rect.min), edge(rect.max))
 }
 
 fn name(shape: &Shape) -> &'static str {
@@ -467,6 +474,16 @@ mod tests {
             let at = self.editor.things[i].1.at.position;
             project(&matrix, self.viewport, at).unwrap()
         }
+    }
+
+    #[test]
+    fn a_viewport_has_whole_pixels() {
+        let rect = |a, b, c, d| Rect::from_min_max(Pos2::new(a, b), Pos2::new(c, d));
+        // In pixels: 256.5 to 1470 and 0 to 1120.5.
+        let points = whole_pixels(rect(171.0, 0.0, 980.0, 747.0), 1.5);
+        assert_eq!(points * 1.5, rect(256.0, 0.0, 1470.0, 1120.0));
+        let whole = rect(170.0, 0.0, 700.0, 647.0);
+        assert_eq!(whole_pixels(whole, 2.0), whole);
     }
 
     #[test]
