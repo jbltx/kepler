@@ -1103,13 +1103,36 @@ fn land_batch(repo: &Repo, batch: &Value, bundle: &str) -> Result {
         return repo.start("train.yml");
     }
     match land_tested(repo, batch, bundle)? {
-        End::Merged(commit) => tighten(repo, batch, &commit),
+        End::Merged(commit) => {
+            let tightened = tighten(repo, batch, &commit);
+            // After the baselines, so that it starts with them.
+            renew_cache(repo, &text(&batch["base"]), &text(&batch["commit"])).and(tightened)
+        }
         End::Changed(why) => {
             println!("{why}. The next train tests what is ready now");
             // Nothing else may start one, and other PRs of the batch can be ready.
             repo.start("train.yml")
         }
     }
+}
+
+/// Starts CI on `main` if a batch changed what the build cache depends on. Only CI on `main` writes
+/// that cache, and what a workflow merges doesn't start CI by itself. Without this, each PR builds
+/// the new dependencies again, which took ten minutes.
+fn renew_cache(repo: &Repo, base: &str, commit: &str) -> Result {
+    let (files, _) = changed_files(Path::new("."), &format!("{base}..{commit}"))?;
+    if !changes_cache(&files) {
+        return Ok(());
+    }
+    println!("the dependencies changed, so CI on `main` renews the build cache");
+    repo.start("ci.yml")
+}
+
+/// The files in the key of the cache, see `.github/actions/setup/action.yml`.
+fn changes_cache(files: &[String]) -> bool {
+    files
+        .iter()
+        .any(|file| file == "Cargo.lock" || file == "rust-toolchain.toml")
 }
 
 /// How it went with a batch that passed the gates.
@@ -1483,6 +1506,15 @@ mod tests {
             title: "chore: a".into(),
             ..Facts::default()
         }
+    }
+
+    #[test]
+    fn new_dependencies_renew_the_cache() {
+        let files = |names: &[&str]| names.iter().map(|&n| n.to_owned()).collect::<Vec<_>>();
+        assert!(changes_cache(&files(&["a.rs", "Cargo.lock"])));
+        assert!(!changes_cache(&files(&["a.rs", "Cargo.toml"])));
+        let action = include_str!("../../.github/actions/setup/action.yml");
+        assert!(action.contains("hashFiles('rust-toolchain.toml', 'Cargo.lock')"));
     }
 
     #[test]

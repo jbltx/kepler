@@ -1,9 +1,12 @@
 name: Set up
-description: The pinned toolchain and the build cache. Only `main` writes the cache, see ci.yml.
+description: The pinned toolchain and the build cache. Only ci.yml writes the cache.
 inputs:
   cache:
-    description: Name of the cache. Empty for none.
+    description: Name of the cache, a part of the gate. Empty for none.
     default: ""
+  older:
+    description: Whether an older cache will do, if there is none for these dependencies
+    default: "true"
 outputs:
   hit:
     description: Whether this exact cache was there
@@ -23,8 +26,8 @@ runs:
           ~/.cargo/registry/cache
           ~/.cache/kepler
           target
-        key: ${{ inputs.cache }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
-        restore-keys: ${{ inputs.cache }}-${{ runner.os }}-${{ runner.arch }}-
+        key: gate-${{ inputs.cache }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+        restore-keys: ${{ inputs.older == 'true' && format('gate-{0}-{1}-{2}-', inputs.cache, runner.os, runner.arch) || '' }}
     - name: Install the toolchain from rust-toolchain.toml
       shell: bash
       run: rustup toolchain install
