@@ -47,6 +47,10 @@ bytemuck = { version = "1.25", features = ["derive"] }
 pollster = "1"
 png = "0.18"
 signal-hook = "0.4"
+# The UI of the editor. We paint it with our own wgpu, because `egui-wgpu` is still on wgpu 30.
+egui = { version = "0.38.1", default-features = false, features = ["bytemuck"] }
+egui-winit = { version = "0.38.1", default-features = false }
+epaint_default_fonts = "0.38.1"
 tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 
 [workspace.lints.rust]
