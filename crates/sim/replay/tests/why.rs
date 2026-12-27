@@ -569,7 +569,10 @@ impl Covered {
         }
         if let Some(clamp) = &why.clamped {
             self.held += 1;
-            self.by_attribute += u32::from(clamp.by.is_some());
+            if let Some(by) = &clamp.by {
+                self.by_attribute += 1;
+                assert_eq!(by, "MaxHealth");
+            }
             self.raised += u32::from(clamp.side == Side::Min);
         }
     }
@@ -1209,4 +1212,93 @@ fn a_branch_cannot_change_who_has_an_ability() {
         without.can_follow(&before),
         Err(Wrong::InState("the abilities of `GC_Unit`".into()))
     );
+}
+
+/// Two channels take turns, and the first modifier has a channel that means nothing for it.
+#[test]
+fn modifiers_of_a_channel_stand_together() {
+    let modifier = |operation, value, channel: &str| Modifier {
+        attribute: AttributeId::of("Health"),
+        operation,
+        magnitude: Magnitude::Value(value),
+        channel: Some(channel.into()),
+    };
+    let mixed = EffectDef {
+        modifiers: vec![
+            modifier(Operation::Add, 4.0, "Aura"),
+            modifier(Operation::Multiply, 1.5, "Buff"),
+            modifier(Operation::Multiply, 2.0, "Aura"),
+            modifier(Operation::Multiply, 1.25, "Buff"),
+        ],
+        ..on_health("GE_Mixed", Some(9.0), 0.0)
+    };
+    let content = arena(vec![mixed]);
+    let act = Act::Apply {
+        effect: "GE_Mixed".into(),
+        to: "hero".into(),
+        level: 1,
+    };
+    let replay = play_acts(&content, &[(0, act)]);
+    let why = why(&replay, || Arena::new(&content), "hero.Health", 30, 9).unwrap();
+    let steps: Vec<_> = why.modifiers.iter().map(|m| (m.value, m.to)).collect();
+    assert_eq!(
+        steps,
+        [
+            (4.0, Some(104.0)),
+            (1.5, Some(156.0)),
+            (1.25, Some(182.0)),
+            (2.0, Some(364.0))
+        ]
+    );
+    assert_eq!(why.value, 364.0);
+}
+
+/// An arena that doesn't say which input is behind an ability.
+struct Silent(Arena);
+
+impl Game for Silent {
+    type Input = Act;
+    type Error = String;
+
+    fn input(&mut self, input: &Act) -> Result<(), String> {
+        self.0.input(input)
+    }
+
+    fn tick(&mut self) -> Result<(), kepler_ecs::Error> {
+        self.0.tick()
+    }
+
+    fn world(&self) -> &World {
+        self.0.world()
+    }
+
+    fn world_mut(&mut self) -> &mut World {
+        self.0.world_mut()
+    }
+}
+
+impl Explain for Silent {
+    fn entity(&self, name: &str) -> Option<Entity> {
+        self.0.entity(name)
+    }
+
+    fn name(&self, entity: Entity) -> Option<String> {
+        self.0.name(entity)
+    }
+}
+
+#[test]
+fn a_cast_without_a_known_input_is_by_the_game() {
+    let content = fuse();
+    let replay = play_acts(&content, &[(1, press("orc")), (3, press("goblin"))]);
+    let fresh = || Silent(Arena::new(&content));
+    let why = why(&replay, fresh, "hero.Health", 30, 9).unwrap();
+    let last = why.changes.last().unwrap();
+    assert_eq!(
+        last.by.to_string(),
+        "GE_Bang, applied when GE_Fuse ended, which was applied by GA_Bolt of goblin, cast at tick \
+         4 by the game"
+    );
+    // That of the bang itself, not that of the fuse.
+    assert_eq!(last.by.tick, Some(last.tick));
 }

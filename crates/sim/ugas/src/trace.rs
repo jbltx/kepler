@@ -4,7 +4,7 @@
 //! with notes has the same hashes as one without. A world that loads a snapshot takes none until the
 //! next call of [`trace`].
 
-use crate::content::Operation;
+use crate::content::{Change, Operation};
 use crate::controller::{Controller, GrantHandle, Handle};
 use crate::runtime::{Events, Runtime};
 use crate::{AbilityId, AttributeId, EffectId};
@@ -111,7 +111,7 @@ impl Runtime<'_> {
         &mut self,
         target: Entity,
         mut before: Controller,
-        changes: &[crate::content::Change],
+        changes: &[Change],
         (handle, effect, level): (Handle, EffectId, NonZeroU32),
     ) {
         let content = self.content.clone();

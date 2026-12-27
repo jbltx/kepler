@@ -279,12 +279,7 @@ impl History {
         }
         for Note { target, what } in kepler_ugas::take_notes(game.world_mut()) {
             match what {
-                Noted::Reset => {
-                    self.used.retain(|(owner, _), _| *owner != target);
-                    if target == self.target {
-                        self.reset(game, tick);
-                    }
-                }
+                Noted::Reset if target == self.target => self.reset(game, tick),
                 Noted::Cast { grant, ability } => {
                     let root = match step {
                         Step::Input(index) => Root::Input(index),
@@ -323,7 +318,7 @@ impl History {
                         origin: origin.unwrap_or(Origin::BEFORE),
                     });
                 }
-                Noted::Applied { .. } | Noted::Wrote { .. } => {}
+                Noted::Reset | Noted::Applied { .. } | Noted::Wrote { .. } => {}
             }
         }
     }

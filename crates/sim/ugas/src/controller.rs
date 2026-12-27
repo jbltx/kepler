@@ -8,6 +8,7 @@ use kepler_ecs::{Component, Entity};
 use kepler_math::Pcg32;
 use kepler_math::f64::clamp;
 use serde::{Deserialize, Serialize};
+use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 
@@ -311,18 +312,19 @@ impl Controller {
         before: f64,
         after: f64,
     ) -> Option<Clamp> {
-        if before == after || before.is_nan() {
-            return None;
-        }
         let [min, max] = self.bounds(content, id);
-        let is_max = max.is_some_and(|max| {
-            let max = match max {
-                Bound::Value(max) => max,
-                Bound::Attribute(other) => self.current(content, other).unwrap_or(f64::INFINITY),
-            };
-            // Only the minimum raises a value. If the bounds cross, it lowers one too.
-            max.is_nan() || (after < before && after == max)
-        });
+        let number = |bound: Option<Bound>| match bound? {
+            Bound::Value(value) => Some(value),
+            Bound::Attribute(other) => self.current(content, other),
+        };
+        let is_max = match before.partial_cmp(&after) {
+            Some(Ordering::Equal) => return None,
+            Some(Ordering::Less) => false,
+            // If the bounds cross, the minimum lowers a value too.
+            Some(Ordering::Greater) => number(max) == Some(after),
+            None if before.is_nan() => return None,
+            None => number(max).is_some_and(f64::is_nan),
+        };
         let (side, bound) = if is_max {
             (Side::Max, max)
         } else {
