@@ -58,6 +58,15 @@ impl Keys {
         }
     }
 
+    /// Whether this key does anything in the game.
+    #[must_use]
+    pub fn uses(&self, key: &str) -> bool {
+        self.bindings.iter().any(|binding| match binding {
+            Binding::Move(keys) => keys.iter().any(|k| k == key),
+            Binding::Press { keys, .. } => keys.iter().any(|k| k == key),
+        })
+    }
+
     /// A key went down or up. Returns what that changes for the game, often nothing.
     pub fn set(&mut self, key: &str, down: bool) -> Vec<Input> {
         let (walked, pressed) = (self.walk(), self.pressed());

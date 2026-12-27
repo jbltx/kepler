@@ -11,6 +11,9 @@ use std::fmt;
 
 /// A world with its systems, and the inputs that it takes.
 pub trait Game {
+    /// Tells the replays of this game from those of others.
+    const NAME: &'static str;
+
     /// Something from outside the simulation, such as a button or an agent's call.
     type Input: Clone + fmt::Debug + Serialize + DeserializeOwned;
     /// An input that this game can't take. It changed nothing.
@@ -60,6 +63,7 @@ impl<G: Game> Recorder<G> {
         Self {
             game,
             replay: Replay {
+                game: G::NAME.into(),
                 header,
                 origin: None,
                 inputs: Vec::new(),

@@ -39,7 +39,7 @@ pub mod why;
 
 pub use diff::{Difference, Differences, Place, Reading, Shared, Value, compare, differences};
 pub use file::{
-    FORMAT, Header, Origin, Refused, Replay, Snapshot, Timed, Unreadable, What, is_replay,
+    FORMAT, Header, Origin, Refused, Replay, Snapshot, Timed, Unreadable, What, game_of, is_replay,
 };
 pub use run::{Diverged, Fork, Game, Recorder, play, seek};
 

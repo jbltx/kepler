@@ -97,6 +97,8 @@ impl Scene {
 }
 
 impl Game for Scene {
+    const NAME: &'static str = "pile";
+
     type Input = Throw;
     type Error = Infallible;
 

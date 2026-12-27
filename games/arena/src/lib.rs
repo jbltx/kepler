@@ -22,6 +22,12 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 //!
+//! # Replays
+//!
+//! A `kepler_replay::Recorder` with [`Setup::header`] records a game. The header has a hash of all
+//! documents, so a replay only plays with the documents that it was recorded with. `kepler replay`
+//! and `kepler-editor` open the file.
+//!
 //! # The order of a tick
 //!
 //! Tick `t` goes from `t / 60` seconds to `(t + 1) / 60`.
@@ -35,6 +41,7 @@
 //!    expiries happen at their own times in between. What a region applied counts from the start.
 
 mod clock;
+mod explain;
 mod game;
 mod happened;
 mod input;

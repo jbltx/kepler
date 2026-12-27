@@ -244,10 +244,6 @@ fn help_and_wrong_arguments() {
         ),
         (&["play", "--loud"], "invalid option '--loud'"),
         (&["replay", "check"], "say which replay to check"),
-        (
-            &["replay", "check", "a.replay"],
-            "say which script has the scene, with --script",
-        ),
         (&["replay", "undo"], "there is no command `undo`"),
         (&["replay", "check", "a", "b"], "unexpected argument \"b\""),
         (
@@ -276,8 +272,12 @@ fn help_and_wrong_arguments() {
             "say what changes, with --scene or --steps",
         ),
         (
-            &["replay", "branch", "a", "@1", "--steps", "b"],
-            "say which script has the scene, with --script",
+            &["play", "--script", &missing, "--game", "chess"],
+            "this program doesn't know the game `chess`, only `scene` and `arena`",
+        ),
+        (
+            &["play", "--script", &missing, "--documents", "."],
+            "a scene has no --documents",
         ),
         (&["replay", "diff", "a"], "say which two replays to compare"),
         (&["play", "--script", &missing], &missing),
@@ -642,11 +642,14 @@ fn diff_of_runs_with_the_same_states() {
     assert_eq!(code, 1);
     assert!(err.starts_with(&format!("{other}: ")), "{err}");
     assert!(err.trim_end().ends_with("by a second --script"), "{err}");
-    let (code, _, err) = kepler(&[
-        "replay", "diff", &replay, &other, "--script", &unused, "--script", &burn,
-    ]);
-    assert_eq!(code, 1);
-    assert!(err.starts_with(&format!("{replay}: ")), "{err}");
+    // Each run takes the one that fits, in any order.
+    for scripts in [[&unused, &burn], [&burn, &unused]] {
+        let [first, second] = scripts;
+        let args = [
+            "replay", "diff", &replay, &other, "--script", first, "--script", second,
+        ];
+        assert_eq!(kepler(&args).0, 0);
+    }
 }
 
 #[test]
@@ -696,7 +699,7 @@ fn diff_of_runs_with_other_ticks_or_seeds() {
          no attribute or active effect differs\n"
     );
     let (_, out, _) = kepler(&["replay", "diff", &long, &seed]);
-    assert!(out.ends_with("give the scene with --script to see what differs\n"));
+    assert!(out.ends_with("give the content with --script to see what differs\n"));
 }
 
 #[test]
@@ -817,7 +820,7 @@ fn why_names_the_input_behind_a_value() {
     assert_eq!(code, 0);
     let shield = json!({
         "effect": "GE_Shield", "level": 2, "tick": 60, "after": null, "cast": null,
-        "cause": "input",
+        "cause": "input", "source": null,
         "input": {"tick": 60,
                   "input": {"apply": {"effect": "GE_Shield", "to": "hero", "level": 2}}}
     });
@@ -833,7 +836,7 @@ fn why_names_the_input_behind_a_value() {
                     "by": {
                         "effect": "GE_Damage", "level": 1, "tick": 43, "after": null,
                         "cast": {"ability": "GA_Fireball", "owner": "goblin", "tick": 12},
-                        "cause": "input",
+                        "cause": "input", "source": null,
                         "input": {"tick": 12, "input": {"cast": {
                             "ability": "GA_Fireball", "by": "goblin", "at": "hero"}}}
                     }
