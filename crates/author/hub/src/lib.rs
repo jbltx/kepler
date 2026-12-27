@@ -51,6 +51,7 @@ mod game;
 mod inbox;
 mod links;
 mod machine;
+mod names;
 mod owner;
 mod past;
 mod patch;
@@ -60,6 +61,7 @@ mod playtest;
 mod private;
 mod rate;
 mod server;
+mod settle;
 mod state;
 mod submit;
 mod talk;
@@ -87,7 +89,7 @@ pub use game::{Game, Load, World, serve_playtests};
 pub use machine::CONFIG;
 pub use past::{Past, WorkspaceChange, WorkspaceStep};
 use paths::Paths;
-pub use players::{Playtests, Program};
+pub use players::{Playtests, Program, Scenes};
 pub use private::{open_lock, private_folder, write_private};
 pub use rate::Rate;
 pub use server::{Found, Limits, MAX_MESSAGE, Others, Server};
@@ -347,6 +349,7 @@ impl Hub {
             Request::Edit { .. }
             | Request::Fork {}
             | Request::Submit { .. }
+            | Request::Settle { .. }
             | Request::Claim { .. }
             | Request::Decide { .. } => matches!(role, Role::Author | Role::Coordinator),
             Request::AddTask { .. } | Request::UpdateTask { .. } => role != Role::Player,
@@ -397,13 +400,19 @@ impl Hub {
                 links,
             } => self.submit(id, &workspace, &why, &links),
             Request::Discard { workspace } => self.discard(id, workspace),
+            Request::Settle {
+                workspace,
+                base,
+                paths,
+            } => self.settle(id, &workspace, base, &paths),
             Request::Playtest { .. } => refuse(Code::Unsupported, "this hub has no game to play"),
+            Request::Scenes { .. } => {
+                refuse(Code::Unsupported, "this hub has no game, so no scenes")
+            }
             Request::ReadFile { .. }
             | Request::Upload { .. }
             | Request::Withdraw { .. }
             | Request::Games {}
-            | Request::Scenes { .. }
-            | Request::Settle { .. }
             | Request::Control { .. } => unsupported(),
         }
     }

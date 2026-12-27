@@ -122,6 +122,9 @@ impl Owner {
         if let (Some(players), Request::Submit { .. }) = (&mut self.players, &job.call.request) {
             return players.submit(&mut self.hub, job);
         }
+        if let (Some(players), Request::Scenes { .. }) = (&self.players, &job.call.request) {
+            return players.scenes(&mut self.hub, job);
+        }
         if let (Some(players), Request::Edit { edit, workspace }) =
             (&self.players, &job.call.request)
             && workspace.is_none()
@@ -400,6 +403,7 @@ mod tests {
             scripts: Pattern::parse("playtests/**").unwrap(),
             scene: "Arena".into(),
             program,
+            scenes: Arc::new(|_, _| vec![]),
             longest: MINUTE,
         };
         let (orders, ended) = channel();

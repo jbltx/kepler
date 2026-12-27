@@ -13,6 +13,8 @@
 //!   workspace rests on no more documents than one edit can name. So one edit is always enough. What the
 //!   workspace had changed at one of them is replaced by what this edit does there. Its other
 //!   changes stay.
+//!   [`Request::Settle`](kepler_protocol::hub::Request::Settle) writes that edit for the agent, with
+//!   "take theirs" or "keep mine" at each path. `settle.rs` says how.
 //! - **Submitting** merges all changes as one edit, all or nothing, with the rebase, the conflicts,
 //!   the claims and the permissions of any edit. If it conflicts, the workspace stays.
 //!
