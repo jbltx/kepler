@@ -1,0 +1,271 @@
+//! What the model reads.
+//!
+//! It fills the agent's context, so each part has a limit, and says what was left out.
+
+use std::fmt::Write as _;
+
+use kepler_protocol::{
+    Path, Sequence,
+    edit::Outcome,
+    hub::{Brief, Entry, Reply},
+};
+use serde_json::Value;
+
+use crate::show::{self, Format, harmless, quote, quote_path};
+
+/// The most bytes in a reply without its news. Claude Code warns at 10,000 tokens.
+const REPLY: usize = 24 << 10;
+/// The most bytes of news in one result. The first entry always comes.
+const NEWS: usize = 8 << 10;
+/// The most bytes of one entry. A message of an agent has at most 8 KiB, so it fits.
+const LINE: usize = 12 << 10;
+/// The most bytes in one list of a brief.
+const LIST: usize = 5 << 10;
+/// The most bytes of keys that stand for a large object.
+const KEYS: usize = 2 << 10;
+
+fn cut(mut text: String, most: usize) -> String {
+    if text.len() > most {
+        let size = text.len();
+        text.truncate(text.floor_char_boundary(most));
+        let _ = write!(text, " ... (cut here, it has {size} bytes)");
+    }
+    text
+}
+
+fn line(text: &str) -> String {
+    cut(harmless(Format::Text, text.trim_end()), LINE) + "\n"
+}
+
+fn entry_line(entry: &Entry) -> String {
+    let mut text = String::new();
+    show::describe(&mut text, entry);
+    line(&text)
+}
+
+/// The answer of the hub, and what to do next. Also the log entries that it shows.
+pub fn reply(reply: &Reply) -> (String, Vec<Sequence>) {
+    let mut told = Vec::new();
+    let mut text = match reply {
+        Reply::Brief { brief } => self::brief(brief, &mut told),
+        Reply::Documents { documents, .. } => list_documents(documents),
+        reply => {
+            let mut room = REPLY;
+            let described = show::describe_reply(reply, &mut |value| value_in(value, &mut room));
+            described.unwrap_or_else(|e| format!("the hub's answer can't be shown: {e}\n"))
+        }
+    };
+    text = cut(text, REPLY + (4 << 10));
+    if !text.ends_with('\n') {
+        text.push('\n');
+    }
+    match reply {
+        Reply::Edited {
+            outcome: Outcome::Conflict { revision, .. },
+        } => {
+            let _ = writeln!(
+                text,
+                "Decide again with these values. If you still want the edit, send it with base {}.",
+                revision.0
+            );
+        }
+        Reply::Claimed { shared_with, .. } if !shared_with.is_empty() => {
+            text += "Others work there too. Tell them with `say` what you plan.\n";
+        }
+        _ => {}
+    }
+    (text, told)
+}
+
+fn value_in(value: &Value, room: &mut usize) -> String {
+    let text = show::show_value(value);
+    let text = if text.len() <= *room {
+        text
+    } else {
+        outline(value, text.len())
+    };
+    *room = room.saturating_sub(text.len());
+    text
+}
+
+/// Stands for a value that is too large.
+fn outline(value: &Value, size: usize) -> String {
+    match value {
+        Value::Object(map) => {
+            let (mut keys, mut shown) = (String::new(), 0);
+            for key in map.keys() {
+                // As in a path.
+                let key = key.replace('~', "~0").replace('/', "~1");
+                let key = quote(&harmless(Format::Text, &key));
+                if keys.len() + key.len() > KEYS {
+                    break;
+                }
+                let _ = write!(keys, " {key}");
+                shown += 1;
+            }
+            let more = match map.len() - shown {
+                0 => String::new(),
+                more => format!(" and {more} more"),
+            };
+            format!("(too large to show, {size} bytes. Read fewer of its keys:{keys}{more})")
+        }
+        Value::Array(items) => format!(
+            "(too large to show, {size} bytes. Read some of its {} items, such as `/0`)",
+            items.len()
+        ),
+        _ => format!("(too large to show, {size} bytes. Look into the file)"),
+    }
+}
+
+fn list_documents(documents: &[Path]) -> String {
+    let mut text = format!("{} documents\n", documents.len());
+    for (i, document) in documents.iter().enumerate() {
+        if text.len() > REPLY {
+            let left = documents.len() - i;
+            let _ = writeln!(text, "and {left} more. Use a narrower pattern");
+            break;
+        }
+        let _ = writeln!(text, "  {}", quote_path(document));
+    }
+    text
+}
+
+fn brief(brief: &Brief, told: &mut Vec<Sequence>) -> String {
+    let mut text = line(&format!("your goal: {}", quote(&brief.goal)));
+    let _ = writeln!(text, "revision {}", brief.revision.0);
+    let tasks = brief.tasks.iter().map(show::describe_task);
+    let claims = brief.claims.iter().map(show::describe_claim);
+    let entries = |entries: &[Entry]| entries.iter().map(entry_line).collect::<Vec<_>>();
+    let indent = |text: String| format!("  {text}");
+    list(
+        &mut text,
+        "open tasks",
+        &tasks.map(indent).collect::<Vec<_>>(),
+        "All are in `.kepler/tasks`",
+    );
+    list(
+        &mut text,
+        "claims",
+        &claims.map(indent).collect::<Vec<_>>(),
+        "An edit still respects them",
+    );
+    list(
+        &mut text,
+        "decisions",
+        &entries(&brief.decisions),
+        "All are in `.kepler/decisions`",
+    );
+    let first = list(
+        &mut text,
+        "since your last call",
+        &entries(&brief.news),
+        "What concerns you also comes as news",
+    );
+    told.extend(brief.news[first..].iter().map(|entry| entry.sequence));
+    text
+}
+
+/// Adds the newest lines, in their order. Gives the number of older ones that it left out.
+fn list(text: &mut String, title: &str, lines: &[String], rest: &str) -> usize {
+    if lines.is_empty() {
+        return 0;
+    }
+    let lines: Vec<_> = lines.iter().map(|text| line(text)).collect();
+    let mut room = LIST;
+    let fits = lines.iter().rev().take_while(|line| {
+        let left = room.checked_sub(line.len());
+        room = left.unwrap_or(0);
+        left.is_some()
+    });
+    let first = lines.len() - fits.count();
+    let _ = writeln!(text, "{title}:");
+    if first > 0 {
+        let _ = writeln!(text, "  ({first} older ones left out. {rest})");
+    }
+    text.extend(lines[first..].iter().map(String::as_str));
+    first
+}
+
+/// As many entries as fit, and how many these are.
+pub fn news(entries: &[Entry]) -> (String, usize) {
+    let mut text = String::new();
+    for (i, entry) in entries.iter().enumerate() {
+        let line = entry_line(entry);
+        if i > 0 && text.len() + line.len() > NEWS {
+            return (text, i);
+        }
+        text += &line;
+    }
+    (text, entries.len())
+}
+
+/// Puts a result together. Ours comes first, so nothing in the data can come before the mark.
+pub fn result(reply: &str, news: &str, more: bool) -> String {
+    let mut text = String::new();
+    if reply.contains('"') || !news.is_empty() {
+        text = format!("{}\n", show::MARK_TEXT);
+    }
+    text += reply;
+    if !news.is_empty() {
+        let _ = write!(text, "news for you:\n{news}");
+    }
+    if more {
+        text += "There is more news. Call `wait` for it.\n";
+    }
+    harmless(Format::Text, text.trim_end())
+}
+
+#[cfg(test)]
+mod tests {
+    use kepler_protocol::{Revision, hub::Read};
+    use serde_json::json;
+
+    use super::*;
+
+    fn values(values: Vec<Value>) -> Reply {
+        let read = |value| Read {
+            path: Path::parse("a.json").unwrap(),
+            value: Some(value),
+        };
+        Reply::Values {
+            revision: Revision(3),
+            values: values.into_iter().map(read).collect(),
+        }
+    }
+
+    #[test]
+    fn large_values_become_an_outline() {
+        let large = "x".repeat(REPLY);
+        let (text, _) = reply(&values(vec![
+            json!({ "small": 1 }),
+            json!({ "a/b": large, "c": 1 }),
+            json!([large]),
+            json!(2),
+        ]));
+        assert!(text.contains(r#"{"small":1}"#), "{text}");
+        assert!(
+            text.contains(r#"Read fewer of its keys: "a~1b" "c")"#),
+            "{text}"
+        );
+        assert!(text.contains("its 1 items"), "{text}");
+        assert!(text.ends_with("= 2\n"), "{text}");
+    }
+
+    #[test]
+    fn no_reply_fills_the_context() {
+        let many: serde_json::Map<_, _> = (0..5_000).map(|i| (format!("k{i}"), json!(i))).collect();
+        let (text, _) = reply(&values(vec![Value::Object(many); 256]));
+        assert!(text.len() < 32 << 10, "{}", text.len());
+        let names = (0..10_000).map(|i| Path::parse(&format!("a/{i}.json")).unwrap());
+        let text = list_documents(&names.collect::<Vec<_>>());
+        assert!(
+            text.len() < 32 << 10 && text.contains("more. Use"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_cut_does_not_split_a_character() {
+        assert!(cut("éé".into(), 3).starts_with("é ..."));
+    }
+}

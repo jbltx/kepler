@@ -5,7 +5,7 @@
 
 use std::{
     collections::BTreeSet,
-    fs::{self, File, OpenOptions},
+    fs::{self, File, OpenOptions, TryLockError},
     io::{self, ErrorKind},
     path::{Path, PathBuf},
 };
@@ -43,6 +43,18 @@ impl Seat {
     /// Not the lock of the files, because this one is held while the hub answers.
     pub fn lock_open(project: &Path, agent: &AgentId) -> io::Result<File> {
         lock(project, &format!("{}.lock", file_name(agent)))
+    }
+
+    /// One `kepler mcp` at a time works for an agent. `None` if another one does. Unlocks when this
+    /// closes, also in a crash.
+    pub fn lock_server(project: &Path, agent: &AgentId) -> io::Result<Option<File>> {
+        // No agent's file has a `~`.
+        let file = open_lock(project, &format!("{}~mcp.lock", file_name(agent)))?;
+        match file.try_lock() {
+            Ok(()) => Ok(Some(file)),
+            Err(TryLockError::WouldBlock) => Ok(None),
+            Err(TryLockError::Error(e)) => Err(e),
+        }
     }
 
     /// Takes a new session. The agent goes on where it stopped, also if it was in another session
@@ -121,11 +133,15 @@ fn file_name(agent: &AgentId) -> String {
 
 /// Unlocks when it closes.
 fn lock(project: &Path, name: &str) -> io::Result<File> {
+    let lock = open_lock(project, name)?;
+    lock.lock()?;
+    Ok(lock)
+}
+
+fn open_lock(project: &Path, name: &str) -> io::Result<File> {
     let folder = project.join(FOLDER);
     fs::create_dir_all(&folder)?;
     let mut options = OpenOptions::new();
     let lock = options.create(true).truncate(false).write(true);
-    let lock = lock.open(folder.join(name))?;
-    lock.lock()?;
-    Ok(lock)
+    lock.open(folder.join(name))
 }
