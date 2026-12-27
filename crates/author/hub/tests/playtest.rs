@@ -18,7 +18,7 @@ use std::{
 
 use kepler_hub::{Client, Found, Game, Limits, Load, Playtests, Server, World, serve_playtests};
 use kepler_protocol::{
-    InputValue, Revision, Seed, SessionId, StateHash, WorkspaceId, edit as edits,
+    InputValue, Revision, Seed, Sequence, SessionId, StateHash, WorkspaceId, edit as edits,
     hub::{Code, Entry, Event, Link, NoResult, Refusal, Reply, Request, Role, Stopped, Untrusted},
     playtest::Report,
 };
@@ -408,7 +408,13 @@ fn the_log_keeps_a_script_that_came_with_its_call() {
             continue;
         };
         let link = Link::Script { script };
-        match (ada.ask(Request::Follow { link }), document) {
+        match (
+            ada.ask(Request::Follow {
+                link,
+                after: Sequence(0),
+            }),
+            document,
+        ) {
             (Ok(Reply::Script { script }), None) => {
                 found.push(serde_json::to_value(script).unwrap());
             }

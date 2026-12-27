@@ -6,9 +6,11 @@ use kepler_protocol::{
 };
 
 use crate::{
-    DECISIONS, Hub,
+    Hub,
     inbox::{MAX_ENTRIES, page},
-    refuse, unsupported,
+    refuse,
+    state::Line,
+    unsupported,
 };
 
 /// The most links in one message or change.
@@ -49,8 +51,12 @@ impl Hub {
             Link::Replay { .. } | Link::Instance { .. } => return unsupported(),
             Link::Thread { thread } => (state.threads.contains_key(thread), "thread"),
             Link::Decision { decision } => {
-                let file = format!("{DECISIONS}/{decision}.json");
-                (state.decisions.contains_key(&file), "decision")
+                // Its file can be gone by now. What it led to is still in the log.
+                let is_it = |line: &Line| match &line.entry.event {
+                    Event::Decided { decision: made, .. } => made == decision,
+                    _ => false,
+                };
+                (state.log.iter().any(is_it), "decision")
             }
             Link::Task { task } => (state.tasks.iter().any(|known| known.id == *task), "task"),
             Link::Script { script } => return self.script(script).map(|_| ()),
@@ -74,7 +80,7 @@ impl Hub {
         }
     }
 
-    pub(crate) fn follow(&mut self, link: &Link) -> Result<Reply, Refusal> {
+    pub(crate) fn follow(&mut self, link: &Link, after: Sequence) -> Result<Reply, Refusal> {
         match link {
             Link::Value { path, revision } => {
                 let value = self.follow_value(path, *revision)?;
@@ -89,7 +95,8 @@ impl Hub {
             Link::Script { script } => self.script(script),
             _ => {
                 self.check_link(link)?;
-                let lines = self.state.after(Sequence(0)).iter();
+                self.check_cursor(after)?;
+                let lines = self.state.after(after).iter();
                 let about = lines.filter(|line| is_about(&line.entry.event, link));
                 let (entries, more) = page(about, MAX_ENTRIES);
                 let next = match entries.last() {

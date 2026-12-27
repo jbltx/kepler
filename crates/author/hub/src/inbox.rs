@@ -117,7 +117,7 @@ impl Hub {
         }
     }
 
-    fn check_cursor(&self, after: Sequence) -> Result<(), Refusal> {
+    pub(crate) fn check_cursor(&self, after: Sequence) -> Result<(), Refusal> {
         if after > self.state.end() {
             return refuse(Code::BadRequest, "the cursor is ahead of the hub's log");
         }

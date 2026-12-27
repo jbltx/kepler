@@ -331,3 +331,79 @@ fn a_change_links_only_to_what_exists() {
     }
     assert_eq!(ada.read(hub, DAMAGE).1, Some(json!(5)));
 }
+
+/// Somebody can delete its file, by hand or with git. What it led to doesn't go away with it.
+#[test]
+fn a_decision_can_be_followed_after_its_file_is_gone() {
+    let project = Project::new(&[(BURN, r#"{ "damage": 5 }"#)]);
+    let mut first = project.open();
+    let hub = &mut first;
+    let mut ada = Agent::join(hub, "ada");
+    let decide = json!({ "type": "decide", "title": "fire hurts", "why": "it is fire" });
+    let Ok(Reply::Decided { decision }) = ada.call(hub, request(decide)) else {
+        panic!("not decided")
+    };
+    let link = json!({ "type": "decision", "decision": decision });
+    let edit = damage(0, 6, &json!([link]));
+    let edit = json!({ "type": "edit", "edit": edit, "workspace": null });
+    ada.call(hub, request(edit)).unwrap();
+    std::fs::remove_file(project.root.join(&project.files(".kepler/decisions")[0])).unwrap();
+    assert!(ada.brief(hub).decisions.is_empty());
+
+    // The next hub knows it too.
+    drop(first);
+    let hub = &mut project.open();
+    let mut ada = Agent::join(hub, "ada");
+    let follow = request(json!({ "type": "follow", "link": link }));
+    let found = ada.call(hub, follow).unwrap();
+    let Reply::Entries { entries, .. } = &found else {
+        panic!("{found:?}")
+    };
+    assert!(
+        matches!(
+            [&entries[0].event, &entries[1].event],
+            [Event::Decided { .. }, Event::Merged { .. }]
+        ),
+        "{entries:?}"
+    );
+}
+
+#[test]
+fn a_long_thread_comes_in_parts() {
+    let project = Project::new(&[]);
+    let hub = &mut project.open();
+    let mut ada = Agent::join(hub, "ada");
+    let mut thread = Value::Null;
+    for i in 0..205 {
+        let say = json!({
+            "type": "say", "to": { "role": "author" }, "thread": thread, "text": format!("{i}"),
+            "links": [],
+        });
+        let Ok(Reply::Said { thread: said }) = ada.call(hub, request(say)) else {
+            panic!("not said")
+        };
+        thread = json!(said);
+    }
+    let mut follow = |after| {
+        let link = json!({ "type": "thread", "thread": thread });
+        let follow = json!({ "type": "follow", "link": link, "after": after });
+        match ada.call(hub, request(follow)) {
+            Ok(Reply::Entries { entries, next }) => {
+                let text = |entry: &Entry| match &entry.event {
+                    Event::Said { message, .. } => message.untrusted_text.clone(),
+                    other => panic!("{other:?}"),
+                };
+                Ok((entries.iter().map(text).collect::<Vec<_>>(), next.0))
+            }
+            Ok(other) => panic!("{other:?}"),
+            Err(refusal) => Err(refusal.code),
+        }
+    };
+    let (mut texts, next) = follow(0).unwrap();
+    assert_eq!(texts.len(), 200);
+    let (rest, end) = follow(next).unwrap();
+    texts.extend(rest);
+    assert_eq!(texts, (0..205).map(|i| i.to_string()).collect::<Vec<_>>());
+    assert_eq!(follow(end), Ok((vec![], end)));
+    assert_eq!(follow(end + 1), Err(Code::BadRequest));
+}
