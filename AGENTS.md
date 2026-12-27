@@ -26,6 +26,8 @@ These crates hold game state. The same inputs must give the same bits on every p
 
 `crates/present` reads snapshots and sends inputs. It never writes state.
 
+The gate changes your lines here in small ways, and a test must fail each time. If no test can, add the mutant to `crates/sim/equivalent-mutants.txt` with the reason. That needs no label.
+
 ## Rules for a change
 
 - Stay inside the paths your issue names. Something else is broken? Open an issue.

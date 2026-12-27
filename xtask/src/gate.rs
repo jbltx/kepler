@@ -1,14 +1,15 @@
 use std::time::Instant;
 
-use crate::{Result, coverage, hashes, rules, run::show, timings};
+use crate::{Result, coverage, hashes, mutants, rules, run::show, timings};
 
 fn cargo(args: &'static str) -> impl Fn() -> Result {
     move || show("cargo", &args.split(' ').collect::<Vec<_>>())
 }
 
-/// Every PR gate, cheapest first.
-pub fn all() -> Result {
-    let steps: [(&str, &dyn Fn() -> Result); 7] = [
+/// Every PR gate, cheapest first. The train runs them without the mutants: it takes only PRs whose
+/// own gate tested them.
+pub fn all(with_mutants: bool) -> Result {
+    let steps: [(&str, &dyn Fn() -> Result); 8] = [
         ("format", &cargo("fmt --all --check")),
         ("rules", &rules::check),
         (
@@ -29,6 +30,14 @@ pub fn all() -> Result {
         ),
         ("state hashes", &|| {
             hashes::compare(hashes::Options::default())
+        }),
+        // Last, because it runs the tests of a crate once per mutant.
+        ("mutants", &|| {
+            if with_mutants {
+                return mutants::check();
+            }
+            println!("no mutants: the gate of each PR tested them");
+            Ok(())
         }),
     ];
     let mut times = vec![];
