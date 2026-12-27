@@ -13,7 +13,7 @@ use crate::{
     Hub, MAX_ITEMS, check_count, check_text, data,
     disk::Kind,
     files::New,
-    refuse,
+    names, refuse,
     state::{Changed, Held, is_private, untrusted},
     versions::{Content, FileVersion, Known, Stored},
     workspace::{Step, Workspace, holds},
@@ -242,6 +242,12 @@ impl Hub {
             return refuse(Code::BadRequest, "the hub isn't at that revision yet");
         }
         self.sync(&documents([path]), false)?;
+        // A name means the element that had it at that revision.
+        let whole = Path::parse(path.doc()).or_else(|e| refuse(Code::Internal, e.to_string()))?;
+        let path = &match self.state.value(&*self.disk, &whole, revision)? {
+            Known::Value(document) => names::resolve(Some(&document), path)?,
+            _ => path.clone(),
+        };
         match self.state.value(&*self.disk, path, revision)? {
             Known::Value(value) => Ok(value),
             Known::Unseen => refuse(
