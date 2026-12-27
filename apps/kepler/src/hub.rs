@@ -14,8 +14,8 @@ use std::{
 };
 
 use kepler_hub::{
-    Access, Answer, CONFIG, Client, Found, Limits, MAX_MESSAGE, Others, Remote, Server, Tokens,
-    Trouble, is_name,
+    Access, Answer, CONFIG, Client, Fingerprint, Found, Limits, MAX_MESSAGE, Others, Remote,
+    Server, Tokens, Trouble, is_name,
 };
 use kepler_protocol::{
     AgentId, Pattern, Revision, Sequence, SessionId, Text, ThreadId, VERSION,
@@ -70,7 +70,7 @@ const USAGE: &str = "usage: kepler hub <command>
   player                         plays the game for the hub, which starts this itself
   token add <agent>              makes the token that lets an agent in as itself, and prints it. The
                                  hub keeps only a hash, so nobody can see it again. To put it into a
-                                 file: (umask 077; kepler hub token add ada > ada.token)
+                                 file: (umask 077; set -C; kepler hub token add ada > ada.token)
   token remove <agent>           withdraws it, and ends the connections that came with it
   token list                     who has one
 
@@ -495,36 +495,36 @@ fn serve(project: &Path, others: Option<&Others>, format: Format) -> Result<u8> 
         Found::Here(server) => (true, server.address()),
         Found::There(address) => (false, *address),
     };
-    let text = match (format, started) {
-        (Format::Json, _) => {
-            let mut said = json!({ "started": started, "address": address.to_string() });
-            if let Some((address, fingerprint)) = outside {
-                said["others"] = json!({
-                    "address": address.to_string(),
-                    "fingerprint": fingerprint.to_string(),
-                });
-            }
-            said.to_string()
-        }
-        (Format::Text, true) => {
-            let outside = outside.map(|(address, fingerprint)| {
-                format!(
-                    "\nother machines reach it on {address}\nits certificate has the fingerprint \
-                     {fingerprint}"
-                )
-            });
-            format!(
-                "the hub listens on {address}{}",
-                outside.unwrap_or_default()
-            )
-        }
-        (Format::Text, false) => format!("the hub runs already, on {address}"),
-    };
+    let text = say_where(format, started, address, outside);
     show::print(format, &text)?;
     if let Found::Here(server) = found {
         server.run()?;
     }
     Ok(DONE)
+}
+
+/// What `serve` prints before it waits for calls.
+fn say_where(
+    format: Format,
+    started: bool,
+    address: SocketAddr,
+    outside: Option<(SocketAddr, Fingerprint)>,
+) -> String {
+    let address = address.to_string();
+    let outside = outside.map(|(address, print)| (address.to_string(), print.to_string()));
+    match (format, outside) {
+        (Format::Json, None) => json!({ "started": started, "address": address }).to_string(),
+        (Format::Json, Some((other, fingerprint))) => {
+            let others = json!({ "address": other, "fingerprint": fingerprint });
+            json!({ "started": started, "address": address, "others": others }).to_string()
+        }
+        (Format::Text, None) if started => format!("the hub listens on {address}"),
+        (Format::Text, None) => format!("the hub runs already, on {address}"),
+        (Format::Text, Some((other, fingerprint))) => format!(
+            "the hub listens on {address}\nother machines reach it on {other}\nits certificate \
+             has the fingerprint {fingerprint}"
+        ),
+    }
 }
 
 /// Starts a session for an agent, and ends its last one.
@@ -749,5 +749,31 @@ fn code(result: &std::result::Result<Reply, Refusal>) -> u8 {
         Ok(_) => DONE,
         Err(refusal) if refusal.code == Code::NoSession => NO_SESSION,
         Err(_) => FAILED,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn serve_says_where_the_hub_is_and_what_to_trust() {
+        let here = "127.0.0.1:1".parse().unwrap();
+        let print = "ab".repeat(32);
+        let outside = || Some(("10.0.0.2:7878".parse().unwrap(), print.parse().unwrap()));
+        assert_eq!(
+            say_where(Format::Text, true, here, outside()),
+            format!(
+                "the hub listens on 127.0.0.1:1\nother machines reach it on 10.0.0.2:7878\n\
+                 its certificate has the fingerprint {print}"
+            )
+        );
+        let text = |started| say_where(Format::Text, started, here, None);
+        assert_eq!(text(true), "the hub listens on 127.0.0.1:1");
+        assert_eq!(text(false), "the hub runs already, on 127.0.0.1:1");
+        let said = say_where(Format::Json, true, here, outside());
+        let said: serde_json::Value = serde_json::from_str(&said).unwrap();
+        assert_eq!(said["others"]["fingerprint"], print);
+        assert_eq!(said["others"]["address"], "10.0.0.2:7878");
     }
 }

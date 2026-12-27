@@ -296,8 +296,7 @@ impl Member {
             let is_last = Instant::now() >= end;
             let answer = match asked {
                 Err(why) => Answer::failed(why),
-                Ok((Err(trouble), _)) if is_last => Answer::failed(describe_trouble(&trouble)),
-                Ok((Err(trouble @ Trouble::Refused(_)), _)) => {
+                Ok((Err(trouble), _)) if is_last || matches!(trouble, Trouble::Refused(_)) => {
                     Answer::failed(describe_trouble(&trouble))
                 }
                 // Maybe the next hub is there soon.
