@@ -560,6 +560,51 @@ fn a_game_that_changed_in_the_meantime_stays_as_it_is() {
     }
 }
 
+#[test]
+fn a_plan_is_refused_if_a_file_changed_that_it_only_depends_on() {
+    let root = folder("add-stale");
+    let block = Block::from_files(lava()).unwrap();
+    let health = VITALS.replace("Health", "Mana");
+    // Without the needed attribute, without its file, and with a new file that has the same effect.
+    for (name, text) in [
+        ("entities/vitals.yaml", Some(health.as_str())),
+        ("entities/vitals.yaml", None),
+        ("entities/fire.yaml", Some(BURN)),
+    ] {
+        fs::remove_dir_all(&root).unwrap();
+        write(&root, &game());
+        let before = Game::read(&root).unwrap();
+        let new = add(&block, &before, &hero()).unwrap();
+        assert!(!new.texts.contains_key(name));
+        match text {
+            Some(text) => fs::write(root.join(name), text).unwrap(),
+            None => fs::remove_file(root.join(name)).unwrap(),
+        }
+        let now = read(&root);
+        let why = before.write(&root, &new).unwrap_err().to_string();
+        assert_eq!(
+            why,
+            format!("{name}: somebody changed it in the meantime. Try again")
+        );
+        assert_eq!(read(&root), now);
+    }
+
+    // What no plan depends on can change, but nothing may be in the way, also in other letters.
+    fs::remove_dir_all(&root).unwrap();
+    write(&root, &game());
+    let before = Game::read(&root).unwrap();
+    let new = add(&block, &before, &hero()).unwrap();
+    fs::write(root.join("entities/icon.png"), [0xff]).unwrap();
+    fs::create_dir(root.join("entities/Burn.yaml")).unwrap();
+    let why = before.write(&root, &new).unwrap_err().to_string();
+    assert!(
+        why.starts_with("entities/burn.yaml is already there as entities/Burn.yaml"),
+        "{why}"
+    );
+    fs::remove_dir(root.join("entities/Burn.yaml")).unwrap();
+    before.write(&root, &new).unwrap();
+}
+
 #[cfg(unix)]
 mod links {
     use super::*;
