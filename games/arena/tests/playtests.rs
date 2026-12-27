@@ -1,6 +1,7 @@
 //! The three playtests of UGAS's arena, with what UGAS's own runtime expects of them.
 
-use kepler_arena::{Arena, DOCUMENTS, Setup};
+use kepler_arena::{Arena, DOCUMENTS, Setup, WALK_SPEED};
+use kepler_content::{Format, Value, check, load};
 use kepler_math::Vec3;
 use kepler_ugas::TagId;
 use std::sync::Arc;
@@ -41,8 +42,11 @@ fn move_right() {
     };
     assert_eq!([&start[..], end], ["start", "after-move"]);
     let way = after[0] - before[0];
-    // 5 m/s for a second, on the floor.
-    assert!((way.x - 5.0).abs() < 1e-3 && way.z.abs() < 1e-3, "{way:?}");
+    // A second, on the floor.
+    assert!(
+        (way.x - WALK_SPEED).abs() < 1e-3 && way.z.abs() < 1e-3,
+        "{way:?}"
+    );
     for (before, after) in before.iter().zip(after) {
         // Jolt keeps a character a little above the floor.
         assert!((after.y - before.y).abs() < 0.03, "{before:?} {after:?}");
@@ -52,6 +56,26 @@ fn move_right() {
         let way = after[i] - before[i];
         assert!(way.x.abs() < 1e-3 && way.z.abs() < 1e-3, "{way:?}");
     }
+}
+
+/// The value at a place in the long form of the document with this name.
+fn value(document: &str, pointer: &str) -> Value {
+    let reports = DOCUMENTS
+        .iter()
+        .map(|(name, text)| check(name, text, Format::of(name).unwrap()));
+    let game = load(reports.collect()).game.unwrap();
+    let mut documents = game.documents.iter();
+    let document = documents.find(|d| d.name() == Some(document)).unwrap();
+    let steps = pointer.split('/').skip(1);
+    let found = steps.fold(&document.value, |value, step| match value {
+        Value::List(items) => &items[step.parse::<usize>().unwrap()],
+        value => value.as_map().and_then(|map| map.get(step)).unwrap(),
+    });
+    found.clone()
+}
+
+fn number(document: &str, pointer: &str) -> f64 {
+    value(document, pointer).as_number().unwrap()
 }
 
 #[test]
@@ -64,43 +88,66 @@ fn cast_fireball() {
             has(arena, "player-1", "State.Casting"),
         )
     });
+    let (_, (mana, [player, near, far], ..)) = seen[0];
+    let paid = (mana + number("ManaCostEffect_25", "/modifiers/0/magnitude/value")).max(0.0);
+    // The hero casts it at the level of the first point.
+    let level = number("PlayerCharacter", "/abilities/0/level");
+    assert_eq!(number("DamageByLevel", "/points/0/in"), level);
+    let factor = number("SimpleDamageEffect", "/modifiers/0/magnitude/value");
+    let hit = (near + factor * number("DamageByLevel", "/points/0/out")).max(0.0);
+    assert!(paid < mana && hit < near, "{paid} {hit}");
     let expected = [
-        ("start", (100.0, [100.0, 60.0, 100.0], false, false)),
-        ("casting", (75.0, [100.0, 60.0, 100.0], true, true)),
-        ("hit", (75.0, [100.0, 35.0, 100.0], true, false)),
-        ("during-cooldown", (75.0, [100.0, 35.0, 100.0], true, false)),
-        ("after-cooldown", (75.0, [100.0, 35.0, 100.0], false, false)),
+        ("start", (mana, [player, near, far], false, false)),
+        ("casting", (paid, [player, near, far], true, true)),
+        ("hit", (paid, [player, hit, far], true, false)),
+        ("during-cooldown", (paid, [player, hit, far], true, false)),
+        ("after-cooldown", (paid, [player, hit, far], false, false)),
     ];
     assert_eq!(seen, expected.map(|(label, row)| (label.to_owned(), row)));
 }
 
 #[test]
 fn walk_into_lava() {
-    let seen = observe(WALK_INTO_LAVA, |arena| {
-        (
-            arena.value("player-1", "Health").unwrap(),
-            arena.regions_of("player-1").join(" "),
-            has(arena, "player-1", "State.Debuff.Burning"),
-            has(arena, "player-1", "Zone.Hazard.Fire"),
-        )
+    let setup = Arc::new(Setup::from_texts(&DOCUMENTS).unwrap());
+    let burn = number("LavaBurnEffect", "/modifiers/0/magnitude/value");
+    let period = number("LavaBurnEffect", "/period/period");
+    let mut most = None;
+    // How long the hero has been in the lava, in ticks.
+    let mut ticks = 0;
+    let mut seen = vec![];
+    run(&setup, WALK_INTO_LAVA, |label, arena| {
+        let regions = arena.regions_of("player-1");
+        let is_inside = !regions.is_empty();
+        let Some(label) = label else {
+            ticks += u32::from(is_inside);
+            return;
+        };
+        let health = arena.value("player-1", "Health").unwrap();
+        // It burns on the way in, and then after each period.
+        let burns = if ticks > 0 {
+            1.0 + (f64::from(ticks - 1) / 60.0 / period).floor()
+        } else {
+            0.0
+        };
+        let most = *most.get_or_insert(health);
+        assert_eq!(health, (most + burns * burn).max(0.0), "{label}");
+        assert_eq!(regions, if is_inside { vec!["LavaPit"] } else { vec![] });
+        for tag in ["State.Debuff.Burning", "Zone.Hazard.Fire"] {
+            assert_eq!(has(arena, "player-1", tag), is_inside, "{label}: {tag}");
+        }
+        seen.push((label.to_owned(), is_inside, burns > 0.0));
     });
-    let row = |label: &str, health, inside| {
-        let regions = if inside { "LavaPit" } else { "" };
-        (
-            label.to_owned(),
-            (health, regions.to_owned(), inside, inside),
-        )
-    };
+    let expected = [
+        ("start", false, false),
+        ("before-lava", false, false),
+        ("entered", true, true),
+        ("inside", true, true),
+        ("walked-out", false, true),
+        ("later", false, true),
+    ];
     assert_eq!(
         seen,
-        [
-            row("start", 100.0, false),
-            row("before-lava", 100.0, false),
-            row("entered", 95.0, true),
-            row("inside", 80.0, true),
-            row("walked-out", 80.0, false),
-            row("later", 80.0, false),
-        ]
+        expected.map(|(label, inside, burnt)| (label.to_owned(), inside, burnt))
     );
 }
 
