@@ -132,6 +132,17 @@ CI, scripts ─ CLI ───────────┘      └─ sessions, t
 
 The hub also registers running games: build, seed, tick, peers and replay. An agent or the editor can list, attach to, pause or fork any of them.
 
+### Audits and retrospectives
+
+**Added 2026-12-26, by the owner.** Agents work mostly alone here, so the project must be able to look back at its own work and improve. The hub's log already holds what that needs: who changed what, why, and what happened next.
+
+- **Audit**, `kepler audit <entity, path, edit or time>`: answers "why is this here?" It follows a value back to its edit, the reason given, the decision or thread behind it, and the playtests that ran. It only reads the log, so it needs no LLM.
+- **Retrospective**, `kepler retro`: runs at the end of a goal or a milestone. It first counts, from the log: conflicts, edits taken back, playtests that failed, work done twice, time spent waiting. A fresh agent that did none of the work then reads the numbers and says what to change.
+- **Follow-up tasks** are the result. Each one links its evidence, such as `replay#tick` or an edit, says what done looks like, and is checked in the next retrospective: did it help?
+- **What was learned** goes to the place that agents read: a block's `KB.md`, a playtest or a lint. A rule that a machine can check beats a sentence. A person approves a change to rules or permissions.
+
+M1 gives the log what an audit needs. The commands come in M2.
+
 Limit: cloud sessions can't reach a hub on your Mac. Until M2 adds a hosted hub, the workers building the engine coordinate through GitHub issues and PRs.
 
 ## Repo layout
@@ -175,7 +186,7 @@ The only change made so far outside the scratchpad is the `wasm32-unknown-unknow
 
 | Wave | Lane | Done when |
 |---|---|---|
-| 1 | UGAS runtime | All core (243), engine (133) and behavior (108) scenarios pass, plus schema and normalization |
+| 1 | UGAS runtime | All core (243), engine (133) and behavior (108) scenarios pass, plus schema and normalization. **Since then:** only what arena needs, because the specification still changes every day. What passes must keep passing. |
 | 1 | Physics and spatial queries | Hashes match on native and wasm, and after restore at any tick |
 | 1 | Script ABI, cook step, SDK | An `ExecCalc_*` gives equal results in every build we ship, web included |
 | 1 | Hub and MCP | Two scripted agents conflict, resolve and merge. Playtests fork a warm world. |
@@ -190,7 +201,7 @@ The only change made so far outside the scratchpad is the `wasm32-unknown-unknow
 
 | Milestone | Contents |
 |---|---|
-| M2. Breadth | Hosted hub, block registry, audio, animation, ragdoll, game UI (2D and 3D), action sets and remapping, post-processing, NPC behavior and perception, LLM-driven agents with journaled decisions |
+| M2. Breadth | Hosted hub, audits and retrospectives, block registry, audio, animation, ragdoll, game UI (2D and 3D), action sets and remapping, post-processing, NPC behavior and perception, LLM-driven agents with journaled decisions |
 | M3. Multiplayer | Client-server with UGAS prediction, then peer-to-peer rollback through a relay |
 | M4. Platforms | Windows, Linux, Android and iOS packaging, web editor, wasm64 |
 
@@ -213,6 +224,14 @@ Four roles. Nobody reviews or fixes their own work.
 3. Otherwise the coordinator starts a fresh fixer. Its brief holds only the PR, the issue, the findings and the worker guide. It gets no history from the worker or from earlier fixers.
 4. The fixer checks each finding against the code. It fixes the valid ones with a test and answers the wrong ones with a reason. It then runs the gates, pushes, replies to every thread and resolves it.
 5. Back to step 1 with a new review. After ten rounds I stop and ask you.
+
+**Retrospective, per milestone** (added 2026-12-26). We use the same idea for building the engine:
+1. The numbers come from GitHub: review rounds and findings per PR, PRs that the train refused, gate times, open follow-ups, bugs found after a merge.
+2. A fresh agent that wrote none of the code reads them and looks for causes that come back.
+3. It writes one page into `docs/retrospectives/` and proposes at most five changes, each as an issue with its evidence.
+4. The next retrospective starts with those issues: done or not, and did it help?
+
+The first one is at the end of M1.
 
 A finding outside the PR's scope becomes a GitHub issue, linked from the PR.
 
