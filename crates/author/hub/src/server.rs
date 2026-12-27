@@ -92,6 +92,10 @@ pub struct Limits {
     /// How long a [`Wait`](kepler_protocol::hub::Request::Wait) lasts at most. It is also never
     /// longer than half a lease.
     pub wait: Duration,
+    /// Whether the two limits of one address below hold. Turn them off where all clients seem to
+    /// come from one address, such as behind Docker Desktop or a NAT: there they would hold for all
+    /// of them together.
+    pub by_address: bool,
     /// Connections that one address on another machine may have before they show a token. More of
     /// them are closed.
     pub strangers_of_address: usize,
@@ -113,6 +117,7 @@ impl Default for Limits {
             idle: Duration::from_secs(60),
             send: Duration::from_secs(30),
             wait: Duration::from_secs(60),
+            by_address: true,
             strangers_of_address: 8,
             // Each call of `kepler mcp` is a new connection, and many machines can share an address.
             address: Rate {
@@ -476,7 +481,8 @@ struct Badges {
 /// How many connections each address has that didn't show a token yet.
 type Guests = Arc<Mutex<BTreeMap<IpAddr, usize>>>;
 
-/// A connection of an address that didn't show a token yet. `None` on this machine.
+/// A connection of an address that didn't show a token yet. `None` on this machine, and where
+/// addresses have no limits.
 struct Guest(Option<(Guests, IpAddr)>);
 
 impl Drop for Guest {
@@ -519,7 +525,7 @@ impl Door {
 
     /// Lets a connection try to prove who it is. `None` if its address has too many of them.
     fn greet(&self, address: IpAddr) -> Option<Guest> {
-        if matches!(self.guard, Guard::Local(_)) {
+        if matches!(self.guard, Guard::Local(_)) || !self.limits.by_address {
             return Some(Guest(None));
         }
         let address = caller(address);

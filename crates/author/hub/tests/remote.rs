@@ -395,6 +395,26 @@ fn an_address_can_not_try_without_end() {
     Client::connect(&project.root).unwrap();
 }
 
+/// Behind a NAT, everybody has one address. Then its limits would hold for all together.
+#[test]
+fn the_limits_of_one_address_can_be_off() {
+    let project = project();
+    let limits = Limits {
+        by_address: false,
+        strangers_of_address: 1,
+        address: Rate {
+            each_second: 1e-6,
+            burst: 3.0,
+        },
+        handshake: Duration::from_secs(600),
+        ..Limits::default()
+    };
+    let hub = Hub::new(&project, limits);
+    let _stranger = TcpStream::connect(hub.address).unwrap();
+    let joined = (0..6).filter(|_| hub.join(&hub.ada).is_ok()).count();
+    assert_eq!(joined, 6);
+}
+
 #[test]
 fn an_agent_has_a_few_connections_and_others_keep_theirs() {
     let project = project();
