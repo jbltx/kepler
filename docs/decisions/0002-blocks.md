@@ -30,6 +30,23 @@ value = { name = "LavaPit", shape = "Sphere", origin = [0, 0, 10], radius = 4, a
 
 After the plan, `kepler-content` loads the whole game in memory. A block that causes a new problem is refused before any file changes.
 
+## Updates
+
+`blocks/<name>/origin.json` has the registry, the commit if there is one, and a hash of the copy. An update compares three versions of each file: the copy, the game's file, and the new one.
+
+- What only one side changed is taken. If both changed other lines, both changes stay.
+- If both changed the same lines, or lines next to each other, that is a conflict. Then nothing changes, and `kepler block update` lists the places. Somebody edits the file, or says whose version to take with `--mine <file>` or `--theirs <file>`. We write no conflict marks into documents, because the game couldn't load them.
+- The entries in controllers and scenes belong to the game once they are there. An update leaves them alone, and says when the new version has another one.
+- If somebody edited the copy, the update stops: the merge would be wrong without a word.
+
+The merge works on lines and not on values. So it keeps comments and works for playtests too. Afterwards `kepler-content` loads the whole game, as for `add`.
+
+## Registries
+
+A registry is a folder, or a git repository. Kepler runs no server for it. The blocks are in `blocks/`, or at the top if there is no such folder, so this repository is a registry too.
+
+For a repository, Kepler calls the `git` program with fixed arguments, clones the newest commit into a new private folder, and removes it afterwards. Only `https://`, `ssh://`, `file:///` and `git@host:path` addresses reach `git`. Hooks, submodules, LFS files and password questions are off. An address with a password or token is refused, because `origin.json` goes into git.
+
 ## Alternatives
 
 - **The block describes its edits as text in `KB.md`**, and an agent makes them. Then nobody can check a block without an agent, and `add` leaves a game that doesn't work yet.
@@ -52,5 +69,8 @@ Nothing in a block runs while it is added. These are refused, each with a test:
 
 ## Not yet
 
+- A limit for the size of a repository. `git` has none for a clone.
+- A choice of version. It is always the newest commit of the main branch.
+- Adding a block through the hub. While a hub runs, `kepler block` changes the files by hand, and the hub notices it like any such change.
 - Scripts. A game has no place for them yet, so a block with one is refused.
 - Blocks that need other blocks. `needs` names what has to be there, not where it comes from.

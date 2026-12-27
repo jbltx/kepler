@@ -86,23 +86,30 @@ impl Game {
     /// it already wrote.
     pub fn write(&self, root: &Path, plan: &Plan) -> Result<(), Refused> {
         let texts = &plan.texts;
-        let changed = texts.keys().filter_map(|name| self.differs(root, name));
+        // On some disks, a new file already seems to be there under the name of one that goes away.
+        // Writing it still fails if there is another one.
+        let renamed = |name: &str| {
+            let mut gone = texts.iter().filter(|(_, text)| text.is_none());
+            !self.files.contains_key(name) && gone.any(|(old, _)| old.eq_ignore_ascii_case(name))
+        };
+        let files = texts.keys().filter(|name| !renamed(name));
+        let changed = files.filter_map(|name| self.differs(root, name));
         Refused::unless(changed.collect(), ())?;
+        // First what goes away: a new file can have its name in other letters.
+        let (gone, new): (Vec<_>, Vec<_>) = texts.iter().partition(|(_, text)| text.is_none());
         let mut done = vec![];
-        for (name, text) in texts {
-            // Also the one that fails: it could be half there.
+        for (name, text) in gone.into_iter().chain(new) {
+            let old = self.files.get(name);
             done.push(name);
-            if let Err(why) = put(root, name, text, self.files.contains_key(name)) {
+            if let Err(why) = put(root, name, text.as_deref(), old.is_some()) {
+                // It could be half there. But if somebody else made it just now, it isn't ours.
+                if why.kind() == io::ErrorKind::AlreadyExists {
+                    done.pop();
+                }
                 let mut problems = vec![format!("{name}: {why}")];
-                for name in done {
-                    let undone = match self.files.get(name) {
-                        Some(old) => put(root, name, old, true),
-                        None => match fs::remove_file(root.join(name)) {
-                            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
-                            _ => Ok(()),
-                        },
-                    };
-                    if let Err(why) = undone {
+                for name in done.into_iter().rev() {
+                    let old = self.files.get(name).map(String::as_str);
+                    if let Err(why) = put(root, name, old, old.is_some()) {
                         problems.push(format!("{name}: can't undo the change: {why}"));
                     }
                 }
@@ -150,9 +157,15 @@ impl Game {
     }
 }
 
-/// Writes a whole file or nothing, and never through a link.
-fn put(root: &Path, name: &str, text: &str, replaces: bool) -> io::Result<()> {
+/// Writes a whole file or nothing, and never through a link. Removes it if there is no text.
+fn put(root: &Path, name: &str, text: Option<&str>, replaces: bool) -> io::Result<()> {
     let path = root.join(name);
+    let Some(text) = text else {
+        return match fs::remove_file(&path) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            removed => removed,
+        };
+    };
     if let Some(folder) = path.parent() {
         fs::create_dir_all(folder)?;
     }
@@ -200,6 +213,10 @@ impl Names {
     fn add_folders_of(&mut self, file: &str) -> Result<(), String> {
         let mut ends = file.match_indices('/');
         ends.try_for_each(|(end, _)| self.one(&file[..end], true))
+    }
+
+    pub fn remove(&mut self, file: &str) {
+        self.0.remove(&file.to_lowercase());
     }
 
     fn one(&mut self, name: &str, is_folder: bool) -> Result<(), String> {
