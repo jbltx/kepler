@@ -190,7 +190,7 @@ impl<E: fmt::Debug + fmt::Display> std::error::Error for Diverged<E> {}
 
 /// Plays a replay on `game`, which must be in the state of tick 0, before any input. Each hash must
 /// be the recorded one. Then each snapshot is loaded into a world from `fresh` and must have the hash
-/// of its tick. Returns the game at the last tick.
+/// of its tick. Returns the game at the last tick. A branch first loads the state that it goes on from.
 ///
 /// Call [`Replay::fits`] first: with other content, the first hash tells only that something differs.
 ///
