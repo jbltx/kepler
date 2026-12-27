@@ -19,7 +19,7 @@ pub struct Gpu {
     adapter: wgpu::Adapter,
     pub(crate) device: wgpu::Device,
     pub(crate) queue: wgpu::Queue,
-    /// Why the driver gave up, if it did.
+    /// Why the driver or the browser gave up, if it did.
     lost: Arc<OnceLock<String>>,
 }
 
@@ -42,8 +42,13 @@ impl Gpu {
             ..Default::default()
         };
         let adapter = instance.request_adapter(&options).await.map_err(|e| {
+            let needs = if cfg!(target_arch = "wasm32") {
+                "WebGPU, and this browser doesn't offer it on this machine"
+            } else {
+                "Metal on a Mac, and Vulkan elsewhere"
+            };
             Error(format!(
-                "no graphics card found. Kepler needs Metal on a Mac, and Vulkan elsewhere.\n{e}"
+                "no graphics card found. Kepler needs {needs}.\n{e}"
             ))
         })?;
         let name = adapter.get_info().name;
@@ -61,6 +66,14 @@ impl Gpu {
         device.set_device_lost_callback(move |_, why| {
             let _ = told.set(why);
         });
+        // Elsewhere wgpu panics. In a browser it only logs, and the picture would stay empty.
+        #[cfg(target_arch = "wasm32")]
+        {
+            let told = lost.clone();
+            device.on_uncaptured_error(Arc::new(move |e: wgpu::Error| {
+                let _ = told.set(e.to_string());
+            }));
+        }
         Ok(Self {
             instance,
             adapter,
@@ -76,10 +89,11 @@ impl Gpu {
         self.adapter.get_info().name
     }
 
-    /// Waits until everything is drawn.
+    /// Waits until everything is drawn. A browser can't wait.
     ///
     /// # Errors
     /// If the graphics card stopped working.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn wait(&self) -> Result<(), Error> {
         self.device
             .poll(wgpu::PollType::wait_indefinitely())
@@ -115,6 +129,8 @@ pub struct Screen<W> {
     window: W,
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
+    /// How we see the surface.
+    format: TextureFormat,
 }
 
 impl<W: Into<wgpu::SurfaceTarget<'static>> + Clone> Screen<W> {
@@ -130,10 +146,15 @@ impl<W: Into<wgpu::SurfaceTarget<'static>> + Clone> Screen<W> {
         let mut config = surface
             .get_default_config(&gpu.adapter, width, height)
             .ok_or_else(|| Error(format!("`{}` can't draw in a window", gpu.name())))?;
-        // The shader gives linear light. An sRGB format converts it, and every desktop has one.
+        // The shader gives linear light, and an sRGB format converts it. Every desktop has one. A
+        // browser doesn't, but it lets us write to its own format as if it were one.
         let formats = surface.get_capabilities(&gpu.adapter).formats;
         if let Some(format) = formats.into_iter().find(is_srgb) {
             config.format = format;
+        }
+        let format = config.format.add_srgb_suffix();
+        if format != config.format {
+            config.view_formats.push(format);
         }
         config.present_mode = wgpu::PresentMode::AutoVsync;
         surface.configure(&gpu.device, &config);
@@ -141,6 +162,7 @@ impl<W: Into<wgpu::SurfaceTarget<'static>> + Clone> Screen<W> {
             window,
             surface,
             config,
+            format,
         };
         Ok((gpu, screen))
     }
@@ -148,7 +170,7 @@ impl<W: Into<wgpu::SurfaceTarget<'static>> + Clone> Screen<W> {
     /// What a [`Renderer`](crate::Renderer) for this screen has to produce.
     #[must_use]
     pub fn format(&self) -> TextureFormat {
-        self.config.format
+        self.format
     }
 
     /// Call it when the window has a new size, in pixels. A minimized window has none, and keeps
@@ -172,7 +194,10 @@ impl<W: Into<wgpu::SurfaceTarget<'static>> + Clone> Screen<W> {
             match self.surface.get_current_texture() {
                 CurrentSurfaceTexture::Success(texture) => {
                     return Ok(Some(Frame {
-                        view: texture.texture.create_view(&Default::default()),
+                        view: texture.texture.create_view(&wgpu::TextureViewDescriptor {
+                            format: Some(self.format),
+                            ..Default::default()
+                        }),
                         size: [self.config.width, self.config.height],
                         texture: Some(texture),
                     }));
@@ -252,10 +277,11 @@ impl Canvas {
         }
     }
 
-    /// Red, green, blue and alpha of each pixel, row by row from the top.
+    /// Red, green, blue and alpha of each pixel, row by row from the top. A browser can't wait for it.
     ///
     /// # Errors
     /// If the graphics card stopped working.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn read(&self, gpu: &Gpu) -> Result<Vec<u8>, Error> {
         let row = self.texture.width() * 4;
         let padded = row.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
