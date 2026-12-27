@@ -47,6 +47,29 @@ pub fn replay(ticks: u64) -> Result<Vec<u8>> {
     arena(ticks)?.1.replay()
 }
 
+/// Plays a replay of arena again, such as one that the native player wrote. Says what
+/// `kepler replay check` says, with the same state hash at the end.
+///
+/// # Errors
+/// If it is another run, or of other documents than those of this build.
+#[cfg(any(test, target_arch = "wasm32"))]
+pub fn check(bytes: &[u8]) -> Result<String> {
+    use kepler_arena::{Arena, Input};
+    use kepler_replay::Replay;
+    let setup = Arc::new(Setup::from_texts(&DOCUMENTS)?);
+    let replay = Replay::<Input>::from_bytes(bytes)?;
+    let seed = replay.header.seed;
+    replay.fits(&setup.header(seed))?;
+    let fresh = || Arena::new(&setup, seed);
+    kepler_replay::play(&replay, fresh(), fresh)?;
+    // A replay that reads has at least one.
+    let hash = replay.hashes.last().copied().unwrap_or_default();
+    let (ticks, snapshots) = (replay.ticks(), replay.snapshots.len());
+    Ok(format!(
+        "the run is the same: {ticks} ticks, {snapshots} snapshots, state hash {hash:016x} at the end"
+    ))
+}
+
 fn arena(ticks: u64) -> Result<(Vec<u64>, Player<ArenaShow>)> {
     let setup = Arc::new(Setup::from_texts(&DOCUMENTS)?);
     let follow = Follow::new(&setup);
@@ -99,6 +122,22 @@ mod tests {
         assert_eq!(replay.snapshots.len(), 2);
         let fresh = || Arena::new(&setup, 7);
         kepler_replay::play(&replay, fresh(), fresh).unwrap();
+    }
+
+    #[test]
+    fn a_replay_is_checked_here_as_natively() {
+        let mut bytes = replay(300).unwrap();
+        let said = check(&bytes).unwrap();
+        let run = Replay::<Input>::from_bytes(&bytes).unwrap();
+        let end = format!("state hash {:016x} at the end", run.hashes[300]);
+        assert_eq!(
+            said,
+            format!("the run is the same: 300 ticks, 1 snapshots, {end}")
+        );
+        // The last byte is in the last hash.
+        let last = bytes.len() - 1;
+        bytes[last] ^= 1;
+        assert!(check(&bytes).is_err());
     }
 
     #[test]

@@ -111,12 +111,34 @@ fn a_walk_in_short_steps_ends_at_the_same_tick() {
     let split = MOVE_RIGHT.replace(r#"{ "advance": 1.0 }"#, &short);
     assert_ne!(split, MOVE_RIGHT);
     let ticks = |script| {
-        let steps = steps(&setup, script).into_iter();
+        let steps = steps(&setup, script).unwrap().into_iter();
         steps
             .map(|step| if let Step::Ticks(n) = step { n } else { 0 })
             .sum::<u64>()
     };
     assert_eq!([ticks(MOVE_RIGHT), ticks(&split)], [60, 60]);
+}
+
+#[test]
+fn a_script_that_isnt_a_playtest_is_an_error() {
+    let setup = Setup::from_texts(&DOCUMENTS).unwrap();
+    let error = |script: &str| steps(&setup, script).err().unwrap();
+    assert!(error("not json").starts_with("the script: "));
+    assert_eq!(error("{}"), "the script has no array of steps");
+    let wrong = [
+        (
+            r#"{ "set": { "Key.D": "on" } }"#,
+            r#"Key.D is set to "on", not a number"#,
+        ),
+        (r#"{ "advance": -1.0 }"#, "can't advance -1 seconds"),
+        (
+            r#"{ "wait": 1 }"#,
+            r#"a step that sets, advances or observes nothing: {"wait":1}"#,
+        ),
+    ];
+    for (step, why) in wrong {
+        assert_eq!(error(&format!(r#"{{ "steps": [{step}] }}"#)), why);
+    }
 }
 
 /// `examples/arena_digest.rs` says how to compare this with wasm.
