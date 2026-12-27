@@ -1,0 +1,114 @@
+//! Keys to press without a window, in the format of UGAS's playtests, such as those in
+//! `games/arena/playtests`. What they `observe` is for tests and is left out here.
+
+use crate::Result;
+use kepler_arena::ScriptClock;
+use serde::Deserialize;
+use std::{collections::BTreeMap, path::Path};
+
+#[derive(Deserialize)]
+struct Script {
+    steps: Vec<Step>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum Step {
+    /// A key is down if its number isn't zero.
+    Set(BTreeMap<String, f64>),
+    /// In seconds.
+    Advance(f64),
+    Observe(serde::de::IgnoredAny),
+}
+
+/// A key goes down or up before a tick.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Press {
+    pub tick: u64,
+    pub key: String,
+    pub down: bool,
+}
+
+/// In the order of their ticks.
+pub fn read(path: &Path) -> Result<Vec<Press>> {
+    let text = std::fs::read_to_string(path);
+    let text = text.map_err(|e| format!("can't read {}: {e}", path.display()))?;
+    Ok(parse(&text).map_err(|e| format!("{}: {e}", path.display()))?)
+}
+
+fn parse(text: &str) -> std::result::Result<Vec<Press>, String> {
+    let script: Script = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    let (mut clock, mut tick, mut presses) = (ScriptClock::default(), 0, vec![]);
+    for step in script.steps {
+        match step {
+            Step::Set(keys) => presses.extend(keys.into_iter().map(|(key, value)| Press {
+                tick,
+                key,
+                down: value != 0.0,
+            })),
+            Step::Advance(seconds) => {
+                let is_allowed = (0.0..=86_400.0).contains(&seconds);
+                let now = is_allowed.then(|| clock.advance(seconds)).flatten();
+                tick = now.ok_or_else(|| {
+                    format!("`advance` can't be {seconds}: use 0 to 86400 seconds")
+                })?;
+            }
+            Step::Observe(_) => {}
+        }
+    }
+    Ok(presses)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_playtest_gives_its_keys_at_their_ticks() {
+        let text = include_str!("../../../games/arena/playtests/walk-into-lava.json");
+        let press = |tick, key: &str, down| Press {
+            tick,
+            key: key.into(),
+            down,
+        };
+        let want = [
+            press(0, "Key.S", true),
+            press(96, "Key.S", false),
+            press(276, "Key.W", true),
+            press(396, "Key.W", false),
+        ];
+        assert_eq!(parse(text).unwrap(), want);
+    }
+
+    #[test]
+    fn short_steps_press_the_keys_at_the_same_ticks() {
+        let script = |first: &str, second: &str| {
+            let text = format!(
+                r#"{{"steps": [{{"set": {{"Key.W": 1}}}}, {first}, {{"set": {{"Key.W": 0}}}},
+                              {second}, {{"set": {{"Key.A": 1}}}}]}}"#
+            );
+            parse(&text).unwrap()
+        };
+        let times = |count, seconds| vec![format!(r#"{{"advance": {seconds}}}"#); count].join(",");
+        let whole = script(&times(1, 1.0), &times(1, 0.5));
+        let ticks: Vec<u64> = whole.iter().map(|press| press.tick).collect();
+        assert_eq!(ticks, [0, 60, 90]);
+        // The second is shorter than half a tick.
+        assert_eq!(script(&times(100, 0.01), &times(100, 0.005)), whole);
+        assert_eq!(script(&times(3, 0.333_333_333), &times(4, 0.125)), whole);
+    }
+
+    #[test]
+    fn a_script_that_makes_no_sense_is_refused() {
+        for (bad, why) in [
+            ("{", "EOF"),
+            (r#"{"steps": [{"jump": 1}]}"#, "jump"),
+            (r#"{"steps": [{"advance": -1}]}"#, "`advance` can't be -1"),
+        ] {
+            let error = parse(bad).unwrap_err();
+            assert!(error.contains(why), "{bad}: {error}");
+        }
+        let error = read(Path::new("no/such.json")).unwrap_err().to_string();
+        assert!(error.starts_with("can't read no/such.json: "), "{error}");
+    }
+}

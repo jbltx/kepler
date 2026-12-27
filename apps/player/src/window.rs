@@ -1,4 +1,14 @@
-use crate::{Result, orbit::Orbit, player::Player};
+use crate::{
+    Result,
+    arena::ArenaShow,
+    follow::Follow,
+    keys,
+    orbit::Orbit,
+    player::Player,
+    scene::Pile,
+    show::{Controls, Show},
+};
+use kepler_arena::{DOCUMENTS, Setup};
 use kepler_render::{Gpu, Renderer, Screen};
 use std::{sync::Arc, time::Duration};
 use web_time::Instant;
@@ -7,9 +17,9 @@ use winit::platform::web::{EventLoopExtWebSys, WindowAttributesExtWebSys};
 use winit::{
     application::ApplicationHandler,
     dpi::PhysicalPosition,
-    event::{ElementState, KeyEvent, MouseButton, MouseScrollDelta, StartCause, WindowEvent},
+    event::{KeyEvent, MouseScrollDelta, StartCause, WindowEvent},
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy},
-    keyboard::{Key, NamedKey},
+    keyboard::{Key, NamedKey, PhysicalKey},
     window::{Window, WindowAttributes, WindowId},
 };
 
@@ -21,30 +31,55 @@ const HIDDEN: Duration = Duration::from_millis(100);
 /// The graphics card is ready, or there is none.
 type Opened = Result<Open>;
 
-/// Plays until somebody closes the window.
+/// Plays until somebody closes the window: arena, or a pile with this many bodies.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn play(bodies: u16) -> Result {
-    let events = EventLoop::with_user_event()
-        .build()
-        .map_err(|e| format!("no window here: {e}\n--frames plays without a window"))?;
+pub fn play(bodies: Option<u16>) -> Result {
     let attributes = Window::default_attributes()
         .with_title("Kepler")
         .with_inner_size(winit::dpi::LogicalSize::new(1280, 800));
-    let mut app = App::new(bodies, attributes, events.create_proxy());
-    events.run_app(&mut app)?;
-    app.failed.map_or(Ok(()), Err)
+    start(bodies, attributes)
 }
 
 /// Plays in a canvas. It returns at once, and the browser calls us from then on.
 #[cfg(target_arch = "wasm32")]
-pub fn play(bodies: u16, canvas: web_sys::HtmlCanvasElement) -> Result {
-    let events = EventLoop::with_user_event().build()?;
+pub fn play(bodies: Option<u16>, canvas: web_sys::HtmlCanvasElement) -> Result {
     let attributes = Window::default_attributes()
         .with_canvas(Some(canvas))
         // Or no key of the browser works, such as the one that loads the page again.
         .with_prevent_default(false);
-    let app = App::new(bodies, attributes, events.create_proxy());
+    start(bodies, attributes)
+}
+
+fn start(bodies: Option<u16>, attributes: WindowAttributes) -> Result {
+    if let Some(bodies) = bodies {
+        return open(Pile { bodies }, Orbit::new(bodies), attributes);
+    }
+    let setup = Arc::new(Setup::from_texts(&DOCUMENTS)?);
+    let follow = Follow::new(&setup);
+    open(ArenaShow::new(setup), follow, attributes)
+}
+
+fn open<S, C>(show: S, controls: C, attributes: WindowAttributes) -> Result
+where
+    S: Show + 'static,
+    C: Controls<S::Game> + 'static,
+{
+    let events = EventLoop::with_user_event().build();
+    #[cfg(not(target_arch = "wasm32"))]
+    let events =
+        events.map_err(|e| format!("no window here: {e}\n--frames plays without a window"));
+    let events = events?;
+    #[allow(unused_mut)] // The browser takes it as it is.
+    let mut app = App::new(show, controls, attributes, events.create_proxy());
+    #[cfg(target_arch = "wasm32")]
     events.spawn_app(app);
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        events.run_app(&mut app)?;
+        if let Some(e) = app.failed {
+            return Err(e);
+        }
+    }
     Ok(())
 }
 
@@ -59,17 +94,24 @@ fn run(future: impl Future<Output = ()>) {
     pollster::block_on(future);
 }
 
-struct App {
-    player: Player,
-    orbit: Orbit,
-    bodies: u16,
+/// Puts the camera where it wants to be, without the way to there.
+pub fn arrive<S: Show>(player: &Player<S>, controls: &mut impl Controls<S::Game>) {
+    if let Some(focus) = player.picture().focus {
+        controls.follow(focus, Duration::MAX);
+    }
+}
+
+struct App<S: Show, C> {
+    player: Player<S>,
+    controls: C,
     /// What window to open. `None` once that began.
     attributes: Option<WindowAttributes>,
     proxy: EventLoopProxy<Opened>,
     /// Nothing before the graphics card is ready.
     open: Option<Open>,
     cursor: Option<PhysicalPosition<f64>>,
-    dragging: bool,
+    /// Then a key is for the system or the browser.
+    is_command: bool,
     failed: Option<Box<dyn std::error::Error>>,
 }
 
@@ -97,18 +139,28 @@ impl Open {
     }
 
     /// Shows the next frame. `false` if nobody can see it.
-    fn draw(&mut self, player: &mut Player, orbit: &Orbit) -> Result<bool> {
+    fn draw<S: Show>(
+        &mut self,
+        player: &mut Player<S>,
+        controls: &mut impl Controls<S::Game>,
+    ) -> Result<bool> {
         // This waits for the screen, so look at the time after it.
         let Some(frame) = self.screen.frame(&self.gpu)? else {
             player.rest();
             return Ok(false);
         };
-        if let Some(elapsed) = player.frame(Instant::now())? {
+        let elapsed = player.frame(Instant::now())?;
+        if let Some(elapsed) = elapsed {
             self.took += elapsed;
             self.frames += 1;
         }
+        let picture = player.picture();
+        if let Some(focus) = picture.focus {
+            controls.follow(focus, elapsed.unwrap_or_default());
+        }
+        let (things, signs) = (&picture.things, &picture.signs);
         self.renderer
-            .draw(&self.gpu, &frame, &orbit.view(), &player.things());
+            .draw_with_signs(&self.gpu, &frame, &controls.view(), things, signs);
         self.window.pre_present_notify();
         self.screen.show(&self.gpu, frame);
 
@@ -123,7 +175,7 @@ impl Open {
                 )
             };
             let (tick, hash) = (player.ticks(), player.hash()?);
-            let title = format!("Kepler | tick {tick} | {hash:016x} | {time}");
+            let title = format!("{} | tick {tick} | {hash:016x} | {time}", player.status());
             #[cfg(target_arch = "wasm32")]
             crate::web::status(&title);
             #[cfg(not(target_arch = "wasm32"))]
@@ -134,19 +186,25 @@ impl Open {
     }
 }
 
-impl App {
-    fn new(bodies: u16, attributes: WindowAttributes, proxy: EventLoopProxy<Opened>) -> Self {
-        Self {
-            player: Player::new(bodies),
-            orbit: Orbit::new(bodies),
-            bodies,
+impl<S: Show, C: Controls<S::Game>> App<S, C> {
+    fn new(
+        show: S,
+        controls: C,
+        attributes: WindowAttributes,
+        proxy: EventLoopProxy<Opened>,
+    ) -> Self {
+        let mut app = Self {
+            player: Player::new(show),
+            controls,
             attributes: Some(attributes),
             proxy,
             open: None,
             cursor: None,
-            dragging: false,
+            is_command: false,
             failed: None,
-        }
+        };
+        arrive(&app.player, &mut app.controls);
+        app
     }
 
     fn open(&mut self, events: &ActiveEventLoop) -> Result {
@@ -172,51 +230,78 @@ impl App {
             // A browser gives a hidden page no frames, and doesn't say so with the next one.
             WindowEvent::Occluded(true) => self.player.rest(),
             WindowEvent::RedrawRequested => {
-                if !open.draw(&mut self.player, &self.orbit)? {
+                if !open.draw(&mut self.player, &mut self.controls)? {
                     events.set_control_flow(ControlFlow::WaitUntil(Instant::now() + HIDDEN));
                 } else if !self.player.is_paused() {
                     open.window.request_redraw();
                 }
                 return Ok(());
             }
+            // We don't hear of a key that goes up now, and the hero would walk on forever.
+            WindowEvent::Focused(false) => self.player.input(self.controls.release()),
+            WindowEvent::ModifiersChanged(modifiers) => {
+                let keys = modifiers.state();
+                self.is_command = keys.super_key() || keys.control_key();
+                // A Mac doesn't say either which keys go up meanwhile.
+                if self.is_command {
+                    self.player.input(self.controls.release());
+                }
+            }
             WindowEvent::KeyboardInput {
                 event:
                     KeyEvent {
+                        physical_key,
                         logical_key,
-                        state: ElementState::Pressed,
+                        state,
                         repeat,
                         ..
                     },
                 ..
-            } => match logical_key.as_ref() {
-                // Only this one makes sense while a key is held.
-                Key::Character("n" | "N") => self.player.step()?,
-                _ if repeat => {}
-                Key::Named(NamedKey::Space) => self.player.pause_or_go_on(),
-                Key::Character("r" | "R") => self.player.restart(),
-                Key::Character("b" | "B") => self.player.throw(self.orbit.throw()),
-                Key::Character("c" | "C") => self.orbit = Orbit::new(self.bodies),
-                _ => return Ok(()),
-            },
-            WindowEvent::MouseInput {
-                state,
-                button: MouseButton::Left,
-                ..
-            } => self.dragging = state == ElementState::Pressed,
-            WindowEvent::CursorMoved { position, .. } => {
-                let from = self.cursor.replace(position);
-                if let (true, Some(from)) = (self.dragging, from) {
-                    let scale = open.window.scale_factor();
-                    let way = |to: f64, from: f64| ((to - from) / scale) as f32;
-                    self.orbit
-                        .turn(way(position.x, from.x), way(position.y, from.y));
+            } => {
+                let down = state.is_pressed();
+                if down && self.is_command {
+                    return Ok(());
+                }
+                if let (PhysicalKey::Code(code), false) = (physical_key, repeat) {
+                    let inputs = self.controls.key(&keys::key(code), down);
+                    self.player.input(inputs);
+                }
+                match logical_key.as_ref() {
+                    _ if !down => {}
+                    // Only this one makes sense while a key is held.
+                    Key::Character("n" | "N") => self.player.step()?,
+                    _ if repeat => {}
+                    // Arena's documents have other plans for Space and R.
+                    Key::Character("p" | "P") => self.player.pause_or_go_on(),
+                    Key::Named(NamedKey::Enter) => {
+                        self.player.restart();
+                        // A key that is still down counts again after its next press.
+                        self.controls.release();
+                        arrive(&self.player, &mut self.controls);
+                    }
+                    Key::Character("c" | "C") => self.controls.reset(),
+                    _ => {}
                 }
             }
-            WindowEvent::MouseWheel { delta, .. } => self.orbit.zoom(match delta {
+            WindowEvent::MouseInput { state, button, .. } => {
+                if let Some(button) = keys::button(button) {
+                    let inputs = self.controls.key(button, state.is_pressed());
+                    self.player.input(inputs);
+                }
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                if let Some(from) = self.cursor.replace(position) {
+                    let scale = open.window.scale_factor();
+                    let way = |to: f64, from: f64| ((to - from) / scale) as f32;
+                    self.controls
+                        .mouse(way(position.x, from.x), way(position.y, from.y));
+                }
+            }
+            WindowEvent::MouseWheel { delta, .. } => self.controls.zoom(match delta {
                 MouseScrollDelta::LineDelta(_, y) => y,
                 MouseScrollDelta::PixelDelta(p) => (p.y / 40.0) as f32,
             }),
-            WindowEvent::PinchGesture { delta, .. } => self.orbit.zoom(delta as f32 * 10.0),
+            WindowEvent::PinchGesture { delta, .. } => self.controls.zoom(delta as f32 * 10.0),
             _ => return Ok(()),
         }
         // A paused scene is drawn only when something changed. More requests are still one frame.
@@ -234,7 +319,7 @@ impl App {
     }
 }
 
-impl ApplicationHandler<Opened> for App {
+impl<S: Show, C: Controls<S::Game>> ApplicationHandler<Opened> for App<S, C> {
     fn resumed(&mut self, events: &ActiveEventLoop) {
         let opened = self.open(events);
         self.end(events, opened);

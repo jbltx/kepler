@@ -34,11 +34,17 @@
 //! 5. **Effects**: UGAS runs from the start of the tick to its end. Waits of abilities, periods and
 //!    expiries happen at their own times in between. What a region applied counts from the start.
 
+mod clock;
 mod game;
+mod happened;
 mod input;
 mod regions;
 mod setup;
 
+pub use clock::ScriptClock;
 pub use game::{Actor, Arena, BODY, GROUND, GROUND_POSITION, NotTaken, WALK_SPEED};
+pub use happened::Happened;
 pub use input::{Input, Keys};
+/// Of a region in [`Setup::scene`].
+pub use kepler_content::Shape as RegionShape;
 pub use setup::{DOCUMENTS, Refused, Setup};

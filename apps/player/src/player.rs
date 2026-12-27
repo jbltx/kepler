@@ -1,49 +1,61 @@
-//! Plays a scene: runs its ticks in time, and says what to draw in between.
+//! Plays a game: runs its ticks in time, and says what to draw in between.
 
 use crate::{
+    Result,
     clock::Clock,
-    orbit::Orbit,
-    scene::{Look, Scene, Throw},
+    show::{Seen, Show},
 };
-use kepler_ecs::{Entity, Error};
-use kepler_math::{Quat, Transform};
-use kepler_render::{Shape, Thing};
+use kepler_ecs::Entity;
+use kepler_math::{Quat, Transform, Vec3};
+use kepler_render::Thing;
+use kepler_replay::Game;
 use std::{collections::BTreeMap, time::Duration};
 use web_time::Instant;
 
-pub struct Player {
-    bodies: u16,
-    scene: Scene,
+type Input<S> = <<S as Show>::Game as Game>::Input;
+
+pub struct Player<S: Show> {
+    game: S::Game,
+    show: S,
     clock: Clock,
     /// `None` if the time since then doesn't count.
     last_frame: Option<Instant>,
     paused: bool,
-    /// By the tick that applies them. Together with the scene they give the same states again.
-    inputs: BTreeMap<u64, Vec<Throw>>,
-    /// What there was to see at the last two ticks. The screen is up to one tick behind, because a
+    /// By the tick that applies them. Together with the game they give the same states again.
+    inputs: BTreeMap<u64, Vec<Input<S>>>,
+    /// Where all was at the tick before the last. The screen is up to one tick behind, because a
     /// position between two known ones is never wrong.
-    before: BTreeMap<Entity, Transform>,
-    now: Vec<(Entity, Look, Transform)>,
+    before: BTreeMap<(Entity, u16), Transform>,
+    now: Vec<Seen>,
 }
 
-impl Player {
-    pub fn new(bodies: u16) -> Self {
-        let scene = Scene::new(bodies);
+/// What to draw in a frame.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Picture {
+    pub things: Vec<Thing>,
+    pub signs: Vec<Thing>,
+    /// Where the camera should look, if the game has an opinion.
+    pub focus: Option<Vec3>,
+}
+
+impl<S: Show> Player<S> {
+    pub fn new(mut show: S) -> Self {
+        let game = show.start();
         Self {
-            bodies,
+            now: show.see(&game),
+            game,
+            show,
             clock: Clock::default(),
             last_frame: None,
             paused: false,
             inputs: BTreeMap::new(),
             before: BTreeMap::new(),
-            now: scene.looks(),
-            scene,
         }
     }
 
     /// Runs the ticks that are due in a frame at this time. Gives the time since the frame before,
     /// or nothing after a [`rest`](Self::rest).
-    pub fn frame(&mut self, now: Instant) -> Result<Option<Duration>, Error> {
+    pub fn frame(&mut self, now: Instant) -> Result<Option<Duration>> {
         let last = self.last_frame.replace(now);
         let elapsed = last.map(|last| now.saturating_duration_since(last));
         self.advance(elapsed.unwrap_or_default())?;
@@ -56,7 +68,7 @@ impl Player {
     }
 
     /// Runs the ticks that are due after this much time.
-    fn advance(&mut self, elapsed: Duration) -> Result<(), Error> {
+    fn advance(&mut self, elapsed: Duration) -> Result {
         if self.paused {
             return Ok(());
         }
@@ -66,16 +78,19 @@ impl Player {
         Ok(())
     }
 
-    fn tick(&mut self) -> Result<(), Error> {
-        let inputs = self.inputs.get(&self.scene.ticks()).cloned();
-        self.scene.tick(inputs.unwrap_or_default())?;
-        self.before = self.now.drain(..).map(|(e, _, at)| (e, at)).collect();
-        self.now = self.scene.looks();
+    fn tick(&mut self) -> Result {
+        for input in self.inputs.get(&self.ticks()).into_iter().flatten() {
+            self.game.input(input).map_err(|e| e.to_string())?;
+        }
+        self.game.tick()?;
+        let before = self.now.drain(..);
+        self.before = before.map(|seen| (seen.key, seen.thing.at)).collect();
+        self.now = self.show.see(&self.game);
         Ok(())
     }
 
     /// Pauses, and runs one tick.
-    pub fn step(&mut self) -> Result<(), Error> {
+    pub fn step(&mut self) -> Result {
         self.paused = true;
         self.tick()
     }
@@ -91,16 +106,20 @@ impl Player {
 
     /// Goes back to the first tick. A pause stays.
     pub fn restart(&mut self) {
-        *self = Self {
-            paused: self.paused,
-            ..Self::new(self.bodies)
-        };
+        self.game = self.show.start();
+        self.now = self.show.see(&self.game);
+        self.before.clear();
+        self.inputs.clear();
+        self.clock = Clock::default();
+        self.rest();
     }
 
-    /// The next tick applies it.
-    pub fn throw(&mut self, throw: Throw) {
-        let tick = self.scene.ticks();
-        self.inputs.entry(tick).or_default().push(throw);
+    /// The next tick applies them.
+    pub fn input(&mut self, inputs: Vec<Input<S>>) {
+        if !inputs.is_empty() {
+            let tick = self.ticks();
+            self.inputs.entry(tick).or_default().extend(inputs);
+        }
     }
 
     pub fn is_paused(&self) -> bool {
@@ -108,51 +127,38 @@ impl Player {
     }
 
     pub fn ticks(&self) -> u64 {
-        self.scene.ticks()
+        self.game.world().tick()
     }
 
-    pub fn hash(&self) -> Result<u64, Error> {
-        self.scene.hash()
+    pub fn hash(&self) -> Result<u64> {
+        Ok(self.game.world().hash()?)
+    }
+
+    pub fn status(&self) -> String {
+        self.show.status(&self.game)
     }
 
     /// What to draw now.
-    pub fn things(&self) -> Vec<Thing> {
+    pub fn picture(&self) -> Picture {
         let part = if self.paused { 1.0 } else { self.clock.part() };
-        let thing = |(entity, look, now): &(Entity, Look, Transform)| Thing {
-            shape: shape(&look.shape),
+        let mut picture = Picture::default();
+        for seen in &self.now {
+            let mut thing = seen.thing;
             // Something new has no place to come from.
-            at: self
-                .before
-                .get(entity)
-                .map_or(*now, |before| blend(*before, *now, part)),
-            color: look.color,
-            squares: look.squares,
-        };
-        self.now.iter().map(thing).collect()
-    }
-}
-
-/// The state after each tick, for comparing two builds. A ball flies at the pile once a second.
-pub fn hashes(bodies: u16, ticks: u64) -> Result<Vec<u64>, Error> {
-    let throw = Orbit::new(bodies).throw();
-    let mut player = Player::new(bodies);
-    let hash = |tick| {
-        if tick % 60 == 30 {
-            player.throw(throw);
+            if let Some(before) = self.before.get(&seen.key) {
+                thing.at = blend(*before, thing.at, part);
+            }
+            if seen.is_focus {
+                picture.focus = Some(thing.at.position);
+            }
+            let list = if seen.is_sign {
+                &mut picture.signs
+            } else {
+                &mut picture.things
+            };
+            list.push(thing);
         }
-        player.step()?;
-        player.hash()
-    };
-    (0..ticks).map(hash).collect()
-}
-
-fn shape(shape: &kepler_physics::Shape) -> Shape {
-    use kepler_physics::Shape as Solid;
-    match *shape {
-        Solid::Box { half } => Shape::Box { half },
-        Solid::Sphere { radius } => Shape::Sphere { radius },
-        Solid::Capsule { half, radius } => Shape::Capsule { half, radius },
-        Solid::Terrain(_) => unimplemented!("terrain can't be drawn yet"),
+        picture
     }
 }
 
@@ -178,12 +184,21 @@ fn blend(a: Transform, b: Transform, part: f32) -> Transform {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{
+        orbit::Orbit,
+        scene::{Pile, Scene, Throw},
+        show::Controls,
+    };
     use kepler_math::Vec3;
     use kepler_render::{Canvas, Gpu, Renderer};
     use std::{f32::consts::PI, io::Write};
 
     const TICKS: u64 = 600;
     const BODIES: u16 = 60;
+
+    fn pile(bodies: u16) -> Player<Pile> {
+        Player::new(Pile { bodies })
+    }
 
     fn ball(i: u16) -> Throw {
         Throw {
@@ -196,9 +211,9 @@ mod tests {
     fn play(
         inputs: &BTreeMap<u64, Vec<Throw>>,
         frames: &[Duration],
-        mut look: impl FnMut(&Player),
+        mut look: impl FnMut(&Player<Pile>),
     ) -> u64 {
-        let mut player = Player::new(BODIES);
+        let mut player = pile(BODIES);
         player.inputs.clone_from(inputs);
         for frame in frames.iter().cycle() {
             for _ in 0..player.clock.advance(*frame) {
@@ -216,13 +231,13 @@ mod tests {
     #[test]
     fn the_frame_rate_does_not_change_the_state() {
         // Somebody plays, and throws a ball in some frames.
-        let mut live = Player::new(BODIES);
+        let mut live = pile(BODIES);
         for frame in 0_u16.. {
             if frame % 100 == 30 {
-                live.throw(ball(frame / 100));
+                live.input(vec![ball(frame / 100)]);
             }
             live.advance(Duration::from_micros(6944)).unwrap();
-            live.things();
+            live.picture();
             if live.ticks() == TICKS {
                 break;
             }
@@ -233,10 +248,12 @@ mod tests {
 
         let mut alone = Scene::new(BODIES);
         for tick in 0..TICKS {
-            let inputs = inputs.get(&tick).cloned().unwrap_or_default();
-            alone.tick(inputs).unwrap();
+            for throw in inputs.get(&tick).into_iter().flatten() {
+                alone.input(throw).unwrap();
+            }
+            alone.tick().unwrap();
         }
-        assert_eq!(alone.hash().unwrap(), want, "without any frames");
+        assert_eq!(alone.world().hash().unwrap(), want, "without any frames");
         let ms = Duration::from_millis;
         for frames in [
             &[ms(33)][..],
@@ -245,7 +262,7 @@ mod tests {
             &[ms(1), ms(70), ms(500), ms(0)],
         ] {
             let hash = play(&inputs, frames, |player| {
-                player.things();
+                player.picture();
             });
             assert_eq!(hash, want, "{frames:?}");
         }
@@ -258,7 +275,7 @@ mod tests {
                 let mut renderer = Renderer::new(&gpu, Canvas::FORMAT);
                 let view = Orbit::new(BODIES).view();
                 let hash = play(&inputs, &[ms(33)], |player| {
-                    renderer.draw(&gpu, &canvas.frame(), &view, &player.things());
+                    renderer.draw(&gpu, &canvas.frame(), &view, &player.picture().things);
                 });
                 gpu.wait().unwrap();
                 assert_eq!(hash, want, "with a picture for each frame");
@@ -270,32 +287,20 @@ mod tests {
         }
     }
 
-    #[test]
-    fn the_hashes_are_those_of_a_scene_with_a_ball() {
-        let hashes = hashes(5, 40).unwrap();
-        assert_eq!(hashes.len(), 40);
-        let mut alone = Scene::new(5);
-        for (tick, hash) in hashes.into_iter().enumerate() {
-            alone.tick(vec![]).unwrap();
-            // Tick 30 is the first with a ball.
-            assert_eq!(hash == alone.hash().unwrap(), tick < 30, "{tick}");
-        }
-    }
-
     /// The height of the only ball.
-    fn height(player: &Player) -> f32 {
-        let things = player.things();
+    fn height(player: &Player<Pile>) -> f32 {
+        let things = player.picture().things;
         assert_eq!(things.len(), 2, "the floor and a ball");
         things[1].at.position.y
     }
 
     #[test]
     fn a_frame_between_two_ticks_is_between_them() {
-        let mut player = Player::new(0);
-        player.throw(Throw {
+        let mut player = pile(0);
+        player.input(vec![Throw {
             from: Vec3::Y * 50.0,
             velocity: Vec3::Y * -60.0,
-        });
+        }]);
         let quarter = Duration::from_nanos(1_000_000_000 / 240 + 1);
         // The first tick makes the ball, so it takes two to have a way.
         for _ in 0..8 {
@@ -315,11 +320,11 @@ mod tests {
 
     #[test]
     fn a_pause_shows_the_last_tick_and_goes_on_from_there() {
-        let mut player = Player::new(0);
-        player.throw(Throw {
+        let mut player = pile(0);
+        player.input(vec![Throw {
             from: Vec3::Y * 50.0,
             velocity: Vec3::Y * -60.0,
-        });
+        }]);
         let tick = Duration::from_secs(1) / 60;
         player.advance(tick * 4 + tick / 2).unwrap();
         let (ticks, moving) = (player.ticks(), height(&player));
@@ -340,11 +345,11 @@ mod tests {
     #[test]
     fn time_without_frames_does_not_count() {
         let mut now = Instant::now();
-        let mut player = Player::new(0);
-        player.throw(Throw {
+        let mut player = pile(0);
+        player.input(vec![Throw {
             from: Vec3::Y * 90.0,
             velocity: Vec3::Y * -60.0,
-        });
+        }]);
         let frame = Duration::from_millis(10);
         for _ in 0..10 {
             now += frame;
@@ -389,15 +394,15 @@ mod tests {
 
     #[test]
     fn a_restart_gives_the_first_tick_again() {
-        let mut player = Player::new(BODIES);
-        let (hash, things) = (player.hash().unwrap(), player.things());
-        player.throw(ball(1));
+        let mut player = pile(BODIES);
+        let (hash, things) = (player.hash().unwrap(), player.picture());
+        player.input(vec![ball(1)]);
         player.advance(Duration::from_millis(70)).unwrap();
         assert_ne!(player.hash().unwrap(), hash);
         player.restart();
         assert_eq!(player.hash().unwrap(), hash);
         // Nothing slides back from where it was, and the ball isn't thrown again.
-        assert_eq!(player.things(), things);
+        assert_eq!(player.picture(), things);
         assert!(player.inputs.is_empty());
     }
 
