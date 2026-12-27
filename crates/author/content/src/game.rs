@@ -2,7 +2,7 @@
 
 use crate::convert::convert;
 use crate::fields::Found;
-use crate::{Document, Kind, Problem, Report, Scene, links};
+use crate::{Document, Problem, Report, Scene, links};
 use kepler_ugas::content::{Content, Definitions};
 
 /// Everything that the documents of a game say.
@@ -60,7 +60,7 @@ pub fn load(reports: Vec<Report>) -> Load {
     links::check(&mut documents, &refused, &mut found.problems);
     let (definitions, scenes, mut found) = convert(&documents, found);
     if problems.is_empty() && found.problems.list.is_empty() {
-        check_whole(&definitions, &documents, &mut found);
+        check_whole(&definitions, &mut found);
     }
 
     more |= found.problems.more || found.notes.more;
@@ -81,36 +81,16 @@ pub fn load(reports: Vec<Report>) -> Load {
     }
 }
 
-/// Asks the engine about everything together. The checks before this should find all that it can say,
-/// with a better place. This makes sure that nothing is left out if they don't.
-fn check_whole(definitions: &Definitions, documents: &[Document], found: &mut Found) {
+/// Asks the engine about everything together. The checks before this give a better place. This makes
+/// sure that the engine never leaves out or refuses what they let through.
+fn check_whole(definitions: &Definitions, found: &mut Found) {
     let wrong = match Content::new(definitions.clone()) {
         Ok(content) => content.warnings().to_vec(),
         Err(wrong) => vec![wrong],
     };
+    let problems = &mut found.problems;
+    (problems.source, problems.document) = ("the whole game".into(), 0);
     for wrong in wrong {
-        let runs = [
-            Kind::Curve,
-            Kind::GameplayAbility,
-            Kind::GameplayController,
-            Kind::GameplayEffect,
-            Kind::Scene,
-        ];
-        // What a scene adds starts with the name of the scene.
-        let mut owners = documents.iter().filter(|d| runs.contains(&d.kind));
-        let owner = owners.find(|d| {
-            let name = d.name().unwrap_or_default();
-            let rest = wrong.name.strip_prefix(name);
-            rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('#'))
-        });
-        let message = format!("Kepler can't run this: {wrong}");
-        match owner {
-            Some(owner) => owner.tell(&mut found.problems, "", "unsupported", message),
-            None => {
-                found.problems.source.clear();
-                found.problems.document = 0;
-                found.problems.add("", "unsupported", message);
-            }
-        }
+        problems.add("", "unsupported", format!("Kepler can't run {wrong}"));
     }
 }

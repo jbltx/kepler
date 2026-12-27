@@ -641,6 +641,21 @@ fn rules_between_documents() {
             "required",
             "/attributeSets/0",
         ),
+        (
+            "kind: Controller\nname: GC_X\nattributeSets: [{name: VitalStatsSet, attributes: [{baseValue: 1}]}]\n".into(),
+            "required",
+            "/attributeSets/0/attributes/0",
+        ),
+        (
+            "kind: Controller\nname: GC_X\nattributeSets: [{name: VitalStatsSet, attributes: [{name: Health}, {name: Health}]}]\n".into(),
+            "duplicate",
+            "/attributeSets/0/attributes/1/name",
+        ),
+        (
+            ability("cost: GE_X\n---\nkind: Effect\nname: GE_X\nremoveEffectsWithTags: [State.Debuff]"),
+            "reference",
+            "/cost",
+        ),
     ] {
         let loaded = arena_with("x.yaml", &text);
         assert_eq!(found(&loaded.problems), [("x.yaml", rule, path)], "{text}");
@@ -878,4 +893,59 @@ fn tasks_inside_a_task_are_checked_too() {
     let loaded = arena_with("x.yaml", &text);
     let path = "/tasks/0/params/tasks/0/params/tag";
     assert!(found(&loaded.problems).contains(&("x.yaml", "reference", path)));
+}
+
+#[test]
+fn every_choice_reaches_the_engine() {
+    for (written, expected) in [
+        ("Any", Affiliation::Any),
+        ("Allied", Affiliation::Allied),
+        ("Hostile", Affiliation::Hostile),
+        ("Neutral", Affiliation::Neutral),
+        ("SelfOnly", Affiliation::SelfOnly),
+        ("ExcludeSelf", Affiliation::ExcludeSelf),
+    ] {
+        let text = format!("kind: Ability\nname: GA_X\ntarget: {written}\n");
+        let game = arena_with("x.yaml", &text).game.unwrap();
+        let mut abilities = game.definitions.abilities.iter();
+        let ability = abilities.find(|a| a.name == "GA_X").unwrap();
+        assert_eq!(ability.target, Some(expected));
+    }
+    for (written, expected) in [
+        ("Reject", OverflowPolicy::Reject),
+        ("RefreshDuration", OverflowPolicy::RefreshDuration),
+        ("ReplaceOldest", OverflowPolicy::ReplaceOldest),
+    ] {
+        let text =
+            format!("kind: Effect\nname: GE_X\nmaxInstances: 1\noverflowPolicy: {written}\n");
+        let game = arena_with("x.yaml", &text).game.unwrap();
+        let mut effects = game.definitions.effects.iter();
+        let effect = effects.find(|e| e.name == "GE_X").unwrap();
+        assert_eq!(effect.overflow_policy, expected);
+    }
+    for (written, expected) in [
+        ("RunInParallel", ExecutionPolicy::RunInParallel),
+        ("RunInSequence", ExecutionPolicy::RunInSequence),
+        ("RunInMerge", ExecutionPolicy::RunInMerge),
+    ] {
+        let text = format!("kind: Effect\nname: GE_X\nexecutionPolicy: {written}\n");
+        let game = arena_with("x.yaml", &text).game.unwrap();
+        let mut effects = game.definitions.effects.iter();
+        let effect = effects.find(|e| e.name == "GE_X").unwrap();
+        assert_eq!(effect.execution_policy, expected);
+    }
+}
+
+/// Only the engine sees this one: a document has the name that the tags of a region get.
+#[test]
+fn the_engine_has_the_last_word() {
+    let loaded = arena_with(
+        "x.yaml",
+        "kind: Effect\nname: 'Arena#/regions/0/grantedTags'\n",
+    );
+    assert!(loaded.game.is_none());
+    assert_eq!(
+        loaded.problems[0].to_string(),
+        "the whole game: Kepler can't run `Arena#/regions/0/grantedTags`: two definitions have this name"
+    );
 }
