@@ -1,0 +1,186 @@
+//! A project in a temporary folder, its hub, and agents that use the real commands.
+#![allow(dead_code)] // each test file uses a part of it
+
+use std::{
+    fs,
+    io::{BufRead, BufReader, Write},
+    path::PathBuf,
+    process::{Child, Command, Output, Stdio},
+    sync::atomic::{AtomicU32, Ordering::SeqCst},
+};
+
+use serde_json::{Value, json};
+
+pub struct Project {
+    pub root: PathBuf,
+}
+
+impl Drop for Project {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+impl Project {
+    pub fn new(files: &[(&str, Value)]) -> Self {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let name = format!("cli-{}-{}", std::process::id(), NEXT.fetch_add(1, SeqCst));
+        let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let project = Self { root };
+        let member = |name| json!({ "agent": name, "roles": ["author"], "writes": ["**"] });
+        let members = json!({ "members": [member("ada"), member("bob")] });
+        project.write(".kepler/hub.json", &members);
+        for (file, value) in files {
+            project.write(file, value);
+        }
+        project
+    }
+
+    pub fn write(&self, file: &str, value: &Value) {
+        let file = self.root.join(file);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, value.to_string()).unwrap();
+    }
+
+    pub fn json(&self, file: &str) -> Value {
+        serde_json::from_str(&fs::read_to_string(self.root.join(file)).unwrap()).unwrap()
+    }
+
+    pub fn command(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_kepler"));
+        command.arg("hub").args(args).current_dir(&self.root);
+        command.env_remove("KEPLER_AGENT").stdin(Stdio::null());
+        command
+    }
+
+    /// Starts a hub. Returns once it said where it is.
+    pub fn serve(&self) -> Hub {
+        let mut child = self
+            .command(&["serve"])
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut line = String::new();
+        let mut out = BufReader::new(child.stdout.take().unwrap());
+        out.read_line(&mut line).unwrap();
+        let said = serde_json::from_str(&line).unwrap_or_else(|e| panic!("{line}: {e}"));
+        Hub { child, said }
+    }
+
+    /// Opens a session.
+    pub fn agent(&self, name: &'static str) -> Agent<'_> {
+        let agent = Agent {
+            project: self,
+            name,
+        };
+        agent.ok(&["open", "--role", "author", &format!("the goal of {name}")]);
+        agent
+    }
+}
+
+/// A hub in a process of its own. Dropping it kills the process, as a crash would.
+pub struct Hub {
+    child: Child,
+    pub said: Value,
+}
+
+impl Hub {
+    /// Waits for the end of a hub that found another one.
+    pub fn ended_well(mut self) -> bool {
+        self.child.wait().unwrap().success()
+    }
+}
+
+impl Drop for Hub {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+pub struct Agent<'a> {
+    pub project: &'a Project,
+    pub name: &'static str,
+}
+
+impl Agent<'_> {
+    pub fn command(&self, args: &[&str]) -> Command {
+        let mut command = self.project.command(args);
+        command.env("KEPLER_AGENT", self.name);
+        command
+    }
+
+    /// Runs a command. Gives its exit code and what it printed.
+    pub fn run(&self, args: &[&str]) -> (i32, Value) {
+        read(&self.command(args).output().unwrap())
+    }
+
+    pub fn ok(&self, args: &[&str]) -> Value {
+        let (code, answer) = self.run(args);
+        assert_eq!(code, 0, "{args:?}: {answer}");
+        answer
+    }
+
+    /// Runs a command that reads its input.
+    pub fn send(&self, command: &str, input: &Value) -> (i32, Value) {
+        let mut command = self.command(&[command]);
+        command.stdin(Stdio::piped()).stdout(Stdio::piped());
+        let mut child = command.spawn().unwrap();
+        let mut to = child.stdin.take().unwrap();
+        to.write_all(input.to_string().as_bytes()).unwrap();
+        drop(to);
+        read(&child.wait_with_output().unwrap())
+    }
+
+    /// Starts a wait, as a harness does. Long enough that a test that waits for its end hangs
+    /// visibly.
+    pub fn wait(&self) -> Waiting {
+        let mut command = self.command(&["wait", "--seconds", "120"]);
+        command.stdout(Stdio::piped()).stderr(Stdio::piped());
+        Waiting(Some(command.spawn().unwrap()))
+    }
+}
+
+pub struct Waiting(Option<Child>);
+
+impl Waiting {
+    pub fn end(mut self) -> (i32, Value) {
+        read(&self.0.take().unwrap().wait_with_output().unwrap())
+    }
+
+    /// Returns when it says that the hub is gone.
+    pub fn until_it_is_alone(&mut self) {
+        let from = self.0.as_mut().unwrap().stderr.as_mut().unwrap();
+        let mut line = String::new();
+        BufReader::new(from).read_line(&mut line).unwrap();
+        assert!(line.contains("Waiting for one"), "{line}");
+    }
+}
+
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.0.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+fn read(output: &Output) -> (i32, Value) {
+    let text = String::from_utf8(output.stdout.clone()).unwrap();
+    let answer = serde_json::from_str(&text).unwrap_or_else(|_| {
+        // A failure without an answer.
+        Value::String(text + &String::from_utf8_lossy(&output.stderr))
+    });
+    (output.status.code().unwrap(), answer)
+}
+
+/// The events of some entries.
+pub fn events(entries: &Value) -> Vec<&str> {
+    let entries = entries.as_array().unwrap().iter();
+    entries
+        .map(|entry| entry["event"]["type"].as_str().unwrap())
+        .collect()
+}

@@ -1,0 +1,537 @@
+//! `kepler hub`: how agents and people reach the hub of a project.
+//!
+//! Each command connects, asks one thing and ends. The hub knows that an agent is there from its
+//! lease, not from a connection.
+
+use std::{
+    env,
+    io::{self, IsTerminal, Read},
+    path::{Path, PathBuf},
+    process::ExitCode,
+    thread,
+    time::{Duration, Instant},
+};
+
+use kepler_hub::{Answer, CONFIG, Client, Found, Limits, MAX_MESSAGE, Server, Trouble, is_name};
+use kepler_protocol::{
+    AgentId, Pattern, Revision, Sequence, SessionId, Text, ThreadId, VERSION,
+    edit::Outcome,
+    hub::{Code, Entry, Link, Recipient, Refusal, Reply, Request, Role},
+};
+use lexopt::{Arg, Parser};
+use serde::de::DeserializeOwned;
+use serde_json::json;
+
+use crate::{
+    seat::Seat,
+    show::{self, Format},
+};
+
+const USAGE: &str = "usage: kepler hub <command>
+
+  serve                          runs the hub of this project. Ends if one runs already
+  open --role <role> <goal>      starts a session, and ends the last one of this agent
+  brief                          goal, tasks, claims, decisions, and what happened since the last call
+  read <path>...                 values, such as `effects/burn.json#/period`
+  edit                           changes values. Reads an edit from the standard input:
+                                 {\"base\":3,\"reads\":[\"a.json#/x\"],\"why\":\"...\",
+                                  \"changes\":[{\"do\":\"set\",\"path\":\"a.json#/y\",\"value\":1}]}
+  say --to <whom> <text>         <whom> is agent:<name>, role:<role> or docs:<pattern>
+      --thread <id>              answers in a thread
+      --link <path>@<revision>   points at a value. Can come more than once
+  wait [--seconds <n>]           waits for news for this agent, 600 seconds if you don't say
+  close                          ends the session and releases its claims
+  call                           sends any other request of the protocol from the standard input,
+                                 such as {\"type\":\"claim\",\"what\":[\"effects/**\"],\"why\":\"...\",
+                                 \"exclusive\":false}
+
+  --as <agent>                   who you are. KEPLER_AGENT says it for all commands
+  --project <folder>             the project. Otherwise this folder, or the next one above it with
+                                 a .kepler/hub.json
+  --json, --text                 how to print. Otherwise text on a terminal, and JSON elsewhere
+
+Roles: author, reviewer, coordinator, player.
+
+Exit codes:
+  0  done. For `wait`: there is news
+  1  the hub refused it, or something failed
+  2  wrong arguments or input. Nothing was sent
+  3  no hub, or it went away before it answered. Then the request may have happened
+  4  no session: none was opened, its lease ran out, or the hub started again. Run `open`, then
+     `brief`
+  5  `wait`: no news in that time
+  6  `edit`: a conflict, or not valid. Nothing was applied
+
+`wait` remembers how far it got, so nothing is lost between two of them. If the hub stops, it waits
+for the next one and then ends with 4, because claims end with the hub.";
+
+const DONE: u8 = 0;
+const FAILED: u8 = 1;
+pub const USED_WRONG: u8 = 2;
+const NO_HUB: u8 = 3;
+const NO_SESSION: u8 = 4;
+const NO_NEWS: u8 = 5;
+const NOT_APPLIED: u8 = 6;
+
+/// Why a command didn't get an answer to print.
+struct Failure(u8, String);
+
+type Result<T> = std::result::Result<T, Failure>;
+
+impl From<io::Error> for Failure {
+    fn from(e: io::Error) -> Self {
+        Self(FAILED, e.to_string())
+    }
+}
+
+impl From<Trouble> for Failure {
+    fn from(trouble: Trouble) -> Self {
+        Self(NO_HUB, trouble.to_string())
+    }
+}
+
+impl From<lexopt::Error> for Failure {
+    fn from(e: lexopt::Error) -> Self {
+        wrong(e)
+    }
+}
+
+fn wrong(why: impl ToString) -> Failure {
+    Failure(USED_WRONG, why.to_string())
+}
+
+pub fn run(args: Parser) -> ExitCode {
+    let code = Options::parse(args).and_then(|options| {
+        if options.help {
+            println!("{USAGE}");
+            return Ok(DONE);
+        }
+        options.run()
+    });
+    ExitCode::from(code.unwrap_or_else(|Failure(code, why)| {
+        eprintln!("{}", show::harmless(Format::Text, &why));
+        if code == USED_WRONG {
+            eprintln!("Run `kepler hub --help` for the commands.");
+        }
+        code
+    }))
+}
+
+#[derive(Default)]
+struct Options {
+    command: String,
+    /// What comes after the command and isn't an option.
+    values: Vec<String>,
+    agent: Option<String>,
+    project: Option<PathBuf>,
+    format: Option<Format>,
+    help: bool,
+    role: Option<String>,
+    to: Option<String>,
+    thread: Option<String>,
+    links: Vec<String>,
+    seconds: Option<u32>,
+}
+
+impl Options {
+    fn parse(mut args: Parser) -> Result<Self> {
+        use lexopt::ValueExt;
+        let mut options = Self::default();
+        let mut command = None;
+        while let Some(arg) = args.next()? {
+            // Options of one command are refused for the others, so that none is ignored.
+            let only = |wanted: &str| match command.as_deref() {
+                Some(command) if command == wanted => Ok(()),
+                _ => Err(wrong(format!("this option belongs after `{wanted}`"))),
+            };
+            match arg {
+                Arg::Value(value) if command.is_none() => command = Some(value.string()?),
+                Arg::Value(value) => options.values.push(value.string()?),
+                Arg::Long("help") | Arg::Short('h') => options.help = true,
+                Arg::Long("as") => options.agent = Some(args.value()?.string()?),
+                Arg::Long("project") => options.project = Some(args.value()?.into()),
+                Arg::Long("json") => options.format = Some(Format::Json),
+                Arg::Long("text") => options.format = Some(Format::Text),
+                Arg::Long("role") => {
+                    only("open")?;
+                    options.role = Some(args.value()?.string()?);
+                }
+                Arg::Long("to") => {
+                    only("say")?;
+                    options.to = Some(args.value()?.string()?);
+                }
+                Arg::Long("thread") => {
+                    only("say")?;
+                    options.thread = Some(args.value()?.string()?);
+                }
+                Arg::Long("link") => {
+                    only("say")?;
+                    options.links.push(args.value()?.string()?);
+                }
+                Arg::Long("seconds") => {
+                    only("wait")?;
+                    options.seconds = Some(args.value()?.parse()?);
+                }
+                other => return Err(other.unexpected().into()),
+            }
+        }
+        options.help |= command.is_none();
+        options.command = command.unwrap_or_default();
+        Ok(options)
+    }
+
+    fn run(self) -> Result<u8> {
+        let project = self.find_project()?;
+        let format = self.format.unwrap_or(if io::stdout().is_terminal() {
+            Format::Text
+        } else {
+            Format::Json
+        });
+        if self.command == "serve" {
+            self.no_values()?;
+            return serve(&project, format);
+        }
+        // Everything is checked before the first look at the hub.
+        let request = self.request()?;
+        let agent = self.agent.or_else(|| env::var("KEPLER_AGENT").ok());
+        let agent = agent.ok_or_else(|| wrong("who are you? Use --as or KEPLER_AGENT"))?;
+        let agent = AgentId(agent);
+        if !is_name(&agent) {
+            return Err(wrong("an agent's name has letters, digits and -_.@ only"));
+        }
+        let caller = Caller {
+            project,
+            agent,
+            format,
+        };
+        match request {
+            Todo::Open(role, goal) => caller.open(role, goal),
+            Todo::Ask(request) => caller.ask(request),
+            Todo::Wait(seconds) => caller.wait(seconds),
+        }
+    }
+
+    fn find_project(&self) -> Result<PathBuf> {
+        if let Some(project) = &self.project {
+            return Ok(project.clone());
+        }
+        let here = env::current_dir()?;
+        let found = here.ancestors().find(|folder| folder.join(CONFIG).exists());
+        Ok(found.unwrap_or(&here).into())
+    }
+
+    fn no_values(&self) -> Result<()> {
+        match self.values.first() {
+            Some(_) => Err(wrong(format!("`{}` takes no values", self.command))),
+            None => Ok(()),
+        }
+    }
+
+    fn one_text(&self) -> Result<Text> {
+        match &self.values[..] {
+            [text] => Text::new(text).ok_or_else(|| wrong("a text can't be empty")),
+            _ => Err(wrong("this needs one text. Put it in quotes")),
+        }
+    }
+
+    fn request(&self) -> Result<Todo> {
+        if !matches!(&*self.command, "open" | "read" | "say") {
+            self.no_values()?;
+        }
+        Ok(match &*self.command {
+            "open" => {
+                let role = self.role.as_deref();
+                let role = role.ok_or_else(|| wrong("`open` needs --role"))?;
+                Todo::Open(parse_role(role)?, self.one_text()?)
+            }
+            "brief" => Todo::Ask(Request::Brief {}),
+            "read" => {
+                let paths: Vec<_> = self.values.iter().map(|path| json!(path)).collect();
+                let read = json!({ "type": "read", "paths": paths, "workspace": null });
+                Todo::Ask(serde_json::from_value(read).map_err(wrong)?)
+            }
+            "edit" => Todo::Ask(Request::Edit {
+                edit: read_input()?,
+                workspace: None,
+            }),
+            "say" => {
+                let to = self.to.as_deref();
+                let links = self.links.iter().map(|link| parse_link(link));
+                Todo::Ask(Request::Say {
+                    to: parse_recipient(to.ok_or_else(|| wrong("`say` needs --to"))?)?,
+                    thread: self.thread.clone().map(ThreadId),
+                    text: self.one_text()?,
+                    links: links.collect::<Result<_>>()?,
+                })
+            }
+            "wait" => Todo::Wait(self.seconds.unwrap_or(600)),
+            "close" => Todo::Ask(Request::Close {}),
+            "call" => match read_input()? {
+                // These also change what the commands remember.
+                Request::Open { .. } | Request::Wait { .. } => {
+                    return Err(wrong("use the command with that name"));
+                }
+                request => Todo::Ask(request),
+            },
+            _ => return Err(wrong("there is no such command")),
+        })
+    }
+}
+
+enum Todo {
+    Open(Role, Text),
+    Ask(Request),
+    Wait(u32),
+}
+
+fn parse_role(role: &str) -> Result<Role> {
+    serde_json::from_value(json!(role))
+        .map_err(|_| wrong("a role is author, reviewer, coordinator or player"))
+}
+
+fn parse_recipient(to: &str) -> Result<Recipient> {
+    match to.split_once(':') {
+        Some(("agent", name)) => Ok(Recipient::Agent(AgentId(name.into()))),
+        Some(("role", role)) => parse_role(role).map(Recipient::Role),
+        Some(("docs", pattern)) => {
+            let pattern = Pattern::parse(pattern).map_err(wrong)?;
+            Ok(Recipient::Documents(pattern))
+        }
+        _ => Err(wrong("--to is agent:<name>, role:<role> or docs:<pattern>")),
+    }
+}
+
+fn parse_link(link: &str) -> Result<Link> {
+    let parts = link.rsplit_once('@');
+    let parts = parts.and_then(|(path, revision)| Some((path, revision.parse().ok()?)));
+    let (path, revision) = parts.ok_or_else(|| wrong("--link is <path>@<revision>"))?;
+    Ok(Link::Value {
+        path: kepler_protocol::Path::parse(path).map_err(wrong)?,
+        revision: Revision(revision),
+    })
+}
+
+fn read_input<T: DeserializeOwned>() -> Result<T> {
+    let mut text = Vec::new();
+    let most = MAX_MESSAGE as u64;
+    io::stdin().take(most + 1).read_to_end(&mut text)?;
+    if text.len() > MAX_MESSAGE {
+        return Err(wrong("the input is too large for the hub"));
+    }
+    serde_json::from_slice(&text).map_err(|e| wrong(format!("the input isn't right: {e}")))
+}
+
+fn serve(project: &Path, format: Format) -> Result<u8> {
+    let failed = |why| Failure(FAILED, why);
+    let found = Server::start(project, Limits::default()).map_err(failed)?;
+    let (started, address) = match &found {
+        Found::Here(server) => (true, server.address()),
+        Found::There(address) => (false, *address),
+    };
+    let text = match (format, started) {
+        (Format::Json, _) => {
+            json!({ "started": started, "address": address.to_string() }).to_string()
+        }
+        (Format::Text, true) => format!("the hub listens on {address}"),
+        (Format::Text, false) => format!("the hub runs already, on {address}"),
+    };
+    show::print(format, &text)?;
+    if let Found::Here(server) = found {
+        server.run()?;
+    }
+    Ok(DONE)
+}
+
+/// An agent that runs a command.
+struct Caller {
+    project: PathBuf,
+    agent: AgentId,
+    format: Format,
+}
+
+impl Caller {
+    fn open(&self, role: Role, goal: Text) -> Result<u8> {
+        // Without a hub, this ends here and leaves no files behind.
+        drop(Client::connect(&self.project)?);
+        let lock = Seat::lock_open(&self.project, &self.agent)?;
+        // Not the connection from before: the hub hangs up if waiting for the lock takes long.
+        let mut client = Client::connect(&self.project)?;
+        if let Some(old) = Seat::load(&self.project, &self.agent)? {
+            let (closed, inbox) = client.call(Some(&old.session), Request::Close {})?;
+            // It is fine if it ended already. Otherwise its key must stay.
+            if closed.as_ref().is_err_and(|e| e.code != Code::NoSession) {
+                show::answer(self.format, &closed, &inbox)?;
+                return Ok(code(&closed));
+            }
+        }
+        let open = Request::Open {
+            version: VERSION,
+            agent: self.agent.clone(),
+            role,
+            goal,
+        };
+        let (result, inbox) = client.call(None, open)?;
+        if let Ok(Reply::Opened { session }) = &result {
+            let (id, end) = (session.id.clone(), session.cursor);
+            Seat::take(&self.project, &self.agent, id, end, &inbox)?;
+            // If this process dies before the goodbye, the hub ends the session.
+            client.close();
+        }
+        drop(lock);
+        show::answer(self.format, &result, &inbox)?;
+        Ok(code(&result))
+    }
+
+    fn seat(&self) -> Result<Seat> {
+        let seat = Seat::load(&self.project, &self.agent)?;
+        seat.ok_or_else(|| {
+            let why = format!("{} has no session here. Run `open` first", self.agent);
+            Failure(NO_SESSION, why)
+        })
+    }
+
+    fn ask(&self, request: Request) -> Result<u8> {
+        let session = self.seat()?.session;
+        let (result, mut inbox) = Client::connect(&self.project)?.call(Some(&session), request)?;
+        show::answer(self.format, &result, &inbox)?;
+        if let Ok(Reply::Brief { brief }) = &result {
+            inbox.extend(brief.news.iter().cloned());
+        }
+        self.remember(&session, &inbox, None)?;
+        Ok(code(&result))
+    }
+
+    fn remember(
+        &self,
+        session: &SessionId,
+        printed: &[Entry],
+        cursor: Option<Sequence>,
+    ) -> Result<()> {
+        Seat::remember(&self.project, &self.agent, session, printed, cursor)?;
+        Ok(())
+    }
+
+    fn wait(&self, seconds: u32) -> Result<u8> {
+        let until = Instant::now() + Duration::from_secs(seconds.into());
+        let Seat {
+            session,
+            cursor: mut after,
+            ..
+        } = self.seat()?;
+        let mut line = Line::new(&self.project, until);
+        loop {
+            let ((result, mut news), is_late) = line.wait(&session, after)?;
+            let Ok(Reply::Entries { entries, next }) = result else {
+                show::answer(self.format, &result, &news)?;
+                return Ok(code(&result));
+            };
+            news.extend(entries);
+            // Other commands of this agent may have printed some of it by now.
+            let heard = self.seat()?.heard;
+            news.retain(|entry| !heard.contains(&entry.sequence));
+            if !news.is_empty() || is_late {
+                let entries = Reply::Entries {
+                    entries: news.clone(),
+                    next,
+                };
+                show::answer(self.format, &Ok(entries), &[])?;
+            }
+            // Only now, so that the next wait brings it again if nobody got it.
+            if next > after {
+                self.remember(&session, &news, Some(next))?;
+                after = next;
+            }
+            if !news.is_empty() {
+                return Ok(DONE);
+            }
+            if is_late {
+                return Ok(NO_NEWS);
+            }
+        }
+    }
+}
+
+/// A connection that finds the next hub if this one goes away.
+struct Line<'a> {
+    project: &'a Path,
+    until: Instant,
+    client: Option<Client>,
+    pause: Duration,
+    lost: bool,
+}
+
+/// The first and the longest pause between two looks for a hub.
+const PAUSES: (Duration, Duration) = (Duration::from_millis(50), Duration::from_secs(2));
+
+impl<'a> Line<'a> {
+    fn new(project: &'a Path, until: Instant) -> Self {
+        Self {
+            project,
+            until,
+            client: None,
+            pause: PAUSES.0,
+            lost: false,
+        }
+    }
+
+    /// Asks for news until a hub answers. Also says whether the time was up when it asked.
+    ///
+    /// The last try is always one after the time is up, which only looks.
+    ///
+    /// While a hub runs, this only waits for it. Without one, nothing could wake it, so it looks
+    /// for the hub's file now and then.
+    fn wait(&mut self, session: &SessionId, after: Sequence) -> Result<(Answer, bool)> {
+        loop {
+            let is_last = self.left().is_zero();
+            let trouble = match self.try_wait(session, after) {
+                Ok(answer) => {
+                    self.pause = PAUSES.0;
+                    return Ok(answer);
+                }
+                Err(trouble) => trouble,
+            };
+            self.client = None;
+            if is_last {
+                return Err(trouble.into());
+            }
+            if !self.lost {
+                self.lost = true;
+                eprintln!("no hub answers. Waiting for one");
+            }
+            thread::sleep(self.pause.min(self.left()));
+            self.pause = (self.pause * 2).min(PAUSES.1);
+        }
+    }
+
+    fn left(&self) -> Duration {
+        self.until.saturating_duration_since(Instant::now())
+    }
+
+    fn try_wait(
+        &mut self,
+        session: &SessionId,
+        after: Sequence,
+    ) -> std::result::Result<(Answer, bool), Trouble> {
+        let client = match &mut self.client {
+            Some(client) => client,
+            none => none.insert(Client::connect(self.project)?),
+        };
+        // Only now, because connecting takes time too.
+        let left = self.until.saturating_duration_since(Instant::now());
+        // Not zero before the time is up.
+        let seconds = u32::try_from(left.as_secs_f64().ceil() as u64).unwrap_or(u32::MAX);
+        let answer = client.call(Some(session), Request::Wait { after, seconds })?;
+        Ok((answer, seconds == 0))
+    }
+}
+
+fn code(result: &std::result::Result<Reply, Refusal>) -> u8 {
+    match result {
+        Ok(Reply::Edited {
+            outcome: Outcome::Conflict { .. } | Outcome::Invalid { .. },
+        }) => NOT_APPLIED,
+        Ok(_) => DONE,
+        Err(refusal) if refusal.code == Code::NoSession => NO_SESSION,
+        Err(_) => FAILED,
+    }
+}
