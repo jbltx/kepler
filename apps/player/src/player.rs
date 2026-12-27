@@ -8,9 +8,12 @@ use crate::{
 use kepler_ecs::Entity;
 use kepler_math::{Quat, Transform, Vec3};
 use kepler_render::Thing;
-use kepler_replay::Game;
+use kepler_replay::{Game, Recorder};
 use std::{collections::BTreeMap, time::Duration};
 use web_time::Instant;
+
+/// Ten seconds between two snapshots, so that `kepler replay` and the editor go to any tick soon.
+const EVERY: u64 = 600;
 
 type Input<S> = <<S as Show>::Game as Game>::Input;
 
@@ -132,6 +135,26 @@ impl<S: Show> Player<S> {
 
     pub fn hash(&self) -> Result<u64> {
         Ok(self.game.world().hash()?)
+    }
+
+    /// All ticks since the start, as a replay file. It plays them again, because a hash in each live
+    /// tick would cost everybody who never saves one.
+    pub fn replay(&self) -> Result<Vec<u8>> {
+        let (game, header) = self.show.record().ok_or("only arena writes a replay")?;
+        let mut recorder = Recorder::new(game, header, EVERY);
+        // Those of the current tick come later: the next tick applies them.
+        for (tick, inputs) in self.inputs.range(..self.ticks()) {
+            recorder.advance(tick - recorder.tick())?;
+            for input in inputs {
+                recorder.input(input.clone()).map_err(|e| e.to_string())?;
+            }
+        }
+        recorder.advance(self.ticks() - recorder.tick())?;
+        let (replay, game) = recorder.finish()?;
+        if game.world().hash()? != self.hash()? {
+            return Err("the run is another one when it plays again, so there is no replay".into());
+        }
+        Ok(replay.to_bytes()?)
     }
 
     pub fn status(&self) -> String {

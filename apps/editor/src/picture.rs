@@ -1,6 +1,6 @@
 //! Draws the editor without a window, for agents and measurements.
 
-use crate::{Failure, Options, draw::Drawing, editor::Editor, scene::Pile, show::Show};
+use crate::{Failure, Options, draw::Drawing, editor::Editor, show::Show};
 use kepler_render::{Canvas, Gpu};
 use std::{
     fs::File,
@@ -14,13 +14,17 @@ const SCALE: f32 = 1.5;
 const JUMPS: u64 = 200;
 
 /// Plays one tick per frame. Then it draws the picture, and measures jumps through the whole run.
-pub fn draw(mut editor: Editor<Pile>, frames: u64, options: &Options) -> Result<(), Failure> {
+pub fn draw<G: Show>(mut editor: Editor<G>, frames: u64, options: &Options) -> Result<(), Failure> {
+    let (first, last) = (editor.run().first(), editor.run().last());
+    if frames > last - first {
+        return Err(format!("--frames: the run has only {} ticks", last - first).into());
+    }
     let gpu = pollster::block_on(Gpu::new())?;
     let canvas = Canvas::new(&gpu, SIZE);
     let theme = options.theme;
     let mut drawing = Drawing::new(&gpu, Canvas::FORMAT, egui::Context::default(), theme);
     let (mut ticks, mut draws) = (vec![], vec![]);
-    let mut frame = |editor: &mut Editor<Pile>| {
+    let mut frame = |editor: &mut Editor<G>| {
         let start = Instant::now();
         drawing.draw(&gpu, &canvas.frame(), input(SIZE, SCALE), editor);
         gpu.wait().map(|()| start.elapsed())
@@ -55,7 +59,7 @@ pub fn draw(mut editor: Editor<Pile>, frames: u64, options: &Options) -> Result<
 
     let mut jumps = vec![];
     for i in 0..JUMPS {
-        let to = i * 7919 % (editor.run().last() + 1);
+        let to = first + i * 7919 % (last - first + 1);
         let start = Instant::now();
         editor.go_to(to);
         jumps.push(start.elapsed());
@@ -83,7 +87,7 @@ pub fn input(size: [u32; 2], scale: f32) -> egui::RawInput {
 }
 
 /// Whether the editor is where the run was.
-fn check(editor: &Editor<Pile>) -> Result<(), Failure> {
+fn check<G: Show>(editor: &Editor<G>) -> Result<(), Failure> {
     if let Some(trouble) = editor.trouble() {
         return Err(trouble.into());
     }

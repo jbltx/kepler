@@ -1,7 +1,8 @@
-//! `kepler-editor` shows a recorded run: any tick, and the values of any body. `--help` says how.
+//! `kepler-editor` shows a recorded run: any tick, and the values of anybody. `--help` says how.
 //!
 //! It only reads. It runs its own copy of the simulation, and nothing here changes a tick.
 
+mod arena;
 mod draw;
 mod editor;
 mod orbit;
@@ -19,9 +20,13 @@ type Failure = Box<dyn std::error::Error>;
 const USED_WRONG: u8 = 2;
 const MOST_TICKS: u64 = 36_000;
 
-const USAGE: &str = "usage: kepler-editor [options]
+const USAGE: &str = "usage: kepler-editor [<replay>] [options]
 
-It records a pile that falls, and opens it. It can't open a replay file yet.
+It opens a replay of arena, such as `kepler-player --replay` writes. Without one, it records a pile
+that falls.
+
+  --documents <folder>  what the replay was recorded with, if not with the documents that this program
+                        was built with
 
   --bodies <n>          how many bodies fall, 300 by default and at most 2000
   --ticks <n>           how long the run is, 600 by default and at most 36000
@@ -40,8 +45,10 @@ In the window:
 
 #[derive(Debug, PartialEq)]
 struct Options {
-    bodies: u16,
-    ticks: u64,
+    replay: Option<PathBuf>,
+    documents: Option<PathBuf>,
+    bodies: Option<u16>,
+    ticks: Option<u64>,
     memory: usize,
     theme: Option<egui::Theme>,
     frames: Option<u64>,
@@ -51,10 +58,12 @@ struct Options {
 
 /// `None` for `--help`.
 fn options(mut args: lexopt::Parser) -> Result<Option<Options>, lexopt::Error> {
-    use lexopt::prelude::{Long, Short, ValueExt};
+    use lexopt::prelude::{Long, Short, Value, ValueExt};
     let mut options = Options {
-        bodies: 300,
-        ticks: 600,
+        replay: None,
+        documents: None,
+        bodies: None,
+        ticks: None,
         memory: 256,
         theme: None,
         frames: None,
@@ -63,8 +72,10 @@ fn options(mut args: lexopt::Parser) -> Result<Option<Options>, lexopt::Error> {
     };
     while let Some(arg) = args.next()? {
         match arg {
-            Long("bodies") => options.bodies = args.value()?.parse()?,
-            Long("ticks") => options.ticks = args.value()?.parse()?,
+            Value(file) if options.replay.is_none() => options.replay = Some(file.into()),
+            Long("documents") => options.documents = Some(args.value()?.into()),
+            Long("bodies") => options.bodies = Some(args.value()?.parse()?),
+            Long("ticks") => options.ticks = Some(args.value()?.parse()?),
             Long("memory") => options.memory = args.value()?.parse()?,
             Long("theme") => {
                 options.theme = Some(match args.value()?.to_str() {
@@ -80,14 +91,23 @@ fn options(mut args: lexopt::Parser) -> Result<Option<Options>, lexopt::Error> {
             _ => return Err(arg.unexpected()),
         }
     }
-    if options.bodies > scene::MOST_BODIES {
+    if options.replay.is_some() && (options.bodies.is_some() || options.ticks.is_some()) {
+        return Err("--bodies and --ticks are for a pile, and not for a replay".into());
+    }
+    if options.documents.is_some() && options.replay.is_none() {
+        return Err("--documents needs a replay".into());
+    }
+    if options.bodies > Some(scene::MOST_BODIES) {
         return Err("--bodies can be at most 2000".into());
     }
-    if !(1..=MOST_TICKS).contains(&options.ticks) {
+    if options
+        .ticks
+        .is_some_and(|n| !(1..=MOST_TICKS).contains(&n))
+    {
         return Err("--ticks is from 1 to 36000".into());
     }
-    if options.frames.is_some_and(|n| n == 0 || n > options.ticks) {
-        return Err("--frames is from 1 to the --ticks of the run".into());
+    if options.frames == Some(0) {
+        return Err("--frames needs at least 1".into());
     }
     if options.frames.is_none() && (options.screenshot.is_some() || options.select.is_some()) {
         return Err("--screenshot and --select need --frames".into());
@@ -97,7 +117,15 @@ fn options(mut args: lexopt::Parser) -> Result<Option<Options>, lexopt::Error> {
 
 fn run(options: &Options) -> Result<(), Failure> {
     let limit = options.memory.saturating_mul(1_000_000);
-    let run = scene::record(options.bodies, options.ticks, limit)?;
+    if let Some(replay) = &options.replay {
+        let run = arena::open(replay, options.documents.as_deref(), limit)?;
+        return show(run, options);
+    }
+    let (bodies, ticks) = (options.bodies.unwrap_or(300), options.ticks.unwrap_or(600));
+    show(scene::record(bodies, ticks, limit)?, options)
+}
+
+fn show<G: show::Show>(run: scrubber::Scrubber<G>, options: &Options) -> Result<(), Failure> {
     let editor = editor::Editor::new(run);
     match options.frames {
         Some(frames) => picture::draw(editor, frames, options),
@@ -138,16 +166,21 @@ mod tests {
         let good = good.unwrap().unwrap();
         assert_eq!((good.frames, good.select), (Some(9), Some(3)));
         assert_eq!(good.theme, Some(egui::Theme::Light));
+        let replay = parse(&["a.replay", "--documents", "b"]).unwrap().unwrap();
+        assert_eq!(replay.replay, Some("a.replay".into()));
+        assert_eq!(replay.documents, Some("b".into()));
         for bad in [
             &["--screenshot", "a.png"][..],
             &["--select", "1"],
             &["--frames", "0"],
-            &["--frames", "601"],
             &["--ticks", "0"],
             &["--ticks", "36001"],
             &["--bodies", "2001"],
             &["--theme", "pink"],
-            &["run.krpl"],
+            &["a.replay", "b.replay"],
+            &["a.replay", "--bodies", "5"],
+            &["a.replay", "--ticks", "5"],
+            &["--documents", "a"],
         ] {
             assert!(parse(bad).is_err(), "{bad:?}");
         }

@@ -1,7 +1,7 @@
 use kepler_ecs::Entity;
 use kepler_math::Vec3;
 use kepler_render::{Thing, View};
-use kepler_replay::Game;
+use kepler_replay::{Game, Header};
 use std::time::Duration;
 
 /// How a game looks. It only ever reads the game, so a picture can't change the state.
@@ -10,6 +10,12 @@ pub trait Show {
 
     /// The game at tick 0, the same each time. What this showed before is over.
     fn start(&mut self) -> Self::Game;
+
+    /// Another game at tick 0, and what a replay of it depends on. `None` if nothing can read such a
+    /// replay.
+    fn record(&self) -> Option<(Self::Game, Header)> {
+        None
+    }
 
     /// What there is to see. Called once at tick 0 and once after each tick, so it may remember what
     /// happened earlier.

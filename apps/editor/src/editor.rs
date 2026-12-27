@@ -63,7 +63,9 @@ impl<G: Show> Editor<G> {
     }
 
     pub fn things(&self) -> Vec<Thing> {
-        self.things.iter().map(|(_, thing)| *thing).collect()
+        let mut things = self.run.game().scenery();
+        things.extend(self.things.iter().map(|(_, thing)| *thing));
+        things
     }
 
     pub fn select(&mut self, entity: Option<Entity>) {
@@ -90,7 +92,7 @@ impl<G: Show> Editor<G> {
         self.playing = !self.playing;
         self.owed = 0;
         if self.playing && self.run.tick() == self.run.last() {
-            self.go_to(0);
+            self.go_to(self.run.first());
         }
     }
 
@@ -176,7 +178,7 @@ impl<G: Show> Editor<G> {
     }
 
     fn transport(&mut self, ui: &mut egui::Ui) {
-        let last = self.run.last();
+        let (first, last) = (self.run.first(), self.run.last());
         ui.add_space(4.0);
         ui.horizontal(|ui| {
             let button = |ui: &mut egui::Ui, text: &str, help: &str| {
@@ -205,11 +207,11 @@ impl<G: Show> Editor<G> {
             // From the right, so that the slider gets what is left.
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.monospace(format!("/ {last}"));
-                let typed = egui::DragValue::new(&mut tick).range(0..=last);
+                let typed = egui::DragValue::new(&mut tick).range(first..=last);
                 let typed = ui.add(typed).on_hover_text("Drag, or click to type a tick");
                 ui.label("tick");
                 ui.spacing_mut().slider_width = ui.available_width();
-                let slider = egui::Slider::new(&mut tick, 0..=last).show_value(false);
+                let slider = egui::Slider::new(&mut tick, first..=last).show_value(false);
                 if ui.add(slider).changed() || typed.changed() {
                     self.playing = false;
                     self.go_to(tick);
@@ -247,7 +249,9 @@ impl<G: Show> Editor<G> {
         }
         area.show_rows(ui, height, self.things.len(), |ui, rows| {
             for (entity, thing) in &self.things[rows] {
-                let text = format!("{:<7}{}", entity.to_string(), name(&thing.shape));
+                let name = self.run.game().name(*entity);
+                let name = name.unwrap_or_else(|| shape(&thing.shape).into());
+                let text = format!("{:<7}{name}", entity.to_string());
                 let label = egui::Button::selectable(self.selected == Some(*entity), text);
                 let size = Vec2::new(ui.available_width(), height);
                 // An empty text on the right keeps the label on the left.
@@ -267,7 +271,8 @@ impl<G: Show> Editor<G> {
             ui.allocate_space(ui.available_size());
             return;
         };
-        ui.strong(format!("entity {entity}"));
+        let name = self.run.game().name(entity);
+        ui.strong(name.unwrap_or_else(|| format!("entity {entity}")));
         let sections = self.run.game().inspect(entity);
         if sections.is_empty() {
             ui.weak(format!("not alive at tick {}", self.run.tick()));
@@ -334,7 +339,7 @@ fn whole_pixels(rect: Rect, scale: f32) -> Rect {
     Rect::from_min_max(edge(rect.min), edge(rect.max))
 }
 
-fn name(shape: &Shape) -> &'static str {
+fn shape(shape: &Shape) -> &'static str {
     match shape {
         Shape::Box { .. } => "box",
         Shape::Sphere { .. } => "sphere",

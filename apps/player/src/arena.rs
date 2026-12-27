@@ -5,11 +5,11 @@ use crate::{
     follow::{RIGHT, TO_EYE, UP},
     show::{Seen, Show},
 };
-use kepler_arena::{Actor, Arena, GROUND, GROUND_POSITION, Happened, Setup};
+use kepler_arena::{Actor, Arena, GROUND, GROUND_POSITION, Happened, Setup, on_ground};
 use kepler_ecs::Entity;
 use kepler_math::{Quat, Transform, Vec3};
 use kepler_render::{Shape, Thing};
-use kepler_replay::Game;
+use kepler_replay::{Game, Header};
 use std::{
     collections::BTreeMap,
     f32::consts::{FRAC_PI_2, PI, TAU},
@@ -297,16 +297,17 @@ impl ArenaShow {
             .step_by(1000)
             .zip(&self.setup.scene().regions)
         {
+            let Some(shape) = on_ground(region) else {
+                continue;
+            };
             let origin = region.origin.map(|x| x as f32);
             for (i, (color, size)) in (0..).zip(LAVA.into_iter().zip([1.0, 0.94, 0.6 + 0.1 * glow]))
             {
                 let place = Vec3::new(origin[0], 0.02 * f32::from(i + 1), origin[2]);
                 let part = part + 100 * i;
-                match region.shape {
+                match shape {
                     kepler_arena::RegionShape::Sphere { radius } => {
-                        // Where the sphere meets the floor, because the feet decide who is inside.
-                        let across = radius * radius - region.origin[1] * region.origin[1];
-                        let radius = across.max(0.0).sqrt() as f32 * size;
+                        let radius = radius as f32 * size;
                         seen.extend(disc(entity, part, place, radius, 24, color));
                     }
                     kepler_arena::RegionShape::Box { half_extents } => {
@@ -326,6 +327,10 @@ impl Show for ArenaShow {
     fn start(&mut self) -> Arena {
         *self = Self::new(self.setup.clone());
         Arena::new(&self.setup, SEED)
+    }
+
+    fn record(&self) -> Option<(Arena, Header)> {
+        Some((Arena::new(&self.setup, SEED), self.setup.header(SEED)))
     }
 
     fn see(&mut self, arena: &Arena) -> Vec<Seen> {
@@ -658,6 +663,29 @@ mod tests {
         );
         assert!(parts(&seen, &arena, "player-1", part::FLAMES, 12).len() > 6);
         assert!(parts(&seen, &arena, "goblin-1", part::FLAMES, 12).is_empty());
+    }
+
+    #[test]
+    fn lava_in_the_air_is_not_on_the_floor() {
+        let lava = |height: i32| {
+            let texts = DOCUMENTS.map(|(name, text)| {
+                let was = "shape: Sphere\n    origin: [0, 0, 10]\n    radius: 4\n";
+                let cube = format!(
+                    "shape: Box\n    origin: [0, {height}, 10]\n    halfExtents: [2, 1, 2]\n"
+                );
+                (name, text.replace(was, &cube))
+            });
+            let texts: Vec<_> = texts
+                .iter()
+                .map(|(name, text)| (*name, &text[..]))
+                .collect();
+            let mut show = ArenaShow::new(Arc::new(Setup::from_texts(&texts).unwrap()));
+            let arena = show.start();
+            let seen = show.see(&arena);
+            parts(&seen, &arena, "player-1", part::REGIONS, 1000).len()
+        };
+        // One box for each of the three colors.
+        assert_eq!([0, 5, -5].map(lava), [3, 0, 0]);
     }
 
     #[test]

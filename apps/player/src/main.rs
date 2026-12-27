@@ -5,6 +5,8 @@ mod arena;
 #[cfg(not(target_arch = "wasm32"))]
 mod cli;
 mod clock;
+#[cfg(not(target_arch = "wasm32"))]
+mod file;
 mod follow;
 mod hashes;
 mod keys;
