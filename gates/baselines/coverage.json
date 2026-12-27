@@ -1,5 +1,5 @@
 {
-  "kepler": 79.55,
+  "kepler": 81.84,
   "kepler-content": 98.25,
   "kepler-cook": 94.22,
   "kepler-ecs": 98.34,
@@ -17,5 +17,5 @@
   "kepler-spatial": 96.63,
   "kepler-test-engine": 99.26,
   "kepler-test-mischief": 87.86,
-  "kepler-ugas": 98.65
+  "kepler-ugas": 98.76
 }
