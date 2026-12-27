@@ -930,6 +930,16 @@ pub struct ActiveCue {
     pub level: NonZeroU32,
 }
 
+/// An effect that an entity has now. One that waits in a queue isn't active.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ActiveEffect {
+    pub handle: Handle,
+    pub effect: EffectId,
+    pub level: NonZeroU32,
+    /// `None` for an infinite effect.
+    pub end: Option<Time>,
+}
+
 /// Reads the controller of an entity.
 pub struct View<'w> {
     content: Arc<Content>,
@@ -958,6 +968,23 @@ impl View<'_> {
     #[must_use]
     pub fn current(&self, attribute: AttributeId) -> Option<f64> {
         self.controller.current(&self.content, attribute)
+    }
+
+    /// The names of its attributes, always in the same order.
+    pub fn attributes(&self) -> impl Iterator<Item = &str> {
+        let config = self.content.controller(self.controller.config);
+        let attributes = config.into_iter().flat_map(|c| c.attributes.values());
+        attributes.map(|attribute| &attribute.name[..])
+    }
+
+    /// The active effects, in the order they became active.
+    pub fn effects(&self) -> impl Iterator<Item = ActiveEffect> {
+        self.controller.running.iter().map(|running| ActiveEffect {
+            handle: running.handle,
+            effect: running.effect,
+            level: running.level,
+            end: running.end,
+        })
     }
 
     /// How often this very tag is given (`ExplicitTagCounts`).
