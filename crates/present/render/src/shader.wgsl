@@ -23,7 +23,7 @@ struct Input {
     @location(4) half: f32,
     @location(5) rotation: vec4f,
     @location(6) size: vec3f,
-    // The last part says whether the thing has squares.
+    // The last part says how to paint: above 0.75 with squares, above 0.25 as a sign.
     @location(7) color: vec4f,
 }
 
@@ -97,7 +97,10 @@ fn fragment(in: Point) -> @location(0) vec4f {
     let to_eye = normalize(globals.eye - in.world);
     // Outside of the condition, because it compares neighbouring pixels.
     let shade = 1.0 + 0.16 * squares(in.local);
-    let color = in.color.rgb * select(1.0, shade, in.color.a > 0.5);
+    let color = in.color.rgb * select(1.0, shade, in.color.a > 0.75);
+    if in.color.a > 0.25 && in.color.a < 0.75 {
+        return vec4f(in.color.rgb, 1.0);
+    }
 
     let facing = max(dot(normal, globals.to_sun), 0.0);
     let sun = facing * sunlight(in.world, normal);

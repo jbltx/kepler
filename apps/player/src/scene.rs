@@ -1,11 +1,14 @@
-//! What the player plays, until it can load a game: a pile that falls on a floor. This is
-//! simulation, so all of it lives in the world, and only a tick changes it.
+//! A pile that falls on a floor, to look at physics and to measure it. This is simulation, so all of
+//! it lives in the world, and only a tick changes it.
 
+use crate::show::{Seen, Show};
 use kepler_ecs::{Component, Entity, Error, Resource, Schedule, World};
-use kepler_math::{Pcg32, Quat, Transform, Vec3};
+use kepler_math::{Pcg32, Quat, Vec3};
 use kepler_physics::{Body, Motion, Physics, Shape};
+use kepler_render::Thing;
+use kepler_replay::Game;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, convert::Infallible};
 
 /// More would fall for minutes, and Jolt has room for 16384.
 pub const MOST_BODIES: u16 = 10_000;
@@ -56,10 +59,10 @@ impl Resource for Balls {
 
 /// How to draw an entity.
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct Look {
-    pub shape: Shape,
-    pub color: [u8; 3],
-    pub squares: bool,
+struct Look {
+    shape: Shape,
+    color: [u8; 3],
+    squares: bool,
 }
 
 impl Component for Look {
@@ -91,28 +94,68 @@ impl Scene {
             .add("tidy", tidy);
         Self { world, schedule }
     }
+}
 
-    pub fn tick(&mut self, inputs: Vec<Throw>) -> Result<(), Error> {
-        self.world.set_resource(Inputs(inputs));
+impl Game for Scene {
+    type Input = Throw;
+    type Error = Infallible;
+
+    fn input(&mut self, throw: &Throw) -> Result<(), Infallible> {
+        self.world.resource_mut::<Inputs>().0.push(*throw);
+        Ok(())
+    }
+
+    fn tick(&mut self) -> Result<(), Error> {
         self.schedule.tick(&mut self.world)
     }
 
-    pub fn ticks(&self) -> u64 {
-        self.world.tick()
+    fn world(&self) -> &World {
+        &self.world
     }
 
-    pub fn hash(&self) -> Result<u64, Error> {
-        self.world.hash()
+    fn world_mut(&mut self) -> &mut World {
+        &mut self.world
+    }
+}
+
+/// Shows everything as it is.
+pub struct Pile {
+    pub bodies: u16,
+}
+
+impl Show for Pile {
+    type Game = Scene;
+
+    fn start(&mut self) -> Scene {
+        Scene::new(self.bodies)
     }
 
-    /// Everything that can be seen, and where it is.
-    pub fn looks(&self) -> Vec<(Entity, Look, Transform)> {
-        let physics = self.world.part::<Physics>(Physics::NAME);
-        let looks = self.world.read::<Look>();
-        let place = |(entity, look): (Entity, &Look)| {
-            Some((entity, look.clone(), physics.transform(entity)?))
+    fn see(&mut self, scene: &Scene) -> Vec<Seen> {
+        let physics = scene.world.part::<Physics>(Physics::NAME);
+        let looks = scene.world.read::<Look>();
+        let see = |(entity, look): (Entity, &Look)| {
+            let thing = Thing {
+                shape: shape(&look.shape),
+                at: physics.transform(entity)?,
+                color: look.color,
+                squares: look.squares,
+            };
+            Some(Seen::thing(entity, 0, thing))
         };
-        looks.iter().filter_map(place).collect()
+        looks.iter().filter_map(see).collect()
+    }
+
+    fn status(&self, _: &Scene) -> String {
+        "Pile".into()
+    }
+}
+
+fn shape(shape: &Shape) -> kepler_render::Shape {
+    match *shape {
+        Shape::Box { half } => kepler_render::Shape::Box { half },
+        Shape::Sphere { radius } => kepler_render::Shape::Sphere { radius },
+        Shape::Capsule { half, radius } => kepler_render::Shape::Capsule { half, radius },
+        Shape::Terrain(_) => unimplemented!("terrain can't be drawn yet"),
     }
 }
 
@@ -238,7 +281,14 @@ mod tests {
     use super::*;
 
     fn count(scene: &Scene) -> usize {
-        scene.looks().len()
+        Pile { bodies: 0 }.see(scene).len()
+    }
+
+    fn tick(scene: &mut Scene, throws: &[Throw]) {
+        for throw in throws {
+            scene.input(throw).unwrap();
+        }
+        scene.tick().unwrap();
     }
 
     #[test]
@@ -248,10 +298,10 @@ mod tests {
             from: Vec3::X * (FLOOR + 1.0),
             velocity: Vec3::ZERO,
         };
-        scene.tick(vec![throw]).unwrap();
+        tick(&mut scene, &[throw]);
         assert_eq!(count(&scene), 2, "the floor and the ball");
         for _ in 0..180 {
-            scene.tick(vec![]).unwrap();
+            tick(&mut scene, &[]);
         }
         assert_eq!(count(&scene), 1);
         assert!(scene.world.resource::<Balls>().0.is_empty());
@@ -264,10 +314,10 @@ mod tests {
             from: Vec3::new(f32::from(i) * 1.5 - 75.0, 1.0, 0.0),
             velocity: Vec3::ZERO,
         };
-        scene.tick(vec![throw(0)]).unwrap();
+        tick(&mut scene, &[throw(0)]);
         let oldest = scene.world.resource::<Balls>().0[0];
         for i in 1..=100 {
-            scene.tick(vec![throw(i)]).unwrap();
+            tick(&mut scene, &[throw(i)]);
         }
         assert_eq!(count(&scene), 1 + MOST_BALLS);
         assert!(!scene.world.contains(oldest));

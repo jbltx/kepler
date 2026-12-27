@@ -76,6 +76,16 @@ impl Keys {
         inputs
     }
 
+    /// All keys went up, for example because the window isn't in front any more and gets no keys.
+    pub fn release(&mut self) -> Vec<Input> {
+        let walked = self.walk();
+        self.down.clear();
+        if walked == [0.0; 2] {
+            return vec![];
+        }
+        vec![Input::Move([0.0; 2])]
+    }
+
     /// The first binding that isn't zero.
     fn walk(&self) -> [f32; 2] {
         let one = |key| f32::from(u8::from(self.down.contains(key)));

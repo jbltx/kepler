@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 #[path = "../examples/arena_digest.rs"]
 mod arena_digest;
-use arena_digest::{CAST_FIREBALL, MOVE_RIGHT, WALK_INTO_LAVA, arena_digest, run};
+use arena_digest::{CAST_FIREBALL, MOVE_RIGHT, Step, WALK_INTO_LAVA, arena_digest, run, steps};
 
 /// What `look` finds at each `observe`.
 fn observe<T>(script: &str, look: impl Fn(&Arena) -> T) -> Vec<(String, T)> {
@@ -102,6 +102,21 @@ fn walk_into_lava() {
             row("later", 80.0, false),
         ]
     );
+}
+
+#[test]
+fn a_walk_in_short_steps_ends_at_the_same_tick() {
+    let setup = Setup::from_texts(&DOCUMENTS).unwrap();
+    let short = [r#"{ "advance": 0.01 }"#; 100].join(", ");
+    let split = MOVE_RIGHT.replace(r#"{ "advance": 1.0 }"#, &short);
+    assert_ne!(split, MOVE_RIGHT);
+    let ticks = |script| {
+        let steps = steps(&setup, script).into_iter();
+        steps
+            .map(|step| if let Step::Ticks(n) = step { n } else { 0 })
+            .sum::<u64>()
+    };
+    assert_eq!([ticks(MOVE_RIGHT), ticks(&split)], [60, 60]);
 }
 
 /// `examples/arena_digest.rs` says how to compare this with wasm.

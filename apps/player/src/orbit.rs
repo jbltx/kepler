@@ -1,8 +1,11 @@
-use crate::scene::{Throw, bounds};
+use crate::{
+    scene::{Scene, Throw, bounds},
+    show::Controls,
+};
 // A ball starts where the camera is, so the camera must have the same bits on every platform too.
 use kepler_math::{Vec3, f32 as math};
 use kepler_render::View;
-use std::f32::consts::FRAC_PI_2;
+use std::{f32::consts::FRAC_PI_2, time::Duration};
 
 const NEAREST: f32 = 3.0;
 /// Or where a large pile fits into the picture.
@@ -25,6 +28,10 @@ const AIM: f32 = 1.5;
 
 /// A camera that turns around a point.
 pub struct Orbit {
+    /// In the pile that it was made for.
+    bodies: u16,
+    /// The mouse only turns the camera while its button is down.
+    dragging: bool,
     target: Vec3,
     /// Around the vertical axis.
     yaw: f32,
@@ -40,6 +47,8 @@ impl Orbit {
     pub fn new(bodies: u16) -> Self {
         let [low, high] = bounds(bodies);
         let mut orbit = Self {
+            bodies,
+            dragging: false,
             target: Vec3::Y * (high.y * MIDDLE),
             yaw: 0.6,
             pitch: 0.38,
@@ -77,27 +86,10 @@ impl Orbit {
     }
 
     /// By a movement of the mouse, in points. The scene follows the mouse.
-    pub fn turn(&mut self, x: f32, y: f32) {
+    fn turn(&mut self, x: f32, y: f32) {
         self.yaw -= x * 0.006;
         // Stay above the floor, and don't turn over at the top.
         self.pitch = (self.pitch + y * 0.006).clamp(0.02, FRAC_PI_2 - 0.02);
-    }
-
-    /// 1 brings the target a step nearer, and -1 undoes that.
-    pub fn zoom(&mut self, steps: f32) {
-        self.distance = (self.distance * math::pow(0.9, steps)).clamp(NEAREST, self.furthest);
-    }
-
-    pub fn view(&self) -> View {
-        View {
-            eye: self.target + self.back() * self.distance,
-            target: self.target,
-            angle: ANGLE,
-            to_sun: Vec3::new(-0.7, 0.9, 0.1),
-            shadows: self.shadows,
-            // The floor fades away before it ends, or nearly so for the largest piles.
-            sight: 70.0 + self.distance * 1.5,
-        }
     }
 
     /// A ball from here to the pile.
@@ -116,10 +108,58 @@ impl Orbit {
     }
 }
 
+impl Controls<Scene> for Orbit {
+    fn view(&self) -> View {
+        View {
+            eye: self.target + self.back() * self.distance,
+            target: self.target,
+            angle: ANGLE,
+            to_sun: Vec3::new(-0.7, 0.9, 0.1),
+            shadows: self.shadows,
+            // The floor fades away before it ends, or nearly so for the largest piles.
+            sight: 70.0 + self.distance * 1.5,
+        }
+    }
+
+    /// It stays where it is.
+    fn follow(&mut self, _: Vec3, _: Duration) {}
+
+    fn reset(&mut self) {
+        *self = Self::new(self.bodies);
+    }
+
+    fn zoom(&mut self, steps: f32) {
+        self.distance = (self.distance * math::pow(0.9, steps)).clamp(NEAREST, self.furthest);
+    }
+
+    fn mouse(&mut self, x: f32, y: f32) {
+        if self.dragging {
+            self.turn(x, y);
+        }
+    }
+
+    fn key(&mut self, key: &str, down: bool) -> Vec<Throw> {
+        match (key, down) {
+            ("Mouse.LeftButton", _) => self.dragging = down,
+            ("Key.B", true) => return vec![self.throw()],
+            _ => {}
+        }
+        vec![]
+    }
+
+    fn release(&mut self) -> Vec<Throw> {
+        self.dragging = false;
+        vec![]
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{player::Player, scene::MOST_BODIES};
+    use crate::{
+        player::Player,
+        scene::{MOST_BODIES, Pile},
+    };
     use kepler_render::Shape;
 
     /// How far from the middle of the picture a point is: 1 is at the edge.
@@ -134,11 +174,11 @@ mod tests {
     fn most_bodies_are_in_the_picture_after_the_fall() {
         for bodies in [1, 300, 1000] {
             let view = Orbit::new(bodies).view();
-            let mut player = Player::new(bodies);
+            let mut player = Player::new(Pile { bodies });
             for _ in 0..600 {
                 player.step().unwrap();
             }
-            let things = player.things();
+            let things = player.picture().things;
             let seen = things[1..]
                 .iter()
                 .filter(|thing| aside(&view, 1.0, thing.at.position) < 1.0)
@@ -152,7 +192,7 @@ mod tests {
     fn all_bodies_are_in_the_first_picture() {
         for bodies in [0, 1, 2, 300, 1000, MOST_BODIES] {
             let view = Orbit::new(bodies).view();
-            let things = Player::new(bodies).things();
+            let things = Player::new(Pile { bodies }).picture().things;
             assert_eq!(things.len(), usize::from(bodies) + 1);
             for aspect in [0.3, 0.6, 1.0, 1.6, 3.5] {
                 let mut furthest = 0.0_f32;
@@ -199,12 +239,12 @@ mod tests {
             let mut orbit = Orbit::new(bodies);
             orbit.zoom(steps);
             // Alone, so that nothing is in its way.
-            let mut player = Player::new(0);
-            player.throw(orbit.throw());
+            let mut player = Player::new(Pile { bodies: 0 });
+            player.input(vec![orbit.throw()]);
             let mut nearest = f32::MAX;
             for _ in 0..180 {
                 player.step().unwrap();
-                let ball = player.things()[1].at.position;
+                let ball = player.picture().things[1].at.position;
                 nearest = nearest.min((ball - Vec3::Y * AIM).length());
             }
             assert!(nearest < 1.5, "{bodies}, {steps}: {nearest}");

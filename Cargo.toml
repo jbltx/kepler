@@ -22,6 +22,7 @@ license = "MIT OR Apache-2.0"
 publish = false
 
 [workspace.dependencies]
+kepler-arena = { path = "games/arena" }
 kepler-content = { path = "crates/author/content" }
 kepler-ecs = { path = "crates/sim/ecs" }
 kepler-hub = { path = "crates/author/hub" }

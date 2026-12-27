@@ -9,7 +9,7 @@
 //!     target/wasm32-unknown-unknown/debug/examples/arena_digest.wasm
 //! ```
 
-use kepler_arena::{Arena, DOCUMENTS, Input, Keys, Setup};
+use kepler_arena::{Arena, DOCUMENTS, Input, Keys, ScriptClock, Setup};
 use kepler_replay::Game;
 use std::sync::Arc;
 
@@ -20,7 +20,7 @@ pub const WALK_INTO_LAVA: &str = include_str!("../playtests/walk-into-lava.json"
 pub enum Step {
     /// What the keys of this step changed.
     Inputs(Vec<Input>),
-    Ticks(u32),
+    Ticks(u64),
     Observe(String),
 }
 
@@ -28,6 +28,7 @@ pub enum Step {
 pub fn steps(setup: &Setup, script: &str) -> Vec<Step> {
     let script: serde_json::Value = serde_json::from_str(script).unwrap();
     let mut keys = Keys::new(setup);
+    let (mut clock, mut tick) = (ScriptClock::default(), 0);
     let steps = script["steps"].as_array().unwrap().iter().map(|step| {
         if let Some(set) = step["set"].as_object() {
             let inputs = set.iter();
@@ -37,7 +38,9 @@ pub fn steps(setup: &Setup, script: &str) -> Vec<Step> {
                     .collect(),
             )
         } else if let Some(seconds) = step["advance"].as_f64() {
-            Step::Ticks((seconds * 60.0).round() as u32)
+            let before = tick;
+            tick = clock.advance(seconds).unwrap();
+            Step::Ticks(tick - before)
         } else {
             Step::Observe(step["observe"].as_str().unwrap().to_owned())
         }
