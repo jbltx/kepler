@@ -1,6 +1,9 @@
 use crate::ability::{AbilityEvent, Anchor};
-use crate::content::{AbilityGrant, Content, Duration, ExecutionPolicy, OverflowPolicy, Task};
+use crate::content::{
+    AbilityGrant, Content, Duration, ExecutionPolicy, Operation, OverflowPolicy, Task,
+};
 use crate::controller::{Controller, Grant, GrantHandle, Handle, Running, Source, Waiting};
+use crate::trace::{AppliedBy, Clamp, Note, Noted};
 use crate::{AbilityId, AttributeId, ControllerId, EffectId, InputId, TagId, TeamId, Time};
 use kepler_ecs::codec::{CodecError, Reader, Writer};
 use kepler_ecs::{Column, Entity, Part, Resource, World};
@@ -80,6 +83,9 @@ pub struct Event {
 pub struct Events {
     pub(crate) effects: Vec<Event>,
     pub(crate) abilities: Vec<AbilityEvent>,
+    /// `None` if nobody asked for them. They aren't state, see [`trace`](crate::trace()).
+    #[serde(skip)]
+    pub(crate) notes: Option<Vec<Note>>,
 }
 
 impl Events {
@@ -236,6 +242,15 @@ pub(crate) fn content(world: &World) -> Arc<Content> {
     world.part::<Loaded>(CONTENT).0.clone()
 }
 
+/// The content that a world was [installed](install) with.
+///
+/// # Panics
+/// If the world has no UGAS.
+#[must_use]
+pub fn content_of(world: &World) -> Arc<Content> {
+    content(world)
+}
+
 /// The events to come, in the order of UGAS §9.3 rule 4 and §10.7 rule 8: by time, then waits before
 /// executions before expiries, then by when the wait began or the instance became active. The rank is
 /// different for each wait and each instance.
@@ -286,6 +301,7 @@ impl<'w> Runtime<'w> {
         let (now, last_rank) = (self.clock.now, self.clock.last_rank);
         let effects = self.events.effects.len();
         let abilities = self.events.abilities.len();
+        let notes = self.events.notes.as_ref().map(Vec::len);
         let result = act(self);
         if let (Err(_), Some(controller)) = (&result, controller) {
             *self.on(target) = controller;
@@ -293,6 +309,9 @@ impl<'w> Runtime<'w> {
             self.clock.last_rank = last_rank;
             self.events.effects.truncate(effects);
             self.events.abilities.truncate(abilities);
+            if let Some((notes, before)) = self.events.notes.as_mut().zip(notes) {
+                notes.truncate(before);
+            }
         }
         result
     }
@@ -304,6 +323,7 @@ impl<'w> Runtime<'w> {
         target: Entity,
         spec: EffectSpec,
         source: Source,
+        by: AppliedBy,
         activation: Option<&mut Pcg32>,
     ) -> Result<Application, Rejected> {
         let content = self.content.clone();
@@ -316,7 +336,7 @@ impl<'w> Runtime<'w> {
         let stream = (!effect.calculations.is_empty())
             .then(|| activation.unwrap_or(&mut gc.stream).derive());
         self.attempt(target, |runtime| {
-            let application = runtime.make(target, spec, source, stream)?;
+            let application = runtime.make(target, spec, source, by, stream)?;
             runtime.remove_matching(target, spec.effect)?;
             Ok(application)
         })
@@ -328,6 +348,7 @@ impl<'w> Runtime<'w> {
         target: Entity,
         spec: EffectSpec,
         source: Source,
+        by: AppliedBy,
         mut stream: Option<Pcg32>,
     ) -> Result<Application, Rejected> {
         let content = self.content.clone();
@@ -358,7 +379,8 @@ impl<'w> Runtime<'w> {
 
         if effect.duration == Duration::Instant {
             let handle = gc.next_handle();
-            self.write(target, spec, stream.as_mut())?;
+            self.events.note(target, Noted::Applied { handle, by });
+            self.write(target, spec, handle, stream.as_mut())?;
             self.emit(target, spec, handle, EventKind::Applied);
             self.execute_cues(target, spec, handle);
             return Ok(Application {
@@ -394,6 +416,7 @@ impl<'w> Runtime<'w> {
                 merged.level = spec.level;
                 merged.source = source;
             }
+            self.events.note(target, Noted::Applied { handle, by });
             self.emit(target, spec, handle, EventKind::Merged);
             return Ok(Application {
                 outcome: Outcome::Merged,
@@ -423,6 +446,8 @@ impl<'w> Runtime<'w> {
         }
 
         let handle = gc.next_handle();
+        self.events.note(target, Noted::Applied { handle, by });
+        let gc = self.on(target);
         let instance = Waiting {
             handle,
             effect: spec.effect,
@@ -496,7 +521,7 @@ impl<'w> Runtime<'w> {
         handle: Handle,
     ) -> Result<(), Overflow> {
         let mut stream = self.running(target, handle).stream.take();
-        self.write(target, spec, stream.as_mut())?;
+        self.write(target, spec, handle, stream.as_mut())?;
         self.running(target, handle).stream = stream;
         self.emit(target, spec, handle, EventKind::Executed);
         self.execute_cues(target, spec, handle);
@@ -507,10 +532,12 @@ impl<'w> Runtime<'w> {
         &mut self,
         target: Entity,
         spec: EffectSpec,
+        handle: Handle,
         stream: Option<&mut Pcg32>,
     ) -> Result<(), Overflow> {
         let content = self.content.clone();
         let effect = content.known(spec.effect);
+        let is_noted = self.events.notes.is_some();
         let gc = self.on(target);
         let mut changes = gc.changes(&content, effect, spec.level);
         if let Some(stream) = stream {
@@ -518,11 +545,16 @@ impl<'w> Runtime<'w> {
                 changes.extend(calculation.execute(stream));
             }
         }
+        let before = is_noted.then(|| (gc.clone(), changes.clone()));
         gc.write(&content, changes).map_err(|attribute| Overflow {
             target,
             effect: spec.effect,
             attribute,
-        })
+        })?;
+        if let Some((before, changes)) = before {
+            self.note_writes(target, before, &changes, (handle, spec.effect, spec.level));
+        }
+        Ok(())
     }
 
     /// Removes what an application of this effect removes, after it was made: other effects, those
@@ -713,7 +745,7 @@ impl<'w> Runtime<'w> {
             }
             Due::Expiry => {
                 if let Some((expired, source)) = self.end(target, handle, EventKind::Expired)? {
-                    self.follow_up(target, expired, source);
+                    self.follow_up(target, handle, expired, source);
                 }
                 Ok(())
             }
@@ -723,14 +755,18 @@ impl<'w> Runtime<'w> {
 
     /// Applies the expiration effects of an instance that expired. One that fails stops no other
     /// (UGAS §9.2).
-    fn follow_up(&mut self, target: Entity, expired: EffectSpec, source: Source) {
+    fn follow_up(&mut self, target: Entity, handle: Handle, expired: EffectSpec, source: Source) {
         let content = self.content.clone();
+        let by = AppliedBy::Expiry {
+            handle,
+            effect: expired.effect,
+        };
         for effect in &content.known(expired.effect).expiration_effects {
             let spec = EffectSpec {
                 effect: *effect,
                 level: expired.level,
             };
-            if let Err(why) = self.apply(target, spec, source, None) {
+            if let Err(why) = self.apply(target, spec, source, by, None) {
                 self.emit(target, spec, Handle(0), EventKind::Rejected(why));
             }
         }
@@ -818,6 +854,7 @@ pub fn add_controller(
         )
     };
     world.insert(entity, controller);
+    world.resource_mut::<Events>().note(entity, Noted::Reset);
     Ok(())
 }
 
@@ -868,7 +905,7 @@ pub fn apply(world: &mut World, target: Entity, spec: EffectSpec) -> Result<Appl
         instigator: Some(target),
         ability: None,
     };
-    Runtime::new(world).apply(target, spec, source, None)
+    Runtime::new(world).apply(target, spec, source, AppliedBy::Call, None)
 }
 
 /// Removes an active or waiting effect. `false` if it's gone already.
@@ -938,6 +975,35 @@ pub struct ActiveEffect {
     pub level: NonZeroU32,
     /// `None` for an infinite effect.
     pub end: Option<Time>,
+    /// Who applied it, or the entity itself if a call did. It may be gone. `None` after a load of a
+    /// save document that names nobody.
+    pub instigator: Option<Entity>,
+    /// The ability that applied it, if one did.
+    pub ability: Option<AbilityId>,
+}
+
+impl ActiveEffect {
+    fn new(running: &Running) -> Self {
+        Self {
+            handle: running.handle,
+            effect: running.effect,
+            level: running.level,
+            end: running.end,
+            instigator: running.source.instigator,
+            ability: running.source.ability,
+        }
+    }
+}
+
+/// How an active effect changes the Current Value of an attribute.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ActiveModifier<'a> {
+    pub effect: ActiveEffect,
+    pub operation: Operation,
+    pub value: f64,
+    pub channel: Option<&'a str>,
+    /// Of the effect. See [`EffectDef::priority`](crate::content::EffectDef::priority).
+    pub priority: i64,
 }
 
 /// Reads the controller of an entity.
@@ -979,12 +1045,28 @@ impl View<'_> {
 
     /// The active effects, in the order they became active.
     pub fn effects(&self) -> impl Iterator<Item = ActiveEffect> {
-        self.controller.running.iter().map(|running| ActiveEffect {
-            handle: running.handle,
-            effect: running.effect,
-            level: running.level,
-            end: running.end,
+        self.controller.running.iter().map(ActiveEffect::new)
+    }
+
+    /// What the active effects do to an attribute, in the order they became active.
+    pub fn modifiers(&self, attribute: AttributeId) -> impl Iterator<Item = ActiveModifier<'_>> {
+        let held = self.controller.held(&self.content, attribute);
+        held.map(|held| ActiveModifier {
+            effect: ActiveEffect::new(held.running),
+            operation: held.modifier.operation,
+            value: held.value,
+            channel: held.modifier.channel.as_deref(),
+            priority: held.priority,
         })
+    }
+
+    /// The bound that holds the Current Value now, if one does.
+    #[must_use]
+    pub fn clamp(&self, attribute: AttributeId) -> Option<Clamp> {
+        let before = self.controller.unclamped(&self.content, attribute)?;
+        let after = self.current(attribute)?;
+        self.controller
+            .clamp(&self.content, attribute, before, after)
     }
 
     /// How often this very tag is given (`ExplicitTagCounts`).

@@ -17,6 +17,7 @@
 use crate::content::{Affiliation, Task};
 use crate::controller::{Activation, Controller, Grant, GrantHandle, Handle, Source};
 use crate::runtime::{EffectSpec, EventKind, Rejected, Runtime};
+use crate::trace::{AppliedBy, Noted};
 use crate::{AbilityId, EffectId, InputId, Time};
 use kepler_ecs::{Component, Entity, World};
 use serde::{Deserialize, Serialize};
@@ -206,12 +207,22 @@ impl Runtime<'_> {
             instigator: Some(owner),
             ability: Some(grant.ability),
         };
+        let cast = Noted::Cast {
+            grant: grant.handle,
+            ability: grant.ability,
+        };
+        self.events.note(owner, cast);
+        let by = AppliedBy::Ability {
+            owner,
+            grant: grant.handle,
+            ability: grant.ability,
+        };
         for effect in [ability.cost, ability.cooldown].into_iter().flatten() {
             let spec = EffectSpec {
                 effect,
                 level: grant.level,
             };
-            self.apply(owner, spec, source, Some(&mut stream))?;
+            self.apply(owner, spec, source, by, Some(&mut stream))?;
         }
         let activation = Activation {
             grant: grant.handle,
@@ -318,8 +329,13 @@ impl Runtime<'_> {
             instigator: Some(owner),
             ability: Some(activation.ability),
         };
+        let by = AppliedBy::Ability {
+            owner,
+            grant: activation.grant,
+            ability: activation.ability,
+        };
         let mut stream = activation.stream.clone();
-        let result = self.apply(target, spec, source, Some(&mut stream));
+        let result = self.apply(target, spec, source, by, Some(&mut stream));
         // It has drawn from the stream even if it failed. The ability itself can be gone now.
         if let Some(activation) = self.activation(owner, activation.grant) {
             activation.stream = stream;

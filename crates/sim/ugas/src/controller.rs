@@ -1,5 +1,8 @@
-use crate::content::{AbilityGrant, Bound, Change, Config, Content, EffectDef, Operation};
+use crate::content::{
+    AbilityGrant, Bound, Change, Config, Content, EffectDef, Modifier, Operation,
+};
 use crate::time::{Schedule, Time};
+use crate::trace::{Clamp, Side};
 use crate::{AbilityId, AttributeId, ControllerId, EffectId, InputId, TagId, TeamId};
 use kepler_ecs::{Component, Entity};
 use kepler_math::Pcg32;
@@ -134,6 +137,15 @@ pub(crate) struct Controller {
     pub born: u64,
 }
 
+/// A modifier that changes a Current Value now.
+pub(crate) struct Held<'a> {
+    pub running: &'a Running,
+    pub modifier: &'a Modifier,
+    /// At the level of the instance.
+    pub value: f64,
+    pub priority: i64,
+}
+
 /// Current Values during one call. `None` if the controller lacks the attribute.
 type Known = BTreeMap<AttributeId, Option<f64>>;
 
@@ -238,34 +250,49 @@ impl Controller {
         }
     }
 
-    fn unclamped(&self, content: &Content, id: AttributeId) -> Option<f64> {
+    /// The modifiers of all active effects on an attribute, in the order the effects became active.
+    pub fn held<'a>(
+        &'a self,
+        content: &'a Content,
+        id: AttributeId,
+    ) -> impl Iterator<Item = Held<'a>> {
+        self.running.iter().flat_map(move |running| {
+            let effect = content.known(running.effect);
+            let modifiers = effect.held().filter(move |m| m.attribute == id);
+            modifiers.filter_map(move |modifier| {
+                Some(Held {
+                    running,
+                    modifier,
+                    // The application failed if there was none.
+                    value: modifier.magnitude.at(content, running.level)?,
+                    priority: effect.priority,
+                })
+            })
+        })
+    }
+
+    pub fn unclamped(&self, content: &Content, id: AttributeId) -> Option<f64> {
         let mut flat = *self.base.get(&id)?;
         let mut factor = 1.0;
         let mut channels: Vec<(&str, f64)> = vec![];
         let mut post = 0.0;
         let mut replaced: Option<(i64, f64)> = None;
-        for instance in &self.running {
-            let effect = content.known(instance.effect);
-            for modifier in effect.held().filter(|m| m.attribute == id) {
-                // The application failed if there was none.
-                let Some(value) = modifier.magnitude.at(content, instance.level) else {
-                    continue;
-                };
-                match (modifier.operation, &modifier.channel) {
-                    (Operation::Add, _) => flat += value,
-                    (Operation::AddPost, _) => post += value,
-                    (Operation::Multiply, None) => factor *= value,
-                    (Operation::Multiply, Some(channel)) => {
-                        match channels.iter_mut().find(|(name, _)| name == channel) {
-                            Some((_, bonus)) => *bonus += value - 1.0,
-                            None => channels.push((channel, value - 1.0)),
-                        }
+        for held in self.held(content, id) {
+            let value = held.value;
+            match (held.modifier.operation, &held.modifier.channel) {
+                (Operation::Add, _) => flat += value,
+                (Operation::AddPost, _) => post += value,
+                (Operation::Multiply, None) => factor *= value,
+                (Operation::Multiply, Some(channel)) => {
+                    match channels.iter_mut().find(|(name, _)| name == channel) {
+                        Some((_, bonus)) => *bonus += value - 1.0,
+                        None => channels.push((channel, value - 1.0)),
                     }
-                    // The last applied one wins a tie.
-                    (Operation::Override, _) => {
-                        if replaced.is_none_or(|(priority, _)| effect.priority >= priority) {
-                            replaced = Some((effect.priority, value));
-                        }
+                }
+                // The last applied one wins a tie.
+                (Operation::Override, _) => {
+                    if replaced.is_none_or(|(priority, _)| held.priority >= priority) {
+                        replaced = Some((held.priority, value));
                     }
                 }
             }
@@ -274,6 +301,39 @@ impl Controller {
             .iter()
             .fold(factor, |product, (_, bonus)| product * (1.0 + bonus));
         Some(replaced.map_or(flat * factor + post, |(_, value)| value))
+    }
+
+    /// The bound that made `after` of `before`. `None` if they are the same number.
+    pub fn clamp(
+        &self,
+        content: &Content,
+        id: AttributeId,
+        before: f64,
+        after: f64,
+    ) -> Option<Clamp> {
+        if before == after || before.is_nan() {
+            return None;
+        }
+        let [min, max] = self.bounds(content, id);
+        let is_max = max.is_some_and(|max| {
+            let max = match max {
+                Bound::Value(max) => max,
+                Bound::Attribute(other) => self.current(content, other).unwrap_or(f64::INFINITY),
+            };
+            // Only the minimum raises a value. If the bounds cross, it lowers one too.
+            max.is_nan() || (after < before && after == max)
+        });
+        let (side, bound) = if is_max {
+            (Side::Max, max)
+        } else {
+            (Side::Min, min)
+        };
+        let by = bound.and_then(|bound| match bound {
+            Bound::Value(_) => None,
+            Bound::Attribute(other) => Some(other),
+        });
+        let to = after;
+        Some(Clamp { side, to, by })
     }
 
     /// `min` and `max`.
@@ -378,7 +438,7 @@ impl Controller {
     }
 
     /// Bounds first, so that an attribute is clamped to what its bound is after the write.
-    fn clamp_base(&mut self, content: &Content, changes: &[Change]) {
+    pub fn clamp_base(&mut self, content: &Content, changes: &[Change]) {
         let Some(config) = content.controller(self.config) else {
             return;
         };
