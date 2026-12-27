@@ -161,6 +161,7 @@ impl Fixture {
         let work = root.join("work");
         let run = |args: &[&str]| git(&work, args);
         let commit = |name: &str| {
+            fs::create_dir_all(work.join(name).parent().unwrap()).unwrap();
             fs::write(work.join(name), "").unwrap();
             run(&["add", "."]);
             run(&[
@@ -604,7 +605,9 @@ fn a_stacked_pr_answers_only_for_its_own_change() {
     let both = commit("crates/b.rs");
     let batch = pick(&engine, &both);
     assert!(batch.contains("add a change file"), "{batch}");
-    assert!(!batch.contains(r#""number":2"#), "{batch}");
+    let (_, prs) = batch.split_once(r#""prs":["#).unwrap();
+    let (prs, _) = prs.split_once(']').unwrap();
+    assert!(!prs.contains(r#""number":2"#), "{batch}");
 }
 
 #[test]
@@ -839,7 +842,7 @@ fn what_needs_an_unmarked_landing_can_go() {
     // #1 is on `main`, though no status says so yet.
     let batch = fixture.pick_with(&[("NEEDER", &fixture.other)]);
     let needer = format!(
-        r#""prs":[{{"head":"{}","number":2,"title":"chore: y"}}]"#,
+        r#""prs":[{{"brings_gates":false,"head":"{}","number":2,"title":"chore: y"}}]"#,
         fixture.other
     );
     assert!(batch.contains(&needer), "{batch}");
@@ -1013,4 +1016,70 @@ fn a_reason_for_no_review_counts_only_for_docs_tests_and_small_fixes() {
     let stack = [&stack[..], &[("NEEDER_BODY", "No review: a page")]].concat();
     let batch = code.pick_with(&stack);
     assert!(batch.contains(r#""number":2"#), "{batch}");
+}
+
+/// Runs `land` with what an earlier `pick` said about the PR.
+fn land_picked(fixture: &Fixture, picked: &[(&str, &str)], now: &[(&str, &str)]) -> String {
+    let batch = fixture.pick_with(picked);
+    assert!(!batch.contains(r#""refused":[]"#), "{batch}");
+    let out = fixture.train(
+        &["--land", "../picked"],
+        &[&[("BATCH", &batch[..])], now].concat(),
+    );
+    assert!(out.status.success(), "{out:?}");
+    fixture.log()
+}
+
+#[test]
+fn a_refusal_is_checked_again_before_it_is_posted() {
+    let label = [("LABELLED", "yes")];
+    let fixture = Fixture::with_file("late-label", "clippy.toml");
+    let log = land_picked(&fixture, &[], &label);
+    assert!(!log.contains("state=failure"), "{log}");
+    // A label starts no train, so this one does.
+    assert!(log.contains("workflow run train.yml"), "{log}");
+
+    let fixture = Fixture::with_file("no-label", "clippy.toml");
+    let log = land_picked(&fixture, &[], &[]);
+    assert!(log.contains("state=failure"), "{log}");
+    assert!(log.contains("needs the owner's label"), "{log}");
+    assert!(!log.contains("workflow run"), "{log}");
+
+    for (name, before) in [
+        ("late-gate", ("GATE", "failure")),
+        ("late-review", ("REVIEW", "Hello")),
+    ] {
+        let fixture = Fixture::new(name);
+        let log = land_picked(&fixture, &[before], &[]);
+        assert!(!log.contains("state=failure"), "{name}: {log}");
+        let fixture = Fixture::new(&format!("{name}-again"));
+        let log = land_picked(&fixture, &[before], &[before]);
+        assert!(log.contains("state=failure"), "{name}: {log}");
+    }
+}
+
+/// A new rule and its exceptions can only pass together, with the gates of the batch.
+#[test]
+fn a_labelled_change_of_the_gates_is_tested_with_its_own() {
+    for (name, file, own) in [
+        ("own-gates", "xtask/new.rs", true),
+        ("same-gates", "clippy.toml", false),
+    ] {
+        let fixture = Fixture::with_file(name, file);
+        let batch = fixture.pick_with(&[("LABELLED", "yes")]);
+        assert!(
+            batch.contains(&format!(r#""brings_gates":{own}"#)),
+            "{batch}"
+        );
+        // Says what somebody asks of it. The gates of this program start with the format.
+        let cargo = "#!/bin/sh\necho \"$* token:$GH_TOKEN\" >> \"$LOG.cargo\"\n[ \"$1\" = run ]\n";
+        program(&fixture.root.join("bin/cargo"), cargo);
+        let vars = [("BATCH", &batch[..]), ("GH_TOKEN", "secret")];
+        let out = fixture.train(&["--test", "../picked"], &vars);
+        assert_eq!(out.status.success(), own, "{out:?}");
+        let asked = fs::read_to_string(fixture.root.join("log.cargo")).unwrap();
+        let first = asked.lines().next().unwrap();
+        let gates = "run --quiet --locked --package xtask -- gate --no-mutants token:";
+        assert_eq!(first == gates, own, "{asked}");
+    }
 }
