@@ -71,18 +71,38 @@
         if (text !== null && (!/^\d+$/.test(text) || bodies > 10000)) {
             throw "?bodies= needs a number from 0 to 10000.";
         }
-        const { default: load, play, check } = await import("./kepler-player.js");
+        const { default: load, play } = await import("./kepler-player.js");
         await load();
         // A replay that somebody drops here, such as one of the native player, plays again. The
         // state hash at the end is the one that `kepler replay check` shows for it.
+        // It plays in a worker, see check.js, so the picture doesn't stop.
         const checked = document.getElementById("checked");
+        let worker;
         addEventListener("dragover", (e) => e.preventDefault());
         addEventListener("drop", async (e) => {
             e.preventDefault();
             const file = e.dataTransfer.files[0];
             if (!file) return;
-            checked.textContent = `${file.name}: ${check(new Uint8Array(await file.arrayBuffer()))}`;
-            checked.hidden = false;
+            // Only the last one counts.
+            worker?.terminate();
+            const mine = worker = new Worker(new URL("check.js", import.meta.url), { type: "module" });
+            const say = (what) => {
+                checked.textContent = `${file.name}: ${what}`;
+                checked.hidden = false;
+            };
+            say("checking");
+            mine.onmessage = ({ data }) => {
+                say(data);
+                mine.terminate();
+            };
+            // A panic traps the instance. It doesn't stop the page.
+            mine.onerror = (error) => {
+                error.preventDefault();
+                say(`not the same run: ${error.message}`);
+                mine.terminate();
+            };
+            const bytes = await file.arrayBuffer();
+            mine.postMessage(bytes, [bytes]);
         });
         play(canvas, bodies);
         canvas.focus();
