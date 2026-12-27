@@ -447,6 +447,27 @@ fn refuses_an_address_as_a_number_in_a_native_build_only() {
     assert!(!folder("store-addresses").exists());
 }
 
+/// The native pass runs with `RUSTC_BOOTSTRAP`, but a shipped game builds its scripts on stable.
+#[test]
+fn refuses_an_unstable_feature_in_a_native_build_only() {
+    let _ = fs::remove_dir_all(folder("store-unstable"));
+    let value = "{ #[cfg(target_arch = \"wasm32\")] { 1.0 } \
+                 #[cfg(not(target_arch = \"wasm32\"))] { let x: Option<f64> = try { 1.0 }; x.unwrap_or(0.0) } }";
+    let source = calculation(value, "use kepler_sdk::prelude::*;").replace(
+        "#![no_std]",
+        "#![no_std]\n#![cfg_attr(not(target_arch = \"wasm32\"), feature(try_blocks))]",
+    );
+    let script = script(&folder("unstable"), &source);
+    let error = cook("build-unstable", "store-unstable")
+        .cook(&script)
+        .unwrap_err();
+    let Error::Lints(text) = &error else {
+        panic!("{error}");
+    };
+    assert!(text.contains("try_blocks"), "{text}");
+    assert!(!folder("store-unstable").exists());
+}
+
 #[test]
 fn refuses_a_script_with_std() {
     let source = calculation("1.0", "").replace("#![no_std]", "#![cfg_attr(not(test), no_std)]");

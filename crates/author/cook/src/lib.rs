@@ -323,9 +323,11 @@ impl Cook {
                 cargo.args(["--forbid", lint]);
             }
             // Each crate of the script's workspace gets the flag, so each needs it. This pass only
-            // checks: the build of the wasm runs without it, on stable Rust.
+            // checks: the build of the wasm runs without it, on stable Rust. A shipped game builds
+            // its scripts on stable too, so the pass allows no other unstable feature.
             cargo
                 .arg("-Zcrate-attr=feature(strict_provenance_lints)")
+                .arg("-Zallow-features=strict_provenance_lints")
                 .env("RUSTC_BOOTSTRAP", "1");
         }
         let messages = run(cargo).map_err(|text| {
