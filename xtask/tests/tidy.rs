@@ -17,6 +17,32 @@ sha=${2%/pulls}
 if [ -e "$PRS/${sha##*/}.sh" ]; then . "$PRS/${sha##*/}.sh"; fi
 cat "$PRS/${sha##*/}" 2>/dev/null || { echo "No commit found (HTTP 422)" >&2; exit 1; }
 "#;
+/// Stops in the middle of a removal, as the real one does if Finder writes a file there: git has
+/// forgotten the checkout, but a part of it is left. `rest.sh` then changes that part, and
+/// `looks.sh` runs each time after `tidy` listed the files in it, with the number of the look in `n`.
+/// `late.sh` runs once, when `tidy` has compared the files.
+const GIT: &str = r#"#!/bin/sh
+PATH=${PATH#*:}
+hooks=${PRS%/prs}
+if [ "$1 $2" = "worktree remove" ]; then
+    cd "$3" || exit 1
+    rm -r "$(git rev-parse --absolute-git-dir)" .gitignore
+    touch .DS_Store docs/.DS_Store target/.DS_Store
+    if [ -e "$hooks/rest.sh" ]; then . "$hooks/rest.sh"; fi
+    echo "error: failed to delete '$3': Directory not empty" >&2
+    exit 255
+fi
+git "$@" || exit
+if [ "$1" = ls-tree ] && [ -e "$hooks/looks.sh" ]; then
+    echo >>"$hooks/looks"
+    n=$(($(wc -l <"$hooks/looks")))
+    . "$hooks/looks.sh"
+fi
+if [ "$1" = hash-object ] && [ -e "$hooks/late.sh" ]; then
+    mv "$hooks/late.sh" "$hooks/late"
+    . "$hooks/late"
+fi
+"#;
 const MERGED: &str =
     r#"[{"state":"closed","merged_at":"2026-01-01T00:00:00Z","base":{"ref":"main"}}]"#;
 /// GitHub's answer for the last commit of PR 39, 1a052aa432d4eb71d1dce012d76d727def98713e, without
@@ -108,6 +134,17 @@ impl Fixture {
         checkout
     }
 
+    /// An agent's checkout with a folder, which git removes only in part.
+    fn half_removed(&self, name: &str, rest: &str, looks: &str) -> PathBuf {
+        fs::create_dir_all(self.main().join("docs")).unwrap();
+        fs::write(self.main().join("docs/page"), "1").unwrap();
+        self.commit(&self.main());
+        self.fake("git", GIT);
+        fs::write(self.root.join("rest.sh"), rest).unwrap();
+        fs::write(self.root.join("looks.sh"), looks).unwrap();
+        self.agent(name, Some(MERGED))
+    }
+
     fn tidy(&self, from: &Path, args: &[&str]) -> String {
         let out = self.try_tidy(from, args);
         assert!(out.status.success(), "{out:?}");
@@ -138,6 +175,15 @@ impl Fixture {
         }
         tidy.wait_with_output().unwrap()
     }
+}
+
+/// All cases at once, because each one mostly waits for other programs.
+fn each<T: Sync>(cases: &[T], check: impl Fn(&T) + Sync) {
+    std::thread::scope(|scope| {
+        for case in cases {
+            scope.spawn(|| check(case));
+        }
+    });
 }
 
 #[test]
@@ -379,6 +425,186 @@ fn an_open_pr_on_a_later_page_counts() {
         assert!(checkout.exists(), "{}\n{said}", checkout.display());
     }
     assert_eq!(said.matches("its PR is open").count(), 2, "{said}");
+}
+
+#[test]
+fn what_git_leaves_goes_too() {
+    let fixture = Fixture::new("rest");
+    let done = fixture.half_removed("done", "", "");
+    let said = fixture.tidy(&fixture.main(), &[]);
+    assert!(!done.exists() && said.contains("removed"), "{said}");
+    // The rest of the folder for agents, and the main checkout, are as before.
+    assert!(done.parent().unwrap().exists());
+    assert!(fixture.main().join("docs/page").exists());
+}
+
+#[test]
+fn what_git_leaves_stays_if_somebody_needs_it() {
+    let changes = [
+        ("new", "echo 1 >docs/note", "docs/note is only here"),
+        ("changed", "echo 2 >docs/page", "docs/page is only here"),
+        // Same content, but the commit has it elsewhere.
+        (
+            "moved",
+            "mv docs/page docs/other",
+            "docs/other is only here",
+        ),
+        (
+            "nested",
+            "mkdir docs/target; echo 1 >docs/target/a",
+            "docs/target/a is only here",
+        ),
+        ("pointer", "echo 1 >.git", ".git is only here"),
+        (
+            "link",
+            "ln -s ../../../docs shortcut",
+            "shortcut is only here",
+        ),
+        (
+            "build-link",
+            "rm -r target; ln -s ../../../docs target",
+            "target is only here",
+        ),
+        (
+            "listed",
+            "git -C ../../.. worktree add --quiet -f --detach \"$3/target/new\"",
+            "Directory not empty",
+        ),
+        (
+            "used",
+            "sleep 60 >/dev/null 2>&1 & echo $! >\"$hooks/pid\"",
+            "a program works in it",
+        ),
+        (
+            "place",
+            "cd ..; mv place \"$hooks/away\"; ln -s \"$hooks/away\" place",
+            "a link leads to another place",
+        ),
+    ];
+    each(&changes, |&(name, rest, why)| {
+        let fixture = Fixture::new(&format!("rest-{name}"));
+        let checkout = fixture.half_removed(name, rest, "");
+        let said = fixture.tidy(&fixture.main(), &[]);
+        if let Ok(pid) = fs::read_to_string(fixture.root.join("pid")) {
+            Command::new("kill").arg(pid.trim()).status().unwrap();
+        }
+        assert!(said.contains(why), "{name}: {said}");
+        // Nothing at all went, not even the build.
+        assert!(checkout.join(name).exists(), "{name}: {said}");
+        assert!(
+            name == "build-link" || checkout.join("target/build").exists(),
+            "{name}: {said}"
+        );
+        assert!(fixture.main().join("docs/page").exists(), "{name}: {said}");
+    });
+}
+
+#[test]
+fn tidy_tries_again_if_finder_does() {
+    let fixture = Fixture::new("again");
+    // The first look misses this one.
+    let once = "if [ $n = 1 ]; then cd .claude/worktrees/again.rest-*; touch .DS_Store; fi";
+    let again = fixture.half_removed("again", "rm .DS_Store", once);
+    let said = fixture.tidy(&fixture.main(), &[]);
+    let looks = fs::read_to_string(fixture.root.join("looks")).unwrap();
+    assert_eq!(looks.lines().count(), 2, "{said}");
+    assert!(!again.exists() && said.contains("removed"), "{said}");
+
+    let fixture = Fixture::new("always");
+    let write = "cd .claude/worktrees/always.rest-*; mkdir $n; touch $n/.DS_Store";
+    let always = fixture.half_removed("always", "", write);
+    let said = fixture.tidy(&fixture.main(), &[]);
+    assert!(always.exists(), "{said}");
+    assert!(said.contains("also after 5 tries"), "{said}");
+}
+
+/// Each change comes after `tidy` compared the files, and before it removes them.
+#[test]
+fn a_late_change_stays() {
+    let changes = [
+        ("late-new", "echo 1 >docs/note", "docs/note is only here"),
+        // Has the same size.
+        ("late-edit", "echo 2 >docs/page", "docs/page is only here"),
+        (
+            "late-link",
+            "mv docs \"$hooks/docs\"; ln -s \"$hooks/docs\" docs",
+            "docs is only here",
+        ),
+        (
+            "late-build",
+            "mv target \"$hooks/docs\"; ln -s \"$hooks/docs\" target; echo 1 >\"$hooks/docs/page\"",
+            "target is only here",
+        ),
+        (
+            "late-listed",
+            "git -C ../../.. worktree add --quiet -f --detach \"$PWD/target/new\"",
+            "somebody just made a new checkout there",
+        ),
+    ];
+    each(&changes, |&(name, change, why)| {
+        let fixture = Fixture::new(name);
+        let late = fixture.half_removed(name, "", "");
+        let change = format!("cd .claude/worktrees/{name}.rest-*; {change}");
+        fs::write(fixture.root.join("late.sh"), change).unwrap();
+        let said = fixture.tidy(&fixture.main(), &[]);
+        assert!(said.contains(why), "{name}: {said}");
+        // It has its old name again, except if git would then lose the new checkout.
+        match name {
+            "late-listed" => {
+                let (_, aside) = said.split_once("The rest is now in ").unwrap();
+                let new = Path::new(aside.lines().next().unwrap()).join("target/new");
+                git(&new, &["rev-parse", "HEAD"]);
+                let list = git(&fixture.main(), &["worktree", "list"]);
+                assert!(list.contains(new.to_str().unwrap()), "{list}\n{said}");
+            }
+            "late-new" => assert!(late.join("docs/note").exists(), "{said}"),
+            "late-edit" => assert_eq!(fs::read(late.join("docs/page")).unwrap(), b"2\n"),
+            _ => assert!(fixture.root.join("docs/page").exists(), "{name}: {said}"),
+        }
+    });
+}
+
+#[test]
+fn a_file_saved_to_the_old_path_stays() {
+    let save = "cd .claude/worktrees; mkdir -p NAME/docs; echo 2 >NAME/docs/page";
+    // The second one also has a file that must stay, but its old name is taken.
+    let more = "; cd NAME.rest-*; echo 1 >note";
+    each(&[("saved", ""), ("saved-more", more)], |&(name, more)| {
+        let fixture = Fixture::new(name);
+        let old = fixture.half_removed(name, "", "");
+        let late = format!("{save}{more}").replace("NAME", name);
+        fs::write(fixture.root.join("late.sh"), late).unwrap();
+        let said = fixture.tidy(&fixture.main(), &[]);
+        assert_eq!(fs::read(old.join("docs/page")).unwrap(), b"2\n", "{said}");
+        assert_eq!(more.is_empty(), said.starts_with("removed"), "{said}");
+        // Each run says once that the old path is there.
+        let report = format!("worktrees/{name}: git doesn't know it");
+        assert_eq!(more.is_empty(), said.contains(&report), "{said}");
+        if !more.is_empty() {
+            let (_, aside) = said.split_once("The rest is now in ").unwrap();
+            let aside = Path::new(aside.lines().next().unwrap());
+            assert!(aside.join("note").exists(), "{said}");
+            // The next run still reports it.
+            let said = fixture.tidy(&fixture.main(), &["--dry-run"]);
+            let report = format!("{}: git doesn't know it", aside.display());
+            assert!(said.contains(&report), "{said}");
+        }
+    });
+}
+
+#[test]
+fn a_folder_that_git_doesnt_know_is_only_reported() {
+    let fixture = Fixture::new("unknown");
+    let known = fixture.started("known");
+    let old = fixture.main().join(".claude/worktrees/old");
+    fs::create_dir(&old).unwrap();
+    fs::write(old.join(".DS_Store"), "").unwrap();
+    for args in [&["--dry-run"][..], &[]] {
+        let said = fixture.tidy(&fixture.main(), args);
+        assert!(old.join(".DS_Store").exists() && known.exists(), "{said}");
+        assert_eq!(said.matches("git doesn't know it").count(), 1, "{said}");
+        assert!(said.contains("worktrees/old: git"), "{said}");
+    }
 }
 
 /// Linux has its own list, without `lsof`.

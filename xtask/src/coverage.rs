@@ -1,0 +1,330 @@
+//! Line coverage per crate. It may not drop below `main`'s.
+//!
+//! The tests run once, with coverage, in a build folder of their own. This program wraps rustc
+//! there and gives coverage only to our crates, built for this machine: dependencies would only
+//! run slower, and some tests build wasm with cargo themselves, where coverage has no runtime.
+//! `llvm-profdata` and `llvm-cov` come from the toolchain's `llvm-tools`. They read only the
+//! binaries of this build, so old ones in the folder don't count.
+
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
+
+use serde_json::Value;
+
+use crate::{
+    Result,
+    baselines::{Better, Gate, Values},
+    run::{command, output, show_command, target},
+};
+
+pub const GATE: Gate = Gate {
+    name: "coverage",
+    what: "line coverage",
+    unit: "%",
+    better: Better::Higher,
+    // Tests with threads don't always take the same lines.
+    tolerance: 0.5,
+};
+
+/// Crates whose coverage isn't a gate. The tests of `xtask` take other paths with the load of
+/// the machine and the state of git: two runs in a row gave 57 % and 74 %.
+const SKIP: [&str; 1] = ["xtask"];
+
+/// Set while this program wraps rustc: the crates that get coverage.
+const WRAP: &str = "KEPLER_COVERAGE_CRATES";
+const HOST: &str = "KEPLER_COVERAGE_HOST";
+
+/// Runs rustc, with coverage for our crates, if cargo started this program in its place.
+pub fn wrap_rustc() -> Option<std::process::ExitCode> {
+    let ours = std::env::var(WRAP).ok()?;
+    let mut args = std::env::args_os().skip(1);
+    let rustc = args.next()?;
+    // The tests of this program run it too, with the same variables.
+    if Path::new(&rustc).file_stem()? != "rustc" {
+        return None;
+    }
+    let args: Vec<_> = args.collect();
+    let value = |flag: &str| {
+        let at = args.iter().position(|a| a == flag)?;
+        args.get(at + 1)?.to_str()
+    };
+    let host = std::env::var(HOST).ok();
+    let ours = value("--crate-name").is_some_and(|name| ours.split(',').any(|o| o == name))
+        && value("--target").is_none_or(|t| Some(t) == host.as_deref());
+    let mut rustc = std::process::Command::new(rustc);
+    rustc.args(&args);
+    if ours {
+        rustc.args(["-C", "instrument-coverage", "--cfg", "coverage"]);
+    }
+    let code = match rustc.status() {
+        Ok(status) => status.code().unwrap_or(1),
+        Err(e) => {
+            eprintln!("can't run rustc: {e}");
+            1
+        }
+    };
+    Some(std::process::ExitCode::from(
+        u8::try_from(code).unwrap_or(1),
+    ))
+}
+
+const TESTS: [&str; 4] = ["test", "--workspace", "--locked", "--quiet"];
+
+/// The host, such as `aarch64-apple-darwin`, and the folder of its LLVM tools.
+fn host() -> Result<(String, PathBuf)> {
+    let about = output("rustc", &["-vV"])?;
+    let host = about
+        .lines()
+        .find_map(|line| line.strip_prefix("host: "))
+        .ok_or("rustc doesn't name its host")?
+        .to_owned();
+    let sysroot = output("rustc", &["--print", "sysroot"])?;
+    let tools = Path::new(&sysroot)
+        .join("lib/rustlib")
+        .join(&host)
+        .join("bin");
+    Ok((host, tools))
+}
+
+/// Runs the tests with coverage, then checks it against the baseline.
+pub fn tests() -> Result {
+    let (host, tools) = host()?;
+    let tool = |name: &str| tools.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+    if !tool("llvm-cov").exists() {
+        return Err("no llvm-cov: rustup component add llvm-tools".into());
+    }
+    let folder = target()?.join("llvm-cov-target");
+    remove_profiles(&folder)?;
+    let this = std::env::current_exe().map_err(|e| e.to_string())?;
+    let crates = crates()?;
+    let ours: Vec<&str> = crates
+        .iter()
+        .flat_map(|c| c.targets.iter().map(String::as_str))
+        .collect();
+    let cargo = |args: &[&str]| {
+        let mut cargo = command("cargo", args);
+        cargo
+            .env("CARGO_TARGET_DIR", &folder)
+            .env("RUSTC_WRAPPER", &this)
+            .env(WRAP, ours.join(","))
+            .env(HOST, &host)
+            .env("LLVM_PROFILE_FILE", folder.join("kepler-%p-%10m.profraw"));
+        cargo
+    };
+    show_command(&mut cargo(&TESTS))?;
+
+    // Builds nothing new: it lists what the tests ran.
+    let listed = cargo(&[&TESTS[..3], &["--no-run", "--message-format=json"]].concat())
+        .output()
+        .map_err(|e| format!("can't list the test binaries: {e}"))?;
+    let binaries = listed_executables(
+        listed.status.success(),
+        &String::from_utf8_lossy(&listed.stdout),
+        &String::from_utf8_lossy(&listed.stderr),
+    )?;
+
+    let profiles = folder.join("profiles.txt");
+    let data = folder.join("kepler.profdata");
+    let list: Vec<String> = profile_files(&folder)?;
+    std::fs::write(&profiles, list.join("\n")).map_err(|e| e.to_string())?;
+    let mut merge = command(
+        &tool("llvm-profdata").display().to_string(),
+        &["merge", "-sparse"],
+    );
+    merge
+        .arg(format!("--input-files={}", profiles.display()))
+        .arg("-o")
+        .arg(&data);
+    show_command(&mut merge)?;
+
+    let mut export = command(
+        &tool("llvm-cov").display().to_string(),
+        &["export", "-summary-only"],
+    );
+    export.arg(format!("-instr-profile={}", data.display()));
+    for binary in &binaries {
+        export.arg("-object").arg(binary);
+    }
+    let out = export
+        .output()
+        .map_err(|e| format!("can't run llvm-cov: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "llvm-cov failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        ));
+    }
+    let now = per_crate(&String::from_utf8_lossy(&out.stdout), &crates)?;
+    println!("line coverage:");
+    for (name, percent) in &now {
+        println!("{percent:>7.2} %  {name}");
+    }
+    GATE.check(&now)
+}
+
+fn profile_files(folder: &Path) -> Result<Vec<String>> {
+    let entries = std::fs::read_dir(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+    let list: Vec<String> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|e| e == "profraw"))
+        .map(|p| p.display().to_string())
+        .collect();
+    if list.is_empty() {
+        return Err("the tests left no coverage profiles".into());
+    }
+    Ok(list)
+}
+
+fn remove_profiles(folder: &Path) -> Result {
+    let Ok(entries) = std::fs::read_dir(folder) else {
+        return Ok(());
+    };
+    for path in entries.flatten().map(|e| e.path()) {
+        if path.extension().is_some_and(|e| e == "profraw") {
+            std::fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        }
+    }
+    Ok(())
+}
+
+/// The executables of a `cargo test --no-run`. A failed build lists only some of them, and its
+/// coverage would be partial, so it fails with cargo's words.
+fn listed_executables(success: bool, stdout: &str, stderr: &str) -> Result<Vec<String>> {
+    if !success {
+        return Err(format!("can't list the test binaries:\n{stderr}"));
+    }
+    Ok(executables(stdout))
+}
+
+/// The executables in cargo's JSON messages: test binaries, and the programs that tests start.
+fn executables(messages: &str) -> Vec<String> {
+    messages
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|m| m["reason"] == "compiler-artifact")
+        .filter_map(|m| m["executable"].as_str().map(str::to_owned))
+        .collect()
+}
+
+struct Crate {
+    name: String,
+    folder: String,
+    /// The names of its libraries, binaries and tests, as rustc knows them.
+    targets: Vec<String>,
+}
+
+fn crates() -> Result<Vec<Crate>> {
+    let text = output(
+        "cargo",
+        &["metadata", "--no-deps", "--format-version", "1", "--locked"],
+    )?;
+    let value: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    let packages = value["packages"].as_array().ok_or("no packages")?;
+    Ok(packages
+        .iter()
+        .filter_map(|p| {
+            let manifest = p["manifest_path"].as_str()?;
+            let targets = p["targets"].as_array()?.iter();
+            Some(Crate {
+                name: p["name"].as_str()?.to_owned(),
+                folder: manifest.strip_suffix("Cargo.toml")?.to_owned(),
+                targets: targets
+                    .filter_map(|t| Some(t["name"].as_str()?.replace('-', "_")))
+                    .collect(),
+            })
+        })
+        .collect())
+}
+
+/// Line coverage in percent, per crate, from the JSON of `llvm-cov export --summary-only`. A file
+/// belongs to the crate with the longest folder around it: crates can hold other crates.
+fn per_crate(report: &str, crates: &[Crate]) -> Result<Values> {
+    let value: Value = serde_json::from_str(report).map_err(|e| e.to_string())?;
+    let files = value["data"][0]["files"]
+        .as_array()
+        .ok_or("no files in the coverage report")?;
+    let mut lines: BTreeMap<&str, (u64, u64)> = BTreeMap::new();
+    for file in files {
+        let name = file["filename"].as_str().unwrap_or_default();
+        let owner = crates
+            .iter()
+            .filter(|c| name.starts_with(c.folder.as_str()))
+            .max_by_key(|c| c.folder.len());
+        let Some(Crate {
+            name: owner,
+            folder,
+            ..
+        }) = owner
+        else {
+            continue;
+        };
+        // Tests cover themselves. Only the code that they test counts.
+        let inner = &name[folder.len()..];
+        if ["tests/", "benches/", "examples/"]
+            .iter()
+            .any(|d| inner.starts_with(d))
+        {
+            continue;
+        }
+        let summary = &file["summary"]["lines"];
+        let entry = lines.entry(owner.as_str()).or_default();
+        entry.0 += summary["covered"].as_u64().unwrap_or(0);
+        entry.1 += summary["count"].as_u64().unwrap_or(0);
+    }
+    Ok(lines
+        .into_iter()
+        .filter(|(name, (_, count))| *count > 0 && !SKIP.contains(name))
+        .map(|(name, (covered, count))| (name.to_owned(), 100.0 * covered as f64 / count as f64))
+        .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn files_count_for_the_innermost_crate() {
+        let crates = [
+            ("sdk", "/w/sdk/"),
+            ("combat", "/w/sdk/examples/combat/"),
+            ("empty", "/w/empty/"),
+            ("xtask", "/w/xtask/"),
+        ]
+        .map(|(name, folder)| Crate {
+            name: name.into(),
+            folder: folder.into(),
+            targets: vec![],
+        });
+        let file = |name: &str, covered: u64, count: u64| {
+            serde_json::json!({
+                "filename": name,
+                "summary": { "lines": { "covered": covered, "count": count } }
+            })
+        };
+        let report = serde_json::json!({ "data": [{ "files": [
+            file("/w/sdk/src/lib.rs", 3, 4),
+            file("/w/sdk/src/more.rs", 1, 4),
+            file("/w/sdk/examples/combat/src/lib.rs", 1, 2),
+            file("/w/sdk/tests/scripts.rs", 10, 10),
+            file("/w/xtask/src/main.rs", 1, 2),
+            file("/elsewhere/dep.rs", 0, 10),
+        ]}]});
+        let now = per_crate(&report.to_string(), &crates).unwrap();
+        let expected: Values = [("combat".to_owned(), 50.0), ("sdk".to_owned(), 50.0)].into();
+        assert_eq!(now, expected);
+    }
+
+    #[test]
+    fn a_failed_build_fails_with_what_cargo_said() {
+        let artifact = r#"{"reason":"compiler-artifact","executable":"/t/debug/deps/a-1"}"#;
+        let why = listed_executables(false, artifact, "error[E0425]: no `x`").unwrap_err();
+        assert!(why.contains("error[E0425]: no `x`"), "{why}");
+        assert_eq!(
+            listed_executables(true, artifact, "").unwrap(),
+            ["/t/debug/deps/a-1"]
+        );
+    }
+}

@@ -6,7 +6,7 @@
 
 `crates/present` holds rendering, audio, input and UI. It reads snapshots and sends inputs. It can drop frames, run at any rate or not run at all, and the simulation gives the same result.
 
-`crates/author` holds the tools around them: the protocol, the hub, the MCP server and the content pipeline.
+`crates/author` holds the tools around them: the protocol, the hub and the content pipeline.
 
 ```
 inputs ──► sim: tick ──► state ──► snapshot ──► present
@@ -19,8 +19,8 @@ inputs ──► sim: tick ──► state ──► snapshot ──► present
 ```
 crates/sim/      math ecs ugas physics spatial script replay net
 crates/present/  gpu render audio ui input
-crates/author/   protocol hub content mcp cook blocks
-apps/            kepler (CLI and headless)  player  editor
+crates/author/   protocol hub content cook blocks
+apps/            kepler (CLI, MCP server and headless)  player  editor
 sdk/             Rust script SDK
 blocks/          reusable blocks
 games/arena/     the vertical slice game
@@ -44,6 +44,16 @@ A folder appears when its first crate does.
 | Scripts | Script state lives in the world. A script has at most 16 MiB of memory: `memory.grow` gives -1 at the same page everywhere. CI compares each script as wasm and as native code. |
 
 The gates check this with lints and by comparing state hashes between Linux x64, macOS arm64 and wasm32.
+
+## Gates
+
+`cargo xtask gate` runs every PR gate. Some gates measure a number per crate and keep `main`'s numbers in `gates/baselines/<gate>.json`. A PR fails if a number gets worse than that, beyond a small tolerance for noise. A new crate passes and starts at its first number.
+
+Baselines only get stricter. After a merge, the train writes the numbers that got better, through a PR of its own that changes nothing else. Only the owner makes one looser, in a PR with the label `gate-change`.
+
+| Gate | Number | Better | Tolerance |
+|---|---|---|---|
+| `coverage` | Line coverage from the tests, without the code in `tests/` | Higher | 0.5 points |
 
 ## Merge train
 

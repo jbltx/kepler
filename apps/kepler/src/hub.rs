@@ -74,7 +74,7 @@ const NO_NEWS: u8 = 5;
 const NOT_APPLIED: u8 = 6;
 
 /// Why a command didn't get an answer to print.
-struct Failure(u8, String);
+pub struct Failure(u8, pub String);
 
 type Result<T> = std::result::Result<T, Failure>;
 
@@ -181,7 +181,7 @@ impl Options {
     }
 
     fn run(self) -> Result<u8> {
-        let project = self.find_project()?;
+        let project = find_project(self.project.clone())?;
         let format = self.format.unwrap_or(if io::stdout().is_terminal() {
             Format::Text
         } else {
@@ -193,12 +193,7 @@ impl Options {
         }
         // Everything is checked before the first look at the hub.
         let request = self.request()?;
-        let agent = self.agent.or_else(|| env::var("KEPLER_AGENT").ok());
-        let agent = agent.ok_or_else(|| wrong("who are you? Use --as or KEPLER_AGENT"))?;
-        let agent = AgentId(agent);
-        if !is_name(&agent) {
-            return Err(wrong("an agent's name has letters, digits and -_.@ only"));
-        }
+        let agent = parse_agent(self.agent)?;
         let caller = Caller {
             project,
             agent,
@@ -209,15 +204,6 @@ impl Options {
             Todo::Ask(request) => caller.ask(request),
             Todo::Wait(seconds) => caller.wait(seconds),
         }
-    }
-
-    fn find_project(&self) -> Result<PathBuf> {
-        if let Some(project) = &self.project {
-            return Ok(project.clone());
-        }
-        let here = env::current_dir()?;
-        let found = here.ancestors().find(|folder| folder.join(CONFIG).exists());
-        Ok(found.unwrap_or(&here).into())
     }
 
     fn no_values(&self) -> Result<()> {
@@ -284,12 +270,32 @@ enum Todo {
     Wait(u32),
 }
 
+/// The project that somebody named, or else the one around this folder.
+pub fn find_project(named: Option<PathBuf>) -> io::Result<PathBuf> {
+    if let Some(project) = named {
+        return Ok(project);
+    }
+    let here = env::current_dir()?;
+    let found = here.ancestors().find(|folder| folder.join(CONFIG).exists());
+    Ok(found.unwrap_or(&here).into())
+}
+
+pub fn parse_agent(named: Option<String>) -> Result<AgentId> {
+    let agent = named.or_else(|| env::var("KEPLER_AGENT").ok());
+    let agent = agent.ok_or_else(|| wrong("who are you? Use --as or KEPLER_AGENT"))?;
+    let agent = AgentId(agent);
+    if !is_name(&agent) {
+        return Err(wrong("an agent's name has letters, digits and -_.@ only"));
+    }
+    Ok(agent)
+}
+
 fn parse_role(role: &str) -> Result<Role> {
     serde_json::from_value(json!(role))
         .map_err(|_| wrong("a role is author, reviewer, coordinator or player"))
 }
 
-fn parse_recipient(to: &str) -> Result<Recipient> {
+pub fn parse_recipient(to: &str) -> Result<Recipient> {
     match to.split_once(':') {
         Some(("agent", name)) => Ok(Recipient::Agent(AgentId(name.into()))),
         Some(("role", role)) => parse_role(role).map(Recipient::Role),
@@ -297,14 +303,14 @@ fn parse_recipient(to: &str) -> Result<Recipient> {
             let pattern = Pattern::parse(pattern).map_err(wrong)?;
             Ok(Recipient::Documents(pattern))
         }
-        _ => Err(wrong("--to is agent:<name>, role:<role> or docs:<pattern>")),
+        _ => Err(wrong("`to` is agent:<name>, role:<role> or docs:<pattern>")),
     }
 }
 
-fn parse_link(link: &str) -> Result<Link> {
+pub fn parse_link(link: &str) -> Result<Link> {
     let parts = link.rsplit_once('@');
     let parts = parts.and_then(|(path, revision)| Some((path, revision.parse().ok()?)));
-    let (path, revision) = parts.ok_or_else(|| wrong("--link is <path>@<revision>"))?;
+    let (path, revision) = parts.ok_or_else(|| wrong("a link is <path>@<revision>"))?;
     Ok(Link::Value {
         path: kepler_protocol::Path::parse(path).map_err(wrong)?,
         revision: Revision(revision),
@@ -342,6 +348,36 @@ fn serve(project: &Path, format: Format) -> Result<u8> {
     Ok(DONE)
 }
 
+/// Starts a session for an agent, and ends its last one.
+pub fn open_session(project: &Path, agent: &AgentId, role: Role, goal: Text) -> Result<Answer> {
+    // Without a hub, this ends here and leaves no files behind.
+    drop(Client::connect(project)?);
+    let _lock = Seat::lock_open(project, agent)?;
+    // Not the connection from before: the hub hangs up if waiting for the lock takes long.
+    let mut client = Client::connect(project)?;
+    if let Some(old) = Seat::load(project, agent)? {
+        let (closed, inbox) = client.call(Some(&old.session), Request::Close {})?;
+        // It is fine if it ended already. Otherwise its key must stay.
+        if closed.as_ref().is_err_and(|e| e.code != Code::NoSession) {
+            return Ok((closed, inbox));
+        }
+    }
+    let open = Request::Open {
+        version: VERSION,
+        agent: agent.clone(),
+        role,
+        goal,
+    };
+    let (result, inbox) = client.call(None, open)?;
+    if let Ok(Reply::Opened { session }) = &result {
+        let (id, end) = (session.id.clone(), session.cursor);
+        Seat::take(project, agent, id, end, &inbox)?;
+        // If this process dies before the goodbye, the hub ends the session.
+        client.close();
+    }
+    Ok((result, inbox))
+}
+
 /// An agent that runs a command.
 struct Caller {
     project: PathBuf,
@@ -351,33 +387,7 @@ struct Caller {
 
 impl Caller {
     fn open(&self, role: Role, goal: Text) -> Result<u8> {
-        // Without a hub, this ends here and leaves no files behind.
-        drop(Client::connect(&self.project)?);
-        let lock = Seat::lock_open(&self.project, &self.agent)?;
-        // Not the connection from before: the hub hangs up if waiting for the lock takes long.
-        let mut client = Client::connect(&self.project)?;
-        if let Some(old) = Seat::load(&self.project, &self.agent)? {
-            let (closed, inbox) = client.call(Some(&old.session), Request::Close {})?;
-            // It is fine if it ended already. Otherwise its key must stay.
-            if closed.as_ref().is_err_and(|e| e.code != Code::NoSession) {
-                show::answer(self.format, &closed, &inbox)?;
-                return Ok(code(&closed));
-            }
-        }
-        let open = Request::Open {
-            version: VERSION,
-            agent: self.agent.clone(),
-            role,
-            goal,
-        };
-        let (result, inbox) = client.call(None, open)?;
-        if let Ok(Reply::Opened { session }) = &result {
-            let (id, end) = (session.id.clone(), session.cursor);
-            Seat::take(&self.project, &self.agent, id, end, &inbox)?;
-            // If this process dies before the goodbye, the hub ends the session.
-            client.close();
-        }
-        drop(lock);
+        let (result, inbox) = open_session(&self.project, &self.agent, role, goal)?;
         show::answer(self.format, &result, &inbox)?;
         Ok(code(&result))
     }
@@ -452,7 +462,7 @@ impl Caller {
 }
 
 /// A connection that finds the next hub if this one goes away.
-struct Line<'a> {
+pub struct Line<'a> {
     project: &'a Path,
     until: Instant,
     client: Option<Client>,
@@ -464,7 +474,7 @@ struct Line<'a> {
 const PAUSES: (Duration, Duration) = (Duration::from_millis(50), Duration::from_secs(2));
 
 impl<'a> Line<'a> {
-    fn new(project: &'a Path, until: Instant) -> Self {
+    pub fn new(project: &'a Path, until: Instant) -> Self {
         Self {
             project,
             until,
@@ -480,7 +490,11 @@ impl<'a> Line<'a> {
     ///
     /// While a hub runs, this only waits for it. Without one, nothing could wake it, so it looks
     /// for the hub's file now and then.
-    fn wait(&mut self, session: &SessionId, after: Sequence) -> Result<(Answer, bool)> {
+    pub fn wait(
+        &mut self,
+        session: &SessionId,
+        after: Sequence,
+    ) -> std::result::Result<(Answer, bool), Trouble> {
         loop {
             let is_last = self.left().is_zero();
             let trouble = match self.try_wait(session, after) {
@@ -492,7 +506,7 @@ impl<'a> Line<'a> {
             };
             self.client = None;
             if is_last {
-                return Err(trouble.into());
+                return Err(trouble);
             }
             if !self.lost {
                 self.lost = true;

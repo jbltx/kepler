@@ -68,6 +68,8 @@ jobs:
       contents: read
     outputs:
       culprit: ${{ steps.test.outputs.culprit }}
+      # What the gates measured on the batch. `land` only ever makes baselines stricter with it.
+      measured: ${{ steps.test.outputs.measured }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -117,3 +119,4 @@ jobs:
           BATCH: ${{ needs.pick.outputs.batch }}
           TEST_RESULT: ${{ needs.test.result }}
           CULPRIT: ${{ needs.test.outputs.culprit }}
+          MEASURED: ${{ needs.test.outputs.measured }}

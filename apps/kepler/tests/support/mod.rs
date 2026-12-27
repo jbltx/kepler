@@ -86,7 +86,18 @@ pub struct Hub {
     pub said: Value,
 }
 
+/// Such as `-INT`.
+pub fn signal(child: &Child, signal: &str) {
+    let id = child.id().to_string();
+    let sent = Command::new("kill").args([signal, &id]).status();
+    assert!(sent.unwrap().success());
+}
+
 impl Hub {
+    pub fn signal(&self, name: &str) {
+        signal(&self.child, name);
+    }
+
     /// Waits for the end of a hub that found another one.
     pub fn ended_well(mut self) -> bool {
         self.child.wait().unwrap().success()

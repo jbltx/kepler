@@ -1,0 +1,329 @@
+//! The agent that this process works for: its session with the hub, and its news.
+
+use std::{
+    fs::File,
+    io,
+    path::PathBuf,
+    sync::{Mutex, MutexGuard, PoisonError},
+    time::{Duration, Instant},
+};
+
+use kepler_hub::{Client, Trouble};
+use kepler_protocol::{
+    AgentId, Path, Sequence, SessionId, Text,
+    edit::Outcome,
+    hub::{Code, Entry, Link, Refusal, Reply, Request, Role},
+};
+
+use super::{text, tools::Tool};
+use crate::{
+    hub::{Line, open_session},
+    seat::Seat,
+    show::quote,
+};
+
+/// A wait asks the hub again after this, so it notices soon that nobody wants its answer.
+const SLICE: Duration = Duration::from_secs(5);
+
+/// What a tool gives back, before anybody knows whether the client still wants it.
+#[derive(Default)]
+pub struct Answer {
+    pub text: String,
+    pub failed: bool,
+    pub news: Vec<Entry>,
+    /// The session that got the news, and how far they go in the log.
+    pub heard: Option<(SessionId, Sequence)>,
+    /// Entries that `text` shows already.
+    pub told: Vec<Sequence>,
+}
+
+impl Answer {
+    pub fn failed(why: impl Into<String>) -> Self {
+        Self {
+            text: why.into() + "\n",
+            failed: true,
+            ..Self::default()
+        }
+    }
+}
+
+pub struct Member {
+    project: PathBuf,
+    pub agent: AgentId,
+    place: Mutex<Place>,
+}
+
+#[derive(Default)]
+struct Place {
+    /// Keeps other `kepler mcp` of the same agent out.
+    lock: Option<File>,
+    session: Option<SessionId>,
+}
+
+const NO_SESSION: &str = "you have no session. Call `start` first";
+const ENDED: &str = "your session ended, and your claims with it: you were silent for too long, or \
+                     the hub started again. Nothing was done. Call `start` again, and claim again \
+                     what you still work on";
+const TAKEN: &str = "another program opened a session as this agent, which ended yours. Nothing was \
+                     done. Tell the user. Two agents can't share a name";
+
+fn describe_trouble(trouble: &Trouble) -> String {
+    match trouble {
+        Trouble::NoHub => "no hub runs for this project. Nothing was done. Ask the user to run \
+                           `kepler hub serve` there, then try again"
+            .into(),
+        // It can hold words of whatever answered.
+        Trouble::Broken(why) => format!(
+            "the hub went away before it answered, so this may have happened or not. Look with \
+             `brief` or `read` before you repeat it. The reason: {}",
+            quote(why)
+        ),
+    }
+}
+
+impl Member {
+    pub fn new(project: PathBuf, agent: AgentId) -> Self {
+        Self {
+            project,
+            agent,
+            place: Mutex::default(),
+        }
+    }
+
+    fn place(&self) -> MutexGuard<'_, Place> {
+        self.place.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn session(&self) -> Option<SessionId> {
+        self.place().session.clone()
+    }
+
+    /// Runs any tool but `wait`.
+    pub fn run(&self, tool: Tool) -> Answer {
+        let done = match tool {
+            Tool::Start { role, goal } => self.start(role, goal),
+            Tool::Read(paths, revision) => self.ask(|client, session| {
+                let mut values = Vec::new();
+                let mut inbox = Vec::new();
+                for path in &paths {
+                    let link = Link::Value {
+                        path: path.clone(),
+                        revision,
+                    };
+                    let (result, news) = client.call(Some(session), Request::Follow { link })?;
+                    inbox.extend(news);
+                    match result {
+                        Ok(Reply::Values { values: found, .. }) => values.extend(found),
+                        Ok(other) => return Ok((Ok(other), inbox)),
+                        Err(refusal) => return Ok((Err(at(path, refusal)), inbox)),
+                    }
+                }
+                Ok((Ok(Reply::Values { revision, values }), inbox))
+            }),
+            Tool::Ask(request) => {
+                self.ask(|client, session| client.call(Some(session), request.clone()))
+            }
+            Tool::Wait(_) => Err("`wait` has its own thread".into()),
+        };
+        done.unwrap_or_else(Answer::failed)
+    }
+
+    /// Ends the last session of this agent, and holds everybody off until the new one is known.
+    fn start(&self, role: Role, goal: Text) -> Result<Answer, String> {
+        let mut place = self.place();
+        // Before the lock, so that a project without a hub gets no files.
+        drop(Client::connect(&self.project).map_err(|e| describe_trouble(&e))?);
+        if place.lock.is_none() {
+            let lock = Seat::lock_server(&self.project, &self.agent).map_err(|e| failed(&e))?;
+            place.lock = Some(lock.ok_or_else(|| {
+                format!(
+                    "another `kepler mcp` works as {} right now. Tell the user: each agent needs \
+                     a name of its own in `.kepler/hub.json`, and `kepler mcp --as <name>`",
+                    self.agent
+                )
+            })?);
+        }
+        let opened = open_session(&self.project, &self.agent, role, goal);
+        let (result, inbox) = opened.map_err(|e| e.1)?;
+        let session = match result {
+            Ok(Reply::Opened { session }) => session,
+            Ok(_) => return Err("the hub gave an answer that doesn't fit".into()),
+            Err(refusal) => return Err(refusal.message),
+        };
+        place.session = Some(session.id);
+        drop(place);
+
+        let mut answer = self.run(Tool::Ask(Request::Brief {}));
+        let start = format!(
+            "you work here as {} now. The session ends after {} seconds without a call.\n",
+            self.agent, session.lease
+        );
+        answer.text.insert_str(0, &start);
+        answer.news.extend(inbox);
+        Ok(answer)
+    }
+
+    /// Asks the hub, and also for the news.
+    fn ask(
+        &self,
+        ask: impl FnOnce(&mut Client, &SessionId) -> Result<kepler_hub::Answer, Trouble>,
+    ) -> Result<Answer, String> {
+        let session = self.session().ok_or(NO_SESSION)?;
+        let mut client = Client::connect(&self.project).map_err(|e| describe_trouble(&e))?;
+        let (result, inbox) = ask(&mut client, &session).map_err(|e| describe_trouble(&e))?;
+        let mut answer = match result {
+            Ok(reply) => {
+                let (text, told) = text::reply(&reply);
+                Answer {
+                    text,
+                    failed: matches!(
+                        reply,
+                        Reply::Edited {
+                            outcome: Outcome::Conflict { .. } | Outcome::Invalid { .. }
+                        }
+                    ),
+                    told,
+                    ..Answer::default()
+                }
+            }
+            Err(refusal) => Answer::failed(self.refused(&session, refusal)),
+        };
+        answer.news = inbox;
+        self.add_news(&mut answer, &mut client, session);
+        Ok(answer)
+    }
+
+    /// An error that the hub never saw. It brings the news like any other result.
+    pub fn fail(&self, why: String) -> Answer {
+        let mut answer = Answer::failed(why);
+        if let Some(session) = self.session()
+            && let Ok(mut client) = Client::connect(&self.project)
+        {
+            self.add_news(&mut answer, &mut client, session);
+        }
+        answer
+    }
+
+    /// The hub gives each inbox once, also if the client doesn't want that result any more. But what
+    /// comes after the cursor comes until it was shown.
+    fn add_news(&self, answer: &mut Answer, client: &mut Client, session: SessionId) {
+        let Ok(after) = self.cursor(&session) else {
+            return;
+        };
+        let wait = Request::Wait { after, seconds: 0 };
+        if let Ok((Ok(Reply::Entries { entries, next }), inbox)) = client.call(Some(&session), wait)
+        {
+            answer.news.extend(inbox);
+            answer.news.extend(entries);
+            answer.heard = Some((session, next));
+        }
+    }
+
+    fn cursor(&self, session: &SessionId) -> Result<Sequence, String> {
+        let seat = Seat::load(&self.project, &self.agent).map_err(|e| failed(&e))?;
+        let mine = seat.filter(|seat| seat.session == *session);
+        mine.map(|seat| seat.cursor).ok_or_else(|| TAKEN.into())
+    }
+
+    /// Says it in the words of the tools.
+    fn refused(&self, session: &SessionId, refusal: Refusal) -> String {
+        if refusal.code != Code::NoSession {
+            return format!("refused: {}", refusal.message);
+        }
+        let why = self
+            .cursor(session)
+            .map_or_else(|why| why, |_| ENDED.into());
+        let mut place = self.place();
+        if place.session.as_ref() == Some(session) {
+            place.session = None;
+        }
+        why
+    }
+
+    /// Waits until there is news, or nobody wants it.
+    ///
+    /// `give` gets each answer. It returns `false` if another result showed all of it by then.
+    pub fn wait(
+        &self,
+        seconds: u32,
+        is_cancelled: impl Fn() -> bool,
+        mut give: impl FnMut(Answer, bool) -> bool,
+    ) {
+        let end = Instant::now() + Duration::from_secs(seconds.into());
+        let Some(session) = self.session() else {
+            give(Answer::failed(NO_SESSION), true);
+            return;
+        };
+        while !is_cancelled() {
+            let until = end.min(Instant::now() + SLICE);
+            let asked = self.cursor(&session).map(|after| {
+                let answer = Line::new(&self.project, until).wait(&session, after);
+                (answer, after)
+            });
+            let is_last = Instant::now() >= end;
+            let answer = match asked {
+                Err(why) => Answer::failed(why),
+                Ok((Err(trouble), _)) if is_last => Answer::failed(describe_trouble(&trouble)),
+                // Maybe the next hub is there soon.
+                Ok((Err(_), _)) => continue,
+                Ok((Ok(((Err(refusal), _), _)), _)) => {
+                    Answer::failed(self.refused(&session, refusal))
+                }
+                Ok((Ok(((Ok(reply), mut news), _)), after)) => {
+                    let next = match reply {
+                        Reply::Entries { entries, next } => {
+                            news.extend(entries);
+                            next
+                        }
+                        _ => after,
+                    };
+                    Answer {
+                        news,
+                        heard: Some((session.clone(), next)),
+                        ..Answer::default()
+                    }
+                }
+            };
+            let is_over = answer.failed || is_last;
+            if give(answer, is_over) || is_over {
+                return;
+            }
+        }
+    }
+
+    /// `None` if another program has the seat of this agent.
+    pub fn seat(&self, session: &SessionId) -> Option<Seat> {
+        let seat = Seat::load(&self.project, &self.agent).ok().flatten();
+        seat.filter(|seat| seat.session == *session)
+    }
+
+    /// The client has these entries. If this fails, some come again.
+    pub fn remember(&self, session: &SessionId, shown: &[Entry], cursor: Sequence) {
+        let saved = Seat::remember(&self.project, &self.agent, session, shown, Some(cursor));
+        if let Err(e) = saved {
+            eprintln!("can't remember what the agent heard: {e}");
+        }
+    }
+
+    /// Ends the session of this process. Not one that another program opened since.
+    pub fn leave(&self) {
+        let mut place = self.place();
+        if let Some(session) = place.session.take()
+            && let Ok(mut client) = Client::connect(&self.project)
+        {
+            let _ = client.call(Some(&session), Request::Close {});
+        }
+    }
+}
+
+fn failed(e: &io::Error) -> String {
+    format!("the files of the hub's agents can't be used: {e}")
+}
+
+fn at(path: &Path, refusal: Refusal) -> Refusal {
+    let message = format!("{}: {}", quote(&path.to_string()), refusal.message);
+    Refusal {
+        code: refusal.code,
+        message,
+    }
+}
