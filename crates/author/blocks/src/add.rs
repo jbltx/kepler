@@ -1,6 +1,6 @@
 //! What a block changes in a game.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use kepler_content::{Document, Format, Kind, Report, Value, check};
 use kepler_protocol::{Path, Place, edit::Change};
@@ -10,12 +10,16 @@ use crate::game::KEPT;
 use crate::origin::keep;
 use crate::{Block, Game, Holder, Insert, Needs, Origin, Refused, insert};
 
-/// Which documents of the game get the entries of a block. A name isn't needed if there is only one
-/// such document.
+/// What a game decides about a new block.
 #[derive(Clone, Debug, Default)]
 pub struct Targets {
+    /// The controller that gets the entries of the block. Not needed if there is only one.
     pub controller: Option<String>,
+    /// The same for the scene.
     pub scene: Option<String>,
+    /// Files of the block that the game doesn't take, for example because it registers the same
+    /// tags. An update then treats them like files that the game removed.
+    pub without: BTreeSet<String>,
 }
 
 /// One change to a game.
@@ -97,7 +101,12 @@ pub fn add(block: &Block, game: &Game, origin: &Origin, into: &Targets) -> Resul
     let before = game.reports();
     let mut problems = missing(&block.manifest.needs, &before);
 
-    let own = block.added();
+    let has = |file: &String| block.added().any(|(name, _)| name == file);
+    let unknown = into.without.iter().filter(|file| !has(file));
+    problems.extend(unknown.map(|file| format!("`{name}` has no file {file:?}")));
+    let own = block
+        .added()
+        .filter(|(file, _)| !into.without.contains(*file));
     let own = own.map(|(file, text)| (file.to_owned(), text.to_owned()));
     let mut names = game.names.clone();
     let mut texts = BTreeMap::new();

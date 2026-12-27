@@ -4,11 +4,12 @@ mod support;
 
 use std::{
     fs,
+    path::Path,
     process::{Command, Stdio},
 };
 
 use serde_json::json;
-use support::Project;
+use support::{ARENA, Project};
 
 const LAVA: &str = r#"
 name = "lava"
@@ -178,4 +179,152 @@ fn wrong_arguments_are_told_apart() {
     let (code, _, err) = block(&project, &ADD);
     assert_eq!(code, 2);
     assert!(err.starts_with("this isn't the folder of a game"), "{err}");
+}
+
+/// This repository, which is also a registry.
+const REPO: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
+
+/// A game where a hero can walk, and nothing else happens. Only its input is that of arena.
+fn empty_game() -> Project {
+    let project = Project::new(&[]);
+    fs::create_dir(project.root.join("entities")).unwrap();
+    for file in [
+        "fire_action.yaml",
+        "mouse_sensitivity_modifier.yaml",
+        "onfoot_action_set.yaml",
+        "onfoot_actions.yaml",
+        "onfoot_pc_mapping.yaml",
+        "vital_stats_attribute_set.yaml",
+    ] {
+        let to = project.root.join("entities").join(file);
+        fs::copy(ARENA.join("entities").join(file), to).unwrap();
+    }
+    write(
+        &project,
+        "entities/game.yaml",
+        "kind: TagRegistry
+tags: [State.Alive, State.Dead, State.InVehicle, State.Cutscene, Input.Type.Combat, Input.Type.Movement]
+---
+kind: GameplayController
+name: Hero
+attributeSets:
+  - name: VitalStatsSet
+ownedTags:
+  - State.Alive
+---
+kind: GameplayController
+name: Dummy
+attributeSets:
+  - name: VitalStatsSet
+---
+kind: Scene
+name: Arena
+placements:
+  - controller: Hero
+    instanceId: player-1
+    playerIndex: 0
+    position: [0, 0, 0]
+    team: Player
+  - controller: Dummy
+    instanceId: goblin-1
+    position: [5, 0, 3]
+    team: Enemy
+    attributeOverrides:
+      Health: 60
+  - controller: Dummy
+    instanceId: goblin-2
+    position: [-4, 0, 6]
+    team: Enemy
+",
+    );
+    project
+}
+
+/// Runs a playtest with its `expect` steps on the documents of a game. Gives whether it passed.
+fn passes(root: &Path, playtest: &str) -> bool {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_kepler"));
+    command.args(["play", "--game", "arena", "--documents", "entities"]);
+    command.args(["--script", playtest, "--out", "run.replay"]);
+    let output = command.current_dir(root).output().unwrap();
+    let code = output.status.code().unwrap();
+    assert!(code < 2, "{playtest}: {output:?}");
+    code == 0
+}
+
+#[test]
+fn an_empty_game_gets_both_blocks_and_passes_their_playtests() {
+    let project = empty_game();
+    for args in [
+        ["add", "fireball", "--from", REPO, "--controller", "Hero"],
+        ["add", "lava", "--from", REPO, "--scene", "Arena"],
+    ] {
+        ok(&project, &args);
+    }
+    let playtests = [
+        "playtests/cast-fireball.json",
+        "playtests/walk-into-lava.json",
+    ];
+    for playtest in playtests {
+        assert!(passes(&project.root, playtest), "{playtest}");
+    }
+    // They can fail.
+    let curve = project.text("entities/damage_by_level_curve.yaml");
+    let weak = curve.replace("out: 25", "out: 24");
+    assert_ne!(weak, curve);
+    write(&project, "entities/damage_by_level_curve.yaml", &weak);
+    assert!(!passes(&project.root, playtests[0]));
+
+    // An update keeps that change.
+    let registry = project.root.join("next");
+    fs::create_dir_all(registry.join("fireball/entities")).unwrap();
+    fs::create_dir_all(registry.join("fireball/playtests")).unwrap();
+    let block = Path::new(REPO).join("blocks/fireball");
+    for folder in ["", "entities", "playtests"] {
+        for file in fs::read_dir(block.join(folder)).unwrap() {
+            let from = file.unwrap().path();
+            if from.is_file() {
+                let to = registry.join("fireball").join(folder);
+                fs::copy(&from, to.join(from.file_name().unwrap())).unwrap();
+            }
+        }
+    }
+    let change = |file: &str, from: &str, to: &str| {
+        let file = format!("next/fireball/{file}");
+        let text = project.text(&file);
+        assert!(text.contains(from), "{file} has no {from:?}");
+        write(&project, &file, &text.replace(from, to));
+    };
+    change("block.toml", "version = \"1.0.0\"", "version = \"1.1.0\"");
+    change("entities/damage_by_level_curve.yaml", "out: 90", "out: 95");
+    let out = ok(&project, &["update", "fireball", "--from", "next"]);
+    assert!(
+        out.starts_with("updated fireball from 1.0.0 to 1.1.0\n"),
+        "{out}"
+    );
+    let merged = weak.replace("out: 90", "out: 95");
+    assert_eq!(project.text("entities/damage_by_level_curve.yaml"), merged);
+}
+
+#[test]
+fn arena_can_update_its_blocks() {
+    let project = Project::arena();
+    let copy = |folder: &str| {
+        fs::create_dir_all(project.root.join(folder)).unwrap();
+        for file in fs::read_dir(ARENA.join(folder)).unwrap() {
+            let from = file.unwrap().path();
+            if from.is_file() {
+                let to = project.root.join(folder).join(from.file_name().unwrap());
+                fs::copy(&from, to).unwrap();
+            }
+        }
+    };
+    for name in ["fireball", "lava"] {
+        for folder in ["", "/entities", "/playtests"] {
+            copy(&format!("blocks/{name}{folder}"));
+        }
+        // From the folder of arena, this is the repository.
+        let origin = project.json(&format!("blocks/{name}/origin.json"));
+        assert_eq!(origin["from"], "../..");
+        ok(&project, &["update", name, "--from", REPO]);
+    }
 }

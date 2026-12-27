@@ -25,7 +25,7 @@ value = { name = "LavaPit", shape = "Sphere", origin = [0, 0, 10], radius = 4, a
 - **It never replaces or removes anything.** If a file or a name is already there, `add` refuses the block and says why.
 - **The game picks the document.** A block can't know that the hero is called `PlayerCharacter`. If the game has one scene or controller, that one gets the entry. Otherwise whoever adds the block names it.
 - **Files keep their path**, so `entities/lava_burn_effect.yaml` of the block is that file in the game. A copy of the whole block goes to `blocks/<name>/`. `KB.md` is there for agents to read, and an update can compare with the copy.
-- **Tags come in a registry of their own.** A game can have several `TagRegistry` documents, so a block doesn't have to edit the one of the game.
+- **Tags come in a registry of their own.** A game can have several `TagRegistry` documents, so a block doesn't have to edit the one of the game. If the game already registers one of these tags, `--without <file>` leaves the file out, and an update treats it like a file that the game removed. Arena does that: its documents stay those of the UGAS example, which a test compares.
 - **`add` only makes a plan**: a list of edits, and the new texts. The command line writes the texts. The hub can take the edits instead, because entries are already in the form that it knows.
 
 After the plan, `kepler-content` loads the whole game in memory. A block that causes a new problem is refused before any file changes.
