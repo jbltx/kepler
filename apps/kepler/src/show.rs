@@ -231,6 +231,28 @@ pub fn describe_reply(
             }
             Ok(())
         }
+        Reply::Scenes {
+            revision,
+            scenes,
+            playtests,
+        } => {
+            let _ = writeln!(
+                out,
+                "{} scenes at revision {}. The project's playtests play {}",
+                scenes.len(),
+                revision.0,
+                quote(playtests)
+            );
+            for scene in scenes {
+                let _ = writeln!(
+                    out,
+                    "  {} in {}",
+                    quote(&scene.name),
+                    quote_path(&scene.document)
+                );
+            }
+            Ok(())
+        }
         // Rare for people. The JSON has everything in quotes too.
         other => writeln!(out, "{}", serde_json::to_string(other)?),
     };
