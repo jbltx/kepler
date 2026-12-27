@@ -950,7 +950,10 @@ fn a_submit_gives_up_if_the_game_never_stands_still() {
             if submit.is_finished() {
                 break;
             }
-            project.write("game/other.json", &i.to_string());
+            // In one step, so that the hub never reads half a file.
+            project.write("new.json", &i.to_string());
+            let (from, to) = ("new.json", "game/other.json");
+            std::fs::rename(project.root.join(from), project.root.join(to)).unwrap();
             thread::sleep(Duration::from_millis(20));
         }
         submit.join().unwrap()
