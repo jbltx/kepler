@@ -847,7 +847,9 @@ impl Workshop {
 
     /// Runs the gates of this program on what is in the folder.
     fn gate(&self) -> Result<bool> {
-        let mut gate = command(&self.program.display().to_string(), &["gate"]);
+        // The mutants ran in the gate of each PR.
+        let args = ["gate", "--no-mutants"];
+        let mut gate = command(&self.program.display().to_string(), &args);
         // Gates that can't start say nothing about a PR.
         let status = self.inside(&mut gate).status();
         Ok(status

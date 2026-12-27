@@ -43,6 +43,13 @@ pub fn output(program: &str, args: &[&str]) -> Result<String> {
 }
 
 fn output_in(folder: &Path, program: &str, args: &[&str]) -> Result<String> {
+    let bytes = bytes_in(folder, program, args)?;
+    let text = String::from_utf8(bytes).map_err(|e| failed(program, args, &e.to_string()))?;
+    Ok(text.trim_end().to_owned())
+}
+
+/// Runs a program in a folder and returns exactly what it prints.
+pub fn bytes_in(folder: &Path, program: &str, args: &[&str]) -> Result<Vec<u8>> {
     let out = command(program, args)
         .current_dir(folder)
         .stdin(Stdio::null())
@@ -51,8 +58,7 @@ fn output_in(folder: &Path, program: &str, args: &[&str]) -> Result<String> {
     if !out.status.success() {
         return Err(failed(program, args, &String::from_utf8_lossy(&out.stderr)));
     }
-    let text = String::from_utf8(out.stdout).map_err(|e| failed(program, args, &e.to_string()))?;
-    Ok(text.trim_end().to_owned())
+    Ok(out.stdout)
 }
 
 pub fn read(path: impl AsRef<Path>) -> Result<String> {
