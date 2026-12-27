@@ -6,8 +6,8 @@ use kepler_protocol::{
     edit::{Change, ChangedBy, Conflict, Edit, Outcome, Problem},
     hub::{
         self, Author, Brief, Call, Claim, Clash, Code, Control, File, FromHub, Game, Link,
-        NoResult, Read, Recipient, Refusal, Reply, Request, Role, Session, Stopped, Task,
-        TaskState, Untrusted, UntrustedPath,
+        NoResult, Read, Recipient, Refusal, Reply, Request, Role, Scene, Session, Settled, Stopped,
+        Take, Task, TaskState, Untrusted, UntrustedPath,
     },
     path::MAX_DOC,
     playtest::{Failure, Report, Script, Step},
@@ -426,6 +426,61 @@ fn requests_refuse_what_they_do_not_know() {
     assert!(from_value::<Request>(outside).is_err());
     let task = json!({ "type": "addTask", "title": "t", "doneWhen": "d" });
     from_value::<Request>(task).unwrap();
+
+    let settle = |take: Value| {
+        let paths = json!([{ "path": "a.json#/x", "take": take }]);
+        json!({ "type": "settle", "workspace": "w", "base": 1, "paths": paths })
+    };
+    from_value::<Request>(settle(json!("theirs"))).unwrap();
+    from_value::<Request>(settle(json!("mine"))).unwrap();
+    assert!(from_value::<Request>(settle(json!("both"))).is_err());
+    let nothing = json!({ "type": "settle", "workspace": "w", "base": 1, "paths": [] });
+    assert!(from_value::<Request>(nothing).is_err());
+}
+
+/// A name stays with its step, so an edit can find it after others put steps before it.
+#[test]
+fn a_step_can_have_a_name() {
+    let script = json!({ "steps": [
+        { "name": "walk", "set": { "Key.S": 1.0 } },
+        { "advance": 1.6 },
+        { "expect": "player-1", "name": "burnt.after-1_6s", "tags": ["Burning"] },
+    ] });
+    let parsed: Script = from_value(script.clone()).unwrap();
+    assert_eq!(to_value(&parsed).unwrap(), script);
+    let names: Vec<_> = parsed
+        .names()
+        .iter()
+        .map(|n| n.as_ref().map(Text::as_str))
+        .collect();
+    assert_eq!(names, [Some("walk"), None, Some("burnt.after-1_6s")]);
+    assert!(matches!(parsed.steps()[2], Step::Expect(_)));
+    // A script without names has none.
+    let plain = Script::new(None, parsed.steps().to_vec()).unwrap();
+    assert_eq!(plain.names(), [None, None, None]);
+
+    for bad in [
+        json!([{ "name": "a", "advance": 1 }, { "name": "a", "advance": 1 }]),
+        json!([{ "name": "3", "advance": 1 }]),
+        json!([{ "name": "-", "advance": 1 }]),
+        json!([{ "name": "a/b", "advance": 1 }]),
+        json!([{ "name": "a b", "advance": 1 }]),
+        json!([{ "name": "", "advance": 1 }]),
+        json!([{ "name": "a".repeat(65), "advance": 1 }]),
+        json!([{ "name": 1, "advance": 1 }]),
+        json!([{ "name": "a" }]),
+        json!([{ "name": "a", "advance": 1, "x": 1 }]),
+    ] {
+        let script = json!({ "steps": bad });
+        assert!(from_value::<Script>(script.clone()).is_err(), "{script}");
+    }
+    let longest = json!({ "steps": [{ "name": "a".repeat(64), "advance": 1 }] });
+    from_value::<Script>(longest).unwrap();
+    // The last one would win without an error.
+    let twice = r#"{ "steps": [{ "name": "a", "name": "b", "advance": 1 }] }"#;
+    assert!(serde_json::from_str::<Script>(twice).is_err());
+    let twice = r#"{ "steps": [{ "name": "a", "set": { "K": 1, "K": 0 } }] }"#;
+    assert!(serde_json::from_str::<Script>(twice).is_err());
 }
 
 /// The type of path and value that each kind of change can work with.
@@ -830,6 +885,14 @@ fn every_message_from_the_hub_survives_json() {
         Reply::Games {
             games: vec![game()],
         },
+        Reply::Scenes {
+            revision: Revision(1),
+            scenes: vec![Scene {
+                name: "Arena".into(),
+                document: path("entities/arena.yaml"),
+            }],
+            playtests: "Arena".into(),
+        },
     ];
     for value in awkward() {
         replies.push(Reply::Values {
@@ -936,7 +999,7 @@ fn every_message_to_the_hub_survives_json() {
         { "advance": 1.6 },
         { "expect": "a", "attributes": { "Health": -0.0 }, "tags": ["x"], "without": ["y"] },
         { "observe": "o" }, { "save": "s" }, { "load": "s" }, { "load": "s", "elapsed": 0 },
-        { "destroy": "a" }, { "unload": true },
+        { "destroy": "a" }, { "unload": true, "name": "end" },
     ] }))
     .unwrap();
 
@@ -1047,6 +1110,25 @@ fn every_message_to_the_hub_survives_json() {
             workspace: None,
         },
         Request::Games {},
+        Request::Scenes { workspace: None },
+        Request::Scenes {
+            workspace: workspace(),
+        },
+        Request::Settle {
+            workspace: WorkspaceId("w".into()),
+            base: Revision(3),
+            paths: NonEmpty::new(vec![
+                Settled {
+                    path: path("a"),
+                    take: Take::Theirs,
+                },
+                Settled {
+                    path: path("b#/x/0"),
+                    take: Take::Mine,
+                },
+            ])
+            .unwrap(),
+        },
     ];
     let command = |command| Control::Command { command };
     for control in [

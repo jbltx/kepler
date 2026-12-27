@@ -20,6 +20,11 @@ use serde::{Deserialize, Serialize};
 ///
 /// Two spellings that differ only in case are one document, as on macOS and Windows. `==` compares
 /// the spelling, so use [`Path::overlaps`] to find conflicts.
+///
+/// **Names in arrays.** In an array, a key that isn't an index names the element whose `name` is
+/// that key: `playtests/lava.json#/steps/burnt/attributes`. Exactly one element must have it. The
+/// hub turns the key into that element's index, as the request's revision has it, before anything
+/// else. So conflicts and the log only ever see indices.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct Path {
