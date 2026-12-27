@@ -11,6 +11,16 @@ pub trait Show: Game {
     /// Everything that can be seen now, always in the same order.
     fn things(&self) -> Vec<(Entity, Thing)>;
 
+    /// What can be seen and is no entity, such as a floor. Nobody can select it.
+    fn scenery(&self) -> Vec<Thing> {
+        vec![]
+    }
+
+    /// What people call an entity, if it has a name.
+    fn name(&self, _entity: Entity) -> Option<String> {
+        None
+    }
+
     /// The components of an entity. Empty if it isn't alive.
     fn inspect(&self, entity: Entity) -> Vec<Section>;
 

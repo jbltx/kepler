@@ -1,4 +1,4 @@
-use crate::{Failure, draw::Drawing, editor::Editor, scene::Pile};
+use crate::{Failure, draw::Drawing, editor::Editor, show::Show};
 use egui_winit::State;
 use kepler_render::{Gpu, Screen};
 use std::{
@@ -16,7 +16,7 @@ use winit::{
 /// How long to wait before we look again whether somebody can see the window.
 const HIDDEN: Duration = Duration::from_millis(100);
 
-pub fn open(editor: Editor<Pile>, theme: Option<egui::Theme>) -> Result<(), Failure> {
+pub fn open<G: Show>(editor: Editor<G>, theme: Option<egui::Theme>) -> Result<(), Failure> {
     let events = EventLoop::new()
         .map_err(|e| format!("no window here: {e}\n--frames draws without a window"))?;
     let mut app = App {
@@ -30,8 +30,8 @@ pub fn open(editor: Editor<Pile>, theme: Option<egui::Theme>) -> Result<(), Fail
     app.failed.map_or(Ok(()), Err)
 }
 
-struct App {
-    editor: Editor<Pile>,
+struct App<G: Show> {
+    editor: Editor<G>,
     theme: Option<egui::Theme>,
     /// Nothing before the system lets us open a window.
     open: Option<Open>,
@@ -78,7 +78,7 @@ impl Open {
     }
 }
 
-impl App {
+impl<G: Show> App<G> {
     /// Shows the next frame, and says when there has to be another one.
     fn draw(&mut self) -> Result<ControlFlow, Failure> {
         let Some(open) = &mut self.open else {
@@ -140,7 +140,7 @@ impl App {
     }
 }
 
-impl ApplicationHandler for App {
+impl<G: Show> ApplicationHandler for App<G> {
     fn resumed(&mut self, events: &ActiveEventLoop) {
         if self.open.is_none() {
             let opened = Open::new(events, self.theme).map(|open| self.open = Some(open));

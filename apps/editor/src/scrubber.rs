@@ -1,7 +1,7 @@
 //! Goes to any tick of a recorded run. To go back, it restores a snapshot and runs the ticks after
 //! it, so every way to a tick gives the same state.
 
-use kepler_replay::{Diverged, Game, Replay};
+use kepler_replay::{Diverged, Game, Replay, seek};
 use std::collections::BTreeMap;
 
 /// Ticks between two snapshots, as long as they fit into the memory.
@@ -9,30 +9,37 @@ const EVERY: u64 = 10;
 /// Loading a snapshot takes about as long as one or two ticks.
 const LOAD: u64 = 2;
 
-/// Snapshots of some ticks, tick 0 always included. When they need too much memory, every second one
+/// Snapshots of some ticks, the first one always included. When they need too much memory, every second one
 /// goes.
 pub struct Snapshots {
     at: BTreeMap<u64, Vec<u8>>,
+    /// The tick that the run begins with. 0, unless it's a branch.
+    first: u64,
     every: u64,
     bytes: usize,
     limit: usize,
 }
 
 impl Snapshots {
-    /// `limit` is in bytes. Only the snapshot of tick 0 may be larger than that.
+    /// `limit` is in bytes. Only the snapshot of the first tick may be larger than that.
     pub fn new(limit: usize) -> Self {
         Self {
             at: BTreeMap::new(),
+            first: 0,
             every: EVERY,
             bytes: 0,
             limit,
         }
     }
 
-    /// Keeps the state of this tick, if one is due.
+    /// Keeps the state of this tick, if one is due. The first call must be at the first tick.
     pub fn offer(&mut self, world: &kepler_ecs::World) -> Result<(), kepler_ecs::Error> {
         let tick = world.tick();
-        if !tick.is_multiple_of(self.every) || self.at.contains_key(&tick) {
+        if self.at.is_empty() {
+            self.first = tick;
+        }
+        let first = self.first;
+        if !(tick - first).is_multiple_of(self.every) || self.at.contains_key(&tick) {
             return Ok(());
         }
         let bytes = world.save()?;
@@ -40,7 +47,8 @@ impl Snapshots {
         self.at.insert(tick, bytes);
         while self.bytes > self.limit && self.at.len() > 1 {
             self.every *= 2;
-            self.at.retain(|tick, _| tick.is_multiple_of(self.every));
+            self.at
+                .retain(|tick, _| (tick - first).is_multiple_of(self.every));
             self.bytes = self.at.values().map(Vec::len).sum();
         }
         Ok(())
@@ -52,7 +60,7 @@ impl Snapshots {
             .at
             .range(..=tick)
             .next_back()
-            .expect("tick 0 is always there");
+            .expect("the first tick is always there");
         (*at, bytes)
     }
 
@@ -77,20 +85,22 @@ pub struct Scrubber<G: Game> {
 }
 
 impl<G: Game> Scrubber<G> {
-    /// `game` must be at tick 0, before any input. `snapshots` are of the same run, or empty.
+    /// `game` must be at tick 0, before any input, also for a branch. `snapshots` are of the same run,
+    /// or empty.
     pub fn new(
         game: G,
         replay: Replay<G::Input>,
         snapshots: Snapshots,
     ) -> Result<Self, Diverged<G::Error>> {
+        let first = replay.first();
         let mut scrubber = Self {
-            game,
+            game: seek(&replay, game, first)?,
             replay,
             snapshots,
             hash: 0,
             whole: true,
         };
-        scrubber.arrive()?;
+        scrubber.keep()?;
         scrubber.look()?;
         Ok(scrubber)
     }
@@ -103,9 +113,14 @@ impl<G: Game> Scrubber<G> {
         self.game.world().tick()
     }
 
+    /// The first tick of the run. 0, unless it's a branch.
+    pub fn first(&self) -> u64 {
+        self.replay.first()
+    }
+
     /// The last tick of the run.
     pub fn last(&self) -> u64 {
-        self.replay.ticks()
+        self.replay.last()
     }
 
     pub fn hash(&self) -> u64 {
@@ -114,7 +129,7 @@ impl<G: Game> Scrubber<G> {
 
     /// The hash that this tick had when it was recorded.
     pub fn recorded(&self) -> Option<u64> {
-        let tick = usize::try_from(self.tick()).ok()?;
+        let tick = usize::try_from(self.tick() - self.first()).ok()?;
         self.replay.hashes.get(tick).copied()
     }
 
@@ -122,13 +137,13 @@ impl<G: Game> Scrubber<G> {
         &self.snapshots
     }
 
-    /// Goes to a tick, or to the last one if the run is shorter.
+    /// Goes to a tick, or to the nearest one that the run has.
     ///
     /// # Errors
     /// If the run can't be played or a snapshot doesn't load. The game is then at some other tick,
     /// and can still go anywhere.
     pub fn go_to(&mut self, tick: u64) -> Result<(), Diverged<G::Error>> {
-        let to = tick.min(self.last());
+        let to = tick.clamp(self.first(), self.last());
         let whole = std::mem::replace(&mut self.whole, false);
         let (saved, bytes) = self.snapshots.before(to);
         let from_here = to.checked_sub(self.tick()).filter(|_| whole);
@@ -159,6 +174,11 @@ impl<G: Game> Scrubber<G> {
                 .input(input)
                 .map_err(|error| Diverged::Input { tick, error })?;
         }
+        self.keep()
+    }
+
+    fn keep(&mut self) -> Result<(), Diverged<G::Error>> {
+        let tick = self.tick();
         self.snapshots
             .offer(self.game.world())
             .map_err(|error| Diverged::State { tick, error })
