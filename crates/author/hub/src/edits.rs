@@ -15,7 +15,7 @@ use crate::{
     files::New,
     refuse,
     state::{Changed, Held, is_private, untrusted},
-    versions::{Content, FileVersion, Stored},
+    versions::{Content, FileVersion, Known, Stored},
     workspace::{Step, Workspace, holds},
 };
 
@@ -146,7 +146,7 @@ impl Hub {
     fn content(&self, doc: &str, workspace: Option<&Workspace>) -> Result<Content, Refusal> {
         // Now is the newest revision too.
         let revision = workspace.map_or(self.state.revision, |workspace| workspace.base);
-        self.at_or_first(doc, revision)
+        self.state.at_or_first(&*self.disk, doc, revision)
     }
 
     /// The same as text, with the very bytes that a submit would write.
@@ -237,16 +237,15 @@ impl Hub {
             return refuse(Code::BadRequest, "the hub isn't at that revision yet");
         }
         self.sync(&documents([path]), false)?;
-        let Some(text) = self.at(path.doc(), revision)? else {
-            return refuse(
+        match self.state.value(&*self.disk, path, revision)? {
+            Known::Value(value) => Ok(value),
+            Known::Unseen => refuse(
                 Code::NotFound,
                 "the hub didn't know that document yet at that revision. Use a newer one",
-            );
-        };
-        let document = text.and_then(|text| data::parse(path.doc(), &text));
-        match document.as_ref().and_then(|d| d.pointer(path.pointer())) {
-            Some(value) => Ok(value.clone()),
-            None => refuse(Code::NotFound, "there was no such value at that revision"),
+            ),
+            Known::NoValue | Known::NoDocument => {
+                refuse(Code::NotFound, "there was no such value at that revision")
+            }
         }
     }
 

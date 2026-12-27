@@ -16,7 +16,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use kepler_hub::{Client, Found, Game, Limits, Load, Playtests, Server, World, serve_playtests};
+use kepler_hub::{
+    Client, Found, Game, Limits, Load, Past, Playtests, Server, World, serve_playtests,
+};
 use kepler_protocol::{
     InputValue, Revision, Seed, Sequence, SessionId, StateHash, WorkspaceId, edit as edits,
     hub::{Code, Entry, Event, Link, NoResult, Refusal, Reply, Request, Role, Stopped, Untrusted},
@@ -431,11 +433,17 @@ fn the_log_keeps_a_script_that_came_with_its_call() {
     let hub = &mut next.open();
     let mut bob = support::Agent::join(hub, "bob");
     let link = links.swap_remove(0);
+    let Link::Script { script: hash } = link else {
+        panic!("{link:?}")
+    };
     let after = Sequence(0);
     let Ok(Reply::Script { script: kept }) = bob.call(hub, Request::Follow { link, after }) else {
         panic!("the script is lost")
     };
-    assert_eq!(serde_json::to_value(kept).unwrap(), script);
+    assert_eq!(serde_json::to_value(&kept).unwrap(), script);
+    // And so does who only reads the log, beside this hub.
+    let read = Past::open(&project.root).unwrap().script(&hash).unwrap();
+    assert_eq!(read, Some(kept));
     let kept = project.text(LOG).unwrap().lines().fold(0, |kept, line| {
         let line: Value = serde_json::from_str(line).unwrap();
         kept + u32::from(line.get("script").is_some())

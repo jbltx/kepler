@@ -14,6 +14,8 @@
 //! The log has what changed in a document, and not each version of all of it. The newest versions are
 //! also in memory. `versions.rs` finds the others in the log.
 //!
+//! [`Past`] reads the log of a project without a hub, or beside one, and changes nothing.
+//!
 //! **Changes without the hub.** Somebody can edit a file by hand or with git. The hub compares each
 //! document with what it knew, whenever it needs one. A change becomes a revision of its own, an
 //! [`Event::ChangedOutside`] without an author or a reason, and conflicts like any other. Whoever
@@ -49,6 +51,7 @@ mod inbox;
 mod links;
 mod machine;
 mod owner;
+mod past;
 mod patch;
 mod paths;
 mod players;
@@ -77,12 +80,14 @@ pub use disk::{Disk, Folder, Kind};
 use files::{New, OUTSIDE};
 pub use game::{Game, Load, World, serve_playtests};
 pub use machine::CONFIG;
+pub use past::{Past, WorkspaceChange, WorkspaceStep};
 use paths::Paths;
 pub use players::{Playtests, Program};
 pub use private::write_private;
 pub use server::{Found, Limits, MAX_MESSAGE, Server};
 use state::{Pending, State, untrusted};
 pub use tokens::{Token, Tokens};
+pub use versions::Known;
 
 const LOG: &str = ".kepler/local/log.jsonl";
 const TASKS: &str = ".kepler/tasks";
