@@ -43,7 +43,9 @@ const USAGE: &str = "usage: kepler hub <command>
       --link <path>@<revision>   points at a value. Can come more than once
   fork                           starts a workspace: a copy of the project for this agent alone.
                                  `read` and `edit` go there until `submit` or `discard`
-  submit <why>                   merges all edits of the workspace as one, or tells the conflicts.
+  submit <why>                   runs the playtests in `playtests/` on the result, then merges all
+                                 edits of the workspace as one. Or tells the conflicts, or what a
+                                 playtest found, and merges nothing.
                                  To settle those, send an `edit` with the new base that names each
                                  of their paths. It replaces what you had changed at them
   discard                        throws the workspace away
@@ -75,7 +77,7 @@ Exit codes:
   4  no session: none was opened, its lease ran out, or the hub started again. Run `open`, then
      `brief`
   5  `wait`: no news in that time
-  6  `edit`, `submit`: a conflict, or not valid. Nothing was applied
+  6  `edit`, `submit`: a conflict, or a playtest failed. Nothing was applied
 
 `wait` remembers how far it got, so nothing is lost between two of them. If the hub stops, it waits
 for the next one and then ends with 4, because claims end with the hub.";

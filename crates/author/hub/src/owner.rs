@@ -1,7 +1,7 @@
 //! The one thread that has the hub. The connections send it their calls.
 //!
 //! It never waits for a client. A [`Request::Wait`] without news is put aside until there is some,
-//! so the calls of others go on. A [`Request::Playtest`] runs somewhere else, see
+//! so the calls of others go on. A [`Request::Playtest`], and what a submit plays, runs somewhere else, see
 //! [`Players`](crate::players).
 
 use std::{
@@ -11,7 +11,7 @@ use std::{
 
 use kepler_protocol::{
     Sequence, SessionId,
-    hub::{Call, FromHub, Reply, Request},
+    hub::{Call, FromHub, Refusal, Reply, Request},
 };
 
 use crate::{
@@ -100,6 +100,18 @@ impl Owner {
         if let (Some(players), Request::Playtest { .. }) = (&mut self.players, &job.call.request) {
             return players.take(&mut self.hub, job);
         }
+        if let (Some(players), Request::Submit { .. }) = (&mut self.players, &job.call.request) {
+            return players.submit(&mut self.hub, job);
+        }
+        if let (Some(players), Request::Edit { edit, workspace }) =
+            (&self.players, &job.call.request)
+            && workspace.is_none()
+            && let Err(Refusal { code, message }) = players.check_direct(&self.hub, edit)
+        {
+            let reply = self.hub.refuse_call(&job.call, code, &message);
+            let _ = job.reply.send(reply);
+            return;
+        }
         let Request::Wait { seconds, .. } = job.call.request else {
             let reply = self.hub.call(job.call);
             // An error means that the client is gone.
@@ -155,20 +167,23 @@ impl Owner {
 #[cfg(test)]
 mod tests {
     use std::{
+        io,
         sync::{
-            Arc,
+            Arc, Mutex,
+            atomic::{AtomicUsize, Ordering::SeqCst},
             mpsc::{TryRecvError, channel},
         },
         thread,
     };
 
     use kepler_protocol::{
-        AgentId, Pattern, Text, VERSION,
+        AgentId, Pattern, Text, VERSION, WorkspaceId,
         hub::{Code, Entry, Event, Recipient, Role},
     };
+    use serde_json::json;
 
     use super::*;
-    use crate::{Config, Folder, Member, Playtests, machine::Machine};
+    use crate::{Config, Disk, Folder, Kind, Member, Playtests, Program, machine::Machine};
 
     struct Project(std::path::PathBuf);
 
@@ -181,6 +196,10 @@ mod tests {
     const MINUTE: Duration = Duration::from_secs(60);
 
     fn owner(lease: u32) -> (Owner, Project) {
+        owner_on(lease, |folder| Box::new(folder))
+    }
+
+    fn owner_on(lease: u32, disk: impl FnOnce(Folder) -> Box<dyn Disk>) -> (Owner, Project) {
         let name = format!("kepler-owner-{}", crate::private::secret().unwrap());
         let project = Project(std::env::temp_dir().join(name));
         std::fs::create_dir(&project.0).unwrap();
@@ -193,7 +212,7 @@ mod tests {
             members: members.into(),
             lease,
         };
-        let disk = Box::new(Folder::open(&project.0).unwrap());
+        let disk = disk(Folder::open(&project.0).unwrap());
         let hub = Hub::open(disk, Box::new(Machine), config).unwrap();
         (Owner::new(hub, MINUTE, None), project)
     }
@@ -315,18 +334,8 @@ mod tests {
     #[test]
     fn a_playtest_does_not_wait_forever_for_its_turn() {
         let (mut owner, _project) = owner(600);
-        let playtests = Playtests {
-            documents: Pattern::parse("game/**").unwrap(),
-            // Both lanes stay here, so nobody gets a turn anymore.
-            program: Arc::new(|| {
-                loop {
-                    thread::park();
-                }
-            }),
-            longest: MINUTE,
-        };
-        let (orders, _ended) = channel();
-        owner.players = Some(Players::new(playtests, &orders).unwrap());
+        // Both lanes stay here, so nobody gets a turn anymore.
+        let _ended = play_with(&mut owner, Arc::new(park));
         let (ada, after) = join(&mut owner, "ada");
         assert_eq!(owner.next(), None);
         let playtest = || Request::Playtest {
@@ -358,5 +367,212 @@ mod tests {
         for one in playing {
             assert_eq!(one.try_recv(), Err(TryRecvError::Empty));
         }
+    }
+
+    fn park() -> io::Result<std::process::Command> {
+        loop {
+            thread::park();
+        }
+    }
+
+    fn play_with(owner: &mut Owner, program: Program) -> Receiver<Order> {
+        let playtests = Playtests {
+            documents: Pattern::parse("game/**").unwrap(),
+            scripts: Pattern::parse("playtests/**").unwrap(),
+            scene: "Arena".into(),
+            program,
+            longest: MINUTE,
+        };
+        let (orders, ended) = channel();
+        owner.players = Some(Players::new(playtests, &orders).unwrap());
+        ended
+    }
+
+    fn request(request: serde_json::Value) -> Request {
+        serde_json::from_value(request).unwrap()
+    }
+
+    fn edit(at: &str, workspace: Option<&WorkspaceId>) -> Request {
+        let changes = json!([{ "do": "set", "path": at, "value": { "damage": 2 } }]);
+        let edit = json!({ "base": 0, "reads": [], "changes": changes, "why": "a try" });
+        request(json!({ "type": "edit", "edit": edit, "workspace": workspace }))
+    }
+
+    fn playtest(seconds: u32) -> Request {
+        let script = json!({ "steps": [{ "advance": seconds }] });
+        request(json!({ "type": "playtest", "scene": "Arena", "script": script }))
+    }
+
+    fn result(answer: &Receiver<FromHub>) -> Result<Reply, Refusal> {
+        match answer.try_recv() {
+            Ok(FromHub::Reply { result, .. }) => result,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// Submits a workspace that changes the game.
+    fn submit(owner: &mut Owner, session: &SessionId) -> Receiver<FromHub> {
+        let fork = send(owner, Some(session), Request::Fork {});
+        let Ok(Reply::Forked { workspace, .. }) = result(&fork) else {
+            panic!("it isn't forked")
+        };
+        let edited = send(
+            owner,
+            Some(session),
+            edit("game/rules.json", Some(&workspace)),
+        );
+        assert!(matches!(result(&edited), Ok(Reply::Edited { .. })));
+        let submit = json!({ "type": "submit", "workspace": workspace, "why": "harder" });
+        send(owner, Some(session), request(submit))
+    }
+
+    /// A disk that can't give a list of the playtests, or gives a very long one.
+    struct Broken(Folder, bool);
+
+    impl Disk for Broken {
+        fn entries(&self, folder: &str) -> io::Result<Vec<(String, Kind)>> {
+            match (folder, self.1) {
+                ("playtests", true) => Ok((0..=10_000)
+                    .map(|i| (format!("{i}.json"), Kind::File))
+                    .collect()),
+                ("playtests", false) => Err(io::Error::other("it is locked")),
+                _ => self.0.entries(folder),
+            }
+        }
+        fn read(&self, file: &str, limit: usize) -> io::Result<Option<Vec<u8>>> {
+            self.0.read(file, limit)
+        }
+        fn make_folder(&mut self, folder: &str) -> io::Result<()> {
+            self.0.make_folder(folder)
+        }
+        fn append(&mut self, file: &str, bytes: &[u8]) -> io::Result<()> {
+            self.0.append(file, bytes)
+        }
+        fn cut(&mut self, file: &str, length: u64) -> io::Result<()> {
+            self.0.cut(file, length)
+        }
+        fn put(&mut self, file: &str, bytes: &[u8]) -> io::Result<()> {
+            self.0.put(file, bytes)
+        }
+        fn rename(&mut self, from: &str, to: &str) -> io::Result<()> {
+            self.0.rename(from, to)
+        }
+        fn remove(&mut self, file: &str) -> io::Result<()> {
+            self.0.remove(file)
+        }
+        fn sync_file(&mut self, file: &str) -> io::Result<()> {
+            self.0.sync_file(file)
+        }
+        fn sync_folder(&mut self, folder: &str) -> io::Result<()> {
+            self.0.sync_folder(folder)
+        }
+    }
+
+    #[test]
+    fn playtests_that_can_not_be_listed_are_not_skipped() {
+        for (many, why) in [(true, "more than 10000"), (false, "it is locked")] {
+            let (mut owner, project) = owner_on(600, |folder| {
+                Box::new(Broken(folder, many)) as Box<dyn Disk>
+            });
+            std::fs::create_dir(project.0.join("playtests")).unwrap();
+            let _ended = play_with(&mut owner, Arc::new(park));
+            let (ada, _) = join(&mut owner, "ada");
+            let direct = send(&mut owner, Some(&ada), edit("game/rules.json", None));
+            let submitted = submit(&mut owner, &ada);
+            for (answer, end) in [(direct, "changed"), (submitted, "merged")] {
+                let message = result(&answer).unwrap_err().message;
+                assert!(
+                    message.starts_with("the hub can't get the playtests in playtests/**"),
+                    "{message}"
+                );
+                assert!(message.contains(why), "{message}");
+                assert!(
+                    message.ends_with(&format!("Nothing was {end}")),
+                    "{message}"
+                );
+            }
+            assert!(!project.0.join("game").exists());
+            // What is no part of the game needs no playtest.
+            let docs = send(&mut owner, Some(&ada), edit("docs/a.json", None));
+            assert!(matches!(result(&docs), Ok(Reply::Edited { .. })));
+        }
+    }
+
+    fn write_playtests(project: &Project, scripts: &[(&str, &str)]) {
+        std::fs::create_dir(project.0.join("playtests")).unwrap();
+        for (name, script) in scripts {
+            std::fs::write(project.0.join("playtests").join(name), script).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_submit_that_ends_at_once_plays_nothing() {
+        let (mut owner, project) = owner(600);
+        write_playtests(
+            &project,
+            &[("a.json", r#"{ "steps": [] }"#), ("b.json", "{}")],
+        );
+        let _ended = play_with(&mut owner, Arc::new(park));
+        let (ada, _) = join(&mut owner, "ada");
+        let (bob, _) = join(&mut owner, "bob");
+        let submitted = submit(&mut owner, &ada);
+        assert!(matches!(result(&submitted), Ok(Reply::Unplayable { .. })));
+        // Both lanes are free, so nobody waits.
+        let _playing = [1, 2].map(|i| send(&mut owner, Some(&bob), playtest(i)));
+        assert_eq!(owner.next(), None);
+    }
+
+    #[test]
+    fn what_waits_for_a_submit_goes_when_the_submit_ends() {
+        let (mut owner, project) = owner(600);
+        write_playtests(
+            &project,
+            &[
+                ("a.json", r#"{ "steps": [{ "advance": 1 }] }"#),
+                ("b.json", r#"{ "steps": [{ "advance": 2 }] }"#),
+            ],
+        );
+        // Each start of the program waits for its own gate, and then fails.
+        let (gates, waits): (Vec<_>, Vec<_>) = (0..4)
+            .map(|_| channel::<()>())
+            .map(|(gate, wait)| (gate, Mutex::new(wait)))
+            .unzip();
+        let (count, (started, starts)) = (AtomicUsize::new(0), channel());
+        let program = move || {
+            let i = count.fetch_add(1, SeqCst);
+            started.send(i).unwrap();
+            let _ = waits[i].lock().unwrap().recv();
+            Err(io::Error::other("no such program"))
+        };
+        let ended = play_with(&mut owner, Arc::new(program));
+        let (ada, _) = join(&mut owner, "ada");
+        let (bob, _) = join(&mut owner, "bob");
+
+        let playing = send(&mut owner, Some(&bob), playtest(3));
+        assert_eq!(starts.recv_timeout(MINUTE), Ok(0));
+        let submitted = submit(&mut owner, &ada);
+        assert_eq!(starts.recv_timeout(MINUTE), Ok(1));
+        assert!(owner.next().is_some(), "her second playtest waits");
+
+        gates[1].send(()).unwrap();
+        let Ok(Order::Played(first)) = ended.recv_timeout(MINUTE) else {
+            panic!("it didn't end")
+        };
+        owner
+            .players
+            .as_mut()
+            .unwrap()
+            .ended(&mut owner.hub, *first);
+        let refusal = result(&submitted).unwrap_err();
+        assert!(
+            refusal.message.starts_with("playtests/a.json: "),
+            "{refusal:?}"
+        );
+        assert_eq!(owner.next(), None);
+
+        // The lane is free for him.
+        let _next = send(&mut owner, Some(&bob), playtest(4));
+        assert_eq!(owner.next(), None);
+        assert_eq!(playing.try_recv(), Err(TryRecvError::Empty));
     }
 }

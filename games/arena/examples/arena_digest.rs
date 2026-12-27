@@ -24,12 +24,13 @@ pub enum Step {
     Observe(String),
 }
 
-/// The steps of a playtest document.
+/// The steps of a playtest document, without its `expect`: the hub checks those.
 pub fn steps(setup: &Setup, script: &str) -> Vec<Step> {
     let script: serde_json::Value = serde_json::from_str(script).unwrap();
     let mut keys = Keys::new(setup);
     let (mut clock, mut tick) = (ScriptClock::default(), 0);
-    let steps = script["steps"].as_array().unwrap().iter().map(|step| {
+    let steps = script["steps"].as_array().unwrap().iter();
+    let steps = steps.filter(|step| step["expect"].is_null()).map(|step| {
         if let Some(set) = step["set"].as_object() {
             let inputs = set.iter();
             Step::Inputs(

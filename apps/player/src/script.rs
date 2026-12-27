@@ -1,9 +1,9 @@
 //! Keys to press without a window, in the format of UGAS's playtests, such as those in
-//! `games/arena/playtests`. What they `observe` is for tests and is left out here.
+//! `games/arena/playtests`. What they `observe` and `expect` is for tests and is left out here.
 
 use crate::Result;
 use kepler_arena::ScriptClock;
-use serde::Deserialize;
+use serde::{Deserialize, de::IgnoredAny};
 use std::{collections::BTreeMap, path::Path};
 
 #[derive(Deserialize)]
@@ -11,14 +11,26 @@ struct Script {
     steps: Vec<Step>,
 }
 
+/// Has one of these.
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-enum Step {
+#[serde(deny_unknown_fields)]
+struct Step {
     /// A key is down if its number isn't zero.
-    Set(BTreeMap<String, f64>),
+    #[serde(default)]
+    set: BTreeMap<String, f64>,
     /// In seconds.
-    Advance(f64),
-    Observe(serde::de::IgnoredAny),
+    advance: Option<f64>,
+    #[serde(rename = "observe")]
+    _observe: Option<IgnoredAny>,
+    /// With the next three.
+    #[serde(rename = "expect")]
+    _expect: Option<IgnoredAny>,
+    #[serde(rename = "attributes")]
+    _attributes: Option<IgnoredAny>,
+    #[serde(rename = "tags")]
+    _tags: Option<IgnoredAny>,
+    #[serde(rename = "without")]
+    _without: Option<IgnoredAny>,
 }
 
 /// A key goes down or up before a tick.
@@ -40,20 +52,16 @@ fn parse(text: &str) -> std::result::Result<Vec<Press>, String> {
     let script: Script = serde_json::from_str(text).map_err(|e| e.to_string())?;
     let (mut clock, mut tick, mut presses) = (ScriptClock::default(), 0, vec![]);
     for step in script.steps {
-        match step {
-            Step::Set(keys) => presses.extend(keys.into_iter().map(|(key, value)| Press {
-                tick,
-                key,
-                down: value != 0.0,
-            })),
-            Step::Advance(seconds) => {
-                let is_allowed = (0.0..=86_400.0).contains(&seconds);
-                let now = is_allowed.then(|| clock.advance(seconds)).flatten();
-                tick = now.ok_or_else(|| {
-                    format!("`advance` can't be {seconds}: use 0 to 86400 seconds")
-                })?;
-            }
-            Step::Observe(_) => {}
+        presses.extend(step.set.into_iter().map(|(key, value)| Press {
+            tick,
+            key,
+            down: value != 0.0,
+        }));
+        if let Some(seconds) = step.advance {
+            let is_allowed = (0.0..=86_400.0).contains(&seconds);
+            let now = is_allowed.then(|| clock.advance(seconds)).flatten();
+            tick =
+                now.ok_or_else(|| format!("`advance` can't be {seconds}: use 0 to 86400 seconds"))?;
         }
     }
     Ok(presses)

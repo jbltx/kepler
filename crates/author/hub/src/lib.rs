@@ -23,14 +23,15 @@
 //!
 //! **Playtests.** An agent gives a script, and the hub plays it on the project or on a workspace.
 //! The hub knows no game: [`Playtests`] names a program that has one. `playtest.rs`, `players.rs` and
-//! `game.rs` have the three parts of this.
+//! `game.rs` have the three parts of this. The playtests of the project itself run before each merge
+//! that touches the game, see `submit.rs`. [`Hub`] alone has no players, so it merges without them.
 //!
 //! **Documents.** The hub reads and writes JSON and YAML, by the end of a file's name. Agents see the
 //! same values in both. An edit changes only its own lines of a file, and comments stay. `yaml.rs`
 //! says how.
 //!
-//! **What it can't do yet.** It refuses requests about running games and files of other types. A
-//! workspace merges without playtests. It doesn't check schemas or references, so no edit is
+//! **What it can't do yet.** It refuses requests about running games and files of other types. It
+//! doesn't check schemas or references, so no edit is
 //! [`Invalid`](kepler_protocol::edit::Outcome::Invalid). [`Hub::call`] answers a [`Request::Wait`] at once,
 //! and refuses a [`Request::Playtest`]. The server does the waiting and has the players. The hub doesn't
 //! watch the files, so a change without it is news only once somebody needs that document.
@@ -50,6 +51,7 @@ mod playtest;
 mod private;
 mod server;
 mod state;
+mod submit;
 mod talk;
 mod timed;
 mod workspace;
@@ -258,6 +260,20 @@ impl Hub {
         }
     }
 
+    /// Refuses a call for a reason that this hub alone doesn't know. Its session hears its news.
+    fn refuse_call(&mut self, call: &Call, code: Code, why: &str) -> FromHub {
+        let result = match self.prepare(call.session.as_ref(), &call.request) {
+            Ok(Some(session)) => return self.answer(call.id, &session, |_| refuse(code, why)),
+            Ok(None) => refuse(code, why),
+            Err(refusal) => Err(refusal),
+        };
+        FromHub::Reply {
+            id: call.id,
+            result,
+            inbox: vec![],
+        }
+    }
+
     /// Gives the session of a call, or `None` if it opens one.
     fn prepare(
         &mut self,
@@ -305,9 +321,8 @@ impl Hub {
         (result, inbox)
     }
 
-    fn handle(&mut self, id: &SessionId, request: Request) -> Result<Reply, Refusal> {
-        let live = &self.sessions[id];
-        let (role, by) = (live.session.role, live.author());
+    fn check_role(&self, id: &SessionId, request: &Request) -> Result<(), Refusal> {
+        let role = self.sessions[id].session.role;
         let allowed = match request {
             Request::Edit { .. }
             | Request::Fork {}
@@ -320,6 +335,12 @@ impl Hub {
         if !allowed {
             return refuse(Code::NotAllowed, "the role of this session can't do that");
         }
+        Ok(())
+    }
+
+    fn handle(&mut self, id: &SessionId, request: Request) -> Result<Reply, Refusal> {
+        self.check_role(id, &request)?;
+        let by = self.sessions[id].author();
         match request {
             // `call` handles it.
             Request::Open { .. } => refuse(Code::Internal, "a session can't open another one"),

@@ -17,7 +17,8 @@ use std::{
 };
 
 use kepler_protocol::{
-    ContentHash, Pattern,
+    ContentHash, Path, Pattern,
+    edit::Edit,
     hub::{Code, FromHub, Refusal},
 };
 
@@ -26,23 +27,35 @@ use crate::{
     game::{HELLO, Order, Played},
     owner,
     playtest::{Begun, Run},
+    submit::Submits,
 };
 
 /// How the hub plays a game.
 pub struct Playtests {
     /// The documents that the game is made of. An edit elsewhere doesn't make a loaded world old.
     pub documents: Pattern,
+    /// The playtests of the project. Each is a document with a script.
+    pub scripts: Pattern,
+    /// The scene that they play.
+    pub scene: String,
     /// A program that calls [`serve_playtests`](crate::serve_playtests).
     pub program: Program,
     /// How long one playtest may take, with the start of its process.
     pub longest: Duration,
 }
 
+impl Playtests {
+    /// Whether a change there can change what a playtest of the project gives.
+    pub(crate) fn has(&self, path: &Path) -> bool {
+        self.documents.matches(path) || self.scripts.matches(path)
+    }
+}
+
 /// Makes the command that starts the program.
 pub type Program = Arc<dyn Fn() -> io::Result<Command> + Send + Sync>;
 
 /// How many play at once. Each has its worlds, so more of them also load more often.
-const AT_ONCE: usize = 2;
+pub(crate) const AT_ONCE: usize = 2;
 /// How many wait for their turn, of all agents and of one.
 const MAX_QUEUE: usize = 32;
 const MAX_MINE: usize = 4;
@@ -147,7 +160,13 @@ impl Player {
 /// A playtest and who wants its answer.
 struct Turn {
     run: Run,
-    reply: Sender<FromHub>,
+    to: To,
+}
+
+enum To {
+    Client(Sender<FromHub>),
+    /// The number of a [submit](crate::submit).
+    Submit(u64),
 }
 
 /// A playtest that ended, on its way to the owner of the hub.
@@ -166,7 +185,8 @@ struct Lane {
 }
 
 pub(crate) struct Players {
-    documents: Pattern,
+    game: Playtests,
+    submits: Submits,
     lanes: Vec<Lane>,
     /// Each with the end of its patience. The first one is the next to end.
     queue: VecDeque<(Turn, Instant)>,
@@ -182,14 +202,10 @@ fn refusal(code: Code, message: impl Into<String>) -> Refusal {
 impl Players {
     /// The processes start with the first playtests, so a hub that nobody plays on has none.
     pub fn new(playtests: Playtests, orders: &Sender<owner::Order>) -> io::Result<Self> {
-        let Playtests {
-            documents,
-            program,
-            longest,
-        } = playtests;
+        let longest = playtests.longest;
         let lanes = (0..AT_ONCE).map(|lane| {
             let (turns, received) = channel::<Turn>();
-            let (program, orders) = (Arc::clone(&program), orders.clone());
+            let (program, orders) = (Arc::clone(&playtests.program), orders.clone());
             let work = move || {
                 let mut player = None;
                 for turn in received {
@@ -207,9 +223,11 @@ impl Players {
                 last: None,
             })
         });
+        let lanes = lanes.collect::<io::Result<_>>()?;
         Ok(Self {
-            documents,
-            lanes: lanes.collect::<io::Result<_>>()?,
+            game: playtests,
+            submits: Submits::default(),
+            lanes,
             queue: VecDeque::new(),
         })
     }
@@ -217,7 +235,7 @@ impl Players {
     /// Takes a [`Request::Playtest`](kepler_protocol::hub::Request::Playtest).
     pub fn take(&mut self, hub: &mut Hub, job: owner::Job) {
         let owner::Job { call, reply } = job;
-        let run = match hub.begin_playtest(call, &self.documents) {
+        let run = match hub.begin_playtest(call, &self.game.documents) {
             Begun::Answered(answer) => {
                 // An error means that the client is gone, here and below.
                 let _ = reply.send(answer);
@@ -225,7 +243,9 @@ impl Players {
             }
             Begun::Run(run) => run,
         };
-        let is_mine = |(turn, _): &&(Turn, Instant)| turn.run.by.agent == run.by.agent;
+        let is_mine = |(turn, _): &&(Turn, Instant)| {
+            matches!(turn.to, To::Client(_)) && turn.run.by.agent == run.by.agent
+        };
         let mine = self.queue.iter().filter(is_mine).count();
         if self.queue.len() >= MAX_QUEUE || mine >= MAX_MINE {
             let why = "too many playtests wait already. Nothing ran. Try again when one is done";
@@ -233,19 +253,62 @@ impl Players {
             return;
         }
         let now = Instant::now();
-        self.queue.push_back((Turn { run, reply }, now + PATIENCE));
+        let to = To::Client(reply);
+        self.queue.push_back((Turn { run, to }, now + PATIENCE));
         self.go_on(hub, now);
     }
 
+    /// Takes a [`Request::Submit`](kepler_protocol::hub::Request::Submit).
+    pub fn submit(&mut self, hub: &mut Hub, job: owner::Job) {
+        if let Some(id) = self.submits.take(hub, job) {
+            let now = Instant::now();
+            self.go_on_with(hub, id, now);
+            self.go_on(hub, now);
+        }
+    }
+
+    /// Refuses an edit that has to go through a workspace, so that the playtests run.
+    pub fn check_direct(&self, hub: &Hub, edit: &Edit) -> Result<(), Refusal> {
+        hub.check_direct(edit, &self.game)
+    }
+
+    /// A submit has at most [`AT_ONCE`] playtests in the queue, so they don't keep others out.
+    fn go_on_with(&mut self, hub: &mut Hub, id: u64, now: Instant) {
+        let Some(runs) = self.submits.go_on(hub, id, &self.game) else {
+            // Nobody needs the others of a submit that ended.
+            let is_its = |to: &To| matches!(to, To::Submit(of) if *of == id);
+            self.queue.retain(|(turn, _)| !is_its(&turn.to));
+            return;
+        };
+        for run in runs {
+            let to = To::Submit(id);
+            self.queue.push_back((Turn { run, to }, now + PATIENCE));
+        }
+    }
+
+    /// Tells what became of a playtest.
+    fn tell(&mut self, hub: &mut Hub, turn: Turn, played: Result<Played, Refusal>, now: Instant) {
+        let Turn { run, to } = turn;
+        match to {
+            To::Client(reply) => {
+                let _ = reply.send(hub.end_playtest(run, played));
+            }
+            To::Submit(id) => {
+                let noted = played
+                    .as_ref()
+                    .map_or(Ok(()), |played| hub.note_playtest(&run, played));
+                self.submits.ended(hub, id, &run, &noted.and(played));
+                self.go_on_with(hub, id, now);
+            }
+        }
+    }
+
     pub fn ended(&mut self, hub: &mut Hub, ended: Ended) {
-        let Ended {
-            lane,
-            turn: Turn { run, reply },
-            played,
-        } = ended;
+        let Ended { lane, turn, played } = ended;
         self.lanes[lane].is_free = true;
-        let _ = reply.send(hub.end_playtest(run, played));
-        self.go_on(hub, Instant::now());
+        let now = Instant::now();
+        self.tell(hub, turn, played, now);
+        self.go_on(hub, now);
     }
 
     /// When somebody in the queue has waited long enough. [`Self::go_on`] is due then.
@@ -256,28 +319,38 @@ impl Players {
     /// Starts who waits, as long as there is room, and refuses who waited too long.
     pub fn go_on(&mut self, hub: &mut Hub, now: Instant) {
         let is_free = |lanes: &[Lane]| lanes.iter().any(|lane| lane.is_free);
-        while let Some((Turn { run, reply }, until)) = self
+        while let Some((turn, until)) = self
             .queue
             .pop_front_if(|(_, until)| *until <= now || is_free(&self.lanes))
         {
             // Maybe an equal one ended since.
-            if let Some(report) = hub.known_result(&run) {
-                let _ = reply.send(hub.end_reused(run, report));
+            if let Some(seen) = hub.known_result(&turn.run) {
+                let Turn { run, to } = turn;
+                match to {
+                    To::Client(reply) => {
+                        let _ = reply.send(hub.end_reused(run, seen.report));
+                    }
+                    To::Submit(id) => {
+                        // It finds the result by itself.
+                        self.submits.not_needed(id, &run);
+                        self.go_on_with(hub, id, now);
+                    }
+                }
                 continue;
             }
             if until <= now {
                 let why = "other playtests took too long, so this one didn't run. Try again";
-                let _ = reply.send(hub.end_playtest(run, Err(refusal(Code::Internal, why))));
+                self.tell(hub, turn, Err(refusal(Code::Internal, why)), now);
                 continue;
             }
             // Best the one that has this world, then one that has a process.
-            let content = run.order.content;
+            let content = turn.run.order.content;
             let mut free: Vec<_> = self.lanes.iter_mut().filter(|lane| lane.is_free).collect();
             free.sort_by_key(|lane| (lane.last != Some(content), lane.last.is_none()));
             if let Some(lane) = free.into_iter().next() {
                 (lane.is_free, lane.last) = (false, Some(content));
                 // Its thread only ends with the hub.
-                let _ = lane.turns.send(Turn { run, reply });
+                let _ = lane.turns.send(turn);
             }
         }
     }

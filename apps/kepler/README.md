@@ -49,7 +49,9 @@ A workspace is an agent's own copy of the project, to try edits before others se
 - After `fork`, the agent reads and edits in its workspace. What others merge shows up there by itself, unless it touches what the workspace read or changed. Then the workspace stays where it was, and `read` and `list` say so.
 - `submit` merges all its edits as one, or nothing if there is a conflict. Then the agent sends an edit that names each path of the conflict, or its whole document, and submits again. That edit replaces what the workspace had changed at these paths.
 - A workspace outlives its session and a restart of the hub. It ends when it is submitted or discarded, or a week after its last edit. An agent has at most four. Each rests on at most 256 documents, so that one edit can always settle a conflict. If the answer to a `fork` got lost, a later `fork` names the workspaces once there are four, and the tool can `discard` one by its name.
-- Nothing plays the game by itself before a merge yet. Do it with a playtest.
+- If the project has playtests in `playtests/`, `submit` runs them all on the merged result first, in the scene `Arena`. If one gives something else, nothing merges, and the answer names the `expect` with the value of now. Whoever wants that value changes the playtest in the same workspace and submits again. Others go on meanwhile. If they merge something that changes the game too, the playtests run again on that.
+- In such a project, an edit of `entities/` or `playtests/` needs a workspace. The hub refuses it otherwise.
+- The hub doesn't check changes that somebody makes in the files by hand.
 
 ### Playtests
 
