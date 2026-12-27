@@ -26,8 +26,10 @@ kepler-math = { path = "crates/sim/math" }
 kepler-physics = { path = "crates/sim/physics" }
 kepler-protocol = { path = "crates/author/protocol" }
 kepler-render = { path = "crates/present/render" }
+kepler-replay = { path = "crates/sim/replay" }
 kepler-script = { path = "crates/sim/script" }
 kepler-sdk = { path = "sdk" }
+kepler-ugas = { path = "crates/sim/ugas" }
 # Gives YAML as events, so that `kepler-content` decides what each scalar means.
 saphyr-parser = "=0.4.1"
 serde = { version = "1", default-features = false, features = ["derive", "std"] }
