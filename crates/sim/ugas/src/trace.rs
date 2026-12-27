@@ -1,14 +1,14 @@
 //! Notes on what the runtime did and why, for tools that explain a value.
 //!
 //! They aren't state. No tick reads them, and a snapshot and a hash hold nothing of them. So a run
-//! with notes has the same hashes as one without. A world that loads a snapshot takes none until the
-//! next call of [`trace`].
+//! with notes has the same hashes as one without. A load of a snapshot leaves them as they are.
 
 use crate::content::{Change, Operation};
 use crate::controller::{Controller, GrantHandle, Handle};
-use crate::runtime::{Events, Runtime};
+use crate::runtime::{self, Runtime};
 use crate::{AbilityId, AttributeId, EffectId};
 use kepler_ecs::{Entity, World};
+use std::cell::RefCell;
 use std::num::NonZeroU32;
 
 /// Something that happened to an entity.
@@ -84,23 +84,39 @@ pub enum Side {
 
 /// Takes notes from now on.
 pub fn trace(world: &mut World) {
-    world.resource_mut::<Events>().notes = Some(vec![]);
+    runtime::notes(world).0.replace(Some(vec![]));
 }
 
 /// The notes since the last call, in the order things happened. Empty without [`trace`].
 pub fn take_notes(world: &mut World) -> Vec<Note> {
-    let mut events = world.resource_mut::<Events>();
-    events
-        .notes
-        .as_mut()
-        .map(std::mem::take)
-        .unwrap_or_default()
+    let notes = runtime::notes(world);
+    let mut notes = notes.0.borrow_mut();
+    notes.as_mut().map(std::mem::take).unwrap_or_default()
 }
 
-impl Events {
-    pub(crate) fn note(&mut self, target: Entity, what: Noted) {
-        if let Some(notes) = &mut self.notes {
+/// `None` inside if nobody asked for notes.
+#[derive(Default)]
+pub(crate) struct Notes(RefCell<Option<Vec<Note>>>);
+
+impl Notes {
+    pub fn add(&self, target: Entity, what: Noted) {
+        if let Some(notes) = &mut *self.0.borrow_mut() {
             notes.push(Note { target, what });
+        }
+    }
+
+    pub fn are_taken(&self) -> bool {
+        self.0.borrow().is_some()
+    }
+
+    pub fn count(&self) -> usize {
+        self.0.borrow().as_ref().map_or(0, Vec::len)
+    }
+
+    /// Drops all but the first `count`.
+    pub fn truncate(&self, count: usize) {
+        if let Some(notes) = &mut *self.0.borrow_mut() {
+            notes.truncate(count);
         }
     }
 }
@@ -141,7 +157,7 @@ impl Runtime<'_> {
                 level,
                 write,
             };
-            self.events.note(target, what);
+            self.notes.add(target, what);
         }
     }
 }

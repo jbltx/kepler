@@ -211,7 +211,7 @@ impl Runtime<'_> {
             grant: grant.handle,
             ability: grant.ability,
         };
-        self.events.note(owner, cast);
+        self.notes.add(owner, cast);
         let by = AppliedBy::Ability {
             owner,
             grant: grant.handle,

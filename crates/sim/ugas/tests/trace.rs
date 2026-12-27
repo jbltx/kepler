@@ -247,9 +247,9 @@ fn notes_are_no_state() {
     assert_eq!(bytes, plain.save().unwrap());
     assert_ne!(take_notes(&mut noted), []);
     noted.load(&bytes).unwrap();
-    // A load ends the notes.
-    advance(&mut noted, at(1.1)).unwrap();
     assert_eq!(take_notes(&mut noted), []);
+    advance(&mut noted, at(1.1)).unwrap();
+    assert_ne!(take_notes(&mut noted), []);
 }
 
 #[test]

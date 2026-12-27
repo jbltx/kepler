@@ -18,7 +18,7 @@ pub use document::{
 
 use crate::content::{Config, Content, Duration, EffectDef, ExecutionPolicy};
 use crate::controller::{Controller, Grant, GrantHandle, Handle, Running, Source, Waiting};
-use crate::runtime::{Clock, Events, MissingContent, Overflow, Runtime, content, settle};
+use crate::runtime::{Clock, MissingContent, Overflow, Runtime, content, notes, settle};
 use crate::time::{Schedule, Time};
 use crate::trace::Noted;
 use crate::{AbilityId, AttributeId, EffectId, InputId};
@@ -559,7 +559,7 @@ pub fn restore(
     check_values(&content, &restored, document)?;
     clock.last_rank += restored.running.len() as u64;
     *gc = restored;
-    world.resource_mut::<Events>().note(entity, Noted::Reset);
+    notes(world).add(entity, Noted::Reset);
     Ok(())
 }
 

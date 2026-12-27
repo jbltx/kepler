@@ -3,7 +3,7 @@ use crate::content::{
     AbilityGrant, Content, Duration, ExecutionPolicy, Operation, OverflowPolicy, Task,
 };
 use crate::controller::{Controller, Grant, GrantHandle, Handle, Running, Source, Waiting};
-use crate::trace::{AppliedBy, Clamp, Note, Noted};
+use crate::trace::{AppliedBy, Clamp, Noted, Notes};
 use crate::{AbilityId, AttributeId, ControllerId, EffectId, InputId, TagId, TeamId, Time};
 use kepler_ecs::codec::{CodecError, Reader, Writer};
 use kepler_ecs::{Column, Entity, Part, Resource, World};
@@ -17,8 +17,12 @@ use std::sync::Arc;
 
 const CONTENT: &str = "ugas.content";
 
-/// Content isn't state: a snapshot and a hash hold nothing of it.
-struct Loaded(Arc<Content>);
+/// What isn't state: a snapshot and a hash hold nothing of it.
+struct Loaded {
+    content: Arc<Content>,
+    /// No tick depends on them, see [`trace`](crate::trace()).
+    notes: Notes,
+}
 
 impl Part for Loaded {
     fn save(&self, _: &mut Writer) -> Result<(), CodecError> {
@@ -83,9 +87,6 @@ pub struct Event {
 pub struct Events {
     pub(crate) effects: Vec<Event>,
     pub(crate) abilities: Vec<AbilityEvent>,
-    /// `None` if nobody asked for them. They aren't state, see [`trace`](crate::trace()).
-    #[serde(skip)]
-    pub(crate) notes: Option<Vec<Note>>,
 }
 
 impl Events {
@@ -236,10 +237,15 @@ pub(crate) struct Runtime<'w> {
     pub events: RefMut<'w, Events>,
     pub controllers: RefMut<'w, Column<Controller>>,
     pub anchors: Ref<'w, Column<Anchor>>,
+    pub notes: Ref<'w, Notes>,
 }
 
 pub(crate) fn content(world: &World) -> Arc<Content> {
-    world.part::<Loaded>(CONTENT).0.clone()
+    world.part::<Loaded>(CONTENT).content.clone()
+}
+
+pub(crate) fn notes(world: &World) -> Ref<'_, Notes> {
+    Ref::map(world.part::<Loaded>(CONTENT), |loaded| &loaded.notes)
 }
 
 /// The content that a world was [installed](install) with.
@@ -273,6 +279,7 @@ impl<'w> Runtime<'w> {
             events: world.resource_mut(),
             controllers: world.write(),
             anchors: world.read(),
+            notes: notes(world),
         }
     }
 
@@ -301,7 +308,7 @@ impl<'w> Runtime<'w> {
         let (now, last_rank) = (self.clock.now, self.clock.last_rank);
         let effects = self.events.effects.len();
         let abilities = self.events.abilities.len();
-        let notes = self.events.notes.as_ref().map(Vec::len);
+        let notes = self.notes.count();
         let result = act(self);
         if let (Err(_), Some(controller)) = (&result, controller) {
             *self.on(target) = controller;
@@ -309,9 +316,7 @@ impl<'w> Runtime<'w> {
             self.clock.last_rank = last_rank;
             self.events.effects.truncate(effects);
             self.events.abilities.truncate(abilities);
-            if let Some((notes, before)) = self.events.notes.as_mut().zip(notes) {
-                notes.truncate(before);
-            }
+            self.notes.truncate(notes);
         }
         result
     }
@@ -379,7 +384,7 @@ impl<'w> Runtime<'w> {
 
         if effect.duration == Duration::Instant {
             let handle = gc.next_handle();
-            self.events.note(target, Noted::Applied { handle, by });
+            self.notes.add(target, Noted::Applied { handle, by });
             self.write(target, spec, handle, stream.as_mut())?;
             self.emit(target, spec, handle, EventKind::Applied);
             self.execute_cues(target, spec, handle);
@@ -416,7 +421,7 @@ impl<'w> Runtime<'w> {
                 merged.level = spec.level;
                 merged.source = source;
             }
-            self.events.note(target, Noted::Applied { handle, by });
+            self.notes.add(target, Noted::Applied { handle, by });
             self.emit(target, spec, handle, EventKind::Merged);
             return Ok(Application {
                 outcome: Outcome::Merged,
@@ -446,7 +451,7 @@ impl<'w> Runtime<'w> {
         }
 
         let handle = gc.next_handle();
-        self.events.note(target, Noted::Applied { handle, by });
+        self.notes.add(target, Noted::Applied { handle, by });
         let gc = self.on(target);
         let instance = Waiting {
             handle,
@@ -537,7 +542,7 @@ impl<'w> Runtime<'w> {
     ) -> Result<(), Overflow> {
         let content = self.content.clone();
         let effect = content.known(spec.effect);
-        let is_noted = self.events.notes.is_some();
+        let is_noted = self.notes.are_taken();
         let gc = self.on(target);
         let mut changes = gc.changes(&content, effect, spec.level);
         if let Some(stream) = stream {
@@ -778,7 +783,8 @@ impl<'w> Runtime<'w> {
 /// # Panics
 /// If it was added before.
 pub fn install(world: &mut World, content: Arc<Content>) {
-    world.add_part(CONTENT, Loaded(content));
+    let notes = Notes::default();
+    world.add_part(CONTENT, Loaded { content, notes });
     world.register::<Controller>();
     world.register::<Anchor>();
     world.set_resource(Clock::default());
@@ -854,7 +860,7 @@ pub fn add_controller(
         )
     };
     world.insert(entity, controller);
-    world.resource_mut::<Events>().note(entity, Noted::Reset);
+    notes(world).add(entity, Noted::Reset);
     Ok(())
 }
 
