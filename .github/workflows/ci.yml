@@ -30,6 +30,9 @@ jobs:
         part: ${{ fromJSON(github.event_name == 'pull_request' && '["checks", "tests", "mutants"]' || '["checks", "tests"]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 40
+    outputs:
+      # Only one part sets it, and an empty one doesn't replace it.
+      measured: ${{ steps.measured.outputs.measured }}
     steps:
       - run: echo "KEPLER_JOB_START=$(date +%s)" >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -51,6 +54,12 @@ jobs:
       - run: cargo xtask gate --part ${{ matrix.part }}
         env:
           KEPLER_DIFF_BASE: HEAD^1
+      - name: What the gates with a baseline measured, for the merge train
+        id: measured
+        if: matrix.part == 'tests' && github.event_name == 'pull_request'
+        run: |
+          all=$(jq -nc '[inputs | {(input_filename | split("/")[-1] | rtrimstr(".json")): .}] | add' target/baselines/*.json)
+          echo "measured=$all" >> "$GITHUB_OUTPUT"
 
       # Compares with the last run on `main`, in the summary of this job.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -102,3 +111,12 @@ jobs:
       - run: test "$RESULT" = success
         env:
           RESULT: ${{ needs.part.result }}
+      # The train reads this note and doesn't test the same files again, see `tested` in
+      # xtask/src/train.rs. This job runs no code from the PR, but the numbers come from such code.
+      # Without the characters that `tr` drops, they can't write a note of their own.
+      - if: github.event_name == 'pull_request'
+        run: |
+          numbers=$(printf '%s' "$MEASURED" | tr -cd 'a-zA-Z0-9{}":.,_-')
+          echo "::notice title=tested::$GITHUB_SHA $numbers"
+        env:
+          MEASURED: ${{ needs.part.outputs.measured }}

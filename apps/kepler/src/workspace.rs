@@ -25,7 +25,8 @@ pub fn aim(request: &mut Request, current: Option<&WorkspaceId>) -> Result<(), &
     match request {
         Request::Read { workspace, .. }
         | Request::List { workspace, .. }
-        | Request::Edit { workspace, .. } => *workspace = current.cloned(),
+        | Request::Edit { workspace, .. }
+        | Request::Playtest { workspace, .. } => *workspace = current.cloned(),
         // The agent named another one, such as one whose `fork` was never answered.
         Request::Discard { workspace } if *workspace != self::current() => {}
         Request::Submit { workspace, .. } | Request::Discard { workspace } => {
@@ -67,6 +68,7 @@ pub fn follow(
             Request::Read { .. }
             | Request::List { .. }
             | Request::Edit { .. }
+            | Request::Playtest { .. }
             | Request::Submit { .. }
             | Request::Discard { .. },
             Err(refusal),
@@ -88,7 +90,10 @@ pub fn call<'a>(
 ) -> Result<(Answer, Option<Inside<'a>>), Trouble> {
     let mut news = Vec::new();
     if let Some(inside) = &mut inside
-        && matches!(request, Request::Read { .. } | Request::List { .. })
+        && matches!(
+            request,
+            Request::Read { .. } | Request::List { .. } | Request::Playtest { .. }
+        )
         // Any name does. The answer has the revision, and the hub only looks into one folder.
         && let Ok(documents) = Pattern::parse("-")
     {
@@ -123,6 +128,7 @@ impl<'a> Inside<'a> {
             Request::Read { .. }
                 | Request::List { .. }
                 | Request::Edit { .. }
+                | Request::Playtest { .. }
                 | Request::Submit { .. }
                 | Request::Brief {}
         );
@@ -138,7 +144,11 @@ impl<'a> Inside<'a> {
     ///
     /// Without a conflict, the workspace is at least where the project was before.
     pub fn hint(self, reply: &Reply) -> Option<String> {
-        let (Reply::Values { revision, .. } | Reply::Documents { revision, .. }) = reply else {
+        let (Reply::Values { revision, .. }
+        | Reply::Documents { revision, .. }
+        | Reply::Played { revision, .. }
+        | Reply::Unplayable { revision, .. }) = reply
+        else {
             return None;
         };
         let project = self.project.filter(|project| project > revision)?;
@@ -178,7 +188,13 @@ impl<'a> Inside<'a> {
                 "{text}you are in a workspace. What you read and edit is there until you submit \
                  or discard it\n"
             ),
-            (_, Reply::Values { .. } | Reply::Documents { .. }) => {
+            (
+                _,
+                Reply::Values { .. }
+                | Reply::Documents { .. }
+                | Reply::Played { .. }
+                | Reply::Unplayable { .. },
+            ) => {
                 let hint = self.hint(reply).map(|hint| hint + "\n");
                 format!("in your workspace: {text}{}", hint.unwrap_or_default())
             }

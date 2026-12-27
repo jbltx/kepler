@@ -42,8 +42,8 @@ A controller lists its abilities, and the scene has them, such as
 A cost is an instant effect. A cooldown grants a tag below `Cooldown`.
 
   --game arena   plays arena instead. The script is a UGAS playtest, such as those in
-                 games/arena/playtests: `set` presses keys, `advance` takes seconds, and `observe`
-                 prints the tick
+                 games/arena/playtests: `set` presses keys, `advance` takes seconds, `observe`
+                 prints the tick, and `expect` fails if an attribute or tag isn't as it says
   --documents <folder>
                  the documents of arena, if not those that this program was built with
 
@@ -223,6 +223,12 @@ pub enum Line {
     },
     /// An `observe` of a playtest.
     Label { tick: u64, label: String },
+    /// An `expect` of a playtest that doesn't hold.
+    Unexpected {
+        tick: u64,
+        step: usize,
+        unexpected: String,
+    },
 }
 
 impl fmt::Display for Line {
@@ -243,6 +249,11 @@ impl fmt::Display for Line {
                 refused,
             } => write!(f, "@{tick} step {step}: UGAS refused it: {refused}"),
             Self::Label { tick, label } => write!(f, "@{tick} {label}"),
+            Self::Unexpected {
+                tick,
+                step,
+                unexpected,
+            } => write!(f, "@{tick} step {step}: {unexpected}"),
         }
     }
 }
@@ -277,7 +288,7 @@ impl<I> Played<I> {
                 Line::Observed {
                     expected: Some(_),
                     ..
-                }
+                } | Line::Unexpected { .. }
             )
         };
         Ok(Self {

@@ -36,7 +36,7 @@ fn check_path(path: &Path) -> Result<(), Refusal> {
     if !data::is_data(path) {
         return refuse(
             Code::NotAllowed,
-            "this hub only reads and writes `.json` documents yet",
+            "this hub only reads and writes `.json`, `.yaml` and `.yml` documents yet",
         );
     }
     if path.pointer().len() > data::MAX_POINTER {
@@ -47,6 +47,22 @@ fn check_path(path: &Path) -> Result<(), Refusal> {
         );
     }
     Ok(())
+}
+
+/// The text of a document with a new value. `None` if it is gone.
+fn render(
+    doc: &str,
+    old: Option<&str>,
+    document: Option<&Value>,
+) -> Result<Option<String>, Refusal> {
+    let text = document.map(|document| data::render(doc, old, document));
+    let text = text.transpose();
+    text.or_else(|why| {
+        refuse(
+            Code::BadRequest,
+            format!("the hub can't write {doc}: {why}"),
+        )
+    })
 }
 
 /// Whether every document of `wanted` is one of `allowed`. A document is a pattern too.
@@ -85,12 +101,28 @@ impl Hub {
             None => self.state.latest(doc).and_then(Option::as_deref),
             Some(workspace) => self.state.at_or_first(doc, workspace.base),
         };
-        let mut document = text.and_then(data::parse);
+        let mut document = text.and_then(|text| data::parse(doc, text));
         for change in workspace.iter().flat_map(|w| w.changes_in(doc)) {
             // They fit when they came in, and nothing that they touch changed since.
             let _ = data::apply(&mut document, change);
         }
         document
+    }
+
+    /// The same as text, with the very bytes that a submit would write.
+    pub(crate) fn text(
+        &self,
+        doc: &str,
+        workspace: Option<&Workspace>,
+    ) -> Result<Option<String>, Refusal> {
+        let Some(workspace) = workspace else {
+            return Ok(self.state.latest(doc).cloned().flatten());
+        };
+        let old = self.state.at_or_first(doc, workspace.base);
+        if workspace.changes_in(doc).next().is_none() {
+            return Ok(old.map(Into::into));
+        }
+        render(doc, old, self.document(doc, Some(workspace)).as_ref())
     }
 
     /// The values now or in a workspace, in the order of `paths`. `None` if they are too large for
@@ -169,7 +201,8 @@ impl Hub {
                 "the hub didn't know that document yet at that revision. Use a newer one",
             );
         };
-        let document = text.as_deref().and_then(data::parse);
+        let document = text.as_deref();
+        let document = document.and_then(|text| data::parse(path.doc(), text));
         match document.as_ref().and_then(|d| d.pointer(path.pointer())) {
             Some(value) => Ok(value.clone()),
             None => refuse(Code::NotFound, "there was no such value at that revision"),
@@ -208,6 +241,19 @@ impl Hub {
             }
             None => None,
         };
+        Ok(Reply::Documents {
+            revision: workspace.map_or(self.state.revision, |workspace| workspace.base),
+            documents: self.matching(pattern, workspace)?,
+        })
+    }
+
+    /// The documents that are there now or in a workspace. The hub may not know them yet.
+    pub(crate) fn matching(
+        &self,
+        pattern: &Pattern,
+        workspace: Option<&Workspace>,
+    ) -> Result<Vec<Path>, Refusal> {
+        let is_wanted = |path: &Path| !is_private(path.doc()) && pattern.matches(path);
         let mut documents = Vec::new();
         if workspace.is_some() {
             // The disk has the project as it is now. A workspace can be behind it.
@@ -253,10 +299,7 @@ impl Hub {
             }
         }
         documents.sort();
-        Ok(Reply::Documents {
-            revision: workspace.map_or(self.state.revision, |workspace| workspace.base),
-            documents,
-        })
+        Ok(documents)
     }
 
     pub(crate) fn edit(
@@ -282,7 +325,7 @@ impl Hub {
             check_path(change.path())?;
             self.may_write(id, change.path().doc())?;
             if matches!(change, Change::SetFile { .. }) {
-                return refuse(Code::BadRequest, "`setFile` is for files that aren't JSON");
+                return refuse(Code::BadRequest, "`setFile` is for files that aren't data");
             }
         }
 
@@ -374,6 +417,25 @@ impl Hub {
         name: &WorkspaceId,
         why: &Text,
     ) -> Result<Reply, Refusal> {
+        match self.merge_of(id, name, why)? {
+            Ok(merge) => {
+                self.commit(merge)?;
+                let revision = self.state.revision;
+                Ok(Reply::Edited {
+                    outcome: Outcome::Applied { revision },
+                })
+            }
+            Err(conflict) => Ok(conflict),
+        }
+    }
+
+    /// What a submit would put into the log now, or the reply with its conflicts.
+    pub(crate) fn merge_of(
+        &mut self,
+        id: &SessionId,
+        name: &WorkspaceId,
+        why: &Text,
+    ) -> Result<Result<New, Reply>, Refusal> {
         check_text(why)?;
         let docs = documents(&self.workspace(id, name)?.touched);
         self.sync(&docs, false)?;
@@ -392,7 +454,7 @@ impl Hub {
         let touched = workspace.touched.clone();
         let changed = self.state.changed_since(workspace.base, touched);
         if !changed.is_empty() {
-            return self.conflict(changed);
+            return self.conflict(changed).map(Err);
         }
         let files = self.changed_files(&docs, &workspace.changes, &[])?;
         let revision = Revision(self.state.revision.0 + 1);
@@ -401,17 +463,14 @@ impl Hub {
             paths: writes.into_iter().map(Into::into).collect(),
             why: untrusted(why),
         };
-        self.commit(New {
+        Ok(Ok(New {
             files,
             // In the same line of the log, so there is never one without the other.
             workspace: Some(Step::Ended {
                 workspace: name.clone(),
             }),
             ..New::by(id, self.sessions[id].author(), merged)
-        })?;
-        Ok(Reply::Edited {
-            outcome: Outcome::Applied { revision },
-        })
+        }))
     }
 
     /// A session's own edits count too. It may have sent two at once, both from the same value.
@@ -470,19 +529,10 @@ impl Hub {
                     return refuse(Code::BadRequest, format!("changes[{i}]: {why}"));
                 }
             }
-            let text = match document {
-                None => None,
-                Some(document) => match data::render(&document) {
-                    Some(text) => Some(text),
-                    None => {
-                        let message = format!("{doc} would be too large or nested too deep");
-                        return refuse(Code::BadRequest, message);
-                    }
-                },
-            };
+            let old = self.state.latest(doc).and_then(Option::as_deref);
             files.push(FileVersion {
                 doc: doc.clone(),
-                text,
+                text: render(doc, old, document.as_ref())?,
                 write: true,
             });
         }

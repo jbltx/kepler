@@ -1230,6 +1230,7 @@ dependencies = [
  "kepler-hub",
  "kepler-protocol",
  "kepler-replay",
+ "kepler-ugas",
  "lexopt",
  "serde",
  "serde_json",
@@ -1394,8 +1395,10 @@ version = "0.0.0"
 dependencies = [
  "getrandom",
  "kepler-protocol",
+ "saphyr-parser",
  "serde",
  "serde_json",
+ "sha2",
  "tungstenite",
 ]
 

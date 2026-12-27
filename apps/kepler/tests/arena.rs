@@ -189,6 +189,40 @@ fn steps_take_over_with_all_keys_up() {
 }
 
 #[test]
+fn a_playtest_fails_if_arena_is_not_as_it_expects() {
+    let folder = Folder::new("expect");
+    let out = folder.path("out.replay");
+    let play = |expects: &str| {
+        let script = format!(
+            r#"{{"steps": [{{"set": {{"Mouse.LeftButton": 1}}}}, {{"advance": 0.1}}, {expects}, {{"observe": "end"}}]}}"#
+        );
+        let script = folder.write("script.json", &script);
+        kepler(&[
+            "play", "--game", "arena", "--script", &script, "--out", &out,
+        ])
+    };
+    let (code, said, err) = play(
+        r#"{"expect": "goblin-1"},
+           {"expect": "player-1", "attributes": {"Mana": 75, "Health": 100},
+            "tags": ["State.Casting", "State"], "without": ["State.Dead"]}"#,
+    );
+    assert_eq!((code, &err[..]), (0, ""), "{said}");
+    assert!(said.starts_with("@6 end\nrecorded 6 ticks"), "{said}");
+
+    let (code, said, err) = play(
+        r#"{"expect": "goblin-1", "attributes": {"Health": 60}},
+           {"expect": "player-1", "attributes": {"Mana": 80, "Health": 100},
+            "tags": ["State.Dead"], "without": ["State"]}"#,
+    );
+    assert_eq!((code, &err[..]), (1, ""), "{said}");
+    let expected = "@6 step 4: Mana of player-1 is 75, expected 80\n\
+                    @6 step 4: player-1 is without the tag State.Dead, expected with it\n\
+                    @6 step 4: player-1 is with the tag State, expected without it\n\
+                    @6 end\nrecorded 6 ticks";
+    assert!(said.starts_with(expected), "{said}");
+}
+
+#[test]
 fn a_script_that_arena_cannot_run_is_refused_with_its_step() {
     let folder = Folder::new("refused");
     let out = folder.path("out.replay");
@@ -207,7 +241,19 @@ fn a_script_that_arena_cannot_run_is_refused_with_its_step() {
         ),
         (
             r#"{"save": "slot"}"#,
-            "step 2: arena only takes `set`, `advance` and `observe`",
+            "step 2: arena only takes `set`, `advance`, `observe` and `expect`",
+        ),
+        (
+            r#"{"expect": "goblin-3"}"#,
+            "step 2: no instance is named `goblin-3`",
+        ),
+        (
+            r#"{"expect": "player-1", "attributes": {"Heath": 1}}"#,
+            "step 2: `player-1` has no attribute `Heath`",
+        ),
+        (
+            r#"{"expect": "player-1", "without": ["State.Deda"]}"#,
+            "step 2: the game has no tag `State.Deda`",
         ),
     ] {
         let script = format!(r#"{{"steps": [{{"advance": 1}}, {step}]}}"#);

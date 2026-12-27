@@ -6,6 +6,7 @@ use std::{path::Path, sync::Arc};
 use kepler_arena::{Arena, DOCUMENTS, Input, Keys, ScriptClock, Setup};
 use kepler_protocol::{InputValue, playtest};
 use kepler_replay::{Game, Header, Recorder, ugas::Ugas, why::Explain};
+use kepler_ugas::TagId;
 
 use crate::play::{self, Failure, Line, Played, Script, read_json, run_steps, wrong};
 use crate::replay;
@@ -212,12 +213,58 @@ impl Documents {
                     tick: recorder.tick(),
                     label: step.observe.as_str().to_owned(),
                 }),
+                playtest::Step::Expect(expect) => {
+                    let tick = recorder.tick();
+                    let found = self.unexpected(recorder.game(), expect).map_err(fail)?;
+                    lines.extend(found.into_iter().map(|unexpected| Line::Unexpected {
+                        tick,
+                        step: number,
+                        unexpected,
+                    }));
+                }
                 _ => {
-                    let why = "arena only takes `set`, `advance` and `observe` here yet";
+                    let why = "arena only takes `set`, `advance`, `observe` and `expect` here yet";
                     return Err(fail(why.into()));
                 }
             }
         }
         Ok(lines)
+    }
+
+    /// What isn't as the step says, as the hub sees it. An error if the step names something that isn't
+    /// there: a typo in `without` would look like a tag that nobody holds.
+    fn unexpected(&self, arena: &Arena, expect: &playtest::Expect) -> Result<Vec<String>, String> {
+        let name = expect.expect.as_str();
+        let view = arena.view(name);
+        let view = view.ok_or_else(|| format!("no instance is named `{name}`"))?;
+        let mut found = vec![];
+        for (attribute, wanted) in &expect.attributes {
+            let (attribute, wanted) = (attribute.as_str(), wanted.get());
+            let value = arena.value(name, attribute);
+            let value = value.ok_or_else(|| format!("`{name}` has no attribute `{attribute}`"))?;
+            // Each run gives the same bits, so a script can say the exact value.
+            if value != wanted {
+                found.push(format!(
+                    "{attribute} of {name} is {value}, expected {wanted}"
+                ));
+            }
+        }
+        let tags = expect.tags.iter().map(|tag| (tag, true));
+        for (tag, wanted) in tags.chain(expect.without.iter().map(|tag| (tag, false))) {
+            let tag = tag.as_str();
+            if !self.0.has_tag(tag) {
+                return Err(format!("the game has no tag `{tag}`"));
+            }
+            // Who holds `State.Dead` holds `State`.
+            let holds = view.all_tag_count(TagId::of(tag)) > 0;
+            if holds != wanted {
+                let say = |holds| if holds { "with" } else { "without" };
+                let (is, wanted) = (say(holds), say(wanted));
+                found.push(format!(
+                    "{name} is {is} the tag {tag}, expected {wanted} it"
+                ));
+            }
+        }
+        Ok(found)
     }
 }

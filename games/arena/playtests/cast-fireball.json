@@ -1,18 +1,28 @@
 {
   "steps": [
     { "observe": "start" },
+    { "expect": "player-1", "attributes": { "Health": 100, "Mana": 100 }, "without": ["Cooldown.Ability.Fireball", "State.Casting"] },
+    { "expect": "goblin-1", "attributes": { "Health": 60 } },
+    { "expect": "goblin-2", "attributes": { "Health": 100 } },
     { "set": { "Mouse.LeftButton": 1 } },
     { "advance": 0.1 },
     { "set": { "Mouse.LeftButton": 0 } },
     { "observe": "casting" },
+    { "expect": "player-1", "attributes": { "Mana": 75 }, "tags": ["Cooldown.Ability.Fireball", "State.Casting"] },
     { "advance": 0.5 },
     { "observe": "hit" },
+    { "expect": "player-1", "tags": ["Cooldown.Ability.Fireball"], "without": ["State.Casting"] },
+    { "expect": "goblin-1", "attributes": { "Health": 35 } },
+    { "expect": "goblin-2", "attributes": { "Health": 100 } },
     { "set": { "Mouse.LeftButton": 1 } },
     { "advance": 0.1 },
     { "set": { "Mouse.LeftButton": 0 } },
     { "advance": 0.6 },
     { "observe": "during-cooldown" },
+    { "expect": "player-1", "attributes": { "Mana": 75 }, "tags": ["Cooldown.Ability.Fireball"], "without": ["State.Casting"] },
     { "advance": 5.0 },
-    { "observe": "after-cooldown" }
+    { "observe": "after-cooldown" },
+    { "expect": "player-1", "attributes": { "Health": 100, "Mana": 75 }, "without": ["Cooldown.Ability.Fireball", "State.Casting"] },
+    { "expect": "goblin-1", "attributes": { "Health": 35 } }
   ]
 }
