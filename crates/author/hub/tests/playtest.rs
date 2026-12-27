@@ -149,19 +149,30 @@ impl Game for Hero {
     }
 }
 
+/// The longest a playtest may take, for tests that are not about that limit. A busy machine
+/// never reaches it.
+const LONG: Duration = Duration::from_secs(120);
+
 fn project(rules: &Value) -> Project {
-    project_with(rules, "good")
+    hub(rules, "good", LONG).0
 }
 
-/// The first two processes are of this kind, and all others are good.
+/// With a limit of two seconds, for tests of what goes on at the limit.
 fn project_with(rules: &Value, kind: &'static str) -> Project {
+    hub(rules, kind, Duration::from_secs(2)).0
+}
+
+/// The first two processes are of this kind, and all others are good. It also counts the
+/// processes that started, so a test can wait until both lanes play.
+fn hub(rules: &Value, kind: &'static str, longest: Duration) -> (Project, Arc<AtomicU32>) {
     let member = |name| json!({ "agent": name, "roles": ["author"], "writes": ["**"] });
     let config = json!({ "members": [member("ada"), member("bob")] });
     let project = Project::new(&[
         (".kepler/hub.json", &config.to_string()),
         (RULES, &rules.to_string()),
     ]);
-    let starts = AtomicU32::new(0);
+    let starts = Arc::new(AtomicU32::new(0));
+    let started = Arc::clone(&starts);
     let program = move || {
         let is_first = starts.fetch_add(1, SeqCst) < 2;
         if is_first && kind == "closed" {
@@ -181,14 +192,14 @@ fn project_with(rules: &Value, kind: &'static str) -> Project {
         scripts: pattern("playtests/**"),
         scene: "Arena".into(),
         program: Arc::new(program),
-        longest: Duration::from_secs(2),
+        longest,
     };
-    let started = Server::start(&project.root, Limits::default(), Some(playtests));
-    let Ok(Found::Here(server)) = started else {
+    let server = Server::start(&project.root, Limits::default(), Some(playtests));
+    let Ok(Found::Here(server)) = server else {
         panic!("another hub runs")
     };
     thread::spawn(move || server.run());
-    project
+    (project, started)
 }
 
 struct Agent {
@@ -445,7 +456,7 @@ fn a_workspace_plays_its_own_changes() {
 
 #[test]
 fn a_crash_and_an_endless_game_stop_only_themselves() {
-    let project = project(&json!({ "damage": 1 }));
+    let project = project_with(&json!({ "damage": 1 }), "good");
     let (mut ada, mut bob) = (Agent::join(&project, "ada"), Agent::join(&project, "bob"));
     let trouble = |agent: &mut Agent, kind| {
         let workspace = agent.fork();
@@ -555,7 +566,7 @@ fn an_equal_script_on_another_scene_is_another_run() {
 
 #[test]
 fn one_agent_can_not_fill_the_line() {
-    let project = project(&json!({ "damage": 1, "trouble": "endless" }));
+    let project = project_with(&json!({ "damage": 1, "trouble": "endless" }), "good");
     let mut bob = Agent::join(&project, "bob");
     let ada = Agent::join(&project, "ada");
     // Two run and four wait.
@@ -653,10 +664,22 @@ fn script(ticks: u32, health: f64) -> Value {
 /// A project with playtests of its own.
 fn guarded(rules: &Value, scripts: &[(&str, Value)]) -> Project {
     let project = project(rules);
+    write_scripts(&project, scripts);
+    project
+}
+
+fn write_scripts(project: &Project, scripts: &[(&str, Value)]) {
     for (name, script) in scripts {
         project.write(&format!("playtests/{name}.json"), &script.to_string());
     }
-    project
+}
+
+/// A slow game with playtests.
+fn slow(scripts: &[(&str, Value)]) -> (Project, Arc<AtomicU32>) {
+    let rules = json!({ "damage": 1, "trouble": "slow" });
+    let (project, starts) = hub(&rules, "good", LONG);
+    write_scripts(&project, scripts);
+    (project, starts)
 }
 
 fn applied(result: &Result<Reply, Refusal>) -> bool {
@@ -754,8 +777,7 @@ fn while_ada_submits(
 
 #[test]
 fn others_go_on_while_a_submit_plays() {
-    let rules = json!({ "damage": 1, "trouble": "slow" });
-    let project = guarded(&rules, &[("a", script(60, 40.0))]);
+    let (project, _) = slow(&[("a", script(60, 40.0))]);
     let (mut ada, mut bob) = (Agent::join(&project, "ada"), Agent::join(&project, "bob"));
 
     // Somebody merges what is no part of the game. Nothing plays again.
@@ -797,7 +819,8 @@ fn others_go_on_while_a_submit_plays() {
 
 #[test]
 fn what_can_not_be_checked_does_not_merge() {
-    let project = guarded(&json!({ "damage": 1 }), &[("a", script(30, 70.0))]);
+    let project = project_with(&json!({ "damage": 1 }), "good");
+    write_scripts(&project, &[("a", script(30, 70.0))]);
     let mut ada = Agent::join(&project, "ada");
     let try_with = |ada: &mut Agent, at: &str, value: Value| {
         let mine = ada.fork();
@@ -925,8 +948,7 @@ impl Agent {
 
 #[test]
 fn a_submit_needs_its_own_workspace_and_its_session() {
-    let rules = json!({ "damage": 1, "trouble": "slow" });
-    let project = guarded(&rules, &[("a", script(60, 40.0))]);
+    let (project, _) = slow(&[("a", script(60, 40.0))]);
     let (mut ada, mut bob) = (Agent::join(&project, "ada"), Agent::join(&project, "bob"));
     let mine = ada.fork_with(1.0);
     assert_eq!(bob.submit(&mine).unwrap_err().code, Code::NotFound);
@@ -963,16 +985,24 @@ fn a_submit_needs_its_own_workspace_and_its_session() {
 /// Two playtests hold both processes, and one of them is what the submit wants to play too.
 #[test]
 fn a_submit_takes_the_result_of_an_equal_playtest_that_ends_first() {
-    let rules = json!({ "damage": 1, "trouble": "slow" });
-    let project = guarded(&rules, &[("a", script(60, 40.0))]);
+    let (project, starts) = slow(&[("a", script(60, 40.0))]);
     let (mut ada, mut bob) = (Agent::join(&project, "ada"), Agent::join(&project, "bob"));
     let mine = ada.fork_with(1.0);
     let mut other = ada.again(&project);
     let equal = playtest("Arena", &script(60, 40.0), Some(&mine));
     let result = thread::scope(|scope| {
-        scope.spawn(|| bob.play(80, 20.0, None));
+        // Much longer than the equal one, so that the equal one ends first on any machine.
+        scope.spawn(|| bob.play(150, -50.0, None));
         scope.spawn(|| other.ask(equal).unwrap());
-        thread::sleep(Duration::from_millis(400));
+        // A process starts only for a playtest that has its lane.
+        let began = Instant::now();
+        while starts.load(SeqCst) < 2 {
+            assert!(
+                began.elapsed() < Duration::from_secs(60),
+                "the playtests never start"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
         ada.submit(&mine)
     });
     assert!(applied(&result), "{result:?}");
@@ -984,8 +1014,7 @@ fn a_submit_takes_the_result_of_an_equal_playtest_that_ends_first() {
 
 #[test]
 fn a_submit_gives_up_if_the_game_never_stands_still() {
-    let rules = json!({ "damage": 1, "trouble": "slow" });
-    let project = guarded(&rules, &[("a", script(15, 85.0))]);
+    let (project, _) = slow(&[("a", script(15, 85.0))]);
     let mut ada = Agent::join(&project, "ada");
     let mine = ada.fork_with(1.0);
     let result = thread::scope(|scope| {
