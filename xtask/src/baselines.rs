@@ -150,6 +150,19 @@ pub fn take_measured(target: &Path) -> Result<Value> {
     Ok(Value::Object(all))
 }
 
+/// Says whether numbers from an earlier run hold these baselines. Each gate must have measured.
+pub fn hold(measured: &Value, baseline: impl Fn(&Gate) -> Result<Values>) -> Result {
+    for gate in ALL {
+        let now = measured.get(gate.name).ok_or("a gate has no numbers")?;
+        let now = parse(&now.to_string()).map_err(|e| format!("{}: {e}", gate.name))?;
+        if now.is_empty() {
+            return Err(format!("{}: no numbers", gate.name));
+        }
+        gate.compare(&baseline(&gate)?, &now)?;
+    }
+    Ok(())
+}
+
 /// The baselines that get stricter with what the gates measured, as file and new text. `main`
 /// gives the baseline of a gate.
 pub fn tightened(

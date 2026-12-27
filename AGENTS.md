@@ -5,7 +5,7 @@ Kepler is a deterministic game engine. Read [docs/architecture.md](docs/architec
 ## Commands
 
 ```bash
-cargo xtask gate                 # every PR gate, run it before you push
+cargo xtask gate                 # every PR gate, CI runs it for you
 cargo test -p kepler-ecs         # one crate, while you work
 cargo xtask rules                # the rules that need no build
 cargo xtask hash-compare         # state hashes: native, wasm32 and golden
@@ -58,8 +58,8 @@ Write `major`, `minor` or `patch` there. `default` is the whole engine: all crat
 
 ## How a PR merges
 
-1. CI runs `cargo xtask gate`. The check is named `gate`.
-2. A reviewer posts findings once and a fixer handles them once. There is no second round: the gates carry the weight, and they get stricter after each PR (see [#122](https://github.com/jbltx/kepler/issues/122)). A gate measured against `gates/baselines/` may not get worse.
+1. Before you push, run the quick checks: `cargo fmt --all --check`, `cargo xtask rules`, and Clippy and the tests of the crates you changed and of those that directly use them. CI runs the full `cargo xtask gate`. The check is named `gate`. Whoever pushed waits for it, and fixes it if it fails.
+2. A reviewer posts findings once, while CI runs. A P0 or P1 holds the PR back until a fixer has handled it. P2 and below don't: they go into a follow-up PR. Docs and small fixes need no review. There is no second round: the gates carry the weight, and they get stricter after each PR (see [#122](https://github.com/jbltx/kepler/issues/122)). A gate measured against `gates/baselines/` may not get worse.
 3. The coordinator sets the commit status `review` on the last commit. A new commit needs a new one:
    `gh api repos/jbltx/kepler/statuses/<sha> -f state=success -f context=review`
 4. The train tests all ready PRs together on top of `main` and merges what passes as one squashed commit. It then closes your PR, with a link to that commit, and the issues that your description closes. If it refuses yours, the status `train` says why. A PR that broke the gates there stays out until it has a new commit, or until the coordinator sets `review` again to retry it.
@@ -85,7 +85,7 @@ Run `cargo xtask tidy` after a merge. It removes the checkouts of finished agent
 
 The gates wait until few enough others run on this machine, so a quiet gate may be waiting. Leave it alone.
 
-**If you are a fixer.** Check each finding against the code first. Fix the valid ones, with a test. Answer the wrong ones with a reason. Run the gates, push, reply to every thread and resolve it. A finding outside the PR's scope becomes an issue, linked from the PR.
+**If you are a fixer.** Check each finding against the code first. Fix the valid ones, with a test. Answer the wrong ones with a reason. Run the quick checks, push, reply to every thread and resolve it. Then wait for CI. A finding outside the PR's scope becomes an issue, linked from the PR.
 
 ## Writing
 

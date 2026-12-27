@@ -1,7 +1,7 @@
 name: Merge train
 
 on:
-  # After CI of a PR or of `main`, and after somebody sets the status `review`. `main` counts because
+  # After green CI of a PR or of `main`, and after somebody sets the status `review`. `main` counts because
   # PRs may wait for what the owner merged: a PR that they need, or a repair.
   workflow_run:
     workflows: [CI]
@@ -11,9 +11,17 @@ on:
 
 permissions: {}
 
-# One at a time. A train takes every PR that is ready, so waiting ones can be dropped.
+# One at a time. A train takes every PR that is ready, so waiting ones can be dropped. An event that
+# starts no train gets a group of its own, or it would drop a waiting train and then do nothing.
+# The condition is the one of `pick`, and a test compares them.
 concurrency:
-  group: train
+  group: >-
+    ${{ (
+    github.event_name == 'workflow_dispatch'
+    || (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success'
+        && (github.event.workflow_run.event == 'pull_request' || github.event.workflow_run.head_branch == 'main'))
+    || (github.event_name == 'status' && github.event.context == 'review' && github.event.state == 'success')
+    ) && 'train' || format('no-train-{0}', github.run_id) }}
 
 env:
   CARGO_INCREMENTAL: 0
@@ -26,13 +34,13 @@ jobs:
   pick:
     if: >-
       github.event_name == 'workflow_dispatch'
-      || (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request')
-      || (github.event_name == 'workflow_run' && github.event.workflow_run.event != 'pull_request'
-          && github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.conclusion == 'success')
+      || (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success'
+          && (github.event.workflow_run.event == 'pull_request' || github.event.workflow_run.head_branch == 'main'))
       || (github.event_name == 'status' && github.event.context == 'review' && github.event.state == 'success')
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
+      actions: read # Which workflow a check comes from.
       contents: read
       pull-requests: read
       checks: read
@@ -41,6 +49,8 @@ jobs:
     outputs:
       batch: ${{ steps.pick.outputs.batch }}
       commit: ${{ steps.pick.outputs.commit }}
+      tested: ${{ steps.pick.outputs.tested }}
+      work: ${{ steps.pick.outputs.work }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -61,7 +71,8 @@ jobs:
   # Runs code from PRs, so its token can only read.
   test:
     needs: pick
-    if: needs.pick.outputs.commit != ''
+    # CI may have tested the same files already.
+    if: needs.pick.outputs.commit != '' && needs.pick.outputs.tested == ''
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
@@ -95,8 +106,9 @@ jobs:
   # Can write, and only runs code from `main`.
   land:
     needs: [pick, test]
-    # Also after a red test, to refuse the PR that broke it.
-    if: ${{ !cancelled() && needs.pick.result == 'success' }}
+    # Also after a red test, to refuse the PR that broke it. Each job costs a minute, so not if
+    # there is nothing to do.
+    if: ${{ !cancelled() && needs.pick.result == 'success' && needs.pick.outputs.work != '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -112,7 +124,7 @@ jobs:
           ref: main
           fetch-depth: 0
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        if: needs.test.result == 'success'
+        if: needs.test.result == 'success' || needs.pick.outputs.tested != ''
         with:
           name: batch
           path: ${{ runner.temp }}/batch
