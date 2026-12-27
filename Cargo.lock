@@ -1656,10 +1656,15 @@ dependencies = [
 name = "kepler-scenes"
 version = "0.0.0"
 dependencies = [
+ "kepler-arena",
  "kepler-ecs",
  "kepler-math",
  "kepler-physics",
+ "kepler-replay",
+ "kepler-spatial",
+ "kepler-ugas",
  "serde",
+ "serde_json",
 ]
 
 [[package]]

@@ -1,6 +1,22 @@
 {
   "math": "09513aee110064b0",
   "scenes": {
+    "arena": {
+      "marks": [
+        "6160985fd68d4e1f",
+        "50c8626f76e7826b",
+        "67545f01e7244377",
+        "e448dea0f1a55674",
+        "c7bb378a45fa6897",
+        "546ea336809b380c",
+        "6020333e91d58f87",
+        "5cdbc66fe8f0559a",
+        "fb3f8c6b5dd6d2c5",
+        "f3b1a64404f43a19"
+      ],
+      "sha256": "d19182728cf13143826361a00e4b993f7ded42e211898702b8417bb47b90e9c2",
+      "ticks": 1014
+    },
     "characters": {
       "marks": [
         "b178e04335a6839b",
@@ -17,6 +33,38 @@
       "sha256": "8274720abd06ee0f2e9ab500046fdfa1d395234b373e231973e5b1c9708d974c",
       "ticks": 10000
     },
+    "effects": {
+      "marks": [
+        "fb1d60eb5f066396",
+        "ce2ad0fb85d1af99",
+        "437ecbec42db08da",
+        "04e50157f6b36733",
+        "8de4d8268f6f60cc",
+        "01018fd70921acdc",
+        "303672caf63bdea0",
+        "895f32b0a0c65742",
+        "229cc4208da9fbb0",
+        "17e485bd938d5b18"
+      ],
+      "sha256": "b38fc43c9b0a10969d87bf4bc0ebe949e7ef86068f4cc79112f854699493a620",
+      "ticks": 10000
+    },
+    "queries": {
+      "marks": [
+        "393f723ec9891c21",
+        "b532601ba153072b",
+        "f0025085913f9a23",
+        "5dacd8541b8da436",
+        "d54fa1b696e27912",
+        "534d8694c49625d4",
+        "64313f0385b11c7b",
+        "7bca740bba053f9f",
+        "c1f82c5104b19ba6",
+        "e150f3c1cdbeeeb3"
+      ],
+      "sha256": "bbc116fa3d84bc272463a6a47b6e97d193c597e3bec97de75b056247663657a3",
+      "ticks": 120
+    },
     "ragdolls": {
       "marks": [
         "9f2b9f983ad6d5c5",
@@ -32,6 +80,22 @@
       ],
       "sha256": "ab3b78bf0f60208affa61ed2730ad4fe2de52607a0af692f326a7d7ec26e04f3",
       "ticks": 10000
+    },
+    "regions": {
+      "marks": [
+        "c533f17c21d65780",
+        "9f600fbfe4a1e953",
+        "9d930e56d16e4fff",
+        "bc8d05dad14121c5",
+        "16a2d358c9e5abae",
+        "5c3712eafce4ddca",
+        "1a8b14d2722be3ae",
+        "2b3ea9d3df28ae16",
+        "6df8598fe40c36d9",
+        "387868fa55d9b5c3"
+      ],
+      "sha256": "41f6877ac460ddfe789a1da1d7539f709e490b78dbab932adbb8ca14a87e9cce",
+      "ticks": 120
     },
     "stack": {
       "marks": [

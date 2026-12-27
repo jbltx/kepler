@@ -11,7 +11,12 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+kepler-arena = { workspace = true }
 kepler-ecs = { workspace = true }
 kepler-math = { workspace = true }
 kepler-physics = { workspace = true }
+kepler-replay = { workspace = true }
+kepler-spatial = { workspace = true }
+kepler-ugas = { workspace = true }
 serde = { workspace = true }
+serde_json = { workspace = true }
