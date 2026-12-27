@@ -4,6 +4,7 @@ mod games;
 mod hub;
 mod mcp;
 mod play;
+mod player;
 mod replay;
 mod seat;
 mod show;

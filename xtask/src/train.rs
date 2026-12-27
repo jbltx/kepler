@@ -12,6 +12,9 @@
 //! and git checks the content against the hash. What stays possible is that a PR makes its own
 //! tests pass, or blames another PR. Reviews are there for the first, and the second costs a retry.
 //!
+//! `test` doesn't run if CI has just tested the same files, which is common for a batch of one PR
+//! while `main` stays the same. `pick` finds that out, see `Repo::tested`.
+//!
 //! All use `main`'s copy of this program, so a PR can't change the rules that judge it.
 //!
 //! A PR is ready when its last commit has
@@ -45,6 +48,10 @@ const BREAKS: &str =
 const ACTIONS: u64 = 15368;
 /// In the status of a PR that is on `main`, after the PR's number. The commit comes next.
 const LANDED: &str = " merged as ";
+/// The workflow whose check `gate` counts as a test of the train.
+const CI: &str = ".github/workflows/ci.yml";
+/// The title of the note that the job `gate` in it leaves.
+const TESTED: &str = "tested";
 /// The branches where the train makes baselines stricter.
 const BASELINES: &str = "baselines/";
 /// Who the train acts as on GitHub.
@@ -270,12 +277,34 @@ fn list(value: &Value) -> &[Value] {
     value.as_array().map_or(&[], Vec::as_slice)
 }
 
-/// The conclusion of the newest check. Opening a PR again starts a second one for the same commit.
-fn conclusion(checks: &Value) -> Option<String> {
-    let newest = list(&checks["check_runs"])
+/// The newest check. Opening a PR again starts a second one for the same commit.
+fn newest(checks: &Value) -> Option<&Value> {
+    list(&checks["check_runs"])
         .iter()
-        .max_by_key(|check| check["id"].as_u64())?;
-    newest["conclusion"].as_str().map(str::to_owned)
+        .max_by_key(|check| check["id"].as_u64())
+}
+
+fn conclusion(checks: &Value) -> Option<String> {
+    newest(checks)?["conclusion"].as_str().map(str::to_owned)
+}
+
+/// Whether a workflow run is CI of a PR at this commit. A run that somebody starts by hand has no
+/// mutants.
+fn is_ci(run: &Value, head: &str) -> bool {
+    run["path"] == CI && run["event"] == "pull_request" && run["head_sha"] == head
+}
+
+/// What the job `gate` says it tested: the commit, and the numbers of the gates with a baseline.
+/// Two notes mean that something else wrote one.
+fn tested_note(notes: &Value) -> Option<(String, Value)> {
+    let mut ours = list(notes).iter().filter(|note| note["title"] == TESTED);
+    let (Some(note), None) = (ours.next(), ours.next()) else {
+        return None;
+    };
+    let (commit, numbers) = note["message"].as_str()?.split_once(' ')?;
+    let is_hash = commit.len() == 40 && commit.bytes().all(|b| b.is_ascii_hexdigit());
+    let numbers = serde_json::from_str(numbers).ok()?;
+    is_hash.then(|| (commit.to_owned(), numbers))
 }
 
 /// The status that counts for a context. GitHub gives the newest first.
@@ -384,10 +413,7 @@ impl Repo {
     }
 
     fn facts(&self, pr: &Pr, value: &Value) -> Result<Facts> {
-        let checks = self.api(&format!(
-            "commits/{}/check-runs?check_name=gate&app_id={ACTIONS}&per_page=100",
-            pr.head
-        ))?;
+        let checks = self.gate_checks(&pr.head)?;
         let statuses = self.statuses(&pr.head)?;
         let review = latest_status(&statuses, "review");
         let labelled = list(&value["labels"]).iter().any(|l| l["name"] == LABEL);
@@ -415,6 +441,57 @@ impl Repo {
             files,
             title: pr.title.clone(),
         })
+    }
+
+    fn gate_checks(&self, head: &str) -> Result<Value> {
+        self.api(&format!(
+            "commits/{head}/check-runs?check_name=gate&app_id={ACTIONS}&per_page=100"
+        ))
+    }
+
+    /// The numbers that CI measured, if it already passed on what this batch would land.
+    ///
+    /// Only the files count, not the commits: CI tests a merge commit that GitHub makes, and the
+    /// train makes its own. The last PR of a stack holds the others, so any PR of the batch will do.
+    fn tested(&self, prs: &[Pr], base: &str, commit: &str) -> Result<Option<Value>> {
+        // Such a PR can change what the check `gate` means.
+        let (files, _) = changed_files(Path::new("."), &format!("{base}..{commit}"))?;
+        if files.iter().any(|file| is_protected(file)) {
+            return Ok(None);
+        }
+        for pr in prs.iter().rev() {
+            let Some((tested, measured)) = self.tested_by_ci(&pr.head)? else {
+                continue;
+            };
+            output("git", &["fetch", "--quiet", "origin", &tested])?;
+            let (files, _) = changed_files(Path::new("."), &format!("{tested}..{commit}"))?;
+            // The baselines are the only files that just one comparison reads, so we repeat that.
+            if files
+                .iter()
+                .all(|file| file.starts_with("gates/baselines/"))
+                && baselines::hold(&measured, |gate| baseline_at(commit, gate)).is_ok()
+            {
+                println!("#{}: its CI tested the same files", pr.number);
+                return Ok(Some(measured));
+            }
+        }
+        Ok(None)
+    }
+
+    /// The merge commit that CI tested for this commit of a PR, and what it measured. Code from
+    /// the PR runs in other jobs of CI, so it can't write the note, only the numbers in it.
+    fn tested_by_ci(&self, head: &str) -> Result<Option<(String, Value)>> {
+        let checks = self.gate_checks(head)?;
+        let Some(check) = newest(&checks).filter(|check| check["conclusion"] == "success") else {
+            return Ok(None);
+        };
+        let suite = &check["check_suite"]["id"];
+        let runs = self.api(&format!("actions/runs?check_suite_id={suite}"))?;
+        if !list(&runs["workflow_runs"]).iter().any(|r| is_ci(r, head)) {
+            return Ok(None);
+        }
+        let notes = self.api(&format!("check-runs/{}/annotations", check["id"]))?;
+        Ok(tested_note(&notes))
     }
 
     /// Starts a workflow on `main`.
@@ -655,12 +732,33 @@ impl Repo {
     }
 
     fn set_status(&self, head: &str, context: &str, state: &str, why: &str) -> Result {
-        let short: String = why.chars().take(140).collect();
-        let same = |s: &Value| s["state"] == state && s["description"] == short.as_str();
-        if latest_status(&self.statuses(head)?, context).is_some_and(same) {
+        if self.has_status(head, context, state, why)? {
             return Ok(());
         }
-        self.post_status(head, context, state, &short)
+        self.post_status(head, context, state, &short(why))
+    }
+
+    fn has_status(&self, head: &str, context: &str, state: &str, why: &str) -> Result<bool> {
+        let why = short(why);
+        let same = |s: &Value| s["state"] == state && s["description"] == why.as_str();
+        Ok(latest_status(&self.statuses(head)?, context).is_some_and(same))
+    }
+
+    /// Whether the job `land` has something to do.
+    fn has_work(&self, batch: &Value) -> Result<bool> {
+        if ["prs", "landed", "reopen"]
+            .iter()
+            .any(|k| !list(&batch[k]).is_empty())
+        {
+            return Ok(true);
+        }
+        for refused in list(&batch["refused"]) {
+            let (head, why) = (text(&refused["head"]), text(&refused["why"]));
+            if !self.has_status(&head, "train", "failure", &why)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     fn post_status(&self, head: &str, context: &str, state: &str, why: &str) -> Result {
@@ -678,6 +776,11 @@ impl Repo {
         )
         .map(|_| ())
     }
+}
+
+/// As much of a description as GitHub takes.
+fn short(why: &str) -> String {
+    why.chars().take(140).collect()
 }
 
 /// Lists all files that a range of commits touches, and those that are new.
@@ -916,6 +1019,15 @@ fn assemble(repo: &Repo) -> Result<Value> {
             git(&shop.root, &["update-ref", REF, &commit])?;
         }
     }
+    let tested = if merged.is_empty() {
+        None
+    } else {
+        // Without an answer, the train tests as usual.
+        repo.tested(&merged, &base, &commit).unwrap_or_else(|why| {
+            println!("can't tell what CI tested: {why}");
+            None
+        })
+    };
     let prs = merged
         .iter()
         .map(|pr| json!({ "number": pr.number, "head": pr.head, "title": pr.title }));
@@ -925,6 +1037,7 @@ fn assemble(repo: &Repo) -> Result<Value> {
     Ok(json!({
         "base": base,
         "commit": commit,
+        "tested": tested,
         "prs": prs.collect::<Vec<_>>(),
         "refused": refused.collect::<Vec<_>>(),
         "landed": landed,
@@ -974,6 +1087,10 @@ pub fn dry_run() -> Result {
         println!("dry run: nothing to merge");
         return Ok(());
     }
+    if batch["tested"].is_object() {
+        println!("dry run: would merge {} without a test", numbers(prs));
+        return Ok(());
+    }
     let shop = Workshop::new(here()?, &text(&batch["commit"]))?;
     match examine(&batch, &shop, Workshop::gate)? {
         None => println!("dry run: would merge {}", numbers(prs)),
@@ -983,12 +1100,16 @@ pub fn dry_run() -> Result {
 }
 
 pub fn pick(bundle: &str) -> Result {
-    let batch = assemble(&Repo::new()?)?;
+    let repo = Repo::new()?;
+    let batch = assemble(&repo)?;
     let (base, commit) = (text(&batch["base"]), text(&batch["commit"]));
     if !commit.is_empty() {
         pack(Path::new("."), bundle, &base)?;
     }
+    let yes = |is: bool| if is { "yes" } else { "" };
     set_output("batch", &batch.to_string())?;
+    set_output("tested", yes(batch["tested"].is_object()))?;
+    set_output("work", yes(repo.has_work(&batch)?))?;
     set_output("commit", &commit)
 }
 
@@ -1093,7 +1214,7 @@ fn land_batch(repo: &Repo, batch: &Value, bundle: &str) -> Result {
         println!("nothing to merge");
         return Ok(());
     }
-    if from_job("TEST_RESULT") != "success" {
+    if from_job("TEST_RESULT") != "success" && !batch["tested"].is_object() {
         let pr = blamed(batch, &from_job("CULPRIT"))
             .ok_or("the gates didn't pass, and no PR is to blame. See the job `test`")?;
         println!("#{}: refused, it breaks the batch", pr["number"]);
@@ -1184,7 +1305,12 @@ fn land_tested(repo: &Repo, batch: &Value, bundle: &str) -> Result<End> {
         ],
     )?;
     // PRs that a workflow opens don't start CI. The gates ran on this very commit.
-    repo.set_status(&commit, "gate", "success", "passed in the merge train")?;
+    repo.set_status(
+        &commit,
+        "gate",
+        "success",
+        "the gates passed on these files",
+    )?;
     // `main` can require this one too. Only reviewed PRs are in the batch, see `judge` above.
     repo.set_status(&commit, "review", "success", "all its PRs were reviewed")?;
     let numbers = numbers(wanted);
@@ -1227,28 +1353,21 @@ fn land_tested(repo: &Repo, batch: &Value, bundle: &str) -> Result<End> {
 
 /// After a merge, writes the numbers that got better to `gates/baselines`, through a PR of its own.
 ///
-/// The numbers come from the job `test`, which ran code from PRs. So this only ever makes a
+/// The numbers come from the job `test` or from CI, which ran code from PRs. So this only ever makes a
 /// baseline stricter: a fake number can block PRs until the owner fixes it, but it can't let worse
 /// code in. The PR changes nothing but baselines, so it needs no label, and the gates pass on it
-/// by construction: the train measured these very numbers on this very tree.
+/// by construction: these very numbers were measured on this very tree.
 fn tighten(repo: &Repo, batch: &Value, merged: &str) -> Result {
-    let measured = from_job("MEASURED");
-    if measured.is_empty() {
-        return Ok(());
-    }
-    let measured: Value = serde_json::from_str(&measured).map_err(|e| format!("MEASURED: {e}"))?;
+    let measured = match (&batch["tested"], from_job("MEASURED")) {
+        (tested @ Value::Object(_), _) => tested.clone(),
+        (_, text) if text.is_empty() => return Ok(()),
+        (_, text) => serde_json::from_str(&text).map_err(|e| format!("MEASURED: {e}"))?,
+    };
     let Some(base) = tested_main(merged, &fetch_main()?) else {
         println!("`main` moved since the merge, the baselines stay as they were");
         return Ok(());
     };
-    let changed = baselines::tightened(&measured, |gate| {
-        let spec = format!("{base}:{}", gate.file().display());
-        match output("git", &["show", &spec]) {
-            Ok(text) => baselines::parse(&text),
-            // A new gate.
-            Err(_) => Ok(baselines::Values::new()),
-        }
-    })?;
+    let changed = baselines::tightened(&measured, |gate| baseline_at(base, gate))?;
     if changed.is_empty() {
         println!("no baseline got stricter");
         return Ok(());
@@ -1285,7 +1404,7 @@ fn tighten(repo: &Repo, batch: &Value, merged: &str) -> Result {
         &commit,
         "gate",
         "success",
-        "only baselines, measured in the merge train",
+        "only baselines, measured on these files",
     )?;
     repo.set_status(
         &commit,
@@ -1314,6 +1433,16 @@ fn tighten(repo: &Repo, batch: &Value, merged: &str) -> Result {
         None => Err(format!(
             "{url}: `main` moved, the baselines stay as they were"
         )),
+    }
+}
+
+/// The baseline of a gate in a commit.
+fn baseline_at(commit: &str, gate: &baselines::Gate) -> Result<baselines::Values> {
+    let spec = format!("{commit}:{}", gate.file().display());
+    match output("git", &["show", &spec]) {
+        Ok(text) => baselines::parse(&text),
+        // A new gate.
+        Err(_) => Ok(baselines::Values::new()),
     }
 }
 
@@ -1515,6 +1644,27 @@ mod tests {
         assert!(!changes_cache(&files(&["a.rs", "Cargo.toml"])));
         let action = include_str!("../../.github/actions/setup/action.yml");
         assert!(action.contains("hashFiles('rust-toolchain.toml', 'Cargo.lock')"));
+    }
+
+    /// An event with the group of the trains that starts none would drop a waiting train.
+    #[test]
+    fn only_events_that_start_a_train_share_its_group() {
+        let workflow = include_str!("../../.github/workflows/train.yml");
+        let words = workflow.split_whitespace().collect::<Vec<_>>().join(" ");
+        let between = |from: &str, to: &str| {
+            let (_, rest) = words.split_once(from).unwrap();
+            rest.split_once(to).unwrap().0.to_owned()
+        };
+        let group = between("group: >- ${{ ( ", " ) && 'train' || format('no-train-");
+        assert_eq!(group, between("pick: if: >- ", " runs-on:"));
+        assert!(group.contains("workflow_run"));
+    }
+
+    #[test]
+    fn ci_leaves_the_note_that_the_train_reads() {
+        let ci = include_str!("../../.github/workflows/ci.yml");
+        let note = format!("::notice title={TESTED}::$GITHUB_SHA $numbers");
+        assert!(ci.contains(&note));
     }
 
     #[test]

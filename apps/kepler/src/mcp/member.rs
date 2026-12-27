@@ -201,12 +201,12 @@ impl Member {
                 let (text, told) = text::reply(&reply, inside);
                 Answer {
                     text,
-                    failed: matches!(
-                        reply,
-                        Reply::Edited {
-                            outcome: Outcome::Conflict { .. } | Outcome::Invalid { .. }
-                        }
-                    ),
+                    failed: match &reply {
+                        Reply::Edited { outcome } => !matches!(outcome, Outcome::Applied { .. }),
+                        Reply::Played { report, .. } => !report.failures.is_empty(),
+                        Reply::Unplayable { .. } => true,
+                        _ => false,
+                    },
                     told,
                     ..Answer::default()
                 }
