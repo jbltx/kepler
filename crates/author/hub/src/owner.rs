@@ -510,9 +510,16 @@ mod tests {
             folder
         };
         type Make = fn(&Project, &std::path::Path);
-        let cases: [(&str, Make); 3] = [
+        // A valid name, but too long for a pattern `{folder}/**`, and so for any playtest in it.
+        let long = format!("playtests/{}", "a".repeat(117));
+        let cases: [(&str, Make); 4] = [
             ("playtests/walk into lava.json", |project, _| {
                 write_playtests(project, &[("walk into lava.json", "{}")]);
+            }),
+            (&format!("{long}/a.json"), |project, _| {
+                let long = project.0.join("playtests").join("a".repeat(117));
+                std::fs::create_dir_all(&long).unwrap();
+                std::fs::write(long.join("a.json"), "{}").unwrap();
             }),
             ("playtests/a.json", |project, folder| {
                 write_playtests(project, &[]);
@@ -544,6 +551,32 @@ mod tests {
             }
             assert!(!project.0.join("game").exists());
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_playtest_whose_name_is_not_unicode_is_not_skipped() {
+        use std::os::unix::ffi::OsStrExt;
+        let (mut owner, project) = owner(600);
+        write_playtests(&project, &[]);
+        let name = std::ffi::OsStr::from_bytes(b"\xff.json");
+        match std::fs::write(project.0.join("playtests").join(name), "{}") {
+            // macOS refuses such a name, so there is nothing to skip.
+            Err(_) if cfg!(target_os = "macos") => return,
+            written => written.unwrap(),
+        }
+        let _ended = play_with(&mut owner, Arc::new(park));
+        let (ada, _) = join(&mut owner, "ada");
+        let direct = send(&mut owner, Some(&ada), edit("game/rules.json", None));
+        let submitted = submit(&mut owner, &ada);
+        for answer in [direct, submitted] {
+            let message = result(&answer).unwrap_err().message;
+            assert!(
+                message.contains("`playtests/\u{fffd}.json` can't run"),
+                "{message}"
+            );
+        }
+        assert!(!project.0.join("game").exists());
     }
 
     #[test]

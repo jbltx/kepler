@@ -44,6 +44,20 @@ fn could_hold(pattern: &Pattern, folder: &str, name: &str, kind: Kind) -> bool {
     }
 }
 
+/// Whether the pattern could match something below this folder. Not with a pattern `{folder}/**`:
+/// that can be too long for a pattern while the folder's name is still valid.
+fn reaches(pattern: &Pattern, folder: &Path) -> bool {
+    let mut parts = pattern.as_str().split('/');
+    for name in folder.doc().split('/') {
+        match parts.next() {
+            Some("**") => return true,
+            Some(part) if part == "*" || part.eq_ignore_ascii_case(name) => {}
+            _ => return false,
+        }
+    }
+    parts.next().is_some()
+}
+
 /// The documents of some paths, each one once.
 pub(crate) fn documents<'a>(paths: impl IntoIterator<Item = &'a Path>) -> Vec<String> {
     let docs = paths.into_iter().map(|path| path.doc());
@@ -313,20 +327,17 @@ impl Hub {
                     format!("{folder}/{name}")
                 };
                 // What has no valid name isn't a document, such as `.git`.
-                let Ok(path) = Path::parse(&name) else {
-                    if strict && could_hold(pattern, &folder, &name, kind) {
+                let path = match Path::parse(&name) {
+                    Ok(path) => path,
+                    Err(bad) if strict && could_hold(pattern, &folder, &name, kind) => {
                         return refuse(
                             Code::BadRequest,
-                            format!(
-                                "`{name}` has no valid name, so it can't run. A name has only \
-                                 ASCII letters, digits, `_`, `-` and `.`. Rename it"
-                            ),
+                            format!("`{name}` can't run: {}. Rename it", bad.reason),
                         );
                     }
-                    continue;
+                    Err(_) => continue,
                 };
-                let below = Pattern::parse(&format!("{name}/**"));
-                let is_below = || below.as_ref().is_ok_and(|below| below.overlaps(pattern));
+                let is_below = || reaches(pattern, &path);
                 match kind {
                     _ if is_private(&name) => {}
                     Kind::Other if strict && (pattern.matches(&path) || is_below()) => {
