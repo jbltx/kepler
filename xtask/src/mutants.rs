@@ -676,19 +676,23 @@ mod tests {
     #[test]
     fn two_runs_in_one_folder_take_turns() {
         let folder = folder("alone");
-        let file = folder.join("change.diff");
+        let done = AtomicBool::new(false);
         std::thread::scope(|scope| {
-            for text in ["one", "two"] {
-                let (folder, file) = (&folder, &file);
-                scope.spawn(move || {
-                    let work = || {
-                        std::fs::write(file, text).unwrap();
-                        std::thread::sleep(Duration::from_millis(200));
-                        read(file)
+            let first = || {
+                scope.spawn(|| {
+                    let second = || {
+                        assert!(done.load(Ordering::SeqCst));
+                        Ok(())
                     };
-                    assert_eq!(alone(folder, work).unwrap(), text);
+                    alone(&folder, second).unwrap();
                 });
-            }
+                // The second one can't have it now, however late it asks.
+                let lock = File::open(folder.join("lock")).unwrap();
+                assert!(lock.try_lock().is_err());
+                done.store(true, Ordering::SeqCst);
+                Ok(())
+            };
+            alone(&folder, first).unwrap();
         });
         std::fs::remove_dir_all(folder).unwrap();
     }

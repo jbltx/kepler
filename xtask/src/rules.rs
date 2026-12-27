@@ -10,6 +10,7 @@ use proc_macro2::{Ident, TokenStream, TokenTree};
 use crate::{
     Result, changes, mutants,
     run::{output, read},
+    sleeps,
     tools::hex_sha256,
 };
 
@@ -128,31 +129,84 @@ fn banned(name: &str) -> Option<&'static str> {
 }
 
 fn sources(problems: &mut Vec<String>) -> Result {
-    let list = read("gates/rules/exceptions.txt")?;
-    let mut exceptions = BTreeMap::new();
-    for line in list
-        .lines()
-        .filter(|l| !l.starts_with('#') && !l.is_empty())
-    {
-        let (what, why) = line
-            .split_once(" # ")
-            .ok_or_else(|| format!("gates/rules/exceptions.txt: no reason: {line}"))?;
-        exceptions.insert(what.trim().to_owned(), why);
-    }
+    let mut exceptions = Exceptions::parse(&read("gates/rules/exceptions.txt")?)?;
     for file in files(&["crates/sim/*.rs", "gates/scenes/*.rs"])? {
         for (line, problem) in
             in_source(&read(&file)?).map_err(|e| format!("{}: {e}", file.display()))?
         {
-            let key = format!("{} {}", file.display(), problem.code());
-            if exceptions.remove(&key).is_none() {
+            if !exceptions.take(&file, &problem.code()) {
                 problems.push(format!("{}:{line}: {}", file.display(), problem.text()));
             }
         }
     }
-    for (key, _) in exceptions {
-        problems.push(format!("gates/rules/exceptions.txt: not needed: {key}"));
+    let mut all = vec![];
+    for file in files(&["*.rs"])? {
+        let text = read(&file)?;
+        all.push((file, text));
+    }
+    for (file, sleeps) in sleeps::in_tests(&all)? {
+        for (line, function) in sleeps {
+            if !exceptions.take(&file, &format!("{SLEEP}{function}")) {
+                problems.push(format!(
+                    "{}:{line}: a test doesn't sleep, as a busy machine turns it red. Wait for the \
+                     event, such as a message in a channel",
+                    file.display()
+                ));
+            }
+        }
+    }
+    let (sleeps, others) = exceptions.unused();
+    problems.extend(
+        others
+            .iter()
+            .map(|key| format!("gates/rules/exceptions.txt: not needed: {key}")),
+    );
+    // Only the owner can change that file. Whoever takes a sleep out shouldn't wait for that.
+    for key in sleeps {
+        println!("gates/rules/exceptions.txt: not needed any more: {key}");
     }
     Ok(())
+}
+
+/// How `exceptions.txt` names a sleep, before the function that it is in.
+const SLEEP: &str = "sleep ";
+
+/// How often each line of `exceptions.txt` is there: one line allows one place.
+struct Exceptions(BTreeMap<String, usize>);
+
+impl Exceptions {
+    fn parse(list: &str) -> Result<Self> {
+        let mut all = BTreeMap::new();
+        for line in list
+            .lines()
+            .filter(|l| !l.starts_with('#') && !l.is_empty())
+        {
+            let (what, _) = line
+                .split_once(" # ")
+                .ok_or_else(|| format!("gates/rules/exceptions.txt: no reason: {line}"))?;
+            *all.entry(what.trim().to_owned()).or_default() += 1;
+        }
+        Ok(Self(all))
+    }
+
+    /// Whether this is an exception. Each line counts once.
+    fn take(&mut self, file: &Path, code: &str) -> bool {
+        let left = self.0.get_mut(&format!("{} {code}", file.display()));
+        left.is_some_and(|left| {
+            let is_one = *left > 0;
+            *left = left.saturating_sub(1);
+            is_one
+        })
+    }
+
+    /// The lines that nothing took: the sleeps, and all others.
+    fn unused(self) -> (Vec<String>, Vec<String>) {
+        let left = self.0.into_iter().filter(|(_, left)| *left > 0);
+        left.map(|(key, _)| key).partition(|key| {
+            key.split_once(' ')
+                .is_some_and(|(_, code)| code.starts_with(SLEEP))
+        })
+    }
 }
 
 /// A killed run of the mutants leaves its last change in the code.
@@ -272,12 +326,12 @@ fn scan(tokens: TokenStream, found: &mut Vec<(usize, Problem)>) {
     }
 }
 
-fn is_mark(token: &TokenTree, mark: char) -> bool {
+pub fn is_mark(token: &TokenTree, mark: char) -> bool {
     matches!(token, TokenTree::Punct(p) if p.as_char() == mark)
 }
 
 /// `r#allow` means `allow`.
-fn name(word: &Ident) -> String {
+pub fn name(word: &Ident) -> String {
     let word = word.to_string();
     word.strip_prefix("r#").map_or(word.clone(), str::to_owned)
 }
@@ -452,6 +506,20 @@ mod tests {
         ] {
             assert_eq!(in_source(text).unwrap()[0].1.code(), name);
         }
+    }
+
+    #[test]
+    fn an_exception_covers_one_place() {
+        let list = "# A comment\n\na.rs allow # b\na.rs sleep f # b\na.rs sleep f # c\n";
+        let mut all = Exceptions::parse(list).unwrap();
+        let file = Path::new("a.rs");
+        assert!(all.take(file, "sleep f") && all.take(file, "sleep f"));
+        assert!(!all.take(file, "sleep f"));
+        assert!(!all.take(file, "sleep g") && !all.take(Path::new("b.rs"), "allow"));
+        assert_eq!(all.unused(), (vec![], vec!["a.rs allow".into()]));
+        let unused = Exceptions::parse(list).unwrap().unused();
+        assert_eq!(unused.0, ["a.rs sleep f"]);
+        assert!(Exceptions::parse("a.rs allow").is_err());
     }
 
     #[test]

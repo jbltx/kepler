@@ -8,7 +8,7 @@ use std::{
         mpsc::{Receiver, channel},
     },
     thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use serde_json::{Value, json};
@@ -152,11 +152,19 @@ impl Client {
     }
 
     pub fn ends(&mut self) {
-        let end = Instant::now() + LONG;
-        while self.child.try_wait().unwrap().is_none() {
-            assert!(Instant::now() < end, "it doesn't end");
-            thread::sleep(Duration::from_millis(5));
-        }
+        let id = self.child.id().to_string();
+        let child = &mut self.child;
+        thread::scope(|scope| {
+            let (tell, ended) = channel();
+            scope.spawn(move || tell.send(child.wait()));
+            if ended.recv_timeout(LONG).is_err() {
+                // The thread waits until it's gone.
+                let _ = std::process::Command::new("kill")
+                    .args(["-KILL", &id])
+                    .status();
+                panic!("it doesn't end");
+            }
+        });
     }
 }
 

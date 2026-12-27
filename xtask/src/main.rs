@@ -11,6 +11,7 @@ mod mutants;
 mod review;
 mod rules;
 mod run;
+mod sleeps;
 mod tidy;
 mod timings;
 mod tools;

@@ -28,6 +28,10 @@ These crates hold game state. The same inputs must give the same bits on every p
 
 The gate changes your lines here in small ways, and a test must fail each time. If no test can, add the mutant to `crates/sim/equivalent-mutants.txt` with the reason. That needs no label.
 
+## Rules for tests
+
+- No `thread::sleep` in test code, in any crate: a busy machine turns such a test red. Wait for the event itself, such as a message in a channel. `cargo xtask rules` refuses each sleep that isn't in `gates/rules/exceptions.txt`.
+
 ## Rules for a change
 
 - Stay inside the paths your issue names. Something else is broken? Open an issue.
