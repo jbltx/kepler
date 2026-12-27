@@ -273,10 +273,7 @@ fn enter<G: Game>(
         game.input(input)
             .map_err(|error| Diverged::Input { tick, error })?;
     }
-    let now = game
-        .world()
-        .hash()
-        .map_err(|error| Diverged::State { tick, error })?;
+    let now = hash(game, tick)?;
     match replay.hash_at(tick) {
         Some(recorded) if recorded != now => Err(Diverged::Hash {
             tick,
@@ -285,6 +282,11 @@ fn enter<G: Game>(
         }),
         _ => Ok(()),
     }
+}
+
+fn hash<G: Game>(game: &G, tick: u64) -> Result<u64, Diverged<G::Error>> {
+    let hash = game.world().hash();
+    hash.map_err(|error| Diverged::State { tick, error })
 }
 
 /// Loads a snapshot of a replay. It must have the hash of its tick.
@@ -296,10 +298,7 @@ fn restore<G: Game>(
     let tick = snapshot.tick;
     let wrong = |why| Diverged::Snapshot { tick, why };
     load(game, tick, &snapshot.bytes)?;
-    let now = game
-        .world()
-        .hash()
-        .map_err(|error| Diverged::State { tick, error })?;
+    let now = hash(game, tick)?;
     match replay.hash_at(tick) {
         Some(recorded) if recorded == now => Ok(()),
         Some(recorded) => Err(wrong(format!(

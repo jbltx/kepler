@@ -326,6 +326,11 @@ fn a_wrong_origin_diverges() {
     assert!(played(branch).is_none());
 }
 
+/// A ball at this height turns into a NaN in the next tick.
+const BURSTS: f64 = 13.0;
+/// The game can't go on from a state with this height.
+const UNKNOWN: f64 = 99.0;
+
 /// Counts the ticks that all copies of the game run.
 struct Counting {
     world: World,
@@ -359,13 +364,29 @@ impl Game for Counting {
     type Error = String;
 
     fn input(&mut self, input: &f64) -> Result<(), String> {
+        if *input < 0.0 {
+            return Err("below the ground".into());
+        }
         self.world.write::<Height>().get_mut(self.ball).unwrap().0 = *input;
         Ok(())
     }
 
     fn tick(&mut self) -> Result<(), kepler_ecs::Error> {
         self.ticks.set(self.ticks.get() + 1);
-        Schedule::new().tick(&mut self.world)
+        let mut schedule = Schedule::new();
+        schedule.add("burst", |world| {
+            for (_, height) in world.write::<Height>().iter_mut() {
+                if height.0 == BURSTS {
+                    height.0 = f64::NAN;
+                }
+            }
+        });
+        schedule.tick(&mut self.world)
+    }
+
+    fn check(&self) -> Result<(), String> {
+        let is_known = self.world.read::<Height>().get(self.ball).unwrap().0 != UNKNOWN;
+        is_known.then_some(()).ok_or("an unknown height".into())
     }
 
     fn world(&self) -> &World {
@@ -578,4 +599,77 @@ fn an_entity_that_is_gone_has_no_values() {
         name: "score".into(),
     };
     assert_eq!(nobody.to_string(), "score");
+}
+
+#[test]
+fn each_way_to_go_wrong_has_its_error() {
+    let ticks = Rc::new(Cell::new(0));
+    let game = || Counting::new(&ticks);
+    let record = |height: f64| {
+        let mut recorder = Recorder::new(game(), PLAIN, 2);
+        recorder.advance(1).unwrap();
+        recorder.input(height).unwrap();
+        recorder.advance(3).unwrap();
+        recorder.finish().unwrap().0
+    };
+    let good = record(5.0);
+    play(&good, game(), game).unwrap();
+    let wrong = |change: &dyn Fn(&mut Replay<f64>)| {
+        let mut replay = good.clone();
+        change(&mut replay);
+        play(&replay, game(), game).err().unwrap().to_string()
+    };
+
+    let refused = "tick 1: an input was refused: below the ground";
+    assert_eq!(wrong(&|r| r.inputs[0].input = -1.0), refused);
+    assert!(wrong(&|r| r.inputs[0].input = 6.0).starts_with("tick 1: the state hash is "));
+    let of_other = record(6.0).snapshots[1].bytes.clone();
+    assert!(
+        wrong(&|r| r.snapshots[1].bytes = of_other.clone())
+            .starts_with("tick 2: the snapshot has hash ")
+    );
+    assert_eq!(
+        wrong(&|r| r.snapshots[1].tick = 3),
+        "tick 3: the snapshot is one of tick 2"
+    );
+    assert!(
+        wrong(&|r| r.snapshots[1].bytes.clear()).starts_with("tick 2: the snapshot doesn't load: ")
+    );
+    assert_eq!(
+        wrong(&|r| r.hashes.truncate(4)),
+        "tick 4: the snapshot comes after the last tick"
+    );
+    let unknown = play(&record(UNKNOWN), game(), game).err().unwrap();
+    assert_eq!(
+        unknown.to_string(),
+        "tick 2: the snapshot doesn't fit: an unknown height"
+    );
+
+    let fork = Fork::new(&good, game(), 0).unwrap();
+    for (height, why) in [
+        (-1.0, refused),
+        (
+            BURSTS,
+            "tick 1: system `burst` wrote a NaN or an infinity to `test.height`",
+        ),
+    ] {
+        let mut other = good.clone();
+        other.inputs[0].input = height;
+        let mut branch = fork.start(game(), PLAIN, 0).unwrap();
+        assert_eq!(branch.follow(&other).unwrap_err().to_string(), why);
+    }
+    // The same in a replay whose hash is right up to that tick.
+    let mut bursts = good.clone();
+    bursts.inputs[0].input = BURSTS;
+    let mut high = game();
+    high.tick().unwrap();
+    high.input(&BURSTS).unwrap();
+    bursts.hashes[1] = high.world().hash().unwrap();
+    bursts.snapshots.clear();
+    let error = seek(&bursts, game(), 2).err().unwrap();
+    assert!(matches!(error, Diverged::State { tick: 1, .. }), "{error}");
+    assert!(matches!(
+        seek(&good, game(), 5),
+        Err(Diverged::NoTick { tick: 5, .. })
+    ));
 }
