@@ -2,7 +2,7 @@
 
 use std::time::Instant;
 
-use crate::{Result, coverage, deny, hashes, mutants, rules, run::show, timings};
+use crate::{Result, coverage, deny, hashes, mutants, rules, run::show, timings, web};
 
 /// CI runs each part on a machine of its own, at the same time: see the matrix in
 /// `.github/workflows/ci.yml`. A gate goes into the part that builds the same things. If a part
@@ -60,7 +60,7 @@ pub fn part(part: Part) -> Result {
 }
 
 fn run(wanted: impl Fn(Part) -> bool, only: Option<Part>) -> Result {
-    let steps: [Step; 9] = [
+    let steps: [Step; 11] = [
         (Part::Checks, "format", &cargo("fmt --all --check")),
         (Part::Checks, "rules", &rules::check),
         (Part::Checks, "licenses", &deny::check),
@@ -86,6 +86,9 @@ fn run(wanted: impl Fn(Part) -> bool, only: Option<Part>) -> Result {
         (Part::Checks, "state hashes", &|| {
             hashes::compare(hashes::Options::default())
         }),
+        // Both after the state hashes, which build Jolt for wasm32.
+        (Part::Checks, "web lints", &web::lints),
+        (Part::Checks, "web page", &web::check),
         // Last, because it runs the tests of a crate once per mutant.
         (Part::Mutants, "mutants", &mutants::check),
     ];

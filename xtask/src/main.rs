@@ -18,6 +18,7 @@ mod timings;
 mod tools;
 mod train;
 mod update;
+mod web;
 
 use std::process::ExitCode;
 
@@ -35,6 +36,7 @@ const USAGE: &str = "usage: cargo xtask <command>
   hash-compare         state hashes of the fixed scenes: native, wasm32 and golden
       --native         without wasm32
       --release        with a release build
+  web                  lints and builds the web page of the player, and compares its state with native
   mutants              mutates the changed lines of `crates/sim`: a test must catch each
       --part <part>    a seventh of all mutants: 0 to 6, or `today` for the nightly run
   timings              measures builds against the budgets, after a gate
@@ -68,6 +70,7 @@ fn main() -> ExitCode {
         ["advisories"] => deny::advisories(),
         ["hash-compare", ref flags @ ..] => hashes::Options::parse(flags)
             .and_then(|options| machine::with_slot(|| hashes::compare(options))),
+        ["web"] => machine::with_slot(|| web::lints().and_then(|()| web::check())),
         ["mutants"] => machine::with_slot(mutants::check),
         ["mutants", "--part", part] => machine::with_slot(|| mutants::check_part(part)),
         ["timings"] => machine::with_slot(timings::report),
