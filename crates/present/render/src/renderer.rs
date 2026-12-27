@@ -13,6 +13,11 @@ const SHADOW_MAP: u16 = 2048;
 /// Linear light.
 const SKY: [f32; 3] = [0.50, 0.63, 0.78];
 
+/// How to paint a [`Thing`], for the last part of its color. The shader compares with 0.75 and 0.25.
+const SQUARES: u8 = 255;
+const SIGN: u8 = 128;
+const PLAIN: u8 = 0;
+
 /// As in the shader, where a `vec3f` starts at a multiple of 16 bytes.
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -39,7 +44,7 @@ struct Instance {
 }
 
 impl Instance {
-    fn new(thing: &Thing) -> Self {
+    fn new(thing: &Thing, is_sign: bool) -> Self {
         let (size, half) = match thing.shape {
             Shape::Box { half } => ([half.x, half.y, half.z], 0.0),
             Shape::Sphere { radius } => ([radius; 3], 0.0),
@@ -47,12 +52,17 @@ impl Instance {
         };
         let (p, q) = (thing.at.position, thing.at.rotation);
         let [r, g, b] = thing.color;
+        let paint = match (is_sign, thing.squares) {
+            (true, _) => SIGN,
+            (false, true) => SQUARES,
+            (false, false) => PLAIN,
+        };
         Self {
             center: [p.x, p.y, p.z],
             half,
             rotation: [q.x, q.y, q.z, q.w],
             size,
-            color: [r, g, b, if thing.squares { 255 } else { 0 }],
+            color: [r, g, b, paint],
         }
     }
 }
@@ -168,15 +178,33 @@ impl Renderer {
 
     /// The order of `things` doesn't matter.
     pub fn draw(&mut self, gpu: &Gpu, frame: &Frame, view: &View, things: &[Thing]) {
-        let (boxes, round): (Vec<_>, Vec<_>) = things
-            .iter()
-            .partition(|t| matches!(t.shape, Shape::Box { .. }));
-        let instances: Vec<_> = boxes
-            .iter()
-            .chain(&round)
-            .copied()
-            .map(Instance::new)
-            .collect();
+        self.draw_with_signs(gpu, frame, view, things, &[]);
+    }
+
+    /// Also draws `signs`, such as a bar above a head. They have their own color, without
+    /// light, shadows, haze or squares. A thing in front of a sign hides it.
+    pub fn draw_with_signs(
+        &mut self,
+        gpu: &Gpu,
+        frame: &Frame,
+        view: &View,
+        things: &[Thing],
+        signs: &[Thing],
+    ) {
+        let mut instances = Vec::with_capacity(things.len() + signs.len());
+        let mut parts = |all: &[Thing], is_sign| {
+            [true, false].map(|boxes| {
+                let start = instances.len();
+                let some = all
+                    .iter()
+                    .filter(|t| matches!(t.shape, Shape::Box { .. }) == boxes);
+                instances.extend(some.map(|t| Instance::new(t, is_sign)));
+                let count = |n| u32::try_from(n).expect("fewer things than memory holds");
+                (boxes, count(start)..count(instances.len()))
+            })
+        };
+        let things = parts(things, false);
+        let signs = parts(signs, true);
         let bytes: &[u8] = bytemuck::cast_slice(&instances);
         if bytes.len() as u64 > self.instances.size() {
             self.instances = instance_buffer(&gpu.device, instances.len().next_power_of_two());
@@ -184,10 +212,6 @@ impl Renderer {
         gpu.queue.write_buffer(&self.instances, 0, bytes);
         gpu.queue
             .write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals(view, frame)));
-
-        let count = |n: usize| u32::try_from(n).expect("fewer things than memory holds");
-        let (middle, end) = (count(boxes.len()), count(instances.len()));
-        let parts = [(&self.cube, 0..middle), (&self.capsule, middle..end)];
 
         if self.layers.as_ref().is_none_or(|l| l.0 != frame.size) {
             let layer = |format| {
@@ -207,7 +231,7 @@ impl Renderer {
             });
             pass.set_pipeline(&self.shadow);
             pass.set_bind_group(0, &self.globals_group, &[]);
-            self.models(&mut pass, &parts);
+            self.models(&mut pass, &things);
         }
         {
             let [r, g, b] = SKY.map(f64::from);
@@ -228,14 +252,18 @@ impl Renderer {
             pass.set_pipeline(&self.picture);
             pass.set_bind_group(0, &self.globals_group, &[]);
             pass.set_bind_group(1, &self.shadow_group, &[]);
-            self.models(&mut pass, &parts);
+            self.models(&mut pass, &things);
+            self.models(&mut pass, &signs);
         }
         gpu.queue.submit([encoder.finish()]);
     }
 
-    fn models(&self, pass: &mut wgpu::RenderPass<'_>, parts: &[(&Model, Range<u32>)]) {
+    /// Each part is boxes or round things.
+    fn models(&self, pass: &mut wgpu::RenderPass<'_>, parts: &[(bool, Range<u32>)]) {
         pass.set_vertex_buffer(1, self.instances.slice(..));
-        for (model, instances) in parts {
+        // A browser warns about a draw of nothing.
+        for (boxes, instances) in parts.iter().filter(|(_, some)| !some.is_empty()) {
+            let model = if *boxes { &self.cube } else { &self.capsule };
             pass.set_vertex_buffer(0, model.vertices.slice(..));
             pass.set_index_buffer(model.indices.slice(..), wgpu::IndexFormat::Uint16);
             pass.draw_indexed(0..model.count, 0, instances.clone());

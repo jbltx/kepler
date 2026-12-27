@@ -19,10 +19,10 @@
 </style>
 <canvas id="canvas"></canvas>
 <p id="status">Kepler | loading</p>
-<p id="keys">Space pause · N one tick · R start again · B throw a ball · C camera back · drag to turn · scroll to zoom</p>
+<p id="keys"></p>
 <p id="failed" role="alert" hidden></p>
 <script type="module">
-    const [canvas, status, failed] = ["canvas", "status", "failed"].map((id) => document.getElementById(id));
+    const [canvas, status, failed, keys] = ["canvas", "status", "failed", "keys"].map((id) => document.getElementById(id));
 
     // The player calls these, see web.rs.
     globalThis.kepler = {
@@ -43,14 +43,17 @@
         canvas.addEventListener(event, (e) => e.preventDefault(), { passive: false });
     }
 
-    const text = new URLSearchParams(location.search).get("bodies") ?? "300";
-    const bodies = Number(text);
+    // ?bodies=300 plays a pile of 300 bodies instead of arena.
+    const text = new URLSearchParams(location.search).get("bodies");
+    const bodies = text === null ? undefined : Number(text);
+    keys.textContent = (text === null ? "WASD walk · left click cast a fireball" : "B throw a ball · drag to turn")
+        + " · scroll to zoom · C camera back · P pause · N one tick · Enter start again";
     try {
         if (!navigator.gpu) {
             throw "This browser has no WebGPU, and Kepler can't draw without it.\n"
                 + "Use a current Chrome or Edge, or Safari 26 or newer.";
         }
-        if (!/^\d+$/.test(text) || bodies > 10000) {
+        if (text !== null && (!/^\d+$/.test(text) || bodies > 10000)) {
             throw "?bodies= needs a number from 0 to 10000.";
         }
         const { default: load, play } = await import("./kepler-player.js");

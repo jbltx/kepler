@@ -1,0 +1,758 @@
+//! How arena looks: simple shapes, and bars for what a player must know. All of it follows from the
+//! state and the events of the ticks so far.
+
+use crate::{
+    follow::{RIGHT, TO_EYE, UP},
+    show::{Seen, Show},
+};
+use kepler_arena::{Actor, Arena, GROUND, GROUND_POSITION, Happened, Setup};
+use kepler_ecs::Entity;
+use kepler_math::{Quat, Transform, Vec3};
+use kepler_render::{Shape, Thing};
+use kepler_replay::Game;
+use std::{
+    collections::BTreeMap,
+    f32::consts::{FRAC_PI_2, PI, TAU},
+    sync::Arc,
+};
+
+/// Every run is the same. Nothing in the documents is random yet.
+const SEED: u64 = 7;
+
+const FLOOR: [u8; 3] = [126, 134, 128];
+const FRIEND: [u8; 3] = [52, 120, 246];
+const ENEMY: [u8; 3] = [206, 52, 70];
+const DOWN: [u8; 3] = [92, 92, 98];
+const WHITE: [u8; 3] = [255, 255, 255];
+const DARK: [u8; 3] = [24, 26, 34];
+const EMPTY: [u8; 3] = [150, 12, 30];
+const HEALTH: [u8; 3] = [86, 214, 92];
+const MANA: [u8; 3] = [92, 172, 255];
+const READY: [u8; 3] = [255, 190, 40];
+const NOT_READY: [u8; 3] = [150, 112, 60];
+/// From the outside to the middle.
+const LAVA: [[u8; 3]; 3] = [[150, 36, 16], [226, 78, 20], [255, 128, 30]];
+const FIRE: [[u8; 3]; 2] = [[255, 120, 20], [255, 214, 90]];
+/// Also clear in front of the lava.
+const FLAMES: [[u8; 3]; 2] = [[196, 22, 12], [255, 240, 150]];
+
+/// How long a hit can be seen, in ticks.
+const HIT: u64 = 24;
+/// How long somebody who lost Health is white, in ticks.
+const HURT: u64 = 7;
+
+/// The parts of [`Seen::key`]. Each has room up to the next.
+mod part {
+    pub const BODY: u16 = 0;
+    pub const HORNS: u16 = 1;
+    pub const ORB: u16 = 3;
+    pub const BARS: u16 = 10;
+    pub const FLAMES: u16 = 20;
+    pub const MARK: u16 = 40;
+    pub const TRAIL: u16 = 50;
+    pub const BURST: u16 = 70;
+    pub const GROUND: u16 = 100;
+    /// Up to 1000 for each region.
+    pub const REGIONS: u16 = 1000;
+}
+
+pub struct ArenaShow {
+    setup: Arc<Setup>,
+    casts: BTreeMap<Entity, Cast>,
+    hits: Vec<Hit>,
+    /// The Health at the last tick, and the last tick that took some of it.
+    health: BTreeMap<Entity, (f64, Option<u64>)>,
+}
+
+/// The last ability that somebody started.
+struct Cast {
+    tick: u64,
+    seconds: f64,
+    cooldown: Option<f64>,
+}
+
+struct Hit {
+    tick: u64,
+    from: Option<Vec3>,
+    to: Vec3,
+}
+
+impl ArenaShow {
+    pub fn new(setup: Arc<Setup>) -> Self {
+        Self {
+            setup,
+            casts: BTreeMap::new(),
+            hits: vec![],
+            health: BTreeMap::new(),
+        }
+    }
+
+    fn remember(&mut self, arena: &Arena) {
+        let tick = arena.world().tick();
+        let place = |entity| arena.actors().find(|a| a.entity == entity)?.position;
+        for happened in arena.happened() {
+            match happened {
+                Happened::Cast {
+                    by,
+                    seconds,
+                    cooldown,
+                } => {
+                    // It began when this tick did.
+                    let tick = tick.saturating_sub(1);
+                    self.casts.insert(
+                        by,
+                        Cast {
+                            tick,
+                            seconds,
+                            cooldown,
+                        },
+                    );
+                }
+                Happened::Hit { target } => {
+                    // UGAS doesn't say who hit. Only one of them can cast.
+                    let from = self.casts.keys().next().and_then(|by| place(*by));
+                    if let Some(to) = place(target) {
+                        self.hits.push(Hit { tick, from, to });
+                    }
+                }
+            }
+        }
+        self.hits.retain(|hit| tick - hit.tick < HIT);
+        for actor in arena.actors() {
+            let health = actor.health.unwrap_or_default();
+            let (before, hurt) = self.health.entry(actor.entity).or_insert((health, None));
+            if health < *before {
+                *hurt = Some(tick);
+            }
+            *before = health;
+        }
+    }
+
+    fn actor(&self, actor: &Actor, friends: Option<&str>, tick: u64, seen: &mut Vec<Seen>) {
+        let Some(middle) = actor.position else { return };
+        let entity = actor.entity;
+        let kepler_physics::Shape::Capsule { half, radius } = actor.shape else {
+            unreachable!("everybody in arena is a capsule");
+        };
+        let feet = middle - Vec3::Y * (half + radius);
+        let is_down = actor.health.is_some_and(|health| health <= 0.0);
+        let is_friend = actor.is_player || actor.team == friends;
+        let team = if is_friend { FRIEND } else { ENEMY };
+        let hurt = self.health.get(&entity).and_then(|(_, hurt)| *hurt);
+
+        let color = if hurt.is_some_and(|hurt| tick - hurt < HURT) {
+            WHITE
+        } else if is_down {
+            DOWN
+        } else {
+            team
+        };
+        let mut at = Transform {
+            position: middle,
+            ..Transform::default()
+        };
+        if is_down {
+            // On the back, and on the floor.
+            at.position = feet + Vec3::Y * radius;
+            at.rotation = Quat::from_axis_angle(Vec3::Z, FRAC_PI_2);
+        }
+        let body = Thing {
+            shape: Shape::Capsule { half, radius },
+            at,
+            color,
+            squares: false,
+        };
+        seen.push(Seen {
+            is_focus: actor.is_player,
+            ..Seen::thing(entity, part::BODY, body)
+        });
+        // Not only the color tells an enemy.
+        if !is_friend {
+            for (i, side) in (0..).zip([-1.0, 1.0]) {
+                let local = Vec3::new(side * 0.24, half + radius, 0.0);
+                let horn = Thing {
+                    shape: Shape::Capsule {
+                        half: 0.13,
+                        radius: 0.07,
+                    },
+                    at: Transform {
+                        position: at.apply(local),
+                        rotation: at.rotation * Quat::from_axis_angle(Vec3::Z, side * -0.5),
+                    },
+                    color,
+                    squares: false,
+                };
+                seen.push(Seen::thing(entity, part::HORNS + i, horn));
+            }
+        }
+        // It keeps clear of the lava, which lies on the floor too.
+        let mark = feet + Vec3::Y * 0.08;
+        let mark_color = mix(team, WHITE, if is_friend { 0.45 } else { 0.0 });
+        seen.extend(disc(entity, part::MARK, mark, 0.62, 8, mark_color));
+
+        self.bars(actor, middle, tick, seen);
+        if actor.is_burning {
+            flames(entity, feet, tick, seen);
+        }
+        if let (true, Some(cast)) = (actor.is_casting, self.casts.get(&entity)) {
+            // The ball that will fly grows until it does.
+            let done = progress(tick - cast.tick, cast.seconds);
+            let position = middle + RIGHT * 0.75 + UP * 0.35;
+            for (i, (color, size)) in (0..).zip(FIRE.into_iter().zip([1.0, 0.6])) {
+                // The brighter one is nearer to the eye.
+                let position = position + TO_EYE * (f32::from(i) * 0.4);
+                let radius = (0.1 + 0.32 * done) * size;
+                seen.push(ball(entity, part::ORB + i, position, radius, color));
+            }
+        }
+    }
+
+    /// Above the head, from the top: Health, Mana, and how much of the cooldown is over.
+    fn bars(&self, actor: &Actor, middle: Vec3, tick: u64, seen: &mut Vec<Seen>) {
+        let share = |now: Option<f64>, most: Option<f64>| {
+            let (now, most) = (now?, most?);
+            (most > 0.0).then(|| (now / most).clamp(0.0, 1.0) as f32)
+        };
+        let mut bars = vec![];
+        if let Some(health) = share(actor.health, actor.max_health) {
+            bars.push((health, HEALTH, 0.2));
+        }
+        if actor.is_player {
+            if let Some(mana) = share(actor.mana, actor.max_mana) {
+                bars.push((mana, MANA, 0.13));
+            }
+            if let Some(cast) = self
+                .casts
+                .get(&actor.entity)
+                .filter(|_| actor.is_on_cooldown)
+            {
+                let over = cast.cooldown.map(|s| progress(tick - cast.tick, s));
+                bars.push((over.unwrap_or_default(), NOT_READY, 0.13));
+            } else {
+                let color = if actor.can_pay { READY } else { NOT_READY };
+                bars.push((1.0, color, 0.13));
+            }
+        }
+        let half = if actor.is_player { 0.95 } else { 0.75 };
+        const EDGE: f32 = 0.05;
+        // The lowest one is just above the head, and the others above that.
+        let mut place = middle + UP * 1.35;
+        for (i, (share, color, height)) in (0..).zip(bars).collect::<Vec<_>>().into_iter().rev() {
+            place += UP * (height * 0.5);
+            let back = if share > 0.0 { DARK } else { EMPTY };
+            let part = part::BARS + 2 * i;
+            let size = [half + EDGE, height * 0.5 + EDGE];
+            seen.push(plate(actor.entity, part, place, size, back));
+            if share > 0.0 {
+                let left = place - RIGHT * (half * (1.0 - share)) + TO_EYE * 0.05;
+                let size = [half * share, height * 0.5];
+                seen.push(plate(actor.entity, part + 1, left, size, color));
+            }
+            place += UP * (height * 0.5 + EDGE);
+        }
+    }
+
+    fn hit(&self, entity: Entity, hit: &Hit, tick: u64, seen: &mut Vec<Seen>) {
+        let age = (tick - hit.tick) as f32 / HIT as f32;
+        if let Some(from) = hit.from {
+            // The way of the ball. It fades from the caster to the target.
+            const BALLS: u16 = 14;
+            for i in 1..BALLS {
+                let way = f32::from(i) / f32::from(BALLS);
+                let radius = 0.26 * (0.4 + 0.6 * way) * (1.0 - age * (2.0 - way)).max(0.0);
+                let position = from.lerp(hit.to, way);
+                let color = FIRE[usize::from(i % 2)];
+                seen.push(ball(entity, part::TRAIL + i, position, radius, color));
+            }
+        }
+        const SPARKS: u16 = 10;
+        for i in 0..SPARKS {
+            let (up, across) = (TAU * f32::from(i) / f32::from(SPARKS)).sin_cos();
+            let away = (RIGHT * across + UP * up) * (0.5 + 1.1 * age);
+            let position = hit.to + away + TO_EYE * 0.5;
+            let color = FIRE[usize::from(i % 2)];
+            let radius = 0.2 * (1.0 - age);
+            seen.push(ball(entity, part::BURST + i, position, radius, color));
+        }
+    }
+
+    fn ground(&self, entity: Entity, tick: u64, seen: &mut Vec<Seen>) {
+        let kepler_physics::Shape::Box { half } = GROUND else {
+            unreachable!("the ground of arena is a box");
+        };
+        let floor = Thing {
+            shape: Shape::Box { half },
+            at: Transform {
+                position: GROUND_POSITION,
+                ..Transform::default()
+            },
+            color: FLOOR,
+            squares: true,
+        };
+        seen.push(Seen::thing(entity, part::GROUND, floor));
+        // It glows brighter and darker, once in two seconds.
+        let glow = 0.5 + 0.5 * (tick as f32 / 120.0 * TAU).sin();
+        for (part, region) in (part::REGIONS..)
+            .step_by(1000)
+            .zip(&self.setup.scene().regions)
+        {
+            let origin = region.origin.map(|x| x as f32);
+            for (i, (color, size)) in (0..).zip(LAVA.into_iter().zip([1.0, 0.94, 0.6 + 0.1 * glow]))
+            {
+                let place = Vec3::new(origin[0], 0.02 * f32::from(i + 1), origin[2]);
+                let part = part + 100 * i;
+                match region.shape {
+                    kepler_arena::RegionShape::Sphere { radius } => {
+                        // Where the sphere meets the floor, because the feet decide who is inside.
+                        let across = radius * radius - region.origin[1] * region.origin[1];
+                        let radius = across.max(0.0).sqrt() as f32 * size;
+                        seen.extend(disc(entity, part, place, radius, 24, color));
+                    }
+                    kepler_arena::RegionShape::Box { half_extents } => {
+                        let [x, _, z] = half_extents.map(|x| x as f32 * size);
+                        let half = Vec3::new(x, 0.01, z);
+                        seen.push(sign(entity, part, Shape::Box { half }, place, color));
+                    }
+                }
+            }
+        }
+    }
+}
+
+impl Show for ArenaShow {
+    type Game = Arena;
+
+    fn start(&mut self) -> Arena {
+        *self = Self::new(self.setup.clone());
+        Arena::new(&self.setup, SEED)
+    }
+
+    fn see(&mut self, arena: &Arena) -> Vec<Seen> {
+        self.remember(arena);
+        let tick = arena.world().tick();
+        let actors: Vec<_> = arena.actors().collect();
+        let mut seen = vec![];
+        let player = actors.iter().find(|a| a.is_player);
+        for actor in &actors {
+            self.actor(actor, player.and_then(|p| p.team), tick, &mut seen);
+        }
+        if let Some(player) = player {
+            // Nothing else has an entity to belong to.
+            self.ground(player.entity, tick, &mut seen);
+            // Two hits at once would need another cast within `HIT`.
+            if let Some(hit) = self.hits.last() {
+                self.hit(player.entity, hit, tick, &mut seen);
+            }
+        }
+        seen
+    }
+
+    fn status(&self, arena: &Arena) -> String {
+        let mut parts = vec!["Arena".to_owned()];
+        let of = |now: Option<f64>, most: Option<f64>| {
+            let most = most.map_or(String::new(), |most| format!(" of {most:.0}"));
+            now.map(|now| format!("{now:.0}{most}"))
+        };
+        for actor in arena.actors() {
+            let name = actor.name.unwrap_or(actor.controller);
+            if let Some(health) = of(actor.health, actor.max_health) {
+                parts.push(format!("{name}: Health {health}"));
+            }
+            if !actor.is_player {
+                continue;
+            }
+            if let Some(mana) = of(actor.mana, actor.max_mana) {
+                parts.push(format!("Mana {mana}"));
+            }
+            let cast = self.casts.get(&actor.entity);
+            let left = cast.filter(|_| actor.is_on_cooldown).map(|cast| {
+                let seconds = (arena.world().tick() - cast.tick) as f64 / 60.0;
+                cast.cooldown.map(|all| (all - seconds).max(0.0))
+            });
+            parts.push(match left {
+                _ if actor.is_casting => "Fire: casting".into(),
+                Some(Some(left)) => format!("Fire: in {left:.1} s"),
+                Some(None) => "Fire: not yet".into(),
+                None if actor.can_pay => "Fire: ready".into(),
+                None => "Fire: not enough Mana".into(),
+            });
+            if actor.is_burning {
+                parts.push("burning".into());
+            }
+        }
+        parts.join(" | ")
+    }
+}
+
+/// How much of this many seconds is over: 0 to 1.
+fn progress(ticks: u64, seconds: f64) -> f32 {
+    if seconds <= 0.0 {
+        return 1.0;
+    }
+    (ticks as f64 / 60.0 / seconds).clamp(0.0, 1.0) as f32
+}
+
+fn mix(a: [u8; 3], b: [u8; 3], part: f32) -> [u8; 3] {
+    std::array::from_fn(|i| (f32::from(a[i]) * (1.0 - part) + f32::from(b[i]) * part) as u8)
+}
+
+fn flames(entity: Entity, feet: Vec3, tick: u64, seen: &mut Vec<Seen>) {
+    const COUNT: u16 = 12;
+    const RISE: u64 = 45;
+    for i in 0..COUNT {
+        let share = f32::from(i) / f32::from(COUNT);
+        // Each one rises again and again. It's gone at the bottom and at the top.
+        let way = ((tick + u64::from(i) * 11) % RISE) as f32 / RISE as f32;
+        let (z, x) = (share * 2.0 * TAU).sin_cos();
+        let position = feet + Vec3::new(x * 0.45, 0.1 + way * 2.0, z * 0.45);
+        let radius = 0.22 * (way * PI).sin();
+        let color = FLAMES[usize::from(i % 2)];
+        seen.push(ball(entity, part::FLAMES + i, position, radius, color));
+    }
+}
+
+fn sign(entity: Entity, part: u16, shape: Shape, position: Vec3, color: [u8; 3]) -> Seen {
+    let thing = Thing {
+        shape,
+        at: Transform {
+            position,
+            ..Transform::default()
+        },
+        color,
+        squares: false,
+    };
+    Seen::sign(entity, part, thing)
+}
+
+fn ball(entity: Entity, part: u16, position: Vec3, radius: f32, color: [u8; 3]) -> Seen {
+    sign(entity, part, Shape::Sphere { radius }, position, color)
+}
+
+/// A flat sign that faces the camera. `size` is half its width and half its height.
+fn plate(entity: Entity, part: u16, position: Vec3, [x, y]: [f32; 2], color: [u8; 3]) -> Seen {
+    let half = Vec3::new(x, y, 0.01);
+    let mut plate = sign(entity, part, Shape::Box { half }, position, color);
+    plate.thing.at.rotation = crate::follow::facing();
+    plate
+}
+
+/// A flat circle on the floor, with `boxes` times two corners. The renderer has no such shape, but
+/// boxes through the middle whose short sides are the edges of the circle cover the same.
+fn disc(
+    entity: Entity,
+    part: u16,
+    middle: Vec3,
+    radius: f32,
+    boxes: u16,
+    color: [u8; 3],
+) -> impl Iterator<Item = Seen> {
+    let step = PI / f32::from(boxes);
+    let (short, long) = (step * 0.5).sin_cos();
+    let half = Vec3::new(radius * long, 0.01, radius * short);
+    (0..boxes).map(move |i| {
+        let mut side = sign(entity, part + i, Shape::Box { half }, middle, color);
+        side.thing.at.rotation = Quat::from_axis_angle(Vec3::Y, step * f32::from(i));
+        side
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{follow::Follow, hashes, player::Player, show::Controls};
+    use kepler_arena::DOCUMENTS;
+    use std::collections::BTreeSet;
+
+    fn setup() -> Arc<Setup> {
+        Arc::new(Setup::from_texts(&DOCUMENTS).unwrap())
+    }
+
+    /// Plays with keys, each with its tick, and gives what there is to see at the end.
+    fn play(keys: &[(u64, &str, bool)], ticks: u64) -> (Vec<Seen>, Arena, String) {
+        let setup = setup();
+        let mut show = ArenaShow::new(setup.clone());
+        let mut follow = Follow::new(&setup);
+        let mut arena = show.start();
+        let mut seen = show.see(&arena);
+        for tick in 0..ticks {
+            for (_, key, down) in keys.iter().filter(|(at, ..)| *at == tick) {
+                for input in follow.key(key, *down) {
+                    arena.input(&input).unwrap();
+                }
+            }
+            arena.tick().unwrap();
+            seen = show.see(&arena);
+        }
+        let status = show.status(&arena);
+        (seen, arena, status)
+    }
+
+    /// The parts of somebody from `first` on, that aren't too small to be seen.
+    fn parts(seen: &[Seen], arena: &Arena, name: &str, first: u16, count: u16) -> Vec<Thing> {
+        let entity = arena.entity(name).unwrap();
+        let is_visible = |thing: &Thing| match thing.shape {
+            Shape::Sphere { radius } => radius > 0.01,
+            _ => true,
+        };
+        seen.iter()
+            .filter(|s| s.key.0 == entity && (first..first + count).contains(&s.key.1))
+            .map(|s| s.thing)
+            .filter(is_visible)
+            .collect()
+    }
+
+    /// The share of a bar that is full, from the top.
+    fn bars(seen: &[Seen], arena: &Arena, name: &str) -> Vec<(f32, [u8; 3])> {
+        let plates = parts(seen, arena, name, part::BARS, 10);
+        let width = |t: &Thing| match t.shape {
+            Shape::Box { half } => half.x,
+            _ => panic!("a bar is a box"),
+        };
+        let mut backs: Vec<_> = plates
+            .iter()
+            .filter(|t| [DARK, EMPTY].contains(&t.color))
+            .collect();
+        backs.sort_by(|a, b| b.at.position.y.total_cmp(&a.at.position.y));
+        backs
+            .iter()
+            .map(|back| {
+                let is_on_it = |t: &&Thing| {
+                    let above = (t.at.position - back.at.position).dot(UP).abs();
+                    t.color != back.color && above < 0.04
+                };
+                let full = plates.iter().find(is_on_it);
+                full.map_or((0.0, back.color), |full| {
+                    // It starts at the left end, and not in the middle.
+                    let left = |t: &Thing| t.at.position.x - width(t);
+                    assert!((left(full) - left(back) - 0.05).abs() < 1e-3);
+                    (width(full) / (width(back) - 0.05), full.color)
+                })
+            })
+            .collect()
+    }
+
+    fn is_bars(bars: &[(f32, [u8; 3])], want: &[(f32, [u8; 3])]) -> bool {
+        bars.len() == want.len()
+            && bars
+                .iter()
+                .zip(want)
+                .all(|(a, b)| (a.0 - b.0).abs() < 1e-3 && a.1 == b.1)
+    }
+
+    const FIRE_DOWN: (u64, &str, bool) = (0, "Mouse.LeftButton", true);
+
+    #[test]
+    fn the_start_shows_who_is_who() {
+        let (seen, arena, status) = play(&[], 0);
+        let body = |name| parts(&seen, &arena, name, part::BODY, 1)[0].color;
+        assert_eq!(
+            ["player-1", "goblin-1", "goblin-2"].map(body),
+            [FRIEND, ENEMY, ENEMY]
+        );
+        let horns = |name| parts(&seen, &arena, name, part::HORNS, 2).len();
+        assert_eq!(["player-1", "goblin-1"].map(horns), [0, 2]);
+        let hero = bars(&seen, &arena, "player-1");
+        let full = [(1.0, HEALTH), (1.0, MANA), (1.0, READY)];
+        assert!(is_bars(&hero, &full), "{hero:?}");
+        let goblin = bars(&seen, &arena, "goblin-1");
+        assert!(is_bars(&goblin, &[(0.6, HEALTH)]), "{goblin:?}");
+        assert_eq!(
+            status,
+            "Arena | player-1: Health 100 of 100 | Mana 100 of 100 | Fire: ready | \
+             goblin-1: Health 60 of 100 | goblin-2: Health 100 of 100"
+        );
+    }
+
+    #[test]
+    fn a_cast_grows_and_then_hits() {
+        let orb = |ticks| {
+            let (seen, arena, status) = play(&[FIRE_DOWN], ticks);
+            assert!(status.contains("Fire: casting"), "{status}");
+            assert!(parts(&seen, &arena, "player-1", part::BURST, 10).is_empty());
+            match parts(&seen, &arena, "player-1", part::ORB, 1)[0].shape {
+                Shape::Sphere { radius } => radius,
+                _ => panic!("a ball"),
+            }
+        };
+        // It takes half a second, which is 30 ticks.
+        assert!(orb(1) < 0.15 && orb(1) < orb(15) && orb(15) < orb(29));
+
+        // The hit is at the start of tick 31.
+        let (seen, arena, status) = play(&[FIRE_DOWN], 31);
+        assert!(
+            status.contains("Mana 75 of 100 | Fire: in 4.5 s"),
+            "{status}"
+        );
+        assert!(parts(&seen, &arena, "player-1", part::ORB, 2).is_empty());
+        assert_eq!(
+            parts(&seen, &arena, "goblin-1", part::BODY, 1)[0].color,
+            WHITE
+        );
+        assert_eq!(
+            parts(&seen, &arena, "goblin-2", part::BODY, 1)[0].color,
+            ENEMY
+        );
+        let goblin = bars(&seen, &arena, "goblin-1");
+        assert!(is_bars(&goblin, &[(0.35, HEALTH)]), "{goblin:?}");
+        // The trail goes from the hero to the goblin.
+        let trail = parts(&seen, &arena, "player-1", part::TRAIL, 20);
+        let place = |name| parts(&seen, &arena, name, part::BODY, 1)[0].at.position;
+        let (first, last) = (trail[0], trail[trail.len() - 1]);
+        assert!((first.at.position - place("player-1")).length() < 1.0);
+        assert!((last.at.position - place("goblin-1")).length() < 1.0);
+        assert_eq!(parts(&seen, &arena, "player-1", part::BURST, 10).len(), 10);
+
+        let (seen, arena, _) = play(&[FIRE_DOWN], 31 + HIT);
+        assert!(parts(&seen, &arena, "player-1", part::TRAIL, 40).is_empty());
+        assert_eq!(
+            parts(&seen, &arena, "goblin-1", part::BODY, 1)[0].color,
+            ENEMY
+        );
+    }
+
+    #[test]
+    fn the_cooldown_fills_its_bar() {
+        for (ticks, want) in [
+            (150, (0.5, NOT_READY)),
+            (299, (299.0 / 300.0, NOT_READY)),
+            (301, (1.0, READY)),
+        ] {
+            let (seen, arena, _) = play(&[FIRE_DOWN], ticks);
+            let hero = bars(&seen, &arena, "player-1");
+            assert!(is_bars(&hero[2..], &[want]), "{ticks}: {hero:?}");
+        }
+    }
+
+    #[test]
+    fn without_mana_nothing_looks_ready() {
+        let keys: Vec<_> = (0..4)
+            .flat_map(|i| {
+                let tick = i * 310;
+                let key = "Mouse.LeftButton";
+                [(tick, key, true), (tick + 5, key, false)]
+            })
+            .collect();
+        let (seen, arena, status) = play(&keys, 1300);
+        assert!(
+            status.contains("Mana 0 of 100 | Fire: not enough Mana"),
+            "{status}"
+        );
+        let hero = bars(&seen, &arena, "player-1");
+        let want = [(1.0, HEALTH), (0.0, EMPTY), (1.0, NOT_READY)];
+        assert!(is_bars(&hero, &want), "{hero:?}");
+        // Three hits were enough for the goblin with 60 Health.
+        let goblin = bars(&seen, &arena, "goblin-1");
+        assert!(is_bars(&goblin, &[(0.0, EMPTY)]), "{goblin:?}");
+        let body = parts(&seen, &arena, "goblin-1", part::BODY, 1)[0];
+        assert_eq!(body.color, DOWN);
+        assert!(body.at.rotation.rotate(Vec3::Y).y.abs() < 1e-3, "it lies");
+        assert!(body.at.position.y < 0.4, "on the floor");
+    }
+
+    #[test]
+    fn who_is_in_the_lava_burns() {
+        let (seen, arena, status) = play(&[(0, "Key.S", true), (90, "Key.S", false)], 100);
+        assert!(
+            status.contains("Health 95 of 100") && status.contains("| burning"),
+            "{status}"
+        );
+        assert!(parts(&seen, &arena, "player-1", part::FLAMES, 12).len() > 6);
+        assert!(parts(&seen, &arena, "goblin-1", part::FLAMES, 12).is_empty());
+    }
+
+    #[test]
+    fn the_lava_ends_where_it_stops_burning() {
+        let (seen, arena, _) = play(&[], 0);
+        let edge = parts(&seen, &arena, "player-1", part::REGIONS, 100);
+        assert_eq!(edge[0].at.position.z, 10.0);
+        let corner = |thing: &Thing| match thing.shape {
+            Shape::Box { half } => Vec3::new(half.x, 0.0, half.z).length(),
+            _ => panic!("a box"),
+        };
+        assert!(edge.iter().all(|thing| (corner(thing) - 4.0).abs() < 1e-3));
+        // Together they go all the way around.
+        for i in 0..360_u16 {
+            let (z, x) = f32::from(i).to_radians().sin_cos();
+            let is_inside = |share: f32| {
+                edge.iter().any(|thing| {
+                    let p = Vec3::new(x, 0.0, z) * (4.0 * share);
+                    let p = thing.at.rotation.conjugate().rotate(p);
+                    let Shape::Box { half } = thing.shape else {
+                        return false;
+                    };
+                    p.x.abs() <= half.x && p.z.abs() <= half.z
+                })
+            };
+            assert!(is_inside(0.997) && !is_inside(1.001), "{i}");
+        }
+    }
+
+    /// Two things with one key would swap places between two ticks.
+    #[test]
+    fn everything_has_its_own_key_at_any_time() {
+        let setup = setup();
+        let mut show = ArenaShow::new(setup.clone());
+        let mut follow = Follow::new(&setup);
+        let mut arena = show.start();
+        let (mut hits, mut burns) = (0, 0);
+        for tick in 0..600 {
+            for (_, key, down) in hashes::ARENA.iter().filter(|(at, ..)| *at == tick) {
+                for input in follow.key(key, *down) {
+                    arena.input(&input).unwrap();
+                }
+            }
+            arena.tick().unwrap();
+            let seen = show.see(&arena);
+            let keys: BTreeSet<_> = seen.iter().map(|s| s.key).collect();
+            assert_eq!(keys.len(), seen.len(), "tick {tick}");
+            assert_eq!(seen.iter().filter(|s| s.is_focus).count(), 1);
+            let happened = arena.happened();
+            hits += happened
+                .iter()
+                .filter(|h| matches!(h, Happened::Hit { .. }))
+                .count();
+            burns += usize::from(arena.actors().next().unwrap().is_burning);
+        }
+        // So these keys also compare something worth it in `--hashes`.
+        assert_eq!(hits, 2);
+        assert!((60..500).contains(&burns), "{burns}");
+        assert!(!arena.actors().next().unwrap().is_burning);
+    }
+
+    #[test]
+    fn a_view_does_not_change_the_state() {
+        let setup = setup();
+        let mut follow = Follow::new(&setup);
+        let mut player = Player::new(ArenaShow::new(setup.clone()));
+        let mut alone = Arena::new(&setup, SEED);
+        for tick in 0..600 {
+            for (_, key, down) in hashes::ARENA.iter().filter(|(at, ..)| *at == tick) {
+                let inputs = follow.key(key, *down);
+                inputs.iter().for_each(|i| alone.input(i).unwrap());
+                player.input(inputs);
+            }
+            player.step().unwrap();
+            player.picture();
+            player.status();
+            alone.tick().unwrap();
+            assert_eq!(
+                player.hash().unwrap(),
+                alone.world().hash().unwrap(),
+                "{tick}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_restart_forgets_what_happened() {
+        let mut player = Player::new(ArenaShow::new(setup()));
+        let (picture, status) = (player.picture(), player.status());
+        player.input(vec![kepler_arena::Input::Press("Fire".into())]);
+        for _ in 0..40 {
+            player.step().unwrap();
+        }
+        assert_ne!(player.picture(), picture);
+        player.restart();
+        assert_eq!((player.picture(), player.status()), (picture, status));
+    }
+}
