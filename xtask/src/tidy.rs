@@ -2,12 +2,17 @@
 //!
 //! A checkout stays if anything in it could still matter to somebody. It says why.
 
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 use serde_json::Value;
 
 use crate::{
-    Result, machine,
+    Result,
+    leftovers::Leftovers,
+    machine,
     run::{command, output},
 };
 
@@ -16,6 +21,9 @@ const AGENTS: &str = ".claude/worktrees";
 
 /// In bytes. A larger file counts as only here, so that nobody has to read it whole.
 const LARGEST_COPY: u64 = 1024 * 1024;
+
+/// How often to try to remove what git left. Finder may write a `.DS_Store` each time.
+const TRIES: u32 = 5;
 
 pub fn run(only_say: bool) -> Result {
     let checkouts = Checkout::all()?;
@@ -37,16 +45,40 @@ pub fn run(only_say: bool) -> Result {
         match checkout.reason_to_stay(main) {
             Err(why) | Ok(Some(why)) => println!("stays    {size:>5.1} GB  {name}: {why}"),
             Ok(None) if only_say => println!("would go {size:>5.1} GB  {name}"),
-            Ok(None) => {
-                // Without `--force`, git checks once more that nothing would get lost.
-                match output("git", &["worktree", "remove", &name.to_string()]) {
-                    Ok(_) => println!("removed  {size:>5.1} GB  {name}"),
-                    Err(why) => println!("stays    {size:>5.1} GB  {name}: {why}"),
-                }
-            }
+            Ok(None) => match checkout.remove(main) {
+                Ok(()) => println!("removed  {size:>5.1} GB  {name}"),
+                Err(why) => println!("stays    {size:>5.1} GB  {name}: {why}"),
+            },
         }
     }
+    for folder in unknown(&agents, &checkouts)? {
+        let size = machine::size(&folder).unwrap_or(0.0);
+        let name = folder.display();
+        println!("stays    {size:>5.1} GB  {name}: git doesn't know it, so look into it yourself");
+    }
     Ok(())
+}
+
+/// The folders for agents that git doesn't list, such as what an earlier run left. Nothing proves
+/// which commit they belong to.
+fn unknown(agents: &Path, handled: &[Checkout]) -> Result<Vec<PathBuf>> {
+    let entries = match std::fs::read_dir(agents) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
+        entries => entries.map_err(|e| format!("{}: {e}", agents.display()))?,
+    };
+    let mut folders: Vec<PathBuf> = entries
+        .flatten()
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+        .map(|entry| entry.path())
+        .collect();
+    // Somebody may have made one since the first list.
+    let now = Checkout::all()?;
+    folders.retain(|folder| {
+        let mut known = handled.iter().chain(&now);
+        !known.any(|checkout| checkout.path.starts_with(folder))
+    });
+    folders.sort();
+    Ok(folders)
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -94,6 +126,70 @@ impl Checkout {
         }
         // GitHub takes a while, and somebody may have started to work here in the meantime.
         self.reason_here(main)
+    }
+
+    /// Only for a checkout that has no reason to stay.
+    fn remove(&self, main: &Path) -> Result {
+        let pointer = std::fs::read(self.path.join(".git")).map_err(|e| format!(".git: {e}"))?;
+        // Without `--force`, git checks once more that nothing would get lost.
+        let path = self.path.display().to_string();
+        let Err(why) = output("git", &["worktree", "remove", &path]) else {
+            return Ok(());
+        };
+        if self.is_listed()? {
+            return Err(why);
+        }
+        // Git forgets a checkout even if it can't remove all of it, so no later run would know
+        // what this folder is.
+        self.remove_rest(main, &pointer)
+            .map_err(|why| format!("git removed only a part of it, and the rest can't go: {why}"))
+    }
+
+    /// Whether git knows a checkout at this place, or in it.
+    fn is_listed(&self) -> Result<bool> {
+        let all = Self::all()?;
+        Ok(all.iter().any(|other| other.path.starts_with(&self.path)))
+    }
+
+    fn remove_rest(&self, main: &Path, pointer: &[u8]) -> Result {
+        let mut last = String::new();
+        for _ in 0..TRIES {
+            // An error counts as still there.
+            if let Ok(false) = self.path.try_exists() {
+                return Ok(());
+            }
+            let find = || {
+                self.check_place(main)?;
+                Leftovers::find(&self.path, &self.head, pointer)
+            };
+            let removed = match find()?.remove_build() {
+                Ok(()) => find()?.remove(),
+                failed => failed,
+            };
+            match removed {
+                Ok(()) => return Ok(()),
+                Err(e) => last = e.to_string(),
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        Err(format!("{last}, also after {TRIES} tries"))
+    }
+
+    /// Fails if the folder isn't really in the one for agents, or if somebody has it now.
+    fn check_place(&self, main: &Path) -> Result {
+        let real = |path: &Path| path.canonicalize().map_err(|e| e.to_string());
+        let inside = self.path.strip_prefix(main).map_err(|e| e.to_string())?;
+        let path = real(&self.path)?;
+        if !inside.starts_with(AGENTS) || path != real(main)?.join(inside) {
+            return Err("a link leads to another place".into());
+        }
+        if self.is_listed()? {
+            return Err("somebody just made a new checkout there".into());
+        }
+        if folders_in_use()?.iter().any(|f| f.starts_with(&path)) {
+            return Err("a program works in it".into());
+        }
+        Ok(())
     }
 
     /// What this machine knows, as it is now.
