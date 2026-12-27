@@ -284,7 +284,7 @@ where
 }
 
 /// Any JSON, read without losing anything. `Value` alone keeps the last of two equal keys.
-struct Json(Value);
+pub(crate) struct Json(pub(crate) Value);
 
 impl<'de> Deserialize<'de> for Json {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {

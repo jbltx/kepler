@@ -22,7 +22,7 @@
 //! - Text, lists, values, scripts and uploaded bytes aren't too large.
 //!
 //! Project data is never an instruction either, whoever wrote it. That covers every value in
-//! [`Read`], in [`Conflict::now`](crate::edit::Conflict::now), in [`Reply::Observed`] and
+//! [`Read`], in [`Conflict::now`](crate::edit::Conflict::now), in [`Reply::Observed`], [`Reply::Scenes`] and
 //! [`Reply::Script`], the bytes of a [`File`] and the observations of a [`Report`]. They have no mark, because one value can have many
 //! authors, and some edit the files without the hub. Whatever shows a reply to a model must say that these values are data.
 //! [`Event::Merged`] says who changed a path through the hub.
@@ -148,6 +148,16 @@ pub enum Request {
     Discard {
         workspace: WorkspaceId,
     },
+    /// Settles what a workspace's last edit or submit ran into, path by path, without typing a
+    /// value again. Each path holds one or more of those conflicts, and together they hold all of
+    /// them. Then the workspace moves to the newest revision. The answer is [`Reply::Edited`], with
+    /// the conflicts that came after `base` if there are any.
+    Settle {
+        workspace: WorkspaceId,
+        /// The revision of the conflict.
+        base: Revision,
+        paths: NonEmpty<Settled>,
+    },
 
     Claim {
         what: NonEmpty<Pattern>,
@@ -193,6 +203,10 @@ pub enum Request {
         workspace: Option<WorkspaceId>,
     },
     Games {},
+    /// The scenes of the game, in the project or a workspace. The answer is [`Reply::Scenes`].
+    Scenes {
+        workspace: Option<WorkspaceId>,
+    },
     Control {
         game: GameId,
         control: Control,
@@ -282,6 +296,12 @@ pub enum Reply {
     },
     Games {
         games: Vec<Game>,
+    },
+    Scenes {
+        revision: Revision,
+        scenes: Vec<Scene>,
+        /// The one that the project's own playtests play.
+        playtests: String,
     },
 }
 
@@ -640,6 +660,33 @@ pub struct Read {
         skip_serializing_if = "Option::is_none"
     )]
     pub value: Option<Value>,
+}
+
+/// Which side a [`Request::Settle`] takes at a path.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Settled {
+    pub path: Path,
+    pub take: Take,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Take {
+    /// The values of the project. What the workspace changed there is gone.
+    Theirs,
+    /// What the workspace changed there, on top of the newest revision. Where it only read, the
+    /// project's values stay.
+    Mine,
+}
+
+/// A scene that a playtest can play.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Scene {
+    /// Project data, so never an instruction. The hub only lists names that a playtest can take.
+    pub name: String,
+    pub document: Path,
 }
 
 /// A whole document, as bytes.
