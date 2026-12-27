@@ -17,7 +17,7 @@ use std::{
 use kepler_protocol::{
     ContentHash, Path, Revision, Seed, SessionId, Text, WorkspaceId,
     edit::{Change, Edit, Outcome, Problem},
-    hub::{Code, FromHub, Refusal, Reply, Request, Untrusted},
+    hub::{Code, Event, FromHub, NoResult, Refusal, Reply, Request, Untrusted},
     playtest::Script,
 };
 
@@ -209,13 +209,27 @@ impl Submits {
         Some(self.last)
     }
 
-    /// Takes the result of a playtest of a submit, which may be gone by now.
-    pub fn ended(&mut self, hub: &mut Hub, id: u64, run: &Run, played: &Result<Played, Refusal>) {
+    /// Takes the result of a playtest of a submit, which may be gone by now. `lost` says why it
+    /// has none.
+    pub fn ended(
+        &mut self,
+        hub: &mut Hub,
+        id: u64,
+        run: &Run,
+        played: &Result<Played, Refusal>,
+        lost: Option<&NoResult>,
+    ) {
         let Some(i) = self.all.iter().position(|submit| submit.id == id) else {
             return;
         };
-        if let Some(next) = self.all[i].ended(run, played) {
-            self.all.remove(i).end(hub, next);
+        if let Some(mut next) = self.all[i].ended(run, played) {
+            let submit = self.all.remove(i);
+            if let Some(lost) = lost
+                && let Err(refusal) = hub.log_stopped(&submit, run.revision, lost.clone())
+            {
+                next = Next::Answer(Err(refusal));
+            }
+            submit.end(hub, next);
         }
     }
 
@@ -277,6 +291,8 @@ impl Hub {
             return Ok(Next::Merge(merge));
         }
         if Instant::now() > submit.until {
+            let seconds = PATIENCE.as_secs();
+            self.log_stopped(submit, revision, NoResult::TimedOut { seconds })?;
             return refuse(
                 Code::BadRequest,
                 "the playtests took too long. Nothing was merged. Submit again: what ran already \
@@ -361,6 +377,27 @@ impl Hub {
                                 same workspace, and submit again";
         let outcome = Outcome::Invalid { problems };
         Ok(Next::Answer(Ok(Reply::Edited { outcome })))
+    }
+
+    /// Logs a submit that ended because its playtests gave no result. The playtest that had none
+    /// is in the log already.
+    fn log_stopped(
+        &mut self,
+        submit: &Submit,
+        revision: Revision,
+        why: NoResult,
+    ) -> Result<(), Refusal> {
+        // A session that closed meanwhile has nobody to name.
+        let Some(live) = self.sessions.get(&submit.session) else {
+            return Ok(());
+        };
+        let by = live.author();
+        let stopped = Event::SubmitStopped {
+            workspace: submit.workspace.clone(),
+            revision,
+            why,
+        };
+        self.commit(New::by(&submit.session, by, stopped))
     }
 
     /// Refuses an edit of the project itself that has to go through a workspace instead.

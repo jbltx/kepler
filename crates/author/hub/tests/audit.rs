@@ -1,14 +1,15 @@
 //! What an audit can answer later from the log file alone.
 //!
-//! The playtests of an edit are in `playtest.rs`. What the log doesn't have yet is in
-//! <https://github.com/jbltx/kepler/issues/183>..
+//! The playtests of an edit, and those without a result, are in `playtest.rs`. What the log
+//! doesn't have yet is in <https://github.com/jbltx/kepler/issues/183>.
 
 mod support;
 
 use kepler_hub::Hub;
 use kepler_protocol::{
-    WorkspaceId,
-    hub::{Reply, Request},
+    Path, WorkspaceId,
+    edit::ChangedBy,
+    hub::{Clash, Entry, Event, Reply, Request, Untrusted},
 };
 use serde_json::{Value, json};
 use support::{Agent, LOG, Project, edit, set, text};
@@ -127,4 +128,81 @@ fn which_edits_were_taken_back() {
         line["workspace"]["do"] == "ended" && line["workspace"]["workspace"] == json!(thrown)
     });
     assert!(end.unwrap()["entries"].is_null());
+}
+
+fn log(agent: &mut Agent, hub: &mut Hub) -> Vec<Entry> {
+    let request = json!({ "type": "log", "after": 0, "limit": 200 });
+    match agent.call(hub, serde_json::from_value(request).unwrap()) {
+        Ok(Reply::Entries { entries, .. }) => entries,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn which_edits_conflicted_and_with_whom() {
+    let project = Project::new(&[(BURN, r#"{ "damage": 5 }"#)]);
+    let hub = &mut project.open();
+    let (mut ada, mut bob) = (Agent::join(hub, "ada"), Agent::join(hub, "bob"));
+    let (seen, _) = bob.read(hub, DAMAGE);
+    let theirs = fork(&mut bob, hub);
+    edit_in(&mut bob, hub, &theirs, 6, "a bit more");
+    let stronger = edit(seen, &[], vec![set(DAMAGE, json!(9))], "a stronger fire");
+    let changed = ada.applied(hub, stronger);
+    // Bob still has the old value in mind, once in an edit and once in his workspace.
+    let late = edit(seen, &[], vec![set(DAMAGE, json!(7))], "a little stronger");
+    bob.conflicts(hub, late);
+    let submit = Request::Submit {
+        workspace: theirs.clone(),
+        why: text("a bit more"),
+    };
+    bob.conflicts(hub, submit);
+
+    let clash = Clash {
+        path: Path::parse(DAMAGE).unwrap().into(),
+        revision: changed,
+        by: ChangedBy::Agent {
+            agent: support::agent("ada"),
+            why: Untrusted {
+                untrusted_text: "a stronger fire".into(),
+            },
+        },
+    };
+    let expected = [
+        Event::Conflicted {
+            workspace: None,
+            submit: false,
+            base: seen,
+            revision: changed,
+            clashes: vec![clash.clone()],
+        },
+        Event::Conflicted {
+            workspace: Some(theirs),
+            submit: true,
+            base: seen,
+            revision: changed,
+            clashes: vec![clash],
+        },
+    ];
+    // Over the protocol, with who ran into it.
+    let conflicted: Vec<_> = log(&mut ada, hub)
+        .into_iter()
+        .filter(|entry| matches!(entry.event, Event::Conflicted { .. }))
+        .collect();
+    let by: Vec<_> = conflicted
+        .iter()
+        .map(|e| e.by.as_ref().unwrap().agent.to_string())
+        .collect();
+    assert_eq!(by, ["bob", "bob"]);
+    let events: Vec<_> = conflicted.into_iter().map(|entry| entry.event).collect();
+    assert_eq!(events, expected);
+    // And in the file, so it outlives the hub.
+    let lines = lines(&project);
+    let in_file = lines
+        .iter()
+        .flat_map(|line| line["entries"].as_array().into_iter().flatten());
+    let in_file: Vec<_> = in_file
+        .filter(|entry| entry["event"]["type"] == "conflicted")
+        .collect();
+    assert_eq!(in_file.len(), 2);
+    assert_eq!(in_file[1]["event"]["clashes"][0]["by"]["agent"], "ada");
 }
