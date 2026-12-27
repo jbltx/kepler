@@ -116,6 +116,9 @@ fn is_finite(value: &impl Serialize) -> bool {
 /// save fails until the next load, so a [`Schedule`](kepler_ecs::Schedule) names the system.
 /// Finite values that make no sense, or are out of the range that [`limits`] gives, panic at the
 /// call, before anything changes.
+///
+/// A step with more contacts than Jolt has room for also stops steps and saves until the next
+/// load, see [`step`](Self::step).
 pub struct Physics {
     system: *mut JPH_PhysicsSystem,
     bodies: *mut JPH_BodyInterface,
@@ -130,6 +133,8 @@ pub struct Physics {
     touched: bool,
     /// A call got a NaN or an infinity. Not state: nothing can be saved while it is set.
     refused: bool,
+    /// A step had more contacts than Jolt has room for. Not state, like `refused`.
+    crowded: bool,
 }
 
 // SAFETY: Jolt objects aren't tied to a thread. `Physics` owns all of its own and shares none, so it
@@ -269,6 +274,7 @@ impl Physics {
                 gravity,
                 touched: true,
                 refused,
+                crowded: false,
             }
         }
     }
@@ -456,12 +462,17 @@ impl Physics {
     /// second along X and Z. A character without an entry stands still. The order of entries
     /// doesn't matter. Nothing moves if any entry has a NaN or an infinity.
     ///
+    /// If there are more contacts than Jolt has room for, Jolt drops some and finishes the step. The
+    /// world is then refused: steps do nothing, and every check and save fails until the next load.
+    /// So a [`Schedule`](kepler_ecs::Schedule) stops at the system that stepped, with an error for
+    /// [`Physics::NAME`].
+    ///
     /// # Panics
-    /// If an entry is beyond [`limits::FASTEST`], or there are more contacts than Jolt has room for.
+    /// If an entry is beyond [`limits::FASTEST`].
     pub fn step(&mut self, walk: &BTreeMap<Entity, [f32; 2]>) {
         self.touched = true;
         self.refused |= !walk.values().flatten().all(|v| v.is_finite());
-        if self.refused {
+        if self.refused || self.crowded {
             return;
         }
         for (entity, speed) in walk {
@@ -519,10 +530,9 @@ impl Physics {
                 );
             }
             let error = JPH_PhysicsSystem_Update2(self.system, TICK, 1, self.memory, self.jobs);
-            assert_eq!(
-                error, JPH_PhysicsUpdateError_None,
-                "Jolt ran out of room for contacts"
-            );
+            // Which contacts Jolt drops depends on its order, so the result is deterministic but
+            // wrong. Nothing may save it.
+            self.crowded = error != JPH_PhysicsUpdateError_None;
         }
         self.calm_joints();
         // Now nothing remembers the bodies that were gone before this step.
@@ -789,6 +799,12 @@ impl Physics {
         if self.refused {
             return Err(CodecError::NonFinite);
         }
+        if self.crowded {
+            return Err(CodecError::Invalid(format!(
+                "a step had more contacts than Jolt has room for ({MAX_CONTACTS}, \
+                 or {MAX_PAIRS} pairs of bodies). Load a snapshot to go on"
+            )));
+        }
         for &(id, _) in self.structure.bodies.values() {
             out.value(&self.motion(id))?;
         }
@@ -937,7 +953,7 @@ impl Part for Physics {
                 return Err(refused());
             }
         }
-        (self.touched, self.refused) = (false, false);
+        (self.touched, self.refused, self.crowded) = (false, false, false);
         Ok(())
     }
 
