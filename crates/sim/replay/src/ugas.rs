@@ -8,7 +8,7 @@ use kepler_ecs::codec::{CodecError, Writer};
 use kepler_ecs::{Entity, Schedule, World};
 use kepler_ugas::content::{self, Content, Definitions, InvalidContent};
 use kepler_ugas::{
-    AbilityId, AttributeId, ControllerId, EffectId, EffectSpec, NotActivated, Rejected, View,
+    AbilityId, AttributeId, ControllerId, EffectId, EffectSpec, NotActivated, Rejected,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -441,22 +441,6 @@ impl Ugas {
         self.entities.get(name).copied()
     }
 
-    /// The active effects of an entity, such as `GE_Burn until 3 s, GE_Armor level 2`.
-    fn effects(&self, view: &View<'_>) -> String {
-        let effects = view.effects().map(|active| {
-            let known = self.content.effect(active.effect);
-            let mut text = known.map_or_else(String::new, |effect| Name(&effect.name).to_string());
-            if active.level > NonZeroU32::MIN {
-                text += &format!(" level {}", active.level);
-            }
-            if let Some(end) = active.end {
-                text += &format!(" until {} s", end.seconds());
-            }
-            text
-        });
-        effects.collect::<Vec<_>>().join(", ")
-    }
-
     /// Why UGAS refused the last input. `None` if it took it.
     #[must_use]
     pub fn rejected(&self) -> Option<Refusal> {
@@ -471,6 +455,49 @@ impl Ugas {
         let found = find(&self.world, path, |name| self.entity(name))?;
         Ok(found.value)
     }
+}
+
+/// What [`Game::values`] should have for an entity with a controller: all attributes and the active
+/// effects. Nothing for any other entity.
+#[must_use]
+pub fn readings(world: &World, entity: Entity) -> Vec<(Reading, Value)> {
+    let Some(view) = kepler_ugas::view(world, entity) else {
+        return vec![];
+    };
+    let mut readings = vec![];
+    for attribute in view.attributes() {
+        let id = AttributeId::of(attribute);
+        for (base, value) in [(false, view.current(id)), (true, view.base(id))] {
+            if let Some(value) = value {
+                let name = attribute.to_owned();
+                readings.push((Reading::Attribute { name, base }, value.into()));
+            }
+        }
+    }
+    let effects = effects(world, entity).join(", ");
+    readings.push((Reading::Effects, Value::Text(effects)));
+    readings
+}
+
+/// The active effects of an entity as text, such as `GE_Burn until 3 s` or `GE_Armor level 2`.
+#[must_use]
+pub fn effects(world: &World, entity: Entity) -> Vec<String> {
+    let Some(view) = kepler_ugas::view(world, entity) else {
+        return vec![];
+    };
+    let content = kepler_ugas::content_of(world);
+    let effects = view.effects().map(|active| {
+        let known = content.effect(active.effect);
+        let mut text = known.map_or_else(String::new, |effect| Name(&effect.name).to_string());
+        if active.level > NonZeroU32::MIN {
+            text += &format!(" level {}", active.level);
+        }
+        if let Some(end) = active.end {
+            text += &format!(" until {} s", end.seconds());
+        }
+        text
+    });
+    effects.collect()
 }
 
 /// A value that a path names.
@@ -537,6 +564,8 @@ impl Explain for Ugas {
 }
 
 impl Game for Ugas {
+    const NAME: &'static str = "scene";
+
     type Input = Input;
     type Error = Wrong;
 
@@ -589,28 +618,16 @@ impl Game for Ugas {
         kepler_ugas::check(&self.world).map_err(|missing| missing.to_string())
     }
 
-    /// Of each entity, all attributes and the active effects.
     fn values(&self) -> BTreeMap<Place, Value> {
-        let mut values = BTreeMap::new();
-        for (name, entity) in &self.entities {
-            let Some(view) = kepler_ugas::view(&self.world, *entity) else {
-                continue;
-            };
-            let mut add = |what, value| {
-                let entity = name.clone();
-                values.insert(Place::Of { entity, what }, value);
-            };
-            for attribute in view.attributes() {
-                let id = AttributeId::of(attribute);
-                for (base, value) in [(false, view.current(id)), (true, view.base(id))] {
-                    if let Some(value) = value {
-                        let name = attribute.to_owned();
-                        add(Reading::Attribute { name, base }, value.into());
-                    }
-                }
-            }
-            add(Reading::Effects, Value::Text(self.effects(&view)));
-        }
-        values
+        let entities = self.entities.iter();
+        let values = entities.flat_map(|(name, entity)| {
+            readings(&self.world, *entity)
+                .into_iter()
+                .map(|(what, value)| {
+                    let entity = name.clone();
+                    (Place::Of { entity, what }, value)
+                })
+        });
+        values.collect()
     }
 }

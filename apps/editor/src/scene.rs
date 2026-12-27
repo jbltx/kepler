@@ -134,6 +134,8 @@ fn balls(world: &mut World) {
 }
 
 impl Game for Pile {
+    const NAME: &'static str = "pile";
+
     type Input = Throw;
     type Error = Infallible;
 

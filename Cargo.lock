@@ -1251,6 +1251,7 @@ dependencies = [
  "kepler-ugas",
  "serde",
  "serde_json",
+ "xxhash-rust",
 ]
 
 [[package]]

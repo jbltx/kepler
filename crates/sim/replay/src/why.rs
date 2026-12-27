@@ -35,6 +35,25 @@ pub trait Explain: Game {
     fn behind(&self, _owner: Entity, _inputs: &[Timed<Self::Input>]) -> Option<usize> {
         None
     }
+
+    /// What in the game applied this effect of `target`, if no input or ability did. Asked in the
+    /// first state that has the effect.
+    fn source(&self, _target: Entity, _effect: Handle) -> Option<Source> {
+        None
+    }
+}
+
+/// Something in a game that applies effects, such as the region `LavaPit`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Source {
+    pub kind: &'static str,
+    pub name: String,
+}
+
+impl fmt::Display for Source {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} {}", self.kind, Name(&self.name))
+    }
 }
 
 /// Why an attribute has its value at a tick.
@@ -117,6 +136,8 @@ pub struct Applied<I> {
     pub cast: Option<Cast>,
     /// What started all this.
     pub cause: Cause<I>,
+    /// What in the game applied it, or the effect that ended. `None` if the game doesn't say.
+    pub source: Option<Source>,
 }
 
 /// An ability that an entity used.
@@ -218,6 +239,7 @@ struct Origin {
     after: Option<EffectId>,
     used: Option<Used>,
     root: Root,
+    source: Option<Source>,
 }
 
 impl Origin {
@@ -226,6 +248,7 @@ impl Origin {
         after: None,
         used: None,
         root: Root::Before,
+        source: None,
     };
 }
 
@@ -299,7 +322,7 @@ impl History {
                     self.used.insert((target, grant), used);
                 }
                 Noted::Applied { handle, by } if target == self.target => {
-                    let origin = self.origin(game, step, by);
+                    let origin = self.origin(game, step, handle, by);
                     self.origins.insert(handle, origin);
                 }
                 Noted::Wrote {
@@ -357,6 +380,10 @@ impl History {
                 root: Root::Before,
             });
             let origin = Origin {
+                source: match used {
+                    Some(_) => None,
+                    None => game.source(self.target, active.handle),
+                },
                 used,
                 ..Origin::BEFORE
             };
@@ -364,18 +391,22 @@ impl History {
         }
     }
 
-    fn origin<G: Explain>(&self, game: &G, step: Step, by: AppliedBy) -> Origin {
+    fn origin<G: Explain>(&self, game: &G, step: Step, handle: Handle, by: AppliedBy) -> Origin {
         let tick = Some(game.world().tick());
         match by {
-            AppliedBy::Call => Origin {
-                tick,
-                after: None,
-                used: None,
-                root: match step {
-                    Step::Input(index) => Root::Input(index),
-                    Step::Begin | Step::Tick => Root::Game,
-                },
-            },
+            AppliedBy::Call => {
+                let (root, source) = match step {
+                    Step::Input(index) => (Root::Input(index), None),
+                    Step::Begin | Step::Tick => (Root::Game, game.source(self.target, handle)),
+                };
+                Origin {
+                    tick,
+                    after: None,
+                    used: None,
+                    root,
+                    source,
+                }
+            }
             AppliedBy::Ability {
                 owner,
                 grant,
@@ -394,6 +425,7 @@ impl History {
                     after: None,
                     root: used.root,
                     used: Some(used),
+                    source: None,
                 }
             }
             AppliedBy::Expiry { handle, effect } => {
@@ -586,6 +618,7 @@ impl<I: Clone> Names<'_, I> {
                 Root::Game => Cause::Game,
                 Root::Before => Cause::Before,
             },
+            source: origin.source.clone(),
         }
     }
 }
@@ -698,9 +731,13 @@ impl<I> fmt::Display for Applied<I> {
         if let Some(tick) = tick {
             write!(f, " at tick {tick}")?;
         }
+        if let Some(source) = &self.source {
+            write!(f, " by {source}")?;
+        }
         match &self.cause {
             Cause::Input(input) if tick == Some(input.tick) => f.write_str(" by an input"),
             Cause::Input(input) => write!(f, " by an input of tick {}", input.tick),
+            Cause::Game if self.source.is_some() => Ok(()),
             Cause::Game => f.write_str(" by the game"),
             Cause::Before => f.write_str(" before the replay begins"),
         }
@@ -745,6 +782,8 @@ mod tests {
     }
 
     impl Game for Solo {
+        const NAME: &'static str = "solo";
+
         type Input = String;
         type Error = String;
 

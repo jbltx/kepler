@@ -6,7 +6,7 @@ use kepler_ecs::codec::{CodecError, Reader, Writer};
 use kepler_ecs::{Entity, Part, Resource, Schedule, World};
 use kepler_math::{Pcg32, Vec3};
 use kepler_physics::{Body, Motion, Physics, Shape};
-use kepler_replay::Game;
+use kepler_replay::{Game, Place, Value};
 use kepler_spatial::Regions;
 use kepler_ugas::save::{self, CaptureError};
 use kepler_ugas::{Anchor, AttributeId, EffectId, EffectSpec, InputId, TagId, View};
@@ -252,12 +252,21 @@ impl Arena {
         })
     }
 
-    /// The entity with this `instanceId`.
+    /// Everybody with a name: the `instanceId`, or else the place in the scene, such as
+    /// `placements/2`.
+    pub fn names(&self) -> impl Iterator<Item = (String, Entity)> {
+        let placements = self.setup.scene.placements.iter().enumerate();
+        let names = placements.map(|(i, p)| {
+            let name = p.instance.clone();
+            name.unwrap_or_else(|| format!("placements/{i}"))
+        });
+        names.zip(self.entities.iter().copied())
+    }
+
+    /// The entity with one of the [`names`](Self::names).
     #[must_use]
     pub fn entity(&self, name: &str) -> Option<Entity> {
-        let mut placements = self.setup.scene.placements.iter();
-        let at = placements.position(|p| p.instance.as_deref() == Some(name))?;
-        Some(self.entities[at])
+        self.names().find(|(n, _)| n == name).map(|(_, e)| e)
     }
 
     /// What UGAS knows about somebody.
@@ -301,6 +310,8 @@ impl Arena {
 }
 
 impl Game for Arena {
+    const NAME: &'static str = "arena";
+
     type Input = Input;
     type Error = NotTaken;
 
@@ -339,6 +350,14 @@ impl Game for Arena {
 
     fn world_mut(&mut self) -> &mut World {
         &mut self.world
+    }
+
+    fn check(&self) -> Result<(), String> {
+        kepler_ugas::check(&self.world).map_err(|missing| missing.to_string())
+    }
+
+    fn values(&self) -> BTreeMap<Place, Value> {
+        self.readings()
     }
 }
 
