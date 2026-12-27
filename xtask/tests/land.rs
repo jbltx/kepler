@@ -18,6 +18,9 @@ use common::{copy_program, program};
 /// getting a status. `BODY` is the PR's description and `LINKED` the issues GitHub says it closes.
 /// `FORCED` drops `HEAD` from the PR's commits, and `NEEDER` is the commit of a PR #2 that needs it.
 /// `NEEDER_TITLE` is the title of #2. `NUMBER` lists the PR under another number.
+/// `GATE` is the conclusion of the check `gate`, `NOTES` are its annotations, and `WORKFLOW`,
+/// `EVENT` and `RUN_HEAD` describe the run that it comes from. `LABELLED` gives the PR the owner's
+/// label, and `TOLD` is why a train refused it before.
 const GH: &str = r#"#!/bin/sh
 echo "$*" >> "$LOG"
 state() { cat "$LOG.state" 2>/dev/null || echo open; }
@@ -34,7 +37,10 @@ case "$*" in
     *issues/1/comments*)
         if [ -e "$LOG.comment" ]; then echo "[[{\"body\":\"$(cat "$LOG.comment")\"}]]"; else echo '[[]]'; fi
         exit ;;
-    *issues/1/events*) echo '[[{"id":1,"event":"closed","actor":{"login":"github-actions[bot]"}}]]'; exit ;;
+    *issues/1/events*) if [ -n "$LABELLED" ]; then
+            echo '[[{"id":1,"event":"labeled","actor":{"login":"a"},"label":{"name":"gate-change"},"created_at":"2"}]]'; exit; fi
+        echo '[[{"id":1,"event":"closed","actor":{"login":"github-actions[bot]"}}]]'; exit ;;
+    *repos/a/b/activity*) echo "[{\"after\":\"$HEAD\",\"timestamp\":\"1\"}]"; exit ;;
     *pulls/1/commits*)
         if [ -n "$FORCED" ]; then echo "[[{\"sha\":\"$LATE\"}]]"; exit; fi
         late=; if [ -n "$LATE" ]; then late=",{\"sha\":\"$LATE\"}"; fi
@@ -46,6 +52,7 @@ case "$*" in
         sha=$(echo "$*" | sed 's/.*commits\/\([^/]*\)\/statuses.*/\1/')
         # Newest first, like GitHub.
         train=$(sed -n "s/.*statuses\/$sha .*description=\([#0-9 ]*merged as .*\)/{\"context\":\"train\",\"state\":\"success\",\"description\":\"\1\"},/p" "$LOG.statuses" 2>/dev/null | sed '1!G;h;$!d')
+        if [ -n "$TOLD" ]; then train="{\"context\":\"train\",\"state\":\"failure\",\"description\":\"$TOLD\"},"; fi
         echo "[[$train{\"id\":1,\"context\":\"review\",\"state\":\"success\"}]]"; exit ;;
 esac
 main() { git -C "$ORIGIN" rev-parse main; }
@@ -54,7 +61,8 @@ case "$1 $2" in
     "repo view") echo '{"nameWithOwner":"a/b","owner":{"login":"a"}}' ;;
     "pr list") if [ "$(state)" = closed ]; then echo '[]'; exit; fi
         needer=; if [ -n "$NEEDER" ]; then needer=",{\"number\":2,\"title\":\"${NEEDER_TITLE:-chore: y}\",\"body\":\"Depends on #1\",\"headRefOid\":\"$NEEDER\",\"isDraft\":false}"; fi
-        printf '%s\n' "[{\"number\":${NUMBER:-1},\"title\":\"$TITLE\",\"body\":\"$BODY\",\"headRefOid\":\"$HEAD\",\"isDraft\":$DRAFT,\"closingIssuesReferences\":[$LINKED]}$needer]" ;;
+        label=; if [ -n "$LABELLED" ]; then label='{"name":"gate-change"}'; fi
+        printf '%s\n' "[{\"number\":${NUMBER:-1},\"title\":\"$TITLE\",\"body\":\"$BODY\",\"headRefOid\":\"$HEAD\",\"isDraft\":$DRAFT,\"labels\":[$label],\"closingIssuesReferences\":[$LINKED]}$needer]" ;;
     "pr create")
         take=
         for arg in "$@"; do
@@ -96,7 +104,12 @@ case "$1 $2" in
     "api "*/pulls/1)
         if grep -q "^pr close 1 " "$LOG"; then NOW=${LATE:-$NOW}; fi
         echo "{\"state\":\"$(state)\",\"merged\":false,\"head\":{\"sha\":\"${NOW:-$HEAD}\"}}" ;;
-    "api "*check-runs*) echo '{"check_runs":[{"id":1,"conclusion":"success"}]}' ;;
+    "api "*check-runs/1/annotations) echo "${NOTES:-[]}" ;;
+    "api "*check_suite_id=5)
+        echo "{\"workflow_runs\":[{\"path\":\"${WORKFLOW:-.github/workflows/ci.yml}\",\"event\":\"${EVENT:-pull_request}\",\"head_sha\":\"${RUN_HEAD:-$(cat "$LOG.checked")}\"}]}" ;;
+    "api "*check-runs*)
+        echo "$2" | sed 's/.*commits\/\([^/]*\)\/.*/\1/' > "$LOG.checked"
+        echo "{\"check_runs\":[{\"id\":1,\"conclusion\":\"${GATE:-success}\",\"check_suite\":{\"id\":5}}]}" ;;
     *) echo '{}' ;;
 esac
 "#;
@@ -235,6 +248,53 @@ impl Fixture {
         batch.unwrap().to_owned()
     }
 
+    /// The merge commit that GitHub makes for a PR, and that CI tests: `main` with this commit.
+    fn github_merge(&self, head: &str) -> String {
+        let work = self.root.join("work");
+        git(&work, &["fetch", "--quiet", "origin", "main"]);
+        let tree = git(&work, &["merge-tree", "--write-tree", "FETCH_HEAD", head]);
+        let parents = ["-p", "FETCH_HEAD", "-p", head];
+        let args = [&["commit-tree", "-m", "by GitHub"], &parents[..], &[&tree]].concat();
+        let merge = git(&work, &args);
+        let to = format!("{merge}:refs/pull/1/merge");
+        git(&work, &["push", "--quiet", "--force", "origin", &to]);
+        merge
+    }
+
+    /// Puts a file on `main`, as a merge would.
+    fn add_to_main(&self, path: &str, text: &str) {
+        let work = self.root.join("work");
+        git(&work, &["fetch", "--quiet", "origin", "main"]);
+        git(&work, &["checkout", "--quiet", "--detach", "FETCH_HEAD"]);
+        let file = work.join(path);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, text).unwrap();
+        git(&work, &["add", "--all"]);
+        let args = ["-c", "commit.gpgsign=false", "commit", "-qm", "a"];
+        git(&work, &args);
+        git(
+            &work,
+            &["push", "--quiet", "origin", "HEAD:refs/heads/next"],
+        );
+        let moved = ["update-ref", "refs/heads/main", "refs/heads/next"];
+        git(&self.root.join("origin"), &moved);
+    }
+
+    /// Whether the last `pick` set this output.
+    fn has_output(&self, name: &str) -> bool {
+        let text = fs::read_to_string(self.root.join("output")).unwrap();
+        text.lines().any(|l| l == format!("{name}=yes"))
+    }
+
+    /// Whether `pick` finds that CI tested this batch already.
+    fn is_tested(&self, vars: &[(&str, &str)]) -> bool {
+        let batch = self.pick_with(vars);
+        assert!(batch.contains(r#""number":1"#), "not ready: {batch}");
+        let tested = self.has_output("tested");
+        assert_eq!(tested, !batch.contains(r#""tested":null"#), "{batch}");
+        tested
+    }
+
     fn train(&self, args: &[&str], vars: &[(&str, &str)]) -> Output {
         self.train_with(env!("CARGO_BIN_EXE_xtask").as_ref(), args, vars)
     }
@@ -311,6 +371,155 @@ fn main_gets_what_was_tested_through_a_pr() {
     assert_eq!(git(&origin, &["branch", "--list", "train/*"]), "");
     // It didn't even try to push.
     assert!(!fixture.root.join("log.pushed").exists());
+}
+
+/// The note that the job `gate` leaves.
+fn note(merge: &str, ecs: f64) -> String {
+    let numbers = format!(r#"{{\"coverage\":{{\"kepler-ecs\":{ecs}}}}}"#);
+    format!(r#"{{"title":"tested","message":"{merge} {numbers}"}}"#)
+}
+
+#[test]
+fn what_ci_tested_lands_without_a_test() {
+    let fixture = Fixture::new("tested");
+    let notes = format!("[{}]", note(&fixture.github_merge(&fixture.head), 90.5));
+    let batch = fixture.pick_with(&[("NOTES", &notes)]);
+    assert!(fixture.has_output("tested") && fixture.has_output("work"));
+
+    let bundle = fixture.root.join("bundle");
+    fs::rename(fixture.root.join("picked"), bundle).unwrap();
+    let work = fixture.root.join("work");
+    let commit = git(&work, &["rev-parse", "refs/train/batch"]);
+    let vars = [
+        ("BATCH", &batch[..]),
+        ("COMMIT", &commit),
+        ("TEST_RESULT", "skipped"),
+    ];
+    let out = fixture.land(&vars);
+    assert!(out.status.success(), "{out:?}");
+    let origin = fixture.root.join("origin");
+    let tree = |c: &str| git(&origin, &["rev-parse", &format!("{c}^{{tree}}")]);
+    assert_eq!(tree("main"), tree(&fixture.head));
+    let log = fixture.log();
+    assert!(log.contains("pr close 1 "), "{log}");
+    // With the numbers of CI.
+    assert!(
+        log.contains("chore(baselines): stricter after #1")
+            && log.contains("kepler-ecs: new, 90.5%"),
+        "{log}"
+    );
+}
+
+#[test]
+fn a_skipped_test_alone_lands_nothing() {
+    let fixture = Fixture::new("skipped");
+    let batch = fixture.pick();
+    assert!(!fixture.has_output("tested"));
+    let out = fixture.land(&[("BATCH", &batch), ("TEST_RESULT", "skipped")]);
+    assert!(!out.status.success(), "{out:?}");
+    assert_eq!(fixture.main(), fixture.base);
+}
+
+#[test]
+fn a_moved_main_is_tested_again() {
+    let fixture = Fixture::new("moved");
+    let notes = format!("[{}]", note(&fixture.github_merge(&fixture.head), 90.5));
+    assert!(fixture.is_tested(&[("NOTES", &notes)]));
+    fixture.add_to_main("later", "");
+    assert!(!fixture.is_tested(&[("NOTES", &notes)]));
+}
+
+#[test]
+fn new_baselines_count_if_the_numbers_hold_them() {
+    let fixture = Fixture::new("baselines");
+    let merge = fixture.github_merge(&fixture.head);
+    let baseline = "{\"kepler-ecs\": 90}";
+    fixture.add_to_main("gates/baselines/coverage.json", baseline);
+    let is_tested = |notes: &str| fixture.is_tested(&[("NOTES", notes)]);
+    assert!(is_tested(&format!("[{}]", note(&merge, 90.5))));
+    assert!(!is_tested(&format!("[{}]", note(&merge, 80.0))));
+    // Without numbers, nobody knows.
+    for numbers in ["", "{}", r#"{\"coverage\":{}}"#] {
+        let notes = format!(r#"[{{"title":"tested","message":"{merge} {numbers}"}}]"#);
+        assert!(!is_tested(&notes), "{numbers}");
+    }
+}
+
+#[test]
+fn a_forged_check_is_tested_again() {
+    let fixture = Fixture::new("forged");
+    let merge = fixture.github_merge(&fixture.head);
+    let real = note(&merge, 90.5);
+    let notes = format!("[{real}]");
+    assert!(fixture.is_tested(&[("NOTES", &notes)]));
+    for forged in [
+        ("WORKFLOW", ".github/workflows/mine.yml"),
+        // By hand, on a branch.
+        ("EVENT", "workflow_dispatch"),
+        ("RUN_HEAD", &fixture.other),
+    ] {
+        assert!(
+            !fixture.is_tested(&[("NOTES", &notes), forged]),
+            "{forged:?}"
+        );
+    }
+    let untested = note(&fixture.base, 90.5);
+    let option = note("--upload-pack=touch x", 90.5);
+    let other_title = real.replace("tested", "note");
+    for notes in [
+        format!("[{real},{real}]"),
+        format!("[{untested}]"),
+        format!("[{option}]"),
+        format!("[{other_title}]"),
+        "[]".into(),
+        "nonsense".into(),
+    ] {
+        assert!(!fixture.is_tested(&[("NOTES", &notes)]), "{notes}");
+    }
+}
+
+#[test]
+fn a_red_gate_lands_nothing_whatever_its_note_says() {
+    let fixture = Fixture::new("red");
+    let notes = format!("[{}]", note(&fixture.github_merge(&fixture.head), 90.5));
+    let red = [("NOTES", &notes[..]), ("GATE", "failure")];
+    let batch = fixture.pick_with(&red);
+    assert!(batch.contains(r#""prs":[]"#), "{batch}");
+    assert!(!fixture.has_output("tested"));
+    // `land` tells the PR why, once.
+    assert!(fixture.has_output("work"));
+    fixture.pick_with(&[&red[..], &[("TOLD", "the check `gate` failed")]].concat());
+    assert!(!fixture.has_output("work"));
+}
+
+#[test]
+fn a_pr_that_touches_the_rules_is_tested_again() {
+    for (name, file) in [("rules", "clippy.toml"), ("plain", "a.toml")] {
+        let fixture = Fixture::with_file(&format!("touches-{name}"), file);
+        let notes = format!("[{}]", note(&fixture.github_merge(&fixture.head), 90.5));
+        let tested = fixture.is_tested(&[("NOTES", &notes), ("LABELLED", "yes")]);
+        assert_eq!(tested, name == "plain");
+    }
+}
+
+#[test]
+fn a_stack_was_tested_with_its_last_pr() {
+    let fixture = Fixture::new("stack");
+    let work = fixture.root.join("work");
+    git(&work, &["checkout", "--quiet", "--detach", &fixture.head]);
+    fs::write(work.join("upper"), "").unwrap();
+    git(&work, &["add", "--all"]);
+    let args = ["-c", "commit.gpgsign=false", "commit", "-qm", "a"];
+    git(&work, &args);
+    let upper = git(&work, &["rev-parse", "HEAD"]);
+    git(
+        &work,
+        &["push", "--quiet", "origin", "HEAD:refs/heads/upper"],
+    );
+    let both = format!("[{}]", note(&fixture.github_merge(&upper), 90.5));
+    assert!(fixture.is_tested(&[("NOTES", &both), ("NEEDER", &upper)]));
+    let lower = format!("[{}]", note(&fixture.github_merge(&fixture.head), 90.5));
+    assert!(!fixture.is_tested(&[("NOTES", &lower), ("NEEDER", &upper)]));
 }
 
 #[test]

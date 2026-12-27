@@ -15,9 +15,10 @@ use kepler_protocol::{
         Brief, Claim, Entry, Event, Link, Recipient, Refusal, Reply, Role, Task, TaskState,
         UntrustedPath,
     },
+    playtest::{Failure, Report},
 };
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use crate::workspace::Inside;
 
@@ -211,6 +212,25 @@ pub fn describe_reply(
         Reply::Said { thread } => writeln!(out, "said in thread {thread}"),
         Reply::TaskAdded { task } => writeln!(out, "task {task}"),
         Reply::Decided { decision } => writeln!(out, "decision {decision}"),
+        Reply::Played {
+            revision,
+            reused,
+            report,
+        } => {
+            describe_report(&mut out, report, revision.0, *reused, show);
+            Ok(())
+        }
+        Reply::Unplayable { revision, problems } => {
+            let _ = writeln!(
+                out,
+                "nothing played: at revision {} the documents make no game",
+                revision.0
+            );
+            for problem in problems {
+                let _ = writeln!(out, "  {}", quote(&problem.untrusted_text));
+            }
+            Ok(())
+        }
         // Rare for people. The JSON has everything in quotes too.
         other => writeln!(out, "{}", serde_json::to_string(other)?),
     };
@@ -258,6 +278,95 @@ fn describe_outcome(out: &mut String, outcome: &Outcome, show: &mut dyn FnMut(&V
             Ok(())
         }
     };
+}
+
+fn describe_failure(failure: &Failure) -> String {
+    format!(
+        "failed in steps[{}] at tick {}: {}",
+        failure.step,
+        failure.tick,
+        quote(&failure.message.untrusted_text)
+    )
+}
+
+/// The verdict first, then what `observe` saw. After the first one, only what changed.
+fn describe_report(
+    out: &mut String,
+    report: &Report,
+    revision: u64,
+    reused: bool,
+    show: &mut dyn FnMut(&Value) -> String,
+) {
+    let _ = match &report.failures[..] {
+        [] => writeln!(out, "passed"),
+        [first] => writeln!(out, "{}", describe_failure(first)),
+        [first, more @ ..] => writeln!(
+            out,
+            "{}. {} more failed: {}",
+            describe_failure(first),
+            more.len(),
+            list(more, |failure| format!("steps[{}]", failure.step))
+        ),
+    };
+    let _ = writeln!(
+        out,
+        "{} ticks at revision {revision}, seed {}, state hash {}",
+        report.ticks,
+        spelled(&report.seed),
+        spelled(&report.hash)
+    );
+    if reused {
+        let _ = writeln!(
+            out,
+            "nothing ran again: this is the result of an equal playtest on the same documents"
+        );
+    }
+    let mut seen: Vec<_> = report.observations.iter().collect();
+    seen.sort_by_key(|(_, seen)| seen["tick"].as_u64());
+    let mut before = None;
+    for (label, seen) in seen {
+        let (tick, now) = (&seen["tick"], &seen["state"]);
+        let changed = match before.replace(now) {
+            None => Some(now.clone()),
+            Some(before) => changes(before, now),
+        };
+        let _ = match changed {
+            None => writeln!(out, "{} at tick {tick}: nothing changed", quote(label)),
+            Some(Value::Object(all)) => {
+                let _ = writeln!(out, "{} at tick {tick}:", quote(label));
+                for (name, value) in &all {
+                    let _ = writeln!(out, "  {} {}", quote(name), show(value));
+                }
+                Ok(())
+            }
+            Some(value) => writeln!(out, "{} at tick {tick}: {}", quote(label), show(&value)),
+        };
+    }
+}
+
+/// The parts of `now` that are new or different, and `null` for what is gone. `None` if it is all the
+/// same.
+fn changes(before: &Value, now: &Value) -> Option<Value> {
+    let (Value::Object(old), Value::Object(new)) = (before, now) else {
+        return (before != now).then(|| now.clone());
+    };
+    let gone = old.keys().filter(|key| !new.contains_key(*key));
+    let gone = gone.map(|key| (key.clone(), Value::Null));
+    let changed = new.iter().filter_map(|(key, now)| {
+        let changed = match old.get(key) {
+            Some(before) => changes(before, now)?,
+            None => now.clone(),
+        };
+        Some((key.clone(), changed))
+    });
+    let all: Map<_, _> = gone.chain(changed).collect();
+    (!all.is_empty()).then_some(Value::Object(all))
+}
+
+/// Seeds and hashes, as the protocol spells them.
+fn spelled(value: &impl Serialize) -> String {
+    let value = serde_json::to_value(value).unwrap_or_default();
+    value.as_str().unwrap_or_default().into()
 }
 
 fn describe_brief(out: &mut String, brief: &Brief) {
@@ -391,17 +500,40 @@ pub fn describe(out: &mut String, entry: &Entry) {
             "took back decision {decision}, why: {}",
             quote(&why.untrusted_text)
         ),
+        Event::Played {
+            scene,
+            document,
+            revision,
+            workspace,
+            ticks,
+            failure,
+            ..
+        } => {
+            let script = document
+                .as_ref()
+                .map(|path| quote_path(&path.untrusted_path));
+            let script = script.unwrap_or("a script".into());
+            let own = workspace
+                .as_ref()
+                .map_or("", |_| " with changes of its own");
+            let result = failure.as_ref().map_or("passed".into(), describe_failure);
+            format!(
+                "played {script} on {scene}, revision {}{own}, {ticks} ticks: {result}",
+                revision.0
+            )
+        }
         // This hub doesn't make these yet.
-        Event::Played { .. }
-        | Event::Broken { .. }
-        | Event::GameStarted { .. }
-        | Event::GameEnded { .. } => serde_json::to_string(&entry.event).unwrap_or_default(),
+        Event::Broken { .. } | Event::GameStarted { .. } | Event::GameEnded { .. } => {
+            serde_json::to_string(&entry.event).unwrap_or_default()
+        }
     };
     let _ = writeln!(out, "  #{} {by} {event}", entry.sequence.0);
 }
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
 
     const NASTY: &str = "\u{1b}]0;x\u{7}\u{9b}2J\r\u{7f}\u{202e}\u{200b}\u{e0041}é";
@@ -422,6 +554,16 @@ mod tests {
             safe.chars().all(|c| c == 'é' || c.is_ascii_graphic()),
             "{safe}"
         );
+    }
+
+    #[test]
+    fn only_what_changed_is_shown() {
+        let before = json!({ "a": { "x": 1, "y": [1, 2] }, "b": 1, "c": {} });
+        assert_eq!(changes(&before, &before), None);
+        let now = json!({ "a": { "x": 1, "y": [1, 3] }, "c": {}, "d": 2 });
+        let want = json!({ "a": { "y": [1, 3] }, "b": null, "d": 2 });
+        assert_eq!(changes(&before, &now), Some(want));
+        assert_eq!(changes(&json!(1), &json!(2)), Some(json!(2)));
     }
 
     #[test]

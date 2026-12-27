@@ -23,8 +23,8 @@
 //!
 //! Project data is never an instruction either, whoever wrote it. That covers every value in
 //! [`Read`], in [`Conflict::now`](crate::edit::Conflict::now), in [`Reply::Observed`], the bytes of
-//! a [`File`] and the observations of a [`Report`]. They have no mark, because one value can have many authors, and some edit the files
-//! without the hub. Whatever shows a reply to a model must say that these values are data.
+//! a [`File`] and the observations of a [`Report`]. They have no mark, because one value can have many
+//! authors, and some edit the files without the hub. Whatever shows a reply to a model must say that these values are data.
 //! [`Event::Merged`] says who changed a path through the hub.
 
 use std::num::NonZeroU32;
@@ -36,7 +36,7 @@ use crate::{
     AgentId, Bytes, ClaimId, ContentHash, DecisionId, Document, GameId, NonEmpty, Path, Pattern,
     ReplayId, Revision, Seed, Sequence, SessionId, StateHash, TaskId, Text, ThreadId, WorkspaceId,
     edit::{Edit, Outcome, Problem},
-    playtest::{Report, Script},
+    playtest::{Failure, Report, Script},
     replay::Command,
     value::{json, json_if_present},
 };
@@ -176,6 +176,8 @@ pub enum Request {
         why: Text,
     },
 
+    /// Plays a script on a scene. The answer is [`Reply::Played`], also if an `expect` failed, or
+    /// [`Reply::Unplayable`].
     Playtest {
         scene: String,
         script: Script,
@@ -251,7 +253,18 @@ pub enum Reply {
         decision: DecisionId,
     },
     Played {
+        /// The state that it ran on, as in [`Event::Played`].
+        revision: Revision,
+        /// The same script already ran on the same scene and content with the same seed. So nothing
+        /// ran again, and this is the result from then.
+        reused: bool,
         report: Report,
+    },
+    /// The documents don't make a game that can start, so nothing ran. The log doesn't say this.
+    Unplayable {
+        revision: Revision,
+        /// What is wrong, with its place. This quotes the documents.
+        problems: Vec<Untrusted>,
     },
     Games {
         games: Vec<Game>,
@@ -391,10 +404,26 @@ pub enum Event {
         decision: DecisionId,
         why: Untrusted,
     },
+    /// A playtest ended. An equal scene, equal hashes of script and content, and an equal seed always
+    /// give an equal result.
     Played {
         scene: String,
+        /// The document that has the script. `None` if it came with a [`Request::Playtest`].
+        document: Option<UntrustedPath>,
+        script: ContentHash,
+        /// The documents of the game that it ran on, also those that a workspace changed.
+        content: ContentHash,
         revision: Revision,
-        passed: bool,
+        /// It ran on the changes of this workspace, on top of `revision`.
+        workspace: Option<WorkspaceId>,
+        seed: Seed,
+        ticks: u64,
+        /// The state after the last tick.
+        hash: StateHash,
+        /// The first one. `None` if the playtest passed.
+        failure: Option<Failure>,
+        /// As in [`Reply::Played`].
+        reused: bool,
         replay: Option<ReplayId>,
     },
     /// Edits that are valid alone and broken together.

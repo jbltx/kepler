@@ -6,10 +6,16 @@ use std::{
     io::{BufRead, BufReader, Write},
     path::PathBuf,
     process::{Child, Command, Output, Stdio},
-    sync::atomic::{AtomicU32, Ordering::SeqCst},
+    sync::{
+        LazyLock,
+        atomic::{AtomicU32, Ordering::SeqCst},
+    },
 };
 
 use serde_json::{Value, json};
+
+pub static ARENA: LazyLock<PathBuf> =
+    LazyLock::new(|| PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../games/arena")));
 
 pub struct Project {
     pub root: PathBuf,
@@ -36,6 +42,24 @@ impl Project {
             project.write(file, value);
         }
         project
+    }
+
+    /// A copy of `games/arena` as it is in the repo.
+    pub fn arena() -> Self {
+        let project = Self::new(&[]);
+        for folder in ["entities", "playtests"] {
+            fs::create_dir(project.root.join(folder)).unwrap();
+            for file in fs::read_dir(ARENA.join(folder)).unwrap() {
+                let file = file.unwrap();
+                let to = project.root.join(folder).join(file.file_name());
+                fs::copy(file.path(), to).unwrap();
+            }
+        }
+        project
+    }
+
+    pub fn text(&self, file: &str) -> String {
+        fs::read_to_string(self.root.join(file)).unwrap()
     }
 
     pub fn write(&self, file: &str, value: &Value) {
@@ -136,7 +160,12 @@ impl Agent<'_> {
 
     /// Runs a command that reads its input.
     pub fn send(&self, command: &str, input: &Value) -> (i32, Value) {
-        let mut command = self.command(&[command]);
+        self.send_to(&[command], input)
+    }
+
+    /// The same for a command with arguments.
+    pub fn send_to(&self, args: &[&str], input: &Value) -> (i32, Value) {
+        let mut command = self.command(args);
         command.stdin(Stdio::piped()).stdout(Stdio::piped());
         let mut child = command.spawn().unwrap();
         let mut to = child.stdin.take().unwrap();

@@ -1,19 +1,25 @@
 {
   "steps": [
     { "observe": "start" },
+    { "expect": "player-1", "attributes": { "Health": 100 }, "without": ["State.Debuff.Burning", "Zone.Hazard.Fire"] },
     { "set": { "Key.S": 1 } },
     { "advance": 1.0 },
     { "observe": "before-lava" },
+    { "expect": "player-1", "attributes": { "Health": 100 }, "without": ["State.Debuff.Burning", "Zone.Hazard.Fire"] },
     { "advance": 0.6 },
     { "set": { "Key.S": 0 } },
     { "observe": "entered" },
+    { "expect": "player-1", "attributes": { "Health": 95 }, "tags": ["State.Debuff.Burning", "Zone.Hazard.Fire"] },
     { "advance": 3.0 },
     { "observe": "inside" },
+    { "expect": "player-1", "attributes": { "Health": 80 }, "tags": ["State.Debuff.Burning", "Zone.Hazard.Fire"] },
     { "set": { "Key.W": 1 } },
     { "advance": 2.0 },
     { "set": { "Key.W": 0 } },
     { "observe": "walked-out" },
+    { "expect": "player-1", "attributes": { "Health": 80 }, "without": ["State.Debuff.Burning", "Zone.Hazard.Fire"] },
     { "advance": 3.0 },
-    { "observe": "later" }
+    { "observe": "later" },
+    { "expect": "player-1", "attributes": { "Health": 80 }, "without": ["State.Debuff.Burning", "Zone.Hazard.Fire"] }
   ]
 }

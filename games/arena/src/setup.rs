@@ -8,6 +8,7 @@ use kepler_replay::Header;
 use kepler_spatial::Region;
 use kepler_ugas::ControllerId;
 use kepler_ugas::content::{Bound, Content, ControllerDef};
+use std::collections::BTreeSet;
 use std::fmt;
 use std::sync::Arc;
 use xxhash_rust::xxh3::xxh3_64;
@@ -66,6 +67,8 @@ pub struct Setup {
     pub(crate) most_mana: Vec<Option<f64>>,
     /// For each placement what it has from the start, without the bounds of its attributes.
     starts: Vec<ControllerDef>,
+    /// Of the registry, with those that hold others, such as `State` for `State.Dead`.
+    tags: BTreeSet<String>,
     hash: u64,
     notes: Vec<Problem>,
 }
@@ -138,6 +141,7 @@ impl Setup {
         let starts = placements
             .map(|p| start(&game.definitions.controllers, p.config))
             .collect();
+        let tags = tags(&game.documents);
         let hash = hash(&game.documents);
         let content = Content::new(game.definitions).expect("`load` checked it");
         Ok(Self {
@@ -148,6 +152,7 @@ impl Setup {
             player,
             most_mana,
             starts,
+            tags,
             hash,
             notes,
         })
@@ -192,6 +197,13 @@ impl Setup {
         Ok(())
     }
 
+    /// Whether the documents list this tag or one below it. Nobody can hold another one, so a script
+    /// that names one has a typo.
+    #[must_use]
+    pub fn has_tag(&self, tag: &str) -> bool {
+        self.tags.contains(tag)
+    }
+
     /// What the documents say and the game doesn't do yet.
     #[must_use]
     pub fn notes(&self) -> &[Problem] {
@@ -214,6 +226,34 @@ fn start(controllers: &[ControllerDef], config: ControllerId) -> ControllerDef {
         (attribute.min, attribute.max) = (None, None);
     }
     controller
+}
+
+fn tags(documents: &[Document]) -> BTreeSet<String> {
+    let registries = documents.iter().filter(|d| d.kind == Kind::GameplayTag);
+    let mut found = BTreeSet::new();
+    for registry in registries {
+        texts(&registry.value, "tag", &mut found);
+    }
+    for tag in found.clone() {
+        let ends = tag.match_indices('.').map(|(end, _)| tag[..end].to_owned());
+        found.extend(ends);
+    }
+    found
+}
+
+/// Collects each text with this key.
+fn texts(value: &Value, key: &str, found: &mut BTreeSet<String>) {
+    for item in value.as_list().unwrap_or_default() {
+        texts(item, key, found);
+    }
+    for (name, value) in value.as_map().iter().flat_map(|map| map.iter()) {
+        match value.as_text() {
+            Some(text) if name == key => {
+                found.insert(text.into());
+            }
+            _ => texts(value, key, found),
+        }
+    }
 }
 
 /// The documents come by kind and name, whatever files they were in.
