@@ -309,12 +309,16 @@ fn a_view_lists_attributes_and_active_effects() {
                 effect: EffectId::of("Queued"),
                 level,
                 end: Some(at(2.0)),
+                instigator: Some(entity),
+                ability: None,
             },
             ActiveEffect {
                 handle: last,
                 effect: EffectId::of("Endless"),
                 level: NonZeroU32::MIN,
                 end: None,
+                instigator: Some(entity),
+                ability: None,
             },
         ]
     );

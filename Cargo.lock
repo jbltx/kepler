@@ -1458,6 +1458,7 @@ name = "kepler-replay"
 version = "0.0.0"
 dependencies = [
  "kepler-ecs",
+ "kepler-math",
  "kepler-ugas",
  "serde",
  "serde_json",

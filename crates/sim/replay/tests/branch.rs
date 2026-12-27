@@ -247,6 +247,7 @@ fn a_scene_cannot_change_what_the_state_holds() {
     unused.controllers.push(kepler_replay::ugas::Controller {
         name: "GC_New".into(),
         attributes: vec![],
+        abilities: vec![],
     });
     unused.can_follow(&before).unwrap();
 

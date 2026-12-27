@@ -24,11 +24,19 @@ Runs the steps of a script and records them. A script is JSON:
              {\"advance\": 60},
              {\"observe\": \"hero.Health\", \"expect\": 95}]}
 
-  set        gives the scene an input
+  set        gives the scene an input: `apply` as above, or `cast`, such as
+             {\"cast\": {\"ability\": \"GA_Fireball\", \"by\": \"goblin\", \"at\": \"hero\"}}
   advance    runs that many ticks, 60 a second
   observe    prints a value: <entity>.<attribute>, or <entity>.<attribute>.base.
              With `expect`, a different value fails. If names with dots make it mean two values,
              it is refused
+
+A controller lists its abilities, and the scene has them, such as
+
+  \"abilities\": [{\"name\": \"GA_Fireball\", \"cost\": \"GE_Cost\", \"cooldown\": \"GE_Cooldown\",
+                 \"tasks\": [{\"wait\": 0.5}, {\"apply_to_target\": \"GE_Damage\"}]}]
+
+A cost is an instant effect. A cooldown grants a tag below `Cooldown`.
 
   --out <file>   where the replay goes. Otherwise next to the script, as <script>.replay.
                  An older replay there is replaced. Any other file with something in it is kept,
@@ -435,15 +443,19 @@ mod tests {
             "scene": {
                 "effects": [{"name": "GE_Burn", "duration": {"seconds": 3.0},
                              "period": {"seconds": 0.5, "execute_on_application": true},
-                             "modifiers": [{"attribute": "Health", "operation": "add", "value": -5.0}],
-                             "granted_tags": ["State.Burning"]}],
-                "controllers": [{"name": "GC_Hero", "attributes": [
+                             "modifiers": [{"attribute": "Health", "operation": "add", "value": -5.0,
+                                            "channel": "Fire"}],
+                             "granted_tags": ["Cooldown.Burn"]}],
+                "abilities": [{"name": "GA_Burn", "cooldown": "GE_Burn",
+                               "tasks": [{"wait": 0.5}, {"apply_to_target": "GE_Burn"}]}],
+                "controllers": [{"name": "GC_Hero", "abilities": ["GA_Burn"], "attributes": [
                     {"name": "Health", "base": 100.0, "min": 0.0, "max": 100.0}]}],
                 "entities": [{"name": "hero", "controller": "GC_Hero"}]
             },
             "steps": [{"set": {"apply": {"effect": "GE_Burn", "to": "hero", "level": 2}}},
                       {"advance": 1},
-                      {"observe": "hero.Health", "expect": 95.0}]
+                      {"observe": "hero.Health", "expect": 95.0},
+                      {"set": {"cast": {"ability": "GA_Burn", "by": "hero", "at": "hero"}}}]
         });
         assert!(parse(&whole.to_string()).is_ok());
         for object in [
@@ -453,6 +465,8 @@ mod tests {
             "/scene/effects/0/duration",
             "/scene/effects/0/period",
             "/scene/effects/0/modifiers/0",
+            "/scene/abilities/0",
+            "/scene/abilities/0/tasks/0",
             "/scene/controllers/0",
             "/scene/controllers/0/attributes/0",
             "/scene/entities/0",
@@ -461,6 +475,8 @@ mod tests {
             "/steps/0/set/apply",
             "/steps/1",
             "/steps/2",
+            "/steps/3/set",
+            "/steps/3/set/cast",
         ] {
             let mut typo = whole.clone();
             typo.pointer_mut(object).unwrap()["typo"] = 1.into();
