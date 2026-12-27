@@ -1,5 +1,5 @@
 use kepler_ecs::{Component, World};
-use kepler_replay::ugas::{Input, Scene, Ugas, Wrong};
+use kepler_replay::ugas::{Input, Refusal, Scene, Ugas, Wrong};
 use kepler_replay::{
     Diverged, FORMAT, Fork, Game, Header, Recorder, Refused, Replay, Snapshot, Timed, Unreadable,
     What, play,
@@ -452,7 +452,7 @@ fn what_ugas_rejects_is_recorded() {
     recorder.input(apply("GE_Huge", "hero")).unwrap();
     assert!(matches!(
         recorder.game().rejected(),
-        Some(Rejected::Overflow(_))
+        Some(Refusal::Effect(Rejected::Overflow(_)))
     ));
     recorder
         .input(Input::Apply {

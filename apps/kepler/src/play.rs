@@ -24,11 +24,19 @@ Runs the steps of a script and records them. A script is JSON:
              {\"advance\": 60},
              {\"observe\": \"hero.Health\", \"expect\": 95}]}
 
-  set        gives the scene an input
+  set        gives the scene an input: `apply` as above, or `cast`, such as
+             {\"cast\": {\"ability\": \"GA_Fireball\", \"by\": \"goblin\", \"at\": \"hero\"}}
   advance    runs that many ticks, 60 a second
   observe    prints a value: <entity>.<attribute>, or <entity>.<attribute>.base.
              With `expect`, a different value fails. If names with dots make it mean two values,
              it is refused
+
+A controller lists its abilities, and the scene has them, such as
+
+  \"abilities\": [{\"name\": \"GA_Fireball\", \"cost\": \"GE_Cost\", \"cooldown\": \"GE_Cooldown\",
+                 \"tasks\": [{\"wait\": 0.5}, {\"apply_to_target\": \"GE_Damage\"}]}]
+
+A cost is an instant effect. A cooldown grants a tag below `Cooldown`.
 
   --out <file>   where the replay goes. Otherwise next to the script, as <script>.replay.
                  An older replay there is replaced. Any other file with something in it is kept,
