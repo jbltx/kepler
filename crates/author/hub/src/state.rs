@@ -331,8 +331,11 @@ impl State {
                     self.decisions.insert(file.doc.clone(), entry.sequence);
                 }
             }
-            // It changes nothing in the project.
-            Event::Played { .. } => {}
+            // They change nothing in the project.
+            Event::Played { .. }
+            | Event::Conflicted { .. }
+            | Event::Unfinished { .. }
+            | Event::SubmitStopped { .. } => {}
             // Nothing makes these yet.
             Event::Withdrawn { .. }
             | Event::Broken { .. }

@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, VecDeque};
 
 use kepler_protocol::{
     ContentHash, Path, Pattern, Revision, Seed, SessionId, WorkspaceId,
-    hub::{Author, Call, Code, Event, FromHub, Refusal, Reply, Request, Untrusted},
+    hub::{Author, Call, Code, Event, FromHub, NoResult, Refusal, Reply, Request, Untrusted},
     playtest::{Report, Script, Step},
 };
 use sha2::{Digest, Sha256};
@@ -393,6 +393,21 @@ impl Hub {
             failure: report.failures.first().cloned(),
             reused,
             replay: None,
+        };
+        self.commit(New::by(&run.session, run.by.clone(), event))
+    }
+
+    /// Logs a playtest that gave no result, so that an audit sees it too.
+    pub(crate) fn log_unfinished(&mut self, run: &Run, why: NoResult) -> Result<(), Refusal> {
+        let event = Event::Unfinished {
+            scene: run.order.scene.clone(),
+            document: run.document.clone().map(Into::into),
+            script: run.script,
+            content: run.order.content,
+            revision: run.revision,
+            workspace: run.workspace.clone(),
+            seed: run.order.seed,
+            why,
         };
         self.commit(New::by(&run.session, run.by.clone(), event))
     }

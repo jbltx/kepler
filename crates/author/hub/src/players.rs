@@ -19,7 +19,7 @@ use std::{
 use kepler_protocol::{
     ContentHash, Path, Pattern,
     edit::Edit,
-    hub::{Code, FromHub, Refusal},
+    hub::{Code, FromHub, NoResult, Refusal, Untrusted},
 };
 
 use crate::{
@@ -174,6 +174,8 @@ pub(crate) struct Ended {
     lane: usize,
     turn: Turn,
     played: Result<Played, Refusal>,
+    /// Why the game gave no result, if it crashed or took too long.
+    lost: Option<NoResult>,
 }
 
 /// A thread with a process, for one playtest after the other.
@@ -209,8 +211,17 @@ impl Players {
             let work = move || {
                 let mut player = None;
                 for turn in received {
-                    let played = play(&mut player, &program, &turn.run.order, longest);
-                    let ended = Ended { lane, turn, played };
+                    let (played, lost) = match play(&mut player, &program, &turn.run.order, longest)
+                    {
+                        Ok(played) => (Ok(played), None),
+                        Err((refusal, lost)) => (Err(refusal), lost),
+                    };
+                    let ended = Ended {
+                        lane,
+                        turn,
+                        played,
+                        lost,
+                    };
                     if orders.send(owner::Order::Played(Box::new(ended))).is_err() {
                         return;
                     }
@@ -286,9 +297,35 @@ impl Players {
         }
     }
 
-    /// Tells what became of a playtest.
-    fn tell(&mut self, hub: &mut Hub, turn: Turn, played: Result<Played, Refusal>, now: Instant) {
+    /// Tells what became of a playtest. One without a result goes into the log first.
+    fn tell(
+        &mut self,
+        hub: &mut Hub,
+        turn: Turn,
+        played: Result<Played, Refusal>,
+        lost: Option<NoResult>,
+        now: Instant,
+    ) {
         let Turn { run, to } = turn;
+        let lost = match &played {
+            Ok(Played::Unplayable(problems)) => Some(NoResult::Unplayable {
+                problems: problems
+                    .iter()
+                    .map(|problem| Untrusted {
+                        untrusted_text: problem.clone(),
+                    })
+                    .collect(),
+            }),
+            _ => lost,
+        };
+        // A log that can't be written fails the next call that writes too.
+        let played = match lost
+            .as_ref()
+            .map(|lost| hub.log_unfinished(&run, lost.clone()))
+        {
+            Some(Err(refusal)) => Err(refusal),
+            _ => played,
+        };
         match to {
             To::Client(reply) => {
                 let _ = reply.send(hub.end_playtest(run, played));
@@ -297,17 +334,23 @@ impl Players {
                 let noted = played
                     .as_ref()
                     .map_or(Ok(()), |played| hub.note_playtest(&run, played));
-                self.submits.ended(hub, id, &run, &noted.and(played));
+                self.submits
+                    .ended(hub, id, &run, &noted.and(played), lost.as_ref());
                 self.go_on_with(hub, id, now);
             }
         }
     }
 
     pub fn ended(&mut self, hub: &mut Hub, ended: Ended) {
-        let Ended { lane, turn, played } = ended;
+        let Ended {
+            lane,
+            turn,
+            played,
+            lost,
+        } = ended;
         self.lanes[lane].is_free = true;
         let now = Instant::now();
-        self.tell(hub, turn, played, now);
+        self.tell(hub, turn, played, lost, now);
         self.go_on(hub, now);
     }
 
@@ -340,7 +383,7 @@ impl Players {
             }
             if until <= now {
                 let why = "other playtests took too long, so this one didn't run. Try again";
-                self.tell(hub, turn, Err(refusal(Code::Internal, why)), now);
+                self.tell(hub, turn, Err(refusal(Code::Internal, why)), None, now);
                 continue;
             }
             // Best the one that has this world, then one that has a process.
@@ -362,16 +405,26 @@ fn play(
     program: &Program,
     order: &Order,
     longest: Duration,
-) -> Result<Played, Refusal> {
+) -> Result<Played, (Refusal, Option<NoResult>)> {
     // For all of it. Whatever fails until then, the process is stopped and the lane goes on.
     let until = Instant::now() + longest;
     let ready = match player.take().filter(Player::is_ready) {
         Some(ready) => ready,
-        None => Player::start(program, until).map_err(|e| explain(&Lost::NoStart(e), longest))?,
+        None => Player::start(program, until)
+            .map_err(|e| (explain(&Lost::NoStart(e), longest), None))?,
     };
     // One that got lost isn't used again.
     let played = ready.play(order, until);
-    let played = played.map_err(|lost| explain(&lost, longest))?;
+    let played = played.map_err(|lost| {
+        let no_result = match lost {
+            Lost::Late => Some(NoResult::TimedOut {
+                seconds: longest.as_secs(),
+            }),
+            Lost::Broken => Some(NoResult::Crashed),
+            Lost::NoStart(_) => None,
+        };
+        (explain(&lost, longest), no_result)
+    })?;
     *player = Some(ready);
     Ok(played)
 }

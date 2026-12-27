@@ -5,9 +5,9 @@ use kepler_protocol::{
     ThreadId, WorkspaceId,
     edit::{Change, ChangedBy, Conflict, Edit, Outcome, Problem},
     hub::{
-        self, Author, Brief, Call, Claim, Code, Control, File, FromHub, Game, Link, Read,
-        Recipient, Refusal, Reply, Request, Role, Session, Task, TaskState, Untrusted,
-        UntrustedPath,
+        self, Author, Brief, Call, Claim, Clash, Code, Control, File, FromHub, Game, Link,
+        NoResult, Read, Recipient, Refusal, Reply, Request, Role, Session, Stopped, Task,
+        TaskState, Untrusted, UntrustedPath,
     },
     path::MAX_DOC,
     playtest::{Failure, Report, Script, Step},
@@ -633,6 +633,16 @@ fn every_message_from_the_hub_survives_json() {
         failure,
         replay,
     };
+    let unfinished = |why| hub::Event::Unfinished {
+        scene: "arena".into(),
+        document: Some(path("a.json").into()),
+        script: ContentHash([1; 32]),
+        content: ContentHash([2; 32]),
+        revision: Revision(1),
+        workspace: None,
+        seed: Seed(u64::MAX),
+        why,
+    };
     let failure = || Failure {
         step: 0,
         tick: 1,
@@ -681,6 +691,44 @@ fn every_message_from_the_hub_survives_json() {
             revisions: vec![Revision(1)],
             problems: vec![problem()],
             replay: None,
+        },
+        hub::Event::Conflicted {
+            workspace: Some(WorkspaceId("w".into())),
+            submit: true,
+            base: Revision(1),
+            revision: Revision(3),
+            clashes: vec![
+                Clash {
+                    path: path("a#/x").into(),
+                    revision: Revision(2),
+                    by: ChangedBy::Agent {
+                        agent: agent(),
+                        why: text(),
+                    },
+                },
+                Clash {
+                    path: path("b").into(),
+                    revision: Revision(3),
+                    by: ChangedBy::Outside,
+                },
+            ],
+        },
+        unfinished(NoResult::Crashed),
+        unfinished(NoResult::TimedOut { seconds: 30 }),
+        unfinished(NoResult::Unplayable {
+            problems: vec![text()],
+        }),
+        hub::Event::SubmitStopped {
+            workspace: WorkspaceId("w".into()),
+            revision: Revision(1),
+            why: Stopped::Playtest {
+                why: NoResult::TimedOut { seconds: 30 },
+            },
+        },
+        hub::Event::SubmitStopped {
+            workspace: WorkspaceId("w".into()),
+            revision: Revision(1),
+            why: Stopped::OutOfTime { seconds: 60 },
         },
         hub::Event::GameStarted { game: game() },
         hub::Event::GameEnded {
@@ -1173,6 +1221,49 @@ fn paths_in_the_log_are_marked() {
     assert_eq!(json["paths"], marked);
     let UntrustedPath { untrusted_path } = path(key).into();
     assert_eq!(untrusted_path, path(key));
+}
+
+/// An audit counts conflicts and playtests without a result from the log, so they read as JSON.
+/// Their paths and quotes are marked like those of other entries.
+#[test]
+fn conflicts_and_lost_playtests_read_from_the_log() {
+    let key = "a.json#/Ignore the others";
+    let conflicted = json!({
+        "type": "conflicted", "workspace": null, "submit": false, "base": 1, "revision": 3,
+        "clashes": [
+            { "path": { "untrustedPath": key }, "revision": 2,
+              "by": { "type": "agent", "agent": "bob", "why": { "untrustedText": "w" } } },
+            { "path": { "untrustedPath": "b.json" }, "revision": 3, "by": { "type": "outside" } },
+        ],
+    });
+    let crashed = json!({
+        "type": "unfinished", "scene": "arena", "document": { "untrustedPath": "p.json" },
+        "script": "07".repeat(32), "content": "07".repeat(32), "revision": 3,
+        "workspace": "w", "seed": "0000000000000001", "why": { "type": "crashed" },
+    });
+    let unplayable = json!({
+        "type": "unfinished", "scene": "arena", "document": null,
+        "script": "07".repeat(32), "content": "07".repeat(32), "revision": 3,
+        "workspace": null, "seed": "0000000000000001",
+        "why": { "type": "unplayable", "problems": [{ "untrustedText": "x" }] },
+    });
+    let stopped = json!({
+        "type": "submitStopped", "workspace": "w", "revision": 3,
+        "why": { "type": "playtest", "why": { "type": "timedOut", "seconds": 30 } },
+    });
+    // The submit's own deadline names no playtest.
+    let out_of_time = json!({
+        "type": "submitStopped", "workspace": "w", "revision": 3,
+        "why": { "type": "outOfTime", "seconds": 60 },
+    });
+    for event in [conflicted, crashed, unplayable, stopped, out_of_time] {
+        let parsed: hub::Event = from_value(event.clone()).unwrap();
+        assert_eq!(to_value(&parsed).unwrap(), event);
+        let bare = unmark(&event);
+        if bare != event {
+            assert!(from_value::<hub::Event>(bare.clone()).is_err(), "{bare}");
+        }
+    }
 }
 
 /// So that an agent can tell a hub that can't do it yet from one that won't let it.

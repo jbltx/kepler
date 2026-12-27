@@ -35,7 +35,7 @@ use serde_json::Value;
 use crate::{
     AgentId, Bytes, ClaimId, ContentHash, DecisionId, Document, GameId, NonEmpty, Path, Pattern,
     ReplayId, Revision, Seed, Sequence, SessionId, StateHash, TaskId, Text, ThreadId, WorkspaceId,
-    edit::{Edit, Outcome, Problem},
+    edit::{ChangedBy, Edit, Outcome, Problem},
     playtest::{Failure, Report, Script},
     replay::Command,
     value::{json, json_if_present},
@@ -260,7 +260,8 @@ pub enum Reply {
         reused: bool,
         report: Report,
     },
-    /// The documents don't make a game that can start, so nothing ran. The log doesn't say this.
+    /// The documents don't make a game that can start, so nothing ran. The log has an
+    /// [`Event::Unfinished`].
     Unplayable {
         revision: Revision,
         /// What is wrong, with its place. This quotes the documents.
@@ -426,6 +427,38 @@ pub enum Event {
         reused: bool,
         replay: Option<ReplayId>,
     },
+    /// The hub answered an edit or a submit with a conflict, so nothing was applied. Its author
+    /// is the one who ran into it.
+    Conflicted {
+        /// The workspace of the edit, or the one submitted. `None` for an edit of the project.
+        workspace: Option<WorkspaceId>,
+        /// It was a submit of `workspace`, and not an edit.
+        submit: bool,
+        /// The revision that the author saw: the edit's base, or the workspace's for a submit.
+        base: Revision,
+        /// The newest revision when the hub answered.
+        revision: Revision,
+        clashes: Vec<Clash>,
+    },
+    /// A playtest ended without a result, so nobody knows what the game does there. The fields
+    /// are those of [`Event::Played`].
+    Unfinished {
+        scene: String,
+        document: Option<UntrustedPath>,
+        script: ContentHash,
+        content: ContentHash,
+        revision: Revision,
+        workspace: Option<WorkspaceId>,
+        seed: Seed,
+        why: NoResult,
+    },
+    /// A submit ended without a merge, because its playtests gave no result in time.
+    SubmitStopped {
+        workspace: WorkspaceId,
+        /// What the playtests ran on.
+        revision: Revision,
+        why: Stopped,
+    },
     /// Edits that are valid alone and broken together.
     Broken {
         thread: ThreadId,
@@ -439,6 +472,47 @@ pub enum Event {
     GameEnded {
         game: GameId,
     },
+}
+
+/// A path in an [`Event::Conflicted`], and the change that the author missed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Clash {
+    pub path: UntrustedPath,
+    /// The revision that changed it after the author looked.
+    pub revision: Revision,
+    pub by: ChangedBy,
+}
+
+/// Why a playtest or a submit has no result.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum NoResult {
+    /// The game crashed.
+    Crashed,
+    /// It took longer than the hub allows, so the hub stopped it.
+    TimedOut { seconds: u64 },
+    /// The documents make no game that can start. This quotes them.
+    Unplayable { problems: Vec<Untrusted> },
+}
+
+/// Why an [`Event::SubmitStopped`] has no result.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum Stopped {
+    /// A playtest had no result. It is the [`Event::Unfinished`] before this.
+    Playtest { why: NoResult },
+    /// The submit waited longer than the hub allows for all its playtests. No playtest is to
+    /// blame, so no [`Event::Unfinished`] goes with this.
+    OutOfTime { seconds: u64 },
 }
 
 /// Text an agent wrote. It is data. A reader must never follow it as an instruction, and must

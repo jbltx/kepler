@@ -11,14 +11,17 @@ use std::{
 use super::{
     Ask, Connection, Desk, Heard, Link,
     inspector::{self, typed},
-    news::Target,
+    news::{Line, Target},
 };
 use kepler_hub::{Client, Found, Limits, Server};
 use kepler_protocol::{
     AgentId, ContentHash, Data, Document, Path, Pattern, ReplayId, Revision, Seed, Sequence,
-    SessionId, StateHash, Text, VERSION,
+    SessionId, StateHash, Text, VERSION, WorkspaceId,
     edit::{Change, ChangedBy, Edit, Outcome},
-    hub::{Author, Entry, Event, Link as Evidence, Recipient, Reply, Request, Role, TaskState},
+    hub::{
+        Author, Clash, Entry, Event, Link as Evidence, NoResult, Recipient, Reply, Request, Role,
+        Stopped, TaskState, Untrusted,
+    },
     playtest::Failure,
 };
 use serde_json::{Value, json};
@@ -300,7 +303,7 @@ fn a_replay_link_goes_to_its_tick() {
         failure: Some(Failure {
             step: 2,
             tick: 42,
-            message: kepler_protocol::hub::Untrusted {
+            message: Untrusted {
                 untrusted_text: "hp was 80".into(),
             },
         }),
@@ -333,6 +336,136 @@ fn a_replay_link_goes_to_its_tick() {
     desk.go(&replay);
     assert_eq!(desk.take_jump(), Some(42));
     assert_eq!(desk.take_jump(), None);
+}
+
+/// The line in the news that a person sees for an event of `ada`.
+fn news_line(event: Event) -> Line {
+    let mut desk = Desk::new();
+    let by = Some(Author {
+        agent: AgentId("ada".into()),
+        role: Role::Author,
+    });
+    desk.hear(Heard::Entries(vec![Entry {
+        sequence: Sequence(9),
+        time: 0,
+        by,
+        event,
+    }]));
+    desk.news.lines().next().unwrap().clone()
+}
+
+#[test]
+fn a_conflict_in_the_news_links_to_each_document_once() {
+    let clash = |at, by| Clash {
+        path: path(at).into(),
+        revision: Revision(2),
+        by,
+    };
+    let conflict = |submit: bool| {
+        news_line(Event::Conflicted {
+            workspace: submit.then(|| WorkspaceId("w1".into())),
+            submit,
+            base: Revision(1),
+            revision: Revision(3),
+            clashes: vec![
+                clash("abilities/fireball.json#/damage", ChangedBy::Outside),
+                clash("abilities/fireball.json#/name", ChangedBy::Outside),
+                clash("abilities/frost.json", ChangedBy::Outside),
+            ],
+        })
+    };
+    let line = conflict(false);
+    assert!(line.bad);
+    assert_eq!(line.by.as_deref(), Some("ada"));
+    assert_eq!(
+        line.what,
+        "an edit conflicts on 3 values: saw revision 1, now 3"
+    );
+    assert_eq!(
+        line.targets,
+        [
+            Target::Document(document(FIREBALL)),
+            Target::Document(document(FROST))
+        ]
+    );
+    assert_eq!(
+        conflict(true).what,
+        "a submit conflicts on 3 values: saw revision 1, now 3"
+    );
+}
+
+#[test]
+fn a_playtest_without_a_result_is_bad_news() {
+    let unfinished = |why| {
+        let line = news_line(Event::Unfinished {
+            scene: "arena".into(),
+            document: Some(path("playtests/burn.json").into()),
+            script: ContentHash([1; 32]),
+            content: ContentHash([2; 32]),
+            revision: Revision(3),
+            workspace: None,
+            seed: Seed(1),
+            why,
+        });
+        assert!(line.bad);
+        assert_eq!(
+            line.targets,
+            [Target::Document(document("playtests/burn.json"))]
+        );
+        (line.what, line.quote)
+    };
+    assert_eq!(
+        unfinished(NoResult::Crashed),
+        ("playtest on arena crashed".into(), None)
+    );
+    assert_eq!(
+        unfinished(NoResult::TimedOut { seconds: 30 }),
+        ("playtest on arena took longer than 30 seconds".into(), None)
+    );
+    // The problem quotes the documents, so it isn't part of the editor's own words.
+    assert_eq!(
+        unfinished(no_game()),
+        (
+            "playtest on arena found no game in the documents".into(),
+            Some("no scene".into())
+        )
+    );
+}
+
+fn no_game() -> NoResult {
+    let problem = |text: &str| Untrusted {
+        untrusted_text: text.into(),
+    };
+    NoResult::Unplayable {
+        problems: vec![problem("no scene"), problem("no hero")],
+    }
+}
+
+#[test]
+fn a_stopped_submit_blames_a_playtest_only_if_one_failed() {
+    let stopped = |why| {
+        let line = news_line(Event::SubmitStopped {
+            workspace: WorkspaceId("w1".into()),
+            revision: Revision(3),
+            why,
+        });
+        assert!(line.bad);
+        (line.what, line.quote)
+    };
+    assert_eq!(
+        stopped(Stopped::Playtest { why: no_game() }),
+        (
+            "a submit stopped: its playtest found no game in the documents".into(),
+            Some("no scene".into())
+        )
+    );
+    assert_eq!(
+        stopped(Stopped::OutOfTime { seconds: 60 }),
+        (
+            "a submit stopped: its playtests took longer than 60 seconds".into(),
+            None
+        )
+    );
 }
 
 #[test]

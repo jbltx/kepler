@@ -4,7 +4,7 @@ use std::collections::VecDeque;
 
 use kepler_protocol::{
     Document, Path, ReplayId, Revision, Sequence,
-    hub::{Entry, Event, Link, Recipient, TaskState, Untrusted},
+    hub::{Entry, Event, Link, NoResult, Recipient, Stopped, TaskState, Untrusted},
 };
 
 /// The editor forgets older lines.
@@ -52,6 +52,21 @@ pub struct News {
 
 fn quote(text: &Untrusted) -> Option<String> {
     Some(text.untrusted_text.clone())
+}
+
+fn no_result(why: &NoResult) -> String {
+    match why {
+        NoResult::Crashed => "crashed".into(),
+        NoResult::TimedOut { seconds } => format!("took longer than {seconds} seconds"),
+        NoResult::Unplayable { .. } => "found no game in the documents".into(),
+    }
+}
+
+fn first_problem(why: &NoResult) -> Option<String> {
+    match why {
+        NoResult::Unplayable { problems } => problems.first().and_then(quote),
+        NoResult::Crashed | NoResult::TimedOut { .. } => None,
+    }
 }
 
 fn documents<'a>(paths: impl IntoIterator<Item = &'a Path>) -> Vec<Target> {
@@ -215,6 +230,48 @@ fn describe(entry: &Entry) -> Line {
                     replay: replay.clone(),
                     tick: 0,
                 });
+            }
+        }
+        Event::Conflicted {
+            submit,
+            base,
+            revision,
+            clashes,
+            ..
+        } => {
+            let what = if *submit { "a submit" } else { "an edit" };
+            line.what = format!(
+                "{what} conflicts on {} values: saw revision {}, now {}",
+                clashes.len(),
+                base.0,
+                revision.0
+            );
+            line.bad = true;
+            line.targets = documents(clashes.iter().map(|c| &c.path.untrusted_path));
+        }
+        Event::Unfinished {
+            scene,
+            document,
+            why,
+            ..
+        } => {
+            line.what = format!("playtest on {scene} {}", no_result(why));
+            line.bad = true;
+            line.quote = first_problem(why);
+            line.targets = documents(document.iter().map(|d| &d.untrusted_path));
+        }
+        Event::SubmitStopped { why, .. } => {
+            line.bad = true;
+            match why {
+                Stopped::Playtest { why } => {
+                    line.what = format!("a submit stopped: its playtest {}", no_result(why));
+                    line.quote = first_problem(why);
+                }
+                Stopped::OutOfTime { seconds } => {
+                    line.what = format!(
+                        "a submit stopped: its playtests took longer than {seconds} seconds"
+                    );
+                }
             }
         }
         Event::GameStarted { game } => line.what = format!("started {} on {}", game.id, game.scene),
