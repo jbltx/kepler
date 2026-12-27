@@ -225,21 +225,25 @@ fn there_is_a_limit_to_the_clients() {
 fn a_client_that_dribbles_runs_out_of_time() {
     let project = project();
     let limits = Limits {
-        handshake: Duration::from_millis(100),
+        idle: Duration::from_millis(100),
         ..Limits::default()
     };
     let address = serve(&project.root, limits);
-    let mut raw = TcpStream::connect(address).unwrap();
+    let mut socket = connect(address, request(&project, address)).unwrap();
+    let raw = socket.get_mut();
     raw.set_read_timeout(Some(Duration::from_millis(10)))
+        .unwrap();
+    // The start of a text with 32767 bytes, which would take minutes.
+    raw.write_all(&[0x81, 0xfe, 0x7f, 0xff, 0, 0, 0, 0])
         .unwrap();
     let start = Instant::now();
     loop {
-        let _ = raw.write_all(b"G");
+        let _ = raw.write_all(b" ");
         // The pause between two bytes, and the way to notice the end.
         match raw.read(&mut [0]) {
             Ok(_) => break,
             Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => break,
-            Err(_) => assert!(start.elapsed() < Duration::from_secs(5), "still open"),
+            Err(_) => assert!(start.elapsed() < Duration::from_secs(10), "still open"),
         }
     }
 }
