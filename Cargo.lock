@@ -1225,6 +1225,8 @@ dependencies = [
 name = "kepler"
 version = "0.0.0"
 dependencies = [
+ "kepler-arena",
+ "kepler-content",
  "kepler-hub",
  "kepler-protocol",
  "kepler-replay",
