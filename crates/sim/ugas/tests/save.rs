@@ -1019,6 +1019,10 @@ fn a_document_can_leave_effects_out() {
     };
     let effects = vec![slow, queued(lasting("Next", 5.0))];
     let (mut world, entity) = world(content(effects));
+    let current = |world: &World| {
+        let view = view(world, entity).unwrap();
+        view.current(AttributeId::of(HEALTH)).unwrap()
+    };
     let left_out = hit(&mut world, entity, "Slow");
     let kept = hit(&mut world, entity, "Slow");
     let first = hit(&mut world, entity, "Next");
@@ -1042,10 +1046,10 @@ fn a_document_can_leave_effects_out() {
     assert!(matches!(refused, CaptureError::Refused(_)), "{refused}");
 
     // The world still has them all.
-    assert_eq!(health(&world, entity), 2.5e5);
+    assert_eq!(current(&world), 2.5e5);
     assert_eq!(view(&world, entity).unwrap().grants().len(), 2);
     // And the document loads.
     restore(&mut world, entity, HERO, &document).unwrap();
-    assert_eq!(health(&world, entity), 5e5);
+    assert_eq!(current(&world), 5e5);
     assert_eq!(view(&world, entity).unwrap().grants()[0].source, Some(kept));
 }
