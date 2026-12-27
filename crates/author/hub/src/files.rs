@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 use crate::{
     DECISIONS, Hub, LOG, TASKS, data,
-    disk::{Blocked, LOCAL, Listed, locate, locate_folder, make_folders, sync_names},
+    disk::{Blocked, Kind, LOCAL, Listed, locate, locate_folder, make_folders, sync_names},
     is_id, is_name, refuse,
     state::{FileVersion, Pending, Record},
     workspace::Step,
@@ -334,6 +334,7 @@ impl Hub {
             };
             let there = entries
                 .into_iter()
+                .filter(|(_, kind)| *kind != Kind::BadName)
                 .map(|(name, _)| format!("{folder}/{name}"));
             let prefix = format!("{folder}/");
             let known = self.state.known().filter(|doc| doc.starts_with(&prefix));
