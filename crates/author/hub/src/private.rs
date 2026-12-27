@@ -12,6 +12,7 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
+use subtle::ConstantTimeEq;
 
 pub(crate) const ADDRESS: &str = ".kepler/local/address.json";
 
@@ -32,7 +33,7 @@ pub(crate) fn secret() -> io::Result<String> {
 
 /// Compares secrets. The time that it takes doesn't say how much of a guess is right.
 pub(crate) fn is_same(a: &[u8], b: &[u8]) -> bool {
-    a.len() == b.len() && a.iter().zip(b).fold(0, |all, (a, b)| all | (a ^ b)) == 0
+    a.ct_eq(b).into()
 }
 
 /// Writes a file that other users can't read. Whoever reads it sees the old or the new one, never

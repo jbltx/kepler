@@ -12,7 +12,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use kepler_hub::{Answer, CONFIG, Client, Found, Limits, MAX_MESSAGE, Server, Trouble, is_name};
+use kepler_hub::{
+    Answer, CONFIG, Client, Found, Limits, MAX_MESSAGE, Server, Tokens, Trouble, is_name,
+};
 use kepler_protocol::{
     AgentId, Pattern, Revision, Sequence, SessionId, Text, ThreadId, VERSION,
     edit::Outcome,
@@ -61,6 +63,11 @@ const USAGE: &str = "usage: kepler hub <command>
                                  such as {\"type\":\"claim\",\"what\":[\"effects/**\"],\"why\":\"...\",
                                  \"exclusive\":false}
   player                         plays the game for the hub, which starts this itself
+  token add <agent>              makes the token that lets an agent in as itself, and prints it. The
+                                 hub keeps only a hash, so nobody can see it again. To put it into a
+                                 file: (umask 077; kepler hub token add ada > ada.token)
+  token remove <agent>           withdraws it, and ends the connections that came with it
+  token list                     who has one
 
   --as <agent>                   who you are. KEPLER_AGENT says it for all commands
   --project <folder>             the project. Otherwise this folder, or the next one above it with
@@ -213,6 +220,9 @@ impl Options {
             self.no_values()?;
             return serve(&project, format);
         }
+        if self.command == "token" {
+            return self.token(&project, format);
+        }
         // Everything is checked before the first look at the hub.
         let request = self.request()?;
         let agent = parse_agent(self.agent)?;
@@ -227,6 +237,41 @@ impl Options {
             Todo::Send(request) => caller.send(request, None, |_| Ok(())),
             Todo::Wait(seconds) => caller.wait(seconds),
         }
+    }
+
+    fn token(&self, project: &Path, format: Format) -> Result<u8> {
+        let failed = |why| Failure(FAILED, why);
+        let tokens = Tokens::of(project);
+        let agent = |name: &String| parse_agent(Some(name.clone()));
+        match &self.values[..] {
+            [todo, name] if todo == "add" => {
+                let token = tokens.add(&agent(name)?).map_err(failed)?;
+                // Alone, so that it can go into a file or a store for secrets as it is.
+                show::print(Format::Text, token.reveal())?;
+                eprintln!("this is the only time that you see this token. Keep it secret");
+            }
+            [todo, name] if todo == "remove" => {
+                tokens.remove(&agent(name)?).map_err(failed)?;
+                eprintln!("the token of {name} is withdrawn");
+            }
+            [todo] if todo == "list" => {
+                let agents = tokens.agents().map_err(failed)?;
+                let text = match format {
+                    Format::Json => json!({ "agents": agents }).to_string(),
+                    Format::Text => agents
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                };
+                show::print(format, &text)?;
+            }
+            _ => {
+                let why = "use `token add <agent>`, `token remove <agent>` or `token list`";
+                return Err(wrong(why));
+            }
+        }
+        Ok(DONE)
     }
 
     fn no_values(&self) -> Result<()> {
