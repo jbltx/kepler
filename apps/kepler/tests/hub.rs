@@ -404,3 +404,33 @@ fn a_wait_does_not_start_again_with_each_hub() {
     }
     assert_eq!(wait.wait_with_output().unwrap().status.code(), Some(5));
 }
+
+#[test]
+fn a_token_is_shown_once() {
+    let project = Project::new(&[]);
+    let run = |args: &[&str]| {
+        let output = project.command(args).output().unwrap();
+        let text = |bytes| String::from_utf8(bytes).unwrap();
+        (
+            output.status.code().unwrap(),
+            text(output.stdout),
+            text(output.stderr),
+        )
+    };
+    let (code, token, note) = run(&["token", "add", "ada"]);
+    assert_eq!(code, 0, "{note}");
+    // Nothing else, so that it can go into a file.
+    let token = token.trim_end();
+    assert!(token.starts_with("kepler_") && token.len() == 71);
+    assert!(!note.contains(token));
+    let (code, out, why) = run(&["token", "add", "ada"]);
+    assert!(code == 1 && out.is_empty() && !why.contains(token), "{why}");
+    let list = || run(&["token", "list"]).1;
+    assert_eq!(list().trim_end(), r#"{"agents":["ada"]}"#);
+    assert_eq!(run(&["token", "remove", "ada"]).0, 0);
+    assert_eq!(list().trim_end(), r#"{"agents":[]}"#);
+    assert_eq!(run(&["token", "remove", "ada"]).0, 1);
+    for wrong in [&["token"][..], &["token", "add"], &["token", "make", "ada"]] {
+        assert_eq!(run(wrong).0, 2);
+    }
+}
