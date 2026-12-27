@@ -1031,10 +1031,14 @@ fn a_curve_between_far_points_has_a_value() {
             magnitude: by_level("Far", 1.0),
             ..change(Operation::Override, 0.0)
         };
+        let heroes = Definitions {
+            controllers: vec![hero(None)],
+            ..Definitions::default()
+        };
         let content = Content::new(Definitions {
             effects: vec![instant("Set", vec![set])],
-            controllers: vec![hero(None)],
             curves: vec![curve("Far", &points)],
+            ..heroes
         });
         let mut world = World::new();
         install(&mut world, Arc::new(content.unwrap()));
