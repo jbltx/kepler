@@ -17,8 +17,20 @@ pub struct Package {
     pub library: String,
     /// The folder of the library's source.
     pub source: PathBuf,
-    /// The source folders of the libraries it links: the SDK's and those the SDK depends on.
-    pub dependencies: Vec<PathBuf>,
+    /// The name, version and edition in its manifest.
+    pub name: String,
+    pub version: String,
+    pub edition: String,
+    /// The name it gives the SDK.
+    pub sdk: String,
+    /// Its folder and the root file of its library, as cargo names them.
+    pub folder: PathBuf,
+    pub file: PathBuf,
+    /// The folders of the SDK and of the engine's crates that the SDK depends on, relative to the
+    /// engine's.
+    pub engine: Vec<PathBuf>,
+    /// The folders of the other crates that the SDK depends on, as cargo names them.
+    pub registry: Vec<PathBuf>,
     /// The workspace's folder. A `.d` file of a member names its files relative to it.
     pub root: PathBuf,
 }
@@ -109,13 +121,27 @@ pub fn package(metadata: &str, manifest: &Path, sdk: &Path) -> Result<Package, S
             todo.extend(linked(id));
         }
     }
-    let mut dependencies = vec![];
+    // The build has these and nothing else, whatever a `[patch]` says.
+    let root = sdk.ancestors().nth(2).unwrap_or(sdk);
+    let (mut engine, mut registry) = (vec![], vec![]);
     for id in seen {
         let other = by_id(id).ok_or_else(|| format!("{id} is not in the metadata"))?;
-        let (_, source) = library(other)?;
-        dependencies.push(source);
+        let folder = folder(other);
+        let source = other["source"].as_str();
+        if source.is_some_and(|s| s.starts_with("registry+")) {
+            registry.push(folder);
+        } else if let (None, Ok(part)) = (source, canonical(&folder).strip_prefix(root)) {
+            engine.push(part.to_owned());
+        } else {
+            return Err(format!(
+                "kepler-sdk gets {} from {}, which is not the engine's. Remove the `[patch]`",
+                other["name"].as_str().unwrap_or_default(),
+                folder.display()
+            ));
+        }
     }
-    dependencies.sort();
+    engine.sort();
+    registry.sort();
     for target in package["targets"].as_array().into_iter().flatten() {
         let kinds = kinds(target);
         if kinds.contains(&"custom-build") {
@@ -140,25 +166,55 @@ pub fn package(metadata: &str, manifest: &Path, sdk: &Path) -> Result<Package, S
             return Err(format!("{} isn't named `.rs`", file.display()));
         }
     }
-    let (library, source) = library(package)?;
+    let (library, file) = library(package)?;
+    let sdk = package["dependencies"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|d| d["name"] == "kepler-sdk" && d["kind"].is_null())
+        .and_then(|d| d["rename"].as_str())
+        .unwrap_or("kepler-sdk");
     let root = metadata["workspace_root"]
         .as_str()
         .ok_or("no workspace_root")?;
     Ok(Package {
         library,
-        source,
-        dependencies,
+        source: canonical(file.parent().unwrap_or(&file)),
+        name: name.into(),
+        version: package["version"].as_str().unwrap_or("0.0.0").into(),
+        edition: package["edition"].as_str().unwrap_or("2015").into(),
+        sdk: sdk.into(),
+        folder: folder(package),
+        file,
+        engine,
+        registry,
         root: canonical(Path::new(root)),
     })
 }
 
-/// The `.d` file of the library of `manifest`, a canonical path, from the JSON messages of a
+/// The folder of a package, as cargo names it.
+fn folder(package: &Value) -> PathBuf {
+    let manifest = Path::new(package["manifest_path"].as_str().unwrap_or_default());
+    manifest.parent().unwrap_or(manifest).to_owned()
+}
+
+/// What a pass of Clippy says about the library.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Checked {
+    /// Rustc's `.d` file.
+    pub dep_info: PathBuf,
+    /// From the release profile.
+    pub opt_level: String,
+    pub overflow_checks: bool,
+}
+
+/// The `.d` file and profile of the library of `manifest`, a canonical path, from the JSON messages of a
 /// `cargo check` or `cargo clippy`. Rustc writes it next to the `.rmeta` file: `lib<name>.rmeta`
 /// gives `<name>.d`.
 ///
 /// Refuses a library with debug assertions, whichever profile or config turned them on: they would
 /// hide code under `cfg(not(debug_assertions))`, which a game's release runs.
-pub fn dep_info(messages: &str, manifest: &Path) -> Result<PathBuf, Error> {
+pub fn checked(messages: &str, manifest: &Path) -> Result<Checked, Error> {
     let artifact = messages
         .lines()
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
@@ -176,7 +232,7 @@ pub fn dep_info(messages: &str, manifest: &Path) -> Result<PathBuf, Error> {
                 .into(),
         ));
     }
-    artifact["filenames"]
+    let dep_info = artifact["filenames"]
         .as_array()
         .into_iter()
         .flatten()
@@ -187,7 +243,13 @@ pub fn dep_info(messages: &str, manifest: &Path) -> Result<PathBuf, Error> {
             let name = stem.strip_prefix("lib").unwrap_or(stem);
             Some(rmeta.with_file_name(format!("{name}.d")))
         })
-        .ok_or_else(|| Error::Io(format!("clippy gave no .rmeta for {}", manifest.display())))
+        .ok_or_else(|| Error::Io(format!("clippy gave no .rmeta for {}", manifest.display())))?;
+    let profile = &artifact["profile"];
+    Ok(Checked {
+        dep_info,
+        opt_level: profile["opt_level"].as_str().unwrap_or("3").into(),
+        overflow_checks: profile["overflow_checks"] == true,
+    })
 }
 
 fn kinds(target: &Value) -> Vec<&str> {
@@ -202,7 +264,7 @@ fn kinds(target: &Value) -> Vec<&str> {
 /// The kinds of a library target. A script crate is refused earlier if it is a `proc-macro`.
 const LIBRARIES: [&str; 6] = ["lib", "rlib", "cdylib", "dylib", "staticlib", "proc-macro"];
 
-/// The name of the library of `package` and the folder of its source.
+/// The name of the library of `package` and its root file, as cargo names it.
 fn library(package: &Value) -> Result<(String, PathBuf), String> {
     let name = package["name"].as_str().unwrap_or_default();
     let target = package["targets"]
@@ -211,12 +273,12 @@ fn library(package: &Value) -> Result<(String, PathBuf), String> {
         .flatten()
         .find(|t| kinds(t).iter().any(|k| LIBRARIES.contains(k)))
         .ok_or_else(|| format!("{name} has no library"))?;
-    let source = Path::new(target["src_path"].as_str().unwrap_or_default());
+    let file = target["src_path"].as_str().unwrap_or_default();
     let library = target["name"]
         .as_str()
         .unwrap_or_default()
         .replace('-', "_");
-    Ok((library, canonical(source.parent().unwrap_or(source))))
+    Ok((library, file.into()))
 }
 
 fn canonical(path: &Path) -> PathBuf {
@@ -235,6 +297,11 @@ fn same(a: &Path, b: &Path) -> bool {
 /// one a game builds. The word is enough: without a procedural macro, no `cfg` can name `clippy`
 /// unless the word is in a file. And a file that only a build without `cfg(clippy)` reads is
 /// reached through a `cfg` that names it, in a file that Clippy read or under `folder`.
+///
+/// And refuses the words in [`MACHINE`].
+///
+/// It doesn't follow links, which can go round or lead anywhere. [`compiled`] looks at what rustc
+/// really read, also behind a link.
 pub fn statics(folder: &Path) -> Result<(), Error> {
     let mut files = vec![];
     rust_files(folder, &mut files)?;
@@ -263,19 +330,38 @@ fn tokens(file: &Path) -> Result<TokenStream, Error> {
 /// `#[path]`. A macro can only build them from a word that is in a file.
 const INCLUDE: [&str; 2] = ["include", "r#include"];
 const PATH: [&str; 2] = ["path", "r#path"];
-const ENV: [&str; 4] = ["env", "r#env", "option_env", "r#option_env"];
+
+/// The words that let the machine, its folders or its environment into a script's code: `env!` and
+/// `option_env!`, `extern` blocks, whose functions can ask the system anything, and assembly, which
+/// can embed any file unseen. A macro or a `use` can rename them, so the word is enough.
+const MACHINE: [&str; 12] = [
+    "env",
+    "r#env",
+    "option_env",
+    "r#option_env",
+    "extern",
+    "r#extern",
+    "asm",
+    "r#asm",
+    "global_asm",
+    "r#global_asm",
+    "naked_asm",
+    "r#naked_asm",
+];
 
 /// Refuses a `static` or `clippy` in any code that rustc read to build the library, from `dep_info`,
-/// cargo's `.d` file. `#[path]` and `include!` can read a file outside the library's folder. A
-/// dependency's own files are left out. A relative path is relative to the workspace.
+/// its `.d` file, and any file outside the script's folder. `#[path]`, `include!` and links can
+/// bring in code from outside the library's source. Cargo's own `.d` file also lists the files of
+/// `dependencies`, which are left out. A relative path is relative to the script's workspace.
 ///
 /// The `.d` file also lists the data of `include_str!` and `include_bytes!`. A file named `.rs` is
 /// always code here. Another one is data if the code has no word that could bring it in as code. If
 /// it has one, the file must pass as both.
-pub fn compiled(dep_info: &Path, package: &Package) -> Result<(), Error> {
+pub fn compiled(dep_info: &Path, package: &Package, dependencies: &[&Path]) -> Result<(), Error> {
     let text = fs::read_to_string(dep_info)?;
+    let folder = canonical(&package.folder);
     let mut others = vec![];
-    let (mut includes, mut paths, mut env) = (false, false, false);
+    let (mut includes, mut paths) = (false, false);
     for listed in sources(&text) {
         // Clippy adds the manifest of the folder it runs in, the workspace's, which may name
         // `clippy` in its `[lints]`. A module only has this path if the library is at the
@@ -284,9 +370,19 @@ pub fn compiled(dep_info: &Path, package: &Package) -> Result<(), Error> {
             continue;
         }
         let file = canonical(&package.root.join(&listed));
-        let theirs = package.dependencies.iter().any(|d| file.starts_with(d));
-        if theirs && !file.starts_with(&package.source) {
+        if dependencies.iter().any(|d| file.starts_with(d)) {
             continue;
+        }
+        // Clippy lists its own config, which is no Rust.
+        if !is_rust(&listed) && fs::read(&file)? == crate::RULES.as_bytes() {
+            continue;
+        }
+        // Another machine has other files there. A full path must also begin as the folder does, or
+        // the build can't hide it.
+        if !file.starts_with(&folder)
+            || listed.is_absolute() && !listed.starts_with(&package.folder)
+        {
+            return Err(Error::Outside { file });
         }
         // The name that the code uses, and not the one behind a link.
         if !is_rust(&listed) {
@@ -296,7 +392,6 @@ pub fn compiled(dep_info: &Path, package: &Package) -> Result<(), Error> {
         let tokens = tokens(&file)?;
         includes |= first_word(tokens.clone(), &INCLUDE).is_some();
         paths |= first_word(tokens.clone(), &PATH).is_some();
-        env |= first_word(tokens.clone(), &ENV).is_some();
         scan(file, tokens)?;
     }
     if includes || paths {
@@ -305,32 +400,24 @@ pub fn compiled(dep_info: &Path, package: &Package) -> Result<(), Error> {
             let Ok(text) = String::from_utf8(fs::read(&file)?) else {
                 continue;
             };
-            // Clippy lists its own config, which is no Rust.
-            if text == crate::RULES {
-                continue;
-            }
             let Ok(tokens) = text.parse::<TokenStream>() else {
                 return Err(Error::Unclear { file });
             };
-            env |= first_word(tokens.clone(), &ENV).is_some();
             if scan(file.clone(), tokens).is_err() {
                 return Err(Error::Unclear { file });
             }
         }
     }
-    if includes && env {
-        return Err(Error::NotAScript(
-            "it uses `include` and `env` or `option_env`, so the environment could choose its code"
-                .into(),
-        ));
-    }
     Ok(())
 }
 
-/// Refuses a `static`, and the word `clippy`, in one file of the script.
+/// Refuses a `static`, the word `clippy` and those of [`MACHINE`] in one file of the script.
 fn scan(file: PathBuf, tokens: TokenStream) -> Result<(), Error> {
     if let Some(line) = first_word(tokens.clone(), &["clippy", "r#clippy"]) {
         return Err(Error::Clippy { file, line });
+    }
+    if let Some(line) = first_word(tokens.clone(), &MACHINE) {
+        return Err(Error::Machine { file, line });
     }
     if let Some(line) = first_static(tokens) {
         return Err(Error::Static { file, line });
@@ -364,10 +451,11 @@ fn sources(dep_info: &str) -> Vec<PathBuf> {
 
 fn rust_files(folder: &Path, files: &mut Vec<PathBuf>) -> Result<(), Error> {
     for entry in fs::read_dir(folder)? {
-        let path = entry?.path();
-        if path.is_dir() {
+        let entry = entry?;
+        let (path, kind) = (entry.path(), entry.file_type()?);
+        if kind.is_dir() {
             rust_files(&path, files)?;
-        } else if is_rust(&path) {
+        } else if kind.is_file() && is_rust(&path) {
             files.push(path);
         }
     }
@@ -499,7 +587,14 @@ mod tests {
         let want = Package {
             library: "kepler_example".into(),
             source: "/game/src".into(),
-            dependencies: vec!["/engine/math/src".into(), "/engine/sdk/src".into()],
+            name: "kepler-example".into(),
+            version: "0.0.0".into(),
+            edition: "2015".into(),
+            sdk: "kepler-sdk".into(),
+            folder: "/game".into(),
+            file: "/game/src/lib.rs".into(),
+            engine: vec!["math".into(), "sdk".into()],
+            registry: vec![],
             root: "/game".into(),
         };
         assert_eq!(found, Ok(want));
@@ -569,10 +664,17 @@ mod tests {
         let package = Package {
             library: "x".into(),
             source: root.join("src"),
-            dependencies: vec![],
+            name: "x".into(),
+            version: "0.0.0".into(),
+            edition: "2024".into(),
+            sdk: "kepler-sdk".into(),
+            folder: root.clone(),
+            file: root.join("src/lib.rs"),
+            engine: vec![],
+            registry: vec![],
             root: root.clone(),
         };
-        let result = compiled(&root.join("x.d"), &package);
+        let result = compiled(&root.join("x.d"), &package, &[]);
         fs::remove_dir_all(root).unwrap();
         result
     }
@@ -615,15 +717,57 @@ mod tests {
     }
 
     #[test]
-    fn refuses_code_that_the_environment_chooses() {
-        let code = b"include!(concat!(env!(\"X\"), \".rs\"));";
-        let error = read("env", &[("src/lib.rs", code)]).unwrap_err();
-        assert!(error.to_string().contains("environment"), "{error}");
-        read(
-            "env-only",
-            &[("src/lib.rs", b"const X: &str = env!(\"X\");")],
-        )
-        .unwrap();
+    fn refuses_what_reads_the_machine() {
+        for code in [
+            "const X: &str = env!(\"CARGO_MANIFEST_DIR\");",
+            "const X: Option<&str> = option_env!(\"X\");",
+            "include!(concat!(env!(\"X\"), \".rs\"));",
+            "use core::env as e; const X: &str = e!(\"X\");",
+            "const X: &str = core::r#env!(\"X\");",
+            "macro_rules! m { ($i:ident) => { $i!(\"X\") } } const X: &str = m!(env);",
+            "unsafe extern \"C\" { fn getpid() -> i32; }",
+            "core::arch::global_asm!(\".incbin \\\"/etc/hosts\\\"\");",
+        ] {
+            let error = read("machine", &[("src/lib.rs", code.as_bytes())]).unwrap_err();
+            assert!(
+                matches!(error, Error::Machine { line: 1, .. }),
+                "{code}: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn refuses_a_file_outside_the_folder() {
+        let code: (&str, &[u8]) = ("src/lib.rs", b"");
+        for (name, bytes) in [
+            ("../kepler-cook-outside.txt", "x"),
+            ("../kepler-cook-outside.rs", ""),
+        ] {
+            let error = read("outside", &[code, (name, bytes.as_bytes())]).unwrap_err();
+            assert!(matches!(error, Error::Outside { .. }), "{name}: {error}");
+        }
+    }
+
+    #[test]
+    fn refuses_a_patched_dependency_of_the_sdk() {
+        let refused = |source: Value| {
+            let mut text: Value = serde_json::from_str(&metadata(&[ENGINE], &[library()])).unwrap();
+            text["packages"][1]["manifest_path"] = "/patched/math/Cargo.toml".into();
+            text["packages"][1]["source"] = source;
+            package(&text.to_string(), "/game/Cargo.toml".as_ref(), SDK.as_ref())
+        };
+        assert!(
+            refused(Value::Null)
+                .unwrap_err()
+                .contains("not the engine's")
+        );
+        assert!(
+            refused("git+https://x/math".into())
+                .unwrap_err()
+                .contains("not the engine's")
+        );
+        let found = refused("registry+https://x/index".into()).unwrap();
+        assert_eq!(found.registry, [PathBuf::from("/patched/math")]);
     }
 
     #[test]
@@ -641,7 +785,8 @@ mod tests {
     fn finds_the_dep_info_of_a_check() {
         let artifact = |manifest: &str, kind: &str, file: &str| {
             serde_json::json!({"reason": "compiler-artifact", "manifest_path": manifest,
-                               "target": {"kind": [kind]}, "profile": {"debug_assertions": false},
+                               "target": {"kind": [kind]}, "profile": {"debug_assertions": false, "opt_level": "s",
+                               "overflow_checks": true},
                                "filenames": [file]})
             .to_string()
         };
@@ -661,12 +806,16 @@ mod tests {
         ]
         .join("\n");
         assert_eq!(
-            dep_info(&messages, "/game/Cargo.toml".as_ref()).unwrap(),
-            PathBuf::from("/t/game/kepler_example-3.d")
+            checked(&messages, "/game/Cargo.toml".as_ref()).unwrap(),
+            Checked {
+                dep_info: "/t/game/kepler_example-3.d".into(),
+                opt_level: "s".into(),
+                overflow_checks: true,
+            }
         );
-        assert!(dep_info(&messages, "/other/Cargo.toml".as_ref()).is_err());
+        assert!(checked(&messages, "/other/Cargo.toml".as_ref()).is_err());
         let debug = messages.replace("\"debug_assertions\":false", "\"debug_assertions\":true");
-        let error = dep_info(&debug, "/game/Cargo.toml".as_ref()).unwrap_err();
+        let error = checked(&debug, "/game/Cargo.toml".as_ref()).unwrap_err();
         assert!(error.to_string().contains("debug assertions"), "{error}");
     }
 

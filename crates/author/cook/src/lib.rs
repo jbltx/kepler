@@ -7,16 +7,21 @@
 //!   platform, or has features or a build script: a game could turn on a feature cook didn't see;
 //! - its source has a `static`, which a snapshot misses, or the word `clippy`: a `cfg` on it could
 //!   show Clippy other code than the one that runs;
+//! - its source has a word that lets the machine in, such as `env!` or an `extern` block, or it
+//!   reads a file outside its folder;
 //! - Clippy finds a function, type or macro that `crates/sim/clippy.toml` bans, such as `f64::sin`.
 //!   Clippy looks at the release builds for wasm and for this machine, as release is what runs, and
 //!   a shipped game compiles its scripts as native code.
 //!
 //! Every Rust file that rustc read for either build is scanned for a `static` and `clippy`, also one
 //! that `#[path]` or `include!` brought in. Text and bytes that the script embeds are data and may
-//! hold anything, but if cook can't tell them from code, it refuses them. Then it builds the crate for `wasm32-unknown-unknown` with a small
-//! stack, loads the result as the engine does, and puts it in a [`Store`] under the SHA-256 of its
-//! bytes. The same source and toolchain give the same bytes, also in another checkout: cargo passes
-//! paths relative to the workspace.
+//! hold anything, but if cook can't tell them from code, it refuses them. Then it builds the crate
+//! for `wasm32-unknown-unknown` with a small stack, loads the result as the engine does, and puts it
+//! in a [`Store`] under the SHA-256 of its bytes.
+//!
+//! The same source, lockfile and toolchain give the same bytes, wherever the script, the engine and
+//! cargo's home are. For that, cook builds in a workspace of its own: see `stage`. It takes
+//! `opt-level` and `overflow-checks` from the script's release profile, and nothing else.
 //!
 //! Cargo runs with a known environment, the engine's toolchain and no config file but the one in
 //! cargo's home, so that every pass sees the same code: see `Cook::cargo`.
@@ -25,6 +30,7 @@
 //! that one doesn't read the files of another's build.
 
 mod check;
+mod stage;
 mod store;
 
 use std::{
@@ -104,6 +110,10 @@ pub enum Error {
     Static { file: PathBuf, line: usize },
     /// The word `clippy` in its source. A `cfg` on it would hide code from the lints.
     Clippy { file: PathBuf, line: usize },
+    /// A word in its source that lets the machine or its environment in, such as `env`.
+    Machine { file: PathBuf, line: usize },
+    /// A file that it reads from outside its folder.
+    Outside { file: PathBuf },
     /// A file that isn't named `.rs`, and could be code or data.
     Unclear { file: PathBuf },
     /// Clippy refused it. The text is Clippy's.
@@ -127,6 +137,16 @@ impl fmt::Display for Error {
             Self::Clippy { file, line } => write!(
                 f,
                 "{}:{line}: a script doesn't name `clippy`, as `cfg(clippy)` would hide code from the lints. Set lint levels in the `[lints]` of Cargo.toml",
+                file.display()
+            ),
+            Self::Machine { file, line } => write!(
+                f,
+                "{}:{line}: a script is the same on every machine, so it doesn't use the words `env`, `option_env`, `extern`, `asm`, `global_asm` and `naked_asm`, also not as the name of a variable",
+                file.display()
+            ),
+            Self::Outside { file } => write!(
+                f,
+                "{}: the script reads this file from outside its folder, and another machine could have another one there. Move it into the folder of its Cargo.toml",
                 file.display()
             ),
             Self::Unclear { file } => write!(
@@ -192,12 +212,11 @@ impl Cook {
         let _turn = self.lock()?;
         let package = self.package(manifest)?;
         check::statics(&package.source)?;
-        self.lints(manifest, WASM)?;
+        let wasm = self.lints(manifest, WASM)?;
+        check::compiled(&wasm.dep_info, &package, &[])?;
         let native = self.lints(manifest, NATIVE)?;
-        check::compiled(&native, &package)?;
-        let bytes = self.build(manifest, &package.library)?;
-        let dep_info = self.release().join(format!("{}.d", package.library));
-        check::compiled(&dep_info, &package)?;
+        check::compiled(&native.dep_info, &package, &[])?;
+        let bytes = self.build(&package, &wasm)?;
         let script = kepler_script::Script::wasm(&kepler_script::Engine::new(), &bytes)
             .map_err(Error::Load)?;
         let (hash, path) = self.store.put(&bytes)?;
@@ -229,9 +248,8 @@ impl Cook {
         Ok(file)
     }
 
-    /// Gives cargo's `.d` file of the library, which lists the
-    /// files that rustc read.
-    fn lints(&self, manifest: &Path, target: &str) -> Result<PathBuf, Error> {
+    /// Gives rustc's `.d` file of the library, which lists the files that it read, and the profile.
+    fn lints(&self, manifest: &Path, target: &str) -> Result<check::Checked, Error> {
         // Absolute, as cargo runs in another folder. `lock` made it.
         let folder = fs::canonicalize(self.target_dir.join("kepler-cook"))?;
         fs::write(folder.join("clippy.toml"), RULES)?;
@@ -250,16 +268,27 @@ impl Cook {
         }
         let messages = run(cargo).map_err(Error::Lints)?;
         let manifest = fs::canonicalize(manifest)?;
-        check::dep_info(&messages, &manifest)
+        check::checked(&messages, &manifest)
     }
 
-    fn build(&self, manifest: &Path, library: &str) -> Result<Vec<u8>, Error> {
+    /// Builds what Clippy checked, in a workspace that is the same on every machine.
+    fn build(&self, package: &check::Package, checked: &check::Checked) -> Result<Vec<u8>, Error> {
+        let folder = fs::canonicalize(self.target_dir.join("kepler-cook"))?.join("stage");
+        // Nothing may stay from another script.
+        if folder.exists() {
+            fs::remove_dir_all(&folder)?;
+        }
+        let sdk = fs::canonicalize(SDK)?;
+        let engine = sdk.ancestors().nth(2).unwrap_or(&sdk);
+        stage::write(&folder, engine, package, checked)?;
         let mut cargo = self.cargo()?;
         cargo
-            .args(["rustc", "--locked", "--quiet", "--release", "--lib"])
+            // Offline: the passes before had everything, at the versions in the lockfile.
+            .args(["rustc", "--offline", "--quiet", "--release", "--lib"])
             .args(["--target", WASM, "--crate-type", "cdylib"])
             .arg("--manifest-path")
-            .arg(manifest)
+            .arg(folder.join("script/Cargo.toml"))
+            .env("CARGO_ENCODED_RUSTFLAGS", stage::flags(package))
             .arg("--")
             // Clippy sets `cfg(clippy)`, and the build too. A script can't name it, but this
             // keeps the `cfg` set of the build the one Clippy saw: both are release builds for
@@ -267,7 +296,15 @@ impl Cook {
             .args(["--cfg", "clippy"])
             .arg(format!("-Clink-arg=-zstack-size={STACK}"));
         run(cargo).map_err(Error::Build)?;
-        Ok(fs::read(self.release().join(format!("{library}.wasm")))?)
+        let output = self.release().join(&package.library);
+        let dependencies: Vec<_> = package.registry.iter().map(PathBuf::as_path).collect();
+        let copy = folder.join(stage::ENGINE);
+        check::compiled(
+            &output.with_extension("d"),
+            package,
+            &[&dependencies[..], &[&copy]].concat(),
+        )?;
+        Ok(fs::read(output.with_extension("wasm"))?)
     }
 
     fn release(&self) -> PathBuf {

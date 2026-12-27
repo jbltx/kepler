@@ -146,6 +146,112 @@ fn cooks_a_script_that_embeds_a_text() {
     assert_eq!(cooked.names, ["ExecCalc_Lines"]);
 }
 
+/// A copy of the script `panics` at `to`, in a workspace of its own.
+fn copy_of_panics(to: &Path) -> PathBuf {
+    let _ = fs::remove_dir_all(to);
+    fs::create_dir_all(to.join("src")).unwrap();
+    for file in ["src/lib.rs", "src/part.rs"] {
+        fs::copy(manifest("tests/scripts/panics").join(file), to.join(file)).unwrap();
+    }
+    let sdk = fs::canonicalize(manifest("../../../sdk")).unwrap();
+    let text = format!(
+        "[workspace]\n[package]\nname = \"kepler-cook-panics\"\nversion = \"0.0.0\"\n\
+         edition = \"2024\"\n[dependencies]\nkepler-sdk = {{ path = {sdk:?} }}\n"
+    );
+    fs::write(to.join("Cargo.toml"), text).unwrap();
+    // The engine's versions, without the crates that the script doesn't need.
+    fs::copy(manifest("../../../Cargo.lock"), to.join("Cargo.lock")).unwrap();
+    let output = Command::new(env!("CARGO"))
+        .args(["metadata", "--format-version", "1", "--offline"])
+        .current_dir(to)
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{text}");
+    to.join("Cargo.toml")
+}
+
+#[test]
+fn the_folder_of_a_script_does_not_change_its_bytes() {
+    let near = copy_of_panics(&folder("moved"));
+    let far = copy_of_panics(&folder("moved-further/with a space/down"));
+    let inside = manifest("tests/scripts/panics/Cargo.toml");
+    let cooked = [inside, near, far].map(|manifest| {
+        let cooked = cook("build-moved", "store-moved").cook(&manifest).unwrap();
+        assert_eq!(cooked.names, ["ExecCalc_Panics"]);
+        cooked
+    });
+    assert_eq!(cooked[0].hash, cooked[1].hash);
+    assert_eq!(cooked[1].hash, cooked[2].hash);
+    let bytes = fs::read(&cooked[0].path).unwrap();
+    let has = |text: &str| bytes.windows(text.len()).any(|w| w == text.as_bytes());
+    assert!(has("script/src/lib.rs"));
+    // Neither the folders of the engine and of cargo's home, nor the build's.
+    for folder in [
+        env!("CARGO_MANIFEST_DIR"),
+        env!("CARGO_TARGET_TMPDIR"),
+        "/.cargo/",
+    ] {
+        assert!(!has(folder), "{folder}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn follows_a_link_to_a_folder_only_if_rustc_does() {
+    use std::os::unix::fs::symlink;
+
+    let script = folder("linked");
+    let manifest = copy_of_panics(&script);
+    // Links that go round, and one that leads nowhere.
+    symlink(".", script.join("src/here")).unwrap();
+    symlink("..", script.join("src/up")).unwrap();
+    symlink("nowhere.rs", script.join("src/gone.rs")).unwrap();
+    let cook = cook("build-linked", "store-linked");
+    cook.cook(&manifest).unwrap();
+
+    // A module in a linked folder is code.
+    let module =
+        "use std::sync::atomic::AtomicU32;\npub static HITS: AtomicU32 = AtomicU32::new(0);\n";
+    fs::create_dir(script.join("elsewhere")).unwrap();
+    fs::write(script.join("elsewhere/mod.rs"), module).unwrap();
+    symlink("../elsewhere", script.join("src/linked")).unwrap();
+    let library = script.join("src/lib.rs");
+    let source = fs::read_to_string(&library).unwrap();
+    fs::write(
+        &library,
+        source.replace("mod part;", "mod part;\npub mod linked;"),
+    )
+    .unwrap();
+    let error = cook.cook(&manifest).unwrap_err();
+    let Error::Static { file, line } = &error else {
+        panic!("{error}");
+    };
+    assert!(
+        file.ends_with("linked/elsewhere/mod.rs"),
+        "{}",
+        file.display()
+    );
+    assert_eq!(*line, 2);
+
+    // Another machine can have another module there.
+    let outside = folder("linked-outside");
+    let _ = fs::remove_dir_all(&outside);
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(outside.join("mod.rs"), "").unwrap();
+    fs::remove_file(script.join("src/linked")).unwrap();
+    symlink(&outside, script.join("src/linked")).unwrap();
+    let error = cook.cook(&manifest).unwrap_err();
+    let Error::Outside { file } = &error else {
+        panic!("{error}");
+    };
+    assert!(
+        file.ends_with("linked-outside/mod.rs"),
+        "{}",
+        file.display()
+    );
+}
+
 /// Runs other tests of this file again, where the environment and a cargo config would make cook
 /// check other code than a game runs.
 #[test]
