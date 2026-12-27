@@ -159,6 +159,78 @@ fn it_refuses_and_changes_nothing() {
     assert_eq!((code, &err[..]), (1, "the game has no `lava`\n"));
 }
 
+#[cfg(unix)]
+#[test]
+fn a_change_during_the_download_counts() {
+    use std::os::unix::fs::PermissionsExt;
+    let project = project();
+    // In place of `git`: it takes the folder, and somebody edits the game meanwhile.
+    let git = "#!/bin/sh
+case \"$*\" in *rev-parse*) echo abc; exit;; esac
+for to; do :; done
+cp -R registry \"$to\"
+echo '# Mine' >> entities/heat.yaml
+";
+    fs::create_dir(project.root.join("bin")).unwrap();
+    write(&project, "bin/git", git);
+    let program = project.root.join("bin/git");
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!(
+        "{}:{}",
+        project.root.join("bin").display(),
+        std::env::var("PATH").unwrap()
+    );
+    ok(&project, &ADD);
+    write(
+        &project,
+        "registry/lava/block.toml",
+        &LAVA.replace("1.0.0", "1.1.0"),
+    );
+    let next = HEAT.replace("kind", "# Theirs\nkind");
+    write(&project, "registry/lava/entities/heat.yaml", &next);
+    let output = Command::new(env!("CARGO_BIN_EXE_kepler"))
+        .args(["block", "update", "lava"])
+        .args(["--from", "https://example.invalid/blocks"])
+        .current_dir(&project.root)
+        .env("PATH", path)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        project.text("entities/heat.yaml"),
+        format!("{next}# Mine\n")
+    );
+}
+
+/// Git puts the real address into its messages, and that can have a token in it.
+#[test]
+fn a_token_in_the_settings_of_git_stays_there() {
+    let project = project();
+    let nowhere = project.root.join("secret");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_kepler"));
+    let from = "https://example.invalid/blocks";
+    let output = command
+        .args(["block", "add", "lava", "--from", from])
+        .current_dir(&project.root)
+        .stdin(Stdio::null())
+        // So nothing goes over the network.
+        .env("GIT_CONFIG_COUNT", "1")
+        .env(
+            "GIT_CONFIG_KEY_0",
+            format!("url.file://{}/.insteadOf", nowhere.display()),
+        )
+        .env("GIT_CONFIG_VALUE_0", "https://example.invalid/")
+        .env("GIT_TRACE", "1")
+        .output()
+        .unwrap();
+    let err = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(output.status.code(), Some(1), "{err}");
+    assert!(err.starts_with("git can't read the registry"), "{err}");
+    assert!(!err.contains("secret") && output.stdout.is_empty(), "{err}");
+    assert!(!project.root.join("blocks").exists());
+}
+
 #[test]
 fn wrong_arguments_are_told_apart() {
     let project = project();

@@ -39,13 +39,13 @@ After the plan, `kepler-content` loads the whole game in memory. A block that ca
 - The entries in controllers and scenes belong to the game once they are there. An update leaves them alone, and says when the new version has another one.
 - If somebody edited the copy, the update stops: the merge would be wrong without a word.
 
-The merge works on lines and not on values. So it keeps comments and works for playtests too. Afterwards `kepler-content` loads the whole game, as for `add`.
+The merge works on lines and not on values. So it keeps comments and works for playtests too. Afterwards `kepler-content` loads the whole game, as for `add`. A result that is too large to be read again is refused.
 
 ## Registries
 
 A registry is a folder, or a git repository. Kepler runs no server for it. The blocks are in `blocks/`, or at the top if there is no such folder, so this repository is a registry too.
 
-For a repository, Kepler calls the `git` program with fixed arguments, clones the newest commit into a new private folder, and removes it afterwards. Only `https://`, `ssh://`, `file:///` and `git@host:path` addresses reach `git`. Hooks, submodules, LFS files and password questions are off. An address with a password or token is refused, because `origin.json` goes into git.
+For a repository, Kepler calls the `git` program with fixed arguments, clones the newest commit into a new private folder, and removes it afterwards. Only `https://`, `ssh://`, `file:///` and `git@host:path` addresses reach `git`. Hooks, submodules, LFS files and password questions are off. An address with a password or token is refused, because `origin.json` goes into git. So is each `?` and `#`, and any letter in the path that a repository rarely needs. What `git` complains about isn't shown: its settings can hold a token, and a server can redirect to one. Kepler can't see a token that is a plain part of the path, as in `https://example.com/<token>/blocks`.
 
 ## Alternatives
 

@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use kepler_content::{Document, Format, Kind, Report, Value, check};
+use kepler_content::{Document, Format, Kind, MAX_TEXT, Report, Value, check};
 use kepler_protocol::{Path, Place, edit::Change};
 use serde_json::json;
 
@@ -67,6 +67,11 @@ impl Plan {
                 edits.push(Edit::Remove { path });
                 continue;
             };
+            // The game could write it, but never read it again.
+            if text.len() > MAX_TEXT {
+                problems.push(format!("{file}: it would have more than {MAX_TEXT} bytes"));
+                continue;
+            }
             if !game.files.contains_key(file)
                 && let Err(why) = game.names.add(file)
             {
@@ -79,6 +84,7 @@ impl Plan {
                 text: text.clone(),
             });
         }
+        problems.extend(game.too_many());
         Refused::unless(problems, Self { edits, texts })
     }
 }

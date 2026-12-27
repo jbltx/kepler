@@ -10,6 +10,8 @@ use kepler_blocks::{
     update,
 };
 
+use kepler_content::MAX_TEXT;
+
 type Files = BTreeMap<String, String>;
 
 const VITALS: &str = "kind: AttributeSet\nname: Vitals\nattributes:\n  - name: Health\n    \
@@ -94,11 +96,15 @@ fn after(mut game: Files, texts: &BTreeMap<String, Option<String>>) -> Files {
 
 /// A game with the first version.
 fn game() -> Files {
+    game_with(lava())
+}
+
+fn game_with(block: Files) -> Files {
     let game = files(&[
         ("entities/vitals.yaml", VITALS),
         ("entities/scene.yaml", SCENE),
     ]);
-    let block = Block::from_files(lava()).unwrap();
+    let block = Block::from_files(block).unwrap();
     let old = Game::new(game.clone());
     let plan = add(&block, &old, &origin("old"), &Targets::default()).unwrap();
     after(game, &plan.texts)
@@ -290,6 +296,66 @@ fn an_update_that_can_not_work_is_refused() {
     assert!(refused(needy, &game()).contains("needs the tag \"State.Dead\""));
 }
 
+#[test]
+fn an_update_never_leaves_a_game_that_can_not_be_read_again() {
+    // Each side is small enough, but not both changes together.
+    let walk = "{\n\"steps\": []\n}\n";
+    let mut old = lava();
+    old.insert("playtests/walk.json".into(), walk.into());
+    let mut game = game_with(old);
+    let blank = " ".repeat(MAX_TEXT - walk.len() - 1);
+    game.insert("playtests/walk.json".into(), format!("{blank}\n{walk}"));
+    let mut new = next(&[]);
+    new.insert("playtests/walk.json".into(), format!("{walk}\n"));
+    let why = refused(new, &game);
+    let limit = format!("playtests/walk.json: it would have more than {MAX_TEXT} bytes");
+    assert_eq!(why, limit);
+
+    // One more file, and there are too many.
+    let mut game = game_with(lava());
+    let there = game.keys().filter(|name| name.starts_with("playtests/"));
+    for i in there.count()..100_000 {
+        game.insert(format!("playtests/{i}.json"), String::new());
+    }
+    let mut new = next(&[("block.toml", "adds = [", "adds = [\"playtests/run.json\", ")]);
+    new.insert("playtests/run.json".into(), WALK.into());
+    let why = refused(new, &game);
+    assert_eq!(
+        why,
+        "`playtests` would have more than 100000 files and folders"
+    );
+    assert!(try_update(next(&[]), &game, &[]).is_ok());
+}
+
+#[test]
+fn an_update_is_not_written_if_the_game_changed_since() {
+    let root = folder("update-stale");
+    let mut new = next(&[("block.toml", "entities/heat.yaml", "entities/Heat.yaml")]);
+    let curve = new.remove("entities/heat.yaml").unwrap();
+    new.insert("entities/Heat.yaml".into(), curve);
+    let block = Block::from_files(new).unwrap();
+    // One that the update removes, one that it only depends on, and one that it knows nothing of.
+    for name in [
+        "entities/heat.yaml",
+        "entities/scene.yaml",
+        "entities/mine.yaml",
+    ] {
+        fs::remove_dir_all(&root).unwrap();
+        write(&root, &game());
+        let before = Game::read(&root).unwrap();
+        let done = update(&block, &before, &origin("new"), &BTreeMap::new()).unwrap();
+        fs::write(root.join(name), "# theirs\n").unwrap();
+        let why = before.write(&root, &done.plan).unwrap_err().to_string();
+        assert_eq!(
+            why,
+            format!("{name}: somebody changed it in the meantime. Try again")
+        );
+        assert_eq!(fs::read_to_string(root.join(name)).unwrap(), "# theirs\n");
+        let kept = Game::read(&root).unwrap().kept("lava").unwrap();
+        assert_eq!(kept.origin, origin("old"));
+    }
+}
+
 /// An empty folder for one test.
 fn folder(name: &str) -> PathBuf {
     let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
@@ -370,10 +436,10 @@ fn a_registry_that_can_not_be_used_says_why() {
     let root = folder("update-registry");
     let missing = format!("file://{}", root.join("none").display());
     let why = Registry::open(&missing).err().unwrap().to_string();
-    assert!(why.starts_with("git: "), "{why}");
+    assert!(why.starts_with("git can't read the registry"), "{why}");
     let missing = root.join("none").display().to_string();
     let why = Registry::open(&missing).err().unwrap().to_string();
-    assert_eq!(why, format!("there is no folder {missing:?}"));
+    assert_eq!(why, "there is no such folder");
 
     // Without `blocks`, the folder itself is the registry.
     write(&root.join("fire"), &lava());
