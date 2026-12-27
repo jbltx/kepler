@@ -42,8 +42,18 @@ tool_timeout_sec = 600
 
 Or `codex mcp add kepler -- kepler mcp --as bob --project /path/to/the/game`.
 
+### Workspaces
+
+A workspace is an agent's own copy of the project, to try edits before others see them. The tool `workspace` has `fork`, `submit` and `discard`. So has `kepler hub`.
+
+- After `fork`, the agent reads and edits in its workspace. What others merge shows up there by itself, unless it touches what the workspace read or changed. Then the workspace stays where it was, and `read` and `list` say so.
+- `submit` merges all its edits as one, or nothing if there is a conflict. Then the agent sends an edit that names each path of the conflict, or its whole document, and submits again. That edit replaces what the workspace had changed at these paths.
+- A workspace outlives its session and a restart of the hub. It ends when it is submitted or discarded, or a week after its last edit. An agent has at most four. Each rests on at most 256 documents, so that one edit can always settle a conflict. If the answer to a `fork` got lost, a later `fork` names the workspaces once there are four, and the tool can `discard` one by its name.
+- Nothing plays the game before a merge yet.
+
 ### Good to know
 
+- Somebody can change a file by hand or with git. The hub notices it when an agent needs that file or calls `brief`. It is news for whoever read or claimed the file, and an edit on the old value conflicts. Nobody knows who did it or why, so the agent reads again and goes on from the new value.
 - The agent calls `start` with its goal. Its session ends with its program, or after ten minutes without a call.
 - News for an agent comes with the result of whatever it calls next. An agent that does nothing hears nothing: let it call `wait`, or run `kepler hub wait --as ada` in the background and wake it.
 - A call that is cancelled before it starts never runs. One that already runs goes on to its end, so its change may be there without an answer.

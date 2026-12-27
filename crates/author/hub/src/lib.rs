@@ -12,12 +12,17 @@
 //! with the hub.
 //!
 //! **Changes without the hub.** Somebody can edit a file by hand or with git. The hub compares each
-//! document with what it knew, whenever it needs one. A change becomes a revision of its own, by
-//! `outside-the-hub`, and conflicts like any other. It never writes over a file that isn't what it
-//! expects.
+//! document with what it knew, whenever it needs one. A change becomes a revision of its own, an
+//! [`Event::ChangedOutside`] without an author or a reason, and conflicts like any other. Whoever
+//! read or claims that document hears of it. There is nobody to ask, so an agent takes the value as
+//! it is now: it reads again, and edits on top of that. The hub never writes over a file that isn't
+//! what it expects.
 //!
-//! **What it can't do yet.** It refuses requests about workspaces, playtests, running games and
-//! files that aren't JSON. It doesn't check schemas or references, so no edit is
+//! **Workspaces.** An agent can fork the project, change its fork with edits that nobody else sees,
+//! and merge them as one. `workspace.rs` has the rules.
+//!
+//! **What it can't do yet.** It refuses requests about playtests, running games and files that
+//! aren't JSON. A workspace merges without playtests. It doesn't check schemas or references, so no edit is
 //! [`Invalid`](kepler_protocol::edit::Outcome::Invalid). [`Hub::call`] answers a [`Request::Wait`] at once.
 //! The server does the waiting. It doesn't watch the files, so a change without the hub is news only
 //! once somebody needs that document.
@@ -36,6 +41,7 @@ mod server;
 mod state;
 mod talk;
 mod timed;
+mod workspace;
 
 use std::collections::BTreeMap;
 
@@ -47,7 +53,7 @@ use serde::Deserialize;
 
 pub use client::{Answer, Client, Trouble};
 pub use disk::{Disk, Folder, Kind};
-use files::New;
+use files::{New, OUTSIDE};
 pub use machine::CONFIG;
 use paths::Paths;
 pub use private::write_private;
@@ -190,8 +196,7 @@ impl Hub {
     /// If the disk fails, a member's name isn't allowed, or one of the hub's own files is damaged.
     /// The message says which.
     pub fn open(disk: Box<dyn Disk>, host: Box<dyn Host>, config: Config) -> Result<Self, Refusal> {
-        let outside = state::outside().agent;
-        let good = |m: &Member| is_name(&m.agent) && m.agent != outside;
+        let good = |m: &Member| is_name(&m.agent) && m.agent.0 != OUTSIDE;
         if !config.members.iter().all(good) {
             return refuse(Code::BadRequest, "the name of a member isn't allowed");
         }
@@ -243,6 +248,7 @@ impl Hub {
         self.finish()?;
         let now = self.host.now();
         self.close_silent_sessions(now)?;
+        self.forget_old_workspaces(now);
         if matches!(request, Request::Open { .. }) {
             return Ok(None);
         }
@@ -284,9 +290,11 @@ impl Hub {
         let live = &self.sessions[id];
         let (role, by) = (live.session.role, live.author());
         let allowed = match request {
-            Request::Edit { .. } | Request::Claim { .. } | Request::Decide { .. } => {
-                matches!(role, Role::Author | Role::Coordinator)
-            }
+            Request::Edit { .. }
+            | Request::Fork {}
+            | Request::Submit { .. }
+            | Request::Claim { .. }
+            | Request::Decide { .. } => matches!(role, Role::Author | Role::Coordinator),
             Request::AddTask { .. } | Request::UpdateTask { .. } => role != Role::Player,
             _ => true,
         };
@@ -305,7 +313,7 @@ impl Hub {
             Request::List {
                 documents,
                 workspace,
-            } => self.list(&documents, workspace.as_ref()),
+            } => self.list(id, &documents, workspace.as_ref()),
             Request::Edit { edit, workspace } => self.edit(id, &edit, workspace.as_ref()),
             Request::Claim {
                 what,
@@ -322,10 +330,10 @@ impl Hub {
             Request::AddTask { title, done_when } => self.add_task(id, by, &title, &done_when),
             Request::UpdateTask { task, state } => self.update_task(id, by, &task, state),
             Request::Decide { title, why } => self.decide(id, by, &title, &why),
-            Request::Fork {}
-            | Request::Submit { .. }
-            | Request::Discard { .. }
-            | Request::ReadFile { .. }
+            Request::Fork {} => self.fork(id),
+            Request::Submit { workspace, why } => self.submit(id, &workspace, &why),
+            Request::Discard { workspace } => self.discard(id, workspace),
+            Request::ReadFile { .. }
             | Request::Upload { .. }
             | Request::Withdraw { .. }
             | Request::Playtest { .. }
@@ -383,6 +391,12 @@ impl Hub {
             lease: self.config.lease,
             cursor: self.state.end(),
         };
+        // Also what its workspaces rest on: news about that matters before a submit.
+        let mut reads = Paths::default();
+        let mine = self.state.workspaces.values();
+        for workspace in mine.filter(|workspace| workspace.agent == session.agent) {
+            reads.extend(workspace.touched.iter().cloned());
+        }
         let live = Live {
             session: session.clone(),
             last_call: self.host.now(),
@@ -390,7 +404,7 @@ impl Hub {
             news: last.unwrap_or(end),
             briefed: false,
             used: false,
-            reads: Paths::default(),
+            reads,
         };
         self.sessions.insert(id, live);
         Ok(session)

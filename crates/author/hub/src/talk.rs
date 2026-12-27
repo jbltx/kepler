@@ -201,7 +201,7 @@ impl Hub {
         };
         self.commit(New {
             files: note(DECISIONS, &decision.id, &decision)?,
-            time: Some(decision.time),
+            decided: Some(decision.time),
             ..New::by(id, by, decided)
         })?;
         Ok(Reply::Decided { decision: key })
