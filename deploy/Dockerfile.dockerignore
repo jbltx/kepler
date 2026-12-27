@@ -1,0 +1,13 @@
+# Only what the build reads. So no key, token or project that lies around gets into a layer.
+*
+!Cargo.toml
+!Cargo.lock
+!rust-toolchain.toml
+!apps
+!crates
+!games
+!gates
+!sdk
+!xtask
+**/.kepler
+**/target
