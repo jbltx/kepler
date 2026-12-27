@@ -12,8 +12,8 @@ use kepler_protocol::{
     Path, WorkspaceId,
     edit::{ChangedBy, Outcome},
     hub::{
-        Brief, Claim, Entry, Event, Link, Recipient, Refusal, Reply, Role, Task, TaskState,
-        UntrustedPath,
+        Brief, Claim, Entry, Event, Link, NoResult, Recipient, Refusal, Reply, Role, Task,
+        TaskState, UntrustedPath,
     },
     playtest::{Failure, Report},
 };
@@ -280,6 +280,17 @@ fn describe_outcome(out: &mut String, outcome: &Outcome, show: &mut dyn FnMut(&V
     };
 }
 
+fn describe_no_result(why: &NoResult) -> String {
+    match why {
+        NoResult::Crashed => "crashed".into(),
+        NoResult::TimedOut { seconds } => format!("took longer than {seconds} seconds"),
+        NoResult::Unplayable { problems } => format!(
+            "the documents make no game: {}",
+            list(problems, |problem| quote(&problem.untrusted_text))
+        ),
+    }
+}
+
 fn describe_failure(failure: &Failure) -> String {
     format!(
         "failed in steps[{}] at tick {}: {}",
@@ -522,6 +533,55 @@ pub fn describe(out: &mut String, entry: &Entry) {
                 revision.0
             )
         }
+        Event::Conflicted {
+            workspace,
+            submit,
+            base,
+            revision,
+            clashes,
+        } => {
+            let what = match (workspace, submit) {
+                (Some(workspace), true) => format!("submit of {}", quote(&workspace.0)),
+                (Some(workspace), false) => format!("edit in {}", quote(&workspace.0)),
+                (None, _) => "edit".into(),
+            };
+            let clashes = list(clashes, |clash| {
+                let by = match &clash.by {
+                    ChangedBy::Agent { agent, .. } => agent.to_string(),
+                    ChangedBy::Outside => "somebody without the hub".into(),
+                };
+                let path = quote_path(&clash.path.untrusted_path);
+                format!("{path} by {by} in revision {}", clash.revision.0)
+            });
+            format!(
+                "ran into a conflict: its {what} saw revision {}, now {}: {clashes}",
+                base.0, revision.0
+            )
+        }
+        Event::Unfinished {
+            scene,
+            document,
+            revision,
+            why,
+            ..
+        } => {
+            let script = document
+                .as_ref()
+                .map(|path| quote_path(&path.untrusted_path));
+            let script = script.unwrap_or("a script".into());
+            let why = describe_no_result(why);
+            format!("played {script} on {scene}, revision {}: {why}", revision.0)
+        }
+        Event::SubmitStopped {
+            workspace,
+            revision,
+            why,
+        } => format!(
+            "stopped the submit of {} at revision {}: its playtest {}",
+            quote(&workspace.0),
+            revision.0,
+            describe_no_result(why)
+        ),
         // This hub doesn't make these yet.
         Event::Broken { .. } | Event::GameStarted { .. } | Event::GameEnded { .. } => {
             serde_json::to_string(&entry.event).unwrap_or_default()
