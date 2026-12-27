@@ -68,11 +68,18 @@ fn refuses_f64_sin_in_release_only() {
 }
 
 #[test]
-fn builds_what_clippy_saw() {
+fn refuses_a_cfg_on_clippy() {
+    let _ = fs::remove_dir_all(folder("store-clippy"));
     let clippy = manifest("tests/scripts/clippy/Cargo.toml");
-    let cooked = cook("build-clippy", "store-clippy").cook(&clippy).unwrap();
-    // Not `ExecCalc_Sine`, which only a build without `cfg(clippy)` offers.
-    assert_eq!(cooked.names, ["ExecCalc_Linted"]);
+    let error = cook("build-clippy", "store-clippy")
+        .cook(&clippy)
+        .unwrap_err();
+    let Error::Clippy { file, line } = &error else {
+        panic!("{error}");
+    };
+    assert!(file.ends_with("clippy/src/lib.rs"), "{}", file.display());
+    assert_eq!(*line, 16);
+    assert!(!folder("store-clippy").exists());
 }
 
 #[test]

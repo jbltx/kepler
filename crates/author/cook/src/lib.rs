@@ -5,12 +5,13 @@
 //!
 //! - it doesn't depend on this workspace's `kepler-sdk`, depends on another crate, on any
 //!   platform, or has a build script;
-//! - its source has a `static`, which a snapshot misses;
+//! - its source has a `static`, which a snapshot misses, or the word `clippy`: a `cfg` on it could
+//!   show Clippy other code than the one that runs;
 //! - Clippy finds a function, type or macro that `crates/sim/clippy.toml` bans, such as `f64::sin`.
 //!   Clippy looks at the release builds for wasm and for this machine, as release is what runs, and
 //!   a shipped game compiles its scripts as native code.
 //!
-//! Every file that rustc read for either build is scanned for a `static`, also one that `#[path]`
+//! Every file that rustc read for either build is scanned for a `static` and `clippy`, also one that `#[path]`
 //! or `include!` brought in. Then it builds the crate for `wasm32-unknown-unknown` with a small
 //! stack, loads the result as the engine does, and puts it in a [`Store`] under the SHA-256 of its
 //! bytes. The same source and toolchain give the same bytes, also in another checkout: cargo passes
@@ -59,6 +60,8 @@ pub enum Error {
     NotAScript(String),
     /// A `static` in its source.
     Static { file: PathBuf, line: usize },
+    /// The word `clippy` in its source. A `cfg` on it would hide code from the lints.
+    Clippy { file: PathBuf, line: usize },
     /// Clippy refused it. The text is Clippy's.
     Lints(String),
     /// It doesn't build. The text is the compiler's.
@@ -75,6 +78,11 @@ impl fmt::Display for Error {
             Self::Static { file, line } => write!(
                 f,
                 "{}:{line}: a snapshot misses state in a `static`. Keep it in the world, or use a `const`",
+                file.display()
+            ),
+            Self::Clippy { file, line } => write!(
+                f,
+                "{}:{line}: a script doesn't name `clippy`, as `cfg(clippy)` would hide code from the lints. Set lint levels in the `[lints]` of Cargo.toml",
                 file.display()
             ),
             Self::Lints(text) => write!(f, "the script breaks a rule of determinism:\n{text}"),
@@ -209,9 +217,9 @@ impl Cook {
             .arg("--target-dir")
             .arg(&self.target_dir)
             .arg("--")
-            // Clippy sets `cfg(clippy)`. The build sets it too, so that `cfg` can't show Clippy
-            // other code than the one that runs. No other `cfg` differs: both are release builds
-            // for wasm with the same flags.
+            // Clippy sets `cfg(clippy)`, and the build too. A script can't name it, but this
+            // keeps the `cfg` set of the build the one Clippy saw: both are release builds for
+            // wasm with the same flags.
             .args(["--cfg", "clippy"])
             .arg(format!("-Clink-arg=-zstack-size={STACK}"));
         run(cargo).map_err(Error::Build)?;

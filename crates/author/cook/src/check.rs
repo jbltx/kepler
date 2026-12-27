@@ -58,10 +58,32 @@ pub fn package(metadata: &str, manifest: &Path, sdk: &Path) -> Result<Package, S
             .filter_map(|d| d["pkg"].as_str())
             .collect::<Vec<_>>()
     };
-    let mut todo = linked(package["id"].as_str().unwrap_or_default());
+    let id = package["id"].as_str().unwrap_or_default();
+    let mut todo = linked(id);
     if todo.is_empty() {
         // It could offer the entries itself, without the SDK's checks.
         return Err(format!("{name} doesn't depend on kepler-sdk"));
+    }
+    // On every platform, so in the wasm build and the native one. Without one, it could offer the
+    // entries itself there.
+    let everywhere = nodes
+        .iter()
+        .filter(|n| n["id"] == id)
+        .flat_map(|n| n["deps"].as_array().into_iter().flatten())
+        .filter(|d| {
+            d["dep_kinds"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|k| k["kind"].is_null() && k["target"].is_null())
+        })
+        .filter_map(|d| d["pkg"].as_str())
+        .filter_map(&by_id)
+        .any(|p| p["name"] == "kepler-sdk");
+    if !everywhere {
+        return Err(format!(
+            "{name} depends on kepler-sdk only on some platforms. A script crate depends on it on all"
+        ));
     }
     for id in &todo {
         let other = by_id(id).ok_or_else(|| format!("{id} is not in the metadata"))?;
@@ -179,6 +201,11 @@ fn same(a: &Path, b: &Path) -> bool {
 
 /// Refuses a `static` in any Rust file under `folder`. Wasm undoes a change to one after a call,
 /// but native code keeps it, and a snapshot misses it in both.
+///
+/// Also refuses the word `clippy` anywhere, as `cfg(clippy)` would show Clippy other code than the
+/// one a game builds. The word is enough: without a procedural macro, no `cfg` can name `clippy`
+/// unless the word is in a file. And a file that only a build without `cfg(clippy)` reads is
+/// reached through a `cfg` that names it, in a file that Clippy read or under `folder`.
 pub fn statics(folder: &Path) -> Result<(), Error> {
     let mut files = vec![];
     rust_files(folder, &mut files)?;
@@ -188,20 +215,24 @@ pub fn statics(folder: &Path) -> Result<(), Error> {
         let tokens: TokenStream = text
             .parse()
             .map_err(|e| Error::Build(format!("{}: not Rust: {e}", file.display())))?;
-        if let Some(line) = first_static(tokens) {
-            return Err(Error::Static { file, line });
-        }
+        scan(file, tokens)?;
     }
     Ok(())
 }
 
-/// Refuses a `static` in any file that rustc read to build the library, from `dep_info`, cargo's
+/// Refuses a `static` or `clippy` in any file that rustc read to build the library, from `dep_info`, cargo's
 /// `.d` file. `#[path]` and `include!` can read a file outside the library's folder. A dependency's
 /// own files are left out. A relative path is relative to the workspace. A file that isn't Rust
 /// tokens is data for `include_str!` or `include_bytes!`: rustc refuses to compile it as code.
 pub fn compiled(dep_info: &Path, package: &Package) -> Result<(), Error> {
     let text = fs::read_to_string(dep_info)?;
     for file in sources(&text) {
+        // Clippy adds the manifest of the folder it runs in, the workspace's, which may name
+        // `clippy` in its `[lints]`. A module only has this path if the library is at the
+        // workspace's root, and then it is scanned.
+        if file == Path::new("Cargo.toml") && package.source != package.root {
+            continue;
+        }
         let file = canonical(&package.root.join(file));
         let theirs = package.dependencies.iter().any(|d| file.starts_with(d));
         if theirs && !file.starts_with(&package.source) {
@@ -213,9 +244,18 @@ pub fn compiled(dep_info: &Path, package: &Package) -> Result<(), Error> {
         let Ok(tokens) = text.parse::<TokenStream>() else {
             continue;
         };
-        if let Some(line) = first_static(tokens) {
-            return Err(Error::Static { file, line });
-        }
+        scan(file, tokens)?;
+    }
+    Ok(())
+}
+
+/// Refuses a `static`, and the word `clippy`, in one file of the script.
+fn scan(file: PathBuf, tokens: TokenStream) -> Result<(), Error> {
+    if let Some(line) = first_word(tokens.clone(), &["clippy", "r#clippy"]) {
+        return Err(Error::Clippy { file, line });
+    }
+    if let Some(line) = first_static(tokens) {
+        return Err(Error::Static { file, line });
     }
     Ok(())
 }
@@ -276,6 +316,18 @@ fn first_static(tokens: TokenStream) -> Option<usize> {
     None
 }
 
+/// The line of the first identifier in `words`, also in a macro's input or `#[allow(clippy::x)]`:
+/// a macro can take a word from either and put it in a `cfg`.
+fn first_word(tokens: TokenStream, words: &[&str]) -> Option<usize> {
+    tokens.into_iter().find_map(|token| match &token {
+        TokenTree::Group(group) => first_word(group.stream(), words),
+        TokenTree::Ident(word) if words.contains(&word.to_string().as_str()) => {
+            Some(word.span().start().line)
+        }
+        _ => None,
+    })
+}
+
 fn is_quote(token: Option<&TokenTree>) -> bool {
     matches!(token, Some(TokenTree::Punct(p)) if p.as_char() == '\'')
 }
@@ -303,6 +355,22 @@ mod tests {
         assert_eq!(line("// static X: u8 = 0;\nfn f() {}"), None);
         assert_eq!(line("/* static */ fn r#static() {}"), None);
         assert_eq!(line("fn f<T: 'static>() {}"), None);
+    }
+
+    #[test]
+    fn finds_the_word_clippy() {
+        let line = |source: &str| first_word(source.parse().unwrap(), &["clippy", "r#clippy"]);
+        assert_eq!(line("#[cfg(not(clippy))] fn f() {}"), Some(1));
+        assert_eq!(
+            line("\n#[cfg_attr(clippy, path = \"a.rs\")] mod a;"),
+            Some(2)
+        );
+        assert_eq!(line("fn f() -> bool { cfg!(r#clippy) }"), Some(1));
+        // A macro could put either in a `cfg`.
+        assert_eq!(line("m!(clippy);"), Some(1));
+        assert_eq!(line("#[allow(clippy::pedantic)] fn f() {}"), Some(1));
+        assert_eq!(line("// clippy\nconst X: &str = \"clippy\";"), None);
+        assert_eq!(line("fn f(clippy_free: u8) {}"), None);
     }
 
     const SDK: &str = "/engine/sdk/Cargo.toml";
@@ -393,6 +461,17 @@ mod tests {
         let text = metadata(&[("kepler-sdk", SDK, "dev")], &[library()]);
         let error = package(&text, "/game/Cargo.toml".as_ref(), SDK.as_ref()).unwrap_err();
         assert!(error.contains("doesn't depend on kepler-sdk"), "{error}");
+    }
+
+    #[test]
+    fn refuses_an_sdk_of_some_platforms_only() {
+        let mut text: serde_json::Value =
+            serde_json::from_str(&metadata(&[ENGINE], &[library()])).unwrap();
+        text["resolve"]["nodes"][0]["deps"][0]["dep_kinds"][0]["target"] =
+            "cfg(target_os = \"android\")".into();
+        let error =
+            package(&text.to_string(), "/game/Cargo.toml".as_ref(), SDK.as_ref()).unwrap_err();
+        assert!(error.contains("only on some platforms"), "{error}");
     }
 
     #[test]
