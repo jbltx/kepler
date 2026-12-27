@@ -10,6 +10,10 @@
     body { font: 13px/1.5 system-ui, sans-serif; color: #1d2733; user-select: none; -webkit-user-select: none; }
     #status, #keys { position: fixed; left: 12px; margin: 0; pointer-events: none; }
     #status { top: 8px; font-variant-numeric: tabular-nums; }
+    #checked {
+        position: fixed; top: 8px; right: 12px; margin: 0; max-width: 32em; padding: 0.5em 1em;
+        background: #fff; border-radius: 8px; user-select: text; -webkit-user-select: text;
+    }
     #keys { bottom: 8px; }
     #failed {
         position: fixed; inset: 0; margin: auto; width: fit-content; height: fit-content; max-width: 36em;
@@ -20,6 +24,7 @@
 <canvas id="canvas"></canvas>
 <p id="status">Kepler | loading</p>
 <p id="keys"></p>
+<p id="checked" role="status" hidden></p>
 <p id="failed" role="alert" hidden></p>
 <script type="module">
     const [canvas, status, failed, keys] = ["canvas", "status", "failed", "keys"].map((id) => document.getElementById(id));
@@ -57,7 +62,7 @@
     const bodies = text === null ? undefined : Number(text);
     keys.textContent = (text === null ? "WASD walk · left click cast a fireball" : "B throw a ball · drag to turn")
         + " · scroll to zoom · C camera back · P pause · N one tick · Enter start again"
-        + (text === null ? " · V save a replay" : "");
+        + (text === null ? " · V save a replay · drop one here to check it" : "");
     try {
         if (!navigator.gpu) {
             throw "This browser has no WebGPU, and Kepler can't draw without it.\n"
@@ -68,6 +73,37 @@
         }
         const { default: load, play } = await import("./kepler-player.js");
         await load();
+        // A replay that somebody drops here, such as one of the native player, plays again. The
+        // state hash at the end is the one that `kepler replay check` shows for it.
+        // It plays in a worker, see check.js, so the picture doesn't stop.
+        const checked = document.getElementById("checked");
+        let worker;
+        addEventListener("dragover", (e) => e.preventDefault());
+        addEventListener("drop", async (e) => {
+            e.preventDefault();
+            const file = e.dataTransfer.files[0];
+            if (!file) return;
+            // Only the last one counts.
+            worker?.terminate();
+            const mine = worker = new Worker(new URL("check.js", import.meta.url), { type: "module" });
+            const say = (what) => {
+                checked.textContent = `${file.name}: ${what}`;
+                checked.hidden = false;
+            };
+            say("checking");
+            mine.onmessage = ({ data }) => {
+                say(data);
+                mine.terminate();
+            };
+            // A panic traps the instance. It doesn't stop the page.
+            mine.onerror = (error) => {
+                error.preventDefault();
+                say(`not the same run: ${error.message}`);
+                mine.terminate();
+            };
+            const bytes = await file.arrayBuffer();
+            mine.postMessage(bytes, [bytes]);
+        });
         play(canvas, bodies);
         canvas.focus();
     } catch (error) {

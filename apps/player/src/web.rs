@@ -37,3 +37,10 @@ pub fn hashes(bodies: Option<u16>, ticks: u32) -> Vec<u64> {
 pub fn replay(ticks: u32) -> Vec<u8> {
     hashes::replay(ticks.into()).expect("a game without NaN")
 }
+
+/// Plays a replay of arena again, such as one that `kepler-player` wrote, and says whether it is the
+/// same run, with its state hash at the end. `kepler replay check` says the same natively.
+#[wasm_bindgen]
+pub fn check(replay: &[u8]) -> String {
+    hashes::check(replay).unwrap_or_else(|e| format!("not the same run: {e}"))
+}

@@ -322,8 +322,11 @@ fn check<S: Start>(path: &Path, given: &Given) -> Result<Answer, Failure> {
     let fresh = || content.start(seed).expect("the scene started once");
     play(&replay, game, fresh).map_err(|e| failed(path, e))?;
     let (ticks, snapshots) = (replay.ticks(), replay.snapshots.len());
+    // Each hash was compared, so the last one stands for the run: another build can show it too.
+    // A replay that reads has at least one.
+    let hash = format!("{:016x}", replay.hashes.last().copied().unwrap_or_default());
     let mut lines = vec![format!(
-        "the run is the same: {ticks} ticks, {snapshots} snapshots"
+        "the run is the same: {ticks} ticks, {snapshots} snapshots, state hash {hash} at the end"
     )];
     if let Some(origin) = &replay.origin {
         lines.push(format!(
@@ -338,6 +341,7 @@ fn check<S: Start>(path: &Path, given: &Given) -> Result<Answer, Failure> {
             "same": true,
             "ticks": [replay.first(), replay.last()],
             "snapshots": snapshots,
+            "hash": hash,
             "origin": origin(&replay),
         }),
     })
