@@ -1,0 +1,21 @@
+[package]
+name = "kepler-test-engine"
+description = "A small game that runs scripts, natively and in a browser, and writes down all that they do"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+test = false
+doctest = false
+
+[dependencies]
+kepler-ecs = { workspace = true }
+kepler-math = { workspace = true }
+kepler-script = { workspace = true, features = ["wasm"] }
+serde = { workspace = true }

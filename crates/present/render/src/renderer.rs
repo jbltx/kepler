@@ -1,0 +1,419 @@
+use crate::mesh::{Mesh, Vertex, capsule, cube};
+use crate::view::Matrix;
+use crate::{Frame, Gpu, Shape, Thing, View};
+use bytemuck::{Pod, Zeroable};
+use std::ops::Range;
+use wgpu::util::DeviceExt;
+use wgpu::{BufferUsages, ShaderStages, TextureFormat, TextureUsages};
+
+const DEPTH: TextureFormat = TextureFormat::Depth32Float;
+/// Smooth edges. Every graphics card can do 4.
+const SAMPLES: u32 = 4;
+const SHADOW_MAP: u16 = 2048;
+/// Linear light.
+const SKY: [f32; 3] = [0.50, 0.63, 0.78];
+
+/// As in the shader, where a `vec3f` starts at a multiple of 16 bytes.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct Globals {
+    picture_from_world: Matrix,
+    sun_from_world: Matrix,
+    eye: [f32; 3],
+    sight: f32,
+    to_sun: [f32; 3],
+    shadow_pixel: f32,
+    sky: [f32; 3],
+    padding: f32,
+}
+
+/// A [`Thing`] for the shader.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct Instance {
+    center: [f32; 3],
+    half: f32,
+    rotation: [f32; 4],
+    size: [f32; 3],
+    color: [u8; 4],
+}
+
+impl Instance {
+    fn new(thing: &Thing) -> Self {
+        let (size, half) = match thing.shape {
+            Shape::Box { half } => ([half.x, half.y, half.z], 0.0),
+            Shape::Sphere { radius } => ([radius; 3], 0.0),
+            Shape::Capsule { half, radius } => ([radius; 3], half),
+        };
+        let (p, q) = (thing.at.position, thing.at.rotation);
+        let [r, g, b] = thing.color;
+        Self {
+            center: [p.x, p.y, p.z],
+            half,
+            rotation: [q.x, q.y, q.z, q.w],
+            size,
+            color: [r, g, b, if thing.squares { 255 } else { 0 }],
+        }
+    }
+}
+
+/// A mesh on the graphics card.
+struct Model {
+    vertices: wgpu::Buffer,
+    indices: wgpu::Buffer,
+    count: u32,
+}
+
+impl Model {
+    fn new(gpu: &Gpu, mesh: &Mesh) -> Self {
+        let buffer = |contents, usage| {
+            let label = Some("mesh");
+            gpu.device
+                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label,
+                    contents,
+                    usage,
+                })
+        };
+        Self {
+            vertices: buffer(bytemuck::cast_slice(&mesh.vertices), BufferUsages::VERTEX),
+            indices: buffer(bytemuck::cast_slice(&mesh.indices), BufferUsages::INDEX),
+            count: u32::try_from(mesh.indices.len()).expect("a small mesh"),
+        }
+    }
+}
+
+pub struct Renderer {
+    format: TextureFormat,
+    picture: wgpu::RenderPipeline,
+    shadow: wgpu::RenderPipeline,
+    globals: wgpu::Buffer,
+    globals_group: wgpu::BindGroup,
+    shadow_map: wgpu::TextureView,
+    shadow_group: wgpu::BindGroup,
+    cube: Model,
+    capsule: Model,
+    instances: wgpu::Buffer,
+    /// Color and depth with [`SAMPLES`], for frames of this size.
+    layers: Option<([u32; 2], wgpu::TextureView, wgpu::TextureView)>,
+}
+
+impl Renderer {
+    /// `format` is that of the frames: [`Screen::format`](crate::Screen::format) or
+    /// [`Canvas::FORMAT`](crate::Canvas::FORMAT).
+    #[must_use]
+    pub fn new(gpu: &Gpu, format: TextureFormat) -> Self {
+        let device = &gpu.device;
+        let globals = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("globals"),
+            size: size_of::<Globals>() as u64,
+            usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let (globals_layout, globals_group) = group(
+            device,
+            &[(
+                wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                globals.as_entire_binding(),
+            )],
+        );
+        let side = u32::from(SHADOW_MAP);
+        let usage = TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING;
+        let shadow_map = layer(device, [side; 2], DEPTH, 1, usage);
+        let shadow_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("shadow"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            compare: Some(wgpu::CompareFunction::LessEqual),
+            ..Default::default()
+        });
+        let (shadow_layout, shadow_group) = group(
+            device,
+            &[
+                (
+                    wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Depth,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    wgpu::BindingResource::TextureView(&shadow_map),
+                ),
+                (
+                    wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
+                    wgpu::BindingResource::Sampler(&shadow_sampler),
+                ),
+            ],
+        );
+        let shader = device.create_shader_module(wgpu::include_wgsl!("shader.wgsl"));
+        let both = [Some(&globals_layout), Some(&shadow_layout)];
+        Self {
+            format,
+            picture: pipeline(device, &shader, "vertex", &both, Some(format)),
+            // It draws the shadow map, so it can't read it.
+            shadow: pipeline(device, &shader, "shadow", &both[..1], None),
+            globals,
+            globals_group,
+            shadow_map,
+            shadow_group,
+            cube: Model::new(gpu, &cube()),
+            capsule: Model::new(gpu, &capsule()),
+            instances: instance_buffer(device, 1024),
+            layers: None,
+        }
+    }
+
+    /// The order of `things` doesn't matter.
+    pub fn draw(&mut self, gpu: &Gpu, frame: &Frame, view: &View, things: &[Thing]) {
+        let (boxes, round): (Vec<_>, Vec<_>) = things
+            .iter()
+            .partition(|t| matches!(t.shape, Shape::Box { .. }));
+        let instances: Vec<_> = boxes
+            .iter()
+            .chain(&round)
+            .copied()
+            .map(Instance::new)
+            .collect();
+        let bytes: &[u8] = bytemuck::cast_slice(&instances);
+        if bytes.len() as u64 > self.instances.size() {
+            self.instances = instance_buffer(&gpu.device, instances.len().next_power_of_two());
+        }
+        gpu.queue.write_buffer(&self.instances, 0, bytes);
+        gpu.queue
+            .write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals(view, frame)));
+
+        let count = |n: usize| u32::try_from(n).expect("fewer things than memory holds");
+        let (middle, end) = (count(boxes.len()), count(instances.len()));
+        let parts = [(&self.cube, 0..middle), (&self.capsule, middle..end)];
+
+        if self.layers.as_ref().is_none_or(|l| l.0 != frame.size) {
+            let layer = |format| {
+                let usage = TextureUsages::RENDER_ATTACHMENT;
+                layer(&gpu.device, frame.size, format, SAMPLES, usage)
+            };
+            self.layers = Some((frame.size, layer(self.format), layer(DEPTH)));
+        }
+        let (_, color, depth) = self.layers.as_ref().expect("made above");
+
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("shadow"),
+                depth_stencil_attachment: Some(cleared(&self.shadow_map, wgpu::StoreOp::Store)),
+                ..Default::default()
+            });
+            pass.set_pipeline(&self.shadow);
+            pass.set_bind_group(0, &self.globals_group, &[]);
+            self.models(&mut pass, &parts);
+        }
+        {
+            let [r, g, b] = SKY.map(f64::from);
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("picture"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: color,
+                    depth_slice: None,
+                    resolve_target: Some(&frame.view),
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color { r, g, b, a: 1.0 }),
+                        store: wgpu::StoreOp::Discard,
+                    },
+                })],
+                depth_stencil_attachment: Some(cleared(depth, wgpu::StoreOp::Discard)),
+                ..Default::default()
+            });
+            pass.set_pipeline(&self.picture);
+            pass.set_bind_group(0, &self.globals_group, &[]);
+            pass.set_bind_group(1, &self.shadow_group, &[]);
+            self.models(&mut pass, &parts);
+        }
+        gpu.queue.submit([encoder.finish()]);
+    }
+
+    fn models(&self, pass: &mut wgpu::RenderPass<'_>, parts: &[(&Model, Range<u32>)]) {
+        pass.set_vertex_buffer(1, self.instances.slice(..));
+        for (model, instances) in parts {
+            pass.set_vertex_buffer(0, model.vertices.slice(..));
+            pass.set_index_buffer(model.indices.slice(..), wgpu::IndexFormat::Uint16);
+            pass.draw_indexed(0..model.count, 0, instances.clone());
+        }
+    }
+}
+
+#[allow(clippy::cast_precision_loss)] // A picture is never 2^24 pixels wide.
+fn globals(view: &View, frame: &Frame) -> Globals {
+    let sun = view.to_sun.normalized().unwrap_or(kepler_math::Vec3::Y);
+    let [width, height] = frame.size;
+    Globals {
+        picture_from_world: view.matrix(width as f32 / height as f32),
+        sun_from_world: view.sun_matrix(),
+        eye: [view.eye.x, view.eye.y, view.eye.z],
+        sight: view.sight,
+        to_sun: [sun.x, sun.y, sun.z],
+        shadow_pixel: 2.0 * view.shadows / f32::from(SHADOW_MAP),
+        sky: SKY,
+        padding: 0.0,
+    }
+}
+
+fn instance_buffer(device: &wgpu::Device, count: usize) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("things"),
+        size: (count * size_of::<Instance>()) as u64,
+        usage: BufferUsages::VERTEX | BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    })
+}
+
+fn layer(
+    device: &wgpu::Device,
+    [width, height]: [u32; 2],
+    format: TextureFormat,
+    samples: u32,
+    usage: TextureUsages,
+) -> wgpu::TextureView {
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("layer"),
+        size: wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: samples,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    });
+    texture.create_view(&Default::default())
+}
+
+fn cleared(
+    view: &wgpu::TextureView,
+    store: wgpu::StoreOp,
+) -> wgpu::RenderPassDepthStencilAttachment<'_> {
+    wgpu::RenderPassDepthStencilAttachment {
+        view,
+        depth_ops: Some(wgpu::Operations {
+            load: wgpu::LoadOp::Clear(1.0),
+            store,
+        }),
+        stencil_ops: None,
+    }
+}
+
+/// What a shader reads, numbered from zero.
+fn group(
+    device: &wgpu::Device,
+    parts: &[(wgpu::BindingType, wgpu::BindingResource<'_>)],
+) -> (wgpu::BindGroupLayout, wgpu::BindGroup) {
+    let layout: Vec<_> = (0..)
+        .zip(parts)
+        .map(|(binding, (ty, _))| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: ShaderStages::VERTEX_FRAGMENT,
+            ty: *ty,
+            count: None,
+        })
+        .collect();
+    let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: None,
+        entries: &layout,
+    });
+    let entries: Vec<_> = (0..)
+        .zip(parts)
+        .map(|(binding, (_, resource))| wgpu::BindGroupEntry {
+            binding,
+            resource: resource.clone(),
+        })
+        .collect();
+    let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: None,
+        layout: &layout,
+        entries: &entries,
+    });
+    (layout, group)
+}
+
+/// Without a `color` it only writes depth, for the shadow map.
+fn pipeline(
+    device: &wgpu::Device,
+    shader: &wgpu::ShaderModule,
+    vertex: &str,
+    groups: &[Option<&wgpu::BindGroupLayout>],
+    color: Option<TextureFormat>,
+) -> wgpu::RenderPipeline {
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some(vertex),
+        bind_group_layouts: groups,
+        immediate_size: 0,
+    });
+    let targets = [color.map(Into::into)];
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(vertex),
+        layout: Some(&layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some(vertex),
+            compilation_options: Default::default(),
+            buffers: &[
+                Some(wgpu::VertexBufferLayout {
+                    array_stride: size_of::<Vertex>() as u64,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32],
+                }),
+                Some(wgpu::VertexBufferLayout {
+                    array_stride: size_of::<Instance>() as u64,
+                    step_mode: wgpu::VertexStepMode::Instance,
+                    attributes: &wgpu::vertex_attr_array![
+                        3 => Float32x3, 4 => Float32, 5 => Float32x4, 6 => Float32x3, 7 => Unorm8x4
+                    ],
+                }),
+            ],
+        },
+        primitive: wgpu::PrimitiveState {
+            cull_mode: Some(wgpu::Face::Back),
+            ..Default::default()
+        },
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: DEPTH,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::Less),
+            stencil: Default::default(),
+            bias: Default::default(),
+        }),
+        multisample: wgpu::MultisampleState {
+            count: if color.is_some() { SAMPLES } else { 1 },
+            ..Default::default()
+        },
+        fragment: color.is_some().then(|| wgpu::FragmentState {
+            module: shader,
+            entry_point: Some("fragment"),
+            compilation_options: Default::default(),
+            targets: &targets,
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use wgpu::naga;
+
+    /// Also on a machine without a graphics card, where nothing else reads the shader.
+    #[test]
+    fn the_shader_is_valid() {
+        let source = include_str!("shader.wgsl");
+        let module = naga::front::wgsl::parse_str(source)
+            .unwrap_or_else(|e| panic!("{}", e.emit_to_string(source)));
+        naga::valid::Validator::new(Default::default(), naga::valid::Capabilities::empty())
+            .validate(&module)
+            .unwrap_or_else(|e| panic!("{}", e.emit_to_string(source)));
+    }
+}

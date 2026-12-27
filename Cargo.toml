@@ -8,6 +8,7 @@ members = [
     "gates/scripts",
     "sdk",
     "sdk/examples/combat",
+    "sdk/tests/engine",
     "sdk/tests/mischief",
     "xtask",
 ]
@@ -25,6 +26,7 @@ kepler-hub = { path = "crates/author/hub" }
 kepler-math = { path = "crates/sim/math" }
 kepler-physics = { path = "crates/sim/physics" }
 kepler-protocol = { path = "crates/author/protocol" }
+kepler-render = { path = "crates/present/render" }
 kepler-replay = { path = "crates/sim/replay" }
 kepler-script = { path = "crates/sim/script" }
 kepler-sdk = { path = "sdk" }
@@ -37,6 +39,13 @@ serde_json = { version = "1", features = ["float_roundtrip"] }
 # The operating system's randomness.
 getrandom = "0.4"
 lexopt = "0.3"
+# Graphics, only for `crates/present` and the apps. Metal on a Mac, Vulkan elsewhere.
+wgpu = { version = "31.0.1", default-features = false, features = ["std", "wgsl", "metal", "vulkan"] }
+# X11 also works on Wayland desktops, and needs fewer dependencies than both.
+winit = { version = "0.30.13", default-features = false, features = ["rwh_06", "x11"] }
+bytemuck = { version = "1.25", features = ["derive"] }
+pollster = "1"
+png = "0.18"
 signal-hook = "0.4"
 tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 

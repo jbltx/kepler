@@ -1,0 +1,122 @@
+//! Draws real pictures. A machine without a graphics card skips these, and says so.
+
+use kepler_math::{Quat, Transform, Vec3};
+use kepler_render::{Canvas, Gpu, Renderer, Shape, Thing, View};
+use std::io::Write;
+
+const SIZE: u32 = 200;
+
+/// From above, with the sun from the right.
+const VIEW: View = View {
+    eye: Vec3::new(0.0, 10.0, 0.01),
+    target: Vec3::ZERO,
+    angle: 1.0,
+    to_sun: Vec3::new(1.0, 1.0, 0.0),
+    shadows: 20.0,
+    sight: 1000.0,
+};
+
+fn gpu() -> Option<Gpu> {
+    match pollster::block_on(Gpu::new()) {
+        Ok(gpu) => Some(gpu),
+        Err(e) => {
+            // `eprintln!` would be hidden, because the test passes.
+            let _ = writeln!(std::io::stderr(), "SKIPPED a test that draws: {e}");
+            None
+        }
+    }
+}
+
+struct Picture(Vec<u8>);
+
+impl Picture {
+    fn draw(gpu: &Gpu, things: &[Thing]) -> Self {
+        let canvas = Canvas::new(gpu, [SIZE, SIZE]);
+        let mut renderer = Renderer::new(gpu, Canvas::FORMAT);
+        renderer.draw(gpu, &canvas.frame(), &VIEW, things);
+        Self(canvas.read(gpu).unwrap())
+    }
+
+    /// The color at a place on the ground.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // Inside the picture.
+    fn at(&self, x: f32, z: f32) -> [i32; 3] {
+        let metre = 100.0 / (10.0 * 0.5_f32.tan());
+        let (x, y) = ((100.0 + x * metre) as usize, (100.0 + z * metre) as usize);
+        let pixel = (y * SIZE as usize + x) * 4;
+        [0, 1, 2].map(|i| i32::from(self.0[pixel + i]))
+    }
+
+    fn light(&self, x: f32, z: f32) -> i32 {
+        self.at(x, z).iter().sum()
+    }
+}
+
+fn thing(shape: Shape, position: Vec3, color: [u8; 3]) -> Thing {
+    Thing {
+        shape,
+        at: Transform {
+            position,
+            ..Transform::default()
+        },
+        color,
+        squares: false,
+    }
+}
+
+fn floor() -> Thing {
+    let half = Vec3::new(4.0, 0.5, 4.0);
+    thing(Shape::Box { half }, Vec3::Y * -0.5, [200, 200, 200])
+}
+
+#[test]
+fn a_ball_is_where_it_should_be_and_has_a_shadow() {
+    let Some(gpu) = gpu() else { return };
+    let ball = thing(Shape::Sphere { radius: 0.5 }, Vec3::Y * 1.5, [220, 30, 30]);
+    let empty = Picture::draw(&gpu, &[floor()]);
+    let picture = Picture::draw(&gpu, &[ball, floor()]);
+
+    let [red, green, _] = picture.at(0.0, 0.0);
+    assert!(red > 2 * green, "a red ball: {red} {green}");
+    // The sun is at 45 degrees on the right, so the shadow is as far to the left as the ball is up.
+    assert!(picture.light(-1.5, 0.0) < empty.light(-1.5, 0.0) * 3 / 4);
+    for (x, z) in [(1.5, 0.0), (0.0, 1.5), (0.0, -1.5), (-3.5, 0.0)] {
+        let (with, without) = (picture.light(x, z), empty.light(x, z));
+        assert!((with - without).abs() < 6, "{x} {z}: {with} {without}");
+    }
+    // Beyond the floor is the sky.
+    let [red, _, blue] = picture.at(0.0, 5.0);
+    assert!(blue > red + 20, "a blue sky: {red} {blue}");
+}
+
+#[test]
+fn a_capsule_has_its_length_along_its_own_y() {
+    let Some(gpu) = gpu() else { return };
+    let mut capsule = thing(
+        Shape::Capsule {
+            half: 1.0,
+            radius: 0.3,
+        },
+        Vec3::Y,
+        [30, 200, 30],
+    );
+    // Lies along X.
+    capsule.at.rotation = Quat::from_axis_angle(Vec3::Z, std::f32::consts::FRAC_PI_2);
+    let picture = Picture::draw(&gpu, &[capsule]);
+    let green = |x, z| {
+        let [red, green, _] = picture.at(x, z);
+        green > red + 40
+    };
+    assert!(green(0.0, 0.0) && green(1.2, 0.0) && green(-1.2, 0.0));
+    assert!(!green(1.7, 0.0) && !green(0.0, 0.6) && !green(0.0, -0.6));
+}
+
+#[test]
+fn more_things_than_there_was_room_for() {
+    let Some(gpu) = gpu() else { return };
+    let far = thing(Shape::Sphere { radius: 0.1 }, Vec3::Y * -100.0, [255, 0, 0]);
+    let mut things = vec![far; 5000];
+    let ball = thing(Shape::Sphere { radius: 0.5 }, Vec3::ZERO, [220, 30, 30]);
+    things.push(ball);
+    let [red, green, _] = Picture::draw(&gpu, &things).at(0.0, 0.0);
+    assert!(red > 2 * green, "the last one is there: {red} {green}");
+}

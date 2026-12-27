@@ -1,0 +1,23 @@
+[package]
+name = "kepler-player"
+description = "Plays a scene in a window"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+kepler-ecs = { workspace = true }
+kepler-math = { workspace = true }
+kepler-physics = { workspace = true }
+kepler-render = { workspace = true }
+lexopt = { workspace = true }
+png = { workspace = true }
+pollster = { workspace = true }
+serde = { workspace = true }
+wgpu = { workspace = true }
+winit = { workspace = true }
