@@ -1,0 +1,17 @@
+{
+  "kepler": 74,
+  "kepler-content": 96,
+  "kepler-cook": 93,
+  "kepler-ecs": 94,
+  "kepler-example-combat": 92,
+  "kepler-hub": 95,
+  "kepler-math": 98,
+  "kepler-physics": 98,
+  "kepler-protocol": 94,
+  "kepler-scenes": 91,
+  "kepler-script": 82,
+  "kepler-sdk": 85,
+  "kepler-spatial": 95,
+  "kepler-test-mischief": 86,
+  "kepler-ugas": 96
+}

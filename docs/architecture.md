@@ -45,6 +45,16 @@ A folder appears when its first crate does.
 
 The gates check this with lints and by comparing state hashes between Linux x64, macOS arm64 and wasm32.
 
+## Gates
+
+`cargo xtask gate` runs every PR gate. Some gates measure a number per crate and keep `main`'s numbers in `gates/baselines/<gate>.json`. A PR fails if a number gets worse than that, beyond a small tolerance for noise. A new crate passes and starts at its first number.
+
+Baselines only get stricter. After a merge, the train writes the numbers that got better, through a PR of its own that changes nothing else. Only the owner makes one looser, in a PR with the label `gate-change`.
+
+| Gate | Number | Better | Tolerance |
+|---|---|---|---|
+| `coverage` | Line coverage from the tests, without the code in `tests/` | Higher | 0.5 points |
+
 ## Merge train
 
 The train merges only through a pull request. It never pushes to `main`.

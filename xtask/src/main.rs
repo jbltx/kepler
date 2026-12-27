@@ -1,6 +1,8 @@
 //! `cargo xtask <command>`. Run it without a command for the list.
 
+mod baselines;
 mod changes;
+mod coverage;
 mod gate;
 mod hashes;
 mod leftovers;
@@ -37,6 +39,9 @@ const USAGE: &str = "usage: cargo xtask <command>
       --land <bundle>  third job: puts that commit on `main`, or refuses a PR";
 
 fn main() -> ExitCode {
+    if let Some(code) = coverage::wrap_rustc() {
+        return code;
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let result = run::go_to_root().and_then(|()| match args[..] {
