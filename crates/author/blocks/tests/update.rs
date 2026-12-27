@@ -258,6 +258,50 @@ fn files_come_and_go() {
 }
 
 #[test]
+fn an_update_leaves_a_file_alone_that_the_game_did_not_take() {
+    let file = "entities/heat.yaml";
+    // The second one has the text of the block, so only `origin.json` tells whose file it is.
+    let other = CURVE.replace("out: 1", "out: 7");
+    for own in [Some(other.as_str()), Some(CURVE), None] {
+        let mut game = files(&[
+            ("entities/vitals.yaml", VITALS),
+            ("entities/scene.yaml", SCENE),
+        ]);
+        game.extend(own.map(|text| (file.into(), text.into())));
+        let into = Targets {
+            without: [file.to_owned()].into(),
+            ..Targets::default()
+        };
+        let block = Block::from_files(lava()).unwrap();
+        let plan = add(&block, &Game::new(game.clone()), &origin("old"), &into).unwrap();
+        let mut game = after(game, &plan.texts);
+
+        let changed = next(&[(file, "out: 1", "out: 2")]);
+        let mut gone = next(&[
+            ("block.toml", "1.1.0", "1.2.0"),
+            ("block.toml", "\"entities/heat.yaml\", ", ""),
+        ]);
+        gone.remove(file);
+        let back = next(&[("block.toml", "1.1.0", "1.3.0"), (file, "out: 1", "out: 3")]);
+        for version in [changed, gone, back] {
+            let update = try_update(version.clone(), &game, &[]).unwrap();
+            assert!(!update.plan.texts.contains_key(file), "{own:?}");
+            game = after(game, &update.plan.texts);
+            assert_eq!(game.get(file).map(String::as_str), own);
+            let kept = Game::new(game.clone()).kept("lava").unwrap();
+            assert_eq!(kept.without, into.without);
+            assert_eq!(kept.block, Block::from_files(version).unwrap());
+        }
+
+        let newest = next(&[("block.toml", "1.1.0", "1.4.0")]);
+        for side in [Side::Mine, Side::Theirs] {
+            let why = try_update(newest.clone(), &game, &[(file, side)]).unwrap_err();
+            assert!(why.to_string().contains("left out"), "{why}");
+        }
+    }
+}
+
+#[test]
 fn an_update_that_can_not_work_is_refused() {
     let new = next(&[]);
     let mut changed = game();

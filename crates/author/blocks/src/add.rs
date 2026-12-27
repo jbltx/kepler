@@ -18,7 +18,7 @@ pub struct Targets {
     /// The same for the scene.
     pub scene: Option<String>,
     /// Files of the block that the game doesn't take, for example because it registers the same
-    /// tags. An update then treats them like files that the game removed.
+    /// tags. An update never touches a file of the game at such a path.
     pub without: BTreeSet<String>,
 }
 
@@ -116,7 +116,7 @@ pub fn add(block: &Block, game: &Game, origin: &Origin, into: &Targets) -> Resul
     let own = own.map(|(file, text)| (file.to_owned(), text.to_owned()));
     let mut names = game.names.clone();
     let mut texts = BTreeMap::new();
-    for (file, text) in own.chain(keep(block, origin)) {
+    for (file, text) in own.chain(keep(block, origin, &into.without)) {
         match names.add(&file) {
             Ok(()) => drop(texts.insert(file, Some(text))),
             Err(why) => problems.push(why),

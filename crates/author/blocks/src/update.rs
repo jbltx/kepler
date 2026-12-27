@@ -102,12 +102,21 @@ pub fn update(
     if let Some(file) = sides.keys().find(|file| !files.contains(file.as_str())) {
         return Err(Refused::one(format!("`{name}` has no file {file:?}")).into());
     }
+    if let Some(file) = sides.keys().find(|file| old.without.contains(*file)) {
+        let why = format!("the game left out {file:?} of `{name}`, so an update doesn't touch it");
+        return Err(Refused::one(why).into());
+    }
     let mut texts = BTreeMap::new();
     let mut conflicts = vec![];
     for file in files {
         let (base, theirs) = (before.get(file).copied(), after.get(file).copied());
         let mine = game.files.get(file).map(String::as_str);
         if mine == theirs {
+            continue;
+        }
+        // A file of the game there has nothing to do with the block, also if it has the same text.
+        if old.without.contains(file) {
+            done.kept.push(file.into());
             continue;
         }
         let result = match (sides.get(file), base, mine, theirs) {
@@ -155,8 +164,8 @@ pub fn update(
         return Err(NotUpdated::Conflicts(conflicts));
     }
 
-    let new_copy = crate::origin::keep(new, origin);
-    for file in crate::origin::keep(&old.block, &old.origin).into_keys() {
+    let new_copy = crate::origin::keep(new, origin, &old.without);
+    for file in crate::origin::keep(&old.block, &old.origin, &old.without).into_keys() {
         if !new_copy.contains_key(&file) {
             texts.insert(file, None);
         }
