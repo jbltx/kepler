@@ -55,6 +55,10 @@ web-sys = { version = "0.3", features = ["HtmlCanvasElement"] }
 # `Instant` in a browser, where the one of `std` panics. Elsewhere it is the one of `std`.
 web-time = "1"
 tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
+# The UI of the editor. We paint it with our own wgpu, because `egui-wgpu` is still on wgpu 30.
+egui = { version = "0.38.1", default-features = false, features = ["bytemuck"] }
+egui-winit = { version = "0.38.1", default-features = false }
+epaint_default_fonts = "0.38.1"
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

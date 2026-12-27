@@ -11,7 +11,9 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-kepler-math = { workspace = true }
+# Without its feature `std`, so that nothing under a script links `std`. A workspace dependency can't
+# say that.
+kepler-math = { path = "../crates/sim/math", default-features = false }
 
 [dev-dependencies]
 kepler-example-combat = { path = "examples/combat" }

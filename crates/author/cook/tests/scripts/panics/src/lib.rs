@@ -1,9 +1,11 @@
 //! Has everything in it that could show its folder: panics, `file!()`, the place of a caller and
 //! the hash of a type. The cook step gives the same bytes wherever this folder is.
 
+#![no_std]
+
 mod part;
 
-use std::{any::TypeId, panic::Location};
+use core::{any::TypeId, panic::Location};
 
 use kepler_sdk::{ExecCalc, Execution};
 

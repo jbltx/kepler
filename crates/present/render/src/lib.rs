@@ -4,6 +4,7 @@
 //! change state. [`Gpu`] is the graphics card, [`Screen`] a window to draw to and [`Canvas`] a
 //! picture in memory.
 
+mod access;
 mod gpu;
 mod mesh;
 mod renderer;

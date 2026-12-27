@@ -1,5 +1,7 @@
 //! Brings in a `static` from a file outside its source folder. The cook step refuses it.
 
+#![no_std]
+
 use kepler_sdk::{ExecCalc, Execution};
 
 #[path = "../outside.rs"]

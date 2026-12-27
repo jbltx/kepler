@@ -1,6 +1,8 @@
 //! Keeps a count in a `static`, which a snapshot misses. The cook step refuses it.
 
-use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+#![no_std]
+
+use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
 use kepler_sdk::{ExecCalc, Execution};
 

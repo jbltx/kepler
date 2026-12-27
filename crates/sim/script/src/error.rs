@@ -75,8 +75,7 @@ impl fmt::Display for Error {
             }
             Self::BadState => f.write_str("the task's state is from another version of the script"),
             Self::KeepsState => f.write_str(
-                "the script changed a `static`, which a snapshot misses: keep state in the task. \
-                 A `HashMap` does this too: use a `BTreeMap`",
+                "the script changed a `static`, which a snapshot misses: keep state in the task",
             ),
             Self::Machine(why) => {
                 write!(

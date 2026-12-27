@@ -4,15 +4,41 @@
 //! differently. This crate uses the pure Rust `libm` instead. It is the only place the simulation
 //! may take such functions from. `+ - * /`, `sqrt`, `floor`, `ceil`, `trunc` and `abs` are exact in
 //! IEEE 754, so `std` is fine for those.
+//!
+//! Without the feature `std`, only the modules [`mod@f32`] and [`mod@f64`] are there.
 
+#![cfg_attr(not(feature = "std"), no_std)]
+
+#[cfg(feature = "std")]
 mod random;
+#[cfg(feature = "std")]
 mod vector;
 
+#[cfg(feature = "std")]
 pub use random::{InvalidRange, Pcg32};
+#[cfg(feature = "std")]
 pub use vector::{Quat, Transform, Vec3};
 
+/// Functions with one right answer, so both ways give the same bits. `std` has a machine instruction
+/// for them, and `core` none yet.
+macro_rules! exact {
+    ($float:ty, $($f:ident => $lib:ident),+) => {
+        $(
+            #[inline]
+            #[must_use]
+            pub fn $f(x: $float) -> $float {
+                #[cfg(feature = "std")]
+                return x.$f();
+                #[cfg(not(feature = "std"))]
+                return libm::$lib(x);
+            }
+        )+
+    };
+}
+
 macro_rules! functions {
-    ($name:ident, $float:ty, $doc:literal, $($f:ident => $lib:ident ( $($arg:ident),+ )),+ $(,)?) => {
+    ($name:ident, $float:ty, $doc:literal,
+     exact $sqrt:ident $floor:ident $ceil:ident $trunc:ident, $($f:ident => $lib:ident ( $($arg:ident),+ )),+ $(,)?) => {
         #[doc = $doc]
         pub mod $name {
             $(
@@ -22,6 +48,8 @@ macro_rules! functions {
                     libm::$lib($($arg),+)
                 }
             )+
+
+            exact!($float, sqrt => $sqrt, floor => $floor, ceil => $ceil, trunc => $trunc);
 
             /// The smaller value. If the two compare equal or one is NaN, this is `b`.
             /// `std` leaves the sign of `min(0.0, -0.0)` open, so it can differ by platform.
@@ -61,6 +89,7 @@ macro_rules! functions {
 }
 
 functions!(f32, f32, "Functions on `f32`, for physics and transforms.",
+    exact sqrtf floorf ceilf truncf,
     sin => sinf(x), cos => cosf(x), tan => tanf(x),
     asin => asinf(x), acos => acosf(x), atan => atanf(x), atan2 => atan2f(y, x),
     exp => expf(x), exp2 => exp2f(x), ln => logf(x), log2 => log2f(x), log10 => log10f(x),
@@ -69,6 +98,7 @@ functions!(f32, f32, "Functions on `f32`, for physics and transforms.",
 );
 
 functions!(f64, f64, "Functions on `f64`, for UGAS values.",
+    exact sqrt floor ceil trunc,
     sin => sin(x), cos => cos(x), tan => tan(x),
     asin => asin(x), acos => acos(x), atan => atan(x), atan2 => atan2(y, x),
     exp => exp(x), exp2 => exp2(x), ln => log(x), log2 => log2(x), log10 => log10(x),
@@ -77,6 +107,7 @@ functions!(f64, f64, "Functions on `f64`, for UGAS values.",
 );
 
 /// A hash over the results of every function here, for comparing platforms.
+#[cfg(feature = "std")]
 #[doc(hidden)]
 #[must_use]
 pub fn digest() -> u64 {
@@ -147,7 +178,7 @@ pub fn digest() -> u64 {
     h
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "std"))]
 mod tests {
     use super::{f32 as m32, f64 as m64};
 
@@ -165,6 +196,65 @@ mod tests {
         assert_eq!(m64::clamp(2.0, 4.0, 1.0), 4.0);
         assert_eq!(m64::clamp(5.0, 4.0, 1.0), 4.0);
         assert!(m64::clamp(f64::NAN, 0.0, 1.0).is_nan());
+    }
+
+    /// A script without `std` gets these from `libm`, and the engine from `std`.
+    #[test]
+    fn exact_functions_are_the_same_without_std() {
+        let check = |x: f64| {
+            for (ours, soft) in [
+                (m64::sqrt(x), libm::sqrt(x)),
+                (m64::floor(x), libm::floor(x)),
+                (m64::ceil(x), libm::ceil(x)),
+                (m64::trunc(x), libm::trunc(x)),
+            ] {
+                // The bits of a NaN are open.
+                assert!(
+                    ours.to_bits() == soft.to_bits() || ours.is_nan() && soft.is_nan(),
+                    "{x:e}: {ours:e} {soft:e}"
+                );
+            }
+        };
+        let check32 = |x: f32| {
+            for (ours, soft) in [
+                (m32::sqrt(x), libm::sqrtf(x)),
+                (m32::floor(x), libm::floorf(x)),
+                (m32::ceil(x), libm::ceilf(x)),
+                (m32::trunc(x), libm::truncf(x)),
+            ] {
+                assert!(
+                    ours.to_bits() == soft.to_bits() || ours.is_nan() && soft.is_nan(),
+                    "{x:e}: {ours:e} {soft:e}"
+                );
+            }
+        };
+        let mut random = super::Pcg32::new(3, 0);
+        let mut next = || random.next_u32();
+        for _ in 0..200_000 {
+            let bits = u64::from(next()) << 32 | u64::from(next());
+            // Any number, one without an exponent, which is subnormal, and one of usual size.
+            check(f64::from_bits(bits));
+            check(f64::from_bits(bits & 0x800f_ffff_ffff_ffff));
+            check(f64::from(next()) / 1024.0 - 2e6);
+            check32(f32::from_bits(next()));
+            check32(f32::from_bits(next() & 0x807f_ffff));
+        }
+        for x in [
+            0.0,
+            0.5,
+            1.0,
+            1.5,
+            f64::MIN_POSITIVE,
+            f64::MAX,
+            f64::INFINITY,
+            f64::NAN,
+        ] {
+            for x in [x, -x, x.next_up(), x.next_down()] {
+                check(x);
+                check32(x as f32);
+            }
+        }
+        assert_eq!(m64::sqrt(2.0).to_bits(), 0x3ff6_a09e_667f_3bcd);
     }
 
     /// One hash over many inputs and every function. The same number must come out on x64, arm64

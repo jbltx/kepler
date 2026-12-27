@@ -1,10 +1,15 @@
 //! The wasm side of [`crate::abi`]. [`crate::script!`] uses it.
 
-use std::{
+use alloc::{
+    string::{String, ToString},
+    vec,
+    vec::Vec,
+};
+use core::{
     alloc::{GlobalAlloc, Layout},
     arch::wasm32::{memory_grow, memory_size, unreachable},
-    panic,
-    sync::atomic::{AtomicUsize, Ordering::Relaxed},
+    panic::PanicInfo,
+    sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed},
 };
 
 use crate::{
@@ -94,13 +99,23 @@ impl Host for Engine {
 
 /// The engine calls this once, and keeps the memory that it leaves as the start of every call.
 pub fn describe(script: Script) {
-    // Without it, the engine only learns that the script stopped, not why.
-    panic::set_hook(Box::new(|info| {
-        let text = info.payload_as_str().unwrap_or_default();
-        Engine.fail(Reason::Panic, text);
-    }));
     for entry in script.entries {
         (entry.describe)(entry.name, &Engine);
+    }
+}
+
+/// Tells the engine why the script stops.
+pub fn panic(info: &PanicInfo) -> ! {
+    /// The engine resets it with the rest of the memory.
+    static PANICKED: AtomicBool = AtomicBool::new(false);
+    // Writing the message can panic too.
+    if PANICKED.swap(true, Relaxed) {
+        unreachable();
+    }
+    let message = info.message();
+    match message.as_str() {
+        Some(text) => Engine.fail(Reason::Panic, text),
+        None => Engine.fail(Reason::Panic, &message.to_string()),
     }
 }
 
@@ -144,15 +159,19 @@ impl Bump {
         }
     }
 
-    /// Moves the end, and gets more memory if it needs to.
-    fn end_at(&self, end: usize) -> bool {
+    /// Moves the end, and gets more memory if it needs to. If there is none, the script crashes here.
+    /// `alloc` would panic instead, and no message could tell a full machine from a script's bug.
+    fn end_at(&self, end: Option<usize>) {
         const PAGE: usize = 1 << 16;
         let have = memory_size(0) * PAGE;
-        if end > have && memory_grow(0, (end - have).div_ceil(PAGE)) == usize::MAX {
-            return false;
+        match end {
+            Some(end)
+                if end <= have || memory_grow(0, (end - have).div_ceil(PAGE)) != usize::MAX =>
+            {
+                self.next.store(end, Relaxed);
+            }
+            _ => unreachable(),
         }
-        self.next.store(end, Relaxed);
-        true
     }
 }
 
@@ -161,10 +180,8 @@ unsafe impl GlobalAlloc for Bump {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         let next = self.next.load(Relaxed).max(heap() as usize);
         let start = next.next_multiple_of(layout.align());
-        match start.checked_add(layout.size()) {
-            Some(end) if self.end_at(end) => start as *mut u8,
-            _ => std::ptr::null_mut(),
-        }
+        self.end_at(start.checked_add(layout.size()));
+        start as *mut u8
     }
 
     /// Only the last block can go back.
@@ -177,10 +194,8 @@ unsafe impl GlobalAlloc for Bump {
     unsafe fn realloc(&self, block: *mut u8, layout: Layout, size: usize) -> *mut u8 {
         let start = block as usize;
         if start + layout.size() == self.next.load(Relaxed) {
-            return match start.checked_add(size) {
-                Some(end) if self.end_at(end) => block,
-                _ => std::ptr::null_mut(),
-            };
+            self.end_at(start.checked_add(size));
+            return block;
         }
         if size <= layout.size() {
             return block;
@@ -188,9 +203,7 @@ unsafe impl GlobalAlloc for Bump {
         // SAFETY: the caller gives a valid size, and the new block is larger than the old one.
         unsafe {
             let new = self.alloc(Layout::from_size_align_unchecked(size, layout.align()));
-            if !new.is_null() {
-                block.copy_to_nonoverlapping(new, layout.size());
-            }
+            block.copy_to_nonoverlapping(new, layout.size());
             new
         }
     }

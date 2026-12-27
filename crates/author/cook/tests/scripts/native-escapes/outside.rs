@@ -1,7 +1,7 @@
 //! Outside the library's folder, and only in a native build, so neither the scan of that folder
 //! nor the wasm build sees it.
 
-use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
 static HITS: AtomicU32 = AtomicU32::new(0);
 
