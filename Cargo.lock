@@ -563,6 +563,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "kepler-spatial"
+version = "0.0.0"
+dependencies = [
+ "kepler-ecs",
+ "kepler-math",
+ "kepler-physics",
+ "serde",
+]
+
+[[package]]
 name = "kepler-test-mischief"
 version = "0.0.0"
 dependencies = [
