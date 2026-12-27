@@ -4,7 +4,7 @@
 //     node apps/player/web/run.mjs build     only builds it, into target/player-web
 //     node apps/player/web/run.mjs check     compares its state with the native player, without a GPU
 import { spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, readFileSync, readdirSync } from "node:fs";
+import { copyFileSync, existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { homedir } from "node:os";
 import { extname, join, resolve } from "node:path";
@@ -12,7 +12,12 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 const PORT = 8114;
 const CHECK = { bodies: 300, ticks: 600 };
-const TYPES = { ".html": "text/html", ".js": "text/javascript", ".wasm": "application/wasm" };
+const TYPES = {
+    ".html": "text/html",
+    ".js": "text/javascript",
+    ".json": "application/json",
+    ".wasm": "application/wasm",
+};
 
 const root = fileURLToPath(new URL("../../..", import.meta.url));
 const target = resolve(root, process.env.CARGO_TARGET_DIR ?? "target");
@@ -58,6 +63,8 @@ const build = () => {
     const module = join(target, triple, "release/kepler-player.wasm");
     run(wasmBindgen(), [module, "--target", "web", "--no-typescript", "--remove-name-section", "--out-dir", out]);
     copyFileSync(join(root, "apps/player/web/index.html"), join(out, "index.html"));
+    // Or an older Node reads the generated file as CommonJS. A browser doesn't need this.
+    writeFileSync(join(out, "package.json"), '{ "type": "module" }\n');
 };
 
 const check = async () => {

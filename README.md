@@ -22,7 +22,7 @@ A pile of boxes, balls and capsules falls on a floor. `--help` lists the options
 cargo run --release -p kepler-player
 ```
 
-The same in a browser with WebGPU, such as Chrome or Safari 26. This builds the page and serves it on <http://localhost:8114>. It needs [Node](https://nodejs.org), and installs `wasm-bindgen` into `~/.cache/kepler` on first use.
+The same in a browser with WebGPU, such as Chrome or Safari 26. This builds the page and serves it on <http://localhost:8114>. It needs [Node](https://nodejs.org) 18 or newer, and installs `wasm-bindgen` into `~/.cache/kepler` on first use.
 
 ```bash
 cargo xtask tools && node apps/player/web/run.mjs
