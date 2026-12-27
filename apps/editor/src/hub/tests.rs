@@ -24,6 +24,7 @@ use kepler_protocol::{
 use serde_json::{Value, json};
 
 const FIREBALL: &str = "abilities/fireball.json";
+const FROST: &str = "abilities/frost.json";
 
 struct Project {
     root: PathBuf,
@@ -48,6 +49,7 @@ impl Project {
             FIREBALL,
             r#"{ "damage": 10, "name": "Fireball", "fast": false }"#,
         );
+        project.write(FROST, r#"{ "damage": 5 }"#);
         let Ok(Found::Here(server)) = Server::start(&project.root, Limits::default(), None) else {
             panic!("another hub runs")
         };
@@ -418,6 +420,75 @@ fn a_conflict_comes_back_as_it_does_for_an_agent() {
 }
 
 #[test]
+fn a_value_changed_while_somebody_types_it_is_a_conflict() {
+    let project = Project::new();
+    let mut link = project.editor();
+    let mut desk = Desk::new();
+    desk.open(document(FIREBALL));
+    pump(&mut desk, &mut link);
+    let seen = desk.inspector.open.as_ref().unwrap().revision;
+    assert!(desk.start_typing("/damage"));
+    desk.typing.as_mut().unwrap().text = "20".into();
+
+    // Ada changes it while the person types, and the inspector shows her value.
+    project
+        .agent()
+        .set(&format!("{FIREBALL}#/damage"), json!(30), "much too weak");
+    news(&mut desk, &mut link);
+    assert_eq!(value(&desk, "/damage"), Some(json!(30)));
+
+    // The edit names what the person saw, so the hub reports a conflict.
+    assert!(desk.submit());
+    let asks = desk.take_asks();
+    let Ask::Edit(edit) = &asks[0] else {
+        panic!("{asks:?}")
+    };
+    assert_eq!(edit.base, seen);
+    for ask in asks {
+        desk.hear(link.answer(ask));
+    }
+    let Some(inspector::Result::Conflict(conflicts)) = desk.inspector.last.clone() else {
+        panic!("{:?}", desk.inspector.last)
+    };
+    assert_eq!(conflicts[0].now, Some(json!(30)));
+    pump(&mut desk, &mut link);
+    assert_eq!(value(&desk, "/damage"), Some(json!(30)));
+    // The same value again is nothing to send.
+    assert!(desk.start_typing("/damage"));
+    assert!(!desk.submit());
+    link.close();
+}
+
+#[test]
+fn a_late_read_of_the_last_document_is_dropped() {
+    let project = Project::new();
+    let mut link = project.editor();
+    let mut desk = Desk::new();
+    desk.open(document(FIREBALL));
+    pump(&mut desk, &mut link);
+
+    // A read of the fireball that comes before the frost's, and one that comes after.
+    desk.open(document(FROST));
+    desk.hear(link.answer(Ask::Read(document(FIREBALL))));
+    assert_eq!(value(&desk, "/name"), Some(json!("Fireball")));
+    pump(&mut desk, &mut link);
+    desk.hear(link.answer(Ask::Read(document(FIREBALL))));
+    let open = desk.inspector.open.as_ref().unwrap();
+    assert_eq!(open.document, document(FROST));
+    assert_eq!(value(&desk, "/damage"), Some(json!(5)));
+
+    // News of the old document asks nothing while the new one is on its way.
+    desk.open(document(FIREBALL));
+    desk.take_asks();
+    project
+        .agent()
+        .set(&format!("{FROST}#/damage"), json!(6), "a bit stronger");
+    desk.hear(link.answer(Ask::News));
+    assert!(!desk.take_asks().contains(&Ask::Read(document(FROST))));
+    link.close();
+}
+
+#[test]
 fn news_of_the_open_document_reads_it_again() {
     let project = Project::new();
     let mut link = project.editor();
@@ -517,7 +588,7 @@ fn the_panel_shows_sessions_news_and_values() {
     ada.set(&format!("{FIREBALL}#/damage"), json!(30), "much too weak");
     desk.change("/damage", json!(20));
     pump(&mut desk, &mut link);
-    desk.typing = Some(("/name".into(), "Fire".into()));
+    assert!(desk.start_typing("/name"));
 
     let context = egui::Context::default();
     let mut shown = String::new();

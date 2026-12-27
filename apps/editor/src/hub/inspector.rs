@@ -41,25 +41,6 @@ pub struct Inspector {
 }
 
 impl Inspector {
-    /// The edit that sets one value of the open document, at the revision that the person saw.
-    pub fn change(&self, pointer: &str, value: Value) -> Option<Edit> {
-        let open = self.open.as_ref()?;
-        let path = Path::parse(&format!("{}#{pointer}", open.document.path().doc())).ok()?;
-        let why = Text::new("a person changed it in the editor").expect("a text");
-        Some(Edit {
-            base: open.revision,
-            // Read, as the person saw it. A newer value is a conflict.
-            reads: vec![path.clone()],
-            changes: vec![Change::Set {
-                path,
-                value: Data::new(value)?,
-            }]
-            .try_into()
-            .ok()?,
-            why,
-        })
-    }
-
     /// Takes the hub's answer to an edit. Says whether the document must be read again.
     pub fn edited(&mut self, outcome: Outcome) -> bool {
         let again = !matches!(outcome, Outcome::Invalid { .. });
@@ -71,10 +52,17 @@ impl Inspector {
         again
     }
 
+    /// Takes a read. A read of another document than the one asked for, or than the open one
+    /// when none is asked for, is late: the person moved on, so it is dropped.
     pub fn read(&mut self, document: Document, revision: Revision, value: Option<Value>) {
-        if self.wanted.as_ref() == Some(&document) {
-            self.wanted = None;
+        let shown = self
+            .wanted
+            .as_ref()
+            .or(self.open.as_ref().map(|o| &o.document));
+        if shown != Some(&document) {
+            return;
         }
+        self.wanted = None;
         let same = self.open.as_ref().is_some_and(|o| o.document == document);
         if !same {
             self.last = None;
@@ -91,6 +79,24 @@ impl Inspector {
         let Some(open) = &self.open else { return false };
         paths.any(|path| path.doc().eq_ignore_ascii_case(open.document.path().doc()))
     }
+}
+
+/// The edit that sets one value of a document, at the revision that the person saw.
+pub fn edit(document: &Document, revision: Revision, pointer: &str, value: Value) -> Option<Edit> {
+    let path = Path::parse(&format!("{}#{pointer}", document.path().doc())).ok()?;
+    let why = Text::new("a person changed it in the editor").expect("a text");
+    Some(Edit {
+        base: revision,
+        // Read, as the person saw it. A newer value is a conflict.
+        reads: vec![path.clone()],
+        changes: vec![Change::Set {
+            path,
+            value: Data::new(value)?,
+        }]
+        .try_into()
+        .ok()?,
+        why,
+    })
 }
 
 /// The leaves of a value, with their JSON pointers, in the order of the document.

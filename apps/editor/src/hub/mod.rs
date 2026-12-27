@@ -14,7 +14,7 @@ pub use link::{Ask, Connection, Heard, Link};
 
 use egui::{Color32, RichText, ScrollArea};
 use inspector::{Inspector, leaves, typed};
-use kepler_protocol::{Document, Path, edit::ChangedBy, hub::Event};
+use kepler_protocol::{Document, Path, Revision, edit::ChangedBy, hub::Event};
 use news::{News, Target};
 use serde_json::Value;
 use sessions::Sessions;
@@ -30,8 +30,19 @@ pub struct Desk {
     asks: Vec<Ask>,
     /// A tick of the replay that a person wants to see.
     jump: Option<u64>,
-    /// A value that somebody types: its pointer and the text.
-    typing: Option<(String, String)>,
+    /// A value that somebody types.
+    typing: Option<Draft>,
+}
+
+/// A value that somebody types, and what they saw when they started. The edit names that, so if
+/// somebody else changes the value meanwhile, the hub reports a conflict.
+struct Draft {
+    document: Document,
+    revision: Revision,
+    pointer: String,
+    /// The value when they started.
+    was: Value,
+    text: String,
 }
 
 impl Desk {
@@ -95,6 +106,10 @@ impl Desk {
     }
 
     fn read_again(&mut self) {
+        // A read of another document is on its way.
+        if self.inspector.wanted.is_some() {
+            return;
+        }
         if let Some(open) = &self.inspector.open {
             let ask = Ask::Read(open.document.clone());
             if !self.asks.contains(&ask) {
@@ -109,9 +124,54 @@ impl Desk {
         self.asks.push(Ask::Read(document));
     }
 
-    /// Sends the edit that sets one value. `false` if there is nothing to change.
-    pub fn change(&mut self, pointer: &str, value: Value) -> bool {
-        let Some(edit) = self.inspector.change(pointer, value) else {
+    /// Types a value and presses Enter at once. `false` if there is nothing to change.
+    #[cfg(test)]
+    fn change(&mut self, pointer: &str, value: Value) -> bool {
+        if !self.start_typing(pointer) {
+            return false;
+        }
+        if let Some(draft) = &mut self.typing {
+            draft.text = match value {
+                Value::String(text) => text,
+                other => other.to_string(),
+            };
+        }
+        self.submit()
+    }
+
+    /// Starts typing a value of the open document. `false` if it has no such value.
+    fn start_typing(&mut self, pointer: &str) -> bool {
+        let Some(open) = &self.inspector.open else {
+            return false;
+        };
+        let Some(was) = open.value.as_ref().and_then(|v| v.pointer(pointer)) else {
+            return false;
+        };
+        let text = match was {
+            Value::String(text) => text.clone(),
+            other => other.to_string(),
+        };
+        self.typing = Some(Draft {
+            document: open.document.clone(),
+            revision: open.revision,
+            pointer: pointer.into(),
+            was: was.clone(),
+            text,
+        });
+        true
+    }
+
+    /// Sends what somebody typed, against what they saw when they started. `false` if there is
+    /// nothing to change.
+    fn submit(&mut self) -> bool {
+        let Some(draft) = self.typing.take() else {
+            return false;
+        };
+        let Some(new) = typed(&draft.was, &draft.text).filter(|new| *new != draft.was) else {
+            return false;
+        };
+        let Some(edit) = inspector::edit(&draft.document, draft.revision, &draft.pointer, new)
+        else {
             return false;
         };
         self.asks.push(Ask::Edit(edit));
@@ -251,60 +311,52 @@ impl Desk {
             ui.weak("no data here");
             return;
         };
-        let mut send = None;
+        let mut send = false;
         egui::Grid::new("values")
             .num_columns(2)
             .striped(true)
             .show(ui, |ui| {
                 for (pointer, leaf) in leaves(&value) {
                     ui.weak(&pointer);
-                    if let Some(typed) = self.value_ui(ui, &pointer, leaf) {
-                        send = Some(typed);
-                    }
+                    send |= self.value_ui(ui, &pointer, leaf);
                     ui.end_row();
                 }
             });
-        if let Some((pointer, value)) = send {
-            self.change(&pointer, value);
+        if send {
+            self.submit();
         }
     }
 
-    /// One value, which a click lets somebody type. Gives what they typed, once they press Enter.
-    fn value_ui(
-        &mut self,
-        ui: &mut egui::Ui,
-        pointer: &str,
-        leaf: &Value,
-    ) -> Option<(String, Value)> {
-        let shown = match leaf {
-            Value::String(text) => text.clone(),
-            other => other.to_string(),
-        };
-        let Some((at, text)) = self.typing.as_mut().filter(|(at, _)| at == pointer) else {
+    /// One value, which a click lets somebody type. `true` once they press Enter.
+    fn value_ui(&mut self, ui: &mut egui::Ui, pointer: &str, leaf: &Value) -> bool {
+        let open = self.inspector.open.as_ref().map(|o| &o.document);
+        let Some(draft) = self
+            .typing
+            .as_mut()
+            .filter(|d| d.pointer == pointer && Some(&d.document) == open)
+        else {
+            let shown = match leaf {
+                Value::String(text) => text.clone(),
+                other => other.to_string(),
+            };
             if ui
                 .monospace(&shown)
                 .on_hover_text("Click to change")
                 .clicked()
             {
-                self.typing = Some((pointer.into(), shown));
+                self.start_typing(pointer);
             }
-            return None;
+            return false;
         };
-        let response = ui.text_edit_singleline(text);
+        let response = ui.text_edit_singleline(&mut draft.text);
         response.request_focus();
         let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
         let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
         if escape {
             self.typing = None;
-            return None;
+            return false;
         }
-        if !(enter || response.lost_focus()) {
-            return None;
-        }
-        let new = typed(leaf, text);
-        let at = at.clone();
-        self.typing = None;
-        new.filter(|new| new != leaf).map(|new| (at, new))
+        enter || response.lost_focus()
     }
 
     fn last_ui(&self, ui: &mut egui::Ui) {
