@@ -2,11 +2,19 @@
 
 mod support;
 
-use std::{fs, net::TcpListener, process::Stdio, thread};
+use std::{
+    collections::BTreeSet,
+    fs::{self, File},
+    net::{TcpListener, TcpStream},
+    process::Stdio,
+    thread,
+    time::{Duration, Instant},
+};
 
 use serde_json::{Value, json};
-use support::{Project, events};
+use support::{Agent, Project, events};
 use tungstenite::{
+    Message, WebSocket,
     handshake::server::{Request, Response},
     http::HeaderValue,
 };
@@ -24,6 +32,33 @@ fn messages(entries: &Value) -> Vec<&str> {
     entries
         .filter_map(|entry| entry["event"]["message"]["untrustedText"].as_str())
         .collect()
+}
+
+/// Answers a client as the hub with this proof does.
+fn welcome(stream: TcpStream, proof: &Value) -> WebSocket<TcpStream> {
+    let check = |_: &Request, mut response: Response| {
+        let proof = HeaderValue::from_str(proof.as_str().unwrap()).unwrap();
+        response.headers_mut().insert("kepler-proof", proof);
+        Ok(response)
+    };
+    tungstenite::accept_hdr(stream, check).unwrap()
+}
+
+/// How many sessions an agent opened and closed so far.
+fn sessions(project: &Project, agent: &str) -> (usize, usize) {
+    let log = fs::read_to_string(project.root.join(".kepler/local/log.jsonl")).unwrap();
+    // The hub may be writing the last line right now.
+    let lines = log.split_inclusive('\n').skip(1);
+    let records = lines.filter_map(|line| serde_json::from_str::<Value>(line).ok());
+    let entries: Vec<_> = records
+        .flat_map(|record| record["entries"].as_array().cloned().unwrap_or_default())
+        .filter(|entry| entry["by"]["agent"] == agent)
+        .collect();
+    let count = |kind| {
+        let same = entries.iter().filter(|e| e["event"]["type"] == kind);
+        same.count()
+    };
+    (count("opened"), count("closed"))
 }
 
 #[test]
@@ -125,12 +160,7 @@ fn a_wait_outlives_the_hub() {
     project.write(ADDRESS, &address);
     let mut waiting = ada.wait();
     let (stream, _) = fake.accept().unwrap();
-    let check = |_: &Request, mut response: Response| {
-        let proof = HeaderValue::from_str(old["proof"].as_str().unwrap()).unwrap();
-        response.headers_mut().insert("kepler-proof", proof);
-        Ok(response)
-    };
-    let mut socket = tungstenite::accept_hdr(stream, check).unwrap();
+    let mut socket = welcome(stream, &old["proof"]);
     assert!(socket.read().unwrap().to_text().unwrap().contains("wait"));
     drop((socket, fake));
     waiting.until_it_is_alone();
@@ -269,4 +299,108 @@ fn news_that_could_not_be_printed_comes_again() {
     let (code, news) = ada.run(&["wait", "--seconds", "0"]);
     let found = messages(&news["reply"]["entries"]);
     assert_eq!((code, found), (0, vec!["hello"]));
+}
+
+#[test]
+fn sessions_that_open_together_leave_one() {
+    let project = Project::new(&[]);
+    let _hub = project.serve();
+    thread::scope(|scope| {
+        for _ in 0..8 {
+            scope.spawn(|| project.agent("ada"));
+        }
+    });
+    assert_eq!(sessions(&project, "ada"), (8, 7));
+    // And its key is the one in the file.
+    let ada = Agent {
+        project: &project,
+        name: "ada",
+    };
+    ada.ok(&["brief"]);
+}
+
+/// It dies after the hub opened the session, and before it saved the key.
+#[test]
+fn an_open_that_crashes_leaves_no_session() {
+    let project = Project::new(&[]);
+    let _hub = project.serve();
+    let ada = project.agent("ada");
+    let before = project.json(SEAT);
+    // It can't save while somebody else has the files.
+    let files = File::open(project.root.join(".kepler/local/agents/lock")).unwrap();
+    files.lock().unwrap();
+    let mut open = ada.command(&["open", "--role", "author", "again"]);
+    let mut open = open.stdout(Stdio::null()).spawn().unwrap();
+    let end = Instant::now() + Duration::from_secs(30);
+    while sessions(&project, "ada") != (2, 1) {
+        assert!(Instant::now() < end, "it doesn't open");
+    }
+    open.kill().unwrap();
+    open.wait().unwrap();
+    while sessions(&project, "ada") != (2, 2) {
+        assert!(Instant::now() < end, "the session is still open");
+    }
+    drop(files);
+    assert_eq!(project.json(SEAT), before);
+    assert_eq!(ada.run(&["brief"]).0, 4);
+    // Nothing is in the way of the next one.
+    project.agent("ada").ok(&["brief"]);
+}
+
+#[test]
+fn names_that_differ_in_case_are_two_agents() {
+    let project = Project::new(&[]);
+    let member = |name| json!({ "agent": name, "roles": ["author"], "writes": ["**"] });
+    let members = json!({ "members": [member("ada"), member("Ada")] });
+    project.write(".kepler/hub.json", &members);
+    let _hub = project.serve();
+    let (big, small) = (project.agent("Ada"), project.agent("ada"));
+    big.ok(&["brief"]);
+    small.ok(&["brief"]);
+    // Also on a disk that tells them apart, so that this fails everywhere.
+    let files = fs::read_dir(project.root.join(".kepler/local/agents")).unwrap();
+    let names = files.map(|file| file.unwrap().file_name().into_string().unwrap());
+    let names: Vec<_> = names.map(|name| name.to_lowercase()).collect();
+    assert_eq!(names.iter().collect::<BTreeSet<_>>().len(), names.len());
+    assert!(names.contains(&"+ada.json".into()), "{names:?}");
+}
+
+/// A hub that takes each wait and goes away costs time. The next one must not get it back.
+#[test]
+fn a_wait_does_not_start_again_with_each_hub() {
+    let project = Project::new(&[]);
+    let hub = project.serve();
+    let ada = project.agent("ada");
+    let cursor = project.json(SEAT)["cursor"].clone();
+    let mut address = project.json(ADDRESS);
+    drop(hub);
+    let fake = TcpListener::bind("127.0.0.1:0").unwrap();
+    address["port"] = fake.local_addr().unwrap().port().into();
+    project.write(ADDRESS, &address);
+
+    let mut wait = ada.command(&["wait", "--seconds", "2"]);
+    let wait = wait.stdout(Stdio::piped()).stderr(Stdio::null());
+    let wait = wait.spawn().unwrap();
+    // The command started before this, so its time is up before this is.
+    let mut until = None;
+    loop {
+        let earlier = Instant::now();
+        let mut socket = welcome(fake.accept().unwrap().0, &address["proof"]);
+        let call = socket.read().unwrap();
+        let call: Value = serde_json::from_str(call.to_text().unwrap()).unwrap();
+        let until = *until.get_or_insert_with(|| Instant::now() + Duration::from_secs(2));
+        let seconds = call["request"]["seconds"].as_u64().unwrap();
+        // It asked after `earlier`, so it had no more time left than this.
+        let left = until.saturating_duration_since(earlier).as_secs_f64();
+        assert!(seconds as f64 <= left.ceil(), "{seconds} of {left}");
+        if seconds == 0 {
+            let entries = json!({ "type": "entries", "entries": [], "next": cursor });
+            let reply = json!({
+                "type": "reply", "id": call["id"], "result": { "Ok": entries }, "inbox": [],
+            });
+            socket.send(Message::text(reply.to_string())).unwrap();
+            break;
+        }
+    }
+    assert_eq!(wait.wait_with_output().unwrap().status.code(), Some(5));
 }

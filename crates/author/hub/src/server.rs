@@ -11,6 +11,10 @@
 //! The token doesn't say which agent somebody is. The agents of one user could take each other's
 //! name, as they could change each other's files.
 //!
+//! **Lost clients.** The id of a session is its key. If the client that opened one breaks off without
+//! a goodbye, which is WebSocket's close message, maybe nobody has the key. So the session ends,
+//! unless somebody called with it by then. Any other session outlives its connections.
+//!
 //! **Slow clients.** Each connection has its own thread, and each step has a time limit. The hub
 //! itself is on the [owner](crate::owner)'s thread, which never waits for one of them.
 
@@ -27,12 +31,13 @@ use std::{
 };
 
 use kepler_protocol::{
-    VERSION,
-    hub::{Call, Code, FromHub, Refusal},
+    SessionId, VERSION,
+    hub::{Call, Code, FromHub, Refusal, Reply},
 };
 use serde::Deserialize;
 use tungstenite::{
-    Message, accept_hdr_with_config,
+    Error, Message, WebSocket, accept_hdr_with_config,
+    error::ProtocolError,
     handshake::server::{ErrorResponse, Request, Response},
     http::{HeaderValue, StatusCode, header},
     protocol::WebSocketConfig,
@@ -41,7 +46,7 @@ use tungstenite::{
 use crate::{
     Client, Config, Folder, Hub,
     machine::Machine,
-    owner::{Job, Owner},
+    owner::{Job, Order, Owner},
     private::{ADDRESS, Address, is_same, secret, write_private},
     timed::Timed,
 };
@@ -176,15 +181,15 @@ impl Server {
             door,
         } = self;
         let owner = Owner::new(hub, door.limits.wait);
-        let (jobs, calls) = channel();
-        thread::Builder::new().spawn(move || accept(&listener, &door, &jobs))?;
+        let (orders, received) = channel();
+        thread::Builder::new().spawn(move || accept(&listener, &door, &orders))?;
         // If the owner panics, the process must end with it, and so it has this thread.
-        owner.run(&calls);
+        owner.run(&received);
         Ok(())
     }
 }
 
-fn accept(listener: &TcpListener, door: &Arc<Door>, jobs: &Sender<Job>) {
+fn accept(listener: &TcpListener, door: &Arc<Door>, orders: &Sender<Order>) {
     let strangers = Slots::new(door.limits.strangers);
     loop {
         let stranger = strangers.wait();
@@ -193,11 +198,11 @@ fn accept(listener: &TcpListener, door: &Arc<Door>, jobs: &Sender<Job>) {
             thread::sleep(Duration::from_millis(50));
             continue;
         };
-        let (door, jobs) = (Arc::clone(door), jobs.clone());
+        let (door, orders) = (Arc::clone(door), orders.clone());
         let client = move || {
             // An error means that the client is gone, or that it broke a rule. Its connection
             // closes, and that is all that it needs to know.
-            let _ = serve(stream, stranger, &door, &jobs);
+            let _ = serve(stream, stranger, &door, &orders);
         };
         // Without a thread for it, its connection closes too.
         let _ = thread::Builder::new().spawn(client);
@@ -208,7 +213,7 @@ fn serve(
     stream: TcpStream,
     stranger: Slot,
     door: &Door,
-    jobs: &Sender<Job>,
+    orders: &Sender<Order>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut client = None;
     let check = |request: &Request, mut response: Response| {
@@ -232,23 +237,59 @@ fn serve(
     let mut socket = accepted.map_err(|e| e.to_string())?;
     drop(stranger);
 
+    let mut fresh = None;
+    let ended = answer_calls(&mut socket, door, orders, &mut fresh);
+    if let Some(session) = fresh {
+        orders.send(Order::Lost(session))?;
+    }
+    ended
+}
+
+/// Answers until the connection ends. Then `fresh` is a session that maybe nobody has the id of.
+fn answer_calls(
+    socket: &mut WebSocket<Timed>,
+    door: &Door,
+    orders: &Sender<Order>,
+    fresh: &mut Option<SessionId>,
+) -> Result<(), Box<dyn std::error::Error>> {
     loop {
         socket.get_mut().allow(door.limits.idle);
-        let text = match socket.read()? {
+        let message = socket.read();
+        let is_open = match &message {
+            // The library answers a ping, maybe before the client looked at the reply.
+            Ok(Message::Ping(_) | Message::Pong(_)) => continue,
+            Ok(_) => true,
+            Err(Error::Io(e)) => e.kind() == ErrorKind::TimedOut,
+            Err(Error::Protocol(ProtocolError::ResetWithoutClosingHandshake)) => false,
+            // It broke a rule, so it is still there.
+            Err(_) => true,
+        };
+        if is_open {
+            *fresh = None;
+        }
+        let text = match message? {
             Message::Text(text) => text,
             Message::Binary(_) => return Err("the hub speaks JSON".into()),
-            // The library answers these.
+            // The library answers a goodbye too, and then the next read fails.
             _ => continue,
         };
         let reply = match serde_json::from_str::<Call>(&text) {
             Ok(call) => {
                 let (reply, answer) = channel();
-                jobs.send(Job { call, reply })?;
+                orders.send(Order::Call(Job { call, reply }))?;
                 answer.recv()?
             }
             Err(_) => misunderstood(&text)?,
         };
         drop(text);
+        // Before the reply goes out, because that can fail too.
+        if let FromHub::Reply {
+            result: Ok(Reply::Opened { session }),
+            ..
+        } = &reply
+        {
+            *fresh = Some(session.id.clone());
+        }
         socket.get_mut().allow(door.limits.send);
         socket.send(Message::text(serde_json::to_string(&reply)?))?;
     }

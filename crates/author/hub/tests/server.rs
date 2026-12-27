@@ -12,7 +12,10 @@ use std::{
 };
 
 use kepler_hub::{Client, Found, Limits, MAX_MESSAGE, Server, Trouble};
-use kepler_protocol::hub::{Reply, Request, Role};
+use kepler_protocol::{
+    Sequence, SessionId,
+    hub::{Event, Reply, Request, Role},
+};
 use serde_json::{Value, json};
 use support::{Project, open};
 use tungstenite::{
@@ -66,6 +69,13 @@ fn connect(address: SocketAddr, request: Http<()>) -> Result<WebSocket<TcpStream
             Err(response.status().as_u16())
         }
         Err(other) => panic!("{other}"),
+    }
+}
+
+fn join(client: &mut Client) -> SessionId {
+    match client.call(None, open("ada", Role::Author)).unwrap() {
+        (Ok(Reply::Opened { session }), _) => session.id,
+        other => panic!("{other:?}"),
     }
 }
 
@@ -331,4 +341,71 @@ fn a_client_can_leave_while_it_waits() {
     socket.send(Message::text(call.to_string())).unwrap();
     socket.get_ref().shutdown(Shutdown::Both).unwrap();
     works(&project);
+}
+
+/// Whoever opened it can die before it wrote the id down. Then nobody could ever close it.
+#[test]
+fn a_session_that_nobody_has_the_id_of_ends() {
+    let project = project();
+    serve(&project.root, Limits::default());
+    let connect = || Client::connect(&project.root).unwrap();
+    let mut watcher = connect();
+    let me = join(&mut watcher);
+
+    let mut polite = connect();
+    let kept = join(&mut polite);
+    polite.close();
+    let mut busy = connect();
+    let used = join(&mut busy);
+    // Over another connection. The one that opened it breaks off later.
+    let brief = connect().call(Some(&used), Request::Brief {}).unwrap();
+    assert!(brief.0.is_ok());
+    drop(busy);
+    let mut lost = connect();
+    join(&mut lost);
+    drop(lost);
+
+    let end = Instant::now() + Duration::from_secs(10);
+    let log = Request::Log {
+        after: Sequence(0),
+        limit: 200.try_into().unwrap(),
+    };
+    let closed = loop {
+        let (result, _) = watcher.call(Some(&me), log.clone()).unwrap();
+        let Ok(Reply::Entries { entries, .. }) = result else {
+            panic!("{result:?}")
+        };
+        let closed = entries.iter().filter(|e| e.event == Event::Closed).count();
+        if closed > 0 {
+            break closed;
+        }
+        assert!(Instant::now() < end, "it is still open");
+    };
+    assert_eq!(closed, 1);
+    for session in [kept, used] {
+        let (result, _) = watcher.call(Some(&session), Request::Brief {}).unwrap();
+        assert!(result.is_ok(), "{result:?}");
+    }
+}
+
+/// The client is still there, and can come back with the id.
+#[test]
+fn a_session_outlives_a_connection_that_ran_out_of_time() {
+    let project = project();
+    let limits = Limits {
+        // Long enough for the calls below on a busy machine.
+        idle: Duration::from_secs(2),
+        ..Limits::default()
+    };
+    let address = serve(&project.root, limits);
+    let mut socket = connect(address, request(&project, address)).unwrap();
+    let call = json!({ "id": 1, "request": open("ada", Role::Author) }).to_string();
+    socket.send(Message::text(call)).unwrap();
+    let opened: Value = serde_json::from_str(socket.read().unwrap().to_text().unwrap()).unwrap();
+    assert!(socket.read().is_err(), "the hub hangs up");
+    let session = opened["result"]["Ok"]["session"]["id"].clone();
+    let session: SessionId = serde_json::from_value(session).unwrap();
+    let mut client = Client::connect(&project.root).unwrap();
+    let (result, _) = client.call(Some(&session), Request::Brief {}).unwrap();
+    assert!(result.is_ok(), "{result:?}");
 }

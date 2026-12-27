@@ -14,7 +14,7 @@ use std::{
 
 use kepler_hub::{Answer, CONFIG, Client, Found, Limits, MAX_MESSAGE, Server, Trouble, is_name};
 use kepler_protocol::{
-    AgentId, Pattern, Revision, SessionId, Text, ThreadId, VERSION,
+    AgentId, Pattern, Revision, Sequence, SessionId, Text, ThreadId, VERSION,
     edit::Outcome,
     hub::{Code, Entry, Link, Recipient, Refusal, Reply, Request, Role},
 };
@@ -351,10 +351,18 @@ struct Caller {
 
 impl Caller {
     fn open(&self, role: Role, goal: Text) -> Result<u8> {
+        // Without a hub, this ends here and leaves no files behind.
+        drop(Client::connect(&self.project)?);
+        let lock = Seat::lock_open(&self.project, &self.agent)?;
+        // Not the connection from before: the hub hangs up if waiting for the lock takes long.
         let mut client = Client::connect(&self.project)?;
         if let Some(old) = Seat::load(&self.project, &self.agent)? {
-            // It is fine if it ended already.
-            let _ = client.call(Some(&old.session), Request::Close {})?;
+            let (closed, inbox) = client.call(Some(&old.session), Request::Close {})?;
+            // It is fine if it ended already. Otherwise its key must stay.
+            if closed.as_ref().is_err_and(|e| e.code != Code::NoSession) {
+                show::answer(self.format, &closed, &inbox)?;
+                return Ok(code(&closed));
+            }
         }
         let open = Request::Open {
             version: VERSION,
@@ -366,7 +374,10 @@ impl Caller {
         if let Ok(Reply::Opened { session }) = &result {
             let (id, end) = (session.id.clone(), session.cursor);
             Seat::take(&self.project, &self.agent, id, end, &inbox)?;
+            // If this process dies before the goodbye, the hub ends the session.
+            client.close();
         }
+        drop(lock);
         show::answer(self.format, &result, &inbox)?;
         Ok(code(&result))
     }
@@ -394,7 +405,7 @@ impl Caller {
         &self,
         session: &SessionId,
         printed: &[Entry],
-        cursor: Option<kepler_protocol::Sequence>,
+        cursor: Option<Sequence>,
     ) -> Result<()> {
         Seat::remember(&self.project, &self.agent, session, printed, cursor)?;
         Ok(())
@@ -409,10 +420,7 @@ impl Caller {
         } = self.seat()?;
         let mut line = Line::new(&self.project, until);
         loop {
-            let left = until.saturating_duration_since(Instant::now());
-            // Not zero before the time is up.
-            let seconds = u32::try_from(left.as_secs_f64().ceil() as u64).unwrap_or(u32::MAX);
-            let (result, mut news) = line.call(&session, Request::Wait { after, seconds })?;
+            let ((result, mut news), is_late) = line.wait(&session, after)?;
             let Ok(Reply::Entries { entries, next }) = result else {
                 show::answer(self.format, &result, &news)?;
                 return Ok(code(&result));
@@ -421,7 +429,6 @@ impl Caller {
             // Other commands of this agent may have printed some of it by now.
             let heard = self.seat()?.heard;
             news.retain(|entry| !heard.contains(&entry.sequence));
-            let is_late = left.is_zero();
             if !news.is_empty() || is_late {
                 let entries = Reply::Entries {
                     entries: news.clone(),
@@ -467,13 +474,16 @@ impl<'a> Line<'a> {
         }
     }
 
-    /// Calls until a hub answers or the time is up.
+    /// Asks for news until a hub answers. Also says whether the time was up when it asked.
+    ///
+    /// The last try is always one after the time is up, which only looks.
     ///
     /// While a hub runs, this only waits for it. Without one, nothing could wake it, so it looks
     /// for the hub's file now and then.
-    fn call(&mut self, session: &SessionId, request: Request) -> Result<Answer> {
+    fn wait(&mut self, session: &SessionId, after: Sequence) -> Result<(Answer, bool)> {
         loop {
-            let trouble = match self.try_call(session, request.clone()) {
+            let is_last = self.left().is_zero();
+            let trouble = match self.try_wait(session, after) {
                 Ok(answer) => {
                     self.pause = PAUSES.0;
                     return Ok(answer);
@@ -481,29 +491,37 @@ impl<'a> Line<'a> {
                 Err(trouble) => trouble,
             };
             self.client = None;
-            let left = self.until.saturating_duration_since(Instant::now());
-            if left.is_zero() {
+            if is_last {
                 return Err(trouble.into());
             }
             if !self.lost {
                 self.lost = true;
                 eprintln!("no hub answers. Waiting for one");
             }
-            thread::sleep(self.pause.min(left));
+            thread::sleep(self.pause.min(self.left()));
             self.pause = (self.pause * 2).min(PAUSES.1);
         }
     }
 
-    fn try_call(
+    fn left(&self) -> Duration {
+        self.until.saturating_duration_since(Instant::now())
+    }
+
+    fn try_wait(
         &mut self,
         session: &SessionId,
-        request: Request,
-    ) -> std::result::Result<Answer, Trouble> {
+        after: Sequence,
+    ) -> std::result::Result<(Answer, bool), Trouble> {
         let client = match &mut self.client {
             Some(client) => client,
             none => none.insert(Client::connect(self.project)?),
         };
-        client.call(Some(session), request)
+        // Only now, because connecting takes time too.
+        let left = self.until.saturating_duration_since(Instant::now());
+        // Not zero before the time is up.
+        let seconds = u32::try_from(left.as_secs_f64().ceil() as u64).unwrap_or(u32::MAX);
+        let answer = client.call(Some(session), Request::Wait { after, seconds })?;
+        Ok((answer, seconds == 0))
     }
 }
 

@@ -15,10 +15,11 @@ use kepler_protocol::{AgentId, Sequence, SessionId, hub::Entry};
 use serde::{Deserialize, Serialize};
 
 const FOLDER: &str = ".kepler/local/agents";
+/// A wait and another command of the same agent can write at the same time.
+const LOCK: &str = "lock";
 
 #[derive(Serialize, Deserialize)]
 pub struct Seat {
-    agent: AgentId,
     pub session: SessionId,
     /// The next wait asks for what comes after this.
     pub cursor: Sequence,
@@ -33,9 +34,15 @@ impl Seat {
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
             text => text?,
         };
-        let seat: Self = serde_json::from_slice(&text)?;
-        // Some disks don't tell `Ada` from `ada`.
-        Ok(Some(seat).filter(|seat| seat.agent == *agent))
+        Ok(Some(serde_json::from_slice(&text)?))
+    }
+
+    /// Only one command at a time opens a session for an agent. The others wait here until this
+    /// closes, also in a crash.
+    ///
+    /// Not the lock of the files, because this one is held while the hub answers.
+    pub fn lock_open(project: &Path, agent: &AgentId) -> io::Result<File> {
+        lock(project, &format!("{}.lock", file_name(agent)))
     }
 
     /// Takes a new session. The agent goes on where it stopped, also if it was in another session
@@ -47,18 +54,17 @@ impl Seat {
         end: Sequence,
         inbox: &[Entry],
     ) -> io::Result<()> {
-        let _lock = lock(project)?;
+        let _lock = lock(project, LOCK)?;
         // A cursor ahead of the log is from an older log.
         let old = Self::load(project, agent)?.filter(|old| old.cursor <= end);
         let (cursor, heard) = old.map_or((end, BTreeSet::new()), |old| (old.cursor, old.heard));
         let mut seat = Self {
-            agent: agent.clone(),
             session,
             cursor,
             heard,
         };
         seat.hear(inbox);
-        seat.save(project)
+        seat.save(project, agent)
     }
 
     /// Remembers what a command printed, and how far a wait got.
@@ -72,7 +78,7 @@ impl Seat {
         if printed.is_empty() && cursor.is_none() {
             return Ok(());
         }
-        let _lock = lock(project)?;
+        let _lock = lock(project, LOCK)?;
         // Another command may have opened a new session in the meantime.
         let seat = Self::load(project, agent)?.filter(|seat| seat.session == *session);
         let Some(mut seat) = seat else {
@@ -80,7 +86,7 @@ impl Seat {
         };
         seat.cursor = cursor.map_or(seat.cursor, |cursor| cursor.max(seat.cursor));
         seat.hear(printed);
-        seat.save(project)
+        seat.save(project, agent)
     }
 
     fn hear(&mut self, printed: &[Entry]) {
@@ -89,23 +95,37 @@ impl Seat {
         self.heard.retain(|sequence| *sequence > self.cursor);
     }
 
-    fn save(&self, project: &Path) -> io::Result<()> {
-        write_private(&file(project, &self.agent), &serde_json::to_vec(self)?)
+    fn save(&self, project: &Path, agent: &AgentId) -> io::Result<()> {
+        write_private(&file(project, agent), &serde_json::to_vec(self)?)
     }
 }
 
-/// The name is safe: [`kepler_hub::is_name`] allows no `/`.
 fn file(project: &Path, agent: &AgentId) -> PathBuf {
-    project.join(FOLDER).join(format!("{agent}.json"))
+    let name = format!("{}.json", file_name(agent));
+    project.join(FOLDER).join(name)
 }
 
-/// A wait and another command of the same agent can write at the same time. Unlocks when it closes.
-fn lock(project: &Path) -> io::Result<File> {
+/// `Ada` becomes `+ada`, because some disks don't tell `Ada` from `ada`.
+///
+/// The name is safe: [`kepler_hub::is_name`] allows no `/`, and no `+` either.
+fn file_name(agent: &AgentId) -> String {
+    let mut name = String::new();
+    for c in agent.0.chars() {
+        if c.is_ascii_uppercase() {
+            name.push('+');
+        }
+        name.push(c.to_ascii_lowercase());
+    }
+    name
+}
+
+/// Unlocks when it closes.
+fn lock(project: &Path, name: &str) -> io::Result<File> {
     let folder = project.join(FOLDER);
     fs::create_dir_all(&folder)?;
     let mut options = OpenOptions::new();
     let lock = options.create(true).truncate(false).write(true);
-    let lock = lock.open(folder.join("lock"))?;
+    let lock = lock.open(folder.join(name))?;
     lock.lock()?;
     Ok(lock)
 }

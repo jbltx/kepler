@@ -9,11 +9,18 @@ use std::{
 };
 
 use kepler_protocol::{
-    Sequence,
+    Sequence, SessionId,
     hub::{Call, FromHub, Reply, Request},
 };
 
 use crate::Hub;
+
+/// What a connection tells the owner.
+pub(crate) enum Order {
+    Call(Job),
+    /// The client that opened this session went away without a goodbye.
+    Lost(SessionId),
+}
 
 pub(crate) struct Job {
     pub call: Call,
@@ -47,17 +54,21 @@ impl Owner {
         }
     }
 
-    pub fn run(mut self, jobs: &Receiver<Job>) {
+    pub fn run(mut self, orders: &Receiver<Order>) {
         loop {
             let next = self.waiting.iter().map(|waiting| waiting.until).min();
-            let job = match next {
-                None => jobs
+            let order = match next {
+                None => orders
                     .recv()
                     .map_err(|RecvError| RecvTimeoutError::Disconnected),
-                Some(until) => jobs.recv_timeout(until.saturating_duration_since(Instant::now())),
+                Some(until) => orders.recv_timeout(until.saturating_duration_since(Instant::now())),
             };
-            match job {
-                Ok(job) => self.take(job),
+            match order {
+                Ok(Order::Call(job)) => self.take(job),
+                Ok(Order::Lost(session)) => {
+                    // If the disk fails, its lease still ends it.
+                    let _ = self.hub.abandon(&session);
+                }
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return,
             }
@@ -120,7 +131,7 @@ mod tests {
     use std::sync::mpsc::{TryRecvError, channel};
 
     use kepler_protocol::{
-        AgentId, Pattern, SessionId, Text, VERSION,
+        AgentId, Pattern, Text, VERSION,
         hub::{Code, Entry, Event, Recipient, Role},
     };
 

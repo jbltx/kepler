@@ -123,6 +123,8 @@ struct Live {
     /// The news of its next brief start after this.
     news: Sequence,
     briefed: bool,
+    /// Somebody called with its id, so somebody has it.
+    used: bool,
     reads: Paths,
 }
 
@@ -251,6 +253,7 @@ impl Hub {
             );
         };
         live.last_call = now;
+        live.used = true;
         let id = live.session.id.clone();
         // It calls again, so it got the reply before.
         self.has_heard(&id);
@@ -386,6 +389,7 @@ impl Hub {
             told,
             news: last.unwrap_or(end),
             briefed: false,
+            used: false,
             reads: Paths::default(),
         };
         self.sessions.insert(id, live);
@@ -410,6 +414,15 @@ impl Hub {
         self.has_heard(id);
         self.sessions.remove(id);
         Ok(())
+    }
+
+    /// Ends a session if nobody can have its id: its client went away and nobody ever used it.
+    fn abandon(&mut self, id: &SessionId) -> Result<(), Refusal> {
+        if self.sessions.get(id).is_none_or(|live| live.used) {
+            return Ok(());
+        }
+        self.finish()?;
+        self.close(id)
     }
 
     fn close_silent_sessions(&mut self, now: u64) -> Result<(), Refusal> {

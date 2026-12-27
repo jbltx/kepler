@@ -152,4 +152,15 @@ impl Client {
             }
         }
     }
+
+    /// Says goodbye, and returns when the hub heard it or is gone.
+    ///
+    /// Whoever opened a session does this once its id is safe. Without a goodbye, the hub ends a
+    /// session that nobody used yet, because maybe nobody has its id.
+    pub fn close(mut self) {
+        self.socket.get_mut().allow(CONNECT);
+        if self.socket.close(None).is_ok() {
+            while self.socket.read().is_ok() {}
+        }
+    }
 }
