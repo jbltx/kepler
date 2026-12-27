@@ -575,3 +575,53 @@ fn at(part: &str, error: CodecError, system: &str) -> Error {
         },
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde::Deserialize;
+
+    #[derive(Serialize, Deserialize)]
+    struct Number(u8);
+    impl Component for Number {
+        const NAME: &str = "test.number";
+    }
+    impl Resource for Number {
+        const NAME: &str = "test.number";
+    }
+
+    fn column(value: u8) -> Box<dyn Part> {
+        let mut column = Column::default();
+        column.insert(Entity::from_bits(1 << 32), Number(value));
+        Box::new(column)
+    }
+
+    fn single(value: u8) -> Box<dyn Part> {
+        Box::new(Single {
+            value: Number(value),
+            touched: Cell::new(false),
+        })
+    }
+
+    /// A world only uses `load_apart` here, but both are the contract of a [`Part`].
+    #[test]
+    fn components_and_resources_load_in_place_and_apart() {
+        let bytes = |part: &dyn Part| {
+            let mut out = Writer::new();
+            part.save(&mut out).unwrap();
+            out.into_bytes()
+        };
+        for new in [column, single] {
+            let (saved, mut part) = (bytes(new(1).as_ref()), new(2));
+            let before = bytes(part.as_ref());
+            assert_ne!(before, saved);
+
+            let apart = part.load_apart(&mut Reader::new(&saved)).unwrap();
+            assert_eq!(bytes(apart.expect("a new part").as_ref()), saved);
+            assert_eq!(bytes(part.as_ref()), before);
+
+            part.load(&mut Reader::new(&saved)).unwrap();
+            assert_eq!(bytes(part.as_ref()), saved);
+        }
+    }
+}
