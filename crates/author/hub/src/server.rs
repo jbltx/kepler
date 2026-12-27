@@ -252,9 +252,12 @@ fn serve(
         if client.is_none() {
             return Err(turn_away(StatusCode::SERVICE_UNAVAILABLE));
         }
-        let proof = HeaderValue::from_str(&door.address.proof);
-        let proof = proof.map_err(|_| turn_away(StatusCode::INTERNAL_SERVER_ERROR))?;
-        response.headers_mut().insert(PROOF, proof);
+        // With the proof, an agent could play the hub for the user's programs after a crash.
+        if badge.is_none() {
+            let proof = HeaderValue::from_str(&door.address.proof);
+            let proof = proof.map_err(|_| turn_away(StatusCode::INTERNAL_SERVER_ERROR))?;
+            response.headers_mut().insert(PROOF, proof);
+        }
         Ok(response)
     };
     // The size is checked while the message comes in. The handshake has a limit of its own.

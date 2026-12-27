@@ -63,8 +63,16 @@ fn set(request: &mut Http<()>, name: &'static str, value: &str) {
 /// The socket, or the status that the hub refuses with.
 fn connect(address: SocketAddr, request: Http<()>) -> Result<WebSocket<TcpStream>, u16> {
     let stream = TcpStream::connect(address).unwrap();
+    let shown = request.headers().get("authorization").cloned();
     match client(request, stream) {
-        Ok((socket, _)) => Ok(socket),
+        Ok((socket, response)) => {
+            // Only the user's programs may know the proof.
+            let is_agent =
+                shown.is_some_and(|shown| shown.as_bytes().starts_with(b"Bearer kepler_"));
+            let has_proof = response.headers().contains_key("kepler-proof");
+            assert_eq!(has_proof, !is_agent);
+            Ok(socket)
+        }
         Err(tungstenite::HandshakeError::Failure(Error::Http(response))) => {
             assert!(response.headers().get("kepler-proof").is_none());
             Err(response.status().as_u16())
