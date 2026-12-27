@@ -36,6 +36,11 @@ fn cut(mut text: String, most: usize) -> String {
     text
 }
 
+/// A long answer, such as an audit, cut to the size of a reply.
+pub fn long(text: String) -> String {
+    cut(text, REPLY)
+}
+
 fn line(text: &str) -> String {
     cut(harmless(Format::Text, text.trim_end()), LINE) + "\n"
 }

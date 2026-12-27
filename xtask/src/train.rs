@@ -87,6 +87,8 @@ struct Pr {
     closes: Vec<u64>,
     /// Nobody reviewed it, and its description says why. `Workshop::add` checks if that's fine.
     unreviewed: bool,
+    /// It changes the gates in `xtask/`, and the owner's label allows that.
+    own_gates: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -165,6 +167,37 @@ fn judge(facts: &Facts) -> Verdict {
         Some("success") if facts.reviewed => Verdict::Ready,
         Some("success") => Verdict::Wait("it has no clean review".into()),
         Some(_) => Verdict::Refuse("the check `gate` failed".into()),
+    }
+}
+
+/// Whether a PR changes the gates with the owner's label. Its batch then runs its gates, not those of
+/// `main`: a new rule and what it needs come together. `judge` says whether the label still counts,
+/// so ask only for a PR that is ready.
+fn has_own_gates(facts: &Facts) -> bool {
+    facts.label_added.is_some() && facts.files.iter().any(|file| file.starts_with("xtask/"))
+}
+
+/// Why a PR that `pick` refused is still refused. `refused` is what `pick` wrote down, `now` is what
+/// GitHub knows since, and `None` if the PR isn't open. Minutes have passed, and somebody can have
+/// added the label, a review or a commit.
+fn still_refused(refused: &Value, now: Option<&(Pr, Facts)>, main_moved: bool) -> Option<String> {
+    let (pr, facts) = now?;
+    // The next train looks at a new commit.
+    if refused["head"] != pr.head.as_str() {
+        return None;
+    }
+    match judge(facts) {
+        Verdict::Refuse(why) => Some(why),
+        Verdict::Wait(_) => None,
+        // It was ready before, and `pick` refused it for what it saw when it merged the PR into the
+        // batch. That depends on `main`, the title and the description.
+        Verdict::Ready => {
+            let same = refused["is_ready"] == true
+                && !main_moved
+                && refused["title"] == pr.title.as_str()
+                && refused["unreviewed"] == pr.unreviewed;
+            same.then(|| text(&refused["why"]))
+        }
     }
 }
 
@@ -430,9 +463,11 @@ impl Repo {
                 needs: needs(&body),
                 closes: closes(&value["closingIssuesReferences"], &self.name),
                 unreviewed: false,
+                own_gates: false,
             };
             let facts = self.facts(&pr, value)?;
             pr.unreviewed = facts.record == Record::Excuse;
+            pr.own_gates = has_own_gates(&facts);
             prs.push((pr, facts));
         }
         Ok(prs)
@@ -1012,11 +1047,18 @@ impl Workshop {
         self.git(&["clean", "-fdq"]).map(|_| ())
     }
 
-    /// Runs the gates of this program on what is in the folder.
-    fn gate(&self) -> Result<bool> {
+    /// Runs the gates on what is in the folder: those of this program, or with `own` those that are
+    /// in the folder. They only say whether they pass. This program still decides what that means.
+    fn gate(&self, own: bool) -> Result<bool> {
         // The mutants ran in the gate of each PR.
         let args = ["gate", "--no-mutants"];
-        let mut gate = command(&self.program.display().to_string(), &args);
+        let mut gate = if own {
+            println!("with the gates of the batch, which has the label `{LABEL}`");
+            let build = ["run", "--quiet", "--locked", "--package", "xtask", "--"];
+            command("cargo", &[&build[..], &args].concat())
+        } else {
+            command(&self.program.display().to_string(), &args)
+        };
         // Gates that can't start say nothing about a PR.
         let status = self.inside(&mut gate).status();
         Ok(status
@@ -1042,6 +1084,16 @@ fn assemble(repo: &Repo) -> Result<Value> {
         vec![]
     });
     let (mut ready, mut refused, mut landed) = (vec![], vec![], vec![]);
+    let refusal = |pr: &Pr, why: &str, ready: bool| {
+        json!({
+            "number": pr.number,
+            "head": pr.head,
+            "title": pr.title,
+            "unreviewed": pr.unreviewed,
+            "is_ready": ready,
+            "why": why,
+        })
+    };
     for (pr, mut facts) in repo.open_prs()? {
         // A train merged it, but couldn't set its status.
         if facts.landed.is_none() {
@@ -1061,7 +1113,7 @@ fn assemble(repo: &Repo) -> Result<Value> {
             Verdict::Wait(why) => println!("#{}: waits, {why}", pr.number),
             Verdict::Refuse(why) => {
                 println!("#{}: refused, {why}", pr.number);
-                refused.push((pr, why));
+                refused.push(refusal(&pr, &why, false));
             }
         }
     }
@@ -1076,7 +1128,7 @@ fn assemble(repo: &Repo) -> Result<Value> {
         let shop = Workshop::new(here()?, &base)?;
         let (good, bad) = merge_all(ready, &missing, |pr| shop.add(pr))?;
         merged = good;
-        refused.extend(bad);
+        refused.extend(bad.iter().map(|(pr, why)| refusal(pr, why, true)));
         if !merged.is_empty() {
             commit = shop.git(&["rev-parse", "HEAD"])?;
             // Keeps the commit after the folder is gone.
@@ -1092,18 +1144,20 @@ fn assemble(repo: &Repo) -> Result<Value> {
             None
         })
     };
-    let prs = merged
-        .iter()
-        .map(|pr| json!({ "number": pr.number, "head": pr.head, "title": pr.title }));
-    let refused = refused
-        .iter()
-        .map(|(pr, why)| json!({ "head": pr.head, "why": why }));
+    let prs = merged.iter().map(|pr| {
+        json!({
+            "number": pr.number,
+            "head": pr.head,
+            "title": pr.title,
+            "brings_gates": pr.own_gates,
+        })
+    });
     Ok(json!({
         "base": base,
         "commit": commit,
         "tested": tested,
         "prs": prs.collect::<Vec<_>>(),
-        "refused": refused.collect::<Vec<_>>(),
+        "refused": refused,
         "landed": landed,
         "reopen": reopen,
     }))
@@ -1121,7 +1175,7 @@ const REF: &str = "refs/train/batch";
 fn examine(
     batch: &Value,
     shop: &Workshop,
-    gate: impl Fn(&Workshop) -> Result<bool>,
+    gate: impl Fn(&Workshop, bool) -> Result<bool>,
 ) -> Result<Option<u64>> {
     let prs = list(&batch["prs"]);
     let passes = |count: usize| {
@@ -1129,7 +1183,9 @@ fn examine(
         let commit = format!("{}~{}", text(&batch["commit"]), prs.len() - count);
         shop.go_to(&commit)?;
         println!("\n== testing main {}", numbers(&prs[..count]));
-        gate(shop)
+        // Only `pick` says who may bring gates, and it runs no code from a PR.
+        let own = prs[..count].iter().any(|pr| pr["brings_gates"] == true);
+        gate(shop, own)
     };
     // This run decides what lands, so it comes first, before code from another batch ran here.
     if passes(prs.len())? {
@@ -1268,11 +1324,33 @@ pub fn land(bundle: &str) -> Result {
     land_batch(&repo, &batch, bundle).and(closed)
 }
 
-fn land_batch(repo: &Repo, batch: &Value, bundle: &str) -> Result {
-    for refused in list(&batch["refused"]) {
-        let (head, why) = (text(&refused["head"]), text(&refused["why"]));
-        repo.set_status(&head, "train", "failure", &why)?;
+/// Tells the PRs that `pick` refused, if the reason still holds.
+fn refuse(repo: &Repo, batch: &Value) -> Result {
+    let refused = list(&batch["refused"]);
+    if refused.is_empty() {
+        return Ok(());
     }
+    let main_moved = fetch_main()? != text(&batch["base"]);
+    let open = repo.open_prs()?;
+    let mut is_ready = false;
+    for refused in refused {
+        let now = open.iter().find(|(pr, _)| refused["number"] == pr.number);
+        if let Some(why) = still_refused(refused, now, main_moved) {
+            repo.set_status(&text(&refused["head"]), "train", "failure", &why)?;
+        } else {
+            println!("#{}: not refused any more", refused["number"]);
+            is_ready |= now.is_some_and(|(_, facts)| judge(facts) == Verdict::Ready);
+        }
+    }
+    if is_ready {
+        // A label starts no train, and an event during this one can be dropped.
+        repo.start("train.yml")?;
+    }
+    Ok(())
+}
+
+fn land_batch(repo: &Repo, batch: &Value, bundle: &str) -> Result {
+    refuse(repo, batch)?;
     let wanted = list(&batch["prs"]);
     if wanted.is_empty() {
         println!("nothing to merge");
@@ -1683,6 +1761,7 @@ mod tests {
             head: format!("h{number}"),
             needs: needs.to_vec(),
             closes: vec![],
+            own_gates: false,
             unreviewed: false,
         }
     }
@@ -2153,7 +2232,7 @@ mod tests {
         let seen = std::cell::RefCell::new(vec![]);
         let blame = |bad: &str| {
             seen.borrow_mut().clear();
-            examine(&fixture.batch, &shop, |shop| {
+            examine(&fixture.batch, &shop, |shop, _| {
                 let has = |n: &&str| shop.folder.join(n).exists();
                 seen.borrow_mut().push(
                     ["1", "2", "3"]
@@ -2172,6 +2251,87 @@ mod tests {
         assert_eq!(blame("2"), Some(2));
         assert_eq!(blame("1"), Some(1));
         assert_eq!(*seen.borrow(), ["123", "1", ""]);
+    }
+
+    #[test]
+    fn only_a_batch_with_a_labelled_pr_runs_its_own_gates() {
+        let mut fixture = Fixture::new("own-gates");
+        fixture.batch["prs"][1]["brings_gates"] = json!(true);
+        let shop = fixture.shop();
+        let seen = std::cell::RefCell::new(vec![]);
+        let at = examine(&fixture.batch, &shop, |shop, own| {
+            let count = (1..=3).filter(|n| shop.folder.join(n.to_string()).exists());
+            seen.borrow_mut().push((count.count(), own));
+            Ok(false)
+        });
+        assert!(at.unwrap_err().contains("`main` itself"));
+        assert_eq!(*seen.borrow(), [(3, true), (1, false), (0, false)]);
+
+        let with = |label: Option<&str>, file: &str| Facts {
+            label_added: label.map(str::to_owned),
+            ..green(&[file])
+        };
+        let late = Some("2026-01-03T00:00:00Z");
+        assert!(has_own_gates(&with(late, "xtask/src/rules.rs")));
+        assert!(!has_own_gates(&with(None, "xtask/src/rules.rs")));
+        assert!(!has_own_gates(&with(late, "gates/budgets.json")));
+    }
+
+    #[test]
+    fn a_refusal_that_is_no_longer_true_is_not_posted() {
+        let was = json!({ "number": 1, "head": "a", "title": "chore: a", "unreviewed": false,
+            "is_ready": false, "why": "old" });
+        let open = |facts: Facts| {
+            let pr = Pr {
+                title: "chore: a".into(),
+                head: "a".into(),
+                ..pr(1, &[])
+            };
+            (pr, facts)
+        };
+        let still = |was: &Value, facts: Facts| still_refused(was, Some(&open(facts)), false);
+        let label = |at: &str| Facts {
+            label_added: Some(at.into()),
+            ..green(&["xtask/a.rs"])
+        };
+        // The label came, or it is too old.
+        assert_eq!(still(&was, label("2026-01-03T00:00:00Z")), None);
+        let old = still(&was, label("2026-01-01T00:00:00Z")).unwrap();
+        assert!(old.contains("new commits after the label"), "{old}");
+        // The gate runs again, passed or failed since.
+        let gate = |gate: Option<&str>| Facts {
+            gate: gate.map(str::to_owned),
+            ..green(&[])
+        };
+        assert_eq!(still(&was, gate(None)), None);
+        assert_eq!(still(&was, gate(Some("success"))), None);
+        assert!(still(&was, gate(Some("failure"))).is_some());
+        // The review came, or its status went away.
+        let review = |reviewed, record| Facts {
+            reviewed,
+            record,
+            ..green(&[])
+        };
+        assert_eq!(still(&was, review(true, Record::Review)), None);
+        assert_eq!(still(&was, review(false, Record::Missing)), None);
+        let none = still(&was, review(true, Record::Missing));
+        assert_eq!(none.as_deref(), Some(NO_RECORD));
+        // Closed, or with another commit.
+        assert_eq!(still_refused(&was, None, false), None);
+        let mut moved = was.clone();
+        moved["head"] = json!("b");
+        assert_eq!(still(&moved, gate(Some("failure"))), None);
+
+        // What the batch said about a ready PR holds as long as nothing changed.
+        let mut conflict = was;
+        conflict["is_ready"] = json!(true);
+        assert_eq!(still(&conflict, green(&[])), Some("old".into()));
+        assert_eq!(
+            still_refused(&conflict, Some(&open(green(&[]))), true),
+            None
+        );
+        conflict["title"] = json!("fix: a");
+        assert_eq!(still(&conflict, green(&[])), None);
     }
 
     #[test]

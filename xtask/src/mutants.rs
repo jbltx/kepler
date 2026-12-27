@@ -231,7 +231,7 @@ fn exactly(name: &str) -> String {
 }
 
 /// Where the change starts: what CI says, or where this branch left `main`.
-fn base() -> Result<String> {
+pub fn base() -> Result<String> {
     if let Ok(base) = std::env::var(BASE) {
         return output(
             "git",

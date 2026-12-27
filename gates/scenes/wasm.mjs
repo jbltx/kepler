@@ -5,7 +5,6 @@ import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 
 const [path, scene, folder] = process.argv.slice(2);
-const id = ["stack", "ragdolls", "characters"].indexOf(scene);
 const module = await WebAssembly.compile(readFileSync(path));
 
 if (scene === "math") {
@@ -17,9 +16,12 @@ if (scene === "math") {
 
 const run = async (ticks, snapshot = Buffer.alloc(0)) => {
     const { exports } = await WebAssembly.instantiate(module, {});
-    const at = exports.alloc(snapshot.length);
-    new Uint8Array(exports.memory.buffer).set(snapshot, at);
-    const out = exports.run(id, ticks, at, snapshot.length);
+    const copy = (bytes) => {
+        const at = exports.alloc(bytes.length);
+        new Uint8Array(exports.memory.buffer).set(bytes, at);
+        return [at, bytes.length];
+    };
+    const out = exports.run(...copy(Buffer.from(scene)), ticks, ...copy(snapshot));
     return Buffer.from(exports.memory.buffer, out, ticks * 8);
 };
 const check = (what, first, got, want) => {

@@ -16,6 +16,7 @@ use kepler_protocol::{
 
 use super::{fields, text, tools::Tool};
 use crate::{
+    audit,
     hub::{Line, open_session},
     seat::Seat,
     show::quote,
@@ -140,9 +141,26 @@ impl Member {
                 text,
                 ..Answer::default()
             }),
+            Tool::Audit(target) => Ok(self.look(Some(&target))),
+            Tool::Retro => Ok(self.look(None)),
             Tool::Wait(_) => Err("`wait` has its own thread".into()),
         };
         done.unwrap_or_else(Answer::failed)
+    }
+
+    /// Reads the log of a hub on this machine. One on another machine keeps its log there.
+    fn look(&self, target: Option<&kepler_audit::Target>) -> Answer {
+        let Access::Here(project) = &self.hub else {
+            return Answer::failed(
+                "the log of a hub on another machine is there. Run this where the hub runs",
+            );
+        };
+        let looked = audit::look(project, target);
+        Answer {
+            text: text::long(looked.text),
+            failed: looked.failed,
+            ..Answer::default()
+        }
     }
 
     /// Ends the last session of this agent, and holds everybody off until the new one is known.
