@@ -4,6 +4,8 @@
 //! As native code, it's a call. Any change here, or in the bytes of [`crate::State`], needs a new
 //! [`VERSION`].
 
+use alloc::{string::String, vec::Vec};
+
 use crate::{ExecCalc, Task, calc, task};
 
 /// Raise it here and in the export name in [`crate::script!`].

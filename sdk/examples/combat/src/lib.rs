@@ -1,5 +1,7 @@
 //! An example script: the armor penetration formula of UGAS 15.4 and the task of UGAS 10.4.
 
+#![no_std]
+
 use kepler_sdk::{Capture, ExecCalc, Execution, Run, Task, Wake, math, on_execution, state};
 
 struct ArmorPenetration;

@@ -1,3 +1,5 @@
+use alloc::{string::String, vec, vec::Vec};
+
 use crate::abi::{Host, Reason};
 
 /// What a task can keep between two calls. [`crate::state!`] writes this for a struct.

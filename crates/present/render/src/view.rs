@@ -37,6 +37,16 @@ impl View {
         ])
     }
 
+    /// Where a point of the picture lies in the world: the direction from the eye, of length one.
+    /// `x` and `y` go from -1 to 1, to the right and up.
+    #[must_use]
+    pub fn ray(&self, aspect: f32, x: f32, y: f32) -> Vec3 {
+        let (right, up, back) = axes(self.eye - self.target);
+        let zoom = aspect.min(1.0) / (self.angle * 0.5).tan();
+        let way = right * (x * aspect / zoom) + up * (y / zoom) - back;
+        way.normalized().unwrap_or(-back)
+    }
+
     /// From the world to the shadow map. The sun is so far away that its rays are parallel.
     pub(crate) fn sun_matrix(&self) -> Matrix {
         let (right, up, back) = axes(self.to_sun);
@@ -104,6 +114,21 @@ mod tests {
         // A picture that is higher than wide: now it's 20 m wide and 40 m high.
         let [x, y, _] = project(VIEW.matrix(0.5), Vec3::new(10.0, 20.0, 0.0));
         assert!((x - 1.0).abs() < 1e-4 && (y - 1.0).abs() < 1e-4, "{x} {y}");
+    }
+
+    #[test]
+    fn a_ray_meets_what_the_picture_shows_there() {
+        let view = View {
+            eye: Vec3::new(3.0, 5.0, 8.0),
+            ..VIEW
+        };
+        for aspect in [0.5, 1.0, 2.0] {
+            for (x, y) in [(0.0, 0.0), (0.9, 0.2), (-0.4, -0.8)] {
+                let there = view.eye + view.ray(aspect, x, y) * 7.0;
+                let [px, py, _] = project(view.matrix(aspect), there);
+                assert!((px - x).abs() < 1e-4 && (py - y).abs() < 1e-4, "{px} {py}");
+            }
+        }
     }
 
     #[test]

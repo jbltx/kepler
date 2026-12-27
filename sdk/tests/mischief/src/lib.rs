@@ -1,10 +1,10 @@
 //! Each entry does one thing that a script should not do, or uses a part that the example doesn't.
 
-// For `resets_memory`, which only a test sets.
+// For `resets_memory` and `links_std`, which only a test sets.
 #![allow(unexpected_cfgs)]
+#![no_std]
 
-use std::{
-    collections::HashMap,
+use core::{
     hint::black_box,
     sync::atomic::{AtomicU32, Ordering::Relaxed},
 };
@@ -12,8 +12,14 @@ use std::{
 use kepler_sdk::{
     Capture, ExecCalc, Execution, Run, Script, State, Task, Wake,
     abi::{Action, Declare, Entry, Host, Operation, Reason},
-    on_application, state,
+    math, on_application,
+    prelude::*,
+    state,
 };
+
+/// A script that gets `std` back. It must not build, which a test checks.
+#[cfg(links_std)]
+extern crate std;
 
 /// A calculation that reads `X` from its source.
 macro_rules! calculation {
@@ -63,9 +69,30 @@ calculation!(Counts, calc, {
     let before = CALLS.fetch_add(1, Relaxed);
     calc.add("Health", before.into());
 });
-calculation!(Hashes, calc, {
-    let map = HashMap::from([(1, 2)]);
-    calc.add("Health", map[&1].into());
+// A message that panics while it is written.
+calculation!(PanicsTwice, calc, {
+    struct Bad;
+    impl core::fmt::Display for Bad {
+        fn fmt(&self, _: &mut core::fmt::Formatter) -> core::fmt::Result {
+            panic!("again")
+        }
+    }
+    calc.random();
+    panic!("{Bad}");
+});
+// The functions that wasm calculates and native code has an instruction for.
+calculation!(Exact, calc, {
+    for _ in 0..200 {
+        let x = calc.random() * 1000.0 - 100.0;
+        calc.add("Sqrt", math::sqrt(math::max(x, 0.0)));
+        calc.add(
+            "Sqrt",
+            math::sqrt(math::max(x, 0.0) * f64::MIN_POSITIVE / 1e6),
+        );
+        calc.add("Floor", math::floor(x));
+        calc.add("Ceil", math::ceil(x));
+        calc.add("Trunc", math::trunc(x));
+    }
 });
 calculation!(Endless, calc, {
     loop {
@@ -145,7 +172,7 @@ calculation!(WideDepth, calc, {
         if x <= 0.0 {
             return 0.0;
         }
-        let many: [f64; 12] = std::array::from_fn(|i| black_box(x + i as f64));
+        let many: [f64; 12] = core::array::from_fn(|i| black_box(x + i as f64));
         let inner = down(x - 1.0);
         many.iter().fold(inner, |sum, one| sum * 0.5 + one)
     }
@@ -160,7 +187,7 @@ calculation!(Work, calc, {
         hash = (hash ^ (hash >> 13)).wrapping_mul(1_274_126_177);
         let at = (hash >> 26) as usize;
         let next = cells[at] * 0.7 + cells[(at + 1) % 64] * 0.2 + f64::from(hash) / 4_294_967_296.0;
-        cells[at] = if next < 9.0 { next } else { next.sqrt() };
+        cells[at] = if next < 9.0 { next } else { math::sqrt(next) };
     }
     calc.add("Health", cells.iter().sum());
 });
@@ -171,7 +198,8 @@ calculation!(Fills, calc, {
         black_box(&mut bytes).fill(0);
     }
 });
-// The bits of a NaN from each kind of instruction, and its sign. Wasm leaves them open.
+// The bits of a NaN from the instructions that `core` has, and its sign. Wasm leaves them open.
+// `web.rs` has the other instructions.
 #[cfg(target_arch = "wasm32")]
 calculation!(NanBits, calc, {
     let zero = black_box(calc.source("X") * 0.0);
@@ -183,14 +211,9 @@ calculation!(NanBits, calc, {
         nan,
         infinite - infinite,
         infinite * zero,
-        (zero - 1.0).sqrt(),
         odd + 1.0,
         1.0 - odd,
         odd * odd,
-        odd.floor(),
-        odd.ceil(),
-        odd.trunc(),
-        odd.round_ties_even(),
         f64::from(odd32),
         -nan,
         nan.abs(),
@@ -209,11 +232,6 @@ calculation!(NanBits, calc, {
         odd32 + 1.0,
         1.0 - odd32,
         odd32 * 2.0,
-        (zero - 1.0).sqrt(),
-        odd32.floor(),
-        odd32.ceil(),
-        odd32.trunc(),
-        odd32.round_ties_even(),
         odd as f32,
         1f32.copysign(zero / zero),
         odd32,
@@ -446,7 +464,8 @@ pub const SCRIPT: Script = Script {
         Entry::calculation::<BadRange>("BadRange"),
         Entry::calculation::<EveryOperation>("EveryOperation"),
         Entry::calculation::<Counts>("Counts"),
-        Entry::calculation::<Hashes>("Hashes"),
+        Entry::calculation::<PanicsTwice>("PanicsTwice"),
+        Entry::calculation::<Exact>("Exact"),
         Entry::calculation::<Endless>("Endless"),
         Entry::calculation::<Recursion>("Recursion"),
         Entry::calculation::<Marks>("Marks"),
