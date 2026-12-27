@@ -584,6 +584,7 @@ version = "0.0.0"
 dependencies = [
  "kepler-hub",
  "kepler-protocol",
+ "kepler-replay",
  "lexopt",
  "serde",
  "serde_json",
@@ -735,6 +736,17 @@ dependencies = [
  "kepler-ecs",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "kepler-replay"
+version = "0.0.0"
+dependencies = [
+ "kepler-ecs",
+ "kepler-ugas",
+ "serde",
+ "serde_json",
+ "xxhash-rust",
 ]
 
 [[package]]
