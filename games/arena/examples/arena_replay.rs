@@ -102,7 +102,7 @@ fn recorded(documents: &[u8], script: &[u8]) -> Result<Value, String> {
     let setup = setup(documents)?;
     let script = std::str::from_utf8(script).map_err(|e| e.to_string())?;
     let mut recorder = Recorder::new(Arena::new(&setup, SEED), setup.header(SEED), EVERY);
-    for step in steps(&setup, script) {
+    for step in steps(&setup, script)? {
         match step {
             Step::Inputs(inputs) => {
                 for input in inputs {

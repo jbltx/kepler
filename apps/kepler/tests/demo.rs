@@ -191,6 +191,15 @@ fn two_agents_author_arena_and_its_replay_is_the_same_natively_and_as_wasm() {
     let from_wasm = folder.join("wasm.replay");
     fs::write(&from_wasm, bytes).unwrap();
     assert_eq!(check(&from_wasm, &entities), checked_natively);
+
+    // A script that isn't a playtest is an answer too, not a trap.
+    let empty = folder.join("empty.json");
+    fs::write(&empty, "{}").unwrap();
+    let error = run("record", &empty);
+    assert_eq!(
+        error,
+        json!({ "error": "the script has no array of steps" })
+    );
 }
 
 fn ok(output: Output) -> Vec<u8> {
