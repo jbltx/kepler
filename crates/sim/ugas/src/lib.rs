@@ -1,4 +1,4 @@
-//! Attributes, effects, tags and granted abilities, as [UGAS](https://github.com/jbltx/UGAS) specifies them.
+//! Attributes, effects, tags and abilities, as [UGAS](https://github.com/jbltx/UGAS) specifies them.
 //!
 //! All state is in the world, so snapshots and hashes cover it. The [`content`], which designers
 //! write, isn't state. [`save`] turns the state of one entity into a portable document and back.
@@ -56,17 +56,24 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
+mod ability;
 pub mod content;
 mod controller;
 mod runtime;
 pub mod save;
 mod time;
 
-pub use content::{AbilityId, AttributeId, ControllerId, CurveId, EffectId, InputId, TagId};
+pub use ability::{
+    AbilityEvent, AbilityEventKind, Anchor, NotActivated, activate, activate_by_name, cancel,
+    trigger,
+};
+pub use content::{
+    AbilityId, AttributeId, ControllerId, CurveId, EffectId, InputId, TagId, TeamId,
+};
 pub use controller::{Grant, GrantHandle, Handle};
 pub use runtime::{
     ActiveCue, Application, CueKind, EffectSpec, Event, EventKind, Events, MissingContent, Outcome,
     Overflow, Rejected, View, add_controller, advance, apply, check, grant, install, remove,
-    settle, tick, ungrant, view,
+    set_team, settle, tick, ungrant, view,
 };
 pub use time::Time;

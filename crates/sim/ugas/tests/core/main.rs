@@ -1,4 +1,5 @@
-//! Runs the core corpus of UGAS, `gates/ugas/conformance/core`.
+//! Runs the core corpus of UGAS, `gates/ugas/conformance/core`, and those scenarios of the engine
+//! corpus next to it that the arena demo needs.
 
 mod compare;
 mod corpus;
@@ -6,22 +7,46 @@ mod run;
 mod scenario;
 
 use compare::problem;
-use corpus::{MANIFEST, SCENARIOS};
+use corpus::{ENGINE, ENGINE_MANIFEST, MANIFEST, SCENARIOS};
 use kepler_ugas::Time;
 use kepler_ugas::save::{Snapshot, advance};
 use run::{Pace, Reload, run};
 use serde_json::{Value, json};
 
-/// What the runtime can't do yet: whole series, or single ids. If one of these passes, take it out.
+/// What the runtime can't do yet: whole series, numbers, or single ids. If one of these passes, take
+/// it out.
 const PENDING: &[&str] = &[
     "G",                                              // genre packs
     "S44-a-pack-world-saves-the-attributes-it-keeps", // a genre pack too
 ];
 
+/// The same for the engine corpus.
+const ENGINE_PENDING: &[&str] = &[
+    // Genre packs.
+    "E03", "E04", "E05", "E06", "E08", "E09", "E17", "E36", "E57",
+    // Magnitudes from an attribute.
+    "E01", "E02", "E07", "E10", "E11", "E12", "E13", "E14", "E15", "E16", "E54", "E59", "E60",
+    "E61", "E68", "E69", "E100", "E101", "E124", "E126",
+    // Loading a scene, with its startup tags and overrides.
+    "E18", "E19", "E20", "E21", "E22", // Regions.
+    "E23", "E24", "E25", "E26", "E27", "E28", "E29", "E30", "E31", "E32", "E33", "E34", "E35",
+    "E48", "E66", "E117", // Saves of a whole world.
+    "E70", "E71", "E72", "E73", "E74", "E75", "E76", "E77", "E78", "E79", "E80", "E81", "E82",
+    "E83", "E84", "E85", "E86", "E87", "E88", "E89", "E90", "E91", "E92", "E93", "E94", "E95",
+    "E96", "E97", "E98", "E99", "E118", // Effects on an area.
+    "E102", "E103", "E104", "E105", "E106", "E107", "E108", "E109", "E110", "E111", "E112", "E113",
+    "E114", "E115", "E116", // Waits for a tag.
+    "E38",  // Seeds from a prediction.
+    "E62", "E64", "E65", "E125",
+    // A cause that isn't the target, and what is left of a destroyed controller.
+    "E53", "E55", "E56", "E58",
+];
+
 fn is_pending(id: &str, pending: &[&str]) -> bool {
-    pending
-        .iter()
-        .any(|p| *p == id || (p.len() == 1 && id.starts_with(p)))
+    pending.iter().any(|p| {
+        let rest = id.strip_prefix(p);
+        rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('-') || p.len() == 1)
+    })
 }
 
 /// What is wrong with a scenario. Empty if it passes.
@@ -66,18 +91,22 @@ fn verdict(scenarios: &[(&str, &str)], manifest: &[&str], pending: &[&str]) -> V
     failures
 }
 
-fn manifest() -> Vec<&'static str> {
+fn manifest(json: &'static str) -> Vec<&'static str> {
     #[derive(serde::Deserialize)]
     struct Manifest {
         #[serde(borrow)]
         scenarios: Vec<&'static str>,
     }
-    serde_json::from_str::<Manifest>(MANIFEST)
-        .unwrap()
-        .scenarios
+    serde_json::from_str::<Manifest>(json).unwrap().scenarios
 }
 
-/// The scenarios that must pass.
+/// The engine scenarios that must pass.
+fn active_engine() -> impl Iterator<Item = (&'static str, &'static str)> {
+    let scenarios = ENGINE.iter().copied();
+    scenarios.filter(|(id, _)| !is_pending(id, ENGINE_PENDING))
+}
+
+/// The core scenarios that must pass.
 fn active() -> impl Iterator<Item = (&'static str, &'static str)> {
     SCENARIOS
         .iter()
@@ -87,14 +116,21 @@ fn active() -> impl Iterator<Item = (&'static str, &'static str)> {
 
 #[test]
 fn the_corpus_passes_except_what_is_pending() {
-    let failures = verdict(SCENARIOS, &manifest(), PENDING);
+    let failures = verdict(SCENARIOS, &manifest(MANIFEST), PENDING);
     assert!(failures.is_empty(), "{}", failures.join("\n"));
     println!("{} of {} pass", active().count(), SCENARIOS.len());
 }
 
 #[test]
+fn the_engine_corpus_passes_except_what_is_pending() {
+    let failures = verdict(ENGINE, &manifest(ENGINE_MANIFEST), ENGINE_PENDING);
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    println!("{} of {} pass", active_engine().count(), ENGINE.len());
+}
+
+#[test]
 fn the_pace_of_time_changes_nothing() {
-    for (id, json) in active() {
+    for (id, json) in active().chain(active_engine()) {
         let ticks = run(json, Pace::Ticks, Reload::Never).unwrap().observed;
         for pace in [Pace::Jumps, Pace::Steps(0.1), Pace::Steps(0.37)] {
             assert_eq!(
@@ -109,7 +145,7 @@ fn the_pace_of_time_changes_nothing() {
 /// After every tick and every call, one run goes on in a new world, loaded from a save.
 #[test]
 fn a_save_and_a_load_anywhere_change_nothing() {
-    for (id, json) in active() {
+    for (id, json) in active().chain(active_engine()) {
         let plain = run(json, Pace::Ticks, Reload::Never).unwrap();
         let reloaded = run(json, Pace::Ticks, Reload::World).unwrap();
         assert_eq!(plain.observed, reloaded.observed, "{id}");
@@ -245,7 +281,7 @@ fn spoil(value: &Value) -> Vec<Value> {
 #[test]
 fn a_wrong_expectation_is_a_problem() {
     let mut spoiled = 0;
-    for (id, json) in active() {
+    for (id, json) in active().chain(active_engine()) {
         let scenario: Value = serde_json::from_str(json).unwrap();
         let observed = run(json, Pace::Jumps, Reload::Never).unwrap().observed;
         for (expect, seen) in scenario["expect"].as_array().unwrap().iter().zip(observed) {
@@ -260,6 +296,8 @@ fn a_wrong_expectation_is_a_problem() {
                 "cues",
                 "grants",
                 "affordable",
+                "active",
+                "removed",
                 "list",
                 "expirations",
                 "effects",

@@ -1,6 +1,7 @@
-use crate::content::{AbilityGrant, Content, Duration, ExecutionPolicy, OverflowPolicy};
-use crate::controller::{Controller, Grant, GrantHandle, Handle, Running, Waiting};
-use crate::{AbilityId, AttributeId, ControllerId, EffectId, InputId, TagId, Time};
+use crate::ability::{AbilityEvent, Anchor};
+use crate::content::{AbilityGrant, Content, Duration, ExecutionPolicy, OverflowPolicy, Task};
+use crate::controller::{Controller, Grant, GrantHandle, Handle, Running, Source, Waiting};
+use crate::{AbilityId, AttributeId, ControllerId, EffectId, InputId, TagId, TeamId, Time};
 use kepler_ecs::codec::{CodecError, Reader, Writer};
 use kepler_ecs::{Column, Entity, Part, Resource, World};
 use kepler_math::Pcg32;
@@ -53,8 +54,8 @@ pub enum EventKind {
     Merged,
     Queued,
     Refreshed,
-    /// An effect that another one applies when it expires. It changed nothing, and its handle names
-    /// nothing. A call to [`apply`] gets its error back instead.
+    /// An effect that a task applies, or another effect when it expires. It changed nothing, and its
+    /// handle names nothing. A call to [`apply`] gets its error back instead.
     Rejected(Rejected),
     /// Comes right after the event that causes it.
     Cue {
@@ -76,17 +77,31 @@ pub struct Event {
 
 /// The events of the last tick, in the order they happened.
 #[derive(Default, Serialize, Deserialize)]
-pub struct Events(Vec<Event>);
+pub struct Events {
+    pub(crate) effects: Vec<Event>,
+    pub(crate) abilities: Vec<AbilityEvent>,
+}
 
 impl Events {
     #[must_use]
     pub fn as_slice(&self) -> &[Event] {
-        &self.0
+        &self.effects
+    }
+
+    /// Those of abilities.
+    #[must_use]
+    pub fn abilities(&self) -> &[AbilityEvent] {
+        &self.abilities
     }
 
     /// Takes the events out, for a caller that moves the clock itself.
     pub fn take(&mut self) -> Vec<Event> {
-        std::mem::take(&mut self.0)
+        std::mem::take(&mut self.effects)
+    }
+
+    /// As [`take`](Self::take), for those of abilities.
+    pub fn take_abilities(&mut self) -> Vec<AbilityEvent> {
+        std::mem::take(&mut self.abilities)
     }
 }
 
@@ -193,8 +208,9 @@ pub enum MissingContent {
     Values(EffectId),
     /// The attributes of the configuration changed.
     Attributes(ControllerId),
-    /// The name of an ability.
     Ability(AbilityId),
+    /// The tasks of the ability changed: one that runs doesn't wait where the state says.
+    Tasks(AbilityId),
     /// The name of an input.
     Input(InputId),
 }
@@ -208,40 +224,45 @@ impl fmt::Display for MissingContent {
 impl std::error::Error for MissingContent {}
 
 /// Everything of UGAS in a world, borrowed for one call.
-struct Runtime<'w> {
-    content: Arc<Content>,
-    clock: RefMut<'w, Clock>,
-    events: RefMut<'w, Events>,
-    controllers: RefMut<'w, Column<Controller>>,
+pub(crate) struct Runtime<'w> {
+    pub content: Arc<Content>,
+    pub clock: RefMut<'w, Clock>,
+    pub events: RefMut<'w, Events>,
+    pub controllers: RefMut<'w, Column<Controller>>,
+    pub anchors: Ref<'w, Column<Anchor>>,
 }
 
 pub(crate) fn content(world: &World) -> Arc<Content> {
     world.part::<Loaded>(CONTENT).0.clone()
 }
 
-/// The events to come, in the order of UGAS §9.3 rule 4: by time, then executions before expiries,
-/// then by when the instances became active. The rank is different for each instance.
-type Queue = BTreeMap<(Time, Due, u64), (Entity, Handle)>;
+/// The events to come, in the order of UGAS §9.3 rule 4 and §10.7 rule 8: by time, then waits before
+/// executions before expiries, then by when the wait began or the instance became active. The rank is
+/// different for each wait and each instance.
+type Queue = BTreeMap<(Time, Due, u64), Entity>;
 
-/// What an instance does next on its own. At one instant, executions come first.
+/// What an ability or an effect does next on its own.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Due {
+    /// An ability goes on.
+    Wait,
     Execution,
     Expiry,
 }
 
 impl<'w> Runtime<'w> {
-    fn new(world: &'w World) -> Self {
+    pub fn new(world: &'w World) -> Self {
         Self {
             content: content(world),
             clock: world.resource_mut(),
             events: world.resource_mut(),
             controllers: world.write(),
+            anchors: world.read(),
         }
     }
 
     /// The controller of an entity that is known to have one.
-    fn on(&mut self, target: Entity) -> &mut Controller {
+    pub fn on(&mut self, target: Entity) -> &mut Controller {
         self.controllers
             .get_mut(target)
             .expect("checked by the caller")
@@ -255,26 +276,36 @@ impl<'w> Runtime<'w> {
             .expect("checked by the caller")
     }
 
-    /// Does something to one entity. If it fails, it has changed nothing.
-    fn attempt<T, E>(
+    /// Does something to one entity, and to no other. If it fails, it has changed nothing.
+    pub fn attempt<T, E>(
         &mut self,
         target: Entity,
         act: impl FnOnce(&mut Self) -> Result<T, E>,
     ) -> Result<T, E> {
         let controller = self.controllers.get(target).cloned();
         let (now, last_rank) = (self.clock.now, self.clock.last_rank);
-        let events = self.events.0.len();
+        let effects = self.events.effects.len();
+        let abilities = self.events.abilities.len();
         let result = act(self);
         if let (Err(_), Some(controller)) = (&result, controller) {
             *self.on(target) = controller;
             self.clock.now = now;
             self.clock.last_rank = last_rank;
-            self.events.0.truncate(events);
+            self.events.effects.truncate(effects);
+            self.events.abilities.truncate(abilities);
         }
         result
     }
 
-    fn apply(&mut self, target: Entity, spec: EffectSpec) -> Result<Application, Rejected> {
+    /// `activation` is the stream of the ability that applies the effect. Without one, the effect gets
+    /// its own stream from the target.
+    pub fn apply(
+        &mut self,
+        target: Entity,
+        spec: EffectSpec,
+        source: Source,
+        activation: Option<&mut Pcg32>,
+    ) -> Result<Application, Rejected> {
         let content = self.content.clone();
         let effect = content.effect(spec.effect).ok_or(Rejected::UnknownEffect)?;
         let gc = self
@@ -282,9 +313,10 @@ impl<'w> Runtime<'w> {
             .get_mut(target)
             .ok_or(Rejected::NoController)?;
         // Before the tests, so an application that fails has drawn it too.
-        let stream = (!effect.calculations.is_empty()).then(|| gc.stream.derive());
+        let stream = (!effect.calculations.is_empty())
+            .then(|| activation.unwrap_or(&mut gc.stream).derive());
         self.attempt(target, |runtime| {
-            let application = runtime.make(target, spec, stream)?;
+            let application = runtime.make(target, spec, source, stream)?;
             runtime.remove_matching(target, spec.effect)?;
             Ok(application)
         })
@@ -295,6 +327,7 @@ impl<'w> Runtime<'w> {
         &mut self,
         target: Entity,
         spec: EffectSpec,
+        source: Source,
         mut stream: Option<Pcg32>,
     ) -> Result<Application, Rejected> {
         let content = self.content.clone();
@@ -359,6 +392,7 @@ impl<'w> Runtime<'w> {
             for merged in gc.running.iter_mut().filter(|r| r.handle == handle) {
                 merged.end = longer(merged);
                 merged.level = spec.level;
+                merged.source = source;
             }
             self.emit(target, spec, handle, EventKind::Merged);
             return Ok(Application {
@@ -395,6 +429,7 @@ impl<'w> Runtime<'w> {
             level: spec.level,
             duration,
             stream,
+            source,
         };
         let outcome =
             if effect.execution_policy == ExecutionPolicy::RunInSequence && first.is_some() {
@@ -435,6 +470,8 @@ impl<'w> Runtime<'w> {
                 .map(|length| effect.end(now, Time::ZERO, now.after(length))),
             executions: 0,
             stream: instance.stream,
+            source: instance.source,
+            ending: false,
         });
         for ability in &effect.granted_abilities {
             gc.grant(*ability, Some(instance.handle));
@@ -511,7 +548,7 @@ impl<'w> Runtime<'w> {
     }
 
     /// `false` if there is no such instance.
-    fn remove(&mut self, target: Entity, handle: Handle) -> Result<bool, Overflow> {
+    pub fn remove(&mut self, target: Entity, handle: Handle) -> Result<bool, Overflow> {
         let Some(gc) = self.controllers.get_mut(target) else {
             return Ok(false);
         };
@@ -528,20 +565,31 @@ impl<'w> Runtime<'w> {
         Ok(ended.is_some())
     }
 
-    /// Ends an active instance and starts the one that waits for it. `None` if there is no such
-    /// instance.
+    /// Ends an active instance and starts the one that waits for it: first the abilities that it
+    /// granted, which still have its tags, then the instance (UGAS §9.8 rule 4). `None` if there is no
+    /// such instance, or if it is ending already.
     fn end(
         &mut self,
         target: Entity,
         handle: Handle,
         kind: EventKind,
-    ) -> Result<Option<EffectSpec>, Overflow> {
+    ) -> Result<Option<(EffectSpec, Source)>, Overflow> {
         let content = self.content.clone();
         let gc = self.on(target);
-        let Some(position) = gc.running.iter().position(|r| r.handle == handle) else {
+        let mut running = gc.running.iter_mut();
+        let Some(instance) = running.find(|r| r.handle == handle && !r.ending) else {
             return Ok(None);
         };
-        let ended = gc.running.remove(position);
+        instance.ending = true;
+        let held = gc.grants.iter().filter(|g| g.source == Some(handle));
+        let held: Vec<GrantHandle> = held.map(|g| g.handle).collect();
+        self.cancel_where(target, |activation| held.contains(&activation.grant));
+
+        let gc = self.on(target);
+        let position = gc.running.iter().position(|r| r.handle == handle);
+        let ended = gc
+            .running
+            .remove(position.expect("only this call removes it"));
         gc.grants.retain(|grant| grant.source != Some(handle));
         let next = gc
             .waiting
@@ -561,11 +609,11 @@ impl<'w> Runtime<'w> {
         if let Some(next) = next {
             self.start(target, next)?;
         }
-        Ok(Some(spec))
+        Ok(Some((spec, ended.source)))
     }
 
-    fn emit(&mut self, target: Entity, spec: EffectSpec, handle: Handle, kind: EventKind) {
-        self.events.0.push(Event {
+    pub fn emit(&mut self, target: Entity, spec: EffectSpec, handle: Handle, kind: EventKind) {
+        self.events.effects.push(Event {
             at: self.clock.now,
             target,
             effect: spec.effect,
@@ -586,19 +634,22 @@ impl<'w> Runtime<'w> {
         }
     }
 
-    /// Adds the next event of each instance of an entity, if it is due.
+    /// Adds the next event of each ability and each instance of an entity, if it is due.
     fn enqueue(&self, target: Entity, is_due: impl Fn(Time) -> bool, queue: &mut Queue) {
         let Some(gc) = self.controllers.get(target) else {
             return;
         };
-        for running in &gc.running {
-            if let Some((at, due)) = self.next(running)
-                && at < Time::MAX
-                && is_due(at)
-            {
-                queue.insert((at, due, running.rank), (target, running.handle));
-            }
-        }
+        let waits = gc.activations.iter().map(|a| (a.due, Due::Wait, a.rank));
+        let effects = gc.running.iter().filter_map(|running| {
+            let (at, due) = self.next(running)?;
+            Some((at, due, running.rank))
+        });
+        let events = waits.chain(effects);
+        queue.extend(
+            events
+                .filter(|(at, ..)| *at < Time::MAX && is_due(*at))
+                .map(|event| (event, target)),
+        );
     }
 
     fn next(&self, running: &Running) -> Option<(Time, Due)> {
@@ -615,15 +666,28 @@ impl<'w> Runtime<'w> {
         for (entity, _) in self.controllers.iter() {
             self.enqueue(entity, &is_due, &mut queue);
         }
-        while let Some(((at, due, _), (target, handle))) = queue.pop_first() {
-            // What happened since may have ended the instance, or moved its end.
+        while let Some(((at, due, rank), target)) = queue.pop_first() {
+            // What happened since may have ended the ability or the instance, or moved its end.
             let gc = self.on(target);
-            let instance = gc.running.iter().find(|r| r.handle == handle).cloned();
-            if instance.is_none_or(|r| self.next(&r) != Some((at, due))) {
+            if due == Due::Wait {
+                let mut waits = gc.activations.iter();
+                let Some(grant) = waits.find(|a| a.rank == rank).map(|a| a.grant) else {
+                    continue;
+                };
+                self.clock.now = at;
+                for changed in self.wake(target, grant) {
+                    self.enqueue(changed, &is_due, &mut queue);
+                }
                 continue;
             }
-            self.attempt(target, |runtime| runtime.happen(at, due, target, handle))?;
-            // An event changes nothing but its own entity.
+            let instance = gc.running.iter().find(|r| r.rank == rank).cloned();
+            let Some(instance) = instance.filter(|r| self.next(r) == Some((at, due))) else {
+                continue;
+            };
+            self.attempt(target, |runtime| {
+                runtime.happen(at, due, target, instance.handle)
+            })?;
+            // An event of an effect changes nothing but its own entity.
             self.enqueue(target, &is_due, &mut queue);
         }
         Ok(())
@@ -648,24 +712,25 @@ impl<'w> Runtime<'w> {
                 self.execute(target, spec, handle)
             }
             Due::Expiry => {
-                if let Some(expired) = self.end(target, handle, EventKind::Expired)? {
-                    self.follow_up(target, expired);
+                if let Some((expired, source)) = self.end(target, handle, EventKind::Expired)? {
+                    self.follow_up(target, expired, source);
                 }
                 Ok(())
             }
+            Due::Wait => unreachable!("`run` handles it"),
         }
     }
 
     /// Applies the expiration effects of an instance that expired. One that fails stops no other
     /// (UGAS §9.2).
-    fn follow_up(&mut self, target: Entity, expired: EffectSpec) {
+    fn follow_up(&mut self, target: Entity, expired: EffectSpec, source: Source) {
         let content = self.content.clone();
         for effect in &content.known(expired.effect).expiration_effects {
             let spec = EffectSpec {
                 effect: *effect,
                 level: expired.level,
             };
-            if let Err(why) = self.apply(target, spec) {
+            if let Err(why) = self.apply(target, spec, source, None) {
                 self.emit(target, spec, Handle(0), EventKind::Rejected(why));
             }
         }
@@ -679,6 +744,7 @@ impl<'w> Runtime<'w> {
 pub fn install(world: &mut World, content: Arc<Content>) {
     world.add_part(CONTENT, Loaded(content));
     world.register::<Controller>();
+    world.register::<Anchor>();
     world.set_resource(Clock::default());
     world.set_resource(Events::default());
 }
@@ -693,6 +759,19 @@ pub fn check(world: &World) -> Result<(), MissingContent> {
     for (_, gc) in world.read::<Controller>().iter() {
         if content.controller(gc.config).is_none() {
             return Err(MissingContent::Controller(gc.config));
+        }
+        let granted = gc.grants.iter().map(|g| g.ability);
+        if let Some(id) = granted
+            .into_iter()
+            .find(|id| content.ability(*id).is_none())
+        {
+            return Err(MissingContent::Ability(id));
+        }
+        for activation in &gc.activations {
+            let ability = content.granted(activation.ability);
+            if !matches!(ability.tasks.get(activation.task), Some(Task::WaitDelay(_))) {
+                return Err(MissingContent::Tasks(activation.ability));
+            }
         }
         let running = gc.running.iter().map(|r| (r.effect, r.level, &r.stream));
         let waiting = gc.waiting.iter().map(|w| (w.effect, w.level, &w.stream));
@@ -728,30 +807,55 @@ pub fn add_controller(
         .ok_or(MissingContent::Controller(config))?;
     let controller = {
         let controllers = world.read::<Controller>();
-        Controller::new(config, found, seed, controllers.get(entity))
+        let mut clock = world.resource_mut::<Clock>();
+        clock.last_rank += 1;
+        Controller::new(
+            config,
+            found,
+            seed,
+            clock.last_rank,
+            controllers.get(entity),
+        )
     };
     world.insert(entity, controller);
     Ok(())
 }
 
+/// Puts an entity on a side, instead of the one of its configuration. Call it right after
+/// [`add_controller`]: UGAS §17.2 has teams that never change. `false` if there is no controller.
+pub fn set_team(world: &mut World, entity: Entity, team: Option<TeamId>) -> bool {
+    let mut controllers = world.write::<Controller>();
+    let Some(gc) = controllers.get_mut(entity) else {
+        return false;
+    };
+    gc.team = team;
+    true
+}
+
 /// Grants an ability to an entity, also if it has the ability already. `None` if the entity has no
-/// controller.
+/// controller, or if the content doesn't have the ability. The [`warnings`](Content::warnings) name
+/// those that can't work.
 pub fn grant(world: &mut World, target: Entity, ability: AbilityGrant) -> Option<GrantHandle> {
+    content(world).ability(ability.ability)?;
     let mut controllers = world.write::<Controller>();
     Some(controllers.get_mut(target)?.grant(ability, None))
 }
 
-/// Takes a grant back. `false` if it's gone already, or if an active effect holds it: remove the
+/// Takes a grant back, and cancels the ability if it runs. `false` if it's gone already, or if an active effect holds it: remove the
 /// effect then.
 pub fn ungrant(world: &mut World, target: Entity, handle: GrantHandle) -> bool {
-    let mut controllers = world.write::<Controller>();
-    let Some(gc) = controllers.get_mut(target) else {
+    let mut runtime = Runtime::new(world);
+    let Some(gc) = runtime.controllers.get(target) else {
         return false;
     };
-    let before = gc.grants.len();
-    gc.grants
-        .retain(|grant| grant.handle != handle || grant.source.is_some());
-    gc.grants.len() < before
+    let mut grants = gc.grants.iter();
+    if !grants.any(|grant| grant.handle == handle && grant.source.is_none()) {
+        return false;
+    }
+    runtime.cancel(target, handle);
+    let gc = runtime.on(target);
+    gc.grants.retain(|grant| grant.handle != handle);
+    true
 }
 
 /// Applies an effect to an entity, now.
@@ -760,7 +864,11 @@ pub fn ungrant(world: &mut World, target: Entity, handle: GrantHandle) -> bool {
 /// If a test of UGAS §9.1 fails, or a Base Value would not be finite. Nothing has changed then, except
 /// that an effect with calculations has drawn from the entity's random stream.
 pub fn apply(world: &mut World, target: Entity, spec: EffectSpec) -> Result<Application, Rejected> {
-    Runtime::new(world).apply(target, spec)
+    let source = Source {
+        instigator: Some(target),
+        ability: None,
+    };
+    Runtime::new(world).apply(target, spec, source, None)
 }
 
 /// Removes an active or waiting effect. `false` if it's gone already.
@@ -802,7 +910,9 @@ pub fn settle(world: &mut World) -> Result<(), Overflow> {
 pub fn tick(world: &mut World) {
     {
         let start = world.resource::<Clock>().now;
-        world.resource_mut::<Events>().0.retain(|e| e.at >= start);
+        let mut events = world.resource_mut::<Events>();
+        events.effects.retain(|e| e.at >= start);
+        events.abilities.retain(|e| e.at >= start);
     }
     if let Err(overflow) = advance(world, Time::from_ticks(world.tick() + 1)) {
         // A system can't return an error. The schedule makes one from a value that isn't finite.
@@ -868,15 +978,24 @@ impl View<'_> {
         &self.controller.grants
     }
 
+    /// Whether the ability of this grant runs.
+    #[must_use]
+    pub fn is_active(&self, grant: GrantHandle) -> bool {
+        self.controller.activations.iter().any(|a| a.grant == grant)
+    }
+
     /// Whether the entity can pay this cost, an instant effect. `false` also if it lacks an attribute
     /// of the cost, or a magnitude has no value.
     #[must_use]
     pub fn affordable(&self, cost: EffectSpec) -> bool {
         self.content.effect(cost.effect).is_some_and(|effect| {
             effect.duration == Duration::Instant
-                && self
-                    .controller
-                    .affordable(&self.content, effect, cost.level)
+                && self.controller.affordable(
+                    &self.content,
+                    effect,
+                    cost.level,
+                    self.controller.stream.clone(),
+                )
         })
     }
 

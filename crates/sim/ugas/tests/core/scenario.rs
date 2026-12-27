@@ -2,9 +2,9 @@
 
 use kepler_math::Pcg32;
 use kepler_ugas::content::{
-    AbilityGrant, AttributeDef, AttributeSet, Bound, Calculation, Change, Content, ControllerDef,
-    CurveDef, Definitions, Duration, EffectDef, ExecutionPolicy, Magnitude, Modifier, Operation,
-    OverflowPolicy, Period, Tag,
+    AbilityDef, AbilityGrant, Affiliation, AttributeDef, AttributeSet, Bound, Calculation, Change,
+    Content, ControllerDef, CurveDef, Definitions, Duration, EffectDef, ExecutionPolicy, Magnitude,
+    Modifier, Operation, OverflowPolicy, Period, Tag, Task,
 };
 use kepler_ugas::{AbilityId, AttributeId, CurveId, EffectId, InputId, TagId};
 use serde::Deserialize;
@@ -14,7 +14,7 @@ use std::collections::BTreeSet;
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
-/// The one controller of a scenario.
+/// The controller of a scenario that has only one.
 pub const CONTROLLER: &str = "controller";
 
 #[derive(Deserialize)]
@@ -22,8 +22,7 @@ pub const CONTROLLER: &str = "controller";
 pub struct Scenario {
     #[serde(rename = "id")]
     _id: String,
-    #[serde(rename = "series")]
-    _series: String,
+    series: String,
     #[serde(rename = "title")]
     _title: String,
     #[serde(rename = "spec")]
@@ -39,7 +38,14 @@ pub struct Scenario {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct World {
-    attributes: Vec<Attribute>,
+    /// Of the one controller. Else there are `controllers`, or `configurations` and a `scene`.
+    attributes: Option<Vec<Attribute>>,
+    #[serde(default)]
+    controllers: Vec<ControllerObject>,
+    #[serde(default)]
+    configurations: Vec<Configuration>,
+    scene: Option<Scene>,
+    abilities: Option<Vec<Ability>>,
     effects: Vec<Effect>,
     #[serde(default)]
     curves: Vec<Curve>,
@@ -48,6 +54,110 @@ pub struct World {
     #[serde(default)]
     owned_tags: Vec<String>,
     seed: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ControllerObject {
+    id: String,
+    attributes: Vec<Attribute>,
+    #[serde(default)]
+    owned_tags: Vec<String>,
+    seed: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Configuration {
+    name: String,
+    attributes: Vec<Attribute>,
+    #[serde(default)]
+    owned_tags: Vec<String>,
+    #[serde(default)]
+    startup_effects: Vec<String>,
+    team: Option<String>,
+    seed: Option<String>,
+}
+
+/// Regions and the other fields of a placement come with a scene loader.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Scene {
+    #[serde(rename = "name")]
+    _name: String,
+    placements: Vec<Placement>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Placement {
+    controller: String,
+    instance_id: String,
+    position: Option<[f64; 3]>,
+    team: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Ability {
+    name: String,
+    #[serde(default)]
+    ability_tags: Vec<String>,
+    #[serde(default)]
+    block_abilities_with_tags: Vec<String>,
+    #[serde(default)]
+    cancel_abilities_with_tags: Vec<String>,
+    #[serde(default)]
+    activation_required_tags: Vec<String>,
+    #[serde(default)]
+    activation_blocked_tags: Vec<String>,
+    #[serde(default)]
+    activation_owned_tags: Vec<String>,
+    cost: Option<String>,
+    cooldown: Option<String>,
+    max_range: Option<f64>,
+    target: Option<String>,
+    #[serde(default)]
+    tasks: Vec<TaskObject>,
+    /// The short form of tasks.
+    #[serde(default)]
+    effects: Vec<ShortTask>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TaskObject {
+    r#type: String,
+    #[serde(default)]
+    params: Params,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Params {
+    effect_class: Option<String>,
+    duration: Option<f64>,
+    affiliation: Option<String>,
+    max_range: Option<f64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ShortTask {
+    effect: String,
+    target: String,
+}
+
+/// A controller at the start of a scenario.
+pub struct Start {
+    /// How the scenario calls it.
+    pub id: String,
+    pub config: String,
+    pub seed: u64,
+    pub position: Option<[f64; 3]>,
+    /// In place of the one of the configuration.
+    pub team: Option<String>,
+    pub effects: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -72,13 +182,36 @@ struct Grant {
     input_id: Option<String>,
 }
 
-/// Applies an effect, grants an ability, or does something with a save document.
+/// One grant of an ability, as `activate` and `ungrant` name it.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GrantName {
+    /// The grant that the effect of this entry holds, or its `entry`-th one of the ability.
+    pub held_by: Option<String>,
+    #[serde(default)]
+    pub entry: usize,
+    /// The one that this `grant` entry made.
+    pub grant: Option<String>,
+    /// Among all grants of the ability.
+    pub position: Option<usize>,
+}
+
+/// One call to the runtime.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Entry {
     pub at: f64,
     apply: Option<String>,
     grant: Option<String>,
+    activate: Option<String>,
+    trigger: Option<String>,
+    ungrant: Option<String>,
+    destroy: Option<String>,
+    /// Who activates or triggers.
+    controller: Option<String>,
+    /// Whom the effect is applied to, or whom the activation names.
+    target: Option<String>,
+    handle: Option<GrantName>,
     save: Option<String>,
     restore: Option<String>,
     load: Option<Value>,
@@ -97,8 +230,17 @@ pub struct Entry {
 
 /// What an entry asks for.
 pub enum Call<'a> {
-    Apply(&'a str, NonZeroU32),
+    Apply(&'a str, NonZeroU32, &'a str),
     Grant(AbilityGrant),
+    Activate {
+        controller: &'a str,
+        ability: &'a str,
+        grant: Option<&'a GrantName>,
+        target: Option<&'a str>,
+    },
+    Trigger(&'a str, InputId),
+    Ungrant(&'a str, &'a GrantName),
+    Destroy(&'a str),
     Document(DocumentCall<'a>),
 }
 
@@ -141,25 +283,76 @@ impl Entry {
         Some(Ok(call))
     }
 
+    pub fn has_document(&self) -> bool {
+        self.document_call().is_some()
+    }
+
     pub fn call(&self) -> Result<Call<'_>, String> {
         let level = self.level.unwrap_or(NonZeroU32::MIN);
         if let Some(call) = self.document_call() {
             return Ok(Call::Document(call?));
         }
-        match (&self.apply, &self.grant) {
-            (Some(effect), None) if self.input.is_none() && self.ungrant_at.is_none() => {
-                Ok(Call::Apply(effect, level))
+        let misfit = Err("an entry has fields that don't fit together".to_owned());
+        let has_end = self.remove_at.is_some() || self.ungrant_at.is_some();
+        let kinds = [
+            &self.apply,
+            &self.grant,
+            &self.activate,
+            &self.trigger,
+            &self.ungrant,
+            &self.destroy,
+        ];
+        let kinds: Vec<_> = kinds.iter().map(|kind| kind.as_deref()).collect();
+        let is_plain = !has_end && self.level.is_none() && self.input.is_none();
+        let controller = self.controller.as_deref().unwrap_or(CONTROLLER);
+        let (target, handle) = (self.target.as_deref(), self.handle.as_ref());
+        match kinds[..] {
+            [Some(effect), None, None, None, None, None]
+                if self.input.is_none()
+                    && self.ungrant_at.is_none()
+                    && self.controller.is_none()
+                    && handle.is_none() =>
+            {
+                Ok(Call::Apply(effect, level, target.unwrap_or(CONTROLLER)))
             }
-            (None, Some(ability)) if self.remove_at.is_none() => {
-                let input = self.input.as_deref().map(InputId::of);
-                let ability = AbilityId::of(ability);
+            [None, Some(ability), None, None, None, None]
+                if self.remove_at.is_none()
+                    && self.controller.is_none()
+                    && target.is_none()
+                    && handle.is_none() =>
+            {
                 Ok(Call::Grant(AbilityGrant {
-                    ability,
+                    ability: AbilityId::of(ability),
                     level,
-                    input,
+                    input: self.input.as_deref().map(InputId::of),
                 }))
             }
-            _ => Err("an entry has fields that don't fit together".into()),
+            [None, None, Some(ability), None, None, None] if is_plain => Ok(Call::Activate {
+                controller,
+                ability,
+                grant: handle,
+                target,
+            }),
+            [None, None, None, Some(input), None, None]
+                if is_plain && target.is_none() && handle.is_none() =>
+            {
+                Ok(Call::Trigger(controller, InputId::of(input)))
+            }
+            [None, None, None, None, Some(ability), None]
+                if is_plain && self.controller.is_none() && target.is_none() =>
+            {
+                let grant = handle.ok_or("an `ungrant` without a `handle`")?;
+                Ok(Call::Ungrant(ability, grant))
+            }
+            [None, None, None, None, None, Some(gone)]
+                if is_plain
+                    && self.controller.is_none()
+                    && target.is_none()
+                    && handle.is_none() =>
+            {
+                Ok(Call::Destroy(gone))
+            }
+            _ => misfit,
         }
     }
 
@@ -303,6 +496,93 @@ fn grants(json: Vec<Grant>) -> Vec<AbilityGrant> {
         .collect()
 }
 
+fn affiliation(name: &str) -> Result<Affiliation, String> {
+    Ok(match name {
+        "Any" => Affiliation::Any,
+        "Allied" => Affiliation::Allied,
+        "Hostile" => Affiliation::Hostile,
+        "Neutral" => Affiliation::Neutral,
+        "SelfOnly" => Affiliation::SelfOnly,
+        "ExcludeSelf" => Affiliation::ExcludeSelf,
+        other => return Err(format!("not supported: the affiliation {other}")),
+    })
+}
+
+fn task(json: TaskObject) -> Result<Task, String> {
+    let params = json.params;
+    let effect = params.effect_class.as_deref().map(EffectId::of);
+    let is_target = json.r#type == "ApplyEffectToTarget";
+    if !is_target && (params.affiliation.is_some() || params.max_range.is_some()) {
+        return Err(format!("not supported: a parameter of {}", json.r#type));
+    }
+    Ok(match (json.r#type.as_str(), effect, params.duration) {
+        ("WaitDelay", None, Some(seconds)) => Task::WaitDelay(seconds),
+        ("ApplyEffectToOwner", Some(effect), None) => Task::ApplyEffectToOwner(effect),
+        ("RemoveEffectFromOwner", Some(effect), None) => Task::RemoveEffectFromOwner(effect),
+        ("ApplyEffectToTarget", Some(effect), None) => Task::ApplyEffectToTarget {
+            effect,
+            max_range: params.max_range,
+            affiliation: params.affiliation.as_deref().map(affiliation).transpose()?,
+        },
+        (other, ..) => return Err(format!("not supported: the task {other}")),
+    })
+}
+
+fn ability(json: Ability) -> Result<AbilityDef, String> {
+    let tags = |names: &[String]| names.iter().map(|n| Tag::new(n)).collect::<Vec<_>>();
+    let ids = |names: &[String]| names.iter().map(|n| TagId::of(n)).collect::<Vec<_>>();
+    let short = json.effects.into_iter().map(|short| TaskObject {
+        r#type: format!("ApplyEffectTo{}", short.target),
+        params: Params {
+            effect_class: Some(short.effect),
+            ..Params::default()
+        },
+    });
+    Ok(AbilityDef {
+        name: json.name,
+        ability_tags: tags(&json.ability_tags),
+        block_abilities_with: ids(&json.block_abilities_with_tags),
+        cancel_abilities_with: ids(&json.cancel_abilities_with_tags),
+        required_tags: ids(&json.activation_required_tags),
+        blocked_tags: ids(&json.activation_blocked_tags),
+        owned_tags: tags(&json.activation_owned_tags),
+        cost: json.cost.as_deref().map(EffectId::of),
+        cooldown: json.cooldown.as_deref().map(EffectId::of),
+        max_range: json.max_range,
+        target: json.target.as_deref().map(affiliation).transpose()?,
+        tasks: json
+            .tasks
+            .into_iter()
+            .chain(short)
+            .map(task)
+            .collect::<Result<_, _>>()?,
+    })
+}
+
+fn controller(name: &str, attributes: Vec<Attribute>, owned_tags: &[String]) -> ControllerDef {
+    let bound = |json: Option<NumberOr<String>>| {
+        json.map(|b| match b {
+            NumberOr::Number(value) => Bound::Value(value),
+            NumberOr::Other(name) => Bound::Attribute(AttributeId::of(&name)),
+        })
+    };
+    let attributes = attributes.into_iter().map(|a| AttributeDef {
+        name: a.name,
+        base: a.base_value,
+        min: bound(a.min),
+        max: bound(a.max),
+    });
+    ControllerDef {
+        name: name.into(),
+        attribute_sets: vec![AttributeSet {
+            name: "attributes".into(),
+            attributes: attributes.collect(),
+        }],
+        owned_tags: owned_tags.iter().map(|n| Tag::new(n)).collect(),
+        ..ControllerDef::default()
+    }
+}
+
 /// The abilities and inputs that a list of grants names.
 fn names(grants: &[Grant]) -> impl Iterator<Item = (String, Option<String>)> {
     grants
@@ -400,12 +680,17 @@ impl Scenario {
         }
         Ok(scenario)
     }
+
+    /// Whether the core corpus may have it. Only then its entity has a document at every instant.
+    pub fn is_core(&self) -> bool {
+        self.series != "E"
+    }
 }
 
 impl World {
     /// Required if something draws from it, so that no scenario depends on a seed of our choice.
-    pub fn seed(&self) -> Result<u64, String> {
-        match &self.seed {
+    fn seed(&self, seed: Option<&String>) -> Result<u64, String> {
+        match seed {
             Some(seed) => seed.parse().map_err(|e| format!("the seed {seed}: {e}")),
             None if self.effects.iter().any(|e| !e.executions.is_empty()) => {
                 Err("an effect draws, but the world has no seed".into())
@@ -414,7 +699,47 @@ impl World {
         }
     }
 
-    /// The world knows the abilities that it or the timeline grants.
+    /// In the order they are made.
+    pub fn starts(&self) -> Result<Vec<Start>, String> {
+        let start = |id: &str, seed| {
+            Ok::<_, String>(Start {
+                id: id.into(),
+                config: id.into(),
+                seed: self.seed(seed)?,
+                position: None,
+                team: None,
+                effects: vec![],
+            })
+        };
+        let several = self.controllers.iter();
+        match (&self.attributes, &self.scene) {
+            (Some(_), None) if self.controllers.is_empty() && self.configurations.is_empty() => {
+                Ok(vec![start(CONTROLLER, self.seed.as_ref())?])
+            }
+            (None, None) if self.configurations.is_empty() && self.seed.is_none() => {
+                several.map(|c| start(&c.id, c.seed.as_ref())).collect()
+            }
+            (None, Some(scene)) if self.controllers.is_empty() && self.seed.is_none() => {
+                let placements = scene.placements.iter();
+                let starts = placements.map(|placement| {
+                    let mut configs = self.configurations.iter();
+                    let config = configs.find(|c| c.name == placement.controller);
+                    let config = config.ok_or("a placement without a configuration")?;
+                    Ok(Start {
+                        config: config.name.clone(),
+                        position: placement.position,
+                        team: placement.team.clone(),
+                        effects: config.startup_effects.clone(),
+                        ..start(&placement.instance_id, config.seed.as_ref())?
+                    })
+                });
+                starts.collect()
+            }
+            _ => Err("a world has fields that don't fit together".into()),
+        }
+    }
+
+    /// A core world only grants abilities, so they have a name and nothing else.
     pub fn content(self, timeline: &[Entry]) -> Result<Content, String> {
         let held = self
             .effects
@@ -423,32 +748,41 @@ impl World {
         let called = timeline
             .iter()
             .filter_map(|e| Some((e.grant.clone()?, e.input.clone())));
-        let (abilities, inputs): (Vec<_>, Vec<_>) =
+        let (granted, inputs): (Vec<_>, Vec<_>) =
             names(&self.grants).chain(held).chain(called).unzip();
-        let bound = |json: Option<NumberOr<String>>| {
-            json.map(|b| match b {
-                NumberOr::Number(value) => Bound::Value(value),
-                NumberOr::Other(name) => Bound::Attribute(AttributeId::of(&name)),
-            })
+        let abilities = match self.abilities {
+            Some(abilities) => abilities
+                .into_iter()
+                .map(ability)
+                .collect::<Result<_, _>>()?,
+            None => granted
+                .into_iter()
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .map(|name| AbilityDef {
+                    name,
+                    ..AbilityDef::default()
+                })
+                .collect(),
         };
-        let controller = ControllerDef {
-            name: CONTROLLER.into(),
-            attribute_sets: vec![AttributeSet {
-                name: "attributes".into(),
-                attributes: self
-                    .attributes
-                    .into_iter()
-                    .map(|a| AttributeDef {
-                        name: a.name,
-                        base: a.base_value,
-                        min: bound(a.min),
-                        max: bound(a.max),
-                    })
-                    .collect(),
-            }],
-            abilities: grants(self.grants),
-            owned_tags: self.owned_tags.iter().map(|n| Tag::new(n)).collect(),
-        };
+        let mut controllers = vec![];
+        if let Some(attributes) = self.attributes {
+            controllers.push(ControllerDef {
+                abilities: grants(self.grants),
+                ..controller(CONTROLLER, attributes, &self.owned_tags)
+            });
+        } else if !self.grants.is_empty() || !self.owned_tags.is_empty() {
+            return Err("a world has fields that don't fit together".into());
+        }
+        for c in self.controllers {
+            controllers.push(controller(&c.id, c.attributes, &c.owned_tags));
+        }
+        for c in self.configurations {
+            controllers.push(ControllerDef {
+                team: c.team,
+                ..controller(&c.name, c.attributes, &c.owned_tags)
+            });
+        }
         let effects = self
             .effects
             .into_iter()
@@ -464,7 +798,7 @@ impl World {
             .collect();
         Content::new(Definitions {
             effects,
-            controllers: vec![controller],
+            controllers,
             curves,
             abilities,
             inputs: inputs.into_iter().flatten().collect(),
