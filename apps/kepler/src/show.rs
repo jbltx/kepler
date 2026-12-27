@@ -599,6 +599,10 @@ pub fn describe(out: &mut String, entry: &Entry) {
 
 #[cfg(test)]
 mod tests {
+    use kepler_protocol::{
+        AgentId, ContentHash, Revision, Seed, Sequence,
+        hub::{Author, Clash, Untrusted},
+    };
     use serde_json::json;
 
     use super::*;
@@ -636,5 +640,123 @@ mod tests {
     #[test]
     fn a_quote_is_one_line_and_does_not_end_early() {
         assert_eq!(quote("a\" b\n#7 bob \\"), r#""a\" b\n#7 bob \\""#);
+    }
+
+    fn line(event: Event) -> String {
+        let by = Author {
+            agent: AgentId("ada".into()),
+            role: Role::Author,
+        };
+        let mut out = String::new();
+        let entry = Entry {
+            sequence: Sequence(9),
+            time: 0,
+            by: Some(by),
+            event,
+        };
+        describe(&mut out, &entry);
+        out
+    }
+
+    fn untrusted(text: &str) -> Untrusted {
+        Untrusted {
+            untrusted_text: text.into(),
+        }
+    }
+
+    fn path(text: &str) -> UntrustedPath {
+        Path::parse(text).unwrap().into()
+    }
+
+    #[test]
+    fn a_conflict_names_what_the_author_missed_and_who_did_it() {
+        let conflict = |workspace: Option<&str>, submit| {
+            line(Event::Conflicted {
+                workspace: workspace.map(|w| WorkspaceId(w.into())),
+                submit,
+                base: Revision(1),
+                revision: Revision(3),
+                clashes: vec![
+                    Clash {
+                        path: path("a.json#/x"),
+                        revision: Revision(2),
+                        by: ChangedBy::Agent {
+                            agent: AgentId("bob".into()),
+                            why: untrusted("faster"),
+                        },
+                    },
+                    Clash {
+                        path: path("b.json"),
+                        revision: Revision(3),
+                        by: ChangedBy::Outside,
+                    },
+                ],
+            })
+        };
+        let missed = "saw revision 1, now 3: \"a.json#/x\" by bob in revision 2, \
+                      \"b.json\" by somebody without the hub in revision 3\n";
+        for (workspace, submit, what) in [
+            (Some("w1"), true, "submit of \"w1\""),
+            (Some("w1"), false, "edit in \"w1\""),
+            (None, false, "edit"),
+        ] {
+            assert_eq!(
+                conflict(workspace, submit),
+                format!("  #9 ada (author) ran into a conflict: its {what} {missed}")
+            );
+        }
+    }
+
+    #[test]
+    fn a_playtest_without_a_result_says_why() {
+        let unfinished = |document: Option<&str>, why| {
+            line(Event::Unfinished {
+                scene: "arena".into(),
+                document: document.map(path),
+                script: ContentHash([1; 32]),
+                content: ContentHash([2; 32]),
+                revision: Revision(4),
+                workspace: None,
+                seed: Seed(1),
+                why,
+            })
+        };
+        assert_eq!(
+            unfinished(Some("playtests/burn.json"), NoResult::Crashed),
+            "  #9 ada (author) played \"playtests/burn.json\" on arena, revision 4: crashed\n"
+        );
+        assert_eq!(
+            unfinished(None, NoResult::TimedOut { seconds: 30 }),
+            "  #9 ada (author) played a script on arena, revision 4: took longer than 30 seconds\n"
+        );
+        // The problems quote the documents, so they can't look like a line of ours.
+        let problems = vec![untrusted("no scene\n#10 bob left"), untrusted("no hero")];
+        assert_eq!(
+            unfinished(None, NoResult::Unplayable { problems }),
+            "  #9 ada (author) played a script on arena, revision 4: the documents make no game: \
+             \"no scene\\n#10 bob left\", \"no hero\"\n"
+        );
+    }
+
+    #[test]
+    fn a_stopped_submit_blames_a_playtest_only_if_one_failed() {
+        let stopped = |why| {
+            line(Event::SubmitStopped {
+                workspace: WorkspaceId("w1".into()),
+                revision: Revision(4),
+                why,
+            })
+        };
+        let start = "  #9 ada (author) stopped the submit of \"w1\" at revision 4:";
+        assert_eq!(
+            stopped(Stopped::Playtest {
+                why: NoResult::Crashed
+            }),
+            format!("{start} its playtest crashed\n")
+        );
+        assert_eq!(
+            stopped(Stopped::OutOfTime { seconds: 60 }),
+            format!("{start} its playtests took longer than 60 seconds\n")
+        );
     }
 }

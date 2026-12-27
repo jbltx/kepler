@@ -15,6 +15,8 @@ const MAGIC: [u8; 4] = *b"KPLR";
 const MAX_TICK: u64 = u64::MAX / 2;
 /// Names the tick and the entity table in errors and hashes, so no part may have it.
 const WORLD: &str = "world";
+/// The system in an error from outside a tick.
+const NO_SYSTEM: &str = "unknown";
 
 /// State attached to entities. The [codec](crate::codec) lists the serde attributes it may not use.
 pub trait Component: Serialize + DeserializeOwned + Send + 'static {
@@ -311,7 +313,7 @@ impl World {
 
     /// Looks for NaN and infinity in everything that was used since the last check.
     pub(crate) fn check(&mut self, system: &str) -> Result<(), Error> {
-        self.check_lost()?;
+        self.check_lost(system)?;
         let suspect = std::mem::replace(&mut self.suspect, true);
         for (name, part) in &mut self.parts {
             let part = part.get_mut();
@@ -323,9 +325,10 @@ impl World {
         Ok(())
     }
 
-    fn check_lost(&self) -> Result<(), Error> {
+    fn check_lost(&self, system: &str) -> Result<(), Error> {
         match self.lost {
             Some(part) => Err(Error::Codec {
+                system: system.into(),
                 part: part.into(),
                 error: CodecError::Invalid("a refused snapshot left it half loaded".into()),
             }),
@@ -335,12 +338,12 @@ impl World {
 
     /// What the world holds besides its parts.
     fn head(&self) -> Result<Writer, Error> {
-        self.check_lost()?;
+        self.check_lost(NO_SYSTEM)?;
         let mut out = Writer::new();
         check_head(self.tick, &self.entities)
             .and_then(|()| out.value(&self.tick))
             .and_then(|()| out.value(&self.entities))
-            .map_err(|e| at(WORLD, e, "unknown"))?;
+            .map_err(|e| at(WORLD, e, NO_SYSTEM))?;
         Ok(out)
     }
 
@@ -352,7 +355,7 @@ impl World {
                     out.value(name)?;
                     out.bytes(bytes.as_bytes())
                 })
-                .map_err(|e| at(name, e, "unknown"))?;
+                .map_err(|e| at(name, e, NO_SYSTEM))?;
         }
         Ok(out)
     }
@@ -376,7 +379,7 @@ impl World {
         let mut hashes = BTreeMap::from([(WORLD, xxh3_64(head.as_bytes()))]);
         for (name, part) in &self.parts {
             let bytes = part_bytes(part.borrow().as_ref(), &self.entities)
-                .map_err(|e| at(name, e, "unknown"))?;
+                .map_err(|e| at(name, e, NO_SYSTEM))?;
             hashes.insert(name, xxh3_64(bytes.as_bytes()));
         }
         Ok(hashes)
@@ -420,7 +423,11 @@ impl World {
         let mut input = Reader::new(body);
         let codec = |part: &str| {
             let part = part.to_owned();
-            move |error| Error::Codec { part, error }
+            move |error| Error::Codec {
+                system: NO_SYSTEM.into(),
+                part,
+                error,
+            }
         };
         let tick: u64 = input.value().map_err(codec(WORLD))?;
         let entities: Entities = input.value().map_err(codec(WORLD))?;
@@ -491,6 +498,7 @@ impl World {
             if let Err(error) = load_part(part.as_mut(), bytes, entities) {
                 self.put_back(before);
                 return Err(Error::Codec {
+                    system: NO_SYSTEM.into(),
                     part: (*name).into(),
                     error,
                 });
@@ -570,6 +578,7 @@ fn at(part: &str, error: CodecError, system: &str) -> Error {
             part: part.into(),
         },
         error => Error::Codec {
+            system: system.into(),
             part: part.into(),
             error,
         },
