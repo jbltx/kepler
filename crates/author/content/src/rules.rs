@@ -1,6 +1,7 @@
 //! Rules of the specification about one document that its schemas can't say.
 
-use crate::names::{bare, each_attribute};
+use crate::names::{Target, bare, each_attribute, each_reference};
+use crate::read::MAX_KEY;
 use crate::report::Problems;
 use crate::value::clip;
 use crate::{Kind, Value};
@@ -24,6 +25,14 @@ pub(crate) fn check(kind: Kind, document: &mut Value, problems: &mut Problems) {
                 let message = format!("`{}` is overridden twice: keep one", clip(attribute));
                 problems.add(path, "duplicate", message);
             }
+        }
+    });
+
+    each_reference(kind, document, &mut |target, name, path| {
+        // A tag also stands for all of its parents, so a long one costs its length squared.
+        if target == Target::Tag && name.len() > MAX_KEY {
+            let message = format!("the tag {:?} has more than {MAX_KEY} bytes", clip(name));
+            problems.add(path, "limit", message);
         }
     });
 
