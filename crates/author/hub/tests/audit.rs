@@ -9,7 +9,7 @@ use kepler_hub::Hub;
 use kepler_protocol::{
     Path, WorkspaceId,
     edit::ChangedBy,
-    hub::{Clash, Entry, Event, Reply, Request, Untrusted},
+    hub::{Clash, Code, Entry, Event, Reply, Request, Untrusted},
 };
 use serde_json::{Value, json};
 use support::{Agent, LOG, Project, edit, set, text};
@@ -68,6 +68,7 @@ fn who_set_a_value_when_and_why() {
     let submit = Request::Submit {
         workspace: mine.clone(),
         why: text("a stronger fire"),
+        links: vec![],
     };
     ada.applied(hub, submit);
     // Later edits of the same document don't hide it.
@@ -154,6 +155,7 @@ fn which_edits_conflicted_and_with_whom() {
     let submit = Request::Submit {
         workspace: theirs.clone(),
         why: text("a bit more"),
+        links: vec![],
     };
     bob.conflicts(hub, submit);
 
@@ -205,4 +207,25 @@ fn which_edits_conflicted_and_with_whom() {
         .collect();
     assert_eq!(in_file.len(), 2);
     assert_eq!(in_file[1]["event"]["clashes"][0]["by"]["agent"], "ada");
+}
+
+/// Taking them and saying nothing would lose them.
+#[test]
+fn links_of_a_change_are_refused_as_long_as_the_log_has_no_place_for_them() {
+    let project = Project::new(&[(BURN, r#"{ "damage": 5 }"#)]);
+    let hub = &mut project.open();
+    let mut ada = Agent::join(hub, "ada");
+    let mine = fork(&mut ada, hub);
+    edit_in(&mut ada, hub, &mine, 6, "a bit more");
+    let links = json!([{ "type": "task", "task": "id-1" }]);
+    let changes = json!([{ "do": "set", "path": DAMAGE, "value": 7 }]);
+    let edit = json!({ "base": 0, "changes": changes, "why": "more", "links": links });
+    for request in [
+        json!({ "type": "edit", "edit": edit, "workspace": null }),
+        json!({ "type": "submit", "workspace": mine, "why": "more", "links": links }),
+    ] {
+        let request = serde_json::from_value(request).unwrap();
+        assert_eq!(ada.code(hub, request), Code::Unsupported);
+    }
+    assert_eq!(ada.read(hub, DAMAGE).1, Some(json!(5)));
 }

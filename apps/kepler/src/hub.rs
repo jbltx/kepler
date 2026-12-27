@@ -280,6 +280,7 @@ impl Options {
             "submit" => Todo::Ask(Request::Submit {
                 workspace: workspace::current(),
                 why: self.one_text()?,
+                links: vec![],
             }),
             "discard" => Todo::Ask(Request::Discard {
                 workspace: workspace::current(),

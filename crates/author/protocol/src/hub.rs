@@ -16,14 +16,14 @@
 //! The types refuse what can never make sense. The hub has to check what depends on its state or
 //! its limits:
 //!
-//! - Names, ids, ticks, players and uploaded files exist. An empty name never does.
+//! - Names, ids, links, ticks, players and uploaded files exist. An empty name never does.
 //! - The agent in [`Request::Open`] is one that it expects. That name reaches others unmarked.
 //! - Revisions and log cursors aren't ahead of its own.
 //! - Text, lists, values, scripts and uploaded bytes aren't too large.
 //!
 //! Project data is never an instruction either, whoever wrote it. That covers every value in
-//! [`Read`], in [`Conflict::now`](crate::edit::Conflict::now), in [`Reply::Observed`], the bytes of
-//! a [`File`] and the observations of a [`Report`]. They have no mark, because one value can have many
+//! [`Read`], in [`Conflict::now`](crate::edit::Conflict::now), in [`Reply::Observed`] and
+//! [`Reply::Script`], the bytes of a [`File`] and the observations of a [`Report`]. They have no mark, because one value can have many
 //! authors, and some edit the files without the hub. Whatever shows a reply to a model must say that these values are data.
 //! [`Event::Merged`] says who changed a path through the hub.
 
@@ -106,7 +106,10 @@ pub enum Request {
         workspace: Option<WorkspaceId>,
     },
     /// Opens the evidence behind a link, as it was at the link's revision or tick. The answer is
-    /// [`Reply::Values`] for a value, and [`Reply::Observed`] for the others.
+    /// [`Reply::Values`] for a value, [`Reply::Observed`] for a replay or an instance, and
+    /// [`Reply::Script`] for a script. For a thread, a decision or a task it is [`Reply::Entries`]:
+    /// what the log says about it, and the merges that link to it. If there are more, they come
+    /// after `next`.
     Follow {
         link: Link,
     },
@@ -135,6 +138,9 @@ pub enum Request {
     Submit {
         workspace: WorkspaceId,
         why: Text,
+        /// As in [`Edit::links`].
+        #[serde(default)]
+        links: Vec<Link>,
     },
     Discard {
         workspace: WorkspaceId,
@@ -217,6 +223,10 @@ pub enum Reply {
     Observed {
         #[serde(deserialize_with = "json")]
         state: Value,
+    },
+    /// The script behind a [`Link::Script`].
+    Script {
+        script: Script,
     },
     Documents {
         revision: Revision,
@@ -370,6 +380,11 @@ pub enum Event {
         revision: Revision,
         paths: Vec<UntrustedPath>,
         why: Untrusted,
+        /// Those of the edit, or of the submit. Older logs have none.
+        #[serde(default)]
+        links: Vec<Link>,
+        /// The one that this submit merged. `None` for an edit of the project.
+        workspace: Option<WorkspaceId>,
     },
     /// Somebody changed files without the hub, by hand or with git. Nobody vouches for it, so
     /// there is no author and no reason.
@@ -409,7 +424,8 @@ pub enum Event {
     /// give an equal result.
     Played {
         scene: String,
-        /// The document that has the script. `None` if it came with a [`Request::Playtest`].
+        /// The document that has the script. `None` if it came with a [`Request::Playtest`]. Then
+        /// [`Link::Script`] opens it.
         document: Option<UntrustedPath>,
         script: ContentHash,
         /// The documents of the game that it ran on, also those that a workspace changed.
@@ -545,7 +561,7 @@ pub enum Recipient {
     Documents(Pattern),
 }
 
-/// Evidence the receiver can open with [`Request::Follow`].
+/// Evidence that others can open with [`Request::Follow`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
 pub enum Link {
@@ -562,6 +578,19 @@ pub enum Link {
         game: GameId,
         instance: String,
         tick: u64,
+    },
+    Thread {
+        thread: ThreadId,
+    },
+    Decision {
+        decision: DecisionId,
+    },
+    Task {
+        task: TaskId,
+    },
+    /// The script of a playtest, if it came with a [`Request::Playtest`]. Others are documents.
+    Script {
+        script: ContentHash,
     },
 }
 

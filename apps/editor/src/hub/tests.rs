@@ -118,6 +118,7 @@ impl Agent {
             reads: vec![],
             changes: vec![set(at, value)].try_into().unwrap(),
             why: text(why),
+            links: vec![],
         };
         match self.call(Request::Edit {
             edit,

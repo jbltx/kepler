@@ -196,6 +196,7 @@ impl State {
                         revision,
                         paths,
                         why,
+                        ..
                     },
                     Some(by),
                 ) => {

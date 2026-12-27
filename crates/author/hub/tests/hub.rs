@@ -1644,7 +1644,14 @@ fn an_edit_of_yaml_keeps_its_comments() {
     }
     ada.applied(&mut hub, request);
     let why = support::text("an orc");
-    ada.applied(&mut hub, Request::Submit { workspace, why });
+    ada.applied(
+        &mut hub,
+        Request::Submit {
+            workspace,
+            why,
+            links: vec![],
+        },
+    );
     let want = format!("# New\n{}", after.replace("Goblin", "Orc"));
     assert_eq!(project.text(file), Some(want));
 

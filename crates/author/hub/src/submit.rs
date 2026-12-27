@@ -25,6 +25,7 @@ use crate::{
     Hub, data,
     files::New,
     game::{Miss, Played},
+    no_links,
     owner::Job,
     players::{AT_ONCE, Playtests},
     playtest::{Key, Run, Wanted, check_script, content_of},
@@ -175,11 +176,17 @@ impl Submits {
             }
         };
         let allowed = hub.check_role(&session, &call.request);
-        let Request::Submit { workspace, why } = call.request else {
+        let Request::Submit {
+            workspace,
+            why,
+            links,
+        } = call.request
+        else {
             return None;
         };
         let is_double = self.all.iter().any(|other| other.workspace == workspace);
         let allowed = allowed.and_then(|()| {
+            no_links(&links)?;
             // Nobody learns here whether somebody else has it.
             hub.workspace(&session, &workspace)?;
             if is_double {
