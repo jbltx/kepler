@@ -174,7 +174,7 @@ mod tests {
     fn most_bodies_are_in_the_picture_after_the_fall() {
         for bodies in [1, 300, 1000] {
             let view = Orbit::new(bodies).view();
-            let mut player = Player::new(Pile { bodies: bodies });
+            let mut player = Player::new(Pile { bodies });
             for _ in 0..600 {
                 player.step().unwrap();
             }
@@ -192,7 +192,7 @@ mod tests {
     fn all_bodies_are_in_the_first_picture() {
         for bodies in [0, 1, 2, 300, 1000, MOST_BODIES] {
             let view = Orbit::new(bodies).view();
-            let things = Player::new(Pile { bodies: bodies }).picture().things;
+            let things = Player::new(Pile { bodies }).picture().things;
             assert_eq!(things.len(), usize::from(bodies) + 1);
             for aspect in [0.3, 0.6, 1.0, 1.6, 3.5] {
                 let mut furthest = 0.0_f32;
