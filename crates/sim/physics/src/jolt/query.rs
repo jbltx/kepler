@@ -65,19 +65,7 @@ struct Probe {
 
 impl Probe {
     fn new(shape: &Shape, at: Transform) -> Result<Self, QueryError> {
-        if matches!(shape, Shape::Terrain(_)) {
-            return Err(QueryError::Invalid("terrain can't be the shape of a query"));
-        }
-        if !is_finite(&(shape, at)) {
-            return Err(QueryError::NonFinite);
-        }
-        if !shape.has_size(Motion::Static) {
-            return Err(QueryError::Invalid("the shape is too small or too large"));
-        }
-        if !limits::is_rotation(at.rotation) {
-            return Err(QueryError::Invalid("a rotation needs length one"));
-        }
-        check_place(at.position)?;
+        shape.check_query(at)?;
         // SAFETY: a `Physics` exists, so Jolt is initialised. `drop` destroys the shape.
         let shape = unsafe { create_shape(shape) };
         if shape.is_null() {
@@ -100,6 +88,29 @@ impl Drop for Probe {
     fn drop(&mut self) {
         // SAFETY: created in `new` and freed only here.
         unsafe { JPH_Shape_Destroy(self.shape) }
+    }
+}
+
+impl Shape {
+    /// Whether [`Physics::overlap`] takes this shape there, for those who ask again every tick and
+    /// want to know at once.
+    ///
+    /// # Errors
+    /// Those of [`Physics::overlap`].
+    pub fn check_query(&self, at: Transform) -> Result<(), QueryError> {
+        if matches!(self, Shape::Terrain(_)) {
+            return Err(QueryError::Invalid("terrain can't be the shape of a query"));
+        }
+        if !is_finite(&(self, at)) {
+            return Err(QueryError::NonFinite);
+        }
+        if !self.has_size(Motion::Static) {
+            return Err(QueryError::Invalid("the shape is too small or too large"));
+        }
+        if !limits::is_rotation(at.rotation) {
+            return Err(QueryError::Invalid("a rotation needs length one"));
+        }
+        check_place(at.position)
     }
 }
 
