@@ -8,7 +8,7 @@ use std::{
 use proc_macro2::{Ident, TokenStream, TokenTree};
 
 use crate::{
-    Result, changes,
+    Result, changes, mutants,
     run::{output, read},
     tools::hex_sha256,
 };
@@ -32,6 +32,7 @@ pub fn check() -> Result {
     manifests(&mut problems)?;
     dependencies(&mut problems)?;
     sources(&mut problems)?;
+    mutations(&mut problems)?;
     corpora(&mut problems)?;
     changes::check(&mut problems)?;
     if problems.is_empty() {
@@ -152,6 +153,23 @@ fn sources(problems: &mut Vec<String>) -> Result {
         problems.push(format!("gates/rules/exceptions.txt: not needed: {key}"));
     }
     Ok(())
+}
+
+/// A killed run of the mutants leaves its last change in the code.
+fn mutations(problems: &mut Vec<String>) -> Result {
+    for file in files(&["*.rs"])? {
+        if let Some(line) = mutation(&read(&file)?) {
+            let (file, undo) = (file.display(), mutants::UNDO);
+            problems.push(format!("{file}:{line}: a mutation is still here. {undo}"));
+        }
+    }
+    Ok(())
+}
+
+/// The line of the first one.
+fn mutation(text: &str) -> Option<usize> {
+    let at = text.lines().position(|l| l.contains(mutants::MARK))?;
+    Some(at + 1)
 }
 
 /// What serde can't tell our encoder: it drops a field, or saves what only a self-describing
@@ -434,6 +452,13 @@ mod tests {
         ] {
             assert_eq!(in_source(text).unwrap()[0].1.code(), name);
         }
+    }
+
+    #[test]
+    fn finds_a_mutation_that_a_killed_run_left() {
+        let text = format!("fn f() -> u8 {{\n    0 {}\n}}\n", mutants::MARK);
+        assert_eq!(mutation(&text), Some(2));
+        assert_eq!(mutation("fn f() -> u8 {\n    0\n}\n"), None);
     }
 
     #[test]
