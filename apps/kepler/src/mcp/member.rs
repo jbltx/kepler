@@ -17,6 +17,7 @@ use kepler_protocol::{
 
 use super::{text, tools::Tool};
 use crate::{
+    audit,
     hub::{Line, open_session},
     seat::Seat,
     show::quote,
@@ -128,9 +129,20 @@ impl Member {
                 Ok(((Ok(Reply::Values { revision, values }), inbox), None))
             }),
             Tool::Ask(request) => self.ask_inside(request),
+            Tool::Audit(target) => Ok(self.look(Some(&target))),
+            Tool::Retro => Ok(self.look(None)),
             Tool::Wait(_) => Err("`wait` has its own thread".into()),
         };
         done.unwrap_or_else(Answer::failed)
+    }
+
+    fn look(&self, target: Option<&kepler_audit::Target>) -> Answer {
+        let looked = audit::look(&self.project, target);
+        Answer {
+            text: text::long(looked.text),
+            failed: looked.failed,
+            ..Answer::default()
+        }
     }
 
     /// Ends the last session of this agent, and holds everybody off until the new one is known.
