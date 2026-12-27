@@ -294,7 +294,7 @@ fn a_query_changes_nothing() {
 /// `examples/query_digest.rs`. If you change the scene, take the new number from all of them.
 #[test]
 fn answers_have_the_same_bits_on_every_platform() {
-    assert_eq!(format!("{:016x}", digest()), "95a9c3cc4c18b630");
+    assert_eq!(format!("{:016x}", digest()), "b51b8f030ce998b7");
 }
 
 #[test]
@@ -342,6 +342,108 @@ fn bad_input_is_an_error() {
     long.rotation.x = 1.0;
     invalid(p.overlap(&shape, long).unwrap_err());
     invalid(p.overlap(&shape, at(Vec3::X * f32::MAX)).unwrap_err());
+}
+
+/// Small turned things, in places that an `f32` has exactly both near the origin and far from it.
+#[test]
+fn answers_far_from_the_origin_are_those_near_it() {
+    const STEP: f32 = 1.0 / 128.0;
+    fn place(random: &mut Pcg32, steps: i64) -> Vec3 {
+        let mut one = || {
+            let n = random.next_int(-steps, steps + 1).unwrap();
+            f32::from(i16::try_from(n).unwrap()) * STEP
+        };
+        Vec3::new(one(), one(), one())
+    }
+    fn turned(random: &mut Pcg32) -> Quat {
+        let angle = place(random, 400).x;
+        Quat::from_axis_angle(place(random, 128) + Vec3::Y * 1.5, angle)
+    }
+    fn shape(i: u16) -> Shape {
+        let size = [SMALLEST, 0.004, 0.03, 0.2][usize::from(i / 3 % 4)];
+        match i % 3 {
+            0 => ball(size),
+            1 => Shape::Box {
+                half: Vec3::new(size, 0.1, 0.05),
+            },
+            _ => Shape::Capsule {
+                half: 0.1,
+                radius: size,
+            },
+        }
+    }
+    type Answers = (Vec<Hit>, Vec<Hit>, Vec<Entity>);
+    let ask = |far: Vec3| -> Vec<Answers> {
+        let mut random = Pcg32::new(1, 0);
+        let mut w = world();
+        let mut places = Vec::new();
+        for i in 0..60 {
+            let e = w.spawn();
+            let place = place(&mut random, 200);
+            let mut body = Body::new(shape(i), Motion::Static, far + place);
+            body.at.rotation = turned(&mut random);
+            physics(&w).add_body(e, body);
+            places.push(place);
+        }
+        let heights = (0..64u16).map(|i| f32::from(i * 5 % 7) * 0.1).collect();
+        let mut ground = Body::new(
+            Shape::Terrain(Heights::new(8, 0.5, heights).unwrap()),
+            Motion::Static,
+            far - Vec3::Y,
+        );
+        ground.at.rotation = turned(&mut random);
+        let e = w.spawn();
+        physics(&w).add_body(e, ground);
+        let hero = w.spawn();
+        physics(&w).add_character(hero, far + Vec3::X * 2.0);
+        let p = physics(&w);
+        (0..3000u16)
+            .map(|i| {
+                // Next to a body or a bit away, and then towards one.
+                let body = places[usize::from(i) % places.len()];
+                let steps = if i % 2 == 0 { 12 } else { 250 };
+                let start = body + place(&mut random, steps);
+                let motion = (body - start) * 1.5 + Vec3::X * SMALLEST;
+                let from = Transform {
+                    position: far + start,
+                    rotation: turned(&mut random),
+                };
+                let shape = shape(i / 7);
+                (
+                    p.cast_ray(from.position, motion).unwrap(),
+                    p.cast_shape(&shape, from, motion).unwrap(),
+                    p.overlap(&shape, from).unwrap(),
+                )
+            })
+            .collect()
+    };
+    let near = ask(Vec3::ZERO);
+    let count = |of: fn(&Answers) -> usize| near.iter().map(of).sum::<usize>();
+    let counts = [
+        count(|a| a.0.len()),
+        count(|a| a.1.len()),
+        count(|a| a.2.len()),
+    ];
+    assert!(counts.iter().all(|&n| n > 500), "{counts:?}");
+    for far in [
+        Vec3::new(99_990.0, -99_990.0, 99_990.0),
+        Vec3::new(-70_001.0, 3.0, 88_888.0),
+    ] {
+        for (i, (near, there)) in near.iter().zip(ask(far)).enumerate() {
+            for (kind, near, there) in [("ray", &near.0, &there.0), ("shape", &near.1, &there.1)] {
+                assert_eq!(entities(near), entities(there), "{kind} {i}, {far:?}");
+                for (a, b) in near.iter().zip(there) {
+                    let same = (a.distance, a.normal) == (b.distance, b.normal);
+                    assert!(same, "{kind} {i}, {far:?}: {a:?} {b:?}");
+                    // The nearest that an `f32` has out there.
+                    let off = b.point - far - a.point;
+                    let most = [off.x, off.y, off.z].map(f32::abs);
+                    assert!(most.iter().all(|&v| v < 0.51 * STEP), "{kind} {i}: {off:?}");
+                }
+            }
+            assert_eq!(near.2, there.2, "overlap {i}, {far:?}");
+        }
+    }
 }
 
 /// Shapes, places and motions from the ends of their ranges.

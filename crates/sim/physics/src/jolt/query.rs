@@ -3,6 +3,9 @@
 //! Jolt's tree isn't: its bounds are loose after a move, and other ones after a restore. So the tree
 //! only gives candidates, and the exact bounds of each decide. Then each one is tested alone. If they
 //! shared a collector, as in Jolt's own queries, a hit could change how the next one is tested.
+//!
+//! All of that happens relative to where the query starts. Jolt turns positions into the space of a
+//! body and subtracts afterwards, which far from the world's origin loses millimetres.
 
 use super::{Physics, create_shape, from_quat, from_vec, get, is_finite, quat, vec};
 use crate::limits::{self, LARGEST, SMALLEST};
@@ -50,13 +53,14 @@ impl std::error::Error for QueryError {}
 struct Target {
     entity: Entity,
     shape: *const JPH_Shape,
+    /// Relative to where the query starts.
     at: Transform,
 }
 
-/// The shape of a query. It frees itself.
+/// The shape of a query, at the point where the query starts. It frees itself.
 struct Probe {
     shape: *mut JPH_Shape,
-    at: JPH_Mat4,
+    turn: JPH_Mat4,
 }
 
 impl Probe {
@@ -79,16 +83,16 @@ impl Probe {
         if shape.is_null() {
             return Err(QueryError::Invalid("Jolt refused the shape"));
         }
-        let at = matrix(Transform {
+        let turn = matrix(Transform {
+            position: Vec3::ZERO,
             rotation: at.rotation.normalized(),
-            ..at
         });
-        Ok(Self { shape, at })
+        Ok(Self { shape, turn })
     }
 
     fn bounds(&self) -> JPH_AABox {
         // SAFETY: the shape is live until `drop`.
-        unsafe { bounds(self.shape, self.at) }
+        unsafe { bounds(self.shape, self.turn) }
     }
 }
 
@@ -178,6 +182,22 @@ fn overlap(a: &JPH_AABox, b: &JPH_AABox) -> bool {
         && b.min.z <= a.max.z
 }
 
+/// The area in the world, a bit larger. The sums behind bounds in the world are rounded, by less than
+/// this for the largest shapes at the furthest places that a query reaches.
+fn in_world(area: &JPH_AABox, from: Vec3) -> JPH_AABox {
+    const ROUNDING: f32 = 16.0 * f32::EPSILON;
+    let (min, max) = (from + from_vec(area.min), from + from_vec(area.max));
+    let furthest = [min, max]
+        .iter()
+        .flat_map(|v| [v.x, v.y, v.z])
+        .fold(0.0, |a, b| kepler_math::f32::max(a, b.abs()));
+    let margin = Vec3::new(1.0, 1.0, 1.0) * ((furthest + LARGEST) * ROUNDING);
+    JPH_AABox {
+        min: vec(min - margin),
+        max: vec(max + margin),
+    }
+}
+
 /// Nearest first, and at the same distance the lowest entity.
 fn sorted(mut hits: Vec<Hit>) -> Vec<Hit> {
     hits.sort_by(|a, b| {
@@ -191,6 +211,10 @@ fn sorted(mut hits: Vec<Hit>) -> Vec<Hit> {
 ///
 /// They return everything they find: whoever asks is often in there too. The order depends on nothing
 /// but the state. Terrain is a surface, hit from both sides, with nothing inside.
+///
+/// Answers are as exact far from the world's origin as near it, but positions there are coarser: at
+/// 100 km, an `f32` has steps of 8 mm, also in [`Hit::point`]. What costs precision is a long way from
+/// the start of a query to what it meets, and the size of the shapes.
 impl Physics {
     /// What is on the way from a point, nearest first. At the same distance, the lowest entity is
     /// first. Each entity is there once.
@@ -205,12 +229,12 @@ impl Physics {
         }
         check_place(from)?;
         let start = JPH_AABox {
-            min: vec(from),
-            max: vec(from),
+            min: vec(Vec3::ZERO),
+            max: vec(Vec3::ZERO),
         };
         let hit = |target: Target| {
             let to_local = target.at.inverse();
-            let origin = to_local.apply(from);
+            let origin = to_local.position;
             let direction = to_local.rotation.rotate(motion);
             let mut hit = JPH_RayCastResult {
                 bodyID: 0,
@@ -246,7 +270,7 @@ impl Physics {
                 back,
             ))
         };
-        let near = self.near(&swept(&start, motion));
+        let near = self.near(from, &swept(&start, motion));
         Ok(sorted(near.into_iter().filter_map(hit).collect()))
     }
 
@@ -300,7 +324,7 @@ impl Physics {
                     target.shape,
                     &ONE,
                     &ONE,
-                    &raw const probe.at,
+                    &raw const probe.turn,
                     &matrix(target.at),
                     &raw const settings,
                     Some(keep_nearest),
@@ -309,7 +333,7 @@ impl Physics {
                 );
             }
             let hit = nearest?;
-            let point = from_vec(hit.contactPointOn2);
+            let point = from.position + from_vec(hit.contactPointOn2);
             let normal = -from_vec(hit.penetrationAxis);
             Some(new_hit(
                 target.entity,
@@ -320,7 +344,7 @@ impl Physics {
                 back,
             ))
         };
-        let near = self.near(&swept(&probe.bounds(), motion));
+        let near = self.near(from.position, &swept(&probe.bounds(), motion));
         Ok(sorted(near.into_iter().filter_map(hit).collect()))
     }
 
@@ -349,7 +373,7 @@ impl Physics {
                     target.shape,
                     &ONE,
                     &ONE,
-                    &raw const probe.at,
+                    &raw const probe.turn,
                     &matrix(target.at),
                     &raw const settings,
                     Some(stop),
@@ -358,7 +382,7 @@ impl Physics {
                 )
             }
         };
-        let near = self.near(&probe.bounds());
+        let near = self.near(at.position, &probe.bounds());
         let mut found: Vec<Entity> = near
             .iter()
             .filter(|t| touches(t))
@@ -391,42 +415,50 @@ impl Physics {
         ids
     }
 
-    /// Everything whose exact bounds overlap the area, in no fixed order.
-    fn near(&self, area: &JPH_AABox) -> Vec<Target> {
-        let mut ids = self.in_tree(area);
-        ids.retain(|&id| overlap(area, &self.bounds(id)));
-        let bodies = ids.into_iter().map(|id| {
-            let mut rotation = quat(Quat::IDENTITY);
-            // SAFETY: only live bodies are in the tree.
+    /// Everything whose exact bounds overlap the area, in no fixed order. The area is relative to a
+    /// point, and so is what this returns.
+    fn near(&self, from: Vec3, area: &JPH_AABox) -> Vec<Target> {
+        let world = in_world(area, from);
+        let mut ids = self.in_tree(&world);
+        // Without this, loose bounds in the tree could decide if the margin was ever too small.
+        ids.retain(|&id| overlap(&world, &self.bounds(id)));
+        let bodies = ids.into_iter().map(|id| self.body_from(from, id));
+        // Jolt's tree doesn't have the characters.
+        let characters = self.characters.iter().map(|(&entity, &c)| {
+            // SAFETY: the character is live, and so is its shape.
             unsafe {
-                let body = JPH_PhysicsSystem_GetBodyPtr(self.system, id).cast_mut();
-                JPH_Body_GetRotation(body, &raw mut rotation);
                 Target {
-                    entity: Entity::from_bits(JPH_Body_GetUserData(body)),
-                    shape: JPH_Body_GetShape(body),
+                    entity,
+                    shape: JPH_CharacterBase_GetShape(c.cast()),
                     at: Transform {
-                        position: get(|v| JPH_Body_GetPosition(body, v)),
-                        rotation: from_quat(rotation),
+                        position: get(|v| JPH_CharacterVirtual_GetPosition(c, v)) - from,
+                        rotation: Quat::IDENTITY,
                     },
                 }
             }
         });
-        // Jolt's tree doesn't have the characters.
-        let characters = self.characters.iter().filter_map(|(&entity, &c)| {
-            // SAFETY: the character is live, and so is its shape.
-            unsafe {
-                let target = Target {
-                    entity,
-                    shape: JPH_CharacterBase_GetShape(c.cast()),
-                    at: Transform {
-                        position: get(|v| JPH_CharacterVirtual_GetPosition(c, v)),
-                        rotation: Quat::IDENTITY,
-                    },
-                };
-                overlap(area, &bounds(target.shape, matrix(target.at))).then_some(target)
+        let mut found: Vec<Target> = bodies.chain(characters).collect();
+        // SAFETY: the shapes belong to live bodies and characters.
+        found.retain(|t| overlap(area, &unsafe { bounds(t.shape, matrix(t.at)) }));
+        found
+    }
+
+    /// A live body, relative to a point.
+    fn body_from(&self, from: Vec3, id: u32) -> Target {
+        let mut rotation = quat(Quat::IDENTITY);
+        // SAFETY: the callers pass the id of a live body.
+        unsafe {
+            let body = JPH_PhysicsSystem_GetBodyPtr(self.system, id).cast_mut();
+            JPH_Body_GetRotation(body, &raw mut rotation);
+            Target {
+                entity: Entity::from_bits(JPH_Body_GetUserData(body)),
+                shape: JPH_Body_GetShape(body),
+                at: Transform {
+                    position: get(|v| JPH_Body_GetPosition(body, v)) - from,
+                    rotation: from_quat(rotation),
+                },
             }
-        });
-        bodies.chain(characters).collect()
+        }
     }
 }
 
@@ -458,40 +490,89 @@ mod tests {
     use crate::Body;
     use std::collections::BTreeMap;
 
-    /// Bounds in the tree stay as large as the way of a body, until Jolt builds that part again.
+    /// Bounds in the tree stay as large as the way of a body, until Jolt builds that part again. Far
+    /// out, those in the world are rounded, and only the ones from close by are exact.
     #[test]
-    fn loose_bounds_in_the_tree_give_no_candidates() {
+    fn candidates_are_what_has_exact_bounds_there() {
+        for far in [Vec3::ZERO, Vec3::new(90_000.0, -90_000.0, 90_000.0)] {
+            let mut entities = kepler_ecs::World::new();
+            let mut p = Physics::default();
+            for i in 0..60u8 {
+                let at = Vec3::new(f32::from(i % 10) * 2.0, f32::from(i), 0.0);
+                let shape = match i % 2 {
+                    0 => Shape::Sphere { radius: 0.5 },
+                    _ => Shape::Box {
+                        half: Vec3::new(0.3, 0.4, 0.5),
+                    },
+                };
+                let mut body = Body::new(shape, Motion::Dynamic, far + at);
+                body.at.rotation = Quat::from_axis_angle(Vec3::new(1.0, 0.5, -0.3), f32::from(i));
+                body.linear = Vec3::new(50.0, f32::from(i) - 30.0, 80.0);
+                p.add_body(entities.spawn(), body);
+            }
+            let mut loose = 0;
+            for tick in 0..40u8 {
+                p.step(&BTreeMap::new());
+                for i in 0..20u8 {
+                    let corner = far + Vec3::new(f32::from(i) * 3.0, f32::from(i), f32::from(tick));
+                    let area = JPH_AABox {
+                        min: vec(Vec3::ZERO),
+                        max: vec(Vec3::new(4.0, 4.0, 4.0)),
+                    };
+                    let near = p.near(corner, &area);
+                    let mut found: Vec<Entity> = near.iter().map(|t| t.entity).collect();
+                    found.sort();
+                    let ids = || p.structure.bodies.values().map(|(id, _)| *id);
+                    let exact: Vec<Entity> = ids()
+                        .map(|id| p.body_from(corner, id))
+                        // SAFETY: the shape belongs to a live body.
+                        .filter(|t| overlap(&area, &unsafe { bounds(t.shape, matrix(t.at)) }))
+                        .map(|t| t.entity)
+                        .collect();
+                    assert_eq!(found, exact, "{far:?}, tick {tick}, area {i}");
+                    let world = in_world(&area, corner);
+                    let there = ids().filter(|&id| overlap(&world, &p.bounds(id)));
+                    loose += p.in_tree(&world).len() - there.count();
+                }
+            }
+            assert!(
+                loose > 0,
+                "the tree had exact bounds, so this tested nothing"
+            );
+        }
+    }
+
+    /// Rounded bounds in the world can lie next to what is really in the area.
+    #[test]
+    fn rounded_bounds_far_out_hide_no_candidate() {
         let mut entities = kepler_ecs::World::new();
         let mut p = Physics::default();
-        for i in 0..60u8 {
-            let at = Vec3::new(f32::from(i % 10) * 2.0, f32::from(i), 0.0);
-            let mut body = Body::new(Shape::Sphere { radius: 0.5 }, Motion::Dynamic, at);
-            body.linear = Vec3::new(50.0, f32::from(i) - 30.0, 80.0);
-            p.add_body(entities.spawn(), body);
-        }
-        let mut loose = 0;
-        for tick in 0..40u8 {
-            p.step(&BTreeMap::new());
-            for i in 0..20u8 {
-                let corner = Vec3::new(f32::from(i) * 3.0, f32::from(i), f32::from(tick));
+        let mut hidden = 0;
+        for i in 0..500u16 {
+            let half = Vec3::new(0.004, 0.02, 0.05 + f32::from(i % 10) * 0.004);
+            let row = Vec3::new(f32::from(i), 0.0, 0.0);
+            let far = Vec3::new(99_000.0, -99_000.0, 99_000.0) + row;
+            let mut body = Body::new(Shape::Box { half }, Motion::Static, far);
+            body.at.rotation = Quat::from_axis_angle(Vec3::new(1.0, 0.5, -0.3), f32::from(i));
+            let entity = entities.spawn();
+            p.add_body(entity, body);
+            let id = p.structure.bodies[&entity].0;
+            for step in 0..16u8 {
+                let from = far + Vec3::Y * (f32::from(step) / 128.0);
+                let wide = Vec3::new(1.0, 0.0, 1.0) * 0.1;
                 let area = JPH_AABox {
-                    min: vec(corner),
-                    max: vec(corner + Vec3::new(4.0, 4.0, 4.0)),
+                    min: vec(-wide),
+                    max: vec(wide),
                 };
-                let mut found: Vec<Entity> = p.near(&area).iter().map(|t| t.entity).collect();
-                found.sort();
-                let bodies = p.structure.bodies.iter();
-                let exact: Vec<Entity> = bodies
-                    .filter(|(_, (id, _))| overlap(&area, &p.bounds(*id)))
-                    .map(|(&e, _)| e)
-                    .collect();
-                assert_eq!(found, exact, "tick {tick}, area {i}");
-                loose += p.in_tree(&area).len() - exact.len();
+                let target = p.body_from(from, id);
+                // SAFETY: the shape belongs to a live body.
+                let exact = unsafe { bounds(target.shape, matrix(target.at)) };
+                let found = p.near(from, &area).iter().any(|t| t.entity == entity);
+                assert_eq!(found, overlap(&area, &exact), "body {i}, step {step}");
+                let world = p.bounds(id);
+                hidden += u16::from(found && !(world.min.y..=world.max.y).contains(&from.y));
             }
         }
-        assert!(
-            loose > 0,
-            "the tree had exact bounds, so this tested nothing"
-        );
+        assert!(hidden > 0, "no bounds were off, so this tested nothing");
     }
 }
