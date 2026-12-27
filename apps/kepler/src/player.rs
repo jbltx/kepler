@@ -22,6 +22,10 @@ use serde_json::{Map, Value, json};
 
 /// Where a project has the documents of its game, as `games/arena` does.
 const DOCUMENTS: &str = "entities/**";
+/// And its playtests.
+const SCRIPTS: &str = "playtests/**";
+/// The scene that they play. A script doesn't name one, and arena has only this one.
+const SCENE: &str = "Arena";
 /// The most seconds of one playtest.
 const LONGEST: Duration = Duration::from_secs(30);
 
@@ -29,6 +33,8 @@ const LONGEST: Duration = Duration::from_secs(30);
 pub fn playtests() -> Result<Playtests, String> {
     Ok(Playtests {
         documents: Pattern::parse(DOCUMENTS).map_err(|e| e.to_string())?,
+        scripts: Pattern::parse(SCRIPTS).map_err(|e| e.to_string())?,
+        scene: SCENE.into(),
         program: Arc::new(|| {
             let mut command = Command::new(env::current_exe()?);
             command.args(["hub", "player"]);

@@ -1,0 +1,378 @@
+//! A submit in a project that has playtests: they all run on the merged result first.
+//!
+//! The merged result is the workspace on top of the newest revision, so it is what a playtest in that
+//! workspace plays. The hub goes on with other calls while the playtests run. After each of them it
+//! looks at everything again: if the project moved on and the game is another one now, the playtests
+//! run on that one too. If every playtest passed on exactly what is there now, the submit applies in
+//! the same step, so nothing can come in between.
+//!
+//! An `edit` in the project itself has no such check. So in a project with playtests, the hub refuses
+//! one that touches the game or its playtests.
+
+use std::{
+    sync::mpsc::Sender,
+    time::{Duration, Instant},
+};
+
+use kepler_protocol::{
+    ContentHash, Path, Revision, Seed, SessionId, Text, WorkspaceId,
+    edit::{Change, Edit, Outcome, Problem},
+    hub::{Code, FromHub, Refusal, Reply, Request, Untrusted},
+    playtest::Script,
+};
+
+use crate::{
+    Hub, data,
+    files::New,
+    game::{Miss, Played},
+    owner::Job,
+    players::{AT_ONCE, Playtests},
+    playtest::{Key, Run, Wanted, check_script, content_of},
+    refuse,
+};
+
+/// Nothing merges after this. The client waits for two minutes, and what it doesn't hear of must not
+/// happen. The hub keeps the results, so the next try goes on from there.
+const PATIENCE: Duration = Duration::from_secs(60);
+/// How often the game may change under a submit until its author has to try again.
+const MAX_CONTENTS: usize = 5;
+const MAX_PROBLEMS: usize = 20;
+
+/// A submit whose playtests run.
+pub(crate) struct Submit {
+    pub id: u64,
+    call: u64,
+    session: SessionId,
+    reply: Sender<FromHub>,
+    workspace: WorkspaceId,
+    why: Text,
+    until: Instant,
+    /// Each playtest that ended, and what wasn't as expected.
+    done: Vec<(Key, Vec<Miss>)>,
+    running: Vec<Key>,
+    contents: Vec<ContentHash>,
+}
+
+pub(crate) enum Next {
+    /// The submit ends with this.
+    Answer(Result<Reply, Refusal>),
+    Merge(New),
+    Play(Box<Run>),
+    Wait,
+}
+
+impl Miss {
+    /// Leads to the value in the script, because whoever wants the new result changes it there.
+    fn problem(&self, script: &Path) -> Problem {
+        // Not each key can be in a path. The failure still counts.
+        let at = Path::parse(&format!("{}#{}", script.doc(), self.at));
+        Problem {
+            path: at.unwrap_or_else(|_| script.clone()),
+            message: self.message.clone(),
+        }
+    }
+}
+
+/// A problem with a playtest, whose text can quote the project.
+fn unplayable(revision: Revision, doc: &str, problems: Vec<String>) -> Reply {
+    let problems = problems.into_iter().map(|problem| Untrusted {
+        untrusted_text: format!("{doc}: {problem}"),
+    });
+    Reply::Unplayable {
+        revision,
+        problems: problems.collect(),
+    }
+}
+
+/// An error of the hub about a playtest that isn't the caller's own script.
+fn about(doc: &str, refusal: Refusal) -> Refusal {
+    Refusal {
+        message: format!("{doc}: {}. Nothing was merged", refusal.message),
+        ..refusal
+    }
+}
+
+impl Submit {
+    /// Remembers what a playtest gave. Some results end the submit at once.
+    pub fn ended(&mut self, run: &Run, played: &Result<Played, Refusal>) -> Option<Next> {
+        let key = run.key();
+        self.running.retain(|running| *running != key);
+        let doc = run.document.as_ref().map_or("", Path::doc);
+        let answer = match played {
+            Ok(Played::Report(result)) => {
+                self.done.push((key, result.misses.clone()));
+                return None;
+            }
+            // The documents are the problem here, and not this playtest.
+            Ok(Played::Unplayable(problems)) => Ok(Reply::Unplayable {
+                revision: run.revision,
+                problems: problems
+                    .iter()
+                    .map(|problem| Untrusted {
+                        untrusted_text: problem.clone(),
+                    })
+                    .collect(),
+            }),
+            Ok(Played::Refused(why)) => Ok(unplayable(run.revision, doc, vec![why.clone()])),
+            Err(refusal) => Err(about(doc, refusal.clone())),
+        };
+        Some(Next::Answer(answer))
+    }
+
+    /// Answers the client, and merges first if that is what comes next.
+    pub fn end(self, hub: &mut Hub, next: Next) {
+        hub.stop_playing(&self.session);
+        let answer = hub.answer(self.call, &self.session, |hub| match next {
+            Next::Merge(new) => {
+                hub.commit(new)?;
+                let revision = hub.state.revision;
+                Ok(Reply::Edited {
+                    outcome: Outcome::Applied { revision },
+                })
+            }
+            Next::Answer(answer) => answer,
+            Next::Play(_) | Next::Wait => refuse(Code::Internal, "the submit didn't end"),
+        });
+        // An error means that the client is gone.
+        let _ = self.reply.send(answer);
+    }
+}
+
+/// The submits that wait for playtests.
+#[derive(Default)]
+pub(crate) struct Submits {
+    all: Vec<Submit>,
+    last: u64,
+}
+
+impl Submits {
+    /// Takes a [`Request::Submit`].
+    pub fn take(&mut self, hub: &mut Hub, job: Job) -> Option<u64> {
+        let Job { call, reply } = job;
+        let refused = |result| FromHub::Reply {
+            id: call.id,
+            result: Err(result),
+            inbox: vec![],
+        };
+        let session = match hub.prepare(call.session.as_ref(), &call.request) {
+            Ok(Some(session)) => session,
+            Ok(None) => return None,
+            Err(refusal) => {
+                let _ = reply.send(refused(refusal));
+                return None;
+            }
+        };
+        let allowed = hub.check_role(&session, &call.request);
+        let Request::Submit { workspace, why } = call.request else {
+            return None;
+        };
+        let is_double = self.all.iter().any(|other| other.workspace == workspace);
+        let allowed = allowed.and_then(|()| {
+            // Nobody learns here whether somebody else has it.
+            hub.workspace(&session, &workspace)?;
+            if is_double {
+                let why = "this workspace is already on its way: its playtests run. Wait for that";
+                return refuse(Code::BadRequest, why);
+            }
+            Ok(())
+        });
+        if let Err(refusal) = allowed {
+            let _ = reply.send(hub.answer(call.id, &session, |_| Err(refusal)));
+            return None;
+        }
+        hub.start_playing(&session);
+        self.last += 1;
+        self.all.push(Submit {
+            id: self.last,
+            call: call.id,
+            session,
+            reply,
+            workspace,
+            why,
+            until: Instant::now() + PATIENCE,
+            done: vec![],
+            running: vec![],
+            contents: vec![],
+        });
+        Some(self.last)
+    }
+
+    /// Takes the result of a playtest of a submit, which may be gone by now.
+    pub fn ended(&mut self, hub: &mut Hub, id: u64, run: &Run, played: &Result<Played, Refusal>) {
+        let Some(i) = self.all.iter().position(|submit| submit.id == id) else {
+            return;
+        };
+        if let Some(next) = self.all[i].ended(run, played) {
+            self.all.remove(i).end(hub, next);
+        }
+    }
+
+    /// A playtest in the queue doesn't have to run any more, because an equal one did.
+    pub fn not_needed(&mut self, id: u64, run: &Run) {
+        for submit in self.all.iter_mut().filter(|submit| submit.id == id) {
+            submit.running.retain(|running| *running != run.key());
+        }
+    }
+
+    /// Goes on with a submit. Returns the playtests that have to run now.
+    pub fn go_on(&mut self, hub: &mut Hub, id: u64, game: &Playtests) -> Vec<Run> {
+        let mut runs = Vec::new();
+        while let Some(i) = self.all.iter().position(|submit| submit.id == id) {
+            match hub.next_of(&mut self.all[i], game) {
+                Next::Wait => break,
+                Next::Play(run) => runs.push(*run),
+                end => self.all.remove(i).end(hub, end),
+            }
+        }
+        runs
+    }
+}
+
+impl Hub {
+    fn next_of(&mut self, submit: &mut Submit, game: &Playtests) -> Next {
+        let next = self.find_next(submit, game);
+        next.unwrap_or_else(|refusal| Next::Answer(Err(refusal)))
+    }
+
+    fn find_next(&mut self, submit: &mut Submit, game: &Playtests) -> Result<Next, Refusal> {
+        let (id, workspace) = (&submit.session.clone(), &submit.workspace.clone());
+        if !self.sessions.contains_key(id) {
+            return refuse(Code::NoSession, "the session ended. Nothing was merged");
+        }
+        let touches_game = |change: &Change| game.has(change.path());
+        let touches_game = self
+            .workspace(id, workspace)?
+            .changes
+            .iter()
+            .any(touches_game);
+        let merge = match self.merge_of(id, workspace, &submit.why)? {
+            Ok(merge) => merge,
+            Err(conflict) => return Ok(Next::Answer(Ok(conflict))),
+        };
+        if !touches_game {
+            return Ok(Next::Merge(merge));
+        }
+        let revision = self.state.revision;
+        let (_, scripts) = self.texts(id, &game.scripts, Some(workspace))?;
+        let (_, documents) = self.texts(id, &game.documents, Some(workspace))?;
+        if self.state.revision != revision {
+            // `texts` found a change by hand, so `merge` is old. The next look has both new.
+            return self.find_next(submit, game);
+        }
+        if scripts.is_empty() {
+            return Ok(Next::Merge(merge));
+        }
+        if Instant::now() > submit.until {
+            return refuse(
+                Code::BadRequest,
+                "the playtests took too long. Nothing was merged. Submit again: what ran already \
+                 doesn't run again",
+            );
+        }
+
+        let content = content_of(&documents);
+        if !submit.contents.contains(&content) {
+            submit.contents.push(content);
+            if submit.contents.len() > MAX_CONTENTS {
+                return refuse(
+                    Code::BadRequest,
+                    "others changed the game again and again while your playtests ran. Nothing was \
+                     merged. Submit again",
+                );
+            }
+        }
+        let (mut problems, mut is_done) = (Vec::new(), true);
+        for (doc, text) in &scripts {
+            let path = Path::parse(doc).map_err(|_| Refusal {
+                code: Code::Internal,
+                message: format!("{doc} isn't the name of a document"),
+            })?;
+            let script = data::read(doc, text)
+                .and_then(|value| serde_json::from_value(value).map_err(|e| e.to_string()));
+            let script: Script = match script {
+                Ok(script) => script,
+                Err(why) => {
+                    let answer =
+                        unplayable(revision, doc, vec![format!("isn't a playtest: {why}")]);
+                    return Ok(Next::Answer(Ok(answer)));
+                }
+            };
+            let hashed = check_script(&script).map_err(|refusal| about(doc, refusal))?;
+            let key = Key {
+                scene: game.scene.clone(),
+                content,
+                script: hashed,
+                seed: script.seed().unwrap_or(Seed(0)),
+            };
+            if submit.running.contains(&key) {
+                is_done = false;
+                continue;
+            }
+            if let Some((_, misses)) = submit.done.iter().find(|(done, _)| *done == key) {
+                problems.extend(misses.iter().map(|miss| miss.problem(&path)));
+                continue;
+            }
+            let run = self.run_with(
+                submit.call,
+                id,
+                Wanted {
+                    key,
+                    script,
+                    document: Some(path.clone()),
+                    revision,
+                    workspace: Some(workspace.clone()),
+                },
+                &documents,
+            );
+            if let Some(result) = self.known_result(&run) {
+                self.log_played(&run, &result.report, true)?;
+                problems.extend(result.misses.iter().map(|miss| miss.problem(&path)));
+                submit.done.push((run.key(), result.misses));
+                continue;
+            }
+            is_done = false;
+            if submit.running.len() < AT_ONCE {
+                submit.running.push(run.key());
+                return Ok(Next::Play(Box::new(run)));
+            }
+        }
+        if !is_done {
+            return Ok(Next::Wait);
+        }
+        if problems.is_empty() {
+            return Ok(Next::Merge(merge));
+        }
+        problems.truncate(MAX_PROBLEMS);
+        problems[0].message += ". If your change means to do that, change the playtest here, in the \
+                                same workspace, and submit again";
+        let outcome = Outcome::Invalid { problems };
+        Ok(Next::Answer(Ok(Reply::Edited { outcome })))
+    }
+
+    /// Whether an edit of the project itself has to go through a workspace instead.
+    pub(crate) fn skips_playtests(&self, edit: &Edit, game: &Playtests) -> bool {
+        edit.changes.iter().any(|change| game.has(change.path()))
+            && self
+                .matching(&game.scripts, None)
+                .is_ok_and(|scripts| scripts.iter().any(data::is_data))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failure_counts_also_if_no_path_leads_there() {
+        let script = Path::parse("playtests/a.json").unwrap();
+        let at = |at: String| {
+            let message = "wrong".into();
+            Miss { at, message }.problem(&script).path.to_string()
+        };
+        assert_eq!(
+            at("/steps/1/tags/0".into()),
+            "playtests/a.json#/steps/1/tags/0"
+        );
+        assert_eq!(at("/steps/~x".into()), "playtests/a.json");
+    }
+}

@@ -417,6 +417,25 @@ impl Hub {
         name: &WorkspaceId,
         why: &Text,
     ) -> Result<Reply, Refusal> {
+        match self.merge_of(id, name, why)? {
+            Ok(merge) => {
+                self.commit(merge)?;
+                let revision = self.state.revision;
+                Ok(Reply::Edited {
+                    outcome: Outcome::Applied { revision },
+                })
+            }
+            Err(conflict) => Ok(conflict),
+        }
+    }
+
+    /// What a submit would put into the log now, or the reply with its conflicts.
+    pub(crate) fn merge_of(
+        &mut self,
+        id: &SessionId,
+        name: &WorkspaceId,
+        why: &Text,
+    ) -> Result<Result<New, Reply>, Refusal> {
         check_text(why)?;
         let docs = documents(&self.workspace(id, name)?.touched);
         self.sync(&docs, false)?;
@@ -435,7 +454,7 @@ impl Hub {
         let touched = workspace.touched.clone();
         let changed = self.state.changed_since(workspace.base, touched);
         if !changed.is_empty() {
-            return self.conflict(changed);
+            return self.conflict(changed).map(Err);
         }
         let files = self.changed_files(&docs, &workspace.changes, &[])?;
         let revision = Revision(self.state.revision.0 + 1);
@@ -444,17 +463,14 @@ impl Hub {
             paths: writes.into_iter().map(Into::into).collect(),
             why: untrusted(why),
         };
-        self.commit(New {
+        Ok(Ok(New {
             files,
             // In the same line of the log, so there is never one without the other.
             workspace: Some(Step::Ended {
                 workspace: name.clone(),
             }),
             ..New::by(id, self.sessions[id].author(), merged)
-        })?;
-        Ok(Reply::Edited {
-            outcome: Outcome::Applied { revision },
-        })
+        }))
     }
 
     /// A session's own edits count too. It may have sent two at once, both from the same value.

@@ -27,7 +27,8 @@ settle it with the other agent.
 4. To try several edits before others see them, call `workspace` with `fork`. Then `read` and \
 `edit` work there until you `submit` or `discard` it.
 5. Before you submit, try the game with `playtest`. Give it an `expect` for what your change should \
-do.
+do. `submit` runs the project's own playtests too and refuses if one fails. If your change means to \
+do that, `edit` the playtest that it names, in the same workspace, and submit again.
 6. Each result ends with the news for you, if there is any. `wait` when you need an answer.
 
 After your context was compacted, call `brief`. A session ends after some minutes without a call. \
@@ -136,7 +137,7 @@ pub fn list() -> Value {
         ),
         tool(
             "workspace",
-            "Your private copy of the project. After `fork`, `list`, `read` and `edit` work in it. `submit` merges all its edits as one, or tells you the conflicts and merges nothing. `discard` throws it away. It outlives your session, and ends a week after its last edit.",
+            "Your private copy of the project. After `fork`, `list`, `read` and `edit` work in it. `submit` runs the playtests of the project on the result and merges all its edits as one. If there is a conflict or a playtest fails, it tells you and merges nothing. `discard` throws it away. It outlives your session, and ends a week after its last edit.",
             false,
             &["do"],
             json!({

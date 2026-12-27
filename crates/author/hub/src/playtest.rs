@@ -21,7 +21,7 @@ use crate::{
     Hub, data,
     edits::documents as names_of,
     files::New,
-    game::{Order, Played, ticks},
+    game::{Order, Played, Seen, ticks},
     refuse,
 };
 
@@ -42,8 +42,19 @@ pub(crate) struct Run {
     pub by: Author,
     pub order: Order,
     script: ContentHash,
-    revision: Revision,
+    pub revision: Revision,
     workspace: Option<WorkspaceId>,
+    /// Has the script, if it didn't come with the call.
+    pub document: Option<Path>,
+}
+
+/// What somebody wants to play, on documents that he has.
+pub(crate) struct Wanted {
+    pub key: Key,
+    pub script: Script,
+    pub document: Option<Path>,
+    pub revision: Revision,
+    pub workspace: Option<WorkspaceId>,
 }
 
 pub(crate) enum Begun {
@@ -54,15 +65,15 @@ pub(crate) enum Begun {
 
 /// What decides a result.
 #[derive(Clone, PartialEq)]
-struct Key {
-    scene: String,
-    content: ContentHash,
-    script: ContentHash,
-    seed: Seed,
+pub(crate) struct Key {
+    pub scene: String,
+    pub content: ContentHash,
+    pub script: ContentHash,
+    pub seed: Seed,
 }
 
 impl Run {
-    fn key(&self) -> Key {
+    pub fn key(&self) -> Key {
         Key {
             scene: self.order.scene.clone(),
             content: self.order.content,
@@ -74,23 +85,23 @@ impl Run {
 
 /// The one that somebody used last is at the end.
 #[derive(Default)]
-pub(crate) struct Results(VecDeque<(Key, usize, Report)>);
+pub(crate) struct Results(VecDeque<(Key, usize, Seen)>);
 
 impl Results {
-    fn get(&mut self, key: &Key) -> Option<Report> {
+    fn get(&mut self, key: &Key) -> Option<Seen> {
         let at = self.0.iter().position(|(known, ..)| known == key)?;
         let found = self.0.remove(at)?;
-        let report = found.2.clone();
+        let seen = found.2.clone();
         self.0.push_back(found);
-        Some(report)
+        Some(seen)
     }
 
-    fn put(&mut self, key: Key, report: Report) {
+    fn put(&mut self, key: Key, seen: Seen) {
         let mut room = MAX_RESULT_BYTES;
-        if self.get(&key).is_some() || !data::fits(&report, &mut room) {
+        if self.get(&key).is_some() || !data::fits(&seen, &mut room) {
             return;
         }
-        self.0.push_back((key, MAX_RESULT_BYTES - room, report));
+        self.0.push_back((key, MAX_RESULT_BYTES - room, seen));
         while self.0.len() > MAX_RESULTS
             || self.0.iter().map(|(_, size, _)| size).sum::<usize>() > MAX_RESULT_BYTES
         {
@@ -109,13 +120,22 @@ fn hash<'a>(parts: impl IntoIterator<Item = &'a str>) -> ContentHash {
     ContentHash(hash.finalize().into())
 }
 
+/// What the documents of a game say. Neither their formats nor their comments count.
+pub(crate) fn content_of(texts: &BTreeMap<String, String>) -> ContentHash {
+    let meanings: Vec<_> = texts
+        .iter()
+        .map(|(doc, text)| (data::stem(doc), data::meaning(doc, text)))
+        .collect();
+    hash(meanings.iter().flat_map(|(doc, text)| [*doc, &**text]))
+}
+
 /// A name goes into the log without a mark, so it must not have room for a message.
 fn is_scene(name: &str) -> bool {
     let allowed = |b: u8| b.is_ascii_alphanumeric() || b"-_.".contains(&b);
     (1..=64).contains(&name.len()) && name.bytes().all(allowed)
 }
 
-fn check_script(script: &Script) -> Result<ContentHash, Refusal> {
+pub(crate) fn check_script(script: &Script) -> Result<ContentHash, Refusal> {
     let mut total = 0u64;
     for (i, step) in script.steps().iter().enumerate() {
         match step {
@@ -166,12 +186,10 @@ impl Hub {
             Ok(run) => run,
             Err(refusal) => return Begun::Answered(self.answer(id, &session, |_| Err(refusal))),
         };
-        if let Some(report) = self.known_result(&run) {
-            return Begun::Answered(self.log_result(run, report, true));
+        if let Some(seen) = self.known_result(&run) {
+            return Begun::Answered(self.log_result(run, seen.report, true));
         }
-        if let Some(live) = self.sessions.get_mut(&session) {
-            live.playing += 1;
-        }
+        self.start_playing(&session);
         Begun::Run(run)
     }
 
@@ -198,31 +216,56 @@ impl Hub {
         }
         let hashed = check_script(&script)?;
         let (revision, texts) = self.texts(id, documents, workspace.as_ref())?;
-        let meanings: Vec<_> = texts
-            .iter()
-            .map(|(doc, text)| (data::stem(doc), data::meaning(doc, text)))
-            .collect();
-        let parts = meanings.iter().flat_map(|(doc, text)| [*doc, &**text]);
-        Ok(Run {
+        let key = Key {
+            scene,
+            content: content_of(&texts),
+            script: hashed,
+            // Always the same one, so that an equal playtest is one that already ran.
+            seed: script.seed().unwrap_or(Seed(0)),
+        };
+        let wanted = Wanted {
+            key,
+            script,
+            document: None,
+            revision,
+            workspace,
+        };
+        Ok(self.run_with(call, id, wanted, &texts))
+    }
+
+    pub(crate) fn run_with(
+        &self,
+        call: u64,
+        id: &SessionId,
+        wanted: Wanted,
+        documents: &BTreeMap<String, String>,
+    ) -> Run {
+        let Key {
+            scene,
+            content,
+            script,
+            seed,
+        } = wanted.key;
+        Run {
             call,
             session: id.clone(),
             by: self.sessions[id].author(),
-            script: hashed,
-            revision,
-            workspace,
+            script,
+            revision: wanted.revision,
+            workspace: wanted.workspace,
+            document: wanted.document,
             order: Order {
                 scene,
-                content: hash(parts),
-                documents: texts,
-                // Always the same one, so that an equal playtest is one that already ran.
-                seed: script.seed().unwrap_or(Seed(0)),
-                script,
+                content,
+                documents: documents.clone(),
+                seed,
+                script: wanted.script,
             },
-        })
+        }
     }
 
-    /// The documents of the game, as the project or a workspace has them.
-    fn texts(
+    /// The texts of some documents, as the project or a workspace has them.
+    pub(crate) fn texts(
         &mut self,
         id: &SessionId,
         documents: &Pattern,
@@ -271,9 +314,9 @@ impl Hub {
     pub(crate) fn end_playtest(&mut self, run: Run, played: Result<Played, Refusal>) -> FromHub {
         self.stop_playing(&run.session);
         let refusal = match played {
-            Ok(Played::Report(report)) => {
-                self.results.put(run.key(), report.clone());
-                return self.log_result(run, report, false);
+            Ok(Played::Report(seen)) => {
+                self.results.put(run.key(), seen.clone());
+                return self.log_result(run, seen.report, false);
             }
             Ok(Played::Unplayable(problems)) => {
                 let revision = run.revision;
@@ -295,7 +338,7 @@ impl Hub {
     }
 
     /// What an equal playtest gave.
-    pub(crate) fn known_result(&mut self, run: &Run) -> Option<Report> {
+    pub(crate) fn known_result(&mut self, run: &Run) -> Option<Seen> {
         self.results.get(&run.key())
     }
 
@@ -305,7 +348,14 @@ impl Hub {
         self.log_result(run, report, true)
     }
 
-    fn stop_playing(&mut self, session: &SessionId) {
+    /// A session doesn't end while something of it plays.
+    pub(crate) fn start_playing(&mut self, session: &SessionId) {
+        if let Some(live) = self.sessions.get_mut(session) {
+            live.playing += 1;
+        }
+    }
+
+    pub(crate) fn stop_playing(&mut self, session: &SessionId) {
         if let Some(live) = self.sessions.get_mut(session) {
             live.playing -= 1;
             // It was at work all the time, so it has a whole lease again.
@@ -314,22 +364,29 @@ impl Hub {
     }
 
     fn log_result(&mut self, run: Run, report: Report, reused: bool) -> FromHub {
-        let Run {
-            call,
-            session,
-            by,
-            order,
-            script,
-            revision,
-            workspace,
-        } = run;
+        self.answer(run.call, &run.session, |hub| {
+            hub.log_played(&run, &report, reused)?;
+            Ok(Reply::Played {
+                revision: run.revision,
+                reused,
+                report,
+            })
+        })
+    }
+
+    pub(crate) fn log_played(
+        &mut self,
+        run: &Run,
+        report: &Report,
+        reused: bool,
+    ) -> Result<(), Refusal> {
         let event = Event::Played {
-            scene: order.scene,
-            document: None,
-            script,
-            content: order.content,
-            revision,
-            workspace,
+            scene: run.order.scene.clone(),
+            document: run.document.clone().map(Into::into),
+            script: run.script,
+            content: run.order.content,
+            revision: run.revision,
+            workspace: run.workspace.clone(),
             seed: report.seed,
             ticks: report.ticks,
             hash: report.hash,
@@ -337,18 +394,20 @@ impl Hub {
             reused,
             replay: None,
         };
-        self.answer(call, &session, |hub| {
-            hub.commit(New::by(&session, by, event))?;
-            Ok(Reply::Played {
-                revision,
-                reused,
-                report,
-            })
-        })
+        self.commit(New::by(&run.session, run.by.clone(), event))
+    }
+
+    /// Keeps and logs what a playtest of a submit gave. The submit has its own answer.
+    pub(crate) fn note_playtest(&mut self, run: &Run, played: &Played) -> Result<(), Refusal> {
+        let Played::Report(seen) = played else {
+            return Ok(());
+        };
+        self.results.put(run.key(), seen.clone());
+        self.log_played(run, &seen.report, false)
     }
 
     /// Answers a call that began earlier, with the news up to now.
-    fn answer(
+    pub(crate) fn answer(
         &mut self,
         id: u64,
         session: &SessionId,
@@ -472,14 +531,18 @@ mod tests {
         }
     }
 
-    fn report(size: usize) -> Report {
-        Report {
+    fn report(size: usize) -> Seen {
+        let report = Report {
             seed: Seed(0),
             ticks: 60,
             hash: StateHash(5),
             observations: [("a".into(), json!("x".repeat(size)))].into(),
             failures: vec![],
             replay: None,
+        };
+        Seen {
+            report,
+            misses: vec![],
         }
     }
 
@@ -518,7 +581,7 @@ mod tests {
         hub.end_playtest(first, Ok(Played::Report(report(1))));
         clock.0.fetch_add(60_000, SeqCst);
         let known = hub.known_result(&second).unwrap();
-        assert!(is_played(&hub.end_reused(second, known)));
+        assert!(is_played(&hub.end_reused(second, known.report)));
         join(&mut hub);
         assert!(hub.sessions.contains_key(&ada));
     }

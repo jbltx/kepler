@@ -9,6 +9,7 @@ use kepler_replay::Game;
 use serde_json::{Value, json};
 use support::{ARENA, Agent, Hub, Project, events};
 
+const CAST: &str = "playtests/cast-fireball.json";
 const HEALTH: &str = "entities/arena_scene.yaml#/placements/1/attributeOverrides/Health";
 const REGIONS: &str = "entities/arena_scene.yaml#/regions/-";
 const DAMAGE: &str = "entities/damage_by_level_curve.yaml#/points/0/out";
@@ -112,6 +113,39 @@ fn two_agents_author_arena_conflict_settle_it_play_it_and_merge() {
     assert_eq!(play(&ada, &walk_left(burnt)).0, 1);
     passes(&bob, &cast(75.0));
 
+    // Arena's own playtest still has the old numbers. The answer says where, and what they are now.
+    let (code, answer) = ada.run(&["submit", "a stronger fireball"]);
+    assert_eq!(code, 6);
+    let problems = answer["reply"]["outcome"]["problems"].as_array().unwrap();
+    let paths: Vec<_> = problems
+        .iter()
+        .map(|p| p["path"].as_str().unwrap())
+        .collect();
+    let goblin = [2, 12, 23].map(|i| format!("{CAST}#/steps/{i}/attributes/Health"));
+    assert_eq!(paths, goblin);
+    let first = problems[0]["message"].as_str().unwrap();
+    assert!(
+        first.starts_with("at tick 0, this is 70, and the playtest expects 60"),
+        "{first}"
+    );
+    assert!(
+        problems[1]["message"]
+            .as_str()
+            .unwrap()
+            .contains("this is 30")
+    );
+    assert!(
+        project
+            .text("entities/arena_scene.yaml")
+            .contains("Health: 60")
+    );
+    // She means it, so she changes them in the same workspace.
+    let expect = |values: [i32; 3]| {
+        let set = |(path, value)| json!({ "do": "set", "path": path, "value": value });
+        Value::from_iter(goblin.iter().zip(values).map(set))
+    };
+    change(&ada, &base, &[], expect([70, 30, 30]), "the new numbers");
+
     // She is first. He gets the conflict, and nothing of his is merged.
     ada.ok(&["submit", "a stronger fireball"]);
     let (code, answer) = bob.run(&["submit", "lava on the left"]);
@@ -129,6 +163,15 @@ fn two_agents_author_arena_conflict_settle_it_play_it_and_merge() {
     change(&bob, &outcome["revision"], &[], settled, "agreed with ada");
     passes(&bob, &cast(31.0));
     let tried = passes(&bob, &walk_left(burnt));
+    // Now her numbers are the ones that his goblin breaks.
+    assert_eq!(bob.run(&["submit", "lava on the left"]).0, 6);
+    change(
+        &bob,
+        &outcome["revision"],
+        &[],
+        expect([71, 31, 31]),
+        "one more point",
+    );
     bob.ok(&["submit", "lava on the left"]);
 
     // What is merged is what he tried, so nothing has to run again.
@@ -138,7 +181,17 @@ fn two_agents_author_arena_conflict_settle_it_play_it_and_merge() {
     let (_, log) = ada.send("call", &json!({ "type": "log", "after": 0, "limit": 200 }));
     let entries = log["reply"]["entries"].as_array().unwrap();
     let played = entries.iter().map(|entry| &entry["event"]);
-    let played: Vec<_> = played.filter(|event| event["type"] == "played").collect();
+    let (own, played): (Vec<_>, Vec<_>) = played
+        .filter(|event| event["type"] == "played")
+        .partition(|event| !event["document"].is_null());
+    // The three of arena ran at each of the four submits that didn't conflict.
+    assert_eq!(own.len(), 12);
+    assert_eq!(
+        own.iter()
+            .filter(|event| !event["failure"].is_null())
+            .count(),
+        2
+    );
     let failed = |event: &&&Value| !event["failure"].is_null();
     assert_eq!((played.len(), played.iter().filter(failed).count()), (8, 2));
     let hashes: Vec<_> = played[6..]
@@ -200,7 +253,10 @@ fn a_file_with_several_documents_is_an_array() {
     );
 
     let harder = json!([{ "do": "set", "path": armor, "value": 6 }]);
+    ada.ok(&["fork"]);
     change(&ada, &read["revision"], &[], harder, "a harder goblin");
+    // Armor isn't in the damage yet, so all of arena's playtests still pass.
+    ada.ok(&["submit", "a harder goblin"]);
     let text = project.text(file);
     assert!(text.contains("# Those are") && text.ends_with("# the end\n"));
     assert!(text.contains("baseValue: 6\n"), "{text}");
@@ -292,6 +348,7 @@ fn a_typo_is_no_result() {
     let base = ada.ok(&["read", HEALTH])["reply"]["revision"].clone();
     let effect = "entities/arena_scene.yaml#/regions/0/appliedEffects/0";
     let wrong = json!([{ "do": "set", "path": effect, "value": "LavaBrunEffect" }]);
+    ada.ok(&["fork"]);
     change(&ada, &base, &[], wrong, "a typo");
     let (code, reply) = play(&ada, &json!([]));
     assert_eq!((code, &reply["type"]), (1, &json!("unplayable")));
@@ -300,6 +357,13 @@ fn a_typo_is_no_result() {
         problem.contains(effect) && problem.contains("LavaBrunEffect"),
         "{problem}"
     );
+    // And it can't get into the project.
+    let (code, answer) = ada.run(&["submit", "a typo"]);
+    assert_eq!(
+        (code, &answer["reply"]["problems"]),
+        (1, &reply["problems"])
+    );
+    assert!(!project.text("entities/arena_scene.yaml").contains("Brun"));
 }
 
 /// What people read in a terminal.

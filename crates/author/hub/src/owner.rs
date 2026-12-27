@@ -1,7 +1,7 @@
 //! The one thread that has the hub. The connections send it their calls.
 //!
 //! It never waits for a client. A [`Request::Wait`] without news is put aside until there is some,
-//! so the calls of others go on. A [`Request::Playtest`] runs somewhere else, see
+//! so the calls of others go on. A [`Request::Playtest`], and what a submit plays, runs somewhere else, see
 //! [`Players`](crate::players).
 
 use std::{
@@ -11,7 +11,7 @@ use std::{
 
 use kepler_protocol::{
     Sequence, SessionId,
-    hub::{Call, FromHub, Reply, Request},
+    hub::{Call, Code, FromHub, Reply, Request},
 };
 
 use crate::{
@@ -99,6 +99,23 @@ impl Owner {
     fn take(&mut self, job: Job) {
         if let (Some(players), Request::Playtest { .. }) = (&mut self.players, &job.call.request) {
             return players.take(&mut self.hub, job);
+        }
+        if let (Some(players), Request::Submit { .. }) = (&mut self.players, &job.call.request) {
+            return players.submit(&mut self.hub, job);
+        }
+        if let (Some(players), Request::Edit { edit, workspace }) =
+            (&self.players, &job.call.request)
+            && workspace.is_none()
+            && players.refuses(&self.hub, edit)
+        {
+            let reply = self.hub.refuse_call(
+                &job.call,
+                Code::NotAllowed,
+                "this project has playtests, and an edit of the game must pass them. Fork a \
+                 workspace, edit there and submit it. Nothing was changed",
+            );
+            let _ = job.reply.send(reply);
+            return;
         }
         let Request::Wait { seconds, .. } = job.call.request else {
             let reply = self.hub.call(job.call);
@@ -317,6 +334,8 @@ mod tests {
         let (mut owner, _project) = owner(600);
         let playtests = Playtests {
             documents: Pattern::parse("game/**").unwrap(),
+            scripts: Pattern::parse("playtests/**").unwrap(),
+            scene: "Arena".into(),
             // Both lanes stay here, so nobody gets a turn anymore.
             program: Arc::new(|| {
                 loop {

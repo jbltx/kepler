@@ -101,10 +101,27 @@ pub(crate) struct Order {
     pub script: Script,
 }
 
+/// A result with what only the hub needs.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Seen {
+    pub report: Report,
+    /// The same as the failures of the report, for a script that is a document.
+    pub misses: Vec<Miss>,
+}
+
+/// Something that a script expects and that isn't so.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Miss {
+    /// Where the script says it, as a JSON pointer.
+    pub at: String,
+    /// Has no name from the project, so the hub can show it as its own words.
+    pub message: String,
+}
+
 /// What it gets for an order.
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) enum Played {
-    Report(Report),
+    Report(Seen),
     /// The documents make no game.
     Unplayable(Vec<String>),
     /// The script asks for something that isn't there, or the game can't go on.
@@ -202,7 +219,7 @@ pub(crate) fn ticks(seconds: kepler_protocol::Seconds) -> u64 {
     (seconds.get() * 60.0).round() as u64
 }
 
-fn play(mut game: impl Game, order: &Order) -> Result<Report, String> {
+fn play(mut game: impl Game, order: &Order) -> Result<Seen, String> {
     let mut report = Report {
         seed: order.seed,
         ticks: 0,
@@ -211,6 +228,7 @@ fn play(mut game: impl Game, order: &Order) -> Result<Report, String> {
         failures: vec![],
         replay: None,
     };
+    let mut misses = Vec::new();
     let mut room = data::MAX_BYTES;
     for (i, step) in (0..).zip(order.script.steps()) {
         let at = |why: String| format!("steps[{i}]: {why}");
@@ -238,8 +256,12 @@ fn play(mut game: impl Game, order: &Order) -> Result<Report, String> {
                 report.observations.insert(label, seen);
             }
             Step::Expect(expect) => {
-                for why in check(&game, expect).map_err(at)? {
+                for (why, miss) in check(&game, expect).map_err(at)? {
                     if report.failures.len() < MAX_FAILURES {
+                        misses.push(Miss {
+                            at: format!("/steps/{i}/{}", miss.at),
+                            message: format!("at tick {}, {}", report.ticks, miss.message),
+                        });
                         report.failures.push(Failure {
                             step: i,
                             tick: report.ticks,
@@ -256,14 +278,14 @@ fn play(mut game: impl Game, order: &Order) -> Result<Report, String> {
         }
     }
     report.hash = game.hash()?;
-    Ok(report)
+    Ok(Seen { report, misses })
 }
 
 const NOT_YET: &str = "a playtest can only `set`, `advance`, `observe` and `expect` yet";
 
 /// What isn't as expected. An error if the script asks for something that isn't there: a misspelt tag
 /// in `without` would pass otherwise.
-fn check(game: &impl Game, expect: &Expect) -> Result<Vec<String>, String> {
+fn check(game: &impl Game, expect: &Expect) -> Result<Vec<(String, Miss)>, String> {
     let name = expect.expect.as_str();
     if !game.has(name) {
         return Err(format!("no instance is named `{name}`"));
@@ -276,20 +298,32 @@ fn check(game: &impl Game, expect: &Expect) -> Result<Vec<String>, String> {
             .ok_or_else(|| format!("`{name}` has no attribute `{attribute}`"))?;
         // The engine is deterministic, so the exact value is a fair thing to expect.
         if value != wanted {
-            wrong.push(format!(
-                "{attribute} of {name} is {value}, expected {wanted}"
-            ));
+            let key = attribute.replace('~', "~0").replace('/', "~1");
+            let miss = Miss {
+                at: format!("attributes/{key}"),
+                message: format!("this is {value}, and the playtest expects {wanted}"),
+            };
+            let why = format!("{attribute} of {name} is {value}, expected {wanted}");
+            wrong.push((why, miss));
         }
     }
-    for (tags, wanted) in [(&expect.tags, true), (&expect.without, false)] {
-        for tag in tags {
+    let lists = [
+        ("tags", &expect.tags, true),
+        ("without", &expect.without, false),
+    ];
+    for (list, tags, wanted) in lists {
+        for (i, tag) in tags.iter().enumerate() {
             let tag = tag.as_str();
             let holds = game
                 .tag(name, tag)
                 .ok_or_else(|| format!("the game has no tag `{tag}`"))?;
             if holds != wanted {
                 let not = if holds { "has" } else { "doesn't have" };
-                wrong.push(format!("{name} {not} the tag {tag}"));
+                let miss = Miss {
+                    at: format!("{list}/{i}"),
+                    message: format!("the instance {not} this tag"),
+                };
+                wrong.push((format!("{name} {not} the tag {tag}"), miss));
             }
         }
     }
@@ -403,7 +437,7 @@ mod tests {
 
     fn report(steps: &Value) -> Report {
         match answer(steps) {
-            Played::Report(report) => report,
+            Played::Report(seen) => seen.report,
             other => panic!("{other:?}"),
         }
     }
@@ -452,6 +486,32 @@ mod tests {
             ]
         );
         assert_eq!(report.ticks, 6);
+    }
+
+    /// So that the hub can lead an agent to the value in the script.
+    #[test]
+    fn a_miss_has_its_place_in_the_script() {
+        let steps = json!([
+            { "advance": 0.05 },
+            { "expect": "one", "attributes": { "Count": 4 }, "tags": ["Held"] },
+        ]);
+        let Played::Report(seen) = answer(&steps) else {
+            panic!("no report")
+        };
+        let misses: Vec<_> = seen.misses.iter().map(|m| (&*m.at, &*m.message)).collect();
+        assert_eq!(
+            misses,
+            [
+                (
+                    "/steps/1/attributes/Count",
+                    "at tick 3, this is 0, and the playtest expects 4"
+                ),
+                (
+                    "/steps/1/tags/0",
+                    "at tick 3, the instance doesn't have this tag"
+                ),
+            ]
+        );
     }
 
     #[test]

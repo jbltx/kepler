@@ -24,24 +24,30 @@ pub enum Step {
     Observe(String),
 }
 
-/// The steps of a playtest document.
+/// The steps of a playtest document, without its `expect`: the hub checks those.
 pub fn steps(setup: &Setup, script: &str) -> Vec<Step> {
     let script: serde_json::Value = serde_json::from_str(script).unwrap();
     let mut keys = Keys::new(setup);
-    let steps = script["steps"].as_array().unwrap().iter().map(|step| {
-        if let Some(set) = step["set"].as_object() {
-            let inputs = set.iter();
-            Step::Inputs(
-                inputs
-                    .flat_map(|(key, value)| keys.set(key, value.as_f64().unwrap() != 0.0))
-                    .collect(),
-            )
-        } else if let Some(seconds) = step["advance"].as_f64() {
-            Step::Ticks((seconds * 60.0).round() as u32)
-        } else {
-            Step::Observe(step["observe"].as_str().unwrap().to_owned())
-        }
-    });
+    let steps = script["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|step| {
+            if let Some(set) = step["set"].as_object() {
+                let inputs = set.iter();
+                Some(Step::Inputs(
+                    inputs
+                        .flat_map(|(key, value)| keys.set(key, value.as_f64().unwrap() != 0.0))
+                        .collect(),
+                ))
+            } else if let Some(seconds) = step["advance"].as_f64() {
+                Some(Step::Ticks((seconds * 60.0).round() as u32))
+            } else if step["expect"].is_string() {
+                None
+            } else {
+                Some(Step::Observe(step["observe"].as_str().unwrap().to_owned()))
+            }
+        });
     steps.collect()
 }
 
