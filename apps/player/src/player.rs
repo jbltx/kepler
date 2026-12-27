@@ -224,7 +224,7 @@ mod tests {
                 let canvas = Canvas::new(&gpu, [64, 64]);
                 let mut renderer = Renderer::new(&gpu, Canvas::FORMAT);
                 let view = Orbit::new(BODIES).view();
-                let hash = play(&inputs, &[ms(11)], |player| {
+                let hash = play(&inputs, &[ms(33)], |player| {
                     renderer.draw(&gpu, &canvas.frame(), &view, &player.things());
                 });
                 gpu.wait().unwrap();

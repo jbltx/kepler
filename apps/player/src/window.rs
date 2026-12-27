@@ -26,7 +26,7 @@ pub fn play(bodies: u16) -> Result {
         orbit: Orbit::new(bodies),
         bodies,
         open: None,
-        dragged_from: None,
+        cursor: None,
         dragging: false,
         failed: None,
     };
@@ -40,7 +40,7 @@ struct App {
     bodies: u16,
     /// Nothing before the system lets us open a window.
     open: Option<Open>,
-    dragged_from: Option<PhysicalPosition<f64>>,
+    cursor: Option<PhysicalPosition<f64>>,
     dragging: bool,
     failed: Option<Box<dyn std::error::Error>>,
 }
@@ -152,7 +152,7 @@ impl App {
                 ..
             } => self.dragging = state == ElementState::Pressed,
             WindowEvent::CursorMoved { position, .. } => {
-                let from = self.dragged_from.replace(position);
+                let from = self.cursor.replace(position);
                 if let (true, Some(from)) = (self.dragging, from) {
                     let scale = open.window.scale_factor();
                     let way = |to: f64, from: f64| ((to - from) / scale) as f32;

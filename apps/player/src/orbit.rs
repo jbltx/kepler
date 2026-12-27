@@ -4,7 +4,7 @@ use kepler_render::View;
 use std::f32::consts::FRAC_PI_2;
 
 const NEAREST: f32 = 3.0;
-const FURTHEST: f32 = 120.0;
+const FURTHEST: f32 = 70.0;
 /// Metres per second.
 const THROW: f32 = 35.0;
 
@@ -53,7 +53,7 @@ impl Orbit {
             angle: 0.8,
             to_sun: Vec3::new(-0.7, 0.9, 0.1),
             shadows: self.shadows,
-            // The edge of the floor is never seen.
+            // The floor fades away before it ends.
             sight: 70.0 + self.distance,
         }
     }

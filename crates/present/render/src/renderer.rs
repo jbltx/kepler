@@ -174,7 +174,8 @@ impl Renderer {
         let instances: Vec<_> = boxes
             .iter()
             .chain(&round)
-            .map(|t| Instance::new(t))
+            .copied()
+            .map(Instance::new)
             .collect();
         let bytes: &[u8] = bytemuck::cast_slice(&instances);
         if bytes.len() as u64 > self.instances.size() {
