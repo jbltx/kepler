@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use proc_macro2::{TokenStream, TokenTree};
+use proc_macro2::{Delimiter, TokenStream, TokenTree};
 use serde_json::Value;
 
 use crate::Error;
@@ -331,9 +331,39 @@ fn tokens(file: &Path) -> Result<TokenStream, Error> {
 const INCLUDE: [&str; 2] = ["include", "r#include"];
 const PATH: [&str; 2] = ["path", "r#path"];
 
+/// Refuses a library whose root file doesn't start with `#![no_std]`, perhaps after other `#![...]`.
+/// With it, the compiler refuses `std` in every build, also in one that cook never sees. Without a
+/// `cfg_attr`, which could leave it out of some builds. [`MACHINE`] has the word that would bring
+/// `std` back, `extern`.
+pub fn no_std(root: &Path) -> Result<(), Error> {
+    let mut tokens = tokens(root)?.into_iter();
+    // Rustc skips a first line such as `#!/a #![no_std]`, so nothing but attributes can come before.
+    loop {
+        let next = [tokens.next(), tokens.next(), tokens.next()];
+        let [
+            Some(TokenTree::Punct(hash)),
+            Some(TokenTree::Punct(bang)),
+            Some(TokenTree::Group(attribute)),
+        ] = next
+        else {
+            break;
+        };
+        if hash.as_char() != '#'
+            || bang.as_char() != '!'
+            || attribute.delimiter() != Delimiter::Bracket
+        {
+            break;
+        }
+        if attribute.stream().to_string() == "no_std" {
+            return Ok(());
+        }
+    }
+    Err(Error::Std { file: root.into() })
+}
+
 /// The words that let the machine, its folders or its environment into a script's code: `env!` and
-/// `option_env!`, `extern` blocks, whose functions can ask the system anything, and assembly, which
-/// can embed any file unseen. A macro or a `use` can rename them, so the word is enough.
+/// `option_env!`, `extern crate std`, `extern` blocks, whose functions can ask the system anything,
+/// and assembly, which can embed any file unseen. A macro or a `use` can rename them, so the word is enough.
 const MACHINE: [&str; 12] = [
     "env",
     "r#env",
@@ -725,6 +755,9 @@ mod tests {
             "use core::env as e; const X: &str = e!(\"X\");",
             "const X: &str = core::r#env!(\"X\");",
             "macro_rules! m { ($i:ident) => { $i!(\"X\") } } const X: &str = m!(env);",
+            "extern crate std;",
+            "#[cfg(not(target_arch = \"wasm32\"))] extern crate std as core2;",
+            "macro_rules! m { ($i:item) => { $i } } m!(extern crate std;);",
             "unsafe extern \"C\" { fn getpid() -> i32; }",
             "core::arch::global_asm!(\".incbin \\\"/etc/hosts\\\"\");",
         ] {
@@ -733,6 +766,38 @@ mod tests {
                 matches!(error, Error::Machine { line: 1, .. }),
                 "{code}: {error}"
             );
+        }
+    }
+
+    #[test]
+    fn wants_no_std_in_every_build() {
+        let check = |code: &str| {
+            let file = std::env::temp_dir().join(format!("kepler-cook-{}.rs", std::process::id()));
+            fs::write(&file, code).unwrap();
+            let result = no_std(&file);
+            fs::remove_file(file).unwrap();
+            result
+        };
+        for code in [
+            "#![no_std]",
+            "//! A script.\n#![allow(dead_code)]\n// More.\n# ! [ no_std ]\nfn f() {}",
+        ] {
+            check(code).unwrap();
+        }
+        for code in [
+            "",
+            "fn f() {}",
+            "// #![no_std]",
+            "//! #![no_std]",
+            "#![cfg_attr(not(test), no_std)]",
+            "#![cfg_attr(target_arch = \"wasm32\", no_std)]",
+            "#[no_std] mod a {}",
+            "mod a { #![no_std] }",
+            // Rustc skips this line.
+            "#!/a #![no_std]\nfn f() {}",
+        ] {
+            let error = check(code).unwrap_err();
+            assert!(matches!(error, Error::Std { .. }), "{code}: {error}");
         }
     }
 

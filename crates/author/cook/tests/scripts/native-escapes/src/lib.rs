@@ -1,6 +1,8 @@
 //! Brings in a `static` from a file outside its source folder, in a native build only. The cook
 //! step refuses it.
 
+#![no_std]
+
 use kepler_sdk::{ExecCalc, Execution};
 
 #[cfg(not(target_arch = "wasm32"))]

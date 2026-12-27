@@ -1,6 +1,6 @@
 //! Outside the library's folder, so a scan of that folder misses it.
 
-use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
 static HITS: AtomicU32 = AtomicU32::new(0);
 

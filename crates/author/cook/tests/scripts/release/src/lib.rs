@@ -1,5 +1,7 @@
 //! Calls `f64::sin` in release builds only, which is what runs. The cook step refuses it.
 
+#![no_std]
+
 use kepler_sdk::{Capture, ExecCalc, Execution, on_execution};
 
 struct Wave;
