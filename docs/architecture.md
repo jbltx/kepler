@@ -25,7 +25,7 @@ sdk/             Rust script SDK
 blocks/          reusable blocks
 games/arena/     the vertical slice game
 gates/           lints, golden hashes, budgets, vendored UGAS corpora
-xtask/           gate, train, hash-compare, timings
+xtask/           gate, train, update, hash-compare, timings
 docs/            this file, the plan, decisions
 ```
 

@@ -10,6 +10,7 @@ cargo test -p kepler-ecs         # one crate, while you work
 cargo xtask rules                # the rules that need no build
 cargo xtask hash-compare         # state hashes: native, wasm32 and golden
 cargo xtask room                 # is there room for one more worker here?
+cargo xtask update 12            # merges main into the branch of PR 12, and of the PRs it needs
 cargo xtask tidy                 # removes the checkouts of agents whose PR is merged
 ```
 
@@ -78,6 +79,8 @@ PRs that the train opens itself don't need one.
 The train starts after CI and after a `review` status. After anything else, such as a late label, a late review comment or a draft that is now ready, set `review` again.
 
 The train leaves PRs without the label to the coordinator, who can merge those that only change `xtask/` or docs with `gh pr merge --auto --squash`. Only the coordinator turns auto-merge on: it doesn't look at the label.
+
+**A PR that conflicts with `main`** gets no CI. Run `cargo xtask update <number or branch>`. It merges `main`, makes `Cargo.lock` again and keeps the lines that both sides added to the root `Cargo.toml`. If anything else conflicts, it names the files and pushes nothing: merge those by hand. For a stack, name the top PR. Its branches are updated from the bottom up.
 
 Put `Depends on #12` in the description if another PR must merge first. If your branch contains that PR's commits, merge `main` into it afterwards: a squash gives them a new commit. Changes to `.github/workflows/` are merged by the owner, because GitHub doesn't let a workflow push them.
 

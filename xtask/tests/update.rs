@@ -1,0 +1,311 @@
+//! Runs `update` on a real repository, with a small program in place of GitHub's.
+#![cfg(unix)]
+
+mod common;
+
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::{Command, Output},
+};
+
+const GH: &str = r#"#!/bin/sh
+cat "$PRS"
+"#;
+
+fn git(folder: &Path, args: &[&str]) -> String {
+    let mut git = Command::new("git");
+    git.arg("-C").arg(folder).args(args);
+    identify(&mut git);
+    let out = git.output().unwrap();
+    assert!(out.status.success(), "{args:?}: {out:?}");
+    String::from_utf8(out.stdout).unwrap().trim().to_owned()
+}
+
+fn identify(command: &mut Command) {
+    for who in ["AUTHOR", "COMMITTER"] {
+        command.env(format!("GIT_{who}_NAME"), "a");
+        command.env(format!("GIT_{who}_EMAIL"), "a@localhost");
+    }
+    command.env("GIT_CONFIG_COUNT", "1");
+    command.env("GIT_CONFIG_KEY_0", "commit.gpgsign");
+    command.env("GIT_CONFIG_VALUE_0", "false");
+}
+
+/// A workspace whose crates need no others, so that cargo needs no network.
+struct Fixture {
+    root: PathBuf,
+}
+
+impl Fixture {
+    fn new(name: &str) -> Self {
+        let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("update-{name}"));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("bin")).unwrap();
+        common::program(&root.join("bin/gh"), GH);
+        let bare = ["init", "--quiet", "--bare", "-b", "main", "origin"];
+        git(&root, &bare);
+        git(&root, &["init", "--quiet", "-b", "main", "work"]);
+        let fixture = Self { root };
+        let work = fixture.work();
+        git(&work, &["remote", "add", "origin", "../origin"]);
+        fs::write(work.join(".gitignore"), "/target\n").unwrap();
+        fs::write(work.join("page"), "one\n").unwrap();
+        let manifest = "[workspace]\nresolver = \"3\"\nmembers = [\"crates/*\"]\n\n[workspace.dependencies]\na = { path = \"crates/a\" }\n";
+        fs::write(work.join("Cargo.toml"), manifest).unwrap();
+        fixture.add_crate("a");
+        fixture.commit("main");
+        fixture
+    }
+
+    fn work(&self) -> PathBuf {
+        self.root.join("work")
+    }
+
+    /// Adds a crate, also to the manifest and the lock file.
+    fn add_crate(&self, name: &str) {
+        let folder = self.work().join("crates").join(name);
+        fs::create_dir_all(folder.join("src")).unwrap();
+        fs::write(folder.join("src/lib.rs"), "").unwrap();
+        let text = format!("[package]\nname = \"{name}\"\nedition = \"2024\"\n");
+        fs::write(folder.join("Cargo.toml"), text).unwrap();
+        let manifest = self.work().join("Cargo.toml");
+        let mut text = fs::read_to_string(&manifest).unwrap();
+        let line = format!("{name} = {{ path = \"crates/{name}\" }}\n");
+        if !text.contains(&line) {
+            text += &line;
+        }
+        fs::write(manifest, text).unwrap();
+        let lock = Command::new("cargo")
+            .args(["generate-lockfile", "--offline", "--quiet"])
+            .current_dir(self.work())
+            .status();
+        assert!(lock.unwrap().success());
+    }
+
+    /// Commits all, and pushes it as this branch.
+    fn commit(&self, branch: &str) -> String {
+        let work = self.work();
+        git(&work, &["add", "."]);
+        git(&work, &["commit", "--quiet", "--allow-empty", "-m", "a"]);
+        let to = format!("HEAD:refs/heads/{branch}");
+        git(&work, &["push", "--quiet", "origin", &to]);
+        self.at(branch)
+    }
+
+    fn go_to(&self, commit: &str) {
+        git(&self.work(), &["checkout", "--quiet", "--detach", commit]);
+    }
+
+    /// The commit of a branch on GitHub.
+    fn at(&self, branch: &str) -> String {
+        git(&self.root.join("origin"), &["rev-parse", branch])
+    }
+
+    fn show(&self, branch: &str, file: &str) -> String {
+        let spec = format!("{branch}:{file}");
+        git(&self.root.join("origin"), &["show", &spec])
+    }
+
+    fn has(&self, branch: &str, commit: &str) -> bool {
+        let args = ["merge-base", "--is-ancestor", commit, branch];
+        let origin = self.root.join("origin");
+        let git = Command::new("git")
+            .arg("-C")
+            .arg(origin)
+            .args(args)
+            .status();
+        git.unwrap().success()
+    }
+
+    /// `prs` are the numbers of open PRs, with the one that each needs. PR 1 has the branch `b1`.
+    fn update(&self, target: &str, prs: &[(u64, Option<u64>)]) -> Output {
+        let prs: Vec<String> = prs
+            .iter()
+            .map(|(number, needs)| {
+                let body = needs.map_or(String::new(), |n| format!("Depends on #{n}"));
+                format!(
+                    r#"{{"number":{number},"headRefName":"b{number}","baseRefName":"main","body":"{body}","isCrossRepository":false}}"#
+                )
+            })
+            .collect();
+        let file = self.root.join("prs");
+        fs::write(&file, format!("[{}]", prs.join(","))).unwrap();
+        let path = std::env::var("PATH").unwrap();
+        let bin = self.root.join("bin");
+        let mut update = Command::new(env!("CARGO_BIN_EXE_xtask"));
+        update
+            .args(["update", target])
+            .current_dir(self.work())
+            .env("PATH", format!("{}:{path}", bin.display()))
+            .env("CARGO_TARGET_DIR", self.root.join("target"))
+            .env("CARGO_NET_OFFLINE", "true")
+            .env("PRS", file);
+        identify(&mut update);
+        let out = update.output().unwrap();
+        // It cleans up, also if it stops.
+        let checkouts = git(&self.work(), &["worktree", "list"]);
+        assert_eq!(checkouts.lines().count(), 1, "{checkouts}");
+        out
+    }
+}
+
+fn assert_stops(out: &Output, why: &str) {
+    assert!(!out.status.success(), "{out:?}");
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(said.contains(why), "{said}");
+}
+
+/// Whether the lock file of a branch is what cargo wants.
+fn is_locked(fixture: &Fixture, branch: &str) -> bool {
+    fixture.go_to(&fixture.at(branch));
+    let metadata = Command::new("cargo")
+        .args(["metadata", "--locked", "--offline", "--format-version=1"])
+        .current_dir(fixture.work())
+        .output();
+    metadata.unwrap().status.success()
+}
+
+#[test]
+fn crates_of_both_sides_stay() {
+    let fixture = Fixture::new("crates");
+    let base = fixture.at("main");
+    fixture.add_crate("b");
+    let before = fixture.commit("b1");
+    fixture.go_to(&base);
+    fixture.add_crate("c");
+    let main = fixture.commit("main");
+
+    let out = fixture.update("1", &[(1, None)]);
+    assert!(out.status.success(), "{out:?}");
+    assert!(fixture.has("b1", &main) && fixture.has("b1", &before));
+    assert_eq!(fixture.at("main"), main);
+    let manifest = fixture.show("b1", "Cargo.toml");
+    assert!(
+        manifest.contains("\nb = ") && manifest.contains("\nc = "),
+        "{manifest}"
+    );
+    assert!(is_locked(&fixture, "b1"));
+
+    // There is nothing left to do.
+    let after = fixture.at("b1");
+    let out = fixture.update("b1", &[(1, None)]);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(fixture.at("b1"), after);
+}
+
+#[test]
+fn a_conflict_only_in_the_lock_file_is_settled() {
+    let fixture = Fixture::new("lock");
+    let work = fixture.work();
+    let base = fixture.at("main");
+    let manifest = fs::read_to_string(work.join("Cargo.toml")).unwrap();
+    for (name, branch) in [("b", "b1"), ("c", "main")] {
+        fixture.go_to(&base);
+        fixture.add_crate(name);
+        fs::write(work.join("Cargo.toml"), &manifest).unwrap();
+        fixture.commit(branch);
+    }
+    let out = fixture.update("b1", &[]);
+    assert!(out.status.success(), "{out:?}");
+    assert!(fixture.has("b1", &fixture.at("main")));
+    assert!(is_locked(&fixture, "b1"));
+}
+
+#[test]
+fn another_conflict_stops_with_the_files() {
+    let fixture = Fixture::new("conflict");
+    let base = fixture.at("main");
+    let page = fixture.work().join("page");
+    fixture.add_crate("b");
+    fs::write(&page, "two\n").unwrap();
+    let before = fixture.commit("b1");
+    fixture.go_to(&base);
+    fixture.add_crate("c");
+    fs::write(&page, "three\n").unwrap();
+    fixture.commit("main");
+
+    let out = fixture.update("1", &[(1, None)]);
+    assert_stops(&out, "nothing was pushed:\n  page\n");
+    assert_eq!(fixture.at("b1"), before);
+}
+
+#[test]
+fn a_marker_that_somebody_committed_stops_it() {
+    let fixture = Fixture::new("marker");
+    let base = fixture.at("main");
+    let marker = format!("{} HEAD\n", "<".repeat(7));
+    fs::write(fixture.work().join("notes"), marker).unwrap();
+    let before = fixture.commit("b1");
+    fixture.go_to(&base);
+    fs::write(fixture.work().join("new"), "").unwrap();
+    fixture.commit("main");
+
+    let out = fixture.update("1", &[(1, None)]);
+    assert_stops(&out, "HEAD:notes");
+    assert_eq!(fixture.at("b1"), before);
+}
+
+#[test]
+fn a_stack_is_updated_from_the_bottom_up_or_not_at_all() {
+    let fixture = Fixture::new("stack");
+    let base = fixture.at("main");
+    let page = fixture.work().join("page");
+    fixture.add_crate("b");
+    let lower = fixture.commit("b1");
+    fixture.add_crate("c");
+    let upper = fixture.commit("b2");
+    // The lower one went on.
+    fixture.go_to(&lower);
+    fs::write(fixture.work().join("fix"), "").unwrap();
+    let lower = fixture.commit("b1");
+    fixture.go_to(&base);
+    fixture.add_crate("d");
+    let main = fixture.commit("main");
+    let prs = [(1, None), (2, Some(1))];
+
+    // The upper one can't merge, so the lower one stays too.
+    fixture.go_to(&upper);
+    fs::write(&page, "two\n").unwrap();
+    let stuck = fixture.commit("b2");
+    fixture.go_to(&main);
+    fs::write(&page, "three\n").unwrap();
+    fixture.commit("main");
+    let out = fixture.update("2", &prs);
+    assert_stops(&out, "b2 conflicts with b1");
+    assert_eq!([fixture.at("b1"), fixture.at("b2")], [lower, stuck.clone()]);
+
+    fixture.go_to(&stuck);
+    fs::write(&page, "one\n").unwrap();
+    fixture.commit("b2");
+    let out = fixture.update("2", &prs);
+    assert!(out.status.success(), "{out:?}");
+    assert!(fixture.has("b1", &fixture.at("main")));
+    assert!(fixture.has("b2", &fixture.at("b1")));
+    assert!(is_locked(&fixture, "b1") && is_locked(&fixture, "b2"));
+}
+
+/// Somebody pushes while it works: git's hook moves the branch right before the push.
+#[test]
+fn a_branch_that_moved_is_not_overwritten() {
+    let fixture = Fixture::new("moved");
+    let base = fixture.at("main");
+    fs::write(fixture.work().join("mine"), "").unwrap();
+    let before = fixture.commit("b1");
+    fs::write(fixture.work().join("later"), "").unwrap();
+    let moved = fixture.commit("other");
+    fixture.go_to(&base);
+    fs::write(fixture.work().join("new"), "").unwrap();
+    fixture.commit("main");
+    // `--git-dir` wins over the variables that git sets for a hook.
+    let origin = fixture.root.join("origin");
+    let hook = format!(
+        "#!/bin/sh\ngit --git-dir='{}' update-ref refs/heads/b1 {moved} {before}\n",
+        origin.display()
+    );
+    common::program(&fixture.work().join(".git/hooks/pre-push"), &hook);
+
+    let out = fixture.update("1", &[(1, None)]);
+    assert!(!out.status.success(), "{out:?}");
+    assert_eq!(fixture.at("b1"), moved);
+}
