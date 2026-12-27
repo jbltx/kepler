@@ -135,6 +135,7 @@ impl Pcg32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde::de::value::SeqDeserializer;
 
     #[test]
     fn first_words() {
@@ -197,5 +198,31 @@ mod tests {
             [child.next_u32(), child.next_u32()],
             [0xa99b_55cf, 0xc0f4_0d60]
         );
+    }
+
+    #[test]
+    fn a_saved_stream_goes_on_and_an_even_increment_is_refused() {
+        type Saved = serde::de::value::Error;
+        let load = |parts: [u64; 3]| {
+            Pcg32::deserialize(SeqDeserializer::<_, Saved>::new(parts.into_iter()))
+        };
+        let mut stream = Pcg32::new(42, 54);
+        stream.next_u32();
+        let (state, increment, draws) = (stream.state(), stream.increment(), stream.draws());
+        assert_eq!(
+            Pcg32::from_parts(state, increment, draws),
+            Some(stream.clone())
+        );
+        assert_eq!(load([state, increment, draws]), Ok(stream));
+
+        assert_eq!(Pcg32::from_parts(state, increment + 1, draws), None);
+        let error = load([state, increment + 1, draws]).unwrap_err();
+        assert!(error.to_string().contains("increment"), "{error}");
+    }
+
+    #[test]
+    fn the_error_says_which_ranges_are_valid() {
+        let error = Pcg32::new(1, 0).next_int(0, 0).unwrap_err();
+        assert!(error.to_string().contains("-2^31 <= min < max <= 2^31"));
     }
 }

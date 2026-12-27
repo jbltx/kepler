@@ -5,7 +5,8 @@ use serde::{Deserialize, Serialize};
 use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct Position(Vec3);
@@ -179,6 +180,31 @@ fn row_order_is_state() {
 }
 
 #[test]
+fn worlds_and_columns_know_what_they_hold() {
+    let mut w = empty();
+    assert_eq!(w.entity_count(), 0);
+    assert!(w.read::<Health>().is_empty());
+    let [a, b, c] = [w.spawn(), w.spawn(), w.spawn()];
+    for e in [a, b] {
+        w.insert(e, Health { now: 1.0, max: 1.0 });
+    }
+    assert_eq!(w.entity_count(), 3);
+    let holds = |w: &World| [a, b, c].map(|e| w.read::<Health>().contains(e));
+    assert_eq!(holds(&w), [true, true, false]);
+    assert_eq!(w.read::<Health>().len(), 2);
+
+    w.despawn(a);
+    assert_eq!(w.entity_count(), 2);
+    assert_eq!(holds(&w), [false, true, false]);
+    // Logs name an entity by its index and its generation.
+    let again = w.spawn();
+    assert_eq!(
+        [a, again].map(|e| e.to_string()),
+        ["0v1", "0v3"].map(String::from)
+    );
+}
+
+#[test]
 fn stale_entities_reach_nothing() {
     let mut w = empty();
     let old = w.spawn();
@@ -217,6 +243,70 @@ fn a_nan_names_the_system_that_wrote_it() {
     );
     assert_eq!(world.tick(), 3);
     assert!(world.save().is_err() && world.hash().is_err());
+}
+
+/// A part that doesn't say what was touched is checked after each system.
+#[test]
+fn a_nan_in_a_part_with_its_own_storage_names_the_system_too() {
+    let (mut schedule, mut world) = game_with_engines();
+    let [engine, _] = ENGINES;
+    schedule
+        .add("poison", |w| {
+            w.part_mut::<Engine>(ENGINES[0]).0[0].1 = f32::NAN;
+        })
+        .add("innocent", |_| {});
+    assert_eq!(
+        schedule.tick(&mut world),
+        Err(Error::NonFinite {
+            system: "poison".into(),
+            part: engine.into()
+        })
+    );
+}
+
+/// Counts how often it is encoded, which is what a check for NaN costs.
+#[derive(Clone, Default)]
+struct Costly(Arc<AtomicU32>);
+impl Serialize for Costly {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        self.0.fetch_add(1, Ordering::Relaxed);
+        s.serialize_u8(0)
+    }
+}
+impl<'de> Deserialize<'de> for Costly {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        u8::deserialize(d).map(|_| Self::default())
+    }
+}
+impl Component for Costly {
+    const NAME: &str = "test.costly";
+}
+#[derive(Serialize, Deserialize)]
+struct CostlyResource(Costly);
+impl Resource for CostlyResource {
+    const NAME: &str = "test.costly_resource";
+}
+
+#[test]
+fn only_what_a_system_used_is_checked() {
+    let (component, resource) = (Costly::default(), Costly::default());
+    let mut world = World::new();
+    world.register::<Costly>();
+    world.set_resource(CostlyResource(resource.clone()));
+    let e = world.spawn();
+    world.insert(e, component.clone());
+    let mut schedule = Schedule::new();
+    schedule
+        .add("idle", |_| {})
+        .add("component", |w| drop(w.read::<Costly>().iter()))
+        .add("resource", |w| drop(w.resource::<CostlyResource>()))
+        .add("idle too", |_| {});
+    // Clears the marks of the setup.
+    Schedule::new().tick(&mut world).unwrap();
+    let counts = || [&component, &resource].map(|c| c.0.load(Ordering::Relaxed));
+    let before = counts();
+    schedule.tick(&mut world).unwrap();
+    assert_eq!(counts(), before.map(|count| count + 1));
 }
 
 /// State that can be written through a shared reference.
@@ -596,6 +686,53 @@ fn a_caught_panic_changes_nothing() {
     }));
     assert!(twice.is_err());
     assert!(schedule.names().eq(["spawn", "aim", "fight", "die"]));
+}
+
+/// The message is all that a game's author gets to find the two types.
+#[test]
+#[should_panic(expected = "`test.health` is registered with another type than")]
+fn a_part_of_another_type_is_named() {
+    let mut world = World::new();
+    world.add_part(Health::NAME, Opaque::default());
+    drop(world.read::<Health>());
+}
+
+#[test]
+fn errors_name_what_is_wrong() {
+    let part = || "test.health".to_owned();
+    let codec = |error| Error::Codec {
+        part: part(),
+        error,
+    };
+    let system = "poison".into();
+    for (error, words) in [
+        (
+            Error::NonFinite {
+                system,
+                part: part(),
+            },
+            &["poison", "test.health", "NaN"][..],
+        ),
+        (codec(CodecError::NonFinite), &["test.health", "NaN"]),
+        (codec(CodecError::Short), &["test.health", "too early"]),
+        (
+            codec(CodecError::Invalid("not a bool".into())),
+            &["test.health", "not a bool"],
+        ),
+        (Error::NotASnapshot, &["not a snapshot"]),
+        (
+            Error::OtherParts {
+                missing: vec!["test.a".into()],
+                unknown: vec!["test.b".into()],
+            },
+            &["lacks [\"test.a\"]", "unknown [\"test.b\"]"],
+        ),
+    ] {
+        let text = error.to_string();
+        for word in words {
+            assert!(text.contains(word), "{word}: {text}");
+        }
+    }
 }
 
 /// A caller that ignores the error must not get a good tick with a NaN in the state.

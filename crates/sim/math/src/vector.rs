@@ -296,9 +296,9 @@ mod tests {
         let q = |x, y, z, w| Quat { x, y, z, w };
         let product = q(1.0, 2.0, 3.0, 4.0) * q(5.0, 6.0, 7.0, 8.0);
         assert_eq!(product, q(24.0, 48.0, 48.0, -6.0));
-        // Its length is 9.
-        let unit = q(2.0, 4.0, 5.0, 6.0).normalized();
-        assert_eq!(unit, q(2.0 / 9.0, 4.0 / 9.0, 5.0 / 9.0, 6.0 / 9.0));
+        // Its length is 18. No number is 1 or 2: 1 * 1 is also 1 / 1, and 2 * 2 is also 2 + 2.
+        let unit = q(4.0, 8.0, 10.0, 12.0).normalized();
+        assert_eq!(unit, q(4.0 / 18.0, 8.0 / 18.0, 10.0 / 18.0, 12.0 / 18.0));
     }
 
     #[test]

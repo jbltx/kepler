@@ -793,7 +793,7 @@ mod tests {
             },
         ]);
         round_trip(&BTreeMap::from([(1u16, 'x'), (2, '🎲')]));
-        round_trip(&(true, u128::MAX, i8::MIN, String::new()));
+        round_trip(&(true, false, u128::MAX, i8::MIN, String::new()));
     }
 
     #[test]
@@ -1104,5 +1104,70 @@ mod tests {
         assert!(reader.value::<(u16, bool, u32)>().is_err());
         assert!(reader.bytes().is_err());
         assert_eq!(reader.value::<u32>(), Ok(7));
+    }
+
+    /// Some types write a string for humans and numbers for machines.
+    #[test]
+    fn types_take_their_compact_form() {
+        let address = std::net::Ipv4Addr::new(127, 0, 0, 1);
+        assert_eq!(encode(&address).unwrap(), [127, 0, 0, 1]);
+        round_trip(&address);
+    }
+
+    #[test]
+    fn a_type_may_write_itself_as_bytes() {
+        #[derive(Debug, PartialEq)]
+        struct Blob(Vec<u8>);
+        impl Serialize for Blob {
+            fn serialize<S: ser::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+                s.serialize_bytes(&self.0)
+            }
+        }
+        impl<'de> Deserialize<'de> for Blob {
+            fn deserialize<D: de::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+                <&[u8]>::deserialize(d).map(|bytes| Self(bytes.to_vec()))
+            }
+        }
+        let blob = Blob(vec![7, 8, 9]);
+        round_trip(&blob);
+        let mut raw = Writer::new();
+        raw.bytes(&blob.0).unwrap();
+        assert_eq!(encode(&blob).unwrap(), raw.as_bytes());
+    }
+
+    #[test]
+    fn a_checking_writer_keeps_nothing() {
+        let mut writer = Writer::checking();
+        writer.value(&(1u8, "text")).unwrap();
+        writer.bytes(&[1, 2, 3]).unwrap();
+        assert!(writer.as_bytes().is_empty());
+    }
+
+    /// A hand-written `Deserialize` may reserve its memory by this number.
+    #[test]
+    fn a_visitor_learns_how_many_elements_are_left() {
+        struct Hints;
+        impl<'de> Visitor<'de> for Hints {
+            type Value = Vec<Option<usize>>;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("numbers")
+            }
+            fn visit_seq<A: de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> std::result::Result<Self::Value, A::Error> {
+                let mut hints = vec![seq.size_hint()];
+                while seq.next_element::<u8>()?.is_some() {
+                    hints.push(seq.size_hint());
+                }
+                Ok(hints)
+            }
+        }
+        use de::Deserializer;
+        let expected = Ok(vec![Some(2), Some(1), Some(0)]);
+        let list = encode(&vec![8u8, 9]).unwrap();
+        assert_eq!(Reader::new(&list).deserialize_seq(Hints), expected);
+        let pair = encode(&(8u8, 9u8)).unwrap();
+        assert_eq!(Reader::new(&pair).deserialize_tuple(2, Hints), expected);
     }
 }
