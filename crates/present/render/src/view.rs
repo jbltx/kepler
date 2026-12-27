@@ -11,7 +11,8 @@ const FAR: f32 = 1000.0;
 pub struct View {
     pub eye: Vec3,
     pub target: Vec3,
-    /// From the bottom to the top of the picture, in radians.
+    /// Between two opposite edges of the picture, in radians. It's for the shorter way across, so
+    /// what fits into a square picture fits into any other.
     pub angle: f32,
     /// Points from the ground towards the sun.
     pub to_sun: Vec3,
@@ -23,9 +24,10 @@ pub struct View {
 
 impl View {
     /// From the world to the picture. `aspect` is its width divided by its height.
-    pub(crate) fn matrix(&self, aspect: f32) -> Matrix {
+    #[must_use]
+    pub fn matrix(&self, aspect: f32) -> [[f32; 4]; 4] {
         let (right, up, back) = axes(self.eye - self.target);
-        let zoom = 1.0 / (self.angle * 0.5).tan();
+        let zoom = aspect.min(1.0) / (self.angle * 0.5).tan();
         let depth = FAR / (NEAR - FAR);
         rows([
             row(right, self.eye, zoom / aspect, 0.0),
@@ -99,6 +101,9 @@ mod tests {
         assert!(close(project(m, Vec3::Z * (10.0 - NEAR)), [0.0, 0.0, 0.0]));
         assert!(close(project(m, Vec3::Z * (10.0 - FAR)), [0.0, 0.0, 1.0]));
         assert!((0.0..1.0).contains(&middle));
+        // A picture that is higher than wide: now it's 20 m wide and 40 m high.
+        let [x, y, _] = project(VIEW.matrix(0.5), Vec3::new(10.0, 20.0, 0.0));
+        assert!((x - 1.0).abs() < 1e-4 && (y - 1.0).abs() < 1e-4, "{x} {y}");
     }
 
     #[test]

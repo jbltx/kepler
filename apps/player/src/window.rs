@@ -50,9 +50,8 @@ struct Open {
     gpu: Gpu,
     screen: Screen<Arc<Window>>,
     renderer: Renderer,
-    last_frame: Instant,
-    /// Since the title changed.
-    titled: Instant,
+    /// How long the frames took since the title changed, and how many there were.
+    took: Duration,
     frames: u32,
 }
 
@@ -70,8 +69,7 @@ impl Open {
             window,
             gpu,
             screen,
-            last_frame: Instant::now(),
-            titled: Instant::now(),
+            took: Duration::ZERO,
             frames: 0,
         })
     }
@@ -80,32 +78,32 @@ impl Open {
     fn draw(&mut self, player: &mut Player, orbit: &Orbit) -> Result<bool> {
         // This waits for the screen, so look at the time after it.
         let Some(frame) = self.screen.frame(&self.gpu)? else {
+            player.rest();
             return Ok(false);
         };
-        let elapsed = self.last_frame.elapsed();
-        self.last_frame += elapsed;
-        player.advance(elapsed)?;
+        if let Some(elapsed) = player.frame(Instant::now())? {
+            self.took += elapsed;
+            self.frames += 1;
+        }
         self.renderer
             .draw(&self.gpu, &frame, &orbit.view(), &player.things());
         self.window.pre_present_notify();
         self.screen.show(&self.gpu, frame);
 
-        self.frames += 1;
-        let since = self.titled.elapsed();
         // While paused there is a frame only if something changed.
-        if since >= TITLE || player.is_paused() {
+        if self.took >= TITLE || player.is_paused() {
             let time = if player.is_paused() {
                 "paused".into()
             } else {
                 format!(
                     "{:.1} ms",
-                    since.as_secs_f64() * 1000.0 / f64::from(self.frames)
+                    self.took.as_secs_f64() * 1000.0 / f64::from(self.frames)
                 )
             };
             let (tick, hash) = (player.ticks(), player.hash()?);
             self.window
                 .set_title(&format!("Kepler | tick {tick} | {hash:016x} | {time}"));
-            (self.titled, self.frames) = (Instant::now(), 0);
+            (self.took, self.frames) = (Duration::ZERO, 0);
         }
         Ok(true)
     }

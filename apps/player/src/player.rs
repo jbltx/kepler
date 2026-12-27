@@ -7,12 +7,17 @@ use crate::{
 use kepler_ecs::{Entity, Error};
 use kepler_math::{Quat, Transform};
 use kepler_render::{Shape, Thing};
-use std::{collections::BTreeMap, time::Duration};
+use std::{
+    collections::BTreeMap,
+    time::{Duration, Instant},
+};
 
 pub struct Player {
     bodies: u16,
     scene: Scene,
     clock: Clock,
+    /// `None` if the time since then doesn't count.
+    last_frame: Option<Instant>,
     paused: bool,
     /// By the tick that applies them. Together with the scene they give the same states again.
     inputs: BTreeMap<u64, Vec<Throw>>,
@@ -28,6 +33,7 @@ impl Player {
         Self {
             bodies,
             clock: Clock::default(),
+            last_frame: None,
             paused: false,
             inputs: BTreeMap::new(),
             before: BTreeMap::new(),
@@ -36,8 +42,22 @@ impl Player {
         }
     }
 
+    /// Runs the ticks that are due in a frame at this time. Gives the time since the frame before,
+    /// or nothing after a [`rest`](Self::rest).
+    pub fn frame(&mut self, now: Instant) -> Result<Option<Duration>, Error> {
+        let last = self.last_frame.replace(now);
+        let elapsed = last.map(|last| now.saturating_duration_since(last));
+        self.advance(elapsed.unwrap_or_default())?;
+        Ok(elapsed)
+    }
+
+    /// There are no frames for a while. The next one goes on from here, however long it takes.
+    pub fn rest(&mut self) {
+        self.last_frame = None;
+    }
+
     /// Runs the ticks that are due after this much time.
-    pub fn advance(&mut self, elapsed: Duration) -> Result<(), Error> {
+    fn advance(&mut self, elapsed: Duration) -> Result<(), Error> {
         if self.paused {
             return Ok(());
         }
@@ -66,6 +86,7 @@ impl Player {
         if !self.paused {
             // A pause shows the last tick. So go on from there, and not from a bit before it.
             self.clock.hurry();
+            self.rest();
         }
     }
 
@@ -290,6 +311,56 @@ mod tests {
         player.pause_or_go_on();
         player.advance(Duration::ZERO).unwrap();
         assert!((height(&player) - stepped).abs() < 1e-4, "no step back");
+    }
+
+    #[test]
+    fn time_without_frames_does_not_count() {
+        let mut now = Instant::now();
+        let mut player = Player::new(0);
+        player.throw(Throw {
+            from: Vec3::Y * 90.0,
+            velocity: Vec3::Y * -60.0,
+        });
+        let frame = Duration::from_millis(10);
+        for _ in 0..10 {
+            now += frame;
+            player.frame(now).unwrap();
+        }
+        // Shorter than a slow frame, longer than one, and a night.
+        for long in [40, 300, 30_000_000].map(Duration::from_millis) {
+            // Nobody can see the window.
+            let (ticks, seen) = (player.ticks(), height(&player));
+            player.rest();
+            now += long;
+            assert_eq!(player.frame(now).unwrap(), None);
+            assert_eq!((player.ticks(), height(&player)), (ticks, seen), "{long:?}");
+            now += frame;
+            assert_eq!(player.frame(now).unwrap(), Some(frame));
+            // It falls about 1 m a tick.
+            let way = seen - height(&player);
+            assert!((0.5..0.8).contains(&way), "{long:?}: {way}");
+
+            // Paused, with a frame at its start and one when the mouse moves.
+            player.pause_or_go_on();
+            player.frame(now + frame).unwrap();
+            player.frame(now + long / 2).unwrap();
+            let (ticks, seen) = (player.ticks(), height(&player));
+            player.pause_or_go_on();
+            now += long;
+            assert_eq!(player.frame(now).unwrap(), None);
+            assert_eq!(player.ticks(), ticks + 1, "{long:?}");
+            assert!((height(&player) - seen).abs() < 1e-4, "{long:?}");
+            now += frame;
+            player.frame(now).unwrap();
+            let way = seen - height(&player);
+            assert!((0.5..0.8).contains(&way), "{long:?}: {way}");
+        }
+        // The system stopped us without a word.
+        let (ticks, seen) = (player.ticks(), height(&player));
+        now += Duration::from_secs(30);
+        player.frame(now).unwrap();
+        assert_eq!(player.ticks(), ticks + 1);
+        assert!(seen - height(&player) < 1.2);
     }
 
     #[test]

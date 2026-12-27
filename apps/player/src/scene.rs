@@ -15,6 +15,12 @@ const MOST_BALLS: usize = 100;
 const FLOOR: f32 = 100.0;
 /// What falls off the floor goes when it's this deep.
 const DEPTH: f32 = -20.0;
+/// Between two bodies of a new pile, and from the floor to the lowest ones.
+const GAP: f32 = 2.0;
+/// A body of a new pile is up to this far from its place in the grid.
+const SHIFT: f32 = 0.2;
+/// No body of the pile is larger, from its middle to its furthest point.
+const REACH: f32 = 0.9;
 
 const COLORS: [[u8; 3]; 6] = [
     [231, 111, 81],
@@ -162,10 +168,22 @@ fn add(world: &mut World, body: Body, look: Look) -> Entity {
 }
 
 /// How many bodies are next to each other in a new pile. It's about three times as high as wide.
-pub fn side(bodies: u16) -> u16 {
+fn side(bodies: u16) -> u16 {
     (1..)
         .find(|&side: &u16| 3 * u32::from(side).pow(3) >= bodies.into())
         .expect("28 is enough for all of u16")
+}
+
+/// Two opposite corners of a box around a new pile, and the floor below it.
+pub fn bounds(bodies: u16) -> [Vec3; 2] {
+    let side = side(bodies);
+    let layers = bodies.div_ceil(side * side).max(1);
+    let across = f32::from(side - 1) / 2.0 * GAP + SHIFT + REACH;
+    let top = f32::from(layers) * GAP + REACH;
+    [
+        Vec3::new(-across, 0.0, -across),
+        Vec3::new(across, top, across),
+    ]
 }
 
 fn fill(world: &mut World, bodies: u16) {
@@ -183,11 +201,11 @@ fn fill(world: &mut World, bodies: u16) {
     for i in 0..bodies {
         let mut between = |low: f32, high: f32| low + (high - low) * random.next_f32();
         // A loose grid, so that nothing starts inside of something else.
-        let place = |n: u16| (f32::from(n % side) - f32::from(side - 1) / 2.0) * 2.0;
+        let place = |n: u16| (f32::from(n % side) - f32::from(side - 1) / 2.0) * GAP;
         let position = Vec3::new(
-            place(i) + between(-0.2, 0.2),
-            2.0 + f32::from(i / side / side) * 2.0,
-            place(i / side) + between(-0.2, 0.2),
+            place(i) + between(-SHIFT, SHIFT),
+            f32::from(i / side / side + 1) * GAP,
+            place(i / side) + between(-SHIFT, SHIFT),
         );
         let shape = match i % 3 {
             0 => Shape::Box {

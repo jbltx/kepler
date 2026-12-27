@@ -5,6 +5,10 @@ use std::time::Duration;
 /// after each frame, and stop.
 const MOST_AT_ONCE: u32 = 5;
 
+/// Nobody saw a frame for longer than this? Then it was a break and not a slow frame, for example
+/// because the system stopped the program. The scene goes on from where it was.
+const BREAK: Duration = Duration::from_millis(500);
+
 /// 60 of these are a nanosecond. A tick is no whole number of nanoseconds, and rounding would let
 /// the clock drift.
 const PER_TICK: u64 = 1_000_000_000;
@@ -19,6 +23,10 @@ pub struct Clock {
 impl Clock {
     /// How many ticks to run after this much time.
     pub fn advance(&mut self, elapsed: Duration) -> u32 {
+        if elapsed > BREAK {
+            // Not zero, or a machine where each frame takes this long would stand still.
+            return 1;
+        }
         let most = PER_TICK * u64::from(MOST_AT_ONCE);
         let elapsed = u64::try_from(elapsed.as_nanos()).unwrap_or(u64::MAX);
         self.owed = self.owed.saturating_add(elapsed.saturating_mul(60));
@@ -60,8 +68,19 @@ mod tests {
     fn a_long_break_is_not_caught_up() {
         let mut clock = Clock::default();
         for long in [Duration::from_secs(10), Duration::MAX] {
-            assert_eq!(clock.advance(long), MOST_AT_ONCE);
+            clock.advance(Duration::from_millis(10));
+            let part = clock.part();
+            assert_eq!(clock.advance(long), 1);
+            assert_eq!(clock.part().to_bits(), part.to_bits());
             assert_eq!(clock.advance(Duration::ZERO), 0);
         }
+    }
+
+    #[test]
+    fn a_slow_frame_is_caught_up_a_bit() {
+        let mut clock = Clock::default();
+        assert_eq!(clock.advance(Duration::from_millis(51)), 3);
+        assert_eq!(clock.advance(BREAK), MOST_AT_ONCE);
+        assert_eq!(clock.advance(Duration::ZERO), 0);
     }
 }
