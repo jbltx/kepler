@@ -1,7 +1,7 @@
 //! What the playtests don't show: keys, regions, saves, and documents that arena can't run.
 
 use kepler_arena::{Arena, BODY, DOCUMENTS, Input, Keys, Refused, Setup};
-use kepler_content::load_folder;
+use kepler_content::{check_folder, load_folder};
 use kepler_replay::Game;
 use kepler_ugas::{Anchor, EffectId, EffectSpec, TagId, apply, remove};
 use std::path::Path;
@@ -52,11 +52,13 @@ fn is_near([x, z]: [f32; 2], [other_x, other_z]: [f32; 2]) -> bool {
 #[test]
 fn the_documents_in_memory_are_those_of_the_folder() {
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("entities");
-    let mut files = std::fs::read_dir(&folder)
-        .unwrap()
-        .map(|file| file.unwrap().file_name().into_string().unwrap())
-        .collect::<Vec<_>>();
-    files.sort();
+    let reports = check_folder(&folder).unwrap();
+    // A report names its text in each of its documents.
+    let mut files: Vec<_> = reports
+        .iter()
+        .map(|report| &report.documents[0].source[..])
+        .collect();
+    files.sort_unstable();
     assert_eq!(files, DOCUMENTS.map(|(name, _)| name));
 
     let from_folder = Arc::new(Setup::new(load_folder(&folder).unwrap()).unwrap());
