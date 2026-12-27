@@ -695,6 +695,6 @@ fn edits_in_a_workspace_cost_little_log() {
     };
     let (inside, direct) = (grown(true), grown(false));
     println!("{EDITS} edits: {inside} bytes in a workspace, {direct} without");
-    assert!(inside < 150_000, "{inside}");
-    assert!(direct > 50 * inside, "{direct}");
+    assert!(inside < 50_000, "{inside}");
+    assert!(direct < 50_000, "{direct}");
 }

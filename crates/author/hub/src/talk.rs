@@ -12,7 +12,8 @@ use crate::{
     DECISIONS, Hub, TASKS, check_text,
     files::{Decision, New},
     refuse,
-    state::{FileVersion, untrusted},
+    state::untrusted,
+    versions::{FileVersion, Stored},
 };
 
 /// A message to documents also reaches whoever changed them in the last day.
@@ -27,7 +28,7 @@ fn note(folder: &str, id: &str, note: &impl Serialize) -> Result<Vec<FileVersion
     })?;
     Ok(vec![FileVersion {
         doc: format!("{folder}/{id}.json"),
-        text: Some(text + "\n"),
+        text: Stored::Whole(Some(text + "\n")),
         write: true,
     }])
 }

@@ -396,7 +396,7 @@ fn the_log_keeps_a_script_that_came_with_its_call() {
     let mine = ada.fork_with(1.5);
     ada.submit(&mine).unwrap();
 
-    let mut found = vec![];
+    let (mut found, mut links) = (vec![], vec![]);
     for entry in ada.log() {
         let (Event::Played {
             script, document, ..
@@ -408,6 +408,7 @@ fn the_log_keeps_a_script_that_came_with_its_call() {
             continue;
         };
         let link = Link::Script { script };
+        links.push(link.clone());
         match (
             ada.ask(Request::Follow {
                 link,
@@ -423,7 +424,18 @@ fn the_log_keeps_a_script_that_came_with_its_call() {
             (reply, document) => panic!("{reply:?} {document:?}"),
         }
     }
-    assert_eq!(found, [script.clone(), script, other]);
+    assert_eq!(found, [script.clone(), script.clone(), other]);
+
+    // The next hub finds them in the log too.
+    let next = Project::new(&[(LOG, &project.text(LOG).unwrap())]);
+    let hub = &mut next.open();
+    let mut bob = support::Agent::join(hub, "bob");
+    let link = links.swap_remove(0);
+    let after = Sequence(0);
+    let Ok(Reply::Script { script: kept }) = bob.call(hub, Request::Follow { link, after }) else {
+        panic!("the script is lost")
+    };
+    assert_eq!(serde_json::to_value(kept).unwrap(), script);
     let kept = project.text(LOG).unwrap().lines().fold(0, |kept, line| {
         let line: Value = serde_json::from_str(line).unwrap();
         kept + u32::from(line.get("script").is_some())

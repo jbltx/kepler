@@ -1,5 +1,7 @@
 //! Writes the log and the project's files, and notices what others changed there.
 
+use std::io::{BufRead, BufReader};
+
 use kepler_protocol::{
     AgentId, DecisionId, Path, Revision, Sequence, SessionId,
     hub::{Author, Code, Entry, Event, Refusal, Task, TaskState, Untrusted},
@@ -10,9 +12,10 @@ use serde_json::{Value, json};
 
 use crate::{
     DECISIONS, Hub, LOG, TASKS, data,
-    disk::{Blocked, Kind, LOCAL, Listed, locate, locate_folder, make_folders, sync_names},
+    disk::{Blocked, Kind, LOCAL, Listed, Reader, locate, locate_folder, make_folders, sync_names},
     is_id, is_name, refuse,
-    state::{FileVersion, Pending, Record},
+    state::{Pending, Record},
+    versions::{Content, FileVersion, Place, Stored},
     workspace::Step,
 };
 
@@ -61,7 +64,16 @@ pub(crate) struct Decision {
     pub why: Untrusted,
 }
 
-fn disk<T>(result: std::io::Result<T>) -> Result<T, Refusal> {
+/// `what` says which line.
+pub(crate) fn damaged<T>(what: &str) -> Result<T, Refusal> {
+    let message = format!(
+        "{what} of {LOG} is damaged. Repair it, or move the file away to start a new log. Tasks and \
+         decisions stay"
+    );
+    refuse(Code::Internal, message)
+}
+
+pub(crate) fn disk<T>(result: std::io::Result<T>) -> Result<T, Refusal> {
     result.or_else(|e| {
         let message = format!("the hub can't use the project's files: {e}");
         refuse(Code::Internal, message)
@@ -70,52 +82,70 @@ fn disk<T>(result: std::io::Result<T>) -> Result<T, Refusal> {
 
 impl Hub {
     pub(crate) fn load(&mut self) -> Result<(), Refusal> {
-        let damaged = |line: usize| {
-            let message = format!(
-                "line {line} of {LOG} is damaged. Repair it, or move the file away to start a new \
-                 log. Tasks and decisions stay"
-            );
-            refuse(Code::Internal, message)
-        };
-        let bytes = match locate(&*self.disk, &mut Listed::default(), LOG) {
-            Ok((_, false)) => vec![],
+        let exists = match locate(&*self.disk, &mut Listed::default(), LOG) {
+            Ok((_, false)) => false,
             // The hub never writes this name. Where case counts, it would start a second log.
             Ok((name, true)) if name != LOG => {
                 let message = format!("{name} must be named {LOG}. Rename it by hand");
                 return refuse(Code::Internal, message);
             }
-            // The log has no limit: it grows with the project.
-            Ok((name, true)) => disk(self.disk.read(&name, usize::MAX))?.unwrap_or_default(),
+            Ok((_, true)) => true,
             Err(Blocked::Disk(e)) => return disk(Err(e)),
             Err(Blocked::File(why)) => return refuse(Code::Internal, format!("{LOG}: {why}")),
         };
-        // What comes after the last line end is half a line: the hub stopped while it wrote it.
-        let length = bytes.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
-        self.log_length = length as u64;
-        self.torn = length < bytes.len();
-        if length == 0 {
-            if !HEADER.starts_with(&bytes) {
-                return damaged(1);
+        // The log has no limit: it grows with the project. So this takes one line at a time.
+        let mut log = BufReader::with_capacity(
+            1 << 20,
+            Reader {
+                disk: &*self.disk,
+                file: LOG,
+                at: 0,
+            },
+        );
+        let mut line = Vec::new();
+        for number in 1.. {
+            line.clear();
+            if exists {
+                disk(log.read_until(b'\n', &mut line))?;
             }
-            return self.append(HEADER);
-        }
-        let Some(lines) = bytes[..length].strip_prefix(HEADER) else {
-            return damaged(1);
-        };
-        let lines = lines.split_inclusive(|b| *b == b'\n');
-        for (i, line) in lines.enumerate() {
-            let Some(record) = read_record(line) else {
-                return damaged(i + 2);
+            let damaged = || damaged(&format!("line {number}"));
+            if line.last() != Some(&b'\n') {
+                // Half a line: the hub stopped while it wrote it.
+                self.torn = !line.is_empty();
+                if number > 1 {
+                    break;
+                }
+                if !HEADER.starts_with(&line) {
+                    return damaged();
+                }
+                return self.append(HEADER);
+            }
+            let place = Place {
+                at: self.log_length,
+                length: line.len(),
+            };
+            self.log_length += line.len() as u64;
+            if number == 1 {
+                if line != HEADER {
+                    return damaged();
+                }
+                continue;
+            }
+            let Some(record) = read_record(&line) else {
+                return damaged();
             };
             let next = self.state.end().0 + 1;
             let mut numbers = record.entries.iter().zip(next..);
             if !numbers.all(|(entry, number)| entry.sequence.0 == number) {
-                return damaged(i + 2);
+                return damaged();
             }
             if record.done {
                 self.pending.clear();
             }
-            self.pending.extend(self.state.apply(record, None));
+            let Some(pending) = self.state.apply(record, place, None) else {
+                return damaged();
+            };
+            self.pending.extend(pending);
         }
         self.unmarked = !self.pending.is_empty();
         if self.unmarked {
@@ -145,18 +175,28 @@ impl Hub {
         Ok(())
     }
 
-    fn append_record(&mut self, record: &Record) -> Result<(), Refusal> {
+    fn append_record(&mut self, record: &Record) -> Result<Place, Refusal> {
         let mut line = match serde_json::to_vec(record) {
             Ok(line) => line,
             Err(e) => return disk(Err(e.into())),
         };
         line.push(b'\n');
-        self.append(&line)
+        let place = Place {
+            at: self.log_length,
+            length: line.len(),
+        };
+        self.append(&line)?;
+        Ok(place)
     }
 
     /// Makes something happen. Once this returns `Ok`, it did, also if the hub stops now.
-    pub(crate) fn commit(&mut self, new: New) -> Result<(), Refusal> {
+    pub(crate) fn commit(&mut self, mut new: New) -> Result<(), Refusal> {
         self.finish()?;
+        for file in &mut new.files {
+            if let Some(known) = self.state.document(&file.doc) {
+                known.shorten(&mut file.text);
+            }
+        }
         let now = self.host.now();
         let time = |event: &Event| match (event, new.decided) {
             (Event::Decided { .. }, Some(time)) => time,
@@ -183,8 +223,11 @@ impl Hub {
             script: new.script,
             done: false,
         };
-        self.append_record(&record)?;
-        self.pending = self.state.apply(record, new.from.as_ref());
+        let place = self.append_record(&record)?;
+        let Some(pending) = self.state.apply(record, place, new.from.as_ref()) else {
+            return refuse(Code::Internal, "the hub wrote a line that it can't use");
+        };
+        self.pending = pending;
         self.unmarked = !self.pending.is_empty();
         // It is in the log, so it happened. If the files fail, each later call tries them again and
         // is refused until they work.
@@ -209,8 +252,8 @@ impl Hub {
                     let Pending { before, after, .. } = next;
                     // Anything else is newer than this edit. The next look at the document sees it
                     // as a change from outside.
-                    let is = |text: &Option<String>| {
-                        now.as_deref() == text.as_deref().map(str::as_bytes)
+                    let is = |text: &Content| {
+                        now.as_deref() == text.as_ref().map(|text| text.as_bytes())
                     };
                     // If the file is as promised already, an earlier try stopped before it synced
                     // all of it. So this does it again.
@@ -286,18 +329,17 @@ impl Hub {
                 found => found?,
             };
             let known = self.state.latest(doc);
-            if known == Some(&text) {
+            if known == Some(text.as_deref()) {
                 continue;
             }
             if let Some(old) = known {
-                let value =
-                    |text: &Option<String>| text.as_deref().and_then(|text| data::parse(doc, text));
-                let (old, new) = (value(old), value(&text));
+                let value = |text: Option<&str>| text.and_then(|text| data::parse(doc, text));
+                let (old, new) = (value(old), value(text.as_deref()));
                 paths.extend(data::differences(&name, old.as_ref(), new.as_ref()));
             }
             files.push(FileVersion {
                 doc: name,
-                text,
+                text: Stored::Whole(text),
                 write: false,
             });
         }
@@ -351,7 +393,7 @@ impl Hub {
             let mut listed = Listed::default();
             for doc in docs {
                 let (_, text) = self.look(&mut listed, &doc)?;
-                if self.state.latest(&doc) == Some(&text) {
+                if self.state.latest(&doc) == Some(text.as_deref()) {
                     continue;
                 }
                 let id = &doc[prefix.len()..doc.len() - ".json".len()];
@@ -377,7 +419,7 @@ impl Hub {
                     entries,
                     files: vec![FileVersion {
                         doc,
-                        text,
+                        text: Stored::Whole(text),
                         write: false,
                     }],
                     decided,
@@ -425,7 +467,7 @@ impl Hub {
 ///
 /// Changes without the hub were merges by an agent of their own until [`Event::ChangedOutside`]. And
 /// a merge didn't name its workspace itself, only its line did.
-fn read_record(line: &[u8]) -> Option<Record> {
+pub(crate) fn read_record(line: &[u8]) -> Option<Record> {
     let mut record = read_versions(line)?;
     for entry in &mut record.entries {
         if let (Event::Merged { workspace, .. }, Some(Step::Ended { workspace: ended })) =

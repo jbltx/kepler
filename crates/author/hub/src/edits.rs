@@ -14,7 +14,8 @@ use crate::{
     disk::Kind,
     files::New,
     refuse,
-    state::{Changed, FileVersion, Held, is_private, untrusted},
+    state::{Changed, Held, is_private, untrusted},
+    versions::{Content, FileVersion, Stored},
     workspace::{Step, Workspace, holds},
 };
 
@@ -131,17 +132,21 @@ impl Hub {
 
     /// A document as it is now, or as a workspace has it. Each answer about a workspace comes from
     /// here, so that they fit together.
-    fn document(&self, doc: &str, workspace: Option<&Workspace>) -> Option<Value> {
-        let text = match workspace {
-            None => self.state.latest(doc).and_then(Option::as_deref),
-            Some(workspace) => self.state.at_or_first(doc, workspace.base),
-        };
-        let mut document = text.and_then(|text| data::parse(doc, text));
+    fn document(&self, doc: &str, workspace: Option<&Workspace>) -> Result<Option<Value>, Refusal> {
+        let text = self.content(doc, workspace)?;
+        let mut document = text.and_then(|text| data::parse(doc, &text));
         for change in workspace.iter().flat_map(|w| w.changes_in(doc)) {
             // They fit when they came in, and nothing that they touch changed since.
             let _ = data::apply(&mut document, change);
         }
-        document
+        Ok(document)
+    }
+
+    /// What a document holds now, or what the changes of a workspace go on top of.
+    fn content(&self, doc: &str, workspace: Option<&Workspace>) -> Result<Content, Refusal> {
+        // Now is the newest revision too.
+        let revision = workspace.map_or(self.state.revision, |workspace| workspace.base);
+        self.at_or_first(doc, revision)
     }
 
     /// The same as text, with the very bytes that a submit would write.
@@ -150,23 +155,25 @@ impl Hub {
         doc: &str,
         workspace: Option<&Workspace>,
     ) -> Result<Option<String>, Refusal> {
-        let Some(workspace) = workspace else {
-            return Ok(self.state.latest(doc).cloned().flatten());
-        };
-        let old = self.state.at_or_first(doc, workspace.base);
-        if workspace.changes_in(doc).next().is_none() {
+        let old = self.content(doc, workspace)?;
+        let old = old.as_ref().map(|text| text.as_str());
+        if workspace.is_none_or(|workspace| workspace.changes_in(doc).next().is_none()) {
             return Ok(old.map(Into::into));
         }
-        render(doc, old, self.document(doc, Some(workspace)).as_ref())
+        render(doc, old, self.document(doc, workspace)?.as_ref())
     }
 
     /// The values now or in a workspace, in the order of `paths`. `None` if they are too large for
     /// one reply. One value alone never is.
-    fn values(&self, paths: &[Path], workspace: Option<&Workspace>) -> Option<Vec<Option<Value>>> {
+    fn values(
+        &self,
+        paths: &[Path],
+        workspace: Option<&Workspace>,
+    ) -> Result<Option<Vec<Option<Value>>>, Refusal> {
         let mut values = vec![None; paths.len()];
         let mut room = data::MAX_BYTES;
         for doc in documents(paths) {
-            let Some(document) = self.document(&doc, workspace) else {
+            let Some(document) = self.document(&doc, workspace)? else {
                 continue;
             };
             for (path, value) in paths.iter().zip(&mut values) {
@@ -174,13 +181,13 @@ impl Hub {
                     && let Some(found) = document.pointer(path.pointer())
                 {
                     if paths.len() > 1 && !data::fits(found, &mut room) {
-                        return None;
+                        return Ok(None);
                     }
                     *value = Some(found.clone());
                 }
             }
         }
-        Some(values)
+        Ok(Some(values))
     }
 
     pub(crate) fn read(
@@ -200,7 +207,7 @@ impl Hub {
             None => None,
         };
         let revision = workspace.map_or(self.state.revision, |workspace| workspace.base);
-        let Some(values) = self.values(paths, workspace) else {
+        let Some(values) = self.values(paths, workspace)? else {
             return refuse(
                 Code::BadRequest,
                 "these values are too large for one reply. Read fewer at once",
@@ -230,14 +237,13 @@ impl Hub {
             return refuse(Code::BadRequest, "the hub isn't at that revision yet");
         }
         self.sync(&documents([path]), false)?;
-        let Some(text) = self.state.at(path.doc(), revision) else {
+        let Some(text) = self.at(path.doc(), revision)? else {
             return refuse(
                 Code::NotFound,
                 "the hub didn't know that document yet at that revision. Use a newer one",
             );
         };
-        let document = text.as_deref();
-        let document = document.and_then(|text| data::parse(path.doc(), text));
+        let document = text.and_then(|text| data::parse(path.doc(), &text));
         match document.as_ref().and_then(|d| d.pointer(path.pointer())) {
             Some(value) => Ok(value.clone()),
             None => refuse(Code::NotFound, "there was no such value at that revision"),
@@ -294,8 +300,11 @@ impl Hub {
         if workspace.is_some() {
             // The disk has the project as it is now. A workspace can be behind it.
             let known = self.state.names().filter_map(|name| Path::parse(name).ok());
-            let is_there = |path: &Path| self.document(path.doc(), workspace).is_some();
-            documents.extend(known.filter(is_wanted).filter(is_there));
+            for path in known.filter(is_wanted) {
+                if self.document(path.doc(), workspace)?.is_some() {
+                    documents.push(path);
+                }
+            }
         }
         // Nobody changed what the hub never saw, so it is the same everywhere.
         let is_known = |path: &Path| workspace.is_some() && self.state.latest(path.doc()).is_some();
@@ -565,7 +574,7 @@ impl Hub {
         self.commit(New::by(id, self.sessions[id].author(), conflicted))?;
         let paths: Vec<_> = changed.keys().cloned().collect();
         // Some of the conflicts would look like all of them.
-        let Some(values) = self.values(&paths, None) else {
+        let Some(values) = self.values(&paths, None)? else {
             let now = self.state.revision.0;
             let message = format!(
                 "the edit conflicts, and the new values are too large for one reply. Read them in \
@@ -598,7 +607,7 @@ impl Hub {
     ) -> Result<Vec<FileVersion>, Refusal> {
         let mut files = Vec::new();
         for doc in docs {
-            let mut document = self.document(doc, None);
+            let mut document = self.document(doc, None)?;
             for change in kept {
                 if change.path().doc().eq_ignore_ascii_case(doc)
                     && data::apply(&mut document, change).is_err()
@@ -617,10 +626,10 @@ impl Hub {
                     return refuse(Code::BadRequest, format!("changes[{i}]: {why}"));
                 }
             }
-            let old = self.state.latest(doc).and_then(Option::as_deref);
+            let old = self.state.latest(doc).flatten();
             files.push(FileVersion {
                 doc: doc.clone(),
-                text: render(doc, old, document.as_ref())?,
+                text: Stored::Whole(render(doc, old, document.as_ref())?),
                 write: true,
             });
         }
