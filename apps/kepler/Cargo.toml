@@ -28,4 +28,5 @@ serde_json = { workspace = true }
 signal-hook = { workspace = true }
 
 [dev-dependencies]
+rcgen = { workspace = true }
 tungstenite = { workspace = true }

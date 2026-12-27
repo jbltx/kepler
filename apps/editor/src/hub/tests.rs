@@ -13,7 +13,7 @@ use super::{
     inspector::{self, typed},
     news::{Line, Target},
 };
-use kepler_hub::{Client, Found, Limits, Server};
+use kepler_hub::{Access, Client, Found, Limits, Server};
 use kepler_protocol::{
     AgentId, ContentHash, Data, Document, Path, Pattern, ReplayId, Revision, Seed, Sequence,
     SessionId, StateHash, Text, VERSION, WorkspaceId,
@@ -67,7 +67,7 @@ impl Project {
     }
 
     fn editor(&self) -> Link {
-        Link::open(&self.root, "mia", Role::Author).unwrap()
+        Link::open(&Access::Here(self.root.clone()), "mia", Role::Author).unwrap()
     }
 
     fn agent(&self) -> Agent {
@@ -657,7 +657,7 @@ fn a_refusal_is_shown() {
     desk.change("/damage", json!(11));
     pump(&mut desk, &mut link);
     assert!(desk.trouble.is_none());
-    assert!(Link::open(&project.root, "nobody", Role::Author).is_err());
+    assert!(Link::open(&Access::Here(project.root.clone()), "nobody", Role::Author).is_err());
     link.close();
 }
 
@@ -666,15 +666,13 @@ fn the_connection_works_on_its_own_thread_and_says_goodbye() {
     let project = Project::new();
     let connection = Connection::start(project.editor());
     connection.ask(Ask::Documents);
-    let end = Instant::now() + Duration::from_secs(20);
     let mut heard = vec![];
     // News comes too, without being asked.
     while !(heard.iter().any(|h| matches!(h, Heard::Documents(_)))
         && heard.iter().any(|h| matches!(h, Heard::Entries(_))))
     {
-        assert!(Instant::now() < end, "{heard:?}");
-        heard.extend(connection.heard());
-        thread::sleep(Duration::from_millis(20));
+        let next = connection.hears(Duration::from_secs(60));
+        heard.push(next.unwrap_or_else(|| panic!("only {heard:?}")));
     }
     drop(connection);
     let mut desk = Desk::new();
@@ -786,7 +784,6 @@ fn the_editor_shows_the_hub_and_follows_a_replay_link() {
                 shown.push('\n');
             }
         }
-        thread::sleep(Duration::from_millis(20));
     }
     assert!(shown.contains("mia"));
     editor.follow(&Target::Replay {

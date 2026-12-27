@@ -3,12 +3,11 @@
 use std::{
     fs::File,
     io,
-    path::PathBuf,
     sync::{Mutex, MutexGuard, PoisonError},
     time::{Duration, Instant},
 };
 
-use kepler_hub::{Client, Trouble};
+use kepler_hub::{Access, Client, Trouble};
 use kepler_protocol::{
     AgentId, Path, Sequence, SessionId, Text,
     edit::Outcome,
@@ -50,7 +49,7 @@ impl Answer {
 }
 
 pub struct Member {
-    project: PathBuf,
+    hub: Access,
     pub agent: AgentId,
     place: Mutex<Place>,
 }
@@ -74,6 +73,15 @@ fn describe_trouble(trouble: &Trouble) -> String {
         Trouble::NoHub => "no hub runs for this project. Nothing was done. Ask the user to run \
                            `kepler hub serve` there, then try again"
             .into(),
+        Trouble::Away(why) => format!(
+            "the hub can't be reached. Nothing was done. Try again later. The reason: {}",
+            quote(why)
+        ),
+        Trouble::Refused(why) => format!(
+            "the hub doesn't let you in, so nothing was done. Trying again won't help. Tell the \
+             user. The reason: {}",
+            quote(why)
+        ),
         // It can hold words of whatever answered.
         Trouble::Broken(why) => format!(
             "the hub went away before it answered, so this may have happened or not. Look with \
@@ -84,9 +92,9 @@ fn describe_trouble(trouble: &Trouble) -> String {
 }
 
 impl Member {
-    pub fn new(project: PathBuf, agent: AgentId) -> Self {
+    pub fn new(hub: Access, agent: AgentId) -> Self {
         Self {
-            project,
+            hub,
             agent,
             place: Mutex::default(),
         }
@@ -149,9 +157,9 @@ impl Member {
     fn start(&self, role: Role, goal: Text) -> Result<Answer, String> {
         let mut place = self.place();
         // Before the lock, so that a project without a hub gets no files.
-        drop(Client::connect(&self.project).map_err(|e| describe_trouble(&e))?);
+        drop(self.hub.connect().map_err(|e| describe_trouble(&e))?);
         if place.lock.is_none() {
-            let lock = Seat::lock_server(&self.project, &self.agent).map_err(|e| failed(&e))?;
+            let lock = Seat::lock_server(self.hub.folder(), &self.agent).map_err(|e| failed(&e))?;
             place.lock = Some(lock.ok_or_else(|| {
                 format!(
                     "another `kepler mcp` works as {} right now. Tell the user: each agent needs \
@@ -160,7 +168,7 @@ impl Member {
                 )
             })?);
         }
-        let opened = open_session(&self.project, &self.agent, role, goal);
+        let opened = open_session(&self.hub, &self.agent, role, goal);
         let (result, inbox) = opened.map_err(|e| e.1)?;
         let session = match result {
             Ok(Reply::Opened { session }) => session,
@@ -191,7 +199,7 @@ impl Member {
         let answer = self.ask(|client, session| {
             let ((mut result, inbox), inside) =
                 workspace::call(client, session, request.clone(), inside)?;
-            let (project, agent) = (&self.project, &self.agent);
+            let (project, agent) = (self.hub.folder(), &self.agent);
             let saved = workspace::follow(project, agent, current.as_ref(), &request, &mut result);
             unsaved = saved.err();
             Ok(((result, inbox), inside))
@@ -211,7 +219,7 @@ impl Member {
         ) -> Result<(kepler_hub::Answer, Option<Inside<'a>>), Trouble>,
     ) -> Result<Answer, String> {
         let session = self.session().ok_or(NO_SESSION)?;
-        let mut client = Client::connect(&self.project).map_err(|e| describe_trouble(&e))?;
+        let mut client = self.hub.connect().map_err(|e| describe_trouble(&e))?;
         let ((result, inbox), inside) =
             ask(&mut client, &session).map_err(|e| describe_trouble(&e))?;
         let mut answer = match result {
@@ -240,7 +248,7 @@ impl Member {
     pub fn fail(&self, why: String) -> Answer {
         let mut answer = Answer::failed(why);
         if let Some(session) = self.session()
-            && let Ok(mut client) = Client::connect(&self.project)
+            && let Ok(mut client) = self.hub.connect()
         {
             self.add_news(&mut answer, &mut client, session);
         }
@@ -263,7 +271,7 @@ impl Member {
     }
 
     fn cursor(&self, session: &SessionId) -> Result<Sequence, String> {
-        let seat = Seat::load(&self.project, &self.agent).map_err(|e| failed(&e))?;
+        let seat = Seat::load(self.hub.folder(), &self.agent).map_err(|e| failed(&e))?;
         let mine = seat.filter(|seat| seat.session == *session);
         mine.map(|seat| seat.cursor).ok_or_else(|| TAKEN.into())
     }
@@ -300,13 +308,15 @@ impl Member {
         while !is_cancelled() {
             let until = end.min(Instant::now() + SLICE);
             let asked = self.cursor(&session).map(|after| {
-                let answer = Line::new(&self.project, until).wait(&session, after);
+                let answer = Line::new(&self.hub, until).wait(&session, after);
                 (answer, after)
             });
             let is_last = Instant::now() >= end;
             let answer = match asked {
                 Err(why) => Answer::failed(why),
-                Ok((Err(trouble), _)) if is_last => Answer::failed(describe_trouble(&trouble)),
+                Ok((Err(trouble), _)) if is_last || matches!(trouble, Trouble::Refused(_)) => {
+                    Answer::failed(describe_trouble(&trouble))
+                }
                 // Maybe the next hub is there soon.
                 Ok((Err(_), _)) => continue,
                 Ok((Ok(((Err(refusal), _), _)), _)) => {
@@ -336,13 +346,13 @@ impl Member {
 
     /// `None` if another program has the seat of this agent.
     pub fn seat(&self, session: &SessionId) -> Option<Seat> {
-        let seat = Seat::load(&self.project, &self.agent).ok().flatten();
+        let seat = Seat::load(self.hub.folder(), &self.agent).ok().flatten();
         seat.filter(|seat| seat.session == *session)
     }
 
     /// The client has these entries. If this fails, some come again.
     pub fn remember(&self, session: &SessionId, shown: &[Entry], cursor: Sequence) {
-        let saved = Seat::remember(&self.project, &self.agent, session, shown, Some(cursor));
+        let saved = Seat::remember(self.hub.folder(), &self.agent, session, shown, Some(cursor));
         if let Err(e) = saved {
             eprintln!("can't remember what the agent heard: {e}");
         }
@@ -352,7 +362,7 @@ impl Member {
     pub fn leave(&self) {
         let mut place = self.place();
         if let Some(session) = place.session.take()
-            && let Ok(mut client) = Client::connect(&self.project)
+            && let Ok(mut client) = self.hub.connect()
         {
             let _ = client.call(Some(&session), Request::Close {});
         }

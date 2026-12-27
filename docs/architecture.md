@@ -25,7 +25,8 @@ sdk/             Rust script SDK
 blocks/          reusable blocks
 games/arena/     the vertical slice game
 gates/           lints, golden hashes, budgets, vendored UGAS corpora
-xtask/           gate, train, hash-compare, timings
+xtask/           gate, train, update, hash-compare, timings
+deploy/          a container for the hub
 docs/            this file, the plan, decisions
 ```
 
@@ -51,6 +52,8 @@ The gates check this with lints and by comparing state hashes between Linux x64,
 
 **The build cache.** It holds the dependencies, one cache per part. Only CI on `main` writes the one that PRs read, and only if there is none for this `Cargo.lock`. The train starts that run after it merges a new `Cargo.lock`, because GitHub doesn't start CI for what a workflow merges. Until the run ends, PRs build the new dependencies themselves.
 
+**Rules.** `cargo xtask rules` needs no build. It refuses `static` and hidden lints in `crates/sim`, and `thread::sleep` in the tests of any crate, unless `gates/rules/exceptions.txt` lists the place with a reason. In `gates/` it refuses `env!("CARGO_MANIFEST_DIR")`: checkouts can share a build folder, and a gate would then test the files of another one.
+
 **Baselines.** Some gates measure a number per crate and keep `main`'s numbers in `gates/baselines/<gate>.json`. A PR fails if a number gets worse than that, beyond a small tolerance for noise. A new crate passes and starts at its first number.
 
 Baselines only get stricter. After a merge, the train writes the numbers that got better, through a PR of its own that changes nothing else. Only the owner makes one looser, in a PR with the label `gate-change`.
@@ -66,6 +69,8 @@ Baselines only get stricter. After a merge, the train writes the numbers that go
 The train merges only through a pull request. It never pushes to `main`.
 
 `main` only takes squashed commits, so a batch becomes one commit with exactly the files that passed the gates. GitHub shows the PRs of a batch as closed, not as merged. Their status `train` names the commit. If the train can't close one, the next train does. If somebody pushed to a PR in the meantime, it stays open or opens again.
+
+**Each PR has a review on record.** The status `review` only says that the coordinator is done. So the train also looks for a comment with the review, or for a `No review: <reason>` line on a small change. [AGENTS.md](../AGENTS.md) has the format. The repository is public, so comments of strangers don't count.
 
 **What CI just tested isn't tested again.** CI tests a PR merged into `main`. The job `gate` leaves a note on its check that names that merge commit. If the batch would land the same files, the train merges it without a test. That works for one PR, or for a stack, while `main` stays the same. `gates/baselines/` may differ if the numbers that CI measured hold the new baselines too. A batch that changes a protected file is always tested. The numbers of CI also make the baselines stricter.
 

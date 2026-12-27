@@ -17,10 +17,11 @@ const USAGE: &str = "usage: kepler block <command>, in the folder of a game
   list [--from <registry>]
       shows the blocks of the game, or those of a registry
 
-  add <name> --from <registry> [--controller <name>] [--scene <name>]
+  add <name> --from <registry> [--controller <name>] [--scene <name>] [--without <file>]...
       copies a block into the game. Its files go to entities/ and playtests/, and a copy to
       blocks/<name>/, with KB.md. It can also add entries to a controller or a scene. If the game has
       several, say which one
+      --without <file>   leaves a file out, for example because the game registers the same tags
 
   update <name> [--from <registry>] [--mine <file>]... [--theirs <file>]...
       gets the newest version from where the block came from, or from another registry. What the game
@@ -61,19 +62,20 @@ fn parse(args: &mut Parser) -> Result<Command, Failure> {
             Arg::Long("from") => from = Some(args.value()?.string()?),
             Arg::Long("controller") => into.controller = Some(args.value()?.string()?),
             Arg::Long("scene") => into.scene = Some(args.value()?.string()?),
+            Arg::Long("without") => drop(into.without.insert(args.value()?.string()?)),
             Arg::Long("mine") => drop(sides.insert(args.value()?.string()?, Side::Mine)),
             Arg::Long("theirs") => drop(sides.insert(args.value()?.string()?, Side::Theirs)),
             Arg::Value(value) => values.push(value.string()?),
             other => return Err(other.unexpected().into()),
         }
     }
-    let has_targets = into.controller.is_some() || into.scene.is_some();
+    let has_targets = into.controller.is_some() || into.scene.is_some() || !into.without.is_empty();
     let values: Vec<_> = values.iter().map(String::as_str).collect();
     match (&values[..], from) {
         (["add", ..], _) if !sides.is_empty() => Err(wrong("`add` has no --mine and --theirs")),
         (["add", name], Some(from)) => Ok(Command::Add((*name).into(), from, into)),
         (["add", _], None) => Err(wrong("`add` needs --from")),
-        _ if has_targets => Err(wrong("only `add` has --controller and --scene")),
+        _ if has_targets => Err(wrong("only `add` has --controller, --scene and --without")),
         (["update", name], from) => Ok(Command::Update((*name).into(), from, sides)),
         _ if !sides.is_empty() => Err(wrong("only `update` has --mine and --theirs")),
         (["list"], from) => Ok(Command::List(from)),
@@ -229,7 +231,9 @@ fn updated(name: &str, done: &Update) -> String {
         changes(name, &done.plan)
     );
     for file in &done.kept {
-        out += &format!("  keeps your changes in {file}\n");
+        let merged = done.plan.texts.contains_key(file);
+        let what = if merged { "changes in " } else { "" };
+        out += &format!("  keeps your {what}{file}\n");
     }
     for insert in &done.inserts {
         let value = serde_json::to_value(&insert.value).unwrap_or_default();

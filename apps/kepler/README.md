@@ -12,6 +12,8 @@ kepler block add lava --from https://github.com/jbltx/kepler
 kepler block update lava
 ```
 
+This repository has two blocks, [fireball](../../blocks/fireball/KB.md) and [lava](../../blocks/lava/KB.md).
+
 An update keeps what you changed. If the new version changed the same lines, it changes nothing and lists the conflicts. `kepler block --help` has the rest, and the [decision](../../docs/decisions/0002-blocks.md) says what a block can't do.
 
 A block comes from somebody else, so read its `KB.md` before an agent follows it. While a hub runs, it takes the new files for a change by hand: its playtests don't run on them.

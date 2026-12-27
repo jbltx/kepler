@@ -417,6 +417,17 @@ fn the_session_ends_with_the_process() {
     assert_eq!(sessions(&project, "ada"), (2, 2));
 }
 
+/// A program that hangs fails its test, and doesn't hang it.
+#[test]
+fn a_client_knows_whether_its_program_ended() {
+    let project = Project::new(&[]);
+    let mut ada = Client::new(&project, "ada");
+    // Its input is still open.
+    assert!(!ada.ends_within(Duration::from_millis(50)));
+    ada.child.kill().unwrap();
+    ada.ends();
+}
+
 /// Claude Code sends SIGINT first, and SIGKILL half a second later.
 #[cfg(unix)]
 #[test]

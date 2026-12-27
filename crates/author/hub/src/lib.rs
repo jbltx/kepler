@@ -41,6 +41,7 @@
 //! and refuses a [`Request::Playtest`]. The server does the waiting and has the players. The hub doesn't
 //! watch the files, so a change without it is news only once somebody needs that document.
 
+mod access;
 mod client;
 mod data;
 mod disk;
@@ -57,11 +58,13 @@ mod paths;
 mod players;
 mod playtest;
 mod private;
+mod rate;
 mod server;
 mod state;
 mod submit;
 mod talk;
 mod timed;
+mod tls;
 mod tokens;
 mod versions;
 mod workspace;
@@ -75,6 +78,7 @@ use kepler_protocol::{
 };
 use serde::Deserialize;
 
+pub use access::{Access, Remote, There};
 pub use client::{Answer, Client, Trouble};
 pub use disk::{Disk, Folder, Kind};
 use files::{New, OUTSIDE};
@@ -84,8 +88,10 @@ pub use past::{Past, WorkspaceChange, WorkspaceStep};
 use paths::Paths;
 pub use players::{Playtests, Program};
 pub use private::write_private;
-pub use server::{Found, Limits, MAX_MESSAGE, Server};
+pub use rate::Rate;
+pub use server::{Found, Limits, MAX_MESSAGE, Others, Server};
 use state::{Pending, State, untrusted};
+pub use tls::Fingerprint;
 pub use tokens::{Token, Tokens};
 pub use versions::Known;
 

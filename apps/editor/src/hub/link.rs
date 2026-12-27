@@ -4,13 +4,12 @@
 
 use std::{
     num::NonZeroU32,
-    path::Path as Folder,
     sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel},
     thread,
     time::Duration,
 };
 
-use kepler_hub::Client;
+use kepler_hub::{Access, Client};
 use kepler_protocol::{
     AgentId, Document, Path, Pattern, Revision, Sequence, SessionId, Text, VERSION,
     edit::{Edit, Outcome},
@@ -67,9 +66,9 @@ impl Link {
     /// Opens a session as `agent`, who must be a member of the project with this role.
     ///
     /// # Errors
-    /// If no hub runs for the project, or it refuses the session.
-    pub fn open(project: &Folder, agent: &str, role: Role) -> Result<Self, String> {
-        let mut client = Client::connect(project).map_err(|e| e.to_string())?;
+    /// If there is no hub, or it refuses the session.
+    pub fn open(hub: &Access, agent: &str, role: Role) -> Result<Self, String> {
+        let mut client = hub.connect().map_err(|e| e.to_string())?;
         let goal = Text::new("watch the hub, and change values in the editor").expect("a text");
         let open = Request::Open {
             version: VERSION,
@@ -232,6 +231,12 @@ impl Connection {
     /// What arrived since the last time.
     pub fn heard(&self) -> Vec<Heard> {
         self.heard.try_iter().collect()
+    }
+
+    /// Waits for the next thing that arrives.
+    #[cfg(test)]
+    pub fn hears(&self, limit: std::time::Duration) -> Option<Heard> {
+        self.heard.recv_timeout(limit).ok()
     }
 }
 

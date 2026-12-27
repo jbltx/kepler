@@ -6,6 +6,7 @@
 use std::{
     env,
     io::{self, IsTerminal, Read},
+    net::SocketAddr,
     path::{Path, PathBuf},
     process::ExitCode,
     thread,
@@ -13,7 +14,8 @@ use std::{
 };
 
 use kepler_hub::{
-    Answer, CONFIG, Client, Found, Limits, MAX_MESSAGE, Server, Tokens, Trouble, is_name,
+    Access, Answer, CONFIG, Client, Fingerprint, Found, Limits, MAX_MESSAGE, Others, Remote,
+    Server, Tokens, Trouble, is_name,
 };
 use kepler_protocol::{
     AgentId, Pattern, Revision, Sequence, SessionId, Text, ThreadId, VERSION,
@@ -34,6 +36,9 @@ use crate::{
 const USAGE: &str = "usage: kepler hub <command>
 
   serve                          runs the hub of this project. Ends if one runs already
+      --listen <ip>:<port>       lets agents on other machines in too, with TLS and a token each.
+      --cert <pem> --key <pem>   Needs all three, and at least one `token add` before. The hub reads
+                                 the certificate once, at its start
   open --role <role> <goal>      starts a session, and ends the last one of this agent
   brief                          goal, tasks, claims, decisions, and what happened since the last call
   read <path>...                 values, such as `effects/burn.json#/period`
@@ -65,13 +70,18 @@ const USAGE: &str = "usage: kepler hub <command>
   player                         plays the game for the hub, which starts this itself
   token add <agent>              makes the token that lets an agent in as itself, and prints it. The
                                  hub keeps only a hash, so nobody can see it again. To put it into a
-                                 file: (umask 077; kepler hub token add ada > ada.token)
+                                 file: (umask 077; set -C; kepler hub token add ada > ada.token)
   token remove <agent>           withdraws it, and ends the connections that came with it
   token list                     who has one
 
   --as <agent>                   who you are. KEPLER_AGENT says it for all commands
   --project <folder>             the project. Otherwise this folder, or the next one above it with
                                  a .kepler/hub.json
+  --hub <host>:<port>            a hub on another machine, or KEPLER_HUB. Then --project isn't needed
+  --token-file <file>            the token for it, or KEPLER_TOKEN_FILE. Only you may be able to read
+                                 the file. KEPLER_TOKEN can also hold the token itself
+  --fingerprint <hex>            the only certificate to trust there, or KEPLER_HUB_FINGERPRINT.
+                                 Otherwise it is one that this machine trusts
   --json, --text                 how to print. Otherwise text on a terminal, and JSON elsewhere
 
 Roles: author, reviewer, coordinator, player.
@@ -155,6 +165,10 @@ struct Options {
     thread: Option<String>,
     links: Vec<String>,
     seconds: Option<u32>,
+    remote: Remote,
+    listen: Option<SocketAddr>,
+    certificate: Option<PathBuf>,
+    key: Option<PathBuf>,
 }
 
 impl Options {
@@ -174,6 +188,23 @@ impl Options {
                 Arg::Long("help") | Arg::Short('h') => options.help = true,
                 Arg::Long("as") => options.agent = Some(args.value()?.string()?),
                 Arg::Long("project") => options.project = Some(args.value()?.into()),
+                Arg::Long("hub") => options.remote.hub = Some(args.value()?.string()?),
+                Arg::Long("token-file") => options.remote.token_file = Some(args.value()?.into()),
+                Arg::Long("fingerprint") => {
+                    options.remote.fingerprint = Some(args.value()?.string()?);
+                }
+                Arg::Long("listen") => {
+                    only("serve")?;
+                    options.listen = Some(args.value()?.parse()?);
+                }
+                Arg::Long("cert") => {
+                    only("serve")?;
+                    options.certificate = Some(args.value()?.into());
+                }
+                Arg::Long("key") => {
+                    only("serve")?;
+                    options.key = Some(args.value()?.into());
+                }
                 Arg::Long("json") => options.format = Some(Format::Json),
                 Arg::Long("text") => options.format = Some(Format::Text),
                 Arg::Long("role") => {
@@ -210,33 +241,52 @@ impl Options {
             player::run()?;
             return Ok(DONE);
         }
-        let project = find_project(self.project.clone())?;
         let format = self.format.unwrap_or(if io::stdout().is_terminal() {
             Format::Text
         } else {
             Format::Json
         });
-        if self.command == "serve" {
-            self.no_values()?;
-            return serve(&project, format);
-        }
-        if self.command == "token" {
-            return self.token(&project, format);
+        if matches!(&*self.command, "serve" | "token") {
+            if self.remote.hub.is_some() {
+                return Err(wrong(
+                    "this runs where the project is, so it takes no --hub",
+                ));
+            }
+            return self.manage(format);
         }
         // Everything is checked before the first look at the hub.
         let request = self.request()?;
         let agent = parse_agent(self.agent)?;
-        let caller = Caller {
-            project,
-            agent,
-            format,
-        };
+        let hub = find_hub(self.project, self.remote)?;
+        let caller = Caller { hub, agent, format };
         match request {
             Todo::Open(role, goal) => caller.open(role, goal),
             Todo::Ask(request) => caller.ask(request),
             Todo::Send(request) => caller.send(request, None, |_| Ok(())),
             Todo::Wait(seconds) => caller.wait(seconds),
         }
+    }
+
+    /// What only the user does who has the project.
+    fn manage(self, format: Format) -> Result<u8> {
+        let project = find_project(self.project.clone())?;
+        if self.command == "token" {
+            return self.token(&project, format);
+        }
+        self.no_values()?;
+        let others = match (self.listen, self.certificate, self.key) {
+            (None, None, None) => None,
+            (Some(address), Some(certificate), Some(key)) => Some(Others {
+                address,
+                certificate,
+                key,
+            }),
+            _ => {
+                let why = "other machines need TLS. Use --listen, --cert and --key together";
+                return Err(wrong(why));
+            }
+        };
+        serve(&project, others.as_ref(), format)
     }
 
     fn token(&self, project: &Path, format: Format) -> Result<u8> {
@@ -371,6 +421,17 @@ pub fn find_project(named: Option<PathBuf>) -> io::Result<PathBuf> {
     Ok(found.unwrap_or(&here).into())
 }
 
+/// The hub that the options or the variables name, or else the one of the project.
+pub fn find_hub(project: Option<PathBuf>, remote: Remote) -> Result<Access> {
+    let remote = remote.or_environment();
+    if remote.hub.is_some() && project.is_some() {
+        return Err(wrong(
+            "a hub on another machine has its own project. Leave out --project",
+        ));
+    }
+    Access::find(|| find_project(project).map_err(|e| e.to_string()), remote).map_err(wrong)
+}
+
 pub fn parse_agent(named: Option<String>) -> Result<AgentId> {
     let agent = named.or_else(|| env::var("KEPLER_AGENT").ok());
     let agent = agent.ok_or_else(|| wrong("who are you? Use --as or KEPLER_AGENT"))?;
@@ -418,21 +479,24 @@ fn read_input<T: DeserializeOwned>() -> Result<T> {
     serde_json::from_slice(&text).map_err(|e| wrong(format!("the input isn't right: {e}")))
 }
 
-fn serve(project: &Path, format: Format) -> Result<u8> {
+fn serve(project: &Path, others: Option<&Others>, format: Format) -> Result<u8> {
     let failed = |why| Failure(FAILED, why);
     let playtests = player::playtests().map_err(failed)?;
-    let found = Server::start(project, Limits::default(), Some(playtests)).map_err(failed)?;
+    let mut found = Server::start(project, Limits::default(), Some(playtests)).map_err(failed)?;
+    let outside = match (&mut found, others) {
+        (_, None) => None,
+        (Found::Here(server), Some(others)) => Some(server.let_others_in(others).map_err(failed)?),
+        (Found::There(_), Some(_)) => {
+            let why = "a hub of this project runs already. End it first, so that this one can \
+                       listen for other machines";
+            return Err(failed(why.into()));
+        }
+    };
     let (started, address) = match &found {
         Found::Here(server) => (true, server.address()),
         Found::There(address) => (false, *address),
     };
-    let text = match (format, started) {
-        (Format::Json, _) => {
-            json!({ "started": started, "address": address.to_string() }).to_string()
-        }
-        (Format::Text, true) => format!("the hub listens on {address}"),
-        (Format::Text, false) => format!("the hub runs already, on {address}"),
-    };
+    let text = say_where(format, started, address, outside);
     show::print(format, &text)?;
     if let Found::Here(server) = found {
         server.run()?;
@@ -440,13 +504,38 @@ fn serve(project: &Path, format: Format) -> Result<u8> {
     Ok(DONE)
 }
 
+/// What `serve` prints before it waits for calls.
+fn say_where(
+    format: Format,
+    started: bool,
+    address: SocketAddr,
+    outside: Option<(SocketAddr, Fingerprint)>,
+) -> String {
+    let address = address.to_string();
+    let outside = outside.map(|(address, print)| (address.to_string(), print.to_string()));
+    match (format, outside) {
+        (Format::Json, None) => json!({ "started": started, "address": address }).to_string(),
+        (Format::Json, Some((other, fingerprint))) => {
+            let others = json!({ "address": other, "fingerprint": fingerprint });
+            json!({ "started": started, "address": address, "others": others }).to_string()
+        }
+        (Format::Text, None) if started => format!("the hub listens on {address}"),
+        (Format::Text, None) => format!("the hub runs already, on {address}"),
+        (Format::Text, Some((other, fingerprint))) => format!(
+            "the hub listens on {address}\nother machines reach it on {other}\nits certificate \
+             has the fingerprint {fingerprint}"
+        ),
+    }
+}
+
 /// Starts a session for an agent, and ends its last one.
-pub fn open_session(project: &Path, agent: &AgentId, role: Role, goal: Text) -> Result<Answer> {
+pub fn open_session(hub: &Access, agent: &AgentId, role: Role, goal: Text) -> Result<Answer> {
+    let project = hub.folder();
     // Without a hub, this ends here and leaves no files behind.
-    drop(Client::connect(project)?);
+    drop(hub.connect()?);
     let _lock = Seat::lock_open(project, agent)?;
     // Not the connection from before: the hub hangs up if waiting for the lock takes long.
-    let mut client = Client::connect(project)?;
+    let mut client = hub.connect()?;
     if let Some(old) = Seat::load(project, agent)? {
         let (closed, inbox) = client.call(Some(&old.session), Request::Close {})?;
         // It is fine if it ended already. Otherwise its key must stay.
@@ -472,20 +561,20 @@ pub fn open_session(project: &Path, agent: &AgentId, role: Role, goal: Text) -> 
 
 /// An agent that runs a command.
 struct Caller {
-    project: PathBuf,
+    hub: Access,
     agent: AgentId,
     format: Format,
 }
 
 impl Caller {
     fn open(&self, role: Role, goal: Text) -> Result<u8> {
-        let (result, inbox) = open_session(&self.project, &self.agent, role, goal)?;
+        let (result, inbox) = open_session(&self.hub, &self.agent, role, goal)?;
         show::answer(self.format, &result, None, &inbox)?;
         Ok(code(&result))
     }
 
     fn seat(&self) -> Result<Seat> {
-        let seat = Seat::load(&self.project, &self.agent)?;
+        let seat = Seat::load(self.hub.folder(), &self.agent)?;
         seat.ok_or_else(|| {
             let why = format!("{} has no session here. Run `open` first", self.agent);
             Failure(NO_SESSION, why)
@@ -499,7 +588,7 @@ impl Caller {
             .map_err(|why| Failure(FAILED, why.into()))?;
         let inside = Inside::new(&request, current.as_ref());
         self.send(request.clone(), inside, |result| {
-            let (project, agent) = (&self.project, &self.agent);
+            let (project, agent) = (self.hub.folder(), &self.agent);
             workspace::follow(project, agent, current.as_ref(), &request, result)
         })
     }
@@ -511,7 +600,7 @@ impl Caller {
         before_printing: impl FnOnce(&mut std::result::Result<Reply, Refusal>) -> io::Result<()>,
     ) -> Result<u8> {
         let session = self.seat()?.session;
-        let mut client = Client::connect(&self.project)?;
+        let mut client = self.hub.connect()?;
         let ((mut result, mut inbox), inside) =
             workspace::call(&mut client, &session, request, inside)?;
         before_printing(&mut result)?;
@@ -529,7 +618,7 @@ impl Caller {
         printed: &[Entry],
         cursor: Option<Sequence>,
     ) -> Result<()> {
-        Seat::remember(&self.project, &self.agent, session, printed, cursor)?;
+        Seat::remember(self.hub.folder(), &self.agent, session, printed, cursor)?;
         Ok(())
     }
 
@@ -540,7 +629,7 @@ impl Caller {
             cursor: mut after,
             ..
         } = self.seat()?;
-        let mut line = Line::new(&self.project, until);
+        let mut line = Line::new(&self.hub, until);
         loop {
             let ((result, mut news), is_late) = line.wait(&session, after)?;
             let Ok(Reply::Entries { entries, next }) = result else {
@@ -575,7 +664,7 @@ impl Caller {
 
 /// A connection that finds the next hub if this one goes away.
 pub struct Line<'a> {
-    project: &'a Path,
+    hub: &'a Access,
     until: Instant,
     client: Option<Client>,
     pause: Duration,
@@ -586,9 +675,9 @@ pub struct Line<'a> {
 const PAUSES: (Duration, Duration) = (Duration::from_millis(50), Duration::from_secs(2));
 
 impl<'a> Line<'a> {
-    pub fn new(project: &'a Path, until: Instant) -> Self {
+    pub fn new(hub: &'a Access, until: Instant) -> Self {
         Self {
-            project,
+            hub,
             until,
             client: None,
             pause: PAUSES.0,
@@ -617,7 +706,7 @@ impl<'a> Line<'a> {
                 Err(trouble) => trouble,
             };
             self.client = None;
-            if is_last {
+            if is_last || matches!(trouble, Trouble::Refused(_)) {
                 return Err(trouble);
             }
             if !self.lost {
@@ -640,7 +729,7 @@ impl<'a> Line<'a> {
     ) -> std::result::Result<(Answer, bool), Trouble> {
         let client = match &mut self.client {
             Some(client) => client,
-            none => none.insert(Client::connect(self.project)?),
+            none => none.insert(self.hub.connect()?),
         };
         // Only now, because connecting takes time too.
         let left = self.until.saturating_duration_since(Instant::now());
@@ -661,5 +750,31 @@ fn code(result: &std::result::Result<Reply, Refusal>) -> u8 {
         Ok(_) => DONE,
         Err(refusal) if refusal.code == Code::NoSession => NO_SESSION,
         Err(_) => FAILED,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn serve_says_where_the_hub_is_and_what_to_trust() {
+        let here = "127.0.0.1:1".parse().unwrap();
+        let print = "ab".repeat(32);
+        let outside = || Some(("10.0.0.2:7878".parse().unwrap(), print.parse().unwrap()));
+        assert_eq!(
+            say_where(Format::Text, true, here, outside()),
+            format!(
+                "the hub listens on 127.0.0.1:1\nother machines reach it on 10.0.0.2:7878\n\
+                 its certificate has the fingerprint {print}"
+            )
+        );
+        let text = |started| say_where(Format::Text, started, here, None);
+        assert_eq!(text(true), "the hub listens on 127.0.0.1:1");
+        assert_eq!(text(false), "the hub runs already, on 127.0.0.1:1");
+        let said = say_where(Format::Json, true, here, outside());
+        let said: serde_json::Value = serde_json::from_str(&said).unwrap();
+        assert_eq!(said["others"]["fingerprint"], print);
+        assert_eq!(said["others"]["address"], "10.0.0.2:7878");
     }
 }

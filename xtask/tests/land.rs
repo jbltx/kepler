@@ -17,10 +17,11 @@ use common::{copy_program, program};
 /// `JAMMED` from opening again, `GAGGED` from getting a comment, and `MUTE` its commit from
 /// getting a status. `BODY` is the PR's description and `LINKED` the issues GitHub says it closes.
 /// `FORCED` drops `HEAD` from the PR's commits, and `NEEDER` is the commit of a PR #2 that needs it.
-/// `NEEDER_TITLE` is the title of #2. `NUMBER` lists the PR under another number.
+/// `NEEDER_TITLE` is the title of #2, and `NEEDER_BODY` ends its description. `NUMBER` lists the PR under another number.
 /// `GATE` is the conclusion of the check `gate`, `NOTES` are its annotations, and `WORKFLOW`,
 /// `EVENT` and `RUN_HEAD` describe the run that it comes from. `LABELLED` gives the PR the owner's
-/// label, and `TOLD` is why a train refused it before.
+/// label, and `TOLD` is why a train refused it before. `REVIEW` is a comment on each PR, by
+/// `REVIEWER`. `coordinator` set the status `review`, and `a` owns the repository.
 const GH: &str = r#"#!/bin/sh
 echo "$*" >> "$LOG"
 state() { cat "$LOG.state" 2>/dev/null || echo open; }
@@ -34,8 +35,9 @@ case "$*" in
         # `echo` in macOS's `sh` turns `\n` into a line break.
         printf '%s\n' "[{\"headRefName\":\"train/x\",\"body\":\"$body\",\"mergeCommit\":{\"oid\":\"$(cat "$LOG.merge")\"}}]"
         exit ;;
-    *issues/1/comments*)
-        if [ -e "$LOG.comment" ]; then echo "[[{\"body\":\"$(cat "$LOG.comment")\"}]]"; else echo '[[]]'; fi
+    *issues/*/comments*)
+        review="{\"user\":{\"login\":\"$REVIEWER\"},\"body\":\"$REVIEW\"}"
+        if [ -e "$LOG.comment" ]; then echo "[[$review],[{\"body\":\"$(cat "$LOG.comment")\"}]]"; else echo "[[$review]]"; fi
         exit ;;
     *issues/1/events*) if [ -n "$LABELLED" ]; then
             echo '[[{"id":1,"event":"labeled","actor":{"login":"a"},"label":{"name":"gate-change"},"created_at":"2"}]]'; exit; fi
@@ -53,14 +55,14 @@ case "$*" in
         # Newest first, like GitHub.
         train=$(sed -n "s/.*statuses\/$sha .*description=\([#0-9 ]*merged as .*\)/{\"context\":\"train\",\"state\":\"success\",\"description\":\"\1\"},/p" "$LOG.statuses" 2>/dev/null | sed '1!G;h;$!d')
         if [ -n "$TOLD" ]; then train="{\"context\":\"train\",\"state\":\"failure\",\"description\":\"$TOLD\"},"; fi
-        echo "[[$train{\"id\":1,\"context\":\"review\",\"state\":\"success\"}]]"; exit ;;
+        echo "[[$train{\"id\":1,\"context\":\"review\",\"state\":\"success\",\"creator\":{\"login\":\"coordinator\"}}]]"; exit ;;
 esac
 main() { git -C "$ORIGIN" rev-parse main; }
 move() { git -C "$ORIGIN" update-ref refs/heads/main other; }
 case "$1 $2" in
     "repo view") echo '{"nameWithOwner":"a/b","owner":{"login":"a"}}' ;;
     "pr list") if [ "$(state)" = closed ]; then echo '[]'; exit; fi
-        needer=; if [ -n "$NEEDER" ]; then needer=",{\"number\":2,\"title\":\"${NEEDER_TITLE:-chore: y}\",\"body\":\"Depends on #1\",\"headRefOid\":\"$NEEDER\",\"isDraft\":false}"; fi
+        needer=; if [ -n "$NEEDER" ]; then needer=",{\"number\":2,\"title\":\"${NEEDER_TITLE:-chore: y}\",\"body\":\"Depends on #1\n$NEEDER_BODY\",\"headRefOid\":\"$NEEDER\",\"isDraft\":false}"; fi
         label=; if [ -n "$LABELLED" ]; then label='{"name":"gate-change"}'; fi
         printf '%s\n' "[{\"number\":${NUMBER:-1},\"title\":\"$TITLE\",\"body\":\"$BODY\",\"headRefOid\":\"$HEAD\",\"isDraft\":$DRAFT,\"labels\":[$label],\"closingIssuesReferences\":[$LINKED]}$needer]" ;;
     "pr create")
@@ -322,6 +324,8 @@ impl Fixture {
                 ("TITLE", "chore: x"),
                 ("BODY", ""),
                 ("LINKED", ""),
+                ("REVIEW", "Review round 1. No findings."),
+                ("REVIEWER", "a"),
             ])
             .envs(vars.iter().copied())
             .output()
@@ -953,4 +957,60 @@ fn a_train_that_cant_copy_itself_leaves_no_checkout() {
     assert!(error.contains("can't copy this program"), "{out:?}");
     let checkouts = git(&fixture.root.join("work"), &["worktree", "list"]);
     assert_eq!(checkouts.lines().count(), 1, "{checkouts}");
+}
+
+#[test]
+fn a_pr_without_a_review_on_record_is_refused() {
+    let fixture = Fixture::new("record");
+    let ready = |vars: &[(&str, &str)]| fixture.pick_with(vars).contains(r#""number":1"#);
+    assert!(ready(&[]));
+    assert!(ready(&[("REVIEWER", "coordinator")]));
+
+    let stranger = [("REVIEWER", "stranger")];
+    let batch = fixture.pick_with(&stranger);
+    assert!(batch.contains(r#""prs":[]"#), "{batch}");
+    assert!(batch.contains("`No review: <reason>`"), "{batch}");
+    // `land` checks again, because the comment can be gone since.
+    let out = fixture.land(&stranger);
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("#1 changed"),
+        "{out:?}"
+    );
+    fixture.assert_retries(&out, &fixture.base);
+}
+
+#[test]
+fn a_reason_for_no_review_counts_only_for_docs_tests_and_small_fixes() {
+    let none = [("REVIEW", "Looks good"), ("BODY", "No review: a typo")];
+    let code = Fixture::new("excuse-code");
+    let batch = code.pick_with(&none);
+    assert!(batch.contains("pr isn't docs or a test"), "{batch}");
+    let fix = [&none[..], &[("TITLE", "fix: x")]].concat();
+    assert!(code.pick_with(&fix).contains(r#""number":1"#));
+
+    let docs = Fixture::with_file("excuse-docs", "README.md");
+    assert!(docs.pick_with(&none).contains(r#""number":1"#));
+    let batch = docs.pick_with(&none[..1]);
+    assert!(batch.contains(r#""prs":[]"#), "{batch}");
+
+    // Code of the PR below it, which has a review, doesn't count for the docs on top.
+    let work = code.root.join("work");
+    git(&work, &["checkout", "--quiet", "--detach", &code.head]);
+    fs::write(work.join("page.md"), "a\n").unwrap();
+    git(&work, &["add", "page.md"]);
+    let args = ["-c", "commit.gpgsign=false", "commit", "-qm", "docs: a"];
+    git(&work, &args);
+    let upper = git(&work, &["rev-parse", "HEAD"]);
+    git(
+        &work,
+        &["push", "--quiet", "origin", "HEAD:refs/heads/upper"],
+    );
+    let stack = [
+        &fix[..],
+        &[("NEEDER", &upper[..]), ("NEEDER_TITLE", "docs: a")],
+    ]
+    .concat();
+    let stack = [&stack[..], &[("NEEDER_BODY", "No review: a page")]].concat();
+    let batch = code.pick_with(&stack);
+    assert!(batch.contains(r#""number":2"#), "{batch}");
 }

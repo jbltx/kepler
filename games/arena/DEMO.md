@@ -38,7 +38,7 @@ Give each its prompt, at about the same time. The conflict only happens if both 
 
 **Lava:**
 
-> You are `lava`. Use only the `kepler` tools, not the files. Call `start`, then fork a workspace at once. Add a second lava region on the left of `entities/arena_scene.yaml`: a sphere at (-8, 0, 0) with radius 3, which applies `LavaBurnEffect` and grants `Zone.Hazard.Fire`. Also give goblin-1 Health 100, so that it lasts. Check with `playtest` that the hero burns when he holds `Key.A` for 1.5 seconds. Then submit. If a submit conflicts, read who changed what and why, settle it, and submit again. Don't add files to `entities/`: the browser build lists them.
+> You are `lava`. Use only the `kepler` tools, not the files. Call `start`, then fork a workspace at once. Add a second lava region on the left of `entities/arena_scene.yaml`: a sphere at (-8, 0, 0) with radius 3, which applies `LavaBurnEffect` and grants `Zone.Hazard.Fire`. Also give goblin-1 Health 100, so that it lasts. Check with `playtest` that the hero burns when he holds `Key.A` for 1.5 seconds. Then submit. If a submit conflicts, read who changed what and why, settle it, and submit again.
 
 ## 3. What to watch
 
