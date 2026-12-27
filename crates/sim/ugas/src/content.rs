@@ -3,6 +3,7 @@
 
 use crate::Time;
 use kepler_math::Pcg32;
+use kepler_math::f64::{clamp, max, min};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -156,10 +157,18 @@ impl CurveDef {
         if x == x0 {
             return y0;
         }
-        match self.points.get(after) {
-            Some((x1, y1)) => y0 + (y1 - y0) * (x - x0) / (x1 - x0),
-            None => y0,
+        let Some(&(x1, y1)) = self.points.get(after) else {
+            return y0;
+        };
+        let (rise, run) = ((y1 - y0) * (x - x0), x1 - x0);
+        if rise.is_finite() && run.is_finite() {
+            return y0 + rise / run;
         }
+        // The value lies between two finite numbers, but a step on the way to it was beyond `f64`.
+        // This way none is. It rounds differently, so it isn't for ordinary curves.
+        let part = (x / 2.0 - x0 / 2.0) / (x1 / 2.0 - x0 / 2.0);
+        let value = y0 * (1.0 - part) + y1 * part;
+        clamp(value, min(y0, y1), max(y0, y1))
     }
 }
 

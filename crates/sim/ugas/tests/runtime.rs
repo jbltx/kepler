@@ -992,7 +992,7 @@ fn content_that_is_left_out_is_reported() {
 #[test]
 fn a_curve_without_a_finite_value_fails_the_application() {
     let hit = Modifier {
-        magnitude: by_level("Steep", 1.0),
+        magnitude: by_level("Steep", 2.0),
         ..add(0.0)
     };
     let content = Content::new(Definitions {
@@ -1003,12 +1003,56 @@ fn a_curve_without_a_finite_value_fails_the_application() {
     let mut world = World::new();
     install(&mut world, Arc::new(content.unwrap()));
     let entity = spawn(&mut world);
-    let level = NonZeroU32::new(2).unwrap();
+    let level = NonZeroU32::new(3).unwrap();
     let hit = EffectSpec {
         level,
         ..spec("Hit")
     };
     assert_eq!(apply(&mut world, entity, hit), Err(Rejected::Magnitude));
+}
+
+/// The value lies between two finite points, so it is finite too, whatever is calculated on the way.
+#[test]
+fn a_curve_between_far_points_has_a_value() {
+    let max = f64::MAX;
+    for (points, level, value) in [
+        ([(1.0, 0.0), (5.0, 1e308)], 3, 5e307),
+        ([(1.0, 1e308), (5.0, 0.0)], 2, 7.5e307),
+        ([(1.0, -max), (3.0, max)], 2, 0.0),
+        ([(1.0, max), (5.0, -max)], 2, max / 2.0),
+        ([(1.0, -1e308), (5.0, 1e308)], 4, 5e307),
+        ([(1.0, max), (4.0, max * 0.5)], 2, max / 6.0 * 5.0),
+        // Here it is the levels that are far apart.
+        ([(-max, 4.0), (max, 8.0)], 1, 6.0),
+        // An ordinary curve keeps the bits of `y0 + (y1 - y0) * (x - x0) / (x1 - x0)`.
+        ([(1.0, 0.1), (4.0, 0.7)], 2, 0.1 + (0.7 - 0.1) * 1.0 / 3.0),
+    ] {
+        let set = Modifier {
+            magnitude: by_level("Far", 1.0),
+            ..change(Operation::Override, 0.0)
+        };
+        let content = Content::new(Definitions {
+            effects: vec![instant("Set", vec![set])],
+            controllers: vec![hero(None)],
+            curves: vec![curve("Far", &points)],
+        });
+        let mut world = World::new();
+        install(&mut world, Arc::new(content.unwrap()));
+        let entity = spawn(&mut world);
+        let level = NonZeroU32::new(level).unwrap();
+        let set = EffectSpec {
+            level,
+            ..spec("Set")
+        };
+        apply(&mut world, entity, set).unwrap();
+        let seen = view(&world, entity).unwrap().base(AttributeId::of(HEALTH));
+        let seen = seen.unwrap();
+        if value.abs() > 1e300 {
+            assert!((seen / value - 1.0).abs() < 1e-15, "{points:?}: {seen}");
+        } else {
+            assert_eq!(seen, value, "{points:?}");
+        }
+    }
 }
 
 #[test]
