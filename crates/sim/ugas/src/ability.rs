@@ -4,6 +4,13 @@
 //! When that wait is over, it goes on, at that very time and not at the end of the tick. Everything
 //! that an ability needs to go on is in the controller of its owner, so a snapshot has it.
 //!
+//! The order at one instant is that of UGAS §9.3 and §10.7, on all entities together: first the calls
+//! from outside, as they come, then the waits that are over, then executions, then expiries. Waits go
+//! on in the order they began.
+//!
+//! Physics stays outside. The game sets an [`Anchor`], names a target, or applies an effect to whoever
+//! a projectile hit or a region holds.
+//!
 //! No chain is endless: tasks are a finite list, they never go back, and none of them activates an
 //! ability.
 
@@ -370,9 +377,9 @@ impl Runtime<'_> {
         let cancelled = self.attempt(owner, |runtime| {
             runtime.cancel_where(owner, |_| true);
             // Failing takes everything back.
-            Err::<(), _>(runtime.on(owner).clone())
+            Err::<(), _>(Box::new(runtime.on(owner).clone()))
         });
-        cancelled.expect_err("it always fails")
+        *cancelled.expect_err("it always fails")
     }
 
     fn emit_ability(&mut self, owner: Entity, activation: &Activation, kind: AbilityEventKind) {

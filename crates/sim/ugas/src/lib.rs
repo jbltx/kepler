@@ -1,7 +1,8 @@
 //! Attributes, effects, tags and abilities, as [UGAS](https://github.com/jbltx/UGAS) specifies them.
 //!
 //! All state is in the world, so snapshots and hashes cover it. The [`content`], which designers
-//! write, isn't state. [`save`] turns the state of one entity into a portable document and back.
+//! write, isn't state. An ability starts with [`activate`], [`activate_by_name`] or [`trigger`], and
+//! goes on by itself. [`save`] turns the state of one entity into a portable document and back.
 //!
 //! ```
 //! use kepler_ecs::{Schedule, World};
