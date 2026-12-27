@@ -1,11 +1,11 @@
 //! The files of a game that blocks touch.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     fs::OpenOptions,
-    io::{self, Write},
-    path::Path,
+    io::{ErrorKind, Write},
+    path::{Path, PathBuf},
 };
 
 use kepler_content::{Format, Load, MAX_TEXT, Report, check, load};
@@ -79,65 +79,88 @@ impl Game {
         Ok(game)
     }
 
-    /// Writes what a plan for this game says, all or nothing.
+    /// Writes what a plan for this game says, all or nothing. `self` is the game that the plan was
+    /// made for, as [`read`](Self::read) gave it.
     ///
     /// # Errors
-    /// If a file isn't as it was when the game was read, or the disk fails. Then it puts back what
-    /// it already wrote.
+    /// If the game isn't as it was when it was read, also in a file that the plan doesn't change, or
+    /// the disk fails. Then it takes back what it already wrote. It leaves alone what somebody else
+    /// wrote in the meantime, and says so. Nothing takes it back if the process dies halfway.
     pub fn write(&self, root: &Path, plan: &Plan) -> Result<(), Refused> {
-        let texts = &plan.texts;
-        // On some disks, a new file already seems to be there under the name of one that goes away.
-        // Writing it still fails if there is another one.
-        let renamed = |name: &str| {
-            let mut gone = texts.iter().filter(|(_, text)| text.is_none());
-            !self.files.contains_key(name) && gone.any(|(old, _)| old.eq_ignore_ascii_case(name))
-        };
-        let files = texts.keys().filter(|name| !renamed(name));
-        let changed = files.filter_map(|name| self.differs(root, name));
-        Refused::unless(changed.collect(), ())?;
-        // First what goes away: a new file can have its name in other letters.
-        let (gone, new): (Vec<_>, Vec<_>) = texts.iter().partition(|(_, text)| text.is_none());
+        self.write_with(root, plan, |_| {})
+    }
+
+    /// `before_each` runs before each file, so that a test can be somebody else.
+    fn write_with(
+        &self,
+        root: &Path,
+        plan: &Plan,
+        mut before_each: impl FnMut(&str),
+    ) -> Result<(), Refused> {
+        Refused::unless(self.changes(Self::read(root)?, plan), ())?;
+        let mut folders = vec![];
         let mut done = vec![];
+        // First what goes away: a new file can have its name in other letters.
+        let (gone, new): (Vec<_>, Vec<_>) = plan.texts.iter().partition(|(_, new)| new.is_none());
         for (name, text) in gone.into_iter().chain(new) {
-            let old = self.files.get(name);
-            done.push(name);
-            if let Err(why) = put(root, name, text.as_deref(), old.is_some()) {
-                // It could be half there. But if somebody else made it just now, it isn't ours.
-                if why.kind() == io::ErrorKind::AlreadyExists {
-                    done.pop();
+            before_each(name);
+            let old = self.files.get(name).map(String::as_str);
+            let text = text.as_deref();
+            let ready = match text {
+                Some(_) => make_folders(root, name, &mut folders),
+                None => Ok(()),
+            };
+            let written = ready.and_then(|()| put(root, name, old, text));
+            let Err(why) = written else {
+                done.push((name, old, text));
+                continue;
+            };
+            let mut problems = vec![format!("{name}: {why}")];
+            for (name, old, text) in done.into_iter().rev() {
+                if let Err(why) = put(root, name, text, old) {
+                    problems.push(format!("{name}: can't undo the change: {why}"));
                 }
-                let mut problems = vec![format!("{name}: {why}")];
-                for name in done.into_iter().rev() {
-                    let old = self.files.get(name).map(String::as_str);
-                    if let Err(why) = put(root, name, old, old.is_some()) {
-                        problems.push(format!("{name}: can't undo the change: {why}"));
-                    }
-                }
-                return Err(Refused(problems));
+            }
+            for folder in folders.into_iter().rev() {
+                // This fails if somebody else has put something there, and then it has to stay.
+                let _ = fs::remove_dir(folder);
+            }
+            return Err(Refused(problems));
+        }
+        for (name, _) in plan.texts.iter().filter(|(_, text)| text.is_none()) {
+            // Folders that are empty now, but not `entities` itself.
+            let mut folder = name.as_str();
+            while let Some((above, _)) = folder.rsplit_once('/')
+                && above.contains('/')
+                && fs::remove_dir(root.join(above)).is_ok()
+            {
+                folder = above;
             }
         }
         Ok(())
     }
 
-    /// Why a file can't be written, if it can't.
-    fn differs(&self, root: &Path, name: &str) -> Option<String> {
-        for (end, _) in name.match_indices('/') {
-            let folder = &name[..end];
-            match folder::kind(&root.join(folder)) {
-                Ok(None) => break,
-                Ok(Some(Kind::Folder)) => {}
-                Ok(Some(_)) => return Some(format!("`{folder}` isn't a folder")),
-                Err(why) => return Some(why),
+    /// Why a plan for this game doesn't fit the game that is there now.
+    fn changes(&self, mut now: Self, plan: &Plan) -> Vec<String> {
+        // All texts, because a plan depends on more documents than it changes.
+        let all: BTreeSet<_> = self.files.keys().chain(now.files.keys()).collect();
+        let changed = all.into_iter();
+        let changed = changed.filter(|name| self.files.get(*name) != now.files.get(*name));
+        let mut problems: Vec<_> = changed.map(|name| format!("{name}: {CHANGED}")).collect();
+        let (gone, new): (Vec<_>, Vec<_>) = plan.texts.iter().partition(|(_, new)| new.is_none());
+        for (name, _) in gone {
+            now.names.remove(name);
+        }
+        // Links and other files have no text here, but they can be in the way.
+        for (name, _) in new {
+            if !self.files.contains_key(name)
+                && !now.files.contains_key(name)
+                && let Err(why) = now.names.add(name)
+            {
+                problems.push(why);
             }
         }
-        let is_same = match (folder::kind(&root.join(name)), self.files.get(name)) {
-            (Ok(None), None) => true,
-            (Ok(Some(Kind::File)), Some(old)) => {
-                folder::read(root, name, MAX_TEXT).is_ok_and(|text| text == *old)
-            }
-            _ => false,
-        };
-        (!is_same).then(|| format!("{name}: somebody changed it in the meantime. Try again"))
+        problems
     }
 
     /// The documents of the game, as `kepler-content` sees them.
@@ -152,39 +175,93 @@ impl Game {
             .collect()
     }
 
+    /// Why [`read`](Self::read) would refuse this game, apart from the size of its texts.
+    pub(crate) fn too_many(&self) -> Vec<String> {
+        let folders = FOLDERS.iter().filter(|folder| {
+            let below = format!("{folder}/");
+            let names = self.names.0.keys();
+            names.filter(|name| name.starts_with(&below)).count() > MOST
+        });
+        folders
+            .map(|folder| format!("`{folder}` would have more than {MOST} files and folders"))
+            .collect()
+    }
+
     pub(crate) fn load(&self) -> Load {
         load(self.reports())
     }
 }
 
-/// Writes a whole file or nothing, and never through a link. Removes it if there is no text.
-fn put(root: &Path, name: &str, text: Option<&str>, replaces: bool) -> io::Result<()> {
-    let path = root.join(name);
-    let Some(text) = text else {
-        return match fs::remove_file(&path) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-            removed => removed,
-        };
-    };
-    if let Some(folder) = path.parent() {
-        fs::create_dir_all(folder)?;
+const CHANGED: &str = "somebody changed it in the meantime. Try again";
+
+/// Makes the folders of a file, never through a link. Adds those that weren't there to `made`.
+fn make_folders(root: &Path, name: &str, made: &mut Vec<PathBuf>) -> Result<(), String> {
+    for (end, _) in name.match_indices('/') {
+        let folder = &name[..end];
+        let path = root.join(folder);
+        match folder::kind(&path)? {
+            Some(Kind::Folder) => {}
+            Some(_) => return Err(format!("`{folder}` isn't a folder")),
+            None => {
+                fs::create_dir(&path).map_err(|e| e.to_string())?;
+                made.push(path);
+            }
+        }
     }
-    let new = |path: &Path| {
-        let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
-        file.write_all(text.as_bytes())
-    };
-    if !replaces {
-        return new(&path);
+    Ok(())
+}
+
+/// Changes a file from one text to another. `None` is no file. If it isn't as in `old`, somebody else
+/// was there, and it stays as it is.
+fn put(root: &Path, name: &str, old: Option<&str>, new: Option<&str>) -> Result<(), String> {
+    match (old, new) {
+        (Some(old), Some(new)) => replace(root, name, old, new),
+        (None, Some(new)) => create(&root.join(name), new),
+        (Some(old), None) => remove(root, name, old),
+        (None, None) => Ok(()),
     }
+}
+
+/// Makes a new file with this text, or none. It never touches one that is there.
+fn create(path: &Path, text: &str) -> Result<(), String> {
+    let file = OpenOptions::new().write(true).create_new(true).open(path);
+    let mut file = file.map_err(|e| match e.kind() {
+        ErrorKind::AlreadyExists => format!("{} is already there", path.display()),
+        _ => e.to_string(),
+    })?;
+    file.write_all(text.as_bytes()).map_err(|e| {
+        drop(file);
+        // From here on it is ours, and only a part of it is there.
+        let _ = fs::remove_file(path);
+        e.to_string()
+    })
+}
+
+/// Puts another text into a file that has the text `old`, or leaves it as it is.
+fn replace(root: &Path, name: &str, old: &str, text: &str) -> Result<(), String> {
     // No document ends like this, so nothing reads it.
     let next = root.join(format!("{name}.new"));
-    new(&next)
-        .and_then(|()| fs::rename(&next, &path))
-        .inspect_err(|e| {
-            if e.kind() != io::ErrorKind::AlreadyExists {
-                let _ = fs::remove_file(&next);
-            }
-        })
+    create(&next, text)?;
+    // As late as possible. No system can compare and rename in one step.
+    let renamed = has(root, name, old)
+        .and_then(|()| fs::rename(&next, root.join(name)).map_err(|e| e.to_string()));
+    renamed.inspect_err(|_| {
+        let _ = fs::remove_file(&next);
+    })
+}
+
+/// Removes a file that has this text.
+fn remove(root: &Path, name: &str, text: &str) -> Result<(), String> {
+    has(root, name, text)?;
+    fs::remove_file(root.join(name)).map_err(|e| e.to_string())
+}
+
+/// # Errors
+/// If a file doesn't have this text, or isn't a file.
+fn has(root: &Path, name: &str, text: &str) -> Result<(), String> {
+    let is_file = folder::kind(&root.join(name))? == Some(Kind::File);
+    let is_same = is_file && folder::read(root, name, text.len()).is_ok_and(|now| now == text);
+    is_same.then_some(()).ok_or_else(|| CHANGED.into())
 }
 
 /// The names of files, to find two that are one file on macOS and Windows, where case doesn't count.
@@ -235,5 +312,160 @@ impl Names {
             let old = &old.spelled;
             format!("{name} is already there as {old}: some disks take them for one file")
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A new folder that goes away at the end, with a small game in it.
+    struct Folder(PathBuf);
+
+    impl Folder {
+        fn new(name: &str) -> Self {
+            let name = format!("kepler-blocks-{name}-{}", std::process::id());
+            let root = std::env::temp_dir().join(name);
+            let _ = fs::remove_dir_all(&root);
+            fs::create_dir_all(root.join(DOCUMENTS)).unwrap();
+            for name in ["entities/b.yaml", "entities/d.yaml", "entities/z.yaml"] {
+                fs::write(root.join(name), "old").unwrap();
+            }
+            Self(root)
+        }
+
+        /// All that is there, also folders and files that aren't part of a game.
+        fn all(&self) -> BTreeMap<String, Option<String>> {
+            let all = folder::list(&self.0, "", MOST).unwrap().into_iter();
+            all.map(|(name, kind)| {
+                let text = (kind == Kind::File).then(|| fs::read_to_string(self.0.join(&name)));
+                (name, text.map(Result::unwrap))
+            })
+            .collect()
+        }
+    }
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// New files and changed ones, in turn, and one that goes away. That one is the first.
+    fn plan() -> Plan {
+        let names = [
+            "blocks/x/entities/a.yaml",
+            "entities/a.yaml",
+            "entities/b.yaml",
+            "entities/c/c.yaml",
+            "entities/d.yaml",
+            "playtests/e.json",
+        ];
+        let mut texts: BTreeMap<_, _> = names.map(|name| (name.into(), Some("new".into()))).into();
+        texts.insert("entities/z.yaml".into(), None);
+        Plan {
+            edits: vec![],
+            texts,
+        }
+    }
+
+    #[test]
+    fn a_write_that_fails_at_any_file_leaves_only_what_others_wrote() {
+        for at in plan().texts.keys() {
+            let folder = Folder::new("others");
+            let root = &folder.0;
+            let game = Game::read(root).unwrap();
+            let mut expected = folder.all();
+            // Somebody else writes the same file just before.
+            let result = game.write_with(root, &plan(), |name| {
+                if name == at {
+                    let path = root.join(name);
+                    fs::create_dir_all(path.parent().unwrap()).unwrap();
+                    fs::write(path, "theirs").unwrap();
+                }
+            });
+            let Refused(problems) = result.unwrap_err();
+            assert!(
+                problems.len() == 1 && problems[0].starts_with(at.as_str()),
+                "{problems:?}"
+            );
+            for (end, _) in at.match_indices('/') {
+                expected.insert(at[..end].into(), None);
+            }
+            expected.insert(at.clone(), Some("theirs".into()));
+            assert_eq!(folder.all(), expected, "{at}");
+        }
+    }
+
+    #[test]
+    fn taking_back_leaves_what_others_changed_since() {
+        let folder = Folder::new("since");
+        let root = &folder.0;
+        let game = Game::read(root).unwrap();
+        let mut expected = folder.all();
+        // One that the write made, one that it changed, one that it removed, and one that makes it
+        // fail.
+        let theirs = [
+            "entities/a.yaml",
+            "entities/b.yaml",
+            "entities/z.yaml",
+            "playtests/e.json",
+        ];
+        let result = game.write_with(root, &plan(), |name| {
+            if name == "playtests/e.json" {
+                fs::create_dir(root.join("playtests")).unwrap();
+                for name in theirs {
+                    fs::write(root.join(name), "theirs").unwrap();
+                }
+            }
+        });
+        let Refused(problems) = result.unwrap_err();
+        let undo = |name| format!("{name}: can't undo the change: {CHANGED}");
+        assert_eq!(problems[1..3], [undo(theirs[1]), undo(theirs[0])]);
+        assert!(
+            problems.len() == 4 && problems[3].starts_with("entities/z.yaml: can't undo"),
+            "{problems:?}"
+        );
+        expected.insert("playtests".into(), None);
+        expected.extend(theirs.map(|name| (name.into(), Some("theirs".into()))));
+        assert_eq!(folder.all(), expected);
+    }
+
+    #[test]
+    fn a_folder_goes_away_with_its_last_file() {
+        let folder = Folder::new("empty");
+        let root = &folder.0;
+        let names = [
+            "entities/x/y/a.yaml",
+            "entities/w/a.yaml",
+            "playtests/a.json",
+        ];
+        for name in names {
+            fs::create_dir_all(root.join(name).parent().unwrap()).unwrap();
+            fs::write(root.join(name), "old").unwrap();
+        }
+        fs::write(root.join("entities/w/icon.png"), "").unwrap();
+        let game = Game::read(root).unwrap();
+        let mut expected = folder.all();
+        let plan = Plan {
+            edits: vec![],
+            texts: names.map(|name| (name.into(), None)).into(),
+        };
+        game.write(root, &plan).unwrap();
+        for name in names.iter().chain(&["entities/x/y", "entities/x"]) {
+            expected.remove(*name);
+        }
+        assert_eq!(folder.all(), expected);
+    }
+
+    #[test]
+    fn a_file_for_the_next_text_that_is_already_there_stays() {
+        let folder = Folder::new("next");
+        fs::write(folder.0.join("entities/d.yaml.new"), "theirs").unwrap();
+        let game = Game::read(&folder.0).unwrap();
+        let before = folder.all();
+        let why = game.write(&folder.0, &plan()).unwrap_err().to_string();
+        assert!(why.contains("d.yaml.new is already there"), "{why}");
+        assert_eq!(folder.all(), before);
     }
 }
