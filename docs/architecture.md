@@ -67,6 +67,8 @@ The train merges only through a pull request. It never pushes to `main`.
 
 `main` only takes squashed commits, so a batch becomes one commit with exactly the files that passed the gates. GitHub shows the PRs of a batch as closed, not as merged. Their status `train` names the commit. If the train can't close one, the next train does. If somebody pushed to a PR in the meantime, it stays open or opens again.
 
+**What CI just tested isn't tested again.** CI tests a PR merged into `main`. The job `gate` leaves a note on its check that names that merge commit. If the batch would land the same files, the train merges it without a test. That works for one PR, or for a stack, while `main` stays the same. `gates/baselines/` may differ if the numbers that CI measured hold the new baselines too. A batch that changes a protected file is always tested. The numbers of CI also make the baselines stricter.
+
 **A gap of a few seconds stays.** The train checks `main` right before it merges, but [GitHub's merge](https://docs.github.com/en/rest/pulls/pulls#merge-a-pull-request) compares only the PR's commit, not `main`. If the owner merges something in between, `main` gets a combination that nobody tested. The train sees this after the merge, fails, and starts CI on `main`.
 
 **Required checks.** From M1 on, the ruleset `main` requires `gate` and `review` on the last commit of a PR. The train sets both on its own commit, because it tested that commit and all PRs in it were reviewed. The owner can also close the gap above: turn on "Require branches to be up to date before merging". Each PR merged by hand then needs the latest `main` first.
