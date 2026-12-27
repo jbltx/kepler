@@ -103,10 +103,11 @@ fn calculations(mischief: &mut Script, run: Run, log: &mut Log) {
         ("Depth", 100.0),
         ("WideDepth", 50.0),
         ("Work", 10_000.0),
+        ("Exact", 0.0),
     ];
     let only_wasm = [
         ("Counts", 0.0),
-        ("Hashes", 0.0),
+        ("PanicsTwice", 0.0),
         ("Endless", 0.0),
         ("Recursion", 0.0),
         ("Memory", 1e9),

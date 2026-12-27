@@ -4,6 +4,8 @@
 //! formula is an [`ExecCalc`], and a step of an ability that waits for something is a [`Task`].
 //!
 //! ```
+//! #![no_std]
+//!
 //! use kepler_sdk::{Capture, ExecCalc, Execution, on_execution};
 //!
 //! struct Smite;
@@ -21,6 +23,8 @@
 //! kepler_sdk::script! {
 //!     calculation "ExecCalc_Smite" = Smite;
 //! }
+//! # extern crate std;
+//! # fn main() {}
 //! ```
 //!
 //! A script crate is a plain library that depends on this one. `examples/combat` is a whole one.
@@ -56,13 +60,35 @@
 //!
 //! So run a script as wasm before you ship it as native code.
 //!
+//! # Without `std`
+//!
+//! A script starts with `#![no_std]`. Rust's `std` can ask the machine for the time, a file or a
+//! random number, and two players would get two answers. The compiler then refuses all of it, in
+//! every build. The cook step refuses a script without that line, and one that uses `extern` to get
+//! `std` back.
+//!
+//! | Instead of | use |
+//! |---|---|
+//! | `String`, `Vec`, `Box`, `vec!`, `format!` | the same, after `use kepler_sdk::prelude::*;` |
+//! | `HashMap`, `HashSet`: their order is random | [`BTreeMap` and `BTreeSet`](alloc::collections) |
+//! | `x.sqrt()`, `x.floor()`, `x.sin()` | `math::sqrt(x)` and the like, from [`math`] |
+//! | another `std::...` | `core::...` or [`alloc`], if it's there |
+//!
+//! A `#[test]` in `src` has no `std` either. A test that needs it goes in the folder `tests`, which
+//! is never a part of the script.
+//!
 //! # Keep the bits equal
 //!
-//! - Use [`math`] and not `f64::sin`, `f64::max` and the like: platforms can disagree there.
-//! - Use `BTreeMap`. The order of a `HashMap` is random.
+//! - Use [`math`] and not `f64::max` and the like: platforms can disagree there.
+//! - Never use an address as a number, or print one with `{:p}`: it differs in each run.
 //! - `usize` has 32 bits in wasm. Use `u32` or `u64` for numbers that matter.
 //! - An overflow of an integer panics or wraps, as the build says. Use `wrapping_add` and the like
 //!   if you mean it.
+
+#![no_std]
+
+/// `String`, `Vec`, `BTreeMap` and all else that needs memory but no operating system.
+pub extern crate alloc;
 
 pub mod abi;
 mod calc;
@@ -74,6 +100,18 @@ pub mod wasm;
 
 pub use abi::Script;
 pub use calc::{Capture, CaptureTime, ExecCalc, Execution, on_application, on_execution};
+/// What Rust offers everywhere, but not in a crate without `std`.
+pub mod prelude {
+    pub use alloc::{
+        borrow::ToOwned,
+        boxed::Box,
+        format,
+        string::{String, ToString},
+        vec,
+        vec::Vec,
+    };
+}
+
 /// Functions on `f64` with the same bits on every platform.
 pub use kepler_math::f64 as math;
 pub use state::{Reader, State, Writer};
@@ -100,6 +138,12 @@ macro_rules! script {
             #[global_allocator]
             // SAFETY: a program can have only one global allocator, and this one is private.
             static MEMORY: Bump = unsafe { Bump::new() };
+
+            /// If a part of the script links `std`, this is a second one and the build fails.
+            #[panic_handler]
+            fn panic(info: &::core::panic::PanicInfo) -> ! {
+                wasm::panic(info)
+            }
 
             /// The number is `abi::VERSION`. The engine reads it from the name, so that it can
             /// refuse a script before it runs any of it.

@@ -5,13 +5,16 @@
 //!
 //! - it doesn't depend on this workspace's `kepler-sdk`, depends on another crate, on any
 //!   platform, or has features or a build script: a game could turn on a feature cook didn't see;
+//! - it doesn't start with `#![no_std]`: with it, the compiler refuses all of Rust's `std`, which
+//!   can ask the machine for the time or a random number, in every build of the script;
 //! - its source has a `static`, which a snapshot misses, or the word `clippy`: a `cfg` on it could
 //!   show Clippy other code than the one that runs;
-//! - its source has a word that lets the machine in, such as `env!` or an `extern` block, or it
+//! - its source has a word that lets the machine in, such as `env!` or `extern`, or it
 //!   reads a file outside its folder;
 //! - Clippy finds a function, type or macro that `crates/sim/clippy.toml` bans, such as `f64::sin`.
 //!   Clippy looks at the release builds for wasm and for this machine, as release is what runs, and
-//!   a shipped game compiles its scripts as native code.
+//!   a shipped game compiles its scripts as native code. In native code it also refuses `unsafe`,
+//!   which can read the machine's clock or any memory.
 //!
 //! Every Rust file that rustc read for either build is scanned for a `static` and `clippy`, also one
 //! that `#[path]` or `include!` brought in. Text and bytes that the script embeds are data and may
@@ -99,6 +102,14 @@ const LINTS: [&str; 3] = [
     "clippy::disallowed_macros",
 ];
 
+/// What to use instead, after the compiler's errors.
+const INSTEAD: &str = "\
+A script has no `std`, so that it does the same on every machine:
+- for `String`, `Vec`, `Box`, `vec!` and `format!`: `use kepler_sdk::prelude::*;`
+- for `x.sqrt()`, `x.sin()`, `x.max(y)`: `kepler_sdk::math::sqrt(x)` and the like
+- for `HashMap` and `HashSet`: `kepler_sdk::alloc::collections::BTreeMap` and `BTreeSet`
+- for another `std::...`: `core::...` or `kepler_sdk::alloc::...`, if it's there";
+
 /// Why a crate wasn't cooked.
 #[derive(Debug)]
 pub enum Error {
@@ -106,6 +117,8 @@ pub enum Error {
     Io(String),
     /// It isn't a script crate. The text says why.
     NotAScript(String),
+    /// Its root file doesn't start with `#![no_std]`.
+    Std { file: PathBuf },
     /// A `static` in its source.
     Static { file: PathBuf, line: usize },
     /// The word `clippy` in its source. A `cfg` on it would hide code from the lints.
@@ -129,6 +142,11 @@ impl fmt::Display for Error {
         match self {
             Self::Io(text) => write!(f, "{text}"),
             Self::NotAScript(why) => write!(f, "not a script crate: {why}"),
+            Self::Std { file } => write!(
+                f,
+                "{}: a script starts with `#![no_std]`, without a `cfg_attr`. Tests that need `std` go in the folder `tests` next to `src`.\n{INSTEAD}",
+                file.display()
+            ),
             Self::Static { file, line } => write!(
                 f,
                 "{}:{line}: a snapshot misses state in a `static`. Keep it in the world, or use a `const`",
@@ -141,7 +159,7 @@ impl fmt::Display for Error {
             ),
             Self::Machine { file, line } => write!(
                 f,
-                "{}:{line}: a script is the same on every machine, so it doesn't use the words `env`, `option_env`, `extern`, `asm`, `global_asm` and `naked_asm`, also not as the name of a variable",
+                "{}:{line}: a script is the same on every machine, so it doesn't use the words `env`, `option_env`, `extern`, `asm`, `global_asm` and `naked_asm`, also not as the name of a variable. For `extern crate alloc`, use `kepler_sdk::alloc`",
                 file.display()
             ),
             Self::Outside { file } => write!(
@@ -154,7 +172,10 @@ impl fmt::Display for Error {
                 "{}: this file could be code or data. If it is code, name it `.rs`. If it is data for `include_str!` or `include_bytes!`, don't use the words `include` and `path` in the script's code, also not as the name of a variable",
                 file.display()
             ),
-            Self::Lints(text) => write!(f, "the script breaks a rule of determinism:\n{text}"),
+            Self::Lints(text) => write!(
+                f,
+                "the script breaks a rule of determinism:\n{text}\n{INSTEAD}"
+            ),
             Self::Build(text) => write!(f, "the script doesn't build:\n{text}"),
             Self::Load(error) => write!(f, "the engine doesn't load the script: {error}"),
         }
@@ -211,6 +232,7 @@ impl Cook {
         let manifest = &std::path::absolute(manifest)?;
         let _turn = self.lock()?;
         let package = self.package(manifest)?;
+        check::no_std(&package.file)?;
         check::statics(&package.source)?;
         let wasm = self.lints(manifest, WASM)?;
         check::compiled(&wasm.dep_info, &package, &[])?;
@@ -265,6 +287,10 @@ impl Cook {
             .arg("--");
         for lint in LINTS {
             cargo.args(["--forbid", lint]);
+        }
+        // For wasm, `script!` itself has some, and the sandbox holds it.
+        if target == NATIVE {
+            cargo.args(["--forbid", "unsafe_code"]);
         }
         let messages = run(cargo).map_err(Error::Lints)?;
         let manifest = fs::canonicalize(manifest)?;

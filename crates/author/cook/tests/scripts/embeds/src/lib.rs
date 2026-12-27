@@ -1,6 +1,8 @@
 //! Embeds a text that has the words `static` and `clippy`. The text is data, so the cook step takes
 //! it.
 
+#![no_std]
+
 use kepler_sdk::{ExecCalc, Execution};
 
 const LINES: &str = include_str!("../lines.txt");
