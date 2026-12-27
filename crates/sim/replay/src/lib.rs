@@ -31,12 +31,16 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
+mod diff;
 mod file;
 mod run;
 pub mod ugas;
 
-pub use file::{FORMAT, Header, Refused, Replay, Snapshot, Timed, Unreadable, What, is_replay};
-pub use run::{Diverged, Game, Recorder, play};
+pub use diff::{Difference, Differences, Place, Reading, Shared, Value, compare, differences};
+pub use file::{
+    FORMAT, Header, Origin, Refused, Replay, Snapshot, Timed, Unreadable, What, is_replay,
+};
+pub use run::{Diverged, Fork, Game, Recorder, play, seek};
 
 /// The build of a replay [`Header`]: the version of the engine, which all its crates share. It is
 /// the same on every platform, so that a run recorded on one plays on the others.

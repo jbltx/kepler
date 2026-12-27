@@ -1,6 +1,7 @@
 //! `kepler play --script`: runs the steps of a script on a UGAS scene and records a replay.
 
 use std::{
+    fmt,
     fs::{self, File},
     io::{ErrorKind, Read},
     path::{Path, PathBuf},
@@ -10,7 +11,7 @@ use std::{
 use kepler_replay::ugas::{Input, Scene, Ugas};
 use kepler_replay::{Header, Recorder, Replay, is_replay};
 use lexopt::{Arg, Parser};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 const USAGE: &str = "usage: kepler play --script <file> [--out <file>]
 
@@ -26,7 +27,8 @@ Runs the steps of a script and records them. A script is JSON:
   set        gives the scene an input
   advance    runs that many ticks, 60 a second
   observe    prints a value: <entity>.<attribute>, or <entity>.<attribute>.base.
-             With `expect`, a different value fails
+             With `expect`, a different value fails. If names with dots make it mean two values,
+             it is refused
 
   --out <file>   where the replay goes. Otherwise next to the script, as <script>.replay.
                  An older replay there is replaced. Any other file with something in it is kept,
@@ -42,7 +44,7 @@ pub const FAILED: u8 = 1;
 pub const USED_WRONG: u8 = 2;
 
 /// Ticks between two snapshots of a replay: 10 seconds.
-const EVERY: u64 = 600;
+pub const EVERY: u64 = 600;
 
 /// Why a command ends early, and its exit code.
 #[derive(Debug)]
@@ -101,8 +103,7 @@ fn play(options: Option<Options>) -> Result<u8, Failure> {
     let script = Script::read(&path)?;
     may_replace(&out)?;
     let played = script.play()?;
-    let bytes = played.replay.to_bytes().map_err(wrong)?;
-    fs::write(&out, bytes).map_err(|e| Failure(FAILED, format!("{}: {e}", out.display())))?;
+    write(&out, &played.replay)?;
     for line in &played.lines {
         println!("{line}");
     }
@@ -114,9 +115,14 @@ fn play(options: Option<Options>) -> Result<u8, Failure> {
     Ok(if played.wrong == 0 { DONE } else { FAILED })
 }
 
+pub fn write(out: &Path, replay: &Replay<Input>) -> Result<(), Failure> {
+    let bytes = replay.to_bytes().map_err(wrong)?;
+    fs::write(out, bytes).map_err(|e| Failure(FAILED, format!("{}: {e}", out.display())))
+}
+
 /// Refuses to write over a file that isn't a replay. A script is JSON and never starts like one, so
 /// this keeps it under every name: through a link, or in other case on a Mac.
-fn may_replace(out: &Path) -> Result<(), Failure> {
+pub fn may_replace(out: &Path) -> Result<(), Failure> {
     let failed = |e: std::io::Error| wrong(format!("{}: {e}", out.display()));
     let kind = match fs::metadata(out) {
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
@@ -142,6 +148,12 @@ fn may_replace(out: &Path) -> Result<(), Failure> {
     )))
 }
 
+pub fn read_json<T: DeserializeOwned>(path: &Path) -> Result<T, Failure> {
+    let failed = |why: String| wrong(format!("{}: {why}", path.display()));
+    let text = fs::read_to_string(path).map_err(|e| failed(e.to_string()))?;
+    serde_json::from_str(&text).map_err(|e| failed(e.to_string()))
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Script {
@@ -154,31 +166,65 @@ pub struct Script {
 /// One of `set`, `advance` or `observe`.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Step {
+pub struct Step {
     set: Option<Input>,
     advance: Option<u64>,
     observe: Option<String>,
     expect: Option<f64>,
 }
 
+/// What a step prints.
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum Line {
+    Observed {
+        tick: u64,
+        path: String,
+        value: f64,
+        /// Only if the value is another one.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        expected: Option<f64>,
+    },
+    Refused {
+        tick: u64,
+        step: usize,
+        refused: String,
+    },
+}
+
+impl fmt::Display for Line {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Observed {
+                tick,
+                path,
+                value,
+                expected,
+            } => {
+                write!(f, "@{tick} {path} = {value}")?;
+                expected.map_or(Ok(()), |expected| write!(f, ", expected {expected}"))
+            }
+            Self::Refused {
+                tick,
+                step,
+                refused,
+            } => write!(f, "@{tick} step {step}: UGAS refused it: {refused}"),
+        }
+    }
+}
+
 /// A script that ran.
 pub struct Played {
     pub replay: Replay<Input>,
     /// What it printed.
-    pub lines: Vec<String>,
+    pub lines: Vec<Line>,
     /// How many values weren't the expected ones.
     pub wrong: usize,
 }
 
 impl Script {
     pub fn read(path: &Path) -> Result<Self, Failure> {
-        let text =
-            fs::read_to_string(path).map_err(|e| wrong(format!("{}: {e}", path.display())))?;
-        Self::parse(&text).map_err(|why| wrong(format!("{}: {why}", path.display())))
-    }
-
-    pub fn parse(text: &str) -> Result<Self, String> {
-        serde_json::from_str(text).map_err(|e| e.to_string())
+        read_json(path)
     }
 
     /// What a replay of this script depends on.
@@ -198,72 +244,104 @@ impl Script {
 
     pub fn play(&self) -> Result<Played, Failure> {
         let mut recorder = Recorder::new(self.start(self.seed)?, self.header()?, EVERY);
-        let mut lines = Vec::new();
-        let mut wrong_values = 0;
-        for (number, step) in (1..).zip(&self.steps) {
-            let fail = |why: String| wrong(format!("step {number}: {why}"));
-            let at = recorder.tick();
-            match step {
-                Step {
-                    set: Some(input),
-                    advance: None,
-                    observe: None,
-                    expect: None,
-                } => {
-                    recorder
-                        .input(input.clone())
-                        .map_err(|e| fail(e.to_string()))?;
-                    if let Some(rejected) = recorder.game().rejected() {
-                        lines.push(format!("@{at} step {number}: UGAS refused it: {rejected}"));
-                    }
+        let lines = run_steps(&mut recorder, &self.steps)?;
+        Played::end(recorder, lines)
+    }
+}
+
+impl Played {
+    pub fn end(recorder: Recorder<Ugas>, lines: Vec<Line>) -> Result<Self, Failure> {
+        let (replay, _) = recorder.finish().map_err(wrong)?;
+        let is_wrong = |line: &&Line| {
+            matches!(
+                line,
+                Line::Observed {
+                    expected: Some(_),
+                    ..
                 }
-                Step {
-                    set: None,
-                    advance: Some(ticks),
-                    observe: None,
-                    expect: None,
-                } => recorder.advance(*ticks).map_err(|e| fail(e.to_string()))?,
-                Step {
-                    set: None,
-                    advance: None,
-                    observe: Some(path),
-                    expect,
-                } => {
-                    let value = recorder
-                        .game()
-                        .observe(path)
-                        .map_err(|e| fail(e.to_string()))?;
-                    match expect {
-                        Some(expected) if *expected != value => {
-                            wrong_values += 1;
-                            lines.push(format!("@{at} {path} = {value}, expected {expected}"));
-                        }
-                        _ => lines.push(format!("@{at} {path} = {value}")),
-                    }
-                }
-                _ => {
-                    return Err(fail(
-                        "a step has one of `set`, `advance` or `observe`, and `expect` only \
-                         with `observe`"
-                            .into(),
-                    ));
-                }
-            }
-        }
-        let (replay, _) = recorder.finish().map_err(|e| wrong(e.to_string()))?;
-        Ok(Played {
+            )
+        };
+        Ok(Self {
             replay,
+            wrong: lines.iter().filter(is_wrong).count(),
             lines,
-            wrong: wrong_values,
         })
     }
+}
+
+/// Runs steps from the tick where the recorder is. Returns what they print.
+pub fn run_steps(recorder: &mut Recorder<Ugas>, steps: &[Step]) -> Result<Vec<Line>, Failure> {
+    let mut lines = Vec::new();
+    for (number, step) in (1..).zip(steps) {
+        let fail = |why: String| wrong(format!("step {number}: {why}"));
+        let tick = recorder.tick();
+        match step {
+            Step {
+                set: Some(input),
+                advance: None,
+                observe: None,
+                expect: None,
+            } => {
+                recorder
+                    .input(input.clone())
+                    .map_err(|e| fail(e.to_string()))?;
+                if let Some(rejected) = recorder.game().rejected() {
+                    lines.push(Line::Refused {
+                        tick,
+                        step: number,
+                        refused: rejected.to_string(),
+                    });
+                }
+            }
+            Step {
+                set: None,
+                advance: Some(ticks),
+                observe: None,
+                expect: None,
+            } => recorder.advance(*ticks).map_err(|e| fail(e.to_string()))?,
+            Step {
+                set: None,
+                advance: None,
+                observe: Some(path),
+                expect,
+            } => {
+                let value = recorder
+                    .game()
+                    .observe(path)
+                    .map_err(|e| fail(e.to_string()))?;
+                lines.push(Line::Observed {
+                    tick,
+                    path: path.clone(),
+                    value,
+                    expected: expect.filter(|expected| *expected != value),
+                });
+            }
+            _ => {
+                return Err(fail(
+                    "a step has one of `set`, `advance` or `observe`, and `expect` only \
+                     with `observe`"
+                        .into(),
+                ));
+            }
+        }
+    }
+    Ok(lines)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    pub const BURN: &str = r#"{
+    fn parse(text: &str) -> serde_json::Result<Script> {
+        serde_json::from_str(text)
+    }
+
+    /// The lines as they are printed.
+    fn lines(played: &Played) -> Vec<String> {
+        played.lines.iter().map(ToString::to_string).collect()
+    }
+
+    const BURN: &str = r#"{
         "seed": 7,
         "scene": {
             "effects": [{"name": "GE_Burn", "duration": {"seconds": 3.0}, "period": {"seconds": 0.5},
@@ -276,7 +354,7 @@ mod tests {
     }"#;
 
     fn script(steps: &str) -> Script {
-        Script::parse(&BURN.replace("STEPS", steps)).unwrap()
+        parse(&BURN.replace("STEPS", steps)).unwrap()
     }
 
     fn failure(steps: &str) -> String {
@@ -301,7 +379,7 @@ mod tests {
         .play()
         .unwrap();
         assert_eq!(
-            played.lines,
+            lines(&played),
             [
                 "@0 hero.Health = 100",
                 "@31 hero.Health = 95",
@@ -323,7 +401,7 @@ mod tests {
         .unwrap();
         assert_eq!(played.lines.len(), 1);
         assert!(
-            played.lines[0].starts_with("@0 step 2: UGAS refused it: a Base Value would not be")
+            lines(&played)[0].starts_with("@0 step 2: UGAS refused it: a Base Value would not be")
         );
         assert_eq!(played.replay.inputs.len(), 2);
     }
@@ -367,7 +445,7 @@ mod tests {
                       {"advance": 1},
                       {"observe": "hero.Health", "expect": 95.0}]
         });
-        assert!(Script::parse(&whole.to_string()).is_ok());
+        assert!(parse(&whole.to_string()).is_ok());
         for object in [
             "",
             "/scene",
@@ -386,7 +464,7 @@ mod tests {
         ] {
             let mut typo = whole.clone();
             typo.pointer_mut(object).unwrap()["typo"] = 1.into();
-            assert!(Script::parse(&typo.to_string()).is_err(), "{object}");
+            assert!(parse(&typo.to_string()).is_err(), "{object}");
         }
     }
 
@@ -395,7 +473,7 @@ mod tests {
         let text = BURN
             .replace("STEPS", "[]")
             .replace(r#""controller": "GC_Hero""#, r#""controller": "GC_Gone""#);
-        let Err(Failure(code, why)) = Script::parse(&text).unwrap().play() else {
+        let Err(Failure(code, why)) = parse(&text).unwrap().play() else {
             panic!("it played");
         };
         assert_eq!(code, USED_WRONG);
@@ -403,6 +481,6 @@ mod tests {
             why,
             "the scene can't start: no controller is named `GC_Gone`"
         );
-        assert!(Script::parse(r#"{"seed": 1}"#).is_err());
+        assert!(parse(r#"{"seed": 1}"#).is_err());
     }
 }

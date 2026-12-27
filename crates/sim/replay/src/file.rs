@@ -9,7 +9,7 @@ use xxhash_rust::xxh3::xxh3_64;
 const MAGIC: [u8; 4] = *b"KRPL";
 
 /// The version of the file format. A reader refuses every other one, with both numbers.
-pub const FORMAT: u32 = 1;
+pub const FORMAT: u32 = 2;
 
 /// Whether a file that starts with these bytes is a replay, of any [`FORMAT`] and maybe damaged.
 #[must_use]
@@ -43,6 +43,19 @@ pub struct Snapshot {
     pub bytes: Vec<u8>,
 }
 
+/// Where a run left another one.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Origin {
+    /// The [`Replay::id`] of the other run.
+    pub run: u64,
+    /// What the other run depended on. Its content can differ from that of the branch.
+    pub header: Header,
+    pub tick: u64,
+    /// The state at that tick, after the inputs that the other run had there. Those of the branch
+    /// come after it.
+    pub state: Vec<u8>,
+}
+
 /// A recorded run.
 ///
 /// Tick `t` is the moment when the world has run `t` ticks. Its inputs come first, then its hash
@@ -50,18 +63,45 @@ pub struct Snapshot {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Replay<I> {
     pub header: Header,
+    /// `None` if the run began at tick 0.
+    pub origin: Option<Origin>,
     /// In the order they came, so their ticks never go down.
     pub inputs: Vec<Timed<I>>,
     pub snapshots: Vec<Snapshot>,
-    /// One per tick, from tick 0 to the last one.
+    /// One per tick, from the first one to the last one.
     pub hashes: Vec<u64>,
 }
 
 impl<I> Replay<I> {
-    /// The last tick: how many ticks the run has.
+    /// 0, or the tick at which it left another run.
+    #[must_use]
+    pub fn first(&self) -> u64 {
+        self.origin.as_ref().map_or(0, |origin| origin.tick)
+    }
+
+    #[must_use]
+    pub fn last(&self) -> u64 {
+        self.first().saturating_add(self.ticks())
+    }
+
+    /// How many ticks it ran.
     #[must_use]
     pub fn ticks(&self) -> u64 {
         self.hashes.len().saturating_sub(1) as u64
+    }
+
+    /// The state hash of a tick. `None` if the run doesn't have the tick.
+    #[must_use]
+    pub fn hash_at(&self, tick: u64) -> Option<u64> {
+        let index = usize::try_from(tick.checked_sub(self.first())?).ok()?;
+        self.hashes.get(index).copied()
+    }
+
+    /// The last snapshot at this tick or before it.
+    #[must_use]
+    pub fn snapshot_before(&self, tick: u64) -> Option<&Snapshot> {
+        let after = self.snapshots.partition_point(|s| s.tick <= tick);
+        self.snapshots[..after].last()
     }
 
     /// The inputs of one tick.
@@ -98,18 +138,27 @@ impl<I> Replay<I> {
     }
 
     fn valid(&self) -> Result<(), String> {
-        let last = self.ticks();
         if self.hashes.is_empty() {
             return Err("it has no hash".into());
         }
+        let (first, last) = (self.first(), self.last());
+        if last - first != self.ticks() {
+            return Err("its ticks are too high".into());
+        }
         if self.inputs.windows(2).any(|w| w[0].tick > w[1].tick) {
             return Err("its inputs are out of order".into());
+        }
+        if self.inputs.first().is_some_and(|i| i.tick < first) {
+            return Err("an input comes before the first tick".into());
         }
         if self.inputs.last().is_some_and(|i| i.tick > last) {
             return Err("an input comes after the last tick".into());
         }
         if self.snapshots.windows(2).any(|w| w[0].tick >= w[1].tick) {
             return Err("its snapshots are out of order".into());
+        }
+        if self.snapshots.first().is_some_and(|s| s.tick < first) {
+            return Err("a snapshot comes before the first tick".into());
         }
         if self.snapshots.last().is_some_and(|s| s.tick > last) {
             return Err("a snapshot comes after the last tick".into());
@@ -122,15 +171,27 @@ impl<I: Serialize> Replay<I> {
     /// # Errors
     /// If an input holds a value that the [codec](kepler_ecs::codec) refuses, such as a NaN.
     pub fn to_bytes(&self) -> Result<Vec<u8>, CodecError> {
-        let mut body = Writer::new();
-        body.value(self)?;
-        let body = body.into_bytes();
+        let body = self.body()?;
         let mut bytes = Vec::with_capacity(body.len() + 16);
         bytes.extend(MAGIC);
         bytes.extend(FORMAT.to_le_bytes());
         bytes.extend(xxh3_64(&body).to_le_bytes());
         bytes.extend(body);
         Ok(bytes)
+    }
+
+    /// Names this very run: another one has another id.
+    ///
+    /// # Errors
+    /// As [`to_bytes`](Self::to_bytes).
+    pub fn id(&self) -> Result<u64, CodecError> {
+        Ok(xxh3_64(&self.body()?))
+    }
+
+    fn body(&self) -> Result<Vec<u8>, CodecError> {
+        let mut body = Writer::new();
+        body.value(self)?;
+        Ok(body.into_bytes())
     }
 }
 
