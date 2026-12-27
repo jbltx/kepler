@@ -580,3 +580,58 @@ fn a_file_with_tokens_that_others_can_read_opens_nothing() {
     assert!(start().unwrap().contains("is a link"));
     assert!(Tokens::of(&other.root).add(&agent("bob")).is_err());
 }
+
+#[test]
+fn a_withdrawn_token_gives_its_place_back_while_a_call_waits() {
+    let project = project_of_two();
+    let limits = Limits {
+        clients: 1,
+        wait: Duration::from_secs(3600),
+        ..Limits::default()
+    };
+    let address = serve(&project.root, limits);
+    let ada = token(&project, "ada");
+    let mut waiting = enter(address, &ada).unwrap();
+    let session = ask(&mut waiting, &Value::Null, &open_as("ada"))["Ok"]["session"].take();
+    let wait = json!({ "type": "wait", "after": session["cursor"], "seconds": 3600 });
+    let wait = json!({ "id": 2, "session": session["id"], "request": wait });
+    waiting.send(Message::text(wait.to_string())).unwrap();
+    assert_eq!(
+        connect(address, request(&project, address)).map(drop),
+        Err(503)
+    );
+
+    Tokens::of(&project.root).remove(&agent("ada")).unwrap();
+    // The hub answers the wait after 5 minutes, which is half a lease.
+    let end = Instant::now() + Duration::from_secs(60);
+    while let Err(status) = connect(address, request(&project, address)) {
+        assert!(status == 503 && Instant::now() < end, "{status}");
+    }
+}
+
+#[test]
+fn a_file_with_tokens_never_grows_past_what_the_hub_reads() {
+    let project = project_of_two();
+    let ada = token(&project, "ada");
+    let mut stored = project.json(TOKENS).unwrap();
+    let mut long = stored["tokens"][0].clone();
+    let room = (1 << 20) - 2 * stored.to_string().len();
+    long["agent"] = "x".repeat(room).into();
+    long["sha256"] = "0".repeat(64).into();
+    stored["tokens"].as_array_mut().unwrap().push(long);
+    // This keeps the rights of the file.
+    fs::write(project.root.join(TOKENS), stored.to_string()).unwrap();
+    let address = serve(&project.root, Limits::default());
+    drop(enter(address, &ada).unwrap());
+
+    let before = project.text(TOKENS);
+    let tokens = Tokens::of(&project.root);
+    let config = json!({ "members": [{ "agent": "b".repeat(64), "roles": [], "writes": [] }] });
+    project.write(".kepler/hub.json", &config.to_string());
+    let why = tokens.add(&agent(&"b".repeat(64))).err().unwrap();
+    assert!(why.contains("more than 1 MiB"), "{why}");
+    assert_eq!(project.text(TOKENS), before);
+    drop(enter(address, &ada).unwrap());
+    tokens.remove(&agent("ada")).unwrap();
+    assert_eq!(enter(address, &ada).map(drop), Err(401));
+}

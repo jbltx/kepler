@@ -1,0 +1,7 @@
+{
+  "from": "../..",
+  "without": [
+    "entities/fireball_tags.yaml"
+  ],
+  "sha256": "fecefe9e24119a901c793838a924cebf9bb437816166c8aa8a645e3c8f51c5a8"
+}

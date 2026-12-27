@@ -280,7 +280,9 @@ fn build(source: &Path) -> Vec<u8> {
 }
 
 fn grade(task: &str) {
-    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tasks/{task}.rs"));
+    // Asked now, not when this was built: that can have been in another checkout.
+    let folder = std::env::var("CARGO_MANIFEST_DIR").unwrap();
+    let source = Path::new(&folder).join(format!("tasks/{task}.rs"));
     let engine = Engine::new();
     let module = Module::new(&engine, &build(&source)).unwrap();
     let mut game = Game::new(42, true);

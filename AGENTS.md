@@ -10,6 +10,7 @@ cargo test -p kepler-ecs         # one crate, while you work
 cargo xtask rules                # the rules that need no build
 cargo xtask hash-compare         # state hashes: native, wasm32 and golden
 cargo xtask room                 # is there room for one more worker here?
+cargo xtask update 12            # merges main into the branch of PR 12, and of the PRs it needs
 cargo xtask tidy                 # removes the checkouts of agents whose PR is merged
 ```
 
@@ -18,7 +19,7 @@ cargo xtask tidy                 # removes the checkouts of agents whose PR is m
 These crates hold game state. The same inputs must give the same bits on every platform.
 
 - No `HashMap` or `HashSet`. Use `BTreeMap`, or a `Vec` with a fixed order.
-- No clocks, OS randomness, threads, files or network.
+- No clocks, OS randomness, threads, files or network, and no questions about the machine, such as `Path::exists`, `env::current_dir` or `process::id`.
 - No `f32::sin`, `powf`, `mul_add` and the like. Use `kepler-math`.
 - No NaN in state. Writing one is an error that names the system.
 - State lives in the world, never in a cache that a snapshot misses. Use a `const`, not a `static`: the gate refuses each `static` that isn't in `gates/rules/exceptions.txt`.
@@ -27,6 +28,10 @@ These crates hold game state. The same inputs must give the same bits on every p
 `crates/present` reads snapshots and sends inputs. It never writes state.
 
 The gate changes your lines here in small ways, and a test must fail each time. If no test can, add the mutant to `crates/sim/equivalent-mutants.txt` with the reason. That needs no label.
+
+## Rules for tests
+
+- No `thread::sleep` in test code, in any crate: a busy machine turns such a test red. Wait for the event itself, such as a message in a channel. `cargo xtask rules` refuses each sleep that isn't in `gates/rules/exceptions.txt`.
 
 ## Rules for a change
 
@@ -62,11 +67,20 @@ Write `major`, `minor` or `patch` there. `default` is the whole engine: all crat
 2. A reviewer posts findings once, while CI runs. A P0 or P1 holds the PR back until a fixer has handled it. P2 and below don't: they go into a follow-up PR. Docs and small fixes need no review. There is no second round: the gates carry the weight, and they get stricter after each PR (see [#122](https://github.com/jbltx/kepler/issues/122)). A gate measured against `gates/baselines/` may not get worse.
 3. The coordinator sets the commit status `review` on the last commit. A new commit needs a new one:
    `gh api repos/jbltx/kepler/statuses/<sha> -f state=success -f context=review`
+   The status alone isn't enough: the PR also needs a review on record, as described below.
 4. The train tests all ready PRs together on top of `main` and merges what passes as one squashed commit. It then closes your PR, with a link to that commit, and the issues that your description closes. If it refuses yours, the status `train` says why. A PR that broke the gates there stays out until it has a new commit, or until the coordinator sets `review` again to retry it.
 
-The train starts after CI and after a `review` status. After anything else, such as a late label or a draft that is now ready, set `review` again.
+**The review on record** is one of these. Without it, the train refuses the PR.
+- A comment on the PR that starts with `Review round`. It marks each finding `[P0]` to `[P3]`, or says `No findings`. Only comments of the owner, or of an account that set the PR's `review` status, count.
+- A line `No review: <reason>` in the PR's description. That works only for docs, tests, or a `fix` that changes at most 20 other lines, none of them in `crates/sim` or a file that needs the owner's label. It never works for a title with `!`.
+
+PRs that the train opens itself don't need one.
+
+The train starts after CI and after a `review` status. After anything else, such as a late label, a late review comment or a draft that is now ready, set `review` again.
 
 The train leaves PRs without the label to the coordinator, who can merge those that only change `xtask/` or docs with `gh pr merge --auto --squash`. Only the coordinator turns auto-merge on: it doesn't look at the label.
+
+**A PR that conflicts with `main`** gets no CI. Run `cargo xtask update <number or branch>`. It merges `main`, makes `Cargo.lock` again and keeps the lines that both sides added to the root `Cargo.toml`. If anything else conflicts, it names the files and pushes nothing: merge those by hand. For a stack, name the top PR. Its branches are updated from the bottom up.
 
 Put `Depends on #12` in the description if another PR must merge first. If your branch contains that PR's commits, merge `main` into it afterwards: a squash gives them a new commit. Changes to `.github/workflows/` are merged by the owner, because GitHub doesn't let a workflow push them.
 

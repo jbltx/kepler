@@ -17,7 +17,7 @@ use std::{
 use kepler_protocol::{
     ContentHash, Path, Revision, Seed, SessionId, Text, WorkspaceId,
     edit::{Change, Edit, Outcome, Problem},
-    hub::{Code, Event, FromHub, NoResult, Refusal, Reply, Request, Stopped, Untrusted},
+    hub::{Code, Event, FromHub, Link, NoResult, Refusal, Reply, Request, Stopped, Untrusted},
     playtest::Script,
 };
 
@@ -25,7 +25,6 @@ use crate::{
     Hub, data,
     files::New,
     game::{Miss, Played},
-    no_links,
     owner::Job,
     players::{AT_ONCE, Playtests},
     playtest::{Key, Run, Wanted, check_script, content_of},
@@ -47,6 +46,7 @@ pub(crate) struct Submit {
     reply: Sender<FromHub>,
     workspace: WorkspaceId,
     why: Text,
+    links: Vec<Link>,
     until: Instant,
     /// Each playtest that ended, and what wasn't as expected.
     done: Vec<(Key, Vec<Miss>)>,
@@ -186,7 +186,7 @@ impl Submits {
         };
         let is_double = self.all.iter().any(|other| other.workspace == workspace);
         let allowed = allowed.and_then(|()| {
-            no_links(&links)?;
+            hub.check_links(&links)?;
             // Nobody learns here whether somebody else has it.
             hub.workspace(&session, &workspace)?;
             if is_double {
@@ -208,6 +208,7 @@ impl Submits {
             reply,
             workspace,
             why,
+            links,
             until: Instant::now() + PATIENCE,
             done: vec![],
             running: vec![],
@@ -282,7 +283,7 @@ impl Hub {
             .changes
             .iter()
             .any(touches_game);
-        let merge = match self.merge_of(id, workspace, &submit.why)? {
+        let merge = match self.merge_of(id, workspace, &submit.why, &submit.links)? {
             Ok(merge) => merge,
             Err(conflict) => return Ok(Next::Answer(Ok(conflict))),
         };

@@ -5,8 +5,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use kepler_blocks::{
-    Block, Edit, Game, MAX_FILE, MAX_FILES, MAX_INSERTS, MAX_MANIFEST, MAX_TOTAL, Plan, Refused,
-    Targets, add,
+    Block, Edit, Game, MAX_FILE, MAX_FILES, MAX_INSERTS, MAX_MANIFEST, MAX_TOTAL, Origin, Plan,
+    Refused, Targets, add,
 };
 use serde_json::json;
 
@@ -99,12 +99,32 @@ fn lava() -> Files {
 fn hero() -> Targets {
     Targets {
         controller: Some("Hero".into()),
-        scene: None,
+        ..Targets::default()
     }
 }
 
+fn origin() -> Origin {
+    Origin {
+        from: "../blocks".into(),
+        commit: None,
+    }
+}
+
+/// The files that a plan writes. It removes none.
+fn texts(plan: &Plan) -> Files {
+    let texts = plan.texts.iter();
+    texts
+        .map(|(name, text)| (name.clone(), text.clone().unwrap()))
+        .collect()
+}
+
 fn plan(block: Files, game: Files, into: &Targets) -> Result<Plan, Refused> {
-    add(&Block::from_files(block)?, &Game::new(game), into)
+    add(
+        &Block::from_files(block)?,
+        &Game::new(game),
+        &origin(),
+        into,
+    )
 }
 
 /// Why the lava with one file changed isn't a block. The new text is `None` for no such file.
@@ -177,7 +197,13 @@ fn a_block_brings_its_files_and_its_entries() {
     ]);
     let copies = lava().into_iter();
     expected.extend(copies.map(|(name, text)| (format!("blocks/lava/{name}"), text)));
-    assert_eq!(plan.texts, expected);
+    let mut texts = texts(&plan);
+    let origin = texts.remove("blocks/lava/origin.json").unwrap();
+    assert!(
+        origin.starts_with("{\n  \"from\": \"../blocks\",\n  \"sha256\": "),
+        "{origin}"
+    );
+    assert_eq!(texts, expected);
 
     // The entries as the hub takes them, after the files that they need.
     let values: Vec<_> = plan
@@ -186,7 +212,7 @@ fn a_block_brings_its_files_and_its_entries() {
         .skip_while(|edit| matches!(edit, Edit::File { .. }))
         .map(|edit| match edit {
             Edit::Value(change) => serde_json::to_value(change).unwrap(),
-            Edit::File { path, .. } => panic!("{path} comes too late"),
+            other => panic!("{other:?} comes too late"),
         })
         .collect();
     let pit = json!({
@@ -212,7 +238,7 @@ fn an_entry_joins_a_list_and_a_text_only_once() {
         ..Targets::default()
     };
     let new = plan(lava(), game(), &rat).unwrap();
-    let text = &new.texts["entities/controllers.yaml"];
+    let text = &texts(&new)["entities/controllers.yaml"];
     assert!(
         text.ends_with("ownedTags: [State.Dead, \"Zone.Hot\"]\n"),
         "{text}"
@@ -252,7 +278,7 @@ fn it_says_all_that_a_game_lacks() {
     );
     let into = Targets {
         controller: Some("Cat".into()),
-        scene: None,
+        ..Targets::default()
     };
     let why = plan(lava(), self::game(), &into).unwrap_err().to_string();
     assert_eq!(
@@ -281,6 +307,35 @@ fn it_never_replaces_a_file_of_the_game() {
         let found = plan(lava(), game, &hero()).unwrap_err().to_string();
         assert_eq!(found, why, "{there}");
     }
+}
+
+#[test]
+fn a_game_can_leave_a_file_out() {
+    // Both register the tag.
+    let mut game = game();
+    game.insert(
+        "entities/tags.yaml".into(),
+        format!("{TAGS}  - tag: Zone.Hot\n"),
+    );
+    let why = plan(lava(), game.clone(), &hero()).unwrap_err().to_string();
+    assert!(why.contains("`Zone.Hot` is already a tag"), "{why}");
+
+    let without = |file: &str| Targets {
+        without: [file.to_owned()].into(),
+        ..hero()
+    };
+    let plan = |game, file| plan(lava(), game, &without(file));
+    let new = plan(game, "entities/hot.yaml").unwrap();
+    assert!(!new.texts.contains_key("entities/hot.yaml"));
+    assert!(new.texts.contains_key("blocks/lava/entities/hot.yaml"));
+
+    // The game needs what is in it.
+    let why = plan(self::game(), "entities/hot.yaml")
+        .unwrap_err()
+        .to_string();
+    assert!(why.contains("`Zone.Hot` isn't a tag"), "{why}");
+    let why = plan(self::game(), "KB.md").unwrap_err().to_string();
+    assert_eq!(why, "`lava` has no file \"KB.md\"");
 }
 
 #[test]
@@ -505,15 +560,17 @@ fn a_block_and_a_game_in_folders_give_the_same() {
     fs::remove_file(root.join("game/entities/icon.png")).unwrap();
 
     let before = Game::read(&root.join("game")).unwrap();
-    let new = add(&block, &before, &hero()).unwrap();
+    let new = add(&block, &before, &origin(), &hero()).unwrap();
     assert_eq!(new, plan(lava(), game(), &hero()).unwrap());
     before.write(&root.join("game"), &new).unwrap();
     let mut expected = game();
-    expected.extend(new.texts);
+    expected.extend(texts(&new));
     assert_eq!(read(&root.join("game")), expected);
 
     let after = Game::read(&root.join("game")).unwrap();
-    let why = add(&block, &after, &hero()).unwrap_err().to_string();
+    let why = add(&block, &after, &origin(), &hero())
+        .unwrap_err()
+        .to_string();
     assert_eq!(why, "the game already has `lava`");
 }
 
@@ -574,7 +631,7 @@ fn a_plan_is_refused_if_a_file_changed_that_it_only_depends_on() {
         fs::remove_dir_all(&root).unwrap();
         write(&root, &game());
         let before = Game::read(&root).unwrap();
-        let new = add(&block, &before, &hero()).unwrap();
+        let new = add(&block, &before, &origin(), &hero()).unwrap();
         assert!(!new.texts.contains_key(name));
         match text {
             Some(text) => fs::write(root.join(name), text).unwrap(),
@@ -593,7 +650,7 @@ fn a_plan_is_refused_if_a_file_changed_that_it_only_depends_on() {
     fs::remove_dir_all(&root).unwrap();
     write(&root, &game());
     let before = Game::read(&root).unwrap();
-    let new = add(&block, &before, &hero()).unwrap();
+    let new = add(&block, &before, &origin(), &hero()).unwrap();
     fs::write(root.join("entities/icon.png"), [0xff]).unwrap();
     fs::create_dir(root.join("entities/Burn.yaml")).unwrap();
     let why = before.write(&root, &new).unwrap_err().to_string();
@@ -643,13 +700,15 @@ mod links {
         .unwrap();
         let game = Game::read(&root.join("game")).unwrap();
         let block = Block::from_files(lava()).unwrap();
-        let why = add(&block, &game, &hero()).unwrap_err().to_string();
+        let why = add(&block, &game, &origin(), &hero())
+            .unwrap_err()
+            .to_string();
         assert_eq!(why, "entities/burn.yaml is already there");
 
         // One that comes after the look at the game.
         fs::remove_file(root.join("game/entities/burn.yaml")).unwrap();
         let game = Game::read(&root.join("game")).unwrap();
-        let new = add(&block, &game, &hero()).unwrap();
+        let new = add(&block, &game, &origin(), &hero()).unwrap();
         symlink("../outside", root.join("game/playtests")).unwrap();
         let why = game
             .write(&root.join("game"), &new)

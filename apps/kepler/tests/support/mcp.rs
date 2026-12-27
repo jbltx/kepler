@@ -5,10 +5,10 @@ use std::{
     process::{Child, ChildStdin, Stdio},
     sync::{
         Arc, Mutex,
-        mpsc::{Receiver, channel},
+        mpsc::{Receiver, RecvTimeoutError, channel},
     },
     thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use serde_json::{Value, json};
@@ -24,6 +24,8 @@ pub struct Client {
     pub from: Receiver<Value>,
     /// The client reads nothing while a test holds this.
     pub ears: Arc<Mutex<()>>,
+    /// Closes when the program is gone.
+    ended: Receiver<()>,
     pub ids: u64,
     pub modern: bool,
 }
@@ -35,9 +37,25 @@ pub fn meta() -> Value {
     })
 }
 
+/// Ends it as an agent's program does, so that it can say goodbye. A program that is killed leaves no
+/// trace of the lines that it ran, and they would count as untested.
 impl Drop for Client {
     fn drop(&mut self) {
-        let _ = self.child.kill();
+        drop(self.to.take());
+        let end = std::time::Instant::now() + LONG;
+        let ended = loop {
+            // Its output closes when it ends.
+            match self
+                .from
+                .recv_timeout(end.saturating_duration_since(std::time::Instant::now()))
+            {
+                Ok(_) => {}
+                Err(e) => break e == RecvTimeoutError::Disconnected,
+            }
+        };
+        if !ended || thread::panicking() {
+            let _ = self.child.kill();
+        }
         let _ = self.child.wait();
     }
 }
@@ -46,8 +64,14 @@ impl Client {
     pub fn new(project: &Project, agent: &str) -> Self {
         let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_kepler"));
         command.args(["mcp", "--as", agent, "--project"]);
-        command.arg(&project.root).current_dir("/");
+        command.arg(&project.root);
+        Self::run(command)
+    }
+
+    pub fn run(mut command: std::process::Command) -> Self {
+        command.current_dir("/");
         command.stdin(Stdio::piped()).stdout(Stdio::piped());
+        command.stderr(Stdio::piped());
         let mut child = command.spawn().unwrap();
         let out = BufReader::new(child.stdout.take().unwrap());
         let (lines, from) = channel();
@@ -64,11 +88,19 @@ impl Client {
                 }
             }
         });
+        // The system closes this one with the program, even if nobody reads the answers.
+        let mut errors = child.stderr.take().unwrap();
+        let (running, ended) = channel::<()>();
+        thread::spawn(move || {
+            let _ = std::io::copy(&mut errors, &mut std::io::stderr());
+            drop(running);
+        });
         Self {
             to: child.stdin.take(),
             child,
             from,
             ears,
+            ended,
             ids: 0,
             modern: true,
         }
@@ -128,7 +160,8 @@ impl Client {
         let answer = self.read();
         assert_eq!(answer["id"], id, "{answer}");
         let result = &answer["result"];
-        let text = result["content"][0]["text"].as_str().unwrap().to_owned();
+        let text = result["content"][0]["text"].as_str();
+        let text = text.unwrap_or_else(|| panic!("{answer}")).to_owned();
         (result["isError"].as_bool().unwrap(), text)
     }
 
@@ -152,11 +185,17 @@ impl Client {
     }
 
     pub fn ends(&mut self) {
-        let end = Instant::now() + LONG;
-        while self.child.try_wait().unwrap().is_none() {
-            assert!(Instant::now() < end, "it doesn't end");
-            thread::sleep(Duration::from_millis(5));
+        assert!(self.ends_within(LONG), "it doesn't end");
+    }
+
+    /// Whether it ends in time. If not, it still runs, and dropping this kills it.
+    pub fn ends_within(&mut self, limit: Duration) -> bool {
+        if self.ended.recv_timeout(limit) == Err(RecvTimeoutError::Disconnected) {
+            self.child.wait().unwrap();
+            return true;
         }
+        // Another program can hold a copy of its errors open.
+        self.child.try_wait().unwrap().is_some()
     }
 }
 

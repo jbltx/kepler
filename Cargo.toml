@@ -23,6 +23,7 @@ publish = false
 
 [workspace.dependencies]
 kepler-arena = { path = "games/arena" }
+kepler-blocks = { path = "crates/author/blocks" }
 kepler-content = { path = "crates/author/content" }
 kepler-ecs = { path = "crates/sim/ecs" }
 kepler-hub = { path = "crates/author/hub" }
@@ -43,8 +44,15 @@ serde_json = { version = "1", features = ["float_roundtrip"] }
 # The operating system's randomness.
 getrandom = "0.4"
 sha2 = "0.10"
+# Finds the lines that two texts share.
+similar = { version = "3.3", default-features = false, features = ["std"] }
 # Compares secrets in constant time.
 subtle = "2.6"
+# TLS for agents on other machines.
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std"] }
+rustls-native-certs = "0.8"
+# Makes the certificates of tests.
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "crypto", "pem"] }
 lexopt = "0.3"
 # Reads `block.toml`. The order of keys stays, because it goes into the documents of a game.
 toml = { version = "1.2", default-features = false, features = ["parse", "preserve_order", "serde", "std"] }

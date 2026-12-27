@@ -42,6 +42,7 @@ const START: &str = "kepler_";
 const MAX_FILE: u64 = 1 << 20;
 /// How long a command waits for another one that changes the tokens. That takes milliseconds.
 const PATIENCE: Duration = Duration::from_secs(5);
+const TOO_LARGE: &str = "the file would have more than 1 MiB";
 
 /// What an agent shows to a hub. It has no `Debug` and no `Display`, so that no message can show it by
 /// accident.
@@ -88,7 +89,7 @@ impl Token {
 }
 
 /// Reads a file, unless other users can too.
-fn read_private(file: &Path) -> io::Result<String> {
+pub(crate) fn read_private(file: &Path) -> io::Result<String> {
     // Opening a pipe would wait for somebody to write into it.
     if !fs::metadata(file)?.is_file() {
         return Err(io::Error::other("this isn't a file"));
@@ -103,7 +104,11 @@ fn read_private(file: &Path) -> io::Result<String> {
         }
     }
     let mut text = String::new();
-    open.take(MAX_FILE).read_to_string(&mut text)?;
+    open.take(MAX_FILE + 1).read_to_string(&mut text)?;
+    // Half of a file could look like a damaged one.
+    if text.len() as u64 > MAX_FILE {
+        return Err(io::Error::other(TOO_LARGE));
+    }
     Ok(text)
 }
 
@@ -246,6 +251,10 @@ impl Tokens {
         let mut stored = self.read()?;
         change(&mut stored.tokens)?;
         let text = serde_json::to_vec(&stored).map_err(|e| e.to_string())?;
+        // The hub couldn't read it any more, and then no token would be right.
+        if text.len() as u64 > MAX_FILE {
+            return Err(format!("{TOKENS}: {TOO_LARGE}"));
+        }
         let written = write_private(&self.project.join(TOKENS), &text);
         written.map_err(|e| format!("{TOKENS}: {e}"))
     }

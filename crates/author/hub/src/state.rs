@@ -4,9 +4,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use kepler_protocol::{
-    AgentId, ClaimId, Path, Pattern, Revision, Sequence, SessionId, Text, ThreadId, WorkspaceId,
+    AgentId, ClaimId, ContentHash, Path, Pattern, Revision, Sequence, SessionId, Text, ThreadId,
+    WorkspaceId,
     edit::ChangedBy,
     hub::{Author, Claim, Entry, Event, Recipient, Role, Task, Untrusted},
+    playtest::Script,
 };
 use serde::{Deserialize, Serialize};
 
@@ -34,6 +36,9 @@ pub(crate) struct Record {
     /// What happened to a workspace. Others don't hear of it, so it isn't an entry.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace: Option<Step>,
+    /// What played, if the log has it nowhere else. The entry has its hash.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub script: Option<Script>,
     /// The files of the records before this one are written.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub done: bool,
@@ -108,6 +113,8 @@ pub(crate) struct State {
     pub open: Vec<Author>,
     pub told: BTreeMap<AgentId, Sequence>,
     pub workspaces: BTreeMap<WorkspaceId, Workspace>,
+    /// Of playtests that came with their call.
+    pub scripts: BTreeMap<ContentHash, Script>,
 }
 
 impl State {
@@ -232,6 +239,12 @@ impl State {
             self.told.insert(agent, sequence);
         }
         for entry in record.entries {
+            if let Event::Played { script: hash, .. } | Event::Unfinished { script: hash, .. } =
+                &entry.event
+                && let Some(script) = &record.script
+            {
+                self.scripts.insert(*hash, script.clone());
+            }
             self.enter(&entry, &record.files, &record.readers, from);
             self.log.push(Line {
                 entry,
