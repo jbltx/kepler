@@ -54,8 +54,9 @@ impl Open {
             .with_title("Kepler editor")
             .with_inner_size(LogicalSize::new(1280, 800));
         let window = Arc::new(events.create_window(attributes)?);
-        let (gpu, screen) =
+        let (gpu, mut screen) =
             pollster::block_on(Screen::new(window.clone(), window.inner_size().into()))?;
+        screen.allow_plain_view(&gpu)?;
         let context = egui::Context::default();
         #[allow(clippy::cast_possible_truncation)] // A scale is a small number.
         let input = State::new(

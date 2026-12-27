@@ -118,7 +118,6 @@ pub fn style(context: &egui::Context, theme: Option<Theme>) {
 mod tests {
     use super::*;
     use crate::scene::record;
-    use std::io::Write;
 
     /// The colors at these places, in points.
     fn colors(gpu: &Gpu, theme: Theme, places: [[usize; 2]; 2]) -> [[u8; 3]; 2] {
@@ -138,13 +137,8 @@ mod tests {
 
     #[test]
     fn the_picture_has_the_scene_and_the_panels_of_the_theme() {
-        let gpu = match pollster::block_on(Gpu::new()) {
-            Ok(gpu) => gpu,
-            Err(e) => {
-                // `eprintln!` would be hidden, because the test passes.
-                let _ = writeln!(std::io::stderr(), "SKIPPED a test that draws: {e}");
-                return;
-            }
+        let Some(gpu) = crate::painter::tests::gpu() else {
+            return;
         };
         // The sky at the top of the viewport, and the empty end of the inspector.
         let places = [[400, 10], [900, 600]];
@@ -155,7 +149,6 @@ mod tests {
             let [sky, panel] = colors(&gpu, theme, places);
             assert!(sky[2] > sky[0] + 20, "a blue sky: {sky:?}");
             let want = visuals.panel_fill;
-            // Exactly: the colors went to linear light and back.
             assert_eq!(panel, [want.r(), want.g(), want.b()], "{theme:?}");
         }
     }

@@ -151,6 +151,27 @@ impl<W: Into<wgpu::SurfaceTarget<'static>> + Clone> Screen<W> {
         self.config.format
     }
 
+    /// Call it once before the first [`Frame::plain_view`].
+    ///
+    /// # Errors
+    /// If the graphics card can't do it. Only a few old Vulkan drivers can't.
+    pub fn allow_plain_view(&mut self, gpu: &Gpu) -> Result<(), Error> {
+        let plain = self.config.format.remove_srgb_suffix();
+        if plain == self.config.format {
+            return Ok(());
+        }
+        let can = gpu.adapter.get_downlevel_capabilities().flags;
+        if !can.contains(wgpu::DownlevelFlags::SURFACE_VIEW_FORMATS) {
+            return Err(Error(format!(
+                "`{}` can't mix colors in a window as the UI needs it. A newer driver may help",
+                gpu.name()
+            )));
+        }
+        self.config.view_formats.push(plain);
+        self.surface.configure(&gpu.device, &self.config);
+        Ok(())
+    }
+
     /// Call it when the window has a new size, in pixels. A minimized window has none, and keeps
     /// what it had.
     pub fn resize(&mut self, gpu: &Gpu, [width, height]: [u32; 2]) {
@@ -239,7 +260,7 @@ impl Canvas {
             usage: TextureUsages::RENDER_ATTACHMENT
                 | TextureUsages::COPY_SRC
                 | TextureUsages::TEXTURE_BINDING,
-            view_formats: &[],
+            view_formats: &[Self::FORMAT.remove_srgb_suffix()],
             texture_binding_view_dimension: None,
         });
         Self { texture }

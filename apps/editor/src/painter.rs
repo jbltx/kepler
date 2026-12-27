@@ -19,7 +19,7 @@ pub struct Painter {
 }
 
 impl Painter {
-    /// `format` is that of the frames, and converts to sRGB.
+    /// `format` is that of the frames.
     pub fn new(gpu: &Gpu, format: TextureFormat) -> Self {
         let device = gpu.device();
         let layout = |types: &[wgpu::BindingType]| {
@@ -60,7 +60,11 @@ impl Painter {
             }],
         });
         Self {
-            pipeline: pipeline(device, &[Some(&size_layout), Some(&texture_layout)], format),
+            pipeline: pipeline(
+                device,
+                &[Some(&size_layout), Some(&texture_layout)],
+                format.remove_srgb_suffix(),
+            ),
             size,
             size_group,
             texture_layout,
@@ -95,7 +99,7 @@ impl Painter {
 
     /// Shows this picture wherever the UI asks for `id`.
     pub fn show(&mut self, gpu: &Gpu, id: TextureId, picture: &Frame) {
-        let group = self.group(gpu, picture.view());
+        let group = self.group(gpu, &picture.plain_view());
         self.textures.insert(id, (None, group));
     }
 
@@ -158,12 +162,13 @@ impl Painter {
         gpu.queue()
             .write_buffer(&self.size, 0, bytemuck::bytes_of(&size));
 
+        let view = frame.plain_view();
         let mut encoder = device.create_command_encoder(&Default::default());
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("ui"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: frame.view(),
+                    view: &view,
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
@@ -207,7 +212,7 @@ impl Painter {
                 mip_level_count: 1,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
-                format: TextureFormat::Rgba8UnormSrgb,
+                format: TextureFormat::Rgba8Unorm,
                 usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
                 view_formats: &[],
                 texture_binding_view_dimension: None,
@@ -302,10 +307,95 @@ fn pipeline(
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
-    use egui::{Pos2, Rect};
+    use egui::{Color32, Pos2, Rect};
+    use kepler_render::Canvas;
+    use std::io::Write;
     use wgpu::naga;
+
+    /// `None` on a machine without a graphics card.
+    pub fn gpu() -> Option<Gpu> {
+        match pollster::block_on(Gpu::new()) {
+            Ok(gpu) => Some(gpu),
+            Err(e) => {
+                // `eprintln!` would be hidden, because the test passes.
+                let _ = writeln!(std::io::stderr(), "SKIPPED a test that draws: {e}");
+                None
+            }
+        }
+    }
+
+    const TEXELS: TextureId = TextureId::Managed(0);
+    const PICTURE: TextureId = TextureId::User(0);
+    /// Places in the texture: a white texel, a half covered one, and between black and white.
+    const WHITE: Pos2 = Pos2::new(0.125, 0.5);
+    const HALF: Pos2 = Pos2::new(0.375, 0.5);
+    const EDGE: Pos2 = Pos2::new(0.75, 0.5);
+
+    /// Fills a small picture with these layers, from the back.
+    fn paint(gpu: &Gpu, below: Option<&Canvas>, layers: &[(TextureId, Pos2, Color32)]) -> Canvas {
+        let canvas = Canvas::new(gpu, [4, 4]);
+        let mut painter = Painter::new(gpu, Canvas::FORMAT);
+        if let Some(below) = below {
+            painter.show(gpu, PICTURE, &below.frame());
+        }
+        let half = Color32::from_white_alpha(128);
+        let texels = vec![Color32::WHITE, half, Color32::BLACK, Color32::WHITE];
+        let image = egui::ColorImage::new([4, 1], texels);
+        let mut textures = epaint::textures::TexturesDelta::default();
+        let change = epaint::ImageDelta::full(image, egui::TextureOptions::LINEAR);
+        textures.set.entry(TEXELS).or_default().push(change);
+        let all = Rect::from_min_size(Pos2::ZERO, egui::vec2(4.0, 4.0));
+        let parts: Vec<_> = layers
+            .iter()
+            .map(|(id, uv, color)| {
+                let mut mesh = egui::Mesh::with_texture(*id);
+                mesh.add_rect_with_uv(all, Rect::from_min_max(*uv, *uv), *color);
+                egui::ClippedPrimitive {
+                    clip_rect: all,
+                    primitive: epaint::Primitive::Mesh(mesh),
+                }
+            })
+            .collect();
+        painter.draw(gpu, &canvas.frame(), 1.0, textures, &parts);
+        canvas
+    }
+
+    /// egui expects colors to mix in sRGB, where half of white over black is 128.
+    #[test]
+    fn colors_mix_in_srgb() {
+        let Some(gpu) = gpu() else { return };
+        let half = Color32::from_white_alpha(128);
+        let (white, black) = (Color32::WHITE, Color32::BLACK);
+        for (below, uv, color, want) in [
+            (white, WHITE, half, 255),
+            (black, WHITE, half, 128),
+            // The edge of a letter.
+            (white, HALF, white, 255),
+            (black, HALF, white, 128),
+            // Half black over white.
+            (white, WHITE, Color32::from_black_alpha(128), 127),
+            (black, EDGE, white, 128),
+        ] {
+            let layers = [(TEXELS, WHITE, below), (TEXELS, uv, color)];
+            let pixels = paint(&gpu, None, &layers).read(&gpu).unwrap();
+            let [red, green, blue, alpha] = [0, 1, 2, 3].map(|i| pixels[i]);
+            let case = format!("{color:?} at {uv:?} over {below:?}: {red}, not {want}");
+            // Graphics cards may round a half either way.
+            assert!(red.abs_diff(want) <= 1, "{case}");
+            assert_eq!([green, blue, alpha], [red, red, 255], "{case}");
+        }
+    }
+
+    #[test]
+    fn a_picture_keeps_its_colors() {
+        let Some(gpu) = gpu() else { return };
+        let color = Color32::from_rgb(200, 90, 10);
+        let picture = paint(&gpu, None, &[(TEXELS, WHITE, color)]);
+        let shown = paint(&gpu, Some(&picture), &[(PICTURE, WHITE, Color32::WHITE)]);
+        assert_eq!(shown.read(&gpu).unwrap()[..4], color.to_array());
+    }
 
     /// Also on a machine without a graphics card, where nothing else reads the shader.
     #[test]

@@ -16,11 +16,16 @@ impl Gpu {
 }
 
 impl Frame {
-    /// What to draw on. The one of a [`Canvas`](crate::Canvas) can also be a texture for something
-    /// else.
+    /// The same pixels without the conversion between sRGB and linear light, for something that
+    /// mixes its colors in sRGB. The one of a [`Canvas`](crate::Canvas) can also be a texture. A
+    /// [`Screen`](crate::Screen) needs [`allow_plain_view`](crate::Screen::allow_plain_view) first.
     #[must_use]
-    pub fn view(&self) -> &wgpu::TextureView {
-        &self.view
+    pub fn plain_view(&self) -> wgpu::TextureView {
+        let texture = self.view.texture();
+        texture.create_view(&wgpu::TextureViewDescriptor {
+            format: Some(texture.format().remove_srgb_suffix()),
+            ..Default::default()
+        })
     }
 
     /// Width and height in pixels.
