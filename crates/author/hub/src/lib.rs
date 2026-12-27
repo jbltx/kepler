@@ -350,7 +350,7 @@ impl Hub {
             Request::Wait { after, .. } => self.wait(id, after),
             Request::Log { after, limit } => self.log(after, limit),
             Request::Read { paths, workspace } => self.read(id, &paths, workspace.as_ref()),
-            Request::Follow { link } => self.follow(&link),
+            Request::Follow { link, .. } => self.follow(&link),
             Request::List {
                 documents,
                 workspace,

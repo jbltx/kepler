@@ -532,7 +532,7 @@ fn every_link_can_be_followed() {
     ] });
     let observed = json!({ "type": "observed", "state": { "Health": 95 } });
     for (link, reply) in [(value, &values), (replay, &observed), (instance, &observed)] {
-        let request = json!({ "type": "follow", "link": link });
+        let request = json!({ "type": "follow", "link": link, "after": 0 });
         let parsed: Request = from_value(request.clone()).unwrap();
         assert_eq!(to_value(&parsed).unwrap(), request);
         let parsed: Reply = from_value(reply.clone()).unwrap();
@@ -966,6 +966,13 @@ fn every_message_to_the_hub_survives_json() {
                 path: path("a#/x"),
                 revision: Revision(1),
             },
+            after: Sequence(0),
+        },
+        Request::Follow {
+            link: Link::Thread {
+                thread: ThreadId("t".into()),
+            },
+            after: Sequence(u64::MAX),
         },
         Request::List {
             documents: pattern(),
@@ -1336,6 +1343,33 @@ fn a_change_says_what_led_to_it() {
     ] {
         assert!(from_value::<Link>(bad.clone()).is_err(), "{bad}");
     }
+
+    // A long thread comes in parts, and the first one needs no cursor.
+    let mut follow = json!({ "type": "follow", "link": links[0] });
+    let first: Request = from_value(follow.clone()).unwrap();
+    assert!(
+        matches!(
+            first,
+            Request::Follow {
+                after: Sequence(0),
+                ..
+            }
+        ),
+        "{first:?}"
+    );
+    follow["after"] = json!(7);
+    let next: Request = from_value(follow.clone()).unwrap();
+    assert!(
+        matches!(
+            next,
+            Request::Follow {
+                after: Sequence(7),
+                ..
+            }
+        ),
+        "{next:?}"
+    );
+    assert_eq!(to_value(&next).unwrap(), follow);
 
     // Logs from before this have merges without either.
     let old = json!({
