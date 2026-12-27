@@ -25,7 +25,7 @@ pub struct Package {
 
 /// Reads the package of `manifest` from `cargo metadata`, with its dependencies resolved. A script
 /// crate is a library, depends on the SDK of `sdk`, a canonical path, and on nothing else, and has
-/// no build script: its dependencies could break any rule unseen. Another crate named `kepler-sdk`
+/// no features and no build script: its dependencies could break any rule unseen. Another crate named `kepler-sdk`
 /// is not the SDK.
 pub fn package(metadata: &str, manifest: &Path, sdk: &Path) -> Result<Package, String> {
     let metadata: Value = serde_json::from_str(metadata).map_err(|e| e.to_string())?;
@@ -125,6 +125,21 @@ pub fn package(metadata: &str, manifest: &Path, sdk: &Path) -> Result<Package, S
             return Err(format!("{name} is a procedural macro"));
         }
     }
+    // Cook looks at one set of features, and a game could turn on another.
+    if package["features"]
+        .as_object()
+        .is_some_and(|f| !f.is_empty())
+    {
+        return Err(format!("{name} has features"));
+    }
+    // `compiled` knows code by this name, and the root is the one file that no code names.
+    let root_file = package["targets"].as_array().into_iter().flatten();
+    for target in root_file.filter(|t| kinds(t).iter().any(|k| LIBRARIES.contains(k))) {
+        let file = Path::new(target["src_path"].as_str().unwrap_or_default());
+        if !is_rust(file) {
+            return Err(format!("{} isn't named `.rs`", file.display()));
+        }
+    }
     let (library, source) = library(package)?;
     let root = metadata["workspace_root"]
         .as_str()
@@ -140,8 +155,11 @@ pub fn package(metadata: &str, manifest: &Path, sdk: &Path) -> Result<Package, S
 /// The `.d` file of the library of `manifest`, a canonical path, from the JSON messages of a
 /// `cargo check` or `cargo clippy`. Rustc writes it next to the `.rmeta` file: `lib<name>.rmeta`
 /// gives `<name>.d`.
-pub fn dep_info(messages: &str, manifest: &Path) -> Option<PathBuf> {
-    messages
+///
+/// Refuses a library with debug assertions, whichever profile or config turned them on: they would
+/// hide code under `cfg(not(debug_assertions))`, which a game's release runs.
+pub fn dep_info(messages: &str, manifest: &Path) -> Result<PathBuf, Error> {
+    let artifact = messages
         .lines()
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
         .filter(|m| m["reason"] == "compiler-artifact")
@@ -150,8 +168,18 @@ pub fn dep_info(messages: &str, manifest: &Path) -> Option<PathBuf> {
                 .as_str()
                 .is_some_and(|p| same(Path::new(p), manifest))
         })
-        .filter(|m| kinds(&m["target"]).iter().any(|k| LIBRARIES.contains(k)))
-        .flat_map(|m| m["filenames"].as_array().cloned().unwrap_or_default())
+        .find(|m| kinds(&m["target"]).iter().any(|k| LIBRARIES.contains(k)))
+        .ok_or_else(|| Error::Io(format!("clippy gave no library for {}", manifest.display())))?;
+    if artifact["profile"]["debug_assertions"] != false {
+        return Err(Error::NotAScript(
+            "its release profile has debug assertions. Remove `debug-assertions` from the profile"
+                .into(),
+        ));
+    }
+    artifact["filenames"]
+        .as_array()
+        .into_iter()
+        .flatten()
         .filter_map(|f| f.as_str().map(PathBuf::from))
         .find(|f| f.extension().is_some_and(|e| e == "rmeta"))
         .and_then(|rmeta| {
@@ -159,6 +187,7 @@ pub fn dep_info(messages: &str, manifest: &Path) -> Option<PathBuf> {
             let name = stem.strip_prefix("lib").unwrap_or(stem);
             Some(rmeta.with_file_name(format!("{name}.d")))
         })
+        .ok_or_else(|| Error::Io(format!("clippy gave no .rmeta for {}", manifest.display())))
 }
 
 fn kinds(target: &Value) -> Vec<&str> {
@@ -211,40 +240,89 @@ pub fn statics(folder: &Path) -> Result<(), Error> {
     rust_files(folder, &mut files)?;
     files.sort();
     for file in files {
-        let text = fs::read_to_string(&file)?;
-        let tokens: TokenStream = text
-            .parse()
-            .map_err(|e| Error::Build(format!("{}: not Rust: {e}", file.display())))?;
+        let tokens = tokens(&file)?;
         scan(file, tokens)?;
     }
     Ok(())
 }
 
-/// Refuses a `static` or `clippy` in any file that rustc read to build the library, from `dep_info`, cargo's
-/// `.d` file. `#[path]` and `include!` can read a file outside the library's folder. A dependency's
-/// own files are left out. A relative path is relative to the workspace. A file that isn't Rust
-/// tokens is data for `include_str!` or `include_bytes!`: rustc refuses to compile it as code.
+fn is_rust(file: &Path) -> bool {
+    file.extension().is_some_and(|e| e == "rs")
+}
+
+fn tokens(file: &Path) -> Result<TokenStream, Error> {
+    let not_rust =
+        |e: &dyn std::fmt::Display| Error::Build(format!("{}: not Rust: {e}", file.display()));
+    String::from_utf8(fs::read(file)?)
+        .map_err(|e| not_rust(&e))?
+        .parse()
+        .map_err(|e| not_rust(&e))
+}
+
+/// The words without which no code can bring in a file that isn't named `.rs`: `include!` and
+/// `#[path]`. A macro can only build them from a word that is in a file.
+const INCLUDE: [&str; 2] = ["include", "r#include"];
+const PATH: [&str; 2] = ["path", "r#path"];
+const ENV: [&str; 4] = ["env", "r#env", "option_env", "r#option_env"];
+
+/// Refuses a `static` or `clippy` in any code that rustc read to build the library, from `dep_info`,
+/// cargo's `.d` file. `#[path]` and `include!` can read a file outside the library's folder. A
+/// dependency's own files are left out. A relative path is relative to the workspace.
+///
+/// The `.d` file also lists the data of `include_str!` and `include_bytes!`. A file named `.rs` is
+/// always code here. Another one is data if the code has no word that could bring it in as code. If
+/// it has one, the file must pass as both.
 pub fn compiled(dep_info: &Path, package: &Package) -> Result<(), Error> {
     let text = fs::read_to_string(dep_info)?;
-    for file in sources(&text) {
+    let mut others = vec![];
+    let (mut includes, mut paths, mut env) = (false, false, false);
+    for listed in sources(&text) {
         // Clippy adds the manifest of the folder it runs in, the workspace's, which may name
         // `clippy` in its `[lints]`. A module only has this path if the library is at the
         // workspace's root, and then it is scanned.
-        if file == Path::new("Cargo.toml") && package.source != package.root {
+        if listed == Path::new("Cargo.toml") && package.source != package.root {
             continue;
         }
-        let file = canonical(&package.root.join(file));
+        let file = canonical(&package.root.join(&listed));
         let theirs = package.dependencies.iter().any(|d| file.starts_with(d));
         if theirs && !file.starts_with(&package.source) {
             continue;
         }
-        let Ok(text) = String::from_utf8(fs::read(&file)?) else {
+        // The name that the code uses, and not the one behind a link.
+        if !is_rust(&listed) {
+            others.push(file);
             continue;
-        };
-        let Ok(tokens) = text.parse::<TokenStream>() else {
-            continue;
-        };
+        }
+        let tokens = tokens(&file)?;
+        includes |= first_word(tokens.clone(), &INCLUDE).is_some();
+        paths |= first_word(tokens.clone(), &PATH).is_some();
+        env |= first_word(tokens.clone(), &ENV).is_some();
         scan(file, tokens)?;
+    }
+    if includes || paths {
+        for file in others {
+            // Rustc refuses to compile what isn't UTF-8.
+            let Ok(text) = String::from_utf8(fs::read(&file)?) else {
+                continue;
+            };
+            // Clippy lists its own config, which is no Rust.
+            if text == crate::RULES {
+                continue;
+            }
+            let Ok(tokens) = text.parse::<TokenStream>() else {
+                return Err(Error::Unclear { file });
+            };
+            env |= first_word(tokens.clone(), &ENV).is_some();
+            if scan(file.clone(), tokens).is_err() {
+                return Err(Error::Unclear { file });
+            }
+        }
+    }
+    if includes && env {
+        return Err(Error::NotAScript(
+            "it uses `include` and `env` or `option_env`, so the environment could choose its code"
+                .into(),
+        ));
     }
     Ok(())
 }
@@ -289,7 +367,7 @@ fn rust_files(folder: &Path, files: &mut Vec<PathBuf>) -> Result<(), Error> {
         let path = entry?.path();
         if path.is_dir() {
             rust_files(&path, files)?;
-        } else if path.extension().is_some_and(|e| e == "rs") {
+        } else if is_rust(&path) {
             files.push(path);
         }
     }
@@ -464,6 +542,91 @@ mod tests {
     }
 
     #[test]
+    fn refuses_features_and_a_root_with_another_name() {
+        let refused = |change: &dyn Fn(&mut serde_json::Value)| {
+            let mut text: serde_json::Value =
+                serde_json::from_str(&metadata(&[ENGINE], &[library()])).unwrap();
+            change(&mut text["packages"][0]);
+            package(&text.to_string(), "/game/Cargo.toml".as_ref(), SDK.as_ref()).unwrap_err()
+        };
+        let error = refused(&|p| p["features"] = serde_json::json!({"fast": []}));
+        assert!(error.contains("has features"), "{error}");
+        let error = refused(&|p| p["targets"][0]["src_path"] = "/game/src/lib.txt".into());
+        assert!(error.contains("isn't named `.rs`"), "{error}");
+    }
+
+    /// Checks a script of these files, all of which rustc read.
+    fn read(name: &str, files: &[(&str, &[u8])]) -> Result<(), Error> {
+        let root = std::env::temp_dir().join(format!("kepler-cook-{}-{name}", std::process::id()));
+        fs::create_dir_all(root.join("src")).unwrap();
+        let mut list = String::from("x.wasm:");
+        for (file, bytes) in files {
+            fs::write(root.join(file), bytes).unwrap();
+            list = format!("{list} {file}");
+        }
+        fs::write(root.join("x.d"), list).unwrap();
+        let root = canonical(&root);
+        let package = Package {
+            library: "x".into(),
+            source: root.join("src"),
+            dependencies: vec![],
+            root: root.clone(),
+        };
+        let result = compiled(&root.join("x.d"), &package);
+        fs::remove_dir_all(root).unwrap();
+        result
+    }
+
+    #[test]
+    fn embedded_data_is_not_code() {
+        let embeds = b"const A: &str = include_str!(\"../a.txt\");";
+        for data in ["static background", "clippy", "don't {"] {
+            read(
+                "data",
+                &[("src/lib.rs", embeds), ("a.txt", data.as_bytes())],
+            )
+            .unwrap();
+        }
+    }
+
+    #[test]
+    fn refuses_what_could_be_code_or_data() {
+        let data: (&str, &[u8]) = ("a.txt", b"static X: u8 = 0;");
+        for code in [
+            "include!(\"../a.txt\");",
+            "#[path = \"../a.txt\"] mod a;",
+            "use core::r#include as include_str; include_str!(\"../a.txt\");",
+            // A macro that takes `include_str!` apart.
+            "macro_rules! m { ($i:ident! ($p:literal)) => { #[path = $p] mod a; } } m!(include_str!(\"../a.txt\"));",
+        ] {
+            let error = read("unclear", &[("src/lib.rs", code.as_bytes()), data]).unwrap_err();
+            assert!(matches!(error, Error::Unclear { .. }), "{code}: {error}");
+        }
+        let code: (&str, &[u8]) = ("src/lib.rs", b"include!(\"../a.txt\");");
+        // Rustc skips a first line with `#!`, whatever it holds.
+        let hidden = read("hidden", &[code, ("a.txt", b"#!/a \"\nstatic X: u8 = 0;")]);
+        assert!(matches!(hidden, Err(Error::Unclear { .. })));
+        let hidden = read("hidden-rs", &[("b.rs", b"#!/a \"\nstatic X: u8 = 0;")]);
+        assert!(matches!(hidden, Err(Error::Build(_))));
+        // Code without a `static`, and data that no compiler takes as code.
+        read("clean", &[code, ("a.txt", b"const X: u8 = 0;")]).unwrap();
+        read("rules", &[code, ("clippy.toml", crate::RULES.as_bytes())]).unwrap();
+        read("bytes", &[code, ("a.png", b"\xff static")]).unwrap();
+    }
+
+    #[test]
+    fn refuses_code_that_the_environment_chooses() {
+        let code = b"include!(concat!(env!(\"X\"), \".rs\"));";
+        let error = read("env", &[("src/lib.rs", code)]).unwrap_err();
+        assert!(error.to_string().contains("environment"), "{error}");
+        read(
+            "env-only",
+            &[("src/lib.rs", b"const X: &str = env!(\"X\");")],
+        )
+        .unwrap();
+    }
+
+    #[test]
     fn refuses_an_sdk_of_some_platforms_only() {
         let mut text: serde_json::Value =
             serde_json::from_str(&metadata(&[ENGINE], &[library()])).unwrap();
@@ -478,7 +641,8 @@ mod tests {
     fn finds_the_dep_info_of_a_check() {
         let artifact = |manifest: &str, kind: &str, file: &str| {
             serde_json::json!({"reason": "compiler-artifact", "manifest_path": manifest,
-                               "target": {"kind": [kind]}, "filenames": [file]})
+                               "target": {"kind": [kind]}, "profile": {"debug_assertions": false},
+                               "filenames": [file]})
             .to_string()
         };
         let messages = [
@@ -497,10 +661,13 @@ mod tests {
         ]
         .join("\n");
         assert_eq!(
-            dep_info(&messages, "/game/Cargo.toml".as_ref()),
-            Some(PathBuf::from("/t/game/kepler_example-3.d"))
+            dep_info(&messages, "/game/Cargo.toml".as_ref()).unwrap(),
+            PathBuf::from("/t/game/kepler_example-3.d")
         );
-        assert_eq!(dep_info(&messages, "/other/Cargo.toml".as_ref()), None);
+        assert!(dep_info(&messages, "/other/Cargo.toml".as_ref()).is_err());
+        let debug = messages.replace("\"debug_assertions\":false", "\"debug_assertions\":true");
+        let error = dep_info(&debug, "/game/Cargo.toml".as_ref()).unwrap_err();
+        assert!(error.to_string().contains("debug assertions"), "{error}");
     }
 
     #[test]

@@ -3,6 +3,7 @@
 use std::{
     fs,
     path::{Path, PathBuf},
+    process::Command,
     sync::mpsc,
     thread,
     time::Duration,
@@ -13,6 +14,8 @@ use kepler_cook::{Cook, Error, Hash, Store};
 fn folder(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
         .join("cook")
+        // Tests that run again don't share folders with the first run.
+        .join(std::env::var_os("KEPLER_COOK_AGAIN").unwrap_or_default())
         .join(name)
 }
 
@@ -134,6 +137,59 @@ fn refuses_a_static_in_a_native_build_only() {
     );
     assert_eq!(*line, 6);
     assert!(!folder("store-native-escapes").exists());
+}
+
+#[test]
+fn cooks_a_script_that_embeds_a_text() {
+    let embeds = manifest("tests/scripts/embeds/Cargo.toml");
+    let cooked = cook("build-embeds", "store-embeds").cook(&embeds).unwrap();
+    assert_eq!(cooked.names, ["ExecCalc_Lines"]);
+}
+
+/// Runs other tests of this file again, where the environment and a cargo config would make cook
+/// check other code than a game runs.
+#[test]
+fn ignores_the_environment_and_the_config_of_the_folder() {
+    let here = folder("hostile");
+    fs::create_dir_all(here.join(".cargo")).unwrap();
+    fs::write(
+        here.join(".cargo/config.toml"),
+        "[build]\ntarget = \"wasm32-unknown-unknown\"\nrustc-wrapper = \"no-such-wrapper\"\n\
+         [profile.release]\ndebug-assertions = true\n",
+    )
+    .unwrap();
+    let again = |variables: &[(&str, &str)]| {
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "refuses_a_static_in_a_native_build_only",
+                "refuses_f64_sin_in_release_only",
+                "the_same_source_gives_the_same_hash",
+            ])
+            .current_dir(&here)
+            .env("KEPLER_COOK_AGAIN", "again")
+            .envs(variables.iter().copied())
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success(), "{variables:?}: {text}");
+        assert!(text.contains("3 passed"), "{text}");
+    };
+    // The config alone, then with the variables.
+    again(&[]);
+    again(&[
+        ("CARGO_BUILD_TARGET", "wasm32-unknown-unknown"),
+        ("CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS", "true"),
+        (
+            "CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_LINKER",
+            "no-such-linker",
+        ),
+        ("RUSTC", "no-such-rustc"),
+        ("RUSTC_WRAPPER", "no-such-wrapper"),
+        ("RUSTC_WORKSPACE_WRAPPER", "no-such-wrapper"),
+        ("RUSTFLAGS", "--no-such-flag"),
+        ("RUSTUP_TOOLCHAIN", "no-such-toolchain"),
+    ]);
 }
 
 #[test]
