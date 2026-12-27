@@ -1,7 +1,9 @@
 [workspace]
 resolver = "3"
 members = [
+    "apps/*",
     "crates/*/*",
+    "crates/author/cook/tests/scripts/*",
     "gates/scenes",
     "gates/scripts",
     "sdk",
@@ -19,6 +21,7 @@ publish = false
 
 [workspace.dependencies]
 kepler-ecs = { path = "crates/sim/ecs" }
+kepler-hub = { path = "crates/author/hub" }
 kepler-math = { path = "crates/sim/math" }
 kepler-physics = { path = "crates/sim/physics" }
 kepler-protocol = { path = "crates/author/protocol" }
@@ -29,6 +32,10 @@ saphyr-parser = "=0.4.1"
 serde = { version = "1", default-features = false, features = ["derive", "std"] }
 # Numbers must survive a round trip through JSON.
 serde_json = { version = "1", features = ["float_roundtrip"] }
+# The operating system's randomness.
+getrandom = "0.4"
+lexopt = "0.3"
+tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

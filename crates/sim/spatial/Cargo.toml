@@ -1,0 +1,22 @@
+[package]
+name = "kepler-spatial"
+description = "Regions of the world, and who enters, stays and leaves"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+kepler-ecs = { workspace = true }
+kepler-math = { workspace = true }
+kepler-physics = { workspace = true }
+serde = { workspace = true }
+
+# A wasm module without a runner, see there.
+[[example]]
+name = "region_digest"
+crate-type = ["cdylib"]

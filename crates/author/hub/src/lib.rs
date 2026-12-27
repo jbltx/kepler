@@ -1,7 +1,8 @@
 //! Lets several agents work on one game.
 //!
-//! This is the core of the hub. It takes a [`Call`] and gives a reply, and knows nothing about a
-//! network. [`kepler_protocol::hub`] says what each request means.
+//! [`Hub`] is the core. It takes a [`Call`] and gives a reply, and knows nothing about a network.
+//! [`kepler_protocol::hub`] says what each request means. [`Server`] puts it on a local address, and
+//! [`Client`] finds it there.
 //!
 //! **What it keeps.** Everything that happens is one line in `.kepler/local/log.jsonl`. The line is
 //! written before any other file, so it decides whether something happened. If the hub stops before
@@ -17,16 +18,24 @@
 //!
 //! **What it can't do yet.** It refuses requests about workspaces, playtests, running games and
 //! files that aren't JSON. It doesn't check schemas or references, so no edit is
-//! [`Invalid`](kepler_protocol::edit::Outcome::Invalid). [`Request::Wait`] answers at once.
+//! [`Invalid`](kepler_protocol::edit::Outcome::Invalid). [`Hub::call`] answers a [`Request::Wait`] at once.
+//! The server does the waiting. It doesn't watch the files, so a change without the hub is news only
+//! once somebody needs that document.
 
+mod client;
 mod data;
 mod disk;
 mod edits;
 mod files;
 mod inbox;
+mod machine;
+mod owner;
 mod paths;
+mod private;
+mod server;
 mod state;
 mod talk;
+mod timed;
 
 use std::collections::BTreeMap;
 
@@ -34,10 +43,15 @@ use kepler_protocol::{
     AgentId, Path, Pattern, Sequence, SessionId, Text, VERSION,
     hub::{Author, Call, Code, Entry, Event, FromHub, Refusal, Reply, Request, Role, Session},
 };
+use serde::Deserialize;
 
+pub use client::{Answer, Client, Trouble};
 pub use disk::{Disk, Folder, Kind};
 use files::New;
+pub use machine::CONFIG;
 use paths::Paths;
+pub use private::write_private;
+pub use server::{Found, Limits, MAX_MESSAGE, Server};
 use state::{Pending, State, untrusted};
 
 const LOG: &str = ".kepler/local/log.jsonl";
@@ -58,7 +72,8 @@ pub trait Host: Send {
 }
 
 /// An agent that may open a session.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Member {
     /// At most 64 ASCII letters, digits, `-`, `_`, `.` and `@`.
     pub agent: AgentId,
@@ -68,11 +83,17 @@ pub struct Member {
     pub writes: Vec<Pattern>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Config {
     pub members: Vec<Member>,
     /// Seconds without a call before a session ends.
+    #[serde(default = "ten_minutes")]
     pub lease: u32,
+}
+
+fn ten_minutes() -> u32 {
+    600
 }
 
 /// One project and everybody at work on it.
@@ -102,6 +123,8 @@ struct Live {
     /// The news of its next brief start after this.
     news: Sequence,
     briefed: bool,
+    /// Somebody called with its id, so somebody has it.
+    used: bool,
     reads: Paths,
 }
 
@@ -146,7 +169,8 @@ fn check_count(count: usize) -> Result<(), Refusal> {
 }
 
 /// Agents see each other's names without a mark, so a name must not have room for a message.
-fn is_name(agent: &AgentId) -> bool {
+#[must_use]
+pub fn is_name(agent: &AgentId) -> bool {
     let allowed = |b: u8| b.is_ascii_alphanumeric() || b"-_.@".contains(&b);
     (1..=64).contains(&agent.0.len()) && agent.0.bytes().all(allowed)
 }
@@ -229,6 +253,7 @@ impl Hub {
             );
         };
         live.last_call = now;
+        live.used = true;
         let id = live.session.id.clone();
         // It calls again, so it got the reply before.
         self.has_heard(&id);
@@ -343,6 +368,9 @@ impl Hub {
             agent: agent.clone(),
             role,
         };
+        // Goes into the log with the session. If the hub stops before the agent's next edit or
+        // message, the brief after that still has all that came since.
+        self.state.told.entry(agent.clone()).or_insert(told);
         let opened = Event::Opened {
             goal: untrusted(&goal),
         };
@@ -361,6 +389,7 @@ impl Hub {
             told,
             news: last.unwrap_or(end),
             briefed: false,
+            used: false,
             reads: Paths::default(),
         };
         self.sessions.insert(id, live);
@@ -385,6 +414,15 @@ impl Hub {
         self.has_heard(id);
         self.sessions.remove(id);
         Ok(())
+    }
+
+    /// Ends a session if nobody can have its id: its client went away and nobody ever used it.
+    fn abandon(&mut self, id: &SessionId) -> Result<(), Refusal> {
+        if self.sessions.get(id).is_none_or(|live| live.used) {
+            return Ok(());
+        }
+        self.finish()?;
+        self.close(id)
     }
 
     fn close_silent_sessions(&mut self, now: u64) -> Result<(), Refusal> {

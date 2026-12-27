@@ -1,8 +1,9 @@
 //! Plays a scenario and writes down what the README of the corpus calls observations.
 
-use crate::scenario::{CONTROLLER, Call, Scenario};
+use crate::scenario::{CONTROLLER, Call, DocumentCall, Entry, Scenario};
 use kepler_ecs::{Entity, Schedule, World};
 use kepler_ugas::content::Content;
+use kepler_ugas::save::{self, Digits, Reason, Record, Refused, Snapshot};
 use kepler_ugas::{
     AbilityId, AttributeId, ControllerId, CueKind, EffectId, EffectSpec, Event, EventKind, Events,
     GrantHandle, Handle, InputId, Outcome, Rejected, TagId, Time,
@@ -23,7 +24,29 @@ pub enum Pace {
     Steps(f64),
 }
 
+/// What to do after a step, although it must not make a difference.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reload {
+    Never,
+    /// Go on in a new world, loaded from a save of the old one. After every tick and call.
+    World,
+    /// Load the entity from its own save document. After every instant: a document closes it.
+    Document,
+}
+
+/// The entity at the end of an instant.
+pub struct Moment {
+    pub at: Time,
+    pub document: Snapshot,
+    /// Whether an entry of the timeline did something at this instant.
+    pub has_calls: bool,
+}
+
 pub struct Run {
+    pub content: Arc<Content>,
+    pub moments: Vec<Moment>,
+    /// When which effect executed.
+    pub executions: Vec<(Time, String)>,
     /// One for each expectation.
     pub observed: Vec<Value>,
     /// The state after each step of the scenario.
@@ -37,14 +60,18 @@ struct Player {
     entity: Entity,
     now: Time,
     pace: Pace,
-    /// Whether to go on in a new world, loaded from a save, after every step.
-    reload: bool,
+    reload: Reload,
     hashes: Vec<u64>,
     /// With a rejection for each call that failed: the runtime has no event for it.
     events: Vec<(Time, String, &'static str)>,
     cues: Vec<(Time, String, &'static str, String)>,
     /// The entry that made an instance.
     makers: BTreeMap<Handle, Option<String>>,
+    /// By the name that the scenario gives them.
+    documents: BTreeMap<String, Snapshot>,
+    /// What came of the loads, by id, and of the advances, by the name of the result.
+    loads: BTreeMap<String, Value>,
+    advances: BTreeMap<String, Value>,
     /// Every text of the scenario: the runtime knows abilities and inputs only by their ids.
     texts: Vec<String>,
 }
@@ -69,7 +96,7 @@ fn time(seconds: f64) -> Result<Time, String> {
 }
 
 impl Player {
-    fn new(content: Content, seed: u64, pace: Pace, reload: bool) -> Result<Self, String> {
+    fn new(content: Content, seed: u64, pace: Pace, reload: Reload) -> Result<Self, String> {
         let content = Arc::new(content);
         let mut world = new_world(&content);
         let entity = world.spawn();
@@ -89,6 +116,9 @@ impl Player {
             events: vec![],
             cues: vec![],
             makers: BTreeMap::new(),
+            documents: BTreeMap::new(),
+            loads: BTreeMap::new(),
+            advances: BTreeMap::new(),
             texts: vec![],
         })
     }
@@ -101,7 +131,7 @@ impl Player {
         }
         self.hashes
             .push(self.world.hash().map_err(|e| e.to_string())?);
-        if self.reload {
+        if self.reload == Reload::World {
             let save = self.world.save().map_err(|e| e.to_string())?;
             self.world = new_world(&self.content);
             self.world.load(&save).map_err(|e| e.to_string())?;
@@ -199,6 +229,105 @@ impl Player {
             self.makers.insert(handle, id.cloned());
         }
         Ok((outcome, Some(handle)))
+    }
+
+    /// The document of the entity, written and read as JSON.
+    fn capture(&mut self) -> Result<Snapshot, String> {
+        let document = save::capture(&mut self.world, self.entity, CONTROLLER);
+        let document = document.map_err(|e| e.to_string())?;
+        let json = portable(&document)?.to_string();
+        let read = serde_json::from_str(&json).map_err(|e| e.to_string())?;
+        // This checks it and does nothing else.
+        save::advance(&self.content, &read, 0.0, None).map_err(|e| e.to_string())?;
+        if document == read {
+            Ok(read)
+        } else {
+            Err("a document changed on its way through JSON".into())
+        }
+    }
+
+    fn restore(&mut self, document: &Snapshot) -> Result<(), Refused> {
+        save::restore(&mut self.world, self.entity, CONTROLLER, document)
+    }
+
+    /// Loads or advances a document, and must leave everything as it is if that is refused.
+    fn document_call(&mut self, call: &DocumentCall, id: Option<&String>) -> Result<(), String> {
+        let missing = |name: &str| format!("no document `{name}`");
+        match *call {
+            DocumentCall::Save(name) => {
+                let document = self.capture()?;
+                self.documents.insert(name.into(), document);
+            }
+            DocumentCall::Restore(name) => {
+                let document = self.documents.get(name).cloned();
+                let document = document.ok_or_else(|| missing(name))?;
+                self.restore(&document).map_err(|e| e.to_string())?;
+            }
+            DocumentCall::Load(json) => {
+                let before = self.world.save().map_err(|e| e.to_string())?;
+                let loaded = read(json).and_then(|document| self.restore(&document));
+                match &loaded {
+                    // Its handles are its own.
+                    Ok(()) => self.makers.clear(),
+                    Err(_) if self.world.save().is_ok_and(|after| after == before) => {}
+                    Err(_) => return Err("a refused load changed the world".into()),
+                }
+                let id = id.ok_or("a load without an id")?.clone();
+                self.loads.insert(id, outcome("loaded", &loaded));
+            }
+            DocumentCall::Advance {
+                from,
+                by,
+                to,
+                timestamp,
+            } => {
+                let source = match from.as_str() {
+                    Some(name) => Ok(self
+                        .documents
+                        .get(name)
+                        .ok_or_else(|| missing(name))?
+                        .clone()),
+                    None => read(from),
+                };
+                let advanced = source.and_then(|source| {
+                    let advanced = save::advance(&self.content, &source, by, timestamp)?;
+                    Ok((source, advanced))
+                });
+                let mut seen = outcome("advanced", &advanced);
+                if let Ok((source, advanced)) = advanced {
+                    let maker = |record: &Record| {
+                        let mut makers = self.makers.iter();
+                        let found = makers.find(|(h, _)| Digits::from(**h) == record.handle);
+                        found.filter(|_| from.is_string()).map(|(_, id)| id)
+                    };
+                    let executions = advanced.executions.iter().map(|e| {
+                        json!({
+                            "effect": e.record.effect_class,
+                            "apply": maker(&e.record),
+                            "first_at": e.first_at,
+                            "period": e.period,
+                            "count": e.count,
+                            "on_application": e.on_application,
+                        })
+                    });
+                    let expirations = advanced.expirations.iter().map(|e| {
+                        json!({
+                            "effect": e.record.effect_class,
+                            "apply": maker(&e.record),
+                            "at": e.at,
+                            "effects": e.effects,
+                        })
+                    });
+                    seen["list"] = executions.collect();
+                    seen["expirations"] = expirations.collect();
+                    seen["issues_grant_handles"] =
+                        json!(last_grant(&advanced.document) > last_grant(&source));
+                    self.documents.insert(to.into(), advanced.document);
+                }
+                self.advances.insert(to.into(), seen);
+            }
+        }
+        Ok(())
     }
 
     /// What a check of one moment sees now.
@@ -307,9 +436,75 @@ impl Player {
                 });
                 json!({ "sequence": cues.collect::<Vec<_>>() })
             }
+            "load" => found(&self.loads, text("id")?)?,
+            "advance" | "missed" => found(&self.advances, text("as")?)?,
+            "saved" => {
+                let name = text("save")?;
+                let document = self.documents.get(name);
+                let document = document.ok_or_else(|| format!("no document `{name}`"))?;
+                json!({ "document": portable(document)? })
+            }
             other => return Err(format!("not supported: the check `{other}`")),
         })
     }
+}
+
+fn found(seen: &BTreeMap<String, Value>, name: &str) -> Result<Value, String> {
+    let seen = seen.get(name).cloned();
+    seen.ok_or_else(|| format!("nothing is named `{name}`"))
+}
+
+/// A document as other programs want it: without the fields that are absent.
+fn portable(document: &Snapshot) -> Result<Value, String> {
+    fn clean(value: &mut Value) {
+        match value {
+            Value::Object(fields) => {
+                fields.retain(|_, value| !value.is_null());
+                fields.values_mut().for_each(clean);
+            }
+            Value::Array(items) => items.iter_mut().for_each(clean),
+            _ => {}
+        }
+    }
+    let mut json = serde_json::to_value(document).map_err(|e| e.to_string())?;
+    clean(&mut json);
+    Ok(json)
+}
+
+/// JSON that isn't a document is malformed.
+fn read(json: &Value) -> Result<Snapshot, Refused> {
+    serde_json::from_value(json.clone()).map_err(|e| Refused {
+        reason: Reason::Malformed,
+        detail: e.to_string(),
+    })
+}
+
+fn outcome<T>(success: &str, result: &Result<T, Refused>) -> Value {
+    let reason = match result {
+        Ok(_) => return json!({ "outcome": success }),
+        Err(refused) => match refused.reason {
+            Reason::UnsupportedVersion => "unsupported-version",
+            Reason::Malformed => "malformed",
+            Reason::UnknownReference => "unknown-reference",
+            Reason::ContentMismatch => "content-mismatch",
+            Reason::ValueMismatch => "value-mismatch",
+            Reason::NotSupported => "not supported",
+            Reason::InvalidTime => return json!({ "outcome": "refused" }),
+        },
+    };
+    json!({ "outcome": "refused", "reason": reason })
+}
+
+/// `lastGrantHandle`, or what it is if it's left out.
+fn last_grant(document: &Snapshot) -> u64 {
+    let held = document
+        .active_effects
+        .iter()
+        .flat_map(|r| &r.grant_handles);
+    let free = document.granted_abilities.iter().map(|g| &g.handle);
+    let greatest = held.chain(free).max();
+    let last = document.last_grant_handle.as_ref().or(greatest);
+    last.map_or(0, |handle| handle.0)
 }
 
 /// Whether a check looks at one moment.
@@ -329,11 +524,11 @@ enum Made {
 
 /// # Errors
 /// If the scenario needs something that the runtime or this runner can't do.
-pub fn run(json: &str, pace: Pace, reload: bool) -> Result<Run, String> {
+pub fn run(json: &str, pace: Pace, reload: Reload) -> Result<Run, String> {
     let scenario = Scenario::read(json)?;
     let (timeline, expect) = (scenario.timeline, scenario.expect);
     let seed = scenario.world.seed()?;
-    let mut player = Player::new(scenario.world.content()?, seed, pace, reload)?;
+    let mut player = Player::new(scenario.world.content(&timeline)?, seed, pace, reload)?;
     texts(
         &serde_json::from_str(json).map_err(|e| e.to_string())?,
         &mut player.texts,
@@ -355,24 +550,31 @@ pub fn run(json: &str, pace: Pace, reload: bool) -> Result<Run, String> {
         return Err("something happens after the end".into());
     }
 
+    // For the checks of the moment right before or after an entry.
+    let look = |player: &Player, observed: &mut Vec<Option<Value>>, entry: &Entry, when: &str| {
+        for (expect, seen) in expect.iter().zip(observed) {
+            if has_moment(expect) && entry.id.is_some() && expect[when] == json!(entry.id) {
+                *seen = Some(player.look(expect)?);
+            }
+        }
+        Ok::<_, String>(())
+    };
     let mut made = vec![Made::Nothing; timeline.len()];
     let mut outcomes = BTreeMap::new();
+    let mut moments = vec![];
     for now in instants {
         player.go_to(now)?;
         for (position, entry) in timeline.iter().enumerate() {
             if time(entry.at)? != now {
                 continue;
             }
-            let look = |player: &Player, observed: &mut Vec<Option<Value>>, when: &str| {
-                for (expect, seen) in expect.iter().zip(observed) {
-                    if has_moment(expect) && entry.id.is_some() && expect[when] == json!(entry.id) {
-                        *seen = Some(player.look(expect)?);
-                    }
-                }
-                Ok::<_, String>(())
-            };
-            look(&player, &mut observed, "before")?;
-            made[position] = match entry.call()? {
+            let call = entry.call()?;
+            if matches!(call, Call::Document(_)) {
+                continue;
+            }
+            look(&player, &mut observed, entry, "before")?;
+            made[position] = match call {
+                Call::Document(_) => Made::Nothing,
                 Call::Apply(name, level) => {
                     let (outcome, handle) = player.apply(name, level, entry.id.as_ref())?;
                     if let Some(id) = &entry.id {
@@ -386,7 +588,7 @@ pub fn run(json: &str, pace: Pace, reload: bool) -> Result<Run, String> {
                 }
             };
             player.step()?;
-            look(&player, &mut observed, "after")?;
+            look(&player, &mut observed, entry, "after")?;
         }
         for (entry, made) in timeline.iter().zip(&made) {
             if entry.end().map(time).transpose()? != Some(now) {
@@ -406,6 +608,30 @@ pub fn run(json: &str, pace: Pace, reload: bool) -> Result<Run, String> {
         }
         kepler_ugas::settle(&mut player.world).map_err(|e| e.to_string())?;
         player.step()?;
+        for entry in &timeline {
+            let Call::Document(call) = entry.call()? else {
+                continue;
+            };
+            if time(entry.at)? != now {
+                continue;
+            }
+            look(&player, &mut observed, entry, "before")?;
+            player.document_call(&call, entry.id.as_ref())?;
+            player.step()?;
+            look(&player, &mut observed, entry, "after")?;
+        }
+        let calls = timeline.iter().flat_map(|e| [Some(e.at), e.end()]);
+        let mut calls = calls.flatten().map(time);
+        let has_calls = calls.any(|at| at == Ok(now));
+        let document = player.capture()?;
+        if reload == Reload::Document {
+            player.restore(&document).map_err(|e| e.to_string())?;
+        }
+        moments.push(Moment {
+            at: now,
+            document,
+            has_calls,
+        });
         for (expect, seen) in expect.iter().zip(&mut observed) {
             let at = expect["at"].as_f64().map(time).transpose()?;
             if has_moment(expect) && at == Some(now) {
@@ -423,7 +649,11 @@ pub fn run(json: &str, pace: Pace, reload: bool) -> Result<Run, String> {
             None => player.recall(expect, &outcomes),
         })
         .collect::<Result<_, _>>()?;
+    let executed = player.events.into_iter().filter(|e| e.2 == "executed");
     Ok(Run {
+        content: player.content,
+        moments,
+        executions: executed.map(|(at, effect, _)| (at, effect)).collect(),
         observed,
         hashes: player.hashes,
     })
