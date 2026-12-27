@@ -5,7 +5,7 @@ use std::{
     process::{Child, ChildStdin, Stdio},
     sync::{
         Arc, Mutex,
-        mpsc::{Receiver, channel},
+        mpsc::{Receiver, RecvTimeoutError, channel},
     },
     thread,
     time::Duration,
@@ -24,6 +24,8 @@ pub struct Client {
     pub from: Receiver<Value>,
     /// The client reads nothing while a test holds this.
     pub ears: Arc<Mutex<()>>,
+    /// Closes when the program is gone.
+    ended: Receiver<()>,
     pub ids: u64,
     pub modern: bool,
 }
@@ -48,6 +50,7 @@ impl Client {
         command.args(["mcp", "--as", agent, "--project"]);
         command.arg(&project.root).current_dir("/");
         command.stdin(Stdio::piped()).stdout(Stdio::piped());
+        command.stderr(Stdio::piped());
         let mut child = command.spawn().unwrap();
         let out = BufReader::new(child.stdout.take().unwrap());
         let (lines, from) = channel();
@@ -64,11 +67,19 @@ impl Client {
                 }
             }
         });
+        // The system closes this one with the program, even if nobody reads the answers.
+        let mut errors = child.stderr.take().unwrap();
+        let (running, ended) = channel::<()>();
+        thread::spawn(move || {
+            let _ = std::io::copy(&mut errors, &mut std::io::stderr());
+            drop(running);
+        });
         Self {
             to: child.stdin.take(),
             child,
             from,
             ears,
+            ended,
             ids: 0,
             modern: true,
         }
@@ -152,19 +163,17 @@ impl Client {
     }
 
     pub fn ends(&mut self) {
-        let id = self.child.id().to_string();
-        let child = &mut self.child;
-        thread::scope(|scope| {
-            let (tell, ended) = channel();
-            scope.spawn(move || tell.send(child.wait()));
-            if ended.recv_timeout(LONG).is_err() {
-                // The thread waits until it's gone.
-                let _ = std::process::Command::new("kill")
-                    .args(["-KILL", &id])
-                    .status();
-                panic!("it doesn't end");
-            }
-        });
+        assert!(self.ends_within(LONG), "it doesn't end");
+    }
+
+    /// Whether it ends in time. If not, it still runs, and dropping this kills it.
+    pub fn ends_within(&mut self, limit: Duration) -> bool {
+        if self.ended.recv_timeout(limit) == Err(RecvTimeoutError::Disconnected) {
+            self.child.wait().unwrap();
+            return true;
+        }
+        // Another program can hold a copy of its errors open.
+        self.child.try_wait().unwrap().is_some()
     }
 }
 
