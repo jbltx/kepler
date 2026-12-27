@@ -10,7 +10,7 @@ use std::num::NonZeroU32;
 pub const VERSION: i64 = 1;
 
 /// Counters in a document go up to this. It leaves room to count on.
-const MAX_COUNT: u64 = 1 << 62;
+pub(super) const MAX_COUNT: u64 = 1 << 62;
 
 /// The state of one controller, as `schemas/gc_snapshot.json` of UGAS defines it. Text that serde
 /// can't read as a `Snapshot` is a [`Reason::Malformed`] document.
@@ -168,7 +168,7 @@ pub struct SavedGrant {
     pub handle: Digits,
 }
 
-/// A region that the entity is in. This crate has no regions yet, so a load refuses each one.
+/// A region that the entity is in. This crate has no regions yet, so it refuses each one.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SavedRegion {

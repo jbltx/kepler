@@ -7,13 +7,17 @@ use kepler_ugas::content::{
     Definitions, Duration, EffectDef, ExecutionPolicy, Magnitude, Modifier, Operation, Period, Tag,
 };
 use kepler_ugas::save::{
-    CaptureError, Digits, Reason, Refused, SavedRegion, Snapshot, advance, capture, restore,
+    CaptureError, Digits, DurationPolicy, PeriodicState, QueuePlace, Reason, Record, Refused,
+    SavedAttribute, SavedGrant, SavedRegion, SavedSet, SavedStream, Snapshot, VERSION, advance,
+    capture, restore,
 };
 use kepler_ugas::{
     AbilityId, AttributeId, ControllerId, EffectId, EffectSpec, EventKind, Events, Handle, InputId,
     MissingContent, TagId, Time, add_controller, apply, grant, install, view,
 };
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::num::NonZeroU32;
 use std::sync::Arc;
 
 const HERO: &str = "hero";
@@ -265,9 +269,8 @@ fn restored_effects_come_after_those_of_other_entities() {
     assert_eq!(targets, [second, first]);
 }
 
-/// A document with one of everything.
-fn full() -> (World, Entity, Snapshot) {
-    let effects = vec![
+fn one_of_everything() -> Vec<EffectDef> {
+    vec![
         burn("Burn", 5.0, 1.0),
         queued(burn("Chain", 5.0, 1.0)),
         EffectDef {
@@ -278,8 +281,12 @@ fn full() -> (World, Entity, Snapshot) {
             granted_abilities: vec![AbilityGrant::new(AbilityId::of("Kick"))],
             ..lasting("Boots", 9.0)
         },
-    ];
-    let (mut world, entity) = world(content(effects));
+    ]
+}
+
+/// A document with one of everything.
+fn full() -> (World, Entity, Snapshot) {
+    let (mut world, entity) = world(content(one_of_everything()));
     let kick = AbilityGrant {
         input: Some(InputId::of("Fire")),
         ..AbilityGrant::new(AbilityId::of("Kick"))
@@ -390,7 +397,509 @@ fn a_load_refuses_what_the_world_cannot_have() {
         let refused = restore(&mut world, entity, HERO, &document).unwrap_err();
         assert_eq!(refused.reason, *reason, "{n}: {refused}");
         assert!(world.save().unwrap() == before, "{n}: {refused}");
+        let refused = advance(&content(one_of_everything()), &document, 1.0, None).unwrap_err();
+        assert_eq!(refused.reason, *reason, "{n}: {refused}");
     }
+}
+
+/// UGAS §14.5: it changes nothing. The corpus has the case without a new timestamp.
+#[test]
+fn an_advance_by_zero_keeps_the_timestamp() {
+    let (_, _, mut document) = full();
+    let content = content(one_of_everything());
+    document.capture_timestamp = Some(1000.0);
+    let same = advance(&content, &document, 0.0, Some(1600.0)).unwrap();
+    assert_eq!(same.document, document);
+}
+
+/// The highest number that a document may have.
+const LIMIT: u64 = 1 << 62;
+
+#[test]
+fn ranks_above_the_limit_are_counted_again() {
+    let effects = || {
+        vec![
+            queued(lasting("Chain", 5.0)),
+            lasting("Short", 1.0),
+            lasting("Long", 99.0),
+        ]
+    };
+    let (mut world, entity) = world(content(effects()));
+    for name in ["Short", "Chain", "Long", "Chain", "Chain"] {
+        hit(&mut world, entity, name);
+    }
+    let mut document = capture(&mut world, entity, HERO).unwrap();
+    let limit = LIMIT as i64;
+    for (record, rank) in document.active_effects.iter_mut().zip([-3, 7, limit]) {
+        record.activation_order = Some(rank);
+    }
+    let order = |seconds| {
+        let after = advance(&content(effects()), &document, seconds, None).unwrap();
+        let running = after.document.active_effects.iter();
+        running
+            .map(|r| (r.handle.0, r.activation_order))
+            .collect::<Vec<_>>()
+    };
+    // Nothing starts, so the ranks stay.
+    let same = [(2, Some(7)), (3, Some(limit)), (4, None), (5, None)];
+    assert_eq!(order(2.0), same);
+    assert_eq!(order(6.0), [(3, Some(1)), (4, Some(2)), (5, None)]);
+    assert_eq!(order(11.0), [(3, Some(1)), (5, Some(2))]);
+    // What started is gone again.
+    assert_eq!(order(16.0), [(3, Some(limit))]);
+    let after = advance(&content(effects()), &document, 6.0, None).unwrap();
+    restore(&mut world, entity, HERO, &after.document).unwrap();
+}
+
+#[test]
+fn an_advance_that_needs_too_many_grants_is_refused() {
+    let boots = || EffectDef {
+        granted_abilities: vec![AbilityGrant::new(AbilityId::of("Kick"))],
+        ..queued(lasting("Boots", 5.0))
+    };
+    let (mut world, entity) = world(content(vec![boots()]));
+    for _ in 0..3 {
+        hit(&mut world, entity, "Boots");
+    }
+    let mut document = capture(&mut world, entity, HERO).unwrap();
+    document.last_grant_handle = Some(Digits(LIMIT - 1));
+    let after = |seconds| advance(&content(vec![boots()]), &document, seconds, None);
+    let last = after(6.0).unwrap().document;
+    assert_eq!(last.last_grant_handle, Some(Digits(LIMIT)));
+    restore(&mut world, entity, HERO, &last).unwrap();
+    // The third one needs another, also if it is gone again.
+    for seconds in [11.0, 16.0] {
+        assert_eq!(after(seconds).unwrap_err().reason, Reason::NotSupported);
+    }
+}
+
+#[test]
+fn an_effect_that_outlasts_the_clock_stops_an_advance_beyond_it() {
+    let effects = || vec![lasting("Curse", 1e300), lasting("Short", 9.0)];
+    let content = content(effects());
+    for (name, works) in [("Curse", false), ("Short", true)] {
+        let (mut world, entity) = world(self::content(effects()));
+        hit(&mut world, entity, name);
+        let document = capture(&mut world, entity, HERO).unwrap();
+        let away = advance(&content, &document, 1e10, None);
+        assert_eq!(away.map_err(|e| e.reason).is_ok(), works, "{name}");
+        advance(&content, &document, 3e9, None).unwrap();
+        // The same in the world itself.
+        go_to(&mut world, 1e10);
+        assert_eq!(capture(&mut world, entity, HERO).is_ok(), works, "{name}");
+    }
+}
+
+/// What a world can reach after the load of a document at the limits.
+#[test]
+fn a_capture_refuses_what_no_load_accepts() {
+    type Edit = fn(&mut Snapshot);
+    type Act = fn(&mut World, Entity);
+    let cases: &[(Edit, Act)] = &[
+        (
+            |d| d.last_effect_handle = Some(Digits(LIMIT)),
+            |world, entity| {
+                hit(world, entity, "Burn");
+            },
+        ),
+        (
+            |d| d.last_grant_handle = Some(Digits(LIMIT)),
+            |world, entity| {
+                hit(world, entity, "Boots");
+            },
+        ),
+        (
+            |d| d.stream.as_mut().unwrap().draws = LIMIT,
+            |world, entity| {
+                hit(world, entity, "Hail");
+            },
+        ),
+        (
+            |d| {
+                let hail = d.active_effects.iter_mut().find(|r| r.stream.is_some());
+                hail.unwrap().stream.as_mut().unwrap().draws = LIMIT;
+            },
+            |world, _| go_to(world, 3.0),
+        ),
+    ];
+    for (n, (change, act)) in cases.iter().enumerate() {
+        let (mut world, entity, mut document) = full();
+        change(&mut document);
+        restore(&mut world, entity, HERO, &document).unwrap();
+        assert_eq!(capture(&mut world, entity, HERO).unwrap(), document, "{n}");
+        act(&mut world, entity);
+        let error = capture(&mut world, entity, HERO).unwrap_err();
+        assert!(matches!(error, CaptureError::Refused(_)), "{n}: {error}");
+    }
+    // The clock ends before the second execution.
+    let age = EffectDef {
+        duration: Duration::Infinite,
+        ..burn("Age", 1.0, 2e9)
+    };
+    let (mut world, entity) = world(content(vec![age]));
+    hit(&mut world, entity, "Age");
+    go_to(&mut world, 1e9);
+    capture(&mut world, entity, HERO).unwrap();
+    go_to(&mut world, 2e9);
+    let error = capture(&mut world, entity, HERO).unwrap_err();
+    assert!(matches!(error, CaptureError::Refused(_)), "{error}");
+}
+
+const CONTROLLERS: [&str; 3] = ["GC_Hero", "GC_Rider", "GC_Golem"];
+
+/// Three controllers. `Vitals` isn't the same set in the third one.
+fn three_controllers(effects: Vec<EffectDef>) -> Content {
+    let set = |name: &str, attributes: &[&str]| AttributeSet {
+        name: name.into(),
+        attributes: attributes
+            .iter()
+            .map(|name| AttributeDef {
+                name: (*name).into(),
+                base: 100.0,
+                min: None,
+                max: None,
+            })
+            .collect(),
+    };
+    let sets = [
+        vec![set("Vitals", &[HEALTH, "Mana"])],
+        vec![set("Vitals", &[HEALTH, "Mana"]), set("Vehicle", &["Speed"])],
+        vec![set("Vitals", &[HEALTH, "Armor"])],
+    ];
+    let controllers = CONTROLLERS.iter().zip(sets);
+    Content::new(Definitions {
+        effects,
+        controllers: controllers
+            .map(|(name, attribute_sets)| ControllerDef {
+                name: (*name).into(),
+                attribute_sets,
+                ..ControllerDef::default()
+            })
+            .collect(),
+        abilities: vec!["Kick".into()],
+        inputs: vec!["Fire".into()],
+        ..Definitions::default()
+    })
+    .unwrap()
+}
+
+fn saved_set(name: &str, attributes: &[&str]) -> SavedSet {
+    SavedSet {
+        name: name.into(),
+        attributes: attributes
+            .iter()
+            .map(|name| SavedAttribute {
+                name: (*name).into(),
+                base_value: 50.0,
+                current_value: None,
+            })
+            .collect(),
+    }
+}
+
+fn empty_document(attribute_sets: Vec<SavedSet>) -> Snapshot {
+    Snapshot {
+        schema: None,
+        kind: None,
+        version: VERSION,
+        owner_actor_id: HERO.into(),
+        capture_timestamp: None,
+        attribute_sets,
+        active_effects: vec![],
+        last_effect_handle: None,
+        last_grant_handle: None,
+        granted_abilities: vec![],
+        regions: vec![],
+        stream: None,
+    }
+}
+
+#[test]
+fn an_advance_needs_one_controller_with_all_attributes() {
+    let content = three_controllers(vec![]);
+    let vitals = |names| saved_set("Vitals", names);
+    let vehicle = || saved_set("Vehicle", &["Speed"]);
+    let mana = [HEALTH, "Mana"];
+    let armor = [HEALTH, "Armor"];
+    for (sets, reason) in [
+        (vec![vitals(&mana)], None),
+        (vec![vehicle(), vitals(&mana)], None),
+        (vec![vitals(&armor)], None),
+        (vec![], Some(Reason::ContentMismatch)),
+        (vec![vehicle()], Some(Reason::ContentMismatch)),
+        (vec![vitals(&[HEALTH])], Some(Reason::ContentMismatch)),
+        // Each name is known, but not to one controller.
+        (
+            vec![vitals(&armor), vehicle()],
+            Some(Reason::UnknownReference),
+        ),
+        (
+            vec![vitals(&[HEALTH, "Mana", "Armor"])],
+            Some(Reason::UnknownReference),
+        ),
+    ] {
+        let document = empty_document(sets);
+        for seconds in [0.0, 1.0] {
+            let advanced = advance(&content, &document, seconds, None);
+            assert_eq!(advanced.err().map(|e| e.reason), reason, "{document:?}");
+        }
+    }
+}
+
+/// Makes documents of all kinds, most of them near a limit or with something wrong.
+struct Maker {
+    random: Pcg32,
+    effects: Vec<EffectDef>,
+}
+
+impl Maker {
+    fn below(&mut self, end: u32) -> u32 {
+        self.random.next_int(0, i64::from(end)).unwrap() as u32
+    }
+
+    fn one_in(&mut self, n: u32) -> bool {
+        self.below(n) == 0
+    }
+
+    fn pick<T: Clone>(&mut self, from: &[T]) -> T {
+        from[self.below(from.len() as u32) as usize].clone()
+    }
+
+    fn stream(&mut self, waiting: bool) -> SavedStream {
+        let draws = [0, 5, LIMIT - 1, LIMIT, LIMIT + 1];
+        SavedStream {
+            profile: Pcg32::PROFILE.into(),
+            state: Digits(u64::from(self.below(1 << 30))),
+            increment: Digits(u64::from(self.below(1 << 30)) * 2 + 1),
+            draws: if waiting { 0 } else { self.pick(&draws) },
+        }
+    }
+
+    fn sets(&mut self) -> Vec<SavedSet> {
+        let mana = saved_set("Vitals", &[HEALTH, "Mana"]);
+        let armor = saved_set("Vitals", &[HEALTH, "Armor"]);
+        let vehicle = saved_set("Vehicle", &["Speed"]);
+        let all = [
+            vec![mana.clone()],
+            vec![mana, vehicle.clone()],
+            vec![armor.clone()],
+            vec![armor, vehicle],
+            vec![],
+        ];
+        // The last two fit no controller.
+        let kinds = if self.one_in(10) { 5 } else { 3 };
+        all[self.below(kinds) as usize].clone()
+    }
+
+    fn record(&mut self, effect: &EffectDef, place: u64) -> Record {
+        let waiting = place > 0;
+        let lasts = effect.duration != Duration::Infinite;
+        let left = [1e-12, 0.1, 0.5, 1.0, 2.0, 5.0, 3e9, 1e300];
+        let period = effect.period.map(|period| {
+            let elapsed = [0.0, 0.1, period.seconds / 3.0, period.seconds.next_down()];
+            let far = (3e9 / period.seconds) as u64;
+            PeriodicState {
+                period_elapsed: if waiting { 0.0 } else { self.pick(&elapsed) },
+                execution_count: if waiting {
+                    0
+                } else {
+                    self.pick(&[0, 0, 1, 7, far, far * 2])
+                },
+            }
+        });
+        let sequential = effect.execution_policy == ExecutionPolicy::RunInSequence;
+        Record {
+            handle: Digits(0),
+            effect_class: effect.name.clone(),
+            duration_policy: if lasts {
+                DurationPolicy::HasDuration
+            } else {
+                DurationPolicy::Infinite
+            },
+            level: NonZeroU32::MIN,
+            instigator: Some(if self.one_in(60) { "wizard" } else { HERO }.into()),
+            source_ability: self.one_in(60).then(|| "Kick".into()),
+            remaining_duration: lasts.then(|| self.pick(&left)),
+            periodic_state: period,
+            execution_policy_state: sequential.then_some(QueuePlace { queue_index: place }),
+            activation_order: None,
+            captured_attributes: None,
+            source_last_values: BTreeMap::new(),
+            set_by_caller_magnitudes: BTreeMap::new(),
+            custom_magnitudes: BTreeMap::new(),
+            grant_handles: vec![],
+            stream: (!effect.calculations.is_empty()).then(|| self.stream(waiting)),
+        }
+    }
+
+    fn document(&mut self) -> Snapshot {
+        let mut document = empty_document(self.sets());
+        let mut waiting = vec![];
+        for effect in self.effects.clone() {
+            let count = match effect.execution_policy {
+                ExecutionPolicy::RunInMerge => self.below(2),
+                _ => self.below(4),
+            };
+            let records = (0..u64::from(count)).map(|n| match effect.execution_policy {
+                ExecutionPolicy::RunInSequence => self.record(&effect, n),
+                _ => self.record(&effect, 0),
+            });
+            let records: Vec<Record> = records.collect();
+            let (behind, active): (Vec<_>, Vec<_>) = records
+                .into_iter()
+                .partition(|r| r.execution_policy_state.is_some_and(|p| p.queue_index > 0));
+            document.active_effects.extend(active);
+            waiting.extend(behind);
+        }
+
+        // The last numbers of a kind are at the limit, or just below it.
+        let starts = [0, 0, LIMIT - 12, LIMIT - 30];
+        let mut next = self.pick(&starts);
+        let mut grants = self.pick(&starts);
+        let first_rank = self.pick(&[-9, 0, LIMIT as i64 - 8, LIMIT as i64 - 20]);
+        let has_ranks = !self.one_in(3);
+        for (rank, record) in (first_rank..).zip(&mut document.active_effects) {
+            record.activation_order = has_ranks.then_some(rank);
+            let effect = self.effects.iter().find(|e| e.name == record.effect_class);
+            for _ in &effect.unwrap().granted_abilities {
+                grants += 1;
+                record.grant_handles.push(Digits(grants));
+            }
+        }
+        document.active_effects.extend(waiting);
+        for record in &mut document.active_effects {
+            next += 1;
+            record.handle = Digits(next);
+        }
+        if self.one_in(2) {
+            grants += 1;
+            document.granted_abilities.push(SavedGrant {
+                ability_class: "Kick".into(),
+                level: NonZeroU32::MIN,
+                input_id: self.one_in(2).then(|| "Fire".into()),
+                handle: Digits(grants),
+            });
+        }
+        let last = [None, Some(Digits(LIMIT)), Some(Digits(LIMIT - 1))];
+        document.last_effect_handle = self.pick(&last);
+        document.last_grant_handle = self.pick(&last);
+        document.stream = self.one_in(2).then(|| self.stream(false));
+        document
+    }
+}
+
+type Loaded = Result<(World, Entity), Refused>;
+
+/// Loads a document into a new entity of this controller, on a clock that shows `now`.
+fn load(content: &Arc<Content>, name: &str, document: &Snapshot, now: f64) -> Loaded {
+    let mut world = World::new();
+    install(&mut world, content.clone());
+    let entity = world.spawn();
+    add_controller(&mut world, entity, ControllerId::of(name), 42).unwrap();
+    go_to(&mut world, now);
+    restore(&mut world, entity, HERO, document).map(|()| (world, entity))
+}
+
+/// The rule of all three calls: what `advance` accepts could be loaded, and what `advance` and
+/// `capture` return can be loaded.
+#[test]
+fn what_is_returned_can_be_loaded() {
+    let kick = AbilityGrant::new(AbilityId::of("Kick"));
+    let effects = vec![
+        burn("Burn", 5.0, 1.0),
+        queued(EffectDef {
+            granted_abilities: vec![kick, kick],
+            ..burn("Chain", 2.0, 1.0 / 7.0)
+        }),
+        queued(EffectDef {
+            calculations: vec![Arc::new(Roll)],
+            ..burn("Hail", 1.0, 0.5)
+        }),
+        EffectDef {
+            granted_abilities: vec![kick],
+            execution_policy: ExecutionPolicy::RunInMerge,
+            ..lasting("Boots", 9.0)
+        },
+        EffectDef {
+            duration: Duration::Infinite,
+            ..burn("Age", 1.0, 2e9)
+        },
+        EffectDef {
+            modifiers: vec![Modifier {
+                attribute: AttributeId::of(HEALTH),
+                operation: Operation::Multiply,
+                magnitude: Magnitude::Value(1.5),
+                channel: None,
+            }],
+            ..lasting("Blessing", 3.0)
+        },
+    ];
+    let content = Arc::new(three_controllers(effects.clone()));
+    let mut maker = Maker {
+        random: Pcg32::new(7, 0),
+        effects,
+    };
+    let (mut loaded, mut advanced, mut stopped, mut counted_again) = (0, 0, 0, 0);
+    let (mut captured, mut uncaptured) = (0, 0);
+    for n in 0..6000 {
+        let mut documents = vec![maker.document()];
+        let now = maker.pick(&[0.0, 0.0, 3.3, 3.07e9]);
+        let mut home = None;
+        for name in CONTROLLERS {
+            let Ok((mut world, entity)) = load(&content, name, &documents[0], now) else {
+                continue;
+            };
+            assert_eq!(home.replace(name), None, "{n}");
+            loaded += 1;
+            // One with copies of the Current Values, from a world that went on.
+            go_to(&mut world, now + maker.pick(&[0.0, 0.5, 1.0, 40.0]));
+            match capture(&mut world, entity, HERO) {
+                Ok(document) => {
+                    load(&content, name, &document, 0.0).unwrap();
+                    documents.push(document);
+                    captured += 1;
+                }
+                Err(CaptureError::Refused(_)) => uncaptured += 1,
+                Err(error) => panic!("{n}: {error}"),
+            }
+        }
+        for document in &documents {
+            for seconds in [0.0, 1e-12, 0.3, 1.0, 5.0, 1e4, 3.07e9, 1e300] {
+                let away = match (home, advance(&content, document, seconds, Some(1.0))) {
+                    (Some(name), Ok(away)) => {
+                        let result = load(&content, name, &away.document, 0.0);
+                        assert!(result.is_ok(), "{n}, {seconds} s: {:?}", result.err());
+                        away.document
+                    }
+                    (Some(_), Err(refused)) => {
+                        assert_eq!(refused.reason, Reason::NotSupported, "{n}: {refused}");
+                        assert!(seconds > 0.0, "{n}: {refused}");
+                        stopped += 1;
+                        continue;
+                    }
+                    (None, Err(_)) => continue,
+                    (None, Ok(_)) => panic!("{n}: no controller can load {document:?}"),
+                };
+                advanced += 1;
+                let last = |document: &Snapshot| {
+                    let ranks = document.active_effects.iter().map(|r| r.activation_order);
+                    ranks.max().flatten()
+                };
+                counted_again += u32::from(last(&away) > Some(0) && last(&away) < last(document));
+            }
+        }
+    }
+    let seen = [
+        loaded,
+        6000 - loaded,
+        advanced,
+        stopped,
+        counted_again,
+        captured,
+        uncaptured,
+    ];
+    println!("{seen:?}");
+    assert!(seen.iter().all(|count| *count > 100), "{seen:?}");
 }
 
 #[test]

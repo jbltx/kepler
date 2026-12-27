@@ -618,11 +618,9 @@ impl Content {
         self.inputs.get(&id).map(String::as_str)
     }
 
-    /// The attributes of a set with this name, in any controller. `None` if there is no such set.
-    pub(crate) fn attribute_set(&self, name: &str) -> Option<Vec<AttributeId>> {
-        let mut sets = self.controllers.values().filter_map(|c| c.set(name));
-        let first = sets.next()?.to_vec();
-        Some(sets.fold(first, |all, set| [&all, set].concat()))
+    /// All configurations.
+    pub(crate) fn controllers(&self) -> impl Iterator<Item = &Config> {
+        self.controllers.values()
     }
 
     /// The effect of an instance.

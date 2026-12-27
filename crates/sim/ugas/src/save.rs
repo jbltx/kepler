@@ -73,7 +73,7 @@ fn refuse<T>(reason: Reason, detail: impl Into<String>) -> Result<T, Refused> {
 }
 
 /// Why there is no document.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CaptureError {
     /// The entity is gone or has no controller.
     NoController,
@@ -81,6 +81,9 @@ pub enum CaptureError {
     Missing(MissingContent),
     /// An execution that was due failed.
     Overflow(Overflow),
+    /// No entity could load the document. Such as when a handle is above 2^62, or when the clock can't
+    /// reach the next execution of an effect.
+    Refused(Refused),
 }
 
 impl fmt::Display for CaptureError {
@@ -89,6 +92,7 @@ impl fmt::Display for CaptureError {
             Self::NoController => f.write_str("the entity has no controller"),
             Self::Missing(missing) => missing.fmt(f),
             Self::Overflow(overflow) => overflow.fmt(f),
+            Self::Refused(refused) => refused.fmt(f),
         }
     }
 }
@@ -175,26 +179,28 @@ fn load_stream(stream: &SavedStream) -> Option<Pcg32> {
 /// no more calls at this instant.
 ///
 /// # Errors
-/// If the entity has no controller, the content lacks a name, or an execution at this instant fails.
-/// What is due may have happened then.
+/// If the entity has no controller, the content lacks a name, an execution at this instant fails, or
+/// [`restore`] would refuse the document. What is due may have happened then.
 pub fn capture(world: &mut World, entity: Entity, owner: &str) -> Result<Snapshot, CaptureError> {
     settle(world).map_err(CaptureError::Overflow)?;
     let content = content(world);
     let now = world.resource::<Clock>().now;
     let controllers = world.read::<Controller>();
     let gc = controllers.get(entity).ok_or(CaptureError::NoController)?;
-    write(&content, gc, now, owner).map_err(CaptureError::Missing)
+    let config = content.controller(gc.config);
+    let config = config.ok_or(CaptureError::Missing(MissingContent::Controller(gc.config)))?;
+    let document = write(&content, config, gc, now, owner).map_err(CaptureError::Missing)?;
+    check(&content, &document, &[config]).map_err(CaptureError::Refused)?;
+    Ok(document)
 }
 
 fn write(
     content: &Content,
+    config: &Config,
     gc: &Controller,
     now: Time,
     owner: &str,
 ) -> Result<Snapshot, MissingContent> {
-    let config = content
-        .controller(gc.config)
-        .ok_or(MissingContent::Controller(gc.config))?;
     if !gc.base.keys().eq(config.attributes.keys()) {
         return Err(MissingContent::Attributes(gc.config));
     }
@@ -323,18 +329,11 @@ fn in_document_order(
     active
 }
 
-/// The attribute sets that a document may name.
-enum Known<'c> {
-    /// Those of the controller that it is loaded into.
-    Controller(&'c Config),
-    /// All of the content: a document doesn't say which controller it is for.
-    All,
-}
-
-/// Checks everything of UGAS §14.4.1 but the Current Values.
-fn check(content: &Content, document: &Snapshot, known: &Known) -> Result<(), Refused> {
+/// Checks everything of UGAS §14.4.1 but the owner and the Current Values. One of the configurations
+/// must have all attributes of the document, and no others: a document doesn't say which it is for.
+fn check(content: &Content, document: &Snapshot, configs: &[&Config]) -> Result<(), Refused> {
     document.check_form()?;
-    check_names(content, document, known)?;
+    let configs = check_names(content, document, configs)?;
 
     let mut given = BTreeSet::new();
     for set in &document.attribute_sets {
@@ -352,32 +351,58 @@ fn check(content: &Content, document: &Snapshot, known: &Known) -> Result<(), Re
             return refuse(Reason::ContentMismatch, detail);
         }
     }
-    if let Known::Controller(config) = known
-        && let Some(id) = config.attributes.keys().find(|id| !given.contains(id))
-    {
-        let detail = format!("`{}` has no value", config.attributes[id].name);
-        return refuse(Reason::ContentMismatch, detail);
+    let lacks = |config: &&Config| {
+        let mut attributes = config.attributes.iter();
+        let lacking = attributes.find(|(id, _)| !given.contains(id));
+        lacking.map(|(_, attribute)| attribute.name.clone())
+    };
+    let lacking: Option<Vec<String>> = configs.iter().map(lacks).collect();
+    if let Some(name) = lacking.as_deref().and_then(<[_]>::first) {
+        return refuse(Reason::ContentMismatch, format!("`{name}` has no value"));
     }
     check_clock(content, document)
 }
 
-fn check_names(content: &Content, document: &Snapshot, known: &Known) -> Result<(), Refused> {
+/// The first attribute set or attribute that this configuration doesn't have.
+fn unknown_attribute(config: &Config, document: &Snapshot) -> Option<String> {
+    document.attribute_sets.iter().find_map(|set| {
+        let Some(has) = config.set(&set.name) else {
+            return Some(format!("the attribute set `{}` doesn't exist", set.name));
+        };
+        let mut names = set.attributes.iter().map(|a| &a.name);
+        let name = names.find(|name| !has.contains(&AttributeId::of(name)))?;
+        Some(format!("the attribute `{name}` doesn't exist"))
+    })
+}
+
+/// The configurations that have every attribute of the document. There is at least one.
+fn check_names<'c>(
+    content: &Content,
+    document: &Snapshot,
+    configs: &[&'c Config],
+) -> Result<Vec<&'c Config>, Refused> {
     let unknown = |what: &str, name: &str| {
         let detail = format!("the {what} `{name}` doesn't exist");
         refuse(Reason::UnknownReference, detail)
     };
-    for set in &document.attribute_sets {
-        let has: Option<Vec<AttributeId>> = match known {
-            Known::Controller(config) => config.set(&set.name).map(<[_]>::to_vec),
-            Known::All => content.attribute_set(&set.name),
-        };
-        let Some(has) = has else {
-            return unknown("attribute set", &set.name);
-        };
-        let mut names = set.attributes.iter().map(|a| &a.name);
-        if let Some(name) = names.find(|name| !has.contains(&AttributeId::of(name))) {
-            return unknown("attribute", name);
+    let mut fitting = vec![];
+    let mut why = None;
+    for config in configs {
+        match unknown_attribute(config, document) {
+            Some(detail) => why = Some(detail),
+            None => fitting.push(*config),
         }
+    }
+    if fitting.is_empty() {
+        let detail = match why {
+            Some(detail) if configs.len() == 1 => detail,
+            _ => "no controller has all of its attributes".into(),
+        };
+        return refuse(Reason::UnknownReference, detail);
+    }
+    // This crate has no regions yet.
+    if let Some(region) = document.regions.first() {
+        return unknown("region", &region.region);
     }
     let mut effects = document.active_effects.iter().map(|r| &r.effect_class);
     if let Some(name) = effects.find(|name| content.effect(EffectId::of(name)).is_none()) {
@@ -398,7 +423,7 @@ fn check_names(content: &Content, document: &Snapshot, known: &Known) -> Result<
     let mut streams = streams.chain([&document.stream]).flatten();
     match streams.find(|stream| stream.profile != Pcg32::PROFILE) {
         Some(stream) => unknown("random generator", &stream.profile),
-        None => Ok(()),
+        None => Ok(fitting),
     }
 }
 
@@ -484,8 +509,12 @@ pub fn restore(
         let detail = "the content lacks the configuration of the entity";
         return refuse(Reason::UnknownReference, detail);
     };
-    check(&content, document, &Known::Controller(config))?;
-    check_owner(document, owner)?;
+    check(&content, document, &[config])?;
+    if document.owner_actor_id != owner {
+        let detail = format!("it belongs to `{}`", document.owner_actor_id);
+        return refuse(Reason::UnknownReference, detail);
+    }
+    check_provenance(document)?;
     let restored = read(&content, gc, document, &clock);
     check_values(&content, &restored, document)?;
     clock.last_rank += restored.running.len() as u64;
@@ -493,24 +522,18 @@ pub fn restore(
     Ok(())
 }
 
-fn check_owner(document: &Snapshot, owner: &str) -> Result<(), Refused> {
-    if document.owner_actor_id != owner {
-        let detail = format!("it belongs to `{}`", document.owner_actor_id);
-        return refuse(Reason::UnknownReference, detail);
-    }
-    if let Some(region) = document.regions.first() {
-        let detail = format!("the region `{}` doesn't exist", region.region);
-        return refuse(Reason::UnknownReference, detail);
-    }
-    // The state has no place for these. A later save would claim that the entity applied them.
-    for record in &document.active_effects {
-        if record.instigator.as_deref() != Some(owner) || record.source_ability.is_some() {
+/// The state has no place for another source. A later save would claim that the entity applied it.
+fn check_provenance(document: &Snapshot) -> Result<(), Refused> {
+    let owner = Some(&document.owner_actor_id);
+    let mut records = document.active_effects.iter();
+    match records.find(|r| r.instigator.as_ref() != owner || r.source_ability.is_some()) {
+        Some(record) => {
             let name = &record.effect_class;
             let detail = format!("`{name}` was applied by another entity, a region or an ability");
-            return refuse(Reason::NotSupported, detail);
+            refuse(Reason::NotSupported, detail)
         }
+        None => Ok(()),
     }
-    Ok(())
 }
 
 /// The controller of a document that was checked.

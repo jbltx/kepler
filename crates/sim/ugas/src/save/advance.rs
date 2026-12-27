@@ -1,11 +1,11 @@
 //! Time that passed between a save and a load (UGAS §14.5).
 
 use super::{
-    Digits, Known, PeriodicState, Reason, Record, Refused, Resumed, Snapshot, check,
-    in_document_order, last_handle, refuse, timers,
+    Digits, PeriodicState, Reason, Record, Refused, Resumed, Snapshot, check, check_provenance,
+    document::MAX_COUNT, in_document_order, last_handle, refuse, timers,
 };
 use crate::EffectId;
-use crate::content::{Content, EffectDef};
+use crate::content::{Config, Content, EffectDef};
 use crate::time::Time;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -189,20 +189,34 @@ impl<'c> Gap<'c> {
     }
 }
 
+/// Counts the ranks from 1 again if one is too high for a document. Only their order counts (UGAS
+/// §14.3.5).
+fn renumber(running: &mut [Record]) {
+    let ranks = running.iter().filter_map(|r| r.activation_order);
+    if ranks.max().is_some_and(|last| last > MAX_COUNT as i64) {
+        for (rank, record) in (1..).zip(running) {
+            record.activation_order = Some(rank);
+        }
+    }
+}
+
 /// Lets `seconds` pass in a document, for the time that a player was away. The result is what
 /// [`capture`](super::capture) would write if the world had run on without calls, except that no
 /// Base Value changes: periodic executions and the effects that follow an expiry are only listed.
 /// Whether they count is a decision of the game.
 ///
 /// `timestamp` is what the caller's own clock shows now. It takes the place of
-/// `capture_timestamp`.
+/// `capture_timestamp`. But an advance by 0 changes nothing, also not that (UGAS §14.5).
 ///
 /// The work depends on the number of records, not on the time: each record starts and ends at most
 /// once, and its executions are counted, not performed.
 ///
 /// # Errors
-/// If the time is negative or not finite, or if the document can't be loaded into any controller of
-/// this content.
+/// If the time is negative or not finite, or if no controller of this content could load the document
+/// before or after. After, that is when there are no more grant handles, or when an effect with a
+/// duration outlasts the clock.
+///
+/// It doesn't compare the copies of the Current Values: only a load does.
 pub fn advance(
     content: &Content,
     document: &Snapshot,
@@ -215,7 +229,9 @@ pub fn advance(
     if timestamp.is_some_and(|t| !t.is_finite()) {
         return refuse(Reason::InvalidTime, "the timestamp isn't finite");
     }
-    check(content, document, &Known::All)?;
+    let configs: Vec<&Config> = content.controllers().collect();
+    check(content, document, &configs)?;
+    check_provenance(document)?;
     let mut result = document.clone();
     if seconds == 0.0 {
         return Ok(Advanced {
@@ -238,20 +254,22 @@ pub fn advance(
             attribute.current_value = None;
         }
     }
-    let gone: BTreeSet<Digits> = expired.iter().map(|a| a.saved.handle).collect();
-    for region in &mut result.regions {
-        region
-            .applied_effects
-            .retain(|handle| !gone.contains(handle));
-    }
+    let mut running: Vec<Record> = left.into_iter().map(|a| a.record).collect();
+    renumber(&mut running);
     result.active_effects = in_document_order(
-        left.into_iter().map(|a| a.record).collect(),
+        running,
         gap.queues.into_values().flatten().cloned().collect(),
         |record| record.execution_policy_state.is_some(),
     );
     result.last_effect_handle = last_handle(document.last_effect());
     result.last_grant_handle = last_handle(gap.last_grant);
     result.capture_timestamp = timestamp;
+    check(content, &result, &configs).or_else(|why| {
+        refuse(
+            Reason::NotSupported,
+            format!("after that time, {}", why.detail),
+        )
+    })?;
     Ok(Advanced {
         document: result,
         executions,
