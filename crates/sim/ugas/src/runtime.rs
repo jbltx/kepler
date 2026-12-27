@@ -1,6 +1,6 @@
 use crate::content::{AbilityGrant, Content, Duration, ExecutionPolicy, OverflowPolicy};
 use crate::controller::{Controller, Grant, GrantHandle, Handle, Running, Waiting};
-use crate::{AttributeId, ControllerId, EffectId, TagId, Time};
+use crate::{AbilityId, AttributeId, ControllerId, EffectId, InputId, TagId, Time};
 use kepler_ecs::codec::{CodecError, Reader, Writer};
 use kepler_ecs::{Column, Entity, Part, Resource, World};
 use kepler_math::Pcg32;
@@ -26,9 +26,9 @@ impl Part for Loaded {
 }
 
 #[derive(Default, Serialize, Deserialize)]
-struct Clock {
-    now: Time,
-    last_rank: u64,
+pub(crate) struct Clock {
+    pub now: Time,
+    pub last_rank: u64,
 }
 
 impl Resource for Clock {
@@ -183,7 +183,7 @@ impl From<Overflow> for Rejected {
     }
 }
 
-/// State refers to a definition that the content doesn't have.
+/// State refers to something that the content doesn't have.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MissingContent {
     Controller(ControllerId),
@@ -191,6 +191,12 @@ pub enum MissingContent {
     /// The effect changed: an active instance needs a number that has no value any more, or a random
     /// stream that the state doesn't have.
     Values(EffectId),
+    /// The attributes of the configuration changed.
+    Attributes(ControllerId),
+    /// The name of an ability.
+    Ability(AbilityId),
+    /// The name of an input.
+    Input(InputId),
 }
 
 impl fmt::Display for MissingContent {
@@ -209,7 +215,7 @@ struct Runtime<'w> {
     controllers: RefMut<'w, Column<Controller>>,
 }
 
-fn content(world: &World) -> Arc<Content> {
+pub(crate) fn content(world: &World) -> Arc<Content> {
     world.part::<Loaded>(CONTENT).0.clone()
 }
 
@@ -330,7 +336,7 @@ impl<'w> Runtime<'w> {
 
         let longer = |running: &Running| match (running.end, duration) {
             (Some(end), Some(duration)) => {
-                Some(end.max(effect.end(running.start, now.after(duration))))
+                Some(end.max(effect.end(running.start, running.age, now.after(duration))))
             }
             _ => None,
         };
@@ -423,9 +429,10 @@ impl<'w> Runtime<'w> {
             level: instance.level,
             rank,
             start: now,
+            age: Time::ZERO,
             end: instance
                 .duration
-                .map(|length| effect.end(now, now.after(length))),
+                .map(|length| effect.end(now, Time::ZERO, now.after(length))),
             executions: 0,
             stream: instance.stream,
         });
