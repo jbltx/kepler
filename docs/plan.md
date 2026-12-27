@@ -233,6 +233,8 @@ Four roles. Nobody reviews or fixes their own work.
 
 The first one is at the end of M1.
 
+What we find wrong or unclear in UGAS is collected in [issue 113](https://github.com/jbltx/kepler/issues/113) and goes to the UGAS repository later, checked against its newest draft first.
+
 A finding outside the PR's scope becomes a GitHub issue, linked from the PR.
 
 **Fixers also handle merge train failures.** A PR that the train drops, for a red gate or a conflict it can't resolve, gets a fresh fixer with the failing log. The fixed PR is reviewed again before it returns to the train.
