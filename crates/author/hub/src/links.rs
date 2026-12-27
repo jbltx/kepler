@@ -68,10 +68,8 @@ impl Hub {
     }
 
     fn script(&self, script: &ContentHash) -> Result<Reply, Refusal> {
-        match self.state.scripts.get(script) {
-            Some(script) => Ok(Reply::Script {
-                script: script.clone(),
-            }),
+        match self.state.script(&*self.disk, script)? {
+            Some(script) => Ok(Reply::Script { script }),
             None => refuse(
                 Code::NotFound,
                 "the log has no such script. If the playtest names a document, read that at its \

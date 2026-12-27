@@ -3,7 +3,7 @@
 use std::{
     collections::BTreeMap,
     fs::{self, File, OpenOptions},
-    io::{self, ErrorKind, Read, Write},
+    io::{self, ErrorKind, Read, Seek, SeekFrom, Write},
     path::PathBuf,
 };
 
@@ -41,6 +41,9 @@ pub trait Disk: Send {
     ///
     /// This must not take memory for the rest: anybody can put a very large file into the project.
     fn read(&self, file: &str, limit: usize) -> io::Result<Option<Vec<u8>>>;
+    /// Reads a part of a file, from a place on. Gives how many bytes it read. That can be fewer than
+    /// there is room for, and is 0 only at the end of the file, or without room.
+    fn read_at(&self, file: &str, from: u64, into: &mut [u8]) -> io::Result<usize>;
     /// Makes one folder in a folder that is there. Does nothing if it is there already.
     fn make_folder(&mut self, folder: &str) -> io::Result<()>;
     /// Makes the file if there is none.
@@ -80,17 +83,39 @@ pub(crate) fn sync_names(disk: &mut dyn Disk, file: &str) -> io::Result<()> {
 /// A project in a folder. While it is open, no other hub can open it.
 pub struct Folder {
     root: PathBuf,
-    /// Unlocks when it closes, also after a crash.
-    _lock: File,
+    /// Unlocks when it closes, also after a crash. `None` if this is only for reading.
+    lock: Option<File>,
 }
 
 impl Folder {
     /// # Errors
     /// If the folder can't be used, another hub has it, or the hub's own files in it are links.
     pub fn open(root: impl Into<PathBuf>) -> io::Result<Self> {
+        let mut folder = Self::unlocked(root)?;
+        fs::create_dir_all(folder.root.join(LOCAL))?;
+        let lock = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(folder.root.join(LOCAL).join("lock"))?;
+        lock.try_lock().map_err(|e| match e {
+            fs::TryLockError::WouldBlock => {
+                io::Error::new(ErrorKind::ResourceBusy, "another hub has this project open")
+            }
+            fs::TryLockError::Error(e) => e,
+        })?;
+        folder.lock = Some(lock);
+        // The first write to the log syncs the names of all these.
+        let ignore = format!("{LOCAL}/.gitignore");
+        folder.put(&ignore, b"*\n")?;
+        folder.sync_file(&ignore)?;
+        Ok(folder)
+    }
+
+    /// Without the lock, for somebody who only reads. This changes nothing on the disk.
+    pub(crate) fn unlocked(root: impl Into<PathBuf>) -> io::Result<Self> {
         let root = root.into();
-        let lock = format!("{LOCAL}/lock");
-        for name in [PRIVATE, LOCAL, &lock] {
+        for name in [PRIVATE, LOCAL, &format!("{LOCAL}/lock")] {
             match fs::symlink_metadata(root.join(name)) {
                 Ok(found) if found.is_symlink() => {
                     return Err(io::Error::other(format!("{name} is a link. Remove it.")));
@@ -99,26 +124,9 @@ impl Folder {
                 _ => {}
             }
         }
-        // Not `create_dir_all` on the project itself: a wrong path must not become a new project.
+        // A wrong path must not become a new project.
         fs::metadata(&root)?;
-        fs::create_dir_all(root.join(LOCAL))?;
-        let lock = OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(root.join(lock))?;
-        lock.try_lock().map_err(|e| match e {
-            fs::TryLockError::WouldBlock => {
-                io::Error::new(ErrorKind::ResourceBusy, "another hub has this project open")
-            }
-            fs::TryLockError::Error(e) => e,
-        })?;
-        let mut folder = Self { root, _lock: lock };
-        // The first write to the log syncs the names of all these.
-        let ignore = format!("{LOCAL}/.gitignore");
-        folder.put(&ignore, b"*\n")?;
-        folder.sync_file(&ignore)?;
-        Ok(folder)
+        Ok(Self { root, lock: None })
     }
 }
 
@@ -156,6 +164,12 @@ impl Disk for Folder {
         bytes.try_reserve_exact(size.min(limit))?;
         open.take(limit as u64).read_to_end(&mut bytes)?;
         Ok(Some(bytes))
+    }
+
+    fn read_at(&self, file: &str, from: u64, into: &mut [u8]) -> io::Result<usize> {
+        let mut open = File::open(self.root.join(file))?;
+        open.seek(SeekFrom::Start(from))?;
+        open.read(into)
     }
 
     fn make_folder(&mut self, folder: &str) -> io::Result<()> {
@@ -209,6 +223,21 @@ impl Disk for Folder {
             }
         }
         Ok(())
+    }
+}
+
+/// A file from a place on, without all of it in memory.
+pub(crate) struct Reader<'a> {
+    pub disk: &'a dyn Disk,
+    pub file: &'a str,
+    pub at: u64,
+}
+
+impl Read for Reader<'_> {
+    fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
+        let count = self.disk.read_at(self.file, self.at, into)?;
+        self.at += count as u64;
+        Ok(count)
     }
 }
 
