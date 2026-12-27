@@ -32,6 +32,7 @@ serde_json = { version = "1", features = ["float_roundtrip"] }
 # The operating system's randomness.
 getrandom = "0.4"
 lexopt = "0.3"
+signal-hook = "0.4"
 tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 
 [workspace.lints.rust]

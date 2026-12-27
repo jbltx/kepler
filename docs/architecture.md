@@ -6,7 +6,7 @@
 
 `crates/present` holds rendering, audio, input and UI. It reads snapshots and sends inputs. It can drop frames, run at any rate or not run at all, and the simulation gives the same result.
 
-`crates/author` holds the tools around them: the protocol, the hub, the MCP server and the content pipeline.
+`crates/author` holds the tools around them: the protocol, the hub and the content pipeline.
 
 ```
 inputs ──► sim: tick ──► state ──► snapshot ──► present
@@ -19,8 +19,8 @@ inputs ──► sim: tick ──► state ──► snapshot ──► present
 ```
 crates/sim/      math ecs ugas physics spatial script replay net
 crates/present/  gpu render audio ui input
-crates/author/   protocol hub mcp cook blocks
-apps/            kepler (CLI and headless)  player  editor
+crates/author/   protocol hub cook blocks
+apps/            kepler (CLI, MCP server and headless)  player  editor
 sdk/             Rust script SDK
 blocks/          reusable blocks
 games/arena/     the vertical slice game
