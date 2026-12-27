@@ -1,8 +1,9 @@
 //! What is in a scene when it starts, as plain data. The game spawns it.
 
 use crate::Document;
-use crate::convert::Converter;
+use crate::convert::{Converter, controller_cost};
 use crate::fields::{Fields, Found};
+use crate::value::clip;
 use kepler_ugas::content::{AttributeSet, ControllerDef, Duration, EffectDef, Tag};
 use kepler_ugas::{ControllerId, EffectId};
 use std::collections::BTreeSet;
@@ -161,8 +162,17 @@ fn placement(scene: &str, entry: &mut Fields, converter: &mut Converter) -> Plac
         return placement;
     };
     let base = &converter.definitions.controllers[at];
-    placement.team = own_team.clone().or_else(|| base.team.clone());
-    if own_team.is_none() && own_tags.is_empty() && overrides.is_none() {
+    let same = own_team.is_none() && own_tags.is_empty() && overrides.is_none();
+    let cost = || {
+        let team = base.team.as_ref().map_or(0, String::len);
+        let config = || controller_cost(base) + scene.len() + entry.path().len();
+        team + if same { 0 } else { config() }
+    };
+    if !found.pay(entry.document, entry.path(), cost) {
+        return placement;
+    }
+    placement.team = own_team.or_else(|| base.team.clone());
+    if same {
         return placement;
     }
     // UGAS §18.2: overrides are there before any effect, and the tags as long as the entity. Neither
@@ -201,7 +211,7 @@ fn override_bases(
             // If nothing has it, or the set that may have it is gone, there is a problem already.
             None if !complete || found.has(overrides.document, &overrides.at(name)) => {}
             None => {
-                let controller = &placement.controller;
+                let controller = clip(&placement.controller);
                 let message = format!("the controller `{controller}` has no attribute `{name}`");
                 overrides.problem(found, name, "reference", message);
             }
@@ -224,9 +234,13 @@ fn region(scene: &str, entry: &mut Fields, converter: &mut Converter) -> Region 
         entry.problem(&mut converter.found, "shape", "unsupported", message);
     }
     let granted_tags: Vec<Tag> = entry.texts("grantedTags").map(Tag::new).collect();
-    let tags = (!granted_tags.is_empty()).then(|| {
+    let at = entry.at("grantedTags");
+    // The name of the scene is in the name of each of these effects.
+    let cost = || scene.len() + at.len();
+    let grants = !granted_tags.is_empty() && converter.found.pay(entry.document, &at, cost);
+    let tags = grants.then(|| {
         let effect = EffectDef {
-            name: generated(scene, &entry.at("grantedTags")),
+            name: generated(scene, &at),
             duration: Duration::Infinite,
             granted_tags,
             ..EffectDef::default()

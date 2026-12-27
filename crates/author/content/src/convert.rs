@@ -5,6 +5,7 @@
 
 use crate::fields::{Fields, Found};
 use crate::scene::{self, Scene};
+use crate::value::clip;
 use crate::{Document, Kind};
 use kepler_ugas::content::{
     AbilityDef, AbilityGrant, Affiliation, AttributeDef, AttributeSet, Bound, Content,
@@ -318,7 +319,7 @@ impl Converter {
         ];
         if !known.contains(&kind) {
             let known = [&known[..], &PRESENTATION].concat().join("`, `");
-            let kind = crate::value::clip(kind);
+            let kind = clip(kind);
             let message = format!("Kepler has no task `{kind}` yet. It has `{known}`");
             task.problem(found, "type", "unsupported", message);
             return None;
@@ -400,6 +401,10 @@ impl Converter {
                 complete = false;
                 continue;
             }
+            if !found.pay(document, &path, || set_cost(&set.def)) {
+                complete = false;
+                continue;
+            }
             needs.extend(set.needs.iter().map(|need| (path.clone(), need)));
             let mut def = set.def.clone();
             rebase(&mut def, listed, found);
@@ -407,6 +412,7 @@ impl Converter {
         }
         for (path, need) in needs {
             if complete && !attribute_sets.iter().any(|set| set.name == *need) {
+                let need = clip(need);
                 let message = format!("this set needs the set `{need}`: add it to the controller");
                 document.tell(&mut found.problems, &path, "reference", message);
             }
@@ -438,6 +444,30 @@ impl Converter {
     }
 }
 
+/// Roughly the memory of a copy.
+fn set_cost(set: &AttributeSet) -> usize {
+    let attributes = set.attributes.iter();
+    let attributes = attributes.map(|a| size_of::<AttributeDef>() + a.name.len());
+    size_of::<AttributeSet>() + set.name.len() + attributes.sum::<usize>()
+}
+
+/// Roughly the memory of a copy, without its name.
+pub(crate) fn controller_cost(controller: &ControllerDef) -> usize {
+    // A tag also has the ids of all its parents.
+    let ids = |tag: &Tag| (1 + tag.name().matches('.').count()) * size_of::<TagId>();
+    let tags = controller.owned_tags.iter();
+    let tags = tags.map(|tag| size_of::<Tag>() + tag.name().len() + ids(tag));
+    size_of::<ControllerDef>()
+        + controller
+            .attribute_sets
+            .iter()
+            .map(set_cost)
+            .sum::<usize>()
+        + controller.abilities.len() * size_of::<AbilityGrant>()
+        + tags.sum::<usize>()
+        + controller.team.as_ref().map_or(0, String::len)
+}
+
 /// Puts a controller's own Base Values into its copy of a set.
 fn rebase(set: &mut AttributeSet, listed: Vec<Fields>, found: &mut Found) {
     let mut seen = BTreeSet::new();
@@ -458,7 +488,7 @@ fn rebase(set: &mut AttributeSet, listed: Vec<Fields>, found: &mut Found) {
         match attributes.find(|attribute| attribute.name == name) {
             Some(attribute) => attribute.base = base.unwrap_or(attribute.base),
             None => {
-                let message = format!("the set `{}` has no attribute `{name}`", set.name);
+                let message = format!("the set `{}` has no attribute `{name}`", clip(&set.name));
                 // If no set has it, there is a problem already.
                 let path = entry.at("name");
                 if !found.has(entry.document, &path) {

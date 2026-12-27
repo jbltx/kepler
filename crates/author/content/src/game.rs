@@ -36,6 +36,9 @@ pub struct Load {
 /// It is refused if a document has a problem, uses a name that nothing has, or asks for something
 /// that this version of Kepler can't do. What changes nothing in the simulation yet, such as
 /// `replicationMode`, is a note.
+///
+/// Next to the documents themselves, it takes a bounded amount of memory: a game whose controllers
+/// and placements need too many copies of its attribute sets is refused.
 #[must_use]
 pub fn load(reports: Vec<Report>) -> Load {
     let mut documents = Vec::new();

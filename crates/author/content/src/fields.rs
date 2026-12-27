@@ -1,5 +1,6 @@
 //! Reads the maps of a document so that no key is overlooked.
 
+use crate::read::MAX_MEMORY;
 use crate::report::{Problems, push_step};
 use crate::value::clip;
 use crate::{Document, Map, Value};
@@ -9,9 +10,30 @@ use crate::{Document, Map, Value};
 pub(crate) struct Found {
     pub problems: Problems,
     pub notes: Problems,
+    /// Roughly the memory for what was copied from one place of the documents to another.
+    copied: usize,
 }
 
 impl Found {
+    /// Whether there is memory for one more copy, which goes to this path. A few documents can ask
+    /// for gigabytes: thousands of placements, each with its copy of a huge attribute set. The first
+    /// copy that doesn't fit is a problem, and no other one fits after it.
+    pub fn pay(&mut self, document: &Document, path: &str, cost: impl FnOnce() -> usize) -> bool {
+        // Counting takes time too, so this stops with the copies.
+        if self.copied <= MAX_MEMORY {
+            self.copied = self.copied.saturating_add(cost());
+            if self.copied > MAX_MEMORY {
+                let message = format!(
+                    "the game holds too much data: at most {} MiB fit for the copies of attribute \
+                     sets that controllers have, and of controllers that placements change",
+                    MAX_MEMORY >> 20
+                );
+                document.tell(&mut self.problems, path, "limit", message);
+            }
+        }
+        self.copied <= MAX_MEMORY
+    }
+
     /// Whether there is a problem at this path of a document's long form already.
     pub fn has(&self, document: &Document, path: &str) -> bool {
         let path = document.moves.written(path);

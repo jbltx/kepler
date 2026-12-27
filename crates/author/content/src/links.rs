@@ -6,13 +6,14 @@ use crate::value::clip;
 use crate::{Document, Refused};
 use std::collections::BTreeMap;
 use std::ops::Bound;
+use std::rc::Rc;
 
 /// All names of a game.
 struct Names {
     /// With the document that defines each. A refused one has no place.
     all: BTreeMap<Target, BTreeMap<String, Option<usize>>>,
     /// The set of each attribute.
-    sets: BTreeMap<String, String>,
+    sets: BTreeMap<String, Rc<str>>,
     /// Whether some document couldn't be read far enough to tell what it defines.
     unsure: bool,
 }
@@ -25,24 +26,27 @@ pub(crate) fn check(documents: &mut [Document], refused: &[Refused], problems: &
     let no_tags = !names.unsure && !names.all.contains_key(&Target::Tag);
     let mut told = false;
     for document in documents {
+        let room = problems.room();
         let mut wrong = Vec::new();
         let moves = &document.moves;
         each_reference(
             document.kind,
             &mut document.value,
             &mut |target, name, path| {
+                // One more than fits is enough to know that there are more.
+                if wrong.len() > room {
+                    return;
+                }
                 let missing = if target == Target::Tag && no_tags {
                     // One problem, because one new document solves it for all tags.
                     let first = !std::mem::replace(&mut told, true);
                     first.then(|| "no document registers tags: add a `TagRegistry`".into())
                 } else {
                     let full = moves.name_with_set(path);
-                    names.missing(target, name, full)
+                    // Nobody reads the message of the one that doesn't fit, and a hint is slow.
+                    names.missing(target, name, full, wrong.len() < room)
                 };
-                // More than fit in a report don't have to be kept.
-                if let Some(message) = missing
-                    && wrong.len() <= crate::MAX_PROBLEMS
-                {
+                if let Some(message) = missing {
                     wrong.push((path.to_owned(), message));
                 }
             },
@@ -63,16 +67,20 @@ fn define(documents: &mut [Document], refused: &[Refused], problems: &mut Proble
     let mut order: Vec<usize> = (0..documents.len()).collect();
     order.sort_by_key(|i| (&documents[*i].source, documents[*i].index));
     for i in order {
+        let room = problems.room();
         let mut twice = Vec::new();
         let document = &mut documents[i];
-        let set = document.name().unwrap_or_default().to_owned();
+        // Each attribute of the set refers to it, and the name can be long.
+        let set: Rc<str> = document.name().unwrap_or_default().into();
         each_definition(
             document.kind,
             &mut document.value,
             &mut |target, name, path| {
                 let of_kind = names.all.entry(target).or_default();
                 if let Some(Some(first)) = of_kind.get(name.as_str()) {
-                    twice.push((path.to_owned(), target, name.clone(), *first));
+                    if twice.len() <= room {
+                        twice.push((path.to_owned(), target, name.clone(), *first));
+                    }
                     return;
                 }
                 of_kind.insert(name.clone(), Some(i));
@@ -113,12 +121,19 @@ impl Names {
             }
     }
 
-    /// What is wrong with a name, if it is. `full` is an attribute's name with its set.
-    fn missing(&self, target: Target, name: &str, full: Option<&str>) -> Option<String> {
+    /// What is wrong with a name, if it is. `full` is an attribute's name with its set. `hint` asks
+    /// for a similar name too.
+    fn missing(
+        &self,
+        target: Target,
+        name: &str,
+        full: Option<&str>,
+        hint: bool,
+    ) -> Option<String> {
         if self.has(target, name) {
             // Without a set, the attribute is in a refused document.
             let (set, _) = full?.split_once('.')?;
-            let right = self.sets.get(name).filter(|right| *right != set)?;
+            let right = self.sets.get(name).filter(|right| &***right != set)?;
             return Some(format!(
                 "the set `{}` has no attribute `{}`: it is in `{}`",
                 clip(set),
@@ -138,7 +153,7 @@ impl Names {
                 target.with_article()
             ));
         }
-        let known = self.all.get(&target);
+        let known = self.all.get(&target).filter(|_| hint);
         let hint = known.and_then(|known| closest(name, known.keys()));
         let hint = hint.map_or(String::new(), |hint| format!(": did you mean `{hint}`?"));
         let what = target.with_article();

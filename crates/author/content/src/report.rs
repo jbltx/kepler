@@ -65,6 +65,11 @@ impl Problems {
         }
     }
 
+    /// How many more problems fit.
+    pub fn room(&self) -> usize {
+        MAX_PROBLEMS - self.list.len()
+    }
+
     pub fn add(&mut self, path: &str, rule: &'static str, message: impl Into<String>) {
         let problem = Problem {
             source: self.source.clone(),

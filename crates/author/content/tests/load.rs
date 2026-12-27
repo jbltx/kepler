@@ -711,6 +711,131 @@ fn the_number_of_problems_between_documents_is_bounded() {
     assert!(loaded.more && loaded.game.is_none());
 }
 
+/// `count` wrong tags, each in the same document.
+fn wrong_tags(name: &str, count: usize) -> String {
+    let tags = (0..count).map(|i| format!("Wrong.Name.Number{i:05}, "));
+    let tags: String = tags.collect();
+    format!("kind: Effect\nname: {name}\neffectTags: [{tags}]\n")
+}
+
+/// The limit is for all documents together, and one problem more than fits is always told.
+#[test]
+fn a_full_report_says_whether_there_is_more() {
+    for (counts, more) in [
+        ([100, 0], false),
+        ([60, 40], false),
+        ([101, 0], true),
+        ([100, 1], true),
+        ([60, 41], true),
+    ] {
+        let texts = counts.map(|count| wrong_tags(&format!("GE_{count}"), count));
+        let tags = "kind: TagRegistry\ntags: [State.Dead]\n";
+        let loaded = load_texts(&[("a", &texts[0]), ("b", &texts[1]), ("tags", tags)]);
+        assert_eq!(
+            (loaded.problems.len(), loaded.more),
+            (100, more),
+            "{counts:?}"
+        );
+    }
+}
+
+/// A suggestion needs a look at each name that there is. For each wrong name of these documents that
+/// takes minutes, and only the first hundred get into the report.
+#[test]
+fn a_full_report_stops_the_search_for_suggestions() {
+    let tags = (0..3000).map(|i| format!("  - Right.Name.Number{i:05}\n"));
+    let tags = String::from("kind: TagRegistry\ntags:\n") + &tags.collect::<String>();
+    let (a, b) = (wrong_tags("GE_A", 20_000), wrong_tags("GE_B", 20_000));
+    let start = std::time::Instant::now();
+    let loaded = load_texts(&[("a", &a), ("b", &b), ("tags", &tags)]);
+    assert_eq!((loaded.problems.len(), loaded.more), (100, true));
+    let time = start.elapsed();
+    assert!(time.as_secs() < 30, "{time:?}");
+}
+
+/// Few documents can ask for gigabytes of copies.
+#[test]
+fn the_copies_of_a_game_have_a_limit() {
+    let long = "N".repeat(1 << 20);
+    let set = format!(
+        "kind: AttributeSet\nname: Big\nattributes: [{{name: {long}, defaultBaseValue: 1}}]\n"
+    );
+    let controller = "kind: Controller\nname: Hero\nattributeSets: [Big]\n";
+    let scene = |name: &str, rest: &str| format!("kind: Scene\nname: {name}\n{rest}\n");
+    let placements = |count: usize, own: &str| {
+        let list = format!("{{controller: Hero{own}}}, ").repeat(count);
+        scene("X", &format!("placements: [{list}]"))
+    };
+    let load = |controller: &str, scene: &str| {
+        load_texts(&[("set", &set), ("controller", controller), ("scene", scene)])
+    };
+
+    let own = ", team: Red";
+    assert_eq!(load(controller, &placements(5, own)).problems, []);
+    // Without anything of its own, a placement needs no copy.
+    assert_eq!(load(controller, &placements(300, "")).problems, []);
+
+    let controllers = (0..300).map(|i| controller.replace("Hero", &format!("Hero{i}")));
+    let controllers = controllers.chain([controller.to_owned()]);
+    let controllers = controllers.collect::<Vec<_>>().join("---\n");
+    let team = format!("{controller}team: {long}\n");
+    let region =
+        "shape: Sphere, radius: 1, origin: [0, 0, 0], appliedEffects: [GE_X], grantedTags: [A]";
+    let regions = (0..300).map(|i| format!("{{name: R{i}, {region}}}, "));
+    let regions = format!("placements: []\nregions: [{}]", regions.collect::<String>());
+    let regions = scene(&long, &regions)
+        + "---\nkind: TagRegistry\ntags: [A]\n---\nkind: Effect\nname: GE_X\n";
+    for (controller, scene, source, path) in [
+        (controller, placements(300, own), "scene", "/placements/"),
+        (&team, placements(300, ""), "scene", "/placements/"),
+        (
+            &controllers,
+            placements(1, ""),
+            "controller",
+            "/attributeSets/0",
+        ),
+        (controller, regions, "scene", "/regions/"),
+    ] {
+        let loaded = load(controller, &scene);
+        assert!(loaded.game.is_none());
+        let [problem] = &loaded.problems[..] else {
+            panic!("{path}: {} problems", loaded.problems.len());
+        };
+        assert_eq!((&*problem.source, problem.rule), (source, "limit"));
+        assert!(problem.path.starts_with(path), "{}", problem.path);
+        assert!(problem.message.starts_with("the game holds too much data"));
+    }
+}
+
+/// Many problems can be about one long name.
+#[test]
+fn a_message_has_only_the_start_of_a_long_name() {
+    let long = "N".repeat(1000);
+    let text = format!(
+        "kind: AttributeSet
+name: {long}
+dependencies: [{long}2]
+attributes: []
+---
+kind: AttributeSet
+name: {long}2
+attributes: [{{name: A, defaultBaseValue: 1}}]
+---
+kind: Controller
+name: {long}
+attributeSets: [{{name: {long}, attributes: [{{name: A}}]}}]
+---
+kind: Scene
+name: X
+placements: [{{controller: {long}, attributeOverrides: {{A: 1}}}}]
+"
+    );
+    let loaded = load_texts(&[("a", &text)]);
+    let documents: Vec<_> = loaded.problems.iter().map(|p| p.document).collect();
+    assert_eq!(documents, [2, 2, 3], "{:?}", loaded.problems);
+    assert!(loaded.problems.iter().all(|p| p.message.len() < 200));
+}
+
 /// A tag stands for its parents too. Millions of them would take hours.
 #[test]
 fn a_tag_has_a_longest_length() {
