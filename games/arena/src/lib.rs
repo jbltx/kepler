@@ -1,0 +1,44 @@
+//! The arena game, without a picture or a window: a hero who walks, two goblins, a fireball and lava.
+//!
+//! [`Setup`] reads the documents in `entities/`. [`Arena`] is a running game, one world with physics
+//! and UGAS in it. [`Keys`] turns the keys of a player into its [`Input`].
+//!
+//! ```
+//! use kepler_arena::{Arena, DOCUMENTS, Keys, Setup};
+//! use kepler_replay::Game;
+//! use std::sync::Arc;
+//!
+//! let setup = Arc::new(Setup::from_texts(&DOCUMENTS)?);
+//! let mut keys = Keys::new(&setup);
+//! let mut arena = Arena::new(&setup, 7);
+//! for input in keys.set("Mouse.LeftButton", true) {
+//!     arena.input(&input)?;
+//! }
+//! for _ in 0..60 {
+//!     arena.tick()?;
+//! }
+//! assert_eq!(arena.value("player-1", "Mana"), Some(75.0));
+//! assert_eq!(arena.value("goblin-1", "Health"), Some(35.0));
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
+//!
+//! # The order of a tick
+//!
+//! Tick `t` goes from `t / 60` seconds to `(t + 1) / 60`.
+//!
+//! 1. **Input**, before the tick, in the order it comes. A press tries its **abilities** at once: they
+//!    pay, and run up to their first wait. They see everybody where the last tick left them.
+//! 2. **Movement**: whether the player may walk now.
+//! 3. **Physics** moves everybody to where they are at the end of the tick.
+//! 4. **Regions**: who is inside there gets the effects, then who is not loses them.
+//! 5. **Effects**: UGAS runs from the start of the tick to its end. Waits of abilities, periods and
+//!    expiries happen at their own times in between. What a region applied counts from the start.
+
+mod game;
+mod input;
+mod regions;
+mod setup;
+
+pub use game::{Actor, Arena, BODY, GROUND, GROUND_POSITION, NotTaken, WALK_SPEED};
+pub use input::{Input, Keys};
+pub use setup::{DOCUMENTS, Refused, Setup};

@@ -1,0 +1,333 @@
+//! The running game.
+
+use crate::regions::{self, Applied};
+use crate::{Input, Setup};
+use kepler_ecs::codec::{CodecError, Reader, Writer};
+use kepler_ecs::{Entity, Part, Resource, Schedule, World};
+use kepler_math::{Pcg32, Vec3};
+use kepler_physics::{Body, Motion, Physics, Shape};
+use kepler_replay::Game;
+use kepler_spatial::Regions;
+use kepler_ugas::save::{self, CaptureError};
+use kepler_ugas::{Anchor, AttributeId, EffectId, InputId, TagId, View};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::fmt;
+use std::sync::Arc;
+
+/// Metres per second. UGAS's own player for the arena uses this, and no document has another.
+pub const WALK_SPEED: f32 = 5.0;
+
+/// Everybody has the body of a character in `kepler-physics`.
+pub const BODY: Shape = Shape::Capsule {
+    half: 0.5,
+    radius: 0.35,
+};
+/// From the feet to the middle of the body.
+const MIDDLE: f32 = 0.85;
+
+/// A floor whose top is at height 0. The documents have none.
+pub const GROUND: Shape = Shape::Box {
+    half: Vec3::new(500.0, 0.5, 500.0),
+};
+pub const GROUND_POSITION: Vec3 = Vec3::new(0.0, -0.5, 0.0);
+
+/// Which way the player wants to walk, as in [`Input::Move`].
+#[derive(Default, Serialize, Deserialize)]
+struct Walk([f32; 2]);
+
+impl Resource for Walk {
+    const NAME: &str = "arena.walk";
+}
+
+/// What the systems need of the [`Setup`]. A snapshot and a hash hold nothing of it.
+pub(crate) struct Rules {
+    player: Entity,
+    required: Vec<TagId>,
+    blocked: Vec<TagId>,
+    /// For each region what it applies, in this order.
+    pub regions: Vec<Vec<EffectId>>,
+}
+
+struct Loaded(Arc<Rules>);
+
+impl Part for Loaded {
+    fn save(&self, _: &mut Writer) -> Result<(), CodecError> {
+        Ok(())
+    }
+    fn load(&mut self, _: &mut Reader<'_>) -> Result<(), CodecError> {
+        Ok(())
+    }
+}
+
+impl Rules {
+    const NAME: &str = "arena.rules";
+
+    pub fn of(world: &World) -> Arc<Self> {
+        world.part::<Loaded>(Self::NAME).0.clone()
+    }
+
+    /// Whether the tags of the player let it act, as the action set says.
+    fn can_act(&self, world: &World) -> bool {
+        kepler_ugas::view(world, self.player).is_some_and(|view| {
+            let has = |tag: &TagId| view.all_tag_count(*tag) > 0;
+            self.required.iter().all(has) && !self.blocked.iter().any(has)
+        })
+    }
+}
+
+/// UGAS has positions in `f64`, physics in `f32`. Those that came from physics stay the same.
+pub(crate) fn to_physics([x, y, z]: [f64; 3]) -> Vec3 {
+    #[expect(clippy::cast_possible_truncation, reason = "`Setup` checks the range")]
+    Vec3::new(x as f32, y as f32, z as f32)
+}
+
+/// Where the body of somebody with these feet is.
+pub(crate) fn middle(feet: [f64; 3]) -> Vec3 {
+    to_physics(feet) + Vec3::Y * MIDDLE
+}
+
+/// An input that the game can't take.
+#[derive(Clone, Debug, PartialEq)]
+pub enum NotTaken {
+    /// Not two numbers from -1 to 1.
+    Walk([f32; 2]),
+    /// No ability has this input.
+    Action(String),
+}
+
+impl fmt::Display for NotTaken {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Walk(value) => write!(f, "{value:?} isn't two numbers from -1 to 1"),
+            Self::Action(name) => write!(f, "no ability has the input `{name}`"),
+        }
+    }
+}
+
+impl std::error::Error for NotTaken {}
+
+/// Somebody in the arena, for whoever draws it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Actor<'a> {
+    pub entity: Entity,
+    /// Its `instanceId` in the scene.
+    pub name: Option<&'a str>,
+    /// The name of its controller document, such as `Goblin`.
+    pub controller: &'a str,
+    pub team: Option<&'a str>,
+    pub shape: Shape,
+    /// The middle of the shape. `None` if the scene puts it nowhere.
+    pub position: Option<Vec3>,
+    pub health: Option<f64>,
+    pub max_health: Option<f64>,
+}
+
+/// A running game. The [crate](crate) says what happens in a tick.
+pub struct Arena {
+    world: World,
+    schedule: Schedule,
+    setup: Arc<Setup>,
+    /// Of the placements, in their order. Nobody comes or goes.
+    entities: Vec<Entity>,
+}
+
+impl Arena {
+    /// The scene at tick 0. All that is random follows from the seed.
+    #[must_use]
+    pub fn new(setup: &Arc<Setup>, seed: u64) -> Self {
+        let mut world = World::new();
+        kepler_ugas::install(&mut world, Arc::clone(&setup.content));
+        world.set_resource(Walk::default());
+        world.set_resource(Applied::default());
+
+        let mut physics = Physics::default();
+        let ground = world.spawn();
+        physics.add_body(ground, Body::new(GROUND, Motion::Static, GROUND_POSITION));
+        // UGAS §18.3: the regions, then the placements, then who is inside.
+        let mut regions = Regions::default();
+        for region in &setup.regions {
+            regions.add(region.clone()).expect("`Setup` checked it");
+        }
+        let mut seeds = Pcg32::new(seed, 0);
+        let mut entities = vec![];
+        for placement in &setup.scene.placements {
+            let entity = world.spawn();
+            let seed = seeds.derive().state();
+            kepler_ugas::add_controller(&mut world, entity, placement.config, seed)
+                .expect("`load` checked it");
+            if let Some(position) = placement.position {
+                physics.add_character(entity, middle(position));
+                world.insert(entity, Anchor { position });
+            }
+            entities.push(entity);
+        }
+        world.add_part(Physics::NAME, physics);
+        world.add_part(Regions::NAME, regions);
+        let regions = setup.scene.regions.iter();
+        let effects = regions.map(|r| r.effects.iter().copied().chain(r.tags).collect());
+        let rules = Rules {
+            player: entities[setup.player],
+            required: setup.actions.required.clone(),
+            blocked: setup.actions.blocked.clone(),
+            regions: effects.collect(),
+        };
+        world.add_part(Rules::NAME, Loaded(Arc::new(rules)));
+        regions::update(&mut world);
+
+        let mut schedule = Schedule::new();
+        schedule
+            .add("movement", movement)
+            .add("physics", physics_step)
+            .add("regions", regions::update)
+            .add("effects", kepler_ugas::tick);
+        Self {
+            world,
+            schedule,
+            setup: Arc::clone(setup),
+            entities,
+        }
+    }
+
+    #[must_use]
+    pub fn setup(&self) -> &Setup {
+        &self.setup
+    }
+
+    /// Everybody, in the order of the scene.
+    pub fn actors(&self) -> impl Iterator<Item = Actor<'_>> {
+        let placements = self.entities.iter().zip(&self.setup.scene.placements);
+        placements.map(|(&entity, placement)| {
+            let physics = self.world.part::<Physics>(Physics::NAME);
+            let view = kepler_ugas::view(&self.world, entity);
+            let value = |name| view.as_ref()?.current(AttributeId::of(name));
+            Actor {
+                entity,
+                name: placement.instance.as_deref(),
+                controller: &placement.controller,
+                team: placement.team.as_deref(),
+                shape: BODY,
+                position: physics.transform(entity).map(|t| t.position),
+                health: value("Health"),
+                max_health: value("MaxHealth"),
+            }
+        })
+    }
+
+    /// The entity with this `instanceId`.
+    #[must_use]
+    pub fn entity(&self, name: &str) -> Option<Entity> {
+        let mut placements = self.setup.scene.placements.iter();
+        let at = placements.position(|p| p.instance.as_deref() == Some(name))?;
+        Some(self.entities[at])
+    }
+
+    /// What UGAS knows about somebody.
+    #[must_use]
+    pub fn view(&self, name: &str) -> Option<View<'_>> {
+        kepler_ugas::view(&self.world, self.entity(name)?)
+    }
+
+    /// The Current Value of an attribute.
+    #[must_use]
+    pub fn value(&self, name: &str, attribute: &str) -> Option<f64> {
+        self.view(name)?.current(AttributeId::of(attribute))
+    }
+
+    /// The names of the regions that somebody is inside, in the order of the scene.
+    #[must_use]
+    pub fn regions_of(&self, name: &str) -> Vec<&str> {
+        let Some(entity) = self.entity(name) else {
+            return vec![];
+        };
+        let regions = self.world.part::<Regions>(Regions::NAME);
+        let all = regions.ids().zip(&self.setup.scene.regions);
+        all.filter(|(id, _)| regions.inside(*id).contains(&entity))
+            .map(|(_, region)| &region.name[..])
+            .collect()
+    }
+
+    /// Somebody as a UGAS save document. It has none of the effects of a region: the document can't
+    /// say yet which regions it is in, and a load elsewhere must not leave it burning for good.
+    ///
+    /// UGAS §14.2 also wants what is due at this instant to happen first, so this can change the world.
+    ///
+    /// # Errors
+    /// As [`save::capture_without`].
+    pub fn save_document(&mut self, name: &str) -> Result<save::Snapshot, CaptureError> {
+        let entity = self.entity(name).ok_or(CaptureError::NoController)?;
+        let applied = self.world.resource::<Applied>().to(entity);
+        save::capture_without(&mut self.world, entity, name, &applied)
+    }
+}
+
+impl Game for Arena {
+    type Input = Input;
+    type Error = NotTaken;
+
+    /// While the tags of the player don't let it act, an input is taken and does nothing.
+    fn input(&mut self, input: &Input) -> Result<(), NotTaken> {
+        let rules = Rules::of(&self.world);
+        match input {
+            Input::Move(value) => {
+                // Also refuses a NaN.
+                if !value.iter().all(|v| (-1.0..=1.0).contains(v)) {
+                    return Err(NotTaken::Walk(*value));
+                }
+                self.world.resource_mut::<Walk>().0 = *value;
+            }
+            Input::Press(action) => {
+                if !self.setup.actions.presses.contains(action) {
+                    return Err(NotTaken::Action(action.clone()));
+                }
+                if rules.can_act(&self.world) {
+                    let input = InputId::of(action);
+                    // An ability that can't start, such as one on cooldown, is no error.
+                    kepler_ugas::trigger(&mut self.world, rules.player, input, None);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn tick(&mut self) -> Result<(), kepler_ecs::Error> {
+        self.schedule.tick(&mut self.world)
+    }
+
+    fn world(&self) -> &World {
+        &self.world
+    }
+
+    fn world_mut(&mut self) -> &mut World {
+        &mut self.world
+    }
+}
+
+/// Stops a player who can't act. It stays there until its next [`Input::Move`], also when it can act
+/// again: UGAS §11.10 wants a new press then.
+fn movement(world: &mut World) {
+    if !Rules::of(world).can_act(world) {
+        world.resource_mut::<Walk>().0 = [0.0; 2];
+    }
+}
+
+fn physics_step(world: &mut World) {
+    let [right, forward] = world.resource::<Walk>().0;
+    // Forward is -Z.
+    let mut way = Vec3::new(right, 0.0, -forward);
+    // Two keys at once don't make it faster. A stick that is pushed halfway makes it slower.
+    if way.length_squared() > 1.0 {
+        way = way / way.length();
+    }
+    let velocity = way * WALK_SPEED;
+    let walk = BTreeMap::from([(Rules::of(world).player, [velocity.x, velocity.z])]);
+    let mut physics = world.part_mut::<Physics>(Physics::NAME);
+    physics.step(&walk);
+    for (entity, anchor) in world.write::<Anchor>().iter_mut() {
+        let body = physics
+            .transform(entity)
+            .expect("who is somewhere has a body");
+        let feet = body.position - Vec3::Y * MIDDLE;
+        anchor.position = [feet.x, feet.y, feet.z].map(f64::from);
+    }
+}

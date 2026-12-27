@@ -477,3 +477,75 @@ fn a_turned_region_is_turned() {
     let turned = regions(&w).add(long(turn)).unwrap();
     assert_eq!(update(&w).entered, [(turned, e)]);
 }
+
+/// Each region is around (1, 2, 3), a bit inside and a bit outside of its surface.
+#[test]
+fn a_region_contains_the_points_inside_it() {
+    let middle = Vec3::new(1.0, 2.0, 3.0);
+    let check = |shape: &Shape, rotation, inside: &[[f32; 3]], outside: &[[f32; 3]]| {
+        let region = Region {
+            shape: shape.clone(),
+            at: Transform {
+                position: middle,
+                rotation,
+            },
+        };
+        for (points, expected) in [(inside, true), (outside, false)] {
+            for &[x, y, z] in points {
+                let point = middle + Vec3::new(x, y, z);
+                assert_eq!(region.contains(point), expected, "{shape:?} {x} {y} {z}");
+            }
+        }
+    };
+    let upright = Quat::IDENTITY;
+    check(
+        &Shape::Sphere { radius: 2.0 },
+        upright,
+        &[[0.0; 3], [2.0, 0.0, 0.0], [0.0, -2.0, 0.0], [1.1, 1.1, 1.1]],
+        &[[2.01, 0.0, 0.0], [0.0, 0.0, -2.01], [1.2, 1.2, 1.2]],
+    );
+    let half = Vec3::new(1.0, 2.0, 3.0);
+    let cuboid = Shape::Box { half };
+    check(
+        &cuboid,
+        upright,
+        &[[1.0, 2.0, 3.0], [-1.0, -2.0, -3.0]],
+        &[
+            [1.01, 0.0, 0.0],
+            [-1.01, 0.0, 0.0],
+            [0.0, 2.01, 0.0],
+            [0.0, -2.01, 0.0],
+            [0.0, 0.0, 3.01],
+            [0.0, 0.0, -3.01],
+        ],
+    );
+    let capsule = Shape::Capsule {
+        half: 1.0,
+        radius: 0.5,
+    };
+    check(
+        &capsule,
+        upright,
+        &[
+            [0.0, 1.5, 0.0],
+            [0.0, -1.5, 0.0],
+            [0.5, 1.0, 0.0],
+            [0.0, 0.0, -0.5],
+        ],
+        &[
+            [0.0, 1.51, 0.0],
+            [0.0, -1.51, 0.0],
+            [0.51, 0.0, 0.0],
+            [0.4, 1.4, 0.0],
+        ],
+    );
+    // A quarter turn about Z puts the long side of the capsule along X.
+    let turned = Quat::from_axis_angle(Vec3::new(0.0, 0.0, 1.0), std::f32::consts::FRAC_PI_2);
+    check(&capsule, turned, &[[1.49, 0.0, 0.0]], &[[0.0, 1.49, 0.0]]);
+    // An eighth of a turn the right way: the corner of the box goes to the left and up.
+    let eighth = Quat::from_axis_angle(Vec3::new(0.0, 0.0, 1.0), std::f32::consts::FRAC_PI_4);
+    check(&cuboid, eighth, &[[-1.3, 1.3, 0.0]], &[[1.3, 1.3, 0.0]]);
+
+    let heights = Heights::new(4, 1.0, vec![0.0; 16]).unwrap();
+    check(&Shape::Terrain(heights), upright, &[], &[[0.0; 3]]);
+}
