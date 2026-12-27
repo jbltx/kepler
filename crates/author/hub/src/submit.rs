@@ -17,7 +17,7 @@ use std::{
 use kepler_protocol::{
     ContentHash, Path, Revision, Seed, SessionId, Text, WorkspaceId,
     edit::{Change, Edit, Outcome, Problem},
-    hub::{Code, Event, FromHub, NoResult, Refusal, Reply, Request, Untrusted},
+    hub::{Code, Event, FromHub, NoResult, Refusal, Reply, Request, Stopped, Untrusted},
     playtest::Script,
 };
 
@@ -225,7 +225,11 @@ impl Submits {
         if let Some(mut next) = self.all[i].ended(run, played) {
             let submit = self.all.remove(i);
             if let Some(lost) = lost
-                && let Err(refusal) = hub.log_stopped(&submit, run.revision, lost.clone())
+                && let Err(refusal) = hub.log_stopped(
+                    &submit,
+                    run.revision,
+                    Stopped::Playtest { why: lost.clone() },
+                )
             {
                 next = Next::Answer(Err(refusal));
             }
@@ -293,8 +297,9 @@ impl Hub {
             return Ok(Next::Merge(merge));
         }
         if Instant::now() > submit.until {
+            // No playtest is to blame: those that ended all have a result.
             let seconds = PATIENCE.as_secs();
-            self.log_stopped(submit, revision, NoResult::TimedOut { seconds })?;
+            self.log_stopped(submit, revision, Stopped::OutOfTime { seconds })?;
             return refuse(
                 Code::BadRequest,
                 "the playtests took too long. Nothing was merged. Submit again: what ran already \
@@ -381,13 +386,13 @@ impl Hub {
         Ok(Next::Answer(Ok(Reply::Edited { outcome })))
     }
 
-    /// Logs a submit that ended because its playtests gave no result. The playtest that had none
-    /// is in the log already.
+    /// Logs a submit that ended because its playtests gave no result in time. A playtest that had
+    /// none is in the log already.
     fn log_stopped(
         &mut self,
         submit: &Submit,
         revision: Revision,
-        why: NoResult,
+        why: Stopped,
     ) -> Result<(), Refusal> {
         // A session that closed meanwhile has nobody to name.
         let Some(live) = self.sessions.get(&submit.session) else {
@@ -423,7 +428,131 @@ impl Hub {
 
 #[cfg(test)]
 mod tests {
+    use std::{io, sync::Arc, sync::mpsc::channel};
+
+    use kepler_protocol::{
+        AgentId, Pattern, Sequence, StateHash, VERSION,
+        hub::{Call, Role},
+        playtest::Report,
+    };
+    use serde_json::json;
+
     use super::*;
+    use crate::{Config, Folder, Member, game::Seen, machine::Machine};
+
+    struct Project(std::path::PathBuf);
+
+    impl Drop for Project {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn call(hub: &mut Hub, session: Option<&SessionId>, request: serde_json::Value) -> Reply {
+        let call = Call {
+            id: 1,
+            session: session.cloned(),
+            request: serde_json::from_value(request).unwrap(),
+        };
+        match hub.call(call) {
+            FromHub::Reply { result, .. } => result.unwrap(),
+            other @ FromHub::Logged { .. } => panic!("{other:?}"),
+        }
+    }
+
+    /// An audit must not blame a playtest that passed for a submit that only ran out of time.
+    #[test]
+    fn a_submit_out_of_time_names_no_playtest() {
+        let name = format!("kepler-submit-{}", crate::private::secret().unwrap());
+        let project = Project(std::env::temp_dir().join(name));
+        std::fs::create_dir_all(project.0.join("playtests")).unwrap();
+        let script = r#"{ "steps": [{ "advance": 1 }] }"#;
+        std::fs::write(project.0.join("playtests/a.json"), script).unwrap();
+        let config = Config {
+            members: vec![Member {
+                agent: AgentId("ada".into()),
+                roles: vec![Role::Author],
+                writes: vec![Pattern::parse("**").unwrap()],
+            }],
+            lease: 600,
+        };
+        let disk = Box::new(Folder::open(&project.0).unwrap());
+        let mut hub = Hub::open(disk, Box::new(Machine), config).unwrap();
+        let game = Playtests {
+            documents: Pattern::parse("game/**").unwrap(),
+            scripts: Pattern::parse("playtests/**").unwrap(),
+            scene: "Arena".into(),
+            program: Arc::new(|| Err(io::Error::other("nothing plays here"))),
+            longest: PATIENCE,
+        };
+        let open = json!({ "type": "open", "version": VERSION, "agent": "ada", "role": "author",
+                           "goal": "a goal" });
+        let Reply::Opened { session } = call(&mut hub, None, open) else {
+            panic!("no session")
+        };
+        let ada = session.id;
+        let Reply::Forked { workspace, .. } = call(&mut hub, Some(&ada), json!({ "type": "fork" }))
+        else {
+            panic!("not forked")
+        };
+        let changes = json!([{ "do": "set", "path": "game/rules.json", "value": { "damage": 2 } }]);
+        let edit = json!({ "base": 0, "reads": [], "changes": changes, "why": "harder" });
+        let edit = json!({ "type": "edit", "edit": edit, "workspace": workspace });
+        call(&mut hub, Some(&ada), edit);
+
+        let (reply, answer) = channel();
+        let submit = json!({ "type": "submit", "workspace": workspace, "why": "harder" });
+        let call = Call {
+            id: 2,
+            session: Some(ada.clone()),
+            request: serde_json::from_value(submit).unwrap(),
+        };
+        let mut submits = Submits::default();
+        let id = submits.take(&mut hub, Job { call, reply }).unwrap();
+        let mut runs = submits.go_on(&mut hub, id, &game).unwrap();
+        let run = runs.pop().unwrap();
+        let passed = Seen {
+            report: Report {
+                seed: Seed(0),
+                ticks: 60,
+                hash: StateHash(0),
+                observations: Default::default(),
+                failures: vec![],
+                replay: None,
+            },
+            misses: vec![],
+        };
+        submits.ended(&mut hub, id, &run, &Ok(Played::Report(passed)), None);
+
+        // The playtest passed, and then the submit's time is up.
+        submits.all[0].until = Instant::now().checked_sub(Duration::from_secs(1)).unwrap();
+        assert!(submits.go_on(&mut hub, id, &game).is_none());
+        let Ok(FromHub::Reply {
+            result: Err(refusal),
+            ..
+        }) = answer.try_recv()
+        else {
+            panic!("no refusal")
+        };
+        assert!(refusal.message.contains("took too long"), "{refusal:?}");
+        let events: Vec<_> = hub
+            .state
+            .after(Sequence(0))
+            .iter()
+            .map(|line| line.entry.event.clone())
+            .collect();
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, Event::Unfinished { .. })),
+            "{events:?}"
+        );
+        let stopped = events.iter().find_map(|event| match event {
+            Event::SubmitStopped { why, .. } => Some(why.clone()),
+            _ => None,
+        });
+        assert_eq!(stopped, Some(Stopped::OutOfTime { seconds: 60 }));
+    }
 
     #[test]
     fn a_failure_counts_also_if_no_path_leads_there() {

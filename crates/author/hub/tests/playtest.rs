@@ -19,7 +19,7 @@ use std::{
 use kepler_hub::{Client, Found, Game, Limits, Load, Playtests, Server, World, serve_playtests};
 use kepler_protocol::{
     InputValue, Revision, Seed, SessionId, StateHash, WorkspaceId, edit as edits,
-    hub::{Code, Entry, Event, NoResult, Refusal, Reply, Request, Role, Untrusted},
+    hub::{Code, Entry, Event, NoResult, Refusal, Reply, Request, Role, Stopped, Untrusted},
     playtest::Report,
 };
 use serde_json::{Value, json};
@@ -912,6 +912,7 @@ fn what_can_not_be_checked_does_not_merge() {
     ];
     let a = || "playtests/a.json".to_owned();
     assert_eq!(lost.collect::<Vec<_>>(), whys.clone().map(|why| (a(), why)));
+    let whys = whys.map(|why| Stopped::Playtest { why });
     assert_eq!(stopped.collect::<Vec<_>>(), whys);
     let typo = json!({ "steps": [{ "expect": "orc" }] });
     let why = unplayable(try_with(&mut ada, "playtests/b.json", typo));
