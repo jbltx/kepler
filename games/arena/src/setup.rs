@@ -13,32 +13,7 @@ use std::fmt;
 use std::sync::Arc;
 use xxhash_rust::xxh3::xxh3_64;
 
-macro_rules! documents {
-    ($($name:literal),+ $(,)?) => {
-        [$(($name, include_str!(concat!("../entities/", $name)))),+]
-    };
-}
-
-/// The files in `entities/`, name and text, for where there is no folder to read, such as a browser.
-pub const DOCUMENTS: [(&str, &str); 17] = documents![
-    "arena_controllers.yaml",
-    "arena_scene.yaml",
-    "combat_stats_attribute_set.yaml",
-    "damage_by_level_curve.yaml",
-    "damage_effect.yaml",
-    "fire_action.yaml",
-    "fireball_ability.yaml",
-    "fireball_cooldown_effect.yaml",
-    "lava_burn_effect.yaml",
-    "mana_cost_effect.yaml",
-    "mouse_sensitivity_modifier.yaml",
-    "onfoot_action_set.yaml",
-    "onfoot_actions.yaml",
-    "onfoot_pc_mapping.yaml",
-    "spellcasting_attribute_set.yaml",
-    "tag_registry.yaml",
-    "vital_stats_attribute_set.yaml",
-];
+include!(concat!(env!("OUT_DIR"), "/documents.rs"));
 
 /// Everything that is wrong with the documents.
 #[derive(Clone, Debug, PartialEq, Eq)]
