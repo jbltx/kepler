@@ -1,0 +1,22 @@
+[package]
+name = "kepler-cook-native-dep"
+description = "A script with another dependency for this machine only, for the tests of the cook step"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+test = false
+doctest = false
+
+[dependencies]
+kepler-sdk = { workspace = true }
+
+# A wasm build doesn't see it, but a native one builds it.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+kepler-math = { workspace = true }

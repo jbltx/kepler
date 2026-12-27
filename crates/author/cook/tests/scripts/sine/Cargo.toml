@@ -1,0 +1,18 @@
+[package]
+name = "kepler-cook-sine"
+description = "A script that calls `f64::sin`, for the tests of the cook step"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+test = false
+doctest = false
+
+[dependencies]
+kepler-sdk = { workspace = true }
