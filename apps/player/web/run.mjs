@@ -2,8 +2,9 @@
 //
 //     node apps/player/web/run.mjs           builds it and serves it on localhost
 //     node apps/player/web/run.mjs build     only builds it, into target/player-web
-//     node apps/player/web/run.mjs check     compares its state with the native player, and
-//                                            plays its replay natively, without a GPU
+//     node apps/player/web/run.mjs check     compares its state with the native player, plays its
+//                                            replay natively, and a native replay as wasm, without
+//                                            a GPU
 import { spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
@@ -64,7 +65,7 @@ const build = () => {
     });
     const module = join(target, triple, "release/kepler-player.wasm");
     run(wasmBindgen(), [module, "--target", "web", "--no-typescript", "--remove-name-section", "--out-dir", out]);
-    copyFileSync(join(root, "apps/player/web/index.html"), join(out, "index.html"));
+    for (const page of ["index.html", "check.js"]) copyFileSync(join(root, "apps/player/web", page), join(out, page));
     // Or an older Node reads the generated file as CommonJS. A browser doesn't need this.
     writeFileSync(join(out, "package.json"), '{ "type": "module" }\n');
 };
@@ -85,13 +86,21 @@ const compare = (hashes, name, bodies) => {
 };
 
 const check = async () => {
-    const { initSync, hashes, replay } = await import(pathToFileURL(join(out, "kepler-player.js")));
+    const { initSync, hashes, replay, check } = await import(pathToFileURL(join(out, "kepler-player.js")));
     initSync({ module: readFileSync(join(out, "kepler-player_bg.wasm")) });
     compare(hashes, "arena");
     compare(hashes, `a pile of ${BODIES}`, BODIES);
     const file = join(out, "arena.replay");
     writeFileSync(file, replay(TICKS));
     run("cargo", ["run", "--release", "--locked", "-p", "kepler", "--", "replay", "check", file]);
+    // And the other way: a replay that the native program recorded.
+    const native = join(out, "native.replay");
+    const script = join(root, "games/arena/playtests/walk-into-lava.json");
+    const options = { stdio: ["ignore", "ignore", "inherit"] };
+    run("cargo", ["run", "--release", "--locked", "-p", "kepler", "--", "play", "--game", "arena", "--script", script, "--out", native], options);
+    const said = check(readFileSync(native));
+    if (!said.startsWith("the run is the same")) fail(`native.replay as wasm: ${said}`);
+    console.log(`native.replay as wasm: ${said}`);
 };
 
 const serve = () => {
