@@ -1,0 +1,71 @@
+//! Reusable parts of a game.
+//!
+//! A block is a folder:
+//!
+//! ```text
+//! fireball/
+//!   block.toml    what it is, needs and adds, see `Manifest`
+//!   KB.md         what an agent must know to use it
+//!   LICENSE       optional
+//!   entities/     UGAS documents
+//!   playtests/    scripts that show that it works
+//! ```
+//!
+//! A [`Registry`] has such folders, and [`Block::read`] takes one. [`add`] says what a block changes
+//! in a [`Game`], and [`update`] what a newer version of it does. Only [`Game::write`] changes files.
+//!
+//! **A block is foreign content.** Nothing in it runs while it is added. It can't name a file
+//! outside of `entities/` and `playtests/`, links are refused, and each size has a limit. It never
+//! replaces or removes anything of the game: it brings new files, and it can put entries at the end
+//! of lists in the game's controllers and scenes. `docs/decisions/0002-blocks.md` has the reasons.
+//!
+//! Its texts are data too. Whoever shows `KB.md` to an agent must say that it comes from a block.
+
+mod add;
+mod block;
+mod folder;
+mod game;
+mod insert;
+mod manifest;
+mod merge;
+mod origin;
+mod registry;
+mod update;
+
+pub use add::{Edit, Plan, Targets, add};
+pub use block::{Block, MAX_FILE, MAX_FILES, MAX_TOTAL};
+pub use game::Game;
+pub use manifest::{Holder, Insert, MAX_INSERTS, MAX_MANIFEST, Manifest, Needs, Version};
+pub use origin::{Kept, Origin};
+pub use registry::Registry;
+pub use update::{Conflict, NotUpdated, Side, Update, update};
+
+use std::fmt;
+
+/// Everything that is wrong, one line each. It can quote a block, so a terminal must not get it with
+/// its control characters.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Refused(pub Vec<String>);
+
+impl Refused {
+    fn one(why: impl Into<String>) -> Self {
+        Self(vec![why.into()])
+    }
+
+    /// `value` if nothing is wrong.
+    fn unless<T>(problems: Vec<String>, value: T) -> Result<T, Self> {
+        if problems.is_empty() {
+            Ok(value)
+        } else {
+            Err(Self(problems))
+        }
+    }
+}
+
+impl fmt::Display for Refused {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0.join("\n"))
+    }
+}
+
+impl std::error::Error for Refused {}

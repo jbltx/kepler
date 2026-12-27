@@ -8,12 +8,15 @@ mod hashes;
 mod leftovers;
 mod machine;
 mod mutants;
+mod review;
 mod rules;
 mod run;
+mod sleeps;
 mod tidy;
 mod timings;
 mod tools;
 mod train;
+mod update;
 
 use std::process::ExitCode;
 
@@ -35,6 +38,7 @@ const USAGE: &str = "usage: cargo xtask <command>
   room                 says whether one more worker fits on this machine
   tidy                 removes the checkouts of agents whose PR is merged
       --dry-run        only says what it would do
+  update <pr|branch>   merges `main` into it and what it needs, settles Cargo.lock, and pushes
   golden               writes new golden hashes. The PR needs the `gate-change` label
   tools                downloads the C++ compiler for wasm32
       --mutants        also installs cargo-mutants
@@ -65,6 +69,7 @@ fn main() -> ExitCode {
         ["room"] => machine::room(),
         ["tidy"] => tidy::run(false),
         ["tidy", "--dry-run"] => tidy::run(true),
+        ["update", target] => update::run(target),
         ["golden"] => hashes::write_golden(),
         ["tools"] => tools::wasi_sdk().map(|path| println!("{}", path.display())),
         ["tools", "--mutants"] => tools::wasi_sdk().and(mutants::program()).map(|_| ()),

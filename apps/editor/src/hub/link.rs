@@ -159,7 +159,10 @@ impl Link {
                     _ => return Err("the hub answered something else".into()),
                 }
             }
-            Ask::Follow(link) => match self.call(Request::Follow { link })? {
+            Ask::Follow(link) => match self.call(Request::Follow {
+                link,
+                after: Sequence(0),
+            })? {
                 Reply::Values {
                     revision,
                     mut values,
@@ -228,6 +231,12 @@ impl Connection {
     /// What arrived since the last time.
     pub fn heard(&self) -> Vec<Heard> {
         self.heard.try_iter().collect()
+    }
+
+    /// Waits for the next thing that arrives.
+    #[cfg(test)]
+    pub fn hears(&self, limit: std::time::Duration) -> Option<Heard> {
+        self.heard.recv_timeout(limit).ok()
     }
 }
 

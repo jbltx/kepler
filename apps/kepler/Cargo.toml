@@ -12,6 +12,7 @@ workspace = true
 
 [dependencies]
 kepler-arena = { workspace = true }
+kepler-blocks = { workspace = true }
 kepler-content = { workspace = true }
 kepler-hub = { workspace = true }
 kepler-protocol = { workspace = true }

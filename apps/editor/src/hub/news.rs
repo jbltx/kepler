@@ -93,8 +93,12 @@ fn link(link: &Link) -> Option<Target> {
             replay: replay.clone(),
             tick: *tick,
         }),
-        // A running game isn't something the editor can open yet.
-        Link::Instance { .. } => None,
+        // The editor can't open these yet.
+        Link::Instance { .. }
+        | Link::Thread { .. }
+        | Link::Decision { .. }
+        | Link::Task { .. }
+        | Link::Script { .. } => None,
     }
 }
 
@@ -140,6 +144,7 @@ fn describe(entry: &Entry) -> Line {
             revision,
             paths,
             why,
+            ..
         } => {
             line.what = format!("changed {} values, revision {}", paths.len(), revision.0);
             line.quote = quote(why);

@@ -44,6 +44,7 @@ mod edits;
 mod files;
 mod game;
 mod inbox;
+mod links;
 mod machine;
 mod owner;
 mod paths;
@@ -357,7 +358,7 @@ impl Hub {
             Request::Wait { after, .. } => self.wait(id, after),
             Request::Log { after, limit } => self.log(after, limit),
             Request::Read { paths, workspace } => self.read(id, &paths, workspace.as_ref()),
-            Request::Follow { link } => self.follow(&link),
+            Request::Follow { link, after } => self.follow(&link, after),
             Request::List {
                 documents,
                 workspace,
@@ -379,7 +380,11 @@ impl Hub {
             Request::UpdateTask { task, state } => self.update_task(id, by, &task, state),
             Request::Decide { title, why } => self.decide(id, by, &title, &why),
             Request::Fork {} => self.fork(id),
-            Request::Submit { workspace, why } => self.submit(id, &workspace, &why),
+            Request::Submit {
+                workspace,
+                why,
+                links,
+            } => self.submit(id, &workspace, &why, &links),
             Request::Discard { workspace } => self.discard(id, workspace),
             Request::Playtest { .. } => refuse(Code::Unsupported, "this hub has no game to play"),
             Request::ReadFile { .. }

@@ -119,7 +119,13 @@ impl Member {
                         path: path.clone(),
                         revision,
                     };
-                    let (result, news) = client.call(Some(session), Request::Follow { link })?;
+                    let (result, news) = client.call(
+                        Some(session),
+                        Request::Follow {
+                            link,
+                            after: Sequence(0),
+                        },
+                    )?;
                     inbox.extend(news);
                     match result {
                         Ok(Reply::Values { values: found, .. }) => values.extend(found),

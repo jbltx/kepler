@@ -679,7 +679,13 @@ fn a_link_shows_the_value_of_its_revision() {
             path: path(at),
             revision,
         };
-        match ada.call(hub, Request::Follow { link }) {
+        match ada.call(
+            hub,
+            Request::Follow {
+                link,
+                after: Sequence(0),
+            },
+        ) {
             Ok(Reply::Values { values, .. }) => Ok(values[0].value.clone().unwrap()),
             other => Err(other.unwrap_err().code),
         }
@@ -1338,6 +1344,7 @@ fn what_is_not_there_yet_is_refused() {
                 instance: "player".into(),
                 tick: 1,
             },
+            after: Sequence(0),
         },
     ] {
         let refusal = ada.call(hub, request.clone()).unwrap_err();
@@ -1644,7 +1651,14 @@ fn an_edit_of_yaml_keeps_its_comments() {
     }
     ada.applied(&mut hub, request);
     let why = support::text("an orc");
-    ada.applied(&mut hub, Request::Submit { workspace, why });
+    ada.applied(
+        &mut hub,
+        Request::Submit {
+            workspace,
+            why,
+            links: vec![],
+        },
+    );
     let want = format!("# New\n{}", after.replace("Goblin", "Orc"));
     assert_eq!(project.text(file), Some(want));
 
