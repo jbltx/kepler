@@ -5,12 +5,12 @@
 
 use std::{
     collections::BTreeSet,
-    fs::{self, File, OpenOptions, TryLockError},
+    fs::{self, File, TryLockError},
     io::{self, ErrorKind},
     path::{Path, PathBuf},
 };
 
-use kepler_hub::write_private;
+use kepler_hub::{open_lock, private_folder, write_private};
 use kepler_protocol::{AgentId, Sequence, SessionId, WorkspaceId, hub::Entry};
 use serde::{Deserialize, Serialize};
 
@@ -52,7 +52,7 @@ impl Seat {
     /// closes, also in a crash.
     pub fn lock_server(project: &Path, agent: &AgentId) -> io::Result<Option<File>> {
         // No agent's file has a `~`.
-        let file = open_lock(project, &format!("{}~mcp.lock", file_name(agent)))?;
+        let file = open_file(project, &format!("{}~mcp.lock", file_name(agent)))?;
         match file.try_lock() {
             Ok(()) => Ok(Some(file)),
             Err(TryLockError::WouldBlock) => Ok(None),
@@ -153,15 +153,14 @@ fn file_name(agent: &AgentId) -> String {
 
 /// Unlocks when it closes.
 fn lock(project: &Path, name: &str) -> io::Result<File> {
-    let lock = open_lock(project, name)?;
+    let lock = open_file(project, name)?;
     lock.lock()?;
     Ok(lock)
 }
 
-fn open_lock(project: &Path, name: &str) -> io::Result<File> {
+fn open_file(project: &Path, name: &str) -> io::Result<File> {
+    private_folder(project)?;
     let folder = project.join(FOLDER);
     fs::create_dir_all(&folder)?;
-    let mut options = OpenOptions::new();
-    let lock = options.create(true).truncate(false).write(true);
-    lock.open(folder.join(name))
+    open_lock(&folder.join(name))
 }

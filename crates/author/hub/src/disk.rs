@@ -7,6 +7,11 @@ use std::{
     path::PathBuf,
 };
 
+use crate::{
+    LOG,
+    private::{close_to_others, open_lock, private_folder},
+};
+
 /// Belongs to the hub. No agent reads or writes there.
 pub(crate) const PRIVATE: &str = ".kepler";
 /// The part of [`PRIVATE`] that git ignores.
@@ -52,7 +57,8 @@ pub trait Disk: Send {
     fn cut(&mut self, file: &str, length: u64) -> io::Result<()>;
     /// Writes a new file. An old one with this name goes away first, so a link is never followed.
     fn put(&mut self, file: &str, bytes: &[u8]) -> io::Result<()>;
-    /// Replaces `to` if it exists.
+    /// Replaces `to` if it exists. The file keeps the rights that `to` had, so a document that
+    /// other users can't read stays like that.
     fn rename(&mut self, from: &str, to: &str) -> io::Result<()>;
     fn remove(&mut self, file: &str) -> io::Result<()>;
     fn sync_file(&mut self, file: &str) -> io::Result<()>;
@@ -92,12 +98,9 @@ impl Folder {
     /// If the folder can't be used, another hub has it, or the hub's own files in it are links.
     pub fn open(root: impl Into<PathBuf>) -> io::Result<Self> {
         let mut folder = Self::unlocked(root)?;
-        fs::create_dir_all(folder.root.join(LOCAL))?;
-        let lock = OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(folder.root.join(LOCAL).join("lock"))?;
+        private_folder(&folder.root)?;
+        let lock = open_lock(&folder.root.join(LOCAL).join("lock"))?;
+        close_to_others(&folder.root.join(LOG))?;
         lock.try_lock().map_err(|e| match e {
             fs::TryLockError::WouldBlock => {
                 io::Error::new(ErrorKind::ResourceBusy, "another hub has this project open")
@@ -179,10 +182,13 @@ impl Disk for Folder {
         }
     }
 
+    /// Only the log grows. It has the text of all documents, so a new one is private.
     fn append(&mut self, file: &str, bytes: &[u8]) -> io::Result<()> {
-        let path = self.root.join(file);
-        let mut open = OpenOptions::new().create(true).append(true).open(path)?;
-        open.write_all(bytes)
+        let mut options = OpenOptions::new();
+        options.create(true).append(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        options.open(self.root.join(file))?.write_all(bytes)
     }
 
     fn cut(&mut self, file: &str, length: u64) -> io::Result<()> {
@@ -201,7 +207,27 @@ impl Disk for Folder {
     }
 
     fn rename(&mut self, from: &str, to: &str) -> io::Result<()> {
-        fs::rename(self.root.join(from), self.root.join(to))
+        let (from, to) = (self.root.join(from), self.root.join(to));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{MetadataExt, PermissionsExt};
+            let rights = |found: fs::Metadata| (found.permissions().mode() & 0o777, found.gid());
+            let old = match fs::symlink_metadata(&to) {
+                Err(e) if e.kind() == ErrorKind::NotFound => None,
+                old => Some(rights(old?)),
+            };
+            if let Some((mode, gid)) = old
+                && (mode, gid) != rights(fs::symlink_metadata(&from)?)
+            {
+                // Open before that, because maybe nobody can write to it afterwards.
+                let open = OpenOptions::new().write(true).open(&from)?;
+                take_rights(&open, mode, gid, |open, gid| {
+                    std::os::unix::fs::fchown(open, None, Some(gid))
+                })?;
+                open.sync_all()?;
+            }
+        }
+        fs::rename(from, to)
     }
 
     fn remove(&mut self, file: &str) -> io::Result<()> {
@@ -224,6 +250,26 @@ impl Disk for Folder {
         }
         Ok(())
     }
+}
+
+/// Gives a new file the mode and group of the one it replaces. The new file is made in
+/// [`LOCAL`], so it can have another group. Group bits then open it to the wrong people, so they
+/// go if the group can't follow.
+#[cfg(unix)]
+fn take_rights(
+    open: &File,
+    mode: u32,
+    gid: u32,
+    chown: impl FnOnce(&File, u32) -> io::Result<()>,
+) -> io::Result<()> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let found = open.metadata()?;
+    let mode = if found.gid() == gid || chown(open, gid).is_ok() {
+        mode
+    } else {
+        mode & !0o070
+    };
+    open.set_permissions(fs::Permissions::from_mode(mode))
 }
 
 /// A file from a place on, without all of it in memory.
@@ -348,4 +394,62 @@ fn find(
         }
     }
     Ok((found, last))
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    use super::*;
+
+    fn file(name: &str) -> (PathBuf, File) {
+        let path = std::env::temp_dir().join(format!("kepler-hub-{}-{name}", std::process::id()));
+        drop(fs::remove_file(&path));
+        let open = OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&path)
+            .unwrap();
+        open.set_permissions(fs::Permissions::from_mode(0o600))
+            .unwrap();
+        (path, open)
+    }
+
+    fn mode(open: &File) -> u32 {
+        open.metadata().unwrap().permissions().mode() & 0o777
+    }
+
+    // Making a file with another group needs a second group, which a test can't count on. So
+    // these fake the chown.
+    #[test]
+    fn group_bits_go_when_the_group_cant_follow() {
+        let (path, open) = file("lost-group");
+        let other = open.metadata().unwrap().gid().wrapping_add(1);
+        take_rights(&open, 0o640, other, |_, _| Err(io::Error::other("no"))).unwrap();
+        assert_eq!(mode(&open), 0o600);
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn group_bits_stay_when_the_group_follows() {
+        let (path, open) = file("new-group");
+        let other = open.metadata().unwrap().gid().wrapping_add(1);
+        let mut asked = None;
+        take_rights(&open, 0o640, other, |_, gid| {
+            asked = Some(gid);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!((asked, mode(&open)), (Some(other), 0o640));
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn the_same_group_needs_no_chown() {
+        let (path, open) = file("same-group");
+        let gid = open.metadata().unwrap().gid();
+        take_rights(&open, 0o640, gid, |_, _| panic!("no chown")).unwrap();
+        assert_eq!(mode(&open), 0o640);
+        fs::remove_file(path).unwrap();
+    }
 }
