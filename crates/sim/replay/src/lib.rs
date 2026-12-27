@@ -35,6 +35,7 @@ mod diff;
 mod file;
 mod run;
 pub mod ugas;
+pub mod why;
 
 pub use diff::{Difference, Differences, Place, Reading, Shared, Value, compare, differences};
 pub use file::{
