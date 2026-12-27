@@ -11,10 +11,12 @@
 //!   show Clippy other code than the one that runs;
 //! - its source has a word that lets the machine in, such as `env!` or `extern`, or it
 //!   reads a file outside its folder;
+//! - its source has a word that reads an address, such as `addr`;
 //! - Clippy finds a function, type or macro that `crates/sim/clippy.toml` bans, such as `f64::sin`.
 //!   Clippy looks at the release builds for wasm and for this machine, as release is what runs, and
 //!   a shipped game compiles its scripts as native code. In native code it also refuses `unsafe`,
-//!   which can read the machine's clock or any memory.
+//!   which can read the machine's clock or any memory, and an address used as a number, such as
+//!   `&raw const x as usize` or `{:p}`: it differs in each run.
 //!
 //! Every Rust file that rustc read for either build is scanned for a `static` and `clippy`, also one
 //! that `#[path]` or `include!` brought in. Text and bytes that the script embeds are data and may
@@ -110,6 +112,25 @@ A script has no `std`, so that it does the same on every machine:
 - for `HashMap` and `HashSet`: `kepler_sdk::alloc::collections::BTreeMap` and `BTreeSet`
 - for another `std::...`: `core::...` or `kepler_sdk::alloc::...`, if it's there";
 
+/// Lints for code that uses an address as a number, in the native pass. In native code, an address
+/// differs in each run, so two players could get two results. In wasm it is the same everywhere.
+///
+/// `implicit_provenance_casts` finds each cast of a pointer to a number, such as
+/// `&raw const x as usize`. It is unstable, so only the script crate's Clippy pass gets
+/// `RUSTC_BOOTSTRAP` for it. That pass builds nothing, and the wasm build stays on stable Rust.
+/// `pointer_format` finds `{:p}`, and `{:?}` of a pointer. The other two find a function cast to a
+/// number, or compared by address.
+const ADDRESSES: [&str; 5] = [
+    "implicit_provenance_casts",
+    "clippy::pointer_format",
+    "clippy::fn_to_numeric_cast_any",
+    "function_casts_as_integer",
+    "unpredictable_function_pointer_comparisons",
+];
+
+/// Why cook refuses an address as a number.
+const ADDRESS: &str = "an address differs in each run of a native build, so a script doesn't use one as a number, print one or compare two by their order. Compare with `core::ptr::eq`, or give things an index";
+
 /// Why a crate wasn't cooked.
 #[derive(Debug)]
 pub enum Error {
@@ -125,6 +146,8 @@ pub enum Error {
     Clippy { file: PathBuf, line: usize },
     /// A word in its source that lets the machine or its environment in, such as `env`.
     Machine { file: PathBuf, line: usize },
+    /// A word in its source that reads an address, such as `addr`.
+    Address { file: PathBuf, line: usize },
     /// A file that it reads from outside its folder.
     Outside { file: PathBuf },
     /// A file that isn't named `.rs`, and could be code or data.
@@ -160,6 +183,11 @@ impl fmt::Display for Error {
             Self::Machine { file, line } => write!(
                 f,
                 "{}:{line}: a script is the same on every machine, so it doesn't use the words `env`, `option_env`, `extern`, `asm`, `global_asm` and `naked_asm`, also not as the name of a variable. For `extern crate alloc`, use `kepler_sdk::alloc`",
+                file.display()
+            ),
+            Self::Address { file, line } => write!(
+                f,
+                "{}:{line}: {ADDRESS}. So a script doesn't use the words `addr`, `expose_provenance`, `map_addr`, `align_offset`, `is_aligned` and `is_aligned_to`, also not as the name of a variable",
                 file.display()
             ),
             Self::Outside { file } => write!(
@@ -291,8 +319,25 @@ impl Cook {
         // For wasm, `script!` itself has some, and the sandbox holds it.
         if target == NATIVE {
             cargo.args(["--forbid", "unsafe_code"]);
+            for lint in ADDRESSES {
+                cargo.args(["--forbid", lint]);
+            }
+            // Each crate of the script's workspace gets the flag, so each needs it. This pass only
+            // checks: the build of the wasm runs without it, on stable Rust.
+            cargo
+                .arg("-Zcrate-attr=feature(strict_provenance_lints)")
+                .env("RUSTC_BOOTSTRAP", "1");
         }
-        let messages = run(cargo).map_err(Error::Lints)?;
+        let messages = run(cargo).map_err(|text| {
+            if ADDRESSES
+                .iter()
+                .any(|lint| text.contains(&lint.replace('_', "-")))
+            {
+                Error::Lints(format!("{text}\n{ADDRESS}"))
+            } else {
+                Error::Lints(text)
+            }
+        })?;
         let manifest = fs::canonicalize(manifest)?;
         check::checked(&messages, &manifest)
     }

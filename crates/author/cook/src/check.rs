@@ -379,6 +379,25 @@ const MACHINE: [&str; 12] = [
     "r#naked_asm",
 ];
 
+/// The methods of a pointer that give its address, or a number that depends on it, such as
+/// `ptr.addr()`. In native code, an address differs in each run. The same goes for a cast of a
+/// pointer to a number, which Clippy finds: see `ADDRESSES` in `lib.rs`. No path in `clippy.toml`
+/// can name a method of a pointer, so the word is enough here too.
+const ADDRESS: [&str; 12] = [
+    "addr",
+    "r#addr",
+    "expose_provenance",
+    "r#expose_provenance",
+    "map_addr",
+    "r#map_addr",
+    "align_offset",
+    "r#align_offset",
+    "is_aligned",
+    "r#is_aligned",
+    "is_aligned_to",
+    "r#is_aligned_to",
+];
+
 /// Refuses a `static` or `clippy` in any code that rustc read to build the library, from `dep_info`,
 /// its `.d` file, and any file outside the script's folder. `#[path]`, `include!` and links can
 /// bring in code from outside the library's source. Cargo's own `.d` file also lists the files of
@@ -441,13 +460,17 @@ pub fn compiled(dep_info: &Path, package: &Package, dependencies: &[&Path]) -> R
     Ok(())
 }
 
-/// Refuses a `static`, the word `clippy` and those of [`MACHINE`] in one file of the script.
+/// Refuses a `static`, the word `clippy` and those of [`MACHINE`] and [`ADDRESS`] in one file of the
+/// script.
 fn scan(file: PathBuf, tokens: TokenStream) -> Result<(), Error> {
     if let Some(line) = first_word(tokens.clone(), &["clippy", "r#clippy"]) {
         return Err(Error::Clippy { file, line });
     }
     if let Some(line) = first_word(tokens.clone(), &MACHINE) {
         return Err(Error::Machine { file, line });
+    }
+    if let Some(line) = first_word(tokens.clone(), &ADDRESS) {
+        return Err(Error::Address { file, line });
     }
     if let Some(line) = first_static(tokens) {
         return Err(Error::Static { file, line });
@@ -767,6 +790,34 @@ mod tests {
                 "{code}: {error}"
             );
         }
+    }
+
+    #[test]
+    fn refuses_what_reads_an_address() {
+        for code in [
+            "fn f(x: u8) -> usize { (&raw const x).addr() }",
+            "fn f(x: &u8) -> usize { core::ptr::from_ref(x).expose_provenance() }",
+            "fn f(x: &u8) -> usize { core::ptr::from_ref(x).align_offset(8) }",
+            "fn f(x: &u8) -> bool { core::ptr::from_ref(x).is_aligned_to(8) }",
+            "fn f(x: &u8) { core::ptr::from_ref(x).map_addr(|a| a); }",
+            "use core::primitive::usize as addr; fn f() {}",
+            "macro_rules! m { ($p:expr, $i:ident) => { $p.$i() } } fn f(x: &u8) -> usize { m!(core::ptr::from_ref(x), addr) }",
+        ] {
+            let error = read("address", &[("src/lib.rs", code.as_bytes())]).unwrap_err();
+            assert!(
+                matches!(error, Error::Address { line: 1, .. }),
+                "{code}: {error}"
+            );
+        }
+        // Only the word: `addr_eq` compares two pointers and gives the same answer everywhere.
+        read(
+            "same-address",
+            &[(
+                "src/lib.rs",
+                b"fn f(a: &u8, b: &u8) -> bool { core::ptr::addr_eq(a, b) } // addr",
+            )],
+        )
+        .unwrap();
     }
 
     #[test]
