@@ -11,13 +11,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-use kepler_hub::{Client, Found, Limits, MAX_MESSAGE, Server, Trouble};
+use kepler_hub::{Client, Found, Limits, MAX_MESSAGE, Server, Tokens, Trouble};
 use kepler_protocol::{
     Sequence, SessionId,
     hub::{Event, Reply, Request, Role},
 };
 use serde_json::{Value, json};
-use support::{Project, open};
+use support::{Project, agent, open};
 use tungstenite::{
     Error, Message, WebSocket,
     client::{IntoClientRequest, client},
@@ -25,6 +25,7 @@ use tungstenite::{
 };
 
 const ADDRESS: &str = ".kepler/local/address.json";
+const TOKENS: &str = ".kepler/local/tokens.json";
 
 fn project() -> Project {
     let member = json!({ "agent": "ada", "roles": ["author"], "writes": ["**"] });
@@ -408,4 +409,166 @@ fn a_session_outlives_a_connection_that_ran_out_of_time() {
     let mut client = Client::connect(&project.root).unwrap();
     let (result, _) = client.call(Some(&session), Request::Brief {}).unwrap();
     assert!(result.is_ok(), "{result:?}");
+}
+
+/// A project where ada and bob may join.
+fn project_of_two() -> Project {
+    let member = |name| json!({ "agent": name, "roles": ["author"], "writes": ["**"] });
+    let config = json!({ "members": [member("ada"), member("bob")] }).to_string();
+    Project::new(&[(".kepler/hub.json", &config)])
+}
+
+fn token(project: &Project, name: &str) -> String {
+    let token = Tokens::of(&project.root).add(&agent(name));
+    token.unwrap().reveal().to_owned()
+}
+
+/// Connects with the token of an agent.
+fn enter(address: SocketAddr, token: &str) -> Result<WebSocket<TcpStream>, u16> {
+    let mut request = format!("ws://{address}/").into_client_request().unwrap();
+    set(&mut request, "authorization", &format!("Bearer {token}"));
+    connect(address, request)
+}
+
+/// Sends a request, and gives the hub's result.
+fn ask(socket: &mut WebSocket<TcpStream>, session: &Value, request: &Value) -> Value {
+    let call = json!({ "id": 1, "session": session, "request": request });
+    socket.send(Message::text(call.to_string())).unwrap();
+    let answer = socket.read().unwrap();
+    let mut answer: Value = serde_json::from_str(answer.to_text().unwrap()).unwrap();
+    answer["result"].take()
+}
+
+fn open_as(name: &str) -> Value {
+    serde_json::to_value(open(name, Role::Author)).unwrap()
+}
+
+#[test]
+fn a_token_lets_an_agent_in_as_itself_only() {
+    let project = project_of_two();
+    let address = serve(&project.root, Limits::default());
+    let (ada, bob) = (token(&project, "ada"), token(&project, "bob"));
+    let mut ada = enter(address, &ada).unwrap();
+    let mut bob = enter(address, &bob).unwrap();
+    let brief = json!({ "type": "brief" });
+
+    let refused = ask(&mut ada, &Value::Null, &open_as("bob"));
+    assert_eq!(refused["Err"]["code"], "notAllowed", "{refused}");
+    let hers = ask(&mut ada, &Value::Null, &open_as("ada"))["Ok"]["session"]["id"].take();
+    let his = ask(&mut bob, &Value::Null, &open_as("bob"))["Ok"]["session"]["id"].take();
+    assert!(ask(&mut ada, &hers, &brief)["Ok"].is_object());
+
+    // She knows the id of his session. It looks to her as if there were none.
+    let close = json!({ "type": "close" });
+    let missing = ask(&mut ada, &json!("no-such-session"), &close);
+    assert_eq!(missing["Err"]["code"], "noSession");
+    assert_eq!(ask(&mut ada, &his, &close), missing);
+    assert!(ask(&mut bob, &his, &brief)["Ok"].is_object());
+    // The user's own programs may do all of it.
+    let mut user = connect(address, request(&project, address)).unwrap();
+    assert!(ask(&mut user, &his, &close)["Ok"].is_object());
+}
+
+#[test]
+fn a_wrong_or_withdrawn_token_opens_nothing() {
+    let project = project_of_two();
+    let address = serve(&project.root, Limits::default());
+    let tokens = Tokens::of(&project.root);
+    let old = token(&project, "ada");
+    drop(enter(address, &old).unwrap());
+    let other = old.replace(|c: char| c.is_ascii_digit(), "a");
+    for wrong in ["", "kepler_", &other, &old.to_uppercase(), &old[..70]] {
+        assert_eq!(enter(address, wrong).map(drop), Err(401), "{wrong}");
+    }
+    // The hash isn't the token.
+    let stored = project.json(TOKENS).unwrap();
+    let hash = stored["tokens"][0]["sha256"].as_str().unwrap();
+    assert_eq!(enter(address, hash).map(drop), Err(401));
+
+    tokens.remove(&agent("ada")).unwrap();
+    assert_eq!(enter(address, &old).map(drop), Err(401));
+    let new = token(&project, "ada");
+    assert_eq!(enter(address, &old).map(drop), Err(401));
+    drop(enter(address, &new).unwrap());
+}
+
+#[test]
+fn a_withdrawn_token_ends_its_open_connections() {
+    let project = project_of_two();
+    let limits = Limits {
+        // Not what ends them here.
+        idle: Duration::from_secs(3600),
+        wait: Duration::from_secs(3600),
+        ..Limits::default()
+    };
+    let address = serve(&project.root, limits);
+    let (ada, bob) = (token(&project, "ada"), token(&project, "bob"));
+    let mut bob = enter(address, &bob).unwrap();
+    let mut silent = enter(address, &ada).unwrap();
+    let mut busy = enter(address, &ada).unwrap();
+    let mut waiting = enter(address, &ada).unwrap();
+    let session = ask(&mut waiting, &Value::Null, &open_as("ada"))["Ok"]["session"].take();
+    let wait = json!({ "type": "wait", "after": session["cursor"], "seconds": 3600 });
+    let wait = json!({ "id": 2, "session": session["id"], "request": wait });
+    waiting.send(Message::text(wait.to_string())).unwrap();
+
+    Tokens::of(&project.root).remove(&agent("ada")).unwrap();
+    // With a new token at once, the old connections still end.
+    token(&project, "ada");
+    let call = json!({ "id": 1, "request": open_as("ada") }).to_string();
+    let _ = busy.send(Message::text(call));
+    for socket in [&mut busy, &mut silent, &mut waiting] {
+        assert!(socket.read().is_err());
+    }
+    let opened = ask(&mut bob, &Value::Null, &open_as("bob"));
+    assert!(opened["Ok"].is_object(), "{opened}");
+}
+
+#[test]
+fn the_hub_keeps_no_token() {
+    let project = project_of_two();
+    let tokens = Tokens::of(&project.root);
+    let ada = token(&project, "ada");
+    assert!(
+        !project
+            .text(TOKENS)
+            .unwrap()
+            .contains(&ada["kepler_".len()..])
+    );
+    assert_eq!(
+        project.text(".kepler/local/.gitignore").as_deref(),
+        Some("*\n")
+    );
+    let fails = |name: &str| tokens.add(&agent(name)).err().unwrap();
+    assert!(fails("ada").contains("already"));
+    assert!(fails("eve").contains("no eve"));
+    assert!(tokens.remove(&agent("bob")).is_err());
+    token(&project, "bob");
+    let all = [agent("ada"), agent("bob")];
+    assert_eq!(tokens.agents().unwrap(), all.into());
+}
+
+/// Such as one that came with a project from a stranger, who knows the tokens.
+#[cfg(unix)]
+#[test]
+fn a_file_with_tokens_that_others_can_read_opens_nothing() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let project = project_of_two();
+    let address = serve(&project.root, Limits::default());
+    let ada = token(&project, "ada");
+    let mut socket = enter(address, &ada).unwrap();
+    let file = project.root.join(TOKENS);
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(enter(address, &ada).map(drop), Err(401));
+    assert!(socket.read().is_err());
+
+    let other = project_of_two();
+    let start = || Server::start(&other.root, Limits::default(), None).err();
+    other.write(TOKENS, &project.text(TOKENS).unwrap());
+    assert!(start().unwrap().contains("other users can read"));
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+    fs::remove_file(other.root.join(TOKENS)).unwrap();
+    symlink(&file, other.root.join(TOKENS)).unwrap();
+    assert!(start().unwrap().contains("is a link"));
+    assert!(Tokens::of(&other.root).add(&agent("bob")).is_err());
 }
