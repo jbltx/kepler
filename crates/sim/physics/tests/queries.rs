@@ -213,7 +213,7 @@ fn what_is_equally_near_comes_in_the_order_of_ids() {
 /// Also between steps, right after bodies came and went.
 #[test]
 fn answers_are_the_same_after_a_restore_at_any_tick() {
-    let mut scene = Scene::new();
+    let mut scene = Scene::start();
     let mut saved = Vec::new();
     for tick in 0..TICKS {
         scene.tick(tick);
@@ -224,7 +224,7 @@ fn answers_are_the_same_after_a_restore_at_any_tick() {
     for (tick, (snapshot, answers)) in saved.iter().enumerate().rev() {
         scene.world.load(snapshot).unwrap();
         assert!(scene.ask(7) == *answers, "tick {tick}, this world");
-        std::mem::swap(&mut scene.world, &mut Scene::empty());
+        scene.world = Scene::empty();
         scene.world.load(snapshot).unwrap();
         assert!(scene.ask(7) == *answers, "tick {tick}, a new world");
     }
@@ -256,7 +256,7 @@ impl Part for Gate {
 fn answers_are_the_same_after_a_refused_load() {
     const { assert!(Physics::NAME.as_bytes()[0] < GATE.as_bytes()[0]) };
     let [mut scene, mut quiet, mut other] = [false, false, true].map(|refuses| {
-        let mut scene = Scene::new();
+        let mut scene = Scene::start();
         scene.world.add_part(GATE, Gate { refuses });
         scene
     });
@@ -279,7 +279,7 @@ fn answers_are_the_same_after_a_refused_load() {
 
 #[test]
 fn a_query_changes_nothing() {
-    let (mut asked, mut quiet) = (Scene::new(), Scene::new());
+    let (mut asked, mut quiet) = (Scene::start(), Scene::start());
     for tick in 0..TICKS {
         asked.tick(tick);
         quiet.tick(tick);

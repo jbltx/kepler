@@ -24,7 +24,7 @@ pub struct Scene {
 }
 
 impl Scene {
-    pub fn new() -> Self {
+    pub fn start() -> Self {
         let mut world = World::new();
         world.add_part(Physics::NAME, Physics::default());
         let (hero, foe) = (world.spawn(), world.spawn());
@@ -159,7 +159,7 @@ fn note(out: &mut Vec<u64>, hits: &[Hit]) {
 /// One number for all answers in all ticks (FNV-1a).
 #[unsafe(no_mangle)]
 pub extern "C" fn digest() -> u64 {
-    let mut scene = Scene::new();
+    let mut scene = Scene::start();
     let mut hash = 0xcbf2_9ce4_8422_2325u64;
     for tick in 0..TICKS {
         scene.tick(tick);
