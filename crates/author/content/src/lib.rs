@@ -1,0 +1,138 @@
+//! Reads the UGAS documents of a game: from the text that an author wrote to the long form that the
+//! rest of the engine uses, or to a list of everything that is wrong with it.
+//!
+//! [`check`] is a function from a text to a [`Report`]. It uses no files, never panics on a broken
+//! text, and takes a bounded amount of memory. [`check_folder`] calls it for a whole folder.
+//!
+//! It looks at one text at a time. Whether a name refers to something in another document isn't
+//! checked here yet.
+
+#[cfg(test)]
+mod corpus;
+mod folder;
+mod kind;
+mod long;
+mod names;
+mod read;
+mod report;
+mod rules;
+mod scalar;
+mod schema;
+mod spelling;
+mod value;
+mod yaml;
+
+pub use folder::check_folder;
+pub use kind::Kind;
+pub use read::{Format, MAX_DEPTH, MAX_KEY, MAX_TEXT};
+pub use report::{MAX_PROBLEMS, Problem};
+pub use value::{Map, Value};
+
+use report::Problems;
+use schema::Checker;
+
+/// A valid document.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Document {
+    pub kind: Kind,
+    /// Its long form (§1.3), without any short form or guessed spelling.
+    pub value: Value,
+}
+
+/// What a text holds.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Report {
+    /// The valid documents. The others have a problem.
+    pub documents: Vec<Document>,
+    /// Why the text has to be refused. Empty if everything is valid.
+    pub problems: Vec<Problem>,
+    /// What an author should know but doesn't have to change.
+    pub notes: Vec<Problem>,
+    /// Whether there are more problems or notes than [`MAX_PROBLEMS`].
+    pub more: bool,
+}
+
+impl Report {
+    fn new(documents: Vec<Document>, problems: Problems, notes: Problems) -> Self {
+        Self {
+            documents,
+            more: problems.more || notes.more,
+            problems: problems.list,
+            notes: notes.list,
+        }
+    }
+
+    #[must_use]
+    pub fn is_valid(&self) -> bool {
+        self.problems.is_empty()
+    }
+}
+
+/// Reads a text and checks each document in it. `source` is the name of the text in the messages.
+///
+/// A document names its type with `kind` or `$schema`.
+#[must_use]
+pub fn check(source: &str, text: &str, format: Format) -> Report {
+    check_kind(source, text, format, None)
+}
+
+/// Like [`check`], for a text whose documents belong to a place that takes only one kind. They
+/// don't have to name it then, and can't name another one.
+#[must_use]
+pub fn check_as(kind: Kind, source: &str, text: &str, format: Format) -> Report {
+    check_kind(source, text, format, Some(kind))
+}
+
+fn check_kind(source: &str, text: &str, format: Format, expected: Option<Kind>) -> Report {
+    let mut problems = Problems::new(source);
+    let mut notes = Problems::new(source);
+    let trees = read::read(text, format, &mut problems);
+    if trees.is_empty() && problems.list.is_empty() {
+        problems.add("", "required", "holds no document");
+    }
+    let mut documents = Vec::new();
+    // A scalar that couldn't be read is only a guess, so a document with one isn't valid.
+    let unreadable: Vec<usize> = problems.list.iter().map(|p| p.document).collect();
+    for (index, tree) in trees {
+        problems.document = index;
+        notes.document = index;
+        let Some(kind) = kind::find(&tree, expected, &mut problems, &mut notes) else {
+            continue;
+        };
+        if let Some(value) = normalize(kind, tree, &mut problems, &mut notes)
+            && !unreadable.contains(&index)
+        {
+            documents.push(Document { kind, value });
+        }
+    }
+    Report::new(documents, problems, notes)
+}
+
+/// The long form of a document, or nothing if it has problems.
+fn normalize(
+    kind: Kind,
+    mut tree: Value,
+    problems: &mut Problems,
+    notes: &mut Problems,
+) -> Option<Value> {
+    let moves = spelling::rewrite(kind, &mut tree, notes);
+    let mut found = Problems::default();
+    let root = schema::of(kind);
+    Checker {
+        root,
+        problems: &mut found,
+        path: String::new(),
+    }
+    .check(root, &tree);
+    if found.list.is_empty() {
+        rules::check(kind, &mut tree, &mut found);
+    }
+    if found.list.is_empty() {
+        return Some(long::long_form(kind, tree));
+    }
+    for problem in found.list {
+        problems.add(&moves.written(&problem.path), problem.rule, problem.message);
+    }
+    problems.more |= found.more;
+    None
+}
