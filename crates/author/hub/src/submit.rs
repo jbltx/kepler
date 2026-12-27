@@ -265,6 +265,8 @@ impl Hub {
             return Ok(Next::Merge(merge));
         }
         let revision = self.state.revision;
+        self.playtests(&game.scripts)
+            .map_err(|refusal| unknown(game, "Nothing was merged", refusal))?;
         let (_, scripts) = self
             .texts(id, &game.scripts, Some(workspace))
             .map_err(|refusal| unknown(game, "Nothing was merged", refusal))?;
@@ -369,7 +371,7 @@ impl Hub {
             return Ok(());
         }
         let scripts = self
-            .matching(&game.scripts, None)
+            .playtests(&game.scripts)
             .map_err(|refusal| unknown(game, "Nothing was changed", refusal))?;
         if scripts.iter().any(data::is_data) {
             return refuse(
