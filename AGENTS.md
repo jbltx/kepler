@@ -62,9 +62,16 @@ Write `major`, `minor` or `patch` there. `default` is the whole engine: all crat
 2. A reviewer posts findings once, while CI runs. A P0 or P1 holds the PR back until a fixer has handled it. P2 and below don't: they go into a follow-up PR. Docs and small fixes need no review. There is no second round: the gates carry the weight, and they get stricter after each PR (see [#122](https://github.com/jbltx/kepler/issues/122)). A gate measured against `gates/baselines/` may not get worse.
 3. The coordinator sets the commit status `review` on the last commit. A new commit needs a new one:
    `gh api repos/jbltx/kepler/statuses/<sha> -f state=success -f context=review`
+   The status alone isn't enough: the PR also needs a review on record, as described below.
 4. The train tests all ready PRs together on top of `main` and merges what passes as one squashed commit. It then closes your PR, with a link to that commit, and the issues that your description closes. If it refuses yours, the status `train` says why. A PR that broke the gates there stays out until it has a new commit, or until the coordinator sets `review` again to retry it.
 
-The train starts after CI and after a `review` status. After anything else, such as a late label or a draft that is now ready, set `review` again.
+**The review on record** is one of these. Without it, the train refuses the PR.
+- A comment on the PR that starts with `Review round`. It marks each finding `[P0]` to `[P3]`, or says `No findings`. Only comments of the owner, or of an account that set the PR's `review` status, count.
+- A line `No review: <reason>` in the PR's description. That works only for docs, tests, or a `fix` that changes at most 20 other lines, none of them in `crates/sim` or a file that needs the owner's label. It never works for a title with `!`.
+
+PRs that the train opens itself don't need one.
+
+The train starts after CI and after a `review` status. After anything else, such as a late label, a late review comment or a draft that is now ready, set `review` again.
 
 The train leaves PRs without the label to the coordinator, who can merge those that only change `xtask/` or docs with `gh pr merge --auto --squash`. Only the coordinator turns auto-merge on: it doesn't look at the label.
 
