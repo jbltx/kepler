@@ -26,6 +26,7 @@ blocks/          reusable blocks
 games/arena/     the vertical slice game
 gates/           lints, golden hashes, budgets, vendored UGAS corpora
 xtask/           gate, train, hash-compare, timings
+deploy/          a container for the hub
 docs/            this file, the plan, decisions
 ```
 
