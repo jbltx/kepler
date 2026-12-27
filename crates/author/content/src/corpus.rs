@@ -161,7 +161,9 @@ fn examples_and_genres() {
                 let written = serde_json::to_string(&document.value).unwrap();
                 let again = check_as(document.kind, "again", &written, Format::Json);
                 assert_eq!(again.problems, []);
-                assert_eq!(again.documents, [document]);
+                assert_eq!(again.documents.len(), 1);
+                assert_eq!(again.documents[0].kind, document.kind);
+                assert_eq!(again.documents[0].value, document.value);
             }
         }
     }

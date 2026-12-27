@@ -9,17 +9,45 @@ use crate::{Kind, Map, Value};
 use std::collections::BTreeMap;
 
 /// Where the values of a rewritten document were in the document as written.
-#[derive(Debug, Default)]
-pub(crate) struct Moves(BTreeMap<String, String>);
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Moves {
+    places: BTreeMap<String, String>,
+    /// The attributes that were written with their set, such as `Vitals.Health`, by their new path.
+    names: BTreeMap<String, String>,
+}
 
 impl Moves {
+    /// Records that the value at `new` was at `old`, a path in the document before this change.
+    pub fn add(&mut self, new: String, old: &str) {
+        let old = self.written(old);
+        self.places.insert(new, old);
+    }
+
+    /// Records that the map at a path was written as only the value of this key.
+    pub fn expanded(&mut self, path: &str, key: &str) {
+        self.add(join(path, key), path);
+    }
+
+    /// Records that an attribute was written with its set.
+    pub fn with_set(&mut self, new: String, old: &str, name: String) {
+        self.names.insert(new.clone(), name);
+        if new != old {
+            self.add(new, old);
+        }
+    }
+
+    /// The name of an attribute as the author wrote it, if that was with its set.
+    pub fn name_with_set(&self, path: &str) -> Option<&str> {
+        self.names.get(path).map(String::as_str)
+    }
+
     /// The path as the author knows it.
     pub fn written(&self, path: &str) -> String {
         // The nearest value that moved, from the inside out. A document can have a million moves, so
         // going through all of them for each path would take hours.
         let mut end = path.len();
         loop {
-            if let Some(old) = self.0.get(&path[..end]) {
+            if let Some(old) = self.places.get(&path[..end]) {
                 return format!("{old}{}", &path[end..]);
             }
             match path[..end].rfind('/') {
@@ -106,7 +134,7 @@ impl Rewriter<'_> {
     /// Records that a value was somewhere else, and where that was.
     fn moved(&mut self, new: String, old_parent: &str, old_key: &str) -> String {
         let old = join(&self.moves.written(old_parent), old_key);
-        self.moves.0.insert(new, old.clone());
+        self.moves.places.insert(new, old.clone());
         old
     }
 

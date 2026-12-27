@@ -15,7 +15,7 @@ pub const MAX_DEPTH: usize = 64;
 pub const MAX_KEY: usize = 1024;
 /// Roughly the memory for all documents of one text. A YAML alias costs as much as what it repeats,
 /// because a few lines of aliases can stand for gigabytes.
-const MAX_MEMORY: usize = 256 << 20;
+pub(crate) const MAX_MEMORY: usize = 256 << 20;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Format {
