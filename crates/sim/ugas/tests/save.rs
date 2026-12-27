@@ -10,11 +10,11 @@ use kepler_ugas::content::{
 use kepler_ugas::save::{
     CaptureError, Digits, DurationPolicy, PeriodicState, QueuePlace, Reason, Record, Refused,
     SavedAttribute, SavedGrant, SavedRegion, SavedSet, SavedStream, Snapshot, VERSION, advance,
-    capture, restore,
+    capture, capture_without, restore,
 };
 use kepler_ugas::{
     AbilityId, AttributeId, ControllerId, EffectId, EffectSpec, EventKind, Events, Handle, InputId,
-    MissingContent, TagId, Time, add_controller, apply, grant, install, view,
+    MissingContent, TagId, Time, add_controller, apply, apply_from_world, grant, install, view,
 };
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -990,4 +990,66 @@ fn json_that_is_no_document_is_not_read() {
         changed[field] = bad;
         assert!(read(&changed).is_err(), "{changed}");
     }
+}
+
+#[test]
+fn an_effect_from_the_world_has_no_instigator() {
+    let (mut world, entity) = world(content(vec![lasting("Mud", 5.0)]));
+    hit(&mut world, entity, "Mud");
+    apply_from_world(&mut world, entity, EffectSpec::new(EffectId::of("Mud"))).unwrap();
+    let document = capture(&mut world, entity, HERO).unwrap();
+    let instigators = document
+        .active_effects
+        .iter()
+        .map(|r| r.instigator.as_deref());
+    assert_eq!(instigators.collect::<Vec<_>>(), [Some(HERO), None]);
+}
+
+#[test]
+fn a_document_can_leave_effects_out() {
+    let slow = EffectDef {
+        modifiers: vec![Modifier {
+            attribute: AttributeId::of(HEALTH),
+            operation: Operation::Multiply,
+            magnitude: Magnitude::Value(0.5),
+            channel: None,
+        }],
+        granted_abilities: vec![AbilityGrant::new(AbilityId::of("Kick"))],
+        ..lasting("Slow", 5.0)
+    };
+    let effects = vec![slow, queued(lasting("Next", 5.0))];
+    let (mut world, entity) = world(content(effects));
+    let current = |world: &World| {
+        let view = view(world, entity).unwrap();
+        view.current(AttributeId::of(HEALTH)).unwrap()
+    };
+    let left_out = hit(&mut world, entity, "Slow");
+    let kept = hit(&mut world, entity, "Slow");
+    let first = hit(&mut world, entity, "Next");
+    let second = hit(&mut world, entity, "Next");
+
+    let mut without = |handles: &[Handle]| capture_without(&mut world, entity, HERO, handles);
+    let document = without(&[left_out, second]).unwrap();
+    let handles: Vec<Digits> = document.active_effects.iter().map(|r| r.handle).collect();
+    let all = without(&[]).unwrap().active_effects;
+    assert_eq!(all.len(), 4);
+    // The second and the third of them.
+    assert_eq!(handles, [all[1].handle, all[2].handle]);
+    assert_eq!(document.active_effects[0].grant_handles.len(), 1);
+    // One of two halvings is left.
+    assert_eq!(
+        document.attribute_sets[0].attributes[0].current_value,
+        Some(5e5)
+    );
+    // Nothing would ever start the one that waits.
+    let refused = without(&[first]).unwrap_err();
+    assert!(matches!(refused, CaptureError::Refused(_)), "{refused}");
+
+    // The world still has them all.
+    assert_eq!(current(&world), 2.5e5);
+    assert_eq!(view(&world, entity).unwrap().grants().len(), 2);
+    // And the document loads.
+    restore(&mut world, entity, HERO, &document).unwrap();
+    assert_eq!(current(&world), 5e5);
+    assert_eq!(view(&world, entity).unwrap().grants()[0].source, Some(kept));
 }

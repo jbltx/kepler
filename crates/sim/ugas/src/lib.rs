@@ -76,7 +76,8 @@ pub use controller::{Grant, GrantHandle, Handle};
 pub use runtime::{
     ActiveCue, ActiveEffect, ActiveModifier, Application, CueKind, EffectSpec, Event, EventKind,
     Events, MissingContent, Outcome, Overflow, Rejected, View, add_controller, advance, apply,
-    check, content_of, grant, install, remove, set_team, settle, tick, ungrant, view,
+    apply_from_world, check, content_of, grant, install, remove, set_team, settle, tick, ungrant,
+    view,
 };
 pub use time::Time;
 pub use trace::{AppliedBy, Clamp, Note, Noted, Side, Write, take_notes, trace};

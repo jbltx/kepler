@@ -542,15 +542,16 @@ impl<'w> Runtime<'w> {
     ) -> Result<(), Overflow> {
         let content = self.content.clone();
         let effect = content.known(spec.effect);
-        let is_noted = self.notes.are_taken();
-        let gc = self.on(target);
+        // Not `on`, which would borrow the notes too.
+        let gc = self.controllers.get_mut(target);
+        let gc = gc.expect("checked by the caller");
         let mut changes = gc.changes(&content, effect, spec.level);
         if let Some(stream) = stream {
             for calculation in &effect.calculations {
                 changes.extend(calculation.execute(stream));
             }
         }
-        let before = is_noted.then(|| (gc.clone(), changes.clone()));
+        let before = self.notes.if_taken(|| (gc.clone(), changes.clone()));
         gc.write(&content, changes).map_err(|attribute| Overflow {
             target,
             effect: spec.effect,
@@ -909,6 +910,22 @@ pub fn ungrant(world: &mut World, target: Entity, handle: GrantHandle) -> bool {
 pub fn apply(world: &mut World, target: Entity, spec: EffectSpec) -> Result<Application, Rejected> {
     let source = Source {
         instigator: Some(target),
+        ability: None,
+    };
+    Runtime::new(world).apply(target, spec, source, AppliedBy::Call, None)
+}
+
+/// As [`apply`], but nobody is the instigator. UGAS §17.4 wants this for a region.
+///
+/// # Errors
+/// As [`apply`].
+pub fn apply_from_world(
+    world: &mut World,
+    target: Entity,
+    spec: EffectSpec,
+) -> Result<Application, Rejected> {
+    let source = Source {
+        instigator: None,
         ability: None,
     };
     Runtime::new(world).apply(target, spec, source, AppliedBy::Call, None)

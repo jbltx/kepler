@@ -1,5 +1,6 @@
 {
   "kepler": 81.84,
+  "kepler-arena": 97.62,
   "kepler-content": 98.25,
   "kepler-cook": 95.1,
   "kepler-ecs": 98.34,
@@ -15,8 +16,8 @@
   "kepler-scenes": 92.14,
   "kepler-script": 89.37,
   "kepler-sdk": 86.94,
-  "kepler-spatial": 96.63,
+  "kepler-spatial": 100,
   "kepler-test-engine": 99.26,
   "kepler-test-mischief": 87.86,
-  "kepler-ugas": 98.76
+  "kepler-ugas": 98.81
 }

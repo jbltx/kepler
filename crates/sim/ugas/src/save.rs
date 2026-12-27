@@ -187,12 +187,41 @@ fn load_stream(stream: &SavedStream) -> Option<Pcg32> {
 /// [`restore`] would refuse the document. Also if another entity applied an effect that is still
 /// there: this crate has no name for that entity. What is due may have happened then.
 pub fn capture(world: &mut World, entity: Entity, owner: &str) -> Result<Snapshot, CaptureError> {
+    capture_without(world, entity, owner, &[])
+}
+
+/// As [`capture`], but the document has none of these effects, nor the abilities that they grant. In
+/// the world they go on.
+///
+/// This is for the effects of a region. A document can't say yet that the entity is in one, so it
+/// describes the entity outside of it.
+///
+/// # Errors
+/// As [`capture`]. Also if another effect waits for one of these: it would wait for nothing.
+pub fn capture_without(
+    world: &mut World,
+    entity: Entity,
+    owner: &str,
+    left_out: &[Handle],
+) -> Result<Snapshot, CaptureError> {
     settle(world).map_err(CaptureError::Overflow)?;
     let mut runtime = Runtime::new(world);
     if !runtime.controllers.contains(entity) {
         return Err(CaptureError::NoController);
     }
     let gc = &mut runtime.without_activations(entity);
+    gc.running.retain(|r| !left_out.contains(&r.handle));
+    gc.waiting.retain(|w| !left_out.contains(&w.handle));
+    gc.grants
+        .retain(|g| g.source.is_none_or(|held| !left_out.contains(&held)));
+    let is_running = |effect| gc.running.iter().any(|r| r.effect == effect);
+    if let Some(waiting) = gc.waiting.iter().find(|w| !is_running(w.effect)) {
+        let name = &runtime.content.known(waiting.effect).name;
+        return Err(CaptureError::Refused(Refused {
+            reason: Reason::NotSupported,
+            detail: format!("`{name}` waits for an effect that is left out"),
+        }));
+    }
     let running = gc.running.iter_mut().map(|r| (r.effect, &mut r.source));
     let waiting = gc.waiting.iter_mut().map(|w| (w.effect, &mut w.source));
     for (effect, source) in running.chain(waiting) {

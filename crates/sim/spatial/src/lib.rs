@@ -48,7 +48,8 @@
 
 use kepler_ecs::codec::{CodecError, Reader, Writer};
 use kepler_ecs::{Entity, Part};
-use kepler_math::Transform;
+use kepler_math::f32::clamp;
+use kepler_math::{Transform, Vec3};
 use kepler_physics::{Physics, QueryError, Shape};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -59,6 +60,24 @@ pub struct Region {
     /// Not terrain.
     pub shape: Shape,
     pub at: Transform,
+}
+
+impl Region {
+    /// Whether a point is inside or on the surface. [`Regions::visit`] can use it for entities of
+    /// which only the position counts. Terrain has no inside.
+    #[must_use]
+    pub fn contains(&self, point: Vec3) -> bool {
+        let p = self.at.inverse().apply(point);
+        let is_near = |center: Vec3, radius: f32| (p - center).length_squared() <= radius * radius;
+        match self.shape {
+            Shape::Sphere { radius } => is_near(Vec3::ZERO, radius),
+            Shape::Box { half } => {
+                p.x.abs() <= half.x && p.y.abs() <= half.y && p.z.abs() <= half.z
+            }
+            Shape::Capsule { half, radius } => is_near(Vec3::Y * clamp(p.y, -half, half), radius),
+            Shape::Terrain(_) => false,
+        }
+    }
 }
 
 /// Regions compare in the order in which they were added. An id is never used again.

@@ -105,8 +105,9 @@ impl Notes {
         }
     }
 
-    pub fn are_taken(&self) -> bool {
-        self.0.borrow().is_some()
+    /// Makes what only a note needs.
+    pub fn if_taken<T>(&self, make: impl FnOnce() -> T) -> Option<T> {
+        self.0.borrow().as_ref().map(|_| make())
     }
 
     pub fn count(&self) -> usize {
