@@ -122,6 +122,17 @@ impl Hub {
         Ok(())
     }
 
+    /// Whether a wait after this place would end now. It also does if its session is gone.
+    ///
+    /// Unlike a call, this changes nothing: it doesn't renew the lease of a client that is gone.
+    pub(crate) fn has_news(&self, session: Option<&SessionId>, after: Sequence) -> bool {
+        let live = session.and_then(|id| self.sessions.get(id));
+        live.is_none_or(|live| {
+            let (entries, _) = self.relevant(live, after, self.state.end(), 1);
+            !entries.is_empty()
+        })
+    }
+
     pub(crate) fn wait(&mut self, id: &SessionId, after: Sequence) -> Result<Reply, Refusal> {
         self.check_cursor(after)?;
         let end = self.state.end();
