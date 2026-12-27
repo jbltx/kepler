@@ -4,7 +4,7 @@ mod support;
 
 use std::{
     collections::BTreeMap,
-    io,
+    io::{self, Read as _},
     sync::{Arc, Mutex, MutexGuard},
 };
 
@@ -250,12 +250,22 @@ impl Disk for Memory {
 
     fn read(&self, file: &str, limit: usize) -> io::Result<Option<Vec<u8>>> {
         self.works()?;
-        assert!(file == LOG || limit <= (4 << 20) + 1, "all of {file}");
+        assert!(limit <= (4 << 20) + 1, "all of {file}");
         let tree = self.tree();
         Ok(match tree.find(file).map(|at| &tree.0[at]) {
             Some(Node::File(bytes)) => Some(bytes.now.iter().copied().take(limit).collect()),
             _ => None,
         })
+    }
+
+    fn read_at(&self, file: &str, from: u64, into: &mut [u8]) -> io::Result<usize> {
+        self.works()?;
+        let tree = self.tree();
+        let Some(Node::File(bytes)) = tree.find(file).map(|at| &tree.0[at]) else {
+            return Err(io::ErrorKind::NotFound.into());
+        };
+        let from = usize::try_from(from).unwrap();
+        bytes.now.get(from..).unwrap_or_default().read(into)
     }
 
     fn make_folder(&mut self, folder: &str) -> io::Result<()> {
@@ -627,6 +637,97 @@ fn a_conflict_is_settled_completely_or_not_at_all() {
         before > 0 && after > 3,
         "{before} before it, {after} after it"
     );
+}
+
+/// A document that is large enough to be logged as patches.
+fn large() -> Files {
+    let large = json!({ "text": "x".repeat(2000), "x": 0 }).to_string();
+    Files::from([("a.json".into(), large.into_bytes())])
+}
+
+/// An old version is only in the log, and is made of several lines there.
+#[test]
+fn a_crash_leaves_all_versions_that_were_promised() {
+    const EDITS: u64 = 4;
+    for how in [How::Nothing, How::Half, How::All] {
+        for stop in 1.. {
+            let clock = Clock::default();
+            let disk = Memory::new(large(), Some(stop), how);
+            let mut answered = 0;
+            if let Ok(mut hub) = try_open(disk.clone(), &clock) {
+                let open = support::open("ada", kepler_protocol::hub::Role::Author);
+                if let Ok(Reply::Opened { session }) = support::call(&mut hub, None, open).0 {
+                    for x in 1..=EDITS {
+                        let changes = vec![set("a.json#/x", json!(x))];
+                        let change = edit(Revision(x - 1), &[], changes, "one more");
+                        if support::call(&mut hub, Some(&session.id), change)
+                            .0
+                            .is_err()
+                        {
+                            break;
+                        }
+                        answered = x;
+                    }
+                }
+            }
+            for loss in LOSSES {
+                let when = format!("{how:?} at write {stop}, lost {loss:?}");
+                let mut left = disk.tree().clone();
+                left.cut_power(loss);
+                let left = Memory::new(left, None, how);
+                let hub = &mut try_open(left.clone(), &clock).unwrap();
+                let mut bob = Agent::join(hub, "bob");
+                let Revision(now) = bob.brief(hub).revision;
+                // One more can be in the log than the hub said yes to.
+                assert!((answered..=answered + 1).contains(&now), "{when}: {now}");
+                let changes = vec![set("a.json#/x", json!("last"))];
+                bob.applied(hub, edit(Revision(now), &[], changes, "goes on"));
+                let hub = &mut try_open(left.clone(), &clock).unwrap();
+                let mut bob = Agent::join(hub, "bob");
+                for x in 0..=now {
+                    let found = bob.at(hub, "a.json#/x", x).unwrap();
+                    assert_eq!(found, Some(json!(x)), "{when}");
+                }
+                let last = bob.at(hub, "a.json#/x", now + 1).unwrap();
+                assert_eq!(last, Some(json!("last")), "{when}");
+                let logged = left.files()[LOG].len();
+                assert!(logged < 2 * 2000 + 4000, "{when}: {logged} are no patches");
+            }
+            if !disk.failed() {
+                assert_eq!(answered, EDITS);
+                break;
+            }
+        }
+    }
+}
+
+/// The hub never makes up a version that isn't in the log as it was written.
+#[test]
+fn a_version_that_the_log_lost_is_refused() {
+    let clock = Clock::default();
+    let disk = Memory::new(large(), None, How::Nothing);
+    let hub = &mut try_open(disk.clone(), &clock).unwrap();
+    let mut ada = Agent::join(hub, "ada");
+    for x in 1..=3 {
+        let changes = vec![set("a.json#/x", json!(x))];
+        ada.applied(hub, edit(Revision(x - 1), &[], changes, "one more"));
+    }
+    let good = disk.files()[LOG].clone();
+
+    // Somebody cuts the log while the hub runs. The newest version is in memory.
+    disk.tree().write_by_hand(LOG, &good[..100]);
+    let refusal = ada.at(hub, "a.json#/x", 1).unwrap_err();
+    assert_eq!(refusal.code, Code::Internal);
+    assert_eq!(ada.at(hub, "a.json#/x", 3).unwrap(), Some(json!(3)));
+
+    // A patch that doesn't fit stops the next hub.
+    let text = String::from_utf8(good).unwrap();
+    let at = text.rfind(r#""text":[{"at":"#).expect("a patch") + r#""text":[{"at":"#.len();
+    let bad = format!("{}9{}", &text[..at], &text[at..]);
+    disk.tree().write_by_hand(LOG, bad.as_bytes());
+    let refusal = try_open(disk.clone(), &clock).err().unwrap();
+    assert!(refusal.message.contains("damaged"), "{}", refusal.message);
+    assert_eq!(disk.files()[LOG], bad.as_bytes(), "it is left as it was");
 }
 
 /// The hub stopped before it wrote its files, and somebody else was faster than the next hub.

@@ -12,9 +12,9 @@ use std::{
 
 use kepler_hub::{Config, Disk, Folder, Host, Hub, Member};
 use kepler_protocol::{
-    AgentId, Data, Path, Pattern, Revision, SessionId, Text, VERSION,
+    AgentId, Data, Path, Pattern, Revision, Sequence, SessionId, Text, VERSION,
     edit::{Change, ChangedBy, Conflict, Edit, Outcome},
-    hub::{Brief, Call, Code, Entry, Event, FromHub, Refusal, Reply, Request, Role, Session},
+    hub::{Brief, Call, Code, Entry, Event, FromHub, Link, Refusal, Reply, Request, Role, Session},
 };
 use serde_json::Value;
 
@@ -257,6 +257,21 @@ impl Agent {
                 revision,
                 mut values,
             }) => (revision, values.remove(0).value),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// The value at a path, as it was at some revision.
+    pub fn at(&mut self, hub: &mut Hub, at: &str, revision: u64) -> Result<Option<Value>, Refusal> {
+        let follow = Request::Follow {
+            link: Link::Value {
+                path: path(at),
+                revision: Revision(revision),
+            },
+            after: Sequence(0),
+        };
+        match self.call(hub, follow)? {
+            Reply::Values { values, .. } => Ok(values.into_iter().next().unwrap().value),
             other => panic!("{other:?}"),
         }
     }
