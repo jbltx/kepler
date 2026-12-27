@@ -1,10 +1,12 @@
 //! `kepler-editor` shows a recorded run: any tick, and the values of anybody. `--help` says how.
 //!
-//! It only reads. It runs its own copy of the simulation, and nothing here changes a tick.
+//! It only reads. It runs its own copy of the simulation, and nothing here changes a tick. With
+//! `--hub` it is also a session of the project's hub, and a change there is an edit of the hub.
 
 mod arena;
 mod draw;
 mod editor;
+mod hub;
 mod orbit;
 mod painter;
 mod picture;
@@ -13,6 +15,7 @@ mod scrubber;
 mod show;
 mod window;
 
+use kepler_protocol::hub::Role;
 use std::{path::PathBuf, process::ExitCode};
 
 type Failure = Box<dyn std::error::Error>;
@@ -36,6 +39,10 @@ that falls.
   --screenshot <file>   writes the last of these frames as a PNG
   --select <n>          selects this row of the list, from 0
 
+  --hub <project>       joins the hub of this project: its sessions, news and documents
+  --as <agent>          who you are in the hub, if not $KEPLER_AGENT
+  --role <role>         author by default, or reviewer, coordinator or player
+
 In the window:
   Space           play and pause
   Left, Right     one tick back and forward
@@ -54,6 +61,9 @@ struct Options {
     frames: Option<u64>,
     screenshot: Option<PathBuf>,
     select: Option<usize>,
+    hub: Option<PathBuf>,
+    agent: Option<String>,
+    role: Role,
 }
 
 /// `None` for `--help`.
@@ -69,6 +79,9 @@ fn options(mut args: lexopt::Parser) -> Result<Option<Options>, lexopt::Error> {
         frames: None,
         screenshot: None,
         select: None,
+        hub: None,
+        agent: None,
+        role: Role::Author,
     };
     while let Some(arg) = args.next()? {
         match arg {
@@ -87,6 +100,13 @@ fn options(mut args: lexopt::Parser) -> Result<Option<Options>, lexopt::Error> {
             Long("frames") => options.frames = Some(args.value()?.parse()?),
             Long("screenshot") => options.screenshot = Some(args.value()?.into()),
             Long("select") => options.select = Some(args.value()?.parse()?),
+            Long("hub") => options.hub = Some(args.value()?.into()),
+            Long("as") => options.agent = Some(args.value()?.string()?),
+            Long("role") => {
+                let role = args.value()?.string()?;
+                options.role = serde_json::from_value(serde_json::Value::String(role))
+                    .map_err(|_| "--role is author, reviewer, coordinator or player")?;
+            }
             Long("help") | Short('h') => return Ok(None),
             _ => return Err(arg.unexpected()),
         }
@@ -112,6 +132,9 @@ fn options(mut args: lexopt::Parser) -> Result<Option<Options>, lexopt::Error> {
     if options.frames.is_none() && (options.screenshot.is_some() || options.select.is_some()) {
         return Err("--screenshot and --select need --frames".into());
     }
+    if options.hub.is_none() && options.agent.is_some() {
+        return Err("--as needs --hub".into());
+    }
     Ok(Some(options))
 }
 
@@ -126,7 +149,16 @@ fn run(options: &Options) -> Result<(), Failure> {
 }
 
 fn show<G: show::Show>(run: scrubber::Scrubber<G>, options: &Options) -> Result<(), Failure> {
-    let editor = editor::Editor::new(run);
+    let mut editor = editor::Editor::new(run);
+    if let Some(project) = &options.hub {
+        let agent = options
+            .agent
+            .clone()
+            .or_else(|| std::env::var("KEPLER_AGENT").ok());
+        let agent = agent.ok_or("who are you in the hub? Use --as or KEPLER_AGENT")?;
+        let link = hub::Link::open(project, &agent, options.role)?;
+        editor = editor.with_hub(hub::Connection::start(link));
+    }
     match options.frames {
         Some(frames) => picture::draw(editor, frames, options),
         None => window::open(editor, options.theme),
@@ -181,6 +213,8 @@ mod tests {
             &["a.replay", "--bodies", "5"],
             &["a.replay", "--ticks", "5"],
             &["--documents", "a"],
+            &["--as", "ada"],
+            &["--hub", "p", "--role", "boss"],
         ] {
             assert!(parse(bad).is_err(), "{bad:?}");
         }
