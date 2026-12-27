@@ -2,7 +2,7 @@
 
 use std::time::Instant;
 
-use crate::{Result, coverage, hashes, mutants, rules, run::show, timings};
+use crate::{Result, coverage, deny, hashes, mutants, rules, run::show, timings};
 
 /// CI runs each part on a machine of its own, at the same time: see the matrix in
 /// `.github/workflows/ci.yml`. A gate goes into the part that builds the same things. If a part
@@ -60,9 +60,10 @@ pub fn part(part: Part) -> Result {
 }
 
 fn run(wanted: impl Fn(Part) -> bool, only: Option<Part>) -> Result {
-    let steps: [Step; 8] = [
+    let steps: [Step; 9] = [
         (Part::Checks, "format", &cargo("fmt --all --check")),
         (Part::Checks, "rules", &rules::check),
+        (Part::Checks, "licenses", &deny::check),
         (
             Part::Checks,
             "lints",

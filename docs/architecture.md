@@ -53,6 +53,8 @@ The gates check this with lints and by comparing state hashes between Linux x64,
 
 **Rules.** `cargo xtask rules` needs no build. It refuses `static` and hidden lints in `crates/sim`, and `thread::sleep` in the tests of any crate, unless `gates/rules/exceptions.txt` lists the place with a reason. In `gates/` it refuses `env!("CARGO_MANIFEST_DIR")`: checkouts can share a build folder, and a gate would then test the files of another one.
 
+**Dependencies.** `cargo xtask licenses` refuses a dependency whose license isn't in `gates/rules/deny.toml`, and one that doesn't come from crates.io. If a PR changes the versions in `Cargo.lock`, it also looks up the new ones in the [list of known security problems](https://rustsec.org). A problem that somebody reports today in an old dependency fails only the nightly run, not every PR.
+
 **Baselines.** Some gates measure a number per crate and keep `main`'s numbers in `gates/baselines/<gate>.json`. A PR fails if a number gets worse than that, beyond a small tolerance for noise. A new crate passes and starts at its first number.
 
 Baselines only get stricter. After a merge, the train writes the numbers that got better, through a PR of its own that changes nothing else. Only the owner makes one looser, in a PR with the label `gate-change`.

@@ -1,0 +1,31 @@
+# What our dependencies may be. `xtask/src/deny.rs` runs cargo-deny with it.
+
+[graph]
+all-features = true
+
+[licenses]
+# Each of these lets anybody use Kepler in a closed game. Add one only if that stays true.
+allow = [
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSL-1.0",
+    "ISC",
+    "MIT",
+    "Unicode-3.0",
+    "Zlib",
+]
+# Or a PR that drops the last crate with one would need the label too.
+unused-allowed-license = "allow"
+# Fonts, in the binary of the editor.
+exceptions = [{ crate = "epaint_default_fonts", allow = ["OFL-1.1", "Ubuntu-font-1.0"] }]
+
+[sources]
+# Only crates.io, which never changes a version that is out.
+unknown-git = "deny"
+unknown-registry = "deny"
+
+[advisories]
+# A version that its author took back.
+yanked = "deny"
+# To accept one, add its id and why it can't hurt us: { id = "RUSTSEC-...", reason = "..." }
+ignore = []

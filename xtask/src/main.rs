@@ -3,6 +3,7 @@
 mod baselines;
 mod changes;
 mod coverage;
+mod deny;
 mod gate;
 mod hashes;
 mod leftovers;
@@ -29,6 +30,8 @@ const USAGE: &str = "usage: cargo xtask <command>
       --part <part>    only checks, tests or mutants. CI runs them at the same time
       --no-mutants     without the last part, for the train
   rules                only the rules that need no build
+  licenses             licenses and sources of all dependencies, known problems of new ones
+  advisories           known problems of all dependencies, for the nightly run
   hash-compare         state hashes of the fixed scenes: native, wasm32 and golden
       --native         without wasm32
       --release        with a release build
@@ -61,6 +64,8 @@ fn main() -> ExitCode {
             gate::Part::parse(part).and_then(|part| machine::with_slot(|| gate::part(part)))
         }
         ["rules"] => rules::check(),
+        ["licenses"] => deny::check(),
+        ["advisories"] => deny::advisories(),
         ["hash-compare", ref flags @ ..] => hashes::Options::parse(flags)
             .and_then(|options| machine::with_slot(|| hashes::compare(options))),
         ["mutants"] => machine::with_slot(mutants::check),

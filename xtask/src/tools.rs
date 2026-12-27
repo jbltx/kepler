@@ -1,11 +1,15 @@
-//! Jolt is C++, so building it for wasm32 needs a C++ compiler with a wasm32 standard library.
+//! Programs that we download, each with a pinned hash.
 
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    sync::{Mutex, PoisonError},
+};
 
 use sha2::{Digest, Sha256};
 
 use crate::{Result, run};
 
+/// Jolt is C++, so building it for wasm32 needs a C++ compiler with a wasm32 standard library.
 const VERSION: &str = "34.0";
 
 /// From the release page. A new version needs new ones.
@@ -30,8 +34,6 @@ pub fn cache() -> Result<PathBuf> {
 }
 
 /// Returns the folder of the wasi-sdk. Downloads it the first time.
-///
-/// It lives outside `target`, so that all worktrees and CI caches share one.
 pub fn wasi_sdk() -> Result<PathBuf> {
     if let Some(path) = std::env::var_os("WASI_SDK_PATH") {
         return Ok(path.into());
@@ -41,25 +43,35 @@ pub fn wasi_sdk() -> Result<PathBuf> {
         arch => arch,
     };
     let host = format!("{arch}-{}", std::env::consts::OS);
-    let name = format!("wasi-sdk-{VERSION}-{host}");
-    let cache = cache()?;
-    let folder = cache.join(&name);
-    if folder.join("VERSION").exists() {
-        return Ok(folder);
-    }
     let want = sha256(&host)
         .ok_or_else(|| format!("no wasi-sdk is pinned for {host}: set WASI_SDK_PATH"))?;
-
-    let fail = |e: std::io::Error| format!("can't install the wasi-sdk: {e}");
-    // Two builds can do this at once, so each has its own folder until the end.
-    let work = cache.join(format!("work-{}", std::process::id()));
-    std::fs::create_dir_all(&work).map_err(fail)?;
-    let archive = work.join("sdk.tar.gz");
-    let (archive_arg, work_arg) = (archive.display().to_string(), work.display().to_string());
     let major = VERSION.split('.').next().unwrap_or(VERSION);
-    let url = format!(
-        "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-{major}/{name}.tar.gz"
-    );
+    let releases = "https://github.com/WebAssembly/wasi-sdk/releases/download";
+    let name = format!("wasi-sdk-{VERSION}-{host}");
+    unpacked(&name, &format!("{releases}/wasi-sdk-{major}"), want)
+}
+
+/// Returns the folder with the content of `<name>.tar.gz`, which holds one folder of that name.
+/// Downloads it from below `url` the first time, and refuses it if its hash is another one.
+///
+/// It lives outside `target`, so that all worktrees and CI caches share one.
+pub fn unpacked(name: &str, url: &str, want: &str) -> Result<PathBuf> {
+    let cache = cache()?;
+    let folder = cache.join(name);
+    // Tests ask for the same one at the same time.
+    static ONE_BY_ONE: Mutex<()> = Mutex::new(());
+    let _turn = ONE_BY_ONE.lock().unwrap_or_else(PoisonError::into_inner);
+    // It gets this name only when it's complete.
+    if folder.exists() {
+        return Ok(folder);
+    }
+    let fail = |e: std::io::Error| format!("can't install {name}: {e}");
+    // Another build can do this at the same time, so each has its own folder until the end.
+    let work = cache.join(format!("work-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&work).map_err(fail)?;
+    let archive = work.join("archive.tar.gz");
+    let (archive_arg, work_arg) = (archive.display().to_string(), work.display().to_string());
+    let url = format!("{url}/{name}.tar.gz");
     let install = || {
         eprintln!("downloading {url}");
         let curl = ["-fsSL", "--retry", "3", "-o", &archive_arg, &url];
@@ -69,8 +81,8 @@ pub fn wasi_sdk() -> Result<PathBuf> {
             return Err(format!("{url} has the SHA-256 {got}, expected {want}"));
         }
         run::output("tar", &["-xzf", &archive_arg, "-C", &work_arg])?;
-        match std::fs::rename(work.join(&name), &folder) {
-            Err(e) if !folder.join("VERSION").exists() => Err(fail(e)),
+        match std::fs::rename(work.join(name), &folder) {
+            Err(e) if !folder.exists() => Err(fail(e)),
             _ => Ok(()),
         }
     };

@@ -57,6 +57,17 @@ jobs:
       - uses: ./.github/actions/setup
       - run: cargo xtask hash-compare ${{ matrix.args }}
 
+  # Also on a quiet day: the list of known security problems changes without us.
+  advisories:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: cargo xtask advisories
+
   # Changes the simulation code in small ways. A change that no test notices is a missing test. The
   # gate of a PR checks only some of its changes, with the same version and exceptions. Each night
   # has its own seventh, so it also runs on a quiet day after a busy one.
