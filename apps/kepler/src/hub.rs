@@ -23,6 +23,7 @@ use serde::de::DeserializeOwned;
 use serde_json::json;
 
 use crate::{
+    player,
     seat::Seat,
     show::{self, Format},
     workspace::{self, Inside},
@@ -46,11 +47,18 @@ const USAGE: &str = "usage: kepler hub <command>
                                  To settle those, send an `edit` with the new base that names each
                                  of their paths. It replaces what you had changed at them
   discard                        throws the workspace away
+  playtest <scene>               plays a script on the game that is in `entities/`, in the workspace if
+                                 you are in one. Reads the script from the standard input:
+                                 {\"steps\":[{\"set\":{\"Key.S\":1}},{\"advance\":1.6},{\"observe\":\"x\"},
+                                  {\"expect\":\"player-1\",\"attributes\":{\"Health\":95},
+                                   \"tags\":[\"State.Debuff.Burning\"],\"without\":[\"State.Dead\"]}]}
+                                 `advance` is in seconds. An equal playtest isn't played twice
   wait [--seconds <n>]           waits for news for this agent, 600 seconds if you don't say
   close                          ends the session and releases its claims
   call                           sends any other request of the protocol from the standard input,
                                  such as {\"type\":\"claim\",\"what\":[\"effects/**\"],\"why\":\"...\",
                                  \"exclusive\":false}
+  player                         plays the game for the hub, which starts this itself
 
   --as <agent>                   who you are. KEPLER_AGENT says it for all commands
   --project <folder>             the project. Otherwise this folder, or the next one above it with
@@ -61,7 +69,7 @@ Roles: author, reviewer, coordinator, player.
 
 Exit codes:
   0  done. For `wait`: there is news
-  1  the hub refused it, or something failed
+  1  the hub refused it, or something failed, such as a playtest
   2  wrong arguments or input. Nothing was sent
   3  no hub, or it went away before it answered. Then the request may have happened
   4  no session: none was opened, its lease ran out, or the hub started again. Run `open`, then
@@ -188,6 +196,11 @@ impl Options {
     }
 
     fn run(self) -> Result<u8> {
+        if self.command == "player" {
+            self.no_values()?;
+            player::run()?;
+            return Ok(DONE);
+        }
         let project = find_project(self.project.clone())?;
         let format = self.format.unwrap_or(if io::stdout().is_terminal() {
             Format::Text
@@ -229,7 +242,10 @@ impl Options {
     }
 
     fn request(&self) -> Result<Todo> {
-        if !matches!(&*self.command, "open" | "read" | "say" | "submit") {
+        if !matches!(
+            &*self.command,
+            "open" | "playtest" | "read" | "say" | "submit"
+        ) {
             self.no_values()?;
         }
         Ok(match &*self.command {
@@ -266,6 +282,14 @@ impl Options {
             "discard" => Todo::Ask(Request::Discard {
                 workspace: workspace::current(),
             }),
+            "playtest" => match &self.values[..] {
+                [scene] => Todo::Ask(Request::Playtest {
+                    scene: scene.clone(),
+                    script: read_input()?,
+                    workspace: None,
+                }),
+                _ => return Err(wrong("`playtest` needs the name of one scene")),
+            },
             "wait" => Todo::Wait(self.seconds.unwrap_or(600)),
             "close" => Todo::Ask(Request::Close {}),
             "call" => match read_input()? {
@@ -348,7 +372,8 @@ fn read_input<T: DeserializeOwned>() -> Result<T> {
 
 fn serve(project: &Path, format: Format) -> Result<u8> {
     let failed = |why| Failure(FAILED, why);
-    let found = Server::start(project, Limits::default()).map_err(failed)?;
+    let playtests = player::playtests().map_err(failed)?;
+    let found = Server::start(project, Limits::default(), Some(playtests)).map_err(failed)?;
     let (started, address) = match &found {
         Found::Here(server) => (true, server.address()),
         Found::There(address) => (false, *address),
@@ -583,6 +608,8 @@ fn code(result: &std::result::Result<Reply, Refusal>) -> u8 {
         Ok(Reply::Edited {
             outcome: Outcome::Conflict { .. } | Outcome::Invalid { .. },
         }) => NOT_APPLIED,
+        Ok(Reply::Unplayable { .. }) => FAILED,
+        Ok(Reply::Played { report, .. }) if !report.failures.is_empty() => FAILED,
         Ok(_) => DONE,
         Err(refusal) if refusal.code == Code::NoSession => NO_SESSION,
         Err(_) => FAILED,

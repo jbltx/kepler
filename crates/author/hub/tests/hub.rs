@@ -1316,11 +1316,6 @@ fn what_is_not_there_yet_is_refused() {
     let hub = &mut project.open();
     let mut ada = Agent::join(hub, "ada");
     for request in [
-        Request::Playtest {
-            scene: "arena".into(),
-            script: Script::new(None, vec![]).unwrap(),
-            workspace: None,
-        },
         Request::ReadFile {
             document: path("a.json").try_into().unwrap(),
             workspace: None,
@@ -1350,6 +1345,20 @@ fn what_is_not_there_yet_is_refused() {
         assert!(refusal.message.contains("yet"), "{}", refusal.message);
     }
     assert_eq!(project.text("a.json").as_deref(), Some("{}"));
+}
+
+#[test]
+fn a_hub_without_a_game_refuses_playtests() {
+    let project = Project::new(&[]);
+    let hub = &mut project.open();
+    let request = Request::Playtest {
+        scene: "arena".into(),
+        script: Script::new(None, vec![]).unwrap(),
+        workspace: None,
+    };
+    let refusal = Agent::join(hub, "ada").call(hub, request).unwrap_err();
+    assert_eq!(refusal.code, Code::Unsupported);
+    assert_eq!(refusal.message, "this hub has no game to play");
 }
 
 #[test]

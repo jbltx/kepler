@@ -1,7 +1,8 @@
 //! The one thread that has the hub. The connections send it their calls.
 //!
 //! It never waits for a client. A [`Request::Wait`] without news is put aside until there is some,
-//! so the calls of others go on.
+//! so the calls of others go on. A [`Request::Playtest`] runs somewhere else, see
+//! [`Players`](crate::players).
 
 use std::{
     sync::mpsc::{Receiver, RecvError, RecvTimeoutError, Sender},
@@ -13,13 +14,18 @@ use kepler_protocol::{
     hub::{Call, FromHub, Reply, Request},
 };
 
-use crate::Hub;
+use crate::{
+    Hub,
+    players::{Ended, Players},
+};
 
 /// What a connection tells the owner.
 pub(crate) enum Order {
     Call(Job),
     /// The client that opened this session went away without a goodbye.
     Lost(SessionId),
+    /// A playtest ended.
+    Played(Box<Ended>),
 }
 
 pub(crate) struct Job {
@@ -40,10 +46,12 @@ pub(crate) struct Owner {
     seen: Sequence,
     /// Nobody waits longer than this. Then the client asks again, which also renews its lease.
     longest: Duration,
+    /// `None` if this hub has no game.
+    players: Option<Players>,
 }
 
 impl Owner {
-    pub fn new(hub: Hub, longest: Duration) -> Self {
+    pub fn new(hub: Hub, longest: Duration, players: Option<Players>) -> Self {
         // A session must not end while it waits.
         let half = Duration::from_secs(hub.config.lease.into()) / 2;
         Self {
@@ -51,13 +59,13 @@ impl Owner {
             hub,
             waiting: vec![],
             longest: longest.min(half),
+            players,
         }
     }
 
     pub fn run(mut self, orders: &Receiver<Order>) {
         loop {
-            let next = self.waiting.iter().map(|waiting| waiting.until).min();
-            let order = match next {
+            let order = match self.next() {
                 None => orders
                     .recv()
                     .map_err(|RecvError| RecvTimeoutError::Disconnected),
@@ -69,6 +77,11 @@ impl Owner {
                     // If the disk fails, its lease still ends it.
                     let _ = self.hub.abandon(&session);
                 }
+                Ok(Order::Played(ended)) => {
+                    if let Some(players) = &mut self.players {
+                        players.ended(&mut self.hub, *ended);
+                    }
+                }
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return,
             }
@@ -76,7 +89,17 @@ impl Owner {
         }
     }
 
+    /// When somebody has waited long enough.
+    fn next(&self) -> Option<Instant> {
+        let waiting = self.waiting.iter().map(|waiting| waiting.until);
+        let queued = self.players.as_ref().and_then(Players::until);
+        waiting.chain(queued).min()
+    }
+
     fn take(&mut self, job: Job) {
+        if let (Some(players), Request::Playtest { .. }) = (&mut self.players, &job.call.request) {
+            return players.take(&mut self.hub, job);
+        }
         let Request::Wait { seconds, .. } = job.call.request else {
             let reply = self.hub.call(job.call);
             // An error means that the client is gone.
@@ -106,6 +129,9 @@ impl Owner {
 
     /// Answers whoever has news or waited long enough.
     fn wake(&mut self, now: Instant) {
+        if let Some(players) = &mut self.players {
+            players.go_on(&mut self.hub, now);
+        }
         loop {
             let changed = self.hub.state.end() != self.seen;
             self.seen = self.hub.state.end();
@@ -128,7 +154,13 @@ impl Owner {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::mpsc::{TryRecvError, channel};
+    use std::{
+        sync::{
+            Arc,
+            mpsc::{TryRecvError, channel},
+        },
+        thread,
+    };
 
     use kepler_protocol::{
         AgentId, Pattern, Text, VERSION,
@@ -136,7 +168,7 @@ mod tests {
     };
 
     use super::*;
-    use crate::{Config, Folder, Member, machine::Machine};
+    use crate::{Config, Folder, Member, Playtests, machine::Machine};
 
     struct Project(std::path::PathBuf);
 
@@ -163,7 +195,7 @@ mod tests {
         };
         let disk = Box::new(Folder::open(&project.0).unwrap());
         let hub = Hub::open(disk, Box::new(Machine), config).unwrap();
-        (Owner::new(hub, MINUTE), project)
+        (Owner::new(hub, MINUTE, None), project)
     }
 
     fn send(owner: &mut Owner, session: Option<&SessionId>, request: Request) -> Receiver<FromHub> {
@@ -277,6 +309,54 @@ mod tests {
                 ..
             }) => assert_eq!(refusal.code, Code::NoSession),
             other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_playtest_does_not_wait_forever_for_its_turn() {
+        let (mut owner, _project) = owner(600);
+        let playtests = Playtests {
+            documents: Pattern::parse("game/**").unwrap(),
+            // Both lanes stay here, so nobody gets a turn anymore.
+            program: Arc::new(|| {
+                loop {
+                    thread::park();
+                }
+            }),
+            longest: MINUTE,
+        };
+        let (orders, _ended) = channel();
+        owner.players = Some(Players::new(playtests, &orders).unwrap());
+        let (ada, after) = join(&mut owner, "ada");
+        assert_eq!(owner.next(), None);
+        let playtest = || Request::Playtest {
+            scene: "Arena".into(),
+            script: serde_json::from_str(r#"{ "steps": [] }"#).unwrap(),
+            workspace: None,
+        };
+        let playing = [(); 2].map(|()| send(&mut owner, Some(&ada), playtest()));
+        assert_eq!(owner.next(), None);
+        let queued = send(&mut owner, Some(&ada), playtest());
+
+        // The owner wakes up for it, or earlier for others.
+        let until = owner.next().unwrap();
+        assert!(until <= Instant::now() + MINUTE);
+        let wait = Request::Wait { after, seconds: 5 };
+        let _waiting = send(&mut owner, Some(&ada), wait);
+        assert!(owner.next().unwrap() < until);
+        owner.wake(until.checked_sub(Duration::from_millis(1)).unwrap());
+        assert_eq!(queued.try_recv(), Err(TryRecvError::Empty));
+        owner.wake(until);
+        match queued.try_recv() {
+            Ok(FromHub::Reply {
+                result: Err(refusal),
+                ..
+            }) => assert!(refusal.message.contains("didn't run"), "{refusal:?}"),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(owner.next(), None);
+        for one in playing {
+            assert_eq!(one.try_recv(), Err(TryRecvError::Empty));
         }
     }
 }

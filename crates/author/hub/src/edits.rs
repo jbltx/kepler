@@ -93,6 +93,31 @@ impl Hub {
         document
     }
 
+    /// The same as text, with the very bytes that a submit would write.
+    pub(crate) fn text(
+        &self,
+        doc: &str,
+        workspace: Option<&Workspace>,
+    ) -> Result<Option<String>, Refusal> {
+        let Some(workspace) = workspace else {
+            return Ok(self.state.latest(doc).cloned().flatten());
+        };
+        if workspace.changes_in(doc).next().is_none() {
+            let text = self.state.at_or_first(doc, workspace.base);
+            return Ok(text.map(Into::into));
+        }
+        let Some(document) = self.document(doc, Some(workspace)) else {
+            return Ok(None);
+        };
+        match data::render(&document) {
+            Some(text) => Ok(Some(text)),
+            None => {
+                let message = format!("{doc} would be too large or nested too deep");
+                refuse(Code::BadRequest, message)
+            }
+        }
+    }
+
     /// The values now or in a workspace, in the order of `paths`. `None` if they are too large for
     /// one reply. One value alone never is.
     fn values(&self, paths: &[Path], workspace: Option<&Workspace>) -> Option<Vec<Option<Value>>> {
@@ -208,6 +233,19 @@ impl Hub {
             }
             None => None,
         };
+        Ok(Reply::Documents {
+            revision: workspace.map_or(self.state.revision, |workspace| workspace.base),
+            documents: self.matching(pattern, workspace)?,
+        })
+    }
+
+    /// The documents that are there now or in a workspace. The hub may not know them yet.
+    pub(crate) fn matching(
+        &self,
+        pattern: &Pattern,
+        workspace: Option<&Workspace>,
+    ) -> Result<Vec<Path>, Refusal> {
+        let is_wanted = |path: &Path| !is_private(path.doc()) && pattern.matches(path);
         let mut documents = Vec::new();
         if workspace.is_some() {
             // The disk has the project as it is now. A workspace can be behind it.
@@ -253,10 +291,7 @@ impl Hub {
             }
         }
         documents.sort();
-        Ok(Reply::Documents {
-            revision: workspace.map_or(self.state.revision, |workspace| workspace.base),
-            documents,
-        })
+        Ok(documents)
     }
 
     pub(crate) fn edit(

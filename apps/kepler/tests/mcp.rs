@@ -15,7 +15,7 @@ use std::{
 };
 
 use serde_json::{Value, json};
-use support::Project;
+use support::{Project, arena};
 
 const BURN: &str = "effects/burn.json";
 const LONG: Duration = Duration::from_secs(60);
@@ -340,6 +340,60 @@ fn two_agents_in_workspaces_conflict_and_both_merge() {
         seen.contains(r#""damage":6"#) && !seen.contains("workspace"),
         "{seen}"
     );
+}
+
+/// Short, with the verdict first and only what changed after the first look.
+#[test]
+fn an_agent_plays_the_game_and_reads_what_happened() {
+    let files = arena();
+    let files: Vec<_> = files.iter().map(|(f, v)| (&**f, v.clone())).collect();
+    let project = Project::new(&files);
+    let _hub = project.serve();
+    let mut ada = Client::started(&project, "ada");
+    let script = |health| {
+        json!({ "scene": "Arena", "steps": [
+            { "observe": "start" },
+            { "set": { "Mouse.LeftButton": 1 } },
+            { "advance": 0.7 },
+            { "observe": "hit" },
+            { "expect": "goblin-1", "attributes": { "Health": health } },
+            { "expect": "goblin-1", "attributes": { "Health": 0 } },
+        ] })
+    };
+    let failed = ada.fails("playtest", script(60));
+    let first = r#"failed in steps[4] at tick 42: "Health of goblin-1 is 35, expected 60". 1 more failed: steps[5]"#;
+    assert!(failed.contains(first), "{failed}");
+    let (start, hit) = failed.split_once(r#""hit" at tick 42:"#).unwrap();
+    assert!(start.contains(r#""goblin-2""#), "{failed}");
+    assert!(
+        hit.contains(r#""goblin-1" {"attributes":{"Health":35.0}}"#),
+        "{failed}"
+    );
+    assert!(!hit.contains("goblin-2"), "{failed}");
+
+    ada.ok("workspace", json!({ "do": "fork" }));
+    let mut right = script(35);
+    right["steps"].as_array_mut().unwrap().pop();
+    let passed = ada.ok("playtest", right.clone());
+    assert!(passed.contains("in your workspace: passed"), "{passed}");
+    assert!(!passed.contains("nothing ran again"), "{passed}");
+    let again = ada.ok("playtest", right);
+    assert!(again.contains("nothing ran again"), "{again}");
+    // Others can read it in their brief.
+    let mut bob = Client::started(&project, "bob");
+    let refused = bob.fails("playtest", json!({ "scene": "Lava", "steps": [] }));
+    assert!(refused.contains("the documents make no game"), "{refused}");
+    assert!(refused.contains("there is no scene `Lava`"), "{refused}");
+
+    let typo = json!({ "scene": "Arena", "steps": [{ "advance": 1 }, { "advanse": 1 }] });
+    let typo = ada.fails("playtest", typo);
+    assert!(
+        typo.contains("steps[1] isn't right. Run in order"),
+        "{typo}"
+    );
+    let twice = json!({ "scene": "Arena", "steps": [{ "observe": "a" }, { "observe": "a" }] });
+    let twice = ada.fails("playtest", twice);
+    assert!(twice.contains("already used"), "{twice}");
 }
 
 /// Whoever looks into a workspace that is behind hears it, also with the commands.

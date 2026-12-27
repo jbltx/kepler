@@ -49,7 +49,17 @@ A workspace is an agent's own copy of the project, to try edits before others se
 - After `fork`, the agent reads and edits in its workspace. What others merge shows up there by itself, unless it touches what the workspace read or changed. Then the workspace stays where it was, and `read` and `list` say so.
 - `submit` merges all its edits as one, or nothing if there is a conflict. Then the agent sends an edit that names each path of the conflict, or its whole document, and submits again. That edit replaces what the workspace had changed at these paths.
 - A workspace outlives its session and a restart of the hub. It ends when it is submitted or discarded, or a week after its last edit. An agent has at most four. Each rests on at most 256 documents, so that one edit can always settle a conflict. If the answer to a `fork` got lost, a later `fork` names the workspaces once there are four, and the tool can `discard` one by its name.
-- Nothing plays the game before a merge yet.
+- Nothing plays the game by itself before a merge yet. Do it with a playtest.
+
+### Playtests
+
+A playtest is a script that plays the game without a window: hold keys, let time pass, and say what you expect. The tool `playtest` runs one, and so does `kepler hub playtest`. In a workspace it plays the workspace.
+
+- The answer says whether each `expect` was right, or the first that wasn't, with the value and the tick. Then comes what `observe` saw.
+- The game must be the arena, with its UGAS documents as `.json` files in `entities/`. The hub doesn't read YAML yet, so it refuses a project that has some there.
+- The hub starts a second `kepler` for the games and keeps it, with the documents that it loaded. A crash or a playtest that takes over 30 seconds ends only that one. Two playtests run at once. Four more of an agent can wait, and others are refused.
+- The game is deterministic. So the hub gives the stored result if an equal script already ran on equal documents, and says so. After you build another `kepler`, start the hub again: it forgets the results then.
+- Each result is in the log, with the revision and the state hash.
 
 ### Good to know
 

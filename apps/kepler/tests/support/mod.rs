@@ -136,7 +136,12 @@ impl Agent<'_> {
 
     /// Runs a command that reads its input.
     pub fn send(&self, command: &str, input: &Value) -> (i32, Value) {
-        let mut command = self.command(&[command]);
+        self.send_to(&[command], input)
+    }
+
+    /// The same for a command with arguments.
+    pub fn send_to(&self, args: &[&str], input: &Value) -> (i32, Value) {
+        let mut command = self.command(args);
         command.stdin(Stdio::piped()).stdout(Stdio::piped());
         let mut child = command.spawn().unwrap();
         let mut to = child.stdin.take().unwrap();
@@ -194,4 +199,24 @@ pub fn events(entries: &Value) -> Vec<&str> {
     entries
         .map(|entry| entry["event"]["type"].as_str().unwrap())
         .collect()
+}
+
+/// The documents of arena. The hub only knows JSON, so each is a file of that.
+pub fn arena() -> Vec<(String, Value)> {
+    let mut files = Vec::new();
+    for (name, text) in kepler_arena::DOCUMENTS {
+        let name = name.trim_end_matches(".yaml");
+        let read = kepler_content::check(name, text, kepler_content::Format::Yaml);
+        for (i, document) in read.documents.iter().enumerate() {
+            let mut value = serde_json::to_value(&document.value).unwrap();
+            value["kind"] = document.kind.name().into();
+            let number = if i == 0 {
+                String::new()
+            } else {
+                format!("_{i}")
+            };
+            files.push((format!("entities/{name}{number}.json"), value));
+        }
+    }
+    files
 }
