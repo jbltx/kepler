@@ -144,8 +144,14 @@ impl Member {
         done.unwrap_or_else(Answer::failed)
     }
 
+    /// Reads the log of a hub on this machine. One on another machine keeps its log there.
     fn look(&self, target: Option<&kepler_audit::Target>) -> Answer {
-        let looked = audit::look(&self.project, target);
+        let Access::Here(project) = &self.hub else {
+            return Answer::failed(
+                "the log of a hub on another machine is there. Run this where the hub runs",
+            );
+        };
+        let looked = audit::look(project, target);
         Answer {
             text: text::long(looked.text),
             failed: looked.failed,
