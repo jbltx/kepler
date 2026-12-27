@@ -2,7 +2,8 @@
 //
 //     node apps/player/web/run.mjs           builds it and serves it on localhost
 //     node apps/player/web/run.mjs build     only builds it, into target/player-web
-//     node apps/player/web/run.mjs check     compares its state with the native player, without a GPU
+//     node apps/player/web/run.mjs check     compares its state with the native player, and
+//                                            plays its replay natively, without a GPU
 import { spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
@@ -84,10 +85,13 @@ const compare = (hashes, name, bodies) => {
 };
 
 const check = async () => {
-    const { initSync, hashes } = await import(pathToFileURL(join(out, "kepler-player.js")));
+    const { initSync, hashes, replay } = await import(pathToFileURL(join(out, "kepler-player.js")));
     initSync({ module: readFileSync(join(out, "kepler-player_bg.wasm")) });
     compare(hashes, "arena");
     compare(hashes, `a pile of ${BODIES}`, BODIES);
+    const file = join(out, "arena.replay");
+    writeFileSync(file, replay(TICKS));
+    run("cargo", ["run", "--release", "--locked", "-p", "kepler", "--", "replay", "check", file]);
 };
 
 const serve = () => {

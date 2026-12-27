@@ -9,7 +9,7 @@ use kepler_arena::{Actor, Arena, GROUND, GROUND_POSITION, Happened, Setup};
 use kepler_ecs::Entity;
 use kepler_math::{Quat, Transform, Vec3};
 use kepler_render::{Shape, Thing};
-use kepler_replay::Game;
+use kepler_replay::{Game, Header};
 use std::{
     collections::BTreeMap,
     f32::consts::{FRAC_PI_2, PI, TAU},
@@ -326,6 +326,10 @@ impl Show for ArenaShow {
     fn start(&mut self) -> Arena {
         *self = Self::new(self.setup.clone());
         Arena::new(&self.setup, SEED)
+    }
+
+    fn record(&self) -> Option<(Arena, Header)> {
+        Some((Arena::new(&self.setup, SEED), self.setup.header(SEED)))
     }
 
     fn see(&mut self, arena: &Arena) -> Vec<Seen> {

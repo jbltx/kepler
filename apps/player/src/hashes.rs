@@ -33,10 +33,21 @@ pub const ARENA: [(u64, &str, bool); 12] = [
 pub fn hashes(bodies: Option<u16>, ticks: u64) -> Result<Vec<u64>> {
     if let Some(bodies) = bodies {
         // A ball flies at the pile once a second.
-        return run(Pile { bodies }, Orbit::new(bodies), ticks, |tick| {
+        let played = run(Pile { bodies }, Orbit::new(bodies), ticks, |tick| {
             (tick % 60 == 30).then_some(("Key.B", true))
         });
+        return Ok(played?.0);
     }
+    Ok(arena(ticks)?.0)
+}
+
+/// The replay of the same run of arena, to check that one build can play what another recorded.
+#[cfg(any(test, target_arch = "wasm32"))]
+pub fn replay(ticks: u64) -> Result<Vec<u8>> {
+    arena(ticks)?.1.replay()
+}
+
+fn arena(ticks: u64) -> Result<(Vec<u64>, Player<ArenaShow>)> {
     let setup = Arc::new(Setup::from_texts(&DOCUMENTS)?);
     let follow = Follow::new(&setup);
     run(ArenaShow::new(setup), follow, ticks, |tick| {
@@ -51,9 +62,9 @@ fn run<S: Show>(
     mut controls: impl Controls<S::Game>,
     ticks: u64,
     keys: impl Fn(u64) -> Option<(&'static str, bool)>,
-) -> Result<Vec<u64>> {
+) -> Result<(Vec<u64>, Player<S>)> {
     let mut player = Player::new(show);
-    (0..ticks)
+    let hashes = (0..ticks)
         .map(|tick| {
             if let Some((key, down)) = keys(tick) {
                 player.input(controls.key(key, down));
@@ -61,12 +72,53 @@ fn run<S: Show>(
             player.step()?;
             player.hash()
         })
-        .collect()
+        .collect::<Result<_>>()?;
+    Ok((hashes, player))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kepler_arena::{Arena, Input};
+    use kepler_replay::Replay;
+
+    #[test]
+    fn a_replay_has_the_states_that_were_played() {
+        let setup = Arc::new(Setup::from_texts(&DOCUMENTS).unwrap());
+        let replay = Replay::<Input>::from_bytes(&replay(700).unwrap()).unwrap();
+        assert_eq!(replay.fits(&setup.header(7)), Ok(()));
+        let mut compared = 0;
+        for (tick, hash) in (1..).zip(hashes(None, 700).unwrap()) {
+            // The replay takes the hash of a tick after its inputs, and `hashes` before them.
+            if replay.inputs_at(tick).count() == 0 {
+                assert_eq!(replay.hashes[tick as usize], hash, "tick {tick}");
+                compared += 1;
+            }
+        }
+        assert!(compared > 680, "{compared}");
+        assert_eq!(replay.snapshots.len(), 2);
+        let fresh = || Arena::new(&setup, 7);
+        kepler_replay::play(&replay, fresh(), fresh).unwrap();
+    }
+
+    #[test]
+    fn a_replay_ends_where_the_player_is() {
+        let setup = Arc::new(Setup::from_texts(&DOCUMENTS).unwrap());
+        let mut player = Player::new(ArenaShow::new(setup));
+        player.input(vec![Input::Press("Fire".into())]);
+        let size = |player: &Player<ArenaShow>| {
+            let replay = Replay::<Input>::from_bytes(&player.replay().unwrap()).unwrap();
+            (replay.last(), replay.inputs.len())
+        };
+        // No tick applied this one yet, so it isn't part of the run.
+        assert_eq!(size(&player), (0, 0));
+        player.step().unwrap();
+        assert_eq!(size(&player), (1, 1));
+        player.restart();
+        assert_eq!(size(&player), (0, 0));
+        let pile = Player::new(Pile { bodies: 1 }).replay().unwrap_err();
+        assert_eq!(pile.to_string(), "only arena writes a replay");
+    }
 
     #[test]
     fn somebody_plays() {

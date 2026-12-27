@@ -41,3 +41,15 @@ fn help_is_no_error_and_a_wrong_option_is() {
     assert!(wrong.stdout.is_empty());
     assert!(String::from_utf8_lossy(&wrong.stderr).contains("--hashes draws no --frames"));
 }
+
+#[test]
+fn a_replay_never_goes_over_another_file() {
+    let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("notes.txt");
+    std::fs::write(&path, "my notes").unwrap();
+    // It says so before it plays, so this needs no graphics card.
+    let out = player(&["--frames", "5", "--replay", path.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(out.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("isn't a replay, so it is kept"));
+    assert_eq!(std::fs::read(&path).unwrap(), b"my notes");
+}

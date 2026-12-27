@@ -1,5 +1,6 @@
 use crate::{
-    Result, arena::ArenaShow, follow::Follow, hashes, orbit::Orbit, picture, scene, script, window,
+    Result, arena::ArenaShow, file, follow::Follow, hashes, orbit::Orbit, picture, scene, script,
+    window,
 };
 use kepler_arena::{DOCUMENTS, Setup};
 use std::{path::PathBuf, process::ExitCode, sync::Arc};
@@ -12,6 +13,8 @@ const USAGE: &str = "usage: kepler-player [options]
   --frames <n>          plays this many ticks without a window, and says how long they took
   --script <file>       presses the keys of a playtest, such as games/arena/playtests/*.json
   --screenshot <file>   writes the last of these frames as a PNG
+  --replay <file>       writes a replay of arena when the run ends or the window closes. `kepler
+                        replay` can check, branch, compare and explain it
   --hashes <n>          plays with fixed keys, prints the state hash of each of this many ticks, and
                         draws nothing
 
@@ -23,6 +26,7 @@ In the window:
   N            one tick
   Enter        start again
   C            put the camera back
+  V            write a replay since the start, to --replay or else to arena.replay
   Scroll or pinch to zoom, drag to turn the camera around a pile.";
 
 #[derive(Debug, PartialEq)]
@@ -32,6 +36,7 @@ struct Options {
     frames: Option<u64>,
     script: Option<PathBuf>,
     screenshot: Option<PathBuf>,
+    replay: Option<PathBuf>,
     hashes: Option<u64>,
 }
 
@@ -43,6 +48,7 @@ fn options(mut args: lexopt::Parser) -> std::result::Result<Option<Options>, lex
         frames: None,
         script: None,
         screenshot: None,
+        replay: None,
         hashes: None,
     };
     while let Some(arg) = args.next()? {
@@ -51,6 +57,7 @@ fn options(mut args: lexopt::Parser) -> std::result::Result<Option<Options>, lex
             Long("frames") => options.frames = Some(args.value()?.parse()?),
             Long("script") => options.script = Some(args.value()?.into()),
             Long("screenshot") => options.screenshot = Some(args.value()?.into()),
+            Long("replay") => options.replay = Some(args.value()?.into()),
             Long("hashes") => options.hashes = Some(args.value()?.parse()?),
             Long("help") | Short('h') => return Ok(None),
             _ => return Err(arg.unexpected()),
@@ -71,6 +78,9 @@ fn options(mut args: lexopt::Parser) -> std::result::Result<Option<Options>, lex
     if options.hashes.is_some() && options.frames.is_some() {
         return Err("--hashes draws no --frames".into());
     }
+    if options.replay.is_some() && (options.hashes.is_some() || options.bodies.is_some()) {
+        return Err("--replay goes with arena, and not with --hashes or --bodies".into());
+    }
     Ok(Some(options))
 }
 
@@ -86,16 +96,22 @@ pub fn run() -> ExitCode {
             return ExitCode::from(USED_WRONG);
         }
     };
-    let result = match (options.hashes, options.frames) {
-        (Some(ticks), _) => print_hashes(options.bodies, ticks),
-        (None, Some(frames)) => without_window(&options, frames),
-        (None, None) => window::play(options.bodies),
-    };
-    if let Err(e) = result {
+    if let Err(e) = play(&options) {
         eprintln!("{e}");
         return ExitCode::FAILURE;
     }
     ExitCode::SUCCESS
+}
+
+fn play(options: &Options) -> Result {
+    if let Some(path) = &options.replay {
+        file::may_replace(path)?;
+    }
+    match (options.hashes, options.frames) {
+        (Some(ticks), _) => print_hashes(options.bodies, ticks),
+        (None, Some(frames)) => without_window(options, frames),
+        (None, None) => window::play(options.bodies, options.replay.clone()),
+    }
 }
 
 fn without_window(options: &Options, frames: u64) -> Result {
@@ -104,11 +120,13 @@ fn without_window(options: &Options, frames: u64) -> Result {
     let screenshot = options.screenshot.as_deref();
     if let Some(bodies) = options.bodies {
         let pile = scene::Pile { bodies };
-        return picture::play(pile, Orbit::new(bodies), &presses, frames, screenshot);
+        return picture::play(pile, Orbit::new(bodies), &presses, frames, screenshot, None);
     }
     let setup = Arc::new(Setup::from_texts(&DOCUMENTS)?);
     let follow = Follow::new(&setup);
-    picture::play(ArenaShow::new(setup), follow, &presses, frames, screenshot)
+    let replay = options.replay.as_deref();
+    let show = ArenaShow::new(setup);
+    picture::play(show, follow, &presses, frames, screenshot, replay)
 }
 
 fn print_hashes(bodies: Option<u16>, ticks: u64) -> Result {
@@ -135,6 +153,8 @@ mod tests {
             "a.json",
             "--screenshot",
             "a.png",
+            "--replay",
+            "a.replay",
         ])
         .unwrap();
         let want = Options {
@@ -142,6 +162,7 @@ mod tests {
             frames: Some(9),
             script: Some("a.json".into()),
             screenshot: Some("a.png".into()),
+            replay: Some("a.replay".into()),
             hashes: None,
         };
         assert_eq!(good, Some(want));
@@ -151,6 +172,8 @@ mod tests {
             &["--frames", "0"],
             &["--hashes", "9", "--frames", "9"],
             &["--bodies", "10001"],
+            &["--bodies", "5", "--replay", "a.replay"],
+            &["--hashes", "5", "--replay", "a.replay"],
             &["--bodies", "-1"],
             &["scene"],
         ] {
