@@ -275,11 +275,7 @@ impl Hub {
 
     /// Ends a playtest. Its session may be gone by now.
     pub(crate) fn end_playtest(&mut self, run: Run, played: Result<Played, Refusal>) -> FromHub {
-        if let Some(live) = self.sessions.get_mut(&run.session) {
-            live.playing -= 1;
-            // It was at work all the time.
-            live.last_call = self.host.now();
-        }
+        self.stop_playing(&run.session);
         let refusal = match played {
             Ok(Played::Report(report)) => {
                 self.results.put(run.key(), report.clone());
@@ -311,10 +307,16 @@ impl Hub {
 
     /// Ends a playtest whose result came from an equal one while it waited.
     pub(crate) fn end_reused(&mut self, run: Run, report: Report) -> FromHub {
-        if let Some(live) = self.sessions.get_mut(&run.session) {
-            live.playing -= 1;
-        }
+        self.stop_playing(&run.session);
         self.log_result(run, report, true)
+    }
+
+    fn stop_playing(&mut self, session: &SessionId) {
+        if let Some(live) = self.sessions.get_mut(session) {
+            live.playing -= 1;
+            // It was at work all the time, so it has a whole lease again.
+            live.last_call = self.host.now();
+        }
     }
 
     fn log_result(&mut self, run: Run, report: Report, reused: bool) -> FromHub {
@@ -512,6 +514,19 @@ mod tests {
         clock.0.fetch_add(1_000, SeqCst);
         join(&mut hub);
         assert!(!hub.sessions.contains_key(&ada));
+    }
+
+    #[test]
+    fn a_session_lives_on_if_its_playtest_waited_for_an_equal_one() {
+        let (mut hub, clock, _project) = hub();
+        let ada = join(&mut hub);
+        let (first, second) = (run(&mut hub, &ada, 1), run(&mut hub, &ada, 1));
+        hub.end_playtest(first, Ok(Played::Report(report(1))));
+        clock.0.fetch_add(60_000, SeqCst);
+        let known = hub.known_result(&second).unwrap();
+        assert!(is_played(&hub.end_reused(second, known)));
+        join(&mut hub);
+        assert!(hub.sessions.contains_key(&ada));
     }
 
     #[test]

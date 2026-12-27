@@ -28,8 +28,8 @@
 //! **What it can't do yet.** It refuses requests about running games and files that aren't JSON. A
 //! workspace merges without playtests. It doesn't check schemas or references, so no edit is
 //! [`Invalid`](kepler_protocol::edit::Outcome::Invalid). [`Hub::call`] answers a [`Request::Wait`] at once,
-//! and refuses a [`Request::Playtest`]. The server does the waiting and has the players. It doesn't watch the files, so a change without the hub is news only
-//! once somebody needs that document.
+//! and refuses a [`Request::Playtest`]. The server does the waiting and has the players. The hub doesn't
+//! watch the files, so a change without it is news only once somebody needs that document.
 
 mod client;
 mod data;
