@@ -1,0 +1,492 @@
+//! Updates a block in a game that changed it, and gets blocks from git repositories.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use kepler_blocks::{
+    Block, Conflict, Edit, Game, NotUpdated, Origin, Registry, Side, Targets, Update, Version, add,
+    update,
+};
+
+use kepler_content::MAX_TEXT;
+
+type Files = BTreeMap<String, String>;
+
+const VITALS: &str = "kind: AttributeSet\nname: Vitals\nattributes:\n  - name: Health\n    \
+                      defaultBaseValue: 100\n";
+const SCENE: &str = "kind: Scene\nname: Cave\nplacements: []\n";
+const BURN: &str = "# Hot
+kind: GameplayEffect
+name: Burn
+durationPolicy: Infinite
+period:
+  period: 1
+modifiers:
+  - attribute: Health
+    operation: Add
+    magnitude:
+      type: ScalableFloat
+      value: -5
+";
+const CURVE: &str = "kind: Curve\nname: Heat\npoints:\n  - { in: 1, out: 1 }\n";
+const WALK: &str = r#"{ "steps": [{ "advance": 1.0 }] }"#;
+const LAVA: &str = r#"
+name = "lava"
+version = "1.0.0"
+about = "Ground that burns."
+license = "MIT"
+adds = ["entities/burn.yaml", "entities/heat.yaml", "playtests/walk.json"]
+
+[[insert]]
+into = "scene"
+list = "regions"
+value = { name = "Pit", shape = "Sphere", origin = [0, 0, 9], radius = 4, appliedEffects = ["Burn"] }
+"#;
+
+fn files(list: &[(&str, &str)]) -> Files {
+    let list = list.iter();
+    list.map(|(name, text)| ((*name).into(), (*text).into()))
+        .collect()
+}
+
+fn lava() -> Files {
+    files(&[
+        ("block.toml", LAVA),
+        ("KB.md", "# Lava\n"),
+        ("entities/burn.yaml", BURN),
+        ("entities/heat.yaml", CURVE),
+        ("playtests/walk.json", WALK),
+    ])
+}
+
+fn origin(from: &str) -> Origin {
+    Origin {
+        from: from.into(),
+        commit: None,
+    }
+}
+
+/// The next version, with parts of its files changed. The version changes too.
+fn next(changes: &[(&str, &str, &str)]) -> Files {
+    let mut files = lava();
+    for (name, from, to) in [("block.toml", "1.0.0", "1.1.0")].iter().chain(changes) {
+        change(&mut files, name, from, to);
+    }
+    files
+}
+
+fn change(files: &mut Files, name: &str, from: &str, to: &str) {
+    let text = files.get_mut(name).unwrap();
+    assert!(text.contains(from), "{name} has no {from:?}");
+    *text = text.replacen(from, to, 1);
+}
+
+/// What a plan makes of the files of a game.
+fn after(mut game: Files, texts: &BTreeMap<String, Option<String>>) -> Files {
+    for (name, text) in texts {
+        match text {
+            Some(text) => game.insert(name.clone(), text.clone()),
+            None => game.remove(name),
+        };
+    }
+    game
+}
+
+/// A game with the first version.
+fn game() -> Files {
+    game_with(lava())
+}
+
+fn game_with(block: Files) -> Files {
+    let game = files(&[
+        ("entities/vitals.yaml", VITALS),
+        ("entities/scene.yaml", SCENE),
+    ]);
+    let block = Block::from_files(block).unwrap();
+    let old = Game::new(game.clone());
+    let plan = add(&block, &old, &origin("old"), &Targets::default()).unwrap();
+    after(game, &plan.texts)
+}
+
+fn try_update(block: Files, game: &Files, sides: &[(&str, Side)]) -> Result<Update, NotUpdated> {
+    let sides = sides.iter().map(|(file, side)| ((*file).into(), *side));
+    let block = Block::from_files(block).unwrap();
+    update(
+        &block,
+        &Game::new(game.clone()),
+        &origin("new"),
+        &sides.collect(),
+    )
+}
+
+fn conflicts(block: Files, game: &Files) -> Vec<Conflict> {
+    match try_update(block, game, &[]) {
+        Err(NotUpdated::Conflicts(all)) => all,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn refused(block: Files, game: &Files) -> String {
+    match try_update(block, game, &[]) {
+        Err(NotUpdated::Refused(why)) => why.to_string(),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn an_update_keeps_what_the_game_changed() {
+    let mut game = game();
+    change(&mut game, "entities/burn.yaml", "value: -5", "value: -9");
+    change(&mut game, "entities/scene.yaml", "radius: 4", "radius: 6");
+    let new = next(&[
+        ("entities/burn.yaml", "# Hot\n", "# Very hot\n"),
+        ("entities/heat.yaml", "out: 1", "out: 2"),
+        ("block.toml", "radius = 4", "radius = 5"),
+    ]);
+    let done = try_update(new.clone(), &game, &[]).unwrap();
+    assert_eq!(
+        (done.from, done.to),
+        (Version([1, 0, 0]), Version([1, 1, 0]))
+    );
+    assert_eq!(done.kept, ["entities/burn.yaml"]);
+    // The region is the game's by now, so somebody has to look at it.
+    let inserts: Vec<_> = done.inserts.iter().map(|insert| &insert.list[..]).collect();
+    assert_eq!(inserts, ["regions"]);
+
+    let mut updated = after(game.clone(), &done.plan.texts);
+    let burn = BURN.replace("# Hot", "# Very hot").replace("-5", "-9");
+    assert_eq!(updated["entities/burn.yaml"], burn);
+    assert!(updated["entities/heat.yaml"].contains("out: 2"));
+    assert_eq!(updated["entities/scene.yaml"], game["entities/scene.yaml"]);
+    let kept = Game::new(updated.clone()).kept("lava").unwrap();
+    assert_eq!(
+        (kept.block, kept.origin),
+        (Block::from_files(new.clone()).unwrap(), origin("new"))
+    );
+
+    // Again, there is nothing to do.
+    assert!(
+        try_update(new, &updated, &[])
+            .unwrap()
+            .plan
+            .texts
+            .is_empty()
+    );
+    // And the next one compares with this version, not with the first.
+    let mut third = next(&[("entities/burn.yaml", "# Hot\n", "# Very hot\n")]);
+    change(&mut third, "block.toml", "1.1.0", "2.0.0");
+    let done = try_update(third, &updated, &[]).unwrap();
+    updated = after(updated, &done.plan.texts);
+    assert_eq!(updated["entities/burn.yaml"], burn);
+    assert_eq!(updated["entities/heat.yaml"], CURVE);
+}
+
+#[test]
+fn a_conflict_changes_nothing_until_somebody_picks_a_side() {
+    let mut game = game();
+    change(&mut game, "entities/burn.yaml", "value: -5", "value: -9");
+    change(&mut game, "entities/burn.yaml", "# Hot", "# Mine");
+    let new = next(&[("entities/burn.yaml", "value: -5", "value: -7")]);
+    let conflict = Conflict {
+        file: "entities/burn.yaml".into(),
+        line: Some(12),
+        mine: Some("      value: -9\n".into()),
+        theirs: Some("      value: -7\n".into()),
+    };
+    assert_eq!(conflicts(new.clone(), &game), [conflict]);
+    for (side, kept) in [(Side::Mine, true), (Side::Theirs, false)] {
+        let done = try_update(new.clone(), &game, &[("entities/burn.yaml", side)]).unwrap();
+        let updated = after(game.clone(), &done.plan.texts);
+        let from = if kept { &game } else { &new };
+        assert_eq!(updated["entities/burn.yaml"], from["entities/burn.yaml"]);
+        assert_eq!(done.kept.is_empty(), !kept);
+    }
+    let result = try_update(new, &game, &[("entities/bun.yaml", Side::Mine)]);
+    let why = result.unwrap_err().to_string();
+    assert_eq!(why, "`lava` has no file \"entities/bun.yaml\"");
+}
+
+#[test]
+fn files_come_and_go() {
+    // The new version has no curve, and another one under a name that differs only in case.
+    let mut new = next(&[("block.toml", "entities/heat.yaml", "entities/Heat.yaml")]);
+    let curve = new.remove("entities/heat.yaml").unwrap();
+    new.insert("entities/Heat.yaml".into(), curve.clone());
+    let done = try_update(new.clone(), &game(), &[]).unwrap();
+    let place = |wanted: &str| {
+        let mut edits = done.plan.edits.iter();
+        edits.position(|edit| match edit {
+            Edit::File { path, .. } | Edit::Remove { path } => path.doc() == wanted,
+            Edit::Value(_) => false,
+        })
+    };
+    assert!(place("entities/heat.yaml").unwrap() < place("entities/Heat.yaml").unwrap());
+    let root = folder("update-case");
+    write(&root, &game());
+    Game::read(&root).unwrap().write(&root, &done.plan).unwrap();
+    assert!(Game::read(&root).unwrap().kept("lava").is_ok());
+    let names = fs::read_dir(root.join("entities")).unwrap();
+    let names: Vec<_> = names.map(|e| e.unwrap().file_name()).collect();
+    assert!(
+        names.iter().any(|name| name == "Heat.yaml") && names.len() == 4,
+        "{names:?}"
+    );
+
+    // The game changed the one that goes away.
+    let mut changed = game();
+    change(&mut changed, "entities/heat.yaml", "out: 1", "out: 3");
+    let all = conflicts(new, &changed);
+    assert_eq!(all.len(), 1);
+    assert_eq!((all[0].line, &all[0].theirs), (None, &None));
+
+    // The game removed one that changes, or that stays as it is.
+    let mut less = game();
+    less.remove("entities/heat.yaml");
+    let new = next(&[("entities/heat.yaml", "out: 1", "out: 2")]);
+    assert_eq!(conflicts(new, &less)[0].mine, None);
+    let done = try_update(next(&[]), &less, &[]).unwrap();
+    assert!(!after(less, &done.plan.texts).contains_key("entities/heat.yaml"));
+
+    // A new file has the name of one that the game has.
+    let mut more = game();
+    more.insert("playtests/run.json".into(), WALK.into());
+    let mut new = next(&[("block.toml", "adds = [", "adds = [\"playtests/run.json\", ")]);
+    new.insert("playtests/run.json".into(), "{ \"steps\": [] }".into());
+    assert_eq!(conflicts(new, &more)[0].file, "playtests/run.json");
+}
+
+#[test]
+fn an_update_that_can_not_work_is_refused() {
+    let new = next(&[]);
+    let mut changed = game();
+    change(&mut changed, "blocks/lava/KB.md", "Lava", "Water");
+    let why = refused(new.clone(), &changed);
+    assert!(
+        why.starts_with("somebody changed a file in blocks/lava/"),
+        "{why}"
+    );
+
+    let mut none = game();
+    none.remove("blocks/lava/origin.json");
+    assert_eq!(refused(new.clone(), &none), "the game has no `lava`");
+
+    let done = try_update(new, &game(), &[]).unwrap();
+    let newer = after(game(), &done.plan.texts);
+    let why = refused(lava(), &newer);
+    assert_eq!(
+        why,
+        "the game has 1.1.0 of `lava`, which is newer than 1.0.0"
+    );
+
+    let why = refused(
+        next(&[("entities/burn.yaml", "name: Burn", "name: Fire")]),
+        &game(),
+    );
+    assert!(
+        why.starts_with("with this update: entities/scene.yaml"),
+        "{why}"
+    );
+    let needy = next(&[(
+        "block.toml",
+        "[[insert]]",
+        "[needs]\ntags = [\"State.Dead\"]\n[[insert]]",
+    )]);
+    assert!(refused(needy, &game()).contains("needs the tag \"State.Dead\""));
+}
+
+#[test]
+fn an_update_never_leaves_a_game_that_can_not_be_read_again() {
+    // Each side is small enough, but not both changes together.
+    let walk = "{\n\"steps\": []\n}\n";
+    let mut old = lava();
+    old.insert("playtests/walk.json".into(), walk.into());
+    let mut game = game_with(old);
+    let blank = " ".repeat(MAX_TEXT - walk.len() - 1);
+    game.insert("playtests/walk.json".into(), format!("{blank}\n{walk}"));
+    let mut new = next(&[]);
+    new.insert("playtests/walk.json".into(), format!("{walk}\n"));
+    let why = refused(new, &game);
+    let limit = format!("playtests/walk.json: it would have more than {MAX_TEXT} bytes");
+    assert_eq!(why, limit);
+
+    // One more file, and there are too many.
+    let mut game = game_with(lava());
+    let there = game.keys().filter(|name| name.starts_with("playtests/"));
+    for i in there.count()..100_000 {
+        game.insert(format!("playtests/{i}.json"), String::new());
+    }
+    let mut new = next(&[("block.toml", "adds = [", "adds = [\"playtests/run.json\", ")]);
+    new.insert("playtests/run.json".into(), WALK.into());
+    let why = refused(new, &game);
+    assert_eq!(
+        why,
+        "`playtests` would have more than 100000 files and folders"
+    );
+    assert!(try_update(next(&[]), &game, &[]).is_ok());
+}
+
+#[test]
+fn an_update_is_not_written_if_the_game_changed_since() {
+    let root = folder("update-stale");
+    let mut new = next(&[("block.toml", "entities/heat.yaml", "entities/Heat.yaml")]);
+    let curve = new.remove("entities/heat.yaml").unwrap();
+    new.insert("entities/Heat.yaml".into(), curve);
+    let block = Block::from_files(new).unwrap();
+    // One that the update removes, one that it only depends on, and one that it knows nothing of.
+    for name in [
+        "entities/heat.yaml",
+        "entities/scene.yaml",
+        "entities/mine.yaml",
+    ] {
+        fs::remove_dir_all(&root).unwrap();
+        write(&root, &game());
+        let before = Game::read(&root).unwrap();
+        let done = update(&block, &before, &origin("new"), &BTreeMap::new()).unwrap();
+        fs::write(root.join(name), "# theirs\n").unwrap();
+        let why = before.write(&root, &done.plan).unwrap_err().to_string();
+        assert_eq!(
+            why,
+            format!("{name}: somebody changed it in the meantime. Try again")
+        );
+        assert_eq!(fs::read_to_string(root.join(name)).unwrap(), "# theirs\n");
+        let kept = Game::read(&root).unwrap().kept("lava").unwrap();
+        assert_eq!(kept.origin, origin("old"));
+    }
+}
+
+/// An empty folder for one test.
+fn folder(name: &str) -> PathBuf {
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let _ = fs::remove_dir_all(&folder);
+    fs::create_dir_all(&folder).unwrap();
+    folder
+}
+
+fn write(folder: &Path, files: &Files) {
+    for (name, text) in files {
+        let path = folder.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+}
+
+fn git(folder: &Path, args: &[&str]) -> String {
+    let mut command = Command::new("git");
+    // Without the settings of whoever runs the test.
+    command
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
+        .args(["-c", "init.defaultBranch=main"])
+        .arg("-C")
+        .arg(folder)
+        .args(args);
+    let output = command.output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    String::from_utf8(output.stdout).unwrap().trim().into()
+}
+
+/// A repository with the lava in `blocks/`, and its address.
+fn repository(name: &str) -> (PathBuf, String) {
+    let root = folder(name);
+    write(&root.join("blocks/lava"), &lava());
+    git(&root, &["init", "--quiet"]);
+    git(&root, &["add", "."]);
+    git(&root, &["commit", "--quiet", "-m", "lava"]);
+    let address = format!("file://{}", root.display());
+    (root, address)
+}
+
+#[test]
+fn a_repository_is_a_registry() {
+    let (root, address) = repository("update-git");
+    // Nothing that comes with it runs.
+    let ran = root.join("ran");
+    let hook = root.join(".git/hooks/post-checkout");
+    fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    fs::write(&hook, format!("#!/bin/sh\ntouch '{}'\n", ran.display())).unwrap();
+
+    let registry = Registry::open(&address).unwrap();
+    let first = git(&root, &["rev-parse", "HEAD"]);
+    assert_eq!(registry.origin().commit.as_ref(), Some(&first));
+    assert_eq!(registry.origin().from, address);
+    assert_eq!(registry.names().unwrap(), ["lava"]);
+    assert_eq!(
+        registry.read("lava").unwrap(),
+        Block::from_files(lava()).unwrap()
+    );
+
+    // The newest commit counts.
+    let new = next(&[]);
+    write(&root.join("blocks/lava"), &new);
+    git(&root, &["commit", "--quiet", "-am", "more"]);
+    let registry = Registry::open(&address).unwrap();
+    assert_ne!(registry.origin().commit, Some(first));
+    assert_eq!(
+        registry.read("lava").unwrap(),
+        Block::from_files(new).unwrap()
+    );
+    assert!(!ran.exists());
+}
+
+#[test]
+fn a_registry_that_can_not_be_used_says_why() {
+    let root = folder("update-registry");
+    let missing = format!("file://{}", root.join("none").display());
+    let why = Registry::open(&missing).err().unwrap().to_string();
+    assert!(why.starts_with("git can't read the registry"), "{why}");
+    let missing = root.join("none").display().to_string();
+    let why = Registry::open(&missing).err().unwrap().to_string();
+    assert_eq!(why, "there is no such folder");
+
+    // Without `blocks`, the folder itself is the registry.
+    write(&root.join("fire"), &lava());
+    write(&root.join("lava"), &lava());
+    fs::create_dir(root.join("empty")).unwrap();
+    fs::write(root.join("README.md"), "").unwrap();
+    let registry = Registry::open(root.to_str().unwrap()).unwrap();
+    assert_eq!(registry.names().unwrap(), ["fire", "lava"]);
+    let why = |name: &str| registry.read(name).unwrap_err().to_string();
+    assert_eq!(
+        why("fire"),
+        "the block in the folder `fire` says that it is `lava`"
+    );
+    assert_eq!(why("water"), "there is no block `water`");
+    for name in ["../lava", "lava/../lava", "", ".", "/lava", "Lava"] {
+        assert!(
+            why(name).ends_with("can't be the name of a block"),
+            "{name}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn links_in_a_repository_lead_nowhere() {
+    use std::os::unix::fs::symlink;
+    let (root, address) = repository("update-git-links");
+    let burn = root.join("blocks/lava/entities/burn.yaml");
+    fs::remove_file(&burn).unwrap();
+    symlink("/etc/passwd", &burn).unwrap();
+    symlink("lava", root.join("blocks/fire")).unwrap();
+    git(&root, &["add", "."]);
+    git(&root, &["commit", "--quiet", "-m", "links"]);
+    let registry = Registry::open(&address).unwrap();
+    assert_eq!(registry.names().unwrap(), ["lava"]);
+    let why = registry.read("lava").unwrap_err().to_string();
+    assert_eq!(
+        why,
+        "\"entities/burn.yaml\" is a link or a device, not a file"
+    );
+    let why = registry.read("fire").unwrap_err().to_string();
+    assert_eq!(why, "this isn't a folder");
+
+    fs::remove_dir_all(root.join("blocks")).unwrap();
+    symlink("/etc", root.join("blocks")).unwrap();
+    git(&root, &["add", "."]);
+    git(&root, &["commit", "--quiet", "-m", "a link"]);
+    let why = Registry::open(&address).err().unwrap().to_string();
+    assert_eq!(why, "its `blocks` isn't a folder");
+}

@@ -2,6 +2,20 @@
 
 The command line of Kepler. `kepler hub --help` and `kepler mcp --help` have all options.
 
+## Add a block to a game
+
+A block is a reusable part of a game: documents with playtests, and a `KB.md` that says how to use them. In the folder of the game:
+
+```bash
+kepler block list --from https://github.com/jbltx/kepler
+kepler block add lava --from https://github.com/jbltx/kepler
+kepler block update lava
+```
+
+An update keeps what you changed. If the new version changed the same lines, it changes nothing and lists the conflicts. `kepler block --help` has the rest, and the [decision](../../docs/decisions/0002-blocks.md) says what a block can't do.
+
+A block comes from somebody else, so read its `KB.md` before an agent follows it. While a hub runs, it takes the new files for a change by hand: its playtests don't run on them.
+
 ## Let agents work on one game
 
 1. Say who may join, in `.kepler/hub.json` of the game. Each agent that runs at the same time needs a name of its own.

@@ -43,6 +43,7 @@ mod edits;
 mod files;
 mod game;
 mod inbox;
+mod links;
 mod machine;
 mod owner;
 mod paths;
@@ -62,9 +63,7 @@ use std::collections::BTreeMap;
 
 use kepler_protocol::{
     AgentId, Path, Pattern, Sequence, SessionId, Text, VERSION,
-    hub::{
-        Author, Call, Code, Entry, Event, FromHub, Link, Refusal, Reply, Request, Role, Session,
-    },
+    hub::{Author, Call, Code, Entry, Event, FromHub, Refusal, Reply, Request, Role, Session},
 };
 use serde::Deserialize;
 
@@ -176,15 +175,6 @@ fn refuse<T>(code: Code, message: impl Into<String>) -> Result<T, Refusal> {
 
 fn unsupported<T>() -> Result<T, Refusal> {
     refuse(Code::Unsupported, "this hub can't do that yet")
-}
-
-/// Better than to take links that nobody finds again.
-fn no_links(links: &[Link]) -> Result<(), Refusal> {
-    if links.is_empty() {
-        Ok(())
-    } else {
-        unsupported()
-    }
 }
 
 fn check_text(text: &Text) -> Result<(), Refusal> {
@@ -362,7 +352,7 @@ impl Hub {
             Request::Wait { after, .. } => self.wait(id, after),
             Request::Log { after, limit } => self.log(after, limit),
             Request::Read { paths, workspace } => self.read(id, &paths, workspace.as_ref()),
-            Request::Follow { link, .. } => self.follow(&link),
+            Request::Follow { link, after } => self.follow(&link, after),
             Request::List {
                 documents,
                 workspace,
@@ -388,10 +378,7 @@ impl Hub {
                 workspace,
                 why,
                 links,
-            } => {
-                no_links(&links)?;
-                self.submit(id, &workspace, &why)
-            }
+            } => self.submit(id, &workspace, &why, &links),
             Request::Discard { workspace } => self.discard(id, workspace),
             Request::Playtest { .. } => refuse(Code::Unsupported, "this hub has no game to play"),
             Request::ReadFile { .. }

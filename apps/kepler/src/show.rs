@@ -610,7 +610,8 @@ pub fn describe(out: &mut String, entry: &Entry) {
 #[cfg(test)]
 mod tests {
     use kepler_protocol::{
-        AgentId, ContentHash, Revision, Seed, Sequence,
+        AgentId, ContentHash, DecisionId, GameId, ReplayId, Revision, Seed, Sequence, TaskId,
+        ThreadId,
         hub::{Author, Clash, Untrusted},
     };
     use serde_json::json;
@@ -676,6 +677,73 @@ mod tests {
 
     fn path(text: &str) -> UntrustedPath {
         Path::parse(text).unwrap().into()
+    }
+
+    /// A reader sees what a change rests on, and has the name to follow it.
+    #[test]
+    fn a_change_and_a_message_say_what_led_to_them() {
+        let merged = |links| {
+            line(Event::Merged {
+                revision: Revision(3),
+                paths: vec![path("a.json#/x")],
+                why: untrusted("faster"),
+                links,
+                workspace: None,
+            })
+        };
+        let made = "  #9 ada (author) made revision 3: \"a.json#/x\", why: \"faster\"";
+        assert_eq!(merged(vec![]), format!("{made}\n"));
+
+        let script = ContentHash([0xab; 32]);
+        let links = vec![
+            Link::Value {
+                path: Path::parse("a.json#/x").unwrap(),
+                revision: Revision(2),
+            },
+            Link::Thread {
+                thread: ThreadId("t1".into()),
+            },
+            Link::Decision {
+                decision: DecisionId("d1".into()),
+            },
+            Link::Task {
+                task: TaskId("k1".into()),
+            },
+            Link::Script { script },
+            Link::Replay {
+                replay: ReplayId("r1".into()),
+                tick: 7,
+            },
+            Link::Instance {
+                game: GameId("g1".into()),
+                instance: "goblin-1".into(),
+                tick: 8,
+            },
+        ];
+        let see = format!(
+            ", see \"a.json#/x\"@2, thread \"t1\", decision \"d1\", task \"k1\", script {}, \
+             replay \"r1\"#7, \"goblin-1\" in game \"g1\"#8",
+            "ab".repeat(32)
+        );
+        assert_eq!(merged(links.clone()), format!("{made}{see}\n"));
+
+        for (to, whom) in [
+            (Recipient::Agent(AgentId("bob".into())), "bob"),
+            (Recipient::Role(Role::Author), "each author"),
+            (
+                Recipient::Documents(String::from("fx/**").try_into().unwrap()),
+                "whoever works on \"fx/**\"",
+            ),
+        ] {
+            let said = line(Event::Said {
+                thread: ThreadId("t2".into()),
+                to,
+                message: untrusted("look"),
+                links: links.clone(),
+            });
+            let want = format!("  #9 ada (author) says to {whom}: \"look\"{see} (thread t2)\n");
+            assert_eq!(said, want);
+        }
     }
 
     #[test]

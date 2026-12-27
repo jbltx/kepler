@@ -1,0 +1,178 @@
+//! A newer version of a block that the game has.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+
+use crate::add::{Plan, check_whole, missing};
+use crate::merge::merge;
+use crate::{Block, Game, Insert, Origin, Refused, Version};
+
+/// Whose file it is if both sides changed it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    /// The game's.
+    Mine,
+    /// The new version's.
+    Theirs,
+}
+
+/// What an update does. Nothing happened yet.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Update {
+    pub from: Version,
+    pub to: Version,
+    /// Empty if the game has this version already.
+    pub plan: Plan,
+    /// The files of the block where changes of the game stay.
+    pub kept: Vec<String>,
+    /// Entries that the new version puts into controllers and scenes, and the old one didn't. An
+    /// update leaves those documents alone: by now the entries belong to the game.
+    pub inserts: Vec<Insert>,
+}
+
+/// A place that the game and the new version changed in different ways.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Conflict {
+    pub file: String,
+    /// In the game's file. `None` if the conflict is about the whole file.
+    pub line: Option<usize>,
+    /// `None` if it isn't there, or is too long to compare.
+    pub mine: Option<String>,
+    pub theirs: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NotUpdated {
+    Refused(Refused),
+    /// Each of these files needs a [`Side`], or a change of the game that ends the conflict.
+    Conflicts(Vec<Conflict>),
+}
+
+impl From<Refused> for NotUpdated {
+    fn from(refused: Refused) -> Self {
+        Self::Refused(refused)
+    }
+}
+
+impl fmt::Display for NotUpdated {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Refused(why) => why.fmt(f),
+            Self::Conflicts(all) => write!(f, "{} conflicts", all.len()),
+        }
+    }
+}
+
+impl std::error::Error for NotUpdated {}
+
+/// Plans to replace a block of the game with another version of it.
+///
+/// What the game changed since it got the block stays. Where the new version changed the same lines,
+/// that is a conflict, and `sides` can say for a file whose version to take.
+///
+/// # Errors
+/// If there are conflicts, or for the same reasons as [`add`](crate::add).
+pub fn update(
+    new: &Block,
+    game: &Game,
+    origin: &Origin,
+    sides: &BTreeMap<String, Side>,
+) -> Result<Update, NotUpdated> {
+    let name = &new.manifest.name;
+    let old = game.kept(name)?;
+    let (from, to) = (old.block.manifest.version, new.manifest.version);
+    if to < from {
+        let why = format!("the game has {from} of `{name}`, which is newer than {to}");
+        return Err(Refused::one(why).into());
+    }
+    let mut done = Update {
+        from,
+        to,
+        plan: Plan::default(),
+        kept: vec![],
+        inserts: vec![],
+    };
+    if old.block.files == new.files {
+        return Ok(done);
+    }
+
+    let before: BTreeMap<_, _> = old.block.added().collect();
+    let after: BTreeMap<_, _> = new.added().collect();
+    let files: BTreeSet<_> = before.keys().chain(after.keys()).copied().collect();
+    if let Some(file) = sides.keys().find(|file| !files.contains(file.as_str())) {
+        return Err(Refused::one(format!("`{name}` has no file {file:?}")).into());
+    }
+    let mut texts = BTreeMap::new();
+    let mut conflicts = vec![];
+    for file in files {
+        let (base, theirs) = (before.get(file).copied(), after.get(file).copied());
+        let mine = game.files.get(file).map(String::as_str);
+        if mine == theirs {
+            continue;
+        }
+        let result = match (sides.get(file), base, mine, theirs) {
+            _ if base == theirs => mine.map(str::to_owned),
+            _ if base == mine => theirs.map(str::to_owned),
+            (Some(Side::Mine), ..) => mine.map(str::to_owned),
+            (Some(Side::Theirs), ..) => theirs.map(str::to_owned),
+            (None, Some(base), Some(mine), Some(theirs)) => match merge(base, mine, theirs) {
+                Ok(text) => Some(text),
+                Err(clashes) => {
+                    let whole = clashes.is_empty().then(|| Conflict {
+                        file: file.into(),
+                        line: None,
+                        mine: None,
+                        theirs: None,
+                    });
+                    conflicts.extend(clashes.into_iter().map(|clash| Conflict {
+                        file: file.into(),
+                        line: Some(clash.line),
+                        mine: Some(clash.mine),
+                        theirs: Some(clash.theirs),
+                    }));
+                    conflicts.extend(whole);
+                    continue;
+                }
+            },
+            (None, ..) => {
+                conflicts.push(Conflict {
+                    file: file.into(),
+                    line: None,
+                    mine: mine.map(str::to_owned),
+                    theirs: theirs.map(str::to_owned),
+                });
+                continue;
+            }
+        };
+        if result.as_deref() != theirs {
+            done.kept.push(file.into());
+        }
+        if result.as_deref() != mine {
+            texts.insert(file.to_owned(), result);
+        }
+    }
+    if !conflicts.is_empty() {
+        return Err(NotUpdated::Conflicts(conflicts));
+    }
+
+    let new_copy = crate::origin::keep(new, origin);
+    for file in crate::origin::keep(&old.block, &old.origin).into_keys() {
+        if !new_copy.contains_key(&file) {
+            texts.insert(file, None);
+        }
+    }
+    for (file, text) in new_copy {
+        if game.files.get(&file) != Some(&text) {
+            texts.insert(file, Some(text));
+        }
+    }
+    let mut whole = game.clone();
+    done.plan = Plan::of_texts(texts, &mut whole)?;
+    let missing = missing(&new.manifest.needs, &whole.reports());
+    Refused::unless(missing, ())?;
+    check_whole(game, &whole, "with this update")?;
+    let known = &old.block.manifest.inserts;
+    let inserts = new.manifest.inserts.iter();
+    done.inserts = inserts.filter(|i| !known.contains(i)).cloned().collect();
+    Ok(done)
+}

@@ -28,7 +28,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use kepler_protocol::{
     AgentId, Path, Revision, SessionId, WorkspaceId,
     edit::Change,
-    hub::{Code, Refusal, Reply, Untrusted},
+    hub::{Code, Link, Refusal, Reply, Untrusted},
 };
 use serde::{Deserialize, Serialize};
 
@@ -73,8 +73,10 @@ pub(crate) enum Step {
         #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
         dropped: BTreeSet<usize>,
         changes: Vec<Change>,
-        /// Only for whoever looks into the log later.
+        /// This and the links are only for whoever looks into the log later.
         why: Untrusted,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        links: Vec<Link>,
     },
     /// Submitted or discarded.
     Ended { workspace: WorkspaceId },
@@ -106,6 +108,7 @@ impl Step {
                 dropped,
                 changes,
                 why: _,
+                links: _,
             } => {
                 if let Some(workspace) = all.get_mut(&workspace) {
                     workspace.edited = time;

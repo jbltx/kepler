@@ -18,12 +18,12 @@ use std::{
 
 use kepler_hub::{Client, Found, Game, Limits, Load, Playtests, Server, World, serve_playtests};
 use kepler_protocol::{
-    InputValue, Revision, Seed, SessionId, StateHash, WorkspaceId, edit as edits,
-    hub::{Code, Entry, Event, NoResult, Refusal, Reply, Request, Role, Stopped, Untrusted},
+    InputValue, Revision, Seed, Sequence, SessionId, StateHash, WorkspaceId, edit as edits,
+    hub::{Code, Entry, Event, Link, NoResult, Refusal, Reply, Request, Role, Stopped, Untrusted},
     playtest::Report,
 };
 use serde_json::{Value, json};
-use support::{Project, edit, open, pattern, set, text};
+use support::{LOG, Project, edit, open, pattern, set, text};
 
 const PLAYER: &str = "KEPLER_TEST_PLAYER";
 const RULES: &str = "game/rules.json";
@@ -374,6 +374,61 @@ fn a_result_enters_the_log_with_what_it_ran_on() {
         failure.message.untrusted_text,
         "Health of hero is 70, expected 60"
     );
+}
+
+/// Nobody else has it, so an audit couldn't say what played.
+#[test]
+fn the_log_keeps_a_script_that_came_with_its_call() {
+    let project = project(&json!({ "damage": 1 }));
+    project.write("playtests/own.json", r#"{ "steps": [{ "advance": 0.1 }] }"#);
+    let mut ada = Agent::join(&project, "ada");
+    let script = json!({ "steps": [
+        { "advance": 0.5 }, { "expect": "hero", "attributes": { "Health": 70.0 } },
+    ] });
+    for reused in [false, true] {
+        let played = ada.ask(playtest("Arena", &script, None));
+        assert!(matches!(played, Ok(Reply::Played { reused: r, .. }) if r == reused));
+    }
+    // One without a result too.
+    let other = json!({ "steps": [{ "advance": 0.2 }] });
+    let lost = ada.ask(playtest("Nowhere", &other, None));
+    assert!(matches!(lost, Ok(Reply::Unplayable { .. })), "{lost:?}");
+    let mine = ada.fork_with(1.5);
+    ada.submit(&mine).unwrap();
+
+    let mut found = vec![];
+    for entry in ada.log() {
+        let (Event::Played {
+            script, document, ..
+        }
+        | Event::Unfinished {
+            script, document, ..
+        }) = entry.event
+        else {
+            continue;
+        };
+        let link = Link::Script { script };
+        match (
+            ada.ask(Request::Follow {
+                link,
+                after: Sequence(0),
+            }),
+            document,
+        ) {
+            (Ok(Reply::Script { script }), None) => {
+                found.push(serde_json::to_value(script).unwrap());
+            }
+            // The project has this one.
+            (Err(refusal), Some(_)) => assert_eq!(refusal.code, Code::NotFound),
+            (reply, document) => panic!("{reply:?} {document:?}"),
+        }
+    }
+    assert_eq!(found, [script.clone(), script, other]);
+    let kept = project.text(LOG).unwrap().lines().fold(0, |kept, line| {
+        let line: Value = serde_json::from_str(line).unwrap();
+        kept + u32::from(line.get("script").is_some())
+    });
+    assert_eq!(kept, 2, "each one once");
 }
 
 #[test]
