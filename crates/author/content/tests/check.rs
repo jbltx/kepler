@@ -84,6 +84,68 @@ fn a_file_can_hold_several_documents() {
 }
 
 #[test]
+fn a_written_null_is_a_document() {
+    let curve = "kind: Curve\nname: A\npoints: [{in: 1, out: 1}]\n";
+    for null in ["null", "~", "!!null", "!!null ''", "&a"] {
+        let report = yaml(&format!("{curve}--- {null}\n---\n{curve}"));
+        assert_eq!(found(&report.problems), [("type", "")], "{null}");
+        assert_eq!(report.problems[0].document, 1, "{null}");
+        assert_eq!(report.documents.len(), 2, "{null}");
+    }
+    // Nothing is written in these.
+    for empty in ["---\n", "--- # nothing\n", "---\n...\n"] {
+        let report = yaml(&format!("{empty}{empty}---\n{curve}{empty}"));
+        assert_eq!(report.problems, [], "{empty:?}");
+        assert_eq!(report.documents.len(), 1, "{empty:?}");
+    }
+}
+
+#[test]
+fn a_tag_fits_only_what_is_written_as_its_type() {
+    let read = |scalar: &str| {
+        let text = format!("kind: Curve\nname: A\npoints: [{{in: {scalar}, out: 1}}]\n");
+        yaml(&text)
+    };
+    for scalar in [
+        "!!int 1",
+        "!!int -12",
+        "!!int +3",
+        "!!int 0x1F",
+        "!!int '1'",
+        "!!float 1",
+        "!!float 1.0",
+        "!!float 1.0e+2",
+    ] {
+        assert!(read(scalar).is_valid(), "{scalar}");
+    }
+    for scalar in [
+        "!!int 1.0",
+        "!!int 1.",
+        "!!int 1.0e+2",
+        "!!int 1.5",
+        "!!int '1.0'",
+        "!!int true",
+        "!!int",
+        "!!int 010",
+        "!!float 0x1F",
+        "!!float .nan",
+        "!!float .inf",
+        "!!float text",
+        "!!bool 1",
+        "!!bool yes",
+        "!!null 0",
+        "!!null text",
+        "!!timestamp 1",
+        "!mine 1",
+    ] {
+        let report = read(scalar);
+        let problem = ("portable", "/points/0/in");
+        assert!(found(&report.problems).contains(&problem), "{scalar}");
+        assert_eq!(report.documents, [], "{scalar}");
+    }
+}
+
+#[test]
 fn paths_are_those_that_the_author_wrote() {
     let report = yaml(
         "kind: AttributeSet
@@ -199,7 +261,7 @@ fn yaml_that_json_cannot_say_is_refused() {
 
 #[test]
 fn text_that_cannot_be_read() {
-    for text in ["", "# nothing\n", "---\n---\n", "null"] {
+    for text in ["", "# nothing\n", "---\n---\n"] {
         assert_eq!(found(&yaml(text).problems), [("required", "")], "{text:?}");
     }
     for text in ["a: [", "a: b: c", "\"", "a: *b", "a: &b [*b]", "%", "a: \0"] {
@@ -217,7 +279,7 @@ fn text_that_cannot_be_read() {
     ] {
         assert_eq!(found(&json(text).problems), [("syntax", "")], "{text:?}");
     }
-    for text in ["5", "text", "[a]"] {
+    for text in ["5", "text", "[a]", "null", "~", "--- !!null", "--- &a"] {
         assert_eq!(found(&yaml(text).problems), [("type", "")], "{text:?}");
     }
     let start =
@@ -298,6 +360,50 @@ fn the_number_of_problems_is_bounded() {
     assert_eq!((report.problems.len(), report.more), (MAX_PROBLEMS, false));
     let report = yaml(&text(&(tags + "bad")));
     assert_eq!((report.problems.len(), report.more), (MAX_PROBLEMS, true));
+}
+
+#[test]
+fn unlisted_problems_still_refuse_their_document() {
+    let curve =
+        |name: &str| format!("---\nkind: Curve\nname: {name}\npoints: [{{in: 1, out: 1}}]\n");
+    let bad = [
+        // Found by the reader. Most of these fit the schema otherwise.
+        curve("A\nname: B"),
+        curve("!mine A"),
+        curve("no"),
+        curve("A\n1: x"),
+        curve(&format!("A\n? {}\n: x", "k".repeat(MAX_KEY + 1))),
+        curve("A\ndescription: !!seq {}"),
+        // Found later: no map, no kind, a broken schema, and a rule that no schema can say.
+        "--- null\n".into(),
+        "---\nname: A\n".into(),
+        curve("5"),
+        curve("A").replace("}]", "}, {in: 1, out: 1}]"),
+    ];
+    let good = curve("Good");
+    for (i, many) in bad.iter().enumerate() {
+        for last in &bad {
+            let text = many.repeat(MAX_PROBLEMS + 1) + &good + last + &good;
+            for report in [
+                yaml(&text),
+                check_as(Kind::Curve, "a.yaml", &text, Format::Yaml),
+            ] {
+                let names = report.documents.iter().map(|document| {
+                    let name = document.value.as_map().unwrap().get("name");
+                    name.and_then(Value::as_text).unwrap()
+                });
+                assert_eq!(names.collect::<Vec<_>>(), ["Good", "Good"], "{i}, {last}");
+                assert!(!report.is_valid() && report.more, "{i}, {last}");
+                assert_eq!(report.problems.len(), MAX_PROBLEMS, "{i}, {last}");
+            }
+        }
+    }
+
+    // Notes have a limit too, and refuse nothing.
+    let guess = good.replace("name:", "id:");
+    let report = yaml(&(guess.repeat(MAX_PROBLEMS + 1) + &bad[0] + &guess));
+    assert_eq!(report.documents.len(), MAX_PROBLEMS + 2);
+    assert_eq!((report.problems.len(), report.more), (1, true));
 }
 
 #[test]

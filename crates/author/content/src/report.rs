@@ -1,6 +1,7 @@
 //! What is wrong with a document, for people and for agents.
 
 use serde::Serialize;
+use std::collections::BTreeSet;
 use std::fmt;
 
 /// The most problems that one report lists. A broken document has far fewer; a hostile one can have
@@ -51,6 +52,8 @@ pub(crate) struct Problems {
     pub list: Vec<Problem>,
     /// Whether there were more than fit.
     pub more: bool,
+    /// The documents with a problem, also with one that didn't fit.
+    pub refused: BTreeSet<usize>,
 }
 
 impl Problems {
@@ -69,6 +72,7 @@ impl Problems {
             rule,
             message: message.into(),
         };
+        self.refused.insert(self.document);
         // Two parts of a schema can ask for the same.
         if self.list.contains(&problem) {
             return;

@@ -56,13 +56,15 @@ pub(crate) fn read(text: &str, reader: &mut Reader) -> Result<Vec<(usize, Value)
                 tree = Tree::default();
             }
             Event::DocumentEnd => {
-                // Such as the comment above the first `---`.
-                if let Some(document) = tree.done.take().filter(|value| *value != Value::Null) {
+                if let Some(document) = tree.done.take() {
                     documents.push((count, document));
                     count += 1;
                 }
             }
             Event::Nothing | Event::StreamStart | Event::StreamEnd => {}
+            // An empty document, such as after a last `---`. A written `null` isn't one.
+            Event::Scalar(text, ScalarStyle::Plain, 0, None)
+                if text.is_empty() && tree.open.is_empty() => {}
             event => tree.take(event, &span.start, reader)?,
         }
     }
@@ -259,18 +261,24 @@ fn scalar(text: &str, style: ScalarStyle, tag: Option<&Tag>) -> Result<Value, St
     if tag.handle.is_empty() && tag.suffix == "!" {
         return as_text;
     }
-    let fits: fn(&Value) -> bool = match tag.suffix.as_str() {
-        _ if !tag.is_yaml_core_schema() => |_| false,
-        "str" => return as_text,
-        "null" => |value| *value == Value::Null,
-        "bool" => |value| matches!(value, Value::Bool(_)),
-        "int" => |value| matches!(value, Value::Number(n) if n.fract() == 0.0),
-        "float" => |value| matches!(value, Value::Number(_)),
-        _ => |_| false,
-    };
-    match scalar::plain(text)? {
-        value if fits(&value) => Ok(value),
-        _ => Err(format!("doesn't fit its tag `{}`", clip(&tag.suffix))),
+    let core = tag.is_yaml_core_schema();
+    if core && tag.suffix == "str" {
+        return as_text;
+    }
+    let value = scalar::plain(text)?;
+    let fits = core
+        && match (tag.suffix.as_str(), &value) {
+            ("null", Value::Null) | ("bool", Value::Bool(_)) => true,
+            // The way it's written decides, not the value: `1.0` isn't an integer in YAML, and
+            // `0x10` isn't a float. Other readers refuse both.
+            ("int", Value::Number(_)) => scalar::is_integer(text),
+            ("float", Value::Number(_)) => !scalar::is_hex(text),
+            _ => false,
+        };
+    if fits {
+        Ok(value)
+    } else {
+        Err(format!("doesn't fit its tag `{}`", clip(&tag.suffix)))
     }
 }
 

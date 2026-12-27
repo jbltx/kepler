@@ -31,6 +31,8 @@ pub(crate) fn plain(text: &str) -> Result<Value, String> {
 
     let body = text.strip_prefix(['+', '-']).unwrap_or(text);
     let signed = body.len() < text.len();
+    // Both versions read these the same, but JSON has no such number. A schema can't refuse them
+    // everywhere, because some places take any value.
     if matches!(body, ".inf" | ".Inf" | ".INF") || matches!(text, ".nan" | ".NaN" | ".NAN") {
         return Err("isn't a finite number, and no UGAS value can be".into());
     }
@@ -106,6 +108,17 @@ pub(crate) fn plain(text: &str) -> Result<Value, String> {
         (false, true) => twofold("text", "a number"),
         (false, false) => Ok(Value::Text(text.into())),
     }
+}
+
+/// Whether a number that [`plain`] accepts is written as an integer.
+pub(crate) fn is_integer(number: &str) -> bool {
+    let digits = number.strip_prefix(['+', '-']).unwrap_or(number);
+    is_hex(number) || all(digits, decimal)
+}
+
+/// Whether a number that [`plain`] accepts is hexadecimal.
+pub(crate) fn is_hex(number: &str) -> bool {
+    number.starts_with("0x")
 }
 
 /// Whether there is at least one digit, and nothing else.

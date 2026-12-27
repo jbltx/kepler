@@ -91,16 +91,16 @@ fn check_kind(source: &str, text: &str, format: Format, expected: Option<Kind>) 
         problems.add("", "required", "holds no document");
     }
     let mut documents = Vec::new();
-    // A scalar that couldn't be read is only a guess, so a document with one isn't valid.
-    let unreadable: Vec<usize> = problems.list.iter().map(|p| p.document).collect();
     for (index, tree) in trees {
         problems.document = index;
         notes.document = index;
         let Some(kind) = kind::find(&tree, expected, &mut problems, &mut notes) else {
             continue;
         };
+        // A scalar that couldn't be read is only a guess, so a document with one isn't valid, even
+        // if it fits its schema.
         if let Some(value) = normalize(kind, tree, &mut problems, &mut notes)
-            && !unreadable.contains(&index)
+            && !problems.refused.contains(&index)
         {
             documents.push(Document { kind, value });
         }
