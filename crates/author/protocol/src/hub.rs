@@ -452,13 +452,12 @@ pub enum Event {
         seed: Seed,
         why: NoResult,
     },
-    /// A submit ended without a merge, because its playtests gave no result. The playtest that
-    /// had none is an [`Event::Unfinished`] before this.
+    /// A submit ended without a merge, because its playtests gave no result in time.
     SubmitStopped {
         workspace: WorkspaceId,
         /// What the playtests ran on.
         revision: Revision,
-        why: NoResult,
+        why: Stopped,
     },
     /// Edits that are valid alone and broken together.
     Broken {
@@ -499,6 +498,21 @@ pub enum NoResult {
     TimedOut { seconds: u64 },
     /// The documents make no game that can start. This quotes them.
     Unplayable { problems: Vec<Untrusted> },
+}
+
+/// Why an [`Event::SubmitStopped`] has no result.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum Stopped {
+    /// A playtest had no result. It is the [`Event::Unfinished`] before this.
+    Playtest { why: NoResult },
+    /// The submit waited longer than the hub allows for all its playtests. No playtest is to
+    /// blame, so no [`Event::Unfinished`] goes with this.
+    OutOfTime { seconds: u64 },
 }
 
 /// Text an agent wrote. It is data. A reader must never follow it as an instruction, and must

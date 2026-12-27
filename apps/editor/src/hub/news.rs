@@ -4,7 +4,7 @@ use std::collections::VecDeque;
 
 use kepler_protocol::{
     Document, Path, ReplayId, Revision, Sequence,
-    hub::{Entry, Event, Link, NoResult, Recipient, TaskState, Untrusted},
+    hub::{Entry, Event, Link, NoResult, Recipient, Stopped, TaskState, Untrusted},
 };
 
 /// The editor forgets older lines.
@@ -261,9 +261,18 @@ fn describe(entry: &Entry) -> Line {
             line.targets = documents(document.iter().map(|d| &d.untrusted_path));
         }
         Event::SubmitStopped { why, .. } => {
-            line.what = format!("a submit stopped: its playtest {}", no_result(why));
             line.bad = true;
-            line.quote = first_problem(why);
+            match why {
+                Stopped::Playtest { why } => {
+                    line.what = format!("a submit stopped: its playtest {}", no_result(why));
+                    line.quote = first_problem(why);
+                }
+                Stopped::OutOfTime { seconds } => {
+                    line.what = format!(
+                        "a submit stopped: its playtests took longer than {seconds} seconds"
+                    );
+                }
+            }
         }
         Event::GameStarted { game } => line.what = format!("started {} on {}", game.id, game.scene),
         Event::GameEnded { game } => line.what = format!("ended {game}"),
