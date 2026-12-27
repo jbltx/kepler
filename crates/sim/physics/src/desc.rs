@@ -23,7 +23,7 @@ pub enum Shape {
 }
 
 impl Shape {
-    fn has_size(&self, motion: Motion) -> bool {
+    pub(crate) fn has_size(&self, motion: Motion) -> bool {
         let (sizes, thinnest) = match self {
             Self::Box { half: h } => {
                 let smallest = kepler_math::f32::min(h.x, kepler_math::f32::min(h.y, h.z));
