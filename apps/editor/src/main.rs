@@ -15,6 +15,7 @@ mod scrubber;
 mod show;
 mod window;
 
+use kepler_hub::{Access, Remote};
 use kepler_protocol::hub::Role;
 use std::{path::PathBuf, process::ExitCode};
 
@@ -40,6 +41,8 @@ that falls.
   --select <n>          selects this row of the list, from 0
 
   --hub <project>       joins the hub of this project: its sessions, news and documents
+  --remote <host:port>  joins a hub on another machine, with the token in the file $KEPLER_TOKEN_FILE.
+                        $KEPLER_HUB_FINGERPRINT is the only certificate to trust, if you set it
   --as <agent>          who you are in the hub, if not $KEPLER_AGENT
   --role <role>         author by default, or reviewer, coordinator or player
 
@@ -62,6 +65,7 @@ struct Options {
     screenshot: Option<PathBuf>,
     select: Option<usize>,
     hub: Option<PathBuf>,
+    remote: Option<String>,
     agent: Option<String>,
     role: Role,
 }
@@ -80,6 +84,7 @@ fn options(mut args: lexopt::Parser) -> Result<Option<Options>, lexopt::Error> {
         screenshot: None,
         select: None,
         hub: None,
+        remote: None,
         agent: None,
         role: Role::Author,
     };
@@ -101,6 +106,7 @@ fn options(mut args: lexopt::Parser) -> Result<Option<Options>, lexopt::Error> {
             Long("screenshot") => options.screenshot = Some(args.value()?.into()),
             Long("select") => options.select = Some(args.value()?.parse()?),
             Long("hub") => options.hub = Some(args.value()?.into()),
+            Long("remote") => options.remote = Some(args.value()?.string()?),
             Long("as") => options.agent = Some(args.value()?.string()?),
             Long("role") => {
                 let role = args.value()?.string()?;
@@ -132,8 +138,11 @@ fn options(mut args: lexopt::Parser) -> Result<Option<Options>, lexopt::Error> {
     if options.frames.is_none() && (options.screenshot.is_some() || options.select.is_some()) {
         return Err("--screenshot and --select need --frames".into());
     }
-    if options.hub.is_none() && options.agent.is_some() {
-        return Err("--as needs --hub".into());
+    if options.hub.is_some() && options.remote.is_some() {
+        return Err("--hub and --remote are two different hubs".into());
+    }
+    if options.hub.is_none() && options.remote.is_none() && options.agent.is_some() {
+        return Err("--as needs --hub or --remote".into());
     }
     Ok(Some(options))
 }
@@ -150,13 +159,23 @@ fn run(options: &Options) -> Result<(), Failure> {
 
 fn show<G: show::Show>(run: scrubber::Scrubber<G>, options: &Options) -> Result<(), Failure> {
     let mut editor = editor::Editor::new(run);
-    if let Some(project) = &options.hub {
+    if options.hub.is_some() || options.remote.is_some() {
         let agent = options
             .agent
             .clone()
             .or_else(|| std::env::var("KEPLER_AGENT").ok());
         let agent = agent.ok_or("who are you in the hub? Use --as or KEPLER_AGENT")?;
-        let link = hub::Link::open(project, &agent, options.role)?;
+        let access = match &options.hub {
+            Some(project) => Access::Here(project.clone()),
+            None => {
+                let remote = Remote {
+                    hub: options.remote.clone(),
+                    ..Remote::default()
+                };
+                Access::find(|| Err("no hub".into()), remote.or_environment())?
+            }
+        };
+        let link = hub::Link::open(&access, &agent, options.role)?;
         editor = editor.with_hub(hub::Connection::start(link));
     }
     match options.frames {

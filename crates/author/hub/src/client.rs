@@ -13,26 +13,29 @@ use kepler_protocol::{
     hub::{Call, Entry, FromHub, Refusal, Reply, Request},
 };
 use tungstenite::{
-    HandshakeError, Message, WebSocket,
+    Error, HandshakeError, Message, WebSocket,
     client::{IntoClientRequest, client_with_config},
+    handshake::client::Response,
     http::{HeaderValue, StatusCode, header::AUTHORIZATION},
     protocol::WebSocketConfig,
 };
 
 use crate::{
+    Token,
+    access::CONNECT,
     private::{ADDRESS, Address, is_same},
     server::PROOF,
     timed::Timed,
+    tls::Line,
 };
 
-const CONNECT: Duration = Duration::from_secs(10);
 /// Longer than any wait: the hub answers one after a minute at most.
 const ANSWER: Duration = Duration::from_secs(120);
 /// The hub is trusted, but a broken one must not take all the memory.
 const MAX_REPLY: usize = 256 << 20;
 
 pub struct Client {
-    socket: WebSocket<Timed>,
+    socket: WebSocket<Line>,
     address: SocketAddr,
     calls: u64,
 }
@@ -46,6 +49,10 @@ pub enum Trouble {
     NoHub,
     /// There is one, and this went wrong.
     Broken(String),
+    /// The hub on another machine can't be reached now. It heard nothing.
+    Away(String),
+    /// It never lets this program in, or it isn't the right hub. It heard no request.
+    Refused(String),
 }
 
 impl fmt::Display for Trouble {
@@ -53,12 +60,45 @@ impl fmt::Display for Trouble {
         match self {
             Self::NoHub => f.write_str("no hub runs for this project"),
             Self::Broken(why) => write!(f, "the hub doesn't answer: {why}"),
+            Self::Away(why) => write!(f, "can't reach the hub: {why}"),
+            Self::Refused(why) => write!(f, "can't join the hub: {why}"),
         }
     }
 }
 
-fn broken(why: impl ToString) -> Trouble {
+pub(crate) fn broken(why: impl ToString) -> Trouble {
     Trouble::Broken(why.to_string())
+}
+
+/// Begins a WebSocket. The inner error says what else than the limits of the hub was in the way.
+fn shake(
+    line: Line,
+    url: &str,
+    token: &str,
+) -> Result<Result<(WebSocket<Line>, Response), Error>, Trouble> {
+    let mut request = url.into_client_request().map_err(broken)?;
+    // Not the error itself, so that no message can hold the token.
+    let token = HeaderValue::from_str(&format!("Bearer {token}"));
+    let mut token = token.map_err(|_| broken("the token is damaged"))?;
+    token.set_sensitive(true);
+    request.headers_mut().insert(AUTHORIZATION, token);
+    let config = WebSocketConfig::default()
+        .max_message_size(Some(MAX_REPLY))
+        .max_frame_size(Some(MAX_REPLY));
+    match client_with_config(request, line, Some(config)) {
+        Ok(connected) => Ok(Ok(connected)),
+        Err(HandshakeError::Failure(Error::Http(response)))
+            if response.status() == StatusCode::SERVICE_UNAVAILABLE =>
+        {
+            Err(broken("it has too many clients. Try again later"))
+        }
+        Err(HandshakeError::Failure(Error::Io(e))) if e.kind() == ErrorKind::TimedOut => {
+            Err(broken("it took too long"))
+        }
+        Err(HandshakeError::Failure(e)) => Ok(Err(e)),
+        // Only for a socket that doesn't wait.
+        Err(HandshakeError::Interrupted(_)) => Err(broken("it stopped in the middle")),
+    }
 }
 
 impl Client {
@@ -81,35 +121,44 @@ impl Client {
             return Err(Trouble::NoHub);
         };
 
-        let request = format!("ws://{address}/").into_client_request();
-        let mut request = request.map_err(broken)?;
-        let token = HeaderValue::from_str(&format!("Bearer {}", known.token));
-        let mut token = token.map_err(|_| broken(format!("{ADDRESS} is damaged")))?;
-        token.set_sensitive(true);
-        request.headers_mut().insert(AUTHORIZATION, token);
-        let config = WebSocketConfig::default()
-            .max_message_size(Some(MAX_REPLY))
-            .max_frame_size(Some(MAX_REPLY));
-        let stream = Timed::new(stream, CONNECT).map_err(broken)?;
-        let (socket, response) = match client_with_config(request, stream, Some(config)) {
-            Ok(connected) => connected,
-            Err(HandshakeError::Failure(tungstenite::Error::Http(response)))
-                if response.status() == StatusCode::SERVICE_UNAVAILABLE =>
-            {
-                return Err(broken("it has too many clients. Try again later"));
-            }
-            Err(HandshakeError::Failure(tungstenite::Error::Io(e)))
-                if e.kind() == ErrorKind::TimedOut =>
-            {
-                return Err(broken("it took too long"));
-            }
-            // Another program has the port of a hub that crashed, or the hub stopped just now.
-            Err(_) => return Err(Trouble::NoHub),
-        };
+        let line = Line::Plain(Timed::new(stream, CONNECT).map_err(broken)?);
+        let url = format!("ws://{address}/");
+        // Another program has the port of a hub that crashed, or the hub stopped just now.
+        let (socket, response) = shake(line, &url, &known.token)?.map_err(|_| Trouble::NoHub)?;
         let proof = response.headers().get(PROOF);
         if !proof.is_some_and(|proof| is_same(proof.as_bytes(), known.proof.as_bytes())) {
             return Err(Trouble::NoHub);
         }
+        Ok(Self {
+            socket,
+            address,
+            calls: 0,
+        })
+    }
+
+    /// Joins a hub over TLS. That proves who the hub is before it sees the token.
+    pub(crate) fn enter(
+        line: Line,
+        address: SocketAddr,
+        host: &str,
+        token: &Token,
+    ) -> Result<Self, Trouble> {
+        let shaken = shake(line, &format!("wss://{host}/"), token.reveal())?;
+        let (socket, _) = shaken.map_err(|e| match e {
+            Error::Http(response) if response.status() == StatusCode::UNAUTHORIZED => {
+                Trouble::Refused("it doesn't know your token. Maybe somebody withdrew it".into())
+            }
+            Error::Io(e) => match e.get_ref().and_then(|e| e.downcast_ref()) {
+                Some(rustls::Error::InvalidCertificate(why)) => Trouble::Refused(format!(
+                    "this machine doesn't trust its certificate: {why}. If it signed that itself, \
+                     ask the owner for the fingerprint"
+                )),
+                Some(rustls::Error::General(why)) => Trouble::Refused(why.clone()),
+                Some(wrong) => Trouble::Refused(format!("it doesn't speak our TLS: {wrong}")),
+                None => Trouble::Away(e.to_string()),
+            },
+            _ => Trouble::Refused(format!("what answers at {host} is no hub")),
+        })?;
         Ok(Self {
             socket,
             address,

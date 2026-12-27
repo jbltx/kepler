@@ -46,7 +46,12 @@ impl Client {
     pub fn new(project: &Project, agent: &str) -> Self {
         let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_kepler"));
         command.args(["mcp", "--as", agent, "--project"]);
-        command.arg(&project.root).current_dir("/");
+        command.arg(&project.root);
+        Self::run(command)
+    }
+
+    pub fn run(mut command: std::process::Command) -> Self {
+        command.current_dir("/");
         command.stdin(Stdio::piped()).stdout(Stdio::piped());
         let mut child = command.spawn().unwrap();
         let out = BufReader::new(child.stdout.take().unwrap());
@@ -128,7 +133,8 @@ impl Client {
         let answer = self.read();
         assert_eq!(answer["id"], id, "{answer}");
         let result = &answer["result"];
-        let text = result["content"][0]["text"].as_str().unwrap().to_owned();
+        let text = result["content"][0]["text"].as_str();
+        let text = text.unwrap_or_else(|| panic!("{answer}")).to_owned();
         (result["isError"].as_bool().unwrap(), text)
     }
 

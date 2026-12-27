@@ -1,4 +1,5 @@
-//! The hub on this machine's own network address, for the programs of one user.
+//! The hub on this machine's own network address, for the programs of one user, and on another one
+//! for agents on other machines.
 //!
 //! Everything goes over a WebSocket: a client sends a [`Call`] as text and gets a [`FromHub`]. It
 //! can send the next one after the answer.
@@ -15,6 +16,11 @@
 //! session with another name, and can't use another agent's session, even if they know its id. Once
 //! their token is withdrawn, nothing more is done or said for them, and their connection ends.
 //!
+//! **Other machines** reach a second address, see [`Server::let_others_in`]. It speaks only TLS and
+//! takes only tokens of agents, never the one of the file. What strangers do there can't take the
+//! places of this machine's programs. One address may only have a few connections without a token, and
+//! one agent only a few with it. An agent that sends too much waits for its answers.
+//!
 //! **Lost clients.** The id of a session is its key. If the client that opened one breaks off without
 //! a goodbye, which is WebSocket's close message, maybe nobody has the key. So the session ends,
 //! unless somebody called with it by then. Any other session outlives its connections.
@@ -25,20 +31,21 @@
 use std::{
     collections::BTreeMap,
     io::ErrorKind,
-    net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream},
-    path::Path,
+    net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream},
+    path::{Path, PathBuf},
     sync::{
         Arc, Condvar, Mutex, MutexGuard, PoisonError,
-        mpsc::{Sender, channel},
+        mpsc::{Receiver, RecvTimeoutError, Sender, channel},
     },
     thread,
     time::{Duration, Instant},
 };
 
 use kepler_protocol::{
-    SessionId, VERSION,
+    AgentId, SessionId, VERSION,
     hub::{Call, Code, FromHub, Refusal, Reply},
 };
+use rustls::ServerConfig;
 use serde::Deserialize;
 use tungstenite::{
     Error, Message, WebSocket, accept_hdr_with_config,
@@ -54,7 +61,9 @@ use crate::{
     owner::{Job, Order, Owner},
     players::Players,
     private::{ADDRESS, Address, is_same, secret, write_private},
+    rate::{Debts, Rate, caller},
     timed::Timed,
+    tls::{self, Fingerprint, Line},
     tokens::{Badge, Tokens},
 };
 
@@ -83,6 +92,16 @@ pub struct Limits {
     /// How long a [`Wait`](kepler_protocol::hub::Request::Wait) lasts at most. It is also never
     /// longer than half a lease.
     pub wait: Duration,
+    /// Connections that one address on another machine may have before they show a token. More of
+    /// them are closed.
+    pub strangers_of_address: usize,
+    /// New connections of one address on another machine. More of them are closed.
+    pub address: Rate,
+    /// Connections of one agent with a token. More of them are refused.
+    pub clients_of_agent: usize,
+    /// What one agent with a token may send and get: 1 for a message, and 1 more for each 64 KiB in
+    /// it or in the reply. After that it waits.
+    pub agent: Rate,
 }
 
 impl Default for Limits {
@@ -94,6 +113,17 @@ impl Default for Limits {
             idle: Duration::from_secs(60),
             send: Duration::from_secs(30),
             wait: Duration::from_secs(60),
+            strangers_of_address: 8,
+            // Each call of `kepler mcp` is a new connection, and many machines can share an address.
+            address: Rate {
+                each_second: 20.0,
+                burst: 200.0,
+            },
+            clients_of_agent: 16,
+            agent: Rate {
+                each_second: 50.0,
+                burst: 300.0,
+            },
         }
     }
 }
@@ -107,9 +137,20 @@ pub enum Found {
 /// A hub that listens, but doesn't answer before [`Server::run`].
 pub struct Server {
     hub: Hub,
+    address: SocketAddr,
     listener: TcpListener,
     door: Arc<Door>,
+    others: Option<(TcpListener, Arc<Door>)>,
+    project: PathBuf,
     playtests: Option<Playtests>,
+}
+
+/// Where agents on other machines get in. There is no way to leave a part of it out.
+pub struct Others {
+    pub address: SocketAddr,
+    /// PEM files. Only the user may be able to read the key.
+    pub certificate: PathBuf,
+    pub key: PathBuf,
 }
 
 impl Server {
@@ -169,24 +210,46 @@ impl Server {
         };
         let (listener, address) =
             ready().map_err(|e: std::io::Error| format!("the hub can't listen: {e}"))?;
-        let clients = Slots::new(limits.clients);
         Ok(Self {
             hub,
+            address: (Ipv4Addr::LOCALHOST, address.port).into(),
             listener,
+            others: None,
+            project: project.into(),
             playtests: None,
-            door: Arc::new(Door {
-                address,
-                limits,
-                clients,
-                tokens,
-                badges: Mutex::default(),
-            }),
+            door: Arc::new(Door::new(Guard::Local(address), limits, tokens)),
         })
     }
 
+    /// Also listens for agents on other machines, with TLS. Gives the address, and the fingerprint
+    /// of the certificate.
+    ///
+    /// # Errors
+    /// If no agent has a token, the certificate or the key isn't right, or the address is taken.
+    pub fn let_others_in(&mut self, others: &Others) -> Result<(SocketAddr, Fingerprint), String> {
+        let tokens = Tokens::of(&self.project);
+        if tokens.agents()?.is_empty() {
+            return Err(
+                "no agent has a token, so nobody could join from another machine. Make \
+                        one first: kepler hub token add <agent>"
+                    .into(),
+            );
+        }
+        let (config, fingerprint) = tls::server(&others.certificate, &others.key)?;
+        let listener = TcpListener::bind(others.address);
+        let bound = listener.and_then(|listener| Ok((listener.local_addr()?, listener)));
+        let (address, listener) =
+            bound.map_err(|e| format!("the hub can't listen on {}: {e}", others.address))?;
+        let limits = self.door.limits.clone();
+        let door = Door::new(Guard::Tls(config), limits, tokens);
+        self.others = Some((listener, Arc::new(door)));
+        Ok((address, fingerprint))
+    }
+
+    /// The one for the programs of this machine.
     #[must_use]
     pub fn address(&self) -> SocketAddr {
-        (Ipv4Addr::LOCALHOST, self.door.address.port).into()
+        self.address
     }
 
     /// Answers calls until the process ends.
@@ -198,19 +261,25 @@ impl Server {
             hub,
             listener,
             door,
+            others,
             playtests,
+            ..
         } = self;
         let (orders, received) = channel();
         let players = playtests.map(|playtests| Players::new(playtests, &orders));
         let owner = Owner::new(hub, door.limits.wait, players.transpose()?);
-        let watched = Arc::clone(&door);
-        thread::Builder::new().spawn(move || {
-            loop {
-                thread::sleep(LOOK);
-                watched.hang_up_on_withdrawn();
-            }
-        })?;
-        thread::Builder::new().spawn(move || accept(&listener, &door, &orders))?;
+        for (listener, door) in [(listener, door)].into_iter().chain(others) {
+            let watched = Arc::clone(&door);
+            thread::Builder::new().spawn(move || {
+                loop {
+                    thread::sleep(LOOK);
+                    watched.hang_up_on_withdrawn();
+                }
+            })?;
+            let orders = orders.clone();
+            thread::Builder::new().spawn(move || accept(&listener, &door, &orders))?;
+        }
+        drop(orders);
         // If the owner panics, the process must end with it, and so it has this thread.
         owner.run(&received);
         Ok(())
@@ -221,16 +290,19 @@ fn accept(listener: &TcpListener, door: &Arc<Door>, orders: &Sender<Order>) {
     let strangers = Slots::new(door.limits.strangers);
     loop {
         let stranger = strangers.wait();
-        let Ok((stream, _)) = listener.accept() else {
+        let Ok((stream, from)) = listener.accept() else {
             // Usually too many open files. Some close soon.
             thread::sleep(Duration::from_millis(50));
+            continue;
+        };
+        let Some(guest) = door.greet(from.ip()) else {
             continue;
         };
         let (door, orders) = (Arc::clone(door), orders.clone());
         let client = move || {
             // An error means that the client is gone, or that it broke a rule. Its connection
             // closes, and that is all that it needs to know.
-            let _ = serve(stream, stranger, &door, &orders);
+            let _ = serve(stream, (stranger, guest), &door, &orders);
         };
         // Without a thread for it, its connection closes too.
         let _ = thread::Builder::new().spawn(client);
@@ -239,22 +311,27 @@ fn accept(listener: &TcpListener, door: &Arc<Door>, orders: &Sender<Order>) {
 
 fn serve(
     stream: TcpStream,
-    stranger: Slot,
+    stranger: (Slot, Guest),
     door: &Door,
     orders: &Sender<Order>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut client = None;
     let mut badge = None;
-    let line = stream.try_clone()?;
+    let mut watched = None;
+    let mut line = Some(stream.try_clone()?);
     let check = |request: &Request, mut response: Response| {
         badge = door.check(request)?;
         client = door.clients.take();
         if client.is_none() {
             return Err(turn_away(StatusCode::SERVICE_UNAVAILABLE));
         }
+        if let (Some(badge), Some(line)) = (&badge, line.take()) {
+            let place = door.watch(badge.clone(), line);
+            watched = Some(place.ok_or_else(|| turn_away(StatusCode::SERVICE_UNAVAILABLE))?);
+        }
         // With the proof, an agent could play the hub for the user's programs after a crash.
-        if badge.is_none() {
-            let proof = HeaderValue::from_str(&door.address.proof);
+        if let (None, Guard::Local(address)) = (&badge, &door.guard) {
+            let proof = HeaderValue::from_str(&address.proof);
             let proof = proof.map_err(|_| turn_away(StatusCode::INTERNAL_SERVER_ERROR))?;
             response.headers_mut().insert(PROOF, proof);
         }
@@ -266,23 +343,26 @@ fn serve(
         .max_message_size(Some(MAX_MESSAGE))
         .max_frame_size(Some(MAX_MESSAGE));
     let stream = Timed::new(stream, door.limits.handshake)?;
+    let stream = match &door.guard {
+        Guard::Local(_) => Line::Plain(stream),
+        Guard::Tls(config) => tls::accept(stream, config)?,
+    };
     let accepted = accept_hdr_with_config(stream, check, Some(config));
     let mut socket = accepted.map_err(|e| e.to_string())?;
     drop(stranger);
-    // Until this function ends.
-    let _watched = badge.clone().map(|badge| door.watch(badge, line));
 
     let mut fresh = None;
     let ended = answer_calls(&mut socket, door, badge.as_ref(), orders, &mut fresh);
     if let Some(session) = fresh {
         orders.send(Order::Lost(session))?;
     }
+    drop(watched);
     ended
 }
 
 /// Answers until the connection ends. Then `fresh` is a session that maybe nobody has the id of.
 fn answer_calls(
-    socket: &mut WebSocket<Timed>,
+    socket: &mut WebSocket<Line>,
     door: &Door,
     badge: Option<&Badge>,
     orders: &Sender<Order>,
@@ -291,6 +371,9 @@ fn answer_calls(
     loop {
         socket.get_mut().allow(door.limits.idle);
         let message = socket.read();
+        if let Ok(message) = &message {
+            door.slow_down(badge, 1.0 + units(message.len()))?;
+        }
         let is_open = match &message {
             // The library answers a ping, maybe before the client looked at the reply.
             Ok(Message::Ping(_) | Message::Pong(_)) => continue,
@@ -318,7 +401,7 @@ fn answer_calls(
                     Some(badge) => Order::CallAs(badge.agent.clone(), job),
                     None => Order::Call(job),
                 })?;
-                answer.recv()?
+                door.wait_for(&answer, badge)?
             }
             Err(_) => misunderstood(&text)?,
         };
@@ -333,8 +416,10 @@ fn answer_calls(
         }
         // A wait or a playtest can take minutes.
         door.check_again(badge)?;
+        let reply = serde_json::to_string(&reply)?;
+        door.charge(badge, units(reply.len()));
         socket.get_mut().allow(door.limits.send);
-        socket.send(Message::text(serde_json::to_string(&reply)?))?;
+        socket.send(Message::text(reply))?;
     }
 }
 
@@ -355,12 +440,29 @@ fn misunderstood(text: &str) -> serde_json::Result<FromHub> {
     })
 }
 
+/// What an agent pays for this many bytes.
+fn units(bytes: usize) -> f64 {
+    bytes as f64 / f64::from(64 << 10)
+}
+
+/// How somebody proves who they are.
+enum Guard {
+    /// With the secret of the file, or a token. Only on this machine.
+    Local(Address),
+    /// With a token over TLS.
+    Tls(Arc<ServerConfig>),
+}
+
 /// Decides who gets in.
 struct Door {
-    address: Address,
+    guard: Guard,
     limits: Limits,
     clients: Arc<Slots>,
     tokens: Tokens,
+    /// Connections of each address that didn't show a token yet.
+    guests: Guests,
+    addresses: Debts<IpAddr>,
+    agents: Debts<AgentId>,
     /// The open connections of agents with a token.
     badges: Mutex<Badges>,
 }
@@ -369,6 +471,27 @@ struct Door {
 struct Badges {
     open: BTreeMap<u64, (Badge, TcpStream)>,
     next: u64,
+}
+
+/// How many connections each address has that didn't show a token yet.
+type Guests = Arc<Mutex<BTreeMap<IpAddr, usize>>>;
+
+/// A connection of an address that didn't show a token yet. `None` on this machine.
+struct Guest(Option<(Guests, IpAddr)>);
+
+impl Drop for Guest {
+    fn drop(&mut self) {
+        let Some((guests, address)) = &self.0 else {
+            return;
+        };
+        let mut guests = guests.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(count) = guests.get_mut(address) {
+            *count -= 1;
+            if *count == 0 {
+                guests.remove(address);
+            }
+        }
+    }
 }
 
 /// Forgets a connection when it ends.
@@ -381,16 +504,90 @@ impl Drop for Watched<'_> {
 }
 
 impl Door {
+    fn new(guard: Guard, limits: Limits, tokens: Tokens) -> Self {
+        Self {
+            guard,
+            clients: Slots::new(limits.clients),
+            tokens,
+            guests: Arc::default(),
+            addresses: Debts::new(limits.address),
+            agents: Debts::new(limits.agent),
+            badges: Mutex::default(),
+            limits,
+        }
+    }
+
+    /// Lets a connection try to prove who it is. `None` if its address has too many of them.
+    fn greet(&self, address: IpAddr) -> Option<Guest> {
+        if matches!(self.guard, Guard::Local(_)) {
+            return Some(Guest(None));
+        }
+        let address = caller(address);
+        if !self.addresses.try_pay(&address, Instant::now()) {
+            return None;
+        }
+        let mut guests = self.guests.lock().unwrap_or_else(PoisonError::into_inner);
+        let count = guests.entry(address).or_default();
+        if *count >= self.limits.strangers_of_address {
+            return None;
+        }
+        *count += 1;
+        Some(Guest(Some((Arc::clone(&self.guests), address))))
+    }
+
+    /// An agent pays for what it does. Gives how long it must wait before it goes on.
+    fn charge(&self, badge: Option<&Badge>, cost: f64) -> Duration {
+        let Some(badge) = badge else {
+            return Duration::ZERO;
+        };
+        let most = self.limits.wait;
+        self.agents.pay(&badge.agent, cost, most, Instant::now())
+    }
+
+    /// Holds up only the connection's own thread, and no longer than the token is right.
+    fn slow_down(&self, badge: Option<&Badge>, cost: f64) -> Result<(), &'static str> {
+        let end = Instant::now() + self.charge(badge, cost);
+        loop {
+            let left = end.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Ok(());
+            }
+            thread::sleep(left.min(LOOK));
+            self.check_again(badge)?;
+        }
+    }
+
+    /// Waits for the hub's answer. That can take minutes, so a withdrawn token ends it: otherwise its
+    /// connection would keep its place.
+    fn wait_for(
+        &self,
+        answer: &Receiver<FromHub>,
+        badge: Option<&Badge>,
+    ) -> Result<FromHub, &'static str> {
+        loop {
+            match answer.recv_timeout(LOOK) {
+                Ok(reply) => return Ok(reply),
+                Err(RecvTimeoutError::Timeout) => self.check_again(badge)?,
+                Err(RecvTimeoutError::Disconnected) => return Err("the hub is gone"),
+            }
+        }
+    }
+
     fn badges(&self) -> MutexGuard<'_, Badges> {
         self.badges.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn watch(&self, badge: Badge, line: TcpStream) -> Watched<'_> {
+    /// `None` if the agent has too many connections.
+    fn watch(&self, badge: Badge, line: TcpStream) -> Option<Watched<'_>> {
         let mut badges = self.badges();
+        let same = |open: &&(Badge, TcpStream)| open.0.agent == badge.agent;
+        if badges.open.values().filter(same).count() >= self.limits.clients_of_agent {
+            return None;
+        }
         let id = badges.next;
         badges.next += 1;
         badges.open.insert(id, (badge, line));
-        Watched(self, id)
+        Some(Watched(self, id))
     }
 
     /// Also ends those that wait for an answer, or say nothing.
@@ -418,15 +615,23 @@ impl Door {
             let mut all = headers.get_all(name).iter();
             all.next().filter(|_| all.next().is_none())
         };
-        let host = format!("{}:{}", Ipv4Addr::LOCALHOST, self.address.port);
-        let is_here = only(header::HOST).is_some_and(|found| *found == *host);
-        if !is_here || headers.contains_key(header::ORIGIN) {
+        // From other machines, the hub can have any name. No page knows a token.
+        let is_right = match &self.guard {
+            Guard::Local(address) => {
+                let host = format!("{}:{}", Ipv4Addr::LOCALHOST, address.port);
+                only(header::HOST).is_some_and(|found| *found == *host)
+            }
+            Guard::Tls(_) => true,
+        };
+        if !is_right || headers.contains_key(header::ORIGIN) {
             return Err(turn_away(StatusCode::FORBIDDEN));
         }
         let shown = only(header::AUTHORIZATION).and_then(|shown| shown.to_str().ok());
         let shown = shown.and_then(|shown| shown.strip_prefix("Bearer "));
         let shown = shown.ok_or_else(|| turn_away(StatusCode::UNAUTHORIZED))?;
-        if is_same(shown.as_bytes(), self.address.token.as_bytes()) {
+        if let Guard::Local(address) = &self.guard
+            && is_same(shown.as_bytes(), address.token.as_bytes())
+        {
             return Ok(None);
         }
         let badge = self.tokens.check(shown);

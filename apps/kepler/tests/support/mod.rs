@@ -19,6 +19,15 @@ use serde_json::{Value, json};
 pub static ARENA: LazyLock<PathBuf> =
     LazyLock::new(|| PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../games/arena")));
 
+/// What a developer may have set, and a test must not hear of.
+const VARIABLES: [&str; 5] = [
+    "KEPLER_AGENT",
+    "KEPLER_HUB",
+    "KEPLER_HUB_FINGERPRINT",
+    "KEPLER_TOKEN",
+    "KEPLER_TOKEN_FILE",
+];
+
 pub struct Project {
     pub root: PathBuf,
 }
@@ -77,14 +86,21 @@ impl Project {
     pub fn command(&self, args: &[&str]) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_kepler"));
         command.arg("hub").args(args).current_dir(&self.root);
-        command.env_remove("KEPLER_AGENT").stdin(Stdio::null());
+        for name in VARIABLES {
+            command.env_remove(name);
+        }
+        command.stdin(Stdio::null());
         command
     }
 
     /// Starts a hub. Returns once it said where it is.
     pub fn serve(&self) -> Hub {
+        self.serve_with(&[])
+    }
+
+    pub fn serve_with(&self, options: &[&str]) -> Hub {
         let mut child = self
-            .command(&["serve"])
+            .command(&[&["serve"], options].concat())
             .stdout(Stdio::piped())
             .spawn()
             .unwrap();
