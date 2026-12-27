@@ -14,6 +14,22 @@ You need [rustup](https://rustup.rs). It installs the pinned toolchain on first 
 cargo xtask gate
 ```
 
+## Play
+
+A pile of boxes, balls and capsules falls on a floor. `--help` lists the options and keys.
+
+```bash
+cargo run --release -p kepler-player
+```
+
+The same in a browser with WebGPU, such as Chrome or Safari 26. This builds the page and serves it on <http://localhost:8114>. It needs [Node](https://nodejs.org) 18 or newer, and installs `wasm-bindgen` into `~/.cache/kepler` on first use.
+
+```bash
+cargo xtask tools && node apps/player/web/run.mjs
+```
+
+`node apps/player/web/run.mjs check` compares the state of both after each tick, without a graphics card.
+
 ## Read next
 
 - [Architecture](docs/architecture.md)
