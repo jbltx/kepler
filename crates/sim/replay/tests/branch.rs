@@ -3,8 +3,8 @@
 use kepler_ecs::{Component, Entity, Schedule, World};
 use kepler_replay::ugas::{Input, Scene, Stage, Ugas, Wrong};
 use kepler_replay::{
-    Diverged, Fork, Game, Header, Recorder, Replay, Shared, Unreadable, Value, compare,
-    differences, play, seek,
+    Diverged, Fork, Game, Header, Place, Recorder, Replay, Shared, Timed, Unreadable, Value,
+    compare, differences, play, seek,
 };
 use serde::{Deserialize, Serialize};
 use std::cell::Cell;
@@ -529,4 +529,53 @@ fn a_stage_starts_the_same_scene_again_and_again() {
     assert_eq!(hash(stage.start(7).unwrap()), hash(fresh(&scene)));
     assert_eq!(hash(stage.start(7).unwrap()), hash(fresh(&scene)));
     assert_ne!(hash(stage.start(8).unwrap()), hash(fresh(&scene)));
+}
+
+#[test]
+fn a_nan_on_the_way_names_its_tick() {
+    let ticks = Rc::new(Cell::new(0));
+    let game = || Counting::new(&ticks);
+    let mut recorder = Recorder::new(game(), PLAIN, 0);
+    recorder.advance(4).unwrap();
+    let (good, _) = recorder.finish().unwrap();
+    let mut bad = good.clone();
+    bad.inputs.push(Timed {
+        tick: 3,
+        input: f64::NAN,
+    });
+    let error = seek(&bad, game(), 4).err().unwrap();
+    assert!(matches!(error, Diverged::State { tick: 3, .. }), "{error}");
+
+    let fork = Fork::new(&good, game(), 1).unwrap();
+    let mut branch = fork.start(game(), PLAIN, 0).unwrap();
+    let error = branch.follow(&bad).unwrap_err();
+    assert!(matches!(error, Diverged::State { tick: 3, .. }), "{error}");
+
+    // The state of tick 1 is good, but the run has no id: its bytes can't hold the NaN.
+    let error = Fork::new(&bad, game(), 1).unwrap_err();
+    assert!(matches!(error, Diverged::Unwritable(_)));
+    assert!(
+        error.to_string().starts_with("the run can't be written: "),
+        "{error}"
+    );
+}
+
+#[test]
+fn an_entity_that_is_gone_has_no_values() {
+    let scene = scene(5.0);
+    let (a, mut b) = (fresh(&scene), fresh(&scene));
+    let foe = b.entity("foe").unwrap();
+    b.world_mut().despawn(foe);
+    let found = differences(&a, &b).unwrap();
+    assert_eq!(found.parts, ["ugas.controller", "world"]);
+    assert_eq!(found.values.len(), 5);
+    for value in found.values {
+        assert_eq!(value.place.entity.as_deref(), Some("foe"));
+        assert!(value.a.is_some() && value.b.is_none());
+    }
+    let nobody = Place {
+        entity: None,
+        name: "score".into(),
+    };
+    assert_eq!(nobody.to_string(), "score");
 }
