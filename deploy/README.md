@@ -6,6 +6,8 @@ Nobody publishes an image. You build it from this repo, and you decide who can r
 
 ## Start it
 
+All commands run in `deploy/` of this repo.
+
 **1. Say who may join**, in `.kepler/hub.json` of the project:
 
 ```json
@@ -15,9 +17,10 @@ Nobody publishes an image. You build it from this repo, and you decide who can r
 **2. Put a certificate and its key into a folder**, as `cert.pem` and `key.pem`. Only you may be able to read the key. For a test or a home network, make one that signs itself:
 
 ```bash
-mkdir -m 700 ~/hub-tls && cd ~/hub-tls
+mkdir -m 700 ~/hub-tls
 (umask 077; openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
-  -days 365 -subj /CN=hub -addext subjectAltName=DNS:hub -keyout key.pem -out cert.pem)
+  -days 365 -subj /CN=hub -addext subjectAltName=DNS:hub \
+  -keyout ~/hub-tls/key.pem -out ~/hub-tls/cert.pem)
 ```
 
 **3. Name the folders.** Compose reads them from `deploy/.env`, or from variables:
@@ -29,12 +32,13 @@ export HUB_USER=$(id -u):$(id -g) HUB_PROJECT=~/my-game HUB_TLS=~/hub-tls
 **4. Make a token for each agent, then start.** The hub doesn't listen without one.
 
 ```bash
-cd deploy
 docker compose build
-(umask 077; docker compose run --rm -T hub hub token add ada > ~/ada.token)
+(umask 077; set -C; docker compose run --rm -T hub hub token add ada > ~/ada.token)
 docker compose up -d
 docker compose logs hub    # shows the certificate's fingerprint
 ```
+
+`set -C` keeps a token file that is there already: then the shell says so, and makes no new token. If a try failed and left an empty file, delete that one first.
 
 **5. Open it to others.** `compose.yaml` publishes no port, so only containers on its network reach the hub. To let your own network in, add this to a `compose.override.yaml`, with the address of this machine there:
 
@@ -53,14 +57,14 @@ Give the agent's machine its token over a safe way, such as a password manager. 
 ```bash
 export KEPLER_HUB=192.168.1.10:7878
 export KEPLER_TOKEN_FILE=~/ada.token         # chmod 600
-export KEPLER_HUB_FINGERPRINT=9f86d081...    # only for a certificate that signed itself
+export KEPLER_HUB_FINGERPRINT=9f86d081...    # all 64 digits. Only if the certificate signed itself
 claude mcp add kepler -- kepler mcp --as ada
 ```
 
 The agent needs no copy of the project. The same image also has `kepler mcp`, for an agent in a container:
 
 ```bash
-docker run --rm -i --init --read-only --tmpfs /tmp --cap-drop ALL --network <network> \
+docker run --rm -i --init --read-only --tmpfs /tmp --cap-drop ALL --network deploy_default \
   --user $(id -u):$(id -g) -v ~/ada.token:/token:ro -e KEPLER_TOKEN_FILE=/token \
   -e KEPLER_HUB=hub:7878 -e KEPLER_HUB_FINGERPRINT kepler-hub mcp --as ada
 ```
