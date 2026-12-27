@@ -56,10 +56,18 @@ A workspace is an agent's own copy of the project, to try edits before others se
 A playtest is a script that plays the game without a window: hold keys, let time pass, and say what you expect. The tool `playtest` runs one, and so does `kepler hub playtest`. In a workspace it plays the workspace.
 
 - The answer says whether each `expect` was right, or the first that wasn't, with the value and the tick. Then comes what `observe` saw.
-- The game must be the arena, with its UGAS documents as `.json` files in `entities/`. The hub doesn't read YAML yet, so it refuses a project that has some there.
+- The game must be the arena, with its UGAS documents in `entities/`, as `.yaml`, `.yml` or `.json` files.
 - The hub starts a second `kepler` for the games and keeps it, with the documents that it loaded. A crash or a playtest that takes over 30 seconds ends only that one. Two playtests run at once. Four more of an agent can wait, and others are refused.
-- The game is deterministic. So the hub gives the stored result if an equal script already ran on equal documents, and says so. After you build another `kepler`, start the hub again: it forgets the results then.
+- The game is deterministic. So the hub gives the stored result if an equal script already ran on the same files, and says so. Any change of a file in `entities/` runs it again, also a new comment. After you build another `kepler`, start the hub again: it forgets the results then.
 - Each result is in the log, with the revision and the state hash.
+
+### Files
+
+The hub reads and writes JSON and YAML. Agents see the same values in both.
+
+- An edit changes only its own lines of a file. Comments and the order of keys stay. Who removes an entry also removes the comment on its line.
+- Several YAML documents in one file are an array: `entities/arena_controllers.yaml#/1/name` is the name of the second one.
+- The hub refuses files with anchors, aliases or tags, with a key that comes twice, or with a key that isn't text. The message says where.
 
 ### Good to know
 

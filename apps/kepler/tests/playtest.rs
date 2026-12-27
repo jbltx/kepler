@@ -7,16 +7,14 @@ use std::sync::Arc;
 use kepler_arena::{Arena, DOCUMENTS, Input, Setup};
 use kepler_replay::Game;
 use serde_json::{Value, json};
-use support::{Agent, Hub, Project, arena, events};
+use support::{ARENA, Agent, Hub, Project, events};
 
-const HEALTH: &str = "entities/arena_scene.json#/placements/1/attributeOverrides/Health";
-const REGIONS: &str = "entities/arena_scene.json#/regions/-";
-const DAMAGE: &str = "entities/damage_by_level_curve.json#/points/0/out";
+const HEALTH: &str = "entities/arena_scene.yaml#/placements/1/attributeOverrides/Health";
+const REGIONS: &str = "entities/arena_scene.yaml#/regions/-";
+const DAMAGE: &str = "entities/damage_by_level_curve.yaml#/points/0/out";
 
 fn project() -> (Project, Hub) {
-    let files = arena();
-    let files: Vec<_> = files.iter().map(|(f, v)| (&**f, v.clone())).collect();
-    let project = Project::new(&files);
+    let project = Project::arena();
     let hub = project.serve();
     (project, hub)
 }
@@ -149,9 +147,100 @@ fn two_agents_author_arena_conflict_settle_it_play_it_and_merge() {
         .collect();
     assert_eq!(hashes[0], hashes[1]);
     assert!(events(&log["reply"]["entries"]).contains(&"merged"));
+
+    // In the files, only the lines that they changed are different.
+    let changes = |file: &str| {
+        let (old, new) = (
+            std::fs::read_to_string(ARENA.join(file)).unwrap(),
+            project.text(file),
+        );
+        let lines = |text: &str| text.lines().map(ToOwned::to_owned).collect::<Vec<_>>();
+        let (old, new) = (lines(&old), lines(&new));
+        let missing = |from: &[String], other: &[String]| {
+            let missing = from.iter().filter(|line| !other.contains(line));
+            missing.cloned().collect::<Vec<_>>()
+        };
+        (
+            missing(&old, &new),
+            missing(&new, &old),
+            new.len() - old.len(),
+        )
+    };
+    let one = |line: &str| vec![line.to_owned()];
+    assert_eq!(
+        changes("entities/damage_by_level_curve.yaml"),
+        (
+            one("  - { in: 1, out: 25 }"),
+            one("  - { in: 1, out: 40 }"),
+            0
+        )
+    );
+    let (gone, new, added) = changes("entities/arena_scene.yaml");
+    assert_eq!((gone, added), (one("      Health: 60"), 8));
+    assert!(new.contains(&"      Health: 71".into()), "{new:?}");
 }
 
-/// The hub, its player, JSON instead of YAML and names for the inputs change nothing in the game.
+/// Several YAML documents in one file are an array. A comment by hand is no edit, so the revision stays.
+#[test]
+fn a_file_with_several_documents_is_an_array() {
+    let (project, _hub) = project();
+    let ada = project.agent("ada");
+    let armor = "entities/arena_controllers.yaml#/1/attributeSets/1/attributes/0/baseValue";
+    let read = ada.ok(&["read", armor])["reply"].clone();
+    assert_eq!(read["values"][0]["value"], 5.0);
+    let first = passes(&ada, &cast(35.0));
+
+    let file = "entities/arena_controllers.yaml";
+    let text = project.text(file).replace("# These are", "# Those are");
+    std::fs::write(project.root.join(file), text + "# the end\n").unwrap();
+    let again = passes(&ada, &cast(35.0));
+    assert_eq!(again["revision"], first["revision"]);
+    assert_eq!(again["report"], first["report"]);
+
+    let harder = json!([{ "do": "set", "path": armor, "value": 6 }]);
+    change(&ada, &read["revision"], &[], harder, "a harder goblin");
+    let text = project.text(file);
+    assert!(text.contains("# Those are") && text.ends_with("# the end\n"));
+    assert!(text.contains("baseValue: 6\n"), "{text}");
+    assert_eq!(passes(&ada, &cast(35.0))["reused"], false);
+}
+
+/// The hub reads the same values in both files, but the game refuses the second one.
+#[test]
+fn a_result_is_not_reused_for_files_that_the_game_reads_in_another_way() {
+    let (project, _hub) = project();
+    let ada = project.agent("ada");
+    let is_refused = |why: &str| {
+        let (code, reply) = play(&ada, &cast(35.0));
+        assert_eq!((code, &reply["type"]), (1, &json!("unplayable")), "{reply}");
+        assert!(reply["problems"].to_string().contains(why), "{reply}");
+    };
+
+    // Two documents, and one that is an array of both.
+    passes(&ada, &cast(35.0));
+    let file = "entities/arena_controllers.yaml";
+    let stream = project.text(file);
+    let both = ada.ok(&["read", file])["reply"]["values"][0]["value"].clone();
+    assert_eq!(both.as_array().unwrap().len(), 2);
+    project.write(file, &both);
+    is_refused("arena_controllers.yaml");
+    std::fs::write(project.root.join(file), stream).unwrap();
+
+    // `1e16` is a number in JSON. YAML 1.1 takes it for text, so the game wants it in another way.
+    let (yaml, json) = (
+        "entities/damage_by_level_curve.yaml",
+        "entities/damage_by_level_curve.json",
+    );
+    let mut curve = ada.ok(&["read", yaml])["reply"]["values"][0]["value"].clone();
+    curve["points"][2]["out"] = json!(1e16);
+    std::fs::remove_file(project.root.join(yaml)).unwrap();
+    project.write(json, &curve);
+    passes(&ada, &cast(35.0));
+    std::fs::rename(project.root.join(json), project.root.join(yaml)).unwrap();
+    is_refused("damage_by_level_curve.yaml");
+}
+
+/// The hub, its player and names for the inputs change nothing in the game.
 #[test]
 fn the_hub_plays_the_same_game_as_arena_itself() {
     let (project, _hub) = project();
@@ -234,7 +323,7 @@ fn a_typo_is_no_result() {
 
     // An edit that breaks the game says where.
     let base = ada.ok(&["read", HEALTH])["reply"]["revision"].clone();
-    let effect = "entities/arena_scene.json#/regions/0/appliedEffects/0";
+    let effect = "entities/arena_scene.yaml#/regions/0/appliedEffects/0";
     let wrong = json!([{ "do": "set", "path": effect, "value": "LavaBrunEffect" }]);
     change(&ada, &base, &[], wrong, "a typo");
     let (code, reply) = play(&ada, &json!([]));

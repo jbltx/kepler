@@ -1607,3 +1607,70 @@ fn a_document_is_read_only_up_to_its_limit() {
     let value = Agent::join(hub, "ada").read(hub, "a.json").1;
     assert_eq!(value.unwrap().as_str().unwrap().len(), LIMIT - 2);
 }
+
+/// The hub writes the lines of an edit, and nothing else of a file. This holds for a workspace too,
+/// and after a restart.
+#[test]
+fn an_edit_of_yaml_keeps_its_comments() {
+    let file = "game/goblin.yaml";
+    let text = "# Weak on purpose\nhealth: 60 # was 80\nname: Goblin\n";
+    let project = Project::new(&[(file, text)]);
+    let mut hub = project.open();
+    let mut ada = Agent::join(&mut hub, "ada");
+    let health = "game/goblin.yaml#/health";
+    let (base, value) = ada.read(&mut hub, health);
+    assert_eq!(value, Some(json!(60)));
+    ada.applied(&mut hub, edit(base, &[], vec![set(health, json!(70))], "x"));
+    let after = text.replace("60", "70");
+    assert_eq!(project.text(file).as_ref(), Some(&after));
+
+    // A new comment by hand is no change of a value, so nothing conflicts.
+    project.write(file, &format!("# New\n{after}"));
+    drop(hub);
+    let mut hub = project.open();
+    let mut ada = Agent::join(&mut hub, "ada");
+    let Ok(Reply::Forked { workspace, .. }) = ada.call(&mut hub, Request::Fork {}) else {
+        panic!("no workspace")
+    };
+    let base = Revision(1);
+    let mut request = edit(
+        base,
+        &[health],
+        vec![set("game/goblin.yaml#/name", json!("Orc"))],
+        "x",
+    );
+    if let Request::Edit { workspace: to, .. } = &mut request {
+        *to = Some(workspace.clone());
+    }
+    ada.applied(&mut hub, request);
+    let why = support::text("an orc");
+    ada.applied(&mut hub, Request::Submit { workspace, why });
+    let want = format!("# New\n{}", after.replace("Goblin", "Orc"));
+    assert_eq!(project.text(file), Some(want));
+
+    let several = "a: 1\n---\na: 2\n";
+    project.write("game/two.yml", several);
+    let (base, _) = ada.read(&mut hub, "game/two.yml");
+    let one = edit(base, &[], vec![remove("game/two.yml#/0")], "x");
+    let refusal = ada.call(&mut hub, one).unwrap_err();
+    assert!(
+        refusal.message.contains("keeps at least two"),
+        "{}",
+        refusal.message
+    );
+    let whole = edit(base, &[], vec![set("game/two.yml", json!({ "a": 2 }))], "x");
+    ada.applied(&mut hub, whole);
+    assert_eq!(project.text("game/two.yml").unwrap(), "a: 2\n");
+
+    project.write("game/bad.yaml", "a: 1\na: 2\n");
+    let read = Request::Read {
+        paths: vec![path("game/bad.yaml")].try_into().unwrap(),
+        workspace: None,
+    };
+    let refusal = ada.call(&mut hub, read).unwrap_err();
+    assert!(
+        refusal.message.contains("twice in one map at line 2"),
+        "{}",
+        refusal.message
+    );
+}

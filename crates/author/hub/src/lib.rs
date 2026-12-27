@@ -25,7 +25,11 @@
 //! The hub knows no game: [`Playtests`] names a program that has one. `playtest.rs`, `players.rs` and
 //! `game.rs` have the three parts of this.
 //!
-//! **What it can't do yet.** It refuses requests about running games and files that aren't JSON. A
+//! **Documents.** The hub reads and writes JSON and YAML, by the end of a file's name. Agents see the
+//! same values in both. An edit changes only its own lines of a file, and comments stay. `yaml.rs`
+//! says how.
+//!
+//! **What it can't do yet.** It refuses requests about running games and files of other types. A
 //! workspace merges without playtests. It doesn't check schemas or references, so no edit is
 //! [`Invalid`](kepler_protocol::edit::Outcome::Invalid). [`Hub::call`] answers a [`Request::Wait`] at once,
 //! and refuses a [`Request::Playtest`]. The server does the waiting and has the players. The hub doesn't
@@ -49,6 +53,7 @@ mod state;
 mod talk;
 mod timed;
 mod workspace;
+mod yaml;
 
 use std::collections::BTreeMap;
 

@@ -260,13 +260,13 @@ impl Hub {
         if bytes.len() > data::MAX_BYTES {
             return refuse(Code::BadRequest, format!("{doc} is too large for the hub"));
         }
-        let text = String::from_utf8(bytes).ok();
-        match text.filter(|text| data::parse(text).is_some()) {
-            Some(text) => Ok((name, Some(text))),
+        let text = String::from_utf8(bytes).map_err(|_| "it isn't UTF-8".to_owned());
+        match text.and_then(|text| data::read(doc, &text).map(|_| text)) {
+            Ok(text) => Ok((name, Some(text))),
             // Maybe somebody is in the middle of a merge.
-            None => refuse(
+            Err(why) => refuse(
                 Code::BadRequest,
-                format!("{doc} isn't valid JSON, or has a key twice. Repair the file by hand"),
+                format!("the hub can't read {doc}: {why}. Repair the file by hand"),
             ),
         }
     }
@@ -287,7 +287,8 @@ impl Hub {
                 continue;
             }
             if let Some(old) = known {
-                let value = |text: &Option<String>| text.as_deref().and_then(data::parse);
+                let value =
+                    |text: &Option<String>| text.as_deref().and_then(|text| data::parse(doc, text));
                 let (old, new) = (value(old), value(&text));
                 paths.extend(data::differences(&name, old.as_ref(), new.as_ref()));
             }
