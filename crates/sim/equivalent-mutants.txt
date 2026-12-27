@@ -3,3 +3,5 @@
 # every line of that file with the same mutation. The nightly run finds entries without a mutant.
 #
 # The reviewer of a PR checks new entries. They need no label.
+crates/sim/ecs/src/entity.rs replace | with ^ in Entity::to_bits # The two halves share no bit, so both give the same number.
+crates/sim/math/src/random.rs replace | with ^ in Pcg32::derive # The two words share no bit, so both give the same seed.

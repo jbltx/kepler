@@ -444,6 +444,47 @@ fn a_part_with_its_own_storage_is_saved_too() {
     assert!(w.part::<Opaque>("test.opaque").values.is_empty());
 }
 
+/// Like an engine that a step can leave in a state it can't save.
+#[derive(Default)]
+struct Jammed(bool);
+
+impl Part for Jammed {
+    fn save(&self, out: &mut Writer) -> Result<(), CodecError> {
+        if self.0 {
+            return Err(CodecError::Invalid("jammed".into()));
+        }
+        out.value(&())
+    }
+    fn load(&mut self, input: &mut Reader<'_>) -> Result<(), CodecError> {
+        input.value::<()>()?;
+        self.0 = false;
+        Ok(())
+    }
+}
+
+#[test]
+fn a_codec_error_in_a_tick_names_the_system() {
+    const PART: &str = "test.jammed";
+    let mut world = World::new();
+    world.add_part(PART, Jammed::default());
+    let mut schedule = Schedule::new();
+    schedule
+        .add("first", |_| ())
+        .add("jam", |w| w.part_mut::<Jammed>(PART).0 = true)
+        .add("later", |_| ());
+    let error = schedule.tick(&mut world).unwrap_err();
+    assert_eq!(
+        error,
+        Error::Codec {
+            system: "jam".into(),
+            part: PART.into(),
+            error: CodecError::Invalid("jammed".into()),
+        }
+    );
+    assert!(error.to_string().contains("`jam`"), "{error}");
+    assert_eq!(world.tick(), 0, "the tick stops at the error");
+}
+
 /// Like an engine that is loaded object by object: an error leaves it half loaded.
 #[derive(Default)]
 struct Engine(Vec<(Entity, f32)>);
@@ -575,14 +616,15 @@ fn a_part_that_could_not_be_saved_is_lost_until_a_load() {
 
     let bad = with_part(&good, last, |bytes| bytes.push(0));
     assert!(world.load(&bad).is_err());
-    let lost = Error::Codec {
+    let lost = |system: &str| Error::Codec {
+        system: system.into(),
         part: first.into(),
         error: CodecError::Invalid("a refused snapshot left it half loaded".into()),
     };
-    assert_eq!(world.save(), Err(lost.clone()));
-    assert_eq!(world.hash(), Err(lost.clone()));
-    assert_eq!(world.part_hashes(), Err(lost.clone()));
-    assert_eq!(schedule.tick(&mut world), Err(lost));
+    assert_eq!(world.save(), Err(lost("unknown")));
+    assert_eq!(world.hash(), Err(lost("unknown")));
+    assert_eq!(world.part_hashes(), Err(lost("unknown")));
+    assert_eq!(schedule.tick(&mut world), Err(lost("before the tick")));
 
     world.load(&good).unwrap();
     assert_eq!(world.save().unwrap(), good);
@@ -701,6 +743,7 @@ fn a_part_of_another_type_is_named() {
 fn errors_name_what_is_wrong() {
     let part = || "test.health".to_owned();
     let codec = |error| Error::Codec {
+        system: "jam".into(),
         part: part(),
         error,
     };
@@ -713,11 +756,14 @@ fn errors_name_what_is_wrong() {
             },
             &["poison", "test.health", "NaN"][..],
         ),
-        (codec(CodecError::NonFinite), &["test.health", "NaN"]),
-        (codec(CodecError::Short), &["test.health", "too early"]),
+        (codec(CodecError::NonFinite), &["jam", "test.health", "NaN"]),
+        (
+            codec(CodecError::Short),
+            &["jam", "test.health", "too early"],
+        ),
         (
             codec(CodecError::Invalid("not a bool".into())),
-            &["test.health", "not a bool"],
+            &["jam", "test.health", "not a bool"],
         ),
         (Error::NotASnapshot, &["not a snapshot"]),
         (
@@ -830,6 +876,7 @@ fn a_crafted_entity_index_allocates_nothing() {
         assert_eq!(
             w.load(&bytes),
             Err(Error::Codec {
+                system: "unknown".into(),
                 part: "test.health".into(),
                 error: CodecError::Invalid("a repeated or impossible entity".into()),
             })
@@ -888,6 +935,7 @@ fn bytes_no_save_writes_are_refused() {
         assert_eq!(
             w.load(&snapshot(map)),
             Err(Error::Codec {
+                system: "unknown".into(),
                 part: "test.scores".into(),
                 error: CodecError::Invalid(why.into()),
             })
@@ -924,6 +972,7 @@ fn crafted_lengths_are_refused() {
     let column = craft(0, &[1], &[], &[(Tag::NAME, &long)]);
     let short = |part: &str| {
         Err(Error::Codec {
+            system: "unknown".into(),
             part: part.into(),
             error: CodecError::Short,
         })
