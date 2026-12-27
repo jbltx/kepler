@@ -34,8 +34,9 @@ impl Schedule {
     /// Runs every system once, then advances the tick.
     ///
     /// # Errors
-    /// If a system wrote a NaN or an infinity. The tick stops there, so the world holds the bad
-    /// value and should be restored or dropped.
+    /// If a system left a value that can't be saved, such as a NaN or an infinity. The error names
+    /// that system. The tick stops there, so the world holds the bad value and should be restored
+    /// or dropped.
     pub fn tick(&self, world: &mut World) -> Result<(), Error> {
         world.check("before the tick")?;
         for (name, system) in &self.systems {
