@@ -1,6 +1,6 @@
 //! The player on a web page. `web/index.html` is that page.
 
-use crate::{player, window};
+use crate::{hashes, window};
 use wasm_bindgen::prelude::wasm_bindgen;
 use web_sys::HtmlCanvasElement;
 
@@ -13,18 +13,19 @@ extern "C" {
     pub fn failed(why: &str);
 }
 
-/// Plays in a canvas until the page goes away.
+/// Plays arena in a canvas until the page goes away, or a pile with this many bodies.
 #[wasm_bindgen]
-pub fn play(canvas: HtmlCanvasElement, bodies: u16) {
+pub fn play(canvas: HtmlCanvasElement, bodies: Option<u16>) {
     // Without this, a panic would only stop the picture.
     std::panic::set_hook(Box::new(|panic| failed(&panic.to_string())));
-    if let Err(e) = window::play(bodies.min(crate::scene::MOST_BODIES), canvas) {
+    let bodies = bodies.map(|bodies| bodies.min(crate::scene::MOST_BODIES));
+    if let Err(e) = window::play(bodies, canvas) {
         failed(&e.to_string());
     }
 }
 
 /// As `kepler-player --hashes`. It needs no page.
 #[wasm_bindgen]
-pub fn hashes(bodies: u16, ticks: u32) -> Vec<u64> {
-    player::hashes(bodies, ticks.into()).expect("a scene without NaN")
+pub fn hashes(bodies: Option<u16>, ticks: u32) -> Vec<u64> {
+    hashes::hashes(bodies, ticks.into()).expect("a game without NaN")
 }

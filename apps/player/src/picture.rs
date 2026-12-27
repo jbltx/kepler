@@ -1,6 +1,12 @@
 //! Plays without a window, for agents and measurements.
 
-use crate::{Result, orbit::Orbit, player::Player};
+use crate::{
+    Result,
+    player::Player,
+    script::Press,
+    show::{Controls, Show},
+    window,
+};
 use kepler_render::{Canvas, Gpu, Renderer};
 use std::{
     fs::File,
@@ -11,23 +17,39 @@ use std::{
 
 const SIZE: [u32; 2] = [1920, 1080];
 
-/// Draws one frame per tick, as fast as it can.
-pub fn play(bodies: u16, frames: u64, screenshot: Option<&Path>) -> Result {
+/// Draws one frame per tick, as fast as it can. `presses` are in the order of their ticks.
+pub fn play<S: Show>(
+    show: S,
+    mut controls: impl Controls<S::Game>,
+    presses: &[Press],
+    frames: u64,
+    screenshot: Option<&Path>,
+) -> Result {
     let gpu = pollster::block_on(Gpu::new())?;
     let canvas = Canvas::new(&gpu, SIZE);
     let mut renderer = Renderer::new(&gpu, Canvas::FORMAT);
-    let view = Orbit::new(bodies).view();
-    let mut player = Player::new(bodies);
+    let mut player = Player::new(show);
+    window::arrive(&player, &mut controls);
+    let mut presses = presses.iter().peekable();
     let (mut ticks, mut draws) = (vec![], vec![]);
     for _ in 0..frames {
+        while let Some(press) = presses.next_if(|press| press.tick == player.ticks()) {
+            player.input(controls.key(&press.key, press.down));
+        }
         let start = Instant::now();
         player.step()?;
         ticks.push(start.elapsed());
         let start = Instant::now();
-        renderer.draw(&gpu, &canvas.frame(), &view, &player.things());
+        let picture = player.picture();
+        if let Some(focus) = picture.focus {
+            controls.follow(focus, Duration::from_secs(1) / 60);
+        }
+        let (things, signs) = (&picture.things, &picture.signs);
+        renderer.draw_with_signs(&gpu, &canvas.frame(), &controls.view(), things, signs);
         gpu.wait()?;
         draws.push(start.elapsed());
     }
+    println!("{}", player.status());
     println!("tick {}, state {:016x}", player.ticks(), player.hash()?);
     let [width, height] = SIZE;
     println!("{}, {width} x {height}", gpu.name());

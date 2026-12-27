@@ -11,7 +11,8 @@ import { extname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const PORT = 8114;
-const CHECK = { bodies: 300, ticks: 600 };
+const TICKS = 600;
+const BODIES = 300;
 const TYPES = {
     ".html": "text/html",
     ".js": "text/javascript",
@@ -67,19 +68,26 @@ const build = () => {
     writeFileSync(join(out, "package.json"), '{ "type": "module" }\n');
 };
 
-const check = async () => {
-    const { bodies, ticks } = CHECK;
-    const args = ["run", "--release", "--locked", "-p", "kepler-player", "--"];
+// `bodies` is undefined for arena.
+const compare = (hashes, name, bodies) => {
+    const args = ["run", "--release", "--locked", "-p", "kepler-player", "--", "--hashes", TICKS];
+    if (bodies !== undefined) args.push("--bodies", bodies);
     const options = { stdio: ["ignore", "pipe", "inherit"], encoding: "utf8" };
-    const native = run("cargo", [...args, "--bodies", bodies, "--hashes", ticks].map(String), options);
-    const want = native.trim().split("\n");
+    const want = run("cargo", args.map(String), options).trim().split("\n");
+    const got = Array.from(hashes(bodies, TICKS), (hash) => hash.toString(16).padStart(16, "0"));
+    if (want.length !== TICKS || got.length !== TICKS) {
+        fail(`${name}: ${want.length} native ticks, ${got.length} as wasm`);
+    }
+    const tick = want.findIndex((hash, i) => hash !== got[i]);
+    if (tick >= 0) fail(`${name}, tick ${tick + 1}: ${want[tick]} natively, but ${got[tick]} as wasm`);
+    console.log(`${name}: ${TICKS} ticks as wasm are equal to native, ${got.at(-1)} at the end`);
+};
+
+const check = async () => {
     const { initSync, hashes } = await import(pathToFileURL(join(out, "kepler-player.js")));
     initSync({ module: readFileSync(join(out, "kepler-player_bg.wasm")) });
-    const got = Array.from(hashes(bodies, ticks), (hash) => hash.toString(16).padStart(16, "0"));
-    if (want.length !== ticks || got.length !== ticks) fail(`${want.length} native ticks, ${got.length} as wasm`);
-    const tick = want.findIndex((hash, i) => hash !== got[i]);
-    if (tick >= 0) fail(`tick ${tick + 1}: ${want[tick]} natively, but ${got[tick]} as wasm`);
-    console.log(`${ticks} ticks as wasm: equal to native, ${got.at(-1)} at the end`);
+    compare(hashes, "arena");
+    compare(hashes, `a pile of ${BODIES}`, BODIES);
 };
 
 const serve = () => {

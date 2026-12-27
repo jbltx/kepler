@@ -1,0 +1,74 @@
+use kepler_ecs::Entity;
+use kepler_math::Vec3;
+use kepler_render::{Thing, View};
+use kepler_replay::Game;
+use std::time::Duration;
+
+/// How a game looks. It only ever reads the game, so a picture can't change the state.
+pub trait Show {
+    type Game: Game;
+
+    /// The game at tick 0, the same each time. What this showed before is over.
+    fn start(&mut self) -> Self::Game;
+
+    /// What there is to see. Called once at tick 0 and once after each tick, so it may remember what
+    /// happened earlier.
+    fn see(&mut self, game: &Self::Game) -> Vec<Seen>;
+
+    /// For the title of the window, where there is text.
+    fn status(&self, game: &Self::Game) -> String;
+}
+
+/// Something to draw. Between two ticks it's on the way from where it was to where it is.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Seen {
+    /// The same one in the next tick has the same key: whom it belongs to, and which part of it.
+    pub key: (Entity, u16),
+    pub thing: Thing,
+    /// See [`draw_with_signs`](kepler_render::Renderer::draw_with_signs).
+    pub is_sign: bool,
+    /// The camera follows this one.
+    pub is_focus: bool,
+}
+
+impl Seen {
+    pub fn thing(entity: Entity, part: u16, thing: Thing) -> Self {
+        Self {
+            key: (entity, part),
+            thing,
+            is_sign: false,
+            is_focus: false,
+        }
+    }
+
+    pub fn sign(entity: Entity, part: u16, thing: Thing) -> Self {
+        Self {
+            is_sign: true,
+            ..Self::thing(entity, part, thing)
+        }
+    }
+}
+
+/// A camera, and what the keys and the mouse do. It doesn't know the state either: it gives inputs.
+pub trait Controls<G: Game> {
+    fn view(&self) -> View;
+
+    /// The camera goes on to what it follows. After a long time it's there.
+    fn follow(&mut self, focus: Vec3, elapsed: Duration);
+
+    /// Puts the camera back.
+    fn reset(&mut self);
+
+    /// 1 brings the camera a step nearer, and -1 undoes that.
+    fn zoom(&mut self, steps: f32);
+
+    /// The mouse moved by this much, in points.
+    fn mouse(&mut self, x: f32, y: f32);
+
+    /// A key or a mouse button went down or up. The names are those of UGAS, such as `Key.W` or
+    /// `Mouse.LeftButton`.
+    fn key(&mut self, key: &str, down: bool) -> Vec<G::Input>;
+
+    /// No key is down any more, for example because the window isn't in front.
+    fn release(&mut self) -> Vec<G::Input>;
+}
