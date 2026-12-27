@@ -1,6 +1,6 @@
 use std::time::Instant;
 
-use crate::{Result, hashes, rules, run::show, timings};
+use crate::{Result, coverage, hashes, rules, run::show, timings};
 
 fn cargo(args: &'static str) -> impl Fn() -> Result {
     move || show("cargo", &args.split(' ').collect::<Vec<_>>())
@@ -15,7 +15,8 @@ pub fn all() -> Result {
             "lints",
             &cargo("clippy --workspace --all-targets --locked -- -D warnings"),
         ),
-        ("tests", &cargo("test --workspace --locked --quiet")),
+        // The tests run once, with coverage, which may not drop below `main`'s.
+        ("tests and coverage", &coverage::tests),
         (
             "script lints",
             &cargo(

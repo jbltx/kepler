@@ -2,8 +2,9 @@
 //!
 //! It runs as three jobs, because what ran code from PRs can't be trusted afterwards:
 //! 1. `pick` runs no code from a PR. It chooses the PRs and merges them on top of `main`.
-//! 2. `test` runs the gates on that commit, with a token that can only read. Only two things leave
-//!    it: whether it passed, and which PR it blames if not.
+//! 2. `test` runs the gates on that commit, with a token that can only read. Only three things
+//!    leave it: whether it passed, which PR it blames if not, and the numbers of the gates with a
+//!    baseline. `land` only uses those to make baselines stricter, see `tighten`.
 //! 3. `land` can write but runs no code from a PR. It merges the commit that `pick` chose, through
 //!    a PR of its own. If it can't, because a PR broke the gates or something changed since, it starts the next train.
 //!
@@ -32,7 +33,7 @@ use std::{
 use serde_json::{Value, json};
 
 use crate::{
-    Result, changes,
+    Result, baselines, changes,
     run::{command, output, show_command},
 };
 
@@ -44,6 +45,8 @@ const BREAKS: &str =
 const ACTIONS: u64 = 15368;
 /// In the status of a PR that is on `main`, after the PR's number. The commit comes next.
 const LANDED: &str = " merged as ";
+/// The branches where the train makes baselines stricter.
+const BASELINES: &str = "baselines/";
 /// Who the train acts as on GitHub.
 const BOT: &str = "github-actions[bot]";
 
@@ -362,7 +365,8 @@ impl Repo {
         let mut prs = vec![];
         for value in list(&all) {
             // The train's own.
-            if text(&value["headRefName"]).starts_with("train/") {
+            let branch = text(&value["headRefName"]);
+            if branch.starts_with("train/") || branch.starts_with(BASELINES) {
                 continue;
             }
             let body = text(&value["body"]);
@@ -992,8 +996,12 @@ pub fn test(bundle: &str) -> Result {
     let commit = text(&batch["commit"]);
     unpack(&root, bundle, &commit)?;
     let shop = Workshop::new((root, target), &commit)?;
+    // A cached build folder can hold numbers of another run.
+    baselines::take_measured(&shop.target)?;
     let Some(number) = examine(&batch, &shop, Workshop::gate)? else {
-        return Ok(());
+        // The whole batch ran last. `land` makes the baselines stricter with its numbers.
+        let measured = baselines::take_measured(&shop.target)?;
+        return set_output("measured", &measured.to_string());
     };
     set_output("culprit", &number.to_string())?;
     Err(format!("the gates fail with #{number}"))
@@ -1093,7 +1101,7 @@ fn land_batch(repo: &Repo, batch: &Value, bundle: &str) -> Result {
         return repo.start("train.yml");
     }
     match land_tested(repo, batch, bundle)? {
-        End::Merged => Ok(()),
+        End::Merged(commit) => tighten(repo, batch, &commit),
         End::Changed(why) => {
             println!("{why}. The next train tests what is ready now");
             // Nothing else may start one, and other PRs of the batch can be ready.
@@ -1104,7 +1112,8 @@ fn land_batch(repo: &Repo, batch: &Value, bundle: &str) -> Result {
 
 /// How it went with a batch that passed the gates.
 enum End {
-    Merged,
+    /// As this commit, which is what the gates tested.
+    Merged(String),
     /// The batch is out of date, for this reason. `main` is as it was.
     Changed(String),
 }
@@ -1188,7 +1197,139 @@ fn land_tested(repo: &Repo, batch: &Value, bundle: &str) -> Result<End> {
         ));
     }
     println!("merged {numbers} with {url}");
-    problem.map(|()| End::Merged)
+    problem.map(|()| End::Merged(merged.commit))
+}
+
+/// After a merge, writes the numbers that got better to `gates/baselines`, through a PR of its own.
+///
+/// The numbers come from the job `test`, which ran code from PRs. So this only ever makes a
+/// baseline stricter: a fake number can block PRs until the owner fixes it, but it can't let worse
+/// code in. The PR changes nothing but baselines, so it needs no label, and the gates pass on it
+/// by construction: the train measured these very numbers on this very tree.
+fn tighten(repo: &Repo, batch: &Value, merged: &str) -> Result {
+    let measured = from_job("MEASURED");
+    if measured.is_empty() {
+        return Ok(());
+    }
+    let measured: Value = serde_json::from_str(&measured).map_err(|e| format!("MEASURED: {e}"))?;
+    let Some(base) = tested_main(merged, &fetch_main()?) else {
+        println!("`main` moved since the merge, the baselines stay as they were");
+        return Ok(());
+    };
+    let changed = baselines::tightened(&measured, |gate| {
+        let spec = format!("{base}:{}", gate.file().display());
+        match output("git", &["show", &spec]) {
+            Ok(text) => baselines::parse(&text),
+            // A new gate.
+            Err(_) => Ok(baselines::Values::new()),
+        }
+    })?;
+    if changed.is_empty() {
+        println!("no baseline got stricter");
+        return Ok(());
+    }
+    let mut body = format!(
+        "The gates measured better numbers with {}. They are the new baselines:\n",
+        numbers(list(&batch["prs"]))
+    );
+    let mut files = vec![];
+    for (gate, before, after) in &changed {
+        body += &format!("\n{}:\n", gate.what);
+        for line in baselines::changes(gate, before, after) {
+            body += &format!("\n- {line}");
+        }
+        body += "\n";
+        files.push((gate.file(), baselines::show(after)));
+    }
+    let commit = commit_files(base, &files, "chore(baselines): make them stricter")?;
+    let branch = format!("{BASELINES}{}", &commit[..10]);
+    let title = format!(
+        "chore(baselines): stricter after {}",
+        numbers(list(&batch["prs"]))
+    );
+    output(
+        "git",
+        &[
+            "push",
+            "--quiet",
+            "origin",
+            &format!("{commit}:refs/heads/{branch}"),
+        ],
+    )?;
+    repo.set_status(
+        &commit,
+        "gate",
+        "success",
+        "only baselines, measured in the merge train",
+    )?;
+    repo.set_status(
+        &commit,
+        "review",
+        "success",
+        "only baselines, which only get stricter",
+    )?;
+    let url = output(
+        "gh",
+        &[
+            "pr", "create", "--repo", &repo.name, "--base", "main", "--head", &branch, "--title",
+            &title, "--body", &body,
+        ],
+    )?;
+    let merged = merge_pr(repo, &url, base, &commit, [&title, &body]);
+    if !matches!(merged, Ok(Some(_))) {
+        let _ = output("gh", &["pr", "close", &url]);
+    }
+    delete_branch(&branch);
+    match merged? {
+        Some(_) => {
+            println!("baselines stricter with {url}");
+            Ok(())
+        }
+        // The next merge measures again.
+        None => Err(format!(
+            "{url}: `main` moved, the baselines stay as they were"
+        )),
+    }
+}
+
+/// The base for new baselines: the commit that merged, if `main` is still there. The numbers were
+/// measured on that tree, not on what came after.
+fn tested_main<'a>(merged: &'a str, main: &str) -> Option<&'a str> {
+    (!merged.is_empty() && merged == main).then_some(merged)
+}
+
+/// A commit on top of `base` with these files, made without a checkout.
+fn commit_files(base: &str, files: &[(PathBuf, String)], message: &str) -> Result<String> {
+    let root = Path::new(".");
+    let index = std::env::temp_dir().join(format!("kepler-baselines-{}", std::process::id()));
+    let with_index = |args: &[&str]| {
+        let mut git = command("git", args);
+        git.env("GIT_INDEX_FILE", &index);
+        let out = git.output().map_err(|e| e.to_string())?;
+        if !out.status.success() {
+            return Err(format!(
+                "git {}: {}",
+                args.join(" "),
+                String::from_utf8_lossy(&out.stderr)
+            ));
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
+    };
+    let made = (|| {
+        with_index(&["read-tree", base])?;
+        for (path, text) in files {
+            let blob = index.with_extension("blob");
+            std::fs::write(&blob, text).map_err(|e| e.to_string())?;
+            let id = git(root, &["hash-object", "-w", &blob.display().to_string()])?;
+            let _ = std::fs::remove_file(&blob);
+            let info = format!("100644,{id},{}", path.display());
+            with_index(&["update-index", "--add", "--cacheinfo", &info])?;
+        }
+        let tree = with_index(&["write-tree"])?;
+        git(root, &["commit-tree", &tree, "-p", base, "-m", message])
+    })();
+    let _ = std::fs::remove_file(&index);
+    made
 }
 
 /// The most characters GitHub takes in a PR's title.
@@ -1340,6 +1481,13 @@ mod tests {
             title: "chore: a".into(),
             ..Facts::default()
         }
+    }
+
+    #[test]
+    fn baselines_land_only_on_the_tree_that_was_tested() {
+        assert_eq!(tested_main("abc", "abc"), Some("abc"));
+        assert_eq!(tested_main("abc", "def"), None);
+        assert_eq!(tested_main("", ""), None);
     }
 
     #[test]
