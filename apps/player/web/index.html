@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Kepler</title>
+<link rel="icon" href="data:,">
+<style>
+    html, body { margin: 0; height: 100%; overflow: hidden; background: #bccfe3; }
+    canvas { display: block; width: 100%; height: 100%; outline: none; touch-action: none; }
+    body { font: 13px/1.5 system-ui, sans-serif; color: #1d2733; user-select: none; -webkit-user-select: none; }
+    #status, #keys { position: fixed; left: 12px; margin: 0; pointer-events: none; }
+    #status { top: 8px; font-variant-numeric: tabular-nums; }
+    #keys { bottom: 8px; }
+    #failed {
+        position: fixed; inset: 0; margin: auto; width: fit-content; height: fit-content; max-width: 36em;
+        padding: 1em 1.5em; background: #fff; border-radius: 8px; white-space: pre-line;
+        font-size: 16px; user-select: text; -webkit-user-select: text;
+    }
+</style>
+<canvas id="canvas"></canvas>
+<p id="status">Kepler | loading</p>
+<p id="keys">Space pause · N one tick · R start again · B throw a ball · C camera back · drag to turn · scroll to zoom</p>
+<p id="failed" role="alert" hidden></p>
+<script type="module">
+    const [canvas, status, failed] = ["canvas", "status", "failed"].map((id) => document.getElementById(id));
+
+    // The player calls these, see web.rs.
+    globalThis.kepler = {
+        status(text) {
+            document.title = status.textContent = text;
+        },
+        failed(why) {
+            // The first one is the reason. More can follow from it.
+            if (!failed.hidden) return;
+            failed.textContent = why;
+            failed.hidden = false;
+            canvas.hidden = true;
+        },
+    };
+
+    // Scroll and pinch belong to the camera, not to the page.
+    for (const event of ["wheel", "gesturestart", "gesturechange"]) {
+        canvas.addEventListener(event, (e) => e.preventDefault(), { passive: false });
+    }
+
+    const text = new URLSearchParams(location.search).get("bodies") ?? "300";
+    const bodies = Number(text);
+    try {
+        if (!navigator.gpu) {
+            throw "This browser has no WebGPU, and Kepler can't draw without it.\n"
+                + "Use a current Chrome or Edge, or Safari 26 or newer.";
+        }
+        if (!/^\d+$/.test(text) || bodies > 10000) {
+            throw "?bodies= needs a number from 0 to 10000.";
+        }
+        const { default: load, play } = await import("./kepler-player.js");
+        await load();
+        play(canvas, bodies);
+        canvas.focus();
+    } catch (error) {
+        kepler.failed(String(error));
+    }
+</script>
+</html>
