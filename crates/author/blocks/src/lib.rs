@@ -11,8 +11,8 @@
 //!   playtests/    scripts that show that it works
 //! ```
 //!
-//! [`Block::read`] takes such a folder, and [`add`] says what it changes in a [`Game`]. Only
-//! [`Game::write`] changes files.
+//! A [`Registry`] has such folders, and [`Block::read`] takes one. [`add`] says what a block changes
+//! in a [`Game`], and [`update`] what a newer version of it does. Only [`Game::write`] changes files.
 //!
 //! **A block is foreign content.** Nothing in it runs while it is added. It can't name a file
 //! outside of `entities/` and `playtests/`, links are refused, and each size has a limit. It never
@@ -27,11 +27,18 @@ mod folder;
 mod game;
 mod insert;
 mod manifest;
+mod merge;
+mod origin;
+mod registry;
+mod update;
 
 pub use add::{Edit, Plan, Targets, add};
 pub use block::{Block, MAX_FILE, MAX_FILES, MAX_TOTAL};
 pub use game::Game;
 pub use manifest::{Holder, Insert, MAX_INSERTS, MAX_MANIFEST, Manifest, Needs, Version};
+pub use origin::{Kept, Origin};
+pub use registry::Registry;
+pub use update::{Conflict, NotUpdated, Side, Update, update};
 
 use std::fmt;
 

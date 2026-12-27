@@ -37,9 +37,25 @@ pub fn meta() -> Value {
     })
 }
 
+/// Ends it as an agent's program does, so that it can say goodbye. A program that is killed leaves no
+/// trace of the lines that it ran, and they would count as untested.
 impl Drop for Client {
     fn drop(&mut self) {
-        let _ = self.child.kill();
+        drop(self.to.take());
+        let end = std::time::Instant::now() + LONG;
+        let ended = loop {
+            // Its output closes when it ends.
+            match self
+                .from
+                .recv_timeout(end.saturating_duration_since(std::time::Instant::now()))
+            {
+                Ok(_) => {}
+                Err(e) => break e == RecvTimeoutError::Disconnected,
+            }
+        };
+        if !ended || thread::panicking() {
+            let _ = self.child.kill();
+        }
         let _ = self.child.wait();
     }
 }
