@@ -1,4 +1,7 @@
+mod query;
 mod state;
+
+pub use query::{Hit, QueryError};
 
 use crate::limits::{self, FASTEST, LARGEST, LARGEST_IMPULSE};
 use crate::{Body, Ground, Joint, JointId, Motion, Shape, TICK};
@@ -298,7 +301,7 @@ impl Physics {
         }
         self.touched = true;
         let id = body_id(sequence, u32::try_from(slot).expect("checked above"));
-        self.create_body(id, &body);
+        self.create_body(entity, id, &body);
         if slot == self.structure.slots.len() {
             self.structure.slots.push((sequence, true));
         } else {
@@ -639,7 +642,7 @@ impl Physics {
         })
     }
 
-    fn create_body(&mut self, id: u32, body: &Body) {
+    fn create_body(&mut self, entity: Entity, id: u32, body: &Body) {
         // SAFETY: the system is live, all pointers are to live locals, and Jolt keeps its own
         // reference to the shape.
         unsafe {
@@ -660,6 +663,8 @@ impl Physics {
             JPH_BodyCreationSettings_SetAngularVelocity(settings, &vec(body.angular));
             JPH_BodyCreationSettings_SetFriction(settings, body.friction);
             JPH_BodyCreationSettings_SetRestitution(settings, body.restitution);
+            // For queries. Not in Jolt's state stream, and never changes.
+            JPH_BodyCreationSettings_SetUserData(settings, entity.to_bits());
             let created = JPH_BodyInterface_CreateBodyWithID(self.bodies, id, settings);
             assert!(!created.is_null(), "Jolt has no room for body {id:#x}");
             JPH_BodyInterface_AddBody(self.bodies, id, JPH_Activation_Activate);
@@ -749,9 +754,9 @@ impl Physics {
             .iter()
             .filter(|(e, b)| !same(&before.bodies, e, b))
             .collect();
-        let missing: Vec<_> = missing.into_iter().map(|(_, b)| b.clone()).collect();
-        for (id, body) in &missing {
-            self.create_body(*id, body);
+        let missing: Vec<_> = missing.into_iter().map(|(e, b)| (*e, b.clone())).collect();
+        for (entity, (id, body)) in &missing {
+            self.create_body(*entity, *id, body);
         }
         for (id, joint) in self.structure.joints.clone() {
             self.create_joint(id, &joint);

@@ -8,13 +8,15 @@
 //! recipe is to make the set of objects match first and then read its state stream. For that we keep
 //! every description, own all ids, and mirror the order of Jolt's constraint list.
 //! See `docs/decisions/0001-physics.md`.
+//!
+//! [`Physics::cast_ray`], [`Physics::cast_shape`] and [`Physics::overlap`] ask what is where.
 
 mod desc;
 mod jolt;
 pub mod limits;
 
 pub use desc::{Body, Ground, Heights, Joint, JointId, Motion, Shape};
-pub use jolt::Physics;
+pub use jolt::{Hit, Physics, QueryError};
 
 /// The fixed step, in seconds.
 pub const TICK: f32 = 1.0 / 60.0;

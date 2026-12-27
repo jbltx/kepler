@@ -16,3 +16,8 @@ kepler-math = { workspace = true }
 # Pinned, and built from source: no `prebuilt` feature.
 oxijolt-sys = { version = "=2.0.1", default-features = false, features = ["cross-platform-deterministic"] }
 serde = { workspace = true }
+
+# A wasm module without a runner, see there.
+[[example]]
+name = "query_digest"
+crate-type = ["cdylib"]
