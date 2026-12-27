@@ -265,6 +265,7 @@ impl Agent {
         self.ask(Request::Submit {
             workspace: workspace.clone(),
             why: text("harder"),
+            links: vec![],
         })
     }
 
@@ -440,6 +441,7 @@ fn a_workspace_plays_its_own_changes() {
     let submit = Request::Submit {
         workspace: mine.clone(),
         why: text("harder"),
+        links: vec![],
     };
     assert!(matches!(ada.ask(submit), Ok(Reply::Edited { .. })));
     // The merge has the very content that she tried.

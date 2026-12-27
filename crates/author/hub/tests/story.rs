@@ -3,7 +3,7 @@
 mod support;
 
 use kepler_protocol::{
-    Revision,
+    Revision, Sequence,
     hub::{Event, Link, Recipient, Reply, Request},
 };
 use serde_json::json;
@@ -82,7 +82,13 @@ fn two_agents_conflict_and_settle_it() {
     };
     assert!(message.untrusted_text.starts_with("Your period"));
     assert_eq!(ada.inbox[0].by.as_ref().unwrap().agent, agent("bob"));
-    let Ok(Reply::Values { values, .. }) = ada.call(hub, Request::Follow { link }) else {
+    let Ok(Reply::Values { values, .. }) = ada.call(
+        hub,
+        Request::Follow {
+            link,
+            after: Sequence(0),
+        },
+    ) else {
         panic!()
     };
     assert_eq!(values[0].value, Some(json!(0.5)));

@@ -13,7 +13,7 @@ use crate::{
     Hub, MAX_ITEMS, check_count, check_text, data,
     disk::Kind,
     files::New,
-    refuse,
+    no_links, refuse,
     state::{Changed, FileVersion, Held, is_private, untrusted},
     unsupported,
     workspace::{Step, Workspace, holds},
@@ -379,6 +379,7 @@ impl Hub {
             self.workspace(id, workspace)?;
         }
         check_text(&edit.why)?;
+        no_links(&edit.links)?;
         check_count(edit.reads.len())?;
         check_count(edit.changes.len())?;
         if edit.base > self.state.revision {
@@ -418,6 +419,8 @@ impl Hub {
             revision,
             paths: writes.into_iter().map(Into::into).collect(),
             why: untrusted(&edit.why),
+            links: vec![],
+            workspace: None,
         };
         self.commit(New {
             files,
@@ -532,6 +535,8 @@ impl Hub {
             revision,
             paths: writes.into_iter().map(Into::into).collect(),
             why: untrusted(why),
+            links: vec![],
+            workspace: Some(name.clone()),
         };
         Ok(Ok(New {
             files,

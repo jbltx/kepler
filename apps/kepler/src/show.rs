@@ -446,6 +446,17 @@ fn describe_link(link: &Link) -> String {
             instance,
             tick,
         } => format!("{} in game {}#{tick}", quote(instance), quote(&game.0)),
+        Link::Thread { thread } => format!("thread {}", quote(&thread.0)),
+        Link::Decision { decision } => format!("decision {}", quote(&decision.0)),
+        Link::Task { task } => format!("task {}", quote(&task.0)),
+        Link::Script { script } => format!("script {}", spelled(script)),
+    }
+}
+
+fn see(links: &[Link]) -> String {
+    match links {
+        [] => String::new(),
+        links => format!(", see {}", list(links, describe_link)),
     }
 }
 
@@ -462,11 +473,14 @@ pub fn describe(out: &mut String, entry: &Entry) {
             revision,
             paths: changed,
             why,
+            links,
+            ..
         } => format!(
-            "made revision {}: {}, why: {}",
+            "made revision {}: {}, why: {}{}",
             revision.0,
             paths(changed),
-            quote(&why.untrusted_text)
+            quote(&why.untrusted_text),
+            see(links)
         ),
         Event::ChangedOutside {
             revision,
@@ -489,12 +503,8 @@ pub fn describe(out: &mut String, entry: &Entry) {
                 Recipient::Role(to) => format!("each {}", role(*to)),
                 Recipient::Documents(what) => format!("whoever works on {}", quote(what.as_str())),
             };
-            let links = match &links[..] {
-                [] => String::new(),
-                links => format!(", see {}", list(links, describe_link)),
-            };
             let message = quote(&message.untrusted_text);
-            format!("says to {to}: {message}{links} (thread {thread})")
+            format!("says to {to}: {message}{} (thread {thread})", see(links))
         }
         Event::TaskAdded { task } => format!("added task {}", describe_task(task)),
         Event::TaskUpdated { task, state } => format!("task {task} is {}", describe_state(state)),
