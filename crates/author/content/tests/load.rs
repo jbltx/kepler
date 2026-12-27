@@ -4,10 +4,13 @@ use kepler_content::{
     Format, Game, Kind, Load, Problem, Scene, Shape, Value, check, check_folder, load, load_folder,
 };
 use kepler_ecs::{Entity, Schedule, World};
-use kepler_ugas::content::Content;
+use kepler_ugas::content::{
+    AbilityDef, AbilityGrant, Affiliation, Content, Duration, EffectDef, ExecutionPolicy,
+    Magnitude, Modifier, Operation, OverflowPolicy, Period, Tag, Task,
+};
 use kepler_ugas::{
-    Anchor, AttributeId, EffectId, InputId, NotActivated, TagId, add_controller, install, trigger,
-    view,
+    AbilityId, Anchor, AttributeId, CurveId, EffectId, InputId, NotActivated, TagId,
+    add_controller, install, trigger, view,
 };
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -748,4 +751,131 @@ fn the_arena_is_that_of_the_specification() {
         files += 1;
     }
     assert_eq!(files, 17);
+}
+
+/// The fields that the arena doesn't use. A mistake here would be silent: both sides are valid.
+#[test]
+fn every_field_reaches_the_engine() {
+    let loaded = arena_with(
+        "x.yaml",
+        "kind: Effect
+name: GE_X
+duration: {type: ScalableFloat, curve: DamageByLevel}
+period: 2
+executionPolicy: RunInSequence
+maxInstances: 3
+overflowPolicy: ReplaceOldest
+priority: -4
+modifiers:
+  - {attribute: Health, operation: Multiply, magnitude: 2, channel: Gear}
+  - {attribute: Health, operation: AddPost, magnitude: 3}
+  - {attribute: Health, operation: Override, magnitude: 4}
+effectTags: [DamageType.Fire]
+applicationRequiredTags: [State.Alive]
+applicationBlockedTags: [State.Dead]
+removeEffectsWithTags: [State.Debuff]
+expirationEffects: [LavaBurnEffect]
+grantedAbilities: [{abilityClass: GA_X, level: 2, inputId: Aim}]
+gameplayCues: [GameplayCue.Character.Damage]
+---
+kind: Ability
+name: GA_X
+blockAbilitiesWithTags: [Ability.Offensive]
+cancelAbilitiesWithTags: [Ability.Magic]
+maxRange: 7
+target: Allied
+tasks:
+  - {type: ApplyEffectToOwner, params: {effectClass: GE_X}}
+  - {type: RemoveEffectFromOwner, params: {effectClass: GE_X}}
+  - {type: ApplyEffectToTarget, params: {effectClass: GE_X}}
+",
+    );
+    assert_eq!(loaded.problems, []);
+    let definitions = loaded.game.unwrap().definitions;
+    assert_eq!(definitions.inputs, ["Aim", "Fire"]);
+
+    let effect = definitions.effects.iter().find(|e| e.name == "GE_X");
+    let modifier = |operation, value, channel: Option<&str>| Modifier {
+        attribute: AttributeId::of("Health"),
+        operation,
+        magnitude: Magnitude::Value(value),
+        channel: channel.map(str::to_owned),
+    };
+    let expected = EffectDef {
+        name: "GE_X".into(),
+        duration: Duration::HasDuration(Magnitude::Curve {
+            curve: CurveId::of("DamageByLevel"),
+            factor: 1.0,
+        }),
+        period: Some(Period {
+            seconds: 2.0,
+            execute_on_application: false,
+        }),
+        modifiers: vec![
+            modifier(Operation::Multiply, 2.0, Some("Gear")),
+            modifier(Operation::AddPost, 3.0, None),
+            modifier(Operation::Override, 4.0, None),
+        ],
+        granted_abilities: vec![AbilityGrant {
+            ability: AbilityId::of("GA_X"),
+            level: 2.try_into().unwrap(),
+            input: Some(InputId::of("Aim")),
+        }],
+        effect_tags: vec![Tag::new("DamageType.Fire")],
+        required_tags: vec![TagId::of("State.Alive")],
+        blocked_tags: vec![TagId::of("State.Dead")],
+        execution_policy: ExecutionPolicy::RunInSequence,
+        max_instances: Some(3),
+        overflow_policy: OverflowPolicy::ReplaceOldest,
+        priority: -4,
+        cues: vec![Tag::new("GameplayCue.Character.Damage")],
+        remove_effects_with: vec![TagId::of("State.Debuff")],
+        expiration_effects: vec![EffectId::of("LavaBurnEffect")],
+        ..EffectDef::default()
+    };
+    // An `EffectDef` can hold code, so it can't be compared itself.
+    assert_eq!(format!("{:?}", effect.unwrap()), format!("{expected:?}"));
+
+    let ability = definitions.abilities.iter().find(|a| a.name == "GA_X");
+    let effect = EffectId::of("GE_X");
+    let expected = AbilityDef {
+        name: "GA_X".into(),
+        block_abilities_with: vec![TagId::of("Ability.Offensive")],
+        cancel_abilities_with: vec![TagId::of("Ability.Magic")],
+        max_range: Some(7.0),
+        target: Some(Affiliation::Allied),
+        tasks: vec![
+            Task::ApplyEffectToOwner(effect),
+            Task::RemoveEffectFromOwner(effect),
+            Task::ApplyEffectToTarget {
+                effect,
+                max_range: None,
+                affiliation: None,
+            },
+        ],
+        ..AbilityDef::default()
+    };
+    assert_eq!(ability, Some(&expected));
+}
+
+#[test]
+fn a_region_can_be_a_box() {
+    let region = "{name: Block, shape: Box, origin: [1, 2, 3], halfExtents: [4, 5, 6], appliedEffects: [LavaBurnEffect]}";
+    let text = format!("kind: Scene\nname: X\nplacements: []\nregions: [{region}]\n");
+    let game = arena_with("x.yaml", &text).game.unwrap();
+    let scene = game.scenes.iter().find(|scene| scene.name == "X").unwrap();
+    let half_extents = [4.0, 5.0, 6.0];
+    assert_eq!(scene.regions[0].shape, Shape::Box { half_extents });
+    assert_eq!(scene.regions[0].origin, [1.0, 2.0, 3.0]);
+    assert_eq!(scene.regions[0].tags, None);
+}
+
+#[test]
+fn tasks_inside_a_task_are_checked_too() {
+    let inner = "{type: WaitTagAdded, params: {tag: State.Ded}}";
+    let any = format!("{{type: WaitAny, params: {{tasks: [{inner}]}}}}");
+    let text = format!("kind: Ability\nname: GA_X\ntasks: [{any}]\n");
+    let loaded = arena_with("x.yaml", &text);
+    let path = "/tasks/0/params/tasks/0/params/tag";
+    assert!(found(&loaded.problems).contains(&("x.yaml", "reference", path)));
 }
