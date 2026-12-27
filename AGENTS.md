@@ -19,7 +19,7 @@ cargo xtask tidy                 # removes the checkouts of agents whose PR is m
 These crates hold game state. The same inputs must give the same bits on every platform.
 
 - No `HashMap` or `HashSet`. Use `BTreeMap`, or a `Vec` with a fixed order.
-- No clocks, OS randomness, threads, files or network.
+- No clocks, OS randomness, threads, files or network, and no questions about the machine, such as `Path::exists`, `env::current_dir` or `process::id`.
 - No `f32::sin`, `powf`, `mul_add` and the like. Use `kepler-math`.
 - No NaN in state. Writing one is an error that names the system.
 - State lives in the world, never in a cache that a snapshot misses. Use a `const`, not a `static`: the gate refuses each `static` that isn't in `gates/rules/exceptions.txt`.

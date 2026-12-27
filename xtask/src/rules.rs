@@ -155,6 +155,17 @@ fn sources(problems: &mut Vec<String>) -> Result {
             }
         }
     }
+    for file in files(&["gates/*.rs"])? {
+        let tokens = read(&file)?.parse();
+        let tokens = tokens.map_err(|e| format!("{}: not Rust: {e}", file.display()))?;
+        for line in built_paths(tokens) {
+            problems.push(format!(
+                "{}:{line}: this is the folder of the checkout that built it, maybe another one. \
+                 Use `std::env::var(\"CARGO_MANIFEST_DIR\")`",
+                file.display()
+            ));
+        }
+    }
     let (sleeps, others) = exceptions.unused();
     problems.extend(
         others
@@ -207,6 +218,28 @@ impl Exceptions {
                 .is_some_and(|(_, code)| code.starts_with(SLEEP))
         })
     }
+}
+
+/// The lines with `env!("CARGO_MANIFEST_DIR")`. Checkouts can share a build folder, and then a gate
+/// that one of them built would test the files of another.
+fn built_paths(tokens: TokenStream) -> Vec<usize> {
+    let tokens: Vec<TokenTree> = tokens.into_iter().collect();
+    let mut found = vec![];
+    for (at, token) in tokens.iter().enumerate() {
+        match token {
+            TokenTree::Group(group) => found.extend(built_paths(group.stream())),
+            TokenTree::Ident(word) if ["env", "option_env"].contains(&name(word).as_str()) => {
+                if let [mark, TokenTree::Group(group), ..] = &tokens[at + 1..]
+                    && is_mark(mark, '!')
+                    && group.stream().to_string().contains("CARGO_MANIFEST_DIR")
+                {
+                    found.push(word.span().start().line);
+                }
+            }
+            _ => {}
+        }
+    }
+    found
 }
 
 /// A killed run of the mutants leaves its last change in the code.
@@ -505,6 +538,21 @@ mod tests {
             ("lazy_static! { static ref A: B = f(); }", "static A"),
         ] {
             assert_eq!(in_source(text).unwrap()[0].1.code(), name);
+        }
+    }
+
+    #[test]
+    fn a_gate_asks_for_its_folder_when_it_runs() {
+        let lines = |text: &str| built_paths(text.parse().unwrap());
+        assert_eq!(lines("fn f() {\n env!(\"CARGO_MANIFEST_DIR\"); }"), [2]);
+        assert_eq!(lines("concat!(env! [\"CARGO_MANIFEST_DIR\"], a)"), [1]);
+        assert_eq!(lines("option_env!(\"CARGO_MANIFEST_DIR\")"), [1]);
+        for text in [
+            "std::env::var(\"CARGO_MANIFEST_DIR\")",
+            "env!(\"CARGO_TARGET_TMPDIR\")",
+            "// env!(\"CARGO_MANIFEST_DIR\")",
+        ] {
+            assert!(lines(text).is_empty(), "{text}");
         }
     }
 
