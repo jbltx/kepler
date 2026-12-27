@@ -6,8 +6,8 @@ use kepler_protocol::{
     edit::{Change, ChangedBy, Conflict, Edit, Outcome, Problem},
     hub::{
         self, Author, Brief, Call, Claim, Clash, Code, Control, File, FromHub, Game, Link,
-        NoResult, Read, Recipient, Refusal, Reply, Request, Role, Session, Task, TaskState,
-        Untrusted, UntrustedPath,
+        NoResult, Read, Recipient, Refusal, Reply, Request, Role, Session, Stopped, Task,
+        TaskState, Untrusted, UntrustedPath,
     },
     path::MAX_DOC,
     playtest::{Failure, Report, Script, Step},
@@ -721,7 +721,14 @@ fn every_message_from_the_hub_survives_json() {
         hub::Event::SubmitStopped {
             workspace: WorkspaceId("w".into()),
             revision: Revision(1),
-            why: NoResult::TimedOut { seconds: 60 },
+            why: Stopped::Playtest {
+                why: NoResult::TimedOut { seconds: 30 },
+            },
+        },
+        hub::Event::SubmitStopped {
+            workspace: WorkspaceId("w".into()),
+            revision: Revision(1),
+            why: Stopped::OutOfTime { seconds: 60 },
         },
         hub::Event::GameStarted { game: game() },
         hub::Event::GameEnded {
@@ -1242,9 +1249,14 @@ fn conflicts_and_lost_playtests_read_from_the_log() {
     });
     let stopped = json!({
         "type": "submitStopped", "workspace": "w", "revision": 3,
-        "why": { "type": "timedOut", "seconds": 60 },
+        "why": { "type": "playtest", "why": { "type": "timedOut", "seconds": 30 } },
     });
-    for event in [conflicted, crashed, unplayable, stopped] {
+    // The submit's own deadline names no playtest.
+    let out_of_time = json!({
+        "type": "submitStopped", "workspace": "w", "revision": 3,
+        "why": { "type": "outOfTime", "seconds": 60 },
+    });
+    for event in [conflicted, crashed, unplayable, stopped, out_of_time] {
         let parsed: hub::Event = from_value(event.clone()).unwrap();
         assert_eq!(to_value(&parsed).unwrap(), event);
         let bare = unmark(&event);

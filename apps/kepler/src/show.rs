@@ -12,7 +12,7 @@ use kepler_protocol::{
     Path, WorkspaceId,
     edit::{ChangedBy, Outcome},
     hub::{
-        Brief, Claim, Entry, Event, Link, NoResult, Recipient, Refusal, Reply, Role, Task,
+        Brief, Claim, Entry, Event, Link, NoResult, Recipient, Refusal, Reply, Role, Stopped, Task,
         TaskState, UntrustedPath,
     },
     playtest::{Failure, Report},
@@ -576,12 +576,19 @@ pub fn describe(out: &mut String, entry: &Entry) {
             workspace,
             revision,
             why,
-        } => format!(
-            "stopped the submit of {} at revision {}: its playtest {}",
-            quote(&workspace.0),
-            revision.0,
-            describe_no_result(why)
-        ),
+        } => {
+            let why = match why {
+                Stopped::Playtest { why } => format!("its playtest {}", describe_no_result(why)),
+                Stopped::OutOfTime { seconds } => {
+                    format!("its playtests took longer than {seconds} seconds")
+                }
+            };
+            format!(
+                "stopped the submit of {} at revision {}: {why}",
+                quote(&workspace.0),
+                revision.0
+            )
+        }
         // This hub doesn't make these yet.
         Event::Broken { .. } | Event::GameStarted { .. } | Event::GameEnded { .. } => {
             serde_json::to_string(&entry.event).unwrap_or_default()
