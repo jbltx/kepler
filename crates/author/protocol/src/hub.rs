@@ -108,8 +108,8 @@ pub enum Request {
     /// Opens the evidence behind a link, as it was at the link's revision or tick. The answer is
     /// [`Reply::Values`] for a value, [`Reply::Observed`] for a replay or an instance, and
     /// [`Reply::Script`] for a script. For a thread, a decision or a task it is [`Reply::Entries`]:
-    /// what the log says about it, and the merges that link to it. If there are more, they come
-    /// after `next`.
+    /// what the log says about it, and the messages and merges that link to it. If there are more,
+    /// they come after `next`.
     Follow {
         link: Link,
     },
