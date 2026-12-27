@@ -869,6 +869,50 @@ fn a_game_with_playtests_changes_only_through_a_submit() {
     assert_eq!(project.text(RULES).unwrap(), r#"{"damage":1}"#);
 }
 
+/// For an audit: the log file alone says what ran on a merged edit, and what it gave.
+#[test]
+fn the_log_says_which_playtests_ran_on_an_edit() {
+    let scripts = [("a", script(30, 70.0)), ("b", script(0, 100.0))];
+    let project = guarded(&json!({ "damage": 1 }), &scripts);
+    let mut ada = Agent::join(&project, "ada");
+    let mine = ada.fork_with(2.0);
+    assert!(!applied(&ada.submit(&mine)));
+    let health = "playtests/a.json#/steps/1/attributes/Health";
+    ada.change(Revision(0), health, json!(40), Some(&mine));
+    assert!(applied(&ada.submit(&mine)));
+
+    let log = project.text(support::LOG).unwrap();
+    let lines = log.lines().map(|line| serde_json::from_str(line).unwrap());
+    let lines: Vec<Value> = lines.collect();
+    let is_merge = |line: &Value| line["entries"][0]["event"]["type"] == "merged";
+    let merge = lines.iter().position(is_merge).unwrap();
+    let workspace = &lines[merge]["workspace"]["workspace"];
+    assert_eq!(*workspace, json!(mine));
+    let runs: Vec<_> = lines[..merge]
+        .iter()
+        .map(|line| &line["entries"][0]["event"])
+        .filter(|event| event["type"] == "played" && event["workspace"] == *workspace)
+        .collect();
+    let results = |name: &str| {
+        let of_name = runs
+            .iter()
+            .filter(|run| run["document"]["untrustedPath"] == format!("playtests/{name}.json"));
+        let failures = of_name.map(|run| run["failure"]["message"]["untrustedText"].clone());
+        failures.collect::<Vec<_>>()
+    };
+    let wrong = json!("Health of hero is 40, expected 70");
+    assert_eq!(results("a"), [wrong, Value::Null]);
+    assert_eq!(results("b"), [Value::Null, Value::Null]);
+    // All on the same game, which is the one that merged. A missing key reads
+    // as null, and null equals null, so each run must name its content.
+    let contents: Vec<_> = runs.iter().map(|run| &run["content"]).collect();
+    assert!(
+        contents.iter().all(|content| !content.is_null()),
+        "{contents:?}"
+    );
+    assert!(contents.iter().all(|content| *content == contents[0]));
+}
+
 impl Agent {
     /// Another connection of the same session.
     fn again(&self, project: &Project) -> Self {
