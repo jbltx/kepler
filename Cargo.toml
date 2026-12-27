@@ -6,6 +6,7 @@ members = [
     "crates/author/cook/tests/scripts/*",
     "gates/scenes",
     "gates/scripts",
+    "games/*",
     "sdk",
     "sdk/examples/combat",
     "sdk/tests/engine",
@@ -21,6 +22,7 @@ license = "MIT OR Apache-2.0"
 publish = false
 
 [workspace.dependencies]
+kepler-content = { path = "crates/author/content" }
 kepler-ecs = { path = "crates/sim/ecs" }
 kepler-hub = { path = "crates/author/hub" }
 kepler-math = { path = "crates/sim/math" }
@@ -30,6 +32,7 @@ kepler-render = { path = "crates/present/render" }
 kepler-replay = { path = "crates/sim/replay" }
 kepler-script = { path = "crates/sim/script" }
 kepler-sdk = { path = "sdk" }
+kepler-spatial = { path = "crates/sim/spatial" }
 kepler-ugas = { path = "crates/sim/ugas" }
 # Gives YAML as events, so that `kepler-content` decides what each scalar means.
 saphyr-parser = "=0.4.1"

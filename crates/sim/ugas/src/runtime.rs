@@ -871,6 +871,22 @@ pub fn apply(world: &mut World, target: Entity, spec: EffectSpec) -> Result<Appl
     Runtime::new(world).apply(target, spec, source, None)
 }
 
+/// As [`apply`], but nobody is the instigator. UGAS §17.4 wants this for a region.
+///
+/// # Errors
+/// As [`apply`].
+pub fn apply_from_world(
+    world: &mut World,
+    target: Entity,
+    spec: EffectSpec,
+) -> Result<Application, Rejected> {
+    let source = Source {
+        instigator: None,
+        ability: None,
+    };
+    Runtime::new(world).apply(target, spec, source, None)
+}
+
 /// Removes an active or waiting effect. `false` if it's gone already.
 ///
 /// # Errors

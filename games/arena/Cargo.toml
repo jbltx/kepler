@@ -1,0 +1,29 @@
+[package]
+name = "kepler-arena"
+description = "The arena game: a hero who walks, two goblins, a fireball and lava"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+kepler-content = { workspace = true }
+kepler-ecs = { workspace = true }
+kepler-math = { workspace = true }
+kepler-physics = { workspace = true }
+kepler-replay = { workspace = true }
+kepler-spatial = { workspace = true }
+kepler-ugas = { workspace = true }
+serde = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }
+
+# A wasm module without a runner, see there.
+[[example]]
+name = "arena_digest"
+crate-type = ["cdylib"]

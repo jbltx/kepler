@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 fn arena() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/arena")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../games/arena")
 }
 
 fn arena_game() -> Game {
