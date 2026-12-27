@@ -23,7 +23,8 @@ type Result<T = ()> = std::result::Result<T, String>;
 const USAGE: &str = "usage: cargo xtask <command>
 
   gate                 every PR gate
-      --no-mutants     without the last one, for the train
+      --part <part>    only checks, tests or mutants. CI runs them at the same time
+      --no-mutants     without the last part, for the train
   rules                only the rules that need no build
   hash-compare         state hashes of the fixed scenes: native, wasm32 and golden
       --native         without wasm32
@@ -36,6 +37,7 @@ const USAGE: &str = "usage: cargo xtask <command>
       --dry-run        only says what it would do
   golden               writes new golden hashes. The PR needs the `gate-change` label
   tools                downloads the C++ compiler for wasm32
+      --mutants        also installs cargo-mutants
   train                merges the PRs that are ready
       --dry-run        only says what it would do, after running the gates
       --pick <bundle>  first job: merges the PRs into one commit
@@ -49,8 +51,11 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let result = run::go_to_root().and_then(|()| match args[..] {
-        ["gate"] => machine::with_slot(|| gate::all(true)),
-        ["gate", "--no-mutants"] => machine::with_slot(|| gate::all(false)),
+        ["gate"] => machine::with_slot(gate::all),
+        ["gate", "--no-mutants"] => machine::with_slot(gate::without_mutants),
+        ["gate", "--part", part] => {
+            gate::Part::parse(part).and_then(|part| machine::with_slot(|| gate::part(part)))
+        }
         ["rules"] => rules::check(),
         ["hash-compare", ref flags @ ..] => hashes::Options::parse(flags)
             .and_then(|options| machine::with_slot(|| hashes::compare(options))),
@@ -62,6 +67,7 @@ fn main() -> ExitCode {
         ["tidy", "--dry-run"] => tidy::run(true),
         ["golden"] => hashes::write_golden(),
         ["tools"] => tools::wasi_sdk().map(|path| println!("{}", path.display())),
+        ["tools", "--mutants"] => tools::wasi_sdk().and(mutants::program()).map(|_| ()),
         ["train", "--dry-run"] => train::dry_run(),
         ["train", "--pick", bundle] => train::pick(bundle),
         ["train", "--test", bundle] => train::test(bundle),

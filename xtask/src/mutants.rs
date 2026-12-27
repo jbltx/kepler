@@ -244,7 +244,7 @@ fn base() -> Result<String> {
 }
 
 /// The program, installed in the shared cache the first time.
-fn program() -> Result<String> {
+pub fn program() -> Result<String> {
     let root = crate::tools::cache()?.join(format!("cargo-mutants-{VERSION}"));
     let program = root
         .join("bin")
