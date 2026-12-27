@@ -171,7 +171,7 @@ mod tests {
     }
 
     fn commit(folder: &Path) {
-        run(folder, "git", &["init", "--quiet"]);
+        run(folder, "git", &["init", "--quiet", "-b", "main"]);
         run(folder, "git", &["add", "."]);
         let who = ["-c", "user.name=a", "-c", "user.email=a@example.com"];
         let args = [&who[..], &["commit", "--quiet", "--message", "a"]].concat();
