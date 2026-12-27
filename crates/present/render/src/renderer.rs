@@ -13,6 +13,11 @@ const SHADOW_MAP: u16 = 2048;
 /// Linear light.
 const SKY: [f32; 3] = [0.50, 0.63, 0.78];
 
+/// How to paint a [`Thing`], for the last part of its color. The shader compares with 0.75 and 0.25.
+const SQUARES: u8 = 255;
+const SIGN: u8 = 128;
+const PLAIN: u8 = 0;
+
 /// As in the shader, where a `vec3f` starts at a multiple of 16 bytes.
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -39,7 +44,7 @@ struct Instance {
 }
 
 impl Instance {
-    fn new(thing: &Thing) -> Self {
+    fn new(thing: &Thing, is_sign: bool) -> Self {
         let (size, half) = match thing.shape {
             Shape::Box { half } => ([half.x, half.y, half.z], 0.0),
             Shape::Sphere { radius } => ([radius; 3], 0.0),
@@ -47,12 +52,17 @@ impl Instance {
         };
         let (p, q) = (thing.at.position, thing.at.rotation);
         let [r, g, b] = thing.color;
+        let paint = match (is_sign, thing.squares) {
+            (true, _) => SIGN,
+            (false, true) => SQUARES,
+            (false, false) => PLAIN,
+        };
         Self {
             center: [p.x, p.y, p.z],
             half,
             rotation: [q.x, q.y, q.z, q.w],
             size,
-            color: [r, g, b, if thing.squares { 255 } else { 0 }],
+            color: [r, g, b, paint],
         }
     }
 }
@@ -168,26 +178,32 @@ impl Renderer {
 
     /// The order of `things` doesn't matter.
     pub fn draw(&mut self, gpu: &Gpu, frame: &Frame, view: &View, things: &[Thing]) {
-        let (boxes, round): (Vec<_>, Vec<_>) = things
-            .iter()
-            .partition(|t| matches!(t.shape, Shape::Box { .. }));
-        let instances: Vec<_> = boxes
-            .iter()
-            .chain(&round)
-            .copied()
-            .map(Instance::new)
-            .collect();
+        self.draw_with_signs(gpu, frame, view, things, &[]);
+    }
+
+    /// Also draws `signs`, such as a bar above a head. They have their own color, without
+    /// light, shadows, haze or squares. A thing in front of a sign hides it.
+    pub fn draw_with_signs(
+        &mut self,
+        gpu: &Gpu,
+        frame: &Frame,
+        view: &View,
+        things: &[Thing],
+        signs: &[Thing],
+    ) {
+        let mut instances = Vec::with_capacity(things.len() + signs.len());
+        let things = parts(&mut instances, things, false);
+        let signs = parts(&mut instances, signs, true);
         let bytes: &[u8] = bytemuck::cast_slice(&instances);
         if bytes.len() as u64 > self.instances.size() {
             self.instances = instance_buffer(&gpu.device, instances.len().next_power_of_two());
         }
         gpu.queue.write_buffer(&self.instances, 0, bytes);
-        gpu.queue
-            .write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals(view, frame)));
-
-        let count = |n: usize| u32::try_from(n).expect("fewer things than memory holds");
-        let (middle, end) = (count(boxes.len()), count(instances.len()));
-        let parts = [(&self.cube, 0..middle), (&self.capsule, middle..end)];
+        gpu.queue.write_buffer(
+            &self.globals,
+            0,
+            bytemuck::bytes_of(&globals(view, frame.size)),
+        );
 
         if self.layers.as_ref().is_none_or(|l| l.0 != frame.size) {
             let layer = |format| {
@@ -207,7 +223,7 @@ impl Renderer {
             });
             pass.set_pipeline(&self.shadow);
             pass.set_bind_group(0, &self.globals_group, &[]);
-            self.models(&mut pass, &parts);
+            self.models(&mut pass, &things);
         }
         {
             let [r, g, b] = SKY.map(f64::from);
@@ -228,14 +244,17 @@ impl Renderer {
             pass.set_pipeline(&self.picture);
             pass.set_bind_group(0, &self.globals_group, &[]);
             pass.set_bind_group(1, &self.shadow_group, &[]);
-            self.models(&mut pass, &parts);
+            self.models(&mut pass, &things);
+            self.models(&mut pass, &signs);
         }
         gpu.queue.submit([encoder.finish()]);
     }
 
-    fn models(&self, pass: &mut wgpu::RenderPass<'_>, parts: &[(&Model, Range<u32>)]) {
+    fn models(&self, pass: &mut wgpu::RenderPass<'_>, parts: &[Part]) {
         pass.set_vertex_buffer(1, self.instances.slice(..));
-        for (model, instances) in parts {
+        // A browser warns about a draw of nothing.
+        for (boxes, instances) in parts.iter().filter(|(_, some)| !some.is_empty()) {
+            let model = if *boxes { &self.cube } else { &self.capsule };
             pass.set_vertex_buffer(0, model.vertices.slice(..));
             pass.set_index_buffer(model.indices.slice(..), wgpu::IndexFormat::Uint16);
             pass.draw_indexed(0..model.count, 0, instances.clone());
@@ -243,10 +262,25 @@ impl Renderer {
     }
 }
 
+/// Whether these are boxes, not round things, and which instances they are.
+type Part = (bool, Range<u32>);
+
+/// Adds `all` to the instances, those with the same mesh next to each other.
+fn parts(instances: &mut Vec<Instance>, all: &[Thing], is_sign: bool) -> [Part; 2] {
+    [true, false].map(|boxes| {
+        let start = instances.len();
+        let some = all
+            .iter()
+            .filter(|t| matches!(t.shape, Shape::Box { .. }) == boxes);
+        instances.extend(some.map(|t| Instance::new(t, is_sign)));
+        let count = |n| u32::try_from(n).expect("fewer things than memory holds");
+        (boxes, count(start)..count(instances.len()))
+    })
+}
+
 #[allow(clippy::cast_precision_loss)] // A picture is never 2^24 pixels wide.
-fn globals(view: &View, frame: &Frame) -> Globals {
+fn globals(view: &View, [width, height]: [u32; 2]) -> Globals {
     let sun = view.to_sun.normalized().unwrap_or(kepler_math::Vec3::Y);
-    let [width, height] = frame.size;
     Globals {
         picture_from_world: view.matrix(width as f32 / height as f32),
         sun_from_world: view.sun_matrix(),
@@ -340,6 +374,22 @@ fn group(
     (layout, group)
 }
 
+/// How the shader finds the parts of a [`Vertex`] and an [`Instance`].
+const VERTEX_BUFFERS: [wgpu::VertexBufferLayout<'static>; 2] = [
+    wgpu::VertexBufferLayout {
+        array_stride: size_of::<Vertex>() as u64,
+        step_mode: wgpu::VertexStepMode::Vertex,
+        attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32],
+    },
+    wgpu::VertexBufferLayout {
+        array_stride: size_of::<Instance>() as u64,
+        step_mode: wgpu::VertexStepMode::Instance,
+        attributes: &wgpu::vertex_attr_array![
+            3 => Float32x3, 4 => Float32, 5 => Float32x4, 6 => Float32x3, 7 => Unorm8x4
+        ],
+    },
+];
+
 /// Without a `color` it only writes depth, for the shadow map.
 fn pipeline(
     device: &wgpu::Device,
@@ -361,20 +411,7 @@ fn pipeline(
             module: shader,
             entry_point: Some(vertex),
             compilation_options: Default::default(),
-            buffers: &[
-                Some(wgpu::VertexBufferLayout {
-                    array_stride: size_of::<Vertex>() as u64,
-                    step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32],
-                }),
-                Some(wgpu::VertexBufferLayout {
-                    array_stride: size_of::<Instance>() as u64,
-                    step_mode: wgpu::VertexStepMode::Instance,
-                    attributes: &wgpu::vertex_attr_array![
-                        3 => Float32x3, 4 => Float32, 5 => Float32x4, 6 => Float32x3, 7 => Unorm8x4
-                    ],
-                }),
-            ],
+            buffers: &VERTEX_BUFFERS.map(Some),
         },
         primitive: wgpu::PrimitiveState {
             cull_mode: Some(wgpu::Face::Back),
@@ -404,16 +441,200 @@ fn pipeline(
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use kepler_math::{Quat, Transform, Vec3};
+    use std::mem::offset_of;
     use wgpu::naga;
+
+    const SOURCE: &str = include_str!("shader.wgsl");
+
+    fn shader() -> naga::Module {
+        naga::front::wgsl::parse_str(SOURCE)
+            .unwrap_or_else(|e| panic!("{}", e.emit_to_string(SOURCE)))
+    }
+
+    fn thing(shape: Shape, x: f32, squares: bool) -> Thing {
+        Thing {
+            shape,
+            at: Transform {
+                position: Vec3::X * x,
+                rotation: Quat::IDENTITY,
+            },
+            color: [10, 20, 30],
+            squares,
+        }
+    }
+
+    const BOX: Shape = Shape::Box {
+        half: Vec3::new(1.0, 2.0, 3.0),
+    };
+    const BALL: Shape = Shape::Sphere { radius: 0.5 };
+    const CAPSULE: Shape = Shape::Capsule {
+        half: 0.7,
+        radius: 0.3,
+    };
+
+    #[test]
+    fn things_with_the_same_mesh_are_next_to_each_other() {
+        let things = [(BALL, 0.0), (BOX, 1.0), (CAPSULE, 2.0), (BOX, 3.0)];
+        let things = things.map(|(shape, x)| thing(shape, x, false));
+        let signs = [thing(BALL, 4.0, false), thing(BOX, 5.0, false)];
+        let mut instances = vec![];
+        let first = parts(&mut instances, &things, false);
+        let then = parts(&mut instances, &signs, true);
+        assert_eq!(first, [(true, 0..2), (false, 2..4)]);
+        assert_eq!(then, [(true, 4..5), (false, 5..6)]);
+        let order: Vec<f32> = instances.iter().map(|i| i.center[0]).collect();
+        assert_eq!(order, [1.0, 3.0, 0.0, 2.0, 5.0, 4.0]);
+        // Nothing to draw is an empty part, not a missing one.
+        let none = parts(&mut instances, &[], true);
+        assert_eq!(none, [(true, 6..6), (false, 6..6)]);
+    }
+
+    #[test]
+    fn a_shape_gives_its_mesh_the_right_size() {
+        for (shape, size, half) in [
+            (BOX, [1.0, 2.0, 3.0], 0.0),
+            (BALL, [0.5; 3], 0.0),
+            (CAPSULE, [0.3; 3], 0.7),
+        ] {
+            let instance = Instance::new(&thing(shape, 0.0, false), false);
+            assert_eq!((instance.size, instance.half), (size, half), "{shape:?}");
+        }
+    }
+
+    /// The limits are those of `fragment` in the shader.
+    #[test]
+    fn a_sign_is_painted_as_a_sign_even_with_squares() {
+        let paint = |squares, is_sign| {
+            let instance = Instance::new(&thing(BOX, 0.0, squares), is_sign);
+            assert_eq!(instance.color[..3], [10, 20, 30]);
+            f32::from(instance.color[3]) / 255.0
+        };
+        assert!(paint(true, false) > 0.75);
+        assert!(paint(false, false) < 0.25);
+        for squares in [true, false] {
+            assert!((0.26..0.74).contains(&paint(squares, true)));
+        }
+    }
+
+    #[test]
+    fn the_shader_gets_a_sun_of_length_one_and_the_size_of_a_shadow_pixel() {
+        let view = View {
+            eye: Vec3::new(1.0, 2.0, 3.0),
+            target: Vec3::ZERO,
+            angle: 1.0,
+            to_sun: Vec3::new(0.0, 0.0, 5.0),
+            shadows: 1024.0,
+            sight: 70.0,
+        };
+        let globals = globals(&view, [400, 200]);
+        assert_eq!(globals.picture_from_world, view.matrix(2.0));
+        assert_eq!(globals.to_sun, [0.0, 0.0, 1.0]);
+        assert_eq!((globals.eye, globals.sight), ([1.0, 2.0, 3.0], 70.0));
+        // 2048 m on 2048 pixels.
+        assert_eq!(globals.shadow_pixel, 1.0);
+        // A view without a sun has it straight above.
+        let dark = View {
+            to_sun: Vec3::ZERO,
+            ..view
+        };
+        assert_eq!(super::globals(&dark, [1, 1]).to_sun, [0.0, 1.0, 0.0]);
+    }
+
+    /// The members of a struct in the shader.
+    fn members<'m>(module: &'m naga::Module, name: &str) -> (&'m [naga::StructMember], u32) {
+        let mut types = module.types.iter().map(|(_, ty)| ty);
+        let ty = types.find(|ty| ty.name.as_deref() == Some(name)).unwrap();
+        match &ty.inner {
+            naga::TypeInner::Struct { members, span } => (members, *span),
+            other => panic!("{name} is {other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_shader_finds_the_globals_where_they_are() {
+        let module = shader();
+        let (members, span) = members(&module, "Globals");
+        let found: Vec<_> = members
+            .iter()
+            .map(|m| (m.name.as_deref().unwrap(), m.offset as usize))
+            .collect();
+        let expected = [
+            (
+                "picture_from_world",
+                offset_of!(Globals, picture_from_world),
+            ),
+            ("sun_from_world", offset_of!(Globals, sun_from_world)),
+            ("eye", offset_of!(Globals, eye)),
+            ("sight", offset_of!(Globals, sight)),
+            ("to_sun", offset_of!(Globals, to_sun)),
+            ("shadow_pixel", offset_of!(Globals, shadow_pixel)),
+            ("sky", offset_of!(Globals, sky)),
+        ];
+        assert_eq!(found, expected);
+        assert_eq!(span as usize, size_of::<Globals>());
+    }
+
+    #[test]
+    fn the_shader_finds_the_parts_of_a_vertex_and_a_thing() {
+        let [vertex, instance] = VERTEX_BUFFERS;
+        let offsets = |buffer: &wgpu::VertexBufferLayout<'_>| -> Vec<usize> {
+            buffer
+                .attributes
+                .iter()
+                .map(|a| a.offset as usize)
+                .collect()
+        };
+        assert_eq!(
+            offsets(&vertex),
+            [
+                offset_of!(Vertex, position),
+                offset_of!(Vertex, normal),
+                offset_of!(Vertex, end)
+            ]
+        );
+        assert_eq!(
+            offsets(&instance),
+            [
+                offset_of!(Instance, center),
+                offset_of!(Instance, half),
+                offset_of!(Instance, rotation),
+                offset_of!(Instance, size),
+                offset_of!(Instance, color)
+            ]
+        );
+        // The shader takes as many numbers for each as we give.
+        let module = shader();
+        let (members, _) = members(&module, "Input");
+        let given: Vec<_> = vertex
+            .attributes
+            .iter()
+            .chain(instance.attributes)
+            .collect();
+        assert_eq!(members.len(), given.len());
+        for (member, given) in members.iter().zip(given) {
+            let Some(naga::Binding::Location { location, .. }) = member.binding else {
+                panic!("{member:?}");
+            };
+            assert_eq!(location, given.shader_location, "{:?}", member.name);
+            let taken = module.types[member.ty].inner.components().unwrap_or(1);
+            let numbers = match given.format {
+                wgpu::VertexFormat::Float32 => 1,
+                wgpu::VertexFormat::Float32x3 => 3,
+                wgpu::VertexFormat::Float32x4 | wgpu::VertexFormat::Unorm8x4 => 4,
+                other => panic!("{other:?}"),
+            };
+            assert_eq!(taken, numbers, "{:?}", member.name);
+        }
+    }
 
     /// Also on a machine without a graphics card, where nothing else reads the shader.
     #[test]
     fn the_shader_is_valid() {
-        let source = include_str!("shader.wgsl");
-        let module = naga::front::wgsl::parse_str(source)
-            .unwrap_or_else(|e| panic!("{}", e.emit_to_string(source)));
+        let module = shader();
         naga::valid::Validator::new(Default::default(), naga::valid::Capabilities::empty())
             .validate(&module)
-            .unwrap_or_else(|e| panic!("{}", e.emit_to_string(source)));
+            .unwrap_or_else(|e| panic!("{}", e.emit_to_string(SOURCE)));
     }
 }

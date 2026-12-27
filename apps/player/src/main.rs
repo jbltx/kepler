@@ -1,14 +1,21 @@
-//! `kepler-player` plays a scene in a window, or without one. `--help` says how. As wasm it plays on
-//! a web page, see `web.rs`.
+//! `kepler-player` plays arena in a window, or without one. `--help` says how. As wasm it plays on a
+//! web page, see `web.rs`.
 
+mod arena;
 #[cfg(not(target_arch = "wasm32"))]
 mod cli;
 mod clock;
+mod follow;
+mod hashes;
+mod keys;
 mod orbit;
 #[cfg(not(target_arch = "wasm32"))]
 mod picture;
 mod player;
 mod scene;
+#[cfg(not(target_arch = "wasm32"))]
+mod script;
+mod show;
 #[cfg(target_arch = "wasm32")]
 mod web;
 mod window;

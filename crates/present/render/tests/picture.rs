@@ -31,9 +31,13 @@ struct Picture(Vec<u8>);
 
 impl Picture {
     fn draw(gpu: &Gpu, things: &[Thing]) -> Self {
+        Self::with_signs(gpu, things, &[])
+    }
+
+    fn with_signs(gpu: &Gpu, things: &[Thing], signs: &[Thing]) -> Self {
         let canvas = Canvas::new(gpu, [SIZE, SIZE]);
         let mut renderer = Renderer::new(gpu, Canvas::FORMAT);
-        renderer.draw(gpu, &canvas.frame(), &VIEW, things);
+        renderer.draw_with_signs(gpu, &canvas.frame(), &VIEW, things, signs);
         Self(canvas.read(gpu).unwrap())
     }
 
@@ -119,4 +123,31 @@ fn more_things_than_there_was_room_for() {
     things.push(ball);
     let [red, green, _] = Picture::draw(&gpu, &things).at(0.0, 0.0);
     assert!(red > 2 * green, "the last one is there: {red} {green}");
+}
+
+#[test]
+fn a_sign_has_its_own_color_and_no_shadow() {
+    let Some(gpu) = gpu() else { return };
+    let color = [220, 130, 30];
+    let round = Shape::Sphere { radius: 0.5 };
+    let flat = Shape::Box {
+        half: Vec3::new(0.5, 0.1, 0.5),
+    };
+    let signs = [
+        thing(round, Vec3::Y * 1.5, color),
+        thing(flat, Vec3::new(2.0, 0.0, 2.0), color),
+        // Below the floor.
+        thing(flat, Vec3::new(-2.0, -1.0, 2.0), color),
+    ];
+    let empty = Picture::draw(&gpu, &[floor()]);
+    let picture = Picture::with_signs(&gpu, &[floor()], &signs);
+    let is_near = |a: [i32; 3], b: [i32; 3]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 8);
+    // The lower left of the ball looks away from the sun.
+    for (x, z) in [(0.0, 0.0), (-0.4, 0.2), (2.0, 2.0)] {
+        let seen = picture.at(x, z);
+        assert!(is_near(seen, color.map(i32::from)), "{x} {z}: {seen:?}");
+    }
+    for (x, z) in [(-1.5, 0.0), (-2.0, 2.0)] {
+        assert!(is_near(picture.at(x, z), empty.at(x, z)), "{x} {z}");
+    }
 }
