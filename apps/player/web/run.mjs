@@ -65,7 +65,7 @@ const build = () => {
     });
     const module = join(target, triple, "release/kepler-player.wasm");
     run(wasmBindgen(), [module, "--target", "web", "--no-typescript", "--remove-name-section", "--out-dir", out]);
-    copyFileSync(join(root, "apps/player/web/index.html"), join(out, "index.html"));
+    for (const page of ["index.html", "check.js"]) copyFileSync(join(root, "apps/player/web", page), join(out, page));
     // Or an older Node reads the generated file as CommonJS. A browser doesn't need this.
     writeFileSync(join(out, "package.json"), '{ "type": "module" }\n');
 };
