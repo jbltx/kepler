@@ -333,14 +333,9 @@ impl Controller {
     }
 
     /// Whether this cost leaves every attribute at its minimum or above, or at 0 if it has none.
-    /// Nothing is clamped (UGAS §8.3). `stream` is the one that an application would draw from.
-    pub fn affordable(
-        &self,
-        content: &Content,
-        cost: &EffectDef,
-        level: NonZeroU32,
-        mut stream: Pcg32,
-    ) -> bool {
+    /// Nothing is clamped (UGAS §8.3). A random cost is what an activation would pay now. That takes
+    /// its own stream from the controller, and the cost is the first to draw from it (UGAS §9.5).
+    pub fn affordable(&self, content: &Content, cost: &EffectDef, level: NonZeroU32) -> bool {
         let has = |id| self.base.contains_key(&id);
         // Unlike an application, a cost must not name an attribute that the controller lacks.
         if !cost.modifiers.iter().all(|m| has(m.attribute))
@@ -350,7 +345,9 @@ impl Controller {
         }
         let mut changes = self.changes(content, cost, level);
         if !cost.calculations.is_empty() {
-            let mut stream = stream.derive();
+            // On a copy: a check draws nothing.
+            let mut activation = self.stream.clone().derive();
+            let mut stream = activation.derive();
             for calculation in &cost.calculations {
                 changes.extend(calculation.execute(&mut stream));
             }

@@ -1,10 +1,11 @@
 //! The arena demo's fireball, and what the corpus doesn't show of abilities.
 
 use kepler_ecs::{Entity, Schedule, World};
+use kepler_math::Pcg32;
 use kepler_ugas::content::{
-    AbilityDef, AbilityGrant, Affiliation, AttributeDef, AttributeSet, Bound, Content,
-    ControllerDef, CurveDef, Definitions, Duration, EffectDef, Magnitude, Modifier, Operation,
-    Period, Tag, Task,
+    AbilityDef, AbilityGrant, Affiliation, AttributeDef, AttributeSet, Bound, Calculation, Change,
+    Content, ControllerDef, CurveDef, Definitions, Duration, EffectDef, Magnitude, Modifier,
+    Operation, Period, Tag, Task,
 };
 use kepler_ugas::save::{CaptureError, Reason, Snapshot, capture, restore};
 use kepler_ugas::{
@@ -470,6 +471,59 @@ fn an_ability_that_cannot_start_changes_nothing() {
     assert!(!set_team(world, arena.hero, None));
 }
 
+/// Takes 1 to 60 mana, and adds as much to `MaxHealth`, which shows it without a clamp.
+#[derive(Debug)]
+struct Gamble;
+
+impl Calculation for Gamble {
+    fn execute(&self, random: &mut Pcg32) -> Vec<Change> {
+        let stake = f64::from(random.next_int(1, 61).unwrap());
+        let changes = [("Mana", -stake), ("MaxHealth", stake)];
+        let changes = changes.map(|(attribute, magnitude)| Change {
+            attribute: AttributeId::of(attribute),
+            operation: Operation::Add,
+            magnitude,
+        });
+        changes.to_vec()
+    }
+}
+
+/// `View::affordable`, the check and the payment draw the same numbers, also after earlier casts.
+#[test]
+fn a_random_cost_is_the_one_that_was_shown() {
+    let stake = EffectDef {
+        modifiers: vec![],
+        calculations: vec![Arc::new(Gamble)],
+        ..instant("Stake", "Mana", 0.0)
+    };
+    let bet = AbilityDef {
+        name: "Bet".into(),
+        cost: Some(EffectId::of("Stake")),
+        ..AbilityDef::default()
+    };
+    let mut arena = with(vec![stake], vec![bet]);
+    let hero = arena.hero;
+    for seed in 0..200 {
+        add_controller(&mut arena.world, hero, ControllerId::of(HERO), seed).unwrap();
+        loop {
+            let before = arena.world.save().unwrap();
+            let stake = EffectSpec::new(EffectId::of("Stake"));
+            let affordable = view(&arena.world, hero).unwrap().affordable(stake);
+            let mana = arena.value(hero, "Mana");
+            let result = arena.cast("Bet").map(|_| ());
+            if !affordable {
+                assert_eq!(result, Err(NotActivated::CantPay), "{seed}: {mana}");
+                assert!(arena.world.save().unwrap() == before, "{seed}: {mana}");
+                break;
+            }
+            assert_eq!(result, Ok(()), "{seed}: {mana}");
+            // What was paid is what was checked: nothing had to be clamped.
+            let paid = arena.value(hero, "MaxHealth") - 100.0;
+            assert_eq!(arena.value(hero, "Mana"), 100.0 - paid, "{seed}: {mana}");
+        }
+    }
+}
+
 #[test]
 fn every_reason_has_its_own_text() {
     let reasons = [
@@ -712,6 +766,48 @@ fn a_target_can_go_away_during_the_cast() {
     arena.world.insert(near, edge);
     arena.go_to(18.0);
     assert_eq!(arena.value(near, "Health"), 35.0);
+}
+
+/// UGAS §10.8 rule 1: only a range or an affiliation of the ability itself stops the activation.
+#[test]
+fn a_target_can_be_gone_before_the_cast() {
+    let doom = |name: &str, max_range, target| AbilityDef {
+        name: name.into(),
+        cost: Some(EffectId::of("ManaCostEffect_25")),
+        cooldown: Some(EffectId::of("Rest")),
+        max_range,
+        target,
+        tasks: vec![
+            to_target("SimpleDamageEffect"),
+            Task::WaitDelay(0.5),
+            to_target("SimpleDamageEffect"),
+        ],
+        ..AbilityDef::default()
+    };
+    let abilities = vec![
+        doom("Near", Some(20.0), None),
+        doom("Any", None, Some(Affiliation::Any)),
+        doom("Free", None, None),
+    ];
+    let mut arena = with(vec![lasting("Rest", 5.0, "Cooldown.Rest")], abilities);
+    let (hero, [near, gone]) = (arena.hero, arena.goblins);
+    arena.world.despawn(gone);
+    let before = arena.world.save().unwrap();
+    for (ability, why) in [
+        ("Near", NotActivated::OutOfRange),
+        ("Any", NotActivated::WrongTarget),
+    ] {
+        assert_eq!(arena.cast_at(ability, gone), Err(why));
+        assert!(arena.world.save().unwrap() == before, "{ability}");
+    }
+
+    let free = arena.cast_at("Free", gone).unwrap();
+    assert!(arena.is_active(free));
+    arena.go_to(1.0);
+    assert!(!arena.is_active(free));
+    assert_eq!(arena.value(hero, "Mana"), 75.0);
+    assert!(arena.has(hero, "Cooldown.Rest"));
+    assert_eq!(arena.value(near, "Health"), 60.0, "nobody else is hit");
 }
 
 #[test]

@@ -984,18 +984,16 @@ impl View<'_> {
         self.controller.activations.iter().any(|a| a.grant == grant)
     }
 
-    /// Whether the entity can pay this cost, an instant effect. `false` also if it lacks an attribute
-    /// of the cost, or a magnitude has no value.
+    /// Whether the entity can pay this cost of an ability, an instant effect. `false` also if it lacks
+    /// an attribute of the cost, or a magnitude has no value. If the cost is random, this looks at
+    /// what an activation would pay now. An [`apply`] draws other numbers.
     #[must_use]
     pub fn affordable(&self, cost: EffectSpec) -> bool {
         self.content.effect(cost.effect).is_some_and(|effect| {
             effect.duration == Duration::Instant
-                && self.controller.affordable(
-                    &self.content,
-                    effect,
-                    cost.level,
-                    self.controller.stream.clone(),
-                )
+                && self
+                    .controller
+                    .affordable(&self.content, effect, cost.level)
         })
     }
 

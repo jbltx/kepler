@@ -169,13 +169,13 @@ impl Runtime<'_> {
         {
             return Err(NotActivated::OnCooldown);
         }
-        if let Some(cost) = ability.cost {
-            // The one that `commit` would draw from, on a copy: a check draws nothing.
-            let stream = gc.stream.clone().derive();
-            if !gc.affordable(content, content.known(cost), grant.level, stream) {
-                return Err(NotActivated::CantPay);
-            }
+        if let Some(cost) = ability.cost
+            && !gc.affordable(content, content.known(cost), grant.level)
+        {
+            return Err(NotActivated::CantPay);
         }
+        // A named target that is gone fails these two. Without a range and an affiliation the
+        // ability starts anyway, and its tasks hit nobody (UGAS §10.8 rule 1).
         if let Some(target) = target {
             if !self.is_in_range(owner, target, limit(ability.max_range)) {
                 return Err(NotActivated::OutOfRange);
@@ -463,6 +463,10 @@ impl Runtime<'_> {
 /// Starts the ability of a grant, now: it pays the cost, starts the cooldown and runs up to the first
 /// task that waits. `target` is the one that the player or the game chose. Without it, a task that
 /// needs a target takes the nearest one.
+///
+/// A named target can be gone, now or when the wait is over. A task then hits nobody, and nothing is
+/// paid back. Only an ability with a range or a [`target`](crate::content::AbilityDef::target) of its
+/// own doesn't start if the target is gone already.
 ///
 /// # Errors
 /// If a check of UGAS §8.3 fails, or the cost or the cooldown can't be applied. Nothing has changed
