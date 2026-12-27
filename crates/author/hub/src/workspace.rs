@@ -78,7 +78,7 @@ pub(crate) enum Step {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         links: Vec<Link>,
     },
-    /// Submitted or discarded.
+    /// Submitted or discarded. A submit has its merge in the same line.
     Ended { workspace: WorkspaceId },
 }
 

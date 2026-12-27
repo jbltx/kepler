@@ -12,7 +12,9 @@ use serde_json::{Value, json};
 
 use crate::{
     DECISIONS, Hub, LOG, TASKS, data,
-    disk::{Blocked, Kind, LOCAL, Listed, Reader, locate, locate_folder, make_folders, sync_names},
+    disk::{
+        Blocked, Disk, Kind, LOCAL, Listed, Reader, locate, locate_folder, make_folders, sync_names,
+    },
     is_id, is_name, refuse,
     state::{Pending, Record},
     versions::{Content, FileVersion, Place, Stored},
@@ -80,72 +82,100 @@ pub(crate) fn disk<T>(result: std::io::Result<T>) -> Result<T, Refusal> {
     })
 }
 
+/// Whether there is a log, and nothing in its place that isn't one.
+pub(crate) fn has_log(from: &dyn Disk) -> Result<bool, Refusal> {
+    match locate(from, &mut Listed::default(), LOG) {
+        // The hub never writes this name. Where case counts, it would start a second log.
+        Ok((name, true)) if name != LOG => {
+            let message = format!("{name} must be named {LOG}. Rename it by hand");
+            refuse(Code::Internal, message)
+        }
+        Ok((_, exists)) => Ok(exists),
+        Err(Blocked::Disk(e)) => disk(Err(e)),
+        Err(Blocked::File(why)) => refuse(Code::Internal, format!("{LOG}: {why}")),
+    }
+}
+
+/// How much of the log is there.
+#[derive(Default)]
+pub(crate) struct Walked {
+    /// Up to the end of the last complete line. 0 if not even the first one is.
+    pub length: u64,
+    /// Half a line comes after that.
+    pub torn: bool,
+}
+
+/// Gives each line of the log to `take`, which says `None` if it doesn't fit to those before it.
+///
+/// The log has no limit: it grows with the project. So this has one line at a time in memory.
+pub(crate) fn walk(
+    from: &dyn Disk,
+    mut take: impl FnMut(Record, Place) -> Option<()>,
+) -> Result<Walked, Refusal> {
+    let mut log = BufReader::with_capacity(
+        1 << 20,
+        Reader {
+            disk: from,
+            file: LOG,
+            at: 0,
+        },
+    );
+    let (mut walked, mut last) = (Walked::default(), 0);
+    let mut line = Vec::new();
+    for number in 1.. {
+        line.clear();
+        disk(log.read_until(b'\n', &mut line))?;
+        let damaged = || damaged(&format!("line {number}"));
+        if line.last() != Some(&b'\n') {
+            if number == 1 && !HEADER.starts_with(&line) {
+                return damaged();
+            }
+            // Half a line: the hub stopped while it wrote it, or writes it now.
+            walked.torn = !line.is_empty();
+            break;
+        }
+        let place = Place {
+            at: walked.length,
+            length: line.len(),
+        };
+        walked.length += line.len() as u64;
+        if number == 1 {
+            if line != HEADER {
+                return damaged();
+            }
+            continue;
+        }
+        let Some(record) = read_record(&line) else {
+            return damaged();
+        };
+        for entry in &record.entries {
+            last += 1;
+            if entry.sequence.0 != last {
+                return damaged();
+            }
+        }
+        if take(record, place).is_none() {
+            return damaged();
+        }
+    }
+    Ok(walked)
+}
+
 impl Hub {
     pub(crate) fn load(&mut self) -> Result<(), Refusal> {
-        let exists = match locate(&*self.disk, &mut Listed::default(), LOG) {
-            Ok((_, false)) => false,
-            // The hub never writes this name. Where case counts, it would start a second log.
-            Ok((name, true)) if name != LOG => {
-                let message = format!("{name} must be named {LOG}. Rename it by hand");
-                return refuse(Code::Internal, message);
-            }
-            Ok((_, true)) => true,
-            Err(Blocked::Disk(e)) => return disk(Err(e)),
-            Err(Blocked::File(why)) => return refuse(Code::Internal, format!("{LOG}: {why}")),
-        };
-        // The log has no limit: it grows with the project. So this takes one line at a time.
-        let mut log = BufReader::with_capacity(
-            1 << 20,
-            Reader {
-                disk: &*self.disk,
-                file: LOG,
-                at: 0,
-            },
-        );
-        let mut line = Vec::new();
-        for number in 1.. {
-            line.clear();
-            if exists {
-                disk(log.read_until(b'\n', &mut line))?;
-            }
-            let damaged = || damaged(&format!("line {number}"));
-            if line.last() != Some(&b'\n') {
-                // Half a line: the hub stopped while it wrote it.
-                self.torn = !line.is_empty();
-                if number > 1 {
-                    break;
+        if has_log(&*self.disk)? {
+            let read = walk(&*self.disk, |record, place| {
+                if record.done {
+                    self.pending.clear();
                 }
-                if !HEADER.starts_with(&line) {
-                    return damaged();
-                }
-                return self.append(HEADER);
-            }
-            let place = Place {
-                at: self.log_length,
-                length: line.len(),
-            };
-            self.log_length += line.len() as u64;
-            if number == 1 {
-                if line != HEADER {
-                    return damaged();
-                }
-                continue;
-            }
-            let Some(record) = read_record(&line) else {
-                return damaged();
-            };
-            let next = self.state.end().0 + 1;
-            let mut numbers = record.entries.iter().zip(next..);
-            if !numbers.all(|(entry, number)| entry.sequence.0 == number) {
-                return damaged();
-            }
-            if record.done {
-                self.pending.clear();
-            }
-            let Some(pending) = self.state.apply(record, place, None) else {
-                return damaged();
-            };
-            self.pending.extend(pending);
+                self.pending.extend(self.state.apply(record, place, None)?);
+                Some(())
+            })?;
+            self.log_length = read.length;
+            self.torn = read.torn;
+        }
+        if self.log_length == 0 {
+            return self.append(HEADER);
         }
         self.unmarked = !self.pending.is_empty();
         if self.unmarked {

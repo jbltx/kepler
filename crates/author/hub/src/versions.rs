@@ -6,15 +6,21 @@
 
 use std::{io::Read, sync::Arc};
 
-use kepler_protocol::{Revision, hub::Refusal};
+use kepler_protocol::{
+    ContentHash, Path, Revision,
+    hub::{Code, Refusal},
+    playtest::Script,
+};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::{
-    Hub, LOG,
-    disk::Reader,
+    LOG, data,
+    disk::{Disk, Reader},
     files::{damaged, disk, read_record},
     patch::{self, Splice},
-    state::Record,
+    refuse,
+    state::{Record, State},
 };
 
 /// The most patches in a row. An old version has to read them all.
@@ -137,52 +143,85 @@ impl Document {
         let after = self.versions.partition_point(|v| v.revision <= revision);
         after.checked_sub(1)
     }
-}
 
-impl Hub {
-    /// A document at some revision. The outer `None` if the hub didn't know it then.
-    pub(crate) fn at(&self, doc: &str, revision: Revision) -> Result<Option<Content>, Refusal> {
-        let Some(document) = self.state.document(doc) else {
-            return Ok(None);
-        };
-        let at = document.at(revision);
-        at.map(|at| self.version(document, at)).transpose()
-    }
-
-    /// The same for a document that the hub maybe saw only later. Until then nobody had changed it
-    /// through the hub, so it was what the hub saw first.
-    pub(crate) fn at_or_first(&self, doc: &str, revision: Revision) -> Result<Content, Refusal> {
-        match self.state.document(doc) {
-            Some(document) => self.version(document, document.at(revision).unwrap_or(0)),
-            None => Ok(None),
-        }
-    }
-
-    fn version(&self, document: &Document, at: usize) -> Result<Content, Refusal> {
-        let versions = &document.versions;
+    fn version(&self, disk: &dyn Disk, at: usize) -> Result<Content, Refusal> {
+        let versions = &self.versions;
         if at + 1 >= versions.len() {
-            return Ok(document.latest.clone());
+            return Ok(self.latest.clone());
         }
         let whole = versions[..=at].iter().rposition(|version| version.is_whole);
         let mut content = None;
         for version in &versions[whole.unwrap_or(0)..=at] {
-            let mut files = self.line(version.line)?.files.into_iter();
+            let mut files = read_line(disk, version.line)?.files.into_iter();
             let stored = files.nth(version.file).map(|file| file.text);
             let next = stored.and_then(|stored| stored.after(&content));
             content = next.map_or_else(|| damaged("a line"), Ok)?;
         }
         Ok(content)
     }
+}
 
-    /// Reads a line of the log again.
-    pub(crate) fn line(&self, Place { at, length }: Place) -> Result<Record, Refusal> {
-        let mut line = vec![0; length];
-        let mut log = Reader {
-            disk: &*self.disk,
-            file: LOG,
-            at,
+/// A value at some revision, as the hub knew it then.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Known {
+    Value(Value),
+    /// The document was there, without this value.
+    NoValue,
+    /// There was no such document: it was removed, or nobody had made it yet.
+    NoDocument,
+    /// The hub hadn't seen the document yet. It learns of one when somebody first needs it, so the
+    /// document may have been there.
+    Unseen,
+}
+
+impl State {
+    pub fn value(&self, disk: &dyn Disk, path: &Path, at: Revision) -> Result<Known, Refusal> {
+        if at > self.revision {
+            return refuse(Code::BadRequest, "the hub isn't at that revision yet");
+        }
+        let Some(document) = self.document(path.doc()) else {
+            return Ok(Known::Unseen);
         };
-        disk(log.read_exact(&mut line))?;
-        read_record(&line).map_or_else(|| damaged("a line"), Ok)
+        let Some(at) = document.at(at) else {
+            return Ok(Known::Unseen);
+        };
+        let Some(text) = document.version(disk, at)? else {
+            return Ok(Known::NoDocument);
+        };
+        let value = data::parse(path.doc(), &text);
+        let value = value.as_ref().and_then(|v| v.pointer(path.pointer()));
+        Ok(value.map_or(Known::NoValue, |value| Known::Value(value.clone())))
     }
+
+    /// A document that the hub maybe saw only after that revision. Until then nobody had changed it
+    /// through the hub, so it was what the hub saw first.
+    pub fn at_or_first(
+        &self,
+        disk: &dyn Disk,
+        doc: &str,
+        revision: Revision,
+    ) -> Result<Content, Refusal> {
+        match self.document(doc) {
+            Some(document) => document.version(disk, document.at(revision).unwrap_or(0)),
+            None => Ok(None),
+        }
+    }
+
+    /// The script of a playtest that came with its call.
+    pub fn script(&self, disk: &dyn Disk, hash: &ContentHash) -> Result<Option<Script>, Refusal> {
+        let line = self.scripts.get(hash).map(|place| read_line(disk, *place));
+        Ok(line.transpose()?.and_then(|line| line.script))
+    }
+}
+
+/// Reads a line of the log again.
+fn read_line(from: &dyn Disk, Place { at, length }: Place) -> Result<Record, Refusal> {
+    let mut line = vec![0; length];
+    let mut log = Reader {
+        disk: from,
+        file: LOG,
+        at,
+    };
+    disk(log.read_exact(&mut line))?;
+    read_record(&line).map_or_else(|| damaged("a line"), Ok)
 }

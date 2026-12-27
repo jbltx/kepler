@@ -83,17 +83,39 @@ pub(crate) fn sync_names(disk: &mut dyn Disk, file: &str) -> io::Result<()> {
 /// A project in a folder. While it is open, no other hub can open it.
 pub struct Folder {
     root: PathBuf,
-    /// Unlocks when it closes, also after a crash.
-    _lock: File,
+    /// Unlocks when it closes, also after a crash. `None` if this is only for reading.
+    lock: Option<File>,
 }
 
 impl Folder {
     /// # Errors
     /// If the folder can't be used, another hub has it, or the hub's own files in it are links.
     pub fn open(root: impl Into<PathBuf>) -> io::Result<Self> {
+        let mut folder = Self::unlocked(root)?;
+        fs::create_dir_all(folder.root.join(LOCAL))?;
+        let lock = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(folder.root.join(LOCAL).join("lock"))?;
+        lock.try_lock().map_err(|e| match e {
+            fs::TryLockError::WouldBlock => {
+                io::Error::new(ErrorKind::ResourceBusy, "another hub has this project open")
+            }
+            fs::TryLockError::Error(e) => e,
+        })?;
+        folder.lock = Some(lock);
+        // The first write to the log syncs the names of all these.
+        let ignore = format!("{LOCAL}/.gitignore");
+        folder.put(&ignore, b"*\n")?;
+        folder.sync_file(&ignore)?;
+        Ok(folder)
+    }
+
+    /// Without the lock, for somebody who only reads. This changes nothing on the disk.
+    pub(crate) fn unlocked(root: impl Into<PathBuf>) -> io::Result<Self> {
         let root = root.into();
-        let lock = format!("{LOCAL}/lock");
-        for name in [PRIVATE, LOCAL, &lock] {
+        for name in [PRIVATE, LOCAL, &format!("{LOCAL}/lock")] {
             match fs::symlink_metadata(root.join(name)) {
                 Ok(found) if found.is_symlink() => {
                     return Err(io::Error::other(format!("{name} is a link. Remove it.")));
@@ -102,26 +124,9 @@ impl Folder {
                 _ => {}
             }
         }
-        // Not `create_dir_all` on the project itself: a wrong path must not become a new project.
+        // A wrong path must not become a new project.
         fs::metadata(&root)?;
-        fs::create_dir_all(root.join(LOCAL))?;
-        let lock = OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(root.join(lock))?;
-        lock.try_lock().map_err(|e| match e {
-            fs::TryLockError::WouldBlock => {
-                io::Error::new(ErrorKind::ResourceBusy, "another hub has this project open")
-            }
-            fs::TryLockError::Error(e) => e,
-        })?;
-        let mut folder = Self { root, _lock: lock };
-        // The first write to the log syncs the names of all these.
-        let ignore = format!("{LOCAL}/.gitignore");
-        folder.put(&ignore, b"*\n")?;
-        folder.sync_file(&ignore)?;
-        Ok(folder)
+        Ok(Self { root, lock: None })
     }
 }
 
