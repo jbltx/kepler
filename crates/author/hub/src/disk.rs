@@ -190,18 +190,20 @@ impl Disk for Folder {
         let (from, to) = (self.root.join(from), self.root.join(to));
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = |found: fs::Metadata| found.permissions().mode() & 0o777;
+            use std::os::unix::fs::{MetadataExt, PermissionsExt};
+            let rights = |found: fs::Metadata| (found.permissions().mode() & 0o777, found.gid());
             let old = match fs::symlink_metadata(&to) {
                 Err(e) if e.kind() == ErrorKind::NotFound => None,
-                old => Some(mode(old?)),
+                old => Some(rights(old?)),
             };
-            if let Some(old) = old
-                && old != mode(fs::symlink_metadata(&from)?)
+            if let Some((mode, gid)) = old
+                && (mode, gid) != rights(fs::symlink_metadata(&from)?)
             {
                 // Open before that, because maybe nobody can write to it afterwards.
                 let open = OpenOptions::new().write(true).open(&from)?;
-                open.set_permissions(fs::Permissions::from_mode(old))?;
+                take_rights(&open, mode, gid, |open, gid| {
+                    std::os::unix::fs::fchown(open, None, Some(gid))
+                })?;
                 open.sync_all()?;
             }
         }
@@ -228,6 +230,26 @@ impl Disk for Folder {
         }
         Ok(())
     }
+}
+
+/// Gives a new file the mode and group of the one it replaces. The new file is made in
+/// [`LOCAL`], so it can have another group. Group bits then open it to the wrong people, so they
+/// go if the group can't follow.
+#[cfg(unix)]
+fn take_rights(
+    open: &File,
+    mode: u32,
+    gid: u32,
+    chown: impl FnOnce(&File, u32) -> io::Result<()>,
+) -> io::Result<()> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let found = open.metadata()?;
+    let mode = if found.gid() == gid || chown(open, gid).is_ok() {
+        mode
+    } else {
+        mode & !0o070
+    };
+    open.set_permissions(fs::Permissions::from_mode(mode))
 }
 
 /// Why a document can't be used. The hub leaves such a file alone.
@@ -337,4 +359,62 @@ fn find(
         }
     }
     Ok((found, last))
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    use super::*;
+
+    fn file(name: &str) -> (PathBuf, File) {
+        let path = std::env::temp_dir().join(format!("kepler-hub-{}-{name}", std::process::id()));
+        drop(fs::remove_file(&path));
+        let open = OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&path)
+            .unwrap();
+        open.set_permissions(fs::Permissions::from_mode(0o600))
+            .unwrap();
+        (path, open)
+    }
+
+    fn mode(open: &File) -> u32 {
+        open.metadata().unwrap().permissions().mode() & 0o777
+    }
+
+    // Making a file with another group needs a second group, which a test can't count on. So
+    // these fake the chown.
+    #[test]
+    fn group_bits_go_when_the_group_cant_follow() {
+        let (path, open) = file("lost-group");
+        let other = open.metadata().unwrap().gid().wrapping_add(1);
+        take_rights(&open, 0o640, other, |_, _| Err(io::Error::other("no"))).unwrap();
+        assert_eq!(mode(&open), 0o600);
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn group_bits_stay_when_the_group_follows() {
+        let (path, open) = file("new-group");
+        let other = open.metadata().unwrap().gid().wrapping_add(1);
+        let mut asked = None;
+        take_rights(&open, 0o640, other, |_, gid| {
+            asked = Some(gid);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!((asked, mode(&open)), (Some(other), 0o640));
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn the_same_group_needs_no_chown() {
+        let (path, open) = file("same-group");
+        let gid = open.metadata().unwrap().gid();
+        take_rights(&open, 0o640, gid, |_, _| panic!("no chown")).unwrap();
+        assert_eq!(mode(&open), 0o640);
+        fs::remove_file(path).unwrap();
+    }
 }
