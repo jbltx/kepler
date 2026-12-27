@@ -205,7 +205,9 @@ mod tests {
         let config = root().join(CONFIG).display().to_string();
         let args = ["check", "--hide-inclusion-graph", "licenses", "sources"];
         let mut check = cargo_deny(&config, &args).unwrap();
-        let out = check.current_dir(&a).output().unwrap();
+        // CI asks for colors, which would sit between the words.
+        check.current_dir(&a).env("CARGO_TERM_COLOR", "never");
+        let out = check.output().unwrap();
         // The verdict is on one, and the reasons are on the other.
         let said = String::from_utf8([out.stdout, out.stderr].concat()).unwrap();
         assert_eq!(out.status.success(), !said.contains("FAILED"), "{said}");
