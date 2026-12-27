@@ -19,7 +19,7 @@ use std::{
 use kepler_hub::{Client, Found, Game, Limits, Load, Playtests, Server, World, serve_playtests};
 use kepler_protocol::{
     InputValue, Revision, Seed, SessionId, StateHash, WorkspaceId, edit as edits,
-    hub::{Code, Entry, Event, Refusal, Reply, Request, Role},
+    hub::{Code, Entry, Event, NoResult, Refusal, Reply, Request, Role, Stopped, Untrusted},
     playtest::Report,
 };
 use serde_json::{Value, json};
@@ -494,9 +494,30 @@ fn a_crash_and_an_endless_game_stop_only_themselves() {
         refusal.message
     );
     assert!(ada.play(40, 60.0, None).passed());
-    // What didn't end has no result.
+    // What didn't end has no result, but the log says that it ran.
+    let log = ada.log();
     let played = |entry: &&Entry| matches!(entry.event, Event::Played { .. });
-    assert_eq!(ada.log().iter().filter(played).count(), 3);
+    assert_eq!(log.iter().filter(played).count(), 3);
+    let lost: Vec<_> = log
+        .iter()
+        .filter_map(|entry| match &entry.event {
+            Event::Unfinished { why, workspace, .. } => Some((
+                entry.by.as_ref()?.agent.to_string(),
+                why.clone(),
+                workspace.is_some(),
+            )),
+            _ => None,
+        })
+        .collect();
+    let ada = || "ada".to_owned();
+    assert_eq!(
+        lost,
+        [
+            (ada(), NoResult::Crashed, true),
+            (ada(), NoResult::Crashed, true),
+            (ada(), NoResult::TimedOut { seconds: 2 }, true),
+        ]
+    );
 }
 
 /// Two bad processes take both lanes. Then it must go on with good ones.
@@ -632,6 +653,21 @@ fn what_can_not_play_is_refused() {
         }
         other => panic!("{other:?}"),
     }
+    // Only that one ran, so only that one is in the log.
+    let lost: Vec<_> = ada
+        .log()
+        .into_iter()
+        .filter_map(|entry| match entry.event {
+            Event::Unfinished { scene, why, .. } => Some((scene, why)),
+            _ => None,
+        })
+        .collect();
+    let why = NoResult::Unplayable {
+        problems: vec![Untrusted {
+            untrusted_text: "there is no scene Other".into(),
+        }],
+    };
+    assert_eq!(lost, [("Other".to_owned(), why)]);
 }
 
 /// A change by hand counts too, and a file that is broken right now is no game.
@@ -850,6 +886,34 @@ fn what_can_not_be_checked_does_not_merge() {
         unplayable(try_with(&mut ada, &damage, json!("x"))),
         "no damage"
     );
+    // The log has each playtest without a result, and each submit that ended for it.
+    let log = ada.log();
+    let lost = log.iter().filter_map(|entry| match &entry.event {
+        Event::Unfinished {
+            why,
+            document: Some(document),
+            ..
+        } => Some((document.untrusted_path.doc().to_owned(), why.clone())),
+        _ => None,
+    });
+    let stopped = log.iter().filter_map(|entry| match &entry.event {
+        Event::SubmitStopped { why, .. } => Some(why.clone()),
+        _ => None,
+    });
+    let no_game = NoResult::Unplayable {
+        problems: vec![Untrusted {
+            untrusted_text: "no damage".into(),
+        }],
+    };
+    let whys = [
+        NoResult::Crashed,
+        NoResult::TimedOut { seconds: 2 },
+        no_game,
+    ];
+    let a = || "playtests/a.json".to_owned();
+    assert_eq!(lost.collect::<Vec<_>>(), whys.clone().map(|why| (a(), why)));
+    let whys = whys.map(|why| Stopped::Playtest { why });
+    assert_eq!(stopped.collect::<Vec<_>>(), whys);
     let typo = json!({ "steps": [{ "expect": "orc" }] });
     let why = unplayable(try_with(&mut ada, "playtests/b.json", typo));
     assert!(

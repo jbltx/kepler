@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use kepler_protocol::{
     ClaimId, NonEmpty, Path, Pattern, Revision, SessionId, Text, WorkspaceId,
     edit::{Change, Conflict, Edit, Outcome},
-    hub::{Claim, Code, Event, Link, Read, Refusal, Reply},
+    hub::{Claim, Clash, Code, Event, Link, Read, Refusal, Reply},
 };
 use serde_json::Value;
 
@@ -408,7 +408,7 @@ impl Hub {
         }
         let changed = self.state.changed_since(edit.base, touched);
         if !changed.is_empty() {
-            return self.conflict(changed);
+            return self.conflict(id, (edit.base, None, false), changed);
         }
 
         let docs = documents(edit.changes.iter().map(Change::path));
@@ -447,7 +447,7 @@ impl Hub {
         let mut changed = self.state.changed_since(edit.base, touched.clone());
         changed.extend(self.state.changed_since(workspace.base, unseen));
         if !changed.is_empty() {
-            return self.conflict(changed);
+            return self.conflict(id, (edit.base, Some(name), false), changed);
         }
         let settles = !self.state.changed_since(workspace.base, seen).is_empty();
         let writes = workspace.changes.iter().map(Change::writes).collect();
@@ -519,9 +519,12 @@ impl Hub {
         let writes: BTreeSet<Path> = workspace.changes.iter().map(Change::writes).collect();
         self.check_claims(id, &writes)?;
         let touched = workspace.touched.clone();
-        let changed = self.state.changed_since(workspace.base, touched);
+        let base = workspace.base;
+        let changed = self.state.changed_since(base, touched);
         if !changed.is_empty() {
-            return self.conflict(changed).map(Err);
+            return self
+                .conflict(id, (base, Some(name), true), changed)
+                .map(Err);
         }
         let files = self.changed_files(&docs, &workspace.changes, &[])?;
         let revision = Revision(self.state.revision.0 + 1);
@@ -541,7 +544,30 @@ impl Hub {
     }
 
     /// A session's own edits count too. It may have sent two at once, both from the same value.
-    fn conflict(&self, changed: BTreeMap<Path, Changed>) -> Result<Reply, Refusal> {
+    ///
+    /// The log keeps it, with the base that the author saw, its workspace and whether it was a
+    /// submit, so that an audit can count conflicts later.
+    fn conflict(
+        &mut self,
+        id: &SessionId,
+        (base, workspace, submit): (Revision, Option<&WorkspaceId>, bool),
+        changed: BTreeMap<Path, Changed>,
+    ) -> Result<Reply, Refusal> {
+        let clashes = changed
+            .iter()
+            .map(|(path, Changed { revision, by })| Clash {
+                path: path.clone().into(),
+                revision: *revision,
+                by: by.clone(),
+            });
+        let conflicted = Event::Conflicted {
+            workspace: workspace.cloned(),
+            submit,
+            base,
+            revision: self.state.revision,
+            clashes: clashes.collect(),
+        };
+        self.commit(New::by(id, self.sessions[id].author(), conflicted))?;
         let paths: Vec<_> = changed.keys().cloned().collect();
         // Some of the conflicts would look like all of them.
         let Some(values) = self.values(&paths, None) else {
