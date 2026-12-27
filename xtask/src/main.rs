@@ -23,11 +23,13 @@ type Result<T = ()> = std::result::Result<T, String>;
 const USAGE: &str = "usage: cargo xtask <command>
 
   gate                 every PR gate
+      --no-mutants     without the last one, for the train
   rules                only the rules that need no build
   hash-compare         state hashes of the fixed scenes: native, wasm32 and golden
       --native         without wasm32
       --release        with a release build
   mutants              mutates the changed lines of `crates/sim`: a test must catch each
+      --all <k>/<n>    part k of n of all mutants, for the nightly run
   timings              measures builds against the budgets, after a gate
   room                 says whether one more worker fits on this machine
   tidy                 removes the checkouts of agents whose PR is merged
@@ -47,11 +49,13 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let result = run::go_to_root().and_then(|()| match args[..] {
-        ["gate"] => machine::with_slot(gate::all),
+        ["gate"] => machine::with_slot(|| gate::all(true)),
+        ["gate", "--no-mutants"] => machine::with_slot(|| gate::all(false)),
         ["rules"] => rules::check(),
         ["hash-compare", ref flags @ ..] => hashes::Options::parse(flags)
             .and_then(|options| machine::with_slot(|| hashes::compare(options))),
         ["mutants"] => machine::with_slot(mutants::check),
+        ["mutants", "--all", part] => machine::with_slot(|| mutants::check_all(part)),
         ["timings"] => machine::with_slot(timings::report),
         ["room"] => machine::room(),
         ["tidy"] => tidy::run(false),

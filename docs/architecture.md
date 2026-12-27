@@ -55,6 +55,8 @@ Baselines only get stricter. After a merge, the train writes the numbers that go
 |---|---|---|---|
 | `coverage` | Line coverage from the tests, without the code in `tests/` | Higher | 0.5 points |
 
+**Mutants.** The last step changes the lines of `crates/sim` that a PR touches in small ways, such as `<` to `<=`. A test must fail with each change. The step gets about 2 minutes on CI. If a PR has more mutants than that, it checks some from each file, always the same ones, and prints how many it left out. The nightly run checks all of `crates/sim`. The train skips the step, because each PR's own gate ran it. A mutant that changes nothing a test could see goes into `crates/sim/equivalent-mutants.txt` with a reason, which the reviewer checks.
+
 ## Merge train
 
 The train merges only through a pull request. It never pushes to `main`.
