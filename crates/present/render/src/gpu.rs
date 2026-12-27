@@ -1,0 +1,291 @@
+use std::sync::{Arc, OnceLock};
+use wgpu::{CurrentSurfaceTexture, TextureFormat, TextureUsages};
+
+/// Says for a person what went wrong.
+#[derive(Debug)]
+pub struct Error(String);
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Error {}
+
+/// A graphics card that is ready for work.
+pub struct Gpu {
+    instance: wgpu::Instance,
+    adapter: wgpu::Adapter,
+    pub(crate) device: wgpu::Device,
+    pub(crate) queue: wgpu::Queue,
+    /// Why the driver gave up, if it did.
+    lost: Arc<OnceLock<String>>,
+}
+
+impl Gpu {
+    /// Without a window.
+    ///
+    /// # Errors
+    /// If there is no graphics card that works.
+    pub async fn new() -> Result<Self, Error> {
+        Self::open(instance(), None).await
+    }
+
+    async fn open(
+        instance: wgpu::Instance,
+        surface: Option<&wgpu::Surface<'_>>,
+    ) -> Result<Self, Error> {
+        let options = wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            compatible_surface: surface,
+            ..Default::default()
+        };
+        let adapter = instance.request_adapter(&options).await.map_err(|e| {
+            Error(format!(
+                "no graphics card found. Kepler needs Metal on a Mac, and Vulkan elsewhere.\n{e}"
+            ))
+        })?;
+        let name = adapter.get_info().name;
+        let descriptor = wgpu::DeviceDescriptor {
+            // Little is enough, but a large screen needs large textures.
+            required_limits: wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()),
+            ..Default::default()
+        };
+        let (device, queue) = adapter
+            .request_device(&descriptor)
+            .await
+            .map_err(|e| Error(format!("the graphics card `{name}` can't be used: {e}")))?;
+        let lost = Arc::new(OnceLock::new());
+        let told = lost.clone();
+        device.set_device_lost_callback(move |_, why| {
+            let _ = told.set(why);
+        });
+        Ok(Self {
+            instance,
+            adapter,
+            device,
+            queue,
+            lost,
+        })
+    }
+
+    /// The name of the graphics card.
+    #[must_use]
+    pub fn name(&self) -> String {
+        self.adapter.get_info().name
+    }
+
+    /// Waits until everything is drawn.
+    ///
+    /// # Errors
+    /// If the graphics card stopped working.
+    pub fn wait(&self) -> Result<(), Error> {
+        self.device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .map_err(|e| Error(format!("the graphics card stopped: {e}")))?;
+        self.check()
+    }
+
+    fn check(&self) -> Result<(), Error> {
+        match self.lost.get() {
+            Some(why) => Err(Error(format!("the graphics card stopped: {why}"))),
+            None => Ok(()),
+        }
+    }
+}
+
+fn is_srgb(format: &TextureFormat) -> bool {
+    format.remove_srgb_suffix() != *format
+}
+
+fn instance() -> wgpu::Instance {
+    wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle())
+}
+
+/// What to draw on. Get it from a [`Screen`] or a [`Canvas`].
+pub struct Frame {
+    pub(crate) view: wgpu::TextureView,
+    pub(crate) size: [u32; 2],
+    texture: Option<wgpu::SurfaceTexture>,
+}
+
+/// The inside of a window. `W` is a handle of it that can be cloned, such as an `Arc`.
+pub struct Screen<W> {
+    window: W,
+    surface: wgpu::Surface<'static>,
+    config: wgpu::SurfaceConfiguration,
+}
+
+impl<W: Into<wgpu::SurfaceTarget<'static>> + Clone> Screen<W> {
+    /// Also finds the graphics card that the window is on. `size` is in pixels.
+    ///
+    /// # Errors
+    /// If there is no graphics card that can draw in this window.
+    pub async fn new(window: W, size: [u32; 2]) -> Result<(Gpu, Self), Error> {
+        let instance = instance();
+        let surface = surface(&instance, &window)?;
+        let gpu = Gpu::open(instance, Some(&surface)).await?;
+        let [width, height] = size.map(|s| s.max(1));
+        let mut config = surface
+            .get_default_config(&gpu.adapter, width, height)
+            .ok_or_else(|| Error(format!("`{}` can't draw in a window", gpu.name())))?;
+        // The shader gives linear light. An sRGB format converts it, and every desktop has one.
+        let formats = surface.get_capabilities(&gpu.adapter).formats;
+        if let Some(format) = formats.into_iter().find(is_srgb) {
+            config.format = format;
+        }
+        config.present_mode = wgpu::PresentMode::AutoVsync;
+        surface.configure(&gpu.device, &config);
+        let screen = Self {
+            window,
+            surface,
+            config,
+        };
+        Ok((gpu, screen))
+    }
+
+    /// What a [`Renderer`](crate::Renderer) for this screen has to produce.
+    #[must_use]
+    pub fn format(&self) -> TextureFormat {
+        self.config.format
+    }
+
+    /// Call it when the window has a new size, in pixels. A minimized window has none, and keeps
+    /// what it had.
+    pub fn resize(&mut self, gpu: &Gpu, [width, height]: [u32; 2]) {
+        if width > 0 && height > 0 {
+            (self.config.width, self.config.height) = (width, height);
+            self.surface.configure(&gpu.device, &self.config);
+        }
+    }
+
+    /// `None` if nobody can see the window now. Try again later, not at once.
+    ///
+    /// # Errors
+    /// If the graphics card stopped working.
+    pub fn frame(&mut self, gpu: &Gpu) -> Result<Option<Frame>, Error> {
+        gpu.check()?;
+        // The second try is for a window that changed, for example because it moved to another
+        // screen. If it changes all the time, the next frame may have more luck.
+        for _ in 0..2 {
+            match self.surface.get_current_texture() {
+                CurrentSurfaceTexture::Success(texture) => {
+                    return Ok(Some(Frame {
+                        view: texture.texture.create_view(&Default::default()),
+                        size: [self.config.width, self.config.height],
+                        texture: Some(texture),
+                    }));
+                }
+                CurrentSurfaceTexture::Timeout | CurrentSurfaceTexture::Occluded => {
+                    return Ok(None);
+                }
+                // The old texture must go before a `configure`.
+                CurrentSurfaceTexture::Suboptimal(texture) => drop(texture),
+                CurrentSurfaceTexture::Outdated => {}
+                CurrentSurfaceTexture::Lost => {
+                    gpu.check()?;
+                    self.surface = surface(&gpu.instance, &self.window)?;
+                }
+                CurrentSurfaceTexture::Validation => {
+                    return Err(Error("the window can't be drawn to".into()));
+                }
+            }
+            self.surface.configure(&gpu.device, &self.config);
+        }
+        Ok(None)
+    }
+
+    /// Shows a frame from [`frame`](Self::frame).
+    pub fn show(&self, gpu: &Gpu, frame: Frame) {
+        if let Some(texture) = frame.texture {
+            gpu.queue.present(texture);
+        }
+    }
+}
+
+fn surface<W: Into<wgpu::SurfaceTarget<'static>> + Clone>(
+    instance: &wgpu::Instance,
+    window: &W,
+) -> Result<wgpu::Surface<'static>, Error> {
+    instance
+        .create_surface(window.clone())
+        .map_err(|e| Error(format!("can't draw in this window: {e}")))
+}
+
+/// A picture in memory, for a machine without a screen.
+pub struct Canvas {
+    texture: wgpu::Texture,
+}
+
+impl Canvas {
+    pub const FORMAT: TextureFormat = TextureFormat::Rgba8UnormSrgb;
+
+    /// # Panics
+    /// If a side is zero, or more than the graphics card can do. All can do 2048.
+    #[must_use]
+    pub fn new(gpu: &Gpu, [width, height]: [u32; 2]) -> Self {
+        let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("canvas"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: Self::FORMAT,
+            usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        Self { texture }
+    }
+
+    #[must_use]
+    pub fn frame(&self) -> Frame {
+        Frame {
+            view: self.texture.create_view(&Default::default()),
+            size: [self.texture.width(), self.texture.height()],
+            texture: None,
+        }
+    }
+
+    /// Red, green, blue and alpha of each pixel, row by row from the top.
+    ///
+    /// # Errors
+    /// If the graphics card stopped working.
+    pub fn read(&self, gpu: &Gpu) -> Result<Vec<u8>, Error> {
+        let row = self.texture.width() * 4;
+        let padded = row.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("canvas copy"),
+            size: u64::from(padded) * u64::from(self.texture.height()),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        encoder.copy_texture_to_buffer(
+            self.texture.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(padded),
+                    rows_per_image: None,
+                },
+            },
+            self.texture.size(),
+        );
+        gpu.queue.submit([encoder.finish()]);
+        // A failure shows in `get_mapped_range`.
+        buffer.map_async(wgpu::MapMode::Read, .., |_| ());
+        gpu.wait()?;
+        let bytes = buffer
+            .get_mapped_range(..)
+            .map_err(|e| Error(format!("can't read the picture back: {e}")))?;
+        let rows = bytes.chunks(padded as usize);
+        Ok(rows.flat_map(|r| &r[..row as usize]).copied().collect())
+    }
+}
