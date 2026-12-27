@@ -116,13 +116,16 @@ impl Scene {
             Vec3::new(one(), one(), one())
         };
         let physics = self.physics();
-        for i in 0..12u8 {
+        for i in 0..24u8 {
+            // Low, where the bodies are.
+            let place = pick(8.0);
             let from = Transform {
-                position: pick(8.0),
+                position: Vec3::new(place.x, place.y.abs() * 0.3, place.z),
                 rotation: Quat::from_axis_angle(pick(1.0), f32::from(i)),
             };
-            let motion = pick(12.0) + Vec3::Y * -1.0;
-            let size = 0.1 + f32::from(i) * 0.1;
+            let way = pick(12.0);
+            let motion = Vec3::new(way.x, way.y * 0.1 - 0.5, way.z);
+            let size = 0.1 + f32::from(i) * 0.05;
             let shape = match i % 3 {
                 0 => Shape::Sphere { radius: size },
                 1 => Shape::Box {

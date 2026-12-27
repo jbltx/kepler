@@ -1,4 +1,5 @@
-use kepler_ecs::{Entity, World};
+use kepler_ecs::codec::{CodecError, Reader, Writer};
+use kepler_ecs::{Entity, Error, Part, World};
 use kepler_math::{Pcg32, Quat, Transform, Vec3};
 use kepler_physics::limits::{LARGEST, SMALLEST};
 use kepler_physics::{Body, Heights, Hit, Motion, Physics, QueryError, Shape};
@@ -218,7 +219,7 @@ fn answers_are_the_same_after_a_restore_at_any_tick() {
         scene.tick(tick);
         saved.push((scene.world.save().unwrap(), scene.ask(7)));
     }
-    assert!(saved.iter().all(|(_, answers)| answers.len() > 100));
+    assert!(saved.iter().all(|(_, answers)| answers.len() > 400));
     // Back in time, into a world with other bodies and another tree.
     for (tick, (snapshot, answers)) in saved.iter().enumerate().rev() {
         scene.world.load(snapshot).unwrap();
@@ -226,6 +227,53 @@ fn answers_are_the_same_after_a_restore_at_any_tick() {
         std::mem::swap(&mut scene.world, &mut Scene::empty());
         scene.world.load(snapshot).unwrap();
         assert!(scene.ask(7) == *answers, "tick {tick}, a new world");
+    }
+}
+
+/// A part whose snapshot can't be loaded if it says so.
+struct Gate {
+    refuses: bool,
+}
+
+/// Loads after the physics, so that Jolt has the other bodies already when this refuses.
+const GATE: &str = "test.gate";
+
+impl Part for Gate {
+    fn save(&self, out: &mut Writer) -> Result<(), CodecError> {
+        out.value(&self.refuses)
+    }
+    fn load(&mut self, input: &mut Reader<'_>) -> Result<(), CodecError> {
+        self.refuses = input.value()?;
+        if self.refuses {
+            return Err(CodecError::Invalid("the gate is closed".into()));
+        }
+        Ok(())
+    }
+}
+
+/// Such a load gives Jolt the bodies of the snapshot, and then those from before again.
+#[test]
+fn answers_are_the_same_after_a_refused_load() {
+    const { assert!(Physics::NAME.as_bytes()[0] < GATE.as_bytes()[0]) };
+    let [mut scene, mut quiet, mut other] = [false, false, true].map(|refuses| {
+        let mut scene = Scene::new();
+        scene.world.add_part(GATE, Gate { refuses });
+        scene
+    });
+    // Other bodies, in other places, some with the ids of ours.
+    (1..50).for_each(|tick| other.tick(tick));
+    let refused = other.world.save().unwrap();
+    for tick in 0..TICKS {
+        scene.tick(tick);
+        quiet.tick(tick);
+        let answers = scene.ask(7);
+        assert!(answers != other.ask(7), "tick {tick}");
+        match scene.world.load(&refused) {
+            Err(Error::Codec { part, .. }) => assert_eq!(part, GATE),
+            result => panic!("tick {tick}: {result:?}"),
+        }
+        assert!(scene.ask(7) == answers, "tick {tick}");
+        assert_eq!(scene.world.hash(), quiet.world.hash(), "tick {tick}");
     }
 }
 
@@ -246,7 +294,7 @@ fn a_query_changes_nothing() {
 /// `examples/query_digest.rs`. If you change the scene, take the new number from all of them.
 #[test]
 fn answers_have_the_same_bits_on_every_platform() {
-    assert_eq!(format!("{:016x}", digest()), "268aba86d3c90179");
+    assert_eq!(format!("{:016x}", digest()), "95a9c3cc4c18b630");
 }
 
 #[test]
