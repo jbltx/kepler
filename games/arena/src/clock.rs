@@ -14,9 +14,12 @@ impl ScriptClock {
         self.0 = self.0.after(Time::from_seconds(seconds)?);
         let near = kepler_math::f64::round(self.0.seconds() * 60.0) as u64;
         // Seconds in floating point can be a bit off, and that matters at a half tick. `Time` is
-        // exact, so compare twice the time with twice a half tick.
-        let twice = self.0.after(self.0);
-        let is_reached = |tick: u64| twice >= Time::from_ticks((2 * tick).saturating_sub(1));
+        // exact, and half a tick is a whole number of its units.
+        let half = Time::from_seconds(0.5 / 60.0).expect("a time");
+        let is_reached = |tick: u64| {
+            let before = tick.checked_sub(1).map(Time::from_ticks);
+            before.is_none_or(|before| self.0 >= before.after(half))
+        };
         let ticks = [near + 1, near, near.saturating_sub(1)];
         ticks.into_iter().find(|tick| is_reached(*tick))
     }
@@ -55,6 +58,16 @@ mod tests {
             assert_eq!(ticks([seconds]), [half + 1], "{seconds}");
             assert_eq!(ticks([seconds - 1e-9]), [half], "just before {seconds}");
         }
+    }
+
+    #[test]
+    fn a_long_time_is_exact_too() {
+        // 63 years. Twice that is more than the clock has.
+        let long = 2_000_000_000.0;
+        assert_eq!(
+            ticks([long, 0.0083, 0.0001]),
+            [120_000_000_000, 120_000_000_000, 120_000_000_001]
+        );
     }
 
     #[test]

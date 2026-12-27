@@ -72,6 +72,11 @@ fn options(mut args: lexopt::Parser) -> std::result::Result<Option<Options>, lex
     if options.screenshot.is_some() && options.frames.is_none() {
         return Err("--screenshot needs --frames".into());
     }
+    if let (Some(screenshot), Some(replay)) = (&options.screenshot, &options.replay)
+        && file::is_same(screenshot, replay)
+    {
+        return Err("--screenshot and --replay need two files".into());
+    }
     if options.script.is_some() && options.frames.is_none() {
         return Err("--script needs --frames".into());
     }
@@ -170,6 +175,7 @@ mod tests {
             &["--screenshot", "a.png"][..],
             &["--script", "a.json"],
             &["--frames", "0"],
+            &["--frames", "9", "--screenshot", "a", "--replay", "./a"],
             &["--hashes", "9", "--frames", "9"],
             &["--bodies", "10001"],
             &["--bodies", "5", "--replay", "a.replay"],

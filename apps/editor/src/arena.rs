@@ -5,7 +5,9 @@ use crate::{
     scrubber::{Scrubber, Snapshots},
     show::{Section, Show},
 };
-use kepler_arena::{Actor, Arena, DOCUMENTS, GROUND, GROUND_POSITION, RegionShape, Setup};
+use kepler_arena::{
+    Actor, Arena, DOCUMENTS, GROUND, GROUND_POSITION, RegionShape, Setup, on_ground,
+};
 use kepler_ecs::Entity;
 use kepler_math::{Quat, Transform, Vec3};
 use kepler_physics::Physics;
@@ -89,14 +91,13 @@ impl Show for Arena {
             squares: true,
         }];
         for region in &self.setup().scene().regions {
-            let [x, height, z] = region.origin;
+            let Some(shape) = on_ground(region) else {
+                continue;
+            };
+            let [x, _, z] = region.origin;
             let middle = Vec3::new(x as f32, 0.02, z as f32);
-            match region.shape {
-                RegionShape::Sphere { radius } => {
-                    // Where the sphere meets the floor, because the feet decide who is inside.
-                    let across = (radius * radius - height * height).max(0.0).sqrt();
-                    things.extend(disc(middle, across as f32));
-                }
+            match shape {
+                RegionShape::Sphere { radius } => things.extend(disc(middle, radius as f32)),
                 RegionShape::Box { half_extents } => {
                     let [x, _, z] = half_extents.map(|x| x as f32);
                     things.push(plate(at(middle), x, z));
@@ -326,6 +327,29 @@ mod tests {
         let arena = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../games/arena/entities");
         assert!(open(&path, Some(&arena), usize::MAX).is_ok());
         fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn a_region_shows_only_where_feet_can_be_in_it() {
+        let scenery = |lava: &str| {
+            let texts = DOCUMENTS.map(|(name, text)| {
+                let was = "shape: Sphere\n    origin: [0, 0, 10]\n    radius: 4\n";
+                (name, text.replace(was, lava))
+            });
+            let texts: Vec<_> = texts
+                .iter()
+                .map(|(name, text)| (*name, &text[..]))
+                .collect();
+            let setup = Arc::new(Setup::from_texts(&texts).unwrap());
+            Arena::new(&setup, 7).scenery().len()
+        };
+        let cube = |height| {
+            format!("shape: Box\n    origin: [0, {height}, 10]\n    halfExtents: [2, 1, 2]\n")
+        };
+        // The ground is always there.
+        assert_eq!([0, 5, -5].map(|height| scenery(&cube(height))), [2, 1, 1]);
+        let ball = "shape: Sphere\n    origin: [0, 5, 10]\n    radius: 4\n";
+        assert_eq!(scenery(ball), 1);
     }
 
     #[test]
