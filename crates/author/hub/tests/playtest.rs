@@ -903,8 +903,14 @@ fn the_log_says_which_playtests_ran_on_an_edit() {
     let wrong = json!("Health of hero is 40, expected 70");
     assert_eq!(results("a"), [wrong, Value::Null]);
     assert_eq!(results("b"), [Value::Null, Value::Null]);
-    // All on the same game, which is the one that merged.
-    assert!(runs.iter().all(|run| run["content"] == runs[0]["content"]));
+    // All on the same game, which is the one that merged. A missing key reads
+    // as null, and null equals null, so each run must name its content.
+    let contents: Vec<_> = runs.iter().map(|run| &run["content"]).collect();
+    assert!(
+        contents.iter().all(|content| !content.is_null()),
+        "{contents:?}"
+    );
+    assert!(contents.iter().all(|content| *content == contents[0]));
 }
 
 impl Agent {
