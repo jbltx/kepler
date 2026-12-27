@@ -26,6 +26,13 @@ impl Applied {
         let own = self.0.iter().filter(|((_, e), _)| *e == entity);
         own.flat_map(|(_, handles)| handles).copied().collect()
     }
+
+    /// The region that applied an effect of an entity, if one did.
+    pub fn by(&self, entity: Entity, effect: Handle) -> Option<RegionId> {
+        let mut own = self.0.iter().filter(|((_, e), _)| *e == entity);
+        let ((region, _), _) = own.find(|(_, handles)| handles.contains(&effect))?;
+        Some(*region)
+    }
 }
 
 /// Finds who is inside each region. The position of an entity counts, not its size.

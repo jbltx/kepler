@@ -23,6 +23,8 @@ pub enum Reading {
     Attribute { name: String, base: bool },
     /// All active effects.
     Effects,
+    /// Something that this game has, such as where the entity is.
+    Other(&'static str),
 }
 
 impl fmt::Display for Place {
@@ -35,6 +37,7 @@ impl fmt::Display for Place {
                     write!(f, "{}.{}{end}", Name(entity), Name(name))
                 }
                 Reading::Effects => write!(f, "{} (active effects)", Name(entity)),
+                Reading::Other(what) => write!(f, "{} ({what})", Name(entity)),
             },
         }
     }

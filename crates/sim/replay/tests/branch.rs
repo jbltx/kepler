@@ -361,6 +361,8 @@ impl Counting {
 }
 
 impl Game for Counting {
+    const NAME: &'static str = "counting";
+
     type Input = f64;
     type Error = String;
 
@@ -588,6 +590,13 @@ fn two_places_never_look_the_same() {
         (attribute("", "x", false), "\"\".x"),
         (attribute("hero", "effects", false), "hero.effects"),
         (effects("hero"), "hero (active effects)"),
+        (
+            Place::Of {
+                entity: "hero.1".into(),
+                what: Reading::Other("position"),
+            },
+            "\"hero.1\" (position)",
+        ),
         (
             Place::Global("hero (active effects)".into()),
             "\"hero (active effects)\"",

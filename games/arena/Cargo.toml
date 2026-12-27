@@ -19,6 +19,7 @@ kepler-replay = { workspace = true }
 kepler-spatial = { workspace = true }
 kepler-ugas = { workspace = true }
 serde = { workspace = true }
+xxhash-rust = { version = "0.8", features = ["xxh3"] }
 
 [dev-dependencies]
 serde_json = { workspace = true }

@@ -5,7 +5,7 @@ use kepler_ecs::{Entity, Resource, Schedule, World};
 use kepler_math::Pcg32;
 use kepler_replay::ugas::{Input, Scene, Ugas, Wrong};
 use kepler_replay::why::{
-    Applied, Cast, Cause, Change, Clamp, Explain, Side, Unexplained, Why, why,
+    Applied, Cast, Cause, Change, Clamp, Explain, Side, Source, Unexplained, Why, why,
 };
 use kepler_replay::{Diverged, Fork, Game, Header, Recorder, Replay, Timed};
 use kepler_ugas::content::{
@@ -13,7 +13,7 @@ use kepler_ugas::content::{
     ControllerDef, Definitions, Duration, EffectDef, ExecutionPolicy, Magnitude, Modifier,
     Operation, OverflowPolicy, Period, Task,
 };
-use kepler_ugas::{AbilityId, AttributeId, ControllerId, EffectId, EffectSpec};
+use kepler_ugas::{AbilityId, AttributeId, ControllerId, EffectId, EffectSpec, Handle};
 use serde::{Deserialize, Serialize};
 use std::num::NonZeroU32;
 use std::sync::Arc;
@@ -112,6 +112,8 @@ impl Arena {
 }
 
 impl Game for Arena {
+    const NAME: &'static str = "arena";
+
     type Input = Act;
     type Error = String;
 
@@ -752,6 +754,7 @@ fn a_fireball_explains_itself() {
             tick: 12,
             input: fireball("goblin", "hero"),
         }),
+        source: None,
     };
     let change = Change {
         tick: 43,
@@ -1253,29 +1256,38 @@ fn modifiers_of_a_channel_stand_together() {
     assert_eq!(why.value, 364.0);
 }
 
+/// Implements a game that behaves as the arena in it.
+macro_rules! same_game {
+    ($name:ident) => {
+        impl Game for $name {
+            const NAME: &'static str = "arena";
+
+            type Input = Act;
+            type Error = String;
+
+            fn input(&mut self, input: &Act) -> Result<(), String> {
+                self.0.input(input)
+            }
+
+            fn tick(&mut self) -> Result<(), kepler_ecs::Error> {
+                self.0.tick()
+            }
+
+            fn world(&self) -> &World {
+                self.0.world()
+            }
+
+            fn world_mut(&mut self) -> &mut World {
+                self.0.world_mut()
+            }
+        }
+    };
+}
+
 /// An arena that doesn't say which input is behind an ability.
 struct Silent(Arena);
 
-impl Game for Silent {
-    type Input = Act;
-    type Error = String;
-
-    fn input(&mut self, input: &Act) -> Result<(), String> {
-        self.0.input(input)
-    }
-
-    fn tick(&mut self) -> Result<(), kepler_ecs::Error> {
-        self.0.tick()
-    }
-
-    fn world(&self) -> &World {
-        self.0.world()
-    }
-
-    fn world_mut(&mut self) -> &mut World {
-        self.0.world_mut()
-    }
-}
+same_game!(Silent);
 
 impl Explain for Silent {
     fn entity(&self, name: &str) -> Option<Entity> {
@@ -1301,4 +1313,87 @@ fn a_cast_without_a_known_input_is_by_the_game() {
     );
     // That of the bang itself, not that of the fuse.
     assert_eq!(last.by.tick, Some(last.tick));
+}
+
+/// An arena that says of every active effect, whoever applied it, that it is from a trap with the name
+/// of the effect.
+struct Trapped(Arena);
+
+same_game!(Trapped);
+
+impl Explain for Trapped {
+    fn entity(&self, name: &str) -> Option<Entity> {
+        self.0.entity(name)
+    }
+
+    fn name(&self, entity: Entity) -> Option<String> {
+        self.0.name(entity)
+    }
+
+    fn source(&self, target: Entity, effect: Handle) -> Option<Source> {
+        let view = kepler_ugas::view(self.world(), target)?;
+        let active = view.effects().find(|active| active.handle == effect)?;
+        let content = kepler_ugas::content_of(self.world());
+        Some(Source {
+            kind: "trap",
+            name: content.effect(active.effect)?.name.clone(),
+        })
+    }
+}
+
+#[test]
+fn a_game_names_what_applied_an_effect() {
+    let content = arena(vec![
+        on_health("GE_Oil", Some(9.0), 1.0),
+        on_health("GE_Hot tar", Some(9.0), 2.0),
+        EffectDef {
+            expiration_effects: vec![EffectId::of("GE_Bang")],
+            ..on_health("GE_Fuse", Some(0.1), 1.0)
+        },
+        on_health("GE_Bang", None, -30.0),
+    ]);
+    let hazard = |effect: &str| Act::Hazard {
+        effect: effect.into(),
+        to: "hero".into(),
+    };
+    let by_input = Act::Apply {
+        effect: "GE_Oil".into(),
+        to: "hero".into(),
+        level: 1,
+    };
+    let acts = [
+        (0, by_input),
+        (1, press("goblin")),
+        (2, hazard("GE_Hot tar")),
+        (3, hazard("GE_Fuse")),
+    ];
+    let replay = play_acts(&content, &acts);
+    let fresh = || Trapped(Arena::new(&content));
+    let ask = |replay: &Replay<Act>| {
+        let why = why(replay, fresh, "hero.Health", 30, 9).unwrap();
+        let modifiers = why.modifiers.iter().map(|m| m.by.to_string());
+        let changes = why.changes.iter().map(|c| c.by.to_string());
+        changes.chain(modifiers).collect::<Vec<_>>()
+    };
+    assert_eq!(
+        ask(&replay),
+        [
+            "GE_Bang, applied when GE_Fuse ended, which was applied by trap GE_Fuse",
+            "GE_Oil, applied at tick 0 by an input",
+            "\"GE_Hot tar\", applied at tick 3 by trap \"GE_Hot tar\"",
+            "GE_Oil, applied by GA_Bolt of goblin, cast at tick 2 by the game",
+        ]
+    );
+    let fork = Fork::new(&replay, fresh(), 20).unwrap();
+    let mut branch = fork.start(fresh(), HEADER, 0).unwrap();
+    branch.follow(&replay).unwrap();
+    assert_eq!(
+        ask(&branch.finish().unwrap().0),
+        [
+            // The state only knows that no ability applied it.
+            "GE_Oil, applied by trap GE_Oil before the replay begins",
+            "\"GE_Hot tar\", applied by trap \"GE_Hot tar\" before the replay begins",
+            "GE_Oil, applied by GA_Bolt of goblin, cast before the replay begins",
+        ]
+    );
 }
