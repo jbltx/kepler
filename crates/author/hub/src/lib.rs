@@ -75,7 +75,7 @@ pub use game::{Game, Load, World, serve_playtests};
 pub use machine::CONFIG;
 use paths::Paths;
 pub use players::{Playtests, Program};
-pub use private::write_private;
+pub use private::{open_lock, private_folder, write_private};
 pub use server::{Found, Limits, MAX_MESSAGE, Server};
 use state::{Pending, State, untrusted};
 pub use tokens::{Token, Tokens};

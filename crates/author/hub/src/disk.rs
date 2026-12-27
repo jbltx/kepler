@@ -7,6 +7,11 @@ use std::{
     path::PathBuf,
 };
 
+use crate::{
+    LOG,
+    private::{close_to_others, open_lock, private_folder},
+};
+
 /// Belongs to the hub. No agent reads or writes there.
 pub(crate) const PRIVATE: &str = ".kepler";
 /// The part of [`PRIVATE`] that git ignores.
@@ -49,7 +54,8 @@ pub trait Disk: Send {
     fn cut(&mut self, file: &str, length: u64) -> io::Result<()>;
     /// Writes a new file. An old one with this name goes away first, so a link is never followed.
     fn put(&mut self, file: &str, bytes: &[u8]) -> io::Result<()>;
-    /// Replaces `to` if it exists.
+    /// Replaces `to` if it exists. The file keeps the rights that `to` had, so a document that
+    /// other users can't read stays like that.
     fn rename(&mut self, from: &str, to: &str) -> io::Result<()>;
     fn remove(&mut self, file: &str) -> io::Result<()>;
     fn sync_file(&mut self, file: &str) -> io::Result<()>;
@@ -90,23 +96,14 @@ impl Folder {
     pub fn open(root: impl Into<PathBuf>) -> io::Result<Self> {
         let root = root.into();
         let lock = format!("{LOCAL}/lock");
-        for name in [PRIVATE, LOCAL, &lock] {
-            match fs::symlink_metadata(root.join(name)) {
-                Ok(found) if found.is_symlink() => {
-                    return Err(io::Error::other(format!("{name} is a link. Remove it.")));
-                }
-                Err(e) if e.kind() != ErrorKind::NotFound => return Err(e),
-                _ => {}
-            }
-        }
-        // Not `create_dir_all` on the project itself: a wrong path must not become a new project.
+        // A wrong path must not become a new project.
         fs::metadata(&root)?;
-        fs::create_dir_all(root.join(LOCAL))?;
-        let lock = OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(root.join(lock))?;
+        private_folder(&root)?;
+        if fs::symlink_metadata(root.join(&lock)).is_ok_and(|found| found.is_symlink()) {
+            return Err(io::Error::other(format!("{lock} is a link. Remove it")));
+        }
+        let lock = open_lock(&root.join(lock))?;
+        close_to_others(&root.join(LOG))?;
         lock.try_lock().map_err(|e| match e {
             fs::TryLockError::WouldBlock => {
                 io::Error::new(ErrorKind::ResourceBusy, "another hub has this project open")
@@ -165,10 +162,13 @@ impl Disk for Folder {
         }
     }
 
+    /// Only the log grows. It has the text of all documents, so a new one is private.
     fn append(&mut self, file: &str, bytes: &[u8]) -> io::Result<()> {
-        let path = self.root.join(file);
-        let mut open = OpenOptions::new().create(true).append(true).open(path)?;
-        open.write_all(bytes)
+        let mut options = OpenOptions::new();
+        options.create(true).append(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        options.open(self.root.join(file))?.write_all(bytes)
     }
 
     fn cut(&mut self, file: &str, length: u64) -> io::Result<()> {
@@ -187,7 +187,25 @@ impl Disk for Folder {
     }
 
     fn rename(&mut self, from: &str, to: &str) -> io::Result<()> {
-        fs::rename(self.root.join(from), self.root.join(to))
+        let (from, to) = (self.root.join(from), self.root.join(to));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = |found: fs::Metadata| found.permissions().mode() & 0o777;
+            let old = match fs::symlink_metadata(&to) {
+                Err(e) if e.kind() == ErrorKind::NotFound => None,
+                old => Some(mode(old?)),
+            };
+            if let Some(old) = old
+                && old != mode(fs::symlink_metadata(&from)?)
+            {
+                // Open before that, because maybe nobody can write to it afterwards.
+                let open = OpenOptions::new().write(true).open(&from)?;
+                open.set_permissions(fs::Permissions::from_mode(old))?;
+                open.sync_all()?;
+            }
+        }
+        fs::rename(from, to)
     }
 
     fn remove(&mut self, file: &str) -> io::Result<()> {

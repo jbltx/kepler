@@ -331,6 +331,42 @@ fn the_hubs_own_folder_is_not_a_link() {
     assert!(elsewhere.files(".").is_empty());
 }
 
+/// Also in a project from before, when the hub's files had the usual rights.
+#[cfg(unix)]
+#[test]
+fn other_users_see_no_more_of_a_project_than_before() {
+    use std::{
+        fs::{self, Permissions},
+        os::unix::fs::PermissionsExt,
+    };
+    let project = Project::new(&[("secret.json", r#"{"x":1}"#), ("a.json", "{}")]);
+    let mode = |file: &str| {
+        let found = fs::metadata(project.root.join(file)).unwrap();
+        found.permissions().mode() & 0o777
+    };
+    let change = |file: &str, mode| {
+        fs::set_permissions(project.root.join(file), Permissions::from_mode(mode)).unwrap();
+    };
+    let lock = ".kepler/local/lock";
+    let private = || (mode(".kepler/local"), mode(LOG), mode(lock));
+    drop(project.open());
+    assert_eq!(private(), (0o700, 0o600, 0o600));
+
+    change(".kepler/local", 0o755);
+    change(LOG, 0o644);
+    change(lock, 0o644);
+    change("secret.json", 0o600);
+    change("a.json", 0o664);
+    let hub = &mut project.open();
+    assert_eq!(private(), (0o700, 0o600, 0o600));
+    let mut ada = Agent::join(hub, "ada");
+    let (base, _) = ada.read(hub, "secret.json");
+    let changes = vec![set("secret.json#/x", json!(2)), set("a.json#/x", json!(2))];
+    ada.applied(hub, edit(base, &[], changes, "try"));
+    assert_eq!(project.json("secret.json"), Some(json!({ "x": 2 })));
+    assert_eq!((mode("secret.json"), mode("a.json")), (0o600, 0o664));
+}
+
 #[test]
 fn a_project_has_one_hub() {
     let project = Project::new(&[]);
