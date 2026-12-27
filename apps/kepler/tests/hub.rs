@@ -427,10 +427,23 @@ fn a_token_is_shown_once() {
     assert!(code == 1 && out.is_empty() && !why.contains(token), "{why}");
     let list = || run(&["token", "list"]).1;
     assert_eq!(list().trim_end(), r#"{"agents":["ada"]}"#);
-    assert_eq!(run(&["token", "remove", "ada"]).0, 0);
+    assert_eq!(run(&["token", "add", "bob"]).0, 0);
+    // For a person, one name on each line.
+    assert_eq!(run(&["--text", "token", "list"]).1, "ada\nbob\n");
+    assert_eq!(run(&["token", "remove", "bob"]).0, 0);
+    let (_, _, note) = run(&["token", "remove", "ada"]);
+    assert_eq!(note, "the token of ada is withdrawn\n");
     assert_eq!(list().trim_end(), r#"{"agents":[]}"#);
-    assert_eq!(run(&["token", "remove", "ada"]).0, 1);
+    let (code, _, why) = run(&["token", "remove", "ada"]);
+    assert!(code == 1 && why.contains("ada has no token"), "{why}");
+    let (code, _, why) = run(&["token", "add", "eve"]);
+    assert!(code == 1 && why.contains("has no eve"), "{why}");
+    let (code, _, why) = run(&["token", "add", "../ada"]);
+    assert!(code == 2 && why.contains("an agent's name"), "{why}");
     for wrong in [&["token"][..], &["token", "add"], &["token", "make", "ada"]] {
-        assert_eq!(run(wrong).0, 2);
+        let (code, _, why) = run(wrong);
+        assert!(code == 2 && why.contains("`token add <agent>`"), "{why}");
     }
+    let (code, help, _) = run(&["--help"]);
+    assert!(code == 0 && help.contains("token remove <agent>"), "{help}");
 }
