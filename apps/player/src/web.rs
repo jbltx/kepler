@@ -11,6 +11,8 @@ extern "C" {
     pub fn status(text: &str);
     /// Tells the person why there is nothing more to see.
     pub fn failed(why: &str);
+    /// Gives the person a replay file.
+    pub fn save(replay: &[u8]);
 }
 
 /// Plays arena in a canvas until the page goes away, or a pile with this many bodies.
@@ -28,4 +30,10 @@ pub fn play(canvas: HtmlCanvasElement, bodies: Option<u16>) {
 #[wasm_bindgen]
 pub fn hashes(bodies: Option<u16>, ticks: u32) -> Vec<u64> {
     hashes::hashes(bodies, ticks.into()).expect("a game without NaN")
+}
+
+/// A replay of the same run of arena. `kepler replay check` plays it natively.
+#[wasm_bindgen]
+pub fn replay(ticks: u32) -> Vec<u8> {
+    hashes::replay(ticks.into()).expect("a game without NaN")
 }

@@ -1,3 +1,5 @@
+#[cfg(not(target_arch = "wasm32"))]
+use crate::file;
 use crate::{
     Result,
     arena::ArenaShow,
@@ -10,7 +12,11 @@ use crate::{
 };
 use kepler_arena::{DOCUMENTS, Setup};
 use kepler_render::{Gpu, Renderer, Screen};
-use std::{sync::Arc, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 use web_time::Instant;
 #[cfg(target_arch = "wasm32")]
 use winit::platform::web::{EventLoopExtWebSys, WindowAttributesExtWebSys};
@@ -31,13 +37,14 @@ const HIDDEN: Duration = Duration::from_millis(100);
 /// The graphics card is ready, or there is none.
 type Opened = Result<Open>;
 
-/// Plays until somebody closes the window: arena, or a pile with this many bodies.
+/// Plays until somebody closes the window: arena, or a pile with this many bodies. Then it writes a
+/// replay, if there is a file for it.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn play(bodies: Option<u16>) -> Result {
+pub fn play(bodies: Option<u16>, replay: Option<PathBuf>) -> Result {
     let attributes = Window::default_attributes()
         .with_title("Kepler")
         .with_inner_size(winit::dpi::LogicalSize::new(1280, 800));
-    start(bodies, attributes)
+    start(bodies, replay, attributes)
 }
 
 /// Plays in a canvas. It returns at once, and the browser calls us from then on.
@@ -47,19 +54,19 @@ pub fn play(bodies: Option<u16>, canvas: web_sys::HtmlCanvasElement) -> Result {
         .with_canvas(Some(canvas))
         // Or no key of the browser works, such as the one that loads the page again.
         .with_prevent_default(false);
-    start(bodies, attributes)
+    start(bodies, None, attributes)
 }
 
-fn start(bodies: Option<u16>, attributes: WindowAttributes) -> Result {
+fn start(bodies: Option<u16>, replay: Option<PathBuf>, attributes: WindowAttributes) -> Result {
     if let Some(bodies) = bodies {
-        return open(Pile { bodies }, Orbit::new(bodies), attributes);
+        return open(Pile { bodies }, Orbit::new(bodies), None, attributes);
     }
     let setup = Arc::new(Setup::from_texts(&DOCUMENTS)?);
     let follow = Follow::new(&setup);
-    open(ArenaShow::new(setup), follow, attributes)
+    open(ArenaShow::new(setup), follow, replay, attributes)
 }
 
-fn open<S, C>(show: S, controls: C, attributes: WindowAttributes) -> Result
+fn open<S, C>(show: S, controls: C, replay: Option<PathBuf>, attributes: WindowAttributes) -> Result
 where
     S: Show + 'static,
     C: Controls<S::Game> + 'static,
@@ -69,8 +76,8 @@ where
     let events =
         events.map_err(|e| format!("no window here: {e}\n--frames plays without a window"));
     let events = events?;
-    #[allow(unused_mut)] // The browser takes it as it is.
     let mut app = App::new(show, controls, attributes, events.create_proxy());
+    app.replay = replay;
     #[cfg(target_arch = "wasm32")]
     events.spawn_app(app);
     #[cfg(not(target_arch = "wasm32"))]
@@ -78,6 +85,9 @@ where
         events.run_app(&mut app)?;
         if let Some(e) = app.failed {
             return Err(e);
+        }
+        if let Some(path) = &app.replay {
+            file::save(path, &app.player.replay()?)?;
         }
     }
     Ok(())
@@ -101,9 +111,28 @@ pub fn arrive<S: Show>(player: &Player<S>, controls: &mut impl Controls<S::Game>
     }
 }
 
+/// Gives the person a replay. If that doesn't work, the game still goes on.
+#[cfg(target_arch = "wasm32")]
+fn save<S: Show>(player: &Player<S>, _: Option<&Path>) {
+    match player.replay() {
+        Ok(replay) => crate::web::save(&replay),
+        Err(e) => crate::web::status(&e.to_string()),
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn save<S: Show>(player: &Player<S>, path: Option<&Path>) {
+    let path = path.unwrap_or(file::DEFAULT.as_ref());
+    if let Err(e) = player.replay().and_then(|r| file::save(path, &r)) {
+        eprintln!("{e}");
+    }
+}
+
 struct App<S: Show, C> {
     player: Player<S>,
     controls: C,
+    /// The file for a replay, if somebody named one.
+    replay: Option<PathBuf>,
     /// What window to open. `None` once that began.
     attributes: Option<WindowAttributes>,
     proxy: EventLoopProxy<Opened>,
@@ -196,6 +225,7 @@ impl<S: Show, C: Controls<S::Game>> App<S, C> {
         let mut app = Self {
             player: Player::new(show),
             controls,
+            replay: None,
             attributes: Some(attributes),
             proxy,
             open: None,
@@ -280,6 +310,11 @@ impl<S: Show, C: Controls<S::Game>> App<S, C> {
                         arrive(&self.player, &mut self.controls);
                     }
                     Key::Character("c" | "C") => self.controls.reset(),
+                    Key::Character("v" | "V") => {
+                        save(&self.player, self.replay.as_deref());
+                        // Playing it again took a while, and that time doesn't count.
+                        self.player.rest();
+                    }
                     _ => {}
                 }
             }

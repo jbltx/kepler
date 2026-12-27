@@ -1,7 +1,7 @@
 //! Plays without a window, for agents and measurements.
 
 use crate::{
-    Result,
+    Result, file,
     player::Player,
     script::Press,
     show::{Controls, Show},
@@ -24,6 +24,7 @@ pub fn play<S: Show>(
     presses: &[Press],
     frames: u64,
     screenshot: Option<&Path>,
+    replay: Option<&Path>,
 ) -> Result {
     let gpu = pollster::block_on(Gpu::new())?;
     let canvas = Canvas::new(&gpu, SIZE);
@@ -58,6 +59,9 @@ pub fn play<S: Show>(
     if let Some(path) = screenshot {
         save(path, &canvas.read(&gpu)?)
             .map_err(|e| format!("can't write {}: {e}", path.display()))?;
+    }
+    if let Some(path) = replay {
+        file::save(path, &player.replay()?)?;
     }
     Ok(())
 }

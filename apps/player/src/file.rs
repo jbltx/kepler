@@ -1,0 +1,69 @@
+//! Replays on disk.
+
+use crate::Result;
+use kepler_replay::is_replay;
+use std::{
+    fs::{self, File},
+    io::{ErrorKind, Read},
+    path::Path,
+};
+
+/// Where a replay goes if nobody says so.
+pub const DEFAULT: &str = "arena.replay";
+
+/// Writes a replay. An older one goes, but any other file stays.
+pub fn save(path: &Path, replay: &[u8]) -> Result {
+    may_replace(path)?;
+    fs::write(path, replay).map_err(|e| format!("can't write {}: {e}", path.display()))?;
+    println!("wrote {}", path.display());
+    Ok(())
+}
+
+/// Worth asking before a long run, and not only after it.
+pub fn may_replace(path: &Path) -> Result {
+    let failed = |e| format!("{}: {e}", path.display());
+    let kind = match fs::metadata(path) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+        kind => kind.map_err(failed)?,
+    };
+    if kind.is_dir() {
+        return Err(format!("{}: this is a folder", path.display()).into());
+    }
+    // A device or a pipe has nothing to lose, and reading it could wait forever.
+    if !kind.is_file() {
+        return Ok(());
+    }
+    let mut start = vec![];
+    let file = File::open(path).map_err(failed)?;
+    file.take(16).read_to_end(&mut start).map_err(failed)?;
+    if start.is_empty() || is_replay(&start) {
+        return Ok(());
+    }
+    let path = path.display();
+    Err(format!("{path}: this file exists and isn't a replay, so it is kept").into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hashes;
+
+    #[test]
+    fn only_a_replay_goes() {
+        let folder = std::env::temp_dir().join(format!("kepler-player-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("a.replay");
+        let (long, short) = (hashes::replay(9).unwrap(), hashes::replay(3).unwrap());
+        for replay in [&long, &short] {
+            save(&path, replay).unwrap();
+            assert_eq!(&fs::read(&path).unwrap(), replay);
+        }
+        fs::write(&path, "my notes").unwrap();
+        let why = save(&path, &long).unwrap_err().to_string();
+        assert!(why.ends_with("isn't a replay, so it is kept"), "{why}");
+        assert_eq!(fs::read(&path).unwrap(), b"my notes");
+        let why = save(&folder, &long).unwrap_err().to_string();
+        assert!(why.ends_with("this is a folder"), "{why}");
+        fs::remove_dir_all(&folder).unwrap();
+    }
+}
