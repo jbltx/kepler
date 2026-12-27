@@ -111,11 +111,10 @@ impl<G: Game> Recorder<G> {
     /// # Errors
     /// If this game refuses one of the inputs, or can't run a tick.
     pub fn follow(&mut self, run: &Replay<G::Input>) -> Result<(), Diverged<G::Error>> {
-        while self.tick() < run.last() {
-            let tick = self.tick();
+        for tick in self.tick()..run.last() {
             self.advance(1)
                 .map_err(|error| Diverged::State { tick, error })?;
-            let tick = self.tick();
+            let tick = tick + 1;
             for input in run.inputs_at(tick) {
                 self.input(input.clone())
                     .map_err(|error| Diverged::Input { tick, error })?;
