@@ -40,6 +40,8 @@ pub struct Playtests {
     pub scene: String,
     /// A program that calls [`serve_playtests`](crate::serve_playtests).
     pub program: Program,
+    /// Which scenes a document of the game holds.
+    pub scenes: Scenes,
     /// How long one playtest may take, with the start of its process.
     pub longest: Duration,
 }
@@ -53,6 +55,11 @@ impl Playtests {
 
 /// Makes the command that starts the program.
 pub type Program = Arc<dyn Fn() -> io::Result<Command> + Send + Sync>;
+
+/// The names of the scenes in a document, from its name and its text. Only the game knows how a
+/// document says that it is a scene. It is project data, so the hub lists only names that a playtest
+/// can take.
+pub type Scenes = Arc<dyn Fn(&str, &str) -> Vec<String> + Send + Sync>;
 
 /// How many play at once. Each has its worlds, so more of them also load more often.
 pub(crate) const AT_ONCE: usize = 2;
@@ -276,6 +283,11 @@ impl Players {
             self.go_on_with(hub, id, now);
             self.go_on(hub, now);
         }
+    }
+
+    /// Takes a [`Request::Scenes`](kepler_protocol::hub::Request::Scenes).
+    pub fn scenes(&self, hub: &mut Hub, job: owner::Job) {
+        let _ = job.reply.send(hub.scenes(job.call, &self.game));
     }
 
     /// Refuses an edit that has to go through a workspace, so that the playtests run.
