@@ -152,3 +152,46 @@ fn within(name: &WorkspaceId, request: &mut Request) {
         *workspace = Some(name.clone());
     }
 }
+
+/// Changes apply in order, so a name means the element that has it after the earlier ones.
+#[test]
+fn a_name_follows_its_element_through_earlier_changes() {
+    let project = lava();
+    let hub = &mut project.open();
+    let mut ada = Agent::join(hub, "ada");
+    let changes = vec![
+        insert(&at("/steps/0"), json!({ "advance": 0.5 })),
+        set(&at("/steps/burnt/attributes/Health"), json!(80)),
+        remove(&at("/steps/0")),
+        set(&at("/steps/walk/advance"), json!(3.0)),
+    ];
+    ada.applied(hub, edit(Revision(0), &[], changes, "around"));
+    let steps = &project.json(LAVA).unwrap()["steps"];
+    assert_eq!(steps.as_array().unwrap().len(), 3);
+    assert_eq!(steps[1]["advance"], json!(3.0));
+    assert_eq!(steps[2]["attributes"]["Health"], json!(80));
+    assert_eq!(steps[0], json!({ "set": { "Key.S": 1 } }));
+}
+
+/// A link names the element that had the name at its revision.
+#[test]
+fn a_link_can_use_a_name() {
+    let project = lava();
+    let hub = &mut project.open();
+    let mut ada = Agent::join(hub, "ada");
+    let first = vec![insert(
+        &at("/steps/0"),
+        json!({ "name": "wait", "advance": 0.5 }),
+    )];
+    let now = ada.applied(hub, edit(Revision(0), &[], first, "wait first"));
+    let old = ada
+        .at(hub, &at("/steps/burnt/attributes/Health"), 0)
+        .unwrap();
+    assert_eq!(old, Some(json!(95)));
+    assert_eq!(
+        ada.at(hub, &at("/steps/wait/advance"), now.0).unwrap(),
+        Some(json!(0.5))
+    );
+    let gone = ada.at(hub, &at("/steps/wait"), 0).unwrap_err();
+    assert_eq!(gone.code, Code::BadRequest);
+}

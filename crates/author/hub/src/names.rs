@@ -14,7 +14,7 @@ use kepler_protocol::{
 };
 use serde_json::Value;
 
-use crate::{Hub, refuse, versions::Known, workspace::Workspace};
+use crate::{Hub, data, refuse, versions::Known, workspace::Workspace};
 
 /// The same path with an index for each name. A document that isn't there, or a value that isn't,
 /// ends the search: the rest stays as it is, for whatever comes next to refuse or create.
@@ -92,7 +92,8 @@ fn is_index(key: &str) -> bool {
 
 impl Hub {
     /// The same edit with an index for each name, as the author saw the documents: at the edit's
-    /// base, or in its workspace.
+    /// base, or in its workspace. Changes apply in order, so each one finds its names with the
+    /// earlier ones applied: after an insert at the front, a name still means the same element.
     pub(crate) fn resolve_edit(
         &self,
         id: &SessionId,
@@ -100,32 +101,45 @@ impl Hub {
         workspace: Option<&WorkspaceId>,
     ) -> Result<Edit, Refusal> {
         let workspace = workspace.map(|name| self.workspace(id, name)).transpose()?;
-        let mut seen = BTreeMap::new();
-        let mut path = |path: &Path| {
+        let load = |path: &Path| match workspace {
+            Some(workspace) => self.document(path.doc(), Some(workspace)),
+            None => self.document_at(path.doc(), edit.base),
+        };
+        // Each document as the author saw it, and then with the changes so far.
+        let mut working: BTreeMap<String, Option<Value>> = BTreeMap::new();
+        let document = |working: &mut BTreeMap<_, _>, path: &Path| -> Result<String, Refusal> {
             let doc = path.doc().to_ascii_lowercase();
-            if !seen.contains_key(&doc) {
-                let document = match workspace {
-                    Some(workspace) => self.document(path.doc(), Some(workspace))?,
-                    None => self.document_at(path.doc(), edit.base)?,
-                };
-                seen.insert(doc.clone(), document);
+            if !working.contains_key(&doc) {
+                working.insert(doc.clone(), load(path)?);
             }
-            resolve(seen[&doc].as_ref(), path)
+            Ok(doc)
         };
         let mut resolved = edit.clone();
         for read in &mut resolved.reads {
-            *read = path(read)?;
+            let doc = document(&mut working, read)?;
+            *read = resolve(working[&doc].as_ref(), read)?;
         }
         let mut changes = resolved.changes.to_vec();
         for change in &mut changes {
+            if matches!(change, Change::SetFile { .. }) {
+                continue;
+            }
+            let doc = document(&mut working, change.path())?;
+            let current = working[&doc].as_ref();
             match change {
-                Change::Set { path: at, .. } | Change::Remove { path: at } => *at = path(at)?,
+                Change::Set { path: at, .. } | Change::Remove { path: at } => {
+                    *at = resolve(current, at)?;
+                }
                 Change::Insert { path: at, .. } => {
                     // Only what comes before the index can be a name.
-                    let place = path(at.path())?.try_into();
+                    let place = resolve(current, at.path())?.try_into();
                     *at = place.or_else(|e: BadPath| refuse(Code::Internal, e.to_string()))?;
                 }
                 Change::SetFile { .. } => {}
+            }
+            // A change that doesn't fit is refused later, with its reason.
+            if let Some(document) = working.get_mut(&doc) {
+                let _ = data::apply(document, change);
             }
         }
         let changes = NonEmpty::new(changes);
