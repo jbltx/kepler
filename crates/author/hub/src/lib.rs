@@ -21,10 +21,14 @@
 //! **Workspaces.** An agent can fork the project, change its fork with edits that nobody else sees,
 //! and merge them as one. `workspace.rs` has the rules.
 //!
-//! **What it can't do yet.** It refuses requests about playtests, running games and files that
-//! aren't JSON. A workspace merges without playtests. It doesn't check schemas or references, so no edit is
-//! [`Invalid`](kepler_protocol::edit::Outcome::Invalid). [`Hub::call`] answers a [`Request::Wait`] at once.
-//! The server does the waiting. It doesn't watch the files, so a change without the hub is news only
+//! **Playtests.** An agent gives a script, and the hub plays it on the project or on a workspace.
+//! The hub knows no game: [`Playtests`] names a program that has one. `playtest.rs`, `players.rs` and
+//! `game.rs` have the three parts of this.
+//!
+//! **What it can't do yet.** It refuses requests about running games and files that aren't JSON. A
+//! workspace merges without playtests. It doesn't check schemas or references, so no edit is
+//! [`Invalid`](kepler_protocol::edit::Outcome::Invalid). [`Hub::call`] answers a [`Request::Wait`] at once,
+//! and refuses a [`Request::Playtest`]. The server does the waiting and has the players. It doesn't watch the files, so a change without the hub is news only
 //! once somebody needs that document.
 
 mod client;
@@ -32,10 +36,13 @@ mod data;
 mod disk;
 mod edits;
 mod files;
+mod game;
 mod inbox;
 mod machine;
 mod owner;
 mod paths;
+mod players;
+mod playtest;
 mod private;
 mod server;
 mod state;
@@ -54,8 +61,10 @@ use serde::Deserialize;
 pub use client::{Answer, Client, Trouble};
 pub use disk::{Disk, Folder, Kind};
 use files::{New, OUTSIDE};
+pub use game::{Game, Load, World, serve_playtests};
 pub use machine::CONFIG;
 use paths::Paths;
+pub use players::{Playtests, Program};
 pub use private::write_private;
 pub use server::{Found, Limits, MAX_MESSAGE, Server};
 use state::{Pending, State, untrusted};
@@ -119,6 +128,8 @@ pub struct Hub {
     pending: Vec<Pending>,
     /// The log doesn't say yet that the last files are written.
     unmarked: bool,
+    /// Of old playtests.
+    results: playtest::Results,
 }
 
 struct Live {
@@ -131,6 +142,8 @@ struct Live {
     briefed: bool,
     /// Somebody called with its id, so somebody has it.
     used: bool,
+    /// How many of its playtests run or wait. It isn't silent as long as there is one.
+    playing: u32,
     reads: Paths,
 }
 
@@ -211,6 +224,7 @@ impl Hub {
             log_named: false,
             pending: vec![],
             unmarked: false,
+            results: playtest::Results::default(),
         };
         hub.load()?;
         hub.finish()?;
@@ -333,10 +347,10 @@ impl Hub {
             Request::Fork {} => self.fork(id),
             Request::Submit { workspace, why } => self.submit(id, &workspace, &why),
             Request::Discard { workspace } => self.discard(id, workspace),
+            Request::Playtest { .. } => refuse(Code::Unsupported, "this hub has no game to play"),
             Request::ReadFile { .. }
             | Request::Upload { .. }
             | Request::Withdraw { .. }
-            | Request::Playtest { .. }
             | Request::Games {}
             | Request::Control { .. } => unsupported(),
         }
@@ -404,6 +418,7 @@ impl Hub {
             news: last.unwrap_or(end),
             briefed: false,
             used: false,
+            playing: 0,
             reads,
         };
         self.sessions.insert(id, live);
@@ -441,7 +456,8 @@ impl Hub {
 
     fn close_silent_sessions(&mut self, now: u64) -> Result<(), Refusal> {
         let lease = u64::from(self.config.lease) * 1000;
-        let silent = |live: &&Live| now.saturating_sub(live.last_call) >= lease;
+        let silent =
+            |live: &&Live| live.playing == 0 && now.saturating_sub(live.last_call) >= lease;
         let ids: Vec<_> = self.sessions.values().filter(silent).collect();
         let ids: Vec<_> = ids
             .into_iter()

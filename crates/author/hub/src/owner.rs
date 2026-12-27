@@ -1,7 +1,8 @@
 //! The one thread that has the hub. The connections send it their calls.
 //!
 //! It never waits for a client. A [`Request::Wait`] without news is put aside until there is some,
-//! so the calls of others go on.
+//! so the calls of others go on. A [`Request::Playtest`] runs somewhere else, see
+//! [`Players`](crate::players).
 
 use std::{
     sync::mpsc::{Receiver, RecvError, RecvTimeoutError, Sender},
@@ -13,13 +14,18 @@ use kepler_protocol::{
     hub::{Call, FromHub, Reply, Request},
 };
 
-use crate::Hub;
+use crate::{
+    Hub,
+    players::{Ended, Players},
+};
 
 /// What a connection tells the owner.
 pub(crate) enum Order {
     Call(Job),
     /// The client that opened this session went away without a goodbye.
     Lost(SessionId),
+    /// A playtest ended.
+    Played(Box<Ended>),
 }
 
 pub(crate) struct Job {
@@ -40,10 +46,12 @@ pub(crate) struct Owner {
     seen: Sequence,
     /// Nobody waits longer than this. Then the client asks again, which also renews its lease.
     longest: Duration,
+    /// `None` if this hub has no game.
+    players: Option<Players>,
 }
 
 impl Owner {
-    pub fn new(hub: Hub, longest: Duration) -> Self {
+    pub fn new(hub: Hub, longest: Duration, players: Option<Players>) -> Self {
         // A session must not end while it waits.
         let half = Duration::from_secs(hub.config.lease.into()) / 2;
         Self {
@@ -51,6 +59,7 @@ impl Owner {
             hub,
             waiting: vec![],
             longest: longest.min(half),
+            players,
         }
     }
 
@@ -69,6 +78,11 @@ impl Owner {
                     // If the disk fails, its lease still ends it.
                     let _ = self.hub.abandon(&session);
                 }
+                Ok(Order::Played(ended)) => {
+                    if let Some(players) = &mut self.players {
+                        players.ended(&mut self.hub, *ended);
+                    }
+                }
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return,
             }
@@ -77,6 +91,9 @@ impl Owner {
     }
 
     fn take(&mut self, job: Job) {
+        if let (Some(players), Request::Playtest { .. }) = (&mut self.players, &job.call.request) {
+            return players.take(&mut self.hub, job);
+        }
         let Request::Wait { seconds, .. } = job.call.request else {
             let reply = self.hub.call(job.call);
             // An error means that the client is gone.
@@ -163,7 +180,7 @@ mod tests {
         };
         let disk = Box::new(Folder::open(&project.0).unwrap());
         let hub = Hub::open(disk, Box::new(Machine), config).unwrap();
-        (Owner::new(hub, MINUTE), project)
+        (Owner::new(hub, MINUTE, None), project)
     }
 
     fn send(owner: &mut Owner, session: Option<&SessionId>, request: Request) -> Receiver<FromHub> {

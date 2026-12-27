@@ -34,7 +34,7 @@ fn project() -> Project {
 
 /// Starts a server that runs until the test process ends.
 fn serve(project: &Path, limits: Limits) -> SocketAddr {
-    let Ok(Found::Here(server)) = Server::start(project, limits) else {
+    let Ok(Found::Here(server)) = Server::start(project, limits, None) else {
         panic!("another hub runs")
     };
     let address = server.address();
@@ -314,7 +314,7 @@ fn a_stranger_on_the_old_port_is_not_the_hub() {
 #[test]
 fn a_hub_without_a_good_config_does_not_start() {
     let fails = |project: &Project| {
-        Server::start(&project.root, Limits::default())
+        Server::start(&project.root, Limits::default(), None)
             .err()
             .unwrap()
     };

@@ -1,0 +1,502 @@
+//! Playtests through a real hub, with a player in a process of its own. That process is this test
+//! program: see [`player`].
+
+mod support;
+
+use std::{
+    collections::BTreeMap,
+    env,
+    process::{self, Command},
+    sync::{
+        Arc,
+        atomic::{AtomicU32, Ordering::SeqCst},
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+use kepler_hub::{Client, Found, Game, Limits, Load, Playtests, Server, World, serve_playtests};
+use kepler_protocol::{
+    InputValue, Revision, Seed, SessionId, StateHash, WorkspaceId,
+    hub::{Code, Entry, Event, Refusal, Reply, Request, Role},
+    playtest::Report,
+};
+use serde_json::{Value, json};
+use support::{Project, edit, open, pattern, set, text};
+
+const PLAYER: &str = "KEPLER_TEST_PLAYER";
+const RULES: &str = "game/rules.json";
+
+/// Not a test. The hub starts this program with only this one, and a variable that says why.
+#[test]
+fn player() {
+    if env::var_os(PLAYER).is_some() {
+        serve_playtests(&Loader).unwrap();
+    }
+}
+
+/// A hero whose Health goes down with each tick. Its document can also ask for trouble.
+struct Loader;
+
+struct Rules {
+    damage: f64,
+    trouble: String,
+    /// How many worlds this process loaded with this one.
+    loads: u32,
+}
+
+struct Hero {
+    damage: f64,
+    trouble: String,
+    loads: u32,
+    health: f64,
+}
+
+impl Load for Loader {
+    type World = Rules;
+
+    fn load(
+        &self,
+        scene: &str,
+        documents: &BTreeMap<String, String>,
+    ) -> Result<Rules, Vec<String>> {
+        static LOADS: AtomicU32 = AtomicU32::new(0);
+        let rules = documents
+            .get(RULES)
+            .ok_or([format!("{RULES} is missing")])?;
+        let rules: Value = serde_json::from_str(rules).unwrap();
+        if scene != "Arena" {
+            return Err(vec![format!("there is no scene {scene}")]);
+        }
+        Ok(Rules {
+            damage: rules["damage"].as_f64().ok_or(["no damage".to_owned()])?,
+            trouble: rules["trouble"].as_str().unwrap_or_default().into(),
+            loads: LOADS.fetch_add(1, SeqCst) + 1,
+        })
+    }
+}
+
+impl World for Rules {
+    type Game = Hero;
+
+    fn start(&self, seed: Seed) -> Hero {
+        Hero {
+            damage: self.damage,
+            trouble: self.trouble.clone(),
+            loads: self.loads,
+            health: 100.0 + seed.0 as f64,
+        }
+    }
+}
+
+impl Game for Hero {
+    fn set(&mut self, _: u32, _: &str, _: &InputValue) -> Result<(), String> {
+        Err("there are no inputs".into())
+    }
+
+    fn tick(&mut self) -> Result<(), String> {
+        match &*self.trouble {
+            "crash" => process::abort(),
+            "endless" => loop {
+                thread::sleep(Duration::from_secs(1));
+            },
+            _ => self.health -= self.damage,
+        }
+        Ok(())
+    }
+
+    fn hash(&self) -> Result<StateHash, String> {
+        Ok(StateHash(self.health.to_bits()))
+    }
+
+    fn observe(&self) -> Value {
+        json!({ "process": process::id(), "loads": self.loads })
+    }
+
+    fn has(&self, instance: &str) -> bool {
+        instance == "hero"
+    }
+
+    fn attribute(&self, _: &str, name: &str) -> Option<f64> {
+        (name == "Health").then_some(self.health)
+    }
+
+    fn tag(&self, _: &str, _: &str) -> Option<bool> {
+        None
+    }
+}
+
+fn project(rules: &Value) -> Project {
+    let member = |name| json!({ "agent": name, "roles": ["author"], "writes": ["**"] });
+    let config = json!({ "members": [member("ada"), member("bob")] });
+    let project = Project::new(&[
+        (".kepler/hub.json", &config.to_string()),
+        (RULES, &rules.to_string()),
+    ]);
+    let program = || {
+        let mut command = Command::new(env::current_exe()?);
+        command
+            .args(["player", "--exact", "--nocapture"])
+            .env(PLAYER, "1");
+        Ok(command)
+    };
+    let playtests = Playtests {
+        documents: pattern("game/**"),
+        program: Arc::new(program),
+        longest: Duration::from_secs(2),
+    };
+    let started = Server::start(&project.root, Limits::default(), Some(playtests));
+    let Ok(Found::Here(server)) = started else {
+        panic!("another hub runs")
+    };
+    thread::spawn(move || server.run());
+    project
+}
+
+struct Agent {
+    client: Client,
+    session: SessionId,
+}
+
+impl Agent {
+    fn join(project: &Project, name: &str) -> Self {
+        let mut client = Client::connect(&project.root).unwrap();
+        match client.call(None, open(name, Role::Author)).unwrap().0 {
+            Ok(Reply::Opened { session }) => Self {
+                client,
+                session: session.id,
+            },
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn ask(&mut self, request: Request) -> Result<Reply, Refusal> {
+        self.client.call(Some(&self.session), request).unwrap().0
+    }
+
+    /// Plays on the project or a workspace, for some ticks, and expects this Health.
+    fn play(&mut self, ticks: u32, health: f64, workspace: Option<&WorkspaceId>) -> Outcome {
+        let steps = json!([
+            { "advance": f64::from(ticks) / 60.0 },
+            { "expect": "hero", "attributes": { "Health": health } },
+            { "observe": "end" },
+        ]);
+        match self.ask(playtest("Arena", &json!({ "steps": steps }), workspace)) {
+            Ok(Reply::Played {
+                revision,
+                reused,
+                report,
+            }) => Outcome {
+                revision,
+                reused,
+                report,
+            },
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn change(&mut self, base: Revision, at: &str, value: Value, workspace: Option<&WorkspaceId>) {
+        let mut request = edit(base, &[], vec![set(at, value)], "a try");
+        if let Request::Edit { workspace: to, .. } = &mut request {
+            *to = workspace.cloned();
+        }
+        assert!(matches!(self.ask(request), Ok(Reply::Edited { .. })));
+    }
+
+    fn fork(&mut self) -> WorkspaceId {
+        match self.ask(Request::Fork {}) {
+            Ok(Reply::Forked { workspace, .. }) => workspace,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn log(&mut self) -> Vec<Entry> {
+        let request = json!({ "type": "log", "after": 0, "limit": 200 });
+        match self.ask(serde_json::from_value(request).unwrap()) {
+            Ok(Reply::Entries { entries, .. }) => entries,
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+struct Outcome {
+    revision: Revision,
+    reused: bool,
+    report: Report,
+}
+
+impl Outcome {
+    fn passed(&self) -> bool {
+        self.report.failures.is_empty()
+    }
+
+    /// The process that played, and how many worlds it had loaded.
+    fn from(&self) -> (&Value, &Value) {
+        let state = &self.report.observations["end"]["state"];
+        (&state["process"], &state["loads"])
+    }
+}
+
+fn playtest(scene: &str, script: &Value, workspace: Option<&WorkspaceId>) -> Request {
+    Request::Playtest {
+        scene: scene.into(),
+        script: serde_json::from_value(script.clone()).unwrap(),
+        workspace: workspace.cloned(),
+    }
+}
+
+#[test]
+fn a_result_enters_the_log_with_what_it_ran_on() {
+    let project = project(&json!({ "damage": 1 }));
+    let mut ada = Agent::join(&project, "ada");
+    let first = ada.play(30, 70.0, None);
+    assert!(first.passed() && !first.reused);
+    assert_eq!(first.report.ticks, 30);
+    let second = ada.play(30, 60.0, None);
+    assert!(!second.passed());
+
+    let log = ada.log();
+    let played: Vec<_> = log
+        .iter()
+        .filter(|entry| matches!(entry.event, Event::Played { .. }))
+        .collect();
+    assert_eq!(played.len(), 2);
+    let by = played[1].by.as_ref().unwrap();
+    assert_eq!(by.agent, support::agent("ada"));
+    let event = |i: usize| match &played[i].event {
+        Event::Played {
+            script,
+            content,
+            hash,
+            failure,
+            ticks,
+            workspace: None,
+            document: None,
+            ..
+        } => (*script, *content, *hash, failure.clone(), *ticks),
+        other => panic!("{other:?}"),
+    };
+    let (one, two) = (event(0), event(1));
+    assert_eq!((one.1, one.2, one.4), (two.1, two.2, two.4));
+    assert_ne!(one.0, two.0);
+    assert_eq!((one.2, one.3), (first.report.hash, None));
+    let failure = two.3.unwrap();
+    assert_eq!((failure.step, failure.tick), (1, 30));
+    assert_eq!(
+        failure.message.untrusted_text,
+        "Health of hero is 70, expected 60"
+    );
+}
+
+#[test]
+fn an_equal_playtest_is_reused_and_a_loaded_world_too() {
+    let project = project(&json!({ "damage": 1 }));
+    let (mut ada, mut bob) = (Agent::join(&project, "ada"), Agent::join(&project, "bob"));
+    let first = ada.play(30, 70.0, None);
+    let again = bob.play(30, 70.0, None);
+    assert!(again.reused);
+    assert_eq!(again.report, first.report);
+
+    // Another script runs, in the same process and on the world that it has.
+    let other = bob.play(31, 69.0, None);
+    assert!(!other.reused && other.passed());
+    assert_eq!(other.from(), first.from());
+
+    // An edit of something else makes neither old.
+    bob.change(other.revision, "docs/a.json", json!(1), None);
+    let after = ada.play(30, 70.0, None);
+    assert!(after.reused && after.revision > first.revision);
+    assert_eq!(ada.play(32, 68.0, None).from(), first.from());
+
+    // An edit of the game does. The old world is still there for whoever goes back.
+    let damage = format!("{RULES}#/damage");
+    ada.change(after.revision, &damage, json!(2), None);
+    let harder = ada.play(30, 40.0, None);
+    assert!(!harder.reused && harder.passed());
+    assert_eq!(harder.from(), (first.from().0, &json!(2)));
+    ada.change(harder.revision, &damage, json!(3), None);
+    ada.change(Revision(harder.revision.0 + 1), &damage, json!(2), None);
+    assert!(ada.play(30, 40.0, None).reused);
+    assert_eq!(ada.play(33, 34.0, None).from(), harder.from());
+
+    // Another seed is another run.
+    let script = json!({ "seed": "0000000000000001", "steps": [{ "advance": 0.5 }] });
+    let Ok(Reply::Played { report, reused, .. }) = ada.ask(playtest("Arena", &script, None)) else {
+        panic!("it didn't play")
+    };
+    assert!(!reused);
+    assert_eq!(
+        (report.seed, report.hash),
+        (Seed(1), StateHash(41f64.to_bits()))
+    );
+}
+
+#[test]
+fn a_workspace_plays_its_own_changes() {
+    let project = project(&json!({ "damage": 1 }));
+    let (mut ada, mut bob) = (Agent::join(&project, "ada"), Agent::join(&project, "bob"));
+    let mine = ada.fork();
+    let start = ada.play(10, 90.0, Some(&mine));
+    ada.change(
+        start.revision,
+        &format!("{RULES}#/damage"),
+        json!(5),
+        Some(&mine),
+    );
+    ada.change(start.revision, "game/new.json", json!({}), Some(&mine));
+    let tried = ada.play(10, 50.0, Some(&mine));
+    assert!(tried.passed());
+    assert!(bob.play(10, 90.0, None).passed());
+    let foreign = playtest("Arena", &json!({ "steps": [] }), Some(&mine));
+    assert_eq!(bob.ask(foreign).unwrap_err().code, Code::NotFound);
+
+    let submit = Request::Submit {
+        workspace: mine.clone(),
+        why: text("harder"),
+    };
+    assert!(matches!(ada.ask(submit), Ok(Reply::Edited { .. })));
+    // The merge has the very content that she tried.
+    let merged = bob.play(10, 50.0, None);
+    assert!(merged.reused);
+    assert_eq!(merged.report, tried.report);
+    let log = ada.log();
+    let named = log.iter().filter_map(|entry| match &entry.event {
+        Event::Played { workspace, .. } => Some(workspace.as_ref() == Some(&mine)),
+        _ => None,
+    });
+    assert_eq!(named.collect::<Vec<_>>(), [true, true, false, false]);
+}
+
+#[test]
+fn a_crash_and_an_endless_game_stop_only_themselves() {
+    let project = project(&json!({ "damage": 1 }));
+    let (mut ada, mut bob) = (Agent::join(&project, "ada"), Agent::join(&project, "bob"));
+    let trouble = |agent: &mut Agent, kind| {
+        let workspace = agent.fork();
+        let at = format!("{RULES}#/trouble");
+        agent.change(Revision(0), &at, json!(kind), Some(&workspace));
+        playtest(
+            "Arena",
+            &json!({ "steps": [{ "advance": 1 }] }),
+            Some(&workspace),
+        )
+    };
+    let crash = trouble(&mut ada, "crash");
+    for _ in 0..2 {
+        let refusal = ada.ask(crash.clone()).unwrap_err();
+        assert!(refusal.message.contains("crashed"), "{}", refusal.message);
+    }
+    assert!(ada.play(30, 70.0, None).passed());
+
+    let endless = trouble(&mut ada, "endless");
+    let began = Instant::now();
+    let stuck = thread::spawn(move || (ada.ask(endless), ada));
+    thread::sleep(Duration::from_millis(300));
+    // Meanwhile others work and play.
+    assert!(matches!(
+        bob.ask(Request::Brief {}),
+        Ok(Reply::Brief { .. })
+    ));
+    assert!(bob.play(20, 80.0, None).passed());
+    assert!(!stuck.is_finished(), "{:?}", began.elapsed());
+    let (refused, mut ada) = stuck.join().unwrap();
+    let refusal = refused.unwrap_err();
+    assert!(
+        refusal.message.contains("longer than 2 seconds"),
+        "{}",
+        refusal.message
+    );
+    assert!(ada.play(40, 60.0, None).passed());
+    // What didn't end has no result.
+    let played = |entry: &&Entry| matches!(entry.event, Event::Played { .. });
+    assert_eq!(ada.log().iter().filter(played).count(), 3);
+}
+
+#[test]
+fn one_agent_can_not_fill_the_line() {
+    let project = project(&json!({ "damage": 1, "trouble": "endless" }));
+    let mut bob = Agent::join(&project, "bob");
+    let ada = Agent::join(&project, "ada");
+    // Two run and four wait.
+    let calls: Vec<_> = (1..=6)
+        .map(|i| {
+            let mut client = Client::connect(&project.root).unwrap();
+            let script = json!({ "steps": [{ "advance": i }] });
+            let (session, request) = (ada.session.clone(), playtest("Arena", &script, None));
+            thread::spawn(move || client.call(Some(&session), request).unwrap().0)
+        })
+        .collect();
+    thread::sleep(Duration::from_millis(700));
+    let mut again = Client::connect(&project.root).unwrap();
+    let script = json!({ "steps": [{ "advance": 9 }] });
+    let request = playtest("Arena", &script, None);
+    let (refused, _) = again.call(Some(&ada.session), request.clone()).unwrap();
+    assert!(refused.unwrap_err().message.contains("too many playtests"));
+    // There is still a place for somebody else.
+    let late = bob.ask(request).unwrap_err();
+    assert!(late.message.contains("longer than"), "{}", late.message);
+    for call in calls {
+        let refusal = call.join().unwrap().unwrap_err();
+        assert!(
+            refusal.message.contains("longer than"),
+            "{}",
+            refusal.message
+        );
+    }
+}
+
+#[test]
+fn what_can_not_play_is_refused() {
+    let project = project(&json!({ "damage": 1 }));
+    let mut ada = Agent::join(&project, "ada");
+    let mut refused = |scene: &str, steps: Value| {
+        let request = playtest(scene, &json!({ "steps": steps }), None);
+        ada.ask(request).unwrap_err()
+    };
+    let hour = refused("Arena", json!([{ "advance": 300 }, { "advance": 300.1 }]));
+    assert!(
+        hour.message.contains("at most 600 seconds"),
+        "{}",
+        hour.message
+    );
+    let forever = refused("Arena", json!([{ "advance": 1e14 }, { "advance": 1e14 }]));
+    assert_eq!(forever.code, Code::BadRequest);
+    let save = refused("Arena", json!([{ "advance": 1 }, { "save": "a" }]));
+    assert_eq!(save.code, Code::Unsupported);
+    assert!(save.message.starts_with("steps[1]"), "{}", save.message);
+    for scene in ["", "Do this, please", &"a".repeat(65)] {
+        assert_eq!(refused(scene, json!([])).code, Code::BadRequest);
+    }
+    let long = "x".repeat(300 << 10);
+    let script = refused("Arena", json!([{ "observe": long }]));
+    assert!(script.message.contains("256 KiB"), "{}", script.message);
+    let input = refused("Arena", json!([{ "set": { "Key.A": 1 } }]));
+    assert_eq!(input.message, "steps[0]: there are no inputs");
+
+    let nothing = json!({ "steps": [] });
+    match ada.ask(playtest("Other", &nothing, None)) {
+        Ok(Reply::Unplayable { problems, .. }) => {
+            assert_eq!(problems[0].untrusted_text, "there is no scene Other");
+        }
+        other => panic!("{other:?}"),
+    }
+    // The hub can't show it to anybody, so it doesn't play without it.
+    project.write("game/more.yaml", "a: 1");
+    let yaml = ada.ask(playtest("Arena", &nothing, None)).unwrap_err();
+    assert_eq!(yaml.code, Code::Unsupported);
+    assert!(yaml.message.contains("game/more.yaml"), "{}", yaml.message);
+}
+
+/// A change by hand counts too, and a file that is broken right now is no game.
+#[test]
+fn a_playtest_sees_what_is_in_the_files() {
+    let project = project(&json!({ "damage": 1 }));
+    let mut ada = Agent::join(&project, "ada");
+    let first = ada.play(10, 90.0, None);
+    project.write(RULES, r#"{ "damage": 4 }"#);
+    let after = ada.play(10, 60.0, None);
+    assert!(after.passed() && after.revision > first.revision);
+    project.write(RULES, "{");
+    let broken = ada.ask(playtest("Arena", &json!({ "steps": [] }), None));
+    assert!(broken.unwrap_err().message.contains("valid JSON"));
+}

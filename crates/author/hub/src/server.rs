@@ -44,9 +44,10 @@ use tungstenite::{
 };
 
 use crate::{
-    Client, Config, Folder, Hub,
+    Client, Config, Folder, Hub, Playtests,
     machine::Machine,
     owner::{Job, Order, Owner},
+    players::Players,
     private::{ADDRESS, Address, is_same, secret, write_private},
     timed::Timed,
 };
@@ -100,24 +101,28 @@ pub struct Server {
     hub: Hub,
     listener: TcpListener,
     door: Arc<Door>,
+    playtests: Option<Playtests>,
 }
 
 impl Server {
-    /// Starts the hub of a project, unless one runs.
+    /// Starts the hub of a project, unless one runs. Without `playtests` it can do everything else.
     ///
     /// # Errors
     /// If the project isn't ready for a hub, or one has it open and doesn't answer.
-    pub fn start(project: &Path, limits: Limits) -> Result<Found, String> {
+    pub fn start(
+        project: &Path,
+        limits: Limits,
+        playtests: Option<Playtests>,
+    ) -> Result<Found, String> {
         let config = Config::read(project)?;
         let end = Instant::now() + SEARCH;
         loop {
             // The lock decides which one is first. It goes away with its process, also in a crash.
             match Folder::open(project) {
                 Ok(folder) => {
-                    {
-                        let server = Self::listen(project, folder, config, limits)?;
-                        return Ok(Found::Here(Box::new(server)));
-                    };
+                    let mut server = Self::listen(project, folder, config, limits)?;
+                    server.playtests = playtests;
+                    return Ok(Found::Here(Box::new(server)));
                 }
                 Err(e) if e.kind() == ErrorKind::ResourceBusy => {}
                 Err(e) => return Err(format!("the hub can't open {}: {e}", project.display())),
@@ -157,6 +162,7 @@ impl Server {
         Ok(Self {
             hub,
             listener,
+            playtests: None,
             door: Arc::new(Door {
                 address,
                 limits,
@@ -179,9 +185,11 @@ impl Server {
             hub,
             listener,
             door,
+            playtests,
         } = self;
-        let owner = Owner::new(hub, door.limits.wait);
         let (orders, received) = channel();
+        let players = playtests.map(|playtests| Players::new(playtests, &orders));
+        let owner = Owner::new(hub, door.limits.wait, players.transpose()?);
         thread::Builder::new().spawn(move || accept(&listener, &door, &orders))?;
         // If the owner panics, the process must end with it, and so it has this thread.
         owner.run(&received);
