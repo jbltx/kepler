@@ -549,3 +549,48 @@ fn a_region_contains_the_points_inside_it() {
     let heights = Heights::new(4, 1.0, vec![0.0; 16]).unwrap();
     check(&Shape::Terrain(heights), upright, &[], &[[0.0; 3]]);
 }
+
+/// `visit` trusts its caller. A world that a dead entity is inside of can't be saved.
+#[test]
+fn a_world_with_a_dead_entity_inside_is_not_saved() {
+    let mut w = world();
+    let e = w.spawn();
+    let id = regions(&w).add(zone(0.0)).unwrap();
+    w.despawn(e);
+    let _ = regions(&w).visit(id, vec![e]);
+    match w.save() {
+        Err(Error::Codec { part, .. }) => assert_eq!(part, Regions::NAME),
+        result => panic!("{result:?}"),
+    }
+    assert!(w.hash().is_err());
+}
+
+/// A world only uses `load_apart`, but both are the contract of a [`Part`].
+#[test]
+fn regions_load_in_place_and_apart() {
+    let bytes = |part: &dyn Part| {
+        let mut out = Writer::new();
+        part.save(&mut out).unwrap();
+        out.into_bytes()
+    };
+    let mut w = world();
+    let e = w.spawn();
+    put(&w, e, 0.0);
+    let id = regions(&w).add(zone(0.0)).unwrap();
+    let _ = update(&w);
+    let saved = bytes(&*regions(&w));
+
+    let mut part = Regions::default();
+    let before = bytes(&part);
+    let apart = part.load_apart(&mut Reader::new(&saved)).unwrap();
+    let apart = apart.expect("a new part");
+    assert_eq!(bytes(apart.as_ref()), saved);
+    let apart = (apart as Box<dyn std::any::Any>)
+        .downcast::<Regions>()
+        .unwrap();
+    assert_eq!(apart.inside(id), [e]);
+    assert_eq!(bytes(&part), before);
+
+    part.load(&mut Reader::new(&saved)).unwrap();
+    assert_eq!(part.inside(id), [e]);
+}
