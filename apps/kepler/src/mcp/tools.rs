@@ -465,3 +465,59 @@ fn update_task(update: UpdateTask, me: &AgentId) -> Result<Tool, String> {
         state,
     }))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn playtest(arguments: &Value) -> Result<Tool, String> {
+        let message = json!({ "params": { "arguments": arguments } }).to_string();
+        parse("playtest", message.as_bytes(), &AgentId("ada".into())).unwrap()
+    }
+
+    #[test]
+    fn a_script_is_read_or_the_wrong_step_is_named() {
+        let steps = json!([{ "set": { "Key.S": 1.0 } }, { "advance": 1.6 }]);
+        let seed = "00000000000000ff";
+        let read = playtest(&json!({ "scene": "Arena", "steps": steps, "seed": seed }));
+        let Ok(Tool::Ask(Request::Playtest {
+            scene,
+            script,
+            workspace,
+        })) = read
+        else {
+            panic!("it isn't a playtest");
+        };
+        assert_eq!(
+            (&*scene, script.seed(), workspace),
+            ("Arena", Some(Seed(255)), None)
+        );
+        assert_eq!(serde_json::to_value(script.steps()).unwrap(), steps);
+
+        let why = |steps: Value| playtest(&json!({ "scene": "Arena", "steps": steps })).err();
+        let wrong = why(json!([{ "advance": 1 }, { "advance": -1 }])).unwrap();
+        assert!(wrong.starts_with("steps[1] isn't right. "), "{wrong}");
+        // Then it isn't about a step.
+        let wrong = playtest(&json!({ "steps": [{ "advance": 1 }] }))
+            .err()
+            .unwrap();
+        assert!(wrong.contains("scene"), "{wrong}");
+    }
+
+    #[test]
+    fn each_listed_tool_is_there() {
+        let list = list();
+        let tools = list
+            .as_array()
+            .or_else(|| list["tools"].as_array())
+            .unwrap();
+        assert!(tools.iter().any(|tool| tool["name"] == "playtest"));
+        for tool in tools {
+            let name = tool["name"].as_str().unwrap();
+            assert!(
+                parse(name, b"{}", &AgentId("ada".into())).is_some(),
+                "{name}"
+            );
+        }
+    }
+}

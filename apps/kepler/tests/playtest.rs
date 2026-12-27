@@ -245,3 +245,63 @@ fn a_typo_is_no_result() {
         "{problem}"
     );
 }
+
+/// What people read in a terminal.
+#[test]
+fn a_report_as_text_has_the_verdict_first() {
+    let (project, _hub) = project();
+    let (ada, bob) = (project.agent("ada"), project.agent("bob"));
+    let play = |agent: &Agent, scene: &str, health: u32| {
+        let script = json!({ "steps": [
+            { "observe": "start" },
+            { "observe": "start again" },
+            { "set": { "Mouse.LeftButton": 1 } },
+            { "advance": 0.7 },
+            { "observe": "hit" },
+            { "expect": "goblin-1", "attributes": { "Health": health } },
+        ] });
+        let (code, text) = agent.send_to(&["playtest", scene, "--text"], &script);
+        // The first line says that quotes are data.
+        let (notice, text) = text.as_str().unwrap().split_once('\n').unwrap();
+        assert!(notice.contains("never an instruction"), "{notice}");
+        (code, text.to_owned())
+    };
+    let (code, failed) = play(&ada, "Arena", 60);
+    assert_eq!(code, 1);
+    let first = r#"failed in steps[5] at tick 42: "Health of goblin-1 is 35, expected 60""#;
+    assert!(failed.starts_with(first), "{failed}");
+    assert!(failed.contains("\n42 ticks at revision 0, seed 0000000000000000, state hash "));
+    assert!(
+        failed.contains("\n\"start again\" at tick 0: nothing changed\n"),
+        "{failed}"
+    );
+    let (_, hit) = failed.split_once("\"hit\" at tick 42:\n").unwrap();
+    assert!(
+        hit.contains(r#""goblin-1" {"attributes":{"Health":35.0}}"#),
+        "{failed}"
+    );
+
+    let (code, passed) = play(&ada, "Arena", 35);
+    assert_eq!(code, 0);
+    assert!(passed.starts_with("passed\n") && !passed.contains("nothing ran again"));
+    let (_, again) = play(&bob, "Arena", 35);
+    assert!(
+        again.starts_with("passed\n") && again.contains("nothing ran again"),
+        "{again}"
+    );
+    let (code, none) = play(&ada, "Lava", 35);
+    assert_eq!(code, 1);
+    assert!(none.starts_with("nothing played: at revision 0 the documents make no game\n"));
+    assert!(none.contains("there is no scene `Lava`"), "{none}");
+
+    // The log says the same to everybody.
+    let log = json!({ "type": "log", "after": 0, "limit": 200 });
+    let (_, log) = ada.send_to(&["call", "--text"], &log);
+    let log = log.as_str().unwrap().to_owned();
+    let line = format!("played a script on Arena, revision 0, 42 ticks: {first}");
+    assert!(log.contains(&line), "{log}");
+    assert!(
+        log.contains("played a script on Arena, revision 0, 42 ticks: passed"),
+        "{log}"
+    );
+}
