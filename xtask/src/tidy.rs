@@ -152,21 +152,30 @@ impl Checkout {
     }
 
     fn remove_rest(&self, main: &Path, pointer: &[u8]) -> Result {
+        // An error counts as still there.
+        if let Ok(false) = self.path.try_exists() {
+            return Ok(());
+        }
+        self.check_place(main, &self.path)?;
+        // What a program still saves to the old path can't get lost then. If this run is stopped,
+        // the next one reports the new folder.
+        let mut aside = self.path.clone().into_os_string();
+        aside.push(format!(".rest-{}", std::process::id()));
+        let aside = PathBuf::from(aside);
+        move_folder(&self.path, &aside).map_err(|e| e.to_string())?;
+        self.remove_aside(main, &aside, pointer).map_err(|why| {
+            match move_folder(&aside, &self.path) {
+                Ok(()) => why,
+                Err(_) => format!("{why}. The rest is now in {}", aside.display()),
+            }
+        })
+    }
+
+    fn remove_aside(&self, main: &Path, aside: &Path, pointer: &[u8]) -> Result {
         let mut last = String::new();
         for _ in 0..TRIES {
-            // An error counts as still there.
-            if let Ok(false) = self.path.try_exists() {
-                return Ok(());
-            }
-            let find = || {
-                self.check_place(main)?;
-                Leftovers::find(&self.path, &self.head, pointer)
-            };
-            let removed = match find()?.remove_build() {
-                Ok(()) => find()?.remove(),
-                failed => failed,
-            };
-            match removed {
+            self.check_place(main, aside)?;
+            match Leftovers::find(aside, &self.head, pointer)?.remove() {
                 Ok(()) => return Ok(()),
                 Err(e) => last = e.to_string(),
             }
@@ -175,11 +184,12 @@ impl Checkout {
         Err(format!("{last}, also after {TRIES} tries"))
     }
 
-    /// Fails if the folder isn't really in the one for agents, or if somebody has it now.
-    fn check_place(&self, main: &Path) -> Result {
+    /// Fails if the folder, which is at `place` now, isn't really in the one for agents, or if
+    /// somebody has it.
+    fn check_place(&self, main: &Path, place: &Path) -> Result {
         let real = |path: &Path| path.canonicalize().map_err(|e| e.to_string());
-        let inside = self.path.strip_prefix(main).map_err(|e| e.to_string())?;
-        let path = real(&self.path)?;
+        let inside = place.strip_prefix(main).map_err(|e| e.to_string())?;
+        let path = real(place)?;
         if !inside.starts_with(AGENTS) || path != real(main)?.join(inside) {
             return Err("a link leads to another place".into());
         }
@@ -280,6 +290,15 @@ impl Checkout {
         };
         real == main.join(file) && is_copy(&self.path.join(file), &copy)
     }
+}
+
+/// Gives a folder a new name, in one step. Fails if something has that name already.
+fn move_folder(from: &Path, to: &Path) -> std::io::Result<()> {
+    // This takes the name. A folder can then replace it only while it's empty.
+    std::fs::create_dir(to)?;
+    std::fs::rename(from, to).inspect_err(|_| {
+        let _ = std::fs::remove_dir(to);
+    })
 }
 
 /// Whether both are small files with the same content. A link isn't one: it can lead to something

@@ -20,6 +20,7 @@ cat "$PRS/${sha##*/}" 2>/dev/null || { echo "No commit found (HTTP 422)" >&2; ex
 /// Stops in the middle of a removal, as the real one does if Finder writes a file there: git has
 /// forgotten the checkout, but a part of it is left. `rest.sh` then changes that part, and
 /// `looks.sh` runs each time after `tidy` listed the files in it, with the number of the look in `n`.
+/// `late.sh` runs once, when `tidy` has compared the files.
 const GIT: &str = r#"#!/bin/sh
 PATH=${PATH#*:}
 hooks=${PRS%/prs}
@@ -36,6 +37,10 @@ if [ "$1" = ls-tree ] && [ -e "$hooks/looks.sh" ]; then
     echo >>"$hooks/looks"
     n=$(($(wc -l <"$hooks/looks")))
     . "$hooks/looks.sh"
+fi
+if [ "$1" = hash-object ] && [ -e "$hooks/late.sh" ]; then
+    mv "$hooks/late.sh" "$hooks/late"
+    . "$hooks/late"
 fi
 "#;
 const MERGED: &str =
@@ -170,6 +175,15 @@ impl Fixture {
         }
         tidy.wait_with_output().unwrap()
     }
+}
+
+/// All cases at once, because each one mostly waits for other programs.
+fn each<T: Sync>(cases: &[T], check: impl Fn(&T) + Sync) {
+    std::thread::scope(|scope| {
+        for case in cases {
+            scope.spawn(|| check(case));
+        }
+    });
 }
 
 #[test]
@@ -467,7 +481,7 @@ fn what_git_leaves_stays_if_somebody_needs_it() {
             "a link leads to another place",
         ),
     ];
-    for (name, rest, why) in changes {
+    each(&changes, |&(name, rest, why)| {
         let fixture = Fixture::new(&format!("rest-{name}"));
         let checkout = fixture.half_removed(name, rest, "");
         let said = fixture.tidy(&fixture.main(), &[]);
@@ -482,36 +496,85 @@ fn what_git_leaves_stays_if_somebody_needs_it() {
             "{name}: {said}"
         );
         assert!(fixture.main().join("docs/page").exists(), "{name}: {said}");
-    }
+    });
 }
 
 #[test]
 fn tidy_tries_again_if_finder_does() {
     let fixture = Fixture::new("again");
-    // Each try looks twice, before the build goes and after. The second look misses this one.
-    let once = "if [ $n = 2 ]; then touch .claude/worktrees/again/.DS_Store; fi";
+    // The first look misses this one.
+    let once = "if [ $n = 1 ]; then cd .claude/worktrees/again.rest-*; touch .DS_Store; fi";
     let again = fixture.half_removed("again", "rm .DS_Store", once);
     let said = fixture.tidy(&fixture.main(), &[]);
     let looks = fs::read_to_string(fixture.root.join("looks")).unwrap();
-    assert_eq!(looks.lines().count(), 4, "{said}");
+    assert_eq!(looks.lines().count(), 2, "{said}");
     assert!(!again.exists() && said.contains("removed"), "{said}");
 
     let fixture = Fixture::new("always");
-    let write = "cd .claude/worktrees/always; mkdir $n; touch $n/.DS_Store";
+    let write = "cd .claude/worktrees/always.rest-*; mkdir $n; touch $n/.DS_Store";
     let always = fixture.half_removed("always", "", write);
     let said = fixture.tidy(&fixture.main(), &[]);
     assert!(always.exists(), "{said}");
     assert!(said.contains("also after 5 tries"), "{said}");
 }
 
+/// Each change comes after `tidy` compared the files, and before it removes them.
 #[test]
-fn a_file_that_comes_after_the_last_look_stays() {
-    let fixture = Fixture::new("late");
-    let write = "if [ $n = 2 ]; then echo 1 >.claude/worktrees/late/docs/note; fi";
-    let late = fixture.half_removed("late", "", write);
-    let said = fixture.tidy(&fixture.main(), &[]);
-    assert!(late.join("docs/note").exists(), "{said}");
-    assert!(said.contains("docs/note is only here"), "{said}");
+fn a_late_change_stays() {
+    let changes = [
+        ("late-new", "echo 1 >docs/note", "docs/note is only here"),
+        // Has the same size.
+        ("late-edit", "echo 2 >docs/page", "docs/page is only here"),
+        (
+            "late-link",
+            "mv docs \"$hooks/docs\"; ln -s \"$hooks/docs\" docs",
+            "docs is only here",
+        ),
+        (
+            "late-build",
+            "mv target \"$hooks/docs\"; ln -s \"$hooks/docs\" target; echo 1 >\"$hooks/docs/page\"",
+            "target is only here",
+        ),
+    ];
+    each(&changes, |&(name, change, why)| {
+        let fixture = Fixture::new(name);
+        let late = fixture.half_removed(name, "", "");
+        let change = format!("cd .claude/worktrees/{name}.rest-*; {change}");
+        fs::write(fixture.root.join("late.sh"), change).unwrap();
+        let said = fixture.tidy(&fixture.main(), &[]);
+        assert!(said.contains(why), "{name}: {said}");
+        // It has its old name again.
+        match name {
+            "late-new" => assert!(late.join("docs/note").exists(), "{said}"),
+            "late-edit" => assert_eq!(fs::read(late.join("docs/page")).unwrap(), b"2\n"),
+            _ => assert!(fixture.root.join("docs/page").exists(), "{name}: {said}"),
+        }
+    });
+}
+
+#[test]
+fn a_file_saved_to_the_old_path_stays() {
+    let save = "cd .claude/worktrees; mkdir -p NAME/docs; echo 2 >NAME/docs/page";
+    // The second one also has a file that must stay, but its old name is taken.
+    let more = "; cd NAME.rest-*; echo 1 >note";
+    each(&[("saved", ""), ("saved-more", more)], |&(name, more)| {
+        let fixture = Fixture::new(name);
+        let old = fixture.half_removed(name, "", "");
+        let late = format!("{save}{more}").replace("NAME", name);
+        fs::write(fixture.root.join("late.sh"), late).unwrap();
+        let said = fixture.tidy(&fixture.main(), &[]);
+        assert_eq!(fs::read(old.join("docs/page")).unwrap(), b"2\n", "{said}");
+        assert_eq!(more.is_empty(), said.starts_with("removed"), "{said}");
+        if !more.is_empty() {
+            let (_, aside) = said.split_once("The rest is now in ").unwrap();
+            let aside = Path::new(aside.lines().next().unwrap());
+            assert!(aside.join("note").exists(), "{said}");
+            // The next run still reports it.
+            let said = fixture.tidy(&fixture.main(), &["--dry-run"]);
+            let report = format!("{}: git doesn't know it", aside.display());
+            assert!(said.contains(&report), "{said}");
+        }
+    });
 }
 
 #[test]
