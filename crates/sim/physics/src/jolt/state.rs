@@ -339,7 +339,9 @@ mod tests {
         let one = 1u32.to_le_bytes();
         let many = u32::MAX.to_le_bytes();
         let huge = 1.0e30f32.to_le_bytes();
-        let faults: [(usize, &[u8], &str); 25] = [
+        let below = (-1.0f32).to_le_bytes();
+        let b = &good[CONTACTS + 8..CONTACTS + 12];
+        let faults: [(usize, &[u8], &str); 31] = [
             (0, &[7], "a part of Jolt's state is missing"),
             (1, &huge, "the last step had another length"),
             (9, &huge, "Jolt has another gravity"),
@@ -352,9 +354,16 @@ mod tests {
             (block + 17, &huge, "a body is where no run leads"),
             (block + 33, &huge, "a body is too fast"),
             (block + 57, &one, "a force acts on a body"),
+            (block + 81, &huge, "a body can't rest like that"),
+            (block + 93, &below, "a body can't rest like that"),
+            (block + 129, &below, "a body can't rest like that"),
+            (block + 129, &huge, "a body can't rest like that"),
             (block + 133, &[0], "a body can't rest like that"),
             (CONTACTS, &many, "too many pairs of bodies"),
             (CONTACTS + 4, &many, "a contact of bodies that never were"),
+            // Slot 0 had no body with sequence 0, and 0 is still the first of the two.
+            (CONTACTS + 4, &[0; 4], "a contact of bodies that never were"),
+            (CONTACTS + 4, b, "a contact of bodies that never were"),
             (
                 CONTACTS + 12,
                 &huge,
@@ -413,5 +422,86 @@ mod tests {
             check_system(&twice, gravity, &structure),
             Err(CodecError::Invalid("contacts out of order".into()))
         );
+    }
+
+    /// Jolt keeps contacts in a pool of a fixed size, so more than that must not get in.
+    #[test]
+    fn more_contacts_than_jolt_holds_are_an_error() {
+        let (gravity, structure, good) = example();
+        let pair = CONTACTS + 4..CONTACTS + 4 + PAIR;
+        let manifold = &good[pair.end..pair.end + MANIFOLD + 4 * 28];
+        let mut many = good[..pair.end].to_vec();
+        let count = MAX_CONTACTS + 1;
+        many[pair.end - 4..pair.end].copy_from_slice(&count.to_le_bytes());
+        // The contacts differ in the first part, and go up.
+        for part in 0..MAX_CONTACTS {
+            let at = many.len();
+            many.extend_from_slice(manifold);
+            many[at + 4..at + 8].copy_from_slice(&part.to_le_bytes());
+        }
+        many.extend_from_slice(manifold);
+        assert_eq!(
+            check_system(&many, gravity, &structure),
+            Err(CodecError::Invalid("too many contacts".into()))
+        );
+        // As many as Jolt holds get in. What fails then is the manifold left over.
+        many[pair.end - 4..pair.end].copy_from_slice(&MAX_CONTACTS.to_le_bytes());
+        assert_eq!(
+            check_system(&many, gravity, &structure),
+            Err(CodecError::Invalid(
+                "contacts of a kind that we don't use".into()
+            ))
+        );
+    }
+
+    /// A character that stood on a block for a second, and the bytes of its state.
+    fn character() -> Vec<u8> {
+        let mut entities = World::new();
+        let [block, hero] = std::array::from_fn(|_| entities.spawn());
+        let mut p = Physics::default();
+        let half = Vec3::new(1.0, 0.5, 1.0);
+        p.add_body(
+            block,
+            Body::new(Shape::Box { half }, Motion::Static, Vec3::Y * 4.0),
+        );
+        p.add_character(hero, Vec3::Y * 5.5);
+        (0..60).for_each(|_| p.step(&BTreeMap::new()));
+        let mut out = Writer::new();
+        p.save(&mut out).unwrap();
+        let mut input = Reader::new(out.as_bytes());
+        let _: (Vec3, Structure) = input.value().unwrap();
+        input.bytes().unwrap();
+        input.bytes().unwrap().to_vec()
+    }
+
+    #[test]
+    fn a_contact_of_a_character_must_fit() {
+        /// Where the contacts start, and the size of one.
+        const CONTACTS: usize = 97;
+        const CONTACT: usize = 73;
+        let good = character();
+        assert_eq!(check_character(&good), Ok(()));
+        let count = u32::from_le_bytes(good[CONTACTS - 4..CONTACTS].try_into().unwrap());
+        assert!(count > 0, "it touches the block");
+        assert_eq!(good.len(), CONTACTS + count as usize * CONTACT);
+
+        let huge = 1.0e30f32.to_le_bytes();
+        let faults: [(usize, &[u8]); 5] = [
+            (12, &huge),         // Where.
+            (36, &huge),         // A normal.
+            (60, &huge),         // Distance.
+            (CONTACT - 5, &[3]), // A motion type that Jolt doesn't have.
+            (CONTACT - 3, &[0]), // Not touched.
+        ];
+        for (at, bytes) in faults {
+            let mut bad = good.clone();
+            let at = CONTACTS + at;
+            bad[at..at + bytes.len()].copy_from_slice(bytes);
+            assert_eq!(
+                check_character(&bad),
+                Err(CodecError::Invalid("not the state of a character".into())),
+                "byte {at}"
+            );
+        }
     }
 }
