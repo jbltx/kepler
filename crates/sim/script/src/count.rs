@@ -20,7 +20,7 @@ use wasm_encoder::{
 };
 use wasmparser::{FuncType, FuncValidator, FunctionBody, Operator, WasmModuleResources};
 
-/// What the calls inside each other can take together, in bytes as [`frame`] counts them. wasmtime
+/// What the calls inside each other can take together, in bytes as `frame` counts them. wasmtime
 /// has 512 KiB, and browsers have about as much in a worker and more in a page.
 pub const MAX_DEPTH: i32 = 128 * 1024;
 
