@@ -398,6 +398,7 @@ impl Hub {
             Request::Discard { workspace } => self.discard(id, workspace),
             Request::Playtest { .. } => refuse(Code::Unsupported, "this hub has no game to play"),
             Request::ReadFile { .. }
+            | Request::ReadText { .. }
             | Request::Upload { .. }
             | Request::Withdraw { .. }
             | Request::Games {}

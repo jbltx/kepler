@@ -952,6 +952,12 @@ fn every_message_from_the_hub_survives_json() {
         revision: Revision(1),
         file: None,
     });
+    for text in [None, Some(""), Some("# Fire\n\nIt burns. \u{e9}\r\n")] {
+        replies.push(Reply::Text {
+            revision: Revision(1),
+            text: text.map(Into::into),
+        });
+    }
 
     let refusals = [Code::NoSession, Code::Unsupported].map(|code| {
         Err(Refusal {
@@ -982,6 +988,14 @@ fn every_message_to_the_hub_survives_json() {
         Change::SetFile {
             path: path("a.png").try_into().unwrap(),
             content: ContentHash([7; 32]),
+        },
+        Change::SetText {
+            path: path("KB.md").try_into().unwrap(),
+            text: String::new(),
+        },
+        Change::SetText {
+            path: path("blocks/fire/KB.md").try_into().unwrap(),
+            text: "# Fire\n".into(),
         },
     ];
     for value in awkward().into_iter().flatten().filter_map(Data::new) {
@@ -1043,6 +1057,10 @@ fn every_message_to_the_hub_survives_json() {
         },
         Request::ReadFile {
             document: path("a.png").try_into().unwrap(),
+            workspace: workspace(),
+        },
+        Request::ReadText {
+            document: path("README.md").try_into().unwrap(),
             workspace: workspace(),
         },
         Request::Upload {
@@ -1558,6 +1576,41 @@ fn files_travel_as_base64() {
     } });
     let reply: Reply = from_value(file.clone()).unwrap();
     assert_eq!(to_value(&reply).unwrap(), file);
+}
+
+#[test]
+fn text_files_are_whole_documents() {
+    let read = json!({ "type": "readText", "document": "blocks/fire/KB.md", "workspace": null });
+    let parsed: Request = from_value(read.clone()).unwrap();
+    assert_eq!(to_value(&parsed).unwrap(), read);
+    let part = json!({ "type": "readText", "document": "KB.md#/x", "workspace": null });
+    assert!(from_value::<Request>(part).is_err());
+
+    let set = json!({ "do": "setText", "path": "KB.md", "text": "" });
+    let change: Change = from_value(set.clone()).unwrap();
+    assert_eq!(to_value(&change).unwrap(), set);
+    assert_eq!(change.writes(), path("KB.md"));
+    assert!(
+        from_value::<Change>(json!({ "do": "setText", "path": "KB.md#/x", "text": "" })).is_err()
+    );
+    assert!(from_value::<Change>(json!({ "do": "setText", "path": "KB.md" })).is_err());
+    let extra = json!({ "do": "setText", "path": "KB.md", "text": "", "value": 1 });
+    assert!(from_value::<Change>(extra).is_err());
+
+    let text = json!({ "type": "text", "revision": 2, "text": "# Fire\n" });
+    let reply: Reply = from_value(text.clone()).unwrap();
+    assert_eq!(to_value(&reply).unwrap(), text);
+    // No such file.
+    let none = json!({ "type": "text", "revision": 2 });
+    let reply: Reply = from_value(none.clone()).unwrap();
+    assert_eq!(
+        reply,
+        Reply::Text {
+            revision: Revision(2),
+            text: None
+        }
+    );
+    assert_eq!(to_value(&reply).unwrap(), none);
 }
 
 /// A decision has an id, so others can point at it and its author can take it back.

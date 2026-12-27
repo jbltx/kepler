@@ -203,7 +203,9 @@ fn changes(name: &str, plan: &Plan) -> String {
                 Change::Insert { value, .. } | Change::Set { value, .. } => {
                     show::show_value(value.get())
                 }
-                Change::Remove { .. } | Change::SetFile { .. } => String::new(),
+                Change::Remove { .. } | Change::SetFile { .. } | Change::SetText { .. } => {
+                    String::new()
+                }
             };
             Some(format!("  changes {path}: {value}\n"))
         }

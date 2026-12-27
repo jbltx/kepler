@@ -15,6 +15,7 @@ use crate::{
     files::New,
     refuse,
     state::{Changed, Held, is_private, untrusted},
+    unsupported,
     versions::{Content, FileVersion, Known, Stored},
     workspace::{Step, Workspace, holds},
 };
@@ -383,6 +384,9 @@ impl Hub {
         }
         edit.reads.iter().try_for_each(check_path)?;
         for change in &*edit.changes {
+            if matches!(change, Change::SetText { .. }) {
+                return unsupported();
+            }
             check_path(change.path())?;
             self.may_write(id, change.path().doc())?;
             if matches!(change, Change::SetFile { .. }) {
