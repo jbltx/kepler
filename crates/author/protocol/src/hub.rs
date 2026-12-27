@@ -109,9 +109,12 @@ pub enum Request {
     /// [`Reply::Values`] for a value, [`Reply::Observed`] for a replay or an instance, and
     /// [`Reply::Script`] for a script. For a thread, a decision or a task it is [`Reply::Entries`]:
     /// what the log says about it, and the messages and merges that link to it. If there are more,
-    /// they come after `next`.
+    /// the next request gets them with `next` as its `after`.
     Follow {
         link: Link,
+        /// Only for entries: those after this place in the log. From its start if left out.
+        #[serde(default)]
+        after: Sequence,
     },
     List {
         documents: Pattern,
