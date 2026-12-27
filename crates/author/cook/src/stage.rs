@@ -17,8 +17,8 @@ use crate::{
 /// Where the copy of the SDK and of what it needs from the engine is, in the workspace.
 pub const ENGINE: &str = "engine";
 
-/// Writes the workspace of `package` at `folder`, which doesn't exist yet. `engine` is the
-/// canonical folder of this workspace, and `folder` is canonical too. The profile is release, with what `checked` took from the
+/// Writes the workspace of `package` at `folder`, which doesn't exist yet. `engine` is the folder of
+/// this workspace. Both are canonical. The profile is release, with what `checked` took from the
 /// script's own.
 ///
 /// Of each crate it copies what a build of its library reads: the manifest and `src`. So a build
