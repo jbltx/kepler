@@ -13,8 +13,8 @@ use std::{
 use kepler_hub::{Disk, Folder, Kind};
 use kepler_protocol::{
     Bytes, ClaimId, ContentHash, DecisionId, GameId, ReplayId, Revision, Sequence, SessionId,
-    TaskId, Text, VERSION, WorkspaceId,
-    edit::Change,
+    TaskId, VERSION,
+    edit::{Change, ChangedBy},
     hub::{Code, Control, Entry, Event, FromHub, Link, Recipient, Reply, Request, Role, TaskState},
     playtest::Script,
 };
@@ -125,7 +125,7 @@ fn a_silent_session_ends_and_releases_its_claims() {
 
     // Each call renews the lease, also one that is refused.
     project.clock.pass(u64::from(LEASE) - 1);
-    assert_eq!(ada.code(hub, Request::Fork {}), Code::Unsupported);
+    assert_eq!(ada.code(hub, Request::Games {}), Code::Unsupported);
     bob.brief(hub);
     project.clock.pass(u64::from(LEASE) - 1);
     assert_eq!(bob.brief(hub).claims.len(), 1);
@@ -401,7 +401,7 @@ fn a_change_by_hand_conflicts_like_any_other() {
     let (now, conflicts) = ada.conflicts(hub, set_x(base));
     assert_eq!(now, Revision(base.0 + 1));
     assert_eq!(conflicts.len(), 1);
-    assert_eq!(changed_by(&conflicts[0]).0, agent("outside-the-hub"));
+    assert_eq!(conflicts[0].by, ChangedBy::Outside);
     assert_eq!(conflicts[0].now, Some(json!(2)));
     // Nobody wrote over it, and the hub goes on from it.
     assert_eq!(
@@ -422,7 +422,7 @@ fn a_change_by_hand_conflicts_like_any_other() {
     // An array with another length changed as a whole.
     let stale = vec![set("a.json#/list/0", json!(5))];
     let (_, conflicts) = ada.conflicts(hub, edit(base, &[], stale, "five"));
-    assert_eq!(changed_by(&conflicts[0]).0, agent("outside-the-hub"));
+    assert_eq!(conflicts[0].by, ChangedBy::Outside);
 
     // A removed file is a change too.
     std::fs::remove_file(project.root.join("a.json")).unwrap();
@@ -444,11 +444,13 @@ fn a_change_while_no_hub_runs_is_noticed() {
     let brief = ada.brief(hub);
     assert_eq!(brief.revision, Revision(base.0 + 1));
     let change = brief.news.iter().find_map(|entry| match &entry.event {
-        Event::Merged { paths, .. } => Some((paths.clone(), entry.by.clone().unwrap().agent)),
+        Event::ChangedOutside { revision, paths } => {
+            Some((*revision, paths.clone(), entry.by.clone()))
+        }
         _ => None,
     });
-    let outside = agent("outside-the-hub");
-    assert_eq!(change, Some((vec![path("a.json#/x").into()], outside)));
+    let paths = vec![path("a.json#/x").into()];
+    assert_eq!(change, Some((brief.revision, paths, None)));
     let stale = edit(base, &[], vec![set("a.json#/x", json!(3))], "x");
     ada.conflicts(hub, stale);
 }
@@ -483,6 +485,62 @@ fn a_file_that_is_not_json_is_left_alone() {
     }
     project.write("a.json", r#"{"x":2}"#);
     ada.conflicts(hub, edit(base, &[], vec![set("a.json#/x", json!(3))], "x"));
+}
+
+fn is_outside(entry: &Entry) -> bool {
+    matches!(entry.event, Event::ChangedOutside { .. })
+}
+
+/// Whoever read it hears of it, and can go on from there.
+#[test]
+fn a_change_by_hand_is_news_without_an_author() {
+    let project = Project::new(&[("a.json", r#"{"x":1,"y":1}"#)]);
+    let hub = &mut project.open();
+    let (mut ada, mut bob) = (Agent::join(hub, "ada"), Agent::join(hub, "bob"));
+    ada.read(hub, "a.json#/x");
+    project.write("a.json", r#"{"x":2,"y":1}"#);
+    bob.read(hub, "a.json#/y");
+    assert!(bob.inbox.is_empty());
+    let (now, _) = ada.read(hub, "b.json");
+    assert_eq!(ada.inbox.len(), 1);
+    assert!(is_outside(&ada.inbox[0]) && ada.inbox[0].by.is_none());
+    ada.applied(
+        hub,
+        edit(now, &["a.json#/x"], vec![set("a.json#/x", json!(3))], "3"),
+    );
+}
+
+/// Before version 2, such a change was a merge by an agent with a name of its own.
+#[test]
+fn a_log_that_names_an_agent_for_outside_changes_still_opens() {
+    let project = Project::new(&[("a.json", r#"{"x":1}"#)]);
+    {
+        let hub = &mut project.open();
+        let mut ada = Agent::join(hub, "ada");
+        ada.read(hub, "a.json");
+        project.write("a.json", r#"{"x":2}"#);
+        ada.read(hub, "a.json");
+    }
+    let mut old = String::new();
+    for line in project.text(LOG).unwrap().lines() {
+        let mut record: Value = serde_json::from_str(line).unwrap();
+        let entries = record.get_mut("entries").and_then(Value::as_array_mut);
+        for entry in entries.into_iter().flatten() {
+            if entry["event"]["type"] == "changedOutside" {
+                entry["event"]["type"] = json!("merged");
+                entry["event"]["why"] = json!({ "untrustedText": "by hand" });
+                entry["by"] = json!({ "agent": "outside-the-hub", "role": "author" });
+            }
+        }
+        old.push_str(&format!("{record}\n"));
+    }
+    assert!(old.contains("outside-the-hub"), "{old}");
+    project.write(LOG, &old);
+    let hub = &mut project.open();
+    let mut ada = Agent::join(hub, "ada");
+    let stale = edit(Revision(0), &[], vec![set("a.json#/x", json!(3))], "x");
+    let (now, conflicts) = ada.conflicts(hub, stale);
+    assert_eq!((now, &conflicts[0].by), (Revision(1), &ChangedBy::Outside));
 }
 
 // Edits
@@ -1096,9 +1154,18 @@ fn tasks_and_decisions_can_change_with_git() {
         Code::NotAllowed
     );
     project.write(&file, &old.replace("lava", "water"));
-    let tasks = ada.brief(hub).tasks;
+    let brief = ada.brief(hub);
+    let tasks = &brief.tasks;
     assert_eq!(tasks[0].title.untrusted_text, "a water block");
     assert_eq!(tasks[0].state, TaskState::Open);
+    // Nobody vouches for either change, so the log names the file and no author.
+    let found: Vec<_> = brief.news.iter().filter(|e| is_outside(e)).collect();
+    assert_eq!(found.len(), 2, "{:?}", brief.news);
+    let paths = vec![path(&file).into()];
+    for entry in found {
+        assert_eq!(entry.by, None);
+        assert!(matches!(&entry.event, Event::ChangedOutside { paths: p, .. } if *p == paths));
+    }
 
     // Another branch doesn't have them.
     std::fs::remove_dir_all(project.root.join(".kepler/tasks")).unwrap();
@@ -1106,7 +1173,16 @@ fn tasks_and_decisions_can_change_with_git() {
     let brief = ada.brief(hub);
     assert!(brief.tasks.is_empty() && brief.decisions.is_empty());
     project.write(&file, &old);
-    assert_eq!(ada.brief(hub).tasks.len(), 1);
+    let before = ada.brief(hub);
+    assert_eq!(before.tasks.len(), 1);
+    // Another format is no change.
+    let value = project.json(&file).unwrap();
+    project.write(&file, &value.to_string());
+    let after = ada.brief(hub);
+    assert_eq!(
+        (after.tasks, after.revision),
+        (before.tasks, before.revision)
+    );
 
     // What isn't a task is named, not overwritten or skipped.
     for bad in [
@@ -1120,6 +1196,28 @@ fn tasks_and_decisions_can_change_with_git() {
         assert!(refusal.message.contains(&file), "{}", refusal.message);
         assert_eq!(project.text(&file), Some(bad));
     }
+}
+
+/// The log keeps what the hub took over, so the next hub doesn't take it over again.
+#[test]
+fn a_task_that_came_with_git_is_in_the_log() {
+    let project = Project::new(&[]);
+    let before = {
+        let hub = &mut project.open();
+        let mut ada = Agent::join(hub, "ada");
+        let id = task(ada.call(hub, add_task()));
+        let file = format!(".kepler/tasks/{id}.json");
+        let text = project.text(&file).unwrap();
+        project.write(&file, &text.replace("lava", "water"));
+        ada.brief(hub)
+    };
+    assert_eq!(before.tasks[0].title.untrusted_text, "a water block");
+    let hub = &mut project.open();
+    let after = Agent::join(hub, "bob").brief(hub);
+    assert_eq!(
+        (after.tasks, after.revision),
+        (before.tasks, before.revision)
+    );
 }
 
 /// Git or somebody can leave a copy. The hub must not take it for the task or decision itself.
@@ -1217,20 +1315,7 @@ fn what_is_not_there_yet_is_refused() {
     let project = Project::new(&[("a.json", "{}")]);
     let hub = &mut project.open();
     let mut ada = Agent::join(hub, "ada");
-    let fork = || Some(WorkspaceId("w".into()));
-    let mut in_fork = edit(Revision(0), &[], vec![set("a.json#/x", json!(1))], "x");
-    if let Request::Edit { workspace, .. } = &mut in_fork {
-        *workspace = fork();
-    }
     for request in [
-        Request::Fork {},
-        Request::Submit {
-            workspace: WorkspaceId("w".into()),
-            why: Text::new("x").unwrap(),
-        },
-        Request::Discard {
-            workspace: WorkspaceId("w".into()),
-        },
         Request::Playtest {
             scene: "arena".into(),
             script: Script::new(None, vec![]).unwrap(),
@@ -1259,15 +1344,6 @@ fn what_is_not_there_yet_is_refused() {
                 tick: 1,
             },
         },
-        Request::Read {
-            paths: vec![path("a.json")].try_into().unwrap(),
-            workspace: fork(),
-        },
-        Request::List {
-            documents: pattern("**"),
-            workspace: fork(),
-        },
-        in_fork,
     ] {
         let refusal = ada.call(hub, request.clone()).unwrap_err();
         assert_eq!(refusal.code, Code::Unsupported, "{request:?}");

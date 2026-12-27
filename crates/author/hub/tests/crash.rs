@@ -11,10 +11,11 @@ use std::{
 use kepler_hub::{Disk, Hub, Kind};
 use kepler_protocol::{
     Revision, Sequence,
+    edit::ChangedBy,
     hub::{Brief, Code, Entry, Event, Reply, Request},
 };
 use serde_json::{Value, json};
-use support::{Agent, Clock, LOG, agent, changed_by, edit, path, remove, set, text, try_open};
+use support::{Agent, Clock, LOG, edit, path, remove, set, text, try_open};
 
 type Files = BTreeMap<String, Vec<u8>>;
 
@@ -399,13 +400,8 @@ fn check(disk: &Memory, clock: &Clock, answered: &Answered, when: &str) {
     let entries = log(hub, &mut bob);
     assert!(entries.iter().zip(1..).all(|(e, n)| e.sequence.0 == n));
     // A crash must not look like somebody else's change.
-    let authors = entries.iter().filter_map(|entry| entry.by.as_ref());
-    assert!(
-        authors
-            .clone()
-            .all(|by| by.agent != agent("outside-the-hub")),
-        "{when}"
-    );
+    let outside = |e: &Entry| matches!(e.event, Event::ChangedOutside { .. });
+    assert!(!entries.iter().any(outside), "{when}");
     // Only bob is there now.
     let count = |want: fn(&Event) -> bool| entries.iter().filter(|e| want(&e.event)).count();
     assert_eq!(
@@ -469,6 +465,69 @@ fn stop_again(left: &Tree, how: How, clock: &Clock, answered: &Answered, when: &
     }
 }
 
+/// The workspace is either merged and gone, or still there with its changes. Never both or neither.
+#[test]
+fn a_submit_happens_completely_or_not_at_all() {
+    let mut kept = 0;
+    for how in [How::Nothing, How::Half, How::All] {
+        for stop in 1.. {
+            let clock = Clock::default();
+            let disk = Memory::new(start(), None, how);
+            let workspace = {
+                let hub = &mut try_open(disk.clone(), &clock).unwrap();
+                let mut ada = Agent::join(hub, "ada");
+                let Ok(Reply::Forked { workspace, .. }) = ada.call(hub, Request::Fork {}) else {
+                    panic!()
+                };
+                let changes = vec![set("a.json#/x", json!(2)), set("new.json", json!(2))];
+                let mut change = edit(Revision(0), &[], changes, "try");
+                if let Request::Edit { workspace: to, .. } = &mut change {
+                    *to = Some(workspace.clone());
+                }
+                ada.applied(hub, change);
+                workspace
+            };
+            let submit = Request::Submit {
+                workspace,
+                why: text("a fork"),
+            };
+            let disk = Memory::new(disk.tree().clone(), Some(stop), how);
+            let answered = try_open(disk.clone(), &clock).is_ok_and(|mut hub| {
+                let open = support::open("ada", kepler_protocol::hub::Role::Author);
+                let Ok(Reply::Opened { session }) = support::call(&mut hub, None, open).0 else {
+                    return false;
+                };
+                support::call(&mut hub, Some(&session.id), submit.clone())
+                    .0
+                    .is_ok()
+            });
+            for loss in LOSSES {
+                let mut left = disk.tree().clone();
+                left.cut_power(loss);
+                let left = Memory::new(left, None, how);
+                let when = format!("{how:?} at write {stop}, lost {loss:?}");
+                let hub = &mut try_open(left.clone(), &clock).unwrap();
+                let mut ada = Agent::join(hub, "ada");
+                let merged = ada.brief(hub).revision == Revision(1);
+                assert!(merged || !answered, "{when}");
+                let files = left.files();
+                let x = json!({ "x": if merged { 2 } else { 1 } });
+                assert_eq!(json_of(&files, "a.json"), Some(x), "{when}");
+                assert_eq!(files.contains_key("new.json"), merged, "{when}");
+                let again = ada.call(hub, submit.clone());
+                assert_eq!(again.is_err(), merged, "{when}");
+                assert_eq!(json_of(&left.files(), "new.json"), Some(json!(2)), "{when}");
+                kept += usize::from(!merged);
+            }
+            if !disk.failed() {
+                assert!(answered);
+                break;
+            }
+        }
+    }
+    assert!(kept > 0, "no stop came before the submit");
+}
+
 /// The hub stopped before it wrote its files, and somebody else was faster than the next hub.
 #[test]
 fn an_unfinished_edit_leaves_newer_files_alone() {
@@ -498,7 +557,7 @@ fn an_unfinished_edit_leaves_newer_files_alone() {
             hub,
             edit(Revision(1), &[], vec![set("a.json#/x", json!(3))], "mine"),
         );
-        assert_eq!(changed_by(&conflicts[0]).0, agent("outside-the-hub"));
+        assert_eq!(conflicts[0].by, ChangedBy::Outside);
         assert_eq!(conflicts[0].path, path("a.json#/x"));
     }
     assert!(seen, "no stop hit the gap between the log and the files");
