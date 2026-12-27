@@ -3,7 +3,7 @@
 use kepler_arena::{Arena, BODY, DOCUMENTS, Input, Keys, Refused, Setup};
 use kepler_content::load_folder;
 use kepler_replay::Game;
-use kepler_ugas::{EffectId, EffectSpec, TagId, apply};
+use kepler_ugas::{Anchor, EffectId, EffectSpec, TagId, apply, remove};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -237,6 +237,8 @@ fn a_tag_stays_on_the_way_from_one_region_to_the_next() {
 #[test]
 fn leaving_takes_back_only_what_the_region_gave() {
     let mut arena = start(&[TWO]);
+    let applied = |arena: &Arena| arena.world().part_hashes().unwrap()["arena.applied"];
+    let nothing = applied(&arena);
     let player = arena.entity("player-1").unwrap();
     let burn = EffectSpec::new(EffectId::of("LavaBurnEffect"));
     apply(arena.world_mut(), player, burn).unwrap();
@@ -246,6 +248,53 @@ fn leaving_takes_back_only_what_the_region_gave() {
     ticks(&mut arena, 60);
     assert!(arena.regions_of("player-1").is_empty());
     assert_eq!(count(&arena, "State.Debuff.Burning"), 1);
+    assert_eq!(applied(&arena), nothing);
+}
+
+/// The lava now takes so much that a second one beyond the first is no number any more. It waits for
+/// the first to end, so the first can't end either.
+#[test]
+fn an_effect_that_cannot_end_now_ends_later() {
+    let lava = "lava_burn_effect.yaml";
+    let much = format!("value: -1{}.0", "0".repeat(308));
+    let mut arena = start(&[
+        TWO,
+        (lava, "attribute: Health", "attribute: AttackPower"),
+        (lava, "value: -5.0", &much),
+        (
+            lava,
+            "period:\n",
+            "executionPolicy: RunInSequence\nperiod:\n",
+        ),
+    ]);
+    arena.input(&Input::Move([1.0, 0.0])).unwrap();
+    ticks(&mut arena, 30);
+    assert_eq!(arena.regions_of("player-1"), ["First"]);
+    let player = arena.entity("player-1").unwrap();
+    let burn = EffectSpec::new(EffectId::of("LavaBurnEffect"));
+    let waiting = apply(arena.world_mut(), player, burn).unwrap().handle;
+    ticks(&mut arena, 24);
+    assert_eq!(arena.regions_of("player-1"), ["Second"]);
+    assert_eq!(count(&arena, "State.Debuff.Burning"), 1);
+    assert!(remove(arena.world_mut(), player, waiting).unwrap());
+    ticks(&mut arena, 1);
+    assert_eq!(count(&arena, "State.Debuff.Burning"), 0);
+}
+
+/// UGAS measures from the feet.
+#[test]
+fn ugas_knows_where_everybody_stands() {
+    let mut arena = start(&[]);
+    ticks(&mut arena, 10);
+    for (name, [x, z]) in [("player-1", [0.0, 0.0]), ("goblin-1", [5.0, 3.0])] {
+        let anchors = arena.world().read::<Anchor>();
+        let feet = anchors.get(arena.entity(name).unwrap()).unwrap().position;
+        let near = feet
+            .iter()
+            .zip([x, 0.0, z])
+            .all(|(a, b)| (a - b).abs() < 0.03);
+        assert!(near, "{name}: {feet:?}");
+    }
 }
 
 /// UGAS §14.2 has no generated effect of a region in a save.

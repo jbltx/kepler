@@ -104,5 +104,7 @@ fn an_input_that_makes_no_sense_is_refused_and_changes_nothing() {
     let jump = "Jump".to_owned();
     let result = arena.input(&Input::Press(jump.clone()));
     assert_eq!(result, Err(NotTaken::Action(jump)));
+    let message = result.unwrap_err().to_string();
+    assert_eq!(message, "no ability has the input `Jump`");
     assert_eq!(arena.world().hash().unwrap(), before);
 }
