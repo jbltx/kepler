@@ -11,6 +11,9 @@
 //! machine, a hub starts a new log and finds them. Sessions, their claims and what they read end
 //! with the hub.
 //!
+//! The log has what changed in a document, and not each version of all of it. The newest versions are
+//! also in memory. `versions.rs` finds the others in the log.
+//!
 //! **Changes without the hub.** Somebody can edit a file by hand or with git. The hub compares each
 //! document with what it knew, whenever it needs one. A change becomes a revision of its own, an
 //! [`Event::ChangedOutside`] without an author or a reason, and conflicts like any other. Whoever
@@ -46,6 +49,7 @@ mod inbox;
 mod links;
 mod machine;
 mod owner;
+mod patch;
 mod paths;
 mod players;
 mod playtest;
@@ -56,6 +60,7 @@ mod submit;
 mod talk;
 mod timed;
 mod tokens;
+mod versions;
 mod workspace;
 mod yaml;
 

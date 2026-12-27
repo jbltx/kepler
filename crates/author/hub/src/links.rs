@@ -9,7 +9,7 @@ use crate::{
     Hub,
     inbox::{MAX_ENTRIES, page},
     refuse,
-    state::Line,
+    state::{Line, Record},
     unsupported,
 };
 
@@ -68,11 +68,13 @@ impl Hub {
     }
 
     fn script(&self, script: &ContentHash) -> Result<Reply, Refusal> {
-        match self.state.scripts.get(script) {
-            Some(script) => Ok(Reply::Script {
-                script: script.clone(),
-            }),
-            None => refuse(
+        let kept = self.state.scripts.get(script);
+        match kept.map(|place| self.line(*place)).transpose()? {
+            Some(Record {
+                script: Some(script),
+                ..
+            }) => Ok(Reply::Script { script }),
+            _ => refuse(
                 Code::NotFound,
                 "the log has no such script. If the playtest names a document, read that at its \
                  revision",

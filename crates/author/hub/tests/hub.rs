@@ -1521,6 +1521,9 @@ impl Disk for Counting {
         }
         Ok(bytes)
     }
+    fn read_at(&self, file: &str, from: u64, into: &mut [u8]) -> io::Result<usize> {
+        self.folder.read_at(file, from, into)
+    }
     fn make_folder(&mut self, folder: &str) -> io::Result<()> {
         self.folder.make_folder(folder)
     }

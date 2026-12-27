@@ -3,7 +3,7 @@
 use std::{
     collections::BTreeMap,
     fs::{self, File, OpenOptions},
-    io::{self, ErrorKind, Read, Write},
+    io::{self, ErrorKind, Read, Seek, SeekFrom, Write},
     path::PathBuf,
 };
 
@@ -41,6 +41,9 @@ pub trait Disk: Send {
     ///
     /// This must not take memory for the rest: anybody can put a very large file into the project.
     fn read(&self, file: &str, limit: usize) -> io::Result<Option<Vec<u8>>>;
+    /// Reads a part of a file, from a place on. Gives how many bytes it read. That can be fewer than
+    /// there is room for, and is 0 only at the end of the file, or without room.
+    fn read_at(&self, file: &str, from: u64, into: &mut [u8]) -> io::Result<usize>;
     /// Makes one folder in a folder that is there. Does nothing if it is there already.
     fn make_folder(&mut self, folder: &str) -> io::Result<()>;
     /// Makes the file if there is none.
@@ -158,6 +161,12 @@ impl Disk for Folder {
         Ok(Some(bytes))
     }
 
+    fn read_at(&self, file: &str, from: u64, into: &mut [u8]) -> io::Result<usize> {
+        let mut open = File::open(self.root.join(file))?;
+        open.seek(SeekFrom::Start(from))?;
+        open.read(into)
+    }
+
     fn make_folder(&mut self, folder: &str) -> io::Result<()> {
         match fs::create_dir(self.root.join(folder)) {
             Err(e) if e.kind() == ErrorKind::AlreadyExists => Ok(()),
@@ -209,6 +218,21 @@ impl Disk for Folder {
             }
         }
         Ok(())
+    }
+}
+
+/// A file from a place on, without all of it in memory.
+pub(crate) struct Reader<'a> {
+    pub disk: &'a dyn Disk,
+    pub file: &'a str,
+    pub at: u64,
+}
+
+impl Read for Reader<'_> {
+    fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
+        let count = self.disk.read_at(self.file, self.at, into)?;
+        self.at += count as u64;
+        Ok(count)
     }
 }
 

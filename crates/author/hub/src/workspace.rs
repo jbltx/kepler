@@ -20,8 +20,8 @@
 //! hub and with their lease. So it is still there after a restart, for the next session of that agent.
 //! It ends when it is submitted or discarded, or a week after its last edit.
 //!
-//! **What it costs.** The log keeps the changes and not the documents, until the submit writes each
-//! changed document once. An agent has at most [`MAX_WORKSPACES`], and each has a limit.
+//! **What it costs.** The log keeps the changes and not the documents, until the submit logs what
+//! changed in each document once. An agent has at most [`MAX_WORKSPACES`], and each has a limit.
 
 use std::collections::{BTreeMap, BTreeSet};
 

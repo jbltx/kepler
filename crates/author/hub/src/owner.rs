@@ -451,6 +451,9 @@ mod tests {
         fn read(&self, file: &str, limit: usize) -> io::Result<Option<Vec<u8>>> {
             self.0.read(file, limit)
         }
+        fn read_at(&self, file: &str, from: u64, into: &mut [u8]) -> io::Result<usize> {
+            self.0.read_at(file, from, into)
+        }
         fn make_folder(&mut self, folder: &str) -> io::Result<()> {
             self.0.make_folder(folder)
         }

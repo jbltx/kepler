@@ -16,6 +16,7 @@ use crate::{
     TASKS,
     disk::PRIVATE,
     paths::Paths,
+    versions::{Content, Document, FileVersion, Place},
     workspace::{Step, Workspace},
 };
 
@@ -44,21 +45,11 @@ pub(crate) struct Record {
     pub done: bool,
 }
 
-/// What a file holds from now on.
-#[derive(Clone, Serialize, Deserialize)]
-pub(crate) struct FileVersion {
-    pub doc: String,
-    /// `None` if there is no file.
-    pub text: Option<String>,
-    /// Whether the hub has to write it. Otherwise it was found like this.
-    pub write: bool,
-}
-
 /// A file that the hub has to write.
 pub(crate) struct Pending {
     pub doc: String,
-    pub before: Option<String>,
-    pub after: Option<String>,
+    pub before: Content,
+    pub after: Content,
 }
 
 pub(crate) struct Line {
@@ -74,13 +65,13 @@ pub(crate) struct Held {
     pub from: Option<SessionId>,
 }
 
-/// What the hub saw of a document.
-#[derive(Default)]
-struct Document {
-    /// As its author spelled it. Also there if the document is gone.
-    name: String,
-    /// Oldest first.
-    versions: Vec<(Revision, Option<String>)>,
+/// A new version from a line of the log.
+struct New {
+    doc: String,
+    write: bool,
+    before: Content,
+    after: Content,
+    patched: Option<usize>,
 }
 
 /// Who last changed something, and when.
@@ -113,8 +104,8 @@ pub(crate) struct State {
     pub open: Vec<Author>,
     pub told: BTreeMap<AgentId, Sequence>,
     pub workspaces: BTreeMap<WorkspaceId, Workspace>,
-    /// Of playtests that came with their call.
-    pub scripts: BTreeMap<ContentHash, Script>,
+    /// The lines with the scripts of playtests that came with their call.
+    pub scripts: BTreeMap<ContentHash, Place>,
 }
 
 impl State {
@@ -150,27 +141,14 @@ impl State {
         first.map(|line| Sequence(line.entry.sequence.0 - 1))
     }
 
-    /// What the hub last knew of a document. `None` if it never saw it.
-    pub fn latest(&self, doc: &str) -> Option<&Option<String>> {
-        let versions = &self.docs.get(&doc.to_ascii_lowercase())?.versions;
-        versions.last().map(|(_, text)| text)
+    pub fn document(&self, doc: &str) -> Option<&Document> {
+        self.docs.get(&doc.to_ascii_lowercase())
     }
 
-    /// A document at some revision. `None` if the hub didn't know it then.
-    pub fn at(&self, doc: &str, revision: Revision) -> Option<&Option<String>> {
-        let versions = &self.docs.get(&doc.to_ascii_lowercase())?.versions;
-        let known = versions.iter().rfind(|(since, _)| *since <= revision);
-        known.map(|(_, text)| text)
-    }
-
-    /// The same for a document that the hub maybe saw only later. Until then nobody had changed it
-    /// through the hub, so it was what the hub saw first.
-    pub fn at_or_first(&self, doc: &str, revision: Revision) -> Option<&str> {
-        let first = || self.docs.get(&doc.to_ascii_lowercase())?.versions.first();
-        let text = self
-            .at(doc, revision)
-            .or_else(|| first().map(|(_, text)| text));
-        text.and_then(Option::as_deref)
+    /// What the hub last knew of a document. The outer `None` if it never saw it.
+    pub fn latest(&self, doc: &str) -> Option<Option<&str>> {
+        let latest = &self.document(doc)?.latest;
+        Some(latest.as_ref().map(|text| text.as_str()))
     }
 
     /// The names of all documents that the hub saw, in lower case.
@@ -233,19 +211,36 @@ impl State {
         found
     }
 
-    /// Returns the files to write.
-    pub fn apply(&mut self, record: Record, from: Option<&SessionId>) -> Vec<Pending> {
+    /// Returns the files to write. `None` if the line doesn't fit to those before it.
+    pub fn apply(
+        &mut self,
+        record: Record,
+        line: Place,
+        from: Option<&SessionId>,
+    ) -> Option<Vec<Pending>> {
+        let files = record.files.into_iter().map(|file| {
+            let known = self.document(&file.doc);
+            let before = known.and_then(|known| known.latest.clone());
+            Some(New {
+                patched: file.text.patched(),
+                after: file.text.after(&before)?,
+                before,
+                doc: file.doc,
+                write: file.write,
+            })
+        });
+        let files: Vec<New> = files.collect::<Option<_>>()?;
         if let Some((agent, sequence)) = record.told {
             self.told.insert(agent, sequence);
         }
         for entry in record.entries {
             if let Event::Played { script: hash, .. } | Event::Unfinished { script: hash, .. } =
                 &entry.event
-                && let Some(script) = &record.script
+                && record.script.is_some()
             {
-                self.scripts.insert(*hash, script.clone());
+                self.scripts.insert(*hash, line);
             }
-            self.enter(&entry, &record.files, &record.readers, from);
+            self.enter(&entry, &files, &record.readers, from);
             self.log.push(Line {
                 entry,
                 from: from.cloned(),
@@ -253,36 +248,37 @@ impl State {
             });
         }
         let mut pending = Vec::new();
-        for FileVersion { doc, text, write } in record.files {
-            if text.is_none() {
+        for (i, file) in files.into_iter().enumerate() {
+            let New {
+                doc,
+                write,
+                before,
+                after,
+                patched,
+            } = file;
+            if after.is_none() {
                 self.decisions.remove(&doc);
             }
-            let Document { name, versions } =
-                self.docs.entry(doc.to_ascii_lowercase()).or_default();
+            let document = self.docs.entry(doc.to_ascii_lowercase()).or_default();
             // An edit can spell a document that is there in another way than the disk.
-            let is_new = versions.last().is_none_or(|(_, text)| text.is_none());
-            if name.is_empty() || text.is_some() && (is_new || !write) {
-                name.clone_from(&doc);
+            if document.name.is_empty() || after.is_some() && (before.is_none() || !write) {
+                document.name.clone_from(&doc);
             }
+            document.push(after.clone(), self.revision, (line, i), patched);
             if write {
-                pending.push(Pending {
-                    doc,
-                    before: versions.last().and_then(|(_, text)| text.clone()),
-                    after: text.clone(),
-                });
+                pending.push(Pending { doc, before, after });
             }
-            versions.push((self.revision, text));
         }
         if let Some(step) = record.workspace {
             step.apply(&mut self.workspaces);
         }
-        pending
+        Some(pending)
     }
 
     fn enter(
         &mut self,
         entry: &Entry,
-        files: &[FileVersion],
+        files: &[New],
         readers: &[AgentId],
         from: Option<&SessionId>,
     ) {
@@ -301,7 +297,7 @@ impl State {
             Event::ChangedOutside { revision, .. } => {
                 self.revision = *revision;
                 let tasks = files.iter().filter(|file| file.doc.starts_with(TASKS));
-                for text in tasks.filter_map(|file| file.text.as_deref()) {
+                for text in tasks.filter_map(|file| file.after.as_ref()) {
                     // The hub checked it before it logged this.
                     if let Ok(task) = serde_json::from_str(text) {
                         self.put_task(task);
