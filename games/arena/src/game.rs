@@ -9,7 +9,7 @@ use kepler_physics::{Body, Motion, Physics, Shape};
 use kepler_replay::Game;
 use kepler_spatial::Regions;
 use kepler_ugas::save::{self, CaptureError};
-use kepler_ugas::{Anchor, AttributeId, EffectId, InputId, TagId, View};
+use kepler_ugas::{Anchor, AttributeId, EffectId, EffectSpec, InputId, TagId, View};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fmt;
@@ -121,6 +121,16 @@ pub struct Actor<'a> {
     pub position: Option<Vec3>,
     pub health: Option<f64>,
     pub max_health: Option<f64>,
+    pub mana: Option<f64>,
+    pub max_mana: Option<f64>,
+    /// Whether the keys move it.
+    pub is_player: bool,
+    /// Whether one of its abilities runs.
+    pub is_casting: bool,
+    pub is_on_cooldown: bool,
+    /// Whether it has enough for one of its abilities, such as Mana.
+    pub can_pay: bool,
+    pub is_burning: bool,
 }
 
 /// A running game. The [crate](crate) says what happens in a tick.
@@ -197,10 +207,14 @@ impl Arena {
     /// Everybody, in the order of the scene.
     pub fn actors(&self) -> impl Iterator<Item = Actor<'_>> {
         let placements = self.entities.iter().zip(&self.setup.scene.placements);
-        placements.map(|(&entity, placement)| {
+        placements.enumerate().map(|(i, (&entity, placement))| {
             let physics = self.world.part::<Physics>(Physics::NAME);
             let view = kepler_ugas::view(&self.world, entity);
             let value = |name| view.as_ref()?.current(AttributeId::of(name));
+            let has = |tag| {
+                let view = view.as_ref();
+                view.is_some_and(|view| view.all_tag_count(TagId::of(tag)) > 0)
+            };
             Actor {
                 entity,
                 name: placement.instance.as_deref(),
@@ -210,7 +224,31 @@ impl Arena {
                 position: physics.transform(entity).map(|t| t.position),
                 health: value("Health"),
                 max_health: value("MaxHealth"),
+                mana: value("Mana"),
+                max_mana: self.setup.most_mana[i],
+                is_player: i == self.setup.player,
+                is_casting: view
+                    .as_ref()
+                    .is_some_and(|view| view.grants().iter().any(|g| view.is_active(g.handle))),
+                can_pay: view.as_ref().is_some_and(|view| self.can_pay(view)),
+                // Every cooldown gives a tag below this one.
+                is_on_cooldown: has("Cooldown"),
+                is_burning: has("State.Debuff.Burning"),
             }
+        })
+    }
+
+    fn can_pay(&self, view: &View) -> bool {
+        view.grants().iter().any(|grant| {
+            let ability = self.setup.content.ability(grant.ability);
+            ability.is_some_and(|ability| {
+                ability.cost.is_none_or(|effect| {
+                    view.affordable(EffectSpec {
+                        level: grant.level,
+                        ..EffectSpec::new(effect)
+                    })
+                })
+            })
         })
     }
 

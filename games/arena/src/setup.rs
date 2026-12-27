@@ -5,7 +5,8 @@ use crate::input::{self, Actions, problem};
 use kepler_content::{Format, Kind, Load, Problem, Scene, check, load};
 use kepler_math::{Transform, Vec3};
 use kepler_spatial::Region;
-use kepler_ugas::content::Content;
+use kepler_ugas::ControllerId;
+use kepler_ugas::content::{Bound, Content, ControllerDef};
 use std::fmt;
 use std::sync::Arc;
 
@@ -59,6 +60,8 @@ pub struct Setup {
     pub(crate) regions: Vec<Region>,
     /// Which placement the player controls.
     pub(crate) player: usize,
+    /// For each placement the largest Mana that it can have, if its documents have a number for it.
+    pub(crate) most_mana: Vec<Option<f64>>,
     notes: Vec<Problem>,
 }
 
@@ -122,6 +125,10 @@ impl Setup {
         if !problems.is_empty() {
             return Err(Refused(problems));
         }
+        let placements = scene.placements.iter();
+        let most_mana = placements
+            .map(|p| most_mana(&game.definitions.controllers, p.config))
+            .collect();
         let content = Content::new(game.definitions).expect("`load` checked it");
         Ok(Self {
             content: Arc::new(content),
@@ -129,6 +136,7 @@ impl Setup {
             actions,
             regions,
             player,
+            most_mana,
             notes,
         })
     }
@@ -143,6 +151,16 @@ impl Setup {
     #[must_use]
     pub fn scene(&self) -> &Scene {
         &self.scene
+    }
+}
+
+fn most_mana(controllers: &[ControllerDef], config: ControllerId) -> Option<f64> {
+    let mut controllers = controllers.iter();
+    let controller = controllers.find(|c| ControllerId::of(&c.name) == config)?;
+    let mut attributes = controller.attribute_sets.iter().flat_map(|s| &s.attributes);
+    match attributes.find(|a| a.name == "Mana")?.max? {
+        Bound::Value(most) => Some(most),
+        Bound::Attribute(_) => None,
     }
 }
 
