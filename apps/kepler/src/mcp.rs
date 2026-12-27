@@ -402,7 +402,7 @@ impl Desk {
             }
             let answer = match tool {
                 Ok(tool) => self.member.run(tool),
-                Err(why) => Answer::failed(why),
+                Err(why) => self.member.fail(why),
             };
             self.give(&call, answer, true);
         }

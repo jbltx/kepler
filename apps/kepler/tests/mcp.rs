@@ -299,6 +299,22 @@ fn tasks_and_decisions_are_in_the_brief() {
 }
 
 #[test]
+fn errors_bring_news_too() {
+    let project = Project::new(&[]);
+    let _hub = project.serve();
+    let mut ada = Client::started(&project, "ada");
+    let mut bob = Client::started(&project, "bob");
+    for (arguments, text) in [
+        (json!({ "claim": "no-such-claim" }), "the hub refused it"),
+        (json!({ "colour": 1 }), "the hub never saw it"),
+    ] {
+        bob.ok("say", say(text));
+        let failed = ada.fails("release", arguments);
+        assert!(failed.contains(text), "{failed}");
+    }
+}
+
+#[test]
 fn a_hub_restart_ends_the_session_and_loses_nothing() {
     let project = Project::new(&[("a.json", json!({ "x": 1 }))]);
     let hub = project.serve();

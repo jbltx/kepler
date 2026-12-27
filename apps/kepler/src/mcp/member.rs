@@ -186,22 +186,37 @@ impl Member {
                     ..Answer::default()
                 }
             }
-            Err(refusal) => return Err(self.refused(&session, refusal)),
+            Err(refusal) => Answer::failed(self.refused(&session, refusal)),
         };
         answer.news = inbox;
-        // The inbox comes once, also if the client doesn't want this result any more. What comes
-        // after the cursor comes until it was shown.
-        if let Ok(after) = self.cursor(&session) {
-            let wait = Request::Wait { after, seconds: 0 };
-            if let Ok((Ok(Reply::Entries { entries, next }), inbox)) =
-                client.call(Some(&session), wait)
-            {
-                answer.news.extend(inbox);
-                answer.news.extend(entries);
-                answer.heard = Some((session, next));
-            }
-        }
+        self.add_news(&mut answer, &mut client, session);
         Ok(answer)
+    }
+
+    /// An error that the hub never saw. It brings the news like any other result.
+    pub fn fail(&self, why: String) -> Answer {
+        let mut answer = Answer::failed(why);
+        if let Some(session) = self.session()
+            && let Ok(mut client) = Client::connect(&self.project)
+        {
+            self.add_news(&mut answer, &mut client, session);
+        }
+        answer
+    }
+
+    /// The hub gives each inbox once, also if the client doesn't want that result any more. But what
+    /// comes after the cursor comes until it was shown.
+    fn add_news(&self, answer: &mut Answer, client: &mut Client, session: SessionId) {
+        let Ok(after) = self.cursor(&session) else {
+            return;
+        };
+        let wait = Request::Wait { after, seconds: 0 };
+        if let Ok((Ok(Reply::Entries { entries, next }), inbox)) = client.call(Some(&session), wait)
+        {
+            answer.news.extend(inbox);
+            answer.news.extend(entries);
+            answer.heard = Some((session, next));
+        }
     }
 
     fn cursor(&self, session: &SessionId) -> Result<Sequence, String> {
