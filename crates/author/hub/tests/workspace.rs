@@ -455,6 +455,216 @@ fn workspaces_are_limited_in_number_and_size() {
     assert_eq!(project.json("n.json"), Some(json!(1)));
 }
 
+/// Others change all that a full workspace rests on. One edit still settles it.
+#[test]
+fn a_full_workspace_can_settle_any_conflict() {
+    let project = Project::new(&[("d0.json", "{}")]);
+    let doc = |i: usize| format!("d{i}.json");
+    let docs: Vec<_> = (1..256).map(doc).collect();
+    let (mine, settled) = {
+        let hub = &mut project.open();
+        let (mut ada, mut bob) = (Agent::join(hub, "ada"), Agent::join(hub, "bob"));
+        let mine = fork(hub, &mut ada);
+        // As many documents, paths and changes as there can be.
+        for i in 0..4 {
+            let reads: Vec<_> = docs.iter().map(|doc| format!("{doc}#/p{i}")).collect();
+            let reads: Vec<_> = reads.iter().map(String::as_str).collect();
+            let changes = vec![set(&format!("d0.json#/p{i}"), json!(i)); 256];
+            ada.applied(hub, within(&mine, edit(Revision(0), &reads, changes, "x")));
+        }
+        let mut refused = |hub: &mut _, base, reads: &[&str], changes| {
+            let request = within(&mine, edit(base, reads, changes, "x"));
+            let refusal = ada.call(hub, request).unwrap_err();
+            assert_eq!(refusal.code, Code::BadRequest);
+            assert!(refusal.message.contains("Submit it"), "{}", refusal.message);
+        };
+        let one = || set("d0.json#/p0", json!(7));
+        refused(hub, Revision(0), &[], vec![one()]);
+
+        let theirs = docs
+            .iter()
+            .map(|doc| set(doc, json!({ "p0": 1 })))
+            .collect();
+        let now = bob.applied(hub, edit(Revision(0), &[], theirs, "all"));
+        let all: Vec<_> = docs.iter().map(String::as_str).collect();
+        refused(hub, now, &all, vec![one(), one()]);
+        let (_, conflicts) = ada.conflicts(hub, submit(&mine, "x"));
+        assert_eq!(conflicts.len(), 4 * 255);
+        ada.applied(hub, within(&mine, edit(now, &all, vec![one()], "settled")));
+        (mine, now)
+    };
+    // The next hub knows the same.
+    let hub = &mut project.open();
+    let mut ada = Agent::join(hub, "ada");
+    let want = json!({ "p0": 7, "p1": 1, "p2": 2, "p3": 3 });
+    assert_eq!(
+        look(hub, &mut ada, &mine, "d0.json"),
+        (settled, Some(want.clone()))
+    );
+    ada.applied(hub, submit(&mine, "x"));
+    assert_eq!(project.json("d0.json"), Some(want));
+}
+
+/// One edit couldn't name more.
+#[test]
+fn a_workspace_rests_on_few_enough_documents() {
+    let project = burn();
+    let hub = &mut project.open();
+    let mut ada = Agent::join(hub, "ada");
+    let mine = fork(hub, &mut ada);
+    let names: Vec<_> = (0..256).map(|i| format!("d{i}.json")).collect();
+    let names: Vec<_> = names.iter().map(String::as_str).collect();
+    let change = |at: &str| vec![set(at, json!(1))];
+    let first = edit(Revision(0), &names[..255], change(PERIOD), "x");
+    ada.applied(hub, within(&mine, first));
+    let more = edit(Revision(0), &names[255..], change(PERIOD), "x");
+    let refusal = ada.call(hub, within(&mine, more)).unwrap_err();
+    assert!(
+        refusal.message.contains("256 documents"),
+        "{}",
+        refusal.message
+    );
+}
+
+#[test]
+fn a_conflict_that_is_too_large_to_show_can_be_settled() {
+    let project = burn();
+    let hub = &mut project.open();
+    let (mut ada, mut bob) = (Agent::join(hub, "ada"), Agent::join(hub, "bob"));
+    let mine = fork(hub, &mut ada);
+    let both = ["a.json", "b.json"];
+    let slower = |base| edit(base, &both, vec![set(PERIOD, json!(2))], "x");
+    ada.applied(hub, within(&mine, slower(Revision(0))));
+    let mut now = Revision(0);
+    for doc in both {
+        let large = vec![set(doc, json!("x".repeat(3 << 20)))];
+        now = bob.applied(hub, edit(now, &[], large, "x"));
+    }
+    let refusal = ada.call(hub, submit(&mine, "x")).unwrap_err();
+    let hint = format!("base {} that has each document", now.0);
+    assert!(refusal.message.contains(&hint), "{}", refusal.message);
+    ada.applied(hub, within(&mine, slower(now)));
+    ada.applied(hub, submit(&mine, "x"));
+}
+
+fn names(
+    hub: &mut kepler_hub::Hub,
+    agent: &mut Agent,
+    workspace: Option<&WorkspaceId>,
+    what: &str,
+) -> Result<(Revision, Vec<String>), Refusal> {
+    let list = Request::List {
+        documents: pattern(what),
+        workspace: workspace.cloned(),
+    };
+    match agent.call(hub, list)? {
+        Reply::Documents {
+            revision,
+            documents,
+        } => Ok((
+            revision,
+            documents.iter().map(ToString::to_string).collect(),
+        )),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Both show the revision where the workspace stands, also what others removed or made since.
+#[test]
+fn a_list_and_a_read_agree_during_a_conflict() {
+    let project = Project::new(&[
+        ("Fire.json", r#"{ "x": 1 }"#),
+        ("ice.json", "1"),
+        ("by-hand.json", "1"),
+        ("never-seen.json", "1"),
+    ]);
+    let all = ["Fire.json", "by-hand.json", "ice.json", "never-seen.json"];
+    let mine = {
+        let hub = &mut project.open();
+        let (mut ada, mut bob) = (Agent::join(hub, "ada"), Agent::join(hub, "bob"));
+        let mine = fork(hub, &mut ada);
+        ada.read(hub, "by-hand.json");
+        let change = edit(Revision(0), &[], vec![set("fire.json#/x", json!(2))], "x");
+        ada.applied(hub, within(&mine, change));
+        let theirs = vec![
+            remove("fire.json"),
+            remove("ice.json"),
+            set("new.json", json!(1)),
+        ];
+        let now = bob.applied(hub, edit(Revision(0), &[], theirs, "x"));
+        std::fs::remove_file(project.root.join("by-hand.json")).unwrap();
+        let (_, left) = names(hub, &mut bob, None, "**").unwrap();
+        assert_eq!(left, ["never-seen.json", "new.json"]);
+        assert_eq!(now, Revision(1));
+        mine
+    };
+    // Also in a hub that only knows the log.
+    let hub = &mut project.open();
+    let mut ada = Agent::join(hub, "ada");
+    let (revision, listed) = names(hub, &mut ada, Some(&mine), "**").unwrap();
+    assert_eq!(
+        (revision, &listed[..]),
+        (Revision(0), &all.map(String::from)[..])
+    );
+    for doc in all {
+        let (at, value) = look(hub, &mut ada, &mine, doc);
+        assert!(at == revision && value.is_some(), "{doc}");
+    }
+    assert_eq!(look(hub, &mut ada, &mine, "new.json").1, None);
+
+    // Once it is settled, both move on.
+    let now = ada.read(hub, "fire.json").0;
+    let settle = edit(now, &[], vec![set("fire.json", json!(3))], "x");
+    ada.applied(hub, within(&mine, settle));
+    let (revision, listed) = names(hub, &mut ada, Some(&mine), "**").unwrap();
+    assert_eq!(revision, now);
+    assert_eq!(listed, ["Fire.json", "never-seen.json", "new.json"]);
+}
+
+/// A workspace without edits of its own follows changes by hand too.
+#[test]
+fn a_list_follows_a_file_that_somebody_removed() {
+    let project = burn();
+    let hub = &mut project.open();
+    let mut ada = Agent::join(hub, "ada");
+    let mine = fork(hub, &mut ada);
+    ada.read(hub, BURN);
+    std::fs::remove_file(project.root.join(BURN)).unwrap();
+    let (revision, listed) = names(hub, &mut ada, Some(&mine), "**").unwrap();
+    assert_eq!((revision, listed), (Revision(1), vec![]));
+    assert_eq!(look(hub, &mut ada, &mine, BURN), (Revision(1), None));
+}
+
+/// The limit is about what the workspace has, not about what is on the disk.
+#[test]
+fn a_list_in_a_workspace_has_a_limit() {
+    const MOST: usize = 10_000;
+    let project = Project::new(&[]);
+    for i in 0..=MOST {
+        project.write(&format!("many/{i}.json"), "1");
+    }
+    let hub = &mut project.open();
+    let mut ada = Agent::join(hub, "ada");
+    let mine = fork(hub, &mut ada);
+    let count = |hub: &mut _, ada: &mut Agent, workspace| {
+        names(hub, ada, workspace, "many/*").map(|(_, names)| names.len())
+    };
+    let refused = |answer: Result<usize, Refusal>| {
+        answer.is_err_and(|refusal| refusal.message.contains("narrower"))
+    };
+    assert!(refused(count(hub, &mut ada, None)));
+    let change = |hub: &mut _, ada: &mut Agent, change| {
+        ada.applied(
+            hub,
+            within(&mine, edit(Revision(0), &[], vec![change], "x")),
+        );
+    };
+    change(hub, &mut ada, remove("many/0.json"));
+    assert_eq!(count(hub, &mut ada, Some(&mine)), Ok(MOST));
+    change(hub, &mut ada, set("many/new.json", json!(1)));
+    assert!(refused(count(hub, &mut ada, Some(&mine))));
+}
+
 /// The log keeps each version of a document whole. A workspace adds one, however many edits it had.
 #[test]
 fn edits_in_a_workspace_cost_little_log() {

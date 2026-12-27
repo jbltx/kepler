@@ -69,6 +69,15 @@ pub(crate) struct Held {
     pub from: Option<SessionId>,
 }
 
+/// What the hub saw of a document.
+#[derive(Default)]
+struct Document {
+    /// As its author spelled it. Also there if the document is gone.
+    name: String,
+    /// Oldest first.
+    versions: Vec<(Revision, Option<String>)>,
+}
+
 /// Who last changed something, and when.
 pub(crate) struct Changed {
     pub revision: Revision,
@@ -85,8 +94,8 @@ pub(crate) struct Thread {
 pub(crate) struct State {
     pub log: Vec<Line>,
     pub revision: Revision,
-    /// The versions of each document that the hub saw, oldest first. The key is in lower case.
-    docs: BTreeMap<String, Vec<(Revision, Option<String>)>>,
+    /// Each document that the hub saw. The key is in lower case.
+    docs: BTreeMap<String, Document>,
     /// In the order they were added.
     pub tasks: Vec<Task>,
     /// Where each decision is in the log, by its file.
@@ -136,13 +145,13 @@ impl State {
 
     /// What the hub last knew of a document. `None` if it never saw it.
     pub fn latest(&self, doc: &str) -> Option<&Option<String>> {
-        let versions = self.docs.get(&doc.to_ascii_lowercase())?;
+        let versions = &self.docs.get(&doc.to_ascii_lowercase())?.versions;
         versions.last().map(|(_, text)| text)
     }
 
     /// A document at some revision. `None` if the hub didn't know it then.
     pub fn at(&self, doc: &str, revision: Revision) -> Option<&Option<String>> {
-        let versions = self.docs.get(&doc.to_ascii_lowercase())?;
+        let versions = &self.docs.get(&doc.to_ascii_lowercase())?.versions;
         let known = versions.iter().rfind(|(since, _)| *since <= revision);
         known.map(|(_, text)| text)
     }
@@ -150,7 +159,7 @@ impl State {
     /// The same for a document that the hub maybe saw only later. Until then nobody had changed it
     /// through the hub, so it was what the hub saw first.
     pub fn at_or_first(&self, doc: &str, revision: Revision) -> Option<&str> {
-        let first = || self.docs.get(&doc.to_ascii_lowercase())?.first();
+        let first = || self.docs.get(&doc.to_ascii_lowercase())?.versions.first();
         let text = self
             .at(doc, revision)
             .or_else(|| first().map(|(_, text)| text));
@@ -160,6 +169,11 @@ impl State {
     /// The names of all documents that the hub saw, in lower case.
     pub fn known(&self) -> impl Iterator<Item = &String> {
         self.docs.keys()
+    }
+
+    /// The same names as their authors spelled them.
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.docs.values().map(|document| &*document.name)
     }
 
     /// The newest change after `base` of each path that one touched.
@@ -229,7 +243,13 @@ impl State {
             if text.is_none() {
                 self.decisions.remove(&doc);
             }
-            let versions = self.docs.entry(doc.to_ascii_lowercase()).or_default();
+            let Document { name, versions } =
+                self.docs.entry(doc.to_ascii_lowercase()).or_default();
+            // An edit can spell a document that is there in another way than the disk.
+            let is_new = versions.last().is_none_or(|(_, text)| text.is_none());
+            if name.is_empty() || text.is_some() && (is_new || !write) {
+                name.clone_from(&doc);
+            }
             if write {
                 pending.push(Pending {
                     doc,

@@ -439,7 +439,8 @@ impl Caller {
     ) -> Result<u8> {
         let session = self.seat()?.session;
         let mut client = Client::connect(&self.project)?;
-        let (mut result, mut inbox) = client.call(Some(&session), request)?;
+        let ((mut result, mut inbox), inside) =
+            workspace::call(&mut client, &session, request, inside)?;
         before_printing(&mut result)?;
         show::answer(self.format, &result, inside, &inbox)?;
         if let Ok(Reply::Brief { brief }) = &result {

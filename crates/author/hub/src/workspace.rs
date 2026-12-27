@@ -9,8 +9,10 @@
 //!   read or changed: each read and each edit first moves its base to the newest revision. Otherwise
 //!   the workspace stays where it is, and the next edit or submit answers with the conflicts.
 //! - **To settle conflicts**, the agent sends an edit that names all these paths, as reads or as
-//!   changes, from the revision of the conflict. What the workspace had changed at one of them is
-//!   replaced by what this edit does there. Its other changes stay.
+//!   changes, from the revision of the conflict. A whole document stands for all paths in it, and a
+//!   workspace rests on no more documents than one edit can name. So one edit is always enough. What the
+//!   workspace had changed at one of them is replaced by what this edit does there. Its other
+//!   changes stay.
 //! - **Submitting** merges all changes as one edit, all or nothing, with the rebase, the conflicts,
 //!   the claims and the permissions of any edit. If it conflicts, the workspace stays.
 //!
@@ -34,7 +36,8 @@ use crate::{Hub, MAX_ITEMS, data, edits::documents, files::New, refuse, state::C
 
 /// The most workspaces of one agent.
 const MAX_WORKSPACES: usize = 4;
-/// The most changes in one, and the most paths that it rests on.
+/// The most changes in one, and the most paths that it rests on. These are in at most [`MAX_ITEMS`]
+/// documents.
 const MAX_CHANGES: usize = 1024;
 /// Milliseconds after its last edit.
 const LIFE: u64 = 7 * 24 * 60 * 60 * 1000;
@@ -43,7 +46,7 @@ pub(crate) struct Workspace {
     pub agent: AgentId,
     /// Nothing in `touched` changed between the last edit and this revision.
     pub base: Revision,
-    /// What the changes read and write.
+    /// What the changes read and write. None of them holds another.
     pub touched: BTreeSet<Path>,
     /// In order. They fit on top of `base`.
     pub changes: Vec<Change>,
@@ -107,7 +110,7 @@ impl Step {
                 if let Some(workspace) = all.get_mut(&workspace) {
                     workspace.edited = time;
                     workspace.base = base;
-                    workspace.touched.extend(touched);
+                    add(&mut workspace.touched, touched);
                     let mut i = 0..;
                     workspace
                         .changes
@@ -129,11 +132,14 @@ pub(crate) fn holds(outer: &Path, inner: &Path) -> bool {
         && rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
-/// Whether the document is there after a change of the whole document. `None` for a change inside
-/// one.
-pub(crate) fn writes_whole(change: &Change) -> Option<bool> {
-    let whole = change.path().pointer().is_empty();
-    whole.then_some(!matches!(change, Change::Remove { .. }))
+/// Adds paths, without those that another one holds. They would conflict with nothing more.
+fn add(touched: &mut BTreeSet<Path>, new: impl IntoIterator<Item = Path>) {
+    for path in new {
+        if !touched.iter().any(|known| holds(known, &path)) {
+            touched.retain(|known| !holds(&path, known));
+            touched.insert(path);
+        }
+    }
 }
 
 impl Workspace {
@@ -158,28 +164,32 @@ impl Workspace {
         (dropped, kept)
     }
 
+    /// An edit that settles a conflict has to change something. So one change always has room there.
+    /// Otherwise a full workspace could neither settle it nor submit.
     pub fn check_room(
         &self,
         kept: &[Change],
         new: &[Change],
         touched: &BTreeSet<Path>,
+        settles: bool,
     ) -> Result<(), Refusal> {
         let all: Vec<_> = kept.iter().chain(new).collect();
-        let paths: BTreeSet<_> = self.touched.union(touched).collect();
-        let docs = documents(all.iter().map(|change| change.path())).len();
+        let mut paths = self.touched.clone();
+        add(&mut paths, touched.iter().cloned());
         let mut room = data::MAX_BYTES;
-        if all.len() > MAX_CHANGES
+        let is_full = all.len() > MAX_CHANGES || !data::fits(&all, &mut room);
+        if documents(&paths).len() > MAX_ITEMS
             || paths.len() > MAX_CHANGES
-            || docs > MAX_ITEMS
-            || !data::fits(&all, &mut room)
+            || is_full && !(settles && new.len() == 1)
         {
             let most = data::MAX_BYTES >> 20;
             return refuse(
                 Code::BadRequest,
                 format!(
-                    "a workspace has at most {MAX_CHANGES} changes in {MAX_ITEMS} documents, \
-                     {MAX_CHANGES} paths that they rest on, and {most} MiB. Submit it, and go on in \
-                     a new one"
+                    "a workspace reads and changes at most {MAX_CHANGES} paths in {MAX_ITEMS} \
+                     documents, with {MAX_CHANGES} changes and {most} MiB. Submit it, and go on in \
+                     a new one. If it conflicts, settle that first: one change in these documents \
+                     always has room, and a whole document in `reads` stands for all its paths"
                 ),
             );
         }

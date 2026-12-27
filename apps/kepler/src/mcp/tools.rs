@@ -1,7 +1,7 @@
 //! The tools that an agent sees, and what it can send to them.
 
 use kepler_protocol::{
-    AgentId, ClaimId, NonEmpty, Path, Pattern, Revision, TaskId, Text, ThreadId,
+    AgentId, ClaimId, NonEmpty, Path, Pattern, Revision, TaskId, Text, ThreadId, WorkspaceId,
     edit::Edit,
     hub::{Request, Role, TaskState},
 };
@@ -130,6 +130,7 @@ pub fn list() -> Value {
             json!({
                 "do": { "enum": ["fork", "submit", "discard"] },
                 "why": text("For `submit`: why, in a sentence. Other agents see it."),
+                "workspace": text("For `discard`: another one of yours, by its name in the answer to a `fork` that found too many. The one you are in if you don't say."),
             }),
         ),
         tool(
@@ -237,7 +238,7 @@ struct Read {
 enum Workspace {
     Fork {},
     Submit { why: Text },
-    Discard {},
+    Discard { workspace: Option<WorkspaceId> },
 }
 
 #[derive(Deserialize)]
@@ -361,7 +362,9 @@ pub fn parse(name: &str, message: &[u8], me: &AgentId) -> Option<Result<Tool, St
             Tool::Ask(match what {
                 Workspace::Fork {} => Request::Fork {},
                 Workspace::Submit { why } => Request::Submit { workspace, why },
-                Workspace::Discard {} => Request::Discard { workspace },
+                Workspace::Discard { workspace: named } => Request::Discard {
+                    workspace: named.unwrap_or(workspace),
+                },
             })
         }),
         "claim" => arguments(message).map(|claim: Claim| {

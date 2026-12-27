@@ -6,8 +6,9 @@
 
 use std::{io, path::Path};
 
+use kepler_hub::{Answer, Client, Trouble};
 use kepler_protocol::{
-    AgentId, WorkspaceId,
+    AgentId, Pattern, Revision, SessionId, WorkspaceId,
     edit::Outcome,
     hub::{Code, Refusal, Reply, Request},
 };
@@ -25,6 +26,8 @@ pub fn aim(request: &mut Request, current: Option<&WorkspaceId>) -> Result<(), &
         Request::Read { workspace, .. }
         | Request::List { workspace, .. }
         | Request::Edit { workspace, .. } => *workspace = current.cloned(),
+        // The agent named another one, such as one whose `fork` was never answered.
+        Request::Discard { workspace } if *workspace != self::current() => {}
         Request::Submit { workspace, .. } | Request::Discard { workspace } => {
             *workspace = current
                 .ok_or("you are in no workspace. Fork first")?
@@ -51,6 +54,7 @@ pub fn follow(
 ) -> io::Result<()> {
     let now = match (request, &mut *result) {
         (Request::Fork {}, Ok(Reply::Forked { workspace, .. })) => Some(workspace),
+        (Request::Discard { workspace }, _) if Some(workspace) != current => return Ok(()),
         (Request::Discard { .. }, Ok(_)) => None,
         (
             Request::Submit { .. },
@@ -75,11 +79,41 @@ pub fn follow(
     Seat::enter(project, agent, now.as_deref())
 }
 
+/// Sends a request. Before a look into a workspace, it also asks where the project is.
+pub fn call<'a>(
+    client: &mut Client,
+    session: &SessionId,
+    request: Request,
+    mut inside: Option<Inside<'a>>,
+) -> Result<(Answer, Option<Inside<'a>>), Trouble> {
+    let mut news = Vec::new();
+    if let Some(inside) = &mut inside
+        && matches!(request, Request::Read { .. } | Request::List { .. })
+        // Any name does. The answer has the revision, and the hub only looks into one folder.
+        && let Ok(documents) = Pattern::parse("-")
+    {
+        let ask = Request::List {
+            documents,
+            workspace: None,
+        };
+        let (result, inbox) = client.call(Some(session), ask)?;
+        news = inbox;
+        if let Ok(Reply::Documents { revision, .. }) = result {
+            inside.project = Some(revision);
+        }
+    }
+    let (result, inbox) = client.call(Some(session), request)?;
+    news.extend(inbox);
+    Ok(((result, news), inside))
+}
+
 /// A request that was about a workspace.
 #[derive(Clone, Copy)]
 pub struct Inside<'a> {
     pub workspace: &'a WorkspaceId,
     request: &'a Request,
+    /// Where the project was just before a look into the workspace.
+    project: Option<Revision>,
 }
 
 impl<'a> Inside<'a> {
@@ -93,7 +127,27 @@ impl<'a> Inside<'a> {
                 | Request::Brief {}
         );
         let workspace = current.filter(|_| is_inside)?;
-        Some(Self { workspace, request })
+        Some(Self {
+            workspace,
+            request,
+            project: None,
+        })
+    }
+
+    /// Why a look into the workspace showed something old, and what to do.
+    ///
+    /// Without a conflict, the workspace is at least where the project was before.
+    pub fn hint(self, reply: &Reply) -> Option<String> {
+        let (Reply::Values { revision, .. } | Reply::Documents { revision, .. }) = reply else {
+            return None;
+        };
+        let project = self.project.filter(|project| project > revision)?;
+        Some(format!(
+            "This is old: your workspace stays at revision {}, and the project is at {}. Others \
+             changed what your workspace read or changed. `submit` names these conflicts, and \
+             merges nothing until you settle them.",
+            revision.0, project.0
+        ))
     }
 
     /// Says what an answer means there. `text` is what it says anywhere.
@@ -115,8 +169,9 @@ impl<'a> Inside<'a> {
                 },
             ) => format!(
                 "{text}To settle it, send an edit with base {} that names all these paths, in \
-                 `reads` or `changes`. It replaces what your workspace changed at them, so write \
-                 that again if you still want it. Your other changes stay.\n",
+                 `reads` or `changes`. A whole document stands for all paths in it. The \
+                 edit replaces what your workspace changed at these paths, so write that again if \
+                 you still want it. Your other changes stay.\n",
                 revision.0
             ),
             (_, Reply::Brief { .. }) => format!(
@@ -124,7 +179,8 @@ impl<'a> Inside<'a> {
                  or discard it\n"
             ),
             (_, Reply::Values { .. } | Reply::Documents { .. }) => {
-                format!("in your workspace: {text}")
+                let hint = self.hint(reply).map(|hint| hint + "\n");
+                format!("in your workspace: {text}{}", hint.unwrap_or_default())
             }
             _ => text,
         }

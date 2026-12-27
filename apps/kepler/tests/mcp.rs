@@ -342,6 +342,73 @@ fn two_agents_in_workspaces_conflict_and_both_merge() {
     );
 }
 
+/// Whoever looks into a workspace that is behind hears it, also with the commands.
+#[test]
+fn a_look_into_a_workspace_in_conflict_says_that_it_is_old() {
+    let project = Project::new(&[(BURN, json!({ "period": 1.0, "damage": 5 }))]);
+    let _hub = project.serve();
+    let mut ada = Client::started(&project, "ada");
+    let mut bob = Client::started(&project, "bob");
+    let set = |field, value: Value| {
+        json!({
+            "base": 0, "why": "tuning",
+            "changes": [{ "do": "set", "path": format!("{BURN}#/{field}"), "value": value }],
+        })
+    };
+    ada.ok("workspace", json!({ "do": "fork" }));
+    ada.ok("edit", set("period", json!(0.5)));
+    let looks = [
+        ("read", json!({ "paths": [BURN] })),
+        ("list", json!({ "documents": "**" })),
+    ];
+    // What touches nothing of hers is no conflict.
+    let first = revision(&bob.ok("edit", set("damage", json!(6))));
+    for (tool, what) in &looks {
+        let seen = ada.ok(tool, what.clone());
+        assert!(!seen.contains("This is old"), "{seen}");
+    }
+    let second = revision(&bob.ok("edit", set("period", json!(2))));
+    let hint = format!("stays at revision {first}, and the project is at {second}");
+    for (tool, what) in &looks {
+        let seen = ada.ok(tool, what.clone());
+        assert!(seen.contains(&hint), "{seen}");
+    }
+    // The project itself is never old.
+    let seen = bob.ok("read", json!({ "paths": [BURN] }));
+    assert!(!seen.contains("This is old"), "{seen}");
+}
+
+/// The answer to a `fork` got lost, so the agent never was in that workspace.
+#[test]
+fn a_lost_workspace_can_be_discarded_by_its_name() {
+    let project = Project::new(&[(BURN, json!(1))]);
+    let _hub = project.serve();
+    let mut ada = Client::started(&project, "ada");
+    let seat = project.root.join(".kepler/local/agents/ada.json");
+    let fork = || json!({ "do": "fork" });
+    for _ in 0..4 {
+        let before = fs::read(&seat).unwrap();
+        ada.ok("workspace", fork());
+        fs::write(&seat, before).unwrap();
+    }
+    let full = ada.fails("workspace", fork());
+    let names = full.split_once("discard one of ").unwrap().1;
+    let names: Vec<_> = names.trim().split(", ").collect();
+    assert_eq!(names.len(), 4, "{full}");
+    let discard = |name: &str| json!({ "do": "discard", "workspace": name });
+    ada.ok("workspace", discard(names[0]));
+    ada.ok("workspace", fork());
+    // She stays in the one where she is, whatever happens to others.
+    ada.ok("workspace", discard(names[1]));
+    let gone = ada.fails("workspace", discard(names[1]));
+    assert!(!gone.contains("project itself"), "{gone}");
+    let seen = ada.ok("read", json!({ "paths": [BURN] }));
+    assert!(seen.contains("in your workspace"), "{seen}");
+    ada.ok("workspace", json!({ "do": "discard" }));
+    let seen = ada.ok("read", json!({ "paths": [BURN] }));
+    assert!(!seen.contains("in your workspace"), "{seen}");
+}
+
 #[test]
 fn tasks_and_decisions_are_in_the_brief() {
     let project = Project::new(&[]);

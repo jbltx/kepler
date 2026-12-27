@@ -10,12 +10,12 @@ use std::{
 
 use kepler_hub::{Disk, Hub, Kind};
 use kepler_protocol::{
-    Revision, Sequence,
+    Revision, Sequence, WorkspaceId,
     edit::ChangedBy,
     hub::{Brief, Code, Entry, Event, Reply, Request},
 };
 use serde_json::{Value, json};
-use support::{Agent, Clock, LOG, edit, path, remove, set, text, try_open};
+use support::{Agent, Clock, LOG, edit, path, pattern, remove, set, text, try_open};
 
 type Files = BTreeMap<String, Vec<u8>>;
 
@@ -526,6 +526,105 @@ fn a_submit_happens_completely_or_not_at_all() {
         }
     }
     assert!(kept > 0, "no stop came before the submit");
+}
+
+/// The answer to a conflict is there completely or not at all, also in the hub that comes next.
+#[test]
+fn a_conflict_is_settled_completely_or_not_at_all() {
+    let (mut before, mut after) = (0, 0);
+    for how in [How::Nothing, How::Half, How::All] {
+        for stop in 1.. {
+            let clock = Clock::default();
+            let disk = Memory::new(start(), None, how);
+            let within = |name: &WorkspaceId, mut request| {
+                match &mut request {
+                    Request::Edit { workspace, .. }
+                    | Request::Read { workspace, .. }
+                    | Request::List { workspace, .. } => *workspace = Some(name.clone()),
+                    other => panic!("{other:?}"),
+                }
+                request
+            };
+            let mine = {
+                let hub = &mut try_open(disk.clone(), &clock).unwrap();
+                let (mut ada, mut bob) = (Agent::join(hub, "ada"), Agent::join(hub, "bob"));
+                let Ok(Reply::Forked { workspace, .. }) = ada.call(hub, Request::Fork {}) else {
+                    panic!()
+                };
+                let changes = vec![set("a.json#/x", json!(2)), set("a.json#/y", json!(2))];
+                let change = edit(Revision(0), &["b.json#/x"], changes, "try");
+                ada.applied(hub, within(&workspace, change));
+                let theirs = vec![
+                    set("a.json#/x", json!(5)),
+                    set("b.json#/x", json!(5)),
+                    remove("old.json"),
+                ];
+                bob.applied(hub, edit(Revision(0), &[], theirs, "first"));
+                workspace
+            };
+            // It names one place, and the whole of the other document.
+            let changes = vec![set("a.json#/x", json!(6))];
+            let settle = within(&mine, edit(Revision(1), &["b.json"], changes, "settle"));
+            let disk = Memory::new(disk.tree().clone(), Some(stop), how);
+            let answered = try_open(disk.clone(), &clock).is_ok_and(|mut hub| {
+                let open = support::open("ada", kepler_protocol::hub::Role::Author);
+                let Ok(Reply::Opened { session }) = support::call(&mut hub, None, open).0 else {
+                    return false;
+                };
+                support::call(&mut hub, Some(&session.id), settle).0.is_ok()
+            });
+            for loss in LOSSES {
+                let mut left = disk.tree().clone();
+                left.cut_power(loss);
+                let when = format!("{how:?} at write {stop}, lost {loss:?}");
+                let left = Memory::new(left, None, how);
+                let hub = &mut try_open(left.clone(), &clock).unwrap();
+                let mut ada = Agent::join(hub, "ada");
+                let read = Request::Read {
+                    paths: vec![path("a.json")].try_into().unwrap(),
+                    workspace: None,
+                };
+                let Ok(Reply::Values { revision, values }) = ada.call(hub, within(&mine, read))
+                else {
+                    panic!("{when}")
+                };
+                let settled = revision == Revision(1);
+                assert!(settled || !answered, "{when}");
+                let want = json!({ "x": if settled { 6 } else { 2 }, "y": 2 });
+                assert_eq!(values[0].value, Some(want), "{when}");
+                let list = Request::List {
+                    documents: pattern("old.json"),
+                    workspace: None,
+                };
+                let Ok(Reply::Documents { documents, .. }) = ada.call(hub, within(&mine, list))
+                else {
+                    panic!("{when}")
+                };
+                assert_eq!(documents.is_empty(), settled, "{when}");
+                let submit = Request::Submit {
+                    workspace: mine.clone(),
+                    why: text("a fork"),
+                };
+                if settled {
+                    ada.applied(hub, submit);
+                    let merged = json_of(&left.files(), "a.json");
+                    assert_eq!(merged, Some(json!({ "x": 6, "y": 2 })), "{when}");
+                    after += 1;
+                } else {
+                    assert_eq!(ada.conflicts(hub, submit).1.len(), 2, "{when}");
+                    before += 1;
+                }
+            }
+            if !disk.failed() {
+                assert!(answered);
+                break;
+            }
+        }
+    }
+    assert!(
+        before > 0 && after > 3,
+        "{before} before it, {after} after it"
+    );
 }
 
 /// The hub stopped before it wrote its files, and somebody else was faster than the next hub.

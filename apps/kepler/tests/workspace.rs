@@ -88,6 +88,10 @@ fn conflict_and_merge(project: &Project, mut between: impl FnMut(&[&Agent])) {
     let why = json!({ "untrustedText": "fire feels slow" });
     assert_eq!(conflicts[0]["by"]["why"], why);
     assert!(!project.root.join(ICE).exists());
+    let old = bob.ok(&["read", BURN]);
+    let hint = old["hint"].as_str().unwrap();
+    assert!(hint.contains("your workspace stays at revision"), "{old}");
+    assert!(seen.get("hint").is_none(), "{seen}");
     next();
 
     // He settles it, and both are in.
@@ -174,6 +178,20 @@ fn a_workspace_can_be_thrown_away() {
     );
     assert_eq!(project.json(BURN), old);
     assert_eq!(value(&ada.ok(&["read", BURN])), &old);
+}
+
+/// A look into a workspace asks the hub twice, and the first answer can have the news.
+#[test]
+fn a_look_into_a_workspace_brings_the_news() {
+    let project = game();
+    let _hub = project.serve();
+    let (ada, bob) = (project.agent("ada"), project.agent("bob"));
+    bob.ok(&["fork"]);
+    bob.ok(&["read", BURN]);
+    applied(ada.send("edit", &edit(&json!(0), &[], &[(BURN, json!(1))], "try")));
+    let seen = bob.ok(&["read", BURN]);
+    assert_eq!(events(&seen["inbox"]), ["merged"]);
+    assert_eq!(value(&seen), &json!(1));
 }
 
 /// Nobody can be asked about it, so the agent hears just that, and goes on from the new value.

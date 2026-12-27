@@ -16,7 +16,7 @@ use crate::{
     refuse,
     state::{Changed, FileVersion, Held, is_private, untrusted},
     unsupported,
-    workspace::{Step, Workspace, holds, writes_whole},
+    workspace::{Step, Workspace, holds},
 };
 
 /// The most documents in one reply.
@@ -78,7 +78,8 @@ impl Hub {
         refuse(Code::NotAllowed, message)
     }
 
-    /// A document as it is now, or as a workspace has it.
+    /// A document as it is now, or as a workspace has it. Each answer about a workspace comes from
+    /// here, so that they fit together.
     fn document(&self, doc: &str, workspace: Option<&Workspace>) -> Option<Value> {
         let text = match workspace {
             None => self.state.latest(doc).and_then(Option::as_deref),
@@ -190,13 +191,32 @@ impl Hub {
     }
 
     pub(crate) fn list(
-        &self,
+        &mut self,
         id: &SessionId,
         pattern: &Pattern,
         workspace: Option<&WorkspaceId>,
     ) -> Result<Reply, Refusal> {
-        let workspace = workspace.map(|w| self.workspace(id, w)).transpose()?;
+        let is_wanted = |path: &Path| !is_private(path.doc()) && pattern.matches(path);
+        let workspace = match workspace {
+            Some(workspace) => {
+                let known = self.state.names().filter_map(|name| Path::parse(name).ok());
+                let known: Vec<_> = known.filter(is_wanted).map(|p| p.doc().into()).collect();
+                // One that somebody is repairing must not hide the others.
+                self.sync(&known, true)?;
+                self.catch_up(id, workspace)?;
+                Some(self.workspace(id, workspace)?)
+            }
+            None => None,
+        };
         let mut documents = Vec::new();
+        if workspace.is_some() {
+            // The disk has the project as it is now. A workspace can be behind it.
+            let known = self.state.names().filter_map(|name| Path::parse(name).ok());
+            let is_there = |path: &Path| self.document(path.doc(), workspace).is_some();
+            documents.extend(known.filter(is_wanted).filter(is_there));
+        }
+        // Nobody changed what the hub never saw, so it is the same everywhere.
+        let is_known = |path: &Path| workspace.is_some() && self.state.latest(path.doc()).is_some();
         let mut folders = vec![String::new()];
         while let Some(folder) = folders.pop() {
             let entries = self
@@ -216,7 +236,9 @@ impl Hub {
                 let below = Pattern::parse(&format!("{name}/**"));
                 match kind {
                     _ if is_private(&name) => {}
-                    Kind::File if pattern.matches(&path) => documents.push(path),
+                    Kind::File if pattern.matches(&path) && !is_known(&path) => {
+                        documents.push(path);
+                    }
                     Kind::Folder if below.is_ok_and(|below| below.overlaps(pattern)) => {
                         folders.push(name);
                     }
@@ -230,19 +252,9 @@ impl Hub {
                 );
             }
         }
-        // What a workspace made and removed. Other changes leave the names as they are.
-        for change in workspace.iter().flat_map(|w| &w.changes) {
-            let path = change.path();
-            if let Some(there) = writes_whole(change) {
-                documents.retain(|known| !known.doc().eq_ignore_ascii_case(path.doc()));
-                if there && pattern.matches(path) {
-                    documents.push(path.clone());
-                }
-            }
-        }
         documents.sort();
         Ok(Reply::Documents {
-            revision: self.state.revision,
+            revision: workspace.map_or(self.state.revision, |workspace| workspace.base),
             documents,
         })
     }
@@ -310,7 +322,8 @@ impl Hub {
     ///
     /// The workspace moves there with it. So this also needs an answer to what others changed under
     /// the edits before: this edit has to touch each such path, which says that its author saw the
-    /// new value. If the workspace had changed that very place, this edit takes over from there.
+    /// new value. A whole document stands for all paths in it. If the workspace had changed that very
+    /// place, this edit takes over from there.
     fn edit_workspace(
         &mut self,
         id: &SessionId,
@@ -326,9 +339,10 @@ impl Hub {
         if !changed.is_empty() {
             return self.conflict(changed);
         }
-        let settled = self.state.changed_since(workspace.base, seen);
-        let (dropped, kept) = workspace.without(&settled);
-        workspace.check_room(&kept, &edit.changes, &touched)?;
+        let settles = !self.state.changed_since(workspace.base, seen).is_empty();
+        let writes = workspace.changes.iter().map(Change::writes).collect();
+        let (dropped, kept) = workspace.without(&self.state.changed_since(workspace.base, writes));
+        workspace.check_room(&kept, &edit.changes, &touched, settles)?;
         // Tells now what a submit would refuse.
         self.changed_files(
             &documents(edit.changes.iter().map(Change::path)),
@@ -405,11 +419,13 @@ impl Hub {
         let paths: Vec<_> = changed.keys().cloned().collect();
         // Some of the conflicts would look like all of them.
         let Some(values) = self.values(&paths, None) else {
-            return refuse(
-                Code::BadRequest,
+            let now = self.state.revision.0;
+            let message = format!(
                 "the edit conflicts, and the new values are too large for one reply. Read them in \
-                 parts, and edit less at once",
+                 parts, and edit less at once. To settle this in a workspace, send an edit with \
+                 base {now} that has each document it read or changed in `reads`"
             );
+            return refuse(Code::BadRequest, message);
         };
         let conflict = |((path, Changed { revision, by }), now)| Conflict {
             path,

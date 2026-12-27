@@ -103,7 +103,7 @@ impl Member {
     pub fn run(&self, tool: Tool) -> Answer {
         let done = match tool {
             Tool::Start { role, goal } => self.start(role, goal),
-            Tool::Read(paths, revision) => self.ask(None, |client, session| {
+            Tool::Read(paths, revision) => self.ask(|client, session| {
                 let mut values = Vec::new();
                 let mut inbox = Vec::new();
                 for path in &paths {
@@ -115,11 +115,11 @@ impl Member {
                     inbox.extend(news);
                     match result {
                         Ok(Reply::Values { values: found, .. }) => values.extend(found),
-                        Ok(other) => return Ok((Ok(other), inbox)),
-                        Err(refusal) => return Ok((Err(at(path, refusal)), inbox)),
+                        Ok(other) => return Ok(((Ok(other), inbox), None)),
+                        Err(refusal) => return Ok(((Err(at(path, refusal)), inbox), None)),
                     }
                 }
-                Ok((Ok(Reply::Values { revision, values }), inbox))
+                Ok(((Ok(Reply::Values { revision, values }), inbox), None))
             }),
             Tool::Ask(request) => self.ask_inside(request),
             Tool::Wait(_) => Err("`wait` has its own thread".into()),
@@ -170,12 +170,13 @@ impl Member {
         workspace::aim(&mut request, current.as_ref())?;
         let mut unsaved = None;
         let inside = Inside::new(&request, current.as_ref());
-        let answer = self.ask(inside, |client, session| {
-            let (mut result, inbox) = client.call(Some(session), request.clone())?;
+        let answer = self.ask(|client, session| {
+            let ((mut result, inbox), inside) =
+                workspace::call(client, session, request.clone(), inside)?;
             let (project, agent) = (&self.project, &self.agent);
             let saved = workspace::follow(project, agent, current.as_ref(), &request, &mut result);
             unsaved = saved.err();
-            Ok((result, inbox))
+            Ok(((result, inbox), inside))
         })?;
         if let Some(e) = unsaved {
             return Err(failed(&e));
@@ -184,14 +185,17 @@ impl Member {
     }
 
     /// Asks the hub, and also for the news.
-    fn ask(
+    fn ask<'a>(
         &self,
-        inside: Option<Inside>,
-        ask: impl FnOnce(&mut Client, &SessionId) -> Result<kepler_hub::Answer, Trouble>,
+        ask: impl FnOnce(
+            &mut Client,
+            &SessionId,
+        ) -> Result<(kepler_hub::Answer, Option<Inside<'a>>), Trouble>,
     ) -> Result<Answer, String> {
         let session = self.session().ok_or(NO_SESSION)?;
         let mut client = Client::connect(&self.project).map_err(|e| describe_trouble(&e))?;
-        let (result, inbox) = ask(&mut client, &session).map_err(|e| describe_trouble(&e))?;
+        let ((result, inbox), inside) =
+            ask(&mut client, &session).map_err(|e| describe_trouble(&e))?;
         let mut answer = match result {
             Ok(reply) => {
                 let (text, told) = text::reply(&reply, inside);

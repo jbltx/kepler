@@ -45,6 +45,8 @@ struct Answer<'a> {
     /// The workspace that this is about.
     #[serde(skip_serializing_if = "Option::is_none")]
     workspace: Option<&'a WorkspaceId>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    hint: Option<String>,
     inbox: &'a [Entry],
 }
 
@@ -68,6 +70,7 @@ pub fn answer(
                 reply,
                 refusal: result.as_ref().err(),
                 workspace: inside.map(|inside| inside.workspace),
+                hint: inside.and_then(|inside| inside.hint(result.as_ref().ok()?)),
                 inbox,
             })?
         }
