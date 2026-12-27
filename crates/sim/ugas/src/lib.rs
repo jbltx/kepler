@@ -74,7 +74,7 @@ pub use content::{
 pub use controller::{Grant, GrantHandle, Handle};
 pub use runtime::{
     ActiveCue, ActiveEffect, Application, CueKind, EffectSpec, Event, EventKind, Events,
-    MissingContent, Outcome, Overflow, Rejected, View, add_controller, advance, apply, check,
-    grant, install, remove, set_team, settle, tick, ungrant, view,
+    MissingContent, Outcome, Overflow, Rejected, View, add_controller, advance, apply,
+    apply_from_world, check, grant, install, remove, set_team, settle, tick, ungrant, view,
 };
 pub use time::Time;

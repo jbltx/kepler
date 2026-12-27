@@ -1236,6 +1236,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "kepler-arena"
+version = "0.0.0"
+dependencies = [
+ "kepler-content",
+ "kepler-ecs",
+ "kepler-math",
+ "kepler-physics",
+ "kepler-replay",
+ "kepler-spatial",
+ "kepler-ugas",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "kepler-content"
 version = "0.0.0"
 dependencies = [
