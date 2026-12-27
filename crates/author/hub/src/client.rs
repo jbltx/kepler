@@ -143,7 +143,12 @@ impl Client {
         host: &str,
         token: &Token,
     ) -> Result<Self, Trouble> {
-        let shaken = shake(line, &format!("wss://{host}/"), token.reveal())?;
+        // Nobody sent a request yet, so whatever went wrong here can be tried again.
+        let shaken =
+            shake(line, &format!("wss://{host}/"), token.reveal()).map_err(|e| match e {
+                Trouble::Broken(why) => Trouble::Away(why),
+                other => other,
+            })?;
         let (socket, _) = shaken.map_err(|e| match e {
             Error::Http(response) if response.status() == StatusCode::UNAUTHORIZED => {
                 Trouble::Refused("it doesn't know your token. Maybe somebody withdrew it".into())

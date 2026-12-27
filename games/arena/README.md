@@ -5,5 +5,5 @@ A small game: a hero who walks, two goblins, a fireball and lava. This crate is 
 - `entities/` are the UGAS documents of the game, and `playtests/` are scripts with keys to press. `cargo test -p kepler-arena` runs them.
 - An `expect` step in a playtest says what the game must give at that moment. `kepler hub` checks them before each merge. Change one together with the value that it follows from.
 - Both folders are those of `packages/js/games/arena` in [jbltx/UGAS](https://github.com/jbltx/UGAS) at 1.0.0-draft.37. Only the `expect` steps are ours. MIT, see [LICENSE](../../gates/ugas/LICENSE). For a new version, copy the folders again and keep the `expect` steps. The tests of `kepler-content` read them too.
-- A new file in `entities/` also goes into `DOCUMENTS` in `src/setup.rs`, for browsers. A test checks that.
+- A new file in `entities/` is in the next build, also in the one for browsers: `build.rs` puts the whole folder into the program. It refuses a link and a file that isn't a document.
 - `kepler hub serve` in this folder lets agents change the game together. `.kepler/hub.json` says who may join, and [DEMO.md](DEMO.md) shows two Claude sessions doing it.

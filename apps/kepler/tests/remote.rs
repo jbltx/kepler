@@ -108,6 +108,10 @@ fn an_agent_works_from_a_machine_without_the_project() {
     ada.ok("edit", edit);
     ada.ok("workspace", json!({ "do": "submit", "why": "slow" }));
     assert_eq!(there.project.json(BURN)["period"], 0.5);
+    leave(ada);
+    // It said goodbye, so her session is over.
+    let (code, text) = hub(&["brief"]);
+    assert_eq!(code, 4, "{text}");
 }
 
 #[test]
@@ -178,4 +182,105 @@ fn a_hub_listens_for_others_only_with_all_it_needs() {
     let _hub = project.serve();
     let (code, text) = serve(&all);
     assert!(code == 1 && text.contains("runs already"), "{text}");
+}
+
+/// Ends `kepler mcp` as an agent's program does.
+fn leave(mut agent: Client) {
+    drop(agent.to.take());
+    agent.ends();
+}
+
+/// The text on a terminal, and the options in place of the variables.
+#[test]
+fn a_person_can_join_with_options_and_reads_text() {
+    let there = There::new();
+    let address = there.hub.said["others"]["address"].as_str().unwrap();
+    let fingerprint = there.hub.said["others"]["fingerprint"].as_str().unwrap();
+    let named = |first: &str| {
+        let mut command = there.command(first);
+        for name in ["KEPLER_HUB", "KEPLER_TOKEN_FILE", "SSL_CERT_FILE"] {
+            command.env_remove(name);
+        }
+        command
+    };
+    let options = [
+        "--hub",
+        address,
+        "--token-file",
+        "ada.token",
+        "--fingerprint",
+        fingerprint,
+    ];
+    let hub = |args: &[&str]| run(named("hub").args(args).args(options).arg("--text"));
+    let (code, text) = hub(&["open", "--role", "author", "tune fire"]);
+    assert!(code == 0 && text.contains("ada works here now"), "{text}");
+    let (code, text) = hub(&["read", BURN]);
+    assert!(code == 0 && text.contains(r#"{"period":1.0}"#), "{text}");
+
+    // This one runs in `/`.
+    let token = there.home.root.join("ada.token");
+    let mut command = named("mcp");
+    command.args(["--hub", address, "--fingerprint", fingerprint]);
+    command.arg("--token-file").arg(token);
+    let mut ada = Client::run(command);
+    ada.ok("start", json!({ "goal": "tune fire" }));
+    leave(ada);
+
+    for first in ["hub", "mcp"] {
+        let (code, text) = run(named(first).args(["--project", "x", "--help"]));
+        assert!(code == 0 && text.contains("--token-file"), "{text}");
+    }
+}
+
+#[test]
+fn a_wrong_option_is_named() {
+    let there = There::new();
+    let fails = |command: &mut Command, why: &str| {
+        let (code, text) = run(command);
+        assert!(code == 2 && text.contains(why), "{text}");
+    };
+    let brief = || {
+        let mut command = there.command("hub");
+        command.arg("brief");
+        command
+    };
+    fails(brief().args(["--project", "x"]), "Leave out --project");
+    fails(
+        there.command("mcp").args(["--project", "x"]),
+        "Leave out --project",
+    );
+    fails(brief().args(["--hub", "example.com"]), "<host>:<port>");
+    fails(brief().args(["--fingerprint", "12"]), "a fingerprint is");
+    fails(brief().args(["--key", "x"]), "belongs after `serve`");
+    fails(there.command("mcp").arg("--token"), "--token");
+    let mut serve = there.command("hub");
+    fails(serve.args(["serve", "--hub", "a:1"]), "takes no --hub");
+}
+
+#[test]
+fn an_agent_hears_that_nothing_was_done_without_the_hub() {
+    let there = There::new();
+    let mut ada = Client::run(there.command("mcp"));
+    ada.ok("start", json!({ "goal": "tune fire" }));
+    // Withdrawn while she waits: she hears it long before the time is up.
+    let waits = ada.start_call("wait", json!({ "seconds": 3600 }));
+    let removed = run(&mut there.project.command(&["token", "remove", "ada"]));
+    assert_eq!(removed.0, 0);
+    let (failed, text) = ada.result(waits);
+    assert!(failed && text.contains("doesn't know your token"), "{text}");
+    let mut command = there.command("mcp");
+    // Nothing listens on that port any more.
+    let free = {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.local_addr().unwrap().to_string()
+    };
+    command.env("KEPLER_HUB", free);
+    let mut lost = Client::run(command);
+    let text = lost.fails("start", json!({ "goal": "tune fire" }));
+    assert!(
+        text.contains("can't be reached. Nothing was done"),
+        "{text}"
+    );
+    leave(lost);
+    leave(ada);
 }

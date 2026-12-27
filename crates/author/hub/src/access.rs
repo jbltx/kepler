@@ -97,8 +97,9 @@ impl Access {
                 .ok_or("there is no home folder. Set XDG_STATE_HOME")?
                 .join(".local/state"),
         };
-        // The host is a name or an address, so it can't lead anywhere else.
-        let folder = format!("{}_{port}", host.replace(':', "-"));
+        // The host is a name or an address, so it can't lead anywhere else. Windows allows no `:`,
+        // and no name of a host has a `+`, so two hubs never share a folder.
+        let folder = format!("{}+{port}", host.replace(':', "+"));
         Ok(Self::There(Box::new(There {
             host,
             port,
@@ -191,10 +192,10 @@ mod tests {
             (
                 "Hub.example.com:7878",
                 "hub.example.com:7878",
-                "hub.example.com_7878",
+                "hub.example.com+7878",
             ),
-            ("127.0.0.1:1", "127.0.0.1:1", "127.0.0.1_1"),
-            ("[::1]:1", "[::1]:1", "--1_1"),
+            ("127.0.0.1:1", "127.0.0.1:1", "127.0.0.1+1"),
+            ("[::1]:1", "[::1]:1", "++1+1"),
         ] {
             let Ok(Access::There(there)) = find(Some(hub), Some(TOKEN), None) else {
                 panic!("{hub}")
@@ -218,6 +219,16 @@ mod tests {
         assert!(find(Some("hub:1"), Some(TOKEN), Some("12:34")).is_err());
         let long = "AB:".repeat(31) + "ab";
         assert!(find(Some("hub:1"), Some(TOKEN), Some(&long)).is_ok());
+    }
+
+    #[test]
+    fn two_hubs_never_share_a_folder() {
+        let folder = |hub| {
+            let access = find(Some(hub), Some(TOKEN), None).unwrap();
+            access.folder().to_owned()
+        };
+        assert_ne!(folder("[2001:db8::1]:7878"), folder("2001-db8--1:7878"));
+        assert_ne!(folder("hub:1"), folder("hub:2"));
     }
 
     #[test]

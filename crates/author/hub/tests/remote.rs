@@ -405,7 +405,8 @@ fn an_agent_has_a_few_connections_and_others_keep_theirs() {
     let hub = Hub::new(&project, limits);
     let _mine = [(); 2].map(|()| hub.join(&hub.ada).unwrap());
     match hub.join(&hub.ada).map(drop) {
-        Err(Trouble::Broken(why)) => assert!(why.contains("too many"), "{why}"),
+        // It sent nothing, so it can try again.
+        Err(Trouble::Away(why)) => assert!(why.contains("too many"), "{why}"),
         other => panic!("{other:?}"),
     }
     drop(hub.join(&hub.bob).unwrap());

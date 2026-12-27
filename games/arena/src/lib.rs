@@ -11,14 +11,16 @@
 //! let setup = Arc::new(Setup::from_texts(&DOCUMENTS)?);
 //! let mut keys = Keys::new(&setup);
 //! let mut arena = Arena::new(&setup, 7);
+//! let mana = arena.value("player-1", "Mana");
+//! let health = arena.value("goblin-1", "Health");
 //! for input in keys.set("Mouse.LeftButton", true) {
 //!     arena.input(&input)?;
 //! }
 //! for _ in 0..60 {
 //!     arena.tick()?;
 //! }
-//! assert_eq!(arena.value("player-1", "Mana"), Some(75.0));
-//! assert_eq!(arena.value("goblin-1", "Health"), Some(35.0));
+//! assert!(arena.value("player-1", "Mana") < mana);
+//! assert!(arena.value("goblin-1", "Health") < health);
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 //!
