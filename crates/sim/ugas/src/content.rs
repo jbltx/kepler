@@ -1,7 +1,7 @@
 //! What a game's designers write: effects and controller configurations. It never changes while the
 //! game runs, so it isn't state. State refers to it by id.
 
-use crate::Time;
+use crate::time::{Schedule, Time};
 use kepler_math::Pcg32;
 use kepler_math::f64::{clamp, max, min};
 use serde::{Deserialize, Serialize};
@@ -90,10 +90,19 @@ pub struct AttributeDef {
     pub max: Option<Bound>,
 }
 
+/// Attributes that belong together, such as those of a vehicle. The name only matters in save
+/// documents.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AttributeSet {
+    pub name: String,
+    pub attributes: Vec<AttributeDef>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ControllerDef {
     pub name: String,
-    pub attributes: Vec<AttributeDef>,
+    /// All attributes of a controller have different names, also those of two sets.
+    pub attribute_sets: Vec<AttributeSet>,
     /// Granted when the controller is made, in this order.
     pub abilities: Vec<AbilityGrant>,
     /// Tags that the controller always has.
@@ -356,10 +365,18 @@ impl EffectDef {
             .filter(|m| self.period.is_none() || m.operation == Operation::Multiply)
     }
 
+    /// When an instance executes, if the effect is periodic. `age` as in [`Schedule`].
+    pub(crate) fn schedule(&self, start: Time, age: Time) -> Option<Schedule> {
+        self.period.map(|period| Schedule {
+            start,
+            age,
+            period: period.seconds,
+        })
+    }
+
     /// When an instance ends: at `end`, or at the execution that is due then.
-    pub(crate) fn end(&self, start: Time, end: Time) -> Time {
-        self.period
-            .map_or(end, |period| end.matched_to(start, period.seconds))
+    pub(crate) fn end(&self, start: Time, age: Time, end: Time) -> Time {
+        self.schedule(start, age).map_or(end, |s| s.matched(end))
     }
 
     fn check(&self) -> Result<(), &'static str> {
@@ -409,6 +426,8 @@ pub(crate) struct Config {
     pub attributes: BTreeMap<AttributeId, AttributeDef>,
     /// Each attribute comes after those that its bounds refer to.
     pub order: Vec<AttributeId>,
+    /// As they were written.
+    pub sets: Vec<(String, Vec<AttributeId>)>,
     pub abilities: Vec<AbilityGrant>,
     pub owned_tags: Vec<Tag>,
 }
@@ -416,7 +435,15 @@ pub(crate) struct Config {
 impl Config {
     fn new(def: ControllerDef) -> Result<Self, &'static str> {
         let mut attributes = BTreeMap::new();
-        for attribute in def.attributes {
+        let mut sets: Vec<(String, Vec<AttributeId>)> = vec![];
+        for set in &def.attribute_sets {
+            if sets.iter().any(|(name, _)| *name == set.name) {
+                return Err("two attribute sets have the same name");
+            }
+            let ids = set.attributes.iter().map(|a| AttributeId::of(&a.name));
+            sets.push((set.name.clone(), ids.collect()));
+        }
+        for attribute in def.attribute_sets.into_iter().flat_map(|s| s.attributes) {
             let bounds = [attribute.min, attribute.max];
             if !attribute.base.is_finite()
                 || bounds
@@ -452,9 +479,16 @@ impl Config {
         Ok(Self {
             attributes,
             order,
+            sets,
             abilities: def.abilities,
             owned_tags: def.owned_tags,
         })
+    }
+
+    /// The attributes of a set.
+    pub fn set(&self, name: &str) -> Option<&[AttributeId]> {
+        let mut sets = self.sets.iter();
+        sets.find(|set| set.0 == name).map(|set| &set.1[..])
     }
 }
 
@@ -479,6 +513,10 @@ pub struct Definitions {
     pub effects: Vec<EffectDef>,
     pub controllers: Vec<ControllerDef>,
     pub curves: Vec<CurveDef>,
+    /// The names of all abilities. Save documents need them: state only has the ids.
+    pub abilities: Vec<String>,
+    /// The names of all inputs that trigger an ability, for save documents too.
+    pub inputs: Vec<String>,
 }
 
 /// All definitions of a game, checked.
@@ -487,6 +525,8 @@ pub struct Content {
     effects: BTreeMap<EffectId, EffectDef>,
     controllers: BTreeMap<ControllerId, Config>,
     curves: BTreeMap<CurveId, CurveDef>,
+    abilities: BTreeMap<AbilityId, String>,
+    inputs: BTreeMap<InputId, String>,
     warnings: Vec<InvalidContent>,
 }
 
@@ -526,6 +566,10 @@ impl Content {
             }
         }
         content.add_curves(definitions.curves);
+        let abilities = definitions.abilities.into_iter();
+        content.abilities = abilities.map(|name| (AbilityId::of(&name), name)).collect();
+        let inputs = definitions.inputs.into_iter();
+        content.inputs = inputs.map(|name| (InputId::of(&name), name)).collect();
         content.drop_unknown_expiration_effects();
         Ok(content)
     }
@@ -584,6 +628,19 @@ impl Content {
 
     pub(crate) fn controller(&self, id: ControllerId) -> Option<&Config> {
         self.controllers.get(&id)
+    }
+
+    pub(crate) fn ability(&self, id: AbilityId) -> Option<&str> {
+        self.abilities.get(&id).map(String::as_str)
+    }
+
+    pub(crate) fn input(&self, id: InputId) -> Option<&str> {
+        self.inputs.get(&id).map(String::as_str)
+    }
+
+    /// All configurations.
+    pub(crate) fn controllers(&self) -> impl Iterator<Item = &Config> {
+        self.controllers.values()
     }
 
     /// The effect of an instance.

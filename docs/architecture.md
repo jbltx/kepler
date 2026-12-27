@@ -19,8 +19,13 @@ inputs ──► sim: tick ──► state ──► snapshot ──► present
 ```
 crates/sim/      math ecs ugas physics spatial script replay net
 crates/present/  gpu render audio ui input
+<<<<<<< HEAD
 crates/author/   protocol hub cook blocks
 apps/            kepler (CLI, MCP server and headless)  player  editor
+=======
+crates/author/   protocol hub content mcp cook blocks
+apps/            kepler (CLI and headless)  player  editor
+>>>>>>> origin/main
 sdk/             Rust script SDK
 blocks/          reusable blocks
 games/arena/     the vertical slice game

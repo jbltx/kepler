@@ -1,0 +1,16 @@
+[package]
+name = "kepler-content"
+description = "Reads, checks and normalizes the UGAS documents of a game"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+saphyr-parser = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }

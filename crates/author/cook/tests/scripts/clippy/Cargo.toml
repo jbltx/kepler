@@ -1,0 +1,18 @@
+[package]
+name = "kepler-cook-clippy"
+description = "A script that calls `f64::sin` only in a native build without Clippy, for the tests of the cook step"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+test = false
+doctest = false
+
+[dependencies]
+kepler-sdk = { workspace = true }
