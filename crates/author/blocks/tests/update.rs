@@ -302,6 +302,63 @@ fn an_update_leaves_a_file_alone_that_the_game_did_not_take() {
 }
 
 #[test]
+fn a_new_file_that_the_game_already_has_stays_the_games() {
+    let file = "playtests/run.json";
+    let with = |version: &str, text: &str| {
+        let mut new = next(&[
+            ("block.toml", "1.1.0", version),
+            ("block.toml", "adds = [", "adds = [\"playtests/run.json\", "),
+        ]);
+        new.insert(file.into(), text.into());
+        new
+    };
+    let other = WALK.replace("1.0", "2.0");
+    let newer = WALK.replace("1.0", "3.0");
+    // The text of the game, the side, and whether the file is the block's afterwards.
+    for (own, sides, given) in [
+        (WALK, vec![], false),
+        (WALK, vec![(file, Side::Mine)], false),
+        (other.as_str(), vec![(file, Side::Mine)], false),
+        (WALK, vec![(file, Side::Theirs)], true),
+        (other.as_str(), vec![(file, Side::Theirs)], true),
+    ] {
+        let mut game = game();
+        game.insert(file.into(), own.into());
+        let update = try_update(with("1.1.0", WALK), &game, &sides).unwrap();
+        assert_eq!(update.kept.contains(&file.to_owned()), !given);
+        let game = after(game, &update.plan.texts);
+        let expected = if given { WALK } else { own };
+        assert_eq!(game[file], expected);
+        let kept = Game::new(game.clone()).kept("lava").unwrap();
+        assert_eq!(kept.without.contains(file), !given);
+
+        let changed = try_update(with("1.2.0", &newer), &game, &[]).unwrap();
+        let changed = after(game.clone(), &changed.plan.texts);
+        assert_eq!(changed[file], if given { &newer } else { own });
+        let gone = next(&[("block.toml", "1.1.0", "1.3.0")]);
+        let gone = try_update(gone, &game, &[]).unwrap();
+        let gone = after(game, &gone.plan.texts);
+        assert_eq!(gone.get(file).map(String::as_str), (!given).then_some(own));
+    }
+}
+
+#[test]
+fn an_origin_from_before_the_list_of_left_out_files_still_works() {
+    let mut game = game();
+    let file = "blocks/lava/origin.json";
+    let written: serde_json::Value = serde_json::from_str(&game[file]).unwrap();
+    let old = serde_json::json!({ "from": "old", "sha256": written["sha256"] });
+    game.insert(file.into(), old.to_string());
+    let kept = Game::new(game.clone()).kept("lava").unwrap();
+    assert_eq!((kept.origin, kept.without), (origin("old"), [].into()));
+
+    let new = next(&[("entities/heat.yaml", "out: 1", "out: 2")]);
+    let update = try_update(new.clone(), &game, &[]).unwrap();
+    let game = after(game, &update.plan.texts);
+    assert_eq!(game["entities/heat.yaml"], new["entities/heat.yaml"]);
+}
+
+#[test]
 fn an_update_that_can_not_work_is_refused() {
     let new = next(&[]);
     let mut changed = game();

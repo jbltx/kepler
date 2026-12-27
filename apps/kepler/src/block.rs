@@ -231,7 +231,9 @@ fn updated(name: &str, done: &Update) -> String {
         changes(name, &done.plan)
     );
     for file in &done.kept {
-        out += &format!("  keeps your changes in {file}\n");
+        let merged = done.plan.texts.contains_key(file);
+        let what = if merged { "changes in " } else { "" };
+        out += &format!("  keeps your {what}{file}\n");
     }
     for insert in &done.inserts {
         let value = serde_json::to_value(&insert.value).unwrap_or_default();
