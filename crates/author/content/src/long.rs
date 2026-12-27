@@ -2,13 +2,15 @@
 //! about (§1.3).
 
 use crate::names::{bare, each_attribute};
+use crate::report::at;
 use crate::schema::Schema;
+use crate::spelling::Moves;
 use crate::{Kind, Map, Value};
 
-/// The long form of a document. It must be valid.
-pub(crate) fn long_form(kind: Kind, mut document: Value) -> Value {
+/// The long form of a document. It must be valid. `moves` learns where its values were written.
+pub(crate) fn long_form(kind: Kind, mut document: Value, moves: &mut Moves) -> Value {
     let schema = crate::schema::of(kind);
-    expand(schema, schema, &mut document);
+    expand(schema, schema, &mut document, &mut String::new(), moves);
     if let Value::Map(map) = &mut document {
         if map.has("kind") {
             map.replace("kind", [("kind".into(), Value::Text(kind.name().into()))]);
@@ -16,26 +18,40 @@ pub(crate) fn long_form(kind: Kind, mut document: Value) -> Value {
         describe(schema, map);
         match kind {
             Kind::GameplayEffect => infer_policy(map),
-            Kind::GameplayAbility => effects_as_tasks(map),
+            Kind::GameplayAbility => effects_as_tasks(map, moves),
             _ => {}
         }
     }
-    each_attribute(kind, &mut document, &mut |name, _| {
-        *name = bare(name).to_owned();
+    each_attribute(kind, &mut document, &mut |name, path| {
+        let short = bare(name).to_owned();
+        if short != *name {
+            // The name can be the last step of the path.
+            let new = path.strip_suffix(name.as_str());
+            let new = new.map_or(path.to_owned(), |map| format!("{map}{short}"));
+            moves.with_set(new, path, std::mem::replace(name, short));
+        }
     });
     document
 }
 
 /// Writes a number or a text as the map that it stands for, wherever the schema allows both.
-fn expand(root: &'static Schema, schema: &'static Schema, value: &mut Value) {
+fn expand(
+    root: &'static Schema,
+    schema: &'static Schema,
+    value: &mut Value,
+    path: &mut String,
+    moves: &mut Moves,
+) {
     let schema = schema.resolve(root);
     if let (Some(key), Value::Number(_) | Value::Text(_)) = (schema.short_key(), &*value) {
         let written = std::mem::replace(value, Value::Null);
         let entries = if key == "type" {
             // A magnitude (§9.4.2).
+            moves.expanded(path, "value");
             let scalable = Value::Text("ScalableFloat".into());
             vec![("type".into(), scalable), ("value".into(), written)]
         } else {
+            moves.expanded(path, key);
             vec![(key.into(), written)]
         };
         *value = Value::Map(entries.into_iter().collect());
@@ -43,13 +59,17 @@ fn expand(root: &'static Schema, schema: &'static Schema, value: &mut Value) {
     match value {
         Value::List(items) => {
             if let Some(schema) = &schema.items {
-                items.iter_mut().for_each(|item| expand(root, schema, item));
+                for (i, item) in items.iter_mut().enumerate() {
+                    at(path, &i.to_string(), |path| {
+                        expand(root, schema, item, path, moves);
+                    });
+                }
             }
         }
         Value::Map(map) => {
             for (key, value) in map.entries_mut() {
                 if let Some(schema) = schema.of_key(key) {
-                    expand(root, schema, value);
+                    at(path, key, |path| expand(root, schema, value, path, moves));
                 }
             }
         }
@@ -69,7 +89,7 @@ fn expand(root: &'static Schema, schema: &'static Schema, value: &mut Value) {
         more.extend(next.as_deref());
     }
     for schema in more {
-        expand(root, schema, value);
+        expand(root, schema, value, path, moves);
     }
 }
 
@@ -104,7 +124,7 @@ fn infer_policy(map: &mut Map) {
 }
 
 /// The effects of an ability are tasks that apply them, in the same order (§8.7).
-fn effects_as_tasks(map: &mut Map) {
+fn effects_as_tasks(map: &mut Map, moves: &mut Moves) {
     let Some(Value::List(effects)) = map.get("effects") else {
         return;
     };
@@ -123,6 +143,15 @@ fn effects_as_tasks(map: &mut Map) {
             ("params".into(), Value::Map(params)),
         ]))
     };
+    for i in 0..effects.len() {
+        let old = format!("/effects/{i}");
+        let new = format!("/tasks/{i}");
+        moves.add(
+            format!("{new}/params/effectClass"),
+            &format!("{old}/effect"),
+        );
+        moves.add(new, &old);
+    }
     let tasks = Value::List(effects.iter().map(task).collect());
     map.replace("effects", [("tasks".into(), tasks)]);
 }

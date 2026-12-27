@@ -460,8 +460,8 @@ pub enum Task {
     Presentation(String),
 }
 
-/// The types of UGAS §10.7 that a runtime may skip.
-const PRESENTATION: [&str; 5] = [
+/// The types of UGAS §10.7 that a runtime may skip, for [`Task::Presentation`].
+pub const PRESENTATION: [&str; 5] = [
     "PlayMontage",
     "PlayMontageAndWait",
     "SpawnProjectile",

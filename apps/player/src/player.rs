@@ -2,15 +2,14 @@
 
 use crate::{
     clock::Clock,
+    orbit::Orbit,
     scene::{Look, Scene, Throw},
 };
 use kepler_ecs::{Entity, Error};
 use kepler_math::{Quat, Transform};
 use kepler_render::{Shape, Thing};
-use std::{
-    collections::BTreeMap,
-    time::{Duration, Instant},
-};
+use std::{collections::BTreeMap, time::Duration};
+use web_time::Instant;
 
 pub struct Player {
     bodies: u16,
@@ -133,6 +132,20 @@ impl Player {
     }
 }
 
+/// The state after each tick, for comparing two builds. A ball flies at the pile once a second.
+pub fn hashes(bodies: u16, ticks: u64) -> Result<Vec<u64>, Error> {
+    let throw = Orbit::new(bodies).throw();
+    let mut player = Player::new(bodies);
+    let hash = |tick| {
+        if tick % 60 == 30 {
+            player.throw(throw);
+        }
+        player.step()?;
+        player.hash()
+    };
+    (0..ticks).map(hash).collect()
+}
+
 fn shape(shape: &kepler_physics::Shape) -> Shape {
     use kepler_physics::Shape as Solid;
     match *shape {
@@ -165,7 +178,6 @@ fn blend(a: Transform, b: Transform, part: f32) -> Transform {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::orbit::Orbit;
     use kepler_math::Vec3;
     use kepler_render::{Canvas, Gpu, Renderer};
     use std::{f32::consts::PI, io::Write};
@@ -255,6 +267,18 @@ mod tests {
             Err(e) => {
                 let _ = writeln!(std::io::stderr(), "SKIPPED the part that draws: {e}");
             }
+        }
+    }
+
+    #[test]
+    fn the_hashes_are_those_of_a_scene_with_a_ball() {
+        let hashes = hashes(5, 40).unwrap();
+        assert_eq!(hashes.len(), 40);
+        let mut alone = Scene::new(5);
+        for (tick, hash) in hashes.into_iter().enumerate() {
+            alone.tick(vec![]).unwrap();
+            // Tick 30 is the first with a ball.
+            assert_eq!(hash == alone.hash().unwrap(), tick < 30, "{tick}");
         }
     }
 

@@ -28,6 +28,14 @@ impl Value {
     }
 
     #[must_use]
+    pub fn as_number(&self) -> Option<f64> {
+        match self {
+            Self::Number(number) => Some(*number),
+            _ => None,
+        }
+    }
+
+    #[must_use]
     pub fn as_list(&self) -> Option<&[Value]> {
         match self {
             Self::List(items) => Some(items),
@@ -82,6 +90,8 @@ pub(crate) fn clip(text: &str) -> String {
 }
 
 impl Map {
+    pub(crate) const EMPTY: Self = Self(Vec::new());
+
     #[must_use]
     pub fn get(&self, key: &str) -> Option<&Value> {
         self.iter().find(|(k, _)| *k == key).map(|(_, value)| value)

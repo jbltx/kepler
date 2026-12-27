@@ -39,14 +39,21 @@ serde_json = { version = "1", features = ["float_roundtrip"] }
 # The operating system's randomness.
 getrandom = "0.4"
 lexopt = "0.3"
-# Graphics, only for `crates/present` and the apps. Metal on a Mac, Vulkan elsewhere.
-wgpu = { version = "31.0.1", default-features = false, features = ["std", "wgsl", "metal", "vulkan"] }
+# Graphics, only for `crates/present` and the apps. Metal on a Mac, WebGPU in a browser, Vulkan elsewhere.
+wgpu = { version = "31.0.1", default-features = false, features = ["std", "wgsl", "metal", "vulkan", "webgpu"] }
 # X11 also works on Wayland desktops, and needs fewer dependencies than both.
 winit = { version = "0.30.13", default-features = false, features = ["rwh_06", "x11"] }
 bytemuck = { version = "1.25", features = ["derive"] }
 pollster = "1"
 png = "0.18"
 signal-hook = "0.4"
+# The browser build of the player. `apps/player/web/run.mjs` installs the `wasm-bindgen` program
+# of the version in Cargo.lock, because the two only work together.
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = ["HtmlCanvasElement"] }
+# `Instant` in a browser, where the one of `std` panics. Elsewhere it is the one of `std`.
+web-time = "1"
 tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 
 [workspace.lints.rust]

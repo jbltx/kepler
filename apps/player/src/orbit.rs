@@ -1,5 +1,6 @@
 use crate::scene::{Throw, bounds};
-use kepler_math::Vec3;
+// A ball starts where the camera is, so the camera must have the same bits on every platform too.
+use kepler_math::{Vec3, f32 as math};
 use kepler_render::View;
 use std::f32::consts::FRAC_PI_2;
 
@@ -50,7 +51,7 @@ impl Orbit {
         // Never zero, because the pitch isn't a right angle.
         let right = Vec3::Y.cross(back).normalized().unwrap_or(Vec3::X);
         let up = back.cross(right);
-        let zoom = MARGIN / (ANGLE * 0.5).tan();
+        let zoom = MARGIN / math::tan(ANGLE * 0.5);
         for (y, wide) in [(low.y, SPREAD), (high.y, 1.0)] {
             for (x, z) in [
                 (low.x, low.z),
@@ -70,8 +71,8 @@ impl Orbit {
 
     /// From the target to the eye.
     fn back(&self) -> Vec3 {
-        let (up, across) = self.pitch.sin_cos();
-        let (x, z) = self.yaw.sin_cos();
+        let (up, across) = math::sin_cos(self.pitch);
+        let (x, z) = math::sin_cos(self.yaw);
         Vec3::new(x * across, up, z * across)
     }
 
@@ -84,7 +85,7 @@ impl Orbit {
 
     /// 1 brings the target a step nearer, and -1 undoes that.
     pub fn zoom(&mut self, steps: f32) {
-        self.distance = (self.distance * 0.9_f32.powf(steps)).clamp(NEAREST, self.furthest);
+        self.distance = (self.distance * math::pow(0.9, steps)).clamp(NEAREST, self.furthest);
     }
 
     pub fn view(&self) -> View {
@@ -178,6 +179,18 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Or the same key would give another state in a browser than in a window.
+    #[test]
+    fn a_ball_starts_the_same_on_every_platform() {
+        let mut orbit = Orbit::new(300);
+        orbit.turn(31.0, -17.0);
+        orbit.zoom(2.5);
+        let Throw { from, velocity } = orbit.throw();
+        let bits = |v: Vec3| [v.x, v.y, v.z].map(f32::to_bits);
+        assert_eq!(bits(from), [0x4136_2f3f, 0x418d_1ac8, 0x41cf_501a]);
+        assert_eq!(bits(velocity), [0xc143_b369, 0xc14c_4e5b, 0xc1de_b185]);
     }
 
     #[test]
