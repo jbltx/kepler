@@ -12,16 +12,20 @@ use crate::yaml::{self, Style};
 pub(crate) const MAX_BYTES: usize = 4 << 20;
 /// The most bytes of a path after its `#`.
 pub(crate) const MAX_POINTER: usize = 1 << 10;
+/// The most bytes in a text file. It is for agents to read, so it is smaller than data may be.
+pub(crate) const MAX_TEXT: usize = 256 << 10;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Format {
     Json,
     Yaml,
+    /// Prose, such as `README.md`. Its value is one JSON string with the whole text.
+    Text,
 }
 
 /// Whether a file with this name would be data, also if the name isn't valid for a document.
 pub(crate) fn has_data_name(name: &str) -> bool {
-    format(name).is_some()
+    matches!(format(name), Some(Format::Json | Format::Yaml))
 }
 
 /// By the end of the document's name. `None` if the hub can't read it.
@@ -31,12 +35,19 @@ fn format(doc: &str) -> Option<Format> {
     match () {
         () if is("json") => Some(Format::Json),
         () if is("yaml") || is("yml") => Some(Format::Yaml),
+        () if is("md") || is("txt") => Some(Format::Text),
         () => None,
     }
 }
 
+/// JSON or YAML, which have values inside.
 pub(crate) fn is_data(path: &Path) -> bool {
-    format(path.doc()).is_some()
+    has_data_name(path.doc())
+}
+
+/// A text file, which an agent reads and writes whole.
+pub(crate) fn is_text(path: &Path) -> bool {
+    format(path.doc()) == Some(Format::Text)
 }
 
 /// The value of a document. The error says why it has none, and quotes nothing of it.
@@ -45,6 +56,10 @@ pub(crate) fn read(doc: &str, text: &str) -> Result<Value, String> {
         Some(Format::Json) => parse_json(text)
             .ok_or_else(|| "it isn't valid JSON, has a key twice or is nested too deep".into()),
         Some(Format::Yaml) => yaml::read(text).map(|yaml| yaml.value()),
+        Some(Format::Text) if text.len() > MAX_TEXT => {
+            Err(format!("a text file has at most {} KiB", MAX_TEXT >> 10))
+        }
+        Some(Format::Text) => Ok(Value::String(text.into())),
         None => Err("the hub can't read files of this type".into()),
     }
 }
@@ -64,6 +79,13 @@ fn parse_json(text: &str) -> Option<Value> {
 /// The text of a document with a new value. What didn't change stays as it is in the old text.
 pub(crate) fn render(doc: &str, old: Option<&str>, value: &Value) -> Result<String, &'static str> {
     const TOO_MUCH: &str = "it would be too large or nested too deep";
+    if format(doc) == Some(Format::Text) {
+        return match value {
+            Value::String(text) if text.len() <= MAX_TEXT => Ok(text.clone()),
+            Value::String(_) => Err("it would be too large"),
+            _ => Err("a text file holds text, not other values"),
+        };
+    }
     let is_right =
         |text: &String| text.len() <= MAX_BYTES && parse(doc, text).as_ref() == Some(value);
     if let Some(old) = old
@@ -152,6 +174,7 @@ pub(crate) fn apply(document: &mut Option<Value>, change: &Change) -> Result<(),
     let Some((parent, key)) = pointer.rsplit_once('/') else {
         match change {
             Change::Set { value, .. } => *document = Some(value.get().clone()),
+            Change::SetText { text, .. } => *document = Some(Value::String(text.clone())),
             Change::Remove { .. } if document.is_some() => *document = None,
             _ => return Err("there is no such document"),
         }

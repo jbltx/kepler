@@ -397,8 +397,11 @@ impl Hub {
             } => self.submit(id, &workspace, &why, &links),
             Request::Discard { workspace } => self.discard(id, workspace),
             Request::Playtest { .. } => refuse(Code::Unsupported, "this hub has no game to play"),
+            Request::ReadText {
+                document,
+                workspace,
+            } => self.read_text(id, &document, workspace.as_ref()),
             Request::ReadFile { .. }
-            | Request::ReadText { .. }
             | Request::Upload { .. }
             | Request::Withdraw { .. }
             | Request::Games {}
