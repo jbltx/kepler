@@ -175,7 +175,7 @@ impl Scene {
 /// Something from outside that changes the scene. It reads from JSON, such as
 /// `{"apply": {"effect": "GE_Burn", "to": "hero"}}`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Input {
     /// Applies an effect to an entity, at level 1 unless it says another.
     Apply {

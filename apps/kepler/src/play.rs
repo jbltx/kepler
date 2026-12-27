@@ -1,13 +1,14 @@
 //! `kepler play --script`: runs the steps of a script on a UGAS scene and records a replay.
 
 use std::{
-    fs,
+    fs::{self, File},
+    io::{ErrorKind, Read},
     path::{Path, PathBuf},
     process::ExitCode,
 };
 
 use kepler_replay::ugas::{Input, Scene, Ugas};
-use kepler_replay::{Header, Recorder, Replay};
+use kepler_replay::{Header, Recorder, Replay, is_replay};
 use lexopt::{Arg, Parser};
 use serde::Deserialize;
 
@@ -27,7 +28,9 @@ Runs the steps of a script and records them. A script is JSON:
   observe    prints a value: <entity>.<attribute>, or <entity>.<attribute>.base.
              With `expect`, a different value fails
 
-  --out <file>   where the replay goes. Otherwise next to the script, as <script>.replay
+  --out <file>   where the replay goes. Otherwise next to the script, as <script>.replay.
+                 An older replay there is replaced. Any other file with something in it is kept,
+                 also the script itself: then nothing runs
 
 Exit codes:
   0  done
@@ -94,9 +97,10 @@ fn play(options: Option<Options>) -> Result<u8, Failure> {
         println!("{USAGE}");
         return Ok(DONE);
     };
-    let script = Script::read(&path)?;
-    let played = script.play()?;
     let out = out.unwrap_or_else(|| path.with_extension("replay"));
+    let script = Script::read(&path)?;
+    may_replace(&out)?;
+    let played = script.play()?;
     let bytes = played.replay.to_bytes().map_err(wrong)?;
     fs::write(&out, bytes).map_err(|e| Failure(FAILED, format!("{}: {e}", out.display())))?;
     for line in &played.lines {
@@ -108,6 +112,34 @@ fn play(options: Option<Options>) -> Result<u8, Failure> {
         out.display()
     );
     Ok(if played.wrong == 0 { DONE } else { FAILED })
+}
+
+/// Refuses to write over a file that isn't a replay. A script is JSON and never starts like one, so
+/// this keeps it under every name: through a link, or in other case on a Mac.
+fn may_replace(out: &Path) -> Result<(), Failure> {
+    let failed = |e: std::io::Error| wrong(format!("{}: {e}", out.display()));
+    let kind = match fs::metadata(out) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+        kind => kind.map_err(failed)?,
+    };
+    if kind.is_dir() {
+        return Err(wrong(format!("{}: this is a folder", out.display())));
+    }
+    // A device or a pipe has nothing to lose, and reading it could wait forever.
+    if !kind.is_file() {
+        return Ok(());
+    }
+    let mut start = Vec::new();
+    File::open(out)
+        .and_then(|file| file.take(16).read_to_end(&mut start))
+        .map_err(failed)?;
+    if start.is_empty() || is_replay(&start) {
+        return Ok(());
+    }
+    Err(wrong(format!(
+        "{}: this file exists and isn't a replay, so it is kept. Name another one with --out <file>",
+        out.display()
+    )))
 }
 
 #[derive(Deserialize)]
@@ -315,6 +347,47 @@ mod tests {
         );
         assert_eq!(failure(r#"[{"advance": 1, "expect": 3}]"#), two);
         assert_eq!(failure("[{}]"), two);
+    }
+
+    /// Adds a misspelled field to each object of a script that uses every type, one at a time.
+    #[test]
+    fn refuses_a_misspelled_field_anywhere() {
+        let whole = serde_json::json!({
+            "seed": 7,
+            "scene": {
+                "effects": [{"name": "GE_Burn", "duration": {"seconds": 3.0},
+                             "period": {"seconds": 0.5, "execute_on_application": true},
+                             "modifiers": [{"attribute": "Health", "operation": "add", "value": -5.0}],
+                             "granted_tags": ["State.Burning"]}],
+                "controllers": [{"name": "GC_Hero", "attributes": [
+                    {"name": "Health", "base": 100.0, "min": 0.0, "max": 100.0}]}],
+                "entities": [{"name": "hero", "controller": "GC_Hero"}]
+            },
+            "steps": [{"set": {"apply": {"effect": "GE_Burn", "to": "hero", "level": 2}}},
+                      {"advance": 1},
+                      {"observe": "hero.Health", "expect": 95.0}]
+        });
+        assert!(Script::parse(&whole.to_string()).is_ok());
+        for object in [
+            "",
+            "/scene",
+            "/scene/effects/0",
+            "/scene/effects/0/duration",
+            "/scene/effects/0/period",
+            "/scene/effects/0/modifiers/0",
+            "/scene/controllers/0",
+            "/scene/controllers/0/attributes/0",
+            "/scene/entities/0",
+            "/steps/0",
+            "/steps/0/set",
+            "/steps/0/set/apply",
+            "/steps/1",
+            "/steps/2",
+        ] {
+            let mut typo = whole.clone();
+            typo.pointer_mut(object).unwrap()["typo"] = 1.into();
+            assert!(Script::parse(&typo.to_string()).is_err(), "{object}");
+        }
     }
 
     #[test]

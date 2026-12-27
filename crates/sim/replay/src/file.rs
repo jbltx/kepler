@@ -11,6 +11,12 @@ const MAGIC: [u8; 4] = *b"KRPL";
 /// The version of the file format. A reader refuses every other one, with both numbers.
 pub const FORMAT: u32 = 1;
 
+/// Whether a file that starts with these bytes is a replay, of any [`FORMAT`] and maybe damaged.
+#[must_use]
+pub fn is_replay(start: &[u8]) -> bool {
+    start.starts_with(&MAGIC)
+}
+
 /// What a run depends on besides its inputs. Another value means the hashes can't match.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Header {
@@ -133,7 +139,7 @@ impl<I: DeserializeOwned> Replay<I> {
     /// If these aren't the bytes of a replay in this [`FORMAT`], or they are damaged.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, Unreadable> {
         let (head, body) = bytes.split_at_checked(16).ok_or(Unreadable::NotAReplay)?;
-        if head[..4] != MAGIC {
+        if !is_replay(head) {
             return Err(Unreadable::NotAReplay);
         }
         let format = u32::from_le_bytes([head[4], head[5], head[6], head[7]]);

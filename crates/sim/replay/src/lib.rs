@@ -35,7 +35,7 @@ mod file;
 mod run;
 pub mod ugas;
 
-pub use file::{FORMAT, Header, Refused, Replay, Snapshot, Timed, Unreadable, What};
+pub use file::{FORMAT, Header, Refused, Replay, Snapshot, Timed, Unreadable, What, is_replay};
 pub use run::{Diverged, Game, Recorder, play};
 
 /// The build of a replay [`Header`]: the version of the engine, which all its crates share. It is

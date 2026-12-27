@@ -250,6 +250,48 @@ fn bytes_after_the_end_are_refused() {
     assert_eq!(Replay::<u8>::from_bytes(&bytes).unwrap(), replay);
 }
 
+/// The checksum only finds accidents, so each file is also tried with a right one. Every length and
+/// tag of the format gets a wrong value here. The codec refuses a length above the bytes that are
+/// left, so a wrong one costs no memory.
+#[test]
+fn no_damage_panics() {
+    let scene = scene();
+    let mut recorder = Recorder::new(Ugas::new(&scene, 7).unwrap(), header(&scene), 2);
+    recorder.input(apply("GE_Burn", "hero")).unwrap();
+    recorder.advance(3).unwrap();
+    let replay = recorder.finish().unwrap().0;
+    let bytes = replay.to_bytes().unwrap();
+    let sealed = |mut bytes: Vec<u8>| {
+        let sum = xxhash_rust::xxh3::xxh3_64(&bytes[16..]);
+        bytes[8..16].copy_from_slice(&sum.to_le_bytes());
+        bytes
+    };
+
+    for length in 0..bytes.len() {
+        let cut = bytes[..length].to_vec();
+        assert!(Replay::<Input>::from_bytes(&cut).is_err(), "{length}");
+        if length >= 16 {
+            let cut = Replay::<Input>::from_bytes(&sealed(cut));
+            assert!(matches!(cut, Err(Unreadable::Damaged(_))), "{length}");
+        }
+    }
+    for at in 0..bytes.len() {
+        for flip in [0x01, 0x80, 0xff] {
+            let mut changed = bytes.clone();
+            changed[at] ^= flip;
+            assert!(Replay::<Input>::from_bytes(&changed).is_err(), "{at}");
+            if at < 16 {
+                continue;
+            }
+            // It may read as another replay. Playing that must not panic either.
+            if let Ok(other) = Replay::<Input>::from_bytes(&sealed(changed)) {
+                assert_ne!(other, replay, "{at}");
+                let _ = play(&other, fresh(&scene)(), fresh(&scene));
+            }
+        }
+    }
+}
+
 #[test]
 fn a_changed_hash_names_its_tick() {
     let scene = scene();

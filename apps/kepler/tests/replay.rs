@@ -107,6 +107,83 @@ fn a_wrong_value_fails_and_still_records() {
     assert!(fs::metadata(&out).is_ok());
 }
 
+/// Plays `script`, which must be refused for its output, and leave `kept` as it is.
+#[track_caller]
+fn keeps(kept: &str, script: &str, out: Option<&str>) {
+    let before = fs::read(kept).unwrap();
+    let mut args = vec!["play", "--script", script];
+    args.extend(out.iter().flat_map(|out| ["--out", out]));
+    let (code, stdout, err) = kepler(&args);
+    assert_eq!(fs::read(kept).unwrap(), before, "{args:?}");
+    assert_eq!((code, stdout.as_str()), (2, ""), "{args:?}");
+    assert!(
+        err.contains(": this file exists and isn't a replay, so it is kept."),
+        "{err}"
+    );
+}
+
+#[test]
+fn a_replay_never_replaces_its_script() {
+    let folder = Folder::new();
+    let named = folder.write("named.replay", &script(5.0, 70.0));
+    keeps(&named, &named, None);
+
+    let burn = folder.write("burn.json", &script(5.0, 70.0));
+    keeps(&burn, &burn, Some(&burn));
+    keeps(&burn, &burn, Some(&folder.path("./burn.json")));
+
+    let hard = folder.path("hard.replay");
+    fs::hard_link(&burn, &hard).unwrap();
+    keeps(&burn, &burn, Some(&hard));
+
+    // Only where the disk takes both for one name, as on most Macs.
+    let upper = folder.path("BURN.JSON");
+    if fs::metadata(&upper).is_ok() {
+        keeps(&burn, &burn, Some(&upper));
+    }
+
+    #[cfg(unix)]
+    {
+        let link = folder.path("burn.replay");
+        std::os::unix::fs::symlink(&burn, &link).unwrap();
+        keeps(&burn, &burn, None);
+        keeps(&burn, &link, Some(&burn));
+    }
+}
+
+#[test]
+fn only_a_replay_or_an_empty_file_is_replaced() {
+    let folder = Folder::new();
+    let burn = folder.write("burn.json", &script(5.0, 70.0));
+    let notes = folder.write("notes.txt", &json!("mine"));
+    keeps(&notes, &burn, Some(&notes));
+
+    let (code, _, err) = kepler(&["play", "--script", &burn, "--out", &folder.path("")]);
+    assert_eq!(code, 2);
+    assert!(err.contains(": this is a folder"), "{err}");
+
+    let out = folder.path("out.replay");
+    // A replay of another format, and an empty file.
+    for old in [&b"KRPL\xff\xff\xff\xff"[..], b""] {
+        fs::write(&out, old).unwrap();
+        assert_eq!(kepler(&["play", "--script", &burn, "--out", &out]).0, 0);
+        let (code, _, err) = kepler(&["replay", "check", &out, "--script", &burn]);
+        assert_eq!((code, err.as_str()), (0, ""));
+    }
+}
+
+#[test]
+fn a_misspelled_input_is_refused() {
+    let folder = Folder::new();
+    let mut typo = script(5.0, 70.0);
+    typo["steps"][0]["set"]["apply"]["levle"] = json!(3);
+    let typo = folder.write("typo.json", &typo);
+    let (code, _, err) = kepler(&["play", "--script", &typo]);
+    assert_eq!(code, 2);
+    assert!(err.contains("unknown field `levle`"), "{err}");
+    assert!(fs::metadata(folder.path("typo.replay")).is_err());
+}
+
 #[test]
 fn a_replay_with_other_content_is_refused() {
     let folder = Folder::new();
