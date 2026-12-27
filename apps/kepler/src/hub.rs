@@ -25,6 +25,7 @@ use serde_json::json;
 use crate::{
     seat::Seat,
     show::{self, Format},
+    workspace::{self, Inside},
 };
 
 const USAGE: &str = "usage: kepler hub <command>
@@ -39,6 +40,12 @@ const USAGE: &str = "usage: kepler hub <command>
   say --to <whom> <text>         <whom> is agent:<name>, role:<role> or docs:<pattern>
       --thread <id>              answers in a thread
       --link <path>@<revision>   points at a value. Can come more than once
+  fork                           starts a workspace: a copy of the project for this agent alone.
+                                 `read` and `edit` go there until `submit` or `discard`
+  submit <why>                   merges all edits of the workspace as one, or tells the conflicts.
+                                 To settle those, send an `edit` with the new base that names each
+                                 of their paths. It replaces what you had changed at them
+  discard                        throws the workspace away
   wait [--seconds <n>]           waits for news for this agent, 600 seconds if you don't say
   close                          ends the session and releases its claims
   call                           sends any other request of the protocol from the standard input,
@@ -60,7 +67,7 @@ Exit codes:
   4  no session: none was opened, its lease ran out, or the hub started again. Run `open`, then
      `brief`
   5  `wait`: no news in that time
-  6  `edit`: a conflict, or not valid. Nothing was applied
+  6  `edit`, `submit`: a conflict, or not valid. Nothing was applied
 
 `wait` remembers how far it got, so nothing is lost between two of them. If the hub stops, it waits
 for the next one and then ends with 4, because claims end with the hub.";
@@ -202,6 +209,7 @@ impl Options {
         match request {
             Todo::Open(role, goal) => caller.open(role, goal),
             Todo::Ask(request) => caller.ask(request),
+            Todo::Send(request) => caller.send(request, None, |_| Ok(())),
             Todo::Wait(seconds) => caller.wait(seconds),
         }
     }
@@ -221,7 +229,7 @@ impl Options {
     }
 
     fn request(&self) -> Result<Todo> {
-        if !matches!(&*self.command, "open" | "read" | "say") {
+        if !matches!(&*self.command, "open" | "read" | "say" | "submit") {
             self.no_values()?;
         }
         Ok(match &*self.command {
@@ -250,6 +258,14 @@ impl Options {
                     links: links.collect::<Result<_>>()?,
                 })
             }
+            "fork" => Todo::Ask(Request::Fork {}),
+            "submit" => Todo::Ask(Request::Submit {
+                workspace: workspace::current(),
+                why: self.one_text()?,
+            }),
+            "discard" => Todo::Ask(Request::Discard {
+                workspace: workspace::current(),
+            }),
             "wait" => Todo::Wait(self.seconds.unwrap_or(600)),
             "close" => Todo::Ask(Request::Close {}),
             "call" => match read_input()? {
@@ -257,7 +273,7 @@ impl Options {
                 Request::Open { .. } | Request::Wait { .. } => {
                     return Err(wrong("use the command with that name"));
                 }
-                request => Todo::Ask(request),
+                request => Todo::Send(request),
             },
             _ => return Err(wrong("there is no such command")),
         })
@@ -266,7 +282,10 @@ impl Options {
 
 enum Todo {
     Open(Role, Text),
+    /// In the workspace that the agent is in.
     Ask(Request),
+    /// As it is.
+    Send(Request),
     Wait(u32),
 }
 
@@ -388,7 +407,7 @@ struct Caller {
 impl Caller {
     fn open(&self, role: Role, goal: Text) -> Result<u8> {
         let (result, inbox) = open_session(&self.project, &self.agent, role, goal)?;
-        show::answer(self.format, &result, &inbox)?;
+        show::answer(self.format, &result, None, &inbox)?;
         Ok(code(&result))
     }
 
@@ -400,10 +419,29 @@ impl Caller {
         })
     }
 
-    fn ask(&self, request: Request) -> Result<u8> {
+    /// In the workspace that the agent is in.
+    fn ask(&self, mut request: Request) -> Result<u8> {
+        let current = self.seat()?.workspace;
+        workspace::aim(&mut request, current.as_ref())
+            .map_err(|why| Failure(FAILED, why.into()))?;
+        let inside = Inside::new(&request, current.as_ref());
+        self.send(request.clone(), inside, |result| {
+            let (project, agent) = (&self.project, &self.agent);
+            workspace::follow(project, agent, current.as_ref(), &request, result)
+        })
+    }
+
+    fn send(
+        &self,
+        request: Request,
+        inside: Option<Inside>,
+        before_printing: impl FnOnce(&mut std::result::Result<Reply, Refusal>) -> io::Result<()>,
+    ) -> Result<u8> {
         let session = self.seat()?.session;
-        let (result, mut inbox) = Client::connect(&self.project)?.call(Some(&session), request)?;
-        show::answer(self.format, &result, &inbox)?;
+        let mut client = Client::connect(&self.project)?;
+        let (mut result, mut inbox) = client.call(Some(&session), request)?;
+        before_printing(&mut result)?;
+        show::answer(self.format, &result, inside, &inbox)?;
         if let Ok(Reply::Brief { brief }) = &result {
             inbox.extend(brief.news.iter().cloned());
         }
@@ -432,7 +470,7 @@ impl Caller {
         loop {
             let ((result, mut news), is_late) = line.wait(&session, after)?;
             let Ok(Reply::Entries { entries, next }) = result else {
-                show::answer(self.format, &result, &news)?;
+                show::answer(self.format, &result, None, &news)?;
                 return Ok(code(&result));
             };
             news.extend(entries);
@@ -444,7 +482,7 @@ impl Caller {
                     entries: news.clone(),
                     next,
                 };
-                show::answer(self.format, &Ok(entries), &[])?;
+                show::answer(self.format, &Ok(entries), None, &[])?;
             }
             // Only now, so that the next wait brings it again if nobody got it.
             if next > after {

@@ -283,6 +283,65 @@ fn two_agents_conflict_and_settle_it() {
     assert!(released.contains("agreed with ada"), "{released}");
 }
 
+/// The same with a workspace for each, and a hub that starts again in between.
+#[test]
+fn two_agents_in_workspaces_conflict_and_both_merge() {
+    let project = Project::new(&[(BURN, json!({ "period": 1.0, "damage": 5 }))]);
+    let hub = project.serve();
+    let mut ada = Client::started(&project, "ada");
+    let mut bob = Client::started(&project, "bob");
+    let to = |what: &str| json!({ "do": what });
+    let submit = |why: &str| json!({ "do": "submit", "why": why });
+    let set = |base, reads: &[&str], field, value: Value| {
+        json!({
+            "base": base, "reads": reads, "why": "tuning",
+            "changes": [{ "do": "set", "path": format!("{BURN}#/{field}"), "value": value }],
+        })
+    };
+    let none = ada.fails("workspace", submit("nothing"));
+    assert!(none.contains("Fork first"), "{none}");
+    ada.ok("workspace", to("fork"));
+    bob.ok("workspace", to("fork"));
+    let base = revision(&ada.ok("read", json!({ "paths": [BURN] })));
+    let kept = ada.ok("edit", set(base, &[], "period", json!(0.5)));
+    assert!(kept.contains("Nobody else sees it"), "{kept}");
+    let period = "effects/burn.json#/period";
+    bob.ok("edit", set(base, &[period], "damage", json!(10)));
+
+    drop(hub);
+    let _hub = project.serve();
+    for agent in [&mut ada, &mut bob] {
+        agent.fails("brief", json!({}));
+        let back = agent.ok("start", json!({ "goal": "go on" }));
+        assert!(back.contains("you are in a workspace"), "{back}");
+    }
+
+    let first = revision(&ada.ok("workspace", submit("fire feels slow")));
+    let conflict = bob.fails("workspace", submit("a hot fire"));
+    let now =
+        format!(r#""{period}" is now 0.5, since revision {first} by ada, why: "fire feels slow""#);
+    assert!(conflict.contains(&now), "{conflict}");
+    let hint = format!("send an edit with base {first} that names all these paths");
+    assert!(conflict.contains(&hint), "{conflict}");
+    assert_eq!(project.json(BURN), json!({ "period": 0.5, "damage": 5 }));
+    bob.ok("edit", set(first, &[period], "damage", json!(6)));
+    let seen = bob.ok("read", json!({ "paths": [BURN] }));
+    assert!(seen.contains("in your workspace"), "{seen}");
+    assert!(seen.contains(r#"{"damage":6,"period":0.5}"#), "{seen}");
+    bob.ok("workspace", submit("a hot fire"));
+    assert_eq!(project.json(BURN), json!({ "period": 0.5, "damage": 6 }));
+
+    // And one that comes to nothing.
+    ada.ok("workspace", to("fork"));
+    ada.ok("edit", set(first + 1, &[], "damage", json!(99)));
+    ada.ok("workspace", to("discard"));
+    let seen = ada.ok("read", json!({ "paths": [BURN] }));
+    assert!(
+        seen.contains(r#""damage":6"#) && !seen.contains("workspace"),
+        "{seen}"
+    );
+}
+
 #[test]
 fn tasks_and_decisions_are_in_the_brief() {
     let project = Project::new(&[]);

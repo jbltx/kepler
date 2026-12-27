@@ -133,7 +133,7 @@ pub(crate) fn holds(outer: &Path, inner: &Path) -> bool {
 /// one.
 pub(crate) fn writes_whole(change: &Change) -> Option<bool> {
     let whole = change.path().pointer().is_empty();
-    whole.then(|| !matches!(change, Change::Remove { .. }))
+    whole.then_some(!matches!(change, Change::Remove { .. }))
 }
 
 impl Workspace {

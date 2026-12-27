@@ -8,7 +8,10 @@ use kepler_protocol::{
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
-use crate::hub::{parse_link, parse_recipient};
+use crate::{
+    hub::{parse_link, parse_recipient},
+    workspace,
+};
 
 /// What the model reads before it uses the tools.
 pub const INSTRUCTIONS: &str = "\
@@ -20,7 +23,9 @@ documents only with these tools, so that nobody loses work.
 `base`.
 3. If an edit conflicts, nothing was applied. Look at the new values and decide again. Use `say` to \
 settle it with the other agent.
-4. Each result ends with the news for you, if there is any. `wait` when you need an answer.
+4. To try several edits before others see them, call `workspace` with `fork`. Then `read` and \
+`edit` work there until you `submit` or `discard` it.
+5. Each result ends with the news for you, if there is any. `wait` when you need an answer.
 
 After your context was compacted, call `brief`. A session ends after some minutes without a call. \
 Then its claims are gone: call `start` again.
@@ -115,6 +120,16 @@ pub fn list() -> Value {
                 "reads": { "type": "array", "items": { "type": "string" }, "description": "Paths of other values that you based this on. If one of them changed since `base`, that is a conflict too." },
                 "changes": { "type": "array", "items": change, "minItems": 1 },
                 "why": why(),
+            }),
+        ),
+        tool(
+            "workspace",
+            "Your private copy of the project. After `fork`, `list`, `read` and `edit` work in it. `submit` merges all its edits as one, or tells you the conflicts and merges nothing. `discard` throws it away. It outlives your session, and ends a week after its last edit.",
+            false,
+            &["do"],
+            json!({
+                "do": { "enum": ["fork", "submit", "discard"] },
+                "why": text("For `submit`: why, in a sentence. Other agents see it."),
             }),
         ),
         tool(
@@ -215,6 +230,14 @@ struct List {
 struct Read {
     paths: NonEmpty<Path>,
     revision: Option<Revision>,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "do", rename_all = "camelCase", deny_unknown_fields)]
+enum Workspace {
+    Fork {},
+    Submit { why: Text },
+    Discard {},
 }
 
 #[derive(Deserialize)]
@@ -331,6 +354,14 @@ pub fn parse(name: &str, message: &[u8], me: &AgentId) -> Option<Result<Tool, St
             Tool::Ask(Request::Edit {
                 edit,
                 workspace: None,
+            })
+        }),
+        "workspace" => arguments(message).map(|what| {
+            let workspace = workspace::current();
+            Tool::Ask(match what {
+                Workspace::Fork {} => Request::Fork {},
+                Workspace::Submit { why } => Request::Submit { workspace, why },
+                Workspace::Discard {} => Request::Discard { workspace },
             })
         }),
         "claim" => arguments(message).map(|claim: Claim| {

@@ -9,7 +9,7 @@ use std::{
 };
 
 use kepler_protocol::{
-    Path,
+    Path, WorkspaceId,
     edit::{ChangedBy, Outcome},
     hub::{
         Brief, Claim, Entry, Event, Link, Recipient, Refusal, Reply, Role, Task, TaskState,
@@ -18,6 +18,8 @@ use kepler_protocol::{
 };
 use serde::Serialize;
 use serde_json::Value;
+
+use crate::workspace::Inside;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Format {
@@ -40,11 +42,19 @@ struct Answer<'a> {
     reply: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     refusal: Option<&'a Refusal>,
+    /// The workspace that this is about.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    workspace: Option<&'a WorkspaceId>,
     inbox: &'a [Entry],
 }
 
 /// Prints an answer of the hub.
-pub fn answer(format: Format, result: &Result<Reply, Refusal>, inbox: &[Entry]) -> io::Result<()> {
+pub fn answer(
+    format: Format,
+    result: &Result<Reply, Refusal>,
+    inside: Option<Inside>,
+    inbox: &[Entry],
+) -> io::Result<()> {
     let text = match format {
         Format::Json => {
             let mut reply = result.as_ref().ok().map(serde_json::to_value).transpose()?;
@@ -57,12 +67,19 @@ pub fn answer(format: Format, result: &Result<Reply, Refusal>, inbox: &[Entry]) 
                 note: MARK,
                 reply,
                 refusal: result.as_ref().err(),
+                workspace: inside.map(|inside| inside.workspace),
                 inbox,
             })?
         }
         Format::Text => {
             let mut text = match result {
-                Ok(reply) => describe_reply(reply, &mut show_value)?,
+                Ok(reply) => {
+                    let text = describe_reply(reply, &mut show_value)?;
+                    match inside {
+                        Some(inside) => inside.explain(reply, text),
+                        None => text,
+                    }
+                }
                 Err(refusal) => format!("refused: {}\n", refusal.message),
             };
             if !inbox.is_empty() {
@@ -182,6 +199,12 @@ pub fn describe_reply(
             }
             Ok(())
         }
+        Reply::Forked { revision, .. } => writeln!(
+            out,
+            "you are in a workspace now, a copy of revision {}. What you read and edit is there \
+             until you submit or discard it",
+            revision.0
+        ),
         Reply::Said { thread } => writeln!(out, "said in thread {thread}"),
         Reply::TaskAdded { task } => writeln!(out, "task {task}"),
         Reply::Decided { decision } => writeln!(out, "decision {decision}"),
@@ -210,7 +233,9 @@ fn describe_outcome(out: &mut String, outcome: &Outcome, show: &mut dyn FnMut(&V
                     ChangedBy::Agent { agent, why } => {
                         format!("{agent}, why: {}", quote(&why.untrusted_text))
                     }
-                    ChangedBy::Outside => "somebody without the hub".into(),
+                    ChangedBy::Outside => {
+                        "somebody without the hub, so there is nobody to ask".into()
+                    }
                 };
                 let _ = writeln!(
                     out,

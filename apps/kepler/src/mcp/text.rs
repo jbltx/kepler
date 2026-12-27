@@ -11,7 +11,10 @@ use kepler_protocol::{
 };
 use serde_json::Value;
 
-use crate::show::{self, Format, harmless, quote, quote_path};
+use crate::{
+    show::{self, Format, harmless, quote, quote_path},
+    workspace::Inside,
+};
 
 /// The most bytes in a reply without its news. Claude Code warns at 10,000 tokens.
 const REPLY: usize = 24 << 10;
@@ -44,7 +47,7 @@ fn entry_line(entry: &Entry) -> String {
 }
 
 /// The answer of the hub, and what to do next. Also the log entries that it shows.
-pub fn reply(reply: &Reply) -> (String, Vec<Sequence>) {
+pub fn reply(reply: &Reply, inside: Option<Inside>) -> (String, Vec<Sequence>) {
     let mut told = Vec::new();
     let mut text = match reply {
         Reply::Brief { brief } => self::brief(brief, &mut told),
@@ -59,10 +62,13 @@ pub fn reply(reply: &Reply) -> (String, Vec<Sequence>) {
     if !text.ends_with('\n') {
         text.push('\n');
     }
+    if let Some(inside) = inside {
+        text = inside.explain(reply, text);
+    }
     match reply {
         Reply::Edited {
             outcome: Outcome::Conflict { revision, .. },
-        } => {
+        } if inside.is_none() => {
             let _ = writeln!(
                 text,
                 "Decide again with these values. If you still want the edit, send it with base {}.",
@@ -233,10 +239,14 @@ mod tests {
         }
     }
 
+    fn reply_to(reply: &Reply) -> (String, Vec<Sequence>) {
+        super::reply(reply, None)
+    }
+
     #[test]
     fn large_values_become_an_outline() {
         let large = "x".repeat(REPLY);
-        let (text, _) = reply(&values(vec![
+        let (text, _) = reply_to(&values(vec![
             json!({ "small": 1 }),
             json!({ "a/b": large, "c": 1 }),
             json!([large]),
@@ -254,7 +264,7 @@ mod tests {
     #[test]
     fn no_reply_fills_the_context() {
         let many: serde_json::Map<_, _> = (0..5_000).map(|i| (format!("k{i}"), json!(i))).collect();
-        let (text, _) = reply(&values(vec![Value::Object(many); 256]));
+        let (text, _) = reply_to(&values(vec![Value::Object(many); 256]));
         assert!(text.len() < 32 << 10, "{}", text.len());
         let names = (0..10_000).map(|i| Path::parse(&format!("a/{i}.json")).unwrap());
         let text = list_documents(&names.collect::<Vec<_>>());
