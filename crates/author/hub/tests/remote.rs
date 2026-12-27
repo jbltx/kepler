@@ -441,6 +441,30 @@ fn an_agent_that_sends_too_much_waits_and_holds_nobody_up() {
     enter(&mut hub.join(&hub.bob).unwrap(), "bob");
 }
 
+/// A small call can keep the hub busy, so its time costs too. Here even a microsecond costs more
+/// than the agent may spend, so each call waits for as long as the hub lets one wait.
+#[test]
+fn the_time_that_the_hub_spends_on_a_call_counts() {
+    let project = project();
+    let limits = Limits {
+        agent: Rate {
+            each_second: 20.0,
+            burst: 5.0,
+        },
+        work: 1e9,
+        wait: Duration::from_millis(300),
+        ..Limits::default()
+    };
+    let hub = Hub::new(&project, limits);
+    let mut ada = hub.join(&hub.ada).unwrap();
+    let session = enter(&mut ada, "ada");
+    let start = Instant::now();
+    for _ in 0..2 {
+        ask(&mut ada, &session, json!({ "type": "brief" }));
+    }
+    assert!(start.elapsed() >= Duration::from_millis(500));
+}
+
 #[test]
 fn a_hub_that_is_not_there_is_away() {
     let address = TcpListener::bind("127.0.0.1:0").unwrap().local_addr();
