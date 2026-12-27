@@ -99,7 +99,7 @@ fn lava() -> Files {
 fn hero() -> Targets {
     Targets {
         controller: Some("Hero".into()),
-        scene: None,
+        ..Targets::default()
     }
 }
 
@@ -278,7 +278,7 @@ fn it_says_all_that_a_game_lacks() {
     );
     let into = Targets {
         controller: Some("Cat".into()),
-        scene: None,
+        ..Targets::default()
     };
     let why = plan(lava(), self::game(), &into).unwrap_err().to_string();
     assert_eq!(
@@ -307,6 +307,35 @@ fn it_never_replaces_a_file_of_the_game() {
         let found = plan(lava(), game, &hero()).unwrap_err().to_string();
         assert_eq!(found, why, "{there}");
     }
+}
+
+#[test]
+fn a_game_can_leave_a_file_out() {
+    // Both register the tag.
+    let mut game = game();
+    game.insert(
+        "entities/tags.yaml".into(),
+        format!("{TAGS}  - tag: Zone.Hot\n"),
+    );
+    let why = plan(lava(), game.clone(), &hero()).unwrap_err().to_string();
+    assert!(why.contains("`Zone.Hot` is already a tag"), "{why}");
+
+    let without = |file: &str| Targets {
+        without: [file.to_owned()].into(),
+        ..hero()
+    };
+    let plan = |game, file| plan(lava(), game, &without(file));
+    let new = plan(game, "entities/hot.yaml").unwrap();
+    assert!(!new.texts.contains_key("entities/hot.yaml"));
+    assert!(new.texts.contains_key("blocks/lava/entities/hot.yaml"));
+
+    // The game needs what is in it.
+    let why = plan(self::game(), "entities/hot.yaml")
+        .unwrap_err()
+        .to_string();
+    assert!(why.contains("`Zone.Hot` isn't a tag"), "{why}");
+    let why = plan(self::game(), "KB.md").unwrap_err().to_string();
+    assert_eq!(why, "`lava` has no file \"KB.md\"");
 }
 
 #[test]

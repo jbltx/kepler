@@ -23,7 +23,8 @@ pub struct Update {
     pub to: Version,
     /// Empty if the game has this version already.
     pub plan: Plan,
-    /// The files of the block where changes of the game stay.
+    /// The files of the block where the game keeps its own: with its changes, or because it had the
+    /// file before the block did.
     pub kept: Vec<String>,
     /// Entries that the new version puts into controllers and scenes, and the old one didn't. An
     /// update leaves those documents alone: by now the entries belong to the game.
@@ -68,7 +69,8 @@ impl std::error::Error for NotUpdated {}
 /// Plans to replace a block of the game with another version of it.
 ///
 /// What the game changed since it got the block stays. Where the new version changed the same lines,
-/// that is a conflict, and `sides` can say for a file whose version to take.
+/// that is a conflict, and `sides` can say for a file whose version to take. A file that the game had
+/// before the block did stays the game's, unless `sides` gives it to the block.
 ///
 /// # Errors
 /// If there are conflicts, or for the same reasons as [`add`](crate::add).
@@ -102,15 +104,33 @@ pub fn update(
     if let Some(file) = sides.keys().find(|file| !files.contains(file.as_str())) {
         return Err(Refused::one(format!("`{name}` has no file {file:?}")).into());
     }
+    if let Some(file) = sides.keys().find(|file| old.without.contains(*file)) {
+        let why = format!("the game left out {file:?} of `{name}`, so an update doesn't touch it");
+        return Err(Refused::one(why).into());
+    }
+    let mut without = old.without.clone();
     let mut texts = BTreeMap::new();
     let mut conflicts = vec![];
     for file in files {
         let (base, theirs) = (before.get(file).copied(), after.get(file).copied());
         let mine = game.files.get(file).map(String::as_str);
+        // The game had this file before the block did, so it stays the game's, also with the same text.
+        // Otherwise the next version could change it.
+        let side = sides.get(file);
+        let same = mine == theirs && side.is_none();
+        if base.is_none() && mine.is_some() && (same || side == Some(&Side::Mine)) {
+            without.insert(file.into());
+            done.kept.push(file.into());
+            continue;
+        }
         if mine == theirs {
             continue;
         }
-        let result = match (sides.get(file), base, mine, theirs) {
+        if old.without.contains(file) {
+            done.kept.push(file.into());
+            continue;
+        }
+        let result = match (side, base, mine, theirs) {
             _ if base == theirs => mine.map(str::to_owned),
             _ if base == mine => theirs.map(str::to_owned),
             (Some(Side::Mine), ..) => mine.map(str::to_owned),
@@ -155,8 +175,8 @@ pub fn update(
         return Err(NotUpdated::Conflicts(conflicts));
     }
 
-    let new_copy = crate::origin::keep(new, origin);
-    for file in crate::origin::keep(&old.block, &old.origin).into_keys() {
+    let new_copy = crate::origin::keep(new, origin, &without);
+    for file in crate::origin::keep(&old.block, &old.origin, &old.without).into_keys() {
         if !new_copy.contains_key(&file) {
             texts.insert(file, None);
         }

@@ -1,0 +1,14 @@
+# The tags that the lava uses. If the game registers one of them already, see KB.md.
+
+$schema: https://ugas.jbltx.com/v1.0.0-draft.37/schemas/gameplay_tag.json
+tags:
+  - tag: Zone.Hazard.Fire
+    description: Occupant is standing in a fire hazard
+    allowMultiple: false
+
+  - tag: State.Debuff.Burning
+    description: Taking periodic fire damage
+    allowMultiple: true
+
+  - tag: DamageType.Fire
+    description: Effect-level tag (effectTags) classifying fire damage; never granted to a target
