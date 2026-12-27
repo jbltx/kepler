@@ -51,12 +51,15 @@ impl Registry {
         } else {
             (PathBuf::from(from), None)
         };
+        // It isn't quoted: it can be an address with a password and a typing error.
+        if !root.is_dir() {
+            return Err(Refused::one("there is no such folder"));
+        }
         let blocks = root.join("blocks");
         let folder = match folder::kind(&blocks).map_err(Refused::one)? {
             Some(Kind::Folder) => blocks,
             Some(_) => return Err(Refused::one("its `blocks` isn't a folder")),
-            None if root.is_dir() => root,
-            None => return Err(Refused::one(format!("there is no folder {from:?}"))),
+            None => root,
         };
         Ok(Self {
             origin,
@@ -118,20 +121,22 @@ impl Registry {
     }
 }
 
+const SECRET: &str = "an address can't have a password or token. Let git ask its helper";
+
 /// Whether this is an address for `git`, and not a folder.
+///
+/// `origin.json` keeps the address, and that file is in git. Others also see it in the list of
+/// processes. So a place where a secret can be is refused, and no error quotes the text.
 fn is_address(from: &str) -> Result<bool, String> {
-    let is_host = |text: &str| text.starts_with(|c: char| c.is_ascii_alphanumeric());
     let (scheme, rest) = match from.split_once("://") {
-        Some((scheme, rest)) => (scheme, rest),
+        Some((scheme, rest)) => (Some(scheme), rest),
         // As in `ext::sh -c ...`, which runs a command.
         None if from.contains("::") => return Err("`::` isn't allowed in an address".into()),
         None => match from.split_once('@') {
             // `git@github.com:jbltx/kepler`
-            Some((user, rest)) if rest.contains(':') && !user.contains(['/', '\\']) => {
-                ("ssh", from)
-            }
+            Some((user, rest)) if rest.contains(':') && !user.contains(['/', '\\']) => (None, from),
             _ if from.is_empty() || from.starts_with('-') => {
-                return Err(format!("{from:?} is neither an address nor a folder"));
+                return Err("this is neither an address nor a folder".into());
             }
             _ => return Ok(false),
         },
@@ -139,21 +144,42 @@ fn is_address(from: &str) -> Result<bool, String> {
     if from.len() > MAX_ADDRESS || !from.bytes().all(|b| b.is_ascii_graphic()) {
         return Err("an address has only letters of ASCII, without spaces".into());
     }
-    let (user, host) = match rest.split('/').next().unwrap_or_default().rsplit_once('@') {
-        Some((user, host)) => (Some(user), host),
-        None => (None, rest),
+    if from.contains(['?', '#']) {
+        return Err(format!("an address can't have a `?` or `#`: {SECRET}"));
+    }
+    let (server, path) = match scheme {
+        Some("file") if rest.starts_with('/') => return Ok(true),
+        Some("https" | "ssh") => rest.split_once('/').unwrap_or((rest, "")),
+        None => rest.split_once(':').unwrap_or((rest, "")),
+        Some(_) => return Err("an address starts with https://, ssh:// or file:///".into()),
     };
-    match scheme {
-        "file" if rest.starts_with('/') => return Ok(true),
-        "https" | "ssh" => {}
-        _ => return Err("an address starts with https://, ssh:// or file:///".into()),
+    let (user, host) = match server.rsplit_once('@') {
+        Some((user, host)) => (Some(user), host),
+        None => (None, server),
+    };
+    // A password with a `/` or `:` in it can reach into the path.
+    if path.contains('@')
+        || user.is_some_and(|user| scheme == Some("https") || user.contains([':', '%']))
+    {
+        return Err(SECRET.into());
     }
-    // `origin.json` keeps the address, and that file is in git.
-    if user.is_some_and(|user| scheme == "https" || user.contains(':')) {
-        return Err("an address can't have a password or token. Let git ask its helper".into());
-    }
-    if !is_host(host) || !user.is_none_or(is_host) {
+    let (host, port) = host.split_once(':').unwrap_or((host, "0"));
+    let has_only = |text: &str, others: &str| {
+        let mut letters = text.chars();
+        letters.all(|c| c.is_ascii_alphanumeric() || others.contains(c))
+    };
+    // With a `-` in front, `ssh` takes it for an option.
+    let is_name = |text: &str| {
+        text.starts_with(|c: char| c.is_ascii_alphanumeric()) && has_only(text, "-._+")
+    };
+    if !is_name(host) || !user.is_none_or(is_name) {
         return Err("the address has no host".into());
+    }
+    if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
+        return Err("the port of an address is a number".into());
+    }
+    if !has_only(path, "/-._~+%") {
+        return Err("the path of an address has only letters, digits and `/-._~+%`".into());
     }
     Ok(true)
 }
@@ -183,10 +209,12 @@ fn clone_command(from: &str, to: &Path) -> Command {
     command
 }
 
-/// Runs `git`, and returns what it prints.
+/// Runs `git`, and returns what it prints. What it complains about stays out of our errors: the
+/// settings of the user can put a token into the address, and a server can redirect to one.
 fn git(mut command: Command) -> Result<String, Refused> {
     command
         .stdin(Stdio::null())
+        .stderr(Stdio::null())
         .env("GIT_TERMINAL_PROMPT", "0")
         // Also for an address that the git settings of the user put in place of ours.
         .env("GIT_ALLOW_PROTOCOL", "https:ssh:file")
@@ -204,8 +232,11 @@ fn git(mut command: Command) -> Result<String, Refused> {
         .output()
         .map_err(|e| Refused::one(format!("can't run git: {e}")))?;
     if !output.status.success() {
-        let why = String::from_utf8_lossy(&output.stderr);
-        return Err(Refused::one(format!("git: {}", why.trim())));
+        return Err(Refused::one(format!(
+            "git can't read the registry ({}). Its message isn't shown, because it can have a \
+             password in it. To see it, run `git ls-remote` with the address",
+            output.status
+        )));
     }
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
@@ -252,7 +283,9 @@ mod tests {
             "https://example.com:8443/blocks.git",
             "ssh://git@example.com/blocks",
             "git@github.com:jbltx/kepler.git",
-            "file:///srv/blocks",
+            "ssh://git@example.com:22/~me/blocks",
+            "https://example.com/My%20Games/_git/blocks",
+            "file:///srv/me@home/blocks",
         ] {
             assert_eq!(is_address(good), Ok(true), "{good}");
         }
@@ -285,9 +318,47 @@ mod tests {
             "https://example.com/\u{1b}[2J",
             "https://ex\u{e4}mple.com/blocks",
             "file://host/blocks",
+            "scp://example.com:blocks",
+            "https://example.com:port/blocks",
+            "https://example.com:/blocks",
+            "git@host/x:blocks",
         ] {
             assert!(is_address(bad).is_err(), "{bad}");
         }
         assert!(is_address(&format!("https://a/{}", "b".repeat(MAX_ADDRESS))).is_err());
+    }
+
+    #[test]
+    fn an_address_with_a_secret_is_refused_and_not_quoted() {
+        let long = format!("https:/me:secret@example.com/{}", "b".repeat(5_000));
+        for bad in [
+            "https://me:secret@example.com/blocks",
+            "https://secret@example.com/blocks",
+            "https://me:se/secret@example.com/blocks",
+            "https://example.com/blocks.git?access_token=secret",
+            "https://example.com?access_token=secret",
+            "https://example.com/blocks.git#secret",
+            "https://example.com/blocks;token=secret",
+            "https://example.com:secret/blocks",
+            "ssh://git:secret@example.com/blocks",
+            "ssh://git%3Asecret@example.com/blocks",
+            "ssh://git@example.com/blocks?token=secret",
+            "git:secret@example.com:blocks",
+            "git@example.com:blocks?token=secret",
+            "git@example.com:blocks#secret",
+            "file:///srv/blocks?token=secret",
+            "http://me:secret@example.com/blocks",
+            // With a typing error, they look like folders.
+            "https:/me:secret@example.com/blocks",
+            "example.com/blocks?token=secret",
+            "-me:secret@example.com/blocks",
+            &long,
+        ] {
+            let why = Registry::open(bad).err().unwrap().to_string();
+            assert!(
+                !why.contains("secret") && !why.contains("git can't"),
+                "{why}"
+            );
+        }
     }
 }

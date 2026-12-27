@@ -111,8 +111,10 @@ fn answer(command: Command) -> Result<u8, Failure> {
             say(&of_registry(&registry).map_err(|why| refused(&why))?)?;
         }
         Command::Add(name, from, into) => {
-            let game = game()?;
+            // A wrong folder fails before a long download. After it, the game can be another one.
+            game()?;
             let registry = open(&from)?;
+            let game = game()?;
             let done = registry.read(&name).and_then(|block| {
                 let plan = add(&block, &game, registry.origin(), &into)?;
                 game.write(root, &plan)?;
@@ -122,9 +124,10 @@ fn answer(command: Command) -> Result<u8, Failure> {
             say(&added(&block, &plan))?;
         }
         Command::Update(name, from, sides) => {
-            let game = game()?;
-            let kept = game.kept(&name).map_err(|why| refused(&why))?;
+            let kept = game()?.kept(&name).map_err(|why| refused(&why))?;
             let registry = open(from.as_ref().unwrap_or(&kept.origin.from))?;
+            // The game can be another one after a long download.
+            let game = game()?;
             let block = registry.read(&name).map_err(|why| refused(&why))?;
             match update(&block, &game, registry.origin(), &sides) {
                 Ok(done) => {
