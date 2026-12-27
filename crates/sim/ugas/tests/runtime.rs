@@ -3,9 +3,9 @@
 use kepler_ecs::{Entity, Error, Schedule, World};
 use kepler_math::Pcg32;
 use kepler_ugas::content::{
-    AbilityGrant, AttributeDef, Bound, Calculation, Change, Content, ControllerDef, CurveDef,
-    Definitions, Duration, EffectDef, ExecutionPolicy, InvalidContent, Magnitude, Modifier,
-    Operation, OverflowPolicy, Period, Tag,
+    AbilityGrant, AttributeDef, AttributeSet, Bound, Calculation, Change, Content, ControllerDef,
+    CurveDef, Definitions, Duration, EffectDef, ExecutionPolicy, InvalidContent, Magnitude,
+    Modifier, Operation, OverflowPolicy, Period, Tag,
 };
 use kepler_ugas::{
     AbilityId, AttributeId, ControllerId, CurveId, EffectId, EffectSpec, Event, EventKind, Events,
@@ -50,11 +50,14 @@ fn burn(name: &str, seconds: f64, period: f64) -> EffectDef {
 fn hero(max: Option<Bound>) -> ControllerDef {
     ControllerDef {
         name: HERO.into(),
-        attributes: vec![AttributeDef {
-            name: HEALTH.into(),
-            base: 100.0,
-            min: None,
-            max,
+        attribute_sets: vec![AttributeSet {
+            name: "Vitals".into(),
+            attributes: vec![AttributeDef {
+                name: HEALTH.into(),
+                base: 100.0,
+                min: None,
+                max,
+            }],
         }],
         abilities: vec![],
         owned_tags: vec![Tag::new("Team.Red")],
@@ -274,7 +277,7 @@ fn a_write_clamps_bounds_first() {
         max: Some(Bound::Value(100.0)),
     };
     let mut hero = hero(Some(Bound::Attribute(AttributeId::of("MaxHealth"))));
-    hero.attributes.push(max);
+    hero.attribute_sets[0].attributes.push(max);
     let effects = vec![
         EffectDef {
             modifiers: vec![on("MaxHealth", -30.0)],
@@ -537,7 +540,9 @@ fn a_long_chain_of_bounds_is_read_once() {
         ..add(magnitude)
     };
     let mut hero = hero(None);
-    hero.attributes.extend((0..=LAST).map(link));
+    hero.attribute_sets[0]
+        .attributes
+        .extend((0..=LAST).map(link));
     let effects = vec![
         EffectDef {
             modifiers: vec![on(0, 7.0)],
@@ -573,7 +578,7 @@ fn a_bound_that_is_nan_stops_a_write() {
         ..change(operation, magnitude)
     };
     let mut hero = hero(Some(Bound::Attribute(max)));
-    hero.attributes.push(AttributeDef {
+    hero.attribute_sets[0].attributes.push(AttributeDef {
         name: "MaxHealth".into(),
         base: f64::MAX,
         min: None,
@@ -705,16 +710,18 @@ fn content_that_cannot_work_is_refused() {
 
     let to = |name: &str| Some(Bound::Attribute(AttributeId::of(name)));
     let mut twice = hero(None);
-    twice.attributes.extend(hero(None).attributes);
+    twice.attribute_sets[0]
+        .attributes
+        .extend(hero(None).attribute_sets.remove(0).attributes);
     let mut circle = hero(to("MaxHealth"));
-    circle.attributes.push(AttributeDef {
+    circle.attribute_sets[0].attributes.push(AttributeDef {
         name: "MaxHealth".into(),
         base: 1.0,
         min: to(HEALTH),
         max: None,
     });
     let mut endless = hero(None);
-    endless.attributes[0].base = f64::INFINITY;
+    endless.attribute_sets[0].attributes[0].base = f64::INFINITY;
     for controllers in [
         vec![hero(None), hero(None)],
         vec![hero(to(HEALTH))],
@@ -826,6 +833,7 @@ fn a_failure_at_the_end_of_an_application_undoes_all_of_it() {
         effects,
         controllers: vec![hero(None)],
         curves: vec![curve("Power", &[(1.0, 0.0), (2.0, 1.0)])],
+        ..Definitions::default()
     });
     let mut world = World::new();
     install(&mut world, Arc::new(content.unwrap()));
@@ -980,6 +988,7 @@ fn content_that_is_left_out_is_reported() {
             curve("Twice", &[(1.0, 1.0)]),
             curve("Twice", &[(1.0, 1.0)]),
         ],
+        ..Definitions::default()
     })
     .unwrap();
     let names: Vec<_> = content.warnings().iter().map(|w| w.name.as_str()).collect();
@@ -999,6 +1008,7 @@ fn a_curve_without_a_finite_value_fails_the_application() {
         effects: vec![instant("Hit", vec![hit])],
         controllers: vec![hero(None)],
         curves: vec![curve("Steep", &[(1.0, -f64::MAX), (3.0, f64::MAX)])],
+        ..Definitions::default()
     });
     let mut world = World::new();
     install(&mut world, Arc::new(content.unwrap()));
@@ -1069,6 +1079,7 @@ fn a_curve_on_a_point_ignores_the_next_point() {
         effects: vec![instant("Hit", vec![hit])],
         controllers: vec![hero(None)],
         curves: vec![curve("Steep", &[(1.0, -f64::MAX), (3.0, f64::MAX)])],
+        ..Definitions::default()
     });
     let mut world = World::new();
     install(&mut world, Arc::new(content.unwrap()));
@@ -1100,8 +1111,8 @@ fn a_cost_is_paid_from_the_base_value_down_to_the_minimum() {
         },
     ];
     let mut hero = hero(None);
-    hero.attributes[0].min = Some(Bound::Attribute(AttributeId::of("Reserve")));
-    hero.attributes.push(AttributeDef {
+    hero.attribute_sets[0].attributes[0].min = Some(Bound::Attribute(AttributeId::of("Reserve")));
+    hero.attribute_sets[0].attributes.push(AttributeDef {
         name: "Reserve".into(),
         base: 30.0,
         min: None,
@@ -1185,8 +1196,9 @@ fn a_cost_can_be_checked_if_its_new_minimum_is_not_in_the_state() {
     let mut old = world(cost());
     let entity = spawn(&mut old);
     let mut changed = hero(None);
-    changed.attributes[0].min = Some(Bound::Attribute(AttributeId::of("Reserve")));
-    changed.attributes.push(AttributeDef {
+    changed.attribute_sets[0].attributes[0].min =
+        Some(Bound::Attribute(AttributeId::of("Reserve")));
+    changed.attribute_sets[0].attributes.push(AttributeDef {
         name: "Reserve".into(),
         base: 30.0,
         min: None,

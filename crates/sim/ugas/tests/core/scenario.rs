@@ -2,8 +2,8 @@
 
 use kepler_math::Pcg32;
 use kepler_ugas::content::{
-    AbilityGrant, AttributeDef, Bound, Calculation, Change, Content, ControllerDef, CurveDef,
-    Definitions, Duration, EffectDef, ExecutionPolicy, Magnitude, Modifier, Operation,
+    AbilityGrant, AttributeDef, AttributeSet, Bound, Calculation, Change, Content, ControllerDef,
+    CurveDef, Definitions, Duration, EffectDef, ExecutionPolicy, Magnitude, Modifier, Operation,
     OverflowPolicy, Period, Tag,
 };
 use kepler_ugas::{AbilityId, AttributeId, CurveId, EffectId, InputId, TagId};
@@ -72,13 +72,20 @@ struct Grant {
     input_id: Option<String>,
 }
 
-/// Applies an effect or grants an ability.
+/// Applies an effect, grants an ability, or does something with a save document.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Entry {
     pub at: f64,
     apply: Option<String>,
     grant: Option<String>,
+    save: Option<String>,
+    restore: Option<String>,
+    load: Option<Value>,
+    advance: Option<Value>,
+    by: Option<f64>,
+    r#as: Option<String>,
+    timestamp: Option<f64>,
     pub id: Option<String>,
     level: Option<NonZeroU32>,
     input: Option<String>,
@@ -92,11 +99,53 @@ pub struct Entry {
 pub enum Call<'a> {
     Apply(&'a str, NonZeroU32),
     Grant(AbilityGrant),
+    Document(DocumentCall<'a>),
+}
+
+pub enum DocumentCall<'a> {
+    Save(&'a str),
+    Restore(&'a str),
+    /// A document that is written in the scenario.
+    Load(&'a Value),
+    Advance {
+        /// The name of a document, or a document.
+        from: &'a Value,
+        by: f64,
+        to: &'a str,
+        timestamp: Option<f64>,
+    },
 }
 
 impl Entry {
+    /// What it does with a document. `None` if it has nothing to do with one.
+    fn document_call(&self) -> Option<Result<DocumentCall<'_>, String>> {
+        let timestamp = self.timestamp;
+        let call = match (&self.save, &self.restore, &self.load, &self.advance) {
+            (None, None, None, None) => return None,
+            (Some(name), None, None, None) => DocumentCall::Save(name),
+            (None, Some(name), None, None) => DocumentCall::Restore(name),
+            (None, None, Some(document), None) => DocumentCall::Load(document),
+            (None, None, None, Some(from)) => match (self.by, &self.r#as) {
+                (Some(by), Some(to)) => {
+                    return Some(Ok(DocumentCall::Advance {
+                        from,
+                        by,
+                        to,
+                        timestamp,
+                    }));
+                }
+                _ => return Some(Err("an advance without `by` or `as`".into())),
+            },
+            _ => return Some(Err("an entry does two things with documents".into())),
+        };
+        Some(Ok(call))
+    }
+
     pub fn call(&self) -> Result<Call<'_>, String> {
         let level = self.level.unwrap_or(NonZeroU32::MIN);
+        if let Some(call) = self.document_call() {
+            return Ok(Call::Document(call?));
+        }
         match (&self.apply, &self.grant) {
             (Some(effect), None) if self.input.is_none() && self.ungrant_at.is_none() => {
                 Ok(Call::Apply(effect, level))
@@ -254,6 +303,13 @@ fn grants(json: Vec<Grant>) -> Vec<AbilityGrant> {
         .collect()
 }
 
+/// The abilities and inputs that a list of grants names.
+fn names(grants: &[Grant]) -> impl Iterator<Item = (String, Option<String>)> {
+    grants
+        .iter()
+        .map(|g| (g.ability_class.clone(), g.input_id.clone()))
+}
+
 fn effect(json: Effect) -> Result<EffectDef, String> {
     let unknown = |what: &str| Err(format!("not supported: {what}"));
     let duration = match (json.duration_policy.as_deref(), json.duration) {
@@ -358,7 +414,17 @@ impl World {
         }
     }
 
-    pub fn content(self) -> Result<Content, String> {
+    /// The world knows the abilities that it or the timeline grants.
+    pub fn content(self, timeline: &[Entry]) -> Result<Content, String> {
+        let held = self
+            .effects
+            .iter()
+            .flat_map(|e| names(&e.granted_abilities));
+        let called = timeline
+            .iter()
+            .filter_map(|e| Some((e.grant.clone()?, e.input.clone())));
+        let (abilities, inputs): (Vec<_>, Vec<_>) =
+            names(&self.grants).chain(held).chain(called).unzip();
         let bound = |json: Option<NumberOr<String>>| {
             json.map(|b| match b {
                 NumberOr::Number(value) => Bound::Value(value),
@@ -367,16 +433,19 @@ impl World {
         };
         let controller = ControllerDef {
             name: CONTROLLER.into(),
-            attributes: self
-                .attributes
-                .into_iter()
-                .map(|a| AttributeDef {
-                    name: a.name,
-                    base: a.base_value,
-                    min: bound(a.min),
-                    max: bound(a.max),
-                })
-                .collect(),
+            attribute_sets: vec![AttributeSet {
+                name: "attributes".into(),
+                attributes: self
+                    .attributes
+                    .into_iter()
+                    .map(|a| AttributeDef {
+                        name: a.name,
+                        base: a.base_value,
+                        min: bound(a.min),
+                        max: bound(a.max),
+                    })
+                    .collect(),
+            }],
             abilities: grants(self.grants),
             owned_tags: self.owned_tags.iter().map(|n| Tag::new(n)).collect(),
         };
@@ -397,6 +466,8 @@ impl World {
             effects,
             controllers: vec![controller],
             curves,
+            abilities,
+            inputs: inputs.into_iter().flatten().collect(),
         })
         .map_err(|e| e.to_string())
     }

@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "apps/*",
     "crates/*/*",
+    "crates/author/cook/tests/scripts/*",
     "gates/scenes",
     "gates/scripts",
     "sdk",

@@ -1,5 +1,6 @@
 use crate::content::{AbilityGrant, Bound, Change, Config, Content, EffectDef, Operation};
-use crate::{AbilityId, AttributeId, ControllerId, EffectId, InputId, TagId, Time};
+use crate::time::{Schedule, Time};
+use crate::{AbilityId, AttributeId, ControllerId, EffectId, InputId, TagId};
 use kepler_ecs::Component;
 use kepler_math::Pcg32;
 use kepler_math::f64::clamp;
@@ -8,14 +9,14 @@ use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 
 /// Names one application on one entity. An entity never gives the same handle twice, also not after it
-/// got another controller.
+/// got another controller. Only a save document takes it back to the handles of the save.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct Handle(pub(crate) u64);
 
 /// Names one grant of an ability on one entity. Later grants have higher ones, and an entity never
-/// gives the same one twice.
+/// gives the same one twice, except after a save document as for [`Handle`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub struct GrantHandle(u64);
+pub struct GrantHandle(pub(crate) u64);
 
 /// An ability that an entity has.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -38,6 +39,8 @@ pub(crate) struct Running {
     /// Orders the active effects of all controllers by when they became active.
     pub rank: u64,
     pub start: Time,
+    /// As in [`Schedule`].
+    pub age: Time,
     /// `None` for an infinite effect.
     pub end: Option<Time>,
     /// Without the one on application.
@@ -47,12 +50,14 @@ pub(crate) struct Running {
 }
 
 impl Running {
+    pub fn schedule(&self, effect: &EffectDef) -> Option<Schedule> {
+        effect.schedule(self.start, self.age)
+    }
+
     /// When the next execution is due, if that is before the end or at it.
     pub fn next_execution(&self, effect: &EffectDef) -> Option<Time> {
-        let period = effect.period?.seconds;
-        let due = self
-            .start
-            .after(Time::periods(period, self.executions.saturating_add(1)));
+        let schedule = self.schedule(effect)?;
+        let due = schedule.execution(self.executions.saturating_add(1));
         self.end.is_none_or(|end| due <= end).then_some(due)
     }
 }
