@@ -1,0 +1,751 @@
+//! From documents to a running game: the arena sample of UGAS, and what `load` refuses.
+
+use kepler_content::{
+    Format, Game, Kind, Load, Problem, Scene, Shape, Value, check, check_folder, load, load_folder,
+};
+use kepler_ecs::{Entity, Schedule, World};
+use kepler_ugas::content::Content;
+use kepler_ugas::{
+    Anchor, AttributeId, EffectId, InputId, NotActivated, TagId, add_controller, install, trigger,
+    view,
+};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+fn arena() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/arena")
+}
+
+fn arena_game() -> Game {
+    let loaded = load_folder(&arena().join("entities")).unwrap();
+    assert_eq!(loaded.problems, []);
+    loaded.game.unwrap()
+}
+
+/// Loads YAML texts, each with its name.
+fn load_texts(texts: &[(&str, &str)]) -> Load {
+    let reports = texts
+        .iter()
+        .map(|(name, text)| check(name, text, Format::Yaml));
+    load(reports.collect())
+}
+
+/// Each problem as its text, rule and path.
+fn found(problems: &[Problem]) -> Vec<(&str, &str, &str)> {
+    problems
+        .iter()
+        .map(|p| (p.source.as_str(), p.rule, p.path.as_str()))
+        .collect()
+}
+
+fn messages(problems: &[Problem]) -> Vec<&str> {
+    problems.iter().map(|p| p.message.as_str()).collect()
+}
+
+/// The arena with one more text, or with another one in the place of its own.
+fn arena_with(name: &str, text: &str) -> Load {
+    let mut reports = check_folder(&arena().join("entities")).unwrap();
+    reports.retain(|r| r.documents.iter().all(|d| d.source != name));
+    reports.push(check(name, text, Format::Yaml));
+    load(reports)
+}
+
+/// A document of the arena, with a part of its text changed.
+fn arena_changed(name: &str, from: &str, to: &str) -> Load {
+    let text = std::fs::read_to_string(arena().join("entities").join(name)).unwrap();
+    assert!(text.contains(from), "{name} has no {from:?}");
+    arena_with(name, &text.replacen(from, to, 1))
+}
+
+struct Play {
+    world: World,
+    schedule: Schedule,
+    entities: BTreeMap<String, Entity>,
+    player: Entity,
+    /// The action of each device input.
+    actions: BTreeMap<String, String>,
+}
+
+impl Play {
+    fn new(game: &Game) -> Self {
+        let content = Content::new(game.definitions.clone()).unwrap();
+        assert_eq!(content.warnings(), []);
+        let mut world = World::new();
+        install(&mut world, Arc::new(content));
+        let mut schedule = Schedule::new();
+        schedule.add("ugas", kepler_ugas::tick);
+        let mut entities = BTreeMap::new();
+        let mut player = None;
+        for placement in &game.scenes[0].placements {
+            let entity = world.spawn();
+            add_controller(&mut world, entity, placement.config, 7).unwrap();
+            if let Some(position) = placement.position {
+                world.insert(entity, Anchor { position });
+            }
+            if placement.player == Some(0) {
+                player = Some(entity);
+            }
+            entities.insert(placement.instance.clone().unwrap(), entity);
+        }
+        Self {
+            world,
+            schedule,
+            entities,
+            player: player.unwrap(),
+            actions: actions(game),
+        }
+    }
+
+    fn value(&self, entity: &str, attribute: &str) -> Option<f64> {
+        let view = view(&self.world, self.entities[entity]).unwrap();
+        view.current(AttributeId::of(attribute))
+    }
+
+    fn has(&self, entity: &str, tag: &str) -> bool {
+        let view = view(&self.world, self.entities[entity]).unwrap();
+        view.tag_count(TagId::of(tag)) > 0
+    }
+}
+
+/// A small stand-in for the input step, which comes later: which key triggers which action.
+fn actions(game: &Game) -> BTreeMap<String, String> {
+    let mut actions = BTreeMap::new();
+    let mappings = game
+        .documents
+        .iter()
+        .filter(|d| d.kind == Kind::InputMapping);
+    for mapping in mappings {
+        let get = |value: &Value, key: &str| value.as_map().and_then(|m| m.get(key)).cloned();
+        let list = |value: &Value, key| match get(value, key) {
+            Some(Value::List(items)) => items,
+            _ => vec![],
+        };
+        let text = |value: &Value, key| get(value, key).unwrap().as_text().unwrap().to_owned();
+        for binding in list(&mapping.value, "bindings") {
+            for input in list(&binding, "inputs") {
+                actions.insert(text(&input, "input"), text(&binding, "action"));
+            }
+        }
+    }
+    actions
+}
+
+/// What `docs/playtest.md` of UGAS expects of the fireball, at each `observe`.
+#[test]
+fn the_arena_plays_cast_fireball_from_its_documents() {
+    let mut play = Play::new(&arena_game());
+    let script = std::fs::read_to_string(arena().join("playtests/cast-fireball.json")).unwrap();
+    let script: serde_json::Value = serde_json::from_str(&script).unwrap();
+
+    let mut seen = vec![];
+    let mut casts = vec![];
+    for step in script["steps"].as_array().unwrap() {
+        if let Some(inputs) = step["set"].as_object() {
+            for (input, value) in inputs {
+                if value.as_f64() != Some(0.0) {
+                    let action = InputId::of(&play.actions[input]);
+                    let results = trigger(&mut play.world, play.player, action, None);
+                    casts.extend(results.into_iter().map(|(_, result)| result));
+                }
+            }
+        } else if let Some(seconds) = step["advance"].as_f64() {
+            for _ in 0..(seconds * 60.0).round() as u32 {
+                play.schedule.tick(&mut play.world).unwrap();
+            }
+        } else {
+            let healths = ["player-1", "goblin-1", "goblin-2"];
+            seen.push((
+                step["observe"].as_str().unwrap(),
+                play.value("player-1", "Mana").unwrap(),
+                healths.map(|entity| play.value(entity, "Health").unwrap()),
+                play.has("player-1", "Cooldown.Ability.Fireball"),
+                play.has("player-1", "State.Casting"),
+            ));
+        }
+    }
+    assert_eq!(
+        seen,
+        [
+            ("start", 100.0, [100.0, 60.0, 100.0], false, false),
+            ("casting", 75.0, [100.0, 60.0, 100.0], true, true),
+            ("hit", 75.0, [100.0, 35.0, 100.0], true, false),
+            ("during-cooldown", 75.0, [100.0, 35.0, 100.0], true, false),
+            ("after-cooldown", 75.0, [100.0, 35.0, 100.0], false, false),
+        ]
+    );
+    assert_eq!(casts, [Ok(()), Err(NotActivated::OnCooldown)]);
+}
+
+#[test]
+fn the_scene_of_the_arena_is_data() {
+    let game = arena_game();
+    let [scene]: [Scene; 1] = game.scenes.clone().try_into().unwrap();
+    assert_eq!(scene.name, "Arena");
+
+    let placements = scene.placements.iter().map(|p| {
+        let instance = p.instance.as_deref().unwrap();
+        let team = p.team.as_deref().unwrap();
+        (instance, &*p.controller, team, p.player, p.position)
+    });
+    assert_eq!(
+        placements.collect::<Vec<_>>(),
+        [
+            (
+                "player-1",
+                "PlayerCharacter",
+                "Player",
+                Some(0),
+                Some([0.0; 3])
+            ),
+            ("goblin-1", "Goblin", "Enemy", None, Some([5.0, 0.0, 3.0])),
+            ("goblin-2", "Goblin", "Enemy", None, Some([-4.0, 0.0, 6.0])),
+        ]
+    );
+
+    let [lava] = &scene.regions[..] else {
+        panic!("{:?}", scene.regions);
+    };
+    assert_eq!(lava.name, "LavaPit");
+    assert_eq!(lava.shape, Shape::Sphere { radius: 4.0 });
+    assert_eq!(lava.origin, [0.0, 0.0, 10.0]);
+    assert_eq!(lava.effects, [EffectId::of("LavaBurnEffect")]);
+
+    assert_eq!(scene.spawn_points.len(), 1);
+    assert_eq!(scene.spawn_points[0].name, "PlayerRespawn");
+    assert_eq!(scene.spawn_points[0].position, [0.0, 0.0, -8.0]);
+    assert_eq!(scene.spawn_points[0].tags, ["Spawn.Player"]);
+}
+
+/// The configuration and the placement both give tags and Base Values.
+#[test]
+fn a_placement_changes_only_its_own_entity() {
+    let play = Play::new(&arena_game());
+    assert!(play.has("goblin-1", "Rank.Runt") && play.has("goblin-1", "State.Alive"));
+    assert!(!play.has("goblin-2", "Rank.Runt") && play.has("goblin-2", "State.Alive"));
+    assert_eq!(play.value("player-1", "AttackPower"), Some(15.0));
+    assert_eq!(play.value("goblin-1", "AttackPower"), Some(10.0));
+    assert_eq!(play.value("goblin-1", "Armor"), Some(5.0));
+    assert_eq!(play.value("goblin-1", "Mana"), None);
+}
+
+/// There is no movement and nothing asks who is in a region yet, so this does by hand what
+/// `walk-into-lava.json` gets from walking.
+#[test]
+fn the_effects_of_the_lava_burn_and_mark_who_is_inside() {
+    let game = arena_game();
+    let mut play = Play::new(&game);
+    let lava = &game.scenes[0].regions[0];
+    let effects = lava.effects.iter().copied().chain(lava.tags);
+    let mut applied = vec![];
+    for effect in effects {
+        let spec = kepler_ugas::EffectSpec::new(effect);
+        let result = kepler_ugas::apply(&mut play.world, play.player, spec);
+        applied.push(result.unwrap().handle);
+    }
+    assert_eq!(play.value("player-1", "Health"), Some(95.0));
+    for _ in 0..190 {
+        play.schedule.tick(&mut play.world).unwrap();
+    }
+    assert_eq!(play.value("player-1", "Health"), Some(80.0));
+    assert!(play.has("player-1", "Zone.Hazard.Fire"));
+    assert!(play.has("player-1", "State.Debuff.Burning"));
+    for handle in applied {
+        assert!(kepler_ugas::remove(&mut play.world, play.player, handle).unwrap());
+    }
+    assert!(!play.has("player-1", "Zone.Hazard.Fire"));
+    assert!(!play.has("player-1", "State.Debuff.Burning"));
+}
+
+#[test]
+fn the_order_of_the_files_changes_nothing() {
+    let reports = check_folder(&arena().join("entities")).unwrap();
+    let first = load(reports.clone());
+    let expected = format!("{first:?}");
+    let mut other = reports;
+    for turn in 0..other.len() {
+        other.rotate_left(1);
+        if turn % 2 == 0 {
+            other.reverse();
+        }
+        assert_eq!(format!("{:?}", load(other.clone())), expected, "{turn}");
+    }
+    let game = first.game.unwrap();
+    let names = |kind| {
+        let of_kind = game.documents.iter().filter(move |d| d.kind == kind);
+        of_kind.map(|d| d.name().unwrap()).collect::<Vec<_>>()
+    };
+    let effects = game.definitions.effects.iter().map(|e| &*e.name);
+    let mut expected = names(Kind::GameplayEffect);
+    assert!(expected.is_sorted() && expected.len() == 4);
+    expected.push("Arena#/regions/0/grantedTags");
+    assert_eq!(effects.collect::<Vec<_>>(), expected);
+}
+
+/// What the engine doesn't do yet in the arena is told, and the game still loads.
+#[test]
+fn the_arena_has_notes_for_what_changes_nothing_yet() {
+    let loaded = load_folder(&arena().join("entities")).unwrap();
+    assert!(loaded.game.is_some() && !loaded.more);
+    let notes: Vec<_> = loaded
+        .notes
+        .iter()
+        .map(|n| (&*n.source, n.document, &*n.path))
+        .collect();
+    assert_eq!(
+        notes,
+        [
+            ("arena_controllers.yaml", 0, "/replicationMode"),
+            ("arena_controllers.yaml", 0, "/ownerActor"),
+            ("arena_controllers.yaml", 0, "/avatarActor"),
+            ("arena_controllers.yaml", 1, "/replicationMode"),
+            ("arena_controllers.yaml", 1, "/ownerActor"),
+            ("fireball_ability.yaml", 0, "/tasks/0/params"),
+            ("fireball_ability.yaml", 0, "/tasks/2/params"),
+            (
+                "spellcasting_attribute_set.yaml",
+                0,
+                "/attributes/0/replicationMode"
+            ),
+            (
+                "vital_stats_attribute_set.yaml",
+                0,
+                "/attributes/0/replicationMode"
+            ),
+            (
+                "vital_stats_attribute_set.yaml",
+                0,
+                "/attributes/1/replicationMode"
+            ),
+        ]
+    );
+    assert!(loaded.notes.iter().all(|n| n.rule == "unsupported"));
+}
+
+#[test]
+fn a_wrong_name_is_told_with_a_suggestion() {
+    for (file, from, to, path, message) in [
+        (
+            "fireball_ability.yaml",
+            "cost: ManaCostEffect_25",
+            "cost: ManaCostEfect_25",
+            "/cost",
+            "`ManaCostEfect_25` isn't an effect in any document: did you mean `ManaCostEffect_25`?",
+        ),
+        (
+            "fireball_ability.yaml",
+            "effectClass: SimpleDamageEffect",
+            "effectClass: DamageByLevel",
+            "/tasks/3/params/effectClass",
+            "`DamageByLevel` is a curve, and this has to be an effect",
+        ),
+        (
+            "damage_effect.yaml",
+            "attribute: Health",
+            "attribute: health",
+            "/modifiers/0/attribute",
+            "`health` isn't an attribute in any document: did you mean `Health`?",
+        ),
+        (
+            "damage_effect.yaml",
+            "attribute: Health",
+            "attribute: CombatStatsSet.Health",
+            "/modifiers/0/attribute",
+            "the set `CombatStatsSet` has no attribute `Health`: it is in `VitalStatsSet`",
+        ),
+        (
+            "damage_effect.yaml",
+            "curve: DamageByLevel",
+            "curve: Nonsense",
+            "/modifiers/0/magnitude/curve",
+            "`Nonsense` isn't a curve in any document",
+        ),
+        (
+            "arena_scene.yaml",
+            "controller: Goblin",
+            "controller: Gobling",
+            "/placements/1/controller",
+            "`Gobling` isn't a controller in any document: did you mean `Goblin`?",
+        ),
+        (
+            "arena_scene.yaml",
+            "- Rank.Runt",
+            "- Rank.Rant",
+            "/placements/1/startupTags/0",
+            "`Rank.Rant` isn't a tag in any document: did you mean `Rank.Runt`?",
+        ),
+        (
+            "arena_scene.yaml",
+            "Health: 60",
+            "Mana: 60",
+            "/placements/1/attributeOverrides/Mana",
+            "the controller `Goblin` has no attribute `Mana`",
+        ),
+        (
+            "arena_scene.yaml",
+            "Health: 60",
+            "Helth: 60",
+            "/placements/1/attributeOverrides/Helth",
+            "`Helth` isn't an attribute in any document: did you mean `Health`?",
+        ),
+        (
+            "arena_controllers.yaml",
+            "name: AttackPower",
+            "name: Health",
+            "/attributeSets/2/attributes/0/name",
+            "the set `CombatStatsSet` has no attribute `Health`",
+        ),
+        (
+            "arena_controllers.yaml",
+            "inputId: Fire",
+            "inputId: Fier",
+            "/abilities/0/inputId",
+            "`Fier` isn't an input action in any document",
+        ),
+        (
+            "onfoot_pc_mapping.yaml",
+            "- MouseSensitivity",
+            "- MouseSensitivty",
+            "/bindings/4/modifiers/0",
+            "`MouseSensitivty` isn't an input modifier in any document: did you mean `MouseSensitivity`?",
+        ),
+    ] {
+        let loaded = arena_changed(file, from, to);
+        assert!(loaded.game.is_none(), "{to}");
+        assert_eq!(found(&loaded.problems), [(file, "reference", path)], "{to}");
+        assert_eq!(messages(&loaded.problems), [message]);
+    }
+}
+
+#[test]
+fn paths_are_those_that_the_author_wrote() {
+    let loaded = load_texts(&[(
+        "a.yaml",
+        "kind: Controller
+name: Hero
+attributeSets: [Vitals]
+abilities: [Heal]
+---
+kind: Ability
+name: Bless
+effects: [GE_One, {effect: GE_Two, target: Target}]
+---
+kind: Effect
+name: GE_Slow
+modifiers:
+  - {attribute: Stats.Speed, op: multiply, magnitude: {type: SetByCaller, dataTag: Slow}}
+",
+    )]);
+    let paths: Vec<_> = loaded
+        .problems
+        .iter()
+        .map(|p| (p.document, p.rule, p.path.as_str()))
+        .collect();
+    assert_eq!(
+        paths,
+        [
+            (0, "reference", "/attributeSets/0"),
+            (0, "reference", "/abilities/0"),
+            (1, "reference", "/effects/0"),
+            (1, "reference", "/effects/1/effect"),
+            (2, "reference", "/modifiers/0/attribute"),
+            (2, "reference", "/modifiers/0/magnitude/dataTag"),
+            (2, "unsupported", "/modifiers/0/magnitude/type"),
+        ]
+    );
+    let messages = messages(&loaded.problems);
+    assert_eq!(
+        messages[4],
+        "`Stats.Speed` isn't an attribute in any document"
+    );
+    assert_eq!(
+        messages[5],
+        "no document registers tags: add a `TagRegistry`"
+    );
+}
+
+#[test]
+fn a_name_belongs_to_one_document() {
+    let text = "kind: Effect\nname: LavaBurnEffect\n---\nkind: AttributeSet\nname: Other\nattributes: [{name: Mana, defaultBaseValue: 1}]\n---\nkind: TagRegistry\ntags: [State.Dead]\n";
+    let loaded = arena_with("z.yaml", text);
+    assert_eq!(
+        found(&loaded.problems),
+        [
+            ("z.yaml", "duplicate", "/name"),
+            ("z.yaml", "duplicate", "/attributes/0/name"),
+            ("z.yaml", "duplicate", "/tags/0"),
+        ]
+    );
+    assert_eq!(
+        loaded.problems[0].message,
+        "`LavaBurnEffect` is already an effect in lava_burn_effect.yaml: rename one of them"
+    );
+}
+
+/// The other documents use what a broken one defines. That is no second problem.
+#[test]
+fn a_broken_document_gives_only_its_own_problems() {
+    let file = "vital_stats_attribute_set.yaml";
+    let loaded = arena_changed(file, "category: Resource", "category: 7\n    colour: red");
+    let problems = [
+        (file, "type", "/attributes/1/category"),
+        (file, "additionalProperties", "/attributes/1"),
+    ];
+    let mut seen = found(&loaded.problems);
+    seen.sort_unstable();
+    let mut expected = problems.to_vec();
+    expected.sort_unstable();
+    assert_eq!(seen, expected);
+    assert!(loaded.game.is_none());
+
+    // Nobody knows what this one defines.
+    let loaded = arena_changed(file, "name: VitalStatsSet", "name: [");
+    assert_eq!(loaded.problems.len(), 1, "{:?}", loaded.problems);
+    assert_eq!(loaded.problems[0].rule, "syntax");
+    assert!(loaded.game.is_none());
+}
+
+#[test]
+fn what_the_engine_cannot_do_is_an_error() {
+    let effect = |rest: &str| format!("kind: Effect\nname: GE_X\n{rest}\n");
+    let ability = |rest: &str| format!("kind: Ability\nname: GA_X\n{rest}\n");
+    let controller = |rest: &str| format!("kind: Controller\nname: GC_X\n{rest}\n");
+    let scene = |rest: &str| format!("kind: Scene\nname: X\n{rest}\n");
+    let goblin = |rest: &str| scene(&format!("placements: [{{controller: Goblin, {rest}}}]"));
+    let region = |rest: &str| {
+        scene(&format!(
+            "placements: []\nregions: [{{name: R, origin: [0, 0, 0], {rest}}}]"
+        ))
+    };
+    let lava = "appliedEffects: [LavaBurnEffect]";
+    let magnitude = |m: &str| {
+        effect(&format!(
+            "modifiers: [{{attribute: Health, operation: Add, magnitude: {{{m}}}}}]"
+        ))
+    };
+    for (text, path) in [
+        (
+            effect("executions: [{calculatorClass: Roll}]"),
+            "/executions",
+        ),
+        (effect("area: {shape: Sphere, radius: 3}"), "/area"),
+        (effect("maxInstances: 5000000000"), "/maxInstances"),
+        (effect("duration: 5\nperiod: 0.00001"), ""),
+        (effect("durationPolicy: Instant\nperiod: 1"), ""),
+        (effect("durationPolicy: Infinite\nduration: 5"), "/duration"),
+        (
+            magnitude("type: AttributeBased, backingAttribute: Health"),
+            "/modifiers/0/magnitude/type",
+        ),
+        (
+            magnitude("type: ScalableFloat, value: 1, coefficient: 2"),
+            "/modifiers/0/magnitude/coefficient",
+        ),
+        (ability("instancing: Multiple"), "/instancing"),
+        (
+            ability("asyncValidation: {required: true}"),
+            "/asyncValidation/required",
+        ),
+        (
+            ability("tasks: [{type: WaitTagAdded, params: {tag: State.Dead}}]"),
+            "/tasks/0/type",
+        ),
+        (
+            ability(
+                "tasks: [{type: ApplyEffectToTarget, params: {effectClass: LavaBurnEffect, requireTags: [State.Alive]}}]",
+            ),
+            "/tasks/0/params/requireTags",
+        ),
+        (
+            controller("attributeSets: [VitalStatsSet]\nstartupEffects: [LavaBurnEffect]"),
+            "/startupEffects",
+        ),
+        (scene("placements: []\nextends: [Arena]"), "/extends"),
+        (goblin("enabled: false"), "/placements/0/enabled"),
+        (goblin("rotation: [0, 0, 0, 1]"), "/placements/0/rotation"),
+        (
+            goblin("startupEffects: [LavaBurnEffect]"),
+            "/placements/0/startupEffects",
+        ),
+        (
+            region(&format!(
+                "shape: Capsule, radius: 1, p0: [0, 0, 0], p1: [0, 1, 0], {lava}"
+            )),
+            "/regions/0/shape",
+        ),
+        (
+            region(&format!(
+                "shape: Box, halfExtents: [1, 1, 1], orientation: [0, 0, 0, 1], {lava}"
+            )),
+            "/regions/0/orientation",
+        ),
+        (
+            region(&format!(
+                "shape: Sphere, radius: 1, filter: {{requireTags: [State.Alive]}}, {lava}"
+            )),
+            "/regions/0/filter",
+        ),
+    ] {
+        let loaded = arena_with("x.yaml", &text);
+        assert!(loaded.game.is_none(), "{text}");
+        let problems: Vec<_> = loaded
+            .problems
+            .iter()
+            .map(|p| (&*p.source, &*p.path))
+            .collect();
+        assert!(
+            problems.contains(&("x.yaml", path)),
+            "{text}: {:?}",
+            loaded.problems
+        );
+        let rules = ["unsupported", "limit"];
+        assert!(
+            loaded.problems.iter().all(|p| rules.contains(&p.rule)),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn rules_between_documents() {
+    let ability = |rest: &str| format!("kind: Ability\nname: GA_X\n{rest}\n");
+    let placements = |rest: &str| format!("kind: Scene\nname: X\nplacements: [{rest}]\n");
+    for (text, rule, path) in [
+        (ability("cost: LavaBurnEffect"), "reference", "/cost"),
+        (ability("cooldown: LavaBurnEffect"), "reference", "/cooldown"),
+        (
+            placements("{controller: Goblin, instanceId: a}, {controller: Goblin, instanceId: a}"),
+            "duplicate",
+            "/placements/1/instanceId",
+        ),
+        (
+            placements("{controller: Goblin, playerIndex: 0}, {controller: Goblin, playerIndex: 0}"),
+            "duplicate",
+            "/placements/1/playerIndex",
+        ),
+        (
+            "kind: Controller\nname: GC_X\nattributeSets: [VitalStatsSet, VitalStatsSet]\n".into(),
+            "duplicate",
+            "/attributeSets/1",
+        ),
+        (
+            "kind: Controller\nname: GC_X\nattributeSets: [Need]\n---\nkind: AttributeSet\nname: Need\ndependencies: [VitalStatsSet]\nattributes: []\n".into(),
+            "reference",
+            "/attributeSets/0",
+        ),
+        (
+            "kind: Controller\nname: GC_X\nattributeSets: [{attributes: []}]\n".into(),
+            "required",
+            "/attributeSets/0",
+        ),
+    ] {
+        let loaded = arena_with("x.yaml", &text);
+        assert_eq!(found(&loaded.problems), [("x.yaml", rule, path)], "{text}");
+        assert!(loaded.game.is_none());
+    }
+}
+
+/// Everything that is wrong comes at once, also from the engine's own checks.
+#[test]
+fn one_load_tells_all_problems() {
+    let loaded = arena_with(
+        "x.yaml",
+        "kind: Effect
+name: GE_A
+duration: 5
+period: 0.00001
+---
+kind: Effect
+name: GE_B
+duration: 5
+period: 0.00001
+grantedTags: [State.Dea]
+---
+kind: Effect
+name: GE_C
+duration: soon
+",
+    );
+    let problems: Vec<_> = loaded
+        .problems
+        .iter()
+        .map(|p| (p.document, p.rule))
+        .collect();
+    assert_eq!(
+        problems,
+        [
+            (0, "unsupported"),
+            (1, "reference"),
+            (1, "unsupported"),
+            (2, "type")
+        ]
+    );
+}
+
+#[test]
+fn the_number_of_problems_between_documents_is_bounded() {
+    let mut text = String::from("kind: Effect\nname: GE_X\neffectTags:\n");
+    for i in 0..5000 {
+        text += &format!("  - Nothing.T{i}\n");
+    }
+    let loaded = arena_with("x.yaml", &text);
+    assert_eq!(loaded.problems.len(), kepler_content::MAX_PROBLEMS);
+    assert!(loaded.more && loaded.game.is_none());
+}
+
+/// A tag stands for its parents too. Millions of them would take hours.
+#[test]
+fn a_tag_has_a_longest_length() {
+    let tag = vec!["A"; 1_000_000].join(".");
+    let loaded = arena_with(
+        "x.yaml",
+        &format!("kind: Effect\nname: GE_X\neffectTags: [{tag}]\n"),
+    );
+    assert_eq!(
+        found(&loaded.problems),
+        [("x.yaml", "limit", "/effectTags/0")]
+    );
+}
+
+#[test]
+fn a_save_is_left_out_with_a_note() {
+    let loaded = arena_with(
+        "save.json",
+        "{kind: WorldSave, version: 1, scene: Arena, time: 0, instances: []}",
+    );
+    assert_eq!(loaded.problems, []);
+    let mut notes = loaded.notes.iter();
+    assert!(notes.any(|n| n.source == "save.json" && n.rule == "unsupported"));
+    assert!(loaded.game.is_some());
+}
+
+/// The specification's own checker finds nothing wrong in these. So all that is left to say is what
+/// the engine can't do yet.
+#[test]
+fn the_names_of_the_genre_packs_are_right() {
+    let gates = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../gates/ugas");
+    let mut packs = 0;
+    for pack in std::fs::read_dir(gates.join("genres")).unwrap() {
+        let loaded = load_folder(&pack.unwrap().path()).unwrap();
+        let other = loaded.problems.iter().filter(|p| p.rule != "unsupported");
+        assert_eq!(other.collect::<Vec<_>>(), Vec::<&Problem>::new());
+        packs += 1;
+    }
+    assert_eq!(packs, 10);
+}
+
+/// The copy has to stay the one that the gates vendor, but for the version in the URLs.
+#[test]
+fn the_arena_is_that_of_the_specification() {
+    let gates = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../gates/ugas");
+    let mut files = 0;
+    for file in std::fs::read_dir(arena().join("entities")).unwrap() {
+        let file = file.unwrap();
+        let example = gates.join("schemas/examples").join(file.file_name());
+        let example = std::fs::read_to_string(example).unwrap();
+        let example = example.replace("%%UGAS_VERSION%%", "v1.0.0-draft.37");
+        assert_eq!(std::fs::read_to_string(file.path()).unwrap(), example);
+        files += 1;
+    }
+    assert_eq!(files, 17);
+}

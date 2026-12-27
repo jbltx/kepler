@@ -64,13 +64,21 @@ const REFERENCES: &[Place] = {
         (K::GameplayAbility, "tasks.+.params.tag", T::Tag),
         (K::GameplayAbility, "tasks.+.params.requireTags.*", T::Tag),
         (K::GameplayAbility, "tasks.+.params.excludeTags.*", T::Tag),
-        (K::GameplayController, "attributeSets.*.name", T::AttributeSet),
+        (
+            K::GameplayController,
+            "attributeSets.*.name",
+            T::AttributeSet,
+        ),
         (
             K::GameplayController,
             "attributeSets.*.attributes.*.name",
             T::Attribute,
         ),
-        (K::GameplayController, "abilities.*.abilityClass", T::Ability),
+        (
+            K::GameplayController,
+            "abilities.*.abilityClass",
+            T::Ability,
+        ),
         (K::GameplayController, "abilities.*.inputId", T::InputAction),
         (
             K::GameplayController,

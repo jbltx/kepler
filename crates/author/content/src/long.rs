@@ -146,7 +146,10 @@ fn effects_as_tasks(map: &mut Map, moves: &mut Moves) {
     for i in 0..effects.len() {
         let old = format!("/effects/{i}");
         let new = format!("/tasks/{i}");
-        moves.add(format!("{new}/params/effectClass"), &format!("{old}/effect"));
+        moves.add(
+            format!("{new}/params/effectClass"),
+            &format!("{old}/effect"),
+        );
         moves.add(new, &old);
     }
     let tasks = Value::List(effects.iter().map(task).collect());

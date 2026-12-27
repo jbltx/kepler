@@ -1032,6 +1032,8 @@ dependencies = [
 name = "kepler-content"
 version = "0.0.0"
 dependencies = [
+ "kepler-ecs",
+ "kepler-ugas",
  "saphyr-parser",
  "serde",
  "serde_json",

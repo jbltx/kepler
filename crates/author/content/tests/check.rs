@@ -2,8 +2,8 @@
 //! that no schema can say.
 
 use kepler_content::{
-    Format, Kind, MAX_DEPTH, MAX_KEY, MAX_PROBLEMS, MAX_TEXT, Problem, Report, Value, check,
-    check_as, check_folder,
+    Document, Format, Kind, MAX_DEPTH, MAX_KEY, MAX_PROBLEMS, MAX_TEXT, Problem, Report, Value,
+    check, check_as, check_folder, load,
 };
 use std::fs;
 use std::path::PathBuf;
@@ -536,17 +536,19 @@ fn damaged_documents_never_panic() {
                 !report.problems.is_empty() || !report.documents.is_empty(),
                 "{damaged}"
             );
-            for document in report.documents {
+            for document in &report.documents {
                 let long = serde_json::to_string(&document.value).unwrap();
                 let again = check_as(document.kind, "again", &long, Format::Json);
-                assert_eq!(
-                    again.documents,
-                    [document],
+                let same = |other: &Document| other.value == document.value;
+                assert!(
+                    again.documents.len() == 1 && same(&again.documents[0]),
                     "{damaged}\n{:?}",
                     again.problems
                 );
                 valid += 1;
             }
+            let loaded = load(vec![report]);
+            assert_eq!(loaded.game.is_some(), loaded.problems.is_empty());
         }
     }
     assert!(

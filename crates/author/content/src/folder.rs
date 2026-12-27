@@ -2,7 +2,7 @@
 
 use crate::read::{Format, MAX_TEXT};
 use crate::report::Problems;
-use crate::{Report, check};
+use crate::{Load, Report, check, load};
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::Path;
@@ -56,8 +56,16 @@ pub fn check_folder(folder: &Path) -> io::Result<Vec<Report>> {
     Ok(reports)
 }
 
+/// Loads a game from the documents of a folder, which [`check_folder`] reads.
+///
+/// # Errors
+/// If a file or a folder can't be read.
+pub fn load_folder(folder: &Path) -> io::Result<Load> {
+    Ok(load(check_folder(folder)?))
+}
+
 fn refused(name: &str, rule: &'static str, message: String) -> Report {
     let mut problems = Problems::new(name);
     problems.add("", rule, message);
-    Report::new(Vec::new(), problems, Problems::new(name))
+    Report::new(Vec::new(), vec![None], problems, Problems::new(name))
 }

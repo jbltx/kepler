@@ -23,7 +23,8 @@ pub struct Problem {
     /// - `portable`: YAML 1.1 and 1.2 read it differently, or JSON can't hold it
     /// - `duplicate`: the same key or name twice
     /// - `order`: points of a curve aren't in ascending order
-    /// - `reference`: a name that can't be one
+    /// - `reference`: a name that can't be one, or that nothing of the right kind has
+    /// - `unsupported`: valid, but this version of Kepler can't do it, or does nothing with it
     /// - `spelling`, only for a note: the format writes it another way
     /// - `mismatch`, only for a note: `kind` and `$schema` disagree
     pub rule: &'static str,
