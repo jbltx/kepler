@@ -1,6 +1,8 @@
 //! A project in a temporary folder, its hub, and agents that use the real commands.
 #![allow(dead_code)] // each test file uses a part of it
 
+pub mod mcp;
+
 use std::{
     fs,
     io::{BufRead, BufReader, Write},
