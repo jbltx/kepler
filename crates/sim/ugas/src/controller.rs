@@ -57,7 +57,6 @@ pub(crate) struct Activation {
     /// Gives each effect that needs one its own stream (UGAS §9.5).
     pub stream: Pcg32,
     /// Its cleanup runs, so nothing may cancel it again. Always `false` between two calls.
-    #[serde(skip)]
     pub ending: bool,
 }
 
@@ -81,7 +80,6 @@ pub(crate) struct Running {
     pub source: Source,
     /// The abilities that it granted are being cancelled, so nothing may remove it again. Always
     /// `false` between two calls.
-    #[serde(skip)]
     pub ending: bool,
 }
 

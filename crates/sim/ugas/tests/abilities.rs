@@ -607,7 +607,7 @@ fn an_ability_ends_with_the_effect_that_granted_it() {
     assert_eq!(arena.healths(), [60.0, 60.0]);
 }
 
-/// UGAS §10.7 rule 8. The scenarios for it need a genre pack.
+/// UGAS §10.7 rule 8, for an execution and an expiry at once.
 #[test]
 fn a_wait_ends_before_the_effects_of_its_instant() {
     let shield = EffectDef {
