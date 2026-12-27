@@ -533,16 +533,6 @@ fn new_dependencies_start_ci_on_main_for_its_cache() {
 }
 
 #[test]
-fn new_dependencies_start_ci_on_main_for_its_cache() {
-    let train = Fixture::with_file("dependencies", "Cargo.lock");
-    let out = train.land(&[]);
-    assert!(out.status.success(), "{out:?}");
-    let log = train.log();
-    let (merge, ci) = (log.find("pr merge"), log.find("workflow run ci.yml"));
-    assert!(merge.is_some() && merge < ci, "{log}");
-}
-
-#[test]
 fn a_main_that_moves_before_the_merge_is_left_alone() {
     let fixture = Fixture::new("before");
     let out = fixture.land(&[("MOVES", "before")]);
