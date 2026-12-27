@@ -487,3 +487,16 @@ fn a_view_lists_the_modifiers_of_an_attribute() {
     let content = content_of(&world);
     assert_eq!(content.effect(spec.effect).unwrap().name, "Boost");
 }
+
+#[test]
+fn a_view_has_the_handles_of_effects_that_wait_too() {
+    let (mut world, entity) = traced();
+    hit(&mut world, entity, "Hit");
+    let first = hit(&mut world, entity, "Queue");
+    let second = hit(&mut world, entity, "Queue");
+    let boost = hit(&mut world, entity, "Boost");
+    let handles = |world: &World| view(world, entity).unwrap().handles().collect::<Vec<_>>();
+    assert_eq!(handles(&world), [first, boost, second]);
+    advance(&mut world, at(1.1)).unwrap();
+    assert_eq!(handles(&world), [boost, second]);
+}

@@ -8,13 +8,13 @@ use crate::diff::Name;
 use crate::file::{Replay, Timed};
 use crate::run::{Diverged, Game, Step, seek, watch};
 use crate::ugas::{Wrong, find};
-use kepler_ecs::Entity;
+use kepler_ecs::{Entity, World};
 use kepler_ugas::content::{Content, Operation};
 use kepler_ugas::{
     AbilityId, ActiveModifier, AppliedBy, AttributeId, EffectId, GrantHandle, Handle, Note, Noted,
     View,
 };
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 use std::num::NonZeroU32;
 
@@ -249,9 +249,9 @@ struct History {
     earlier: u64,
     idle: u64,
     changes: VecDeque<Written>,
-    /// Of all applications to the target.
+    /// Of the effects that the target has, active or in a queue. Nothing asks for the others again.
     origins: BTreeMap<Handle, Origin>,
-    /// The last use of each ability, of all entities.
+    /// The abilities that run now, of all entities.
     used: BTreeMap<(Entity, GrantHandle), Used>,
 }
 
@@ -321,6 +321,21 @@ impl History {
                 Noted::Reset | Noted::Applied { .. } | Noted::Wrote { .. } => {}
             }
         }
+        self.forget(game.world());
+    }
+
+    /// Drops what no later note can name, so that a long run needs no more memory than a short one.
+    ///
+    /// Only call it after all notes of a step. An effect that ended in the step is gone from the world,
+    /// but the notes of what its end applied still name it.
+    fn forget(&mut self, world: &World) {
+        let left: BTreeSet<Handle> = kepler_ugas::view(world, self.target)
+            .map(|view| view.handles().collect())
+            .unwrap_or_default();
+        self.origins.retain(|handle, _| left.contains(handle));
+        self.used.retain(|(owner, grant), _| {
+            kepler_ugas::view(world, *owner).is_some_and(|view| view.is_active(*grant))
+        });
     }
 
     /// Begins at this tick. Of the effects that are active already, the state knows who applied them.
@@ -689,5 +704,194 @@ impl<I> fmt::Display for Applied<I> {
             Cause::Game => f.write_str(" by the game"),
             Cause::Before => f.write_str(" before the replay begins"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::file::Header;
+    use crate::run::Recorder;
+    use kepler_ecs::Schedule;
+    use kepler_ugas::content::{
+        AbilityDef, AbilityGrant, AttributeDef, AttributeSet, ControllerDef, Definitions, Duration,
+        EffectDef, ExecutionPolicy, Magnitude, Modifier, Task,
+    };
+    use kepler_ugas::{ControllerId, EffectSpec};
+    use std::sync::Arc;
+
+    /// One entity. An input is the name of an effect to apply to it, or of an ability to use.
+    struct Solo {
+        world: World,
+        schedule: Schedule,
+        hero: Entity,
+    }
+
+    impl Solo {
+        fn new() -> Self {
+            let mut world = World::new();
+            kepler_ugas::install(&mut world, content());
+            let hero = world.spawn();
+            let unit = ControllerId::of("GC_Unit");
+            kepler_ugas::add_controller(&mut world, hero, unit, 7).unwrap();
+            let mut schedule = Schedule::new();
+            schedule.add("ugas", kepler_ugas::tick);
+            Self {
+                world,
+                schedule,
+                hero,
+            }
+        }
+    }
+
+    impl Game for Solo {
+        type Input = String;
+        type Error = String;
+
+        fn input(&mut self, name: &String) -> Result<(), String> {
+            let (world, hero) = (&mut self.world, self.hero);
+            let refused = if name.starts_with("GA_") {
+                let ability = AbilityId::of(name);
+                let used = kepler_ugas::activate_by_name(world, hero, ability, None);
+                used.err().map(|why| format!("{why:?}"))
+            } else {
+                let spec = EffectSpec::new(EffectId::of(name));
+                let applied = kepler_ugas::apply(world, hero, spec);
+                applied.err().map(|why| format!("{why:?}"))
+            };
+            refused.map_or(Ok(()), Err)
+        }
+
+        fn tick(&mut self) -> Result<(), kepler_ecs::Error> {
+            self.schedule.tick(&mut self.world)
+        }
+
+        fn world(&self) -> &World {
+            &self.world
+        }
+
+        fn world_mut(&mut self) -> &mut World {
+            &mut self.world
+        }
+    }
+
+    impl Explain for Solo {
+        fn entity(&self, name: &str) -> Option<Entity> {
+            (name == "hero").then_some(self.hero)
+        }
+
+        fn name(&self, _: Entity) -> Option<String> {
+            Some("hero".into())
+        }
+    }
+
+    /// `GE_Fuse` waits for the one before it and ends in `GE_Bang`. `GE_Wand` lends an ability that
+    /// hits after a while, under a new grant each time.
+    fn content() -> Arc<Content> {
+        let health = AttributeId::of("Health");
+        let instant = |name: &str, value| EffectDef {
+            name: name.into(),
+            modifiers: vec![Modifier {
+                attribute: health,
+                operation: Operation::Add,
+                magnitude: Magnitude::Value(value),
+                channel: None,
+            }],
+            ..EffectDef::default()
+        };
+        let lasting = |name: &str, seconds| EffectDef {
+            name: name.into(),
+            duration: Duration::HasDuration(Magnitude::Value(seconds)),
+            ..EffectDef::default()
+        };
+        let zap = AbilityId::of("GA_Zap");
+        let effects = vec![
+            instant("GE_Hit", -1.0),
+            instant("GE_Bang", -2.0),
+            instant("GE_Zap", -4.0),
+            EffectDef {
+                execution_policy: ExecutionPolicy::RunInSequence,
+                expiration_effects: vec![EffectId::of("GE_Bang")],
+                ..lasting("GE_Fuse", 0.1)
+            },
+            EffectDef {
+                granted_abilities: vec![AbilityGrant::new(zap)],
+                ..lasting("GE_Wand", 0.2)
+            },
+        ];
+        let content = Content::new(Definitions {
+            effects,
+            abilities: vec![AbilityDef {
+                name: "GA_Zap".into(),
+                tasks: vec![
+                    Task::WaitDelay(0.1),
+                    Task::ApplyEffectToOwner(EffectId::of("GE_Zap")),
+                ],
+                ..AbilityDef::default()
+            }],
+            controllers: vec![ControllerDef {
+                name: "GC_Unit".into(),
+                attribute_sets: vec![AttributeSet {
+                    name: "Stats".into(),
+                    attributes: vec![AttributeDef {
+                        name: "Health".into(),
+                        base: 10_000.0,
+                        min: None,
+                        max: None,
+                    }],
+                }],
+                ..ControllerDef::default()
+            }],
+            ..Definitions::default()
+        });
+        Arc::new(content.unwrap())
+    }
+
+    #[test]
+    fn a_long_run_keeps_only_what_can_still_be_asked_for() {
+        const ROUNDS: u64 = 60;
+        let header = Header {
+            build: 1,
+            content: 2,
+            scripts: 0,
+            seed: 7,
+        };
+        let mut recorder = Recorder::new(Solo::new(), header, 0);
+        for _ in 0..ROUNDS {
+            for name in ["GE_Hit", "GE_Fuse", "GE_Fuse", "GE_Wand", "GA_Zap"] {
+                recorder.input(name.into()).unwrap();
+            }
+            recorder.advance(20).unwrap();
+        }
+        let (replay, _) = recorder.finish().unwrap();
+        let last = replay.last();
+
+        let mut game = Solo::new();
+        let mut history = History::new(game.hero, AttributeId::of("Health"), 4);
+        let mut most = (0, 0, 0);
+        watch(&replay, &mut game, last, |game, step| {
+            history.see(game, step, &replay.inputs);
+            most.0 = most.0.max(history.origins.len());
+            most.1 = most.1.max(history.used.len());
+            most.2 = most.2.max(history.changes.len());
+        })
+        .unwrap();
+        // Two fuses and the wand, the ability of the wand, and as many changes as asked for.
+        assert_eq!(most, (3, 1, 4));
+        assert_eq!((history.origins.len(), history.used.len()), (0, 0));
+
+        let answer = why(&replay, Solo::new, "hero.Health", last, 4).unwrap();
+        assert_eq!((answer.earlier, answer.idle), ((ROUNDS - 1) * 4, 0));
+        assert_eq!(answer.base, 10_000.0 - 9.0 * ROUNDS as f64);
+        let by = answer.changes.iter().map(|change| change.by.to_string());
+        assert_eq!(
+            by.collect::<Vec<_>>(),
+            [
+                "GE_Hit, applied at tick 1180 by an input",
+                "GE_Zap, applied by GA_Zap of hero, cast at tick 1180 by an input",
+                "GE_Bang, applied when GE_Fuse ended, which was applied by an input of tick 1180",
+                "GE_Bang, applied when GE_Fuse ended, which was applied by an input of tick 1180",
+            ]
+        );
     }
 }

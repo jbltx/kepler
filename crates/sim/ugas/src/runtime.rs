@@ -1071,6 +1071,12 @@ impl View<'_> {
         self.controller.running.iter().map(ActiveEffect::new)
     }
 
+    /// The handles of all effects that it has: the active ones and those that wait in a queue.
+    pub fn handles(&self) -> impl Iterator<Item = Handle> {
+        let running = self.controller.running.iter().map(|r| r.handle);
+        running.chain(self.controller.waiting.iter().map(|w| w.handle))
+    }
+
     /// What the active effects do to an attribute, in the order they became active.
     pub fn modifiers(&self, attribute: AttributeId) -> impl Iterator<Item = ActiveModifier<'_>> {
         let held = self.controller.held(&self.content, attribute);
