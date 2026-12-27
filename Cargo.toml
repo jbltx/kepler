@@ -48,6 +48,11 @@ sha2 = "0.10"
 similar = { version = "3.3", default-features = false, features = ["std"] }
 # Compares secrets in constant time.
 subtle = "2.6"
+# TLS for agents on other machines.
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std"] }
+rustls-native-certs = "0.8"
+# Makes the certificates of tests.
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "crypto", "pem"] }
 lexopt = "0.3"
 # Reads `block.toml`. The order of keys stays, because it goes into the documents of a game.
 toml = { version = "1.2", default-features = false, features = ["parse", "preserve_order", "serde", "std"] }

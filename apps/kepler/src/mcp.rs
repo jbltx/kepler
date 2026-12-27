@@ -34,12 +34,12 @@ use std::{
     time::Duration,
 };
 
-use kepler_hub::MAX_MESSAGE;
+use kepler_hub::{MAX_MESSAGE, Remote};
 use kepler_protocol::Sequence;
 use lexopt::{Arg, Parser, ValueExt};
 use serde_json::{Map, Value, json};
 
-use crate::hub::{USED_WRONG, find_project, parse_agent};
+use crate::hub::{USED_WRONG, find_hub, parse_agent};
 use member::{Answer, Member};
 use tools::Tool;
 
@@ -52,6 +52,13 @@ input and output, with the Model Context Protocol. The hub must run: `kepler hub
                        agent that runs needs a name of its own
   --project <folder>   the project. Otherwise this folder, or the next one above it with a
                        .kepler/hub.json
+
+For a hub on another machine, which needs no project here:
+  --hub <host>:<port>  where it is, or KEPLER_HUB
+  --token-file <file>  who you are there, or KEPLER_TOKEN_FILE. Only you may be able to read the
+                       file. KEPLER_TOKEN can also hold the token itself
+  --fingerprint <hex>  the only certificate to trust, or KEPLER_HUB_FINGERPRINT. Otherwise it is
+                       one that this machine trusts
 
 Claude Code:  claude mcp add kepler -- kepler mcp --as ada
 Codex:        codex mcp add kepler -- kepler mcp --as bob";
@@ -151,18 +158,25 @@ fn leave_on_signal(_: &Arc<Desk>) -> io::Result<()> {
 /// `None` if somebody only wants to know how to use this.
 fn options(mut args: Parser) -> Result<Option<Member>, String> {
     let value = |args: &mut Parser| args.value().map_err(|e| e.to_string());
-    let (mut agent, mut project) = (None, None);
+    let (mut agent, mut project, mut remote) = (None, None, Remote::default());
     while let Some(arg) = args.next().map_err(|e| e.to_string())? {
         match arg {
             Arg::Long("help") | Arg::Short('h') => return Ok(None),
             Arg::Long("as") => agent = Some(value(&mut args)?.string().map_err(|e| e.to_string())?),
             Arg::Long("project") => project = Some(value(&mut args)?.into()),
+            Arg::Long("hub") => {
+                remote.hub = Some(value(&mut args)?.string().map_err(|e| e.to_string())?);
+            }
+            Arg::Long("token-file") => remote.token_file = Some(value(&mut args)?.into()),
+            Arg::Long("fingerprint") => {
+                remote.fingerprint = Some(value(&mut args)?.string().map_err(|e| e.to_string())?);
+            }
             other => return Err(other.unexpected().to_string()),
         }
     }
     let agent = parse_agent(agent).map_err(|e| e.1)?;
-    let project = find_project(project).map_err(|e| e.to_string())?;
-    Ok(Some(Member::new(project, agent)))
+    let hub = find_hub(project, remote).map_err(|e| e.1)?;
+    Ok(Some(Member::new(hub, agent)))
 }
 
 /// A request that has no answer yet.

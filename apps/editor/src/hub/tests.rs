@@ -13,7 +13,7 @@ use super::{
     inspector::{self, typed},
     news::{Line, Target},
 };
-use kepler_hub::{Client, Found, Limits, Server};
+use kepler_hub::{Access, Client, Found, Limits, Server};
 use kepler_protocol::{
     AgentId, ContentHash, Data, Document, Path, Pattern, ReplayId, Revision, Seed, Sequence,
     SessionId, StateHash, Text, VERSION, WorkspaceId,
@@ -67,7 +67,7 @@ impl Project {
     }
 
     fn editor(&self) -> Link {
-        Link::open(&self.root, "mia", Role::Author).unwrap()
+        Link::open(&Access::Here(self.root.clone()), "mia", Role::Author).unwrap()
     }
 
     fn agent(&self) -> Agent {
@@ -657,7 +657,7 @@ fn a_refusal_is_shown() {
     desk.change("/damage", json!(11));
     pump(&mut desk, &mut link);
     assert!(desk.trouble.is_none());
-    assert!(Link::open(&project.root, "nobody", Role::Author).is_err());
+    assert!(Link::open(&Access::Here(project.root.clone()), "nobody", Role::Author).is_err());
     link.close();
 }
 
