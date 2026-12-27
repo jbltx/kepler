@@ -38,6 +38,12 @@ impl Turns {
         drop(self.changed.wait_while(line, is_other));
         Turn(self)
     }
+
+    /// Whether somebody waits for a turn.
+    #[cfg(test)]
+    pub fn has_waiting(&self) -> bool {
+        !self.line().waiting.is_empty()
+    }
 }
 
 impl Drop for Turn<'_> {

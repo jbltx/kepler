@@ -70,7 +70,7 @@ use crate::{
     timed::Timed,
     tls::{self, Fingerprint, Line},
     tokens::{Badge, Tokens},
-    turns::Turns,
+    turns::{Turn, Turns},
 };
 
 /// The header with the hub's proof.
@@ -410,8 +410,7 @@ fn answer_calls(
             // The library answers a goodbye too, and then the next read fails.
             _ => continue,
         };
-        door.check_again(badge)?;
-        let turn = door.turns.take(badge.map(|badge| badge.agent.clone()));
+        let turn = door.take_turn(badge)?;
         let start = Instant::now();
         let reply = match serde_json::from_str::<Call>(&text) {
             Ok(call) => {
@@ -429,8 +428,11 @@ fn answer_calls(
                 door.wait_for(&answer, badge)?
             }
             Err(_) => {
+                // Parsing a broken call can take as long as a good one, so it counts the same.
+                let reply = misunderstood(&text);
                 drop(turn);
-                misunderstood(&text)?
+                door.charge(badge, door.limits.work * start.elapsed().as_secs_f64());
+                reply?
             }
         };
         drop(text);
@@ -631,6 +633,14 @@ impl Door {
         }
     }
 
+    /// Waits for the caller's turn. That can take long, so the token is checked after it too.
+    fn take_turn(&self, badge: Option<&Badge>) -> Result<Turn<'_>, &'static str> {
+        self.check_again(badge)?;
+        let turn = self.turns.take(badge.map(|badge| badge.agent.clone()));
+        self.check_again(badge)?;
+        Ok(turn)
+    }
+
     fn check_again(&self, badge: Option<&Badge>) -> Result<(), &'static str> {
         match badge {
             Some(badge) if !self.tokens.is_valid(badge) => Err("the token was withdrawn"),
@@ -712,5 +722,49 @@ impl Drop for Slot {
     fn drop(&mut self) {
         *self.0.free.lock().unwrap_or_else(PoisonError::into_inner) += 1;
         self.0.freed.notify_one();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use super::*;
+
+    #[test]
+    fn a_token_withdrawn_while_its_call_waits_for_a_turn_ends_the_call() {
+        let project = std::env::temp_dir().join(format!("kepler-turn-{}", secret().unwrap()));
+        let member =
+            r#"{ "members": [{ "agent": "ada", "roles": ["author"], "writes": ["**"] }] }"#;
+        fs::create_dir_all(project.join(".kepler")).unwrap();
+        fs::write(project.join(".kepler/hub.json"), member).unwrap();
+        let ada = AgentId("ada".into());
+        let tokens = Tokens::of(&project);
+        let token = tokens.add(&ada).unwrap();
+        let badge = tokens.check(token.reveal()).unwrap();
+        let address = Address {
+            port: 0,
+            token: String::new(),
+            proof: String::new(),
+        };
+        let limits = Limits::default();
+        let door = Door::new(
+            Guard::Local(address),
+            limits,
+            Tokens::of(&project),
+            Arc::default(),
+        );
+
+        let running = door.turns.take(None);
+        thread::scope(|scope| {
+            let waiting = scope.spawn(|| door.take_turn(Some(&badge)).map(drop));
+            while !door.turns.has_waiting() {
+                thread::yield_now();
+            }
+            tokens.remove(&ada).unwrap();
+            drop(running);
+            assert_eq!(waiting.join().unwrap(), Err("the token was withdrawn"));
+        });
+        fs::remove_dir_all(&project).unwrap();
     }
 }
