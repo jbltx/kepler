@@ -412,8 +412,6 @@ impl Hub {
             | Request::Upload { .. }
             | Request::Withdraw { .. }
             | Request::Games {}
-            | Request::Scenes { .. }
-            | Request::Settle { .. }
             | Request::Control { .. } => unsupported(),
         }
     }
