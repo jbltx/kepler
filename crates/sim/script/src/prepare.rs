@@ -16,8 +16,8 @@
 use std::collections::BTreeMap;
 
 use wasm_encoder::{
-    CodeSection, ConstExpr, ExportKind, ExportSection, FunctionSection, GlobalSection, GlobalType,
-    Module, RawSection, SectionId, TypeSection, ValType,
+    BlockType, CodeSection, ConstExpr, ExportKind, ExportSection, FunctionSection, GlobalSection,
+    GlobalType, Module, RawSection, SectionId, TypeSection, ValType,
     reencode::{Reencode, RoundtripReencoder},
 };
 use wasmparser::{
@@ -60,13 +60,15 @@ pub struct Prepared {
     pub exports: BTreeMap<String, FuncType>,
 }
 
-/// What the new module is made of. The engine's own functions and globals come after the script's.
-/// So no index in the script changes, and none can mean something of the engine: the module was
-/// checked without it.
+/// What the new module is made of. The engine's own types, functions and globals come after the
+/// script's. So no index in the script changes, and none can mean something of the engine: the
+/// module was checked without it.
 struct Sections<'a> {
     /// Those that stay as they are.
     raw: BTreeMap<u8, &'a [u8]>,
     types: TypeSection,
+    /// For the type of a function with several results, the type of a block that gives the same.
+    blocks: BTreeMap<u32, u32>,
     functions: FunctionSection,
     globals: GlobalSection,
     exports: ExportSection,
@@ -82,6 +84,7 @@ pub fn prepare(bytes: &[u8]) -> Result<Prepared, String> {
     let mut sections = Sections {
         raw: BTreeMap::new(),
         types: TypeSection::new(),
+        blocks: BTreeMap::new(),
         functions: FunctionSection::new(),
         globals: GlobalSection::new(),
         exports: ExportSection::new(),
@@ -208,8 +211,8 @@ pub fn prepare(bytes: &[u8]) -> Result<Prepared, String> {
                 let ty = functions[function.index as usize];
                 let mut check = function.into_validator(allocations);
                 let counters = Counters::after(functions.len(), global_count)?;
-                let code =
-                    count::function(bytes, &body, &types[ty as usize], &mut check, &counters)?;
+                let result = sections.block(ty, types[ty as usize].results())?;
+                let code = count::function(bytes, &body, result, &mut check, &counters)?;
                 sections.code.function(&code);
                 allocations = check.into_allocations();
             }
@@ -233,7 +236,7 @@ pub fn prepare(bytes: &[u8]) -> Result<Prepared, String> {
     let counters = Counters::after(functions.len(), global_count)?;
     let most = has_memory.then_some(*pages.end());
     Ok(Prepared {
-        bytes: sections.finish(&counters, types.len(), most),
+        bytes: sections.finish(&counters, most),
         globals,
         has_memory,
         imports,
@@ -242,9 +245,29 @@ pub fn prepare(bytes: &[u8]) -> Result<Prepared, String> {
 }
 
 impl Sections<'_> {
+    /// The type of a block that gives `results`, which are those of the function type `ty`. Only a
+    /// block with several needs an entry among the types. The function's own doesn't fit: a block
+    /// of that type would also take the function's parameters from the stack.
+    fn block(&mut self, ty: u32, results: &[wasmparser::ValType]) -> Result<BlockType, String> {
+        let results = results.iter().map(|&ty| RoundtripReencoder.val_type(ty));
+        let results: Vec<ValType> = results.collect::<Result<_, _>>().map_err(text)?;
+        Ok(match results[..] {
+            [] => BlockType::Empty,
+            [result] => BlockType::Result(result),
+            _ => {
+                let types = &mut self.types;
+                BlockType::FunctionType(*self.blocks.entry(ty).or_insert_with(|| {
+                    let index = types.len();
+                    types.ty().function([], results);
+                    index
+                }))
+            }
+        })
+    }
+
     /// Adds the engine's own functions and globals, and writes it all.
-    fn finish(mut self, counters: &Counters, types: usize, pages: Option<u64>) -> Vec<u8> {
-        let ty = u32::try_from(types).expect("the validator has a limit");
+    fn finish(mut self, counters: &Counters, pages: Option<u64>) -> Vec<u8> {
+        let ty = self.types.len();
         self.types.ty().function([ValType::I32], [ValType::I32]);
         for code in counters.functions(pages) {
             self.functions.function(ty);

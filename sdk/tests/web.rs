@@ -19,7 +19,7 @@ use std::{
 };
 
 use build::build;
-use kepler_script::{Engine, Script};
+use kepler_script::{Engine, FUEL, Script};
 use kepler_test_engine::{Run, loaded, play};
 
 /// Runs `play.mjs` and returns what it prints.
@@ -127,6 +127,61 @@ fn odd_scripts() -> Vec<Vec<u8>> {
         body("(drop (i64x2.add (v128.const i64x2 0 0) (v128.const i64x2 0 0)))"),
         body("(result i32 i32) (i32.const 1) (i32.const 2)"),
     ];
+    // Functions with several results. `$three` ends in three ways: at its end, with a `return` and
+    // with a jump.
+    let several = r#"
+        (type $pair (func (param i32 i32) (result i32 i32)))
+        (type $three (func (param i32) (result i32 i64 f64)))
+        (type $last (func (result i64)))
+        (table funcref (elem $three $last))
+        (func $last (type $last) (i64.const 6))
+        (func $three (type $three)
+            (block $out
+                (br_if $out (i32.eqz (local.get 0)))
+                (if (i32.eq (local.get 0) (i32.const 1))
+                    (then (return (i32.const 5) (i64.const 6) (f64.const 7))))
+                (br 1 (i32.const 5) (i64.const 6) (f64.const 7)))
+            (i32.const 5) (call_indirect (type $last) (i32.const 1)) (f64.const 7))
+        (func $swap (type $pair) (local.get 1) (local.get 0))
+        (func $check (param i32 i64 f64)
+            (br_if 0 (i32.and (i32.and
+                (i32.eq (local.get 0) (i32.const 5))
+                (i64.eq (local.get 1) (i64.const 6)))
+                (f64.eq (local.get 2) (f64.const 7))))
+            (unreachable))
+        (func $spin (param i32)
+            (loop (br_if 0 (local.tee 0 (i32.sub (local.get 0) (i32.const 1))))))"#;
+    // Often enough to run out of space for calls, if one way out doesn't give it back.
+    let checks = "(local i32)
+        (loop
+            (call $check (call $three (i32.const 0)))
+            (call $check (call $three (i32.const 1)))
+            (call $check (call $three (i32.const 2)))
+            (if (i32.ne (i32.sub (call $swap (i32.const 1) (i32.const 3))) (i32.const 2))
+                (then (unreachable)))
+            (br_if 0 (i32.lt_u
+                (local.tee 0 (i32.add (local.get 0) (i32.const 1)))
+                (i32.const 5000))))";
+    scripts.push(described(several, checks));
+    // All the fuel, and one more than that. `$three` takes 10 of it and pays for its last part at
+    // the end, so the second script stops there. The rest is 5 for each round of `$spin`, and 4 here.
+    for more in [
+        "(i32.const 0) drop",
+        "(i32.const 0) drop (i32.const 0) drop",
+    ] {
+        let rounds = (FUEL - 10 - 4 - 1) / 5;
+        let code = format!(
+            "{more} (call $spin (i32.const {rounds})) (call $three (i32.const 1)) drop drop drop"
+        );
+        scripts.push(described(several, &code));
+    }
+    // Results take space too.
+    let many = format!(
+        "(func $deep (result {}) (call $deep))",
+        "v128 ".repeat(1000)
+    );
+    let code = format!("(call $deep) {}", "drop ".repeat(1000));
+    scripts.push(described(&many, &code));
     // Calls that never end, with little and with much in each. An engine whose own stack is full
     // before the limit gives another error. The numbers are all needed after the call.
     for (ty, start, count) in [
@@ -188,15 +243,20 @@ fn a_browser_does_what_wasmtime_and_native_code_do() {
     let mut next = || loads.next().unwrap().unwrap();
     let mut wasmtime = play(&mut next(), &mut next(), Run::Wasm);
     let others: Vec<String> = loads.map(|script| loaded(&script)).collect();
-    // The first of them is fine, and the others are not, except for three.
+    // The first of them is fine, and the others are not, except for six.
     assert!(others[0].contains("Ok"), "{}", others[0]);
     let good = others.iter().filter(|line| line.contains("Ok")).count();
-    assert_eq!(good, 3, "{others:#?}");
+    assert_eq!(good, 6, "{others:#?}");
+    let long = others
+        .iter()
+        .filter(|line| line.contains("TooLong"))
+        .count();
+    assert_eq!(long, 1, "{others:#?}");
     let deep = others
         .iter()
         .filter(|line| line.contains("TooDeep"))
         .count();
-    assert_eq!(deep, 6, "{others:#?}");
+    assert_eq!(deep, 7, "{others:#?}");
     wasmtime += &others.concat();
     same(&browser, &wasmtime);
 

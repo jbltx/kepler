@@ -18,7 +18,7 @@ use wasm_encoder::{
     BlockType, Function, InstructionSink, ValType,
     reencode::{Reencode, RoundtripReencoder},
 };
-use wasmparser::{FuncType, FuncValidator, FunctionBody, Operator, WasmModuleResources};
+use wasmparser::{FuncValidator, FunctionBody, Operator, WasmModuleResources};
 
 /// What the calls inside each other can take together, in bytes as `frame` counts them. wasmtime
 /// has 512 KiB, and browsers have about as much in a worker and more in a page.
@@ -135,11 +135,12 @@ impl Code {
     }
 }
 
-/// Checks a function of the module `bytes` and writes it again with the counting.
+/// Checks a function of the module `bytes` and writes it again with the counting. `result` is the
+/// type of a block that takes nothing and gives what the function gives.
 pub fn function(
     bytes: &[u8],
     body: &FunctionBody,
-    ty: &FuncType,
+    result: BlockType,
     check: &mut FuncValidator<impl WasmModuleResources>,
     counters: &Counters,
 ) -> Result<Function, String> {
@@ -147,11 +148,6 @@ pub fn function(
     let value = |ty| {
         let ty = RoundtripReencoder.val_type(ty);
         ty.map_err(|e| e.to_string())
-    };
-    let result = match ty.results() {
-        [] => BlockType::Empty,
-        &[ty] => BlockType::Result(value(ty)?),
-        _ => return Err("a function has more than one result".into()),
     };
 
     check
