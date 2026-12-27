@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "apps/*",
     "crates/*/*",
+    "crates/author/cook/tests/scripts/*",
     "gates/scenes",
     "gates/scripts",
     "sdk",
@@ -27,6 +28,8 @@ kepler-protocol = { path = "crates/author/protocol" }
 kepler-render = { path = "crates/present/render" }
 kepler-script = { path = "crates/sim/script" }
 kepler-sdk = { path = "sdk" }
+# Gives YAML as events, so that `kepler-content` decides what each scalar means.
+saphyr-parser = "=0.4.1"
 serde = { version = "1", default-features = false, features = ["derive", "std"] }
 # Numbers must survive a round trip through JSON.
 serde_json = { version = "1", features = ["float_roundtrip"] }

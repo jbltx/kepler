@@ -64,6 +64,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3bc62ac97cc33321f50863d514c3bc38a453947a8f9e781137e47c7401020aed"
 
 [[package]]
+name = "arraydeque"
+version = "0.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7d902e3d592a523def97af8f317b08ce16b7ab854c1985a0c671e6f15cebc236"
+
+[[package]]
 name = "arrayvec"
 version = "0.7.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1021,6 +1027,89 @@ dependencies = [
 ]
 
 [[package]]
+name = "kepler-content"
+version = "0.0.0"
+dependencies = [
+ "saphyr-parser",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "kepler-cook"
+version = "0.0.0"
+dependencies = [
+ "kepler-script",
+ "proc-macro2",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
+name = "kepler-cook-clippy"
+version = "0.0.0"
+dependencies = [
+ "kepler-sdk",
+]
+
+[[package]]
+name = "kepler-cook-embeds"
+version = "0.0.0"
+dependencies = [
+ "kepler-sdk",
+]
+
+[[package]]
+name = "kepler-cook-escapes"
+version = "0.0.0"
+dependencies = [
+ "kepler-sdk",
+]
+
+[[package]]
+name = "kepler-cook-keeps"
+version = "0.0.0"
+dependencies = [
+ "kepler-sdk",
+]
+
+[[package]]
+name = "kepler-cook-native-dep"
+version = "0.0.0"
+dependencies = [
+ "kepler-math",
+ "kepler-sdk",
+]
+
+[[package]]
+name = "kepler-cook-native-escapes"
+version = "0.0.0"
+dependencies = [
+ "kepler-sdk",
+]
+
+[[package]]
+name = "kepler-cook-panics"
+version = "0.0.0"
+dependencies = [
+ "kepler-sdk",
+]
+
+[[package]]
+name = "kepler-cook-release"
+version = "0.0.0"
+dependencies = [
+ "kepler-sdk",
+]
+
+[[package]]
+name = "kepler-cook-sine"
+version = "0.0.0"
+dependencies = [
+ "kepler-sdk",
+]
+
+[[package]]
 name = "kepler-ecs"
 version = "0.0.0"
 dependencies = [
@@ -1140,6 +1229,16 @@ dependencies = [
  "kepler-script",
  "kepler-test-mischief",
  "wat",
+]
+
+[[package]]
+name = "kepler-spatial"
+version = "0.0.0"
+dependencies = [
+ "kepler-ecs",
+ "kepler-math",
+ "kepler-physics",
+ "serde",
 ]
 
 [[package]]
@@ -2067,6 +2166,16 @@ name = "rustversion"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
+
+[[package]]
+name = "saphyr-parser"
+version = "0.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8af5472a0fd13242ab1e30a2ae6290d5b875a095dd17b21c26d01d556cf766bd"
+dependencies = [
+ "arraydeque",
+ "thiserror 2.0.24",
+]
 
 [[package]]
 name = "scopeguard"
