@@ -3,8 +3,8 @@
 use kepler_ecs::{Component, Entity, Schedule, World};
 use kepler_replay::ugas::{Input, Scene, Stage, Ugas, Wrong};
 use kepler_replay::{
-    Diverged, Fork, Game, Header, Place, Recorder, Replay, Shared, Timed, Unreadable, Value,
-    compare, differences, play, seek,
+    Diverged, Fork, Game, Header, Place, Reading, Recorder, Replay, Shared, Timed, Unreadable,
+    Value, compare, differences, play, seek,
 };
 use serde::{Deserialize, Serialize};
 use std::cell::Cell;
@@ -499,11 +499,174 @@ fn differences_name_the_values_of_both_states() {
             ("hero.Health.base".into(), number(95.0), number(80.0)),
         ]
     );
-    let place = &found.values[0].place;
-    assert_eq!(place.entity.as_deref(), Some("hero"));
-    assert_eq!(place.name, "Health");
+    assert_eq!(found.values[0].place, attribute("hero", "Health", false));
     let same = differences(&a, &a).unwrap();
     assert!(same.parts.is_empty() && same.values.is_empty());
+}
+
+fn attribute(entity: &str, name: &str, base: bool) -> Place {
+    Place::Of {
+        entity: entity.into(),
+        what: Reading::Attribute {
+            name: name.into(),
+            base,
+        },
+    }
+}
+
+/// `Health`, `Health.base` and `effects`, with one effect that changes nothing.
+fn similar(health: f64, health_base: f64, effects: f64) -> Scene {
+    let text = r#"{
+        "effects": [{"name": "GE_Armor", "duration": "infinite"}],
+        "controllers": [{"name": "GC_Hero", "attributes": []}],
+        "entities": [{"name": "hero", "controller": "GC_Hero"}]
+    }"#;
+    let mut scene: Scene = serde_json::from_str(text).unwrap();
+    let attributes = [
+        ("Health", health),
+        ("Health.base", health_base),
+        ("effects", effects),
+    ];
+    scene.controllers[0].attributes = attributes
+        .map(|(name, base)| kepler_replay::ugas::Attribute {
+            name: name.into(),
+            base,
+            min: None,
+            max: None,
+        })
+        .into();
+    scene
+}
+
+#[test]
+fn no_name_hides_another_value() {
+    let places = |a: &Ugas, b: &Ugas| -> Vec<Place> {
+        let found = differences(a, b).unwrap().values;
+        found.into_iter().map(|d| d.place).collect()
+    };
+    let game = fresh(&similar(1.0, 2.0, 3.0));
+    for (other, name) in [
+        (similar(9.0, 2.0, 3.0), "Health"),
+        (similar(1.0, 9.0, 3.0), "Health.base"),
+        (similar(1.0, 2.0, 9.0), "effects"),
+    ] {
+        let both = [false, true].map(|base| attribute("hero", name, base));
+        assert_eq!(places(&game, &fresh(&other)), both);
+    }
+
+    let mut armed = fresh(&similar(1.0, 2.0, 3.0));
+    armed.input(&apply("GE_Armor", "hero")).unwrap();
+    let effects = Place::Of {
+        entity: "hero".into(),
+        what: Reading::Effects,
+    };
+    assert_eq!(places(&game, &armed), [effects]);
+}
+
+#[test]
+fn two_places_never_look_the_same() {
+    let effects = |entity: &str| Place::Of {
+        entity: entity.into(),
+        what: Reading::Effects,
+    };
+    for (place, text) in [
+        (attribute("hero", "Health", true), "hero.Health.base"),
+        (
+            attribute("hero", "Health.base", false),
+            "hero.\"Health.base\"",
+        ),
+        (
+            attribute("hero.Health", "base", false),
+            "\"hero.Health\".base",
+        ),
+        (
+            attribute("hero", "\"Health\"", false),
+            r#"hero."\"Health\"""#,
+        ),
+        (attribute("hero-1", "Max_HP", false), "hero-1.Max_HP"),
+        (attribute("", "x", false), "\"\".x"),
+        (attribute("hero", "effects", false), "hero.effects"),
+        (effects("hero"), "hero (active effects)"),
+        (
+            Place::Global("hero (active effects)".into()),
+            "\"hero (active effects)\"",
+        ),
+        (Place::Global("hero.Health".into()), "\"hero.Health\""),
+    ] {
+        assert_eq!(place.to_string(), text);
+    }
+}
+
+#[test]
+fn an_effect_name_cannot_pass_for_a_level_or_two_effects() {
+    let mut scene = similar(1.0, 2.0, 3.0);
+    let plain = scene.effects[0].clone();
+    for name in ["GE_Armor level 2", "GE_Armor, GE_Armor"] {
+        let mut effect = plain.clone();
+        effect.name = name.into();
+        scene.effects.push(effect);
+    }
+    let shown = |inputs: &[(&str, u32)]| {
+        let mut game = fresh(&scene);
+        for (effect, level) in inputs {
+            let input = Input::Apply {
+                effect: (*effect).into(),
+                to: "hero".into(),
+                level: Some((*level).try_into().unwrap()),
+            };
+            game.input(&input).unwrap();
+        }
+        let found = differences(&fresh(&scene), &game).unwrap().values;
+        assert_eq!(found.len(), 1);
+        found[0].b.clone().unwrap().to_string()
+    };
+    assert_eq!(shown(&[("GE_Armor", 2)]), "GE_Armor level 2");
+    assert_eq!(shown(&[("GE_Armor level 2", 1)]), "\"GE_Armor level 2\"");
+    assert_eq!(shown(&[("GE_Armor", 1); 2]), "GE_Armor, GE_Armor");
+    assert_eq!(
+        shown(&[("GE_Armor, GE_Armor", 1)]),
+        "\"GE_Armor, GE_Armor\""
+    );
+}
+
+#[test]
+fn observe_refuses_a_path_with_two_meanings() {
+    let mut scene = similar(1.0, 2.0, 3.0);
+    let unclear = |path: &str| Err(Wrong::Unclear(path.into()));
+    let game = fresh(&scene);
+    assert_eq!(game.observe("hero.Health"), Ok(1.0));
+    assert_eq!(
+        game.observe("hero.Health.base"),
+        unclear("hero.Health.base")
+    );
+    assert_eq!(game.observe("hero.Health.base.base"), Ok(2.0));
+    assert_eq!(game.observe("hero.effects.base"), Ok(3.0));
+    let error = game.observe("hero.Health.base").unwrap_err().to_string();
+    assert!(
+        error.starts_with("`hero.Health.base` can mean two values"),
+        "{error}"
+    );
+
+    // An entity `hero.Health` with an attribute `base`.
+    let mut other = scene.controllers[0].clone();
+    other.name = "GC_Other".into();
+    other.attributes.truncate(1);
+    other.attributes[0].name = "base".into();
+    scene.controllers[0].attributes.truncate(1);
+    scene.controllers.push(other);
+    scene.entities.push(kepler_replay::ugas::Placement {
+        name: "hero.Health".into(),
+        controller: "GC_Other".into(),
+    });
+    let game = fresh(&scene);
+    assert_eq!(game.observe("hero.Health"), Ok(1.0));
+    assert_eq!(
+        game.observe("hero.Health.base"),
+        unclear("hero.Health.base")
+    );
+    assert_eq!(game.observe("hero.Health.base.base"), Ok(1.0));
+    let missing = "hero.Health.Mana";
+    assert_eq!(game.observe(missing), Err(Wrong::NoValue(missing.into())));
 }
 
 #[test]
@@ -530,7 +693,7 @@ fn values_show_effects_and_what_one_side_lacks() {
     };
     let text = |text: &str| Some(Value::Text(text.into()));
     assert_eq!(
-        at("hero.effects"),
+        at("hero (active effects)"),
         (
             text("GE_Burn until 3 s, GE_Burn level 2 until 3 s, GE_Vast, GE_Vast"),
             text("")
@@ -539,7 +702,7 @@ fn values_show_effects_and_what_one_side_lacks() {
     assert_eq!(at("hero.Armor"), (text("inf"), Some(Value::Number(3.0))));
     assert_eq!(at("foe.Health"), (Some(Value::Number(100.0)), None));
     assert_eq!(Value::from(1.5).to_string(), "1.5");
-    assert_eq!(at("foe.effects").0.unwrap().to_string(), "");
+    assert_eq!(at("foe (active effects)").0.unwrap().to_string(), "");
 }
 
 #[test]
@@ -591,14 +754,10 @@ fn an_entity_that_is_gone_has_no_values() {
     assert_eq!(found.parts, ["ugas.controller", "world"]);
     assert_eq!(found.values.len(), 5);
     for value in found.values {
-        assert_eq!(value.place.entity.as_deref(), Some("foe"));
+        assert!(matches!(&value.place, Place::Of { entity, .. } if entity == "foe"));
         assert!(value.a.is_some() && value.b.is_none());
     }
-    let nobody = Place {
-        entity: None,
-        name: "score".into(),
-    };
-    assert_eq!(nobody.to_string(), "score");
+    assert_eq!(Place::Global("score".into()).to_string(), "score");
 }
 
 #[test]

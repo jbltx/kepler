@@ -27,7 +27,8 @@ Runs the steps of a script and records them. A script is JSON:
   set        gives the scene an input
   advance    runs that many ticks, 60 a second
   observe    prints a value: <entity>.<attribute>, or <entity>.<attribute>.base.
-             With `expect`, a different value fails
+             With `expect`, a different value fails. If names with dots make it mean two values,
+             it is refused
 
   --out <file>   where the replay goes. Otherwise next to the script, as <script>.replay.
                  An older replay there is replaced. Any other file with something in it is kept,

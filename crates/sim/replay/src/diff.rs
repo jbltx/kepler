@@ -5,20 +5,52 @@ use crate::run::Game;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-/// Names a value of the state.
+/// Names a value of the state. Two places never look the same as text.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub struct Place {
-    /// `None` if it belongs to no entity.
-    pub entity: Option<String>,
-    /// Such as `Health.base`.
-    pub name: String,
+pub enum Place {
+    /// Belongs to no entity.
+    Global(String),
+    Of {
+        entity: String,
+        what: Reading,
+    },
+}
+
+/// What a value of an entity is.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Reading {
+    /// The Base Value of an attribute, or else its Current Value.
+    Attribute { name: String, base: bool },
+    /// All active effects.
+    Effects,
 }
 
 impl fmt::Display for Place {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match &self.entity {
-            Some(entity) => write!(f, "{entity}.{}", self.name),
-            None => f.write_str(&self.name),
+        match self {
+            Self::Global(name) => Name(name).fmt(f),
+            Self::Of { entity, what } => match what {
+                Reading::Attribute { name, base } => {
+                    let end = if *base { ".base" } else { "" };
+                    write!(f, "{}.{}{end}", Name(entity), Name(name))
+                }
+                Reading::Effects => write!(f, "{} (active effects)", Name(entity)),
+            },
+        }
+    }
+}
+
+/// Shows a name. Any with a dot, a space or the like gets quotes, so that it can't pass for
+/// the text around it.
+pub(crate) struct Name<'a>(pub &'a str);
+
+impl fmt::Display for Name<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let plain = |c: char| c.is_alphanumeric() || matches!(c, '_' | '-');
+        if !self.0.is_empty() && self.0.chars().all(plain) {
+            f.write_str(self.0)
+        } else {
+            write!(f, "{:?}", self.0)
         }
     }
 }

@@ -1,6 +1,6 @@
 //! A UGAS scene as a [`Game`]: controllers on named entities, and effects to apply to them.
 
-use crate::diff::{Place, Value};
+use crate::diff::{Name, Place, Reading, Value};
 use crate::run::Game;
 use kepler_ecs::codec::{CodecError, Writer};
 use kepler_ecs::{Entity, Schedule, World};
@@ -222,6 +222,8 @@ pub enum Wrong {
     NoEffect(String),
     /// What [`Ugas::observe`] can't read.
     NoValue(String),
+    /// [`Ugas::observe`] could read more than one value here.
+    Unclear(String),
     /// A run that goes on can't change this.
     InState(String),
 }
@@ -237,6 +239,11 @@ impl fmt::Display for Wrong {
             Self::NoValue(path) => write!(
                 f,
                 "`{path}` is no value: write <entity>.<attribute>, or <entity>.<attribute>.base"
+            ),
+            Self::Unclear(path) => write!(
+                f,
+                "`{path}` can mean two values, because of a dot in a name of the scene: rename the \
+                 entity or the attribute"
             ),
             Self::InState(what) => write!(
                 f,
@@ -325,7 +332,7 @@ impl Ugas {
     fn effects(&self, view: &View<'_>) -> String {
         let effects = view.effects().map(|active| {
             let known = self.content.effect(active.effect);
-            let mut text = known.map_or_else(String::new, |effect| effect.name.clone());
+            let mut text = known.map_or_else(String::new, |effect| Name(&effect.name).to_string());
             if active.level > NonZeroU32::MIN {
                 text += &format!(" level {}", active.level);
             }
@@ -346,25 +353,33 @@ impl Ugas {
     /// A value such as `hero.Health`, the Current Value, or `hero.Health.base`.
     ///
     /// # Errors
-    /// If there is no such entity or attribute.
+    /// If there is no such entity or attribute, or if names with dots make it mean two values.
     pub fn observe(&self, path: &str) -> Result<f64, Wrong> {
-        let no_value = || Wrong::NoValue(path.into());
-        let (name, attribute) = path.split_once('.').ok_or_else(no_value)?;
-        let (attribute, base) = match attribute.strip_suffix(".base") {
-            Some(attribute) => (attribute, true),
-            None => (attribute, false),
-        };
-        let entity = self
-            .entity(name)
-            .ok_or_else(|| Wrong::NoEntity(name.into()))?;
-        let view = kepler_ugas::view(&self.world, entity).ok_or_else(no_value)?;
-        let id = AttributeId::of(attribute);
-        if base {
-            view.base(id)
-        } else {
-            view.current(id)
+        let (first, _) = path
+            .split_once('.')
+            .ok_or_else(|| Wrong::NoValue(path.into()))?;
+        let mut wrong = Wrong::NoEntity(first.into());
+        let mut found = None;
+        // A name can have dots, so each dot can be the one after the entity.
+        for (dot, _) in path.match_indices('.') {
+            let (name, attribute) = (&path[..dot], &path[dot + 1..]);
+            let Some(entity) = self.entity(name) else {
+                continue;
+            };
+            wrong = Wrong::NoValue(path.into());
+            let Some(view) = kepler_ugas::view(&self.world, entity) else {
+                continue;
+            };
+            let current = view.current(AttributeId::of(attribute));
+            let of_base = attribute.strip_suffix(".base");
+            let base = of_base.and_then(|attribute| view.base(AttributeId::of(attribute)));
+            for value in [current, base].into_iter().flatten() {
+                if found.replace(value).is_some() {
+                    return Err(Wrong::Unclear(path.into()));
+                }
+            }
         }
-        .ok_or_else(no_value)
+        found.ok_or(wrong)
     }
 }
 
@@ -413,25 +428,20 @@ impl Game for Ugas {
             let Some(view) = kepler_ugas::view(&self.world, *entity) else {
                 continue;
             };
-            let mut add = |what: String, value| {
-                let place = Place {
-                    entity: Some(name.clone()),
-                    name: what,
-                };
-                values.insert(place, value);
+            let mut add = |what, value| {
+                let entity = name.clone();
+                values.insert(Place::Of { entity, what }, value);
             };
             for attribute in view.attributes() {
                 let id = AttributeId::of(attribute);
-                for (what, value) in [
-                    (attribute.to_owned(), view.current(id)),
-                    (format!("{attribute}.base"), view.base(id)),
-                ] {
+                for (base, value) in [(false, view.current(id)), (true, view.base(id))] {
                     if let Some(value) = value {
-                        add(what, value.into());
+                        let name = attribute.to_owned();
+                        add(Reading::Attribute { name, base }, value.into());
                     }
                 }
             }
-            add("effects".into(), Value::Text(self.effects(&view)));
+            add(Reading::Effects, Value::Text(self.effects(&view)));
         }
         values
     }

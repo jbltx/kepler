@@ -8,7 +8,8 @@ use std::{
 
 use kepler_replay::ugas::{Input, Ugas};
 use kepler_replay::{
-    Differences, Diverged, Fork, Header, Replay, Value, compare, differences, play, seek,
+    Differences, Diverged, Fork, Header, Place, Reading, Replay, Value, compare, differences, play,
+    seek,
 };
 use lexopt::{Arg, Parser, ValueExt};
 use serde_json::json;
@@ -424,9 +425,18 @@ fn state(differences: &Differences) -> serde_json::Value {
         Some(Value::Text(text)) => json!(text),
     };
     let values = differences.values.iter().map(|found| {
+        let (entity, name, kind) = match &found.place {
+            Place::Global(name) => (None, Some(name), "global"),
+            Place::Of { entity, what } => match what {
+                Reading::Attribute { name, base: false } => (Some(entity), Some(name), "current"),
+                Reading::Attribute { name, base: true } => (Some(entity), Some(name), "base"),
+                Reading::Effects => (Some(entity), None, "effects"),
+            },
+        };
         json!({
-            "entity": found.place.entity,
-            "name": found.place.name,
+            "entity": entity,
+            "name": name,
+            "kind": kind,
             "a": value(&found.a),
             "b": value(&found.b),
         })
@@ -439,7 +449,8 @@ fn describe(differences: &Differences, lines: &mut Vec<String>) {
     let show = |value: &Option<Value>| match value {
         None => "not there".to_owned(),
         Some(value) => match value.to_string() {
-            text if text.is_empty() => "nothing".to_owned(),
+            // In brackets, because an effect can have the name `nothing`.
+            text if text.is_empty() => "(nothing)".to_owned(),
             text => text,
         },
     };

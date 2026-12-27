@@ -388,8 +388,8 @@ fn a_branch_with_more_damage() {
     assert_eq!(
         found["state"],
         json!({"parts": ["ugas.controller"], "values": [
-            {"entity": "hero", "name": "Health", "a": 75.0, "b": 90.0},
-            {"entity": "hero", "name": "Health.base", "a": 75.0, "b": 90.0},
+            {"entity": "hero", "name": "Health", "kind": "current", "a": 75.0, "b": 90.0},
+            {"entity": "hero", "name": "Health", "kind": "base", "a": 75.0, "b": 90.0},
         ]})
     );
     let (_, out, _) = kepler(&["replay", "diff", &branch, &replay]);
@@ -445,11 +445,65 @@ fn a_branch_with_other_steps() {
          a has ticks 0 to 1200, b has ticks 40 to 71\n\
          input in b: {\"apply\":{\"effect\":\"GE_Burn\",\"level\":null,\"to\":\"hero\"}}\n\
          different parts: ugas.clock, ugas.controller, ugas.events\n\
-         hero.effects: GE_Burn until 3 s in a, GE_Burn until 3 s, GE_Burn until 3.6666666666666665 s in b\n"
+         hero (active effects): GE_Burn until 3 s in a, GE_Burn until 3 s, GE_Burn until 3.6666666666666665 s in b\n"
     );
 }
 
 /// An input that the run had at the very tick is in the state of the branch already.
+/// Attributes with names that look like other values, where only the hidden value differs.
+#[test]
+fn diff_tells_values_with_similar_names_apart() {
+    let folder = Folder::new();
+    let run = |file: &str, steps: &Value| {
+        let mut script = script(0.0, 0.0);
+        script["scene"]["effects"] = json!([
+            {"name": "GE_Name", "duration": "infinite",
+             "modifiers": [{"attribute": "effects", "operation": "add", "value": 1.0}]},
+            {"name": "GE_Base", "duration": "infinite",
+             "modifiers": [{"attribute": "Health.base", "operation": "add", "value": 1.0}]},
+            {"name": "nothing", "duration": "infinite"}
+        ]);
+        script["scene"]["controllers"][0]["attributes"] = json!([
+            {"name": "Health", "base": 1.0}, {"name": "Health.base", "base": 2.0},
+            {"name": "effects", "base": 3.0}
+        ]);
+        script["steps"] = steps.clone();
+        recorded(&folder, file, &script)
+    };
+    let apply = |effect: &str| json!([{"set": {"apply": {"effect": effect, "to": "hero"}}}, {"advance": 1}]);
+    let (script, none) = run("none", &json!([{"advance": 1}]));
+    for (file, effect, line, value) in [
+        (
+            "name",
+            "GE_Name",
+            Some("hero.effects: 3 in a, 4 in b"),
+            json!({"entity": "hero", "name": "effects", "kind": "current", "a": 3.0, "b": 4.0}),
+        ),
+        (
+            "base",
+            "GE_Base",
+            Some("hero.\"Health.base\": 2 in a, 3 in b"),
+            json!({"entity": "hero", "name": "Health.base", "kind": "current", "a": 2.0, "b": 3.0}),
+        ),
+        ("nothing", "nothing", None, Value::Null),
+    ] {
+        let (_, other) = run(file, &apply(effect));
+        let args = ["replay", "diff", &none, &other, "--script", &script];
+        let (code, out, _) = kepler(&args);
+        assert_eq!(code, 1);
+        let effects = format!("hero (active effects): (nothing) in a, {effect} in b");
+        let mut lines: Vec<&str> = line.into_iter().collect();
+        lines.push(&effects);
+        assert!(out.ends_with(&format!("\n{}\n", lines.join("\n"))), "{out}");
+
+        let mut values = vec![value];
+        values.retain(|value| !value.is_null());
+        values
+            .push(json!({"entity": "hero", "name": null, "kind": "effects", "a": "", "b": effect}));
+        assert_eq!(answer(&args).1["state"]["values"], json!(values));
+    }
+}
+
 #[test]
 fn a_branch_at_an_input_keeps_it() {
     let folder = Folder::new();

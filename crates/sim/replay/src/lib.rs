@@ -36,7 +36,7 @@ mod file;
 mod run;
 pub mod ugas;
 
-pub use diff::{Difference, Differences, Place, Shared, Value, compare, differences};
+pub use diff::{Difference, Differences, Place, Reading, Shared, Value, compare, differences};
 pub use file::{
     FORMAT, Header, Origin, Refused, Replay, Snapshot, Timed, Unreadable, What, is_replay,
 };
