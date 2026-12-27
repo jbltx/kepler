@@ -25,7 +25,7 @@ In the window:
   P            pause, and go on
   N            one tick
   Enter        start again
-  C            put the camera back
+  C            put the camera back, or only the zoom in arena
   V            write a replay since the start, to --replay or else to arena.replay
   Scroll or pinch to zoom, drag to turn the camera around a pile.";
 
