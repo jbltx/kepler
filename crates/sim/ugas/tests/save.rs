@@ -3,8 +3,9 @@
 use kepler_ecs::{Entity, World};
 use kepler_math::Pcg32;
 use kepler_ugas::content::{
-    AbilityGrant, AttributeDef, AttributeSet, Bound, Calculation, Change, Content, ControllerDef,
-    Definitions, Duration, EffectDef, ExecutionPolicy, Magnitude, Modifier, Operation, Period, Tag,
+    AbilityDef, AbilityGrant, AttributeDef, AttributeSet, Bound, Calculation, Change, Content,
+    ControllerDef, Definitions, Duration, EffectDef, ExecutionPolicy, Magnitude, Modifier,
+    Operation, Period, Tag,
 };
 use kepler_ugas::save::{
     CaptureError, Digits, DurationPolicy, PeriodicState, QueuePlace, Reason, Record, Refused,
@@ -90,7 +91,10 @@ fn content(effects: Vec<EffectDef>) -> Content {
             ],
             ..ControllerDef::default()
         }],
-        abilities: vec!["Kick".into()],
+        abilities: vec![AbilityDef {
+            name: "Kick".into(),
+            ..AbilityDef::default()
+        }],
         inputs: vec!["Fire".into()],
         ..Definitions::default()
     })
@@ -375,11 +379,8 @@ fn a_load_refuses_what_the_world_cannot_have() {
         (Reason::NotSupported, |d| {
             d.active_effects[0].instigator = Some("wizard".into());
         }),
-        (Reason::NotSupported, |d| {
-            d.active_effects[0].instigator = None;
-        }),
-        (Reason::NotSupported, |d| {
-            d.active_effects[0].source_ability = Some("Kick".into());
+        (Reason::UnknownReference, |d| {
+            d.active_effects[0].source_ability = Some("Punch".into());
         }),
         (Reason::UnknownReference, |d| {
             d.granted_abilities[0].input_id = Some("Jump".into());
@@ -576,7 +577,10 @@ fn three_controllers(effects: Vec<EffectDef>) -> Content {
                 ..ControllerDef::default()
             })
             .collect(),
-        abilities: vec!["Kick".into()],
+        abilities: vec![AbilityDef {
+            name: "Kick".into(),
+            ..AbilityDef::default()
+        }],
         inputs: vec!["Fire".into()],
         ..Definitions::default()
     })
@@ -930,25 +934,15 @@ fn an_advance_by_no_time_is_refused() {
 
 #[test]
 fn a_name_that_the_content_lacks_stops_a_capture() {
-    let grant_of = |ability, input| AbilityGrant {
-        input: Some(InputId::of(input)),
-        ..AbilityGrant::new(AbilityId::of(ability))
+    let (mut world, entity) = world(content(vec![]));
+    let kick = AbilityGrant {
+        input: Some(InputId::of("Lost")),
+        ..AbilityGrant::new(AbilityId::of("Kick"))
     };
-    for (ability, missing) in [
-        (
-            grant_of("Lost", "Fire"),
-            MissingContent::Ability(AbilityId::of("Lost")),
-        ),
-        (
-            grant_of("Kick", "Lost"),
-            MissingContent::Input(InputId::of("Lost")),
-        ),
-    ] {
-        let (mut world, entity) = world(content(vec![]));
-        grant(&mut world, entity, ability).unwrap();
-        let error = capture(&mut world, entity, HERO).unwrap_err();
-        assert_eq!(error, CaptureError::Missing(missing));
-    }
+    grant(&mut world, entity, kick).unwrap();
+    let error = capture(&mut world, entity, HERO).unwrap_err();
+    let missing = MissingContent::Input(InputId::of("Lost"));
+    assert_eq!(error, CaptureError::Missing(missing));
 }
 
 /// Where `f64` seconds are coarser than a unit, a time just below the period could be written as the

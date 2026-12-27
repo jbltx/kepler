@@ -1,7 +1,7 @@
 use crate::content::{AbilityGrant, Bound, Change, Config, Content, EffectDef, Operation};
 use crate::time::{Schedule, Time};
-use crate::{AbilityId, AttributeId, ControllerId, EffectId, InputId, TagId};
-use kepler_ecs::Component;
+use crate::{AbilityId, AttributeId, ControllerId, EffectId, InputId, TagId, TeamId};
+use kepler_ecs::{Component, Entity};
 use kepler_math::Pcg32;
 use kepler_math::f64::clamp;
 use serde::{Deserialize, Serialize};
@@ -30,6 +30,36 @@ pub struct Grant {
     pub source: Option<Handle>,
 }
 
+/// Who applied an effect.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Source {
+    /// `None` after a load of a document that names nobody. The entity may also be gone.
+    pub instigator: Option<Entity>,
+    /// If its cost, its cooldown or a task applied it.
+    pub ability: Option<AbilityId>,
+}
+
+/// An ability that runs. Between two calls, it waits.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Activation {
+    pub grant: GrantHandle,
+    pub ability: AbilityId,
+    /// That of the grant.
+    pub level: NonZeroU32,
+    /// The one that the activation named. It may be gone.
+    pub target: Option<Entity>,
+    /// The index of the task that waits.
+    pub task: usize,
+    /// When the wait is over.
+    pub due: Time,
+    /// Orders the waits of all controllers by when they began.
+    pub rank: u64,
+    /// Gives each effect that needs one its own stream (UGAS §9.5).
+    pub stream: Pcg32,
+    /// Its cleanup runs, so nothing may cancel it again. Always `false` between two calls.
+    pub ending: bool,
+}
+
 /// An active effect.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Running {
@@ -47,6 +77,10 @@ pub(crate) struct Running {
     pub executions: u64,
     /// If the effect has calculations.
     pub stream: Option<Pcg32>,
+    pub source: Source,
+    /// The abilities that it granted are being cancelled, so nothing may remove it again. Always
+    /// `false` between two calls.
+    pub ending: bool,
 }
 
 impl Running {
@@ -72,6 +106,7 @@ pub(crate) struct Waiting {
     pub duration: Option<Time>,
     /// Drawn when it was applied, if the effect has calculations.
     pub stream: Option<Pcg32>,
+    pub source: Source,
 }
 
 /// The attributes and effects of an entity. Tag counts and Current Values follow from these, so
@@ -89,8 +124,14 @@ pub(crate) struct Controller {
     /// In the order they were made.
     pub grants: Vec<Grant>,
     pub last_grant: u64,
-    /// Gives each application that needs one its own stream, and nothing else (UGAS §9.5).
+    /// In the order they started. A grant has at most one.
+    pub activations: Vec<Activation>,
+    /// Gives each application and activation that needs one its own stream, and nothing else (UGAS
+    /// §9.5).
     pub stream: Pcg32,
+    pub team: Option<TeamId>,
+    /// Orders all controllers by when they were made.
+    pub born: u64,
 }
 
 /// Current Values during one call. `None` if the controller lacks the attribute.
@@ -124,7 +165,13 @@ impl Component for Controller {
 
 impl Controller {
     /// `replaced` is the controller that the entity has. Its handles aren't given again.
-    pub fn new(id: ControllerId, config: &Config, seed: u64, replaced: Option<&Self>) -> Self {
+    pub fn new(
+        id: ControllerId,
+        config: &Config,
+        seed: u64,
+        born: u64,
+        replaced: Option<&Self>,
+    ) -> Self {
         let mut controller = Self {
             config: id,
             base: config
@@ -137,7 +184,10 @@ impl Controller {
             last_handle: replaced.map_or(0, |r| r.last_handle),
             grants: vec![],
             last_grant: replaced.map_or(0, |r| r.last_grant),
+            activations: vec![],
             stream: Pcg32::new(seed, 0),
+            team: config.team,
+            born,
         };
         for ability in &config.abilities {
             controller.grant(*ability, None);
@@ -283,7 +333,8 @@ impl Controller {
     }
 
     /// Whether this cost leaves every attribute at its minimum or above, or at 0 if it has none.
-    /// Nothing is clamped (UGAS §8.3).
+    /// Nothing is clamped (UGAS §8.3). A random cost is what an activation would pay now. That takes
+    /// its own stream from the controller, and the cost is the first to draw from it (UGAS §9.5).
     pub fn affordable(&self, content: &Content, cost: &EffectDef, level: NonZeroU32) -> bool {
         let has = |id| self.base.contains_key(&id);
         // Unlike an application, a cost must not name an attribute that the controller lacks.
@@ -294,8 +345,9 @@ impl Controller {
         }
         let mut changes = self.changes(content, cost, level);
         if !cost.calculations.is_empty() {
-            // The stream that an application would draw next, from a copy: a check draws nothing.
-            let mut stream = self.stream.clone().derive();
+            // On a copy: a check draws nothing.
+            let mut activation = self.stream.clone().derive();
+            let mut stream = activation.derive();
             for calculation in &cost.calculations {
                 changes.extend(calculation.execute(&mut stream));
             }
@@ -342,7 +394,7 @@ impl Controller {
         }
     }
 
-    /// How often effects and the configuration give this tag. With `below`, tags under it count too.
+    /// How often effects, abilities and the configuration give this tag. With `below`, tags under it count too.
     pub fn tag_count(&self, content: &Content, tag: TagId, below: bool) -> usize {
         let owned = content
             .controller(self.config)
@@ -351,9 +403,14 @@ impl Controller {
             .running
             .iter()
             .flat_map(|r| &content.known(r.effect).granted_tags);
+        let active = self
+            .activations
+            .iter()
+            .flat_map(|a| &content.granted(a.ability).owned_tags);
         owned
             .iter()
             .chain(granted)
+            .chain(active)
             .filter(|t| t.id() == tag || (below && t.matches(tag)))
             .count()
     }
