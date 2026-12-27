@@ -6,9 +6,10 @@
 //!
 //! Only lines in `crates/sim` count, and only those that differ from where the branch left `main`.
 //! A large change has more mutants than a gate has time for. The gate then checks some from each
-//! file, always the same ones, and the nightly run checks all.
+//! file, always the same ones. The nightly run checks a seventh of all, so each gets its turn once a
+//! week.
 //!
-//! The gate mutates the checkout itself, to reuse its build: a copy would build Jolt again.
+//! Both mutate the checkout itself, to reuse its build: a copy would build Jolt again.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -19,12 +20,13 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 
 use crate::{
     Result,
     run::{bytes_in, command, output, read, show_command, target},
+    tools::hex_sha256,
 };
 
 /// The version to install, in a folder of its own, if it isn't there yet.
@@ -70,6 +72,9 @@ pub const UNDO: &str = "`cargo xtask mutants` or the gate still tests this chang
 /// How long the gate may mutate, in seconds on CI's machine. With a test that hangs, it takes about
 /// two minutes.
 const BUDGET: u32 = 100;
+
+/// The nightly run checks one part of all mutants, and starts again after a week.
+const PARTS: u64 = 7;
 
 /// Seconds that one mutant takes there, to build and test. Counted, not measured during the run:
 /// the same change must always get the same mutants.
@@ -332,7 +337,7 @@ fn stop_flag() -> Result<Arc<AtomicBool>> {
 }
 
 /// Tests the mutants that `which` chooses, and returns the names of those that no test caught.
-fn run(program: &str, folder: &Path, how: &[&str], which: &[&str]) -> Result<String> {
+fn run(program: &str, folder: &Path, which: &[&str]) -> Result<String> {
     // Counted before and after: none may get lost.
     let expected = list(program, which)?.lines().count();
     if expected == 0 {
@@ -343,8 +348,8 @@ fn run(program: &str, folder: &Path, how: &[&str], which: &[&str]) -> Result<Str
         program,
         &["mutants", "--no-config", "--output", &folder_arg],
     );
-    mutants.args(how).args(which);
-    println!("$ cargo mutants {} # {expected} mutants", how.join(" "));
+    mutants.arg("--in-place").args(which);
+    println!("$ cargo mutants --in-place # {expected} mutants");
     // Before the start, so that no signal gets lost.
     let stop = stop_flag()?;
     let mut child = mutants
@@ -366,6 +371,30 @@ fn run(program: &str, folder: &Path, how: &[&str], which: &[&str]) -> Result<Str
         ));
     }
     read(out.join("missed.txt"))
+}
+
+/// Tests these mutants, each with the tests of its crate, and returns the names of those that no
+/// test caught.
+fn run_each(program: &str, folder: &Path, which: &[&str], all: &[&Mutant]) -> Result<String> {
+    let (script, rest): (Vec<&Mutant>, Vec<&Mutant>) =
+        all.iter().partition(|m| m.file.starts_with(SCRIPT));
+    // A test that hangs costs up to twice what the tests take.
+    let rest_tests = [&REST[..], &["--timeout-multiplier=2"]].concat();
+    let mut missed = String::new();
+    for (group, tests) in [(rest, &rest_tests[..]), (script, &SCRIPT_TESTS)] {
+        if group.is_empty() {
+            continue;
+        }
+        let names: Vec<String> = group.iter().map(|m| exactly(m.name)).collect();
+        let mut which = [tests, which].concat();
+        which.extend(names.iter().flat_map(|name| ["--re", name]));
+        let found = list(program, &which)?;
+        if let Some(lost) = group.iter().find(|m| !found.lines().any(|l| l == m.name)) {
+            return Err(format!("cargo-mutants doesn't find {}", lost.name));
+        }
+        missed += &run(program, folder, &which)?;
+    }
+    Ok(missed)
 }
 
 /// Mutates changed lines of `crates/sim` and fails if a test misses one.
@@ -399,50 +428,64 @@ pub fn check() -> Result {
         let left = changed.len() - selected.len();
         println!("{} of {} mutants", selected.len(), changed.len());
         if left > 0 {
-            println!("{left} mutants left out to save time: the nightly run checks all");
+            println!(
+                "{left} mutants left out to save time: the nightly runs check each one within a week"
+            );
         }
 
-        let (script, rest): (Vec<&Mutant>, Vec<&Mutant>) = selected
-            .into_iter()
-            .partition(|m| m.file.starts_with(SCRIPT));
-        let mut missed = String::new();
-        // A test that hangs costs up to twice what the tests take.
-        let rest_tests = [&REST[..], &["--timeout-multiplier=2"]].concat();
-        for (group, tests) in [(rest, &rest_tests[..]), (script, &SCRIPT_TESTS)] {
-            if group.is_empty() {
-                continue;
-            }
-            let names: Vec<String> = group.iter().map(|m| exactly(m.name)).collect();
-            let mut which = tests.to_vec();
-            which.extend(["--in-diff", &file]);
-            which.extend(names.iter().flat_map(|name| ["--re", name]));
-            let found = list(&program, &which)?;
-            if let Some(lost) = group.iter().find(|m| !found.lines().any(|l| l == m.name)) {
-                return Err(format!("cargo-mutants doesn't find {}", lost.name));
-            }
-            missed += &run(&program, &folder, &["--in-place"], &which)?;
-        }
+        let missed = run_each(&program, &folder, &["--in-diff", &file], &selected)?;
         judge(&mutants(&missed)?, &allowed)
     })
 }
 
-/// Mutates all of `crates/sim`, or a part such as `0/3`, and fails if a test misses one. It works in
-/// copies, several at once.
-pub fn check_all(part: &str) -> Result {
+/// The part whose turn it is on a day, counted from 1970 in UTC.
+fn part_on(time: SystemTime) -> Result<u64> {
+    let since = time
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_err(|e| e.to_string())?;
+    Ok(since.as_secs() / (24 * 60 * 60) % PARTS)
+}
+
+/// The part that a mutant is in. It depends on nothing that another change moves, such as its line
+/// or its place in the list, or a mutant could miss its turn. A hash also spreads each crate evenly.
+fn part_of(mutant: &Mutant) -> u64 {
+    let hash = hex_sha256(format!("{} {}", mutant.file, mutant.mutation).as_bytes());
+    hash.bytes()
+        .fold(0, |rest, digit| (rest * 16 + u64::from(digit)) % PARTS)
+}
+
+/// Mutates one part of all of `crates/sim`, and fails if a test misses a mutant. `part` is a number
+/// or `today`. It uses the checkout too: each copy would build all dependencies, and CI's machine has
+/// little disk.
+pub fn check_part(part: &str) -> Result {
+    let part = match part {
+        "today" => part_on(SystemTime::now())?,
+        part => part
+            .parse()
+            .ok()
+            .filter(|part| *part < PARTS)
+            .ok_or_else(|| format!("no part {part}: say `today`, or 0 to {}", PARTS - 1))?,
+    };
     let allowed = read(EXCEPTIONS)?;
     let allowed = exceptions(&allowed)?;
     let program = program()?;
-    // First, because it takes a second.
-    stale(&mutants(&list(&program, &["--file", SIM_GLOB])?)?, &allowed)?;
+    let all = list(&program, &["--file", SIM_GLOB])?;
+    let all = mutants(&all)?;
+    // All exceptions each time, because it takes no time.
+    stale(&all, &allowed)?;
+    let chosen: Vec<&Mutant> = all
+        .iter()
+        .filter(|m| part_of(m) == part && !allowed.contains(&(m.file, m.mutation)))
+        .collect();
+    println!(
+        "part {part} of 0 to {}: {} of {} mutants. `cargo xtask mutants --part {part}` runs it again",
+        PARTS - 1,
+        chosen.len(),
+        all.len()
+    );
     let folder = target()?.join("mutants");
     alone(&folder, || {
-        let part = ["--shard", part, "--sharding", "round-robin"];
-        let rest = [&REST[..], &["--timeout=120"]].concat();
-        let mut missed = String::new();
-        for tests in [&rest[..], &SCRIPT_TESTS] {
-            let which = [&part[..], tests].concat();
-            missed += &run(&program, &folder, &["--jobs=4"], &which)?;
-        }
+        let missed = run_each(&program, &folder, &[], &chosen)?;
         judge(&mutants(&missed)?, &allowed)
     })
 }
@@ -564,6 +607,35 @@ mod tests {
         let all = mutants(&text).unwrap();
         let (fields, rest): (Vec<_>, Vec<_>) = select(&all).into_iter().partition(|m| is_forced(m));
         assert_eq!((fields.len(), rest.len()), (9, 1));
+    }
+
+    #[test]
+    fn each_part_has_its_day() {
+        let day = |day: u64| SystemTime::UNIX_EPOCH + Duration::from_secs(day * 24 * 60 * 60);
+        let week: Vec<u64> = (20_000..20_007).map(|d| part_on(day(d)).unwrap()).collect();
+        assert_eq!(week.iter().collect::<BTreeSet<_>>().len(), 7);
+        assert_eq!(part_on(day(20_007)), part_on(day(20_000)));
+        let evening = day(20_001) - Duration::from_secs(1);
+        assert_eq!(part_on(evening), part_on(day(20_000)));
+    }
+
+    #[test]
+    fn a_crate_is_spread_over_the_parts() {
+        let text: String = (0..700)
+            .map(|i| format!("{PHYSICS}:{i}:5: replace f{i} with ()\n"))
+            .collect();
+        let mut counts = [0; PARTS as usize];
+        for mutant in mutants(&text).unwrap() {
+            counts[part_of(&mutant) as usize] += 1;
+        }
+        assert!(counts.iter().all(|n| (70..=130).contains(n)), "{counts:?}");
+    }
+
+    #[test]
+    fn a_mutant_stays_in_its_part_when_its_line_moves() {
+        let text = format!("{PHYSICS}:1:5: replace f with ()\n{PHYSICS}:90:9: replace f with ()\n");
+        let both = mutants(&text).unwrap();
+        assert_eq!(part_of(&both[0]), part_of(&both[1]));
     }
 
     #[test]

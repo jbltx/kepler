@@ -29,7 +29,7 @@ const USAGE: &str = "usage: cargo xtask <command>
       --native         without wasm32
       --release        with a release build
   mutants              mutates the changed lines of `crates/sim`: a test must catch each
-      --all <k>/<n>    part k of n of all mutants, for the nightly run
+      --part <part>    a seventh of all mutants: 0 to 6, or `today` for the nightly run
   timings              measures builds against the budgets, after a gate
   room                 says whether one more worker fits on this machine
   tidy                 removes the checkouts of agents whose PR is merged
@@ -55,7 +55,7 @@ fn main() -> ExitCode {
         ["hash-compare", ref flags @ ..] => hashes::Options::parse(flags)
             .and_then(|options| machine::with_slot(|| hashes::compare(options))),
         ["mutants"] => machine::with_slot(mutants::check),
-        ["mutants", "--all", part] => machine::with_slot(|| mutants::check_all(part)),
+        ["mutants", "--part", part] => machine::with_slot(|| mutants::check_part(part)),
         ["timings"] => machine::with_slot(timings::report),
         ["room"] => machine::room(),
         ["tidy"] => tidy::run(false),
