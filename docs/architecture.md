@@ -47,7 +47,11 @@ The gates check this with lints and by comparing state hashes between Linux x64,
 
 ## Gates
 
-`cargo xtask gate` runs every PR gate. Some gates measure a number per crate and keep `main`'s numbers in `gates/baselines/<gate>.json`. A PR fails if a number gets worse than that, beyond a small tolerance for noise. A new crate passes and starts at its first number.
+`cargo xtask gate` runs every PR gate. CI runs its three parts at the same time, each on a machine of its own: `checks`, `tests` and `mutants`. `cargo xtask gate --part tests` runs one of them. The check `gate` passes only if all parts pass. A new gate goes into the part that builds the same things. The train runs all parts but the mutants on one machine, on the merged result.
+
+**The build cache.** It holds the dependencies, one cache per part. Only CI on `main` writes the one that PRs read, and only if there is none for this `Cargo.lock`. The train starts that run after it merges a new `Cargo.lock`, because GitHub doesn't start CI for what a workflow merges. Until the run ends, PRs build the new dependencies themselves.
+
+**Baselines.** Some gates measure a number per crate and keep `main`'s numbers in `gates/baselines/<gate>.json`. A PR fails if a number gets worse than that, beyond a small tolerance for noise. A new crate passes and starts at its first number.
 
 Baselines only get stricter. After a merge, the train writes the numbers that got better, through a PR of its own that changes nothing else. Only the owner makes one looser, in a PR with the label `gate-change`.
 
@@ -55,7 +59,7 @@ Baselines only get stricter. After a merge, the train writes the numbers that go
 |---|---|---|---|
 | `coverage` | Line coverage from the tests, without the code in `tests/` | Higher | 0.5 points |
 
-**Mutants.** The last step changes the lines of `crates/sim` that a PR touches in small ways, such as `<` to `<=`. A test must fail with each change. The step gets about 2 minutes on CI. If a PR has more mutants than that, it checks some from each file, always the same ones, and prints how many it left out. CI minutes are paid, so the nightly run checks a seventh of `crates/sim` each night, about 300 mutants. We estimate 30 to 60 minutes on CI for that. Each mutant gets its turn once a week, so a gap that the gate left out is found within a week. `cargo xtask mutants --part <0-6>` runs the same part by hand. The train skips the step, because each PR's own gate ran it. A mutant that changes nothing a test could see goes into `crates/sim/equivalent-mutants.txt` with a reason, which the reviewer checks.
+**Mutants.** This part changes the lines of `crates/sim` that a PR touches in small ways, such as `<` to `<=`. A test must fail with each change. The part gets about 2 minutes on CI. If a PR has more mutants than that, it checks some from each file, always the same ones, and prints how many it left out. CI minutes are paid, so the nightly run checks a seventh of `crates/sim` each night, about 300 mutants. We estimate 30 to 60 minutes on CI for that. Each mutant gets its turn once a week, so a gap that the gate left out is found within a week. `cargo xtask mutants --part <0-6>` runs the same part by hand. The train skips the part, because each PR's own gate ran it. A mutant that changes nothing a test could see goes into `crates/sim/equivalent-mutants.txt` with a reason, which the reviewer checks.
 
 ## Merge train
 

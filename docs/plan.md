@@ -300,7 +300,7 @@ Rule: a fresh agent, never a cold machine.
 | Merge train batch | 10 min |
 | Hub playtest start | 100 ms |
 
-These are targets, not measurements. M0 measures them, and `cargo xtask timings` reports them on each PR. A regression over 20% needs a reason in the PR.
+These are targets, not measurements. M0 measures them, and `cargo xtask timings` reports them on each PR. A regression over 20% needs a reason in the PR. **Since then:** CI runs the gate in parts at the same time, so the PR budget holds for each part, with the time to set up its machine.
 
 ## What I need from you
 
