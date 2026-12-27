@@ -1,10 +1,11 @@
 //! A UGAS scene as a [`Game`]: controllers on named entities, and effects to apply to them.
 
+use crate::diff::{Place, Value};
 use crate::run::Game;
 use kepler_ecs::codec::{CodecError, Writer};
 use kepler_ecs::{Entity, Schedule, World};
 use kepler_ugas::content::{self, Content, Definitions, InvalidContent};
-use kepler_ugas::{AttributeId, ControllerId, EffectId, EffectSpec, Rejected};
+use kepler_ugas::{AttributeId, ControllerId, EffectId, EffectSpec, Rejected, View};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fmt;
@@ -111,6 +112,30 @@ impl Scene {
         Ok(xxh3_64(bytes.as_bytes()))
     }
 
+    /// Whether a run of `before` can go on with this scene. Entities and Base Values are in the state,
+    /// so a change to them would do nothing.
+    ///
+    /// # Errors
+    /// Names what such a run can't change.
+    pub fn can_follow(&self, before: &Self) -> Result<(), Wrong> {
+        if self.entities != before.entities {
+            return Err(Wrong::InState("the entities".into()));
+        }
+        let start = |scene: &Self, name: &str| {
+            let found = scene.controllers.iter().find(|c| c.name == name);
+            let attributes = found.map(|c| c.attributes.iter().map(|a| (a.name.clone(), a.base)));
+            attributes.map(Iterator::collect::<Vec<_>>)
+        };
+        for Placement { controller, .. } in &self.entities {
+            if start(self, controller) != start(before, controller) {
+                return Err(Wrong::InState(format!(
+                    "the attributes of `{controller}` or their base values"
+                )));
+            }
+        }
+        Ok(())
+    }
+
     fn definitions(&self) -> Definitions {
         let effects = self.effects.iter().map(|effect| content::EffectDef {
             name: effect.name.clone(),
@@ -197,6 +222,8 @@ pub enum Wrong {
     NoEffect(String),
     /// What [`Ugas::observe`] can't read.
     NoValue(String),
+    /// A run that goes on can't change this.
+    InState(String),
 }
 
 impl fmt::Display for Wrong {
@@ -211,32 +238,45 @@ impl fmt::Display for Wrong {
                 f,
                 "`{path}` is no value: write <entity>.<attribute>, or <entity>.<attribute>.base"
             ),
+            Self::InState(what) => write!(
+                f,
+                "a run that goes on can't change {what}: the state has them since tick 0. Play the \
+                 changed script from the start instead"
+            ),
         }
     }
 }
 
 impl std::error::Error for Wrong {}
 
-/// A running scene.
-pub struct Ugas {
-    world: World,
-    schedule: Schedule,
+/// A scene that is ready to start. To start it many times checks its content only once.
+#[derive(Clone, Debug)]
+pub struct Stage {
     content: Arc<Content>,
-    entities: BTreeMap<String, Entity>,
-    rejected: Option<Rejected>,
+    entities: Vec<Placement>,
 }
 
-impl Ugas {
+impl Stage {
+    /// # Errors
+    /// If the content is wrong.
+    pub fn new(scene: &Scene) -> Result<Self, Wrong> {
+        let content = Content::new(scene.definitions()).map_err(Wrong::Content)?;
+        Ok(Self {
+            content: Arc::new(content),
+            entities: scene.entities.clone(),
+        })
+    }
+
     /// The scene at tick 0. Each entity's random stream follows from `seed` and its name.
     ///
     /// # Errors
-    /// If the content is wrong, two entities have one name, or a controller is missing.
-    pub fn new(scene: &Scene, seed: u64) -> Result<Self, Wrong> {
-        let content = Arc::new(Content::new(scene.definitions()).map_err(Wrong::Content)?);
+    /// If two entities have one name, or a controller is missing.
+    pub fn start(&self, seed: u64) -> Result<Ugas, Wrong> {
+        let content = Arc::clone(&self.content);
         let mut world = World::new();
         kepler_ugas::install(&mut world, Arc::clone(&content));
         let mut entities = BTreeMap::new();
-        for placement in &scene.entities {
+        for placement in &self.entities {
             let entity = world.spawn();
             if entities.insert(placement.name.clone(), entity).is_some() {
                 return Err(Wrong::Twice(placement.name.clone()));
@@ -248,7 +288,7 @@ impl Ugas {
         }
         let mut schedule = Schedule::new();
         schedule.add("ugas", kepler_ugas::tick);
-        Ok(Self {
+        Ok(Ugas {
             world,
             schedule,
             content,
@@ -256,10 +296,45 @@ impl Ugas {
             rejected: None,
         })
     }
+}
+
+/// A running scene.
+pub struct Ugas {
+    world: World,
+    schedule: Schedule,
+    content: Arc<Content>,
+    entities: BTreeMap<String, Entity>,
+    rejected: Option<Rejected>,
+}
+
+impl Ugas {
+    /// The scene at tick 0, as [`Stage::start`] gives it.
+    ///
+    /// # Errors
+    /// If the content is wrong, two entities have one name, or a controller is missing.
+    pub fn new(scene: &Scene, seed: u64) -> Result<Self, Wrong> {
+        Stage::new(scene)?.start(seed)
+    }
 
     #[must_use]
     pub fn entity(&self, name: &str) -> Option<Entity> {
         self.entities.get(name).copied()
+    }
+
+    /// The active effects of an entity, such as `GE_Burn until 3 s, GE_Armor level 2`.
+    fn effects(&self, view: &View<'_>) -> String {
+        let effects = view.effects().map(|active| {
+            let known = self.content.effect(active.effect);
+            let mut text = known.map_or_else(String::new, |effect| effect.name.clone());
+            if active.level > NonZeroU32::MIN {
+                text += &format!(" level {}", active.level);
+            }
+            if let Some(end) = active.end {
+                text += &format!(" until {} s", end.seconds());
+            }
+            text
+        });
+        effects.collect::<Vec<_>>().join(", ")
     }
 
     /// Why UGAS refused the last input. `None` if it took it.
@@ -325,5 +400,39 @@ impl Game for Ugas {
 
     fn world_mut(&mut self) -> &mut World {
         &mut self.world
+    }
+
+    fn check(&self) -> Result<(), String> {
+        kepler_ugas::check(&self.world).map_err(|missing| missing.to_string())
+    }
+
+    /// Of each entity, all attributes and the active effects.
+    fn values(&self) -> BTreeMap<Place, Value> {
+        let mut values = BTreeMap::new();
+        for (name, entity) in &self.entities {
+            let Some(view) = kepler_ugas::view(&self.world, *entity) else {
+                continue;
+            };
+            let mut add = |what: String, value| {
+                let place = Place {
+                    entity: Some(name.clone()),
+                    name: what,
+                };
+                values.insert(place, value);
+            };
+            for attribute in view.attributes() {
+                let id = AttributeId::of(attribute);
+                for (what, value) in [
+                    (attribute.to_owned(), view.current(id)),
+                    (format!("{attribute}.base"), view.base(id)),
+                ] {
+                    if let Some(value) = value {
+                        add(what, value.into());
+                    }
+                }
+            }
+            add("effects".into(), Value::Text(self.effects(&view)));
+        }
+        values
     }
 }

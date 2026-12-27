@@ -1,9 +1,12 @@
 //! Records a run, and plays one again to compare its hashes.
 
-use crate::file::{Header, Replay, Snapshot, Timed};
+use crate::diff::{Place, Value};
+use crate::file::{Header, Origin, Replay, Snapshot, Timed};
 use kepler_ecs::World;
+use kepler_ecs::codec::CodecError;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use std::collections::BTreeMap;
 use std::fmt;
 
 /// A world with its systems, and the inputs that it takes.
@@ -27,6 +30,21 @@ pub trait Game {
     fn world(&self) -> &World;
 
     fn world_mut(&mut self) -> &mut World;
+
+    /// Whether the game can go on from a state that was just loaded into its world. Other content may
+    /// lack something that the state refers to.
+    ///
+    /// # Errors
+    /// Says what is missing.
+    fn check(&self) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// What the state holds, in a form that people and agents can read. It only helps to see how two
+    /// states differ, so it needn't be complete.
+    fn values(&self) -> BTreeMap<Place, Value> {
+        BTreeMap::new()
+    }
 }
 
 /// Plays a game and writes down what it needs to play it again.
@@ -43,6 +61,7 @@ impl<G: Game> Recorder<G> {
             game,
             replay: Replay {
                 header,
+                origin: None,
                 inputs: Vec::new(),
                 snapshots: Vec::new(),
                 hashes: Vec::new(),
@@ -59,7 +78,7 @@ impl<G: Game> Recorder<G> {
     /// The tick that the inputs go to.
     #[must_use]
     pub fn tick(&self) -> u64 {
-        self.replay.hashes.len() as u64
+        self.replay.first() + self.replay.hashes.len() as u64
     }
 
     /// Gives the game an input at this tick.
@@ -83,6 +102,24 @@ impl<G: Game> Recorder<G> {
         for _ in 0..ticks {
             self.close()?;
             self.game.tick()?;
+        }
+        Ok(())
+    }
+
+    /// Goes on as `run` did after this tick: with its inputs, up to its last tick.
+    ///
+    /// # Errors
+    /// If this game refuses one of the inputs, or can't run a tick.
+    pub fn follow(&mut self, run: &Replay<G::Input>) -> Result<(), Diverged<G::Error>> {
+        while self.tick() < run.last() {
+            let tick = self.tick();
+            self.advance(1)
+                .map_err(|error| Diverged::State { tick, error })?;
+            let tick = self.tick();
+            for input in run.inputs_at(tick) {
+                self.input(input.clone())
+                    .map_err(|error| Diverged::Input { tick, error })?;
+            }
         }
         Ok(())
     }
@@ -120,6 +157,10 @@ pub enum Diverged<E> {
     Hash { tick: u64, recorded: u64, now: u64 },
     /// A snapshot doesn't load, or its state has another hash than the run at its tick.
     Snapshot { tick: u64, why: String },
+    /// The run doesn't have this tick.
+    NoTick { tick: u64, first: u64, last: u64 },
+    /// An input can't be written down.
+    Unwritable(CodecError),
 }
 
 impl<E: fmt::Display> fmt::Display for Diverged<E> {
@@ -136,6 +177,11 @@ impl<E: fmt::Display> fmt::Display for Diverged<E> {
                 "tick {tick}: the state hash is {now:016x}, and it was {recorded:016x}"
             ),
             Self::Snapshot { tick, why } => write!(f, "tick {tick}: the snapshot {why}"),
+            Self::NoTick { tick, first, last } => write!(
+                f,
+                "the run has no tick {tick}: it goes from tick {first} to {last}"
+            ),
+            Self::Unwritable(error) => write!(f, "the run can't be written: {error}"),
         }
     }
 }
@@ -155,57 +201,182 @@ pub fn play<G: Game>(
     mut game: G,
     fresh: impl Fn() -> G,
 ) -> Result<G, Diverged<G::Error>> {
-    let last = replay.ticks();
-    for (tick, &recorded) in (0..).zip(&replay.hashes) {
-        for input in replay.inputs_at(tick) {
-            game.input(input)
-                .map_err(|error| Diverged::Input { tick, error })?;
-        }
-        let now = game
-            .world()
-            .hash()
-            .map_err(|error| Diverged::State { tick, error })?;
-        if now != recorded {
-            return Err(Diverged::Hash {
-                tick,
-                recorded,
-                now,
-            });
-        }
-        if tick < last {
-            game.tick()
-                .map_err(|error| Diverged::State { tick, error })?;
-        }
-    }
+    begin(replay, &mut game)?;
+    go_on(replay, &mut game, replay.first(), replay.last())?;
     for snapshot in &replay.snapshots {
-        let tick = snapshot.tick;
-        let mut other = fresh();
-        let world = other.world_mut();
-        let now = world
-            .load(&snapshot.bytes)
-            .and_then(|()| world.hash())
-            .map_err(|e| Diverged::Snapshot {
-                tick,
-                why: format!("doesn't load: {e}"),
-            })?;
-        let recorded = usize::try_from(tick)
-            .ok()
-            .and_then(|t| replay.hashes.get(t).copied());
-        match recorded {
-            Some(recorded) if recorded == now => {}
-            Some(recorded) => {
-                return Err(Diverged::Snapshot {
-                    tick,
-                    why: format!("has hash {now:016x}, and the run had {recorded:016x}"),
-                });
-            }
-            None => {
-                return Err(Diverged::Snapshot {
-                    tick,
-                    why: "comes after the last tick".into(),
-                });
-            }
-        }
+        restore(replay, &mut fresh(), snapshot)?;
     }
     Ok(game)
+}
+
+/// Brings `game`, which must be fresh, to a tick of the replay, after the inputs of that tick. It
+/// starts from the nearest snapshot, so it runs no tick before that. Each hash on the way must be the
+/// recorded one.
+///
+/// Call [`Replay::fits`] first, as for [`play`].
+///
+/// # Errors
+/// If the run doesn't have the tick, or differs from the recorded one.
+pub fn seek<G: Game>(
+    replay: &Replay<G::Input>,
+    mut game: G,
+    tick: u64,
+) -> Result<G, Diverged<G::Error>> {
+    let (first, last) = (replay.first(), replay.last());
+    if !(first..=last).contains(&tick) {
+        return Err(Diverged::NoTick { tick, first, last });
+    }
+    let from = match replay.snapshot_before(tick) {
+        Some(snapshot) => {
+            restore(replay, &mut game, snapshot)?;
+            snapshot.tick
+        }
+        None => {
+            begin(replay, &mut game)?;
+            first
+        }
+    };
+    go_on(replay, &mut game, from, tick)?;
+    Ok(game)
+}
+
+/// Brings a fresh game to the first tick of a replay.
+fn begin<G: Game>(replay: &Replay<G::Input>, game: &mut G) -> Result<(), Diverged<G::Error>> {
+    if let Some(origin) = &replay.origin {
+        load(game, origin.tick, &origin.state)?;
+    }
+    enter(replay, game, replay.first())
+}
+
+/// Runs the ticks after `from`, up to `to`.
+fn go_on<G: Game>(
+    replay: &Replay<G::Input>,
+    game: &mut G,
+    from: u64,
+    to: u64,
+) -> Result<(), Diverged<G::Error>> {
+    for tick in from..to {
+        game.tick()
+            .map_err(|error| Diverged::State { tick, error })?;
+        enter(replay, game, tick + 1)?;
+    }
+    Ok(())
+}
+
+/// Gives the game the inputs of a tick. Then its hash must be the recorded one.
+fn enter<G: Game>(
+    replay: &Replay<G::Input>,
+    game: &mut G,
+    tick: u64,
+) -> Result<(), Diverged<G::Error>> {
+    for input in replay.inputs_at(tick) {
+        game.input(input)
+            .map_err(|error| Diverged::Input { tick, error })?;
+    }
+    let now = game
+        .world()
+        .hash()
+        .map_err(|error| Diverged::State { tick, error })?;
+    match replay.hash_at(tick) {
+        Some(recorded) if recorded != now => Err(Diverged::Hash {
+            tick,
+            recorded,
+            now,
+        }),
+        _ => Ok(()),
+    }
+}
+
+/// Loads a snapshot of a replay. It must have the hash of its tick.
+fn restore<G: Game>(
+    replay: &Replay<G::Input>,
+    game: &mut G,
+    snapshot: &Snapshot,
+) -> Result<(), Diverged<G::Error>> {
+    let tick = snapshot.tick;
+    let wrong = |why| Diverged::Snapshot { tick, why };
+    load(game, tick, &snapshot.bytes)?;
+    let now = game
+        .world()
+        .hash()
+        .map_err(|error| Diverged::State { tick, error })?;
+    match replay.hash_at(tick) {
+        Some(recorded) if recorded == now => Ok(()),
+        Some(recorded) => Err(wrong(format!(
+            "has hash {now:016x}, and the run had {recorded:016x}"
+        ))),
+        None => Err(wrong("comes after the last tick".into())),
+    }
+}
+
+/// Loads a state that the game can go on from.
+fn load<G: Game>(game: &mut G, tick: u64, state: &[u8]) -> Result<(), Diverged<G::Error>> {
+    let wrong = |why| Diverged::Snapshot { tick, why };
+    game.world_mut()
+        .load(state)
+        .map_err(|e| wrong(format!("doesn't load: {e}")))?;
+    let found = game.world().tick();
+    if found != tick {
+        return Err(wrong(format!("is one of tick {found}")));
+    }
+    game.check()
+        .map_err(|why| wrong(format!("doesn't fit: {why}")))
+}
+
+/// A tick of a run from which others go on. To start one costs a load of the state, however many
+/// ticks came before.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Fork {
+    origin: Origin,
+}
+
+impl Fork {
+    /// Goes to a tick of `replay` with [`seek`], and keeps its state. `game` must be fresh, with the
+    /// content of the replay.
+    ///
+    /// # Errors
+    /// As [`seek`].
+    pub fn new<G: Game>(
+        replay: &Replay<G::Input>,
+        game: G,
+        tick: u64,
+    ) -> Result<Self, Diverged<G::Error>> {
+        let game = seek(replay, game, tick)?;
+        let state = game
+            .world()
+            .save()
+            .map_err(|error| Diverged::State { tick, error })?;
+        Ok(Self {
+            origin: Origin {
+                run: replay.id().map_err(Diverged::Unwritable)?,
+                header: replay.header,
+                tick,
+                state,
+            },
+        })
+    }
+
+    #[must_use]
+    pub fn origin(&self) -> &Origin {
+        &self.origin
+    }
+
+    /// Starts a run from here. `game` must be fresh. It may have other content than the run before:
+    /// then `header` says which. `every` as in [`Recorder::new`].
+    ///
+    /// The inputs that the run before had at this tick are in the state. The new ones come after them.
+    ///
+    /// # Errors
+    /// If the content of `game` lacks something that the state refers to.
+    pub fn start<G: Game>(
+        &self,
+        mut game: G,
+        header: Header,
+        every: u64,
+    ) -> Result<Recorder<G>, Diverged<G::Error>> {
+        load(&mut game, self.origin.tick, &self.origin.state)?;
+        let mut recorder = Recorder::new(game, header, every);
+        recorder.replay.origin = Some(self.origin.clone());
+        Ok(recorder)
+    }
 }
