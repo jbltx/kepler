@@ -404,9 +404,9 @@ fn diff(paths: &[PathBuf; 2], scripts: &[PathBuf]) -> Result<Answer, Failure> {
             "header": header,
             "a": { "run": hex(ids[0]), "ticks": [a.first(), a.last()], "origin": origin(&a) },
             "b": { "run": hex(ids[1]), "ticks": [b.first(), b.last()], "origin": origin(&b) },
-            "shared": shared,
+            "shared": shared.map(|s| json!({ "first": s.first, "last": s.last, "differs": s.differs })),
             "inputs": inputs,
-            "state": found,
+            "state": found.as_ref().map(state),
         }),
     })
 }
@@ -415,6 +415,23 @@ fn diff(paths: &[PathBuf; 2], scripts: &[PathBuf]) -> Result<Answer, Failure> {
 fn at(path: &Path, replay: &Replay<Input>, script: &Script, tick: u64) -> Result<Ugas, Failure> {
     let game = script.start(replay.header.seed)?;
     seek(replay, game, tick).map_err(|e| failed(path, e))
+}
+
+fn state(differences: &Differences) -> serde_json::Value {
+    let value = |value: &Option<Value>| match value {
+        None => json!(null),
+        Some(Value::Number(number)) => json!(number),
+        Some(Value::Text(text)) => json!(text),
+    };
+    let values = differences.values.iter().map(|found| {
+        json!({
+            "entity": found.place.entity,
+            "name": found.place.name,
+            "a": value(&found.a),
+            "b": value(&found.b),
+        })
+    });
+    json!({ "parts": differences.parts, "values": values.collect::<Vec<_>>() })
 }
 
 fn describe(differences: &Differences, lines: &mut Vec<String>) {

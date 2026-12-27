@@ -478,10 +478,9 @@ fn differences_name_the_values_of_both_states() {
             ("hero.Health.base".into(), number(95.0), number(80.0)),
         ]
     );
-    assert_eq!(
-        serde_json::to_value(&found.values[0]).unwrap(),
-        serde_json::json!({"entity": "hero", "name": "Health", "a": 95.0, "b": 80.0})
-    );
+    let place = &found.values[0].place;
+    assert_eq!(place.entity.as_deref(), Some("hero"));
+    assert_eq!(place.name, "Health");
     let same = differences(&a, &a).unwrap();
     assert!(same.parts.is_empty() && same.values.is_empty());
 }
@@ -516,7 +515,6 @@ fn values_show_effects_and_what_one_side_lacks() {
             text("")
         )
     );
-    // JSON has no infinity.
     assert_eq!(at("hero.Armor"), (text("inf"), Some(Value::Number(3.0))));
     assert_eq!(at("foe.Health"), (Some(Value::Number(100.0)), None));
     assert_eq!(Value::from(1.5).to_string(), "1.5");

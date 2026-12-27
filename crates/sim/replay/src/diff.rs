@@ -2,12 +2,11 @@
 
 use crate::file::Replay;
 use crate::run::Game;
-use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 /// Names a value of the state.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Place {
     /// `None` if it belongs to no entity.
     pub entity: Option<String>,
@@ -25,15 +24,14 @@ impl fmt::Display for Place {
 }
 
 /// A value to show.
-#[derive(Clone, Debug, PartialEq, Serialize)]
-#[serde(untagged)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Value {
     Number(f64),
     Text(String),
 }
 
 impl From<f64> for Value {
-    /// An infinity becomes text: JSON has no number for it.
+    /// An infinity becomes text: many formats, such as JSON, have no number for it.
     fn from(number: f64) -> Self {
         if number.is_finite() {
             Self::Number(number)
@@ -53,7 +51,7 @@ impl fmt::Display for Value {
 }
 
 /// The ticks that two runs share.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Shared {
     pub first: u64,
     pub last: u64,
@@ -74,16 +72,15 @@ pub fn compare<I>(a: &Replay<I>, b: &Replay<I>) -> Option<Shared> {
 }
 
 /// A value that differs. `None` on the side that doesn't have it.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Difference {
-    #[serde(flatten)]
     pub place: Place,
     pub a: Option<Value>,
     pub b: Option<Value>,
 }
 
 /// How two states differ.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Differences {
     /// All components and resources that differ. `world` stands for the tick and the entity table.
     pub parts: Vec<&'static str>,
