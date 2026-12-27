@@ -1,0 +1,130 @@
+//! What an audit can answer later from the log file alone.
+//!
+//! The playtests of an edit are in `playtest.rs`. What the log doesn't have yet is in
+//! <https://github.com/jbltx/kepler/issues/183>..
+
+mod support;
+
+use kepler_hub::Hub;
+use kepler_protocol::{
+    WorkspaceId,
+    hub::{Reply, Request},
+};
+use serde_json::{Value, json};
+use support::{Agent, LOG, Project, edit, set, text};
+
+const BURN: &str = "effects/burn.json";
+const DAMAGE: &str = "effects/burn.json#/damage";
+
+fn lines(project: &Project) -> Vec<Value> {
+    let log = project.text(LOG).unwrap();
+    let lines = log.lines().map(|line| serde_json::from_str(line).unwrap());
+    lines.collect()
+}
+
+/// Each line that gave this value of the damage, or took it away.
+fn changes_of_damage(lines: &[Value]) -> Vec<(usize, Value)> {
+    let mut changes: Vec<(usize, Value)> = vec![];
+    for (i, line) in lines.iter().enumerate() {
+        for file in line["files"].as_array().into_iter().flatten() {
+            if file["doc"] == BURN {
+                let text = file["text"].as_str().unwrap_or("null");
+                let damage = serde_json::from_str::<Value>(text).unwrap()["damage"].clone();
+                if changes.last().is_none_or(|(_, last)| *last != damage) {
+                    changes.push((i, damage));
+                }
+            }
+        }
+    }
+    changes
+}
+
+fn fork(agent: &mut Agent, hub: &mut Hub) -> WorkspaceId {
+    match agent.call(hub, Request::Fork {}) {
+        Ok(Reply::Forked { workspace, .. }) => workspace,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn edit_in(agent: &mut Agent, hub: &mut Hub, workspace: &WorkspaceId, damage: u32, why: &str) {
+    let (base, _) = agent.read(hub, DAMAGE);
+    let mut request = edit(base, &[], vec![set(DAMAGE, json!(damage))], why);
+    if let Request::Edit { workspace: to, .. } = &mut request {
+        *to = Some(workspace.clone());
+    }
+    assert!(matches!(agent.call(hub, request), Ok(Reply::Edited { .. })));
+}
+
+#[test]
+fn who_set_a_value_when_and_why() {
+    let project = Project::new(&[(BURN, r#"{ "damage": 5, "period": 1 }"#)]);
+    let hub = &mut project.open();
+    let (mut ada, mut bob) = (Agent::join(hub, "ada"), Agent::join(hub, "bob"));
+    let mine = fork(&mut ada, hub);
+    project.clock.pass(60);
+    edit_in(&mut ada, hub, &mine, 7, "burning is too weak");
+    project.clock.pass(60);
+    let submit = Request::Submit {
+        workspace: mine.clone(),
+        why: text("a stronger fire"),
+    };
+    ada.applied(hub, submit);
+    // Later edits of the same document don't hide it.
+    let (base, _) = bob.read(hub, BURN);
+    let period = set("effects/burn.json#/period", json!(2));
+    bob.applied(hub, edit(base, &[], vec![period], "slower"));
+
+    let lines = lines(&project);
+    let changes = changes_of_damage(&lines);
+    let &(line, ref damage) = changes.last().unwrap();
+    assert_eq!(*damage, 7);
+    let entry = &lines[line]["entries"][0];
+    assert_eq!(entry["by"]["agent"], "ada");
+    assert_eq!(entry["time"], 120_000);
+    assert_eq!(entry["event"]["type"], "merged");
+    assert_eq!(entry["event"]["why"]["untrustedText"], "a stronger fire");
+    // It came from a workspace, whose edits have their own reasons.
+    let step = &lines[line]["workspace"];
+    assert_eq!(
+        (&step["do"], &step["workspace"]),
+        (&json!("ended"), &json!(mine))
+    );
+    let steps = lines.iter().map(|line| &line["workspace"]);
+    let edits: Vec<_> = steps
+        .filter(|step| step["do"] == "edited" && step["workspace"] == json!(mine))
+        .map(|step| (&step["why"]["untrustedText"], &step["time"]))
+        .collect();
+    assert_eq!(edits, [(&json!("burning is too weak"), &json!(60_000))]);
+}
+
+#[test]
+fn which_edits_were_taken_back() {
+    let project = Project::new(&[(BURN, r#"{ "damage": 5 }"#)]);
+    let hub = &mut project.open();
+    let (mut ada, mut bob) = (Agent::join(hub, "ada"), Agent::join(hub, "bob"));
+    let (base, _) = ada.read(hub, DAMAGE);
+    let stronger = edit(base, &[], vec![set(DAMAGE, json!(9))], "a stronger fire");
+    let base = ada.applied(hub, stronger);
+    let back = edit(base, &[], vec![set(DAMAGE, json!(5))], "too strong");
+    bob.applied(hub, back);
+    let thrown = fork(&mut ada, hub);
+    edit_in(&mut ada, hub, &thrown, 8, "a compromise");
+    let discard = Request::Discard {
+        workspace: thrown.clone(),
+    };
+    assert!(ada.call(hub, discard).is_ok());
+
+    // In the project, a value that came back.
+    let lines = lines(&project);
+    let changes = changes_of_damage(&lines);
+    let values: Vec<_> = changes.iter().map(|(_, damage)| damage.clone()).collect();
+    assert_eq!(values[values.len() - 3..], [json!(5), json!(9), json!(5)]);
+    let entry = &lines[changes.last().unwrap().0]["entries"][0];
+    assert_eq!(entry["by"]["agent"], "bob");
+    assert_eq!(entry["event"]["why"]["untrustedText"], "too strong");
+    // A workspace that ended without a merge in the same line.
+    let end = lines.iter().find(|line| {
+        line["workspace"]["do"] == "ended" && line["workspace"]["workspace"] == json!(thrown)
+    });
+    assert!(end.unwrap()["entries"].is_null());
+}
