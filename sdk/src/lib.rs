@@ -80,7 +80,10 @@
 //! # Keep the bits equal
 //!
 //! - Use [`math`] and not `f64::max` and the like: platforms can disagree there.
-//! - Never use an address as a number, or print one with `{:p}`: it differs in each run.
+//! - Never use an address as a number, or print one with `{:p}`: it differs in each run of a native
+//!   build. The cook step refuses a cast of a pointer or a function to a number, `{:p}`, and words
+//!   such as `addr`. It can't see all: a pointer in a `BTreeMap` key, a `Hash` or a `Debug` is
+//!   just as bad.
 //! - `usize` has 32 bits in wasm. Use `u32` or `u64` for numbers that matter.
 //! - An overflow of an integer panics or wraps, as the build says. Use `wrapping_add` and the like
 //!   if you mean it.
