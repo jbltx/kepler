@@ -19,6 +19,17 @@ pub fn save(path: &Path, replay: &[u8]) -> Result {
     Ok(())
 }
 
+/// Whether two paths are of the same file, also if it isn't there yet.
+pub fn is_same(a: &Path, b: &Path) -> bool {
+    let place = |path: &Path| {
+        let folder = path.parent().filter(|folder| *folder != Path::new(""));
+        let folder = folder.unwrap_or(Path::new(".")).canonicalize();
+        let there = path.canonicalize().ok();
+        there.or_else(|| Some(folder.ok()?.join(path.file_name()?)))
+    };
+    a == b || place(a).is_some_and(|a| Some(a) == place(b))
+}
+
 /// Worth asking before a long run, and not only after it.
 pub fn may_replace(path: &Path) -> Result {
     let failed = |e| format!("{}: {e}", path.display());
@@ -47,6 +58,20 @@ pub fn may_replace(path: &Path) -> Result {
 mod tests {
     use super::*;
     use crate::hashes;
+
+    #[test]
+    fn a_file_has_many_paths() {
+        let here = |path: &str| Path::new(env!("CARGO_MANIFEST_DIR")).join(path);
+        // One that is there, and one that isn't.
+        for file in ["Cargo.toml", "new.png"] {
+            assert!(is_same(&here(file), &here(&format!("src/../{file}"))));
+            assert!(is_same(Path::new(file), Path::new(&format!("./{file}"))));
+            assert!(!is_same(&here(file), &here(&format!("src/{file}"))));
+            assert!(!is_same(&here(file), &here("other.png")));
+        }
+        let nowhere = Path::new("no/such/a.png");
+        assert!(is_same(nowhere, nowhere) && !is_same(nowhere, Path::new("no/such/b.png")));
+    }
 
     #[test]
     fn only_a_replay_goes() {

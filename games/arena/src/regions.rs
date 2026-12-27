@@ -1,11 +1,26 @@
 //! Who is in a region has its effects (UGAS §17.4).
 
 use crate::game::{Rules, to_physics};
+use kepler_content::{Region, Shape};
 use kepler_ecs::{Entity, Resource, World};
 use kepler_spatial::{RegionId, Regions};
 use kepler_ugas::{Anchor, EffectSpec, Handle, apply_from_world, remove};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+
+/// Where somebody who stands on the ground is inside of a region: in a circle, or in a box of which
+/// the height means nothing. `None` if the region is above or below all feet.
+#[must_use]
+pub fn on_ground(region: &Region) -> Option<Shape> {
+    // The top of the ground is at 0.
+    let height = region.origin[1].abs();
+    match region.shape {
+        Shape::Sphere { radius } => (height < radius).then(|| Shape::Sphere {
+            radius: (radius * radius - height * height).sqrt(),
+        }),
+        Shape::Box { half_extents } => (height <= half_extents[1]).then_some(region.shape),
+    }
+}
 
 /// What each region applied to each entity that is inside, in the order it applied it. Leaving takes
 /// back exactly these.
@@ -81,4 +96,32 @@ pub(crate) fn update(world: &mut World) {
         is_inside || !handles.is_empty()
     });
     world.resource_mut::<Applied>().0 = all;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_region_above_or_below_the_ground_is_not_on_it() {
+        let on = |shape, height| {
+            on_ground(&Region {
+                name: "Lava".into(),
+                shape,
+                origin: [1.0, height, 2.0],
+                effects: vec![],
+                tags: None,
+            })
+        };
+        let cube = Shape::Box {
+            half_extents: [4.0, 1.0, 3.0],
+        };
+        let ball = Shape::Sphere { radius: 5.0 };
+        for side in [1.0, -1.0] {
+            assert_eq!(on(cube, side * 1.0), Some(cube));
+            assert_eq!(on(cube, side * 1.5), None);
+            assert_eq!(on(ball, side * 3.0), Some(Shape::Sphere { radius: 4.0 }));
+            assert_eq!(on(ball, side * 5.5), None);
+        }
+    }
 }
