@@ -37,12 +37,11 @@ pub fn agent(name: &str) -> AgentId {
     AgentId(name.into())
 }
 
-/// Who made the change that a conflict is about, and why. The hub doesn't report changes outside
-/// it as [`ChangedBy::Outside`] yet.
+/// Which agent made the change that a conflict is about, and why.
 pub fn changed_by(conflict: &Conflict) -> (AgentId, String) {
     match &conflict.by {
         ChangedBy::Agent { agent, why } => (agent.clone(), why.untrusted_text.clone()),
-        ChangedBy::Outside => panic!("the hub doesn't report outside changes yet"),
+        ChangedBy::Outside => panic!("this change came from outside: {conflict:?}"),
     }
 }
 

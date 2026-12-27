@@ -1,7 +1,7 @@
 //! Writes the log and the project's files, and notices what others changed there.
 
 use kepler_protocol::{
-    AgentId, DecisionId, Revision, Sequence, SessionId,
+    AgentId, DecisionId, Path, Revision, Sequence, SessionId,
     hub::{Author, Code, Entry, Event, Refusal, Task, TaskState, Untrusted},
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -11,22 +11,30 @@ use crate::{
     DECISIONS, Hub, LOG, TASKS, data,
     disk::{Blocked, LOCAL, Listed, locate, locate_folder, make_folders, sync_names},
     is_id, is_name, refuse,
-    state::{FileVersion, Pending, Record, outside},
+    state::{FileVersion, Pending, Record},
+    workspace::Step,
 };
 
 const HEADER: &[u8] = b"{\"keplerLog\":1}\n";
 /// How much of a document the hub reads. One byte more than allowed shows that it is too large.
 const READ: usize = data::MAX_BYTES + 1;
 
+/// Older logs name this agent for changes without the hub. So nobody else can have the name.
+pub(crate) const OUTSIDE: &str = "outside-the-hub";
+
+/// Who did something, and what.
+type Said = (Option<Author>, Event);
+
 /// Something to put into the log.
 #[derive(Default)]
 pub(crate) struct New {
-    pub entries: Vec<(Option<Author>, Event)>,
+    pub entries: Vec<Said>,
     pub files: Vec<FileVersion>,
     pub readers: Vec<AgentId>,
     pub from: Option<SessionId>,
-    /// Now if there is none.
-    pub time: Option<u64>,
+    /// When a decision was made. Now if there is none.
+    pub decided: Option<u64>,
+    pub workspace: Option<Step>,
 }
 
 impl New {
@@ -147,9 +155,10 @@ impl Hub {
     /// Makes something happen. Once this returns `Ok`, it did, also if the hub stops now.
     pub(crate) fn commit(&mut self, new: New) -> Result<(), Refusal> {
         self.finish()?;
-        let time = match new.time {
-            Some(time) => time,
-            None => self.host.now(),
+        let now = self.host.now();
+        let time = |event: &Event| match (event, new.decided) {
+            (Event::Decided { .. }, Some(time)) => time,
+            _ => now,
         };
         let caller = new.from.as_ref().and(new.entries.first());
         let caller = caller.and_then(|(by, _)| by.as_ref());
@@ -161,13 +170,14 @@ impl Hub {
             entries: entries
                 .map(|((by, event), sequence)| Entry {
                     sequence: Sequence(sequence),
-                    time,
+                    time: time(&event),
                     by,
                     event,
                 })
                 .collect(),
             files: new.files,
             readers: new.readers,
+            workspace: new.workspace,
             done: false,
         };
         self.append_record(&record)?;
@@ -292,20 +302,22 @@ impl Hub {
         }
         let mut entries = Vec::new();
         if !paths.is_empty() {
-            let merged = Event::Merged {
-                revision: Revision(self.state.revision.0 + 1),
-                paths: paths.into_iter().map(Into::into).collect(),
-                why: Untrusted {
-                    untrusted_text: "Changed without the hub, by hand or with git".into(),
-                },
-            };
-            entries.push((Some(outside()), merged));
+            entries.push(self.changed_outside(paths));
         }
         self.commit(New {
             entries,
             files,
             ..New::default()
         })
+    }
+
+    /// Nobody vouches for such a change, so it has no author and no reason.
+    fn changed_outside(&self, paths: Vec<Path>) -> Said {
+        let changed = Event::ChangedOutside {
+            revision: Revision(self.state.revision.0 + 1),
+            paths: paths.into_iter().map(Into::into).collect(),
+        };
+        (None, changed)
     }
 
     /// Takes over tasks and decisions that came with git or were changed by hand.
@@ -338,38 +350,52 @@ impl Hub {
                     continue;
                 }
                 let id = &doc[prefix.len()..doc.len() - ".json".len()];
-                let mut new = match &text {
-                    None if folder == TASKS => self.lost_task(id),
-                    None => New::default(),
+                let mut decided = None;
+                let then = match &text {
+                    None if folder == TASKS => Some(self.lost_task(id)),
+                    None => Some(vec![]),
                     Some(_) if !is_id(id) => return broken_note(&doc),
                     Some(text) if folder == TASKS => self.found_task(id, read_note(&doc, text)?)?,
-                    Some(text) => found_decision(&doc, id, read_note(&doc, text)?)?,
+                    Some(text) => {
+                        let decision: Decision = read_note(&doc, text)?;
+                        decided = Some(decision.time);
+                        Some(vec![found_decision(&doc, id, decision)?])
+                    }
                 };
-                new.files = vec![FileVersion {
-                    doc,
-                    text,
-                    write: false,
-                }];
-                self.commit(new)?;
+                let mut entries = Vec::new();
+                if let Some(then) = then {
+                    let path = Path::parse(&doc).or_else(|_| broken_note(&doc))?;
+                    entries.push(self.changed_outside(vec![path]));
+                    entries.extend(then);
+                }
+                self.commit(New {
+                    entries,
+                    files: vec![FileVersion {
+                        doc,
+                        text,
+                        write: false,
+                    }],
+                    decided,
+                    ..New::default()
+                })?;
             }
         }
         Ok(())
     }
 
-    fn lost_task(&self, id: &str) -> New {
+    fn lost_task(&self, id: &str) -> Vec<Said> {
         let known = self.state.tasks.iter().find(|task| task.id.0 == id);
         let open = known.filter(|t| !matches!(t.state, TaskState::Done | TaskState::Dropped));
         let dropped = open.map(|task| {
             let (task, state) = (task.id.clone(), TaskState::Dropped);
             (None, Event::TaskUpdated { task, state })
         });
-        New {
-            entries: dropped.into_iter().collect(),
-            ..New::default()
-        }
+        dropped.into_iter().collect()
     }
 
-    fn found_task(&self, id: &str, task: Task) -> Result<New, Refusal> {
+    /// `None` if the hub knows it like this. Otherwise it takes the task over from its file, and this
+    /// is what the log says besides that.
+    fn found_task(&self, id: &str, task: Task) -> Result<Option<Vec<Said>>, Refusal> {
         let taken_well = match &task.state {
             TaskState::Taken(agent) => is_name(agent),
             _ => true,
@@ -378,29 +404,40 @@ impl Hub {
             return broken_note(&format!("{TASKS}/{id}.json"));
         }
         let known = self.state.tasks.iter().find(|known| known.id == task.id);
-        let entry = match known {
-            Some(known) if *known == task => None,
-            Some(known)
-                if (Task {
-                    state: task.state.clone(),
-                    ..known.clone()
-                }) == task =>
-            {
-                let (task, state) = (task.id, task.state);
-                Some((None, Event::TaskUpdated { task, state }))
-            }
-            _ => Some((Some(outside()), Event::TaskAdded { task })),
-        };
-        Ok(New {
-            entries: entry.into_iter().collect(),
-            ..New::default()
-        })
+        if known == Some(&task) {
+            return Ok(None);
+        }
+        // Whoever has it now hears of it.
+        let moved = known.is_some_and(|known| known.state != task.state);
+        let (task, state) = (task.id, task.state);
+        let updated = moved.then_some((None, Event::TaskUpdated { task, state }));
+        Ok(Some(updated.into_iter().collect()))
     }
 }
 
 /// Reads a line of the log. Lines from protocol version 1 still read: their merged paths are bare
 /// and their decisions have no id. The log keeps them as they are, and new lines follow them.
+///
+/// Changes without the hub were merges by an agent of their own until [`Event::ChangedOutside`].
 fn read_record(line: &[u8]) -> Option<Record> {
+    let mut record = read_versions(line)?;
+    for entry in &mut record.entries {
+        if let Event::Merged {
+            revision, paths, ..
+        } = &mut entry.event
+            && entry.by.as_ref().is_some_and(|by| by.agent.0 == OUTSIDE)
+        {
+            entry.event = Event::ChangedOutside {
+                revision: *revision,
+                paths: std::mem::take(paths),
+            };
+            entry.by = None;
+        }
+    }
+    Some(record)
+}
+
+fn read_versions(line: &[u8]) -> Option<Record> {
     if let Ok(record) = serde_json::from_slice(line) {
         return Some(record);
     }
@@ -438,27 +475,14 @@ fn read_note<T: DeserializeOwned>(doc: &str, text: &str) -> Result<T, Refusal> {
     serde_json::from_str(text).or_else(|_| broken_note(doc))
 }
 
-fn found_decision(doc: &str, id: &str, decision: Decision) -> Result<New, Refusal> {
+fn found_decision(doc: &str, id: &str, decision: Decision) -> Result<Said, Refusal> {
     if decision.id != id || !is_name(&decision.by.agent) {
         return broken_note(doc);
     }
-    let Decision {
-        id,
-        time,
-        by,
-        title,
-        why,
-    } = decision;
-    Ok(New {
-        entries: vec![(
-            Some(by),
-            Event::Decided {
-                decision: DecisionId(id),
-                title,
-                why,
-            },
-        )],
-        time: Some(time),
-        ..New::default()
-    })
+    let decided = Event::Decided {
+        decision: DecisionId(decision.id),
+        title: decision.title,
+        why: decision.why,
+    };
+    Ok((Some(decision.by), decided))
 }

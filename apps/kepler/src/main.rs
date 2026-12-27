@@ -6,6 +6,7 @@ mod play;
 mod replay;
 mod seat;
 mod show;
+mod workspace;
 
 use std::process::ExitCode;
 

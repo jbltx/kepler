@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use kepler_protocol::{
     ClaimId, NonEmpty, Path, Pattern, Revision, SessionId, Text, WorkspaceId,
-    edit::{Change, ChangedBy, Conflict, Edit, Outcome},
+    edit::{Change, Conflict, Edit, Outcome},
     hub::{Claim, Code, Event, Link, Read, Refusal, Reply},
 };
 use serde_json::Value;
@@ -14,15 +14,16 @@ use crate::{
     disk::Kind,
     files::New,
     refuse,
-    state::{self, FileVersion, Held, is_private, untrusted},
+    state::{Changed, FileVersion, Held, is_private, untrusted},
     unsupported,
+    workspace::{Step, Workspace, holds},
 };
 
 /// The most documents in one reply.
 const MAX_DOCUMENTS: usize = 10_000;
 
 /// The documents of some paths, each one once.
-fn documents<'a>(paths: impl IntoIterator<Item = &'a Path>) -> Vec<String> {
+pub(crate) fn documents<'a>(paths: impl IntoIterator<Item = &'a Path>) -> Vec<String> {
     let docs = paths.into_iter().map(|path| path.doc());
     let docs: BTreeMap<_, _> = docs.map(|doc| (doc.to_ascii_lowercase(), doc)).collect();
     docs.into_values().map(Into::into).collect()
@@ -67,7 +68,7 @@ fn covers(allowed: &Pattern, wanted: &str) -> bool {
 }
 
 impl Hub {
-    fn may_write(&self, id: &SessionId, wanted: &str) -> Result<(), Refusal> {
+    pub(crate) fn may_write(&self, id: &SessionId, wanted: &str) -> Result<(), Refusal> {
         let member = self.member(&self.sessions[id].session.agent);
         let writes = member.map_or(&[][..], |member| &member.writes);
         if !is_private(wanted) && writes.iter().any(|allowed| covers(allowed, wanted)) {
@@ -77,14 +78,28 @@ impl Hub {
         refuse(Code::NotAllowed, message)
     }
 
-    /// The newest values, in the order of `paths`. `None` if they are too large for one reply. One
-    /// value alone never is.
-    fn values(&self, paths: &[Path]) -> Option<Vec<Option<Value>>> {
+    /// A document as it is now, or as a workspace has it. Each answer about a workspace comes from
+    /// here, so that they fit together.
+    fn document(&self, doc: &str, workspace: Option<&Workspace>) -> Option<Value> {
+        let text = match workspace {
+            None => self.state.latest(doc).and_then(Option::as_deref),
+            Some(workspace) => self.state.at_or_first(doc, workspace.base),
+        };
+        let mut document = text.and_then(data::parse);
+        for change in workspace.iter().flat_map(|w| w.changes_in(doc)) {
+            // They fit when they came in, and nothing that they touch changed since.
+            let _ = data::apply(&mut document, change);
+        }
+        document
+    }
+
+    /// The values now or in a workspace, in the order of `paths`. `None` if they are too large for
+    /// one reply. One value alone never is.
+    fn values(&self, paths: &[Path], workspace: Option<&Workspace>) -> Option<Vec<Option<Value>>> {
         let mut values = vec![None; paths.len()];
         let mut room = data::MAX_BYTES;
         for doc in documents(paths) {
-            let text = self.state.latest(&doc).and_then(Option::as_deref);
-            let Some(document) = text.and_then(data::parse) else {
+            let Some(document) = self.document(&doc, workspace) else {
                 continue;
             };
             for (path, value) in paths.iter().zip(&mut values) {
@@ -107,13 +122,18 @@ impl Hub {
         paths: &NonEmpty<Path>,
         workspace: Option<&WorkspaceId>,
     ) -> Result<Reply, Refusal> {
-        if workspace.is_some() {
-            return unsupported();
-        }
         check_count(paths.len())?;
         paths.iter().try_for_each(check_path)?;
         self.sync(&documents(paths.iter()), false)?;
-        let Some(values) = self.values(paths) else {
+        let workspace = match workspace {
+            Some(workspace) => {
+                self.catch_up(id, workspace)?;
+                Some(self.workspace(id, workspace)?)
+            }
+            None => None,
+        };
+        let revision = workspace.map_or(self.state.revision, |workspace| workspace.base);
+        let Some(values) = self.values(paths, workspace) else {
             return refuse(
                 Code::BadRequest,
                 "these values are too large for one reply. Read fewer at once",
@@ -122,10 +142,7 @@ impl Hub {
         let values = paths.iter().cloned().zip(values);
         let values = values.map(|(path, value)| Read { path, value }).collect();
         self.remember(id, paths.iter().cloned());
-        Ok(Reply::Values {
-            revision: self.state.revision,
-            values,
-        })
+        Ok(Reply::Values { revision, values })
     }
 
     /// Later changes to these paths go into the session's inbox.
@@ -174,14 +191,32 @@ impl Hub {
     }
 
     pub(crate) fn list(
-        &self,
+        &mut self,
+        id: &SessionId,
         pattern: &Pattern,
         workspace: Option<&WorkspaceId>,
     ) -> Result<Reply, Refusal> {
-        if workspace.is_some() {
-            return unsupported();
-        }
+        let is_wanted = |path: &Path| !is_private(path.doc()) && pattern.matches(path);
+        let workspace = match workspace {
+            Some(workspace) => {
+                let known = self.state.names().filter_map(|name| Path::parse(name).ok());
+                let known: Vec<_> = known.filter(is_wanted).map(|p| p.doc().into()).collect();
+                // One that somebody is repairing must not hide the others.
+                self.sync(&known, true)?;
+                self.catch_up(id, workspace)?;
+                Some(self.workspace(id, workspace)?)
+            }
+            None => None,
+        };
         let mut documents = Vec::new();
+        if workspace.is_some() {
+            // The disk has the project as it is now. A workspace can be behind it.
+            let known = self.state.names().filter_map(|name| Path::parse(name).ok());
+            let is_there = |path: &Path| self.document(path.doc(), workspace).is_some();
+            documents.extend(known.filter(is_wanted).filter(is_there));
+        }
+        // Nobody changed what the hub never saw, so it is the same everywhere.
+        let is_known = |path: &Path| workspace.is_some() && self.state.latest(path.doc()).is_some();
         let mut folders = vec![String::new()];
         while let Some(folder) = folders.pop() {
             let entries = self
@@ -201,7 +236,9 @@ impl Hub {
                 let below = Pattern::parse(&format!("{name}/**"));
                 match kind {
                     _ if is_private(&name) => {}
-                    Kind::File if pattern.matches(&path) => documents.push(path),
+                    Kind::File if pattern.matches(&path) && !is_known(&path) => {
+                        documents.push(path);
+                    }
                     Kind::Folder if below.is_ok_and(|below| below.overlaps(pattern)) => {
                         folders.push(name);
                     }
@@ -217,7 +254,7 @@ impl Hub {
         }
         documents.sort();
         Ok(Reply::Documents {
-            revision: self.state.revision,
+            revision: workspace.map_or(self.state.revision, |workspace| workspace.base),
             documents,
         })
     }
@@ -228,8 +265,8 @@ impl Hub {
         edit: &Edit,
         workspace: Option<&WorkspaceId>,
     ) -> Result<Reply, Refusal> {
-        if workspace.is_some() {
-            return unsupported();
+        if let Some(workspace) = workspace {
+            self.workspace(id, workspace)?;
         }
         check_text(&edit.why)?;
         check_count(edit.reads.len())?;
@@ -256,17 +293,16 @@ impl Hub {
         self.check_claims(id, &writes)?;
         self.remember(id, touched.iter().cloned());
 
-        let conflicts = self.conflicts(edit.base, touched)?;
-        if !conflicts.is_empty() {
-            return Ok(Reply::Edited {
-                outcome: Outcome::Conflict {
-                    revision: self.state.revision,
-                    conflicts,
-                },
-            });
+        if let Some(workspace) = workspace {
+            return self.edit_workspace(id, workspace, edit, touched);
+        }
+        let changed = self.state.changed_since(edit.base, touched);
+        if !changed.is_empty() {
+            return self.conflict(changed);
         }
 
-        let files = self.changed_files(&edit.changes)?;
+        let docs = documents(edit.changes.iter().map(Change::path));
+        let files = self.changed_files(&docs, &[], &edit.changes)?;
         let revision = Revision(self.state.revision.0 + 1);
         let merged = Event::Merged {
             revision,
@@ -282,37 +318,151 @@ impl Hub {
         })
     }
 
-    /// A session's own edits count too. It may have sent two at once, both from the same value.
-    fn conflicts(&self, base: Revision, touched: BTreeSet<Path>) -> Result<Vec<Conflict>, Refusal> {
-        let changed = self.state.changed_since(base, touched);
-        let paths: Vec<_> = changed.keys().cloned().collect();
-        // Some of the conflicts would look like all of them.
-        let Some(values) = self.values(&paths) else {
-            return refuse(
-                Code::BadRequest,
-                "the edit conflicts, and the new values are too large for one reply. Read them in \
-                 parts, and edit less at once",
-            );
-        };
-        let conflict = |((path, change), now): ((Path, state::Changed), _)| Conflict {
-            path,
-            now,
-            revision: change.revision,
-            by: ChangedBy::Agent {
-                agent: change.by.agent.clone(),
-                why: change.why.clone(),
-            },
-        };
-        Ok(changed.into_iter().zip(values).map(conflict).collect())
+    /// Adds an edit to a workspace, on top of the newest revision.
+    ///
+    /// The workspace moves there with it. So this also needs an answer to what others changed under
+    /// the edits before: this edit has to touch each such path, which says that its author saw the
+    /// new value. A whole document stands for all paths in it. If the workspace had changed that very
+    /// place, this edit takes over from there.
+    fn edit_workspace(
+        &mut self,
+        id: &SessionId,
+        name: &WorkspaceId,
+        edit: &Edit,
+        touched: BTreeSet<Path>,
+    ) -> Result<Reply, Refusal> {
+        let workspace = self.workspace(id, name)?;
+        let is_seen = |path: &Path| touched.iter().any(|touched| holds(touched, path));
+        let (seen, unseen) = workspace.touched.iter().cloned().partition(is_seen);
+        let mut changed = self.state.changed_since(edit.base, touched.clone());
+        changed.extend(self.state.changed_since(workspace.base, unseen));
+        if !changed.is_empty() {
+            return self.conflict(changed);
+        }
+        let settles = !self.state.changed_since(workspace.base, seen).is_empty();
+        let writes = workspace.changes.iter().map(Change::writes).collect();
+        let (dropped, kept) = workspace.without(&self.state.changed_since(workspace.base, writes));
+        workspace.check_room(&kept, &edit.changes, &touched, settles)?;
+        // Tells now what a submit would refuse.
+        self.changed_files(
+            &documents(edit.changes.iter().map(Change::path)),
+            &kept,
+            &edit.changes,
+        )?;
+        let (revision, time) = (self.state.revision, self.host.now());
+        self.commit(New {
+            workspace: Some(Step::Edited {
+                workspace: name.clone(),
+                time,
+                base: revision,
+                touched: touched.into_iter().collect(),
+                dropped,
+                changes: edit.changes.to_vec(),
+                why: untrusted(&edit.why),
+            }),
+            ..New::default()
+        })?;
+        Ok(Reply::Edited {
+            outcome: Outcome::Applied { revision },
+        })
     }
 
-    /// Applies the changes in order. Nothing is written yet.
-    fn changed_files(&self, changes: &[Change]) -> Result<Vec<FileVersion>, Refusal> {
-        let docs = documents(changes.iter().map(Change::path));
+    /// Merges a workspace as one edit. If it conflicts, it stays as it is.
+    pub(crate) fn submit(
+        &mut self,
+        id: &SessionId,
+        name: &WorkspaceId,
+        why: &Text,
+    ) -> Result<Reply, Refusal> {
+        check_text(why)?;
+        let docs = documents(&self.workspace(id, name)?.touched);
+        self.sync(&docs, false)?;
+        let workspace = self.workspace(id, name)?;
+        if workspace.changes.is_empty() {
+            return refuse(
+                Code::BadRequest,
+                "this workspace has no changes. Discard it if you don't need it",
+            );
+        }
+        let docs = documents(workspace.changes.iter().map(Change::path));
+        // The owner may have changed the rules since the edits.
+        docs.iter().try_for_each(|doc| self.may_write(id, doc))?;
+        let writes: BTreeSet<Path> = workspace.changes.iter().map(Change::writes).collect();
+        self.check_claims(id, &writes)?;
+        let touched = workspace.touched.clone();
+        let changed = self.state.changed_since(workspace.base, touched);
+        if !changed.is_empty() {
+            return self.conflict(changed);
+        }
+        let files = self.changed_files(&docs, &workspace.changes, &[])?;
+        let revision = Revision(self.state.revision.0 + 1);
+        let merged = Event::Merged {
+            revision,
+            paths: writes.into_iter().map(Into::into).collect(),
+            why: untrusted(why),
+        };
+        self.commit(New {
+            files,
+            // In the same line of the log, so there is never one without the other.
+            workspace: Some(Step::Ended {
+                workspace: name.clone(),
+            }),
+            ..New::by(id, self.sessions[id].author(), merged)
+        })?;
+        Ok(Reply::Edited {
+            outcome: Outcome::Applied { revision },
+        })
+    }
+
+    /// A session's own edits count too. It may have sent two at once, both from the same value.
+    fn conflict(&self, changed: BTreeMap<Path, Changed>) -> Result<Reply, Refusal> {
+        let paths: Vec<_> = changed.keys().cloned().collect();
+        // Some of the conflicts would look like all of them.
+        let Some(values) = self.values(&paths, None) else {
+            let now = self.state.revision.0;
+            let message = format!(
+                "the edit conflicts, and the new values are too large for one reply. Read them in \
+                 parts, and edit less at once. To settle this in a workspace, send an edit with \
+                 base {now} that has each document it read or changed in `reads`"
+            );
+            return refuse(Code::BadRequest, message);
+        };
+        let conflict = |((path, Changed { revision, by }), now)| Conflict {
+            path,
+            now,
+            revision,
+            by,
+        };
+        Ok(Reply::Edited {
+            outcome: Outcome::Conflict {
+                revision: self.state.revision,
+                conflicts: changed.into_iter().zip(values).map(conflict).collect(),
+            },
+        })
+    }
+
+    /// Applies changes to some documents in order, first the `kept` ones of a workspace. Nothing is
+    /// written yet.
+    fn changed_files(
+        &self,
+        docs: &[String],
+        kept: &[Change],
+        changes: &[Change],
+    ) -> Result<Vec<FileVersion>, Refusal> {
         let mut files = Vec::new();
-        for doc in &docs {
-            let text = self.state.latest(doc).and_then(Option::as_deref);
-            let mut document = text.and_then(data::parse);
+        for doc in docs {
+            let mut document = self.document(doc, None);
+            for change in kept {
+                if change.path().doc().eq_ignore_ascii_case(doc)
+                    && data::apply(&mut document, change).is_err()
+                {
+                    let message = format!(
+                        "what this workspace changed in {doc} doesn't fit any more. Read the \
+                         project itself, discard the workspace and start a new one"
+                    );
+                    return refuse(Code::BadRequest, message);
+                }
+            }
             for (i, change) in changes.iter().enumerate() {
                 if change.path().doc().eq_ignore_ascii_case(doc)
                     && let Err(why) = data::apply(&mut document, change)
@@ -342,7 +492,11 @@ impl Hub {
             start.is_some_and(|start| start.eq_ignore_ascii_case(folder))
                 && file[folder.len()..].starts_with('/')
         };
-        if docs.iter().any(|a| docs.iter().any(|b| in_folder(a, b))) {
+        let all = documents(kept.iter().chain(changes).map(Change::path));
+        if docs.iter().any(|a| {
+            let clash = |b: &String| in_folder(a, b) || in_folder(b, a);
+            all.iter().any(clash)
+        }) {
             return refuse(
                 Code::BadRequest,
                 "one document of the edit is the folder of another",

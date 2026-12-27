@@ -4,12 +4,18 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use kepler_protocol::{
-    AgentId, ClaimId, Path, Pattern, Revision, Sequence, SessionId, Text, ThreadId,
+    AgentId, ClaimId, Path, Pattern, Revision, Sequence, SessionId, Text, ThreadId, WorkspaceId,
+    edit::ChangedBy,
     hub::{Author, Claim, Entry, Event, Recipient, Role, Task, Untrusted},
 };
 use serde::{Deserialize, Serialize};
 
-use crate::{disk::PRIVATE, paths::Paths};
+use crate::{
+    TASKS,
+    disk::PRIVATE,
+    paths::Paths,
+    workspace::{Step, Workspace},
+};
 
 /// One line of the log file. It is there completely or not at all, and so is all that it says.
 #[derive(Default, Serialize, Deserialize)]
@@ -25,6 +31,9 @@ pub(crate) struct Record {
     /// something twice after a restart, but it misses nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub told: Option<(AgentId, Sequence)>,
+    /// What happened to a workspace. Others don't hear of it, so it isn't an entry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<Step>,
     /// The files of the records before this one are written.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub done: bool,
@@ -60,11 +69,19 @@ pub(crate) struct Held {
     pub from: Option<SessionId>,
 }
 
-/// Who last changed something, and why.
-pub(crate) struct Changed<'a> {
+/// What the hub saw of a document.
+#[derive(Default)]
+struct Document {
+    /// As its author spelled it. Also there if the document is gone.
+    name: String,
+    /// Oldest first.
+    versions: Vec<(Revision, Option<String>)>,
+}
+
+/// Who last changed something, and when.
+pub(crate) struct Changed {
     pub revision: Revision,
-    pub by: &'a Author,
-    pub why: &'a Untrusted,
+    pub by: ChangedBy,
 }
 
 #[derive(Default)]
@@ -77,8 +94,8 @@ pub(crate) struct Thread {
 pub(crate) struct State {
     pub log: Vec<Line>,
     pub revision: Revision,
-    /// The versions of each document that the hub saw, oldest first. The key is in lower case.
-    docs: BTreeMap<String, Vec<(Revision, Option<String>)>>,
+    /// Each document that the hub saw. The key is in lower case.
+    docs: BTreeMap<String, Document>,
     /// In the order they were added.
     pub tasks: Vec<Task>,
     /// Where each decision is in the log, by its file.
@@ -90,6 +107,7 @@ pub(crate) struct State {
     /// Sessions that opened and didn't close.
     pub open: Vec<Author>,
     pub told: BTreeMap<AgentId, Sequence>,
+    pub workspaces: BTreeMap<WorkspaceId, Workspace>,
 }
 
 impl State {
@@ -127,15 +145,25 @@ impl State {
 
     /// What the hub last knew of a document. `None` if it never saw it.
     pub fn latest(&self, doc: &str) -> Option<&Option<String>> {
-        let versions = self.docs.get(&doc.to_ascii_lowercase())?;
+        let versions = &self.docs.get(&doc.to_ascii_lowercase())?.versions;
         versions.last().map(|(_, text)| text)
     }
 
     /// A document at some revision. `None` if the hub didn't know it then.
     pub fn at(&self, doc: &str, revision: Revision) -> Option<&Option<String>> {
-        let versions = self.docs.get(&doc.to_ascii_lowercase())?;
+        let versions = &self.docs.get(&doc.to_ascii_lowercase())?.versions;
         let known = versions.iter().rfind(|(since, _)| *since <= revision);
         known.map(|(_, text)| text)
+    }
+
+    /// The same for a document that the hub maybe saw only later. Until then nobody had changed it
+    /// through the hub, so it was what the hub saw first.
+    pub fn at_or_first(&self, doc: &str, revision: Revision) -> Option<&str> {
+        let first = || self.docs.get(&doc.to_ascii_lowercase())?.versions.first();
+        let text = self
+            .at(doc, revision)
+            .or_else(|| first().map(|(_, text)| text));
+        text.and_then(Option::as_deref)
     }
 
     /// The names of all documents that the hub saw, in lower case.
@@ -143,12 +171,17 @@ impl State {
         self.docs.keys()
     }
 
-    /// The newest edit after `base` of each path that one touched.
+    /// The same names as their authors spelled them.
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.docs.values().map(|document| &*document.name)
+    }
+
+    /// The newest change after `base` of each path that one touched.
     pub fn changed_since(
         &self,
         base: Revision,
         touched: BTreeSet<Path>,
-    ) -> BTreeMap<Path, Changed<'_>> {
+    ) -> BTreeMap<Path, Changed> {
         let index = |paths: &BTreeSet<Path>| {
             let mut index = Paths::default();
             index.extend(paths.iter().cloned());
@@ -157,16 +190,22 @@ impl State {
         let (mut left, mut found) = (touched, BTreeMap::new());
         let mut quick = index(&left);
         for line in self.log.iter().rev() {
-            let (
-                Event::Merged {
-                    revision,
-                    paths,
-                    why,
-                },
-                Some(by),
-            ) = (&line.entry.event, &line.entry.by)
-            else {
-                continue;
+            let (revision, paths, by) = match (&line.entry.event, &line.entry.by) {
+                (
+                    Event::Merged {
+                        revision,
+                        paths,
+                        why,
+                    },
+                    Some(by),
+                ) => {
+                    let (agent, why) = (by.agent.clone(), why.clone());
+                    (revision, paths, ChangedBy::Agent { agent, why })
+                }
+                (Event::ChangedOutside { revision, paths }, _) => {
+                    (revision, paths, ChangedBy::Outside)
+                }
+                _ => continue,
             };
             if *revision <= base || left.is_empty() {
                 break;
@@ -176,8 +215,8 @@ impl State {
                 if quick.overlaps(path) {
                     let changed = left.extract_if(.., |touched| touched.overlaps(path));
                     found.extend(changed.map(|touched| {
-                        let revision = *revision;
-                        (touched, Changed { revision, by, why })
+                        let (revision, by) = (*revision, by.clone());
+                        (touched, Changed { revision, by })
                     }));
                     quick = index(&left);
                 }
@@ -204,7 +243,13 @@ impl State {
             if text.is_none() {
                 self.decisions.remove(&doc);
             }
-            let versions = self.docs.entry(doc.to_ascii_lowercase()).or_default();
+            let Document { name, versions } =
+                self.docs.entry(doc.to_ascii_lowercase()).or_default();
+            // An edit can spell a document that is there in another way than the disk.
+            let is_new = versions.last().is_none_or(|(_, text)| text.is_none());
+            if name.is_empty() || text.is_some() && (is_new || !write) {
+                name.clone_from(&doc);
+            }
             if write {
                 pending.push(Pending {
                     doc,
@@ -213,6 +258,9 @@ impl State {
                 });
             }
             versions.push((self.revision, text));
+        }
+        if let Some(step) = record.workspace {
+            step.apply(&mut self.workspaces);
         }
         pending
     }
@@ -236,6 +284,16 @@ impl State {
                 }
             }
             Event::Merged { revision, .. } => self.revision = *revision,
+            Event::ChangedOutside { revision, .. } => {
+                self.revision = *revision;
+                let tasks = files.iter().filter(|file| file.doc.starts_with(TASKS));
+                for text in tasks.filter_map(|file| file.text.as_deref()) {
+                    // The hub checked it before it logged this.
+                    if let Ok(task) = serde_json::from_str(text) {
+                        self.put_task(task);
+                    }
+                }
+            }
             Event::Claimed { claim } => {
                 self.claimed.insert(claim.id.clone(), entry.sequence);
                 self.claims.extend(entry.by.clone().map(|by| Held {
@@ -261,12 +319,7 @@ impl State {
                     Recipient::Role(_) | Recipient::Documents(_) => {}
                 }
             }
-            Event::TaskAdded { task } => {
-                match self.tasks.iter_mut().find(|known| known.id == task.id) {
-                    Some(known) => *known = task.clone(),
-                    None => self.tasks.push(task.clone()),
-                }
-            }
+            Event::TaskAdded { task } => self.put_task(task.clone()),
             Event::TaskUpdated { task, state } => {
                 if let Some(known) = self.tasks.iter_mut().find(|known| known.id == *task) {
                     known.state = state.clone();
@@ -279,21 +332,19 @@ impl State {
                 }
             }
             // Nothing makes these yet.
-            Event::ChangedOutside { .. }
-            | Event::Withdrawn { .. }
+            Event::Withdrawn { .. }
             | Event::Played { .. }
             | Event::Broken { .. }
             | Event::GameStarted { .. }
             | Event::GameEnded { .. } => {}
         }
     }
-}
 
-/// The hub's name for whoever changes files without it. No agent can have it.
-pub(crate) fn outside() -> Author {
-    Author {
-        agent: AgentId("outside-the-hub".into()),
-        role: Role::Author,
+    fn put_task(&mut self, task: Task) {
+        match self.tasks.iter_mut().find(|known| known.id == task.id) {
+            Some(known) => *known = task,
+            None => self.tasks.push(task),
+        }
     }
 }
 

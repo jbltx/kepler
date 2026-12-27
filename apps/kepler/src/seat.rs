@@ -11,7 +11,7 @@ use std::{
 };
 
 use kepler_hub::write_private;
-use kepler_protocol::{AgentId, Sequence, SessionId, hub::Entry};
+use kepler_protocol::{AgentId, Sequence, SessionId, WorkspaceId, hub::Entry};
 use serde::{Deserialize, Serialize};
 
 const FOLDER: &str = ".kepler/local/agents";
@@ -25,6 +25,9 @@ pub struct Seat {
     pub cursor: Sequence,
     /// What other commands printed after the cursor. A wait doesn't wake the agent for it again.
     pub heard: BTreeSet<Sequence>,
+    /// Where the agent works, also in its next session. The project itself if there is none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<WorkspaceId>,
 }
 
 impl Seat {
@@ -69,12 +72,15 @@ impl Seat {
         let _lock = lock(project, LOCK)?;
         // A cursor ahead of the log is from an older log.
         let old = Self::load(project, agent)?.filter(|old| old.cursor <= end);
-        let (cursor, heard) = old.map_or((end, BTreeSet::new()), |old| (old.cursor, old.heard));
         let mut seat = Self {
-            session,
-            cursor,
-            heard,
+            session: session.clone(),
+            cursor: end,
+            heard: BTreeSet::new(),
+            workspace: None,
         };
+        if let Some(old) = old {
+            seat = Self { session, ..old };
+        }
         seat.hear(inbox);
         seat.save(project, agent)
     }
@@ -98,6 +104,20 @@ impl Seat {
         };
         seat.cursor = cursor.map_or(seat.cursor, |cursor| cursor.max(seat.cursor));
         seat.hear(printed);
+        seat.save(project, agent)
+    }
+
+    /// Moves the agent into a workspace, or back to the project itself.
+    pub fn enter(
+        project: &Path,
+        agent: &AgentId,
+        workspace: Option<&WorkspaceId>,
+    ) -> io::Result<()> {
+        let _lock = lock(project, LOCK)?;
+        let Some(mut seat) = Self::load(project, agent)? else {
+            return Ok(());
+        };
+        seat.workspace = workspace.cloned();
         seat.save(project, agent)
     }
 
