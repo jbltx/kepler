@@ -8,6 +8,7 @@ members = [
     "gates/scripts",
     "sdk",
     "sdk/examples/combat",
+    "sdk/tests/engine",
     "sdk/tests/mischief",
     "xtask",
 ]

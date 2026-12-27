@@ -5,6 +5,7 @@
 
 use std::{
     collections::HashMap,
+    hint::black_box,
     sync::atomic::{AtomicU32, Ordering::Relaxed},
 };
 
@@ -130,8 +131,123 @@ calculation!(Leftovers, calc, {
     calc.add("Byte", before.into());
     calc.add("Pages", pages as f64);
 });
+// `X` calls inside each other. The addition comes after the call, so it can't become a loop.
+calculation!(Depth, calc, {
+    fn down(x: f64) -> f64 {
+        if x <= 0.0 { 0.0 } else { down(x - 1.0) + x }
+    }
+    let x = calc.source("X");
+    calc.add("Health", down(x));
+});
+// The same with a lot in each call.
+calculation!(WideDepth, calc, {
+    fn down(x: f64) -> f64 {
+        if x <= 0.0 {
+            return 0.0;
+        }
+        let many: [f64; 12] = std::array::from_fn(|i| black_box(x + i as f64));
+        let inner = down(x - 1.0);
+        many.iter().fold(inner, |sum, one| sum * 0.5 + one)
+    }
+    let x = calc.source("X");
+    calc.add("Health", down(x));
+});
+// Numbers and memory, without the engine: for the time that the counting takes.
+calculation!(Work, calc, {
+    let mut cells = [1.0f64; 64];
+    let mut hash = 7u32;
+    for _ in 0..calc.source("X") as u32 {
+        hash = (hash ^ (hash >> 13)).wrapping_mul(1_274_126_177);
+        let at = (hash >> 26) as usize;
+        let next = cells[at] * 0.7 + cells[(at + 1) % 64] * 0.2 + f64::from(hash) / 4_294_967_296.0;
+        cells[at] = if next < 9.0 { next } else { next.sqrt() };
+    }
+    calc.add("Health", cells.iter().sum());
+});
+// Each round is a few instructions and clears `X` bytes.
+calculation!(Fills, calc, {
+    let mut bytes = vec![1u8; calc.source("X") as usize];
+    loop {
+        black_box(&mut bytes).fill(0);
+    }
+});
+// The bits of a NaN from each kind of instruction, and its sign. Wasm leaves them open.
+#[cfg(target_arch = "wasm32")]
+calculation!(NanBits, calc, {
+    let zero = black_box(calc.source("X") * 0.0);
+    let odd = black_box(f64::from_bits(0xfff4_0000_dead_beef));
+    let odd32 = black_box(f32::from_bits(0xffa0_beef));
+    let infinite = black_box(f64::INFINITY);
+    let nan = zero / zero;
+    let wide = [
+        nan,
+        infinite - infinite,
+        infinite * zero,
+        (zero - 1.0).sqrt(),
+        odd + 1.0,
+        1.0 - odd,
+        odd * odd,
+        odd.floor(),
+        odd.ceil(),
+        odd.trunc(),
+        odd.round_ties_even(),
+        f64::from(odd32),
+        -nan,
+        nan.abs(),
+        1f64.copysign(nan),
+        // Copies aren't calculations, so they keep their bits.
+        odd,
+    ];
+    for value in wide {
+        let bits = value.to_bits();
+        calc.add("High", ((bits >> 32) as u32).into());
+        calc.add("Low", (bits as u32).into());
+    }
+    let zero = zero as f32;
+    let small = [
+        zero / zero,
+        odd32 + 1.0,
+        1.0 - odd32,
+        odd32 * 2.0,
+        (zero - 1.0).sqrt(),
+        odd32.floor(),
+        odd32.ceil(),
+        odd32.trunc(),
+        odd32.round_ties_even(),
+        odd as f32,
+        1f32.copysign(zero / zero),
+        odd32,
+    ];
+    for value in small {
+        calc.add("Small", value.to_bits().into());
+    }
+});
+// Reads outside its memory.
+#[cfg(target_arch = "wasm32")]
+calculation!(Outside, calc, {
+    let far = (core::arch::wasm32::memory_size(0) << 16) as *const u8;
+    // SAFETY: wasm stops the script here, which is what the tests want to see.
+    let byte = unsafe { far.read_volatile() };
+    calc.add("Health", byte.into());
+});
+// Asks for `X` more pages, twice.
+#[cfg(target_arch = "wasm32")]
+calculation!(Grows, calc, {
+    for _ in 0..2 {
+        let pages = calc.source("X") as usize;
+        let before = core::arch::wasm32::memory_grow(0, pages);
+        calc.add("Pages", (before as i32).into());
+    }
+});
+// Native code can't do these.
 #[cfg(not(target_arch = "wasm32"))]
 calculation!(Leftovers, _calc, {});
+#[cfg(not(target_arch = "wasm32"))]
+calculation!(NanBits, _calc, {});
+#[cfg(not(target_arch = "wasm32"))]
+calculation!(Outside, _calc, {});
+#[cfg(not(target_arch = "wasm32"))]
+calculation!(Grows, _calc, {});
 
 state! {
     /// Each kind of state.
@@ -341,6 +457,13 @@ pub const SCRIPT: Script = Script {
         Entry::calculation::<Rounds>("Rounds"),
         Entry::calculation::<Memory>("Memory"),
         Entry::calculation::<Leftovers>("Leftovers"),
+        Entry::calculation::<Depth>("Depth"),
+        Entry::calculation::<WideDepth>("WideDepth"),
+        Entry::calculation::<Work>("Work"),
+        Entry::calculation::<Fills>("Fills"),
+        Entry::calculation::<NanBits>("NanBits"),
+        Entry::calculation::<Outside>("Outside"),
+        Entry::calculation::<Grows>("Grows"),
         Entry::task::<Busy>("Busy"),
         Entry::task::<NanTask>("NanTask"),
         Entry::task::<Heavy>("Heavy"),

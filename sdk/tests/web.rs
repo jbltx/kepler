@@ -1,0 +1,223 @@
+//! Runs the same small game three times and compares every result, error, limit and state hash: with
+//! native scripts, with wasm in wasmtime, and as a browser does, where the engine is wasm too and
+//! JavaScript's own WebAssembly engine runs the scripts.
+//!
+//! Node stands in for the browser. It has the engine of Chrome. `KEPLER_JS` names another program,
+//! such as the shell of Safari's engine, which every Mac has:
+//!
+//! ```sh
+//! KEPLER_JS=/System/Library/Frameworks/JavaScriptCore.framework/Versions/Current/Helpers/jsc \
+//!     cargo test -p kepler-sdk --test web
+//! ```
+
+mod build;
+
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
+
+use build::build;
+use kepler_script::{Engine, Script};
+use kepler_test_engine::{Run, loaded, play};
+
+/// Runs `play.mjs` and returns what it prints.
+fn javascript(what: &str, files: &[PathBuf]) -> String {
+    let runner = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/engine/run.mjs");
+    let program = std::env::var("KEPLER_JS").unwrap_or_else(|_| "node".into());
+    let mut command = Command::new(&program);
+    if program.ends_with("jsc") {
+        command.arg("-m").arg(runner).arg("--");
+    } else {
+        command.arg(runner);
+    }
+    let output = command.arg(what).args(files).output();
+    let output = output.unwrap_or_else(|e| panic!("{program}: {e}"));
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{program}: {errors}");
+    String::from_utf8(output.stdout).unwrap()
+}
+
+/// Writes the modules to files, the engine first.
+fn files(name: &str, scripts: &[Vec<u8>]) -> Vec<PathBuf> {
+    let folder = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
+    fs::create_dir_all(&folder).unwrap();
+    let engine = build("kepler-test-engine");
+    let modules = [&engine].into_iter().chain(scripts).enumerate();
+    let files = modules.map(|(index, bytes)| {
+        let file = folder.join(format!("{index}.wasm"));
+        fs::write(&file, bytes).unwrap();
+        file
+    });
+    files.collect()
+}
+
+fn same(left: &str, right: &str) {
+    for (left, right) in left.lines().zip(right.lines()) {
+        assert_eq!(left, right);
+    }
+    assert_eq!(left.lines().count(), right.lines().count());
+}
+
+/// Modules that no compiler makes from a script. Each engine has its own words for what is wrong
+/// with them, or takes one that another doesn't.
+fn odd_scripts() -> Vec<Vec<u8>> {
+    let whole = |imports: &str, memory: &str, globals: &str, more: &str, describe: &str| {
+        let text = format!(
+            r#"(module
+                {imports}
+                {memory}
+                (global (mut i32) (i32.const 1024))
+                {globals}
+                (func (export "kepler_abi_1"))
+                (func (export "kepler_describe") {describe})
+                (func (export "kepler_run") (param i32 i32))
+                (func (export "kepler_heap") (result i32) (i32.const 2048))
+                {more})"#
+        );
+        wat::parse_str(text).unwrap()
+    };
+    let module = |imports: &str, memory: &str, globals: &str, more: &str| {
+        whole(imports, memory, globals, more, "")
+    };
+    let memory = r#"(memory (export "memory") 1)"#;
+    let described = |more: &str, describe: &str| whole("", memory, "", more, describe);
+    let body = |code: &str| module("", memory, "", &format!("(func {code})"));
+    let mut scripts = vec![
+        module("", memory, "", ""),
+        // Not a script, or not even wasm.
+        b"hello".to_vec(),
+        b"\0asm\x01\0\0\0".to_vec(),
+        // What the engine doesn't have, or has with another type. JavaScript takes the second.
+        module(r#"(import "kepler" "save_file" (func))"#, memory, "", ""),
+        module(
+            r#"(import "kepler" "mark" (func (param f64)))"#,
+            memory,
+            "",
+            "",
+        ),
+        module(
+            r#"(import "other" "mark" (func (param i32 i32)))"#,
+            memory,
+            "",
+            "",
+        ),
+        module(r#"(import "kepler" "g" (global i32))"#, memory, "", ""),
+        // Memory.
+        module("", "", "", ""),
+        module("", r#"(memory (export "memory") 256)"#, "", ""),
+        module("", r#"(memory (export "memory") 257)"#, "", ""),
+        module("", memory, "", r#"(data (i32.const 65535) "too long")"#),
+        module("", memory, "", r#"(data (i32.const -1) "x")"#),
+        // The engine's own names.
+        module(
+            "",
+            memory,
+            r#"(global (export "kepler:fuel") i32 (i32.const 0))"#,
+            "",
+        ),
+        // Newer than WebAssembly 2.0, so one engine may have it and another not.
+        body("(return_call 0)"),
+        module("", r#"(memory (export "memory") i64 1)"#, "", ""),
+        body("(result v128) (i32x4.relaxed_trunc_f32x4_s (v128.const i64x2 0 0))"),
+        // Several floats at once, and several whole numbers.
+        body("(drop (f64x2.add (v128.const i64x2 0 0) (v128.const i64x2 0 0)))"),
+        body("(drop (f32x4.splat (f32.const nan)))"),
+        body("(drop (i64x2.add (v128.const i64x2 0 0) (v128.const i64x2 0 0)))"),
+        body("(result i32 i32) (i32.const 1) (i32.const 2)"),
+    ];
+    // Calls that never end, with little and with much in each. An engine whose own stack is full
+    // before the limit gives another error. The numbers are all needed after the call.
+    for (ty, start, count) in [
+        ("i32", "(i32.const 7)", 0),
+        ("i32", "(i32.const 7)", 1),
+        ("f64", "(f64.const 7)", 12),
+        ("i64", "(i64.const 7)", 100),
+        ("f64", "(f64.const 7)", 1000),
+        ("v128", "(v128.const i64x2 7 7)", 1000),
+    ] {
+        let each = |code: &dyn Fn(usize) -> String| (0..count).map(code).collect::<String>();
+        let locals = format!("(local {})", format!("{ty} ").repeat(count));
+        let set = each(&|n| format!("(local.set {n} {start})"));
+        let read = each(&|n| format!("(local.get {n})"));
+        let drop = "drop ".repeat(count * 2);
+        // Once in locals and once as operands.
+        let code = format!("{locals} {set} {read} (call $deep) {read} {drop}");
+        let more = format!("(func $deep {code})");
+        scripts.push(described(&more, "(call $deep)"));
+    }
+    // Code that names a global or a function which only exists after the engine added its own.
+    for code in [
+        "(global.set 9 (i32.const 5))",
+        "(drop (call 9 (i32.const 5)))",
+    ] {
+        let mut bytes = module(
+            "",
+            memory,
+            &"(global (mut i64) (i64.const 0))".repeat(9),
+            &format!(
+                "{} (func {code})",
+                "(func (param i32) (result i32) (i32.const 0))".repeat(9)
+            ),
+        );
+        // Now there is one less than the code says.
+        let (from, to) = if code.contains("global") {
+            (b"\x41\x05\x24\x09".to_vec(), b"\x41\x05\x24\x0a".to_vec())
+        } else {
+            (b"\x41\x05\x10\x09".to_vec(), b"\x41\x05\x10\x0e".to_vec())
+        };
+        let at = bytes.windows(4).position(|w| w == from).unwrap();
+        bytes[at..at + 4].copy_from_slice(&to);
+        scripts.push(bytes);
+    }
+    scripts
+}
+
+#[test]
+fn a_browser_does_what_wasmtime_and_native_code_do() {
+    let mut scripts = vec![
+        build("kepler-example-combat"),
+        build("kepler-test-mischief"),
+    ];
+    scripts.extend(odd_scripts());
+    let browser = javascript("play", &files("web", &scripts));
+
+    let engine = Engine::new();
+    let mut loads = scripts.iter().map(|bytes| Script::wasm(&engine, bytes));
+    let mut next = || loads.next().unwrap().unwrap();
+    let mut wasmtime = play(&mut next(), &mut next(), Run::Wasm);
+    let others: Vec<String> = loads.map(|script| loaded(&script)).collect();
+    // The first of them is fine, and the others are not, except for three.
+    assert!(others[0].contains("Ok"), "{}", others[0]);
+    let good = others.iter().filter(|line| line.contains("Ok")).count();
+    assert_eq!(good, 3, "{others:#?}");
+    let deep = others
+        .iter()
+        .filter(|line| line.contains("TooDeep"))
+        .count();
+    assert_eq!(deep, 6, "{others:#?}");
+    wasmtime += &others.concat();
+    same(&browser, &wasmtime);
+
+    // Native code hangs or crashes with some scripts, so it leaves those out.
+    let [mut combat, mut mischief] = [kepler_example_combat::SCRIPT, kepler_test_mischief::SCRIPT]
+        .map(|script| Script::native(script).unwrap());
+    let native = play(&mut combat, &mut mischief, Run::Native);
+    let mut rest = wasmtime.lines();
+    for line in native.lines() {
+        assert!(rest.any(|other| other == line), "only native code: {line}");
+    }
+    assert!(native.lines().count() > 3000);
+}
+
+/// `cargo test --release -p kepler-sdk --test web -- --ignored --nocapture`
+#[test]
+#[ignore = "it measures, and checks nothing"]
+fn time_in_a_browser() {
+    let scripts = [
+        build("kepler-example-combat"),
+        build("kepler-test-mischief"),
+    ];
+    println!("{}", javascript("time", &files("time", &scripts)));
+}

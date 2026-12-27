@@ -1,16 +1,18 @@
 use std::{fmt, ops::Range};
 
-use wasmtime::{Caller, Config, Linker, ResourceLimiter, Store, Trap, Val, ValType};
+use wasmtime::{Caller, Global, Linker, Store, Trap, Val, ValType};
 use xxhash_rust::xxh3::xxh3_64;
 
-use crate::{Error, Host, state};
+use crate::{
+    Error, Host, MAX_PAGES, Saved, Value,
+    call::Call,
+    count::MAX_DEPTH,
+    error::{self, machine, trapped},
+    imports::{self, Guest},
+    prepare::{self, Prepared},
+};
 
-/// The most memory a script can have, in pages of 64 KiB: 16 MiB. A snapshot copies all of it. Like
-/// the fuel, this decides what a script does, so it's the same on every platform.
-pub const MAX_PAGES: usize = 256;
 const PAGE: usize = 1 << 16;
-/// The most entries in a table. They hold the functions that a script calls through pointers.
-const MAX_TABLE: usize = 1 << 16;
 
 /// Compiles modules. Every module of a game shares one.
 pub struct Engine(wasmtime::Engine);
@@ -20,13 +22,9 @@ impl Engine {
     /// If wasmtime doesn't support this machine.
     #[must_use]
     pub fn new() -> Self {
-        let mut config = Config::new();
-        // A runaway script stops at the same instruction everywhere. A timer would not.
-        config.consume_fuel(true);
-        // Wasm leaves the bits of a NaN open.
-        config.cranelift_nan_canonicalization(true);
-        config.wasm_relaxed_simd(false);
-        Self(wasmtime::Engine::new(&config).expect("wasmtime supports this machine"))
+        // Nothing here may decide what a script does. What does is in the wasm, for browsers too.
+        let engine = wasmtime::Engine::new(&wasmtime::Config::new());
+        Self(engine.expect("wasmtime supports this machine"))
     }
 }
 
@@ -47,30 +45,34 @@ pub struct Module {
 }
 
 impl Module {
-    /// The names of what it exports.
-    pub(crate) fn exports(&self) -> impl Iterator<Item = &str> {
-        self.code.exports().map(|export| export.name())
-    }
-
     /// # Errors
     /// If `bytes` isn't a valid module, has a start function, or keeps state where a snapshot
     /// would miss it.
     pub fn new(engine: &Engine, bytes: &[u8]) -> Result<Self, Error> {
-        let id = xxh3_64(bytes);
-        let (bytes, globals) = state::expose(bytes).map_err(Error::Invalid)?;
-        let code = wasmtime::Module::new(&engine.0, bytes)
-            .map_err(|e| Error::Invalid(format!("{e:#}")))?;
-        Ok(Self { code, id, globals })
+        let prepared = prepare::prepare(bytes).map_err(Error::Invalid)?;
+        Self::compile(engine, bytes, &prepared)
     }
-}
 
-/// An argument or a result.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Value {
-    I32(i32),
-    I64(i64),
-    F32(f32),
-    F64(f64),
+    /// `prepared` is what [`prepare::prepare`] made of `bytes`.
+    pub(crate) fn compile(
+        engine: &Engine,
+        bytes: &[u8],
+        prepared: &Prepared,
+    ) -> Result<Self, Error> {
+        let code = wasmtime::Module::new(&engine.0, &prepared.bytes)
+            .map_err(|e| Error::Invalid(format!("{e:#}")))?;
+        let globals = prepared.globals.iter().map(|(name, _)| name.clone());
+        Ok(Self {
+            code,
+            id: xxh3_64(bytes),
+            globals: globals.collect(),
+        })
+    }
+
+    /// In a browser, this takes a while.
+    pub(crate) fn ready(&self) -> Option<Result<(), Error>> {
+        Some(Ok(()))
+    }
 }
 
 impl From<Value> for Val {
@@ -129,61 +131,14 @@ pub(crate) fn stop(error: Error) -> wasmtime::Error {
     wasmtime::Error::new(Stop(error))
 }
 
-/// The state of a script between two calls.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Saved {
-    /// The hash of the module's bytes. Only the same module can load this.
-    pub module: u64,
-    /// This can hold a NaN: here its bits look like any others, so nothing refuses it. They are
-    /// still the same on every platform, because each calculation gives the same NaN.
-    pub memory: Vec<u8>,
-    /// The bits of each global that can change.
-    pub globals: Vec<u64>,
-}
-
 pub(crate) struct Data<H> {
     /// It is missing only while [`Instance::load`] prepares a new store, where no script runs.
     host: Option<H>,
-    limits: Limits,
-}
-
-/// wasmtime asks this before it makes or grows a memory or a table.
-struct Limits;
-
-impl ResourceLimiter for Limits {
-    /// With `false`, `memory.grow` gives the script -1.
-    fn memory_growing(
-        &mut self,
-        _: usize,
-        desired: usize,
-        maximum: Option<usize>,
-    ) -> wasmtime::Result<bool> {
-        Ok(desired <= MAX_PAGES * PAGE && maximum.is_none_or(|max| desired <= max))
-    }
-
-    /// This machine has no memory left. A -1 would let the script go on in another way than on
-    /// other machines, so it stops.
-    fn memory_grow_failed(&mut self, error: wasmtime::Error) -> wasmtime::Result<()> {
-        Err(error)
-    }
-
-    /// Only for new tables. The ones of a script can't grow.
-    fn table_growing(
-        &mut self,
-        _: usize,
-        desired: usize,
-        _: Option<usize>,
-    ) -> wasmtime::Result<bool> {
-        Ok(desired <= MAX_TABLE)
-    }
 }
 
 impl<H: 'static> Data<H> {
     fn store(engine: &wasmtime::Engine, host: Option<H>) -> Store<Self> {
-        let limits = Limits;
-        let mut store = Store::new(engine, Self { host, limits });
-        store.limiter(|data| &mut data.limits);
-        store
+        Store::new(engine, Self { host })
     }
 
     pub(crate) fn host(&self) -> &H {
@@ -201,7 +156,55 @@ pub struct Instance<H: 'static> {
     linker: Linker<Data<H>>,
     store: Store<Data<H>>,
     instance: wasmtime::Instance,
+    limits: Limits,
     broken: bool,
+}
+
+/// The globals that the engine added.
+struct Limits {
+    fuel: Global,
+    depth: Global,
+    no_memory: Global,
+}
+
+impl Limits {
+    fn new<T>(instance: &wasmtime::Instance, store: &mut Store<T>) -> Self {
+        let mut find = |name| {
+            let global = instance.get_global(&mut *store, name);
+            global.expect("the engine added it")
+        };
+        Self {
+            fuel: find(prepare::FUEL),
+            depth: find(prepare::DEPTH),
+            no_memory: find(prepare::NO_MEMORY),
+        }
+    }
+
+    fn set<T>(&self, store: &mut Store<T>, fuel: i32) {
+        for (global, value) in [
+            (self.fuel, fuel),
+            (self.depth, MAX_DEPTH),
+            (self.no_memory, 0),
+        ] {
+            let result = global.set(&mut *store, Val::I32(value));
+            result.expect("it has this type and can change");
+        }
+    }
+
+    fn explain<T>(&self, store: &mut Store<T>, error: &wasmtime::Error) -> Error {
+        if let Some(Stop(error)) = error.downcast_ref::<Stop>() {
+            return error.clone();
+        }
+        match error.downcast_ref::<Trap>() {
+            None => machine(&error.root_cause().to_string()),
+            // The script's own limit is far below this one.
+            Some(Trap::StackOverflow) => machine("its stack is full"),
+            Some(_) => {
+                let mut read = |global: Global| global.get(&mut *store).unwrap_i32();
+                trapped(read(self.fuel), read(self.depth), read(self.no_memory))
+            }
+        }
+    }
 }
 
 impl<H: Host + 'static> Instance<H> {
@@ -228,6 +231,7 @@ impl<H: 'static> Instance<H> {
         Ok(Self {
             module: module.clone(),
             linker,
+            limits: Limits::new(&instance, &mut store),
             store,
             instance,
             broken: false,
@@ -243,7 +247,8 @@ impl<H: 'static> Instance<H> {
         self.store.data_mut().host_mut()
     }
 
-    /// Calls a function of the script. `fuel` is about the number of instructions it may run.
+    /// Calls a function of the script. `fuel` is about the number of instructions it may run, and
+    /// at most 2^31 - 1 count.
     ///
     /// # Errors
     /// If it fails. The host then keeps what the script changed: the caller restores the world.
@@ -273,12 +278,13 @@ impl<H: 'static> Instance<H> {
         }
         let args: Vec<Val> = args.iter().map(|&arg| arg.into()).collect();
         let mut results = vec![Val::I32(0); ty.results().len()];
-        self.store.set_fuel(fuel).expect("fuel is on");
+        let fuel = i32::try_from(fuel).unwrap_or(i32::MAX);
+        self.limits.set(&mut self.store, fuel);
         // Until all is well, so that a panic in the host counts as a failure too.
         self.broken = true;
         function
             .call(&mut self.store, &args, &mut results)
-            .map_err(|e| explain(&e))?;
+            .map_err(|e| self.limits.explain(&mut self.store, &e))?;
         let result = results.first().and_then(Value::new);
         let globals = self.globals();
         if result.into_iter().chain(globals).any(Value::is_nan) {
@@ -364,6 +370,7 @@ impl<H: 'static> Instance<H> {
         }
         set_globals(&self.module, &instance, &mut store, saved)?;
         store.data_mut().host = self.store.data_mut().host.take();
+        self.limits = Limits::new(&instance, &mut store);
         self.store = store;
         self.instance = instance;
         self.broken = false;
@@ -433,10 +440,14 @@ fn start<H: 'static>(
     store: &mut Store<H>,
     module: &Module,
 ) -> Result<wasmtime::Instance, Error> {
-    store.set_fuel(1_000_000).expect("fuel is on");
-    let instance = linker
-        .instantiate(&mut *store, &module.code)
-        .map_err(|e| Error::Invalid(format!("{e:#}")))?;
+    let ready = linker.instantiate_pre(&module.code);
+    let ready = ready.map_err(|e| Error::Invalid(format!("{e:#}")))?;
+    let instance = ready
+        .instantiate(&mut *store)
+        .map_err(|e| match e.downcast_ref::<Trap>() {
+            Some(_) => Error::Invalid(error::NO_ROOM.into()),
+            None => machine(&format!("{e:#}")),
+        })?;
     if values(module, &instance, store)
         .into_iter()
         .any(Value::is_nan)
@@ -493,13 +504,50 @@ fn link<H: Host + 'static>(linker: &mut Linker<Data<H>>) -> wasmtime::Result<()>
     Ok(())
 }
 
-fn explain(error: &wasmtime::Error) -> Error {
-    if let Some(Stop(error)) = error.downcast_ref::<Stop>() {
-        return error.clone();
+/// Runs a script of the SDK.
+pub(crate) type ScriptInstance = Instance<Call>;
+
+impl ScriptInstance {
+    pub(crate) fn script(module: &Module, call: Call) -> Result<Self, Error> {
+        Self::linked(
+            &Engine(module.code.engine().clone()),
+            module,
+            call,
+            link_script,
+        )
     }
-    match error.downcast_ref::<Trap>() {
-        Some(Trap::OutOfFuel) => Error::TooLong,
-        Some(trap) => Error::Crashed(trap.to_string()),
-        None => Error::Crashed(format!("{error:#}")),
+}
+
+impl Guest for Caller<'_, Data<Call>> {
+    fn call(&mut self) -> &mut Call {
+        self.data_mut().host_mut()
     }
+
+    fn read(&mut self, at: u32, length: u32) -> Option<Vec<u8>> {
+        let memory = self.get_export("memory")?.into_memory()?;
+        let end = (at as usize).checked_add(length as usize)?;
+        memory.data(self).get(at as usize..end).map(<[u8]>::to_vec)
+    }
+
+    fn write(&mut self, at: u32, bytes: &[u8]) -> bool {
+        let memory = self.get_export("memory").and_then(|e| e.into_memory());
+        // It only fails if they don't fit, and writes nothing then.
+        memory.is_some_and(|memory| memory.write(self, at as usize, bytes).is_ok())
+    }
+}
+
+fn link_script(linker: &mut Linker<Data<Call>>) -> wasmtime::Result<()> {
+    macro_rules! link {
+        ($($name:ident($($argument:ident: $type:ty),*) -> $result:ty;)*) => {
+            $(linker.func_wrap(
+                imports::MODULE,
+                stringify!($name),
+                |mut caller: Caller<'_, Data<Call>>, $($argument: $type),*| {
+                    imports::$name(&mut caller, $($argument),*).map_err(stop)
+                },
+            )?;)*
+        };
+    }
+    imports::functions!(link);
+    Ok(())
 }
