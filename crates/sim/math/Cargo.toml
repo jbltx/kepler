@@ -10,7 +10,13 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+default = ["std"]
+# Vectors, random streams and serde. A script crate has only the functions, so that nothing under it
+# links Rust's `std`.
+std = ["dep:serde"]
+
 [dependencies]
 # Without `arch`, which swaps in platform instructions.
 libm = { version = "0.2", default-features = false }
-serde = { workspace = true }
+serde = { workspace = true, optional = true }

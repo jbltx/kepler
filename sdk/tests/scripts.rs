@@ -412,6 +412,37 @@ fn safe_code_cannot_reset_the_memory() {
     assert_eq!(errors.matches("error[").count(), 2, "{errors}");
 }
 
+/// Wasm has one panic handler: the SDK's. So the compiler refuses all that links `std`.
+#[test]
+fn a_script_with_std_does_not_build() {
+    let folder = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("refused");
+    let mut cargo = cargo("kepler-test-mischief", &folder);
+    let output = cargo.args(["--cfg", "links_std"]).output().unwrap();
+    let errors = String::from_utf8(output.stderr).unwrap();
+    assert!(!output.status.success());
+    assert!(errors.contains("`panic_impl`"), "{errors}");
+    assert_eq!(errors.matches("error[").count(), 1, "{errors}");
+}
+
+/// Wasm calculates these, and native code has an instruction for each.
+#[test]
+fn exact_functions_give_the_same_bits() {
+    let mut both = Both::mischief();
+    let outcome = both.calculate("Exact", &mut Game::x(0.0)).unwrap();
+    assert_eq!(outcome.changes.len(), 1000);
+    let positive = |c: &&Change| c.attribute == "Sqrt" && c.magnitude > 0.0;
+    assert!(outcome.changes.iter().filter(positive).count() > 300);
+}
+
+/// Native code would end the program.
+#[test]
+fn a_panic_in_the_message_of_a_panic_is_a_crash() {
+    let mut both = Both::mischief();
+    let result = only_wasm(&mut both, "PanicsTwice", 0.0);
+    assert!(matches!(result, Err(Error::Crashed(_))), "{result:?}");
+    assert!(both.calculate("EveryOperation", &mut Game::x(0.0)).is_ok());
+}
+
 fn only_wasm(script: &mut Both, name: &str, x: f64) -> Result<Outcome, Error> {
     named(name, script.wasm.calculate(name, &mut Game::x(x)))
 }
@@ -420,9 +451,7 @@ fn only_wasm(script: &mut Both, name: &str, x: f64) -> Result<Outcome, Error> {
 fn a_static_that_changes_is_refused() {
     let mut both = Both::mischief();
     for _ in 0..3 {
-        for name in ["Counts", "Hashes"] {
-            assert_eq!(only_wasm(&mut both, name, 0.0), Err(Error::KeepsState));
-        }
+        assert_eq!(only_wasm(&mut both, "Counts", 0.0), Err(Error::KeepsState));
     }
     // What native code can't notice.
     let mut game = Game::x(0.0);
@@ -750,12 +779,12 @@ fn a_nan_from_a_calculation_has_the_usual_bits() {
         let changes = outcome.changes.iter().filter(|c| c.attribute == name);
         changes.map(|c| c.magnitude as u32).collect()
     };
-    let calculated = [0x7ff8_0000; 12];
+    let calculated = [0x7ff8_0000; 7];
     // The negative of a NaN, its absolute value, a 1 with its sign, and a copy of an odd one.
     let others = [0xfff8_0000, 0x7ff8_0000, 0x3ff0_0000, 0xfff4_0000];
     assert_eq!(bits("High"), [&calculated[..], &others].concat());
-    assert_eq!(bits("Low"), [&[0; 15][..], &[0xdead_beef]].concat());
-    let small = [&[0x7fc0_0000; 10][..], &[0x3f80_0000, 0xffa0_beef]].concat();
+    assert_eq!(bits("Low"), [&[0; 10][..], &[0xdead_beef]].concat());
+    let small = [&[0x7fc0_0000; 5][..], &[0x3f80_0000, 0xffa0_beef]].concat();
     assert_eq!(bits("Small"), small);
 }
 

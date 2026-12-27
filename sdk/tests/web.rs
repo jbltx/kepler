@@ -182,6 +182,30 @@ fn odd_scripts() -> Vec<Vec<u8>> {
     );
     let code = format!("(call $deep) {}", "drop ".repeat(1000));
     scripts.push(described(&many, &code));
+    // The bits of a NaN from the instructions that a Rust script without `std` can't ask for. The
+    // odd NaN comes in as a parameter. A wrong result stops the script.
+    let mut checks = String::new();
+    for (ty, int, odd, nan) in [
+        ("f64", "i64", "nan:0x4_0000_dead_beef", "0x7ff8000000000000"),
+        ("f32", "i32", "nan:0x20_beef", "0x7fc00000"),
+    ] {
+        for (name, value) in [
+            ("sqrt", "-1"),
+            ("sqrt", odd),
+            ("floor", odd),
+            ("ceil", odd),
+            ("trunc", odd),
+            ("nearest", odd),
+        ] {
+            checks += &format!(
+                "(if ({int}.ne ({int}.reinterpret_{ty} ({ty}.{name} (call ${ty} ({ty}.const {value}))))
+                    ({int}.const {nan})) (then (unreachable)))"
+            );
+        }
+    }
+    let same = "(func $f64 (param f64) (result f64) (local.get 0))
+        (func $f32 (param f32) (result f32) (local.get 0))";
+    scripts.push(described(same, &checks));
     // Calls that never end, with little and with much in each. An engine whose own stack is full
     // before the limit gives another error. The numbers are all needed after the call.
     for (ty, start, count) in [
@@ -243,10 +267,10 @@ fn a_browser_does_what_wasmtime_and_native_code_do() {
     let mut next = || loads.next().unwrap().unwrap();
     let mut wasmtime = play(&mut next(), &mut next(), Run::Wasm);
     let others: Vec<String> = loads.map(|script| loaded(&script)).collect();
-    // The first of them is fine, and the others are not, except for six.
+    // The first of them is fine, and the others are not, except for seven.
     assert!(others[0].contains("Ok"), "{}", others[0]);
     let good = others.iter().filter(|line| line.contains("Ok")).count();
-    assert_eq!(good, 6, "{others:#?}");
+    assert_eq!(good, 7, "{others:#?}");
     let long = others
         .iter()
         .filter(|line| line.contains("TooLong"))

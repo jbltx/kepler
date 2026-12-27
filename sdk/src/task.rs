@@ -1,3 +1,5 @@
+use alloc::string::String;
+
 use crate::{
     Reader, State, Writer,
     abi::{Action, CANCEL, Declare, Host, Reason, START, TIMER, WAKE},

@@ -1,0 +1,29 @@
+[package]
+name = "kepler-editor"
+description = "Looks at a recorded run: any tick, any body"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+bytemuck = { workspace = true }
+egui = { workspace = true }
+egui-winit = { workspace = true }
+epaint_default_fonts = { workspace = true }
+kepler-ecs = { workspace = true }
+kepler-math = { workspace = true }
+kepler-physics = { workspace = true }
+kepler-render = { workspace = true }
+kepler-replay = { workspace = true }
+lexopt = { workspace = true }
+png = { workspace = true }
+pollster = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+wgpu = { workspace = true }
+winit = { workspace = true }

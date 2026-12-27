@@ -1,5 +1,7 @@
 //! Depends on another crate than the SDK, in a native build only. The cook step refuses it.
 
+#![no_std]
+
 use kepler_sdk::{ExecCalc, Execution};
 
 struct Hit;
