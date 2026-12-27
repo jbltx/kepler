@@ -393,7 +393,11 @@ pub fn parse(name: &str, message: &[u8], me: &AgentId) -> Option<Result<Tool, St
             let workspace = workspace::current();
             Tool::Ask(match what {
                 Workspace::Fork {} => Request::Fork {},
-                Workspace::Submit { why } => Request::Submit { workspace, why },
+                Workspace::Submit { why } => Request::Submit {
+                    workspace,
+                    why,
+                    links: vec![],
+                },
                 Workspace::Discard { workspace: named } => Request::Discard {
                     workspace: named.unwrap_or(workspace),
                 },

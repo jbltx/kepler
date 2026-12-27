@@ -96,6 +96,7 @@ pub fn edit(document: &Document, revision: Revision, pointer: &str, value: Value
         .try_into()
         .ok()?,
         why,
+        links: vec![],
     })
 }
 
