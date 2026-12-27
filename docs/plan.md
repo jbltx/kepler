@@ -225,6 +225,8 @@ Four roles. Nobody reviews or fixes their own work.
 4. The fixer checks each finding against the code. It fixes the valid ones with a test and answers the wrong ones with a reason. It then runs the gates, pushes, replies to every thread and resolves it.
 5. Back to step 1 with a new review. After ten rounds I stop and ask you.
 
+**Since then** (2026-12-26): one review and one fixer round per PR, then the train. Reviews give an outside view; the gates decide. Each gate measured against `gates/baselines/` may not get worse, and the train raises the baseline after a merge: coverage, mutants on changed lines, benchmarks, miri and sanitizers, `cargo deny`, fuzz. See issues [#122](https://github.com/jbltx/kepler/issues/122) to [#126](https://github.com/jbltx/kepler/issues/126).
+
 **Retrospective, per milestone** (added 2026-12-26). We use the same idea for building the engine:
 1. The numbers come from GitHub: review rounds and findings per PR, PRs that the train refused, gate times, open follow-ups, bugs found after a merge.
 2. A fresh agent that wrote none of the code reads them and looks for causes that come back.
