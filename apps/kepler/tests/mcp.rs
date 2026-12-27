@@ -6,7 +6,10 @@ use std::{
     fs,
     io::{BufRead, BufReader, Write},
     process::{Child, ChildStdin, Stdio},
-    sync::mpsc::{Receiver, channel},
+    sync::{
+        Arc, Mutex,
+        mpsc::{Receiver, channel},
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -22,8 +25,17 @@ struct Client {
     child: Child,
     to: Option<ChildStdin>,
     from: Receiver<Value>,
+    /// The client reads nothing while a test holds this.
+    ears: Arc<Mutex<()>>,
     ids: u64,
     modern: bool,
+}
+
+fn meta() -> Value {
+    json!({
+        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        "io.modelcontextprotocol/clientCapabilities": {},
+    })
 }
 
 impl Drop for Client {
@@ -42,8 +54,11 @@ impl Client {
         let mut child = command.spawn().unwrap();
         let out = BufReader::new(child.stdout.take().unwrap());
         let (lines, from) = channel();
+        let ears = Arc::new(Mutex::new(()));
+        let hears = Arc::clone(&ears);
         thread::spawn(move || {
             for line in out.lines().map_while(Result::ok) {
+                drop(hears.lock());
                 // Nothing but the protocol comes here.
                 let message: Value = serde_json::from_str(&line).unwrap();
                 assert_eq!(message["jsonrpc"], "2.0");
@@ -56,6 +71,7 @@ impl Client {
             to: child.stdin.take(),
             child,
             from,
+            ears,
             ids: 0,
             modern: true,
         }
@@ -83,10 +99,7 @@ impl Client {
     fn send(&mut self, method: &str, mut params: Value) -> u64 {
         self.ids += 1;
         if self.modern {
-            params["_meta"] = json!({
-                "io.modelcontextprotocol/protocolVersion": "2026-07-28",
-                "io.modelcontextprotocol/clientCapabilities": {},
-            });
+            params["_meta"] = meta();
         }
         let request =
             json!({ "jsonrpc": "2.0", "id": self.ids, "method": method, "params": params });
@@ -393,11 +406,7 @@ fn a_signal_ends_the_session_too() {
     for (i, signal) in ["-INT", "-TERM"].into_iter().enumerate() {
         let mut ada = Client::started(&project, "ada");
         ada.start_call("wait", json!({ "seconds": 120 }));
-        let id = ada.child.id().to_string();
-        let sent = std::process::Command::new("kill")
-            .args([signal, &id])
-            .status();
-        assert!(sent.unwrap().success());
+        support::signal(&ada.child, signal);
         ada.ends();
         assert_eq!(sessions(&project, "ada"), (i + 1, i + 1), "{signal}");
     }
@@ -432,10 +441,10 @@ fn broken_input_gets_an_error_and_harms_nothing() {
         (huge.as_bytes(), -32600),
         (b"[]", -32600),
         (b"7", -32600),
-        (br#"{"id":1}"#, -32600),
-        (br#"{"id":null,"method":"ping"}"#, -32600),
-        (br#"{"id":{},"method":"ping"}"#, -32600),
-        (br#"{"id":1,"method":"tools/list"}"#, -32602),
+        (br#"{"jsonrpc":"2.0","id":1}"#, -32600),
+        (br#"{"jsonrpc":"2.0","id":null,"method":"ping"}"#, -32600),
+        (br#"{"jsonrpc":"2.0","id":{},"method":"ping"}"#, -32600),
+        (br#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#, -32602),
     ] {
         ada.write(input);
         assert_eq!(
@@ -447,8 +456,8 @@ fn broken_input_gets_an_error_and_harms_nothing() {
     }
     // Neither of these asks for an answer.
     ada.write(b"");
-    ada.write(br#"{"method":"notifications/cancelled"}"#);
-    ada.write(br#"{"id":1,"result":{}}"#);
+    ada.write(br#"{"jsonrpc":"2.0","method":"notifications/cancelled"}"#);
+    ada.write(br#"{"jsonrpc":"2.0","id":1,"result":{}}"#);
 
     for (method, params, code) in [
         ("dance", json!({}), -32601),
@@ -489,12 +498,179 @@ fn broken_input_gets_an_error_and_harms_nothing() {
         assert!(text.contains(why), "{tool}: {text}");
     }
     // Only one of two equal keys could be meant.
-    let twice = br#"{"id":"twice","method":"tools/call","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}},"name":"edit","arguments":{"base":0,"why":"x","changes":[{"do":"set","path":"a.json","value":{"x":2,"x":3}}]}}}"#;
+    let twice = br#"{"jsonrpc":"2.0","id":"twice","method":"tools/call","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}},"name":"edit","arguments":{"base":0,"why":"x","changes":[{"do":"set","path":"a.json","value":{"x":2,"x":3}}]}}}"#;
     ada.write(twice);
     let answer = ada.read();
     assert_eq!(answer["result"]["isError"], true, "{answer}");
     assert_eq!(project.json("a.json"), json!({ "x": 1 }));
     ada.ok("read", json!({ "paths": ["a.json"] }));
+}
+
+/// Each of these would change the document if only its `method` and `params` counted.
+#[test]
+fn an_edit_in_a_broken_envelope_is_not_done() {
+    let project = Project::new(&[("a.json", json!({ "x": 1 }))]);
+    let _hub = project.serve();
+    let mut ada = Client::started(&project, "ada");
+    let base = revision(&ada.ok("read", json!({ "paths": ["a.json"] })));
+    let arguments = json!({
+        "base": base, "why": "x",
+        "changes": [{ "do": "set", "path": "a.json#/x", "value": 2 }],
+    });
+    let params = json!({ "name": "edit", "arguments": arguments, "_meta": meta() });
+    let right = json!({ "jsonrpc": "2.0", "id": "e", "method": "tools/call", "params": params });
+    let with = |key: &str, value: Value| {
+        let mut message = right.clone();
+        message[key] = value;
+        message
+    };
+    let without = |mut message: Value, key: &str| {
+        message.as_object_mut().unwrap().remove(key);
+        message
+    };
+
+    for (message, id) in [
+        (without(right.clone(), "jsonrpc"), json!("e")),
+        (with("jsonrpc", json!("1.0")), json!("e")),
+        (with("jsonrpc", json!("2.0 ")), json!("e")),
+        (with("jsonrpc", json!(2.0)), json!("e")),
+        (with("jsonrpc", Value::Null), json!("e")),
+        (with("params", json!([params])), json!("e")),
+        (with("params", Value::Null), json!("e")),
+        (with("result", json!({})), json!("e")),
+        (with("method", json!(["tools/call"])), json!("e")),
+        (with("id", Value::Null), Value::Null),
+        (with("id", json!(1.5)), Value::Null),
+        (with("id", json!(["e"])), Value::Null),
+        (json!([right]), Value::Null),
+    ] {
+        ada.write(message.to_string().as_bytes());
+        let answer = ada.read();
+        assert_eq!(answer["error"]["code"], -32600, "{message}: {answer}");
+        assert_eq!(answer["id"], id, "{message}: {answer}");
+    }
+
+    // Without an id, nobody waits for an answer. An answer of the client gets none either.
+    let note = without(right.clone(), "id");
+    let error = json!({ "code": -32600, "message": "x" });
+    let waits = ada.start_call("wait", json!({ "seconds": 120 }));
+    for silent in [
+        without(note.clone(), "jsonrpc"),
+        note,
+        json!({ "method": "notifications/cancelled", "params": { "requestId": waits } }),
+        json!({ "jsonrpc": "1.0", "method": "notifications/cancelled", "params": { "requestId": waits } }),
+        json!({ "jsonrpc": "2.0", "id": null, "error": error }),
+    ] {
+        ada.write(silent.to_string().as_bytes());
+    }
+    // They all came before this, and the broken ones cancelled nothing.
+    ada.ok("list", json!({ "documents": "**" }));
+    Client::started(&project, "bob").ok("say", say("still there?"));
+    assert!(ada.result(waits).1.contains("still there?"));
+    assert_eq!(project.json("a.json"), json!({ "x": 1 }));
+
+    ada.write(right.to_string().as_bytes());
+    assert_eq!(ada.read()["result"]["isError"], false);
+    assert_eq!(project.json("a.json"), json!({ "x": 2 }));
+}
+
+/// More than run and wait at once.
+#[cfg(unix)]
+const MANY: usize = 45;
+
+#[cfg(unix)]
+#[test]
+fn a_full_queue_refuses_calls_and_still_hears_a_cancellation() {
+    let files = ["a.json", "b.json", "c.json"].map(|name| (name, json!({ "x": 1 })));
+    let project = Project::new(&files);
+    let hub = project.serve();
+    let mut ada = Client::started(&project, "ada");
+    let base = revision(&ada.ok("read", json!({ "paths": ["a.json"] })));
+    let edit = |path: &str| {
+        let change = json!({ "do": "set", "path": format!("{path}#/x"), "value": 2 });
+        json!({ "base": base, "why": "x", "changes": [change] })
+    };
+
+    hub.signal("-STOP");
+    let mut accepted = vec![ada.start_call("brief", json!({}))];
+    let cancelled = ada.start_call("edit", edit("a.json"));
+    accepted.push(ada.start_call("edit", edit("b.json")));
+    accepted.extend((0..MANY).map(|_| ada.start_call("brief", json!({}))));
+    let refused = ada.start_call("edit", edit("c.json"));
+    ada.cancel(cancelled);
+    let list = ada.send("tools/list", json!({}));
+
+    // The hub answers nothing yet, so only the reader can.
+    let mut last = None;
+    loop {
+        let answer = ada.read();
+        if answer["id"] == list {
+            break;
+        }
+        let text = answer["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("Nothing of it was done"), "{answer}");
+        assert_eq!(answer["result"]["isError"], true, "{answer}");
+        accepted.retain(|id| answer["id"] != *id);
+        last = answer["id"].as_u64();
+    }
+    assert_eq!(last, Some(refused));
+
+    hub.signal("-CONT");
+    for id in accepted {
+        ada.result(id);
+    }
+    let after = ["a.json", "b.json", "c.json"].map(|name| project.json(name)["x"].clone());
+    assert_eq!(after, [1, 2, 1]);
+    ada.ok("edit", edit("c.json"));
+}
+
+#[cfg(unix)]
+#[test]
+fn the_end_comes_through_a_full_queue_and_a_hub_that_hangs() {
+    let project = Project::new(&[]);
+    let hub = project.serve();
+    let mut ada = Client::started(&project, "ada");
+    hub.signal("-STOP");
+    for _ in 0..MANY {
+        ada.start_call("brief", json!({}));
+    }
+    ada.to = None;
+    // Waiting for the hub would take 10 seconds for each call.
+    ada.ends();
+}
+
+#[test]
+fn the_end_comes_through_to_a_client_that_reads_nothing() {
+    let project = Project::new(&[]);
+    let _hub = project.serve();
+    let mut ada = Client::started(&project, "ada");
+    let ears = Arc::clone(&ada.ears);
+    let deaf = ears.lock().unwrap();
+    // Much more than a pipe holds.
+    for _ in 0..50 {
+        ada.send("tools/list", json!({}));
+    }
+    ada.to = None;
+    ada.ends();
+    assert_eq!(sessions(&project, "ada"), (1, 1));
+    drop(deaf);
+}
+
+#[test]
+fn a_client_that_only_asks_is_gone() {
+    let project = Project::new(&[]);
+    let _hub = project.serve();
+    let mut ada = Client::started(&project, "ada");
+    let ears = Arc::clone(&ada.ears);
+    let deaf = ears.lock().unwrap();
+    let id = "x".repeat(1 << 20);
+    let request = json!({ "jsonrpc": "2.0", "id": id, "method": "ping" }).to_string() + "\n";
+    let to = ada.to.as_mut().unwrap();
+    let sent = (0..100).take_while(|_| to.write_all(request.as_bytes()).is_ok());
+    assert!(sent.count() < 100, "it keeps all of them");
+    ada.ends();
+    assert_eq!(sessions(&project, "ada"), (1, 1));
+    drop(deaf);
 }
 
 #[test]
@@ -512,7 +688,7 @@ fn both_kinds_of_clients_get_the_tools() {
     let size = tools["tools"].to_string().len();
     assert!(size < 10 << 10, "the tools fill the context: {size}");
 
-    let request = json!({ "id": "v", "method": "tools/list", "params": { "_meta": {
+    let request = json!({ "jsonrpc": "2.0", "id": "v", "method": "tools/list", "params": { "_meta": {
         "io.modelcontextprotocol/protocolVersion": "1900-01-01",
         "io.modelcontextprotocol/clientCapabilities": {},
     }}});

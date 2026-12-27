@@ -7,8 +7,12 @@
 //! **State.** The protocol has no sessions. The hub has: this process works for one agent, and the
 //! agent's session ends with it.
 //!
-//! **Threads.** One reads messages, so that it always hears a cancellation and the end. One runs the
-//! tools in order. A `wait` gets one of its own.
+//! **Threads.** One reads messages. It never waits for the hub, for a tool or for the client to read,
+//! so it always hears a cancellation and the end. One runs the tools in order and writes their
+//! results. A `wait` gets one of its own. One writes what the reader answers itself.
+//!
+//! **Cancelling.** A call that is cancelled before it starts never runs. One that already runs goes
+//! on to its end, because the hub may have it. Then its change is there, and only the answer is not.
 //!
 //! **News** counts as heard once a result with it was written, never before. So nothing is lost
 //! with a cancelled call.
@@ -23,8 +27,8 @@ use std::{
     process::{self, ExitCode},
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
-        atomic::{AtomicBool, Ordering::SeqCst},
-        mpsc::{Receiver, SyncSender, channel, sync_channel},
+        atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst},
+        mpsc::{Receiver, Sender, SyncSender, TrySendError, channel, sync_channel},
     },
     thread,
     time::Duration,
@@ -33,7 +37,7 @@ use std::{
 use kepler_hub::MAX_MESSAGE;
 use kepler_protocol::Sequence;
 use lexopt::{Arg, Parser, ValueExt};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use crate::hub::{USED_WRONG, find_project, parse_agent};
 use member::{Answer, Member};
@@ -69,8 +73,10 @@ const BAD_VERSION: i32 = -32022;
 
 /// The most bytes in one message. The hub adds a little around an edit and has a limit too.
 const MAX_LINE: usize = MAX_MESSAGE - (4 << 10);
-/// Calls that wait for their turn. Then this reads no more until one is done.
+/// Calls that wait for their turn. More are refused, because the reader can't wait for a place.
 const QUEUE: usize = 32;
+/// The most bytes of the reader's answers that the client may leave unread. Then it is gone.
+const UNREAD: usize = 16 << 20;
 /// How long the last calls and the goodbye may take. Then the hub's lease ends the session.
 const GOODBYE: Duration = Duration::from_secs(2);
 
@@ -96,12 +102,30 @@ pub fn run(args: Parser) -> ExitCode {
         let desk = Arc::clone(&desk);
         move || desk.work(&orders)
     });
-    if let Err(e) = desk.read(&mut io::stdin().lock(), &queue) {
-        eprintln!("can't read the standard input: {e}");
-    }
+    let (answers, lines) = channel();
+    let writer = thread::spawn({
+        let desk = Arc::clone(&desk);
+        move || desk.write_answers(&lines)
+    });
+    let mut reader = Reader {
+        desk: Arc::clone(&desk),
+        legacy: false,
+        queue,
+        answers,
+    };
+    let end = reader.read(&mut io::stdin().lock());
     desk.cancel_waits();
-    drop(queue);
-    desk.leave(Some(worker))
+    // Lets the other two finish.
+    drop(reader);
+    desk.leave(move |member| {
+        let _ = worker.join();
+        // Before what needs a client that still reads.
+        member.leave();
+        let _ = writer.join();
+        if let Err(e) = end {
+            eprintln!("can't read the standard input: {e}");
+        }
+    })
 }
 
 /// Claude Code ends a server with SIGINT, and kills it half a second later.
@@ -112,7 +136,7 @@ fn leave_on_signal(desk: &Arc<Desk>) -> io::Result<()> {
     let desk = Arc::clone(desk);
     let wait = move || {
         if signals.forever().next().is_some() {
-            desk.leave(None);
+            desk.quit();
         }
     };
     thread::Builder::new().spawn(wait).map(drop)
@@ -164,13 +188,84 @@ struct Outbox {
     shown: BTreeSet<Sequence>,
 }
 
+/// What the threads share.
 struct Desk {
     member: Arc<Member>,
-    /// The client began with `initialize`.
-    legacy: AtomicBool,
     open: Mutex<BTreeMap<String, Arc<Call>>>,
-    /// Whoever has this writes to the standard output.
+    /// Held from the look at what the agent has until the next result is written. That can take as
+    /// long as the client wants, so the reader never asks for it.
     out: Mutex<Outbox>,
+    /// Bytes of the reader's answers that aren't written yet.
+    unread: AtomicUsize,
+    /// Nobody is there for the calls that didn't start yet.
+    quits: AtomicBool,
+}
+
+/// The side of the thread that reads. Nothing in here may block.
+struct Reader {
+    desk: Arc<Desk>,
+    /// The client began with `initialize`.
+    legacy: bool,
+    queue: SyncSender<Order>,
+    answers: Sender<String>,
+}
+
+/// A message whose envelope is right.
+enum Message {
+    Request {
+        id: Value,
+        method: String,
+        params: Value,
+    },
+    Notification {
+        method: String,
+        params: Value,
+    },
+    /// An answer, or a broken notification. Neither may get an answer.
+    Nothing,
+}
+
+/// Checks all of the envelope, before anything acts on a part of it. An error has the id, if that
+/// one is right.
+fn open_envelope(text: &[u8]) -> Result<Message, (Option<Value>, Wrong)> {
+    let message = serde_json::from_slice::<Value>(text)
+        .map_err(|e| (None, wrong(BAD_JSON, format!("this isn't JSON: {e}"))))?;
+    let Value::Object(mut message) = message else {
+        let why = "expected one JSON-RPC message, which is an object. There are no batches";
+        return Err((None, wrong(BAD_REQUEST, why)));
+    };
+    let is_answer = message.contains_key("result") || message.contains_key("error");
+    if is_answer && !message.contains_key("method") {
+        return Ok(Message::Nothing);
+    }
+    let id = message.remove("id");
+    if !matches!(&id, None | Some(Value::String(_)))
+        && !id.as_ref().is_some_and(|id| id.is_i64() || id.is_u64())
+    {
+        let why = "an id is a string or an integer";
+        return Err((None, wrong(BAD_REQUEST, why)));
+    }
+    let Some(Value::String(method)) = message.remove("method") else {
+        let why = "expected a request or a notification, with a `method` that is a string";
+        return Err((id, wrong(BAD_REQUEST, why)));
+    };
+    let params = message.remove("params");
+    let why = if message.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
+        Some("`jsonrpc` must be \"2.0\"")
+    } else if is_answer {
+        Some("a request has no `result` and no `error`")
+    } else if !matches!(params, None | Some(Value::Object(_))) {
+        Some("`params` is an object")
+    } else {
+        None
+    };
+    let params = params.unwrap_or_else(|| Value::Object(Map::new()));
+    match (id, why) {
+        (Some(id), None) => Ok(Message::Request { id, method, params }),
+        (None, None) => Ok(Message::Notification { method, params }),
+        (None, Some(_)) => Ok(Message::Nothing),
+        (id, Some(why)) => Err((id, wrong(BAD_REQUEST, why))),
+    }
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -199,22 +294,9 @@ fn read_line(from: &mut impl BufRead) -> io::Result<Line> {
     Ok(Line::Text(text))
 }
 
-impl Desk {
-    fn new(member: Member) -> Self {
-        Self {
-            member: Arc::new(member),
-            legacy: AtomicBool::new(false),
-            open: Mutex::default(),
-            out: Mutex::default(),
-        }
-    }
-
+impl Reader {
     /// Takes messages until the client closes its end.
-    fn read(
-        self: &Arc<Self>,
-        from: &mut impl BufRead,
-        queue: &SyncSender<Order>,
-    ) -> io::Result<()> {
+    fn read(&mut self, from: &mut impl BufRead) -> io::Result<()> {
         loop {
             match read_line(from)? {
                 Line::End => return Ok(()),
@@ -223,57 +305,37 @@ impl Desk {
                     self.refuse(None, wrong(BAD_REQUEST, why));
                 }
                 Line::Text(text) if text.trim_ascii().is_empty() => {}
-                Line::Text(text) => self.take(&text, queue),
+                Line::Text(text) => self.take(&text),
             }
         }
     }
 
-    fn take(self: &Arc<Self>, text: &[u8], queue: &SyncSender<Order>) {
-        let message = match serde_json::from_slice::<Value>(text) {
-            Ok(message) => message,
-            Err(e) => return self.refuse(None, wrong(BAD_JSON, format!("this isn't JSON: {e}"))),
-        };
-        let id = match message.get("id") {
-            None => None,
-            Some(id) if id.is_string() || id.is_i64() || id.is_u64() => Some(id),
-            Some(_) => {
-                let why = "an id is a string or an integer";
-                return self.refuse(None, wrong(BAD_REQUEST, why));
+    fn take(&mut self, text: &[u8]) {
+        let (id, method, params) = match open_envelope(text) {
+            Ok(Message::Request { id, method, params }) => (id, method, params),
+            Ok(Message::Notification { method, params }) => {
+                if method == "notifications/cancelled" {
+                    self.desk.cancel(&params["requestId"]);
+                }
+                return;
             }
+            Ok(Message::Nothing) => return,
+            Err((id, wrong)) => return self.refuse(id.as_ref(), wrong),
         };
-        let Some(method) = message.get("method").and_then(Value::as_str) else {
-            let is_reply = message.get("result").or(message.get("error")).is_some();
-            // This asks nothing, so there is nothing to answer.
-            if !is_reply {
-                let why = "expected one JSON-RPC request or notification with a `method`";
-                self.refuse(id, wrong(BAD_REQUEST, why));
-            }
-            return;
-        };
-        let params = message.get("params").unwrap_or(&Value::Null);
-        let Some(id) = id else {
-            if method == "notifications/cancelled" {
-                self.cancel(&params["requestId"]);
-            }
-            return;
-        };
-        match self.answer(id, method, params, text, queue) {
-            Ok(Some(result)) => {
-                self.write(&json!({ "jsonrpc": "2.0", "id": id, "result": result }))
-            }
+        match self.answer(&id, &method, &params, text) {
+            Ok(Some(result)) => self.reply(&id, &result),
             // A tool answers later.
             Ok(None) => {}
-            Err(wrong) => self.refuse(Some(id), wrong),
+            Err(wrong) => self.refuse(Some(&id), wrong),
         }
     }
 
     fn answer(
-        self: &Arc<Self>,
+        &mut self,
         id: &Value,
         method: &str,
         params: &Value,
         text: &[u8],
-        queue: &SyncSender<Order>,
     ) -> Result<Option<Value>, Wrong> {
         let modern = self.is_modern(method, params)?;
         let result = match method {
@@ -282,7 +344,7 @@ impl Desk {
                 let asked = asked
                     .ok_or_else(|| wrong(BAD_PARAMS, "`initialize` needs a `protocolVersion`"))?;
                 let known = LEGACY.into_iter().find(|version| *version == asked);
-                self.legacy.store(true, SeqCst);
+                self.legacy = true;
                 json!({
                     "protocolVersion": known.unwrap_or(LEGACY[0]),
                     "capabilities": { "tools": {} },
@@ -301,7 +363,7 @@ impl Desk {
                 if modern { cacheable(tools) } else { tools }
             }
             "tools/call" => {
-                self.call(id, modern, params, text, queue)?;
+                self.call(id, modern, params, text)?;
                 return Ok(None);
             }
             _ => return Err(wrong(NO_METHOD, "this server doesn't have that method")),
@@ -313,7 +375,7 @@ impl Desk {
     fn is_modern(&self, method: &str, params: &Value) -> Result<bool, Wrong> {
         let meta = &params["_meta"];
         match &meta[VERSION_KEY] {
-            Value::Null if method == "initialize" || self.legacy.load(SeqCst) => Ok(false),
+            Value::Null if method == "initialize" || self.legacy => Ok(false),
             Value::String(version) if version == MODERN => {
                 if meta[CAPABILITIES_KEY].is_object() {
                     return Ok(true);
@@ -333,23 +395,16 @@ impl Desk {
         }
     }
 
-    fn call(
-        self: &Arc<Self>,
-        id: &Value,
-        modern: bool,
-        params: &Value,
-        text: &[u8],
-        queue: &SyncSender<Order>,
-    ) -> Result<(), Wrong> {
+    fn call(&self, id: &Value, modern: bool, params: &Value, text: &[u8]) -> Result<(), Wrong> {
         let name = params["name"].as_str();
         let name = name.ok_or_else(|| wrong(BAD_PARAMS, "`tools/call` needs a `name`"))?;
         // Serde would take a list for the fields in their order.
         if !matches!(params["arguments"], Value::Null | Value::Object(_)) {
             return Err(wrong(BAD_PARAMS, "`arguments` is an object"));
         }
-        let tool = tools::parse(name, text, &self.member.agent)
+        let tool = tools::parse(name, text, &self.desk.member.agent)
             .ok_or_else(|| wrong(BAD_PARAMS, "there is no such tool"))?;
-        let mut open = lock(&self.open);
+        let mut open = lock(&self.desk.open);
         if open.contains_key(&id.to_string()) {
             return Err(wrong(
                 BAD_REQUEST,
@@ -357,47 +412,91 @@ impl Desk {
             ));
         }
         let is_wait = matches!(tool, Ok(Tool::Wait(_)));
-        let second = is_wait && open.values().any(|call| call.is_wait);
+        if is_wait && open.values().any(|call| call.is_wait) {
+            drop(open);
+            let why = "another `wait` runs already. It brings the news. Go on with other work";
+            self.reply(id, &tool_result(why, true, modern));
+            return Ok(());
+        }
         let call = Arc::new(Call {
             id: id.clone(),
             modern,
-            is_wait: is_wait && !second,
+            is_wait,
             cancelled: AtomicBool::new(false),
         });
         open.insert(id.to_string(), Arc::clone(&call));
         drop(open);
-        match tool {
-            Ok(Tool::Wait(_)) if second => {
-                let why = "another `wait` runs already. It brings the news. Go on with other work";
-                self.give(&call, Answer::failed(why), true);
-            }
+        let begun = match tool {
             Ok(Tool::Wait(seconds)) => {
-                let desk = Arc::clone(self);
-                let waiting = Arc::clone(&call);
+                let desk = Arc::clone(&self.desk);
                 let wait = move || {
-                    let is_cancelled = || waiting.cancelled.load(SeqCst);
-                    let give = |answer, is_over| desk.give(&waiting, answer, is_over);
+                    let is_cancelled = || call.cancelled.load(SeqCst);
+                    let give = |answer, is_over| desk.give(&call, answer, is_over);
                     desk.member.wait(seconds, is_cancelled, give);
                 };
-                if let Err(e) = thread::Builder::new().spawn(wait) {
-                    let why = format!("this machine has no room for a `wait`: {e}");
-                    self.give(&call, Answer::failed(why), true);
-                }
+                let begun = thread::Builder::new().spawn(wait).map(drop);
+                begun.map_err(|e| format!("this machine has no room for a `wait`: {e}"))
             }
-            tool => {
-                // It only fails if the worker is gone, and the process can't go on without it.
-                if queue.send((call, tool)).is_err() {
-                    self.leave(None);
-                }
-            }
+            tool => match self.queue.try_send((call, tool)) {
+                Ok(()) => Ok(()),
+                Err(TrySendError::Full(_)) => Err(format!(
+                    "{QUEUE} calls wait for their turn already, so this one was refused. Nothing \
+                     of it was done. Call it again after some of the others have a result"
+                )),
+                // The process can't go on without the worker.
+                Err(TrySendError::Disconnected(_)) => self.desk.quit(),
+            },
+        };
+        if let Err(why) = begun {
+            lock(&self.desk.open).remove(&id.to_string());
+            self.reply(id, &tool_result(&why, true, modern));
         }
         Ok(())
+    }
+
+    fn reply(&self, id: &Value, result: &Value) {
+        self.post(&json!({ "jsonrpc": "2.0", "id": id, "result": result }));
+    }
+
+    fn refuse(&self, id: Option<&Value>, Wrong(code, message, data): Wrong) {
+        let mut error = json!({ "code": code, "message": message });
+        if let Some(data) = data {
+            error["data"] = data;
+        }
+        let mut answer = json!({ "jsonrpc": "2.0", "error": error });
+        // MCP has no `null` as an id.
+        if let Some(id) = id {
+            answer["id"] = id.clone();
+        }
+        self.post(&answer);
+    }
+
+    /// Leaves an answer to the writer.
+    fn post(&self, message: &Value) {
+        let line = message.to_string();
+        let unread = self.desk.unread.fetch_add(line.len(), SeqCst);
+        // Whoever asks this much and reads nothing would fill the memory.
+        if unread > UNREAD || self.answers.send(line).is_err() {
+            self.desk.quit();
+        }
+    }
+}
+
+impl Desk {
+    fn new(member: Member) -> Self {
+        Self {
+            member: Arc::new(member),
+            open: Mutex::default(),
+            out: Mutex::default(),
+            unread: AtomicUsize::new(0),
+            quits: AtomicBool::new(false),
+        }
     }
 
     /// Runs the tools, one after the other.
     fn work(&self, orders: &Receiver<Order>) {
         for (call, tool) in orders {
-            if call.cancelled.load(SeqCst) {
+            if call.cancelled.load(SeqCst) || self.quits.load(SeqCst) {
                 continue;
             }
             let answer = match tool {
@@ -437,12 +536,9 @@ impl Desk {
             }
             lock(&self.open).remove(&call.id.to_string());
             let text = text::result(&answer.text, &news, has_more);
-            let result = json!({
-                "content": [{ "type": "text", "text": text }],
-                "isError": answer.failed,
-            });
-            let result = finish(result, call.modern);
-            self.write_line(&json!({ "jsonrpc": "2.0", "id": call.id, "result": result }));
+            let result = tool_result(&text, answer.failed, call.modern);
+            let message = json!({ "jsonrpc": "2.0", "id": call.id, "result": result });
+            self.write_line(&message.to_string());
         }
         out.shown.extend(answer.told);
         out.shown
@@ -469,46 +565,39 @@ impl Desk {
         }
     }
 
-    fn refuse(&self, id: Option<&Value>, Wrong(code, message, data): Wrong) {
-        let mut error = json!({ "code": code, "message": message });
-        if let Some(data) = data {
-            error["data"] = data;
+    /// Writes what the reader answers.
+    fn write_answers(&self, answers: &Receiver<String>) {
+        for line in answers {
+            self.write_line(&line);
+            self.unread.fetch_sub(line.len(), SeqCst);
         }
-        let mut answer = json!({ "jsonrpc": "2.0", "error": error });
-        // MCP has no `null` as an id.
-        if let Some(id) = id {
-            answer["id"] = id.clone();
-        }
-        self.write(&answer);
     }
 
-    fn write(&self, message: &Value) {
-        let _out = lock(&self.out);
-        self.write_line(message);
-    }
-
-    /// Only for whoever has `out`. Without a reader, there is nobody left to work for.
-    fn write_line(&self, message: &Value) {
+    /// Without anybody who reads this, there is nobody left to work for.
+    fn write_line(&self, message: &str) {
         let mut out = io::stdout().lock();
         if writeln!(out, "{message}")
             .and_then(|()| out.flush())
             .is_err()
         {
             drop(out);
-            self.leave(None);
+            self.quit();
         }
     }
 
-    /// Finishes the work, ends the session and then the process.
-    fn leave(&self, worker: Option<thread::JoinHandle<()>>) -> ! {
+    /// Ends the session and the process, without the calls that didn't start yet.
+    fn quit(&self) -> ! {
+        self.quits.store(true, SeqCst);
+        self.leave(Member::leave)
+    }
+
+    /// Ends the process after this, or without it if it takes too long.
+    fn leave(&self, goodbye: impl FnOnce(&Member) + Send + 'static) -> ! {
         let member = Arc::clone(&self.member);
         let (done, end) = channel();
         // On a thread of its own, because a hub that hangs must not keep this process.
         let _ = thread::Builder::new().spawn(move || {
-            if let Some(worker) = worker {
-                let _ = worker.join();
-            }
-            member.leave();
+            goodbye(&member);
             let _ = done.send(());
         });
         let _ = end.recv_timeout(GOODBYE);
@@ -525,6 +614,11 @@ fn cacheable(mut result: Value) -> Value {
     result["ttlMs"] = json!(3_600_000);
     result["cacheScope"] = json!("public");
     result
+}
+
+fn tool_result(text: &str, failed: bool, modern: bool) -> Value {
+    let content = json!([{ "type": "text", "text": text }]);
+    finish(json!({ "content": content, "isError": failed }), modern)
 }
 
 fn finish(mut result: Value, modern: bool) -> Value {

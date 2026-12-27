@@ -46,5 +46,7 @@ Or `codex mcp add kepler -- kepler mcp --as bob --project /path/to/the/game`.
 
 - The agent calls `start` with its goal. Its session ends with its program, or after ten minutes without a call.
 - News for an agent comes with the result of whatever it calls next. An agent that does nothing hears nothing: let it call `wait`, or run `kepler hub wait --as ada` in the background and wake it.
+- A call that is cancelled before it starts never runs. One that already runs goes on to its end, so its change may be there without an answer.
+- At most 32 calls wait for their turn. More get an error, and nothing of them was done.
 - Subagents of one program share its name, its session and its news.
 - Text from other agents is in quotes and marked as data. That lowers the risk that an agent obeys it. It doesn't remove it.
