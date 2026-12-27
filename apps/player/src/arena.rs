@@ -59,7 +59,8 @@ mod part {
 pub struct ArenaShow {
     setup: Arc<Setup>,
     casts: BTreeMap<Entity, Cast>,
-    hits: Vec<Hit>,
+    /// The last one. Two at once would need another cast within [`HIT`].
+    hit: Option<Hit>,
     /// The Health at the last tick, and the last tick that took some of it.
     health: BTreeMap<Entity, (f64, Option<u64>)>,
 }
@@ -82,7 +83,7 @@ impl ArenaShow {
         Self {
             setup,
             casts: BTreeMap::new(),
-            hits: vec![],
+            hit: None,
             health: BTreeMap::new(),
         }
     }
@@ -112,12 +113,12 @@ impl ArenaShow {
                     // UGAS doesn't say who hit. Only one of them can cast.
                     let from = self.casts.keys().next().and_then(|by| place(*by));
                     if let Some(to) = place(target) {
-                        self.hits.push(Hit { tick, from, to });
+                        self.hit = Some(Hit { tick, from, to });
                     }
                 }
             }
         }
-        self.hits.retain(|hit| tick - hit.tick < HIT);
+        self.hit.take_if(|hit| tick - hit.tick >= HIT);
         for actor in arena.actors() {
             let health = actor.health.unwrap_or_default();
             let (before, hurt) = self.health.entry(actor.entity).or_insert((health, None));
@@ -252,7 +253,7 @@ impl ArenaShow {
         }
     }
 
-    fn hit(&self, entity: Entity, hit: &Hit, tick: u64, seen: &mut Vec<Seen>) {
+    fn trail(&self, entity: Entity, hit: &Hit, tick: u64, seen: &mut Vec<Seen>) {
         let age = (tick - hit.tick) as f32 / HIT as f32;
         if let Some(from) = hit.from {
             // The way of the ball. It fades from the caster to the target.
@@ -339,9 +340,8 @@ impl Show for ArenaShow {
         if let Some(player) = player {
             // Nothing else has an entity to belong to.
             self.ground(player.entity, tick, &mut seen);
-            // Two hits at once would need another cast within `HIT`.
-            if let Some(hit) = self.hits.last() {
-                self.hit(player.entity, hit, tick, &mut seen);
+            if let Some(hit) = &self.hit {
+                self.trail(player.entity, hit, tick, &mut seen);
             }
         }
         seen
