@@ -8,8 +8,12 @@
 //! here. So the hub refuses a request with an `Origin`, which browsers always send with a
 //! WebSocket, and one for another `Host`. There is no answer to other HTTP requests.
 //!
-//! The token doesn't say which agent somebody is. The agents of one user could take each other's
-//! name, as they could change each other's files.
+//! That file's token doesn't say which agent somebody is. The agents of one user could take each
+//! other's name, as they could change each other's files.
+//!
+//! **Agents with a token of their own**, see [`Tokens`], get in as that agent only. They can't open a
+//! session with another name, and can't use another agent's session, even if they know its id. Once
+//! their token is withdrawn, nothing more is done or said for them, and their connection ends.
 //!
 //! **Lost clients.** The id of a session is its key. If the client that opened one breaks off without
 //! a goodbye, which is WebSocket's close message, maybe nobody has the key. So the session ends,
@@ -19,11 +23,12 @@
 //! itself is on the [owner](crate::owner)'s thread, which never waits for one of them.
 
 use std::{
+    collections::BTreeMap,
     io::ErrorKind,
-    net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream},
+    net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream},
     path::Path,
     sync::{
-        Arc, Condvar, Mutex, PoisonError,
+        Arc, Condvar, Mutex, MutexGuard, PoisonError,
         mpsc::{Sender, channel},
     },
     thread,
@@ -50,6 +55,7 @@ use crate::{
     players::Players,
     private::{ADDRESS, Address, is_same, secret, write_private},
     timed::Timed,
+    tokens::{Badge, Tokens},
 };
 
 /// The header with the hub's proof.
@@ -58,6 +64,8 @@ pub(crate) const PROOF: &str = "kepler-proof";
 pub const MAX_MESSAGE: usize = 8 << 20;
 /// How long a second hub looks for the first one, which maybe starts right now.
 const SEARCH: Duration = Duration::from_secs(10);
+/// How often the hub looks for connections whose token was withdrawn.
+const LOOK: Duration = Duration::from_secs(1);
 
 /// What a client may use up.
 #[derive(Clone, Debug)]
@@ -144,6 +152,9 @@ impl Server {
         config: Config,
         limits: Limits,
     ) -> Result<Self, String> {
+        let tokens = Tokens::of(project);
+        // A damaged file is better heard of now than when nobody gets in.
+        tokens.agents()?;
         let hub = Hub::open(Box::new(folder), Box::new(Machine), config).map_err(|e| e.message)?;
         let ready = || {
             let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
@@ -167,6 +178,8 @@ impl Server {
                 address,
                 limits,
                 clients,
+                tokens,
+                badges: Mutex::default(),
             }),
         })
     }
@@ -190,6 +203,13 @@ impl Server {
         let (orders, received) = channel();
         let players = playtests.map(|playtests| Players::new(playtests, &orders));
         let owner = Owner::new(hub, door.limits.wait, players.transpose()?);
+        let watched = Arc::clone(&door);
+        thread::Builder::new().spawn(move || {
+            loop {
+                thread::sleep(LOOK);
+                watched.hang_up_on_withdrawn();
+            }
+        })?;
         thread::Builder::new().spawn(move || accept(&listener, &door, &orders))?;
         // If the owner panics, the process must end with it, and so it has this thread.
         owner.run(&received);
@@ -224,15 +244,20 @@ fn serve(
     orders: &Sender<Order>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut client = None;
+    let mut badge = None;
+    let line = stream.try_clone()?;
     let check = |request: &Request, mut response: Response| {
-        door.check(request)?;
+        badge = door.check(request)?;
         client = door.clients.take();
         if client.is_none() {
             return Err(turn_away(StatusCode::SERVICE_UNAVAILABLE));
         }
-        let proof = HeaderValue::from_str(&door.address.proof);
-        let proof = proof.map_err(|_| turn_away(StatusCode::INTERNAL_SERVER_ERROR))?;
-        response.headers_mut().insert(PROOF, proof);
+        // With the proof, an agent could play the hub for the user's programs after a crash.
+        if badge.is_none() {
+            let proof = HeaderValue::from_str(&door.address.proof);
+            let proof = proof.map_err(|_| turn_away(StatusCode::INTERNAL_SERVER_ERROR))?;
+            response.headers_mut().insert(PROOF, proof);
+        }
         Ok(response)
     };
     // The size is checked while the message comes in. The handshake has a limit of its own.
@@ -244,9 +269,11 @@ fn serve(
     let accepted = accept_hdr_with_config(stream, check, Some(config));
     let mut socket = accepted.map_err(|e| e.to_string())?;
     drop(stranger);
+    // Until this function ends.
+    let _watched = badge.clone().map(|badge| door.watch(badge, line));
 
     let mut fresh = None;
-    let ended = answer_calls(&mut socket, door, orders, &mut fresh);
+    let ended = answer_calls(&mut socket, door, badge.as_ref(), orders, &mut fresh);
     if let Some(session) = fresh {
         orders.send(Order::Lost(session))?;
     }
@@ -257,6 +284,7 @@ fn serve(
 fn answer_calls(
     socket: &mut WebSocket<Timed>,
     door: &Door,
+    badge: Option<&Badge>,
     orders: &Sender<Order>,
     fresh: &mut Option<SessionId>,
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -281,10 +309,15 @@ fn answer_calls(
             // The library answers a goodbye too, and then the next read fails.
             _ => continue,
         };
+        door.check_again(badge)?;
         let reply = match serde_json::from_str::<Call>(&text) {
             Ok(call) => {
                 let (reply, answer) = channel();
-                orders.send(Order::Call(Job { call, reply }))?;
+                let job = Job { call, reply };
+                orders.send(match badge {
+                    Some(badge) => Order::CallAs(badge.agent.clone(), job),
+                    None => Order::Call(job),
+                })?;
                 answer.recv()?
             }
             Err(_) => misunderstood(&text)?,
@@ -298,6 +331,8 @@ fn answer_calls(
         {
             *fresh = Some(session.id.clone());
         }
+        // A wait or a playtest can take minutes.
+        door.check_again(badge)?;
         socket.get_mut().allow(door.limits.send);
         socket.send(Message::text(serde_json::to_string(&reply)?))?;
     }
@@ -325,10 +360,58 @@ struct Door {
     address: Address,
     limits: Limits,
     clients: Arc<Slots>,
+    tokens: Tokens,
+    /// The open connections of agents with a token.
+    badges: Mutex<Badges>,
+}
+
+#[derive(Default)]
+struct Badges {
+    open: BTreeMap<u64, (Badge, TcpStream)>,
+    next: u64,
+}
+
+/// Forgets a connection when it ends.
+struct Watched<'a>(&'a Door, u64);
+
+impl Drop for Watched<'_> {
+    fn drop(&mut self) {
+        self.0.badges().open.remove(&self.1);
+    }
 }
 
 impl Door {
-    fn check(&self, request: &Request) -> Result<(), ErrorResponse> {
+    fn badges(&self) -> MutexGuard<'_, Badges> {
+        self.badges.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn watch(&self, badge: Badge, line: TcpStream) -> Watched<'_> {
+        let mut badges = self.badges();
+        let id = badges.next;
+        badges.next += 1;
+        badges.open.insert(id, (badge, line));
+        Watched(self, id)
+    }
+
+    /// Also ends those that wait for an answer, or say nothing.
+    fn hang_up_on_withdrawn(&self) {
+        for (badge, line) in self.badges().open.values() {
+            if !self.tokens.is_valid(badge) {
+                // An error means that it is gone already.
+                let _ = line.shutdown(Shutdown::Both);
+            }
+        }
+    }
+
+    fn check_again(&self, badge: Option<&Badge>) -> Result<(), &'static str> {
+        match badge {
+            Some(badge) if !self.tokens.is_valid(badge) => Err("the token was withdrawn"),
+            _ => Ok(()),
+        }
+    }
+
+    /// Gives the badge of an agent with a token of its own, or `None` for the user's programs.
+    fn check(&self, request: &Request) -> Result<Option<Badge>, ErrorResponse> {
         let headers = request.headers();
         // Two of one kind are a trick.
         let only = |name| {
@@ -340,12 +423,16 @@ impl Door {
         if !is_here || headers.contains_key(header::ORIGIN) {
             return Err(turn_away(StatusCode::FORBIDDEN));
         }
-        let expected = format!("Bearer {}", self.address.token);
-        let shown = only(header::AUTHORIZATION);
-        if !shown.is_some_and(|shown| is_same(shown.as_bytes(), expected.as_bytes())) {
-            return Err(turn_away(StatusCode::UNAUTHORIZED));
+        let shown = only(header::AUTHORIZATION).and_then(|shown| shown.to_str().ok());
+        let shown = shown.and_then(|shown| shown.strip_prefix("Bearer "));
+        let shown = shown.ok_or_else(|| turn_away(StatusCode::UNAUTHORIZED))?;
+        if is_same(shown.as_bytes(), self.address.token.as_bytes()) {
+            return Ok(None);
         }
-        Ok(())
+        let badge = self.tokens.check(shown);
+        badge
+            .map(Some)
+            .ok_or_else(|| turn_away(StatusCode::UNAUTHORIZED))
     }
 }
 

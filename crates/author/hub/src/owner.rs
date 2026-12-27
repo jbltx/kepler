@@ -10,18 +10,21 @@ use std::{
 };
 
 use kepler_protocol::{
-    Sequence, SessionId,
+    AgentId, Sequence, SessionId,
     hub::{Call, FromHub, Refusal, Reply, Request},
 };
 
 use crate::{
     Hub,
     players::{Ended, Players},
+    tokens::refused,
 };
 
 /// What a connection tells the owner.
 pub(crate) enum Order {
     Call(Job),
+    /// A call of an agent with a token of its own.
+    CallAs(AgentId, Job),
     /// The client that opened this session went away without a goodbye.
     Lost(SessionId),
     /// A playtest ended.
@@ -73,6 +76,12 @@ impl Owner {
             };
             match order {
                 Ok(Order::Call(job)) => self.take(job),
+                Ok(Order::CallAs(agent, job)) => match self.hub.check_name(&agent, &job.call) {
+                    Ok(()) => self.take(job),
+                    Err(refusal) => {
+                        let _ = job.reply.send(refused(&job.call, refusal));
+                    }
+                },
                 Ok(Order::Lost(session)) => {
                     // If the disk fails, its lease still ends it.
                     let _ = self.hub.abandon(&session);
@@ -177,7 +186,7 @@ mod tests {
     };
 
     use kepler_protocol::{
-        AgentId, Pattern, Text, VERSION, WorkspaceId,
+        Pattern, Text, VERSION, WorkspaceId,
         hub::{Code, Entry, Event, Recipient, Role},
     };
     use serde_json::json;

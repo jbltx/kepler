@@ -43,6 +43,8 @@ serde_json = { version = "1", features = ["float_roundtrip"] }
 # The operating system's randomness.
 getrandom = "0.4"
 sha2 = "0.10"
+# Compares secrets in constant time.
+subtle = "2.6"
 lexopt = "0.3"
 # Graphics, only for `crates/present` and the apps. Metal on a Mac, WebGPU in a browser, Vulkan elsewhere.
 wgpu = { version = "31.0.1", default-features = false, features = ["std", "wgsl", "metal", "vulkan", "webgpu"] }
