@@ -1101,7 +1101,7 @@ fn land_batch(repo: &Repo, batch: &Value, bundle: &str) -> Result {
         return repo.start("train.yml");
     }
     match land_tested(repo, batch, bundle)? {
-        End::Merged => tighten(repo, batch),
+        End::Merged(commit) => tighten(repo, batch, &commit),
         End::Changed(why) => {
             println!("{why}. The next train tests what is ready now");
             // Nothing else may start one, and other PRs of the batch can be ready.
@@ -1112,7 +1112,8 @@ fn land_batch(repo: &Repo, batch: &Value, bundle: &str) -> Result {
 
 /// How it went with a batch that passed the gates.
 enum End {
-    Merged,
+    /// As this commit, which is what the gates tested.
+    Merged(String),
     /// The batch is out of date, for this reason. `main` is as it was.
     Changed(String),
 }
@@ -1196,7 +1197,7 @@ fn land_tested(repo: &Repo, batch: &Value, bundle: &str) -> Result<End> {
         ));
     }
     println!("merged {numbers} with {url}");
-    problem.map(|()| End::Merged)
+    problem.map(|()| End::Merged(merged.commit))
 }
 
 /// After a merge, writes the numbers that got better to `gates/baselines`, through a PR of its own.
@@ -1205,13 +1206,16 @@ fn land_tested(repo: &Repo, batch: &Value, bundle: &str) -> Result<End> {
 /// baseline stricter: a fake number can block PRs until the owner fixes it, but it can't let worse
 /// code in. The PR changes nothing but baselines, so it needs no label, and the gates pass on it
 /// by construction: the train measured these very numbers on this very tree.
-fn tighten(repo: &Repo, batch: &Value) -> Result {
+fn tighten(repo: &Repo, batch: &Value, merged: &str) -> Result {
     let measured = from_job("MEASURED");
     if measured.is_empty() {
         return Ok(());
     }
     let measured: Value = serde_json::from_str(&measured).map_err(|e| format!("MEASURED: {e}"))?;
-    let base = fetch_main()?;
+    let Some(base) = tested_main(merged, &fetch_main()?) else {
+        println!("`main` moved since the merge, the baselines stay as they were");
+        return Ok(());
+    };
     let changed = baselines::tightened(&measured, |gate| {
         let spec = format!("{base}:{}", gate.file().display());
         match output("git", &["show", &spec]) {
@@ -1237,7 +1241,7 @@ fn tighten(repo: &Repo, batch: &Value) -> Result {
         body += "\n";
         files.push((gate.file(), baselines::show(after)));
     }
-    let commit = commit_files(&base, &files, "chore(baselines): make them stricter")?;
+    let commit = commit_files(base, &files, "chore(baselines): make them stricter")?;
     let branch = format!("{BASELINES}{}", &commit[..10]);
     let title = format!(
         "chore(baselines): stricter after {}",
@@ -1271,7 +1275,7 @@ fn tighten(repo: &Repo, batch: &Value) -> Result {
             &title, "--body", &body,
         ],
     )?;
-    let merged = merge_pr(repo, &url, &base, &commit, [&title, &body]);
+    let merged = merge_pr(repo, &url, base, &commit, [&title, &body]);
     if !matches!(merged, Ok(Some(_))) {
         let _ = output("gh", &["pr", "close", &url]);
     }
@@ -1286,6 +1290,12 @@ fn tighten(repo: &Repo, batch: &Value) -> Result {
             "{url}: `main` moved, the baselines stay as they were"
         )),
     }
+}
+
+/// The base for new baselines: the commit that merged, if `main` is still there. The numbers were
+/// measured on that tree, not on what came after.
+fn tested_main<'a>(merged: &'a str, main: &str) -> Option<&'a str> {
+    (!merged.is_empty() && merged == main).then_some(merged)
 }
 
 /// A commit on top of `base` with these files, made without a checkout.
@@ -1471,6 +1481,13 @@ mod tests {
             title: "chore: a".into(),
             ..Facts::default()
         }
+    }
+
+    #[test]
+    fn baselines_land_only_on_the_tree_that_was_tested() {
+        assert_eq!(tested_main("abc", "abc"), Some("abc"));
+        assert_eq!(tested_main("abc", "def"), None);
+        assert_eq!(tested_main("", ""), None);
     }
 
     #[test]

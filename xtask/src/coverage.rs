@@ -117,10 +117,13 @@ pub fn tests() -> Result {
 
     // Builds nothing new: it lists what the tests ran.
     let listed = cargo(&[&TESTS[..3], &["--no-run", "--message-format=json"]].concat())
-        .stderr(std::process::Stdio::null())
         .output()
         .map_err(|e| format!("can't list the test binaries: {e}"))?;
-    let binaries = executables(&String::from_utf8_lossy(&listed.stdout));
+    let binaries = listed_executables(
+        listed.status.success(),
+        &String::from_utf8_lossy(&listed.stdout),
+        &String::from_utf8_lossy(&listed.stderr),
+    )?;
 
     let profiles = folder.join("profiles.txt");
     let data = folder.join("kepler.profdata");
@@ -185,6 +188,15 @@ fn remove_profiles(folder: &Path) -> Result {
         }
     }
     Ok(())
+}
+
+/// The executables of a `cargo test --no-run`. A failed build lists only some of them, and its
+/// coverage would be partial, so it fails with cargo's words.
+fn listed_executables(success: bool, stdout: &str, stderr: &str) -> Result<Vec<String>> {
+    if !success {
+        return Err(format!("can't list the test binaries:\n{stderr}"));
+    }
+    Ok(executables(stdout))
 }
 
 /// The executables in cargo's JSON messages: test binaries, and the programs that tests start.
@@ -303,5 +315,16 @@ mod tests {
         let now = per_crate(&report.to_string(), &crates).unwrap();
         let expected: Values = [("combat".to_owned(), 50.0), ("sdk".to_owned(), 50.0)].into();
         assert_eq!(now, expected);
+    }
+
+    #[test]
+    fn a_failed_build_fails_with_what_cargo_said() {
+        let artifact = r#"{"reason":"compiler-artifact","executable":"/t/debug/deps/a-1"}"#;
+        let why = listed_executables(false, artifact, "error[E0425]: no `x`").unwrap_err();
+        assert!(why.contains("error[E0425]: no `x`"), "{why}");
+        assert_eq!(
+            listed_executables(true, artifact, "").unwrap(),
+            ["/t/debug/deps/a-1"]
+        );
     }
 }

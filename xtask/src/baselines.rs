@@ -103,14 +103,15 @@ impl Gate {
     }
 
     /// The baseline after a merge: the better number of each key, and new keys at their first
-    /// number. Keys that are gone leave.
+    /// number. A key that `now` lacks keeps its number: `now` comes from code of PRs, so a missing
+    /// key proves nothing. The owner removes the key of a crate that is gone.
     pub fn tighten(&self, baseline: &Values, now: &Values) -> Values {
-        now.iter()
-            .map(|(key, &now)| {
-                let best = baseline.get(key).map_or(now, |&b| self.best(now, b));
-                (key.clone(), round(best))
-            })
-            .collect()
+        let mut after = baseline.clone();
+        for (key, &now) in now {
+            let best = baseline.get(key).map_or(now, |&b| self.best(now, b));
+            after.insert(key.clone(), round(best));
+        }
+        after
     }
 
     pub fn read(&self) -> Result<Values> {
@@ -292,10 +293,29 @@ mod tests {
 
     #[test]
     fn tighten_never_loosens() {
-        let baseline = values(&[("up", 50.0), ("down", 50.0), ("gone", 50.0)]);
+        let baseline = values(&[("up", 50.0), ("down", 50.0)]);
         let now = values(&[("up", 60.0), ("down", 49.8)]);
         let tight = COVERAGE.tighten(&baseline, &now);
         assert_eq!(tight, values(&[("up", 60.0), ("down", 50.0)]));
+    }
+
+    #[test]
+    fn a_missing_key_keeps_its_baseline() {
+        // A PR could leave a crate out of what it measured, to drop that crate's baseline.
+        let baseline = values(&[("kepler-ecs", 90.0), ("kepler-math", 80.0)]);
+        let now = values(&[("kepler-math", 85.0)]);
+        let tight = COVERAGE.tighten(&baseline, &now);
+        assert_eq!(
+            tight,
+            values(&[("kepler-ecs", 90.0), ("kepler-math", 85.0)])
+        );
+        assert!(
+            tightened(&serde_json::json!({ "coverage": {} }), |_| Ok(
+                baseline.clone()
+            ))
+            .unwrap()
+            .is_empty()
+        );
     }
 
     #[test]
