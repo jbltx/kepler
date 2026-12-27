@@ -17,8 +17,8 @@ pub use document::{
 };
 
 use crate::content::{Config, Content, Duration, EffectDef, ExecutionPolicy};
-use crate::controller::{Controller, Grant, GrantHandle, Handle, Running, Waiting};
-use crate::runtime::{Clock, MissingContent, Overflow, content, settle};
+use crate::controller::{Controller, Grant, GrantHandle, Handle, Running, Source, Waiting};
+use crate::runtime::{Clock, MissingContent, Overflow, Runtime, content, settle};
 use crate::time::{Schedule, Time};
 use crate::{AbilityId, AttributeId, EffectId, InputId};
 use kepler_ecs::{Entity, World};
@@ -178,19 +178,41 @@ fn load_stream(stream: &SavedStream) -> Option<Pcg32> {
 /// First it processes what is due at this instant, as [`settle`] does, for the whole world. So make
 /// no more calls at this instant.
 ///
+/// A document has no running abilities. It holds what is left if they are all cancelled now (UGAS
+/// §14.2). In the world they go on.
+///
 /// # Errors
 /// If the entity has no controller, the content lacks a name, an execution at this instant fails, or
-/// [`restore`] would refuse the document. What is due may have happened then.
+/// [`restore`] would refuse the document. Also if another entity applied an effect that is still
+/// there: this crate has no name for that entity. What is due may have happened then.
 pub fn capture(world: &mut World, entity: Entity, owner: &str) -> Result<Snapshot, CaptureError> {
     settle(world).map_err(CaptureError::Overflow)?;
-    let content = content(world);
-    let now = world.resource::<Clock>().now;
-    let controllers = world.read::<Controller>();
-    let gc = controllers.get(entity).ok_or(CaptureError::NoController)?;
+    let mut runtime = Runtime::new(world);
+    if !runtime.controllers.contains(entity) {
+        return Err(CaptureError::NoController);
+    }
+    let gc = &mut runtime.without_activations(entity);
+    let running = gc.running.iter_mut().map(|r| (r.effect, &mut r.source));
+    let waiting = gc.waiting.iter_mut().map(|w| (w.effect, &mut w.source));
+    for (effect, source) in running.chain(waiting) {
+        let others = source.instigator.filter(|other| *other != entity);
+        let Some(other) = others else { continue };
+        if runtime.controllers.contains(other) {
+            return Err(CaptureError::Refused(Refused {
+                reason: Reason::NotSupported,
+                detail: format!(
+                    "another entity applied `{}`",
+                    runtime.content.known(effect).name
+                ),
+            }));
+        }
+        source.instigator = None;
+    }
+    let (content, now) = (&runtime.content, runtime.clock.now);
     let config = content.controller(gc.config);
     let config = config.ok_or(CaptureError::Missing(MissingContent::Controller(gc.config)))?;
-    let document = write(&content, config, gc, now, owner).map_err(CaptureError::Missing)?;
-    check(&content, &document, &[config]).map_err(CaptureError::Refused)?;
+    let document = write(content, config, gc, now, owner).map_err(CaptureError::Missing)?;
+    check(content, &document, &[config]).map_err(CaptureError::Refused)?;
     Ok(document)
 }
 
@@ -226,7 +248,10 @@ fn write(
             .input
             .map(|id| content.input(id).ok_or(MissingContent::Input(id)));
         granted_abilities.push(SavedGrant {
-            ability_class: name.ok_or(MissingContent::Ability(grant.ability))?.into(),
+            ability_class: name
+                .ok_or(MissingContent::Ability(grant.ability))?
+                .name
+                .clone(),
             level: grant.level,
             input_id: input.transpose()?.map(Into::into),
             handle: Digits(grant.handle.0),
@@ -239,7 +264,7 @@ fn write(
         owner_actor_id: owner.into(),
         capture_timestamp: None,
         attribute_sets: sets.collect(),
-        active_effects: write_records(content, gc, now, owner),
+        active_effects: write_records(content, gc, now, owner)?,
         last_effect_handle: last_handle(gc.last_handle),
         last_grant_handle: last_handle(gc.last_grant),
         granted_abilities,
@@ -248,10 +273,20 @@ fn write(
     })
 }
 
-fn write_records(content: &Content, gc: &Controller, now: Time, owner: &str) -> Vec<Record> {
-    let record = |handle: Handle, id: EffectId, level, stream: &Option<Pcg32>| {
+/// Each effect has no instigator, or it is the entity itself.
+fn write_records(
+    content: &Content,
+    gc: &Controller,
+    now: Time,
+    owner: &str,
+) -> Result<Vec<Record>, MissingContent> {
+    let record = |handle: Handle, id: EffectId, level, stream: &Option<Pcg32>, source: Source| {
         let effect = content.known(id);
-        Record {
+        let ability = source.ability.map(|id| {
+            let ability = content.ability(id).ok_or(MissingContent::Ability(id))?;
+            Ok(ability.name.clone())
+        });
+        Ok(Record {
             handle: Digits(handle.0),
             effect_class: effect.name.clone(),
             duration_policy: match effect.duration {
@@ -259,9 +294,8 @@ fn write_records(content: &Content, gc: &Controller, now: Time, owner: &str) -> 
                 _ => DurationPolicy::HasDuration,
             },
             level,
-            // All applications are to the entity itself.
-            instigator: Some(owner.into()),
-            source_ability: None,
+            instigator: source.instigator.map(|_| owner.into()),
+            source_ability: ability.transpose()?,
             remaining_duration: None,
             periodic_state: None,
             execution_policy_state: None,
@@ -272,7 +306,7 @@ fn write_records(content: &Content, gc: &Controller, now: Time, owner: &str) -> 
             custom_magnitudes: BTreeMap::new(),
             grant_handles: vec![],
             stream: stream.as_ref().map(save_stream),
-        }
+        })
     };
     let mut records = vec![];
     for r in &gc.running {
@@ -286,22 +320,25 @@ fn write_records(content: &Content, gc: &Controller, now: Time, owner: &str) -> 
                 execution_count: r.executions,
             }),
             grant_handles: held.map(|g| Digits(g.handle.0)).collect(),
-            ..record(r.handle, r.effect, r.level, &r.stream)
+            ..record(r.handle, r.effect, r.level, &r.stream, r.source)?
         });
     }
-    let waiting = gc.waiting.iter().map(|w| Record {
-        remaining_duration: w.duration.map(Time::seconds),
-        periodic_state: content.known(w.effect).period.map(|_| PeriodicState {
-            period_elapsed: 0.0,
-            execution_count: 0,
-        }),
-        ..record(w.handle, w.effect, w.level, &w.stream)
-    });
+    let mut waiting = vec![];
+    for w in &gc.waiting {
+        waiting.push(Record {
+            remaining_duration: w.duration.map(Time::seconds),
+            periodic_state: content.known(w.effect).period.map(|_| PeriodicState {
+                period_elapsed: 0.0,
+                execution_count: 0,
+            }),
+            ..record(w.handle, w.effect, w.level, &w.stream, w.source)?
+        });
+    }
     let sequential = |record: &Record| {
         let effect = content.known(EffectId::of(&record.effect_class));
         effect.execution_policy == ExecutionPolicy::RunInSequence
     };
-    in_document_order(records, waiting.collect(), sequential)
+    Ok(in_document_order(records, waiting, sequential))
 }
 
 /// Active records first, then the waiting ones by queue: the queues in the order of their active
@@ -408,11 +445,13 @@ fn check_names<'c>(
     if let Some(name) = effects.find(|name| content.effect(EffectId::of(name)).is_none()) {
         return unknown("effect", name);
     }
+    let granted = document.granted_abilities.iter().map(|g| &g.ability_class);
+    let sources = document.active_effects.iter();
+    let mut abilities = granted.chain(sources.filter_map(|r| r.source_ability.as_ref()));
+    if let Some(name) = abilities.find(|name| content.ability(AbilityId::of(name)).is_none()) {
+        return unknown("ability", name);
+    }
     for grant in &document.granted_abilities {
-        let name = &grant.ability_class;
-        if content.ability(AbilityId::of(name)).is_none() {
-            return unknown("ability", name);
-        }
         if let Some(input) = &grant.input_id
             && content.input(InputId::of(input)).is_none()
         {
@@ -485,8 +524,8 @@ fn check_clock(content: &Content, document: &Snapshot) -> Result<(), Refused> {
 /// controller already, whose configuration says which attributes and tags it has.
 ///
 /// The document replaces the whole state of the entity: attributes, effects and abilities. If it has
-/// no random stream, the entity keeps its own. Nothing is applied or executed, and there are no
-/// events. The effects count as the last that became active in this world.
+/// no random stream, the entity keeps its own. Abilities that run end. Nothing is applied or executed,
+/// and there are no events. The effects count as the last that became active in this world.
 ///
 /// Handles are those of the document. The entity then goes on after the last one of the document, so
 /// drop those that it gave out after the save.
@@ -515,21 +554,21 @@ pub fn restore(
         return refuse(Reason::UnknownReference, detail);
     }
     check_provenance(document)?;
-    let restored = read(&content, gc, document, &clock);
+    let restored = read(&content, entity, gc, document, &clock);
     check_values(&content, &restored, document)?;
     clock.last_rank += restored.running.len() as u64;
     *gc = restored;
     Ok(())
 }
 
-/// The state has no place for another source. A later save would claim that the entity applied it.
+/// A document can only name another entity, and this crate can't find it.
 fn check_provenance(document: &Snapshot) -> Result<(), Refused> {
-    let owner = Some(&document.owner_actor_id);
+    let owner = &document.owner_actor_id;
     let mut records = document.active_effects.iter();
-    match records.find(|r| r.instigator.as_ref() != owner || r.source_ability.is_some()) {
+    match records.find(|r| r.instigator.as_ref().is_some_and(|name| name != owner)) {
         Some(record) => {
             let name = &record.effect_class;
-            let detail = format!("`{name}` was applied by another entity, a region or an ability");
+            let detail = format!("`{name}` was applied by another entity");
             refuse(Reason::NotSupported, detail)
         }
         None => Ok(()),
@@ -537,7 +576,17 @@ fn check_provenance(document: &Snapshot) -> Result<(), Refused> {
 }
 
 /// The controller of a document that was checked.
-fn read(content: &Content, old: &Controller, document: &Snapshot, clock: &Clock) -> Controller {
+fn read(
+    content: &Content,
+    entity: Entity,
+    old: &Controller,
+    document: &Snapshot,
+    clock: &Clock,
+) -> Controller {
+    let source = |record: &Record| Source {
+        instigator: record.instigator.as_ref().map(|_| entity),
+        ability: record.source_ability.as_deref().map(AbilityId::of),
+    };
     let attributes = document.attribute_sets.iter().flat_map(|s| &s.attributes);
     let stream = document.stream.as_ref().and_then(load_stream);
     let mut gc = Controller {
@@ -550,7 +599,10 @@ fn read(content: &Content, old: &Controller, document: &Snapshot, clock: &Clock)
         last_handle: document.last_effect(),
         grants: vec![],
         last_grant: document.last_grant(),
+        activations: vec![],
         stream: stream.unwrap_or_else(|| old.stream.clone()),
+        team: old.team,
+        born: old.born,
     };
     let (waiting, active): (Vec<_>, Vec<_>) =
         document.active_effects.iter().partition(|r| r.is_waiting());
@@ -575,6 +627,8 @@ fn read(content: &Content, old: &Controller, document: &Snapshot, clock: &Clock)
             end: resumed.end,
             executions: record.periodic_state.map_or(0, |s| s.execution_count),
             stream: record.stream.as_ref().and_then(load_stream),
+            source: source(record),
+            ending: false,
         });
         let held = effect.granted_abilities.iter().zip(&record.grant_handles);
         gc.grants.extend(held.map(|(ability, grant)| Grant {
@@ -602,6 +656,7 @@ fn read(content: &Content, old: &Controller, document: &Snapshot, clock: &Clock)
             level: record.level,
             duration: record.remaining_duration.and_then(Time::duration),
             stream: record.stream.as_ref().and_then(load_stream),
+            source: source(record),
         })
         .collect();
     gc

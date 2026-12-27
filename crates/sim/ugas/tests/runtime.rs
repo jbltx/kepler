@@ -3,9 +3,9 @@
 use kepler_ecs::{Entity, Error, Schedule, World};
 use kepler_math::Pcg32;
 use kepler_ugas::content::{
-    AbilityGrant, AttributeDef, AttributeSet, Bound, Calculation, Change, Content, ControllerDef,
-    CurveDef, Definitions, Duration, EffectDef, ExecutionPolicy, InvalidContent, Magnitude,
-    Modifier, Operation, OverflowPolicy, Period, Tag,
+    AbilityDef, AbilityGrant, AttributeDef, AttributeSet, Bound, Calculation, Change, Content,
+    ControllerDef, CurveDef, Definitions, Duration, EffectDef, ExecutionPolicy, InvalidContent,
+    Magnitude, Modifier, Operation, OverflowPolicy, Period, Tag,
 };
 use kepler_ugas::{
     AbilityId, AttributeId, ControllerId, CurveId, EffectId, EffectSpec, Event, EventKind, Events,
@@ -61,6 +61,14 @@ fn hero(max: Option<Bound>) -> ControllerDef {
         }],
         abilities: vec![],
         owned_tags: vec![Tag::new("Team.Red")],
+        team: None,
+    }
+}
+
+fn strike() -> AbilityDef {
+    AbilityDef {
+        name: "Strike".into(),
+        ..AbilityDef::default()
     }
 }
 
@@ -71,6 +79,7 @@ fn content(
     Content::new(Definitions {
         effects,
         controllers,
+        abilities: vec![strike()],
         ..Definitions::default()
     })
 }
@@ -833,6 +842,7 @@ fn a_failure_at_the_end_of_an_application_undoes_all_of_it() {
         effects,
         controllers: vec![hero(None)],
         curves: vec![curve("Power", &[(1.0, 0.0), (2.0, 1.0)])],
+        abilities: vec![strike()],
         ..Definitions::default()
     });
     let mut world = World::new();
