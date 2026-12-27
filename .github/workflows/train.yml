@@ -82,7 +82,11 @@ jobs:
           path: ${{ runner.temp }}/batch
       - uses: ./.github/actions/setup
         with:
-          cache: gate
+          cache: checks
+      # The train runs all parts on one machine. Their caches hold different builds.
+      - uses: ./.github/actions/setup
+        with:
+          cache: tests
       - id: test
         run: cargo xtask train --test "$RUNNER_TEMP/batch/batch.bundle"
         env:

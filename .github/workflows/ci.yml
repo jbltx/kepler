@@ -20,51 +20,69 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  # The merge train looks for a check with this name.
-  gate:
+  # Each part of the gate on a machine of its own: see `Part` in xtask/src/gate.rs.
+  part:
+    strategy:
+      # A part that fails on `main` must not keep the other one from writing its cache.
+      fail-fast: ${{ github.event_name == 'pull_request' }}
+      matrix:
+        # On `main`, the change is already in: there is nothing to mutate.
+        part: ${{ fromJSON(github.event_name == 'pull_request' && '["checks", "tests", "mutants"]' || '["checks", "tests"]') }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
+      - run: echo "KEPLER_JOB_START=$(date +%s)" >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # A PR runs on a merge commit. Its first parent is `main`, which the mutants compare with.
           fetch-depth: 2
           persist-credentials: false
+      # Most PRs have nothing to mutate. They don't need the cache for that, which saves a minute.
+      - id: sim
+        if: matrix.part == 'mutants'
+        run: git diff --quiet HEAD^1 -- 'crates/sim/*.rs' || echo "changed=true" >> "$GITHUB_OUTPUT"
       - uses: ./.github/actions/setup
         id: setup
         with:
-          cache: gate
-      - run: cargo xtask gate
+          # The mutants start from the same builds as the checks.
+          cache: ${{ matrix.part != 'mutants' && matrix.part || steps.sim.outputs.changed && 'checks' || '' }}
+          # `main` builds a new cache from nothing, or old dependencies would pile up in it.
+          older: ${{ github.event_name == 'pull_request' }}
+      - run: cargo xtask gate --part ${{ matrix.part }}
         env:
-          # On `main`, the change is already in: there is nothing to mutate.
-          KEPLER_DIFF_BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || 'HEAD' }}
+          KEPLER_DIFF_BASE: HEAD^1
 
       # Compares with the last run on `main`, in the summary of this job.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: main-timings.json
-          key: timings-${{ github.run_id }}
-          restore-keys: timings-
+          key: timings-${{ matrix.part }}-${{ github.run_id }}
+          restore-keys: timings-${{ matrix.part }}-
       - run: cargo xtask timings
         env:
           KEPLER_BASELINE: ${{ github.workspace }}/main-timings.json
-      - if: github.ref == 'refs/heads/main'
+      - if: github.event_name != 'pull_request'
         run: cp target/timings.json main-timings.json
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: github.ref == 'refs/heads/main'
+        if: github.event_name != 'pull_request'
         with:
           path: main-timings.json
-          key: timings-${{ github.run_id }}
+          key: timings-${{ matrix.part }}-${{ github.run_id }}
 
+      # A run that somebody starts on a branch writes a cache that only this branch can read.
+      # Also after a test that failed: without a new cache, every PR builds all dependencies again.
+      - name: What the mutants need, for the cache
+        if: ${{ !cancelled() && matrix.part == 'checks' && github.event_name != 'pull_request' && steps.setup.outputs.hit != 'true' }}
+        run: cargo xtask tools --mutants
       - name: Drop our own crates, which change with every commit
-        if: github.ref == 'refs/heads/main' && steps.setup.outputs.hit != 'true'
+        if: ${{ !cancelled() && github.event_name != 'pull_request' && steps.setup.outputs.hit != 'true' }}
         run: |
           rm -rf target/hash-compare target/tmp target/train target/baselines target/llvm-cov-target/*.prof*
           cargo clean --workspace
           cargo clean --workspace --target-dir target/llvm-cov-target
           cargo clean --workspace --target wasm32-unknown-unknown
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: github.ref == 'refs/heads/main' && steps.setup.outputs.hit != 'true'
+        if: ${{ !cancelled() && github.event_name != 'pull_request' && steps.setup.outputs.hit != 'true' }}
         with:
           path: |
             ~/.cargo/registry/index
@@ -72,3 +90,15 @@ jobs:
             ~/.cache/kepler
             target
           key: ${{ steps.setup.outputs.key }}
+
+  # The merge train and the ruleset look for a check with this name. It must fail, not be skipped,
+  # if a part failed: GitHub takes a skipped check for a green one.
+  gate:
+    needs: part
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - run: test "$RESULT" = success
+        env:
+          RESULT: ${{ needs.part.result }}

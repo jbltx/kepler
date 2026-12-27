@@ -129,6 +129,11 @@ struct Fixture {
 
 impl Fixture {
     fn new(name: &str) -> Self {
+        Self::with_file(name, "pr")
+    }
+
+    /// The PR adds this file.
+    fn with_file(name: &str, file: &str) -> Self {
         let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("land-{name}"));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(root.join("bin")).unwrap();
@@ -154,7 +159,7 @@ impl Fixture {
             run(&["rev-parse", "HEAD"])
         };
         let base = commit("base");
-        let head = commit("pr");
+        let head = commit(file);
         let tree = format!("{head}^{{tree}}");
         let tested = run(&[
             "commit-tree",
@@ -306,6 +311,16 @@ fn main_gets_what_was_tested_through_a_pr() {
     assert_eq!(git(&origin, &["branch", "--list", "train/*"]), "");
     // It didn't even try to push.
     assert!(!fixture.root.join("log.pushed").exists());
+}
+
+#[test]
+fn new_dependencies_start_ci_on_main_for_its_cache() {
+    let train = Fixture::with_file("dependencies", "Cargo.lock");
+    let out = train.land(&[]);
+    assert!(out.status.success(), "{out:?}");
+    let log = train.log();
+    let (merge, ci) = (log.find("pr merge"), log.find("workflow run ci.yml"));
+    assert!(merge.is_some() && merge < ci, "{log}");
 }
 
 #[test]
