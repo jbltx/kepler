@@ -41,6 +41,8 @@ pub struct Picture {
     pub figures: Vec<Figure>,
     /// Where the camera should look, if the game has an opinion.
     pub focus: Option<Vec3>,
+    /// UI in the world, at points of the world.
+    pub tags: Vec<kepler_ui::Tag>,
 }
 
 impl<S: Show> Player<S> {
@@ -131,6 +133,11 @@ impl<S: Show> Player<S> {
         self.paused
     }
 
+    /// The game as the last tick left it, to read.
+    pub fn game(&self) -> &S::Game {
+        &self.game
+    }
+
     pub fn ticks(&self) -> u64 {
         self.game.world().tick()
     }
@@ -186,6 +193,12 @@ impl<S: Show> Player<S> {
             if seen.is_focus {
                 picture.focus = Some(thing.at.position);
             }
+            picture
+                .tags
+                .extend(seen.tags.iter().map(|tag| kepler_ui::Tag {
+                    at: thing.at.position + tag.at,
+                    ..tag.clone()
+                }));
             if let Some(posed) = &seen.figure {
                 picture.figures.extend(posed.figures(thing.at, part));
                 continue;

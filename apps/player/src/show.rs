@@ -4,7 +4,7 @@ use kepler_ecs::Entity;
 use kepler_math::Vec3;
 use kepler_render::{Thing, View};
 use kepler_replay::{Game, Header};
-use kepler_ui::Values;
+use kepler_ui::{Tag, Values};
 use std::time::Duration;
 
 /// How a game looks. It only ever reads the game, so a picture can't change the state.
@@ -50,6 +50,9 @@ pub struct Seen {
     pub is_focus: bool,
     /// A model that takes the place of the shape of `thing`, at its place.
     pub figure: Option<Posed>,
+    /// UI that follows it in the world, such as its name or what it says. [`Tag::at`] is from the
+    /// position of `thing`, so a tag moves with what is drawn between two ticks.
+    pub tags: Vec<Tag>,
 }
 
 impl Seen {
@@ -60,6 +63,7 @@ impl Seen {
             is_sign: false,
             is_focus: false,
             figure: None,
+            tags: vec![],
         }
     }
 

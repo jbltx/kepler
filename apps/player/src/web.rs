@@ -1,6 +1,7 @@
 //! The player on a web page. `web/index.html` is that page.
 
 use crate::{
+    bubbles,
     figure::{self, Characters},
     hashes,
     remap::{self, Remaps},
@@ -64,6 +65,12 @@ pub fn hashes(bodies: Option<u16>, ticks: u32) -> Vec<u64> {
 #[wasm_bindgen]
 pub fn figure(ticks: u32) -> Vec<u64> {
     figure::digests(ticks.into())
+}
+
+/// As `kepler-player --bubble`, all ticks in one list. It needs no page.
+#[wasm_bindgen]
+pub fn bubble(ticks: u32) -> Vec<f32> {
+    bubbles::track(ticks.into()).expect("arena's documents")
 }
 
 /// A replay of the same run of arena. `kepler replay check` plays it natively.

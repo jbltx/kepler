@@ -57,14 +57,16 @@ Arena takes four actions:
 | `{"walk": [x, z]}` | Walks this way along the ground at its chase speed. X and Z are each from -1 to 1. |
 | `{"chase": "player-1"}` | Walks to someone that it sees now and claws it within reach. |
 | `"stand"` | Stands still. |
-| `{"say": "Who goes there?"}` | Says this for four seconds, in a bubble above its head. What it does goes on. At most 200 bytes and no line breaks. Empty words end the bubble. |
+| `{"say": "Who goes there?"}` | Says this for four seconds. What it does goes on. At most 200 bytes and no line breaks. Empty words end them. Only this form: `["Who goes there?"]` is refused. |
 
 ```sh
 echo '{"type": "act", "action": {"chase": "player-1"}}' | kepler hub call
 # reply: {"type": "acted", "tick": 241}
 ```
 
-`acted` gives the tick at which the journal has the decision. Words are in the journal too, so a replay shows them at the same ticks. The player draws them as text, never as markup: `<b>` shows as `<b>`. The hub refuses an action that the game doesn't take, and then the journal has nothing. A character has one driver at a time. It is free again when the session closes or its lease runs out.
+`acted` gives the tick at which the journal has the decision. Words are in the journal too, so a replay has them at the same ticks.
+
+`kepler-player` draws the words of the run that it plays in a white bubble above the character's name, as text and never as markup: `<b>` shows as `<b>`. A long line wraps, and the bubble stays on the edge of the picture when its character is off it. `kepler-player --bubble 600` prints where the bubble is at each tick of a run where goblin-1 talks. `kepler replay` and the editor don't draw words yet. The hub refuses an action that the game doesn't take, and then the journal has nothing. A character has one driver at a time. It is free again when the session closes or its lease runs out.
 
 ## Replays
 

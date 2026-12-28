@@ -435,6 +435,15 @@ fn an_action_is_a_decision_or_words() {
     assert_eq!(action(r#"{"say": "Grr"}"#).unwrap(), say("goblin-1", "Grr"));
     assert!(action(r#"{"say": "Grr", "walk": [1, 0]}"#).is_err());
     assert!(action(r#"{"say": 3}"#).is_err());
+    // Only the form with the key: no positional array, no empty map, no key twice.
+    for wrong in [
+        r#"["Grr"]"#,
+        r#"[["Grr"]]"#,
+        "{}",
+        r#"{"say": "a", "say": "b"}"#,
+    ] {
+        assert!(action(wrong).is_err(), "{wrong}");
+    }
 }
 
 /// Words are inputs of the journal too, so a replay shows them at the same ticks.

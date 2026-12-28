@@ -53,11 +53,43 @@ pub enum Action {
     Say(Words),
 }
 
-/// What a character says, as in `{"say": "Who goes there?"}`.
-#[derive(Clone, Debug, PartialEq, Deserialize)]
-#[serde(deny_unknown_fields)]
+/// What a character says, as in `{"say": "Who goes there?"}`. Only that form: a derived struct
+/// would also take `["Who goes there?"]`, which no session should have to guess.
+#[derive(Clone, Debug, PartialEq)]
 pub struct Words {
     pub say: String,
+}
+
+impl<'de> Deserialize<'de> for Words {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Only;
+        impl<'de> serde::de::Visitor<'de> for Only {
+            type Value = Words;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str(r#"{"say": <words>}"#)
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Words, A::Error> {
+                let mut say = None;
+                while let Some(key) = map.next_key::<String>()? {
+                    if key != "say" {
+                        return Err(serde::de::Error::unknown_field(&key, &["say"]));
+                    }
+                    if say.is_some() {
+                        return Err(serde::de::Error::duplicate_field("say"));
+                    }
+                    say = Some(map.next_value()?);
+                }
+                let say = say.ok_or_else(|| serde::de::Error::missing_field("say"))?;
+                Ok(Words { say })
+            }
+        }
+        deserializer.deserialize_map(Only)
+    }
 }
 
 impl Action {
