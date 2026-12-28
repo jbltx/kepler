@@ -47,7 +47,7 @@ struct Bench {
     /// The crate and the function without `bench_`, such as `kepler-ecs/iterate`.
     key: String,
     program: String,
-    /// The crate's folder, where cargo runs it.
+    /// The crate's folder, for `CARGO_MANIFEST_DIR`.
     folder: PathBuf,
     /// As callgrind names it, such as `ecs::bench_iterate`.
     function: String,
