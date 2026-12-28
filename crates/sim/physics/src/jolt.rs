@@ -1317,12 +1317,23 @@ mod tests {
     /// Jolt's stream is bytes, so the check asks Jolt for each pose and velocity.
     #[test]
     fn a_nan_that_jolt_holds_is_found() {
-        let p = example();
+        let mut entities = kepler_ecs::World::new();
+        let mut p = Physics::new(Vec3::ZERO);
+        let mut ball = Body::new(Shape::Sphere { radius: 0.5 }, Motion::Dynamic, Vec3::ZERO);
+        ball.angular = Vec3::new(0.0, 1.25, 0.0);
+        p.add_body(entities.spawn(), ball);
         assert_eq!(p.check_finite(), Ok(()));
-        let id = p.structure.bodies.values().next().unwrap().0;
-        let mut nan = vec(Vec3::new(0.0, f32::NAN, 0.0));
-        // SAFETY: the body is live.
-        unsafe { JPH_BodyInterface_SetAngularVelocity(p.bodies, id, &raw mut nan) };
+        let mut out = Writer::new();
+        p.save(&mut out).unwrap();
+        let mut input = Reader::new(out.as_bytes());
+        let _: Vec3 = input.value().unwrap();
+        let _: Structure = input.value().unwrap();
+        let mut system = input.bytes().unwrap().to_vec();
+        // The angular velocity, as Jolt writes it. Jolt takes the bytes as they are.
+        let spin = 1.25f32.to_le_bytes();
+        let at = system.windows(4).position(|w| w == spin).unwrap();
+        system[at..at + 4].copy_from_slice(&f32::NAN.to_le_bytes());
+        p.restore_system(&system).unwrap();
         assert_eq!(p.check_finite(), Err(CodecError::NonFinite));
     }
 
@@ -1355,7 +1366,7 @@ mod tests {
         );
         let id = p.structure.bodies[&e].0;
         let near = p.bounds(id);
-        let wakes = |axis: usize, above: bool, gap: f32| {
+        let mut wakes = |axis: usize, above: bool, gap: f32| {
             let (mut min, mut max) = (array(near.min), array(near.max));
             if above {
                 min[axis] = max[axis] + gap;
@@ -1366,9 +1377,15 @@ mod tests {
                 min[axis] = max[axis] - 1.0;
             }
             let [min, max] = [min, max].map(|[x, y, z]| vec(Vec3::new(x, y, z)));
-            // SAFETY: the body is live.
-            unsafe { JPH_BodyInterface_DeactivateBody(p.bodies, id) };
+            // Without gravity, the box rests where it is until it sleeps.
+            for _ in 0..600 {
+                if p.is_asleep(e) == Some(true) {
+                    break;
+                }
+                p.step(&BTreeMap::new());
+            }
             assert_eq!(p.is_asleep(e), Some(true));
+            assert_eq!(p.bounds(id).max.x, near.max.x, "it stays where it was");
             p.wake_near(&JPH_AABox { min, max });
             p.is_asleep(e) == Some(false)
         };
