@@ -13,6 +13,12 @@ impl std::fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
+impl Error {
+    pub(crate) fn new(why: String) -> Self {
+        Self(why)
+    }
+}
+
 /// A graphics card that is ready for work.
 pub struct Gpu {
     instance: wgpu::Instance,

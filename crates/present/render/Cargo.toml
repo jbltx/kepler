@@ -17,6 +17,7 @@ noop = ["dep:pollster", "wgpu/noop"]
 [dependencies]
 bytemuck = { workspace = true }
 kepler-math = { workspace = true }
+naga = { workspace = true }
 pollster = { workspace = true, optional = true }
 wgpu = { workspace = true }
 
