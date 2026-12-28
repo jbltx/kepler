@@ -7,6 +7,7 @@ mod deny;
 mod gate;
 mod hashes;
 mod leftovers;
+mod loosening;
 mod machine;
 mod mutants;
 mod ratchet;
