@@ -386,6 +386,42 @@ fn saved_remaps_come_back_and_name_the_slot_by_what_it_holds() {
 }
 
 #[test]
+fn saved_remaps_of_a_chord_come_back_in_any_order() {
+    // LeftCtrl+C becomes X+LeftCtrl. The saved C→LeftCtrl comes first, while LeftCtrl is still
+    // in the chord: only together do the remaps fit.
+    let mut mapper = shooter();
+    let first = mapper.remap_binding(
+        "OnFoot",
+        "Crouch",
+        &key("Key.LeftCtrl"),
+        &key("Key.X"),
+        Mode::Report,
+    );
+    assert!(first.is_ok());
+    let second = mapper.remap_binding(
+        "OnFoot",
+        "Crouch",
+        &key("Key.C"),
+        &key("Key.LeftCtrl"),
+        Mode::Report,
+    );
+    assert!(second.is_ok());
+    assert_eq!(
+        inputs(&mapper, "OnFoot", "Crouch"),
+        [["Key.X", "Key.LeftCtrl"]]
+    );
+    let text = mapper.save_mappings();
+
+    let mut again = shooter();
+    assert_eq!(again.load_mappings(&text).len(), 2);
+    assert_eq!(
+        inputs(&again, "OnFoot", "Crouch"),
+        [["Key.X", "Key.LeftCtrl"]]
+    );
+    assert_eq!(again.save_mappings(), text);
+}
+
+#[test]
 fn loading_drops_what_no_longer_fits() {
     let saved = |action: &str, authored: &str, input: &str| {
         let (authored, input) = (
