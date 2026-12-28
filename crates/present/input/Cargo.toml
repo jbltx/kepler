@@ -1,0 +1,19 @@
+[package]
+name = "kepler-input"
+description = "Which device inputs do which actions, and the keys that a player changed (UGAS §11.8)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+kepler-content = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+web-sys = { workspace = true, features = ["Storage", "Window"] }

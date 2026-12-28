@@ -1,0 +1,31 @@
+# Arena's own, not UGAS's, like each file rounds_*. When the round ends, arena applies to the hero
+# the effect that grants Round.Won or the one that grants Round.Lost. It is won when everybody on
+# another team is down, and lost when the hero is down with no life left.
+
+$schema: https://ugas.jbltx.com/v1.0.0-draft.37/schemas/gameplay_tag.json
+tags:
+  - tag: Round.Won
+    description: The hero won the round
+    allowMultiple: false
+
+  - tag: Round.Lost
+    description: The hero lost the round
+    allowMultiple: false
+---
+$schema: https://ugas.jbltx.com/v1.0.0-draft.37/schemas/gameplay_effect.json
+name: RoundWonEffect
+durationPolicy: Infinite
+grantedTags:
+  - Round.Won
+metadata:
+  displayName: Won
+  description: Everybody on another team is down
+---
+$schema: https://ugas.jbltx.com/v1.0.0-draft.37/schemas/gameplay_effect.json
+name: RoundLostEffect
+durationPolicy: Infinite
+grantedTags:
+  - Round.Lost
+metadata:
+  displayName: Lost
+  description: The hero is down with no life left

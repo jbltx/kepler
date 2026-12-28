@@ -280,9 +280,9 @@ fn the_order_of_the_files_changes_nothing() {
     };
     let effects = game.definitions.effects.iter().map(|e| &*e.name);
     let mut expected = names(Kind::GameplayEffect);
-    // Four of UGAS's arena, the awareness of `goblin_perceiving.yaml`, and the cooldown and the
-    // damage of `goblin_claw.yaml`.
-    assert!(expected.is_sorted() && expected.len() == 7);
+    // Four of UGAS's arena, three of arena's own files `rounds_*`, the awareness of
+    // `goblin_perceiving.yaml`, and the cooldown and the damage of `goblin_claw.yaml`.
+    assert!(expected.is_sorted() && expected.len() == 10);
     expected.push("Arena#/regions/0/grantedTags");
     assert_eq!(effects.collect::<Vec<_>>(), expected);
 }
@@ -880,14 +880,15 @@ fn the_names_of_the_genre_packs_are_right() {
 }
 
 /// The copy has to stay the one that the gates vendor, but for the version in the URLs. Only
-/// the files of goblins are arena's own.
+/// the files of rounds and goblins are arena's own.
 #[test]
 fn the_arena_is_that_of_the_specification() {
     let gates = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../gates/ugas");
     let mut files = 0;
     for file in std::fs::read_dir(arena().join("entities")).unwrap() {
         let file = file.unwrap();
-        if file.file_name().to_string_lossy().starts_with("goblin_") {
+        let name = file.file_name().to_string_lossy().into_owned();
+        if name.starts_with("rounds_") || name.starts_with("goblin_") {
             continue;
         }
         let example = gates.join("schemas/examples").join(file.file_name());

@@ -3,18 +3,18 @@
   "scenes": {
     "arena": {
       "marks": [
-        "262a99eed819c89f",
-        "4797bdfb98b12d7f",
-        "20cb2ea8d3b7070c",
-        "a68915b8b3440500",
-        "30f582613655b12a",
-        "1d6e53b7cf0b1f2a",
-        "796aecb3e40c51ab",
-        "9847fb4fd69b54c8",
-        "e29e3135257e0a6a",
-        "1404ff0138f618d7"
+        "360c48e22e594299",
+        "1f50dec6a4edbb20",
+        "a437d9c0ad4ae663",
+        "1b04add040073f4b",
+        "42681883595280c6",
+        "7c4763f12ff6263f",
+        "f78c9f5b0f78eb0e",
+        "fe5f5e6abd9dd023",
+        "baf7d74a98ad5b71",
+        "be0285242d834a3d"
       ],
-      "sha256": "c2496a4e70206bd9de398e8ccf75bba5c6b7c90a96ebb45441783e22d3b06adf",
+      "sha256": "4821850fb5e5dac30c0c0b255ab1971e884771cd40009f943fa931dd943a0a9b",
       "ticks": 1014
     },
     "characters": {
