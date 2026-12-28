@@ -1,39 +1,45 @@
-//! Puts the documents in `entities/` into the program, for where there is no folder to read, such as
-//! a browser. `src/setup.rs` includes the list that this writes.
+//! Puts the documents in `entities/` and the screens in `ui/` into the program, for where there is no
+//! folder to read, such as a browser. `src/setup.rs` includes the lists that this writes.
 
 use std::{env, fs, path::Path};
 
 fn main() {
     println!("cargo::rerun-if-changed=build.rs");
     // Cargo looks at everything inside, so a new file counts too.
-    println!("cargo::rerun-if-changed=entities");
     let out = env::var("OUT_DIR").expect("Cargo sets it");
-    match list(Path::new("entities")) {
-        Ok(list) => fs::write(Path::new(&out).join("documents.rs"), list).expect("the list"),
-        Err(why) => {
-            println!("cargo::error={why}");
-            std::process::exit(1);
+    for (folder, constant, file) in [
+        ("entities", "DOCUMENTS", "documents.rs"),
+        ("ui", "SCREENS", "screens.rs"),
+    ] {
+        println!("cargo::rerun-if-changed={folder}");
+        match list(Path::new(folder), folder, constant) {
+            Ok(list) => fs::write(Path::new(&out).join(file), list).expect("the list"),
+            Err(why) => {
+                println!("cargo::error={why}");
+                std::process::exit(1);
+            }
         }
     }
 }
 
-/// The constant `DOCUMENTS`: names and texts, in the order of the names. It holds no absolute path, so it is the
-/// same on each machine.
+/// The constant `constant`: names and texts of the files in `folder`, in the order of the names.
+/// `inside` is the place of the folder in this crate. It holds no absolute path, so it is the same
+/// on each machine.
 ///
 /// # Errors
 /// For a file that would be left out or can't be read. A game in a folder and one in a browser must
 /// not differ without a word.
-pub fn list(folder: &Path) -> Result<String, String> {
+pub fn list(folder: &Path, inside: &str, constant: &str) -> Result<String, String> {
     let mut names = vec![];
     collect(folder, "", &mut names)?;
     // Folders come in another order on each file system.
     names.sort_unstable();
     let entries = names.iter().map(|name| {
-        format!("({name:?}, include_str!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/entities/\", {name:?}))),\n")
+        format!("({name:?}, include_str!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/{inside}/\", {name:?}))),\n")
     });
     Ok(format!(
-        "/// The files in `entities/`, name and text, for where there is no folder to read, such as a browser.\n\
-         pub const DOCUMENTS: [(&str, &str); {}] = [\n{}];\n",
+        "/// The files in `{inside}/`, name and text, for where there is no folder to read, such as a browser.\n\
+         pub const {constant}: [(&str, &str); {}] = [\n{}];\n",
         names.len(),
         entries.collect::<String>()
     ))

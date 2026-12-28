@@ -10,10 +10,17 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+# `Gpu::noop`, for the tests of other crates.
+noop = ["dep:pollster", "wgpu/noop"]
+
 [dependencies]
 bytemuck = { workspace = true }
 kepler-math = { workspace = true }
+pollster = { workspace = true, optional = true }
 wgpu = { workspace = true }
 
 [dev-dependencies]
 pollster = { workspace = true }
+# A device that draws nothing, so that CI without a graphics card still runs the calls to wgpu.
+wgpu = { workspace = true, features = ["noop"] }

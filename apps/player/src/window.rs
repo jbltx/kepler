@@ -5,14 +5,16 @@ use crate::{
     arena::ArenaShow,
     calm::Calm,
     follow::Follow,
+    hud::{self, Hud},
     keys,
     orbit::Orbit,
     player::Player,
     scene::Pile,
     show::{Controls, Show},
 };
-use kepler_arena::{DOCUMENTS, Setup};
+use kepler_arena::{DOCUMENTS, SCREENS, Setup};
 use kepler_render::{Gpu, Renderer, Screen};
+use kepler_ui::Screen as Shown;
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
@@ -60,14 +62,27 @@ pub fn play(bodies: Option<u16>, canvas: web_sys::HtmlCanvasElement) -> Result {
 
 fn start(bodies: Option<u16>, replay: Option<PathBuf>, attributes: WindowAttributes) -> Result {
     if let Some(bodies) = bodies {
-        return open(Pile { bodies }, Orbit::new(bodies), None, attributes);
+        return open(
+            Pile { bodies },
+            Orbit::new(bodies),
+            None,
+            attributes,
+            vec![],
+        );
     }
     let setup = Arc::new(Setup::from_texts(&DOCUMENTS)?);
+    let screens = hud::read(&SCREENS, "ui/")?;
     let follow = Follow::new(&setup);
-    open(ArenaShow::new(setup), follow, replay, attributes)
+    open(ArenaShow::new(setup), follow, replay, attributes, screens)
 }
 
-fn open<S, C>(show: S, controls: C, replay: Option<PathBuf>, attributes: WindowAttributes) -> Result
+fn open<S, C>(
+    show: S,
+    controls: C,
+    replay: Option<PathBuf>,
+    attributes: WindowAttributes,
+    screens: Vec<Shown>,
+) -> Result
 where
     S: Show + 'static,
     C: Controls<S::Game> + 'static,
@@ -79,6 +94,7 @@ where
     let events = events?;
     let mut app = App::new(show, controls, attributes, events.create_proxy());
     app.replay = replay;
+    app.screens = screens;
     #[cfg(target_arch = "wasm32")]
     events.spawn_app(app);
     #[cfg(not(target_arch = "wasm32"))]
@@ -136,6 +152,8 @@ struct App<S: Show, C> {
     replay: Option<PathBuf>,
     /// What window to open. `None` once that began.
     attributes: Option<WindowAttributes>,
+    /// Of the game, until the window is open.
+    screens: Vec<Shown>,
     proxy: EventLoopProxy<Opened>,
     /// Nothing before the graphics card is ready.
     open: Option<Open>,
@@ -152,16 +170,18 @@ struct Open {
     gpu: Gpu,
     screen: Screen<Arc<Window>>,
     renderer: Renderer,
+    hud: Hud,
     /// How long the frames took since the title changed, and how many there were.
     took: Duration,
     frames: u32,
 }
 
 impl Open {
-    async fn new(window: Arc<Window>) -> Opened {
+    async fn new(window: Arc<Window>, screens: Vec<Shown>) -> Opened {
         let (gpu, screen) = Screen::new(window.clone(), window.inner_size().into()).await?;
         Ok(Self {
             renderer: Renderer::new(&gpu, screen.format()),
+            hud: Hud::new(&gpu, screen.format(), screens),
             window,
             gpu,
             screen,
@@ -193,6 +213,8 @@ impl Open {
         let (things, signs) = (&picture.things, &picture.signs);
         self.renderer
             .draw_with_signs(&self.gpu, &frame, &controls.view(), things, signs);
+        let scale = self.window.scale_factor() as f32;
+        self.hud.draw(&self.gpu, &frame, &player.values(), scale);
         self.window.pre_present_notify();
         self.screen.show(&self.gpu, frame);
 
@@ -230,6 +252,7 @@ impl<S: Show, C: Controls<S::Game>> App<S, C> {
             controls,
             replay: None,
             attributes: Some(attributes),
+            screens: vec![],
             proxy,
             open: None,
             cursor: None,
@@ -247,9 +270,10 @@ impl<S: Show, C: Controls<S::Game>> App<S, C> {
         };
         let window = Arc::new(events.create_window(attributes)?);
         let proxy = self.proxy.clone();
+        let screens = std::mem::take(&mut self.screens);
         run(async move {
             // It fails if somebody closed the window meanwhile.
-            let _ = proxy.send_event(Open::new(window).await);
+            let _ = proxy.send_event(Open::new(window, screens).await);
         });
         Ok(())
     }
@@ -307,6 +331,7 @@ impl<S: Show, C: Controls<S::Game>> App<S, C> {
                     _ if repeat => {}
                     // Arena's documents have other plans for Space and R.
                     Key::Character("p" | "P") => self.player.pause_or_go_on(),
+                    Key::Character("k" | "K") => open.hud.keys = !open.hud.keys,
                     Key::Named(NamedKey::Enter) => {
                         self.player.restart();
                         // A key that is still down counts again after its next press.
