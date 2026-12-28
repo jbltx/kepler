@@ -1280,6 +1280,28 @@ fn a_jittered_camera_moves_the_picture_by_that_many_pixels() {
     assert!((b[2] - a[2]).abs() < 1e-6);
 }
 
+/// Nothing resolves a jittered scene over time yet (#409), so the built-in stages, all of them
+/// with their defaults, must leave the scene's camera still.
+#[test]
+fn the_default_pipeline_leaves_the_scene_camera_still() {
+    let config = "[[stage]]\nuse = \"gtao\"\n[[stage]]\nuse = \"bloom\"\n\
+                  [[stage]]\nuse = \"tone_map\"\n[[stage]]\nuse = \"fxaa\"\n";
+    let passes = Stages::built_in()
+        .pipeline(config)
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert!(!passes.jitter);
+    let gpu = Gpu::noop();
+    let mut chain = Chain::new(&gpu, &passes).unwrap_or_else(|e| panic!("{e}"));
+    let size = [40, 24];
+    chain.prepare(&gpu, size, 1);
+    for _ in 0..4 {
+        assert_eq!(chain.jitter(0), [0.0; 2]);
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        chain.run(&gpu, &mut encoder, &[camera(&VIEW, size)]);
+        gpu.queue.submit([encoder.finish()]);
+    }
+}
+
 /// A stage that uses every step a stage file has, and each choice of them.
 const EVERY_STEP: &str = r#"
 jitter = true
@@ -1599,4 +1621,34 @@ fn the_passes_of_every_step_are_valid_for_wgpu() {
     }
     let fixed = read(&gpu, &chain, "all_fixed");
     assert_eq!(fixed.len(), 15);
+}
+
+#[test]
+fn a_stage_without_a_budget_says_so_and_a_file_outside_a_stage_is_left_out() {
+    let stages = all_stages().with_files([("readme.md", "Not a stage.")]);
+    assert_eq!(stages.names().collect::<Vec<_>>(), ["all"]);
+    let e = stages.budget("all").unwrap_err().to_string();
+    assert!(e.contains("`all`: its stage.toml says no `budget`"), "{e}");
+    let e = stages.budget("none").unwrap_err().to_string();
+    assert!(
+        e.contains("there is no post stage `none`. There are: all"),
+        "{e}"
+    );
+}
+
+#[test]
+fn a_depth_pyramid_keeps_the_least_or_the_most() {
+    for (how, mode) in [
+        (Reduce::Average, 0.0),
+        (Reduce::Least, 1.0),
+        (Reduce::Most, 2.0),
+    ] {
+        let mut passes = Passes::default();
+        passes.depth_pyramid("hiz", 3, how);
+        let levels: Vec<_> = passes.passes[1..]
+            .iter()
+            .map(|p| (p.level, p.values.clone()))
+            .collect();
+        assert_eq!(levels, [(1, vec![mode]), (2, vec![mode])], "{how:?}");
+    }
 }

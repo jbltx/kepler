@@ -447,3 +447,78 @@ fn without_its_effect_a_round_still_ends() {
     walk_into_lava(&mut arena);
     assert_eq!(arena.outcome(), Some(Outcome::Lost));
 }
+
+#[test]
+fn a_restart_starts_a_new_round_and_the_tick_goes_on() {
+    let texts = weak_hero_texts();
+    let texts: Vec<_> = texts.iter().map(|(n, t)| (*n, &t[..])).collect();
+    let setup = Arc::new(Setup::from_texts(&texts).unwrap());
+    let header = setup.header(7);
+    let mut recorder = kepler_replay::Recorder::new(Arena::new(&setup, 7), header, 60);
+    let lava = recorder.game().world().tick();
+    recorder.input(Input::Move([0.0, -1.0])).unwrap();
+    while !actor(recorder.game(), "player-1").is_down {
+        recorder.advance(1).unwrap();
+    }
+    let to_go_down = recorder.tick() - lava;
+    recorder.advance(180).unwrap();
+    recorder.input(Input::Move([0.0, -1.0])).unwrap();
+    while recorder.game().outcome().is_none() {
+        recorder.advance(1).unwrap();
+    }
+    assert_eq!(recorder.game().outcome(), Some(Outcome::Lost));
+    recorder.advance(10).unwrap();
+
+    let tick = recorder.tick();
+    recorder.input(Input::Restart).unwrap();
+    let arena = recorder.game();
+    assert_eq!(arena.world().tick(), tick);
+    assert_eq!(arena.outcome(), None);
+    assert!(!has(arena, "Round.Lost") && !has(arena, "State.Dead"));
+    // Everybody stands where the scene puts them, as at tick 0.
+    let fresh = Arena::new(&setup, 7);
+    let stand = |arena: &Arena| {
+        let actors = arena.actors();
+        actors
+            .map(|a| (a.position, a.health, a.mana, a.is_down))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(stand(arena), stand(&fresh));
+    // UGAS doesn't catch up on the ticks before: a fireball cast in the tick of the restart flies
+    // as one cast at tick 0.
+    let fireball = |arena: &mut Arena| {
+        arena.input(&Input::Press("Fire".into())).unwrap();
+        let mut health = vec![];
+        for _ in 0..90 {
+            arena.tick().unwrap();
+            health.push((
+                arena.value("goblin-1", "Health"),
+                arena.value("player-1", "Mana"),
+            ));
+        }
+        health
+    };
+    let mut first = Arena::new(&setup, 7);
+    let mut later = Arena::new(&setup, 7);
+    ticks(&mut later, 100);
+    later.input(&Input::Restart).unwrap();
+    let cast = fireball(&mut first);
+    assert_ne!(cast[0], cast[89], "the fireball hit nobody");
+    assert_eq!(fireball(&mut later), cast);
+    recorder.input(Input::Move([0.0, -1.0])).unwrap();
+    while !actor(recorder.game(), "player-1").is_down {
+        recorder.advance(1).unwrap();
+    }
+    assert_eq!(recorder.tick() - tick, to_go_down);
+    recorder.advance(30).unwrap();
+
+    // The replay plays through the restart, and each snapshot after it loads.
+    let (replay, arena) = recorder.finish().unwrap();
+    assert!(replay.snapshots.iter().any(|s| s.tick > tick));
+    let fresh = || Arena::new(&setup, 7);
+    let played = kepler_replay::play(&replay, fresh(), fresh).unwrap();
+    assert_eq!(
+        played.world().hash().unwrap(),
+        arena.world().hash().unwrap()
+    );
+}

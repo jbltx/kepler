@@ -17,7 +17,7 @@ mod tests;
 
 pub use chain::{Camera, Chain};
 pub use primitives::{Edges, Kernel, Reduce, identity_lut, jitter};
-pub use stage::Stages;
+pub use stage::{Listed, Stages};
 
 use std::sync::Arc;
 

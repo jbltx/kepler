@@ -48,6 +48,9 @@ pub struct Thing {
     pub color: [u8; 3],
     /// Squares of one metre in two shades. They show that a ball rolls, and how large a floor is.
     pub squares: bool,
+    /// Light of its own: its colour times this is added, so that bloom spreads it, such as for
+    /// fire. Only with post effects: the picture without them stays as it was.
+    pub glow: f32,
 }
 
 /// A mesh of its own, such as a posed character. It is lit and casts shadows as a [`Thing`] does.

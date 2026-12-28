@@ -6,10 +6,13 @@
 //                                            replay natively, and a native replay as wasm, and
 //                                            compares a skinned model and where a speech bubble
 //                                            is, without a GPU
-import { spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+//     node apps/player/web/run.mjs bench     measures a frame of arena with each post effect in
+//                                            headless Chrome, and fails if one is over its budget.
+//                                            CHROME names the browser, if it isn't in its usual place
+import { spawn, spawnSync } from "node:child_process";
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
-import { homedir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { extname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -143,9 +146,70 @@ const check = async () => {
     console.log(`native.replay as wasm: ${said}`);
 };
 
-const serve = () => {
+// A frame takes a few milliseconds, and a measurement under a minute.
+const BENCH_TIMEOUT = 180_000;
+
+const chrome = () => {
+    const known = [
+        process.env.CHROME,
+        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+        "/usr/bin/google-chrome",
+        "/usr/bin/chromium",
+    ];
+    return known.find((path) => path && existsSync(path)) ?? fail("no Chrome: set CHROME to its program");
+};
+
+// The page measures in the browser and sends the table here. Its first line says whether it fits.
+const bench = () => {
+    const profile = mkdtempSync(join(tmpdir(), "kepler-bench-"));
+    let browser;
+    // Chrome writes to its profile until it has gone.
+    const end = (code) => {
+        const leave = () => {
+            rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+            process.exit(code);
+        };
+        if (!browser || browser.exitCode !== null) return leave();
+        browser.on("exit", leave);
+        browser.kill();
+    };
+    const timer = setTimeout(() => {
+        console.error(`no result from the browser after ${BENCH_TIMEOUT / 1000} s`);
+        end(1);
+    }, BENCH_TIMEOUT);
+    serve((text) => {
+        clearTimeout(timer);
+        const [verdict, ...table] = text.split("\n");
+        console.log(table.join("\n"));
+        if (verdict !== "fits") console.error("a frame or a post effect takes longer than its budget");
+        end(verdict === "fits" ? 0 : 1);
+    }, () => {
+        const args = [
+            "--headless=new",
+            "--enable-unsafe-webgpu",
+            "--no-first-run",
+            "--no-default-browser-check",
+            `--user-data-dir=${profile}`,
+            `http://localhost:${PORT}/index.html?bench`,
+        ];
+        browser = spawn(chrome(), args, { stdio: "ignore" });
+        browser.on("error", (error) => fail(`can't start Chrome: ${error.message}`));
+    });
+};
+
+// `measured` gets what the page of `?bench` sends, and `ready` runs once the server listens.
+const serve = (measured, ready) => {
     const files = readdirSync(out);
     const server = createServer((request, response) => {
+        if (measured && request.method === "POST" && request.url === "/bench") {
+            let text = "";
+            request.on("data", (chunk) => (text += chunk));
+            request.on("end", () => {
+                response.writeHead(204).end();
+                measured(text);
+            });
+            return;
+        }
         const name = new URL(request.url, "http://localhost").pathname.slice(1) || "index.html";
         if (!files.includes(name)) return response.writeHead(404).end();
         // Or the browser keeps the old build.
@@ -154,11 +218,12 @@ const serve = () => {
     });
     server.on("error", (error) => fail(`can't serve: ${error.message}`));
     // Only for this machine.
-    server.listen(PORT, "127.0.0.1", () => console.log(`http://localhost:${PORT}, Ctrl+C stops it`));
+    server.listen(PORT, "127.0.0.1", ready ?? (() => console.log(`http://localhost:${PORT}, Ctrl+C stops it`)));
 };
 
 const [command = "serve"] = process.argv.slice(2);
-if (!["serve", "build", "check"].includes(command)) fail("usage: run.mjs [build | check]");
+if (!["serve", "build", "check", "bench"].includes(command)) fail("usage: run.mjs [build | check | bench]");
 build();
 if (command === "check") await check();
 if (command === "serve") serve();
+if (command === "bench") bench();

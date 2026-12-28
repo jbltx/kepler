@@ -93,6 +93,8 @@ Then open http://localhost:8114/?live in a browser with WebGPU, such as a curren
 
 WASD walks, a left click casts a fireball. The title shows the tick and the state hash. If the page ever has another hash than the host, it stops and says so.
 
+Enter starts a new round, after a victory or a defeat, or at any time. The host puts it into the journal at its tick as `Input::Restart`, so the replay plays through it, and the tick goes on. Everybody stands where the scene puts them again. A session keeps driving its goblin, but its last decision ended with the round: it acts again. A page that opens later sees the round that runs now.
+
 On the machine, in `games/arena`, start Claude. Its `.kepler/hub.json` lets `claude` in as a player:
 
 ```sh

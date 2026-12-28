@@ -1,7 +1,7 @@
 use crate::{
     Result,
     arena::ArenaShow,
-    bubbles,
+    bench, bubbles,
     figure::{self, Character, Characters},
     file,
     follow::Follow,
@@ -50,6 +50,9 @@ const USAGE: &str = "usage: kepler-player [options]
                         `Fire:Mouse.LeftButton:Key.F`. With `:swap` at the end, the action that has
                         the new key gets the old one
   --reset-keys          gives arena the keys of its documents again
+  --no-post             draws without post effects, which games/arena/render/post.toml lists
+  --bench               measures a frame of arena with each post effect, and fails if one takes
+                        longer than its budget
 
 In the window:
   W A S D      walk
@@ -59,6 +62,7 @@ In the window:
   N            one tick
   Enter        start again
   C            put the camera back, or only the zoom in arena
+  E            post effects off, and on again
   V            write a replay since the start, to --replay or else to arena.replay
   Scroll or pinch to zoom, drag to turn the camera around a pile.";
 
@@ -77,6 +81,8 @@ struct Options {
     figure: Option<u64>,
     marks: bool,
     bubble: Option<u64>,
+    no_post: bool,
+    bench: bool,
 }
 
 /// `None` for `--help`.
@@ -97,6 +103,8 @@ fn options(mut args: lexopt::Parser) -> std::result::Result<Option<Options>, lex
             Long("figure") => options.figure = Some(args.value()?.parse()?),
             Long("marks") => options.marks = true,
             Long("bubble") => options.bubble = Some(args.value()?.parse()?),
+            Long("no-post") => options.no_post = true,
+            Long("bench") => options.bench = true,
             Long("help") | Short('h') => return Ok(None),
             _ => return Err(arg.unexpected()),
         }
@@ -163,6 +171,13 @@ fn options(mut args: lexopt::Parser) -> std::result::Result<Option<Options>, lex
     if options.bubble.is_some() && options != alone {
         return Err("--bubble goes alone".into());
     }
+    let bench = Options {
+        bench: true,
+        ..Options::default()
+    };
+    if options.bench && options != bench {
+        return Err("--bench goes alone".into());
+    }
     Ok(Some(options))
 }
 
@@ -197,6 +212,9 @@ fn play(options: &Options) -> Result {
         println!("{over} of {} markers over their limit", rows.len());
         return Ok(());
     }
+    if options.bench {
+        return measure();
+    }
     if let Some(ticks) = options.figure {
         for hash in figure::digests(ticks) {
             println!("{hash:016x}");
@@ -219,7 +237,12 @@ fn play(options: &Options) -> Result {
     match (options.hashes, options.frames) {
         (Some(ticks), _) => print_hashes(options.bodies, ticks),
         (None, Some(frames)) => without_window(options, frames),
-        (None, None) => window::play(options.bodies, characters(options)?, options.replay.clone()),
+        (None, None) => window::play(
+            options.bodies,
+            characters(options)?,
+            options.replay.clone(),
+            !options.no_post,
+        ),
     }
 }
 
@@ -257,6 +280,7 @@ fn without_window(options: &Options, frames: u64) -> Result {
     let mut out = picture::Out {
         screenshot: options.screenshot.as_deref(),
         replay: None,
+        post: !options.no_post,
     };
     if let Some(bodies) = options.bodies {
         let pile = scene::Pile { bodies };
@@ -269,6 +293,45 @@ fn without_window(options: &Options, frames: u64) -> Result {
     let show = ArenaShow::new(setup).with_characters(characters(options)?);
     let screens = hud::read(&SCREENS, "ui/")?;
     picture::play(&gpu, show, follow, &presses, frames, out, screens)
+}
+
+/// See [`bench`]. Each try measures every case once, so that a graphics card that speeds up or
+/// slows down meanwhile treats them alike. The fastest try counts for each case.
+fn measure() -> Result {
+    use std::time::Instant;
+    let gpu = pollster::block_on(Gpu::new())?;
+    let cases = bench::cases()?;
+    let mut drawn = bench::Bench::new(&gpu)?;
+    let mut times = vec![f64::MAX; cases.len()];
+    // A graphics card that rested runs slower at first.
+    let warm = Instant::now();
+    while warm.elapsed().as_secs_f64() < bench::WARM_UP {
+        drawn.draw(&gpu);
+        gpu.wait()?;
+    }
+    for _ in 0..bench::TRIES {
+        for (case, best) in cases.iter().zip(&mut times) {
+            drawn.set(&gpu, case)?;
+            for _ in 0..5 {
+                drawn.draw(&gpu);
+            }
+            gpu.wait()?;
+            let start = Instant::now();
+            for _ in 0..bench::FRAMES {
+                drawn.draw(&gpu);
+            }
+            gpu.wait()?;
+            let each = start.elapsed().as_secs_f64() * 1000.0 / f64::from(bench::FRAMES);
+            *best = best.min(each);
+        }
+    }
+    let (table, fits) = bench::verdict(&cases, &times, &gpu.name());
+    print!("{table}");
+    if fits {
+        Ok(())
+    } else {
+        Err("a frame or a post effect takes longer than its budget".into())
+    }
 }
 
 fn change_keys(options: &Options) -> Result {
@@ -343,6 +406,7 @@ mod tests {
             "a.png",
             "--replay",
             "a.replay",
+            "--no-post",
         ])
         .unwrap();
         let want = Options {
@@ -358,6 +422,8 @@ mod tests {
             figure: None,
             marks: false,
             bubble: None,
+            no_post: true,
+            bench: false,
         };
         assert_eq!(good, Some(want));
         let model = parse(&["--model", "hero.glb", "--frames", "9"])
@@ -373,6 +439,7 @@ mod tests {
             .unwrap();
         assert_eq!(key.key.as_deref(), Some("Fire:Mouse.LeftButton:Key.F"));
         assert!(parse(&["--reset-keys"]).unwrap().unwrap().reset_keys);
+        assert!(parse(&["--bench"]).unwrap().unwrap().bench);
         for bad in [
             &["--screenshot", "a.png"][..],
             &["--script", "a.json"],
@@ -386,6 +453,7 @@ mod tests {
             &["scene"],
             &["--key", "Fire:Mouse.LeftButton:Key.F", "--frames", "9"],
             &["--reset-keys", "--bodies", "5"],
+            &["--bench", "--frames", "9"],
             &["--reset-keys", "--key", "Fire:Mouse.LeftButton:Key.F"],
             &["--key"],
             &["--model", "a.glb", "--bodies", "5"],

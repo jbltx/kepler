@@ -53,7 +53,9 @@ impl Remaps {
             action: action.to_owned(),
             authored,
         };
-        self.mapper.current(&slot).input.clone()
+        // An unbound key is a name that no key has, so nothing does the action.
+        let current = self.mapper.current(&slot);
+        current.map_or_else(String::new, |input| input.input.clone())
     }
 
     /// The bindings of an action with the keys of now, for a menu of keys. It leaves out those

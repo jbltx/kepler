@@ -18,6 +18,8 @@ enum Number {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct StageFile {
+    /// Milliseconds that a frame of 1920 × 1080 may spend in the stage, on the web.
+    budget: Option<f32>,
     /// What the game can change, with their defaults.
     #[serde(default)]
     parameters: BTreeMap<String, f32>,
@@ -216,6 +218,29 @@ enum Step {
     },
 }
 
+macro_rules! stage_files {
+    ($($path:literal),* $(,)?) => {
+        [$(($path, include_str!(concat!("stages/", $path)))),*]
+    };
+}
+
+/// The stages that come with the engine. They are files like any others.
+const BUILT_IN: [(&str, &str); 10] = stage_files![
+    "bloom/stage.toml",
+    "bloom/bright.wgsl",
+    "bloom/add.wgsl",
+    "tone_map/stage.toml",
+    "tone_map/aces.wgsl",
+    "fxaa/stage.toml",
+    "fxaa/fxaa.wgsl",
+    "gtao/stage.toml",
+    "gtao/gtao.wgsl",
+    "gtao/apply.wgsl",
+];
+
+/// One stage that a `post.toml` lists, with the parameters it gives.
+pub type Listed = (String, BTreeMap<String, f32>);
+
 /// Stages by name, each a `stage.toml` and the files it names.
 #[derive(Clone, Debug, Default)]
 pub struct Stages {
@@ -224,6 +249,41 @@ pub struct Stages {
 }
 
 impl Stages {
+    /// Bloom, tone mapping, FXAA and GTAO.
+    #[must_use]
+    pub fn built_in() -> Self {
+        Self::default().with_files(BUILT_IN)
+    }
+
+    /// Milliseconds that a frame of 1920 × 1080 may spend in a stage, on the web, as its
+    /// `stage.toml` says.
+    ///
+    /// # Errors
+    /// For a stage that doesn't exist, is wrong, or says no budget.
+    pub fn budget(&self, name: &str) -> Result<f32, Error> {
+        self.file(name)?.0.budget.ok_or_else(|| {
+            Error::new(format!(
+                "post stage `{name}`: its stage.toml says no `budget`"
+            ))
+        })
+    }
+
+    fn file(&self, name: &str) -> Result<(StageFile, &BTreeMap<String, String>), Error> {
+        let fail = |why: String| Error::new(format!("post stage `{name}`: {why}"));
+        let files = self.files.get(name).ok_or_else(|| {
+            let known: Vec<_> = self.names().collect();
+            Error::new(format!(
+                "there is no post stage `{name}`. There are: {}",
+                known.join(", ")
+            ))
+        })?;
+        let text = files
+            .get("stage.toml")
+            .ok_or_else(|| fail("it has no stage.toml".into()))?;
+        let file = toml::from_str(text).map_err(|e| fail(format!("stage.toml: {e}")))?;
+        Ok((file, files))
+    }
+
     /// Adds files such as `stages/vignette/stage.toml` and `stages/vignette/vignette.wgsl`, or
     /// the same without `stages/`. A stage of the same name as one before replaces it.
     #[must_use]
@@ -260,6 +320,19 @@ impl Stages {
     /// # Errors
     /// For a stage that doesn't exist, a parameter it doesn't have, or a stage file that is wrong.
     pub fn pipeline(&self, config: &str) -> Result<Passes, Error> {
+        let mut passes = Passes::default();
+        for (name, given) in Self::list(config)? {
+            self.add(&mut passes, &name, &given)?;
+        }
+        Ok(passes)
+    }
+
+    /// The stages that `config` lists, in order, with their parameters. See
+    /// [`Stages::pipeline`].
+    ///
+    /// # Errors
+    /// If `config` isn't such a list.
+    pub fn list(config: &str) -> Result<Vec<Listed>, Error> {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Config {
@@ -268,7 +341,7 @@ impl Stages {
         }
         let config: Config =
             toml::from_str(config).map_err(|e| Error::new(format!("post.toml: {e}")))?;
-        let mut passes = Passes::default();
+        let mut list = vec![];
         for (i, entry) in config.stage.into_iter().enumerate() {
             let mut entry = entry;
             let name = match entry.remove("use") {
@@ -295,9 +368,9 @@ impl Stages {
                 };
                 given.insert(key, number);
             }
-            self.add(&mut passes, &name, &given)?;
+            list.push((name, given));
         }
-        Ok(passes)
+        Ok(list)
     }
 
     /// Adds the passes of one stage, with parameters that replace its defaults.
@@ -311,17 +384,7 @@ impl Stages {
         given: &BTreeMap<String, f32>,
     ) -> Result<(), Error> {
         let fail = |why: String| Error::new(format!("post stage `{name}`: {why}"));
-        let files = self.files.get(name).ok_or_else(|| {
-            let known: Vec<_> = self.names().collect();
-            Error::new(format!(
-                "there is no post stage `{name}`. There are: {}",
-                known.join(", ")
-            ))
-        })?;
-        let text = files
-            .get("stage.toml")
-            .ok_or_else(|| fail("it has no stage.toml".into()))?;
-        let file: StageFile = toml::from_str(text).map_err(|e| fail(format!("stage.toml: {e}")))?;
+        let (file, files) = self.file(name)?;
         let mut parameters = file.parameters.clone();
         for (key, value) in given {
             match parameters.get_mut(key) {

@@ -10,7 +10,10 @@ use std::{
 };
 
 const GH: &str = r#"#!/bin/sh
-cat "$PRS"
+case "$*" in
+  *merged*) cat "$MERGED" ;;
+  *) cat "$PRS" ;;
+esac
 "#;
 
 fn git(folder: &Path, args: &[&str]) -> String {
@@ -120,6 +123,16 @@ impl Fixture {
 
     /// `prs` are the numbers of open PRs, with the one that each needs. PR 1 has the branch `b1`.
     fn update(&self, target: &str, prs: &[(u64, Option<u64>)]) -> Output {
+        self.update_after(target, prs, &[])
+    }
+
+    /// `squashed` are PRs that merged: the number, the last head and the commit on `main`.
+    fn update_after(
+        &self,
+        target: &str,
+        prs: &[(u64, Option<u64>)],
+        squashed: &[(u64, &str, &str)],
+    ) -> Output {
         let prs: Vec<String> = prs
             .iter()
             .map(|(number, needs)| {
@@ -131,6 +144,14 @@ impl Fixture {
             .collect();
         let file = self.root.join("prs");
         fs::write(&file, format!("[{}]", prs.join(","))).unwrap();
+        let merged: Vec<String> = squashed
+            .iter()
+            .map(|(number, head, merged)| {
+                format!(r#"{{"number":{number},"headRefOid":"{head}","mergeCommit":{{"oid":"{merged}"}}}}"#)
+            })
+            .collect();
+        let merged_file = self.root.join("merged");
+        fs::write(&merged_file, format!("[{}]", merged.join(","))).unwrap();
         let path = std::env::var("PATH").unwrap();
         let bin = self.root.join("bin");
         let mut update = Command::new(env!("CARGO_BIN_EXE_xtask"));
@@ -141,8 +162,12 @@ impl Fixture {
             .env("CARGO_TARGET_DIR", self.root.join("target"))
             .env("CARGO_NET_OFFLINE", "true")
             .env("PRS", file)
-            // The gate runs these tests with its coverage wrapper around rustc. The Clippy that
-            // `update` runs on the fixture would get it too, around clippy-driver, and fail.
+            .env("MERGED", merged_file)
+            // The gate measures the coverage of these tests with its flags and a wrapper around
+            // rustc. The Clippy that `update` runs on the fixture would get them too, around
+            // clippy-driver, and fail.
+            .env_remove("RUSTFLAGS")
+            .env_remove("CARGO_ENCODED_RUSTFLAGS")
             .env_remove("RUSTC_WRAPPER")
             .env_remove("RUSTC_WORKSPACE_WRAPPER");
         identify(&mut update);
@@ -287,6 +312,52 @@ fn a_stack_is_updated_from_the_bottom_up_or_not_at_all() {
     assert!(fixture.has("b1", &fixture.at("main")));
     assert!(fixture.has("b2", &fixture.at("b1")));
     assert!(is_locked(&fixture, "b1") && is_locked(&fixture, "b2"));
+}
+
+#[test]
+fn a_stack_goes_on_after_the_pr_below_squashed() {
+    let fixture = Fixture::new("squashed");
+    let base = fixture.at("main");
+    let page = fixture.work().join("page");
+    fs::write(&page, "two\n").unwrap();
+    let head = fixture.commit("b1");
+    fs::write(&page, "TWO\n").unwrap();
+    let before = fixture.commit("b2");
+    // GitHub squashes #1, and `main` goes on.
+    fixture.go_to(&base);
+    fs::write(&page, "two\n").unwrap();
+    // Else it could be the same commit as the head, made in the same second.
+    fs::write(fixture.work().join("squashed"), "").unwrap();
+    let squash = fixture.commit("main");
+    fs::write(fixture.work().join("new"), "").unwrap();
+    let main = fixture.commit("main");
+
+    // Without #1, the branch's side is no more right than `main`'s.
+    let out = fixture.update("2", &[(2, Some(1))]);
+    assert_stops(&out, "nothing was pushed:\n  page\n");
+    assert_eq!(fixture.at("b2"), before);
+
+    let out = fixture.update_after("2", &[(2, Some(1))], &[(1, &head, &squash)]);
+    assert!(out.status.success(), "{out:?}");
+    assert!(fixture.has("b2", &main) && fixture.has("b2", &before));
+    assert_eq!(fixture.show("b2", "page"), "TWO");
+}
+
+#[test]
+fn a_merge_that_does_not_build_is_not_pushed() {
+    let fixture = Fixture::new("build");
+    let code = fixture.work().join("crates/a/src/lib.rs");
+    fs::write(&code, "pub fn f() {}\n\n\n\npub fn g() {}\n").unwrap();
+    let base = fixture.commit("main");
+    fs::write(&code, "pub fn f() {}\n\n\n\npub fn g() {\n    f();\n}\n").unwrap();
+    let before = fixture.commit("b1");
+    fixture.go_to(&base);
+    fs::write(&code, "pub fn h() {}\n\n\n\npub fn g() {}\n").unwrap();
+    fixture.commit("main");
+
+    let out = fixture.update("1", &[(1, None)]);
+    assert_stops(&out, "b1 fails Clippy after the merge, nothing was pushed");
+    assert_eq!(fixture.at("b1"), before);
 }
 
 /// Somebody pushes while it works: git's hook moves the branch right before the push.

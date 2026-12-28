@@ -879,8 +879,21 @@ fn the_names_of_the_genre_packs_are_right() {
     assert_eq!(packs, 10);
 }
 
-/// The copy has to stay the one that the gates vendor, but for the version in the URLs. Only
-/// the files of rounds and goblins are arena's own.
+/// What the arena adds to a copy of the specification: the lava's cue (#371). The specification's
+/// example has none, and the arena would otherwise have to make it up.
+const ADDED: &[(&str, &str)] = &[
+    (
+        "lava_burn_effect.yaml",
+        "gameplayCues:\n  - GameplayCue.Lava.Burn\n",
+    ),
+    (
+        "tag_registry.yaml",
+        "  - tag: GameplayCue.Lava.Burn\n    description: Plays the sound of lava while somebody burns in it\n    allowMultiple: false\n\n",
+    ),
+];
+
+/// The copy has to stay the one that the gates vendor, but for the version in the URLs and the
+/// lines of `ADDED`. Only the files of rounds and goblins are arena's own.
 #[test]
 fn the_arena_is_that_of_the_specification() {
     let gates = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../gates/ugas");
@@ -894,7 +907,12 @@ fn the_arena_is_that_of_the_specification() {
         let example = gates.join("schemas/examples").join(file.file_name());
         let example = std::fs::read_to_string(example).unwrap();
         let example = example.replace("%%UGAS_VERSION%%", "v1.0.0-draft.37");
-        assert_eq!(std::fs::read_to_string(file.path()).unwrap(), example);
+        let mut copy = std::fs::read_to_string(file.path()).unwrap();
+        for (_, added) in ADDED.iter().filter(|(of, _)| *of == name) {
+            assert_eq!(copy.matches(added).count(), 1, "{name} adds {added:?}");
+            copy = copy.replacen(added, "", 1);
+        }
+        assert_eq!(copy, example);
         files += 1;
     }
     assert_eq!(files, 17);

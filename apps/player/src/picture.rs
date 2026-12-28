@@ -26,6 +26,8 @@ const SCALE: f32 = 1.5;
 pub struct Out<'a> {
     pub screenshot: Option<&'a Path>,
     pub replay: Option<&'a Path>,
+    /// Whether the frames have post effects.
+    pub post: bool,
 }
 
 /// Draws one frame per tick, as fast as it can. `presses` are in the order of their ticks.
@@ -40,6 +42,7 @@ pub fn play<S: Show>(
 ) -> Result {
     let canvas = Canvas::new(gpu, SIZE);
     let mut renderer = Renderer::new(gpu, Canvas::FORMAT);
+    crate::look::set(&mut renderer, gpu, out.post);
     let mut hud = Hud::new(gpu, Canvas::FORMAT, screens);
     let mut player = Player::new(show);
     window::arrive(&player, &mut controls);
@@ -128,6 +131,7 @@ mod tests {
         let out = Out {
             screenshot: Some(&screenshot),
             replay: Some(&replay),
+            post: true,
         };
         let presses = [Press {
             tick: 1,

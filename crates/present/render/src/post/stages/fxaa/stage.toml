@@ -1,0 +1,25 @@
+# Smooths the steps of edges that the scene's 4 samples leave, such as at specular highlights and
+# after tone mapping. Sobel finds the edges first, and FXAA only works there. Goes after tone
+# mapping, on light from 0 to 1.
+
+budget = 0.6
+
+[parameters]
+# Edges weaker than this, in Sobel's strength of luma, stay as they are.
+threshold = 0.1
+# How far along an edge it looks, in pixels.
+span = 8.0
+
+[[steps]]
+use = "edges"
+from = "color"
+to = "edges"
+of = "luma"
+
+[[steps]]
+use = "pass"
+shader = "fxaa.wgsl"
+entry = "fxaa"
+reads = { source = "color", edges = "edges" }
+writes = "color"
+values = ["threshold", "span"]

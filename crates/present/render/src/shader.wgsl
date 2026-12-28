@@ -30,6 +30,8 @@ struct Input {
     @location(6) size: vec3f,
     // The last part says how to paint: above 0.75 with squares, above 0.25 as a sign.
     @location(7) color: vec4f,
+    // Light of its own, times the colour. Only for post effects.
+    @location(9) glow: f32,
 }
 
 struct Point {
@@ -39,6 +41,7 @@ struct Point {
     @location(2) local: vec3f,
     @location(3) @interpolate(flat) color: vec4f,
     @location(4) uv: vec2f,
+    @location(5) @interpolate(flat) glow: f32,
 }
 
 fn rotate(q: vec4f, v: vec3f) -> vec3f {
@@ -66,6 +69,7 @@ fn vertex(in: Input) -> Point {
     out.position = globals.picture_from_world * vec4f(out.world, 1.0);
     out.color = vec4f(pow(in.color.rgb, vec3f(2.2)), in.color.a);
     out.uv = in.uv;
+    out.glow = in.glow;
     return out;
 }
 
@@ -164,5 +168,6 @@ struct Layers {
 @fragment
 fn fragment_layers(in: Point) -> Layers {
     let shaded = lighting(in);
-    return Layers(shaded.color, vec4f(shaded.normal, 1.0));
+    let glow = in.color.rgb * in.glow;
+    return Layers(shaded.color + vec4f(glow, 0.0), vec4f(shaded.normal, 1.0));
 }

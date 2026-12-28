@@ -142,6 +142,11 @@ impl<S: Show> Player<S> {
             // Not kept: the host has the journal.
             for input in &step.inputs {
                 self.game.input(input).map_err(|e| e.to_string())?;
+                if self.show.is_again(input) {
+                    self.show.forget();
+                    // Nobody slides from where the last round left them.
+                    self.now.clear();
+                }
             }
             self.tick()?;
             let hash = self.hash()?;
@@ -205,9 +210,13 @@ impl<S: Show> Player<S> {
         }
     }
 
-    /// Goes back to the first tick. A pause stays.
+    /// Goes back to the first tick. A pause stays. In a run that a host owns, the host starts the
+    /// game again at its tick, if the game can.
     pub fn restart(&mut self) {
         if self.live.is_some() {
+            if let Some(again) = self.show.again() {
+                self.input(vec![again]);
+            }
             return;
         }
         self.game = self.show.start();

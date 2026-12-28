@@ -1,0 +1,64 @@
+# Light above a threshold spreads around, as in a camera's lens. A bright pass, a chain of
+# downsamples, a chain of upsamples that add each level, and an add to the scene.
+
+# Milliseconds a frame of 1920 × 1080 may spend here, on the web.
+budget = 1.0
+
+[parameters]
+# Light below this adds nothing, so a lit floor stays as it is.
+threshold = 1.0
+# How softly light starts to count above the threshold.
+knee = 0.5
+# How much of the glow comes back.
+strength = 0.08
+
+[[targets]]
+name = "bright"
+divide = 2
+
+[[steps]]
+use = "pass"
+shader = "bright.wgsl"
+entry = "bright"
+reads = { source = "color" }
+writes = "bright"
+values = ["threshold", "knee"]
+
+[[steps]]
+use = "pyramid"
+from = "bright"
+name = "down"
+levels = 4
+
+[[steps]]
+use = "upsample"
+small = "down4"
+large = "down3"
+to = "up3"
+
+[[steps]]
+use = "upsample"
+small = "up3"
+large = "down2"
+to = "up2"
+
+[[steps]]
+use = "upsample"
+small = "up2"
+large = "down1"
+to = "up1"
+
+[[steps]]
+use = "upsample"
+small = "up1"
+large = "bright"
+to = "glow"
+
+[[steps]]
+use = "pass"
+shader = "add.wgsl"
+entry = "add"
+reads = { source = "color", glow = "glow" }
+writes = "color"
+# The glow adds five levels: the bright pass and four smaller ones.
+values = ["strength", 5]

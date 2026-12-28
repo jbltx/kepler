@@ -7,7 +7,9 @@ use crate::{
     show::{Seen, Show},
 };
 use kepler_anim::{Animator, Doing, Ik, Signs, TICKS_PER_SECOND};
-use kepler_arena::{Actor, Arena, GROUND, GROUND_POSITION, Happened, Outcome, Setup, on_ground};
+use kepler_arena::{
+    Actor, Arena, GROUND, GROUND_POSITION, Happened, Input, Outcome, Setup, on_ground,
+};
 use kepler_audio::{Cue, Kind};
 use kepler_ecs::Entity;
 use kepler_math::{Quat, Transform, Vec3};
@@ -54,11 +56,12 @@ const FLASH: u64 = 10;
 /// How long an ember of the lava flies, in ticks.
 const EMBER: u64 = 30;
 
-/// Lava's documents have no cue yet, so we tell this one while somebody burns. See
-/// `kepler_audio::SOUNDS`.
+/// The cue of `lava_burn_effect.yaml`.
+#[cfg(test)]
 const LAVA_CUE: &str = "GameplayCue.Lava.Burn";
+#[cfg(test)]
 const LAVA_EFFECT: &str = "LavaBurnEffect";
-/// Nor is there a cue when the hero starts a cast, or when the round ends.
+/// The documents have no cue when the hero starts a cast, or when the round ends.
 const CAST_CUE: &str = "GameplayCue.Fireball.Cast";
 const WON_CUE: &str = "GameplayCue.Round.Won";
 const LOST_CUE: &str = "GameplayCue.Round.Lost";
@@ -203,22 +206,9 @@ impl ArenaShow {
             .filter(|a| a.is_burning)
             .map(|a| a.entity)
             .collect();
-        let gone: Vec<_> = self
-            .burning
-            .keys()
-            .filter(|e| !burning.contains(e))
-            .copied()
-            .collect();
-        for entity in gone {
-            self.burning.remove(&entity);
-            self.heard
-                .push(Cue::new(LAVA_CUE, LAVA_EFFECT, Kind::Remove));
-        }
+        self.burning.retain(|e, _| burning.contains(e));
         for entity in burning {
-            if let std::collections::btree_map::Entry::Vacant(new) = self.burning.entry(entity) {
-                new.insert(tick);
-                self.heard.push(Cue::new(LAVA_CUE, LAVA_EFFECT, Kind::Add));
-            }
+            self.burning.entry(entity).or_insert(tick);
         }
         if let (None, Some(outcome)) = (self.outcome, arena.outcome()) {
             self.outcome = Some(outcome);
@@ -330,6 +320,7 @@ impl ArenaShow {
             at,
             color,
             squares: false,
+            glow: 0.0,
         };
         let tags = if is_down { vec![] } else { tags(actor) };
         let model = self.characters.as_ref().zip(self.bodies.get(&entity));
@@ -379,6 +370,7 @@ impl ArenaShow {
                     },
                     color,
                     squares: false,
+                    glow: 0.0,
                 };
                 seen.push(Seen::thing(entity, part::HORNS + i, horn));
             }
@@ -492,6 +484,7 @@ impl ArenaShow {
             },
             color: FLOOR,
             squares: true,
+            glow: 0.0,
         };
         seen.push(Seen::thing(entity, part::GROUND, floor));
         // It glows brighter and darker, once in two seconds.
@@ -528,8 +521,20 @@ impl Show for ArenaShow {
     type Game = Arena;
 
     fn start(&mut self) -> Arena {
-        *self = Self::new(self.setup.clone()).with_characters(self.characters.take());
+        self.forget();
         Arena::new(&self.setup, SEED)
+    }
+
+    fn again(&self) -> Option<Input> {
+        Some(Input::Restart)
+    }
+
+    fn is_again(&self, input: &Input) -> bool {
+        *input == Input::Restart
+    }
+
+    fn forget(&mut self) {
+        *self = Self::new(self.setup.clone()).with_characters(self.characters.take());
     }
 
     fn record(&self) -> Option<(Arena, Header)> {
@@ -749,14 +754,13 @@ fn flash(entity: Entity, middle: Vec3, age: u64, seen: &mut Vec<Seen>) {
     let t = age as f32 / FLASH as f32;
     let radius = (0.4 + 1.1 * t) * (1.0 - t * t);
     let color = mix(WHITE, FIRE[1], t);
-    seen.push(ball(
-        entity,
-        part::FLASH,
-        middle + TO_EYE * 0.6,
-        radius,
-        color,
-    ));
+    let mut flash = ball(entity, part::FLASH, middle + TO_EYE * 0.6, radius, color);
+    flash.thing.glow = GLOW;
+    seen.push(flash);
 }
+
+/// How much fire and the bright parts of lava shine with post effects, so that bloom spreads them.
+const GLOW: f32 = 0.4;
 
 fn sign(entity: Entity, part: u16, shape: Shape, position: Vec3, color: [u8; 3]) -> Seen {
     let thing = Thing {
@@ -767,6 +771,11 @@ fn sign(entity: Entity, part: u16, shape: Shape, position: Vec3, color: [u8; 3])
         },
         color,
         squares: false,
+        glow: if FIRE.contains(&color) || LAVA[1..].contains(&color) {
+            GLOW
+        } else {
+            0.0
+        },
     };
     Seen::sign(entity, part, thing)
 }
@@ -834,9 +843,16 @@ fn is_down(actor: &Actor) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{follow::Follow, hashes, player::Player, show::Controls};
+    use crate::{
+        follow::Follow,
+        hashes,
+        live::{Heard, Link},
+        player::Player,
+        show::Controls,
+    };
     use kepler_arena::DOCUMENTS;
-    use std::collections::BTreeSet;
+    use kepler_replay::live::{Start, Step};
+    use std::{cell::RefCell, collections::BTreeSet, rc::Rc, time::Duration};
 
     fn setup() -> Arc<Setup> {
         Arc::new(Setup::from_texts(&DOCUMENTS).unwrap())
@@ -1464,6 +1480,110 @@ mod tests {
                 "{tick}"
             );
         }
+    }
+
+    /// A host on the other end of a live run, played by the test.
+    #[derive(Clone, Default)]
+    struct Wire {
+        sent: Rc<RefCell<Vec<Input>>>,
+        heard: Rc<RefCell<Vec<Heard>>>,
+    }
+
+    impl Link<Input> for Wire {
+        fn send(&mut self, inputs: Vec<Input>) {
+            self.sent.borrow_mut().extend(inputs);
+        }
+
+        fn heard(&mut self) -> Vec<Heard> {
+            self.heard.take()
+        }
+
+        fn ended(&mut self, _: u64, _: u64, _: &str) {}
+    }
+
+    #[test]
+    fn enter_starts_a_live_round_again_through_the_host() {
+        // A hero with 5 Health goes down at once in the lava.
+        let scene = DOCUMENTS
+            .iter()
+            .find(|(name, _)| *name == "arena_scene.yaml");
+        let weak = scene.unwrap().1.replacen(
+            "    team: Player\n",
+            "    team: Player\n    attributeOverrides:\n      Health: 5\n",
+            1,
+        );
+        let texts = DOCUMENTS.map(|(name, text)| match name {
+            "arena_scene.yaml" => (name, &weak[..]),
+            _ => (name, text),
+        });
+        let setup = Arc::new(Setup::from_texts(&texts).unwrap());
+        let wire = Wire::default();
+        let mut player = Player::live(ArenaShow::new(setup.clone()), Box::new(wire.clone()));
+        let mut host = Arena::new(&setup, SEED);
+        let start = Start {
+            start: 0,
+            hash: host.world().hash().unwrap(),
+        };
+        wire.heard.borrow_mut().extend([
+            Heard::Text(serde_json::to_string(&start).unwrap()),
+            Heard::Bytes(host.world().save().unwrap()),
+        ]);
+        let frame = Duration::from_nanos(1_000_000_000 / 60 + 1);
+        let mut tick = |player: &mut Player<ArenaShow>| {
+            let inputs = wire.sent.take();
+            for input in &inputs {
+                host.input(input).unwrap();
+            }
+            let step = Step {
+                tick: host.world().tick(),
+                inputs,
+                hash: 0,
+            };
+            host.tick().unwrap();
+            let step = Step {
+                hash: host.world().hash().unwrap(),
+                ..step
+            };
+            let text = serde_json::to_string(&step).unwrap();
+            wire.heard.borrow_mut().push(Heard::Text(text));
+            // The player checks each hash.
+            player.advance(frame).unwrap();
+            let lost = player.heard().into_iter().filter(|cue| cue.tag == LOST_CUE);
+            (lost.count(), host.outcome())
+        };
+        // Into the lava, again after each new life, until no life is left.
+        type Tick<'a> = dyn FnMut(&mut Player<ArenaShow>) -> (usize, Option<Outcome>) + 'a;
+        let lose = |player: &mut Player<ArenaShow>, tick: &mut Tick| {
+            let mut lost = 0;
+            for at in 0..2000 {
+                if at % 60 == 0 {
+                    player.input(vec![Input::Move([0.0, -1.0])]);
+                }
+                let (cues, outcome) = tick(player);
+                lost += cues;
+                if outcome.is_some() {
+                    for _ in 0..30 {
+                        lost += tick(player).0;
+                    }
+                    return (lost, outcome);
+                }
+            }
+            panic!("the round never ended");
+        };
+        assert_eq!(lose(&mut player, &mut tick), (1, Some(Outcome::Lost)));
+        let ended = player.ticks();
+
+        player.restart();
+        assert_eq!(*wire.sent.borrow(), [Input::Restart], "to the host");
+        tick(&mut player);
+        assert_eq!(player.ticks(), ended + 1, "the tick goes on");
+        assert!(
+            player.status().contains("player-1: Health 5 of"),
+            "{}",
+            player.status()
+        );
+        // The page forgot the last round, so it says again that this one is lost.
+        assert_eq!(lose(&mut player, &mut tick), (1, Some(Outcome::Lost)));
     }
 
     #[test]
