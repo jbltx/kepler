@@ -77,6 +77,7 @@ pub fn run() -> Result {
             ],
         )?;
     }
+    // `--head` matches a fork's branch of the same name too, so only this repository's PR counts.
     let open = output(
         "gh",
         &[
@@ -84,34 +85,65 @@ pub fn run() -> Result {
             "list",
             "--repo",
             &repo,
+            "--base",
+            "main",
             "--head",
             BRANCH,
             "--state",
             "open",
             "--json",
-            "url",
-            "--jq",
-            ".[0].url // \"\"",
+            "url,headRefOid,isCrossRepository",
         ],
     )?;
-    let url = if open.is_empty() {
-        output(
+    let url = match ours(&open, &commit)? {
+        None => output(
             "gh",
             &[
                 "pr", "create", "--repo", &repo, "--base", "main", "--head", BRANCH, "--title",
                 &title, "--body", &body,
             ],
-        )?
-    } else {
-        output(
-            "gh",
-            &["pr", "edit", &open, "--title", &title, "--body", &body],
-        )?;
-        open
+        )?,
+        Some(open) => {
+            output(
+                "gh",
+                &["pr", "edit", &open, "--title", &title, "--body", &body],
+            )?;
+            open
+        }
     };
-    output("gh", &["pr", "merge", &url, "--auto", "--squash"])?;
+    // Only these numbers: if the branch moved since, GitHub refuses.
+    output(
+        "gh",
+        &[
+            "pr",
+            "merge",
+            &url,
+            "--auto",
+            "--squash",
+            "--match-head-commit",
+            &commit,
+        ],
+    )?;
     println!("baselines stricter with {url}");
     Ok(())
+}
+
+/// The URL of this repository's open PR, from `gh pr list --json url,headRefOid,isCrossRepository`.
+/// It must hold the commit that was just pushed, or somebody else wrote the branch.
+fn ours(list: &str, commit: &str) -> Result<Option<String>> {
+    let list: Value = serde_json::from_str(list).map_err(|e| format!("gh pr list: {e}"))?;
+    let list = list.as_array().ok_or("gh pr list gave no list")?;
+    let Some(pr) = list.iter().find(|pr| pr["isCrossRepository"] == false) else {
+        return Ok(None);
+    };
+    let url = pr["url"].as_str().ok_or("a PR without a URL")?;
+    match pr["headRefOid"].as_str() {
+        Some(head) if head == commit => Ok(Some(url.to_owned())),
+        head => Err(format!(
+            "{url} holds {}, not {commit}",
+            head.unwrap_or("nothing")
+        )),
+    }
 }
 
 /// What the baselines come after: the PR that the commit merged, or else the commit.
@@ -210,6 +242,30 @@ mod tests {
         assert_eq!(after("fix: (#12) is fixed", commit), "0123456789");
         assert_eq!(after("fix: a (#)", commit), "0123456789");
         assert_eq!(after("fix: a (#1a)", commit), "0123456789");
+    }
+
+    #[test]
+    fn only_merges_its_own_pr_with_its_own_commit() {
+        let pr = |url: &str, head: &str, fork: bool| {
+            format!(r#"{{"url":"{url}","headRefOid":"{head}","isCrossRepository":{fork}}}"#)
+        };
+        let list = |prs: &[String]| format!("[{}]", prs.join(","));
+        let (fork, own) = (pr("f", "abc", true), pr("o", "abc", false));
+        assert_eq!(ours("[]", "abc"), Ok(None));
+        assert_eq!(ours(&list(std::slice::from_ref(&fork)), "abc"), Ok(None));
+        assert_eq!(
+            ours(&list(&[fork.clone(), own.clone()]), "abc"),
+            Ok(Some("o".into()))
+        );
+        assert!(ours(&list(&[own]), "def").is_err());
+        assert!(
+            ours(
+                &list(&[pr("o", "", false).replace(r#""headRefOid":"","#, "")]),
+                "abc"
+            )
+            .is_err()
+        );
+        assert!(ours("{}", "abc").is_err());
     }
 
     /// CI runs this after each merge, with what the gates measured on `main`.

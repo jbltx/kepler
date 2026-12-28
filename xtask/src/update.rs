@@ -114,7 +114,7 @@ fn open_prs() -> Result<Vec<Open>> {
 }
 
 /// Finds `Depends on #12` and `Depends on https://github.com/a/b/pull/12`.
-fn needs(body: &str) -> Vec<u64> {
+pub fn needs(body: &str) -> Vec<u64> {
     let mut found = vec![];
     for line in body.lines() {
         let line = line.trim_start_matches(['-', '*', ' ']).to_lowercase();

@@ -55,6 +55,8 @@ jobs:
           KEPLER_DIFF_BASE: HEAD^1
           # The rules check it with the change files. Empty on `main`.
           KEPLER_PR_TITLE: ${{ github.event.pull_request.title }}
+          # Its `Depends on #12` lines: a stacked PR needs a change file that those don't have.
+          KEPLER_PR_BODY: ${{ github.event.pull_request.body }}
       - name: What the gates with a baseline measured, for the job `baselines`
         id: measured
         if: matrix.part == 'tests' && github.event_name == 'push'
