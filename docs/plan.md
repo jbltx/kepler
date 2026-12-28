@@ -29,7 +29,7 @@ Your decisions:
 | ECS | Our own, small | Snapshots must restore exact row order, or iteration differs after a rollback. General-purpose ECS crates don't promise that. |
 | Editor UI | egui on the shared renderer | Native and web from one codebase, no CEF. Game UI is a separate data-driven system, in M2. |
 | Gameplay | UGAS `1.0.0-draft.40`, vendored and checksummed | Native Rust runtime, graded by the UGAS conformance corpora. |
-| License | MIT OR Apache-2.0 | Rust convention, compatible with UGAS (MIT). |
+| License | Apache-2.0 | Permissive, with a patent grant. Compatible with UGAS (MIT). |
 
 ## Scripting numbers
 
