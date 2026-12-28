@@ -13,13 +13,16 @@ home=${KEPLER_HOME:-/opt/kepler}
 SECONDS=0
 step() { echo "== ${SECONDS}s: $*"; }
 
+step "system packages"
+# The headers of ALSA, as every build of the workspace has rodio. Ninja, for the wasm build of
+# Jolt.
+packages=(libasound2-dev ninja-build)
 if [[ $kind == present ]]; then
-    step "system packages"
     # Software Vulkan (lavapipe), and the libraries that winit loads.
-    apt-get update -qq
-    DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
-        mesa-vulkan-drivers libvulkan1 libwayland-client0 libxkbcommon-x11-0 libx11-xcb1 >/dev/null
+    packages+=(mesa-vulkan-drivers libvulkan1 libwayland-client0 libxkbcommon-x11-0 libx11-xcb1)
 fi
+apt-get update -qq
+DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends "${packages[@]}" >/dev/null
 
 step "toolchain"
 export RUSTUP_HOME=$home/rustup CARGO_HOME=$home/cargo

@@ -11,6 +11,7 @@ mod gpu;
 mod hit;
 mod mesh;
 mod overlay;
+pub mod post;
 mod renderer;
 mod texture;
 mod view;

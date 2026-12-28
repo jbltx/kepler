@@ -8,13 +8,14 @@ use crate::{
     follow::Follow,
     hud::{self, Hud},
     keys,
+    live::Link,
     orbit::Orbit,
     player::Player,
     remap::Remaps,
     scene::Pile,
     show::{Controls, Show},
 };
-use kepler_arena::{DOCUMENTS, SCREENS, Setup};
+use kepler_arena::{DOCUMENTS, Input, SCREENS, Setup};
 use kepler_audio::Audio;
 use kepler_render::{Gpu, Renderer, Screen};
 use kepler_ui::Screen as Shown;
@@ -79,21 +80,23 @@ pub fn play(
     let attributes = Window::default_attributes()
         .with_title("Kepler")
         .with_inner_size(winit::dpi::LogicalSize::new(1280, 800));
-    start(bodies, characters, replay, attributes)
+    start(bodies, characters, replay, attributes, None)
 }
 
-/// Plays in a canvas. It returns at once, and the browser calls us from then on.
+/// Plays in a canvas. It returns at once, and the browser calls us from then on. With a `link`, it
+/// shows the run of arena that a host owns.
 #[cfg(target_arch = "wasm32")]
 pub fn play(
     bodies: Option<u16>,
     characters: Option<Characters>,
     canvas: web_sys::HtmlCanvasElement,
+    link: Option<Box<dyn Link<Input>>>,
 ) -> Result {
     let attributes = Window::default_attributes()
         .with_canvas(Some(canvas))
         // Or no key of the browser works, such as the one that loads the page again.
         .with_prevent_default(false);
-    start(bodies, characters, None, attributes)
+    start(bodies, characters, None, attributes, link)
 }
 
 fn start(
@@ -101,10 +104,11 @@ fn start(
     characters: Option<Characters>,
     replay: Option<PathBuf>,
     attributes: WindowAttributes,
+    link: Option<Box<dyn Link<Input>>>,
 ) -> Result {
     if let Some(bodies) = bodies {
         return open(
-            Pile { bodies },
+            Player::new(Pile { bodies }),
             Orbit::new(bodies),
             None,
             attributes,
@@ -116,11 +120,15 @@ fn start(
     // The keys that the player changed in an earlier run.
     let follow = Follow::with_remaps(&setup, Remaps::kept(&setup));
     let show = ArenaShow::new(setup).with_characters(characters);
-    open(show, follow, replay, attributes, screens)
+    let player = match link {
+        Some(link) => Player::live(show, link),
+        None => Player::new(show),
+    };
+    open(player, follow, replay, attributes, screens)
 }
 
 fn open<S, C>(
-    show: S,
+    player: Player<S>,
     controls: C,
     replay: Option<PathBuf>,
     attributes: WindowAttributes,
@@ -135,7 +143,7 @@ where
     let events =
         events.map_err(|e| format!("no window here: {e}\n--frames plays without a window"));
     let events = events?;
-    let mut app = App::new(show, controls, attributes, events.create_proxy());
+    let mut app = App::new(player, controls, attributes, events.create_proxy());
     app.replay = replay;
     app.screens = screens;
     #[cfg(target_arch = "wasm32")]
@@ -319,13 +327,13 @@ impl Open {
 
 impl<S: Show, C: Controls<S::Game>> App<S, C> {
     fn new(
-        show: S,
+        player: Player<S>,
         controls: C,
         attributes: WindowAttributes,
         proxy: EventLoopProxy<Opened>,
     ) -> Self {
         let mut app = Self {
-            player: Player::new(show),
+            player,
             controls,
             replay: None,
             attributes: Some(attributes),

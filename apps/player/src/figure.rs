@@ -1,7 +1,7 @@
 //! Characters as skinned models: the clip follows what each does in the game. Only the picture
 //! knows a pose, so no model can change a state hash.
 
-use kepler_anim::{Animator, Clips, Doing, Image, Model, Path, TEST_FIGURE};
+use kepler_anim::{Animator, Clips, Doing, Ik, Image, Matrix, Model, Path, Pose, TEST_FIGURE};
 use kepler_math::{Transform, Vec3};
 use kepler_render::{Figure, Texture};
 use std::sync::Arc;
@@ -340,6 +340,8 @@ pub struct Posed {
     ///
     /// [`Seen`]: crate::show::Seen
     pub offset: Vec3,
+    /// What holds its planted feet, as of this tick.
+    pub ik: Ik,
 }
 
 impl Posed {
@@ -350,9 +352,7 @@ impl Posed {
             ..at
         };
         let c = &self.character;
-        let before = self.tick.saturating_sub(1);
-        let (clip, seconds) = self.animator.time(&c.model, &c.clips, before, part);
-        let pose = c.model.pose(clip, seconds);
+        let pose = self.pose(at, part);
         c.model
             .skin(&pose)
             .into_iter()
@@ -369,6 +369,24 @@ impl Posed {
             })
             .collect()
     }
+}
+
+impl Posed {
+    /// The pose of its model at `at`, the place of the model, `part` of the way from the tick
+    /// before to this one, with its feet where its [`Ik`] holds them.
+    pub fn pose(&self, at: Transform, part: f32) -> Pose {
+        let c = &self.character;
+        let before = self.tick.saturating_sub(1);
+        let (clip, seconds) = self.animator.time(&c.model, &c.clips, before, part);
+        self.ik
+            .pose(&c.model, clip, seconds, &place(at, self.scale), &[])
+    }
+}
+
+/// From the space of a model to the world, for a model at `at` with `scale` metres for each of its
+/// units, as the renderer draws a [`Figure`].
+pub fn place(at: Transform, scale: f32) -> Matrix {
+    Matrix::from_trs(at.position, at.rotation, Vec3::new(scale, scale, scale))
 }
 
 /// The same bytes, so that the renderer sends them once.
@@ -404,6 +422,7 @@ pub fn digests(ticks: u64) -> Vec<u64> {
                 tick,
                 scale: 1.0,
                 offset: Vec3::ZERO,
+                ik: Ik::default(),
             };
             // FNV-1a over the bits of each position and normal.
             let mut hash: u64 = 0xcbf2_9ce4_8422_2325;

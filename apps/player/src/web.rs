@@ -4,11 +4,14 @@ use crate::{
     bubbles,
     figure::{self, Characters},
     hashes,
+    live::{Heard, Link},
     remap::{self, Remaps},
     window,
 };
-use wasm_bindgen::prelude::wasm_bindgen;
-use web_sys::HtmlCanvasElement;
+use kepler_arena::Input;
+use std::{cell::RefCell, rc::Rc};
+use wasm_bindgen::{JsCast, closure::Closure, prelude::wasm_bindgen};
+use web_sys::{BinaryType, CloseEvent, HtmlCanvasElement, MessageEvent, WebSocket};
 
 /// What the page does for us.
 #[wasm_bindgen(js_namespace = kepler)]
@@ -19,6 +22,8 @@ extern "C" {
     pub fn failed(why: &str);
     /// Gives the person a replay file.
     pub fn save(replay: &[u8]);
+    /// The host ended the live run, or went away, at this tick with this state hash.
+    pub fn ended(tick: f64, hash: &str, why: &str);
 }
 
 /// Plays arena in a canvas until the page goes away, or a pile with this many bodies. With
@@ -33,8 +38,87 @@ pub fn play(canvas: HtmlCanvasElement, bodies: Option<u16>, figures: bool) {
     } else {
         Characters::arena()
     });
-    if let Err(e) = window::play(bodies, characters, canvas) {
+    if let Err(e) = window::play(bodies, characters, canvas, None) {
         failed(&e.to_string());
+    }
+}
+
+/// Plays the hero in the run of arena that the host at `url` owns, such as
+/// `ws://localhost:8114/live` of `kepler play arena --hub`.
+#[wasm_bindgen]
+pub fn live(canvas: HtmlCanvasElement, url: &str, figures: bool) {
+    std::panic::set_hook(Box::new(|panic| failed(&panic.to_string())));
+    let characters = Some(if figures {
+        Characters::test()
+    } else {
+        Characters::arena()
+    });
+    let played = Socket::open(url)
+        .map_err(|e| format!("can't reach the host at {url}: {e:?}").into())
+        .and_then(|socket| window::play(None, characters, canvas, Some(Box::new(socket))));
+    if let Err(e) = played {
+        failed(&e.to_string());
+    }
+}
+
+/// A WebSocket to the host. The browser calls the closures between two frames.
+struct Socket {
+    socket: WebSocket,
+    heard: Rc<RefCell<Vec<Heard>>>,
+    _closures: [Closure<dyn FnMut(web_sys::Event)>; 2],
+}
+
+impl Socket {
+    fn open(url: &str) -> Result<Self, wasm_bindgen::JsValue> {
+        let socket = WebSocket::new(url)?;
+        socket.set_binary_type(BinaryType::Arraybuffer);
+        let heard = Rc::new(RefCell::new(vec![]));
+        let to = Rc::clone(&heard);
+        let message = Closure::<dyn FnMut(web_sys::Event)>::new(move |event: web_sys::Event| {
+            let Ok(event) = event.dyn_into::<MessageEvent>() else {
+                return;
+            };
+            let data = event.data();
+            let heard = match data.as_string() {
+                Some(text) => Heard::Text(text),
+                None => Heard::Bytes(js_sys::Uint8Array::new(&data).to_vec()),
+            };
+            to.borrow_mut().push(heard);
+        });
+        let to = Rc::clone(&heard);
+        let close = Closure::<dyn FnMut(web_sys::Event)>::new(move |event: web_sys::Event| {
+            let why = match event.dyn_into::<CloseEvent>() {
+                Ok(event) if event.was_clean() => "the host ended the run".to_owned(),
+                _ => "the connection to the host broke".to_owned(),
+            };
+            to.borrow_mut().push(Heard::Closed(why));
+        });
+        socket.set_onmessage(Some(message.as_ref().unchecked_ref()));
+        socket.set_onclose(Some(close.as_ref().unchecked_ref()));
+        Ok(Self {
+            socket,
+            heard,
+            _closures: [message, close],
+        })
+    }
+}
+
+impl Link<Input> for Socket {
+    fn send(&mut self, inputs: Vec<Input>) {
+        // Before the socket is open, and after it closed, a key does nothing.
+        if self.socket.ready_state() == WebSocket::OPEN {
+            let text = serde_json::to_string(&inputs).expect("inputs are JSON");
+            let _ = self.socket.send_with_str(&text);
+        }
+    }
+
+    fn heard(&mut self) -> Vec<Heard> {
+        self.heard.take()
+    }
+
+    fn ended(&mut self, tick: u64, hash: u64, why: &str) {
+        #[allow(clippy::cast_precision_loss)] // A run of 2^53 ticks lasts 4 million years.
+        ended(tick as f64, &format!("{hash:016x}"), why);
     }
 }
 
