@@ -2,12 +2,12 @@
 
 use crate::game::{BODY, middle};
 use crate::input::{self, Actions, problem};
-use kepler_content::{Document, Format, Kind, Load, Problem, Scene, Value, check, load};
+use kepler_content::{Document, Format, Game, Kind, Load, Problem, Scene, Value, check, load};
 use kepler_math::{Transform, Vec3};
 use kepler_replay::Header;
 use kepler_spatial::Region;
-use kepler_ugas::ControllerId;
 use kepler_ugas::content::{Bound, Content, ControllerDef};
+use kepler_ugas::{ControllerId, EffectId};
 use std::collections::BTreeSet;
 use std::fmt;
 use std::sync::Arc;
@@ -42,6 +42,7 @@ pub struct Setup {
     pub(crate) player: usize,
     /// For each placement the largest Mana that it can have, if its documents have a number for it.
     pub(crate) most_mana: Vec<Option<f64>>,
+    pub(crate) rounds: Rounds,
     /// For each placement what it has from the start, without the bounds of its attributes.
     starts: Vec<ControllerDef>,
     /// Of the registry, with those that hold others, such as `State` for `State.Dead`.
@@ -100,6 +101,7 @@ impl Setup {
                 0
             }
         };
+        let rounds = Rounds::read(&game, &mut problems);
         let regions: Vec<Region> = scene.regions.iter().map(region).collect();
         for (i, region) in regions.iter().enumerate() {
             if let Err(why) = region.shape.check_query(region.at) {
@@ -128,6 +130,7 @@ impl Setup {
             regions,
             player,
             most_mana,
+            rounds,
             starts,
             tags,
             hash,
@@ -200,6 +203,49 @@ impl Setup {
     #[must_use]
     pub fn scene(&self) -> &Scene {
         &self.scene
+    }
+}
+
+/// The rules of a round. UGAS has no document for them, so arena finds its own documents in
+/// `entities/rounds_*` by the tags that they grant.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Rounds {
+    /// The effect that grants `State.Dead`. Who has no Health left gets it and goes down. Without
+    /// it, nobody does.
+    pub death: Option<EffectId>,
+}
+
+impl Rounds {
+    fn read(game: &Game, problems: &mut Vec<Problem>) -> Self {
+        Self {
+            death: granting(game, "State.Dead", problems),
+        }
+    }
+}
+
+/// The one effect that grants a tag. Two would leave arena to guess.
+fn granting(game: &Game, tag: &str, problems: &mut Vec<Problem>) -> Option<EffectId> {
+    let effects = game.definitions.effects.iter();
+    let found: Vec<_> = effects
+        .filter(|e| e.granted_tags.iter().any(|t| t.name() == tag))
+        .map(|e| &e.name[..])
+        .collect();
+    match found[..] {
+        [] => None,
+        [name] => Some(EffectId::of(name)),
+        _ => {
+            problems.push(Problem {
+                source: "the whole game".into(),
+                document: 0,
+                path: String::new(),
+                rule: "unsupported",
+                message: format!(
+                    "arena applies the one effect that grants `{tag}`, and {} do",
+                    found.join(", ")
+                ),
+            });
+            None
+        }
     }
 }
 
