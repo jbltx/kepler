@@ -17,7 +17,9 @@ use std::{
 use kepler_protocol::{
     ContentHash, Path, Revision, Seed, SessionId, Text, WorkspaceId,
     edit::{Change, Edit, Outcome, Problem},
-    hub::{Code, Event, FromHub, Link, NoResult, Refusal, Reply, Request, Stopped, Untrusted},
+    hub::{
+        Asked, Code, Event, FromHub, Link, NoResult, Refusal, Reply, Request, Stopped, Untrusted,
+    },
     playtest::Script,
 };
 
@@ -29,6 +31,7 @@ use crate::{
     players::{AT_ONCE, Playtests},
     playtest::{Key, Run, Wanted, check_script, content_of},
     refuse,
+    refused::About,
 };
 
 /// Nothing merges after this. The client waits for two minutes, and what it doesn't hear of must not
@@ -135,17 +138,23 @@ impl Submit {
     /// Answers the client, and merges first if that is what comes next.
     pub fn end(self, hub: &mut Hub, next: Next) {
         hub.stop_playing(&self.session);
-        let answer = hub.answer(self.call, &self.session, |hub| match next {
-            Next::Merge(new) => {
-                hub.commit(new)?;
-                let revision = hub.state.revision;
-                Ok(Reply::Edited {
-                    outcome: Outcome::Applied { revision },
-                })
-            }
-            Next::Answer(answer) => answer,
-            Next::Play(_) | Next::Wait => refuse(Code::Internal, "the submit didn't end"),
-        });
+        let answer =
+            hub.answer(
+                self.call,
+                &self.session,
+                About::new(Asked::Submit),
+                |hub| match next {
+                    Next::Merge(new) => {
+                        hub.commit(new)?;
+                        let revision = hub.state.revision;
+                        Ok(Reply::Edited {
+                            outcome: Outcome::Applied { revision },
+                        })
+                    }
+                    Next::Answer(answer) => answer,
+                    Next::Play(_) | Next::Wait => refuse(Code::Internal, "the submit didn't end"),
+                },
+            );
         // An error means that the client is gone.
         let _ = self.reply.send(answer);
     }
@@ -196,7 +205,11 @@ impl Submits {
             Ok(())
         });
         if let Err(refusal) = allowed {
-            let _ = reply.send(hub.answer(call.id, &session, |_| Err(refusal)));
+            let _ = reply.send(
+                hub.answer(call.id, &session, About::new(Asked::Submit), |_| {
+                    Err(refusal)
+                }),
+            );
             return None;
         }
         hub.start_playing(&session);

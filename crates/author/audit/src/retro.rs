@@ -11,11 +11,6 @@ use serde::Serialize;
 
 use crate::{Changes, made};
 
-/// What [`Retro::refused`] can't count.
-pub const NOT_IN_LOG: &str = "The log keeps conflicts and submits that stopped. It doesn't keep \
-                              other refused calls, such as wrong arguments, a claim in the way or \
-                              a path that an agent may not write.";
-
 /// Counts of what slowed the agents down. Each list is oldest first.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -26,9 +21,12 @@ pub struct Retro {
     pub edits: u64,
     /// Edits and submits that ran into a change they hadn't seen.
     pub conflicts: Vec<Entry>,
-    /// Calls that the log shows were turned down: the conflicts, and submits that stopped. See
-    /// [`NOT_IN_LOG`].
+    /// Calls that were turned down: the conflicts, submits that stopped, and every other refusal.
+    /// Logs of older hubs only have the first two.
     pub refused: Vec<Entry>,
+    /// How many of [`Retro::refused`] there are of each kind: the request, then why, such as
+    /// `edit: notAllowed`, `submit: conflict` or `submit: invalid`.
+    pub refused_by_kind: BTreeMap<String, u64>,
     /// Changes that a later edit set back to what they were.
     pub taken_back: Vec<TakenBack>,
     /// Workspaces thrown away, with their edits.
@@ -94,12 +92,11 @@ pub fn retro(past: &Past) -> Result<Retro, Refusal> {
         found.map(|e| (*e).clone()).collect()
     };
     let conflicts = pick(&|event| matches!(event, Event::Conflicted { .. }));
-    let refused = pick(&|event| {
-        matches!(
-            event,
-            Event::Conflicted { .. } | Event::SubmitStopped { .. }
-        )
-    });
+    let refused = pick(&|event| refusal_kind(event).is_some());
+    let mut refused_by_kind = BTreeMap::new();
+    for kind in refused.iter().filter_map(|e| refusal_kind(&e.event)) {
+        *refused_by_kind.entry(kind).or_default() += 1;
+    }
     let failed_playtests = pick(&|event| match event {
         Event::Played { failure, .. } => failure.is_some(),
         Event::Unfinished { .. } => true,
@@ -153,10 +150,32 @@ pub fn retro(past: &Past) -> Result<Retro, Refusal> {
         edits: all.iter().filter(|e| made(e).is_some()).count() as u64,
         conflicts,
         refused,
+        refused_by_kind,
         taken_back,
         discarded,
         failed_playtests,
         waiting: waiting(&all),
+    })
+}
+
+/// The kind of a refused call, or `None` if the entry isn't one.
+fn refusal_kind(event: &Event) -> Option<String> {
+    let name = |value: serde_json::Value| value.as_str().unwrap_or_default().to_owned();
+    Some(match event {
+        Event::Conflicted { submit, .. } => {
+            let request = if *submit { "submit" } else { "edit" };
+            format!("{request}: conflict")
+        }
+        Event::SubmitStopped { .. } => "submit: stopped".into(),
+        Event::Refused { request, code, .. } => {
+            let request = name(serde_json::to_value(request).ok()?);
+            let why = match code {
+                Some(code) => name(serde_json::to_value(code).ok()?),
+                None => "invalid".into(),
+            };
+            format!("{request}: {why}")
+        }
+        _ => return None,
     })
 }
 

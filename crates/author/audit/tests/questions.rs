@@ -439,6 +439,8 @@ fn which_edits_conflicted_and_which_were_taken_back() {
     let retro = retro(&demo.project.past()).unwrap();
     assert_eq!(sequences(&retro.conflicts), [demo.conflict]);
     assert_eq!(sequences(&retro.refused), [demo.conflict, demo.stopped]);
+    let kinds: Vec<_> = retro.refused_by_kind.keys().map(String::as_str).collect();
+    assert_eq!(kinds, ["submit: conflict", "submit: stopped"]);
     let taken: Vec<_> = retro.taken_back.iter().map(|t| (t.edit, t.by)).collect();
     assert_eq!(taken, [(demo.second_merge, demo.regions_back)]);
     assert_eq!(retro.taken_back[0].path.untrusted_path.to_string(), REGIONS);
@@ -522,4 +524,51 @@ fn agents_text_stays_marked_as_data() {
     let retro = serde_json::to_value(retro(&demo.project.past()).unwrap()).unwrap();
     assert!(retro["takenBack"][0]["path"]["untrustedPath"].is_string());
     assert!(retro["waiting"]["forAnswers"]["total"].is_u64());
+}
+
+/// Each refused call in the log counts, by its request and why.
+#[test]
+fn refused_calls_count_by_kind() {
+    let log = &mut Log::default();
+    let refused = |request: &str, code: Option<&str>, path: Option<&str>| {
+        let mut event = json!({ "type": "refused", "request": request });
+        if let Some(code) = code {
+            event["code"] = json!(code);
+        }
+        if let Some(path) = path {
+            event["path"] = json!({ "untrustedPath": path });
+        }
+        event
+    };
+    let added = [
+        log.add(
+            "fire",
+            refused("edit", Some("notAllowed"), Some(".kepler/x.json")),
+        ),
+        log.add("fire", refused("edit", Some("notAllowed"), Some(HEALTH))),
+        log.add("lava", refused("claim", Some("claimed"), None)),
+        log.add("lava", refused("edit", Some("claimed"), Some(SCENE))),
+        log.add("lava", refused("settle", Some("badRequest"), Some(HEALTH))),
+        log.add("lava", refused("release", Some("notFound"), None)),
+        log.add("fire", refused("games", Some("unsupported"), None)),
+        log.add("fire", refused("submit", None, None)),
+    ];
+    let project = Project::new();
+    project.write(log);
+    let retro = retro(&project.past()).unwrap();
+    assert_eq!(sequences(&retro.refused), added);
+    let kinds = retro.refused_by_kind.iter();
+    let kinds: Vec<_> = kinds.map(|(kind, n)| (kind.as_str(), *n)).collect();
+    assert_eq!(
+        kinds,
+        [
+            ("claim: claimed", 1),
+            ("edit: claimed", 1),
+            ("edit: notAllowed", 2),
+            ("games: unsupported", 1),
+            ("release: notFound", 1),
+            ("settle: badRequest", 1),
+            ("submit: invalid", 1),
+        ]
+    );
 }

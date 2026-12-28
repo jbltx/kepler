@@ -21,7 +21,10 @@ use kepler_hub::{
 };
 use kepler_protocol::{
     InputValue, Revision, Seed, Sequence, SessionId, StateHash, WorkspaceId, edit as edits,
-    hub::{Code, Entry, Event, Link, NoResult, Refusal, Reply, Request, Role, Stopped, Untrusted},
+    hub::{
+        Asked, Code, Entry, Event, Link, NoResult, Refusal, Reply, Request, Role, Stopped,
+        Untrusted,
+    },
     playtest::Report,
 };
 use serde_json::{Value, json};
@@ -881,6 +884,12 @@ fn a_submit_that_breaks_a_playtest_is_refused_until_the_playtest_changes_too() {
         first.contains("in the same workspace, and submit again"),
         "{first}"
     );
+    // The log counts it as refused, without a code.
+    let refused = ada.log().into_iter().filter_map(|entry| match entry.event {
+        Event::Refused { request, code, .. } => Some((request, code)),
+        _ => None,
+    });
+    assert_eq!(refused.collect::<Vec<_>>(), [(Asked::Submit, None)]);
     // Nothing merged, and the workspace is as it was.
     assert_eq!(project.text(RULES).unwrap(), r#"{"damage":1}"#);
     assert!(bob.play(30, 70.0, None).passed());
@@ -1042,6 +1051,11 @@ fn what_can_not_be_checked_does_not_merge() {
     assert_eq!(lost.collect::<Vec<_>>(), whys.clone().map(|why| (a(), why)));
     let whys = whys.map(|why| Stopped::Playtest { why });
     assert_eq!(stopped.collect::<Vec<_>>(), whys);
+    // A submit that stopped is in the log once.
+    let refused = log
+        .iter()
+        .filter(|e| matches!(e.event, Event::Refused { .. }));
+    assert_eq!(refused.count(), 0);
     let typo = json!({ "steps": [{ "expect": "orc" }] });
     let why = unplayable(try_with(&mut ada, "playtests/b.json", typo));
     assert!(
