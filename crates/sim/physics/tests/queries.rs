@@ -174,6 +174,19 @@ fn terrain_is_a_surface_with_two_sides() {
     assert_eq!(p.overlap(&ball(0.5), at(Vec3::Y * 1.0)), Ok(vec![]));
 }
 
+/// Only a normal that faces away from the ray turns around. One across the ray stays as it is.
+#[test]
+fn a_ray_that_grazes_a_ball_keeps_its_normal() {
+    let mut w = world();
+    let target = add(&mut w, ball(1.0), Motion::Static, Vec3::ZERO);
+    let p = physics(&w);
+    let hits = p
+        .cast_ray(Vec3::new(-5.0, 1.0, 0.0), Vec3::X * 10.0)
+        .unwrap();
+    assert_eq!(entities(&hits), [target]);
+    assert_eq!(hits[0].normal, Vec3::Y, "{hits:?}");
+}
+
 /// Jolt finds these in the order of its tree, which differs between the worlds.
 #[test]
 fn what_is_equally_near_comes_in_the_order_of_ids() {
