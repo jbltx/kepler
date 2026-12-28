@@ -44,28 +44,16 @@ fn nobody_ever(setup: &Arc<Setup>) -> bool {
 #[test]
 fn numbers_that_make_no_sense_are_refused() {
     for (from, to, name) in [
-        (
-            "defaultBaseValue: 45.0",
-            "defaultBaseValue: 180.5",
-            "SightHalfAngle",
-        ),
-        (
-            "defaultBaseValue: 45.0",
-            "defaultBaseValue: -1",
-            "SightHalfAngle",
-        ),
-        (
-            "defaultBaseValue: 6.0",
-            "defaultBaseValue: -0.5",
-            "SightRange",
-        ),
-        (
-            "defaultBaseValue: 6.0",
-            "defaultBaseValue: 1000.5",
-            "SightRange",
-        ),
+        ("45.0", "180.5", "SightHalfAngle"),
+        ("45.0", "-1", "SightHalfAngle"),
+        ("6.0", "-0.5", "SightRange"),
+        ("6.0", "1000.5", "SightRange"),
+        ("3.0", "100.5", "ChaseSpeed"),
+        ("1.5", "-0.1", "Reach"),
     ] {
-        let Refused(problems) = changed(&[(BEHAVIOR, from, to)]).unwrap_err();
+        let from = format!("defaultBaseValue: {from}");
+        let to = format!("defaultBaseValue: {to}");
+        let Refused(problems) = changed(&[(BEHAVIOR, &from, &to)]).unwrap_err();
         let said = problems
             .iter()
             .map(|p| p.message.clone())
@@ -150,4 +138,31 @@ fn who_sees_all_around_sees_the_player_from_the_start() {
     let document = arena.save_document("goblin-1").unwrap();
     assert_eq!(document.active_effects.len(), 0, "awareness isn't saved");
     assert!(arena.aware_of("nobody").is_empty());
+}
+
+/// Where goblin-2 is at each `observe` of the playtest, along the ground.
+fn walked(setup: &Arc<Setup>) -> Vec<[f32; 2]> {
+    let mut at = vec![];
+    run(setup, GOBLIN_SEES_YOU, |label, arena| {
+        if label.is_some() {
+            let goblin = arena.actors().find(|a| a.name == Some("goblin-2")).unwrap();
+            let p = goblin.position.unwrap();
+            at.push([p.x, p.z]);
+        }
+    });
+    at
+}
+
+#[test]
+fn a_goblin_without_a_chase_speed_stays_and_a_faster_one_gets_further() {
+    let moved = |at: &[[f32; 2]]| {
+        let [x, z] = [0, 1].map(|i| at[at.len() - 1][i] - at[0][i]);
+        kepler_math::f32::sqrt(x * x + z * z)
+    };
+    let usual = moved(&walked(&changed(&[]).unwrap()));
+    let stays = (BEHAVIOR, "name: ChaseSpeed", "name: ChaseSpeedLater");
+    assert!(moved(&walked(&changed(&[stays]).unwrap())) < 1e-3);
+    let faster = (BEHAVIOR, "defaultBaseValue: 3.0", "defaultBaseValue: 4.5");
+    let further = moved(&walked(&changed(&[faster]).unwrap()));
+    assert!(usual > 3.0 && further > usual + 1.0, "{usual} {further}");
 }

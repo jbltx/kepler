@@ -15,6 +15,10 @@ pub(crate) struct Behavior {
     pub sight_range: Option<f64>,
     /// Degrees from straight ahead. 180 without `SightHalfAngle`.
     pub sight_half_angle: f64,
+    /// Metres per second towards whom it sees. Without `ChaseSpeed` it stays.
+    pub chase_speed: Option<f64>,
+    /// Metres along the ground. It stops this near, from `Reach`, 1.5 without.
+    pub reach: f64,
 }
 
 /// For the whole game.
@@ -30,6 +34,8 @@ pub(crate) struct Behaviors {
 
 /// Larger ones would ask the physics for more than it answers.
 const LONGEST_SIGHT: f64 = 1000.0;
+/// In m/s, far below what the physics takes, and faster than any goblin needs.
+const FASTEST_CHASE: f64 = 100.0;
 
 impl Behaviors {
     pub fn read(game: &Game, scene: &Scene, problems: &mut Vec<Problem>) -> Self {
@@ -41,12 +47,16 @@ impl Behaviors {
             let mut behavior = Behavior {
                 sight_range: None,
                 sight_half_angle: 180.0,
+                chase_speed: None,
+                reach: 1.5,
             };
             for attribute in attributes {
                 let value = attribute.base;
                 let (slot, most) = match &attribute.name[..] {
                     "SightRange" => (behavior.sight_range.insert(0.0), LONGEST_SIGHT),
                     "SightHalfAngle" => (&mut behavior.sight_half_angle, 180.0),
+                    "ChaseSpeed" => (behavior.chase_speed.insert(0.0), FASTEST_CHASE),
+                    "Reach" => (&mut behavior.reach, LONGEST_SIGHT),
                     _ => continue,
                 };
                 if (0.0..=most).contains(&value) {

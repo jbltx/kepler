@@ -1,6 +1,7 @@
 //! The running game.
 
 use crate::behavior::Behavior;
+use crate::chase::{self, Strides};
 use crate::perception::{self, Aware, Facing, START_FACING};
 use crate::regions::{self, Applied};
 use crate::rounds::{self, Down, Outcome, Respawn, Round};
@@ -184,6 +185,7 @@ impl Arena {
         world.set_resource(Walk::default());
         world.set_resource(Applied::default());
         world.set_resource(Aware::default());
+        world.set_resource(Strides::default());
         world.register::<Facing>();
         world.register::<Down>();
 
@@ -248,6 +250,7 @@ impl Arena {
         schedule
             .add("respawns", rounds::respawns)
             .add("movement", movement)
+            .add("chase", chase::update)
             .add("physics", physics_step)
             .add("regions", regions::update)
             .add("perception", perception::update)
@@ -470,7 +473,8 @@ fn physics_step(world: &mut World) {
         way = way / way.length();
     }
     let velocity = way * WALK_SPEED;
-    let walk = BTreeMap::from([(Rules::of(world).player, [velocity.x, velocity.z])]);
+    let mut walk = world.resource::<Strides>().0.clone();
+    walk.insert(Rules::of(world).player, [velocity.x, velocity.z]);
     let mut physics = world.part_mut::<Physics>(Physics::NAME);
     physics.step(&walk);
     for (entity, anchor) in world.write::<Anchor>().iter_mut() {

@@ -48,7 +48,8 @@ fn a_restore_after_any_tick_goes_on_the_same_way() {
         snapshots.push(arena.world().save().unwrap());
     }
     // The run has something to lose: a spell that hit, and a burn that began and ended.
-    assert_eq!(arena.value("goblin-1", "Health"), Some(35.0));
+    // The goblins chase the hero, so who the second spell hits depends on where they got to.
+    assert!(arena.value("goblin-1", "Health").unwrap() < 60.0);
     let burnt = arena.value("player-1", "Health").unwrap();
     assert!(burnt < 95.0, "{burnt}");
     assert!(arena.regions_of("player-1").is_empty());

@@ -164,11 +164,48 @@ fn a_goblin_sees_who_stands_in_front_of_it() {
     let expected = [
         ("start", nobody(), nobody()),
         ("beside", nobody(), nobody()),
-        ("in-front", nobody(), player),
+        ("in-front", nobody(), player.clone()),
+        ("reached", nobody(), player),
         ("gone", nobody(), nobody()),
     ];
     let expected = expected.map(|(label, one, two)| (label.to_owned(), (one, two)));
     assert_eq!(seen, expected);
+}
+
+/// Along the ground.
+fn apart(arena: &Arena, one: &str, other: &str) -> f32 {
+    let way = position(arena, one) - position(arena, other);
+    kepler_math::f32::sqrt(way.x * way.x + way.z * way.z)
+}
+
+#[test]
+fn a_goblin_chases_whom_it_sees_until_it_is_out_of_sight() {
+    let start = observe(GOBLIN_SEES_YOU, |arena| position(arena, "goblin-2"))[0].1;
+    let seen = observe(GOBLIN_SEES_YOU, |arena| {
+        (
+            position(arena, "goblin-2"),
+            apart(arena, "goblin-2", "player-1"),
+        )
+    });
+    let at = |label: &str| seen.iter().find(|(l, _)| l == label).unwrap().1;
+    let stood = at("beside").0 - start;
+    assert!(
+        stood.x.abs() < 1e-3 && stood.z.abs() < 1e-3,
+        "it stood until it saw: {stood:?}"
+    );
+    let reach = number("GoblinBehaviorSet", "/attributes/3/defaultBaseValue");
+    let (_, near) = at("reached");
+    assert!(
+        (f64::from(near) - reach).abs() < 0.1,
+        "it stops at its reach: {near}"
+    );
+    let (gone, far) = at("gone");
+    assert!(far > 6.0, "{far}");
+    assert!(
+        (gone - start).length() > 3.0,
+        "it walked {:?}",
+        gone - start
+    );
 }
 
 #[test]

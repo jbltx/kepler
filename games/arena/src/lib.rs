@@ -37,7 +37,8 @@
 //! 1. **Input**, before the tick, in the order it comes. A press tries its **abilities** at once: they
 //!    pay, and run up to their first wait. They see everybody where the last tick left them.
 //! 2. **Respawns**: the player stands up again at its spawn point if it is due, with a new life.
-//! 3. **Movement**: whether the player may walk now.
+//! 3. **Movement**: whether the player may walk now. Each goblin that sees somebody turns to it and
+//!    walks there, see the [`chase`] module.
 //! 4. **Physics** moves everybody to where they are at the end of the tick.
 //! 5. **Regions**: who is inside there gets the effects, then who is not loses them.
 //! 6. **Perception**: goblins look, each every few ticks, see the [`perception`] module.
@@ -50,6 +51,7 @@
 //!    `Round.Won`.
 
 mod behavior;
+pub mod chase;
 mod clock;
 mod explain;
 mod game;
