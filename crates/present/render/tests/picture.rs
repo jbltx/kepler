@@ -1,6 +1,7 @@
 //! Draws real pictures. A machine without a graphics card skips these, and says so.
 
 use kepler_math::{Quat, Transform, Vec3};
+use kepler_render::post::{COLOR, NORMALS, Pass, Passes, Stages};
 use kepler_render::{Canvas, Figure, Gpu, Overlay, Quad, Renderer, Shape, Texture, Thing, View};
 use std::io::Write;
 
@@ -342,4 +343,128 @@ fn a_normal_map_turns_the_surface_to_the_sun_or_away() {
             "{name}: {lit} {plain} {dark}"
         );
     }
+}
+
+/// The vignette of `tests/stages`: a stage from outside the engine, only data and a shader.
+const VIGNETTE: [(&str, &str); 2] = [
+    (
+        "stages/vignette/stage.toml",
+        include_str!("stages/vignette/stage.toml"),
+    ),
+    (
+        "stages/vignette/vignette.wgsl",
+        include_str!("stages/vignette/vignette.wgsl"),
+    ),
+];
+
+/// The scene of the tests, through `passes`, or without post effects.
+fn with_post(gpu: &Gpu, passes: Option<&Passes>) -> Picture {
+    let ball = thing(Shape::Sphere { radius: 0.5 }, Vec3::Y * 1.5, [220, 30, 30]);
+    let canvas = Canvas::new(gpu, [SIZE, SIZE]);
+    let mut renderer = Renderer::new(gpu, Canvas::FORMAT);
+    renderer.set_post(gpu, passes).unwrap();
+    renderer.draw(gpu, &canvas.frame(), &VIEW, &[ball, floor()]);
+    Picture(canvas.read(gpu).unwrap())
+}
+
+fn largest_step(a: &Picture, b: &Picture) -> i32 {
+    a.0.iter()
+        .zip(&b.0)
+        .map(|(a, b)| (i32::from(*a) - i32::from(*b)).abs())
+        .max()
+        .unwrap_or(0)
+}
+
+#[test]
+fn post_effects_without_stages_change_nothing() {
+    let Some(gpu) = gpu() else { return };
+    let plain = with_post(&gpu, None);
+    let empty = with_post(&gpu, Some(&Passes::default()));
+    // Light goes through 16 bits on the way.
+    assert!(
+        largest_step(&plain, &empty) <= 2,
+        "{}",
+        largest_step(&plain, &empty)
+    );
+}
+
+#[test]
+fn a_stage_from_outside_plugs_in_with_only_data_and_a_shader() {
+    let Some(gpu) = gpu() else { return };
+    let stages = Stages::default().with_files(VIGNETTE);
+    let passes = stages
+        .pipeline("[[stage]]\nuse = \"vignette\"\nstrength = 0.5\n")
+        .unwrap();
+    let plain = with_post(&gpu, None);
+    let dark = with_post(&gpu, Some(&passes));
+    // The middle stays, the corners lose half.
+    assert!((dark.light(0.0, 0.0) - plain.light(0.0, 0.0)).abs() <= 3);
+    let corner = |p: &Picture| {
+        let pixel = (2 * SIZE as usize + 2) * 4;
+        (0..3).map(|i| i32::from(p.0[pixel + i])).sum::<i32>()
+    };
+    let (before, after) = (corner(&plain), corner(&dark));
+    assert!(
+        after < before * 3 / 4 && after > before / 3,
+        "{before} {after}"
+    );
+}
+
+#[test]
+fn a_wrong_stage_is_an_error_and_the_picture_has_no_post_effects() {
+    let Some(gpu) = gpu() else { return };
+    let broken = Stages::default().with_files([
+        VIGNETTE[0],
+        ("stages/vignette/vignette.wgsl", "fn vignette( {"),
+    ]);
+    let passes = broken.pipeline("[[stage]]\nuse = \"vignette\"\n").unwrap();
+    let canvas = Canvas::new(&gpu, [SIZE, SIZE]);
+    let mut renderer = Renderer::new(&gpu, Canvas::FORMAT);
+    let error = renderer
+        .set_post(&gpu, Some(&passes))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.starts_with("post pass `vignette: vignette`"),
+        "{error}"
+    );
+    assert!(!renderer.has_post());
+    let ball = thing(Shape::Sphere { radius: 0.5 }, Vec3::Y * 1.5, [220, 30, 30]);
+    renderer.draw(&gpu, &canvas.frame(), &VIEW, &[ball, floor()]);
+    let picture = Picture(canvas.read(&gpu).unwrap());
+    assert_eq!(largest_step(&picture, &with_post(&gpu, None)), 0);
+}
+
+/// Shows how much a surface faces up in red, and its depth in metres over 20 in green.
+const SHOW_LAYERS: &str = "
+@fragment
+fn show(in: Varying) -> @location(0) vec4f {
+    let up = nearest(n, in.uv, vec2i(0)).y;
+    return vec4f(up, nearest(m, in.uv, vec2i(0)).r / 20.0, 0.0, 1.0);
+}
+";
+
+#[test]
+fn stages_get_the_depth_and_normals_of_the_scene() {
+    let Some(gpu) = gpu() else { return };
+    let mut passes = Passes::default();
+    passes.linear_depth("metres");
+    passes.pass(
+        Pass::new("show", SHOW_LAYERS, "show", COLOR)
+            .read("n", NORMALS)
+            .read("m", "metres"),
+    );
+    let picture = with_post(&gpu, Some(&passes));
+    let srgb = |linear: f32| (1.055 * linear.powf(1.0 / 2.4) - 0.055) * 255.0;
+    #[allow(clippy::cast_possible_truncation)]
+    let near = |got: i32, want: f32| (got - want.round() as i32).abs() <= 3;
+    // The floor faces up, 10 m below the eye.
+    let [up, depth, _] = picture.at(2.0, 2.0);
+    assert!(up == 255 && near(depth, srgb(0.5)), "{up} {depth}");
+    // The top of the ball, 2 m above the floor.
+    let [up, depth, _] = picture.at(0.0, 0.0);
+    assert!(up > 250 && near(depth, srgb(0.4)), "{up} {depth}");
+    // The side of the ball faces away.
+    let [up, _, _] = picture.at(0.55, 0.0);
+    assert!(up < 200, "{up}");
 }

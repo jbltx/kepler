@@ -105,6 +105,37 @@ jobs:
             target/fuzz/work/*.log
           retention-days: 14
 
+  # Undefined behavior and leaks in the unit tests of each crate that gates/rules/unsafe.txt gives
+  # to miri. It first runs a crate with a bug on purpose, and fails if it misses that.
+  miri:
+    needs: changed
+    if: github.event_name == 'workflow_dispatch' || needs.changed.outputs.commits != '0'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: cargo xtask miri
+
+  # Bad reads, writes and leaks in the tests of Jolt and wasmtime, with AddressSanitizer and
+  # LeakSanitizer. It first runs a crate with leaks and a bad read on purpose, and fails if it
+  # misses one.
+  sanitizers:
+    needs: changed
+    if: github.event_name == 'workflow_dispatch' || needs.changed.outputs.commits != '0'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      # The runtime of AddressSanitizer for clang, which builds Jolt.
+      - run: sudo apt-get update --quiet && sudo apt-get install --yes --no-install-recommends libclang-rt-dev
+      - run: cargo xtask sanitizers
+
   # Changes the simulation code in small ways. A change that no test notices is a missing test. The
   # gate of a PR checks only some of its changes, with the same version and exceptions. Each night
   # has its own seventh, so it also runs on a quiet day after a busy one.

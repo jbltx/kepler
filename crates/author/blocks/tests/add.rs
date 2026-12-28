@@ -735,12 +735,32 @@ mod links {
             fs::set_permissions(root.join("playtests"), mode).unwrap();
         };
         allow(0o500);
-        let result = before.write(&root, &new);
+        let result = as_anybody(|| before.write(&root, &new));
         allow(0o700);
         let why = result.unwrap_err().to_string();
         assert!(why.starts_with("playtests/walk.json: "), "{why}");
         assert_eq!(read(&root), game());
     }
+}
+
+/// Runs `f` without the right of root to write in any folder, so that root, too, finds a folder that
+/// it may only read. The nightly gate runs as root.
+#[cfg(target_os = "linux")]
+fn as_anybody<T>(f: impl FnOnce() -> T) -> T {
+    use rustix::thread::{CapabilitySet, capabilities, set_capabilities};
+    // Only this thread, and only its effective set: the right comes back below.
+    let all = capabilities(None).unwrap();
+    let mut fewer = all;
+    fewer.effective.remove(CapabilitySet::DAC_OVERRIDE);
+    set_capabilities(None, fewer).unwrap();
+    let result = f();
+    set_capabilities(None, all).unwrap();
+    result
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+fn as_anybody<T>(f: impl FnOnce() -> T) -> T {
+    f()
 }
 
 /// A hub that writes a mark at the top of each YAML document, and JSON on one line. Twice is the same

@@ -4,7 +4,7 @@ A deterministic game engine in Rust, built so that agents can author, play, repl
 
 The same build, content, seed and inputs give the same state hash at every tick, on every platform. Rendering, audio and the editor only observe that simulation.
 
-Status: foundation (M0). Nothing is playable yet. The old C++ engine is at the tag [`legacy-cpp`](https://github.com/jbltx/kepler/tree/legacy-cpp).
+Status: M2 in progress. The arena demo is playable natively and in a browser.
 
 ## Build
 

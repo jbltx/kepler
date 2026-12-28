@@ -12,6 +12,7 @@ use crate::{
     run::{output, read},
     sleeps,
     tools::hex_sha256,
+    unsafes,
 };
 
 /// Never in the default build of a `sim` crate. A name also stands for `name-...` and `name_...`.
@@ -152,6 +153,7 @@ fn sources(problems: &mut Vec<String>) -> Result {
         let text = read(&file)?;
         all.push((file, text));
     }
+    unsafes::check(&unsafes::parse(&read(unsafes::LIST)?)?, &all, problems)?;
     for (file, sleeps) in sleeps::in_tests(&all)? {
         for (line, function) in sleeps {
             if !exceptions.take(&file, &format!("{SLEEP}{function}")) {

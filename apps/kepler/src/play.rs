@@ -14,10 +14,16 @@ use kepler_ugas::{AttributeId, Side, View};
 use lexopt::{Arg, Parser, ValueExt};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
-use crate::games::{self, Start};
+use crate::{
+    games::{self, Start},
+    live,
+};
 
 const USAGE: &str =
     "usage: kepler play --script <file> [--game arena [--documents <folder>]] [--out <file>]
+       kepler play arena --hub [--bind <ip>] [--port <port>] [--page <folder>] [--ticks <n>]
+                               [--out <file>] [--project <folder>]
+                               [--listen <ip>:<port> --cert <pem> --key <pem> [--shared-address]]
 
 Runs the steps of a script and records them. A script is JSON:
 
@@ -51,6 +57,22 @@ A cost is an instant effect. A cooldown grants a tag below `Cooldown`.
   --out <file>   where the replay goes. Otherwise next to the script, as <script>.replay.
                  An older replay there is replaced. Any other file with something in it is kept,
                  also the script itself: then nothing runs
+
+  --hub          runs arena live, 60 ticks a second, for a person in a browser and for player
+                 sessions of the hub. It hosts the hub of the project, with arena as its stage,
+                 and serves the web player on http://localhost:8114/?live, where you play the
+                 hero. docs/characters.md says how a session drives a goblin.
+                 Ctrl+C ends the run, and the replay goes to --out, arena-live.replay if you
+                 don't say. It plays without host, page or session
+  --bind <ip>    where the page listens: 127.0.0.1 if you don't say. Any other address lets other
+                 machines play the hero
+  --port <port>  8114 if you don't say, 0 for any free one
+  --page <folder>
+                 the built page: target/player-web, or the one in CARGO_TARGET_DIR.
+                 node apps/player/web/run.mjs build makes it
+  --ticks <n>    ends the run after this many ticks
+  --listen, --cert, --key, --shared-address
+                 let agents on other machines into the hub, as for `kepler hub serve`
 
 Exit codes:
   0  done
@@ -91,7 +113,10 @@ pub fn exit(result: Result<u8, Failure>, command: &str) -> ExitCode {
 
 pub fn run(mut args: Parser) -> ExitCode {
     let played = parse(&mut args).and_then(|options| match options {
-        Some(options) => (games::find(&options.game).map_err(wrong)?.play)(&options),
+        Some(Command::Script(options)) => {
+            (games::find(&options.game).map_err(wrong)?.play)(&options)
+        }
+        Some(Command::Live(options)) => live::run(*options),
         None => {
             println!("{USAGE}");
             Ok(DONE)
@@ -107,26 +132,88 @@ pub struct Options {
     out: Option<PathBuf>,
 }
 
-fn parse(args: &mut Parser) -> Result<Option<Options>, Failure> {
-    let mut game = Ugas::NAME.to_owned();
+enum Command {
+    Script(Options),
+    Live(Box<live::Options>),
+}
+
+fn parse(args: &mut Parser) -> Result<Option<Command>, Failure> {
+    let mut game = None;
     let (mut script, mut documents, mut out) = (None, None, None);
+    let mut live = live::Options::default();
+    let (mut hub, mut only_live) = (false, None);
+    let (mut listen, mut cert, mut key) = (None, None, None);
     while let Some(arg) = args.next()? {
+        if let Arg::Long(
+            name @ ("bind" | "port" | "page" | "ticks" | "project" | "listen" | "cert" | "key"
+            | "shared-address"),
+        ) = arg
+        {
+            only_live = Some(name.to_owned());
+        }
         match arg {
             Arg::Long("help") | Arg::Short('h') => return Ok(None),
             Arg::Long("script") => script = Some(PathBuf::from(args.value()?)),
-            Arg::Long("game") => game = args.value()?.string()?,
+            Arg::Long("game") => game = Some(args.value()?.string()?),
+            Arg::Value(name) if game.is_none() => game = Some(name.string()?),
             Arg::Long("documents") => documents = Some(PathBuf::from(args.value()?)),
             Arg::Long("out") => out = Some(PathBuf::from(args.value()?)),
+            Arg::Long("hub") => hub = true,
+            Arg::Long("bind") => live.bind = args.value()?.parse()?,
+            Arg::Long("port") => live.port = args.value()?.parse()?,
+            Arg::Long("page") => live.page = Some(PathBuf::from(args.value()?)),
+            Arg::Long("ticks") => live.ticks = Some(args.value()?.parse()?),
+            Arg::Long("project") => live.project = Some(PathBuf::from(args.value()?)),
+            Arg::Long("listen") => listen = Some(args.value()?.parse()?),
+            Arg::Long("cert") => cert = Some(PathBuf::from(args.value()?)),
+            Arg::Long("key") => key = Some(PathBuf::from(args.value()?)),
+            Arg::Long("shared-address") => live.shared_address = true,
             other => return Err(other.unexpected().into()),
         }
     }
+    let game = game.unwrap_or_else(|| Ugas::NAME.to_owned());
+    if hub {
+        if game != kepler_arena::Arena::NAME {
+            return Err(wrong("only arena runs live with --hub"));
+        }
+        if script.is_some() || documents.is_some() {
+            return Err(wrong(
+                "a live run plays the documents of this program, and a person plays it, not a \
+                 script. Leave out --script and --documents",
+            ));
+        }
+        live.others = match (listen, cert, key) {
+            (None, None, None) => None,
+            (Some(address), Some(certificate), Some(key)) => Some(kepler_hub::Others {
+                address,
+                certificate,
+                key,
+            }),
+            _ => {
+                let why = "other machines need TLS. Use --listen, --cert and --key together";
+                return Err(wrong(why));
+            }
+        };
+        if live.shared_address && live.others.is_none() {
+            return Err(wrong(
+                "--shared-address is about other machines. Use it with --listen",
+            ));
+        }
+        if let Some(out) = out {
+            live.out = out;
+        }
+        return Ok(Some(Command::Live(Box::new(live))));
+    }
+    if let Some(name) = only_live {
+        return Err(wrong(format!("--{name} belongs to a live run: add --hub")));
+    }
     let script = script.ok_or_else(|| wrong("say which script to play with --script <file>"))?;
-    Ok(Some(Options {
+    Ok(Some(Command::Script(Options {
         game,
         script,
         documents,
         out,
-    }))
+    })))
 }
 
 pub fn play<S: Start>(options: &Options) -> Result<u8, Failure> {
@@ -405,6 +492,68 @@ pub fn held(view: &View, attribute: &str, expected: f64) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn command(args: &[&str]) -> Result<Option<Command>, Failure> {
+        super::parse(&mut Parser::from_args(args.iter().copied()))
+    }
+
+    fn refused(args: &[&str]) -> String {
+        match command(args) {
+            Err(Failure(USED_WRONG, why)) => why,
+            Err(Failure(_, why)) => panic!("{why}"),
+            Ok(_) => panic!("{args:?} ran"),
+        }
+    }
+
+    #[test]
+    fn a_live_run_takes_its_own_options() {
+        let Ok(Some(Command::Live(live))) = command(&[
+            "arena",
+            "--hub",
+            "--bind",
+            "0.0.0.0",
+            "--port",
+            "0",
+            "--ticks",
+            "60",
+            "--out",
+            "x",
+            "--page",
+            "p",
+            "--project",
+            "q",
+            "--listen",
+            "0.0.0.0:7878",
+            "--cert",
+            "c",
+            "--key",
+            "k",
+            "--shared-address",
+        ]) else {
+            panic!("no live run");
+        };
+        assert!(!live.bind.is_loopback());
+        assert_eq!((live.port, live.ticks), (0, Some(60)));
+        assert_eq!(live.out, PathBuf::from("x"));
+        assert!(live.others.is_some() && live.shared_address);
+        let Ok(Some(Command::Live(live))) = command(&["--game", "arena", "--hub"]) else {
+            panic!("no live run");
+        };
+        assert!(live.bind.is_loopback() && live.others.is_none());
+        assert_eq!(live.port, live::PORT);
+
+        assert!(refused(&["--hub"]).contains("only arena"));
+        assert!(refused(&["arena", "--hub", "--script", "s.json"]).contains("--script"));
+        assert!(refused(&["arena", "--hub", "--listen", "0.0.0.0:1"]).contains("TLS"));
+        assert!(refused(&["arena", "--hub", "--shared-address"]).contains("--listen"));
+        assert!(refused(&["arena", "--port", "1", "--script", "s"]).contains("add --hub"));
+        assert!(refused(&["arena", "--hub", "--bind", "nowhere"]).contains("nowhere"));
+        assert!(matches!(command(&["--help"]), Ok(None)));
+        assert!(matches!(
+            command(&["--script", "s.json"]),
+            Ok(Some(Command::Script(_)))
+        ));
+    }
 
     fn parse(text: &str) -> serde_json::Result<Script> {
         serde_json::from_str(text)

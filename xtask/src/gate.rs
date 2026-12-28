@@ -2,7 +2,9 @@
 
 use std::time::Instant;
 
-use crate::{Result, coverage, deny, fuzz, hashes, mutants, rules, run::show, timings, web};
+use crate::{
+    Result, benches, coverage, deny, fuzz, hashes, mutants, rules, run::show, timings, web,
+};
 
 /// CI runs each part on a machine of its own, at the same time: see the matrix in
 /// `.github/workflows/ci.yml`. A gate goes into the part that builds the same things. If a part
@@ -15,18 +17,27 @@ pub enum Part {
     Tests,
     /// The fuzz targets, in a build of their own.
     Fuzz,
+    /// Instruction counts, in a build for speed.
+    Benches,
     /// Only for PRs. On `main` the change is already in.
     Mutants,
 }
 
 impl Part {
-    const ALL: [Self; 4] = [Self::Checks, Self::Tests, Self::Fuzz, Self::Mutants];
+    const ALL: [Self; 5] = [
+        Self::Checks,
+        Self::Tests,
+        Self::Fuzz,
+        Self::Benches,
+        Self::Mutants,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
             Self::Checks => "checks",
             Self::Tests => "tests",
             Self::Fuzz => "fuzz",
+            Self::Benches => "benches",
             Self::Mutants => "mutants",
         }
     }
@@ -88,6 +99,8 @@ fn run(wanted: impl Fn(Part) -> bool, only: Option<Part>) -> Result {
         (Part::Checks, "web page", &web::check),
         // About 30 s of fuzzing, after its own build.
         (Part::Fuzz, "fuzz", &fuzz::check),
+        // Not more than 5 % more instructions than `main`'s, in each benchmark.
+        (Part::Benches, "benchmarks", &benches::check),
         // Last, because it runs the tests of a crate once per mutant.
         (Part::Mutants, "mutants", &mutants::check),
     ];
