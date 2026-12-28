@@ -83,6 +83,42 @@ impl Matrix {
         if a.dot(bc) < 0.0 { -moved } else { moved }
     }
 
+    /// The inverse of a matrix that scales, rotates and moves, by cofactors. `None` if it is flat.
+    #[must_use]
+    pub fn inverse(&self) -> Option<Self> {
+        let m = &self.0;
+        let (a, b, c) = (
+            Vec3::new(m[0], m[1], m[2]),
+            Vec3::new(m[4], m[5], m[6]),
+            Vec3::new(m[8], m[9], m[10]),
+        );
+        let det = a.dot(b.cross(c));
+        if det == 0.0 || !det.is_finite() {
+            return None;
+        }
+        // The rows of the inverse of the upper 3 by 3.
+        let (r0, r1, r2) = (b.cross(c) / det, c.cross(a) / det, a.cross(b) / det);
+        let t = Vec3::new(m[12], m[13], m[14]);
+        Some(Self([
+            r0.x,
+            r1.x,
+            r2.x,
+            0.0,
+            r0.y,
+            r1.y,
+            r2.y,
+            0.0,
+            r0.z,
+            r1.z,
+            r2.z,
+            0.0,
+            -r0.dot(t),
+            -r1.dot(t),
+            -r2.dot(t),
+            1.0,
+        ]))
+    }
+
     /// `a * weight` added to `self`, for a blend of joints.
     #[must_use]
     pub(crate) fn add_scaled(mut self, a: &Self, weight: f32) -> Self {
@@ -146,6 +182,18 @@ mod tests {
         let mirror = Matrix::from_trs(Vec3::ZERO, Quat::IDENTITY, Vec3::new(-1.0, 1.0, 1.0));
         assert!(close(mirror.normal(Vec3::X), Vec3::new(-1.0, 0.0, 0.0)));
         assert!(close(mirror.normal(Vec3::Y), Vec3::Y));
+    }
+
+    #[test]
+    fn an_inverse_undoes_a_scale_a_turn_and_a_move() {
+        let r = Quat::from_axis_angle(Vec3::new(1.0, 2.0, 3.0), 0.7);
+        let m = Matrix::from_trs(Vec3::new(1.0, -2.0, 3.0), r, Vec3::new(2.0, 0.5, 3.0));
+        let inverse = m.inverse().unwrap();
+        let p = Vec3::new(0.3, 4.0, -1.0);
+        assert!(close(inverse.point(m.point(p)), p));
+        assert!(close(m.point(inverse.point(p)), p));
+        let flat = Matrix::from_trs(Vec3::X, r, Vec3::new(1.0, 0.0, 1.0));
+        assert_eq!(flat.inverse(), None);
     }
 
     #[test]
