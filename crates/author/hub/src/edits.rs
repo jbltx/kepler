@@ -592,9 +592,8 @@ impl Hub {
         docs.iter().try_for_each(|doc| self.may_write(id, doc))?;
         let writes: BTreeSet<Path> = workspace.changes.iter().map(Change::writes).collect();
         self.check_claims(id, &writes)?;
-        let touched = workspace.touched.clone();
         let base = workspace.base;
-        let changed = self.state.changed_since(base, touched);
+        let changed = self.conflicts_of(workspace);
         if !changed.is_empty() {
             return self
                 .conflict(id, (base, Some(name), true), changed)

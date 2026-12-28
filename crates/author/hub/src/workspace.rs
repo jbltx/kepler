@@ -174,6 +174,27 @@ impl Workspace {
         (dropped, kept)
     }
 
+    /// The conflicts, with those inside one of its writes moved to that write. A write is one
+    /// value, so a settle takes it or leaves it whole: mine at a child would lose the write, and
+    /// theirs would lose its other parts. A read stays narrow, as it changes nothing.
+    pub fn widen(&self, mut found: BTreeMap<Path, Changed>) -> BTreeMap<Path, Changed> {
+        for write in self.changes.iter().map(Change::writes) {
+            let inside: Vec<Path> = found
+                .keys()
+                .filter(|place| holds(&write, place) && !holds(place, &write))
+                .cloned()
+                .collect();
+            let newest = inside
+                .iter()
+                .filter_map(|place| found.remove(place))
+                .max_by_key(|changed| changed.revision);
+            if let Some(newest) = newest {
+                found.insert(write, newest);
+            }
+        }
+        found
+    }
+
     /// An edit that settles a conflict has to change something. So one change always has room there.
     /// Otherwise a full workspace could neither settle it nor submit.
     pub fn check_room(
@@ -278,10 +299,8 @@ impl Hub {
         base: Revision,
         touched: &BTreeSet<Path>,
     ) -> (BTreeMap<Path, Changed>, bool) {
-        let mut changed = self.state.changed_since(base, touched.clone());
-        let old = self
-            .state
-            .changed_since(workspace.base, workspace.touched.clone());
+        let mut changed = workspace.widen(self.state.changed_since(base, touched.clone()));
+        let old = self.conflicts_of(workspace);
         let is_seen = |place: &Path| touched.iter().any(|path| holds(path, place));
         let settles = old.keys().any(is_seen);
         for (place, then) in old {
@@ -291,6 +310,12 @@ impl Hub {
             }
         }
         (changed, settles)
+    }
+
+    /// The conflicts of a workspace, each at the place that a settle names.
+    pub(crate) fn conflicts_of(&self, workspace: &Workspace) -> BTreeMap<Path, Changed> {
+        let found = (self.state).changed_since(workspace.base, workspace.touched.clone());
+        workspace.widen(found)
     }
 
     /// Moves a workspace to the newest revision, unless that conflicts with it.

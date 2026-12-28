@@ -55,9 +55,7 @@ impl Hub {
         let workspace = self.workspace(id, name)?;
         let asked: Vec<_> = settled.iter().map(|settled| settled.path.clone()).collect();
         let paths = self.resolve_paths(&asked, Some(workspace))?;
-        let conflicts = self
-            .state
-            .changed_since(workspace.base, workspace.touched.clone());
+        let conflicts = self.conflicts_of(workspace);
         if let Some(free) = paths
             .iter()
             .find(|path| !conflicts.keys().any(|c| holds(path, c)))

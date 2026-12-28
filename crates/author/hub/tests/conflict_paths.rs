@@ -214,3 +214,53 @@ fn a_settle_never_leaves_an_empty_workspace() {
     let (_, conflicts) = bob.conflicts(hub, submit(&his));
     assert_eq!(places(&conflicts), [REGIONS]);
 }
+
+const CONTROLLER: &str = "scene.json#/controller";
+
+/// Bob replaces the controller, and Ada changes the abilities in it meanwhile.
+fn replaced_controller(hub: &mut Hub) -> (Agent, WorkspaceId, Revision) {
+    let (mut ada, mut bob) = (Agent::join(hub, "ada"), Agent::join(hub, "bob"));
+    let his = fork(hub, &mut bob);
+    let zero = Revision(0);
+    let controller = json!({ "abilities": ["dash"], "speed": 2 });
+    let changes = vec![set(CONTROLLER, controller)];
+    bob.applied(hub, within(&his, edit(zero, &[], changes, "faster")));
+    bob.applied(hub, within(&his, lava(zero, &[])));
+    let abilities = vec![set(ABILITIES, json!(["jump"]))];
+    ada.applied(hub, edit(zero, &[], abilities, "jump"));
+    let (now, conflicts) = bob.conflicts(hub, submit(&his));
+    // The whole write, not only the part that Ada changed.
+    assert_eq!(places(&conflicts), [CONTROLLER]);
+    let refusal = bob
+        .call(hub, settle(&his, now, ABILITIES, Take::Mine))
+        .unwrap_err();
+    assert!(refusal.message.contains(CONTROLLER), "{}", refusal.message);
+    (bob, his, now)
+}
+
+#[test]
+fn mine_at_a_replaced_parent_keeps_the_write() {
+    let project = arena();
+    let hub = &mut project.open();
+    let (mut bob, his, now) = replaced_controller(hub);
+    bob.applied(hub, settle(&his, now, CONTROLLER, Take::Mine));
+    bob.applied(hub, submit(&his));
+    let scene = project.json(SCENE).unwrap();
+    assert_eq!(
+        scene["controller"],
+        json!({ "abilities": ["dash"], "speed": 2 })
+    );
+    assert_eq!(scene["regions"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn theirs_at_a_replaced_parent_drops_the_whole_write() {
+    let project = arena();
+    let hub = &mut project.open();
+    let (mut bob, his, now) = replaced_controller(hub);
+    bob.applied(hub, settle(&his, now, CONTROLLER, Take::Theirs));
+    bob.applied(hub, submit(&his));
+    let scene = project.json(SCENE).unwrap();
+    assert_eq!(scene["controller"], json!({ "abilities": ["jump"] }));
+    assert_eq!(scene["regions"].as_array().unwrap().len(), 1);
+}
