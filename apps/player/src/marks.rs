@@ -208,6 +208,36 @@ mod tests {
         }
     }
 
+    /// The hero's run ended 1/60 s short of where it started, so its right foot jumped 6 to 7 cm
+    /// at the seam, in the middle of a step. Each loop now ends where it starts.
+    #[test]
+    fn the_loops_of_arena_have_no_pop_at_their_seam() {
+        let characters = Characters::arena();
+        for (who, character) in [("hero", &characters.hero), ("goblin", &characters.goblin)] {
+            let model = &character.model;
+            let scale = character.scale(&BODY);
+            for (clip, c) in model.clips.iter().enumerate() {
+                if !model.loops(clip) {
+                    continue;
+                }
+                for marker in &c.markers {
+                    let at = |s| {
+                        model.globals(&model.pose(Some(clip), s))[marker.bone].point(marker.offset)
+                    };
+                    let pop = (at(c.seconds) - at(0.0)).length() * scale;
+                    assert!(pop < 1e-3, "{who} {} {}: {pop} m", c.name, marker.name);
+                }
+            }
+        }
+        let rows = rows(&characters);
+        let run = rows
+            .iter()
+            .filter(|r| r.character == "hero" && r.clip == "run" && r.marker.starts_with("Right"));
+        for row in run {
+            assert!(row.is_within_limit(), "{row:?}");
+        }
+    }
+
     #[test]
     fn a_known_marker_over_its_ceiling_fails() {
         let row = |marker: &str, by| Row {
