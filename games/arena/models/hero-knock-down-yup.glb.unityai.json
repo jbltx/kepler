@@ -1,0 +1,42 @@
+{
+  "schemaVersion": 1,
+  "generator": {
+    "name": "unity-ai",
+    "version": "0.5.0-alpha.2"
+  },
+  "digitalSourceType": "trainedAlgorithmicMedia",
+  "modelId": "model3d-meshy-animation",
+  "modelName": "Meshy Animation",
+  "modality": "Model3d",
+  "params": {
+    "action_id": 187,
+    "skeleton_template": "unity_humanoid",
+    "include_fingers": false,
+    "post_process_operation": "extract_armature",
+    "targetFormat": "glb"
+  },
+  "inputs": [
+    {
+      "param": "reference_model",
+      "file": "hero.glb"
+    }
+  ],
+  "output": {
+    "format": "glb",
+    "sha256": "1664c11e823abdc26a6cd22460e5f17061e7cca4379cb021f197c8fc6bc83c85"
+  },
+  "edits": [
+    {
+      "kind": "convert",
+      "at": "2026-12-28T14:16:43.4249660+00:00",
+      "from": [
+        {
+          "file": "hero-knock-down.glb",
+          "sha256": "d7907e1adade8a99197042f40e2f34bb3267b6f1af317309c6e5f571d707f476"
+        }
+      ],
+      "detail": "baked the Armature root's +90 deg X rotation into the Hips keys, so the clip binds to the Y-up idle file"
+    }
+  ],
+  "createdAt": "2026-12-28T14:16:43.4249660+00:00"
+}

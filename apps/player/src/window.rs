@@ -35,15 +35,35 @@ use winit::{
     window::{Window, WindowAttributes, WindowId},
 };
 
+/// A file of `games/arena/sounds`, in the program, as a browser has no folder to read.
+macro_rules! sound {
+    ($name:literal) => {
+        (
+            $name,
+            include_bytes!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../games/arena/sounds/",
+                $name
+            )),
+        )
+    };
+}
+
 /// How often the title changes. A person can't read faster, and it isn't free.
 const TITLE: Duration = Duration::from_millis(250);
 /// How long to wait before we look again whether somebody can see the window.
 const HIDDEN: Duration = Duration::from_millis(100);
 
-/// The real sound files, by the names in `kepler_audio::SOUNDS`, such as
-/// `("fireball_hit.wav", include_bytes!("../sounds/fireball_hit.wav"))`. Until a sound has one, it
-/// plays a placeholder made in code.
-const SOUND_FILES: &kepler_audio::Files = &[];
+/// The real sound files, by the names in `kepler_audio::SOUNDS`. A sound without one plays a
+/// placeholder made in code. They were made with Unity AI: the `.unityai.json` beside each says how.
+const SOUND_FILES: &kepler_audio::Files = &[
+    sound!("fireball-impact.wav"),
+    sound!("goblin-claw.wav"),
+    sound!("lava-loop.wav"),
+    sound!("fireball-cast.wav"),
+    sound!("round-won.wav"),
+    sound!("round-lost.wav"),
+];
 
 /// The graphics card is ready, or there is none.
 type Opened = Result<Open>;
@@ -532,5 +552,19 @@ mod tests {
         assert!(!is_free(&follow, p));
         assert!(!is_free(&follow, enter));
         assert!(is_free(&follow, PhysicalKey::Code(KeyCode::KeyN)));
+    }
+
+    #[test]
+    fn each_sound_has_its_wav_file() {
+        for sound in &kepler_audio::SOUNDS {
+            let file = SOUND_FILES.iter().find(|(name, _)| *name == sound.file);
+            let (_, bytes) = file.unwrap_or_else(|| panic!("{}", sound.file));
+            assert!(
+                bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WAVE",
+                "{}",
+                sound.file
+            );
+        }
+        assert_eq!(SOUND_FILES.len(), kepler_audio::SOUNDS.len());
     }
 }

@@ -7,7 +7,7 @@ use crate::{
     show::{Seen, Show},
 };
 use kepler_anim::{Animator, Doing, Signs};
-use kepler_arena::{Actor, Arena, GROUND, GROUND_POSITION, Happened, Setup, on_ground};
+use kepler_arena::{Actor, Arena, GROUND, GROUND_POSITION, Happened, Outcome, Setup, on_ground};
 use kepler_audio::{Cue, Kind};
 use kepler_ecs::Entity;
 use kepler_math::{Quat, Transform, Vec3};
@@ -58,6 +58,10 @@ const EMBER: u64 = 30;
 /// `kepler_audio::SOUNDS`.
 const LAVA_CUE: &str = "GameplayCue.Lava.Burn";
 const LAVA_EFFECT: &str = "LavaBurnEffect";
+/// Nor is there a cue when the hero starts a cast, or when the round ends.
+const CAST_CUE: &str = "GameplayCue.Fireball.Cast";
+const WON_CUE: &str = "GameplayCue.Round.Won";
+const LOST_CUE: &str = "GameplayCue.Round.Lost";
 /// The cues that wait for [`Show::heard`]. Without a device nobody asks, and older ones go.
 const HEARD: usize = 256;
 
@@ -90,6 +94,8 @@ pub struct ArenaShow {
     /// Who stands in the lava, since this tick.
     burning: BTreeMap<Entity, u64>,
     heard: Vec<Cue>,
+    /// How the round ended, once it did.
+    outcome: Option<Outcome>,
     /// Models instead of shapes, if there are any.
     characters: Option<Characters>,
     bodies: BTreeMap<Entity, Body>,
@@ -129,6 +135,7 @@ impl ArenaShow {
             flashes: BTreeMap::new(),
             burning: BTreeMap::new(),
             heard: vec![],
+            outcome: None,
         }
     }
 
@@ -148,6 +155,9 @@ impl ArenaShow {
                     seconds,
                     cooldown,
                 } => {
+                    if arena.actors().any(|a| a.entity == by && a.is_player) {
+                        self.heard.push(Cue::new(CAST_CUE, "", Kind::Execute));
+                    }
                     // It began when this tick did.
                     let tick = tick.saturating_sub(1);
                     self.casts.insert(
@@ -202,6 +212,14 @@ impl ArenaShow {
                 new.insert(tick);
                 self.heard.push(Cue::new(LAVA_CUE, LAVA_EFFECT, Kind::Add));
             }
+        }
+        if let (None, Some(outcome)) = (self.outcome, arena.outcome()) {
+            self.outcome = Some(outcome);
+            let tag = match outcome {
+                Outcome::Won => WON_CUE,
+                Outcome::Lost => LOST_CUE,
+            };
+            self.heard.push(Cue::new(tag, "", Kind::Execute));
         }
         let over = self.heard.len().saturating_sub(HEARD);
         self.heard.drain(..over);
@@ -289,14 +307,20 @@ impl ArenaShow {
             } else {
                 &characters.goblin
             };
-            // As tall as the shape, standing where it does.
-            let scale = 2.0 * (half + radius) / character.height;
+            // As tall as the shape, or a part of that, standing where it does.
+            let scale = character.size * 2.0 * (half + radius) / character.height;
+            // Down, the middle is the pelvis of the ragdoll, and the clip lays the model down.
+            let stands = if is_down {
+                Vec3::new(middle.x, floor_top(), middle.z)
+            } else {
+                feet
+            };
             let posed = Posed {
                 character: character.clone(),
                 animator: model.animator,
                 tick,
                 scale,
-                offset: feet - middle - Vec3::Y * (character.feet * scale),
+                offset: stands - middle - Vec3::Y * (character.feet * scale),
             };
             let place = Thing {
                 at: Transform {
@@ -711,6 +735,14 @@ fn disc(
 }
 
 /// Whether it has no Health left.
+/// Where the feet of a character stand.
+fn floor_top() -> f32 {
+    let kepler_physics::Shape::Box { half } = GROUND else {
+        unreachable!("the ground of arena is a box");
+    };
+    GROUND_POSITION.y + half.y
+}
+
 fn is_down(actor: &Actor) -> bool {
     actor.is_down || actor.health.is_some_and(|health| health <= 0.0)
 }
@@ -1162,12 +1194,48 @@ mod tests {
         }
         let plays = actions.iter().filter(|a| **a == Action::Play(fireball));
         assert_eq!(plays.count(), 2);
+        let cast = sound_for(CAST_CUE, "").unwrap();
+        let casts = actions.iter().filter(|a| **a == Action::Play(cast));
+        assert_eq!(casts.count(), 2, "the hero casts twice");
         let starts = actions.iter().filter(|a| **a == Action::Start(lava));
         assert_eq!(starts.count(), 1);
         // Each flash lasts a few ticks.
         assert!((10..=2 * FLASH as usize).contains(&flashes), "{flashes}");
         assert!(embers > 60, "{embers}");
         assert!(show.heard().is_empty(), "each cue is heard once");
+    }
+
+    /// The hero burns down twice, and the round is lost: its sound plays once.
+    #[test]
+    fn the_end_of_a_round_is_heard_once() {
+        let text = include_str!("../../../games/arena/playtests/rounds-lost.json");
+        let presses = crate::script::parse(text).unwrap();
+        let setup = setup();
+        let mut show = ArenaShow::new(setup.clone());
+        let mut follow = Follow::new(&setup);
+        let mut arena = show.start();
+        let mut tags = vec![];
+        // A second more after the round is over, within two minutes.
+        let mut end = 2 * 60 * 60;
+        for tick in 0.. {
+            for press in presses.iter().filter(|p| p.tick == tick) {
+                for input in follow.key(&press.key, press.down) {
+                    arena.input(&input).unwrap();
+                }
+            }
+            arena.tick().unwrap();
+            show.see(&arena);
+            tags.extend(show.heard().into_iter().map(|cue| cue.tag));
+            if arena.outcome().is_some() {
+                end = end.min(tick + 60);
+            }
+            if tick == end {
+                break;
+            }
+        }
+        assert_eq!(arena.outcome(), Some(Outcome::Lost));
+        assert_eq!(tags.iter().filter(|t| *t == LOST_CUE).count(), 1);
+        assert!(!tags.iter().any(|t| t == WON_CUE));
     }
 
     #[test]

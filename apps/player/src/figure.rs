@@ -14,6 +14,8 @@ pub struct Character {
     /// The lowest and the highest point of the model at rest, on Y.
     pub feet: f32,
     pub height: f32,
+    /// How tall it stands, as a part of the height of its shape in the game.
+    pub size: f32,
 }
 
 impl Character {
@@ -31,9 +33,75 @@ impl Character {
             model,
             feet: low.y,
             height,
+            size: 1.0,
         })
     }
+
+    /// Adds the first clip of `glb`, a file with the same bones, as `name`. See
+    /// [`kepler_anim::CLIPS`] for the names that a [`Doing`] plays. With `in_place`, the hips stay
+    /// where the clip starts them across the floor, because the game says where a character is.
+    ///
+    /// # Errors
+    /// If the engine can't read `glb`, or it has no clip for these bones.
+    pub fn with_clip(mut self, name: &str, glb: &[u8], in_place: bool) -> Result<Self, String> {
+        let from = Model::from_glb(glb).map_err(|e| e.to_string())?;
+        let clip = self
+            .model
+            .add_clip(&from, 0, name)
+            .map_err(|e| e.to_string())?;
+        if in_place {
+            self.model.hold_in_place(clip, HIPS);
+        }
+        self.clips = Clips::new(&self.model);
+        Ok(self)
+    }
 }
+
+/// The root bone of a humanoid skeleton, as Unity names it.
+const HIPS: &str = "Hips";
+
+/// A file of `games/arena/models`, in the program, as a browser has no folder to read.
+macro_rules! model {
+    ($name:literal) => {
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../games/arena/models/",
+            $name
+        ))
+    };
+}
+
+/// A model, and for each other clip its name, its file, and whether it stays in place.
+type Files = (&'static [u8], [(&'static str, &'static [u8], bool); 4]);
+
+/// Arena's hero and goblin: a model with its idle clip, then a file for each other clip, by the
+/// name that [`kepler_anim::CLIPS`] knows, and whether it stays in place. They were made with Unity
+/// AI: the `.unityai.json` beside each file says how. The clip files have a fix for Z up baked in.
+const HERO: Files = (
+    model!("hero-idle.glb"),
+    [
+        ("walk", model!("hero-casual-walk-inplace-yup.glb"), false),
+        ("cast", model!("hero-charged-spell-cast-yup.glb"), false),
+        // It steps back about a metre.
+        ("hit", model!("hero-hit-reaction-yup.glb"), true),
+        ("down", model!("hero-knock-down-yup.glb"), false),
+    ],
+);
+const GOBLIN: Files = (
+    model!("goblin-idle.glb"),
+    [
+        (
+            "walk",
+            model!("goblin-slow-orc-walk-inplace-yup.glb"),
+            false,
+        ),
+        ("claw", model!("goblin-punch-combo-yup.glb"), false),
+        ("hit", model!("goblin-hit-reaction-yup.glb"), true),
+        ("down", model!("goblin-dead-yup.glb"), false),
+    ],
+);
+/// The goblin model is as tall as the hero's, and the goblin smaller.
+const GOBLIN_SIZE: f32 = 0.6;
 
 /// The models of arena's characters.
 #[derive(Clone, Debug, PartialEq)]
@@ -52,9 +120,35 @@ impl Characters {
         }
     }
 
-    /// The model of the tests, a box of two bones, until the real ones come.
+    /// The model of the tests, a box of two bones.
     pub fn test() -> Self {
         Self::all(Character::new(TEST_FIGURE).expect("the test model loads"))
+    }
+
+    /// Arena's own hero and goblin, with their clips.
+    pub fn arena() -> Self {
+        let load = |(glb, clips): Files| {
+            let mut character = Character::new(glb)?;
+            // Its one clip is the idle one, named `Armature|Idle|baselayer`. The clips that
+            // follow find it by its name.
+            let idle = character.model.clips.first_mut().ok_or("no idle clip")?;
+            idle.name = "idle".into();
+            for (name, glb, in_place) in clips {
+                character = character
+                    .with_clip(name, glb, in_place)
+                    .map_err(|e| format!("{name}: {e}"))?;
+            }
+            Ok::<_, String>(character)
+        };
+        let hero = load(HERO).expect("arena's hero loads");
+        let goblin = Character {
+            size: GOBLIN_SIZE,
+            ..load(GOBLIN).expect("arena's goblin loads")
+        };
+        Self {
+            hero: Arc::new(hero),
+            goblin: Arc::new(goblin),
+        }
     }
 }
 
@@ -156,6 +250,7 @@ pub fn digests(ticks: u64) -> Vec<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeSet;
 
     #[test]
     fn the_test_model_moves_in_each_clip_and_holds_still_when_down() {
@@ -167,6 +262,54 @@ mod tests {
         // Down for more than a second: the clip holds its end.
         let down = &digests[5 * 60 + 10..];
         assert!(down.windows(2).all(|w| w[0] == w[1]));
+    }
+
+    #[test]
+    fn arenas_characters_have_a_clip_for_each_doing_and_textures() {
+        let characters = Characters::arena();
+        for (name, character) in [("hero", &characters.hero), ("goblin", &characters.goblin)] {
+            let all = [
+                Doing::Idle,
+                Doing::Walking,
+                Doing::Casting,
+                Doing::Hit,
+                Doing::Down,
+            ];
+            let clips: BTreeSet<_> = all.iter().map(|d| character.clips.get(*d)).collect();
+            assert_eq!(clips.len(), all.len(), "{name}: {clips:?}");
+            assert!(clips.iter().all(Option::is_some), "{name}");
+            let part = &character.model.parts[0];
+            assert!(part.textures.base_color.is_some() && part.textures.normal.is_some());
+            // Generated at about 1.7 m.
+            assert!(
+                (1.5..1.9).contains(&character.height),
+                "{name}: {}",
+                character.height
+            );
+        }
+        assert_eq!((characters.hero.size, characters.goblin.size), (1.0, 0.6));
+    }
+
+    /// The game says where a character is, so a hit doesn't step it back.
+    #[test]
+    fn the_hips_stay_in_place_when_hit() {
+        let hero = Characters::arena().hero;
+        let hips = hero
+            .model
+            .nodes
+            .iter()
+            .position(|n| n.name.as_deref() == Some(HIPS));
+        let hips = hips.unwrap();
+        let clip = hero.clips.get(Doing::Hit);
+        let seconds = clip.map(|c| hero.model.clips[c].seconds).unwrap();
+        let at = |s| hero.model.pose(clip, s).locals[hips].translation;
+        let (start, end) = (at(0.0), at(seconds));
+        assert_eq!((start.x, start.z), (end.x, end.z));
+        // Without the fix it steps back about a metre.
+        let raw = Model::from_glb(HERO.1[2].1).unwrap();
+        let moved = raw.pose(Some(0), seconds).locals[hips].translation
+            - raw.pose(Some(0), 0.0).locals[hips].translation;
+        assert!(moved.length() > 0.5, "{moved:?}");
     }
 
     #[test]

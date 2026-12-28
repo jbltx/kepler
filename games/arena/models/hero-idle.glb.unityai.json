@@ -1,0 +1,41 @@
+{
+  "schemaVersion": 1,
+  "generator": {
+    "name": "unity-ai",
+    "version": "0.5.0-alpha.2"
+  },
+  "digitalSourceType": "trainedAlgorithmicMedia",
+  "modelId": "model3d-meshy-animation",
+  "modelName": "Meshy Animation",
+  "modality": "Model3d",
+  "params": {
+    "action_id": 0,
+    "skeleton_template": "unity_humanoid",
+    "include_fingers": false,
+    "targetFormat": "glb"
+  },
+  "inputs": [
+    {
+      "param": "reference_model",
+      "file": "hero.glb"
+    }
+  ],
+  "output": {
+    "format": "glb",
+    "sha256": "85bd164a40ef7f79bada8c5a6bd2767b82d5015a60d680623cbaf2e70baa3bdd"
+  },
+  "edits": [
+    {
+      "kind": "texture-downscale",
+      "at": "2026-12-28T14:47:08.7645820+00:00",
+      "from": [
+        {
+          "file": "hero-idle.glb",
+          "sha256": "f154e648a941ca3825584208917900fce1cd85cb29185e8fb6b117d23aff412b"
+        }
+      ],
+      "detail": "games/arena/models/shrink.py: pictures at most 1024 px; the normal map stays PNG, the color and metallic-roughness maps JPEG at quality 90"
+    }
+  ],
+  "createdAt": "2026-12-28T14:11:09.6525480+00:00"
+}

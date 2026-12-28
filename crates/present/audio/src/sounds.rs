@@ -23,7 +23,7 @@ pub struct Sound {
     pub placeholder: Placeholder,
     /// Whether it plays from [`Kind::Add`](crate::Kind::Add) to [`Kind::Remove`](crate::Kind::Remove).
     pub looping: bool,
-    /// From 0 to 1.
+    /// A gain: 1 plays the file as it is. Above 1 makes a quiet file louder.
     pub volume: f32,
 }
 
@@ -31,31 +31,65 @@ pub struct Sound {
 ///
 /// Lava has no cue in its documents yet, so the player tells `GameplayCue.Lava.Burn` while somebody
 /// burns. A cue in `lava_burn_effect.yaml` would change the state hashes, so it waits for a PR of
-/// its own.
-pub const SOUNDS: [Sound; 3] = [
+/// its own. For the same reason the player tells `GameplayCue.Fireball.Cast` when the hero starts a
+/// cast, and `GameplayCue.Round.Won` or `GameplayCue.Round.Lost` when the round ends.
+///
+/// Each volume brings its file near -19 LUFS. The loudness of each file, measured with `ffmpeg -af
+/// ebur128`, is in its comment.
+pub const SOUNDS: [Sound; 6] = [
     Sound {
         tag: "GameplayCue.Character.Damage",
         effect: Some("SimpleDamageEffect"),
-        file: "fireball_hit.wav",
+        // -19.4 LUFS.
+        file: "fireball-impact.wav",
         placeholder: Placeholder::Burst,
         looping: false,
-        volume: 0.5,
+        volume: 1.05,
     },
     Sound {
         tag: "GameplayCue.Character.Damage",
         effect: None,
-        file: "claw_hit.wav",
+        // -15.6 LUFS.
+        file: "goblin-claw.wav",
         placeholder: Placeholder::Thud,
         looping: false,
-        volume: 0.5,
+        volume: 0.68,
     },
     Sound {
         tag: "GameplayCue.Lava.Burn",
         effect: None,
-        file: "lava_loop.wav",
+        // -28.0 LUFS, with its peak at -15.4 dBFS: room for 9 dB.
+        file: "lava-loop.wav",
         placeholder: Placeholder::Rumble,
         looping: true,
-        volume: 0.35,
+        volume: 2.8,
+    },
+    Sound {
+        tag: "GameplayCue.Fireball.Cast",
+        effect: None,
+        // -16.1 LUFS.
+        file: "fireball-cast.wav",
+        placeholder: Placeholder::Burst,
+        looping: false,
+        volume: 0.72,
+    },
+    Sound {
+        tag: "GameplayCue.Round.Won",
+        effect: None,
+        // -21.0 LUFS, with its peak at -5.7 dBFS.
+        file: "round-won.wav",
+        placeholder: Placeholder::Thud,
+        looping: false,
+        volume: 1.26,
+    },
+    Sound {
+        tag: "GameplayCue.Round.Lost",
+        effect: None,
+        // -18.6 LUFS.
+        file: "round-lost.wav",
+        placeholder: Placeholder::Thud,
+        looping: false,
+        volume: 0.95,
     },
 ];
 

@@ -56,9 +56,9 @@ impl Doing {
 pub const CLIPS: [(Doing, &[&str]); 5] = [
     (Doing::Idle, &["idle"]),
     (Doing::Walking, &["walk", "run"]),
-    (Doing::Casting, &["cast", "attack"]),
+    (Doing::Casting, &["cast", "attack", "claw"]),
     (Doing::Hit, &["hit", "hurt"]),
-    (Doing::Down, &["death", "die"]),
+    (Doing::Down, &["death", "die", "down"]),
 ];
 
 /// The clip of a model for each [`Doing`].

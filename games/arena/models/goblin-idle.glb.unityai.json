@@ -1,0 +1,41 @@
+{
+  "schemaVersion": 1,
+  "generator": {
+    "name": "unity-ai",
+    "version": "0.5.0-alpha.2"
+  },
+  "digitalSourceType": "trainedAlgorithmicMedia",
+  "modelId": "model3d-meshy-animation",
+  "modelName": "Meshy Animation",
+  "modality": "Model3d",
+  "params": {
+    "action_id": 0,
+    "skeleton_template": "unity_humanoid",
+    "include_fingers": false,
+    "targetFormat": "glb"
+  },
+  "inputs": [
+    {
+      "param": "reference_model",
+      "file": "goblin.glb"
+    }
+  ],
+  "output": {
+    "format": "glb",
+    "sha256": "859fdf658755d26595ac654548b9d9cddfdfcb87ca6b609642540140a7438a6b"
+  },
+  "edits": [
+    {
+      "kind": "texture-downscale",
+      "at": "2026-12-28T14:47:09.7217080+00:00",
+      "from": [
+        {
+          "file": "goblin-idle.glb",
+          "sha256": "dafffd8ceb45bcd26df47d238b2dc194cd4e9a430d126f304e4e41c04be72d5f"
+        }
+      ],
+      "detail": "games/arena/models/shrink.py: pictures at most 1024 px; the normal map stays PNG, the color and metallic-roughness maps JPEG at quality 90"
+    }
+  ],
+  "createdAt": "2026-12-28T14:14:05.1866320+00:00"
+}
