@@ -65,4 +65,4 @@ pub use input::{Input, Keys};
 pub use kepler_content::Shape as RegionShape;
 pub use regions::on_ground;
 pub use rounds::Outcome;
-pub use setup::{DOCUMENTS, Refused, Setup};
+pub use setup::{DOCUMENTS, Refused, SCREENS, Setup};

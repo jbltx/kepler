@@ -161,6 +161,11 @@ impl<S: Show> Player<S> {
         self.show.status(&self.game)
     }
 
+    /// What the screens show now.
+    pub fn values(&self) -> kepler_ui::Values {
+        self.show.values(&self.game)
+    }
+
     /// What to draw now.
     pub fn picture(&self) -> Picture {
         let part = if self.paused { 1.0 } else { self.clock.part() };

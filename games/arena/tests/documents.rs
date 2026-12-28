@@ -26,10 +26,15 @@ fn it_lists_each_document_by_name() {
     for name in ["b.yaml", "a.yml", "deep/z.JSON", "c.json", ".DS_Store"] {
         fs::write(folder.join(name), "{}").unwrap();
     }
-    let list = build::list(&folder).unwrap();
+    let list = build::list(&folder, "entities", "DOCUMENTS").unwrap();
     assert_eq!(names(&list), ["a.yml", "b.yaml", "c.json", "deep/z.JSON"]);
     assert!(list.contains("[(&str, &str); 4]"), "{list}");
     assert!(!list.contains(env!("CARGO_MANIFEST_DIR")), "{list}");
+    let ui = build::list(&folder, "ui", "SCREENS").unwrap();
+    assert!(
+        ui.contains("pub const SCREENS") && ui.contains("\"/ui/\""),
+        "{ui}"
+    );
 }
 
 #[test]
@@ -37,7 +42,7 @@ fn it_refuses_what_it_would_leave_out() {
     let refused = |name: &str, bytes: &[u8]| {
         let folder = folder("documents-refused");
         fs::write(folder.join(name), bytes).unwrap();
-        build::list(&folder).unwrap_err()
+        build::list(&folder, "entities", "DOCUMENTS").unwrap_err()
     };
     let why = refused("deep/lava.yaml.txt", b"");
     assert!(
@@ -54,6 +59,6 @@ fn it_refuses_a_link() {
     let folder = folder("documents-link");
     fs::write(folder.join("lava.yaml"), "").unwrap();
     std::os::unix::fs::symlink("lava.yaml", folder.join("link.yaml")).unwrap();
-    let why = build::list(&folder).unwrap_err();
+    let why = build::list(&folder, "entities", "DOCUMENTS").unwrap_err();
     assert!(why.contains("\"link.yaml\" is a link"), "{why}");
 }
