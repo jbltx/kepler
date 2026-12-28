@@ -101,7 +101,7 @@ impl Setup {
                 0
             }
         };
-        let rounds = Rounds::read(&game, &mut problems);
+        let rounds = Rounds::read(&game, &scene, &mut problems);
         let regions: Vec<Region> = scene.regions.iter().map(region).collect();
         for (i, region) in regions.iter().enumerate() {
             if let Err(why) = region.shape.check_query(region.at) {
@@ -213,13 +213,71 @@ pub(crate) struct Rounds {
     /// The effect that grants `State.Dead`. Who has no Health left gets it and goes down. Without
     /// it, nobody does.
     pub death: Option<EffectId>,
+    /// How often the player can go down, from the Base Value `Lives` of the controller `Round`. It
+    /// stands up again until the last time. One without that controller.
+    pub lives: u32,
+    /// Ticks from going down to standing up, from `RespawnSeconds` of `Round`.
+    pub respawn: u64,
+    /// Where the player stands up: the first spawn point of the scene with `Spawn.Player`. Without
+    /// one, it doesn't.
+    pub spawn: Option<[f64; 3]>,
 }
 
 impl Rounds {
-    fn read(game: &Game, problems: &mut Vec<Problem>) -> Self {
+    /// The fewest lives and the shortest wait in seconds.
+    const LEAST: [f64; 2] = [1.0, 0.0];
+    /// The most lives, and the longest wait: an hour.
+    const MOST: [f64; 2] = [1000.0, 3600.0];
+
+    fn read(game: &Game, scene: &Scene, problems: &mut Vec<Problem>) -> Self {
+        let mut rules = Self::LEAST;
+        let controllers = game.definitions.controllers.iter();
+        if let Some(round) = controllers.clone().find(|c| c.name == "Round") {
+            let attributes = round.attribute_sets.iter().flat_map(|s| &s.attributes);
+            let names = ["Lives", "RespawnSeconds"];
+            for attribute in attributes {
+                let Some(i) = names.iter().position(|n| *n == attribute.name) else {
+                    continue;
+                };
+                let value = attribute.base;
+                // Lives are whole.
+                let whole = i == 1 || value.fract() == 0.0;
+                if whole && (Self::LEAST[i]..=Self::MOST[i]).contains(&value) {
+                    rules[i] = value;
+                } else {
+                    let kind = ["a whole number", "a number"][i];
+                    problems.push(whole_game(format!(
+                        "`{}` of the controller Round is {value}, not {kind} from {} to {}",
+                        names[i],
+                        Self::LEAST[i],
+                        Self::MOST[i]
+                    )));
+                }
+            }
+        }
+        let spawn = scene.spawn_points.iter();
+        let mut spawn = spawn.filter(|p| p.tags.iter().any(|t| t == "Spawn.Player"));
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "checked above"
+        )]
         Self {
             death: granting(game, "State.Dead", problems),
+            lives: rules[0] as u32,
+            respawn: (rules[1] * 60.0).round() as u64,
+            spawn: spawn.next().map(|p| p.position),
         }
+    }
+}
+
+fn whole_game(message: String) -> Problem {
+    Problem {
+        source: "the whole game".into(),
+        document: 0,
+        path: String::new(),
+        rule: "unsupported",
+        message,
     }
 }
 
@@ -234,16 +292,10 @@ fn granting(game: &Game, tag: &str, problems: &mut Vec<Problem>) -> Option<Effec
         [] => None,
         [name] => Some(EffectId::of(name)),
         _ => {
-            problems.push(Problem {
-                source: "the whole game".into(),
-                document: 0,
-                path: String::new(),
-                rule: "unsupported",
-                message: format!(
-                    "arena applies the one effect that grants `{tag}`, and {} do",
-                    found.join(", ")
-                ),
-            });
+            problems.push(whole_game(format!(
+                "arena applies the one effect that grants `{tag}`, and {} do",
+                found.join(", ")
+            )));
             None
         }
     }

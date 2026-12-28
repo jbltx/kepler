@@ -10,7 +10,7 @@ use std::sync::Arc;
 #[path = "../examples/arena_digest.rs"]
 #[allow(dead_code)] // Only its playtests.
 mod arena_digest;
-use arena_digest::{FIREBALL_DOWNS_GOBLIN, run};
+use arena_digest::{FIREBALL_DOWNS_GOBLIN, HERO_RESPAWNS, run};
 
 /// The documents, with parts of them changed: the file, what was there, and what is there now.
 fn changed(changes: &[(&str, &str, &str)]) -> Result<Arc<Setup>, Refused> {
@@ -130,7 +130,8 @@ fn ticks(arena: &mut Arena, ticks: u32) {
 /// Walks south into the lava until it goes down.
 fn walk_into_lava(arena: &mut Arena) {
     arena.input(&Input::Move([0.0, -1.0])).unwrap();
-    for _ in 0..120 {
+    // From the spawn point too.
+    for _ in 0..300 {
         arena.tick().unwrap();
         if actor(arena, "player-1").is_down {
             return;
@@ -224,4 +225,135 @@ fn two_effects_that_grant_death_are_refused() {
             "arena applies the one effect that grants `State.Dead`, and DeadEffect, LavaBurnEffect do"
         ]
     );
+}
+
+#[test]
+fn the_hero_stands_up_again_at_the_spawn_point_with_a_new_life() {
+    let setup = Arc::new(Setup::from_texts(&DOCUMENTS).unwrap());
+    let (mut down, mut stood) = (None, 0);
+    let mut seen = vec![];
+    run(&setup, HERO_RESPAWNS, |label, arena| {
+        let hero = actor(arena, "player-1");
+        let tick = arena.world().tick();
+        match (hero.is_down, down) {
+            (true, None) => down = Some(tick),
+            (false, Some(since)) => {
+                // Three seconds, as `RespawnSeconds` says.
+                assert_eq!(tick - since, 180);
+                let at = hero.position.unwrap() - Vec3::new(0.0, 0.85, -8.0);
+                assert!(at.length() < 1e-3, "{at:?}");
+                stood += 1;
+                down = None;
+            }
+            _ => {}
+        }
+        if let Some(label) = label {
+            let ragdoll = arena.ragdoll(hero.entity).len();
+            let health = arena.value("player-1", "Health").unwrap();
+            seen.push((label.to_owned(), hero.is_down, ragdoll, health));
+        }
+    });
+    let expected = [
+        ("start", false, 0, 100.0),
+        ("in-lava", false, 0, 95.0),
+        ("last-health", false, 0, 5.0),
+        ("down", true, 11, 0.0),
+        ("still-down", true, 11, 0.0),
+        ("stands-up", false, 0, 100.0),
+        ("casts-again", false, 0, 100.0),
+    ];
+    let expected =
+        expected.map(|(label, down, parts, health)| (label.to_owned(), down, parts, health));
+    assert_eq!(seen, expected);
+}
+
+#[test]
+fn the_last_life_stays_down() {
+    let mut arena = weak_hero();
+    let entities = |arena: &Arena| arena.world().entity_count();
+    let before = entities(&arena);
+    walk_into_lava(&mut arena);
+    ticks(&mut arena, 180);
+    // The ragdoll is gone with all of its parts, and the hero walks again.
+    assert!(!actor(&arena, "player-1").is_down);
+    assert_eq!(entities(&arena), before);
+    assert_eq!(arena.value("player-1", "Health"), Some(5.0));
+    walk_into_lava(&mut arena);
+    ticks(&mut arena, 600);
+    assert!(actor(&arena, "player-1").is_down);
+    assert!(is_dead(&arena, "player-1"));
+}
+
+#[test]
+fn without_a_spawn_point_the_hero_stays_down() {
+    let texts = weak_hero_texts();
+    let texts: Vec<_> = texts
+        .iter()
+        .map(|(name, text)| {
+            let text = if *name == "arena_scene.yaml" {
+                text.replacen("      - Spawn.Player", "      - Rank.Runt", 1)
+            } else {
+                text.clone()
+            };
+            (*name, text)
+        })
+        .collect();
+    let texts: Vec<_> = texts
+        .iter()
+        .map(|(name, text)| (*name, &text[..]))
+        .collect();
+    let mut arena = Arena::new(&Arc::new(Setup::from_texts(&texts).unwrap()), 7);
+    walk_into_lava(&mut arena);
+    ticks(&mut arena, 600);
+    assert!(actor(&arena, "player-1").is_down);
+}
+
+#[test]
+fn a_restore_before_the_hero_stands_up_goes_on_the_same_way() {
+    let mut arena = weak_hero();
+    walk_into_lava(&mut arena);
+    ticks(&mut arena, 170);
+    let snapshot = arena.world().save().unwrap();
+    let hashes: Vec<u64> = (0..60)
+        .map(|_| {
+            arena.tick().unwrap();
+            arena.world().hash().unwrap()
+        })
+        .collect();
+    assert!(!actor(&arena, "player-1").is_down);
+    let mut other = weak_hero();
+    other.world_mut().load(&snapshot).unwrap();
+    let again: Vec<u64> = (0..60)
+        .map(|_| {
+            other.tick().unwrap();
+            other.world().hash().unwrap()
+        })
+        .collect();
+    assert_eq!(again, hashes);
+}
+
+#[test]
+fn rules_out_of_range_are_refused() {
+    let rules = "rounds_rules.yaml";
+    for (from, to, message) in [
+        (
+            "defaultBaseValue: 2.0",
+            "defaultBaseValue: 0",
+            "`Lives` of the controller Round is 0, not a whole number from 1 to 1000",
+        ),
+        (
+            "defaultBaseValue: 2.0",
+            "defaultBaseValue: 1.5",
+            "`Lives` of the controller Round is 1.5, not a whole number from 1 to 1000",
+        ),
+        (
+            "defaultBaseValue: 3.0",
+            "defaultBaseValue: -1",
+            "`RespawnSeconds` of the controller Round is -1, not a number from 0 to 3600",
+        ),
+    ] {
+        let Refused(problems) = changed(&[(rules, from, to)]).unwrap_err();
+        let messages: Vec<_> = problems.iter().map(|p| &p.message[..]).collect();
+        assert_eq!(messages, [message]);
+    }
 }

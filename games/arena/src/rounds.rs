@@ -1,11 +1,34 @@
-//! Who is down: Health reached 0, and the body fell as a ragdoll.
+//! Who is down: Health reached 0, and the body fell as a ragdoll. The player stands up again while
+//! it has lives left.
 
-use crate::game::{MIDDLE, Rules};
-use kepler_ecs::{Component, Entity, World};
-use kepler_math::{Transform, Vec3};
+use crate::game::{MIDDLE, Rules, middle};
+use kepler_ecs::{Component, Entity, Resource, World};
+use kepler_math::{Pcg32, Transform, Vec3};
 use kepler_physics::{Body, Joint, Motion, Physics, Shape};
-use kepler_ugas::{Anchor, AttributeId, EffectSpec};
+use kepler_ugas::{Anchor, AttributeId, ControllerId, EffectSpec};
 use serde::{Deserialize, Serialize};
+
+/// What a round has come to.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Round {
+    /// How often the player can still go down.
+    pub lives: u32,
+    /// For the controller that each new life gets.
+    pub seeds: Pcg32,
+}
+
+impl Resource for Round {
+    const NAME: &str = "arena.round";
+}
+
+/// Where and how the player stands up again.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Respawn {
+    pub feet: [f64; 3],
+    pub ticks: u64,
+    /// Of its placement: a new life starts as the scene does.
+    pub config: ControllerId,
+}
 
 /// Somebody whose Health reached 0. It has no character and no [`Anchor`] any more, so it walks
 /// nowhere, no region holds it, and no ability finds it.
@@ -15,6 +38,8 @@ pub(crate) struct Down {
     pub since: u64,
     /// The bodies of its ragdoll, in the order of [`PARTS`]. The first is the pelvis.
     pub parts: Vec<Entity>,
+    /// The tick at whose start it stands up again. `None` if it stays down.
+    pub stands_at: Option<u64>,
 }
 
 impl Component for Down {
@@ -102,8 +127,17 @@ pub(crate) fn deaths(world: &mut World) {
     }
 }
 
-/// Swaps the character for a ragdoll that has its place and speed.
+/// Swaps the character for a ragdoll that has its place and speed. The player loses a life.
 fn fall(world: &mut World, entity: Entity) {
+    let rules = Rules::of(world);
+    let mut stands_at = None;
+    if entity == rules.player {
+        let mut round = world.resource_mut::<Round>();
+        round.lives = round.lives.saturating_sub(1);
+        if let Some(respawn) = rules.respawn.as_ref().filter(|_| round.lives > 0) {
+            stands_at = Some(world.tick() + respawn.ticks);
+        }
+    }
     world.remove::<Anchor>(entity);
     let limbs = limbs();
     let parts: Vec<Entity> = limbs.iter().map(|_| world.spawn()).collect();
@@ -137,7 +171,47 @@ fn fall(world: &mut World, entity: Entity) {
     }
     drop(physics);
     let since = world.tick();
-    world.insert(entity, Down { since, parts });
+    world.insert(
+        entity,
+        Down {
+            since,
+            parts,
+            stands_at,
+        },
+    );
+}
+
+/// Stands up who is due, at the start of the tick: a new controller, as at the start of the game,
+/// and a character at the spawn point. Its ragdoll goes.
+pub(crate) fn respawns(world: &mut World) {
+    let rules = Rules::of(world);
+    let Some(respawn) = &rules.respawn else {
+        return;
+    };
+    let tick = world.tick();
+    let due = world.read::<Down>().get(rules.player).cloned();
+    let Some(down) = due.filter(|d| d.stands_at.is_some_and(|at| at <= tick)) else {
+        return;
+    };
+    let player = rules.player;
+    world.remove::<Down>(player);
+    let mut physics = world.part_mut::<Physics>(Physics::NAME);
+    for &part in &down.parts {
+        physics.remove_body(part);
+    }
+    physics.add_character(player, middle(respawn.feet));
+    drop(physics);
+    for part in down.parts {
+        world.despawn(part);
+    }
+    let seed = world.resource_mut::<Round>().seeds.derive().state();
+    kepler_ugas::add_controller(world, player, respawn.config, seed).expect("`load` checked it");
+    world.insert(
+        player,
+        Anchor {
+            position: respawn.feet,
+        },
+    );
 }
 
 /// The shape and place of each part of somebody's ragdoll, the pelvis first. Empty if it stands.
