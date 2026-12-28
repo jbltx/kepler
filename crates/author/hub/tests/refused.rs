@@ -6,7 +6,7 @@ use std::num::NonZeroU32;
 
 use kepler_protocol::{
     ClaimId, Path, Revision, Sequence, SessionId,
-    hub::{Code, Link, Request},
+    hub::{Code, Link, Reply, Request, Tool},
 };
 use serde_json::{Value, json};
 use support::{Agent, LOG, Project, call, edit, pattern, set, text};
@@ -131,6 +131,40 @@ fn each_refused_call_is_in_the_log() {
     );
     // Refusals are nobody else's news.
     let (result, inbox) = call(hub, Some(&ada.session.id), Request::Brief {});
+    assert!(result.is_ok());
+    assert!(inbox.is_empty(), "{inbox:?}");
+}
+
+/// A call that `kepler mcp` turned down is in the log too, with its tool and code, and nobody
+/// else's news.
+#[test]
+fn a_call_turned_down_before_the_hub_is_in_the_log() {
+    let project = Project::new(&[(BURN, r#"{ "damage": 5 }"#)]);
+    let hub = &mut project.open();
+    let (mut ada, bob) = (Agent::join(hub, "ada"), Agent::join(hub, "bob"));
+    let turned = Request::TurnedDown {
+        tool: Tool::Block,
+        code: Code::BadRequest,
+    };
+    assert_eq!(ada.call(hub, turned).unwrap(), Reply::Done);
+    let log = project.text(LOG).unwrap();
+    let entries: Vec<Value> = log
+        .lines()
+        .flat_map(|line| {
+            let line: Value = serde_json::from_str(line).unwrap();
+            line["entries"].as_array().cloned().unwrap_or_default()
+        })
+        .filter(|entry| entry["event"]["type"] == "turnedDown")
+        .collect();
+    let [entry] = &entries[..] else {
+        panic!("{entries:?}")
+    };
+    assert_eq!(entry["by"]["agent"], "ada");
+    assert_eq!(
+        entry["event"],
+        json!({ "type": "turnedDown", "tool": "block", "code": "badRequest" })
+    );
+    let (result, inbox) = call(hub, Some(&bob.session.id), Request::Brief {});
     assert!(result.is_ok());
     assert!(inbox.is_empty(), "{inbox:?}");
 }
