@@ -635,6 +635,12 @@ pub fn describe(out: &mut String, entry: &Entry) {
             let at = at.map(|at| format!(" about {at}")).unwrap_or_default();
             format!("was refused a {request}{at}: {why}")
         }
+        Event::TurnedDown { tool, code } => {
+            let name = |kind: Value| kind.as_str().unwrap_or_default().to_owned();
+            let tool = name(serde_json::to_value(tool).unwrap_or_default());
+            let why = name(serde_json::to_value(code).unwrap_or_default());
+            format!("was refused a {tool} before it reached the hub: {why}")
+        }
         // This hub doesn't make these yet.
         Event::Broken { .. } | Event::GameStarted { .. } | Event::GameEnded { .. } => {
             serde_json::to_string(&entry.event).unwrap_or_default()
