@@ -186,7 +186,8 @@ impl Live {
         Ok(tick)
     }
 
-    /// What a page sends: keys of the hero, never a decision for another character.
+    /// What a page sends: keys of the hero, and Enter's new round, never a decision for another
+    /// character.
     fn hero(&mut self, inputs: Vec<Input>) {
         for input in inputs {
             if !matches!(input, Input::Decide { .. }) {
@@ -1160,6 +1161,141 @@ mod tests {
             live.drive(&other, "goblin-1").unwrap_err().code,
             Code::NotFound
         );
+    }
+
+    /// The steps that a page got, in order.
+    fn steps(heard: &Receiver<Message>, steps: &mut Vec<Step<Input>>) {
+        for message in heard.try_iter() {
+            if let Message::Text(text) = message
+                && let Ok(step) = serde_json::from_str(&text)
+            {
+                steps.push(step);
+            }
+        }
+    }
+
+    /// Walks the hero into the lava, and keeps it there, until the round ends.
+    fn lose(live: &mut Live, heard: &Receiver<Message>, seen: &mut Vec<Step<Input>>) {
+        let mut walks = false;
+        for _ in 0..10_000 {
+            let arena = live.recorder().unwrap().game();
+            if arena.outcome().is_some() {
+                return;
+            }
+            let hero = arena.actors().find(|actor| actor.is_player).unwrap();
+            let in_lava = arena.regions_of("player-1").contains(&"LavaPit");
+            if !hero.is_down && !walks && !in_lava {
+                live.hero(vec![Input::Move([0.0, -1.0])]);
+                walks = true;
+            } else if walks && in_lava {
+                live.hero(vec![Input::Move([0.0, 0.0])]);
+                walks = false;
+            }
+            live.tick().unwrap();
+            steps(heard, seen);
+        }
+        panic!("the round never ended");
+    }
+
+    #[test]
+    fn the_hero_starts_a_new_round_and_the_replay_plays_through_it() {
+        let door = door(Ipv4Addr::LOCALHOST.into());
+        let mut live = lock(&door.live);
+        let arena = GameId("arena".into());
+        let (sender, heard) = sync_channel(QUEUE);
+        live.joining.push(sender);
+        let mut seen = vec![];
+        live.tick().unwrap();
+        let setup = Arc::new(Setup::from_texts(&DOCUMENTS).unwrap());
+        let mut page = Arena::new(&setup, SEED);
+        let (Ok(Message::Text(_)), Ok(Message::Binary(bytes))) =
+            (heard.try_recv(), heard.try_recv())
+        else {
+            panic!("no state");
+        };
+        page.world_mut().load(&bytes).unwrap();
+        assert_eq!(live.drive(&arena, "goblin-1"), Ok(DEADLINE));
+        let walk = serde_json::json!({ "walk": [1.0, 0.0] });
+        live.act(&arena, "goblin-1", &walk).unwrap();
+        lose(&mut live, &heard, &mut seen);
+        let game = live.recorder().unwrap().game();
+        assert_eq!(game.outcome(), Some(kepler_arena::Outcome::Lost));
+        for _ in 0..30 {
+            live.tick().unwrap();
+        }
+
+        // Enter on the page. The tick goes on, and so does the session.
+        let restart = live.recorder().unwrap().tick();
+        live.hero(vec![Input::Restart]);
+        assert_eq!(live.inputs, [Input::Restart]);
+        live.tick().unwrap();
+        let game = live.recorder().unwrap().game();
+        assert_eq!(game.outcome(), None);
+        assert_eq!(game.world().tick(), restart + 1);
+        assert_eq!(live.drive(&arena, "goblin-1"), Ok(DEADLINE));
+        assert_eq!(live.act(&arena, "goblin-1", &walk), Ok(restart + 1));
+        live.hero(vec![Input::Move([0.0, 1.0])]);
+        for _ in 0..60 {
+            live.tick().unwrap();
+        }
+
+        // A page that comes now sees the new round.
+        let (sender, late) = sync_channel(QUEUE);
+        live.joining.push(sender);
+        let hash = live.tick().unwrap();
+        let Ok(Message::Text(start)) = late.try_recv() else {
+            panic!("no start");
+        };
+        let start: Start = serde_json::from_str(&start).unwrap();
+        let Ok(Message::Binary(bytes)) = late.try_recv() else {
+            panic!("no state");
+        };
+        let mut joined = Arena::new(&setup, SEED);
+        joined.world_mut().load(&bytes).unwrap();
+        assert_eq!(start.hash, hash);
+        assert_eq!(joined.world().hash().unwrap(), hash);
+        assert_eq!(joined.outcome(), None);
+        for _ in 0..30 {
+            live.tick().unwrap();
+        }
+        steps(&heard, &mut seen);
+
+        // The replay plays through the restart, with the hashes that the page saw.
+        let (replay, arena) = live.recorder.take().unwrap().finish().unwrap();
+        drop(live);
+        let restarts = replay.inputs.iter().filter(|t| t.input == Input::Restart);
+        assert_eq!(restarts.map(|t| t.tick).collect::<Vec<_>>(), [restart]);
+        assert_eq!(seen.first().map(|step| step.tick), Some(1));
+        // Each tick after the first, up to the end.
+        assert_eq!(seen.len() as u64, replay.last() - 1);
+        assert_eq!(seen.last().map(|step| step.tick + 1), Some(replay.last()));
+        // A recorded hash is after the inputs of its tick, and a step's before them.
+        let quiet = seen
+            .iter()
+            .filter(|s| replay.inputs_at(s.tick + 1).next().is_none());
+        for step in quiet {
+            let at = usize::try_from(step.tick + 1).unwrap();
+            assert_eq!(replay.hashes[at], step.hash, "tick {}", step.tick);
+        }
+        // The page ran the same ticks, the restart too.
+        for step in &seen {
+            assert_eq!(step.tick, page.world().tick());
+            for input in &step.inputs {
+                page.input(input).unwrap();
+            }
+            page.tick().unwrap();
+            assert_eq!(
+                page.world().hash().unwrap(),
+                step.hash,
+                "tick {}",
+                step.tick
+            );
+        }
+        let fresh = || Arena::new(&setup, SEED);
+        let played = kepler_replay::play(&replay, fresh(), fresh).unwrap();
+        let hash = arena.world().hash().unwrap();
+        assert_eq!(played.world().hash().unwrap(), hash);
+        assert_eq!(page.world().hash().unwrap(), hash);
     }
 
     #[test]
