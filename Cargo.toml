@@ -28,6 +28,7 @@ kepler-blocks = { path = "crates/author/blocks" }
 kepler-content = { path = "crates/author/content" }
 kepler-ecs = { path = "crates/sim/ecs" }
 kepler-hub = { path = "crates/author/hub" }
+kepler-input = { path = "crates/present/input" }
 kepler-math = { path = "crates/sim/math" }
 kepler-physics = { path = "crates/sim/physics" }
 kepler-protocol = { path = "crates/author/protocol" }
