@@ -1,0 +1,217 @@
+//! Runs the tests of the crates that call into C, C++ or generated machine code with
+//! AddressSanitizer, which stops at a bad read or write. Its LeakSanitizer then fails a test
+//! program that never freed some memory. The C++ of Jolt is built with it too. It needs a nightly
+//! toolchain and a build of its own, so it runs at night.
+
+use std::{path::Path, process::Command};
+
+use crate::{
+    Result, planted,
+    run::{command, output, read, show_command, target},
+};
+
+/// The leaks that it accepts.
+pub const LEAKS: &str = "gates/rules/leaks.txt";
+
+/// The crates whose tests it runs, by folder: Jolt, and wasmtime with the scripts of `sdk`'s tests.
+/// A file that `gates/rules/unsafe.txt` gives to the sanitizers must be in one.
+pub const CRATES: &[&str] = &["crates/sim/physics", "crates/sim/script", "sdk"];
+
+/// What a crate needs so that the tests reach its foreign code.
+fn features(folder: &str) -> &'static str {
+    match folder {
+        "crates/sim/script" => "wasm",
+        _ => "",
+    }
+}
+
+const FLAGS: &str = "-fsanitize=address -fno-omit-frame-pointer";
+
+/// `cargo test` with AddressSanitizer in Rust and in C and C++.
+fn sanitized(args: &[&str]) -> Result<Command> {
+    let host = output("rustc", &["-vV"])?;
+    let host = host.lines().find_map(|l| l.strip_prefix("host: "));
+    let host = host.ok_or("rustc names no host")?;
+    let mut command = command("cargo", &[&format!("+{}", planted::NIGHTLY), "test"]);
+    // Every flag is for this target only. Build scripts, which have no sanitizer, and the scripts
+    // that tests build for wasm32 stay as they are.
+    let under = host.replace('-', "_");
+    command
+        .args(["--target", host])
+        .args(args)
+        .env(
+            format!("CARGO_TARGET_{}_RUSTFLAGS", under.to_uppercase()),
+            "-Zsanitizer=address -Cforce-frame-pointers=yes",
+        )
+        // GCC's sanitizer runtime is another one than Rust's, which comes from LLVM.
+        .env(format!("CC_{under}"), "clang")
+        .env(format!("CXX_{under}"), "clang++")
+        .env(format!("CFLAGS_{under}"), FLAGS)
+        .env(format!("CXXFLAGS_{under}"), FLAGS)
+        .env("ASAN_OPTIONS", "detect_leaks=1")
+        .env("RUST_BACKTRACE", "0");
+    Ok(command)
+}
+
+pub fn run() -> Result {
+    // The tests of `sdk` build scripts for wasm32, with the same toolchain.
+    planted::install(&[], &["wasm32-unknown-unknown"])?;
+    catches_planted_bugs()?;
+    // Its own folder: nothing in it fits a normal build.
+    let folder = target()?.join("sanitizers");
+    let accepted = write_suppressions(&read(LEAKS)?, &folder)?;
+    for crate_folder in CRATES {
+        let manifest = format!("{crate_folder}/Cargo.toml");
+        let mut args = vec!["--locked", "--manifest-path", &manifest, "--lib", "--tests"];
+        let features = features(crate_folder);
+        if !features.is_empty() {
+            args.extend(["--features", features]);
+        }
+        let mut test = sanitized(&args)?;
+        test.env("CARGO_TARGET_DIR", &folder).env(
+            "LSAN_OPTIONS",
+            format!("suppressions={}", accepted.display()),
+        );
+        show_command(&mut test).map_err(|e| {
+            format!(
+                "{e}\nThe tests of {crate_folder} failed with the sanitizers. A report of \
+                 AddressSanitizer or LeakSanitizer starts with `==<process>==ERROR` above"
+            )
+        })?;
+    }
+    println!("the sanitizers find nothing in {}", CRATES.join(", "));
+    Ok(())
+}
+
+/// Turns the list into a file for LeakSanitizer, and returns its path.
+fn write_suppressions(list: &str, folder: &Path) -> Result<std::path::PathBuf> {
+    let text = suppressions(list)?;
+    std::fs::create_dir_all(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+    let path = folder.join("leaks.supp");
+    std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(path)
+}
+
+/// `leak:<function>` for each line `<function> # <reason>`.
+fn suppressions(list: &str) -> Result<String> {
+    let mut text = String::new();
+    for line in list
+        .lines()
+        .filter(|l| !l.starts_with('#') && !l.is_empty())
+    {
+        let function = line.split_once(" # ").and_then(|(function, reason)| {
+            let function = function.trim();
+            let one_word = !function.is_empty() && !function.contains(char::is_whitespace);
+            (one_word && !reason.trim().is_empty()).then_some(function)
+        });
+        let function =
+            function.ok_or_else(|| format!("{LEAKS}: not `<function> # <reason>`: {line}"))?;
+        text.push_str(&format!("leak:{function}\n"));
+    }
+    Ok(text)
+}
+
+/// Built like Jolt: by the C++ compiler in `CXX_<target>`, with the flags in `CXXFLAGS_<target>`.
+const BUILD: &str = r#"
+use std::{env, path::PathBuf, process::Command};
+
+fn main() {
+    let out = PathBuf::from(env::var("OUT_DIR").unwrap());
+    let under = env::var("TARGET").unwrap().replace('-', "_");
+    let flags = env::var(format!("CXXFLAGS_{under}")).unwrap_or_default();
+    let object = out.join("planted.o");
+    let compiler = env::var(format!("CXX_{under}")).unwrap_or("c++".into());
+    let mut compile = Command::new(compiler);
+    compile.args(flags.split_whitespace()).args(["-c", "planted.cpp", "-o"]).arg(&object);
+    assert!(compile.status().unwrap().success());
+    let library = out.join("libplanted.a");
+    assert!(Command::new("ar").arg("crs").arg(library).arg(&object).status().unwrap().success());
+    println!("cargo:rustc-link-search=native={}", out.display());
+    println!("cargo:rustc-link-lib=static=planted");
+    println!("cargo:rustc-link-lib=stdc++");
+    println!("cargo:rerun-if-changed=planted.cpp");
+}
+"#;
+
+const CPP: &str = r#"
+extern "C" void planted_leak() {
+    int* volatile kept = new int[16]();
+    kept = nullptr;
+}
+
+extern "C" int planted_overflow(int at) {
+    int* all = new int[4]();
+    int value = all[at];
+    delete[] all;
+    return value;
+}
+"#;
+
+const TESTS: &str = r"
+unsafe extern {
+    safe fn planted_leak();
+    safe fn planted_overflow(at: i32) -> i32;
+}
+
+#[test]
+fn leaks_in_cpp() {
+    planted_leak();
+}
+
+#[test]
+fn reads_past_the_end_in_cpp() {
+    assert!(planted_overflow(4) >= i32::MIN);
+}
+
+#[test]
+fn leaks_in_rust() {
+    std::mem::forget(vec![1u8; 64]);
+}
+";
+
+fn catches_planted_bugs() -> Result {
+    let folder = planted::write(
+        "planted-sanitizers",
+        &[
+            ("build.rs", BUILD),
+            ("planted.cpp", CPP),
+            ("src/lib.rs", TESTS),
+        ],
+    )?;
+    let leak = "LeakSanitizer: detected memory leaks";
+    for (test, bug, says) in [
+        ("leaks_in_cpp", "a leak in C++", leak),
+        (
+            "reads_past_the_end_in_cpp",
+            "a read past the end in C++",
+            "heap-buffer-overflow",
+        ),
+        ("leaks_in_rust", "a leak in Rust", leak),
+    ] {
+        let mut run = sanitized(&["--lib", "--", "--exact", test])?;
+        run.current_dir(&folder)
+            .env("CARGO_TARGET_DIR", folder.join("target"));
+        planted::must_catch(bug, &mut run, says)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_accepted_leak_needs_a_reason() {
+        let list = "# A comment.\n\na::b # Why.\nc # Why not.\n";
+        assert_eq!(suppressions(list), Ok("leak:a::b\nleak:c\n".into()));
+        for bad in ["a::b", "a::b # ", " # Why.", "a b # Why."] {
+            assert!(suppressions(bad).is_err(), "{bad}");
+        }
+        let ours = std::fs::read_to_string(
+            Path::new(&std::env::var("CARGO_MANIFEST_DIR").unwrap())
+                .join("..")
+                .join(LEAKS),
+        );
+        suppressions(&ours.unwrap()).unwrap();
+    }
+}
