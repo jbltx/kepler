@@ -1,5 +1,7 @@
 //! The running game.
 
+use crate::behavior::Behavior;
+use crate::perception::{self, Aware, Facing, START_FACING};
 use crate::regions::{self, Applied};
 use crate::rounds::{self, Down, Outcome, Respawn, Round};
 use crate::{Input, Setup};
@@ -48,6 +50,10 @@ pub(crate) struct Rules {
     blocked: Vec<TagId>,
     /// For each region what it applies, in this order.
     pub regions: Vec<Vec<EffectId>>,
+    /// Of everybody who does something by itself.
+    pub behaviors: BTreeMap<Entity, Behavior>,
+    /// The effect that says whom somebody sees.
+    pub perceiving: Option<EffectId>,
     /// What somebody gets whose Health reaches 0. Without it, nobody goes down.
     pub death: Option<EffectId>,
     /// How the player stands up again. `None` if it doesn't.
@@ -177,6 +183,8 @@ impl Arena {
         kepler_ugas::install(&mut world, Arc::clone(&setup.content));
         world.set_resource(Walk::default());
         world.set_resource(Applied::default());
+        world.set_resource(Aware::default());
+        world.register::<Facing>();
         world.register::<Down>();
 
         let mut physics = Physics::default();
@@ -189,6 +197,7 @@ impl Arena {
         }
         let mut seeds = Pcg32::new(seed, 0);
         let mut entities = vec![];
+        let mut behaviors = BTreeMap::new();
         for placement in &setup.scene.placements {
             let entity = world.spawn();
             let seed = seeds.derive().state();
@@ -197,6 +206,12 @@ impl Arena {
             if let Some(position) = placement.position {
                 physics.add_character(entity, middle(position));
                 world.insert(entity, Anchor { position });
+            }
+            if let Some(behavior) = setup.behaviors.of[entities.len()] {
+                if behavior.sight_range.is_some() {
+                    world.insert(entity, Facing(START_FACING));
+                }
+                behaviors.insert(entity, behavior);
             }
             entities.push(entity);
         }
@@ -209,6 +224,8 @@ impl Arena {
             required: setup.actions.required.clone(),
             blocked: setup.actions.blocked.clone(),
             regions: effects.collect(),
+            behaviors,
+            perceiving: setup.behaviors.perceiving,
             death: setup.rounds.death,
             respawn: setup.rounds.spawn.map(|feet| Respawn {
                 feet,
@@ -233,6 +250,7 @@ impl Arena {
             .add("movement", movement)
             .add("physics", physics_step)
             .add("regions", regions::update)
+            .add("perception", perception::update)
             .add("effects", kepler_ugas::tick)
             .add("deaths", rounds::deaths)
             .add("outcome", rounds::outcome);
@@ -356,6 +374,17 @@ impl Arena {
             .collect()
     }
 
+    /// Whom somebody saw when it last looked, by [`names`](Self::names), in the order of the scene.
+    #[must_use]
+    pub fn aware_of(&self, name: &str) -> Vec<String> {
+        let Some(observer) = self.entity(name) else {
+            return vec![];
+        };
+        let seen = self.world.resource::<Aware>().seen_by(observer);
+        let names = self.names().filter(|(_, e)| seen.contains(e));
+        names.map(|(name, _)| name).collect()
+    }
+
     /// Somebody as a UGAS save document. It has none of the effects of a region: the document can't
     /// say yet which regions it is in, and a load elsewhere must not leave it burning for good. That
     /// includes an effect from elsewhere that a region's merged into: leaving would end it, too.
@@ -366,8 +395,9 @@ impl Arena {
     /// As [`save::capture_without`].
     pub fn save_document(&mut self, name: &str) -> Result<save::Snapshot, CaptureError> {
         let entity = self.entity(name).ok_or(CaptureError::NoController)?;
-        let applied = self.world.resource::<Applied>().to(entity);
-        save::capture_without(&mut self.world, entity, name, &applied)
+        let mut left_out = self.world.resource::<Applied>().to(entity);
+        left_out.extend(self.world.resource::<Aware>().handles(entity));
+        save::capture_without(&mut self.world, entity, name, &left_out)
     }
 }
 

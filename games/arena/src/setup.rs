@@ -1,5 +1,6 @@
 //! What a game starts from: the documents, checked and ready to run.
 
+use crate::behavior::Behaviors;
 use crate::game::{BODY, middle};
 use crate::input::{self, Actions, problem};
 use kepler_content::{Document, Format, Game, Kind, Load, Problem, Scene, Value, check, load};
@@ -42,6 +43,8 @@ pub struct Setup {
     pub(crate) player: usize,
     /// For each placement the largest Mana that it can have, if its documents have a number for it.
     pub(crate) most_mana: Vec<Option<f64>>,
+    /// What placements do by themselves.
+    pub(crate) behaviors: Behaviors,
     pub(crate) rounds: Rounds,
     /// For each placement what it has from the start, without the bounds of its attributes.
     starts: Vec<ControllerDef>,
@@ -101,6 +104,7 @@ impl Setup {
                 0
             }
         };
+        let behaviors = Behaviors::read(&game, &scene, &mut problems);
         let rounds = Rounds::read(&game, &scene, &mut problems);
         let regions: Vec<Region> = scene.regions.iter().map(region).collect();
         for (i, region) in regions.iter().enumerate() {
@@ -130,6 +134,7 @@ impl Setup {
             regions,
             player,
             most_mana,
+            behaviors,
             rounds,
             starts,
             tags,
@@ -151,7 +156,8 @@ impl Setup {
     }
 
     /// Whether a game with the documents of `before` can go on with these. The scene, and what a
-    /// controller starts with, are in the state, so a change to them would do nothing.
+    /// controller starts with, are in the state, so a change to them would do nothing. Who sees
+    /// whom is in the state too, so behaviors and the effect of perceiving can't change either.
     ///
     /// # Errors
     /// Says what such a game can't change.
@@ -173,6 +179,11 @@ impl Setup {
                     "the attributes of `{name}`, their Base Values, its abilities or its tags"
                 ));
             }
+        }
+        if self.behaviors != before.behaviors {
+            return fail(
+                "what controllers do by themselves, or the effect that grants `State.Perceiving`",
+            );
         }
         Ok(())
     }

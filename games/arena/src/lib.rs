@@ -40,19 +40,22 @@
 //! 3. **Movement**: whether the player may walk now.
 //! 4. **Physics** moves everybody to where they are at the end of the tick.
 //! 5. **Regions**: who is inside there gets the effects, then who is not loses them.
-//! 6. **Effects**: UGAS runs from the start of the tick to its end. Waits of abilities, periods and
+//! 6. **Perception**: goblins look, each every few ticks, see the [`perception`] module.
+//! 7. **Effects**: UGAS runs from the start of the tick to its end. Waits of abilities, periods and
 //!    expiries happen at their own times in between. What a region applied counts from the start.
-//! 7. **Deaths**: who has no Health left goes down. It gets the effect that grants `State.Dead`,
+//! 8. **Deaths**: who has no Health left goes down. It gets the effect that grants `State.Dead`,
 //!    and its body falls as a ragdoll. The player loses a life.
-//! 8. **Outcome**: the round is lost when the player is down with no life left, and won when
+//! 9. **Outcome**: the round is lost when the player is down with no life left, and won when
 //!    everybody on another team is down. The player gets the effect that grants `Round.Lost` or
 //!    `Round.Won`.
 
+mod behavior;
 mod clock;
 mod explain;
 mod game;
 mod happened;
 mod input;
+pub mod perception;
 mod regions;
 mod rounds;
 mod setup;
