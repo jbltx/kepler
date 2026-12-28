@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 #[path = "../examples/arena_digest.rs"]
 mod arena_digest;
-use arena_digest::{GOBLIN_SEES_YOU, run};
+use arena_digest::{GOBLIN_HITS_YOU, GOBLIN_SEES_YOU, run};
 
 const BEHAVIOR: &str = "goblin_behavior.yaml";
 const SCENE: &str = "arena_scene.yaml";
@@ -165,4 +165,36 @@ fn a_goblin_without_a_chase_speed_stays_and_a_faster_one_gets_further() {
     let faster = (BEHAVIOR, "defaultBaseValue: 3.0", "defaultBaseValue: 4.5");
     let further = moved(&walked(&changed(&[faster]).unwrap()));
     assert!(usual > 3.0 && further > usual + 1.0, "{usual} {further}");
+}
+
+/// The hero's Health at the end of the playtest where a goblin hits.
+fn health_after_hits(setup: &Arc<Setup>) -> f64 {
+    let mut health = None;
+    run(setup, GOBLIN_HITS_YOU, |_, arena| {
+        health = arena.value("player-1", "Health");
+    });
+    health.unwrap()
+}
+
+#[test]
+fn a_claw_needs_its_target_near_when_it_lands() {
+    assert_eq!(health_after_hits(&changed(&[]).unwrap()), 80.0);
+    let short = ("goblin_claw.yaml", "maxRange: 2.0", "maxRange: 1.0");
+    assert_eq!(
+        health_after_hits(&changed(&[short]).unwrap()),
+        100.0,
+        "it stops at 1.5 m"
+    );
+    let unarmed = (
+        BEHAVIOR,
+        "abilities:\n  - abilityClass: GoblinClawAbility  # arena grants it to each Goblin, and uses it within Reach\n    level: 1\n",
+        "",
+    );
+    assert_eq!(health_after_hits(&changed(&[unarmed]).unwrap()), 100.0);
+    let slow = ("goblin_claw.yaml", "  value: 1.5", "  value: 60");
+    assert_eq!(
+        health_after_hits(&changed(&[slow]).unwrap()),
+        90.0,
+        "one hit a minute"
+    );
 }

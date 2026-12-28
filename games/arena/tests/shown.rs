@@ -116,7 +116,8 @@ fn an_actor_shows_what_it_can_do() {
     assert!(hero(&arena).is_player && !goblins.iter().any(|a| a.is_player));
     for goblin in goblins {
         assert_eq!((goblin.mana, goblin.max_mana), (None, None));
-        assert_eq!(flags(goblin), (false, false, false, false));
+        // The claw of `GoblinBehavior` costs nothing.
+        assert_eq!(flags(goblin), (false, false, true, false));
     }
 }
 

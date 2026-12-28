@@ -181,11 +181,14 @@ impl Arena {
                 physics.add_character(entity, middle(position));
                 world.insert(entity, Anchor { position });
             }
-            if let Some(behavior) = setup.behaviors.of[entities.len()] {
+            if let Some(behavior) = &setup.behaviors.of[entities.len()] {
                 if behavior.sight_range.is_some() {
                     world.insert(entity, Facing(START_FACING));
                 }
-                behaviors.insert(entity, behavior);
+                for attack in &behavior.attacks {
+                    kepler_ugas::grant(&mut world, entity, *attack).expect("`load` checked it");
+                }
+                behaviors.insert(entity, behavior.clone());
             }
             entities.push(entity);
         }

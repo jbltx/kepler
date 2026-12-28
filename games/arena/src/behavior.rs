@@ -6,10 +6,11 @@
 
 use kepler_content::{Game, Problem, Scene};
 use kepler_ugas::EffectId;
+use kepler_ugas::content::AbilityGrant;
 use std::collections::BTreeMap;
 
 /// Of one controller. A change needs a new game: the state doesn't hold it.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Behavior {
     /// Metres. Without `SightRange` it sees nothing.
     pub sight_range: Option<f64>,
@@ -19,6 +20,9 @@ pub(crate) struct Behavior {
     pub chase_speed: Option<f64>,
     /// Metres along the ground. It stops this near, from `Reach`, 1.5 without.
     pub reach: f64,
+    /// The abilities of the behavior's controller. Arena grants them, and tries them on whom it
+    /// chases once that one is within reach.
+    pub attacks: Vec<AbilityGrant>,
 }
 
 /// For the whole game.
@@ -47,6 +51,7 @@ impl Behaviors {
                 sight_half_angle: 180.0,
                 chase_speed: None,
                 reach: 1.5,
+                attacks: found.abilities.clone(),
             };
             for attribute in attributes {
                 let value = attribute.base;
@@ -72,9 +77,10 @@ impl Behaviors {
         let mut read_once = BTreeMap::new();
         let of = scene.placements.iter().map(|p| {
             let controller = &p.controller[..];
-            *read_once
+            let behavior = read_once
                 .entry(controller)
-                .or_insert_with(|| read(controller))
+                .or_insert_with(|| read(controller));
+            behavior.clone()
         });
         Self {
             of: of.collect(),
