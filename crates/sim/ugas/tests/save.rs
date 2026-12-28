@@ -191,6 +191,8 @@ fn many_small_steps_lose_no_execution() {
         let mut count = 0;
         while !document.active_effects.is_empty() {
             let step = advance(&content, &document, 1.0 / 60.0, None).unwrap();
+            // An effect is listed only if it missed an execution.
+            assert!(step.executions.iter().all(|e| e.count > 0), "{period}");
             count += step.executions.iter().map(|e| e.count).sum::<u64>();
             document = step.document;
         }
