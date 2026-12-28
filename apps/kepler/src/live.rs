@@ -71,10 +71,11 @@ const MESSAGE: usize = 64 << 10;
 const INPUTS: usize = 32;
 /// How long a page waits for its next step, at most, before it reads again.
 const POLL: Duration = Duration::from_millis(5);
-/// How long a page has to close its connection once the run ended.
-const CLOSE: Duration = Duration::from_secs(4);
+/// How long a page has to close its connection once the run ended. A page without a graphics card
+/// can take seconds for a frame.
+const CLOSE: Duration = Duration::from_secs(10);
 /// How long the host waits for pages to hear that the run ended.
-const GOODBYE: Duration = Duration::from_secs(6);
+const GOODBYE: Duration = Duration::from_secs(12);
 
 pub struct Options {
     pub project: Option<PathBuf>,
@@ -738,6 +739,211 @@ mod tests {
             live: Arc::new(Mutex::new(Live::new(&setup))),
             open: AtomicUsize::new(0),
         }
+    }
+
+    /// A folder that goes away with the test.
+    struct Temp(PathBuf);
+
+    impl Temp {
+        fn new(name: &str) -> Self {
+            let path =
+                std::env::temp_dir().join(format!("kepler-live-{name}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&path);
+            fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for Temp {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn ask(address: SocketAddr, head: &str) -> String {
+        let mut stream = TcpStream::connect(address).unwrap();
+        stream.write_all(head.as_bytes()).unwrap();
+        let mut answer = String::new();
+        let _ = stream.read_to_string(&mut answer);
+        answer
+    }
+
+    /// Runs ticks until a page joined, so that the next one sends it the state.
+    fn tick_until_joined(live: &Shared) {
+        loop {
+            let mut live = lock(live);
+            if !live.joining.is_empty() {
+                live.tick().unwrap();
+                return;
+            }
+            drop(live);
+            thread::yield_now();
+        }
+    }
+
+    #[test]
+    fn the_door_serves_the_page_and_a_page_follows_the_run() {
+        let folder = Temp::new("door");
+        fs::write(folder.0.join("index.html"), "<p>arena</p>").unwrap();
+        fs::write(folder.0.join("notes.txt"), "not served").unwrap();
+        let setup = Arc::new(Setup::from_texts(&DOCUMENTS).unwrap());
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let address = listener.local_addr().unwrap();
+        let door = Arc::new(Door {
+            address,
+            is_open: false,
+            files: Files::read(&folder.0).unwrap(),
+            live: Arc::new(Mutex::new(Live::new(&setup))),
+            open: AtomicUsize::new(0),
+        });
+        let accepting = Arc::clone(&door);
+        thread::spawn(move || accept(&listener, &accepting));
+
+        let host = format!("Host: 127.0.0.1:{}\r\n", address.port());
+        let page = ask(address, &format!("GET /?live HTTP/1.1\r\n{host}\r\n"));
+        assert!(
+            page.starts_with("HTTP/1.1 200 OK") && page.ends_with("<p>arena</p>"),
+            "{page}"
+        );
+        assert!(page.contains("Content-Type: text/html"));
+        let get = |head: String| {
+            ask(address, &head)
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .to_owned()
+        };
+        assert!(get(format!("GET /notes.txt HTTP/1.1\r\n{host}\r\n")).contains("404"));
+        assert!(get(format!("POST / HTTP/1.1\r\n{host}\r\n")).contains("405"));
+        assert!(get("GET / HTTP/1.1\r\nHost: evil.example\r\n\r\n".into()).contains("421"));
+        assert!(get(format!("GET /live HTTP/1.1\r\n{host}\r\n")).contains("403"));
+
+        let mut request = tungstenite::client::IntoClientRequest::into_client_request(format!(
+            "ws://127.0.0.1:{}/live",
+            address.port()
+        ))
+        .unwrap();
+        let origin = format!("http://127.0.0.1:{}", address.port());
+        request
+            .headers_mut()
+            .insert("Origin", origin.parse().unwrap());
+        let (mut socket, _) =
+            tungstenite::client(request, TcpStream::connect(address).unwrap()).unwrap();
+        tick_until_joined(&door.live);
+        let Message::Text(start) = socket.read().unwrap() else {
+            panic!("no start");
+        };
+        let start: Start = serde_json::from_str(&start).unwrap();
+        assert!(matches!(socket.read().unwrap(), Message::Binary(_)));
+
+        // The hero's keys go into the journal at the host's tick, and come back in its step.
+        socket
+            .send(Message::text(r#"[{"Move": [0.0, 1.0]}]"#))
+            .unwrap();
+        loop {
+            let mut live = lock(&door.live);
+            let has = !live.inputs.is_empty();
+            if has {
+                live.tick().unwrap();
+                break;
+            }
+            drop(live);
+            thread::yield_now();
+        }
+        let Message::Text(step) = socket.read().unwrap() else {
+            panic!("no step");
+        };
+        let step: Step<Input> = serde_json::from_str(&step).unwrap();
+        assert_eq!(step.tick, start.start);
+        assert_eq!(step.inputs, vec![Input::Move([0.0, 1.0])]);
+
+        // Something else than inputs ends the connection.
+        socket.send(Message::text("hello")).unwrap();
+        let ended = loop {
+            match socket.read() {
+                Ok(Message::Close(_)) | Err(_) => break true,
+                Ok(_) => {}
+            }
+        };
+        assert!(ended);
+    }
+
+    #[test]
+    fn a_run_ends_with_its_replay_and_tells_the_pages() {
+        let folder = Temp::new("end");
+        let out = folder.0.join("live.replay");
+        let door = door(Ipv4Addr::LOCALHOST.into());
+        let (sender, heard) = sync_channel(QUEUE);
+        lock(&door.live).joining.push(sender);
+        let stop = AtomicBool::new(false);
+        assert_eq!(play(&door.live, Some(3), &stop, &out, &door).unwrap(), DONE);
+        let replay = kepler_replay::Replay::<Input>::from_bytes(&fs::read(&out).unwrap()).unwrap();
+        assert_eq!(replay.hashes.len(), 4);
+        // The page got the state after the first tick, then two steps, and then nothing more.
+        let messages: Vec<_> = heard.try_iter().collect();
+        assert_eq!(messages.len(), 4);
+        assert!(heard.try_recv().is_err());
+        let mut live = lock(&door.live);
+        assert!(live.tick().is_err());
+        let arena = GameId("arena".into());
+        assert_eq!(
+            live.drive(&arena, "goblin-1").unwrap_err().code,
+            Code::NotFound
+        );
+        drop(live);
+        // Stopped before the first tick.
+        let door = self::door(Ipv4Addr::LOCALHOST.into());
+        stop.store(true, SeqCst);
+        play(&door.live, None, &stop, &out, &door).unwrap();
+        let replay = kepler_replay::Replay::<Input>::from_bytes(&fs::read(&out).unwrap()).unwrap();
+        assert_eq!(replay.hashes.len(), 1);
+    }
+
+    #[test]
+    fn the_page_must_be_built_first() {
+        let folder = Temp::new("files");
+        let missing = Files::read(&folder.0.join("nothing")).err().unwrap();
+        assert!(missing.1.contains("run.mjs build"), "{}", missing.1);
+        let empty = Files::read(&folder.0).err().unwrap();
+        assert!(empty.1.contains("no index.html"), "{}", empty.1);
+        assert_eq!(
+            content_type("kepler-player_bg.wasm"),
+            Some("application/wasm")
+        );
+        assert_eq!(content_type("check.js"), Some("text/javascript"));
+        assert_eq!(content_type("package.json"), Some("application/json"));
+        assert_eq!(content_type("README"), None);
+    }
+
+    #[test]
+    fn a_session_acts_and_senses_through_the_stage() {
+        let door = door(Ipv4Addr::LOCALHOST.into());
+        let mut live = lock(&door.live);
+        let arena = GameId("arena".into());
+        let (tick, sight) = live.sense(&arena, "goblin-1").unwrap();
+        assert_eq!(
+            (tick, &sight["me"]["name"]),
+            (0, &serde_json::json!("goblin-1"))
+        );
+        let stand = serde_json::json!("stand");
+        assert_eq!(live.act(&arena, "goblin-1", &stand), Ok(0));
+        for (action, want) in [
+            (serde_json::json!({ "fly": true }), Code::BadRequest),
+            (serde_json::json!({ "walk": [3.0, 0.0] }), Code::BadRequest),
+            (serde_json::json!({ "chase": "nobody" }), Code::BadRequest),
+        ] {
+            let refused = live.act(&arena, "goblin-1", &action).unwrap_err();
+            assert_eq!(refused.code, want, "{action}");
+        }
+        assert_eq!(
+            live.act(&arena, "player-1", &stand).unwrap_err().code,
+            Code::NotAllowed
+        );
+        assert_eq!(live.inputs.len(), 1);
+        assert_eq!(
+            live.input(Input::Press("Nothing".into())).unwrap_err().code,
+            Code::BadRequest
+        );
     }
 
     #[test]

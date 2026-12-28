@@ -493,6 +493,68 @@ pub fn held(view: &View, attribute: &str, expected: f64) -> Option<String> {
 mod tests {
     use super::*;
 
+    fn command(args: &[&str]) -> Result<Option<Command>, Failure> {
+        super::parse(&mut Parser::from_args(args.iter().copied()))
+    }
+
+    fn refused(args: &[&str]) -> String {
+        match command(args) {
+            Err(Failure(USED_WRONG, why)) => why,
+            Err(Failure(_, why)) => panic!("{why}"),
+            Ok(_) => panic!("{args:?} ran"),
+        }
+    }
+
+    #[test]
+    fn a_live_run_takes_its_own_options() {
+        let Ok(Some(Command::Live(live))) = command(&[
+            "arena",
+            "--hub",
+            "--bind",
+            "0.0.0.0",
+            "--port",
+            "0",
+            "--ticks",
+            "60",
+            "--out",
+            "x",
+            "--page",
+            "p",
+            "--project",
+            "q",
+            "--listen",
+            "0.0.0.0:7878",
+            "--cert",
+            "c",
+            "--key",
+            "k",
+            "--shared-address",
+        ]) else {
+            panic!("no live run");
+        };
+        assert!(!live.bind.is_loopback());
+        assert_eq!((live.port, live.ticks), (0, Some(60)));
+        assert_eq!(live.out, PathBuf::from("x"));
+        assert!(live.others.is_some() && live.shared_address);
+        let Ok(Some(Command::Live(live))) = command(&["--game", "arena", "--hub"]) else {
+            panic!("no live run");
+        };
+        assert!(live.bind.is_loopback() && live.others.is_none());
+        assert_eq!(live.port, live::PORT);
+
+        assert!(refused(&["--hub"]).contains("only arena"));
+        assert!(refused(&["arena", "--hub", "--script", "s.json"]).contains("--script"));
+        assert!(refused(&["arena", "--hub", "--listen", "0.0.0.0:1"]).contains("TLS"));
+        assert!(refused(&["arena", "--hub", "--shared-address"]).contains("--listen"));
+        assert!(refused(&["arena", "--port", "1", "--script", "s"]).contains("add --hub"));
+        assert!(refused(&["arena", "--hub", "--bind", "nowhere"]).contains("nowhere"));
+        assert!(matches!(command(&["--help"]), Ok(None)));
+        assert!(matches!(
+            command(&["--script", "s.json"]),
+            Ok(Some(Command::Script(_)))
+        ));
+    }
+
     fn parse(text: &str) -> serde_json::Result<Script> {
         serde_json::from_str(text)
     }

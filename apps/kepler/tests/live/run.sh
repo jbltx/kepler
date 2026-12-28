@@ -50,14 +50,20 @@ docker run --detach --name "$name-host" --hostname host --network-alias host "${
     -v "$page:/page:ro" -v "$work/project:/project" -v "$work/tls:/tls:ro" \
     "$image" /test/host.sh > /dev/null
 started=$(date +%s)
+said() {
+    for file in host.log page.json session.json; do
+        echo "$file: $(cat "$work/shared/$file" 2> /dev/null)" >&2
+    done
+    docker logs "$name-host" >&2 || true
+}
 if ! docker run --name "$name-browser" "${machine[@]}" "$image" /test/browser.sh; then
     echo "the browser's machine failed" >&2
-    docker logs "$name-host" >&2 || true
+    said
     exit 1
 fi
 if [ "$(docker wait "$name-host")" != 0 ]; then
     echo "the host failed" >&2
-    docker logs "$name-host" >&2
+    said
     exit 1
 fi
 
