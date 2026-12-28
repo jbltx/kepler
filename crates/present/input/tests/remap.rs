@@ -305,7 +305,7 @@ fn a_remap_of_a_remap_keeps_the_authored_slot() {
     remap("Key.T", "Key.G");
     let remaps: Vec<_> = mapper
         .remaps()
-        .map(|(s, i)| (s.authored.input.clone(), i.input.clone()))
+        .map(|(s, i)| (s.authored.input.clone(), i.unwrap().input.clone()))
         .collect();
     assert_eq!(remaps, [("Key.R".to_owned(), "Key.G".to_owned())]);
 

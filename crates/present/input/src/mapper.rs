@@ -1,4 +1,4 @@
-use crate::{Binding, DeviceInput, Mapping};
+use crate::{Binding, DeviceInput, Inputs, Mapping};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -39,6 +39,12 @@ pub enum Refusal {
     SwapNotRebindable,
     /// A binding would hold the same input twice.
     DuplicateInput,
+    /// The game keeps this input for itself, such as Escape for its menu.
+    Reserved,
+    /// This platform doesn't let the player use this device.
+    DeviceNotAllowed,
+    /// The slot isn't one of the documents, or the player may not change it.
+    NoSlot,
 }
 
 impl std::fmt::Display for Refusal {
@@ -49,6 +55,9 @@ impl std::fmt::Display for Refusal {
             Self::ComponentMismatch => "the new input has another number of components",
             Self::SwapNotRebindable => "the other action can't give up this input",
             Self::DuplicateInput => "a binding would have the same input twice",
+            Self::Reserved => "the game keeps this input for itself",
+            Self::DeviceNotAllowed => "this platform doesn't allow this device",
+            Self::NoSlot => "no binding that the player may change has this slot",
         })
     }
 }
@@ -79,8 +88,11 @@ pub struct Remapped {
 pub struct Mapper {
     platform: Option<String>,
     mappings: Vec<Mapping>,
-    remaps: BTreeMap<Slot, DeviceInput>,
+    /// `None` for a slot that the player unbound.
+    remaps: Remaps,
 }
+
+type Remaps = BTreeMap<Slot, Option<DeviceInput>>;
 
 /// A slot of a binding that applies, with its input now.
 struct Place {
@@ -104,7 +116,8 @@ struct SavedRemap {
     platform: Option<String>,
     action: String,
     authored: DeviceInput,
-    input: DeviceInput,
+    /// `null` for a slot that the player unbound.
+    input: Option<DeviceInput>,
 }
 
 impl Mapper {
@@ -119,37 +132,67 @@ impl Mapper {
         }
     }
 
-    /// The input of a slot now: the remap of the player, or the one of the document.
+    /// The input of a slot now: the remap of the player, or the one of the document. `None` if the
+    /// player unbound it.
     #[must_use]
-    pub fn current<'a>(&'a self, slot: &'a Slot) -> &'a DeviceInput {
-        self.remaps.get(slot).unwrap_or(&slot.authored)
+    pub fn current<'a>(&'a self, slot: &'a Slot) -> Option<&'a DeviceInput> {
+        match self.remaps.get(slot) {
+            Some(remap) => remap.as_ref(),
+            None => Some(&slot.authored),
+        }
     }
 
-    /// The remaps of the player, each with its slot.
-    pub fn remaps(&self) -> impl Iterator<Item = (&Slot, &DeviceInput)> {
-        self.remaps.iter()
+    /// The remaps of the player, each with its slot. `None` for an unbound slot.
+    pub fn remaps(&self) -> impl Iterator<Item = (&Slot, Option<&DeviceInput>)> {
+        self.remaps
+            .iter()
+            .map(|(slot, input)| (slot, input.as_ref()))
+    }
+
+    /// The platform that the mappings apply on.
+    #[must_use]
+    pub fn platform(&self) -> Option<&str> {
+        self.platform.as_deref()
+    }
+
+    /// The mappings of the documents, as they are.
+    #[must_use]
+    pub fn authored(&self) -> &[Mapping] {
+        &self.mappings
+    }
+
+    /// Every slot of the bindings of an action that apply on this platform, in the order of the
+    /// documents, with whether the player may change it.
+    #[must_use]
+    pub fn slots(&self, action_set: &str, action: &str) -> Vec<(Slot, bool)> {
+        let places = self.places(action_set).into_iter();
+        let places = places.filter(|p| p.slot.action == action);
+        places.map(|p| (p.slot, p.rebindable)).collect()
     }
 
     /// The bindings of an action that apply on this platform, with the inputs of now. Also those that
-    /// the player may not change: a settings screen leaves them out.
+    /// the player may not change: a settings screen leaves them out. An unbound slot drops its side
+    /// of a composite, and the whole binding of a list: a chord or an axis without one of its inputs
+    /// would do something else.
     #[must_use]
     pub fn bindings_for_action(&self, action_set: &str, action: &str) -> Vec<Binding> {
         let mappings = self.mappings.iter().filter(|m| self.applies(m, action_set));
         let bindings = mappings.flat_map(|m| m.bindings.iter().map(move |b| (m, b)));
         let bindings = bindings.filter(|(_, b)| b.action == action);
         bindings
-            .map(|(m, b)| self.now(m, b, &self.remaps))
+            .filter_map(|(m, b)| self.now(m, b, &self.remaps))
             .collect()
     }
 
-    /// All mappings, with the inputs of now.
+    /// All mappings, with the inputs of now. Unbound slots are left out as in
+    /// [`bindings_for_action`](Self::bindings_for_action).
     #[must_use]
     pub fn mappings(&self) -> Vec<Mapping> {
         let now = |m: &Mapping| Mapping {
             bindings: m
                 .bindings
                 .iter()
-                .map(|b| self.now(m, b, &self.remaps))
+                .filter_map(|b| self.now(m, b, &self.remaps))
                 .collect(),
             ..m.clone()
         };
@@ -174,38 +217,109 @@ impl Mapper {
             return Err(Refusal::InvalidInput);
         }
         let places = self.places(action_set);
-        let holds = |p: &&Place, input| p.rebindable && self.current(&p.slot) == input;
         let matches: Vec<&Place> = places
             .iter()
-            .filter(|p| p.slot.action == action && holds(p, old))
+            .filter(|p| p.slot.action == action && p.rebindable)
+            .filter(|p| self.current(&p.slot) == Some(old))
             .collect();
-        if matches.is_empty() {
-            return Err(Refusal::NoMatch);
+        self.apply(&places, &matches, Some(old), new, mode)
+    }
+
+    /// Puts `new` in a slot. A slot with an input does as
+    /// [`remap_binding`](Self::remap_binding) from that input, so every binding of the action with
+    /// it changes. An unbound slot gets `new` alone, and in `Swap` mode the other actions with `new`
+    /// lose it.
+    ///
+    /// # Errors
+    /// [`Refusal::NoSlot`] if no binding that the player may change on this platform has the slot,
+    /// or else as [`remap_binding`](Self::remap_binding).
+    pub fn rebind_slot(
+        &mut self,
+        slot: &Slot,
+        new: &DeviceInput,
+        mode: Mode,
+    ) -> Result<Remapped, Refusal> {
+        if !self.has_slot(slot) {
+            return Err(Refusal::NoSlot);
         }
-        if new.components() != old.components() {
+        if let Some(old) = self.current(slot).cloned() {
+            return self.remap_binding(&slot.action_set, &slot.action, &old, new, mode);
+        }
+        if !new.is_valid() {
+            return Err(Refusal::InvalidInput);
+        }
+        let places = self.places(&slot.action_set);
+        let matches: Vec<&Place> = places.iter().filter(|p| p.slot == *slot).collect();
+        self.apply(&places, &matches, None, new, mode)
+    }
+
+    /// Takes the input of a slot away, and of every other binding of the action with the same input,
+    /// as a remap would change them. Returns the slots that changed.
+    ///
+    /// # Errors
+    /// [`Refusal::NoSlot`] if no binding that the player may change on this platform has the slot.
+    pub fn unbind(&mut self, slot: &Slot) -> Result<Vec<Slot>, Refusal> {
+        if !self.has_slot(slot) {
+            return Err(Refusal::NoSlot);
+        }
+        let Some(old) = self.current(slot).cloned() else {
+            return Ok(vec![]);
+        };
+        let mut remaps = self.remaps.clone();
+        for place in self.places(&slot.action_set) {
+            let same = place.slot.action == slot.action && place.rebindable;
+            if same && self.current(&place.slot) == Some(&old) {
+                remaps.insert(place.slot, None);
+            }
+        }
+        Ok(self.replace(remaps))
+    }
+
+    /// Whether a binding that the player may change, and that applies here, has this slot.
+    fn has_slot(&self, slot: &Slot) -> bool {
+        let places = self.places(&slot.action_set);
+        places.iter().any(|p| p.rebindable && p.slot == *slot)
+    }
+
+    /// Puts `new` in the slots of `matches`, which held `old`. Changes nothing if it refuses.
+    fn apply(
+        &mut self,
+        places: &[Place],
+        matches: &[&Place],
+        old: Option<&DeviceInput>,
+        new: &DeviceInput,
+        mode: Mode,
+    ) -> Result<Remapped, Refusal> {
+        let Some(first) = matches.first() else {
+            return Err(Refusal::NoMatch);
+        };
+        let action = first.slot.action.clone();
+        let components =
+            old.map_or_else(|| first.slot.authored.components(), DeviceInput::components);
+        if new.components() != components {
             return Err(Refusal::ComponentMismatch);
         }
-        if new == old {
+        if old == Some(new) {
             return Ok(Remapped::default());
         }
         let others: Vec<&Place> = places
             .iter()
-            .filter(|p| p.slot.action != action && self.now_of(p) == new)
+            .filter(|p| p.slot.action != action && self.now_of(p) == Some(new))
             .collect();
         if mode == Mode::Swap && others.iter().any(|p| !p.rebindable) {
             return Err(Refusal::SwapNotRebindable);
         }
 
         let mut remaps = self.remaps.clone();
-        let mut set = |slot: &Slot, input: &DeviceInput| {
-            if *input == slot.authored {
+        let mut set = |slot: &Slot, input: Option<&DeviceInput>| {
+            if input == Some(&slot.authored) {
                 remaps.remove(slot);
             } else {
-                remaps.insert(slot.clone(), input.clone());
+                remaps.insert(slot.clone(), input.cloned());
             }
         };
-        for place in &matches {
-            set(&place.slot, new);
+        for place in matches {
+            set(&place.slot, Some(new));
         }
         let mut conflicts = vec![];
         for place in &others {
@@ -235,6 +349,46 @@ impl Mapper {
         let mut remaps = self.remaps.clone();
         remaps.retain(|slot, _| slot.action_set != action_set);
         self.replace(remaps)
+    }
+
+    /// Forgets the remaps of one action. Returns the slots that changed.
+    ///
+    /// The other actions keep theirs, so one of them may share an input with this one again: a
+    /// menu asks [`conflicts`](Self::conflicts) afterwards.
+    pub fn reset_action(&mut self, action_set: &str, action: &str) -> Vec<Slot> {
+        let mut remaps = self.remaps.clone();
+        remaps.retain(|slot, _| slot.action_set != action_set || slot.action != action);
+        self.replace(remaps)
+    }
+
+    /// Forgets every remap. Returns the slots that changed.
+    pub fn reset_all(&mut self) -> Vec<Slot> {
+        self.replace(BTreeMap::new())
+    }
+
+    /// The other actions of the set that have an input of this action now, on this platform, each
+    /// once and in the order of the documents.
+    #[must_use]
+    pub fn conflicts(&self, action_set: &str, action: &str) -> Vec<Conflict> {
+        let places = self.places(action_set);
+        let mine: Vec<&DeviceInput> = places
+            .iter()
+            .filter(|p| p.slot.action == action)
+            .filter_map(|p| self.now_of(p))
+            .collect();
+        let mut conflicts: Vec<Conflict> = vec![];
+        for place in places.iter().filter(|p| p.slot.action != action) {
+            let shared = self
+                .now_of(place)
+                .is_some_and(|input| mine.contains(&input));
+            if shared && !conflicts.iter().any(|c| c.action == place.slot.action) {
+                conflicts.push(Conflict {
+                    action: place.slot.action.clone(),
+                    is_rebindable: place.rebindable,
+                });
+            }
+        }
+        conflicts
     }
 
     /// The remaps, as a text for their own file. Never in the save of a game: they belong to the
@@ -268,10 +422,13 @@ impl Mapper {
                 authored: remap.authored,
             };
             let input = remap.input;
-            if !input.is_valid() || input.components() != slot.authored.components() {
+            let usable = |input: &DeviceInput| {
+                input.is_valid() && input.components() == slot.authored.components()
+            };
+            if !input.as_ref().is_none_or(usable) {
                 continue;
             }
-            if input == slot.authored || remaps.contains_key(&slot) {
+            if input.as_ref() == Some(&slot.authored) || remaps.contains_key(&slot) {
                 continue;
             }
             let fits = self
@@ -335,42 +492,62 @@ impl Mapper {
     }
 
     /// The input of a place now. A binding that the player may not change keeps its own.
-    fn now_of<'a>(&'a self, place: &'a Place) -> &'a DeviceInput {
+    fn now_of<'a>(&'a self, place: &'a Place) -> Option<&'a DeviceInput> {
         if place.rebindable {
             self.current(&place.slot)
         } else {
-            &place.slot.authored
+            Some(&place.slot.authored)
         }
     }
 
-    /// A binding with the inputs that these remaps give it.
-    fn now(
-        &self,
+    /// The input of each slot of a binding with these remaps, in order. `None` if unbound.
+    fn inputs_now(
         mapping: &Mapping,
         binding: &Binding,
-        remaps: &BTreeMap<Slot, DeviceInput>,
-    ) -> Binding {
-        let mut now = binding.clone();
-        if binding.is_rebindable {
-            for input in now.inputs.iter_mut() {
-                let slot = slot(mapping, binding, input);
-                if let Some(remap) = remaps.get(&slot) {
-                    *input = remap.clone();
-                }
+        remaps: &Remaps,
+    ) -> Vec<Option<DeviceInput>> {
+        let inputs = binding.inputs.iter();
+        let now = |input: &DeviceInput| {
+            if !binding.is_rebindable {
+                return Some(input.clone());
             }
-        }
-        now
+            match remaps.get(&slot(mapping, binding, input)) {
+                Some(remap) => remap.clone(),
+                None => Some(input.clone()),
+            }
+        };
+        inputs.map(now).collect()
     }
 
-    fn has_twice(&self, (i, j): (usize, usize), remaps: &BTreeMap<Slot, DeviceInput>) -> bool {
+    /// A binding with the inputs that these remaps give it. `None` if it has none left that work.
+    fn now(&self, mapping: &Mapping, binding: &Binding, remaps: &Remaps) -> Option<Binding> {
+        let mut inputs = Self::inputs_now(mapping, binding, remaps).into_iter();
+        let mut now = binding.clone();
+        now.inputs = match &binding.inputs {
+            Inputs::List(_) => Inputs::List(inputs.collect::<Option<_>>()?),
+            Inputs::Composite(sides) => {
+                let sides = sides.iter().zip(&mut inputs);
+                let sides: Vec<_> = sides
+                    .filter_map(|((side, _), i)| Some((*side, i?)))
+                    .collect();
+                if sides.is_empty() {
+                    return None;
+                }
+                Inputs::Composite(sides)
+            }
+        };
+        Some(now)
+    }
+
+    fn has_twice(&self, (i, j): (usize, usize), remaps: &Remaps) -> bool {
         let mapping = &self.mappings[i];
-        let now = self.now(mapping, &mapping.bindings[j], remaps);
+        let now = Self::inputs_now(mapping, &mapping.bindings[j], remaps);
         let mut seen = BTreeSet::new();
-        now.inputs.iter().any(|input| !seen.insert(input))
+        now.iter().flatten().any(|input| !seen.insert(input))
     }
 
     /// Takes these remaps. Returns the slots whose input changed.
-    fn replace(&mut self, remaps: BTreeMap<Slot, DeviceInput>) -> Vec<Slot> {
+    fn replace(&mut self, remaps: Remaps) -> Vec<Slot> {
         let slots: BTreeSet<&Slot> = self.remaps.keys().chain(remaps.keys()).collect();
         let changed = slots
             .into_iter()
