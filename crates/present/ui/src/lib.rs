@@ -6,7 +6,9 @@
 //!
 //! The game says which values and flags there are with [`Names`], and [`Screen::read`] refuses a
 //! document that names another. Each frame the game fills [`Values`] from a snapshot, and
-//! [`Screen::show`] gives what to draw. Nothing here writes state.
+//! [`Screen::show`] gives what to draw. [`Painter`] places it with taffy, lays out its texts with
+//! glyph_brush in Ubuntu Light, and gives quads for [`kepler_render::Overlay`]. Nothing here writes
+//! state.
 //!
 //! ```
 //! use kepler_ui::{Names, Screen, Values};
@@ -21,6 +23,7 @@
 //! ```
 
 mod document;
+mod paint;
 mod show;
 mod template;
 
@@ -28,6 +31,7 @@ pub use document::{
     Align, Amount, Color, Content, Direction, MAX_DEPTH, MAX_NODES, MAX_TEXT, Node, Problem,
     Screen, WHITE,
 };
+pub use paint::{AtlasChange, Painter};
 pub use show::{Shown, ShownContent, Values};
 pub use template::{Part, Template};
 
