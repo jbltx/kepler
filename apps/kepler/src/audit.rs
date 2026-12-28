@@ -8,7 +8,7 @@ use std::{
     process::ExitCode,
 };
 
-use kepler_audit::{Audit, Edit, NOT_IN_LOG, Retro, Target, Wait, Was, format_time};
+use kepler_audit::{Audit, Edit, Retro, Target, Wait, Was, format_time};
 use kepler_hub::Past;
 use kepler_protocol::hub::{Code, Entry, Refusal};
 use lexopt::{Arg, Parser, ValueExt};
@@ -313,8 +313,13 @@ pub fn retro_text(retro: &Retro) -> String {
         }
     };
     count(&mut out, "conflicts", &retro.conflicts);
-    count(&mut out, "refused calls", &retro.refused);
-    let _ = writeln!(out, "  {NOT_IN_LOG}");
+    let _ = writeln!(out, "refused calls: {}", retro.refused.len());
+    for (kind, count) in &retro.refused_by_kind {
+        let _ = writeln!(out, "  {kind}: {count}");
+    }
+    for entry in &retro.refused {
+        show::describe(&mut out, entry);
+    }
     let _ = writeln!(out, "edits taken back: {}", retro.taken_back.len());
     for back in &retro.taken_back {
         let path = quote_path(&back.path.untrusted_path);

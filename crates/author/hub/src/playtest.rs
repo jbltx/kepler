@@ -17,7 +17,8 @@ use std::collections::{BTreeMap, VecDeque};
 use kepler_protocol::{
     ContentHash, Path, Pattern, Revision, Seed, SessionId, WorkspaceId,
     hub::{
-        Author, Call, Code, Event, FromHub, NoResult, Refusal, Reply, Request, Scene, Untrusted,
+        Asked, Author, Call, Code, Event, FromHub, NoResult, Refusal, Reply, Request, Scene,
+        Untrusted,
     },
     playtest::{Report, Script, Step},
 };
@@ -29,6 +30,7 @@ use crate::{
     files::New,
     game::{Order, Played, Seen, ticks},
     refuse,
+    refused::About,
 };
 
 /// Ten minutes of a game.
@@ -183,12 +185,13 @@ impl Hub {
                 };
             }
         };
+        let about = About::of(&call.request);
         let Request::Scenes { workspace } = call.request else {
-            return self.answer(call.id, &session, |_| {
+            return self.answer(call.id, &session, about, |_| {
                 refuse(Code::Internal, "expected a request for the scenes")
             });
         };
-        self.answer(call.id, &session, |hub| {
+        self.answer(call.id, &session, about, |hub| {
             let (revision, texts) = hub.texts(&session, &game.documents, workspace.as_ref())?;
             let mut scenes = Vec::new();
             for (doc, text) in &texts {
@@ -228,7 +231,14 @@ impl Hub {
         };
         let run = match self.run_of(id, &session, call.request, documents) {
             Ok(run) => run,
-            Err(refusal) => return Begun::Answered(self.answer(id, &session, |_| Err(refusal))),
+            Err(refusal) => {
+                return Begun::Answered(self.answer(
+                    id,
+                    &session,
+                    About::new(Asked::Playtest),
+                    |_| Err(refusal),
+                ));
+            }
         };
         if let Some(seen) = self.known_result(&run) {
             return Begun::Answered(self.log_result(run, seen.report, true));
@@ -367,7 +377,7 @@ impl Hub {
                 let problems = problems.into_iter();
                 let problems = problems.map(|untrusted_text| Untrusted { untrusted_text });
                 let problems = problems.collect();
-                return self.answer(run.call, &run.session, |_| {
+                return self.answer(run.call, &run.session, About::new(Asked::Playtest), |_| {
                     Ok(Reply::Unplayable { revision, problems })
                 });
             }
@@ -378,7 +388,9 @@ impl Hub {
             },
             Err(refusal) => refusal,
         };
-        self.answer(run.call, &run.session, |_| Err(refusal))
+        self.answer(run.call, &run.session, About::new(Asked::Playtest), |_| {
+            Err(refusal)
+        })
     }
 
     /// What an equal playtest gave.
@@ -408,7 +420,7 @@ impl Hub {
     }
 
     fn log_result(&mut self, run: Run, report: Report, reused: bool) -> FromHub {
-        self.answer(run.call, &run.session, |hub| {
+        self.answer(run.call, &run.session, About::new(Asked::Playtest), |hub| {
             hub.log_played(&run, &report, reused)?;
             Ok(Reply::Played {
                 revision: run.revision,
@@ -479,6 +491,7 @@ impl Hub {
         &mut self,
         id: u64,
         session: &SessionId,
+        about: About,
         result: impl FnOnce(&mut Self) -> Result<Reply, Refusal>,
     ) -> FromHub {
         let end = self.state.end();
@@ -489,6 +502,7 @@ impl Hub {
             vec![]
         };
         let result = result(self);
+        self.log_refused(session, about, &result);
         if let Some(live) = self.sessions.get_mut(session)
             && live.briefed
         {
@@ -763,7 +777,15 @@ mod tests {
             let playing = run(&mut hub, &ada, 1);
             assert!(!is_played(&hub.end_playtest(playing, played)));
         }
-        assert_eq!(hub.state.end(), end);
+        // Only the two refusals are in the log.
+        let after = hub.state.after(end).iter().map(|line| &line.entry.event);
+        let codes: Vec<_> = after
+            .map(|event| match event {
+                Event::Refused { code, .. } => *code,
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(codes, [Some(Code::Internal), Some(Code::BadRequest)]);
         assert_eq!(hub.sessions[&ada].playing, 0);
     }
 

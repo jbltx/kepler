@@ -9,7 +9,8 @@
 //! it wrote the files, the next hub does it. Tasks and decisions are also files, in
 //! `.kepler/tasks` and `.kepler/decisions`. Those belong in git, and the log doesn't: on another
 //! machine, a hub starts a new log and finds them. Sessions, their claims and what they read end
-//! with the hub.
+//! with the hub. A call of a session that the hub turns down is a small line too, so that a retro
+//! can count it: `refused.rs` says what it keeps.
 //!
 //! The log has what changed in a document, and not each version of all of it. The newest versions are
 //! also in memory. `versions.rs` finds the others in the log.
@@ -60,6 +61,7 @@ mod players;
 mod playtest;
 mod private;
 mod rate;
+mod refused;
 mod server;
 mod settle;
 mod state;
@@ -92,6 +94,7 @@ use paths::Paths;
 pub use players::{Playtests, Program, Scenes};
 pub use private::{open_lock, private_folder, write_private};
 pub use rate::Rate;
+use refused::About;
 pub use server::{Found, Limits, MAX_MESSAGE, Others, Server};
 use state::{Pending, State, untrusted};
 pub use tls::Fingerprint;
@@ -298,7 +301,10 @@ impl Hub {
     /// Refuses a call for a reason that this hub alone doesn't know. Its session hears its news.
     fn refuse_call(&mut self, call: &Call, code: Code, why: &str) -> FromHub {
         let result = match self.prepare(call.session.as_ref(), &call.request) {
-            Ok(Some(session)) => return self.answer(call.id, &session, |_| refuse(code, why)),
+            Ok(Some(session)) => {
+                let about = About::of(&call.request);
+                return self.answer(call.id, &session, about, |_| refuse(code, why));
+            }
             Ok(None) => refuse(code, why),
             Err(refusal) => Err(refusal),
         };
@@ -345,7 +351,9 @@ impl Hub {
         };
         let inbox = self.take_inbox(id, until);
         let is_brief = matches!(request, Request::Brief {});
+        let about = About::of(&request);
         let result = self.handle(id, request);
+        self.log_refused(id, about, &result);
         // Not there any more after `Close`.
         if let Some(live) = self.sessions.get_mut(id)
             && live.briefed
