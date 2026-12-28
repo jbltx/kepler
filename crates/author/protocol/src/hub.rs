@@ -29,7 +29,9 @@
 //!
 //! The log also keeps the calls that the hub turned down, in [`Event::Refused`], so that a retro can
 //! count them. It keeps only who, which kind of request, the code and a path: no request body and no
-//! message.
+//! message. A call that the agent's own program turned down before it reached the hub, such as a
+//! tool call of `kepler mcp` with wrong arguments, comes in [`Request::TurnedDown`] and goes into the
+//! log as [`Event::TurnedDown`]: only who, which tool and the code.
 
 use std::{collections::BTreeMap, num::NonZeroU32};
 
@@ -235,6 +237,39 @@ pub enum Request {
         registry: Path,
         name: String,
     },
+    /// Tells the hub that the agent's own program, such as `kepler mcp`, turned down a call of this
+    /// session before it reached the hub, so that a retro counts it. The hub logs an
+    /// [`Event::TurnedDown`]. The answer is [`Reply::Done`].
+    TurnedDown {
+        tool: Tool,
+        code: Code,
+    },
+}
+
+/// A tool of `kepler mcp`, as an agent calls it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Tool {
+    Start,
+    Brief,
+    List,
+    Read,
+    Edit,
+    Workspace,
+    Playtest,
+    Scenes,
+    Fields,
+    Settle,
+    Claim,
+    Release,
+    Say,
+    AddTask,
+    UpdateTask,
+    Decide,
+    Audit,
+    Retro,
+    Block,
+    Wait,
 }
 
 /// What a [`Request::Look`] asks.
@@ -286,6 +321,7 @@ pub enum Asked {
     Control,
     Look,
     ReadBlock,
+    TurnedDown,
 }
 
 impl Request {
@@ -321,6 +357,7 @@ impl Request {
             Self::Control { .. } => Asked::Control,
             Self::Look { .. } => Asked::Look,
             Self::ReadBlock { .. } => Asked::ReadBlock,
+            Self::TurnedDown { .. } => Asked::TurnedDown,
         }
     }
 }
@@ -646,6 +683,12 @@ pub enum Event {
         /// The one value or document that the call was about, if there is one.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         path: Option<UntrustedPath>,
+    },
+    /// The agent's own program turned down a call before it reached the hub, as its
+    /// [`Request::TurnedDown`] says. Its author made the call.
+    TurnedDown {
+        tool: Tool,
+        code: Code,
     },
     /// Edits that are valid alone and broken together.
     Broken {
