@@ -2,18 +2,20 @@
 
 use crate::game::{BODY, middle};
 use crate::input::{self, Actions, problem};
-use kepler_content::{Document, Format, Kind, Load, Problem, Scene, Value, check, load};
+use kepler_content::{Document, Format, Game, Kind, Load, Problem, Scene, Value, check, load};
 use kepler_math::{Transform, Vec3};
 use kepler_replay::Header;
 use kepler_spatial::Region;
-use kepler_ugas::ControllerId;
 use kepler_ugas::content::{Bound, Content, ControllerDef};
+use kepler_ugas::{ControllerId, EffectId};
 use std::collections::BTreeSet;
 use std::fmt;
 use std::sync::Arc;
 use xxhash_rust::xxh3::xxh3_64;
 
 include!(concat!(env!("OUT_DIR"), "/documents.rs"));
+// The screens, such as `hud.json`. `kepler-player` reads and draws them, and the game never does.
+include!(concat!(env!("OUT_DIR"), "/screens.rs"));
 
 /// Everything that is wrong with the documents.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -40,6 +42,7 @@ pub struct Setup {
     pub(crate) player: usize,
     /// For each placement the largest Mana that it can have, if its documents have a number for it.
     pub(crate) most_mana: Vec<Option<f64>>,
+    pub(crate) rounds: Rounds,
     /// For each placement what it has from the start, without the bounds of its attributes.
     starts: Vec<ControllerDef>,
     /// Of the registry, with those that hold others, such as `State` for `State.Dead`.
@@ -98,6 +101,7 @@ impl Setup {
                 0
             }
         };
+        let rounds = Rounds::read(&game, &scene, &mut problems);
         let regions: Vec<Region> = scene.regions.iter().map(region).collect();
         for (i, region) in regions.iter().enumerate() {
             if let Err(why) = region.shape.check_query(region.at) {
@@ -126,6 +130,7 @@ impl Setup {
             regions,
             player,
             most_mana,
+            rounds,
             starts,
             tags,
             hash,
@@ -179,6 +184,15 @@ impl Setup {
         self.tags.contains(tag)
     }
 
+    /// The `InputMapping` document. A player can change its keys, see [`Keys::rebind`](crate::Keys::rebind).
+    #[must_use]
+    pub fn input_mapping(&self) -> &Value {
+        self.actions
+            .mapping
+            .as_ref()
+            .expect("`new` refuses a game without one")
+    }
+
     /// What the documents say and the game doesn't do yet.
     #[must_use]
     pub fn notes(&self) -> &[Problem] {
@@ -189,6 +203,101 @@ impl Setup {
     #[must_use]
     pub fn scene(&self) -> &Scene {
         &self.scene
+    }
+}
+
+/// The rules of a round. UGAS has no document for them, so arena finds its own documents in
+/// `entities/rounds_*` by the tags that they grant.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Rounds {
+    /// The effect that grants `State.Dead`. Who has no Health left gets it and goes down. Without
+    /// it, nobody does.
+    pub death: Option<EffectId>,
+    /// How often the player can go down, from the Base Value `Lives` of the controller `Round`. It
+    /// stands up again until the last time. One without that controller.
+    pub lives: u32,
+    /// Ticks from going down to standing up, from `RespawnSeconds` of `Round`.
+    pub respawn: u64,
+    /// Where the player stands up: the first spawn point of the scene with `Spawn.Player`. Without
+    /// one, it doesn't.
+    pub spawn: Option<[f64; 3]>,
+}
+
+impl Rounds {
+    /// The fewest lives and the shortest wait in seconds.
+    const LEAST: [f64; 2] = [1.0, 0.0];
+    /// The most lives, and the longest wait: an hour.
+    const MOST: [f64; 2] = [1000.0, 3600.0];
+
+    fn read(game: &Game, scene: &Scene, problems: &mut Vec<Problem>) -> Self {
+        let mut rules = Self::LEAST;
+        let controllers = game.definitions.controllers.iter();
+        if let Some(round) = controllers.clone().find(|c| c.name == "Round") {
+            let attributes = round.attribute_sets.iter().flat_map(|s| &s.attributes);
+            let names = ["Lives", "RespawnSeconds"];
+            for attribute in attributes {
+                let Some(i) = names.iter().position(|n| *n == attribute.name) else {
+                    continue;
+                };
+                let value = attribute.base;
+                // Lives are whole.
+                let whole = i == 1 || value.fract() == 0.0;
+                if whole && (Self::LEAST[i]..=Self::MOST[i]).contains(&value) {
+                    rules[i] = value;
+                } else {
+                    let kind = ["a whole number", "a number"][i];
+                    problems.push(whole_game(format!(
+                        "`{}` of the controller Round is {value}, not {kind} from {} to {}",
+                        names[i],
+                        Self::LEAST[i],
+                        Self::MOST[i]
+                    )));
+                }
+            }
+        }
+        let spawn = scene.spawn_points.iter();
+        let mut spawn = spawn.filter(|p| p.tags.iter().any(|t| t == "Spawn.Player"));
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "checked above"
+        )]
+        Self {
+            death: granting(game, "State.Dead", problems),
+            lives: rules[0] as u32,
+            respawn: (rules[1] * 60.0).round() as u64,
+            spawn: spawn.next().map(|p| p.position),
+        }
+    }
+}
+
+fn whole_game(message: String) -> Problem {
+    Problem {
+        source: "the whole game".into(),
+        document: 0,
+        path: String::new(),
+        rule: "unsupported",
+        message,
+    }
+}
+
+/// The one effect that grants a tag. Two would leave arena to guess.
+fn granting(game: &Game, tag: &str, problems: &mut Vec<Problem>) -> Option<EffectId> {
+    let effects = game.definitions.effects.iter();
+    let found: Vec<_> = effects
+        .filter(|e| e.granted_tags.iter().any(|t| t.name() == tag))
+        .map(|e| &e.name[..])
+        .collect();
+    match found[..] {
+        [] => None,
+        [name] => Some(EffectId::of(name)),
+        _ => {
+            problems.push(whole_game(format!(
+                "arena applies the one effect that grants `{tag}`, and {} do",
+                found.join(", ")
+            )));
+            None
+        }
     }
 }
 

@@ -30,6 +30,8 @@ pub(crate) struct Actions {
     /// The actions that an ability has as its input.
     pub presses: BTreeSet<String>,
     bindings: Vec<Binding>,
+    /// The mapping document, for the keys that a player changes.
+    pub(crate) mapping: Option<Value>,
 }
 
 #[derive(Clone, Debug)]
@@ -40,12 +42,26 @@ enum Binding {
     Press { action: String, keys: Vec<String> },
 }
 
+impl Binding {
+    fn keys(&self) -> &[String] {
+        match self {
+            Self::Move(keys) => keys,
+            Self::Press { keys, .. } => keys,
+        }
+    }
+}
+
 /// The keys of a player, with the names that the mapping document has, such as `Key.W` or
 /// `Mouse.LeftButton`.
 #[derive(Clone, Debug)]
 pub struct Keys {
+    /// As the document has them.
+    authored: Vec<Binding>,
+    /// With the keys that the player changed.
     bindings: Vec<Binding>,
     down: BTreeSet<String>,
+    /// Down when a binding got them, so they wait until they go up.
+    waiting: BTreeSet<String>,
 }
 
 impl Keys {
@@ -53,9 +69,39 @@ impl Keys {
     #[must_use]
     pub fn new(setup: &crate::Setup) -> Self {
         Self {
+            authored: setup.actions.bindings.clone(),
             bindings: setup.actions.bindings.clone(),
             down: BTreeSet::new(),
+            waiting: BTreeSet::new(),
         }
+    }
+
+    /// The player changed keys: `now(action, key)` gives the key of now for an action and a key of
+    /// the document. A binding that changes lets go first, and a key that is down when a binding gets
+    /// it waits until it goes up (UGAS §11.8). Returns what that changes for the game.
+    ///
+    /// The simulation sees none of it: it gets the same actions, from other keys.
+    pub fn rebind(&mut self, now: impl Fn(&str, &str) -> String) -> Vec<Input> {
+        let walked = self.walk();
+        let rebound = self.authored.iter().map(|binding| match binding {
+            Binding::Move(keys) => Binding::Move(keys.clone().map(|key| now(MOVE, &key))),
+            Binding::Press { action, keys } => Binding::Press {
+                action: action.clone(),
+                keys: keys.iter().map(|key| now(action, key)).collect(),
+            },
+        });
+        let before = std::mem::replace(&mut self.bindings, rebound.collect());
+        for (old, new) in before.iter().zip(&self.bindings) {
+            for (old, new) in old.keys().iter().zip(new.keys()) {
+                if old != new && self.down.remove(new) {
+                    self.waiting.insert(new.clone());
+                }
+            }
+        }
+        if self.walk() == walked {
+            return vec![];
+        }
+        vec![Input::Move(self.walk())]
     }
 
     /// Whether this key does anything in the game.
@@ -69,6 +115,9 @@ impl Keys {
 
     /// A key went down or up. Returns what that changes for the game, often nothing.
     pub fn set(&mut self, key: &str, down: bool) -> Vec<Input> {
+        if self.waiting.remove(key) && !down {
+            return vec![];
+        }
         let (walked, pressed) = (self.walk(), self.pressed());
         if down {
             self.down.insert(key.to_owned());
@@ -89,6 +138,7 @@ impl Keys {
     pub fn release(&mut self) -> Vec<Input> {
         let walked = self.walk();
         self.down.clear();
+        self.waiting.clear();
         if walked == [0.0; 2] {
             return vec![];
         }
@@ -135,6 +185,7 @@ pub(crate) fn read(game: &Game, problems: &mut Vec<Problem>, notes: &mut Vec<Pro
         return actions;
     };
 
+    actions.mapping = Some(mapping.value.clone());
     let name = set.name().unwrap_or_default();
     if text(&mapping.value, "actionSet") != Some(name) {
         let message = format!("this has to be `{name}`, the only action set");

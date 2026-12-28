@@ -1,0 +1,29 @@
+# Arena's own, not UGAS's, like each file rounds_*. UGAS has no document for the rules of a round,
+# so they are the Base Values of the controller Round. No scene places it: arena only reads them.
+
+$schema: https://ugas.jbltx.com/v1.0.0-draft.37/schemas/attribute_set.json
+name: RoundRulesSet
+attributes:
+  - name: Lives
+    defaultBaseValue: 2.0
+    category: Statistic
+    metadata:
+      displayName: Lives
+      description: How often the hero can go down. It stands up again at a Spawn.Player spawn point until the last time
+  - name: RespawnSeconds
+    defaultBaseValue: 3.0
+    category: Statistic
+    metadata:
+      displayName: Respawn time
+      description: Seconds from going down to standing up again
+metadata:
+  displayName: Round rules
+  description: The rules of a round in arena
+---
+$schema: https://ugas.jbltx.com/v1.0.0-draft.37/schemas/gameplay_controller.json
+name: Round
+attributeSets:
+  - name: RoundRulesSet
+metadata:
+  displayName: Round
+  description: Holds the rules of a round. No scene places it

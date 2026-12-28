@@ -147,6 +147,10 @@ impl Controls<Scene> for Orbit {
         vec![]
     }
 
+    fn uses(&self, key: &str) -> bool {
+        matches!(key, "Mouse.LeftButton" | "Key.B")
+    }
+
     fn release(&mut self) -> Vec<Throw> {
         self.dragging = false;
         vec![]

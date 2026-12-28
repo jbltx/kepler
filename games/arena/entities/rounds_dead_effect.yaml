@@ -1,0 +1,13 @@
+# Arena's own, not UGAS's, like each file rounds_*. When Health reaches 0, arena applies the
+# effect that grants State.Dead, and the body falls as a ragdoll. Infinite, so the tag stays while
+# it lies there. FireballAbility lists State.Dead in its activationBlockedTags, so the dead cast
+# nothing.
+
+$schema: https://ugas.jbltx.com/v1.0.0-draft.37/schemas/gameplay_effect.json
+name: DeadEffect
+durationPolicy: Infinite
+grantedTags:
+  - State.Dead
+metadata:
+  displayName: Dead
+  description: Health reached 0, and the body fell
