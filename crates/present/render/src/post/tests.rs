@@ -1279,3 +1279,324 @@ fn a_jittered_camera_moves_the_picture_by_that_many_pixels() {
     assert!((b[1] - a[1] - 0.25 * 2.0 / 100.0).abs() < 1e-5);
     assert!((b[2] - a[2]).abs() < 1e-6);
 }
+
+/// A stage that uses every step a stage file has, and each choice of them.
+const EVERY_STEP: &str = r#"
+jitter = true
+
+[parameters]
+sigma = 1.5
+blend = 0.1
+
+[[targets]]
+name = "small_metres"
+divide = 2
+precise = true
+
+[[targets]]
+name = "fixed"
+pixels = [5, 3]
+
+[[targets]]
+name = "kept"
+history = true
+
+[[targets]]
+name = "world"
+
+[[targets]]
+name = "mixed"
+
+[[steps]]
+use = "copy"
+from = "color"
+to = "copied"
+factor = 2.0
+
+[[steps]]
+use = "copy"
+from = "color"
+to = "kept"
+
+[[steps]]
+use = "blur"
+from = "color"
+to = "gauss"
+radius = 2
+sigma = "sigma"
+
+[[steps]]
+use = "blur"
+from = "color"
+to = "boxed"
+radius = 2
+kernel = "box"
+
+[[steps]]
+use = "convolve"
+from = "color"
+to = "sharp"
+side = 3
+weights = [0.0, -1.0, 0.0, -1.0, 5.0, -1.0, 0.0, -1.0, 0.0]
+
+[[steps]]
+use = "downsample"
+from = "color"
+to = "half"
+
+[[steps]]
+use = "pyramid"
+from = "color"
+name = "level"
+levels = 3
+
+[[steps]]
+use = "upsample"
+small = "level3"
+large = "level2"
+to = "up"
+radius = 1.5
+weight = 0.5
+
+[[steps]]
+use = "dual_blur"
+from = "color"
+to = "dual"
+levels = 2
+
+[[steps]]
+use = "kawase"
+from = "color"
+to = "kawase"
+offsets = [0.0, "sigma"]
+
+[[steps]]
+use = "linear_depth"
+to = "metres"
+
+[[steps]]
+use = "edges"
+from = "color"
+to = "luma_edges"
+of = "luma"
+
+[[steps]]
+use = "edges"
+from = "metres"
+to = "value_edges"
+of = "value"
+
+[[steps]]
+use = "edges"
+from = "metres"
+to = "depth_edges"
+of = "relative"
+
+[[steps]]
+use = "edges"
+from = "normals"
+to = "normal_edges"
+of = "direction"
+
+[[steps]]
+use = "luminance"
+from = "color"
+to = "luma"
+
+[[steps]]
+use = "average_luminance"
+from = "color"
+to = "exposure"
+
+[[steps]]
+use = "reduce"
+from = "metres"
+to = "small_metres"
+how = "least"
+
+[[steps]]
+use = "reduce"
+from = "color"
+to = "fixed"
+how = "most"
+
+[[steps]]
+use = "reduce"
+from = "copied"
+to = "fixed"
+
+[[steps]]
+use = "depth_pyramid"
+to = "hiz"
+levels = 3
+how = "least"
+
+[[steps]]
+use = "motion"
+to = "motion"
+
+[[steps]]
+use = "bilateral"
+from = "color"
+depth = "metres"
+to = "smooth"
+radius = 2
+sigma = "sigma"
+sharpness = 10.0
+
+[[steps]]
+use = "bilateral_upsample"
+small = "level1"
+small_depth = "small_metres"
+depth = "metres"
+to = "smooth"
+sharpness = 10.0
+
+[[steps]]
+use = "accumulate"
+current = "color"
+motion = "motion"
+to = "gathered"
+blend = "blend"
+clamp = true
+
+[[steps]]
+use = "pass"
+shader = "world.wgsl"
+entry = "positions"
+compute = true
+reads = { depth = "depth" }
+writes = "world"
+
+[[steps]]
+use = "pass"
+label = "old and small"
+shader = "blend.wgsl"
+entry = "blend_old"
+reads = { old = "kept@before", small = "hiz@2" }
+writes = "mixed"
+values = ["blend", 0.5]
+"#;
+
+const BLEND_OLD: &str = "
+@fragment
+fn blend_old(in: Varying) -> @location(0) vec4f {
+    return textureLoad(old, vec2i(in.position.xy), 0) * values[0] + textureLoad(small, vec2i(0), 0);
+}
+";
+
+/// [`EVERY_STEP`] written with the methods of [`Passes`], for a stage named `all`.
+fn every_step(sigma: f32) -> Passes {
+    let mut p = Passes {
+        jitter: true,
+        ..Passes::default()
+    };
+    p.target(Target::new(
+        "all_small_metres",
+        Size::Frame(2),
+        Format::Precise,
+    ));
+    p.target(Target::new("all_fixed", Size::Fixed([5, 3]), Format::Color));
+    let mut kept = Target::new("all_kept", Size::Frame(1), Format::Color);
+    kept.history = true;
+    p.target(kept);
+    p.target(Target::new("all_world", Size::Frame(1), Format::Color));
+    p.target(Target::new("all_mixed", Size::Frame(1), Format::Color));
+    p.copy(COLOR, "all_copied", 2.0);
+    p.copy(COLOR, "all_kept", 1.0);
+    p.blur(COLOR, "all_gauss", &Kernel::gaussian(2, sigma));
+    p.blur(COLOR, "all_boxed", &Kernel::boxed(2));
+    p.convolve(
+        COLOR,
+        "all_sharp",
+        3,
+        &[0.0, -1.0, 0.0, -1.0, 5.0, -1.0, 0.0, -1.0, 0.0],
+    );
+    p.downsample(COLOR, "all_half");
+    p.pyramid(COLOR, "all_level", 3);
+    p.upsample("all_level3", "all_level2", "all_up", 1.5, 0.5);
+    p.dual_blur(COLOR, "all_dual", 2);
+    p.kawase(COLOR, "all_kawase", &[0.0, sigma]);
+    p.linear_depth("all_metres");
+    p.edges(COLOR, "all_luma_edges", Edges::Luma);
+    p.edges("all_metres", "all_value_edges", Edges::Value);
+    p.edges("all_metres", "all_depth_edges", Edges::Relative);
+    p.edges(NORMALS, "all_normal_edges", Edges::Direction);
+    p.luminance(COLOR, "all_luma");
+    p.average_luminance(COLOR, "all_exposure");
+    p.reduce("all_metres", "all_small_metres", Reduce::Least);
+    p.reduce(COLOR, "all_fixed", Reduce::Most);
+    p.reduce("all_copied", "all_fixed", Reduce::Average);
+    p.depth_pyramid("all_hiz", 3, Reduce::Least);
+    p.motion("all_motion");
+    p.bilateral(COLOR, "all_metres", "all_smooth", (2, sigma), 10.0);
+    p.bilateral_upsample(
+        "all_level1",
+        "all_small_metres",
+        "all_metres",
+        "all_smooth",
+        10.0,
+    );
+    p.accumulate(COLOR, "all_motion", "all_gathered", 0.1, true);
+    p.pass(
+        Pass::new("positions", POSITIONS, "positions", "all_world")
+            .read("depth", DEPTH)
+            .compute(),
+    );
+    p.pass(
+        Pass::new("old and small", BLEND_OLD, "blend_old", "all_mixed")
+            .read_from("old", "all_kept", Which::Before)
+            .read_from("small", "all_hiz", Which::Level(2))
+            .values(&[0.1, 0.5]),
+    );
+    for pass in &mut p.passes {
+        pass.label = format!("all: {}", pass.label);
+    }
+    p
+}
+
+fn all_stages() -> Stages {
+    Stages::default().with_files([
+        ("stages/all/stage.toml", EVERY_STEP),
+        ("stages/all/world.wgsl", POSITIONS),
+        ("all/blend.wgsl", BLEND_OLD),
+    ])
+}
+
+#[test]
+fn a_stage_file_gives_the_passes_its_steps_name() {
+    let stages = all_stages();
+    let passes = stages.pipeline("[[stage]]\nuse = \"all\"\n").unwrap();
+    assert_eq!(passes, every_step(1.5));
+    // A parameter of the game replaces the default, as a float or an integer.
+    let passes = stages
+        .pipeline("[[stage]]\nuse = \"all\"\nsigma = 2.5\n")
+        .unwrap();
+    assert_eq!(passes, every_step(2.5));
+    let passes = stages
+        .pipeline("[[stage]]\nuse = \"all\"\nsigma = 3\n")
+        .unwrap();
+    assert_eq!(passes, every_step(3.0));
+    let e = stages.pipeline("[[stage]]\nsigma = 3\n").unwrap_err();
+    assert!(e.to_string().contains("stage 1 says no `use"), "{e}");
+}
+
+#[test]
+fn the_passes_of_every_step_are_valid_for_wgpu() {
+    let gpu = device();
+    let passes = all_stages().pipeline("[[stage]]\nuse = \"all\"\n").unwrap();
+    let mut chain = Chain::new(&gpu, &passes).unwrap_or_else(|e| panic!("{e}"));
+    chain.prepare(&gpu, [24, 16], 1);
+    let size = [24, 16];
+    let depth = image(size, |_, _| [0.9, 0.0, 0.0, 0.0]);
+    for _ in 0..2 {
+        frame(
+            &gpu,
+            &mut chain,
+            &[camera(&VIEW, size)],
+            &[(DEPTH, depth.clone())],
+        );
+    }
+    let fixed = read(&gpu, &chain, "all_fixed");
+    assert_eq!(fixed.len(), 15);
+}
