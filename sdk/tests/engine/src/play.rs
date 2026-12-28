@@ -35,11 +35,23 @@ pub fn play(combat: &mut Script, mischief: &mut Script, run: Run) -> String {
     log.0
 }
 
-/// A line about a script that was only loaded.
-pub fn loaded(script: &Result<Script, Error>) -> String {
+/// A line about a script that was only loaded, and two for each call of its calculations. The
+/// second call shows that the first left the script as it found it.
+pub fn loaded(script: &mut Result<Script, Error>) -> String {
     let mut log = Log(String::new());
-    let names = script.as_ref().map(|s| s.names().collect::<Vec<_>>());
-    log.line("load", names);
+    let names = script
+        .as_ref()
+        .map(|s| s.names().map(String::from).collect::<Vec<_>>())
+        .map_err(Error::clone);
+    log.line("load", &names);
+    if let (Ok(script), Ok(names)) = (script, names) {
+        for name in names {
+            for round in 0..2 {
+                let result = script.calculate(&name, &mut Game::x(0.0));
+                log.line((&name, round), result);
+            }
+        }
+    }
     log.0
 }
 

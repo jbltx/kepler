@@ -67,10 +67,20 @@ unsafe extern "C" fn run(player: &mut Player) -> usize {
     let [combat, mischief] = first_two(player);
     let text = play(combat, mischief, Run::Wasm);
     player.text = text;
-    for script in &player.scripts[2..] {
+    for script in &mut player.scripts[2..] {
         player.text += &loaded(script);
     }
     player.text.len()
+}
+
+/// Drops the player with all its scripts, so that the browser can drop their modules and instances.
+///
+/// # Safety
+/// `player` is from [`player`], and nothing uses it after this.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn finish(player: *mut Player) {
+    // SAFETY: the caller's promise.
+    drop(unsafe { Box::from_raw(player) });
 }
 
 /// # Safety

@@ -1,6 +1,6 @@
 // node run.mjs <play|time> <engine.wasm> <combat.wasm> <mischief.wasm> [other.wasm...]
 // jsc -m run.mjs -- <the same>
-import { play, start, time } from "./play.mjs";
+import { finish, play, start, time } from "./play.mjs";
 
 const isNode = typeof process !== "undefined";
 const [what, ...paths] = isNode ? process.argv.slice(2) : arguments;
@@ -18,3 +18,4 @@ if (what === "time") {
     const text = decodeURIComponent(escape(Array.from(play(game), (b) => String.fromCharCode(b)).join("")));
     write(text.trimEnd());
 }
+finish(game);
