@@ -1,0 +1,197 @@
+use crate::compose::Compose;
+use crate::panel::{self, Panel};
+use crate::{Sample, State, look};
+use kepler_render::post::Passes;
+use kepler_render::{Canvas, Frame, Gpu, Renderer};
+use wgpu::TextureFormat;
+
+/// Draws frames of a sample: its scene through its post passes, one renderer for each view, and
+/// the panel over it.
+pub struct Drawer {
+    format: TextureFormat,
+    renderers: Vec<Renderer>,
+    /// One for each view when there are several.
+    canvases: Vec<Canvas>,
+    compose: Option<Compose>,
+    panel: Panel,
+    passes: Option<Passes>,
+    error: Option<String>,
+}
+
+impl Drawer {
+    /// `format` is that of the frames.
+    #[must_use]
+    pub fn new(gpu: &Gpu, format: TextureFormat) -> Self {
+        Self {
+            format,
+            renderers: vec![],
+            canvases: vec![],
+            compose: None,
+            panel: Panel::new(gpu, format),
+            passes: None,
+            error: None,
+        }
+    }
+
+    /// Makes the post passes for `state`. Call it when a switch, a dial or the split changed. If
+    /// they are wrong, it draws without post effects and [`Drawer::error`] says why.
+    pub fn set(&mut self, gpu: &Gpu, sample: &Sample, state: &State) {
+        self.error = None;
+        self.passes = match look::passes(sample, state) {
+            Ok(passes) => passes,
+            Err(e) => {
+                self.error = Some(e.to_string());
+                None
+            }
+        };
+        let renderers = std::mem::take(&mut self.renderers);
+        for renderer in renderers {
+            self.add(gpu, renderer);
+        }
+    }
+
+    fn add(&mut self, gpu: &Gpu, mut renderer: Renderer) {
+        if let Err(e) = renderer.set_post(gpu, self.passes.as_ref()) {
+            self.error = Some(e.to_string());
+            self.passes = None;
+            // Without post effects it can't be wrong.
+            let _ = renderer.set_post(gpu, None);
+        }
+        self.renderers.push(renderer);
+    }
+
+    /// Why the post effects are off, if they had to be.
+    #[must_use]
+    pub fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+
+    /// Whether each renderer draws with post effects.
+    #[must_use]
+    pub fn has_post(&self) -> bool {
+        self.renderers.iter().all(Renderer::has_post) && self.passes.is_some()
+    }
+
+    /// The scene at `time` seconds, then the panel unless `panel` is `None`. It is the scale
+    /// factor of the screen.
+    pub fn draw(
+        &mut self,
+        gpu: &Gpu,
+        frame: &Frame,
+        sample: &Sample,
+        state: &State,
+        time: f32,
+        panel: Option<f32>,
+    ) {
+        let scene = (sample.scene)(state, time);
+        let count = scene.views.len().max(1);
+        while self.renderers.len() < count {
+            let format = if count == 1 {
+                self.format
+            } else {
+                Canvas::FORMAT
+            };
+            let renderer = Renderer::new(gpu, format);
+            self.add(gpu, renderer);
+        }
+        if count == 1 {
+            let view = state.turned(scene.views[0]);
+            self.renderers[0].draw_with_figures(
+                gpu,
+                frame,
+                &view,
+                &scene.things,
+                &[],
+                &scene.figures,
+            );
+        } else {
+            let [width, height] = frame.size();
+            let size = [(width / count as u32).max(1), height.max(1)];
+            if self.canvases.len() != count || self.canvases[0].frame().size() != size {
+                self.canvases = (0..count).map(|_| Canvas::new(gpu, size)).collect();
+            }
+            for ((view, renderer), canvas) in scene
+                .views
+                .iter()
+                .zip(&mut self.renderers)
+                .zip(&self.canvases)
+            {
+                let view = state.turned(*view);
+                renderer.draw_with_figures(
+                    gpu,
+                    &canvas.frame(),
+                    &view,
+                    &scene.things,
+                    &[],
+                    &scene.figures,
+                );
+            }
+            let compose = self
+                .compose
+                .get_or_insert_with(|| Compose::new(gpu, self.format));
+            compose.draw(gpu, frame, &self.canvases);
+        }
+        if let Some(scale) = panel {
+            let lines = panel::lines(sample, state, self.error.as_deref());
+            self.panel.draw(gpu, frame, &lines, scale);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::samples::materials;
+    use crate::{Scene, Toggle};
+
+    /// Materials, seen from two places.
+    fn two_views(state: &State, time: f32) -> Scene {
+        let mut scene = (materials::sample().scene)(state, time);
+        let mut other = scene.views[0];
+        other.eye.x += 2.0;
+        scene.views.push(other);
+        scene
+    }
+
+    #[test]
+    fn several_views_each_get_a_renderer_and_a_column() {
+        let gpu = Gpu::noop();
+        let canvas = Canvas::new(&gpu, [320, 180]);
+        let mut sample = materials::sample();
+        sample.scene = two_views;
+        let state = State::new(&sample);
+        let mut drawer = Drawer::new(&gpu, Canvas::FORMAT);
+        drawer.set(&gpu, &sample, &state);
+        for _ in 0..2 {
+            drawer.draw(&gpu, &canvas.frame(), &sample, &state, 0.0, Some(1.0));
+        }
+        assert_eq!((drawer.renderers.len(), drawer.canvases.len()), (2, 2));
+        assert_eq!(drawer.canvases[0].frame().size(), [160, 180]);
+        assert!(drawer.has_post() && drawer.error().is_none());
+        // A new size makes new columns.
+        let wide = Canvas::new(&gpu, [400, 100]);
+        drawer.draw(&gpu, &wide.frame(), &sample, &state, 0.0, None);
+        assert_eq!(drawer.canvases[1].frame().size(), [200, 100]);
+    }
+
+    #[test]
+    fn a_wrong_stage_draws_without_post_effects_and_says_why() {
+        let gpu = Gpu::noop();
+        let canvas = Canvas::new(&gpu, [64, 64]);
+        let mut sample = materials::sample();
+        sample
+            .toggles
+            .push(Toggle::stage("sharpen", "Sharpen", true));
+        let state = State::new(&sample);
+        let mut drawer = Drawer::new(&gpu, Canvas::FORMAT);
+        drawer.set(&gpu, &sample, &state);
+        drawer.draw(&gpu, &canvas.frame(), &sample, &state, 0.0, Some(1.0));
+        assert!(drawer.error().unwrap().contains("sharpen"));
+        assert!(!drawer.has_post());
+        // Without it again, the error goes.
+        let mut fixed = state.clone();
+        fixed.on.insert("sharpen", false);
+        drawer.set(&gpu, &sample, &fixed);
+        assert!(drawer.error().is_none() && drawer.has_post());
+    }
+}
