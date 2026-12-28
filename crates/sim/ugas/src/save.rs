@@ -725,3 +725,40 @@ fn check_values(content: &Content, gc: &Controller, document: &Snapshot) -> Resu
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// UGAS §14.3.3. The remaining time is computed again from the period, because `f64` seconds
+    /// from the end would differ in the last bits.
+    #[test]
+    fn an_end_at_an_execution_is_a_whole_number_of_periods_away() {
+        let mut differ = 0;
+        for period in [0.1, 0.3, 0.7, 1.3, 2.5, 1.0 / 3.0, 1.0 / 60.0, 2.0 / 7.0] {
+            let schedule = Schedule {
+                start: Time::ZERO,
+                age: Time::ZERO,
+                period,
+            };
+            for executions in 0..4 {
+                for further in 1..40 {
+                    let end = schedule.execution(executions + 1 + further);
+                    let first = schedule.execution(executions);
+                    let now = first.after(Time::from_seconds(period / 3.0).unwrap());
+                    let (elapsed, remaining) = timers(Some(schedule), executions, Some(end), now);
+                    let (elapsed, remaining) = (elapsed.unwrap(), remaining.unwrap());
+                    let next = period - elapsed;
+                    assert_eq!(
+                        remaining,
+                        next + further as f64 * period,
+                        "{period} {further}"
+                    );
+                    differ += u32::from(remaining != end.since(now).seconds());
+                }
+            }
+        }
+        // Otherwise the end would say so by itself.
+        assert!(differ > 0);
+    }
+}
