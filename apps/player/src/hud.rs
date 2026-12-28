@@ -98,6 +98,20 @@ mod tests {
         assert_eq!(names, ["End", "Hud", "Keys"]);
     }
 
+    /// On a device that draws nothing. wgpu still checks each call.
+    #[test]
+    fn each_screen_is_drawn_also_with_the_menu_open() {
+        let gpu = Gpu::noop();
+        let canvas = kepler_render::Canvas::new(&gpu, [320, 200]);
+        let format = kepler_render::Canvas::FORMAT;
+        let mut hud = Hud::new(&gpu, format, read(&SCREENS, "ui/").unwrap());
+        let mut values = Values::default();
+        values.set_flag("won", true);
+        hud.draw(&gpu, &canvas.frame(), &values, 1.0);
+        hud.keys = true;
+        hud.draw(&gpu, &canvas.frame(), &values, 2.0);
+    }
+
     #[test]
     fn a_wrong_screen_names_its_file_and_place() {
         let text = r#"{ "kind": "Screen", "name": "Hud", "root": { "text": "{helth}" } }"#;

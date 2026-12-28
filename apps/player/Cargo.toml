@@ -23,6 +23,9 @@ web-time = { workspace = true }
 wgpu = { workspace = true }
 winit = { workspace = true }
 
+[dev-dependencies]
+kepler-render = { workspace = true, features = ["noop"] }
+
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 lexopt = { workspace = true }
 png = { workspace = true }

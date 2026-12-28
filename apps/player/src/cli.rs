@@ -3,6 +3,7 @@ use crate::{
     script, window,
 };
 use kepler_arena::{DOCUMENTS, SCREENS, Setup};
+use kepler_render::Gpu;
 use std::{path::PathBuf, process::ExitCode, sync::Arc};
 
 const USED_WRONG: u8 = 2;
@@ -122,18 +123,22 @@ fn play(options: &Options) -> Result {
 fn without_window(options: &Options, frames: u64) -> Result {
     let presses = options.script.as_deref().map(script::read).transpose()?;
     let presses = presses.unwrap_or_default();
-    let screenshot = options.screenshot.as_deref();
+    let gpu = pollster::block_on(Gpu::new())?;
+    let mut out = picture::Out {
+        screenshot: options.screenshot.as_deref(),
+        replay: None,
+    };
     if let Some(bodies) = options.bodies {
         let pile = scene::Pile { bodies };
         let orbit = Orbit::new(bodies);
-        return picture::play(pile, orbit, &presses, frames, screenshot, None, vec![]);
+        return picture::play(&gpu, pile, orbit, &presses, frames, out, vec![]);
     }
     let setup = Arc::new(Setup::from_texts(&DOCUMENTS)?);
     let follow = Follow::new(&setup);
-    let replay = options.replay.as_deref();
+    out.replay = options.replay.as_deref();
     let show = ArenaShow::new(setup);
     let screens = hud::read(&SCREENS, "ui/")?;
-    picture::play(show, follow, &presses, frames, screenshot, replay, screens)
+    picture::play(&gpu, show, follow, &presses, frames, out, screens)
 }
 
 fn print_hashes(bodies: Option<u16>, ticks: u64) -> Result {
