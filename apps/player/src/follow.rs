@@ -1,5 +1,6 @@
-use crate::show::Controls;
+use crate::{remap::Remaps, show::Controls};
 use kepler_arena::{Arena, Input, Keys, Setup};
+use kepler_input::Mode;
 use kepler_math::{Quat, Vec3};
 use kepler_render::View;
 use std::time::Duration;
@@ -28,17 +29,57 @@ pub fn facing() -> Quat {
 /// A camera that goes with the hero, and the keys of arena's documents.
 pub struct Follow {
     keys: Keys,
+    remaps: Remaps,
     target: Vec3,
     distance: f32,
 }
 
 impl Follow {
+    /// With the keys of the documents.
     pub fn new(setup: &Setup) -> Self {
+        Self::with_remaps(setup, Remaps::new(setup))
+    }
+
+    /// With the keys that the player changed.
+    pub fn with_remaps(setup: &Setup, remaps: Remaps) -> Self {
+        let mut keys = Keys::new(setup);
+        keys.rebind(|action, key| remaps.key(action, key));
         Self {
-            keys: Keys::new(setup),
+            keys,
+            remaps,
             target: Vec3::ZERO,
             distance: DISTANCE,
         }
+    }
+
+    /// The keys of now, for a menu of keys.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the key menu of the game UI (#325) reads it")
+    )]
+    pub fn remaps(&self) -> &Remaps {
+        &self.remaps
+    }
+
+    /// Changes a key while the game runs, and keeps it for the next run. The binding lets go first,
+    /// so the inputs that this returns go to the game.
+    ///
+    /// # Errors
+    /// As [`Remaps::remap`].
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the key menu of the game UI (#325) calls it")
+    )]
+    pub fn remap(
+        &mut self,
+        action: &str,
+        old: &str,
+        new: &str,
+        mode: Mode,
+    ) -> crate::Result<Vec<Input>> {
+        self.remaps.remap(action, old, new, mode)?;
+        let remaps = &self.remaps;
+        Ok(self.keys.rebind(|action, key| remaps.key(action, key)))
     }
 }
 

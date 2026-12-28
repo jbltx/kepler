@@ -1614,6 +1614,7 @@ version = "0.0.0"
 dependencies = [
  "kepler-arena",
  "kepler-ecs",
+ "kepler-input",
  "kepler-math",
  "kepler-physics",
  "kepler-render",

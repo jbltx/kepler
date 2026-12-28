@@ -1,6 +1,13 @@
 use crate::{
-    Result, arena::ArenaShow, file, follow::Follow, hashes, orbit::Orbit, picture, scene, script,
-    window,
+    Result,
+    arena::ArenaShow,
+    file,
+    follow::Follow,
+    hashes,
+    orbit::Orbit,
+    picture,
+    remap::{self, Remaps},
+    scene, script, window,
 };
 use kepler_arena::{DOCUMENTS, Setup};
 use std::{path::PathBuf, process::ExitCode, sync::Arc};
@@ -17,6 +24,10 @@ const USAGE: &str = "usage: kepler-player [options]
                         replay` can check, branch, compare and explain it
   --hashes <n>          plays with fixed keys, prints the state hash of each of this many ticks, and
                         draws nothing
+  --key <change>        changes a key of arena for the next runs in the window, such as
+                        `Fire:Mouse.LeftButton:Key.F`. With `:swap` at the end, the action that has
+                        the new key gets the old one
+  --reset-keys          gives arena the keys of its documents again
 
 In the window:
   W A S D      walk
@@ -29,7 +40,7 @@ In the window:
   V            write a replay since the start, to --replay or else to arena.replay
   Scroll or pinch to zoom, drag to turn the camera around a pile.";
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Default, PartialEq)]
 struct Options {
     /// Of the pile. `None` plays arena.
     bodies: Option<u16>,
@@ -38,19 +49,14 @@ struct Options {
     screenshot: Option<PathBuf>,
     replay: Option<PathBuf>,
     hashes: Option<u64>,
+    key: Option<String>,
+    reset_keys: bool,
 }
 
 /// `None` for `--help`.
 fn options(mut args: lexopt::Parser) -> std::result::Result<Option<Options>, lexopt::Error> {
     use lexopt::prelude::{Long, Short, ValueExt};
-    let mut options = Options {
-        bodies: None,
-        frames: None,
-        script: None,
-        screenshot: None,
-        replay: None,
-        hashes: None,
-    };
+    let mut options = Options::default();
     while let Some(arg) = args.next()? {
         match arg {
             Long("bodies") => options.bodies = Some(args.value()?.parse()?),
@@ -59,6 +65,8 @@ fn options(mut args: lexopt::Parser) -> std::result::Result<Option<Options>, lex
             Long("screenshot") => options.screenshot = Some(args.value()?.into()),
             Long("replay") => options.replay = Some(args.value()?.into()),
             Long("hashes") => options.hashes = Some(args.value()?.parse()?),
+            Long("key") => options.key = Some(args.value()?.string()?),
+            Long("reset-keys") => options.reset_keys = true,
             Long("help") | Short('h') => return Ok(None),
             _ => return Err(arg.unexpected()),
         }
@@ -86,6 +94,19 @@ fn options(mut args: lexopt::Parser) -> std::result::Result<Option<Options>, lex
     if options.replay.is_some() && (options.hashes.is_some() || options.bodies.is_some()) {
         return Err("--replay goes with arena, and not with --hashes or --bodies".into());
     }
+    let plays = [&options.frames, &options.hashes]
+        .iter()
+        .any(|o| o.is_some())
+        || [&options.script, &options.screenshot, &options.replay]
+            .iter()
+            .any(|o| o.is_some())
+        || options.bodies.is_some();
+    if (options.key.is_some() || options.reset_keys) && plays {
+        return Err("--key and --reset-keys change the keys, and play nothing".into());
+    }
+    if options.key.is_some() && options.reset_keys {
+        return Err("--key or --reset-keys, not both".into());
+    }
     Ok(Some(options))
 }
 
@@ -109,6 +130,9 @@ pub fn run() -> ExitCode {
 }
 
 fn play(options: &Options) -> Result {
+    if options.key.is_some() || options.reset_keys {
+        return change_keys(options);
+    }
     if let Some(path) = &options.replay {
         file::may_replace(path)?;
     }
@@ -132,6 +156,18 @@ fn without_window(options: &Options, frames: u64) -> Result {
     let replay = options.replay.as_deref();
     let show = ArenaShow::new(setup);
     picture::play(show, follow, &presses, frames, screenshot, replay)
+}
+
+fn change_keys(options: &Options) -> Result {
+    let setup = Setup::from_texts(&DOCUMENTS)?;
+    let mut remaps = Remaps::kept(&setup);
+    if let Some(change) = &options.key {
+        println!("{}", remap::change(&mut remaps, change)?);
+    } else {
+        remaps.reset()?;
+        println!("arena has the keys of its documents again");
+    }
+    Ok(())
 }
 
 fn print_hashes(bodies: Option<u16>, ticks: u64) -> Result {
@@ -169,8 +205,15 @@ mod tests {
             screenshot: Some("a.png".into()),
             replay: Some("a.replay".into()),
             hashes: None,
+            key: None,
+            reset_keys: false,
         };
         assert_eq!(good, Some(want));
+        let key = parse(&["--key", "Fire:Mouse.LeftButton:Key.F"])
+            .unwrap()
+            .unwrap();
+        assert_eq!(key.key.as_deref(), Some("Fire:Mouse.LeftButton:Key.F"));
+        assert!(parse(&["--reset-keys"]).unwrap().unwrap().reset_keys);
         for bad in [
             &["--screenshot", "a.png"][..],
             &["--script", "a.json"],
@@ -182,6 +225,10 @@ mod tests {
             &["--hashes", "5", "--replay", "a.replay"],
             &["--bodies", "-1"],
             &["scene"],
+            &["--key", "Fire:Mouse.LeftButton:Key.F", "--frames", "9"],
+            &["--reset-keys", "--bodies", "5"],
+            &["--reset-keys", "--key", "Fire:Mouse.LeftButton:Key.F"],
+            &["--key"],
         ] {
             assert!(parse(bad).is_err(), "{bad:?}");
         }

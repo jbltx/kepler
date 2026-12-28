@@ -8,6 +8,7 @@ use crate::{
     keys,
     orbit::Orbit,
     player::Player,
+    remap::Remaps,
     scene::Pile,
     show::{Controls, Show},
 };
@@ -63,7 +64,8 @@ fn start(bodies: Option<u16>, replay: Option<PathBuf>, attributes: WindowAttribu
         return open(Pile { bodies }, Orbit::new(bodies), None, attributes);
     }
     let setup = Arc::new(Setup::from_texts(&DOCUMENTS)?);
-    let follow = Follow::new(&setup);
+    // The keys that the player changed in an earlier run.
+    let follow = Follow::with_remaps(&setup, Remaps::kept(&setup));
     open(ArenaShow::new(setup), follow, replay, attributes)
 }
 
