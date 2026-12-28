@@ -745,15 +745,23 @@ mod tests {
         }
     }
 
+    fn refused(tool: &str, arguments: Value) -> String {
+        let message = json!({ "params": { "arguments": arguments } }).to_string();
+        let parsed = parse(tool, message.as_bytes(), &AgentId("ada".into()));
+        parsed.unwrap().err().unwrap()
+    }
+
     #[test]
     fn an_unknown_argument_names_the_right_ones() {
         // The list leaves out `additionalProperties`, so this error must say it.
-        let message = json!({ "params": { "arguments": { "goal": "g", "rol": "author" } } });
-        let message = message.to_string();
-        let parsed = parse("start", message.as_bytes(), &AgentId("ada".into())).unwrap();
-        let Err(why) = parsed else {
-            panic!("it takes an unknown argument");
-        };
+        let why = refused("start", json!({ "goal": "g", "rol": "author" }));
         assert!(why.contains("`rol`") && why.contains("`role`"), "{why}");
+    }
+
+    #[test]
+    fn a_block_file_is_mine_or_theirs() {
+        let both = json!({ "do": "update", "name": "lava", "mine": ["a"], "theirs": ["a"] });
+        let why = refused("block", both);
+        assert!(why.contains("twice"), "{why}");
     }
 }
