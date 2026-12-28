@@ -19,7 +19,6 @@ mod sounds;
 mod synth;
 mod voices;
 
-#[cfg(not(target_os = "linux"))]
 mod device;
 
 pub use sounds::{Placeholder, SOUNDS, Sound, sound_for};
@@ -61,7 +60,6 @@ pub type Files = [(&'static str, &'static [u8])];
 /// Plays cues on a device, or on none.
 pub struct Audio {
     voices: Voices,
-    #[cfg(not(target_os = "linux"))]
     device: Option<device::Device>,
     problems: Vec<String>,
 }
@@ -72,7 +70,6 @@ impl Audio {
     pub fn silent() -> Self {
         Self {
             voices: Voices::default(),
-            #[cfg(not(target_os = "linux"))]
             device: None,
             problems: vec![],
         }
@@ -82,22 +79,14 @@ impl Audio {
     /// instead, and a [`problem`](Self::problems).
     ///
     /// # Errors
-    /// If there is no device, or on Linux, where Kepler has no sound yet.
+    /// If there is no device.
     pub fn open(files: &Files) -> Result<Self, String> {
-        #[cfg(not(target_os = "linux"))]
-        {
-            let (device, problems) = device::Device::open(files)?;
-            Ok(Self {
-                device: Some(device),
-                problems,
-                ..Self::silent()
-            })
-        }
-        #[cfg(target_os = "linux")]
-        {
-            let _ = files;
-            Err("Kepler has no sound on Linux yet".into())
-        }
+        let (device, problems) = device::Device::open(files)?;
+        Ok(Self {
+            device: Some(device),
+            problems,
+            ..Self::silent()
+        })
     }
 
     /// Why a sound plays its placeholder instead of its file.
@@ -111,23 +100,17 @@ impl Audio {
         let Some(action) = self.voices.cue(cue) else {
             return;
         };
-        #[cfg(not(target_os = "linux"))]
         if let Some(device) = &mut self.device {
             device.act(action);
         }
-        #[cfg(target_os = "linux")]
-        let _ = action;
     }
 
     /// Stops every loop, such as when the game starts again.
     pub fn quiet(&mut self) {
         for action in self.voices.clear() {
-            #[cfg(not(target_os = "linux"))]
             if let Some(device) = &mut self.device {
                 device.act(action);
             }
-            #[cfg(target_os = "linux")]
-            let _ = action;
         }
     }
 }
