@@ -180,6 +180,7 @@ impl Live {
                     refusal(Code::BadRequest, "walk takes two numbers from -1 to 1")
                 }
                 NotTaken::Action(_) => refusal(Code::BadRequest, "no ability has that input"),
+                NotTaken::Words(_) => refusal(Code::BadRequest, &refused.to_string()),
             })?;
         self.inputs.push(input);
         Ok(tick)

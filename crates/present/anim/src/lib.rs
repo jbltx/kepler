@@ -11,6 +11,7 @@
 
 mod clips;
 mod glb;
+mod ik;
 mod image;
 mod markers;
 mod matrix;
@@ -19,6 +20,7 @@ mod share;
 
 pub use clips::{Animator, CLIPS, Clips, Doing, Signs, TICKS_PER_SECOND};
 pub use glb::Error;
+pub use ik::{FADE, Ik};
 pub use markers::{Constraint, FEET, Kind, Marker, Miss, Play};
 pub use matrix::Matrix;
 pub use pose::{Pose, Skinned, Trs};

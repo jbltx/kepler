@@ -26,6 +26,11 @@ pub enum Input {
         character: String,
         decision: Decision,
     },
+    /// Words that a character that somebody drives says, for
+    /// [`SAYS_FOR`](crate::minds::SAYS_FOR) ticks. Empty words end those that show. At most
+    /// [`MOST_WORDS`](crate::minds::MOST_WORDS) bytes, and no control characters such as a line
+    /// break. Last, so that older replays keep their bytes.
+    Say { character: String, words: String },
 }
 
 /// What the input documents say.
