@@ -1,16 +1,58 @@
-//! Where the remaps of a player stay between two runs: a file in the config folder of the user, or
-//! the `localStorage` of the browser. Never in the save of a game (§14).
+//! Where the settings of a player stay between two runs: a file in the config folder of the user,
+//! or the `localStorage` of the browser. Never in the save of a game (§14).
+//!
+//! Each part of the settings has its own file, such as `keys` for the controls and `graphics` for
+//! the quality presets, so one part that can't be read never loses another.
 
-/// The remaps of one local player of one game.
+/// One part of the settings of one local player of one game.
 #[derive(Clone, Debug)]
 pub struct Store {
     #[cfg(not(target_arch = "wasm32"))]
     path: Option<std::path::PathBuf>,
     #[cfg(target_arch = "wasm32")]
     key: String,
+    limit: usize,
 }
 
 impl Store {
+    /// The most bytes that a part keeps, unless [`limit`](Self::limit) says otherwise. A browser
+    /// gives a site about 5 MiB for all of its `localStorage`, and a console save slot can be small:
+    /// settings stay far below.
+    pub const LIMIT: usize = 64 * 1024;
+
+    /// A part of the settings, such as `graphics`, beside the keys of [`new`](Self::new). The part
+    /// is one name, escaped as the game is.
+    #[must_use]
+    pub fn part(game: &str, player: u8, part: &str) -> Self {
+        #[cfg(not(target_arch = "wasm32"))]
+        return Self {
+            path: config_dir().map(|dir| file(&dir.join("Kepler"), game, player, part)),
+            limit: Self::LIMIT,
+        };
+        #[cfg(target_arch = "wasm32")]
+        return Self {
+            key: format!("kepler/{}/{}-{player}", component(game), component(part)),
+            limit: Self::LIMIT,
+        };
+    }
+
+    /// A part in another folder than the one of the user, such as one of a test.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[must_use]
+    pub fn part_in_folder(folder: &std::path::Path, game: &str, player: u8, part: &str) -> Self {
+        Self {
+            path: Some(file(folder, game, player, part)),
+            limit: Self::LIMIT,
+        }
+    }
+
+    /// The most bytes that this platform lets a part keep.
+    #[must_use]
+    pub fn limit(mut self, bytes: usize) -> Self {
+        self.limit = bytes;
+        self
+    }
+
     /// The place of a player of a game, such as `arena` and 0. On a Mac the file is
     /// `~/Library/Application Support/Kepler/arena/keys-0.json`, on Windows under `%APPDATA%`, and
     /// elsewhere under `$XDG_CONFIG_HOME` or `~/.config`. In a browser it is the `localStorage` key
@@ -20,23 +62,14 @@ impl Store {
     /// `-` and `_` is written as `%` and its hex bytes, so `../x` or `/x` never leaves the folder.
     #[must_use]
     pub fn new(game: &str, player: u8) -> Self {
-        #[cfg(not(target_arch = "wasm32"))]
-        return Self {
-            path: config_dir().map(|dir| file(&dir.join("Kepler"), game, player)),
-        };
-        #[cfg(target_arch = "wasm32")]
-        return Self {
-            key: format!("kepler/{}/keys-{player}", component(game)),
-        };
+        Self::part(game, player, KEYS)
     }
 
     /// The same in another folder than the one of the user, such as one of a test.
     #[cfg(not(target_arch = "wasm32"))]
     #[must_use]
     pub fn in_folder(folder: &std::path::Path, game: &str, player: u8) -> Self {
-        Self {
-            path: Some(file(folder, game, player)),
-        }
+        Self::part_in_folder(folder, game, player, KEYS)
     }
 
     /// Where the file is. `None` if this machine has no config folder for the user.
@@ -46,21 +79,28 @@ impl Store {
         self.path.as_deref()
     }
 
-    /// The text that [`write`](Self::write) kept. `None` if there is none yet, or it can't be read:
-    /// the player then has the keys of the documents.
+    /// The text that [`write`](Self::write) kept. `None` if there is none yet, it can't be read, or
+    /// it is over the limit: the player then has the settings of the documents.
     #[must_use]
     pub fn read(&self) -> Option<String> {
         #[cfg(not(target_arch = "wasm32"))]
-        return std::fs::read_to_string(self.path.as_ref()?).ok();
+        let text = std::fs::read_to_string(self.path.as_ref()?).ok()?;
         #[cfg(target_arch = "wasm32")]
-        return storage()?.get_item(&self.key).ok()?;
+        let text = storage()?.get_item(&self.key).ok()??;
+        (text.len() <= self.limit).then_some(text)
     }
 
     /// Keeps the text for the next run.
     ///
     /// # Errors
-    /// If there is no place for it, or it can't be written there.
+    /// If it is over the limit, there is no place for it, or it can't be written there.
     pub fn write(&self, text: &str) -> Result<(), String> {
+        if text.len() > self.limit {
+            let (size, limit) = (text.len(), self.limit);
+            return Err(format!(
+                "{size} bytes of settings are over the limit of {limit}"
+            ));
+        }
         #[cfg(not(target_arch = "wasm32"))]
         {
             let path = self
@@ -92,11 +132,14 @@ impl Store {
     }
 }
 
+/// The part of the controls, whose name the keys had before there were other parts.
+const KEYS: &str = "keys";
+
 #[cfg(not(target_arch = "wasm32"))]
-fn file(folder: &std::path::Path, game: &str, player: u8) -> std::path::PathBuf {
+fn file(folder: &std::path::Path, game: &str, player: u8, part: &str) -> std::path::PathBuf {
     folder
         .join(component(game))
-        .join(format!("keys-{player}.json"))
+        .join(format!("{}-{player}.json", component(part)))
 }
 
 /// The game as one safe path component. Two games never share one: `%` is escaped too.
@@ -205,7 +248,10 @@ mod tests {
 
     #[test]
     fn without_a_place_nothing_is_kept() {
-        let store = Store { path: None };
+        let store = Store {
+            path: None,
+            limit: Store::LIMIT,
+        };
         assert_eq!(store.read(), None);
         assert!(store.write("x").is_err());
     }

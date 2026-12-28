@@ -90,13 +90,88 @@ impl DeviceInput {
     /// remap keeps this count, or an `Axis2D` binding would lose a component.
     #[must_use]
     pub fn components(&self) -> u8 {
+        let xr = self.custom_device_name.as_deref() == Some(XR);
         match (self.device, self.input.as_str()) {
             (Device::Mouse, "Mouse.Axis")
             | (Device::Gamepad, "Gamepad.LeftStick" | "Gamepad.RightStick") => 2,
+            (Device::Custom, "XR.Left.Thumbstick" | "XR.Right.Thumbstick") if xr => 2,
             _ => 1,
         }
     }
 }
+
+impl DeviceInput {
+    /// An input of an XR controller, such as `XR.Right.Trigger`: a `Custom` input of the device
+    /// [`XR`]. UGAS has no family of its own for them yet. `None` if [`XR_INPUTS`] hasn't it.
+    #[must_use]
+    pub fn xr(input: &str) -> Option<Self> {
+        XR_INPUTS.contains(&input).then(|| Self {
+            device: Device::Custom,
+            input: input.to_owned(),
+            custom_device_name: Some(XR.to_owned()),
+        })
+    }
+
+    /// Whether it gives a position that moves, such as a stick, the mouse or the gyro, rather than
+    /// a button. A capture for a button ignores these, so a nudge of the mouse binds nothing.
+    #[must_use]
+    pub fn is_axis(&self) -> bool {
+        let name = self.input.as_str();
+        let stick = |prefix: &str| name.starts_with(prefix);
+        match self.device {
+            Device::Mouse => stick("Mouse.Axis"),
+            Device::Gamepad => {
+                stick("Gamepad.LeftStick") && !stick("Gamepad.LeftStickPress")
+                    || stick("Gamepad.RightStick") && !stick("Gamepad.RightStickPress")
+            }
+            Device::Gyro => true,
+            Device::Custom => name.contains("Thumbstick.") || name.ends_with(".Thumbstick"),
+            Device::Keyboard | Device::Touch => false,
+        }
+    }
+
+    /// The input that has this one as a component, such as `Gamepad.LeftStick` for
+    /// `Gamepad.LeftStick.X`. `None` for one that is no component.
+    #[must_use]
+    pub fn whole(&self) -> Option<Self> {
+        let whole = self
+            .input
+            .strip_suffix(".X")
+            .or_else(|| self.input.strip_suffix(".Y"))?;
+        let whole = Self {
+            input: whole.to_owned(),
+            ..self.clone()
+        };
+        (whole.is_valid() && whole.components() == 2).then_some(whole)
+    }
+}
+
+/// The `customDeviceName` of XR controllers.
+pub const XR: &str = "XR";
+
+/// The inputs of the common XR controllers, the same on both hands: trigger, grip, the two face
+/// buttons (A and B on the right of a Quest, X and Y on its left), the stick and its press, and
+/// the menu button.
+pub const XR_INPUTS: &[&str] = &[
+    "XR.Left.Trigger",
+    "XR.Left.Grip",
+    "XR.Left.Primary",
+    "XR.Left.Secondary",
+    "XR.Left.Thumbstick",
+    "XR.Left.Thumbstick.X",
+    "XR.Left.Thumbstick.Y",
+    "XR.Left.ThumbstickPress",
+    "XR.Left.Menu",
+    "XR.Right.Trigger",
+    "XR.Right.Grip",
+    "XR.Right.Primary",
+    "XR.Right.Secondary",
+    "XR.Right.Thumbstick",
+    "XR.Right.Thumbstick.X",
+    "XR.Right.Thumbstick.Y",
+    "XR.Right.ThumbstickPress",
+    "XR.Right.Menu",
+];
 
 /// `Touch.` and then words that each start with a capital letter, split by dots.
 fn is_touch(input: &str) -> bool {
@@ -329,5 +404,47 @@ mod tests {
         assert_eq!(count("Key.W"), 1);
         let custom = DeviceInput::new(Device::Custom, "Gamepad.LeftStick");
         assert_eq!(custom.components(), 1);
+    }
+
+    #[test]
+    fn axes_and_their_wholes() {
+        let named = |name| DeviceInput::named(name).unwrap();
+        for axis in [
+            "Mouse.Axis.X",
+            "Gamepad.LeftStick",
+            "Gamepad.RightStick.Y",
+            "Gyro.Roll",
+        ] {
+            assert!(named(axis).is_axis(), "{axis}");
+        }
+        for button in [
+            "Mouse.Scroll",
+            "Gamepad.LeftStickPress",
+            "Key.W",
+            "Gamepad.LeftTrigger",
+        ] {
+            assert!(!named(button).is_axis(), "{button}");
+        }
+        assert_eq!(
+            named("Gamepad.LeftStick.X").whole(),
+            Some(named("Gamepad.LeftStick"))
+        );
+        assert_eq!(named("Mouse.Axis.Y").whole(), Some(named("Mouse.Axis")));
+        assert_eq!(named("Key.X").whole(), None);
+        let xr = |name| DeviceInput::xr(name).unwrap();
+        assert!(xr("XR.Left.Thumbstick.X").is_axis());
+        assert!(!xr("XR.Left.ThumbstickPress").is_axis());
+        assert_eq!(xr("XR.Left.Thumbstick").components(), 2);
+        assert_eq!(
+            xr("XR.Left.Thumbstick.Y").whole(),
+            Some(xr("XR.Left.Thumbstick"))
+        );
+        assert!(xr("XR.Right.Menu").is_valid());
+        assert_eq!(DeviceInput::xr("XR.Left.Wing"), None);
+        let other = DeviceInput {
+            custom_device_name: Some("Wheel".into()),
+            ..xr("XR.Left.Thumbstick")
+        };
+        assert_eq!(other.components(), 1);
     }
 }
