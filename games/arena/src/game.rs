@@ -2,7 +2,9 @@
 
 use crate::behavior::Behavior;
 use crate::chase::{self, Strides};
-use crate::minds::{DEADLINE, Decision, Mind, Minds, Order, Seen, Sight};
+use crate::minds::{
+    DEADLINE, Decision, Holds, Line, MOST_WORDS, Minds, Order, SAYS_FOR, Seen, Sight,
+};
 use crate::perception::{self, Aware, Facing, START_FACING};
 use crate::regions::{self, Applied};
 use crate::rounds::{self, Down, Outcome, Respawn, Round};
@@ -14,7 +16,7 @@ use kepler_physics::{Body, Motion, Physics, Shape};
 use kepler_replay::{Game, Place, Value};
 use kepler_spatial::Regions;
 use kepler_ugas::save::{self, CaptureError};
-use kepler_ugas::{Anchor, AttributeId, EffectId, EffectSpec, InputId, TagId, View};
+use kepler_ugas::{Anchor, AttributeId, EffectId, EffectSpec, InputId, TagId, Time, View};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fmt;
@@ -133,6 +135,8 @@ pub enum NotTaken {
     /// Whom the character should chase is down: it stands nowhere. The character may not know yet,
     /// because it looks only every few ticks.
     Down(String),
+    /// Words that are too long or hold a control character, such as a line break.
+    Words(String),
 }
 
 impl fmt::Display for NotTaken {
@@ -146,6 +150,10 @@ impl fmt::Display for NotTaken {
             ),
             Self::Unseen { character, target } => write!(f, "`{character}` doesn't see `{target}`"),
             Self::Down(target) => write!(f, "`{target}` is down, so nobody can chase it"),
+            Self::Words(character) => write!(
+                f,
+                "`{character}` says at most {MOST_WORDS} bytes, without control characters"
+            ),
         }
     }
 }
@@ -179,6 +187,8 @@ pub struct Actor<'a> {
     /// Whether its Health reached 0. Its body is then a ragdoll, see [`Arena::ragdoll`], and
     /// `position` is that of the pelvis.
     pub is_down: bool,
+    /// The words that it says now, as text. See [`Input::Say`].
+    pub says: Option<String>,
 }
 
 /// A running game. The [crate](crate) says what happens in a tick.
@@ -194,8 +204,20 @@ impl Arena {
     /// The scene at tick 0. All that is random follows from the seed.
     #[must_use]
     pub fn new(setup: &Arc<Setup>, seed: u64) -> Self {
+        Self::at(setup, seed, 0)
+    }
+
+    /// The scene as at tick 0, but at this tick: a new round in a run that goes on.
+    fn at(setup: &Arc<Setup>, seed: u64, tick: u64) -> Self {
         let mut world = World::new();
+        // A world without parts takes no time to tick.
+        let on = Schedule::new();
+        for _ in 0..tick {
+            on.tick(&mut world).expect("an empty world holds no NaN");
+        }
         kepler_ugas::install(&mut world, Arc::clone(&setup.content));
+        // Or UGAS would catch up on every tick before, at the next one.
+        kepler_ugas::advance(&mut world, Time::from_ticks(tick)).expect("nothing is due yet");
         world.set_resource(Walk::default());
         world.set_resource(Applied::default());
         world.set_resource(Aware::default());
@@ -322,6 +344,7 @@ impl Arena {
                 is_on_cooldown: has("Cooldown"),
                 is_burning: has("State.Debuff.Burning"),
                 is_down: self.world.read::<Down>().contains(entity),
+                says: self.says(entity),
             }
         })
     }
@@ -423,8 +446,8 @@ impl Arena {
 }
 
 impl Arena {
-    /// Keeps a decision for a character until the [`DEADLINE`].
-    fn decide(&self, rules: &Rules, name: &str, decision: &Decision) -> Result<(), NotTaken> {
+    /// The character of this name, if somebody can drive it: it walks by itself.
+    fn driven(&self, rules: &Rules, name: &str) -> Result<Entity, NotTaken> {
         let walks = |e: &Entity| {
             rules
                 .behaviors
@@ -432,7 +455,45 @@ impl Arena {
                 .is_some_and(|b| b.chase_speed.is_some())
         };
         let undriven = || NotTaken::Undriven(name.to_owned());
-        let character = self.entity(name).filter(walks).ok_or_else(undriven)?;
+        self.entity(name).filter(walks).ok_or_else(undriven)
+    }
+
+    /// Starts a new round at this tick, as the scene starts. Its randomness follows from the round
+    /// before, so the state alone says what comes next.
+    fn restart(&mut self) {
+        let seed = self.world.resource_mut::<Round>().seeds.derive().state();
+        *self = Self::at(&self.setup, seed, self.world.tick());
+    }
+
+    /// The words that somebody says now.
+    fn says(&self, entity: Entity) -> Option<String> {
+        let minds = self.world.resource::<Minds>();
+        let line = minds.0.get(&entity)?.line.as_ref()?;
+        (self.world.tick() < line.until).then(|| line.words.clone())
+    }
+
+    /// Shows words above a character for [`SAYS_FOR`] ticks. Empty words end those that show.
+    fn say(&self, rules: &Rules, name: &str, words: &str) -> Result<(), NotTaken> {
+        let character = self.driven(rules, name)?;
+        if words.len() > MOST_WORDS || words.chars().any(char::is_control) {
+            return Err(NotTaken::Words(name.to_owned()));
+        }
+        let line = (!words.is_empty()).then(|| Line {
+            words: words.to_owned(),
+            until: self.world.tick().saturating_add(SAYS_FOR),
+        });
+        let mut minds = self.world.resource_mut::<Minds>();
+        let mind = minds.0.entry(character).or_default();
+        mind.line = line;
+        if !mind.forget(self.world.tick()) {
+            minds.0.remove(&character);
+        }
+        Ok(())
+    }
+
+    /// Keeps a decision for a character until the [`DEADLINE`].
+    fn decide(&self, rules: &Rules, name: &str, decision: &Decision) -> Result<(), NotTaken> {
+        let character = self.driven(rules, name)?;
         let order = match decision {
             Decision::Walk(way) => {
                 // Also refuses a NaN.
@@ -460,8 +521,8 @@ impl Arena {
             Decision::Stand => Order::Stand,
         };
         let until = self.world.tick().saturating_add(DEADLINE);
-        let mind = Mind { order, until };
-        self.world.resource_mut::<Minds>().0.insert(character, mind);
+        let mut minds = self.world.resource_mut::<Minds>();
+        minds.0.entry(character).or_default().holds = Some(Holds { order, until });
         Ok(())
     }
 
@@ -490,7 +551,12 @@ impl Arena {
             .read::<Facing>()
             .get(character)
             .map_or(START_FACING, |f| f.0);
-        let mind = self.world.resource::<Minds>().0.get(&character).copied();
+        let mind = self
+            .world
+            .resource::<Minds>()
+            .0
+            .get(&character)
+            .and_then(|m| m.holds);
         let mind = mind.filter(|m| self.world.tick() < m.until);
         let decision = mind.and_then(|m| match m.order {
             Order::Walk(way) => Some(Decision::Walk(way)),
@@ -543,6 +609,8 @@ impl Game for Arena {
                 character,
                 decision,
             } => self.decide(&rules, character, decision)?,
+            Input::Say { character, words } => self.say(&rules, character, words)?,
+            Input::Restart => self.restart(),
         }
         Ok(())
     }

@@ -26,6 +26,14 @@ pub enum Input {
         character: String,
         decision: Decision,
     },
+    /// Words that a character that somebody drives says, for
+    /// [`SAYS_FOR`](crate::minds::SAYS_FOR) ticks. Empty words end those that show. At most
+    /// [`MOST_WORDS`](crate::minds::MOST_WORDS) bytes, and no control characters such as a line
+    /// break.
+    Say { character: String, words: String },
+    /// Starts a new round, as the scene starts, at this tick: Enter does it. The tick goes on.
+    /// Last, so that older replays keep their bytes.
+    Restart,
 }
 
 /// What the input documents say.

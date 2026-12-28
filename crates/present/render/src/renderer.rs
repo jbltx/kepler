@@ -1,13 +1,16 @@
 use crate::mesh::{Mesh, Vertex, capsule, cube};
+use crate::post::{Camera, Passes, scene::Scene};
 use crate::texture::{Pair, Textures};
 use crate::view::Matrix;
-use crate::{Figure, Frame, Gpu, Shape, Thing, View};
+use crate::{Error, Figure, Frame, Gpu, Shape, Thing, View};
 use bytemuck::{Pod, Zeroable};
 use std::ops::Range;
 use wgpu::util::DeviceExt;
 use wgpu::{BufferUsages, ShaderStages, TextureFormat, TextureUsages};
 
 const DEPTH: TextureFormat = TextureFormat::Depth32Float;
+/// Light that isn't limited to 1, for post effects.
+const HDR: TextureFormat = TextureFormat::Rgba16Float;
 /// Smooth edges. Every graphics card can do 4.
 const SAMPLES: u32 = 4;
 const SHADOW_MAP: u16 = 2048;
@@ -42,6 +45,7 @@ struct Instance {
     rotation: [f32; 4],
     size: [f32; 3],
     color: [u8; 4],
+    glow: f32,
 }
 
 impl Instance {
@@ -64,6 +68,7 @@ impl Instance {
             rotation: [q.x, q.y, q.z, q.w],
             size,
             color: [r, g, b, paint],
+            glow: thing.glow,
         }
     }
 
@@ -76,6 +81,7 @@ impl Instance {
             rotation: [q.x, q.y, q.z, q.w],
             size: [figure.scale; 3],
             color: [r, g, b, PLAIN],
+            glow: 0.0,
         }
     }
 }
@@ -160,6 +166,8 @@ impl Model {
 pub struct Renderer {
     format: TextureFormat,
     picture: wgpu::RenderPipeline,
+    /// The same into the layers of post effects: light beyond 1, and normals.
+    picture_layers: wgpu::RenderPipeline,
     shadow: wgpu::RenderPipeline,
     globals: wgpu::Buffer,
     globals_group: wgpu::BindGroup,
@@ -175,6 +183,8 @@ pub struct Renderer {
     textures: Textures,
     /// Color and depth with [`SAMPLES`], for frames of this size.
     layers: Option<([u32; 2], wgpu::TextureView, wgpu::TextureView)>,
+    /// Post effects, when there are.
+    post: Option<Scene>,
 }
 
 impl Renderer {
@@ -236,9 +246,10 @@ impl Renderer {
         ];
         Self {
             format,
-            picture: pipeline(device, &shader, "vertex", &all, Some(format)),
+            picture: pipeline(device, &shader, "vertex", &all, &[format]),
+            picture_layers: pipeline(device, &shader, "vertex", &all, &[HDR, HDR]),
             // It draws the shadow map, so it can't read it.
-            shadow: pipeline(device, &shader, "shadow", &all[..1], None),
+            shadow: pipeline(device, &shader, "shadow", &all[..1], &[]),
             globals,
             globals_group,
             shadow_map,
@@ -250,7 +261,28 @@ impl Renderer {
             figure_indices: buffer(device, 1 << 16, BufferUsages::INDEX),
             textures,
             layers: None,
+            post: None,
         }
+    }
+
+    /// Runs `passes` on each frame after the scene, or none with `None`: the switch for post
+    /// effects. Make them with [`Stages::pipeline`](crate::post::Stages::pipeline).
+    ///
+    /// # Errors
+    /// If the passes are wrong, see [`Chain::new`](crate::post::Chain::new). Then it draws without
+    /// post effects.
+    pub fn set_post(&mut self, gpu: &Gpu, passes: Option<&Passes>) -> Result<(), Error> {
+        self.post = None;
+        if let Some(passes) = passes {
+            self.post = Some(Scene::new(gpu, passes, self.format)?);
+        }
+        Ok(())
+    }
+
+    /// Whether it draws with post effects.
+    #[must_use]
+    pub fn has_post(&self) -> bool {
+        self.post.is_some()
     }
 
     /// The order of `things` doesn't matter.
@@ -307,21 +339,23 @@ impl Renderer {
             bytemuck::cast_slice(&figures.indices),
             BufferUsages::INDEX,
         );
-        gpu.queue.write_buffer(
-            &self.globals,
-            0,
-            bytemuck::bytes_of(&globals(view, frame.size)),
-        );
+        let mut globals = globals(view, frame.size);
+        #[allow(clippy::cast_precision_loss)] // A picture is never 2^24 pixels wide.
+        let camera = Camera::of(view, frame.size[0] as f32 / frame.size[1] as f32);
+        if let Some(post) = &mut self.post {
+            post.chain.prepare(gpu, frame.size, 1);
+            globals.picture_from_world = camera.jittered(post.chain.jitter(0), frame.size);
+        }
+        gpu.queue
+            .write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
 
-        if self.layers.as_ref().is_none_or(|l| l.0 != frame.size) {
+        if self.post.is_none() && self.layers.as_ref().is_none_or(|l| l.0 != frame.size) {
             let layer = |format| {
                 let usage = TextureUsages::RENDER_ATTACHMENT;
                 layer(&gpu.device, frame.size, format, SAMPLES, usage)
             };
             self.layers = Some((frame.size, layer(self.format), layer(DEPTH)));
         }
-        let (_, color, depth) = self.layers.as_ref().expect("made above");
-
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -336,26 +370,56 @@ impl Renderer {
         }
         {
             let [r, g, b] = SKY.map(f64::from);
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("picture"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: color,
+            let sky = wgpu::Color { r, g, b, a: 1.0 };
+            let attachment = |view, resolve, clear| {
+                Some(wgpu::RenderPassColorAttachment {
+                    view,
                     depth_slice: None,
-                    resolve_target: Some(&frame.view),
+                    resolve_target: Some(resolve),
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color { r, g, b, a: 1.0 }),
+                        load: wgpu::LoadOp::Clear(clear),
                         store: wgpu::StoreOp::Discard,
                     },
-                })],
-                depth_stencil_attachment: Some(cleared(depth, wgpu::StoreOp::Discard)),
+                })
+            };
+            let resolved;
+            let (colors, depth, store, picture) = match &mut self.post {
+                Some(post) => {
+                    resolved = post.resolved();
+                    let layers = post.layers(gpu, frame.size, SAMPLES, DEPTH);
+                    let colors = vec![
+                        attachment(&layers.color, &resolved[0], sky),
+                        attachment(&layers.normals, &resolved[1], wgpu::Color::TRANSPARENT),
+                    ];
+                    // The post passes read it.
+                    (
+                        colors,
+                        &layers.depth,
+                        wgpu::StoreOp::Store,
+                        &self.picture_layers,
+                    )
+                }
+                None => {
+                    let (_, color, depth) = self.layers.as_ref().expect("made above");
+                    let colors = vec![attachment(color, &frame.view, sky)];
+                    (colors, depth, wgpu::StoreOp::Discard, &self.picture)
+                }
+            };
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("picture"),
+                color_attachments: &colors,
+                depth_stencil_attachment: Some(cleared(depth, store)),
                 ..Default::default()
             });
-            pass.set_pipeline(&self.picture);
+            pass.set_pipeline(picture);
             pass.set_bind_group(0, &self.globals_group, &[]);
             pass.set_bind_group(1, &self.shadow_group, &[]);
             self.models(&mut pass, &things, Some(plain));
             self.figures(&mut pass, &figures, true);
             self.models(&mut pass, &signs, Some(plain));
+        }
+        if let Some(post) = &mut self.post {
+            post.finish(gpu, &mut encoder, &camera, frame);
         }
         gpu.queue.submit([encoder.finish()]);
     }
@@ -539,25 +603,31 @@ const VERTEX_BUFFERS: [wgpu::VertexBufferLayout<'static>; 2] = [
         array_stride: size_of::<Instance>() as u64,
         step_mode: wgpu::VertexStepMode::Instance,
         attributes: &wgpu::vertex_attr_array![
-            3 => Float32x3, 4 => Float32, 5 => Float32x4, 6 => Float32x3, 7 => Unorm8x4
+            3 => Float32x3, 4 => Float32, 5 => Float32x4, 6 => Float32x3, 7 => Unorm8x4,
+            9 => Float32
         ],
     },
 ];
 
-/// Without a `color` it only writes depth, for the shadow map.
+/// Without `colors` it only writes depth, for the shadow map. With two, light and normals.
 fn pipeline(
     device: &wgpu::Device,
     shader: &wgpu::ShaderModule,
     vertex: &str,
     groups: &[Option<&wgpu::BindGroupLayout>],
-    color: Option<TextureFormat>,
+    colors: &[TextureFormat],
 ) -> wgpu::RenderPipeline {
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some(vertex),
         bind_group_layouts: groups,
         immediate_size: 0,
     });
-    let targets = [color.map(Into::into)];
+    let targets: Vec<_> = colors.iter().map(|&c| Some(c.into())).collect();
+    let entry = if colors.len() > 1 {
+        "fragment_layers"
+    } else {
+        "fragment"
+    };
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some(vertex),
         layout: Some(&layout),
@@ -579,12 +649,12 @@ fn pipeline(
             bias: Default::default(),
         }),
         multisample: wgpu::MultisampleState {
-            count: if color.is_some() { SAMPLES } else { 1 },
+            count: if colors.is_empty() { 1 } else { SAMPLES },
             ..Default::default()
         },
-        fragment: color.is_some().then(|| wgpu::FragmentState {
+        fragment: (!colors.is_empty()).then(|| wgpu::FragmentState {
             module: shader,
-            entry_point: Some("fragment"),
+            entry_point: Some(entry),
             compilation_options: Default::default(),
             targets: &targets,
         }),
@@ -616,6 +686,7 @@ mod tests {
             },
             color: [10, 20, 30],
             squares,
+            glow: 0.0,
         }
     }
 
@@ -792,7 +863,8 @@ mod tests {
                 offset_of!(Instance, half),
                 offset_of!(Instance, rotation),
                 offset_of!(Instance, size),
-                offset_of!(Instance, color)
+                offset_of!(Instance, color),
+                offset_of!(Instance, glow)
             ]
         );
         // The shader takes as many numbers for each as we give.
@@ -878,6 +950,42 @@ mod tests {
         renderer.draw(&gpu, &small.frame(), &view, &[]);
         assert_eq!(small.frame().size(), [16, 16]);
         assert_eq!(canvas.read(&gpu).unwrap().len(), 64 * 32 * 4);
+    }
+
+    /// The scene's layers, the chain and the present pass, also on CI.
+    #[test]
+    fn the_calls_to_wgpu_are_valid_with_post_effects() {
+        use crate::post::{COLOR, Kernel, NORMALS};
+        let gpu = Gpu::noop();
+        let view = View {
+            eye: Vec3::new(0.0, 5.0, 5.0),
+            target: Vec3::ZERO,
+            angle: 1.0,
+            to_sun: Vec3::Y,
+            shadows: 10.0,
+            sight: 100.0,
+        };
+        let mut passes = Passes {
+            jitter: true,
+            ..Passes::default()
+        };
+        passes.blur(COLOR, COLOR, &Kernel::gaussian(2, 1.0));
+        passes.edges(NORMALS, "edges", crate::post::Edges::Direction);
+        passes.motion("motion");
+        passes.accumulate(COLOR, "motion", "gathered", 0.2, true);
+        passes.copy("gathered", COLOR, 1.0);
+        let mut renderer = Renderer::new(&gpu, crate::Canvas::FORMAT);
+        renderer.set_post(&gpu, Some(&passes)).unwrap();
+        assert!(renderer.has_post());
+        let things = [thing(BOX, 0.0, true), thing(BALL, 1.0, false)];
+        for size in [[64, 32], [64, 32], [16, 16]] {
+            let canvas = crate::Canvas::new(&gpu, size);
+            renderer.draw_with_signs(&gpu, &canvas.frame(), &view, &things, &things[..1]);
+        }
+        renderer.set_post(&gpu, None).unwrap();
+        assert!(!renderer.has_post());
+        let canvas = crate::Canvas::new(&gpu, [8, 8]);
+        renderer.draw(&gpu, &canvas.frame(), &view, &things);
     }
 
     /// Also on a machine without a graphics card, where nothing else reads the shader.

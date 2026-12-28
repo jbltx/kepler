@@ -18,7 +18,7 @@ members = [
 version = "0.0.0"
 edition = "2024"
 rust-version = "1.100"
-license = "MIT OR Apache-2.0"
+license = "Apache-2.0"
 publish = false
 
 [workspace.dependencies]
@@ -63,6 +63,8 @@ lexopt = "0.3"
 toml = { version = "1.2", default-features = false, features = ["parse", "preserve_order", "serde", "std"] }
 # Graphics, only for `crates/present` and the apps. Metal on a Mac, WebGPU in a browser, Vulkan elsewhere.
 wgpu = { version = "31.0.1", default-features = false, features = ["std", "wgsl", "metal", "vulkan", "webgpu"] }
+# Checks the WGSL of post passes as a browser would, also in a browser, where wgpu leaves it out.
+naga = { version = "31.0.1", default-features = false, features = ["wgsl-in"] }
 # X11 also works on Wayland desktops, and needs fewer dependencies than both.
 winit = { version = "0.30.13", default-features = false, features = ["rwh_06", "x11"] }
 bytemuck = { version = "1.25", features = ["derive"] }
@@ -71,8 +73,10 @@ png = "0.18"
 # JPEG pictures of glTF materials, in pure Rust.
 zune-jpeg = "0.5"
 signal-hook = "0.4"
+rustix = { version = "1", default-features = false, features = ["std"] }
 # The browser build of the player. `apps/player/web/run.mjs` installs the `wasm-bindgen` program
 # of the version in Cargo.lock, because the two only work together.
+js-sys = "0.3"
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
 web-sys = { version = "0.3", features = ["HtmlCanvasElement"] }

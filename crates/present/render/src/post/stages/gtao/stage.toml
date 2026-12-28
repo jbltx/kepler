@@ -1,0 +1,100 @@
+# Ground-truth ambient occlusion: how much of the sky each point sees, from the horizons around it
+# in the depth buffer, weighted by the cosine to its normal. See Jimenez et al., "Practical
+# realtime strategies for accurate indirect occlusion", 2016.
+#
+# A compute pass finds the horizons, a blur that keeps edges of depth smooths the noise, and the
+# history gathers frames, each with other directions.
+#
+# No `jitter`: the directions turn each frame with `frame.index`, which is enough for the history,
+# and a jittered camera shimmers until a temporal resolve of the scene's colour exists (#409).
+
+budget = 1.4
+
+[parameters]
+# How far around a point to look for what hides the sky, in metres.
+radius = 1.0
+# Directions and steps along each, for each pixel and frame.
+slices = 2
+steps = 6
+# How much of the occlusion to show, from 0 to 1.
+strength = 1.0
+# How much light the surfaces around give back, for the bounces of light that fill corners.
+albedo = 0.5
+# How much of each new frame goes into the history.
+blend = 0.15
+
+[[targets]]
+name = "hiz"
+levels = 4
+precise = true
+
+# Occlusion is soft, so half the size is enough, and four times cheaper.
+[[targets]]
+name = "half_depth"
+divide = 2
+precise = true
+
+[[targets]]
+name = "raw"
+divide = 2
+
+[[targets]]
+name = "occlusion"
+
+[[steps]]
+use = "depth_pyramid"
+to = "hiz"
+levels = 4
+how = "average"
+
+[[steps]]
+use = "reduce"
+from = "hiz"
+to = "half_depth"
+how = "average"
+
+[[steps]]
+use = "pass"
+label = "horizons"
+shader = "gtao.wgsl"
+entry = "gtao"
+compute = true
+reads = { hiz = "hiz", normals = "normals" }
+writes = "raw"
+values = ["radius", "slices", "steps"]
+
+[[steps]]
+use = "bilateral"
+from = "raw"
+depth = "half_depth"
+to = "smooth"
+radius = 2
+sigma = 1.5
+sharpness = 20.0
+
+[[steps]]
+use = "motion"
+to = "motion"
+
+[[steps]]
+use = "accumulate"
+current = "smooth"
+motion = "motion"
+to = "gathered"
+blend = "blend"
+
+[[steps]]
+use = "bilateral_upsample"
+small = "gathered"
+small_depth = "half_depth"
+depth = "hiz"
+to = "occlusion"
+sharpness = 20.0
+
+[[steps]]
+use = "pass"
+shader = "apply.wgsl"
+entry = "apply"
+reads = { source = "color", occlusion = "occlusion" }
+writes = "color"
+values = ["strength", "albedo"]

@@ -70,10 +70,10 @@ pub use happened::{Cued, Happened};
 pub use input::{Input, Keys};
 /// Of a region in [`Setup::scene`].
 pub use kepler_content::Shape as RegionShape;
-pub use minds::{DEADLINE, Decision, Seen, Sight};
+pub use minds::{Action, DEADLINE, Decision, MOST_WORDS, SAYS_FOR, Seen, Sight, Words};
 pub use regions::on_ground;
 pub use rounds::Outcome;
-pub use setup::{DOCUMENTS, Refused, SCREENS, Setup};
+pub use setup::{DOCUMENTS, RENDER, Refused, SCREENS, Setup};
 
 /// The numbers that arena's screens can show. `kepler-player` takes them from the hero.
 pub const SCREEN_NUMBERS: [&str; 6] = [

@@ -3,6 +3,7 @@
 use crate::{
     Result,
     clock::Clock,
+    live::{Link, Live, Then},
     show::{Seen, Show},
 };
 use kepler_ecs::Entity;
@@ -30,6 +31,8 @@ pub struct Player<S: Show> {
     /// position between two known ones is never wrong.
     before: BTreeMap<(Entity, u16), Transform>,
     now: Vec<Seen>,
+    /// The host whose run this shows, if a host owns it.
+    live: Option<Live<Input<S>>>,
 }
 
 /// What to draw in a frame.
@@ -55,7 +58,22 @@ impl<S: Show> Player<S> {
             paused: false,
             inputs: BTreeMap::new(),
             before: BTreeMap::new(),
+            live: None,
         }
+    }
+
+    /// Shows the run of a host, from the state that it sends first.
+    pub fn live(show: S, link: Box<dyn Link<Input<S>>>) -> Self {
+        Self {
+            live: Some(Live::new(link)),
+            ..Self::new(show)
+        }
+    }
+
+    /// Whether the state of the host came, if a host owns the run.
+    #[cfg(test)]
+    pub fn is_joined(&self) -> bool {
+        self.live.as_ref().is_none_or(|live| live.is_joined)
     }
 
     /// Runs the ticks that are due in a frame at this time. Gives the time since the frame before,
@@ -73,7 +91,10 @@ impl<S: Show> Player<S> {
     }
 
     /// Runs the ticks that are due after this much time.
-    fn advance(&mut self, elapsed: Duration) -> Result {
+    pub(crate) fn advance(&mut self, elapsed: Duration) -> Result {
+        if self.live.is_some() {
+            return self.follow(elapsed);
+        }
         if self.paused {
             return Ok(());
         }
@@ -94,13 +115,91 @@ impl<S: Show> Player<S> {
         Ok(())
     }
 
-    /// Pauses, and runs one tick.
+    /// Takes in what the host sent, and runs the ticks that it ran. The clock only paces them.
+    fn follow(&mut self, elapsed: Duration) -> Result {
+        let Some(live) = &mut self.live else {
+            return Ok(());
+        };
+        for heard in live.link.heard() {
+            let live = self.live.as_mut().expect("a host");
+            if let Then::Load(bytes, start) = live.hear(heard)? {
+                self.load(&bytes, start.start, start.hash)?;
+            }
+        }
+        let due = self.clock.advance(elapsed);
+        let live = self.live.as_mut().expect("a host");
+        for _ in 0..live.ticks(due) {
+            let live = self.live.as_mut().expect("a host");
+            let step = live.steps.pop_front().expect("as many as ticks");
+            if step.tick != self.ticks() {
+                let (want, have) = (step.tick, self.ticks());
+                return Err(
+                    format!("the host sent tick {want}, and this page is at {have}").into(),
+                );
+            }
+            // Not kept: the host has the journal.
+            for input in &step.inputs {
+                self.game.input(input).map_err(|e| e.to_string())?;
+                if self.show.is_again(input) {
+                    self.show.forget();
+                    // Nobody slides from where the last round left them.
+                    self.now.clear();
+                }
+            }
+            self.tick()?;
+            let hash = self.hash()?;
+            if hash != step.hash {
+                return Err(format!(
+                    "tick {}: the host has the state hash {:016x}, and this page {hash:016x}. The \
+                     page shows another run, so it stops",
+                    step.tick, step.hash
+                )
+                .into());
+            }
+        }
+        let live = self.live.as_mut().expect("a host");
+        if live.is_over() {
+            let why = live.over.clone().unwrap_or_default();
+            let (tick, hash) = (self.ticks(), self.hash()?);
+            let live = self.live.as_mut().expect("a host");
+            live.link.ended(tick, hash, &why);
+        }
+        Ok(())
+    }
+
+    /// The state of the host, at the tick where it goes on.
+    fn load(&mut self, bytes: &[u8], tick: u64, hash: u64) -> Result {
+        self.game.world_mut().load(bytes)?;
+        self.game.check()?;
+        let have = self.hash()?;
+        if have != hash || self.ticks() != tick {
+            let ticks = self.ticks();
+            return Err(format!(
+                "the host sent tick {tick} with the state hash {hash:016x}, and this page has tick \
+                 {ticks} with {have:016x}"
+            )
+            .into());
+        }
+        self.inputs.clear();
+        self.before.clear();
+        self.now = self.show.see(&self.game);
+        self.rest();
+        Ok(())
+    }
+
+    /// Pauses, and runs one tick. The host owns the time of a live run.
     pub fn step(&mut self) -> Result {
+        if self.live.is_some() {
+            return Ok(());
+        }
         self.paused = true;
         self.tick()
     }
 
     pub fn pause_or_go_on(&mut self) {
+        if self.live.is_some() {
+            return;
+        }
         self.paused = !self.paused;
         if !self.paused {
             // A pause shows the last tick. So go on from there, and not from a bit before it.
@@ -109,8 +208,15 @@ impl<S: Show> Player<S> {
         }
     }
 
-    /// Goes back to the first tick. A pause stays.
+    /// Goes back to the first tick. A pause stays. In a run that a host owns, the host starts the
+    /// game again at its tick, if the game can.
     pub fn restart(&mut self) {
+        if self.live.is_some() {
+            if let Some(again) = self.show.again() {
+                self.input(vec![again]);
+            }
+            return;
+        }
         self.game = self.show.start();
         self.now = self.show.see(&self.game);
         self.before.clear();
@@ -121,6 +227,12 @@ impl<S: Show> Player<S> {
 
     /// The next tick applies them.
     pub fn input(&mut self, inputs: Vec<Input<S>>) {
+        if let Some(live) = &mut self.live {
+            if !inputs.is_empty() && live.over.is_none() {
+                live.link.send(inputs);
+            }
+            return;
+        }
         if !inputs.is_empty() {
             let tick = self.ticks();
             self.inputs.entry(tick).or_default().extend(inputs);
@@ -142,6 +254,9 @@ impl<S: Show> Player<S> {
     /// All ticks since the start, as a replay file. It plays them again, because a hash in each live
     /// tick would cost everybody who never saves one.
     pub fn replay(&self) -> Result<Vec<u8>> {
+        if self.live.is_some() {
+            return Err("the host writes the replay of a live run".into());
+        }
         let (game, header) = self.show.record().ok_or("only arena writes a replay")?;
         let mut recorder = Recorder::new(game, header, EVERY);
         // Those of the current tick come later: the next tick applies them.
@@ -160,7 +275,13 @@ impl<S: Show> Player<S> {
     }
 
     pub fn status(&self) -> String {
-        self.show.status(&self.game)
+        match &self.live {
+            Some(live) if !live.is_joined => "waiting for the host".into(),
+            Some(Live {
+                over: Some(why), ..
+            }) => format!("{} | {why}", self.show.status(&self.game)),
+            _ => self.show.status(&self.game),
+        }
     }
 
     /// The cues since the last call, for the sounds.

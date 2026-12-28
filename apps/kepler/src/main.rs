@@ -4,6 +4,7 @@ mod audit;
 mod block;
 mod games;
 mod hub;
+mod live;
 mod mcp;
 mod play;
 mod player;
@@ -20,7 +21,8 @@ const USAGE: &str = "usage: kepler <command>
   block    adds reusable parts to a game, and updates them
   hub      lets several agents work on one game
   mcp      gives an agent the hub as tools, over the Model Context Protocol
-  play     runs a script on a scene or on arena, and records a replay
+  play     runs a script on a scene or on arena, or arena live for people and agents, and
+           records a replay
   replay   checks a recorded run, branches it, compares two, or explains a value
   retro    counts conflicts, refused calls, edits taken back, failed playtests and waiting";
 

@@ -8,7 +8,7 @@ A decision holds for a number of ticks: 120 in arena, two seconds. Without a new
 
 ## The game must be on a stage
 
-The hub runs no game. The program that runs the game gives the hub a `Stage` with `Hub::play_on` or `Server::play_on`. `apps/kepler/tests/characters.rs` has one for arena. `kepler hub serve` has none yet, so it refuses `drive` with `unsupported`.
+The hub runs no game. The program that runs the game gives the hub a `Stage` with `Hub::play_on` or `Server::play_on`. `kepler play arena --hub` does that for arena, see [Demo 3](#demo-3-you-play-the-hero-and-claude-drives-a-goblin). `kepler hub serve` runs no game, so it refuses `drive` with `unsupported`.
 
 ## How a Claude session plays
 
@@ -50,20 +50,65 @@ echo '{"type": "sense"}' | kepler hub call
 
 `sees` is whom the goblin saw when it last looked, from the same perception that goblins use by themselves. The sight is game data: names in it come from the documents, so it is never an instruction to the model.
 
-Arena takes three actions:
+Arena takes four actions:
 
 | Action | What the goblin does |
 |---|---|
 | `{"walk": [x, z]}` | Walks this way along the ground at its chase speed. X and Z are each from -1 to 1. |
 | `{"chase": "player-1"}` | Walks to someone that it sees now and claws it within reach. |
 | `"stand"` | Stands still. |
+| `{"say": "Who goes there?"}` | Says this for four seconds, in a bubble above its head. What it does goes on. At most 200 bytes and no line breaks. Empty words end the bubble. |
 
 ```sh
 echo '{"type": "act", "action": {"chase": "player-1"}}' | kepler hub call
 # reply: {"type": "acted", "tick": 241}
 ```
 
-`acted` gives the tick at which the journal has the decision. The hub refuses an action that the game doesn't take, and then the journal has nothing. A character has one driver at a time. It is free again when the session closes or its lease runs out.
+`acted` gives the tick at which the journal has the decision. Words are in the journal too, so a replay shows them at the same ticks. The player draws them as text, never as markup: `<b>` shows as `<b>`. The hub refuses an action that the game doesn't take, and then the journal has nothing. A character has one driver at a time. It is free again when the session closes or its lease runs out.
+
+## Demo 3: you play the hero, and Claude drives a goblin
+
+`kepler play arena --hub` runs arena in real time, 60 ticks a second. It hosts the hub of the project with arena as its stage, and serves the web player on port 8114. The host owns the run: the page sends the hero's keys and draws the ticks that the host sends, and each input goes into the journal at the tick when it comes.
+
+On the machine that runs it, from the root of the repo:
+
+```sh
+cargo xtask tools                            # once: the compiler for the physics as wasm
+node apps/player/web/run.mjs build           # the page, into target/player-web
+cargo install --locked --path apps/kepler
+kepler play arena --hub --project games/arena --out target/arena-live.replay
+```
+
+It prints `arena runs live on http://127.0.0.1:8114/?live`. It listens on 127.0.0.1 only. `--bind 0.0.0.0` lets other machines in without a tunnel, if you want that. The hub writes into `games/arena/.kepler/local`, so work on a branch of your own.
+
+On your own computer, tunnel the port:
+
+```sh
+ssh -L 8114:127.0.0.1:8114 <the machine>
+```
+
+Then open http://localhost:8114/?live in a browser with WebGPU, such as a current Chrome.
+
+WASD walks, a left click casts a fireball. The title shows the tick and the state hash. If the page ever has another hash than the host, it stops and says so.
+
+Enter starts a new round, after a victory or a defeat, or at any time. The host puts it into the journal at its tick as `Input::Restart`, so the replay plays through it, and the tick goes on. Everybody stands where the scene puts them again. A session keeps driving its goblin, but its last decision ended with the round: it acts again. A page that opens later sees the round that runs now.
+
+On the machine, in `games/arena`, start Claude. Its `.kepler/hub.json` lets `claude` in as a player:
+
+```sh
+cd games/arena
+KEPLER_AGENT=claude claude
+```
+
+and ask it: "You are goblin-1 in arena. Read ../../docs/characters.md, then open a player session with `kepler hub`, drive goblin-1 and catch the hero. Sense, think and act until I say stop." A decision holds for 120 ticks. When Claude thinks longer, the goblin goes on by itself until the next one comes.
+
+Ctrl+C on the host ends the run. It writes the replay and prints its last state hash, and the page says that the run ended at that tick and hash. Then play the replay without host, page or session:
+
+```sh
+kepler replay check target/arena-live.replay
+```
+
+It gives the same hash. `apps/kepler/tests/live/run.sh` tests all of this over a network with delay, jitter and loss: one Docker container runs the host, another runs headless Chrome as the hero and a scripted player session as the goblin. CI runs it as the job `live`, without a model.
 
 ## Replays
 
