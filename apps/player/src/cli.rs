@@ -1,8 +1,8 @@
 use crate::{
-    Result, arena::ArenaShow, file, follow::Follow, hashes, orbit::Orbit, picture, scene, script,
-    window,
+    Result, arena::ArenaShow, file, follow::Follow, hashes, hud, orbit::Orbit, picture, scene,
+    script, window,
 };
-use kepler_arena::{DOCUMENTS, Setup};
+use kepler_arena::{DOCUMENTS, SCREENS, Setup};
 use std::{path::PathBuf, process::ExitCode, sync::Arc};
 
 const USED_WRONG: u8 = 2;
@@ -125,13 +125,15 @@ fn without_window(options: &Options, frames: u64) -> Result {
     let screenshot = options.screenshot.as_deref();
     if let Some(bodies) = options.bodies {
         let pile = scene::Pile { bodies };
-        return picture::play(pile, Orbit::new(bodies), &presses, frames, screenshot, None);
+        let orbit = Orbit::new(bodies);
+        return picture::play(pile, orbit, &presses, frames, screenshot, None, vec![]);
     }
     let setup = Arc::new(Setup::from_texts(&DOCUMENTS)?);
     let follow = Follow::new(&setup);
     let replay = options.replay.as_deref();
     let show = ArenaShow::new(setup);
-    picture::play(show, follow, &presses, frames, screenshot, replay)
+    let screens = hud::read(&SCREENS, "ui/")?;
+    picture::play(show, follow, &presses, frames, screenshot, replay, screens)
 }
 
 fn print_hashes(bodies: Option<u16>, ticks: u64) -> Result {

@@ -2,12 +2,14 @@
 
 use crate::{
     Result, file,
+    hud::Hud,
     player::Player,
     script::Press,
     show::{Controls, Show},
     window,
 };
 use kepler_render::{Canvas, Gpu, Renderer};
+use kepler_ui::Screen;
 use std::{
     fs::File,
     io::BufWriter,
@@ -16,6 +18,8 @@ use std::{
 };
 
 const SIZE: [u32; 2] = [1920, 1080];
+/// As a window of 1280 points across.
+const SCALE: f32 = 1.5;
 
 /// Draws one frame per tick, as fast as it can. `presses` are in the order of their ticks.
 pub fn play<S: Show>(
@@ -25,10 +29,12 @@ pub fn play<S: Show>(
     frames: u64,
     screenshot: Option<&Path>,
     replay: Option<&Path>,
+    screens: Vec<Screen>,
 ) -> Result {
     let gpu = pollster::block_on(Gpu::new())?;
     let canvas = Canvas::new(&gpu, SIZE);
     let mut renderer = Renderer::new(&gpu, Canvas::FORMAT);
+    let mut hud = Hud::new(&gpu, Canvas::FORMAT, screens);
     let mut player = Player::new(show);
     window::arrive(&player, &mut controls);
     let mut presses = presses.iter().peekable();
@@ -46,7 +52,9 @@ pub fn play<S: Show>(
             controls.follow(focus, Duration::from_secs(1) / 60);
         }
         let (things, signs) = (&picture.things, &picture.signs);
-        renderer.draw_with_signs(&gpu, &canvas.frame(), &controls.view(), things, signs);
+        let frame = canvas.frame();
+        renderer.draw_with_signs(&gpu, &frame, &controls.view(), things, signs);
+        hud.draw(&gpu, &frame, &player.values(), SCALE);
         gpu.wait()?;
         draws.push(start.elapsed());
     }
