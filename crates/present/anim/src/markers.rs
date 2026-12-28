@@ -70,7 +70,7 @@ impl Kind {
 
     /// The most that a marker may miss by, in [`Kind::unit`]s.
     ///
-    /// - A planted foot may slide 5 cm in one window. A step of a walk takes about half a second,
+    /// - A planted foot may move 5 cm in one window, along the floor or up. A step of a walk takes about half a second,
     ///   so that is 10 cm/s at most, about a fifteenth of a slow walk. Less than that doesn't show
     ///   at the distance of arena's camera. The walk of demo 2 slid more than a metre.
     /// - A hand may miss its target by 5 cm, about half the width of a hand.
@@ -180,15 +180,19 @@ impl Model {
     /// ] }
     /// ```
     ///
+    /// Each window goes from a time of the clip to the same or a later one.
+    ///
     /// # Errors
-    /// If `sidecar` isn't such a file, or names a bone that the model doesn't have.
+    /// If `sidecar` isn't such a file, names a bone that the model doesn't have, or has a window
+    /// that ends before it starts or goes past the clip.
     pub fn mark(&mut self, clip: usize, sidecar: Option<&str>) -> Result<(), Error> {
         let mut markers = self.planted(clip);
         if let Some(text) = sidecar {
             let file: Sidecar =
                 serde_json::from_str(text).map_err(|e| Error(format!("markers: {e}")))?;
+            let length = self.clips.get(clip).map_or(0.0, |c| c.seconds);
             for entry in file.markers {
-                self.change(&mut markers, entry)?;
+                self.change(&mut markers, entry, length)?;
             }
         }
         if let Some(c) = self.clips.get_mut(clip) {
@@ -197,7 +201,16 @@ impl Model {
         Ok(())
     }
 
-    fn change(&self, markers: &mut Vec<Marker>, entry: Entry) -> Result<(), Error> {
+    fn change(&self, markers: &mut Vec<Marker>, entry: Entry, length: f32) -> Result<(), Error> {
+        for &[from, to] in entry.windows.iter().flatten() {
+            let window = |why| Error(format!("markers: {}: [{from}, {to}] {why}", entry.name));
+            if !(from >= 0.0 && to <= length) {
+                return Err(window(format!("isn't in the clip of {length} s")));
+            }
+            if from > to {
+                return Err(window("ends before it starts".into()));
+            }
+        }
         let bone = match &entry.bone {
             Some(name) => Some(
                 self.nodes
@@ -380,14 +393,14 @@ impl Model {
         for marker in &self.clips[clip].markers {
             let mut worst: f32 = 0.0;
             for &[from, to] in &marker.windows {
-                let times: Vec<f32> = samples.times().filter(|&s| s >= from && s <= to).collect();
+                let times = samples.window(from, to);
                 let by = match &marker.constraint {
                     Constraint::Planted => match times.first() {
                         Some(&first) => {
                             let start = world(marker, first);
                             times
                                 .iter()
-                                .map(|&s| flat(world(marker, s) - start).length())
+                                .map(|&s| (world(marker, s) - start).length())
                                 .fold(0.0, max)
                         }
                         None => 0.0,
@@ -464,6 +477,17 @@ impl Samples {
     #[allow(clippy::cast_precision_loss)] // Far fewer than 2^24.
     fn times(self) -> impl Iterator<Item = f32> {
         (0..=self.count).map(move |k| self.step * k as f32)
+    }
+
+    /// The times from `from` to `to`: both ends, exactly, and the samples between them. A window
+    /// shorter than a step still has its ends.
+    fn window(self, from: f32, to: f32) -> Vec<f32> {
+        let mut times = vec![from];
+        times.extend(self.times().filter(|&s| s > from && s < to));
+        if to > from {
+            times.push(to);
+        }
+        times
     }
 }
 
@@ -676,6 +700,66 @@ mod tests {
             "markers: a needs a constraint"
         );
         assert!(refused(r#"{ "markers": [{ "name": "a", "colour": 1 }] }"#).contains("unknown"));
+    }
+
+    #[test]
+    fn a_planted_foot_that_lifts_straight_up_misses() {
+        let mut model = walker();
+        // From a second to one and a half, the foot rises 0.3 without going along the floor.
+        model.clips[0].channels[0].values[2] = [0.0, 0.3, -0.5, 0.0];
+        let lift = r#"{ "markers": [{ "name": "lift", "bone": "mixamorig:LeftFoot",
+            "constraint": { "kind": "planted" }, "windows": [[1.0, 1.5]] }] }"#;
+        model.mark(0, Some(lift)).unwrap();
+        let misses = model.measure(0, &play(1.0, 0.0));
+        let lift = misses.iter().find(|m| m.marker == "lift").unwrap();
+        assert!((lift.by - 0.3).abs() < 1e-4, "{lift:?}");
+    }
+
+    #[test]
+    fn a_window_is_measured_to_its_exact_ends() {
+        let foot = "mixamorig:LeftFoot";
+        // The foot slides 2 m/s against the game at these speeds. The samples are 1/240 s apart,
+        // so the first window has none inside, and the second ends between two.
+        for [from, to] in [[0.5001, 0.5039], [0.0, 0.502]] {
+            let sidecar = format!(
+                r#"{{ "markers": [{{ "name": "{foot}", "windows": [[{from}, {to}]] }}] }}"#
+            );
+            let by = marked(Some(&sidecar)).measure(0, &play(1.0, 3.0))[0].by;
+            assert!((by - 2.0 * (to - from)).abs() < 1e-4, "{from} {to}: {by}");
+        }
+    }
+
+    #[test]
+    fn a_window_that_is_reversed_or_outside_the_clip_is_refused() {
+        let refused = |window: &str| {
+            let text = format!(
+                r#"{{ "markers": [{{ "name": "a", "bone": "Hips",
+                    "constraint": {{ "kind": "planted" }}, "windows": [{window}] }}] }}"#
+            );
+            walker().mark(0, Some(&text)).unwrap_err().to_string()
+        };
+        assert_eq!(
+            refused("[0.6, 0.4]"),
+            "markers: a: [0.6, 0.4] ends before it starts"
+        );
+        assert_eq!(
+            refused("[1.5, 2.5]"),
+            "markers: a: [1.5, 2.5] isn't in the clip of 2 s"
+        );
+        assert_eq!(
+            refused("[-0.1, 0.2]"),
+            "markers: a: [-0.1, 0.2] isn't in the clip of 2 s"
+        );
+        // The whole clip, and a moment, are fine.
+        let fine = |window: &str| {
+            let text = format!(
+                r#"{{ "markers": [{{ "name": "a", "bone": "Hips",
+                    "constraint": {{ "kind": "planted" }}, "windows": [{window}] }}] }}"#
+            );
+            walker().mark(0, Some(&text))
+        };
+        assert!(fine("[0, 2]").is_ok());
+        assert!(fine("[0.7, 0.7]").is_ok());
     }
 
     #[test]

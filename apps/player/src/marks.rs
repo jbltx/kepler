@@ -152,9 +152,11 @@ mod tests {
         assert_eq!(speeds(), [("hero", 5.0), ("goblin", 3.0)]);
     }
 
-    /// Over their limit until the IK of #385 pins them. The goblin falls with its hips held on
-    /// the ragdoll's pelvis, so its left toes drag 7 cm.
-    const KNOWN_OVER: [(&str, &str, &str); 1] = [("goblin", "down", "LeftToes")];
+    /// Over their limit until the IK of #385 pins them. The hero's left toes rise 3 cm while they
+    /// slide 4.5 cm in a planted window of the walk, 5.5 cm in all. The goblin falls with its hips
+    /// held on the ragdoll's pelvis, so its left toes drag 7 cm.
+    const KNOWN_OVER: [(&str, &str, &str); 2] =
+        [("hero", "walk", "LeftToes"), ("goblin", "down", "LeftToes")];
 
     #[test]
     fn every_marker_of_arenas_clips_is_within_its_limit() {
