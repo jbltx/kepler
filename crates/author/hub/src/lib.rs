@@ -438,7 +438,9 @@ impl Hub {
             | Request::Upload { .. }
             | Request::Withdraw { .. }
             | Request::Games {}
-            | Request::Control { .. } => unsupported(),
+            | Request::Control { .. }
+            | Request::Look { .. }
+            | Request::ReadBlock { .. } => unsupported(),
         }
     }
 
