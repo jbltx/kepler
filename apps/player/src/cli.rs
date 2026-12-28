@@ -20,6 +20,10 @@ use std::{
 
 const USED_WRONG: u8 = 2;
 
+/// The end of the name of a marker file, beside the model file that it marks: `hero.glb` has
+/// `hero.glb.markers.json`. `build.rs` embeds arena's by the same name.
+const MARKERS_SUFFIX: &str = ".markers.json";
+
 const USAGE: &str = "usage: kepler-player [options]
 
   --bodies <n>          plays a pile of this many bodies instead of arena, at most 10000
@@ -212,7 +216,7 @@ fn characters(options: &Options) -> Result<Option<Characters>> {
 fn read_model(path: &Path) -> Result<Character> {
     let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let mut beside = path.as_os_str().to_owned();
-    beside.push(figure::MARKERS_SUFFIX);
+    beside.push(MARKERS_SUFFIX);
     let beside = PathBuf::from(beside);
     let markers = match std::fs::read_to_string(&beside) {
         Ok(text) => Some(text),
@@ -285,7 +289,7 @@ mod tests {
         };
         let without = read_model(&model).unwrap();
         assert!(!names(&without).contains(&"head".to_owned()));
-        let beside = folder.join(format!("figure.glb{}", figure::MARKERS_SUFFIX));
+        let beside = folder.join(format!("figure.glb{}", MARKERS_SUFFIX));
         let text = r#"{ "markers": [{ "name": "head", "bone": "upper",
             "constraint": { "kind": "look", "target": "foe", "axis": [0, 0, 1] },
             "windows": [[0, 0.5]] }] }"#;
