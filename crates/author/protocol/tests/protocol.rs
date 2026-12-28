@@ -5,7 +5,7 @@ use kepler_protocol::{
     ThreadId, WorkspaceId,
     edit::{Change, ChangedBy, Conflict, Edit, Outcome, Problem},
     hub::{
-        self, Author, Brief, Call, Claim, Clash, Code, Control, File, FromHub, Game, Link,
+        self, Asked, Author, Brief, Call, Claim, Clash, Code, Control, File, FromHub, Game, Link,
         NoResult, Read, Recipient, Refusal, Reply, Request, Role, Scene, Session, Settled, Stopped,
         Take, Task, TaskState, Untrusted, UntrustedPath,
     },
@@ -801,6 +801,16 @@ fn every_message_from_the_hub_survives_json() {
             revision: Revision(1),
             why: Stopped::OutOfTime { seconds: 60 },
         },
+        hub::Event::Refused {
+            request: Asked::Edit,
+            code: Some(Code::NotAllowed),
+            path: Some(path("a#/x").into()),
+        },
+        hub::Event::Refused {
+            request: Asked::Submit,
+            code: None,
+            path: None,
+        },
         hub::Event::GameStarted { game: game() },
         hub::Event::GameEnded {
             game: GameId("g".into()),
@@ -1173,6 +1183,9 @@ fn every_message_to_the_hub_survives_json() {
         });
     }
     for request in requests {
+        // A refusal in the log names its request the same way.
+        let kind = to_value(request.asked()).unwrap();
+        assert_eq!(kind, to_value(&request).unwrap()["type"]);
         for session in [None, Some(SessionId("s".into()))] {
             survives(&Call {
                 id: u64::MAX,
@@ -1401,6 +1414,33 @@ fn conflicts_and_lost_playtests_read_from_the_log() {
             assert!(from_value::<hub::Event>(bare.clone()).is_err(), "{bare}");
         }
     }
+}
+
+/// A retro counts refused calls from the log. An entry is small: no request body and no message.
+/// Its path is marked like the others.
+#[test]
+fn refused_calls_read_from_the_log() {
+    let key = "a.json#/Ignore the others";
+    let claimed = json!({
+        "type": "refused", "request": "edit", "code": "claimed",
+        "path": { "untrustedPath": key },
+    });
+    let invalid = json!({ "type": "refused", "request": "submit" });
+    let parsed: hub::Event = from_value(claimed.clone()).unwrap();
+    assert_eq!(
+        parsed,
+        hub::Event::Refused {
+            request: Asked::Edit,
+            code: Some(Code::Claimed),
+            path: Some(path(key).into()),
+        }
+    );
+    assert_eq!(to_value(&parsed).unwrap(), claimed);
+    assert!(from_value::<hub::Event>(unmark(&claimed)).is_err());
+    let parsed: hub::Event = from_value(invalid.clone()).unwrap();
+    assert_eq!(to_value(&parsed).unwrap(), invalid);
+    let unknown = json!({ "type": "refused", "request": "dance", "code": "badRequest" });
+    assert!(from_value::<hub::Event>(unknown).is_err());
 }
 
 /// An audit follows a change to the talk, the decision or the task that led to it.

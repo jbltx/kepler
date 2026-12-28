@@ -26,6 +26,10 @@
 //! [`Reply::Script`], the bytes of a [`File`], the text in [`Reply::Text`] and the observations of a [`Report`]. They have no mark, because one value can have many
 //! authors, and some edit the files without the hub. Whatever shows a reply to a model must say that these values are data.
 //! [`Event::Merged`] says who changed a path through the hub.
+//!
+//! The log also keeps the calls that the hub turned down, in [`Event::Refused`], so that a retro can
+//! count them. It keeps only who, which kind of request, the code and a path: no request body and no
+//! message.
 
 use std::num::NonZeroU32;
 
@@ -218,6 +222,74 @@ pub enum Request {
         game: GameId,
         control: Control,
     },
+}
+
+/// The kind of a [`Request`], without its fields.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Asked {
+    Open,
+    Close,
+    Brief,
+    Wait,
+    Log,
+    Read,
+    Follow,
+    List,
+    ReadFile,
+    ReadText,
+    Upload,
+    Edit,
+    Fork,
+    Submit,
+    Discard,
+    Settle,
+    Claim,
+    Release,
+    Say,
+    AddTask,
+    UpdateTask,
+    Decide,
+    Withdraw,
+    Playtest,
+    Games,
+    Scenes,
+    Control,
+}
+
+impl Request {
+    #[must_use]
+    pub fn asked(&self) -> Asked {
+        match self {
+            Self::Open { .. } => Asked::Open,
+            Self::Close {} => Asked::Close,
+            Self::Brief {} => Asked::Brief,
+            Self::Wait { .. } => Asked::Wait,
+            Self::Log { .. } => Asked::Log,
+            Self::Read { .. } => Asked::Read,
+            Self::Follow { .. } => Asked::Follow,
+            Self::List { .. } => Asked::List,
+            Self::ReadFile { .. } => Asked::ReadFile,
+            Self::ReadText { .. } => Asked::ReadText,
+            Self::Upload { .. } => Asked::Upload,
+            Self::Edit { .. } => Asked::Edit,
+            Self::Fork {} => Asked::Fork,
+            Self::Submit { .. } => Asked::Submit,
+            Self::Discard { .. } => Asked::Discard,
+            Self::Settle { .. } => Asked::Settle,
+            Self::Claim { .. } => Asked::Claim,
+            Self::Release { .. } => Asked::Release,
+            Self::Say { .. } => Asked::Say,
+            Self::AddTask { .. } => Asked::AddTask,
+            Self::UpdateTask { .. } => Asked::UpdateTask,
+            Self::Decide { .. } => Asked::Decide,
+            Self::Withdraw { .. } => Asked::Withdraw,
+            Self::Playtest { .. } => Asked::Playtest,
+            Self::Games {} => Asked::Games,
+            Self::Scenes { .. } => Asked::Scenes,
+            Self::Control { .. } => Asked::Control,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -511,6 +583,19 @@ pub enum Event {
         /// What the playtests ran on.
         revision: Revision,
         why: Stopped,
+    },
+    /// The hub turned down a call, so it changed nothing. Its author made the call. Conflicts are
+    /// [`Event::Conflicted`] instead. A call without a session isn't here, because nobody vouches
+    /// for the name in it.
+    Refused {
+        request: Asked,
+        /// `None` if the call was fine, but its result would break a playtest: the answer was
+        /// [`Outcome::Invalid`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        code: Option<Code>,
+        /// The one value or document that the call was about, if there is one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        path: Option<UntrustedPath>,
     },
     /// Edits that are valid alone and broken together.
     Broken {
