@@ -43,7 +43,7 @@ const USAGE: &str = "usage: cargo xtask <command>
   room                 says whether one more worker fits on this machine
   tidy                 removes the checkouts of agents whose PR is merged
       --dry-run        only says what it would do
-  update <pr|branch>   merges `main` into it and what it needs, settles Cargo.lock, and pushes
+  update <pr|branch>   merges `main` into it and what it needs, settles Cargo.lock, runs Clippy, and pushes
   golden               writes new golden hashes. Say in the PR why they changed
   tools                downloads the C++ compiler for wasm32
       --mutants        also installs cargo-mutants
