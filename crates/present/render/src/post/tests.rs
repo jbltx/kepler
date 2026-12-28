@@ -1020,3 +1020,25 @@ fn a_jittered_camera_moves_the_picture_by_that_many_pixels() {
     assert!((b[1] - a[1] - 0.25 * 2.0 / 100.0).abs() < 1e-5);
     assert!((b[2] - a[2]).abs() < 1e-6);
 }
+
+/// Nothing resolves a jittered scene over time yet (#409), so the built-in stages, all of them
+/// with their defaults, must leave the scene's camera still.
+#[test]
+fn the_default_pipeline_leaves_the_scene_camera_still() {
+    let config = "[[stage]]\nuse = \"gtao\"\n[[stage]]\nuse = \"bloom\"\n\
+                  [[stage]]\nuse = \"tone_map\"\n[[stage]]\nuse = \"fxaa\"\n";
+    let passes = Stages::built_in()
+        .pipeline(config)
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert!(!passes.jitter);
+    let gpu = Gpu::noop();
+    let mut chain = Chain::new(&gpu, &passes).unwrap_or_else(|e| panic!("{e}"));
+    let size = [40, 24];
+    chain.prepare(&gpu, size, 1);
+    for _ in 0..4 {
+        assert_eq!(chain.jitter(0), [0.0; 2]);
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        chain.run(&gpu, &mut encoder, &[camera(&VIEW, size)]);
+        gpu.queue.submit([encoder.finish()]);
+    }
+}

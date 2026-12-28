@@ -4,9 +4,11 @@
 #
 # A compute pass finds the horizons, a blur that keeps edges of depth smooths the noise, and the
 # history gathers frames, each with other directions.
+#
+# No `jitter`: the directions turn each frame with `frame.index`, which is enough for the history,
+# and a jittered camera shimmers until a temporal resolve of the scene's colour exists (#409).
 
 budget = 1.4
-jitter = true
 
 [parameters]
 # How far around a point to look for what hides the sky, in metres.

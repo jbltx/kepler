@@ -50,7 +50,7 @@ Every pass can call these from `library.wgsl`:
 
 | Effect | Primitives |
 |---|---|
-| Ambient occlusion (GTAO) | Built in. Depth pyramid, normals, `view_position`, compute pass, interleaved noise, bilateral blur and upsample, history, motion, jitter |
+| Ambient occlusion (GTAO) | Built in. Depth pyramid, normals, `view_position`, compute pass, interleaved noise, bilateral blur and upsample, history, motion |
 | Screen-space reflections | depth pyramid (nearest), normals, `world_position`, colour pyramid, history. ✗ roughness and metalness of the surface |
 | TAA | jitter, motion, history, `accumulate` with clamp. ✗ motion of things that move on their own |
 | Depth of field with bokeh | linear depth, `downsample`, circle of confusion in a pass, gather in a compute pass, bilateral upsample |
