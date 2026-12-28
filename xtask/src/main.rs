@@ -6,6 +6,7 @@ mod benches;
 mod changes;
 mod coverage;
 mod deny;
+mod fuzz;
 mod gate;
 mod hashes;
 mod leftovers;
@@ -34,7 +35,7 @@ type Result<T = ()> = std::result::Result<T, String>;
 const USAGE: &str = "usage: cargo xtask <command>
 
   gate                 every PR gate
-      --part <part>    only checks, tests, benches or mutants. CI runs them at the same time
+      --part <part>    only checks, tests, fuzz, benches or mutants. CI runs them at the same time
   rules                only the rules that need no build
   benches              counts the instructions of the benchmarks of `crates/sim`, against `main`
   licenses             licenses and sources of all dependencies, known problems of new ones
@@ -49,6 +50,11 @@ const USAGE: &str = "usage: cargo xtask <command>
   web                  lints and builds the web page of the player, and compares its state with native
   mutants              mutates the changed lines of `crates/sim`: a test must catch each
       --part <part>    a seventh of all mutants: 0 to 6, or `today` for the nightly run
+  fuzz                 fuzzes the decoders of snapshots, replays, messages and UGAS documents
+      --seconds <n>    for this long, instead of 30 s
+      --run <target> <file>...
+                       runs a fuzz target once on each input, to see a finding again
+      --clean          removes the fuzz builds of our own crates, for the cache of CI
   timings              measures builds against the budgets, after a gate
   room                 says whether one more worker fits on this machine
   tidy                 removes the checkouts of agents whose PR is merged
@@ -86,6 +92,15 @@ fn main() -> ExitCode {
         ["web"] => machine::with_slot(|| web::lints().and_then(|()| web::check())),
         ["mutants"] => machine::with_slot(mutants::check),
         ["mutants", "--part", part] => machine::with_slot(|| mutants::check_part(part)),
+        ["fuzz"] => machine::with_slot(fuzz::check),
+        ["fuzz", "--seconds", seconds] => seconds
+            .parse()
+            .map_err(|_| format!("not a number of seconds: {seconds}"))
+            .and_then(|seconds| machine::with_slot(|| fuzz::run(seconds))),
+        ["fuzz", "--run", target, ref files @ ..] if !files.is_empty() => {
+            machine::with_slot(|| fuzz::inputs(target, files, here.as_deref()))
+        }
+        ["fuzz", "--clean"] => fuzz::clean(),
         ["timings"] => machine::with_slot(timings::report),
         ["room"] => machine::room(),
         ["tidy"] => tidy::run(false),

@@ -16,7 +16,7 @@ use kepler_physics::{Body, Motion, Physics, Shape};
 use kepler_replay::{Game, Place, Value};
 use kepler_spatial::Regions;
 use kepler_ugas::save::{self, CaptureError};
-use kepler_ugas::{Anchor, AttributeId, EffectId, EffectSpec, InputId, TagId, View};
+use kepler_ugas::{Anchor, AttributeId, EffectId, EffectSpec, InputId, TagId, Time, View};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fmt;
@@ -204,8 +204,20 @@ impl Arena {
     /// The scene at tick 0. All that is random follows from the seed.
     #[must_use]
     pub fn new(setup: &Arc<Setup>, seed: u64) -> Self {
+        Self::at(setup, seed, 0)
+    }
+
+    /// The scene as at tick 0, but at this tick: a new round in a run that goes on.
+    fn at(setup: &Arc<Setup>, seed: u64, tick: u64) -> Self {
         let mut world = World::new();
+        // A world without parts takes no time to tick.
+        let on = Schedule::new();
+        for _ in 0..tick {
+            on.tick(&mut world).expect("an empty world holds no NaN");
+        }
         kepler_ugas::install(&mut world, Arc::clone(&setup.content));
+        // Or UGAS would catch up on every tick before, at the next one.
+        kepler_ugas::advance(&mut world, Time::from_ticks(tick)).expect("nothing is due yet");
         world.set_resource(Walk::default());
         world.set_resource(Applied::default());
         world.set_resource(Aware::default());
@@ -446,6 +458,13 @@ impl Arena {
         self.entity(name).filter(walks).ok_or_else(undriven)
     }
 
+    /// Starts a new round at this tick, as the scene starts. Its randomness follows from the round
+    /// before, so the state alone says what comes next.
+    fn restart(&mut self) {
+        let seed = self.world.resource_mut::<Round>().seeds.derive().state();
+        *self = Self::at(&self.setup, seed, self.world.tick());
+    }
+
     /// The words that somebody says now.
     fn says(&self, entity: Entity) -> Option<String> {
         let minds = self.world.resource::<Minds>();
@@ -591,6 +610,7 @@ impl Game for Arena {
                 decision,
             } => self.decide(&rules, character, decision)?,
             Input::Say { character, words } => self.say(&rules, character, words)?,
+            Input::Restart => self.restart(),
         }
         Ok(())
     }
