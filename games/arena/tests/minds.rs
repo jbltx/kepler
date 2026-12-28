@@ -1,6 +1,8 @@
 //! Goblins that somebody drives: decisions, their deadline in ticks, and replays without anybody.
 
-use kepler_arena::{Arena, DEADLINE, DOCUMENTS, Decision, Input, NotTaken, Setup};
+use kepler_arena::{
+    Action, Arena, DEADLINE, DOCUMENTS, Decision, Input, MOST_WORDS, NotTaken, SAYS_FOR, Setup,
+};
 use kepler_replay::{Game, Recorder, play};
 use std::sync::Arc;
 
@@ -13,6 +15,19 @@ fn decide(character: &str, decision: Decision) -> Input {
         character: character.into(),
         decision,
     }
+}
+
+fn say(character: &str, words: &str) -> Input {
+    Input::Say {
+        character: character.into(),
+        words: words.into(),
+    }
+}
+
+/// What somebody says now, as arena tells whoever draws it.
+fn says(arena: &Arena, name: &str) -> Option<String> {
+    let mut actors = arena.actors();
+    actors.find(|a| a.name == Some(name)).unwrap().says
 }
 
 fn feet(arena: &Arena, name: &str) -> [f64; 3] {
@@ -326,4 +341,120 @@ fn a_chase_on_whom_it_saw_before_the_fall_is_refused() {
         arena.tick().unwrap();
     }
     assert_eq!(arena.sight("goblin-1").unwrap().decision, None);
+}
+
+#[test]
+fn words_show_for_their_time_and_change_nothing_that_the_goblin_does() {
+    let setup = setup();
+    let mut arena = Arena::new(&setup, 7);
+    let mut quiet = Arena::new(&setup, 7);
+    for game in [&mut arena, &mut quiet] {
+        game.input(&decide("goblin-1", Decision::Walk([1.0, 0.0])))
+            .unwrap();
+    }
+    advance(&mut arena, 10);
+    advance(&mut quiet, 10);
+    arena.input(&say("goblin-1", "Who goes there?")).unwrap();
+    assert_eq!(says(&arena, "goblin-1").as_deref(), Some("Who goes there?"));
+    assert_eq!(says(&arena, "goblin-2"), None);
+    // Words don't end the decision, and a new decision doesn't end the words.
+    assert_eq!(
+        arena.sight("goblin-1").unwrap().decision,
+        Some(Decision::Walk([1.0, 0.0]))
+    );
+    advance(&mut arena, 50);
+    advance(&mut quiet, 50);
+    assert_eq!(feet(&arena, "goblin-1"), feet(&quiet, "goblin-1"));
+    arena.input(&decide("goblin-1", Decision::Stand)).unwrap();
+    assert!(says(&arena, "goblin-1").is_some());
+    // Up to the last tick of its time, and not after. The next tick forgets them.
+    advance(&mut arena, SAYS_FOR - 50 - 1);
+    assert!(says(&arena, "goblin-1").is_some());
+    advance(&mut arena, 1);
+    assert_eq!(says(&arena, "goblin-1"), None);
+    // The words left no trace: the same run with words that ended at once.
+    let mut ended = Arena::new(&setup, 7);
+    ended
+        .input(&decide("goblin-1", Decision::Walk([1.0, 0.0])))
+        .unwrap();
+    advance(&mut ended, 10);
+    ended.input(&say("goblin-1", "Who goes there?")).unwrap();
+    ended.input(&say("goblin-1", "")).unwrap();
+    assert_eq!(says(&ended, "goblin-1"), None);
+    advance(&mut ended, 50);
+    ended.input(&decide("goblin-1", Decision::Stand)).unwrap();
+    advance(&mut ended, SAYS_FOR - 50);
+    assert_ne!(ended.world().hash(), arena.world().hash());
+    advance(&mut ended, 1);
+    advance(&mut arena, 1);
+    assert_eq!(ended.world().hash(), arena.world().hash());
+}
+
+#[test]
+fn words_stay_text_and_wrong_words_are_refused() {
+    let setup = setup();
+    let mut arena = Arena::new(&setup, 7);
+    let hash = arena.world().hash().unwrap();
+    let long = "a".repeat(MOST_WORDS + 1);
+    for (input, refused) in [
+        (say("player-1", "hi"), NotTaken::Undriven("player-1".into())),
+        (say("nobody", "hi"), NotTaken::Undriven("nobody".into())),
+        (say("goblin-1", &long), NotTaken::Words("goblin-1".into())),
+        (
+            say("goblin-1", "two\nlines"),
+            NotTaken::Words("goblin-1".into()),
+        ),
+        (
+            say("goblin-1", "\u{1b}[31m"),
+            NotTaken::Words("goblin-1".into()),
+        ),
+    ] {
+        assert_eq!(arena.input(&input), Err(refused));
+    }
+    assert_eq!(arena.world().hash().unwrap(), hash);
+    // What looks like markup or a value of a screen is only text.
+    let markup = "<b>{health}</b> & [i]";
+    arena.input(&say("goblin-1", markup)).unwrap();
+    assert_eq!(says(&arena, "goblin-1").as_deref(), Some(markup));
+    let most = "é".repeat(MOST_WORDS / 2);
+    arena.input(&say("goblin-1", &most)).unwrap();
+    assert_eq!(says(&arena, "goblin-1"), Some(most));
+}
+
+#[test]
+fn an_action_is_a_decision_or_words() {
+    let action = |json: &str| serde_json::from_str::<Action>(json).map(|a| a.input("goblin-1"));
+    assert_eq!(
+        action(r#""stand""#).unwrap(),
+        decide("goblin-1", Decision::Stand)
+    );
+    assert_eq!(
+        action(r#"{"chase": "player-1"}"#).unwrap(),
+        decide("goblin-1", Decision::Chase("player-1".into()))
+    );
+    assert_eq!(action(r#"{"say": "Grr"}"#).unwrap(), say("goblin-1", "Grr"));
+    assert!(action(r#"{"say": "Grr", "walk": [1, 0]}"#).is_err());
+    assert!(action(r#"{"say": 3}"#).is_err());
+}
+
+/// Words are inputs of the journal too, so a replay shows them at the same ticks.
+#[test]
+fn a_replay_says_the_same_words_at_the_same_ticks() {
+    let setup = setup();
+    let mut recorder = Recorder::new(Arena::new(&setup, 7), setup.header(7), 50);
+    recorder.advance(5).unwrap();
+    recorder.input(say("goblin-1", "Grr")).unwrap();
+    recorder.advance(100).unwrap();
+    recorder.input(say("goblin-2", "Over here!")).unwrap();
+    recorder.advance(20).unwrap();
+    let (replay, game) = recorder.finish().unwrap();
+    let fresh = || Arena::new(&setup, 7);
+    let again = play(&replay, fresh(), fresh).unwrap();
+    assert_eq!(again.world().hash(), game.world().hash());
+    assert_eq!(says(&again, "goblin-1").as_deref(), Some("Grr"));
+    assert_eq!(says(&again, "goblin-2").as_deref(), Some("Over here!"));
+    // A snapshot from the middle holds the words, so a rollback shows them.
+    let mut alone = fresh();
+    advance(&mut alone, 125);
+    assert_ne!(alone.world().hash(), game.world().hash());
 }
