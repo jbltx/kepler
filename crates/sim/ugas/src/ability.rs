@@ -447,16 +447,7 @@ impl Runtime<'_> {
         else {
             return false;
         };
-        let is_self = owner == target;
-        let teams = own.team.zip(other.team);
-        match affiliation {
-            Affiliation::Any => true,
-            Affiliation::SelfOnly => is_self,
-            Affiliation::ExcludeSelf => !is_self,
-            Affiliation::Allied => is_self || teams.is_some_and(|(a, b)| a == b),
-            Affiliation::Hostile => !is_self && teams.is_some_and(|(a, b)| a != b),
-            Affiliation::Neutral => !is_self && teams.is_none(),
-        }
+        affiliation.admits(own.team, other.team, owner == target)
     }
 
     /// Without a range nothing is measured, so an entity can be nowhere.

@@ -888,6 +888,26 @@ fn an_affiliation_says_who_is_hit() {
     }
 }
 
+#[test]
+fn a_view_tells_the_team_and_the_creation_order() {
+    let mut arena = play(arena());
+    let (hero, [goblin, _]) = (arena.hero, arena.goblins);
+    assert!(set_team(
+        &mut arena.world,
+        goblin,
+        Some(TeamId::of("Ogres"))
+    ));
+    let gone = spawn(&mut arena.world, GOBLIN, [0.0; 3]);
+    assert!(arena.world.despawn(gone));
+    let later = spawn(&mut arena.world, GOBLIN, [0.0; 3]);
+    let world = &arena.world;
+    let born = |e| view(world, e).unwrap().born();
+    assert!(born(hero) < born(goblin) && born(goblin) < born(later));
+    let team = |e| view(world, e).unwrap().team();
+    assert_eq!(team(goblin), Some(TeamId::of("Ogres")));
+    assert_eq!(team(later), Some(TeamId::of("Enemy")));
+}
+
 /// How the game connects a region: `Regions::visit` of `kepler-spatial` says who entered and left,
 /// and the game keeps the handle of what it applied.
 #[test]

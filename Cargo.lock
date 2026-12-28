@@ -1799,6 +1799,7 @@ dependencies = [
  "kepler-ecs",
  "kepler-math",
  "kepler-physics",
+ "kepler-ugas",
  "serde",
 ]
 

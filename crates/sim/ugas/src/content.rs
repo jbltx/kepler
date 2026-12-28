@@ -438,6 +438,23 @@ pub enum Affiliation {
     ExcludeSelf,
 }
 
+impl Affiliation {
+    /// Whether a controller on team `other` fits, seen from one on team `own`: the default team model
+    /// of UGAS §17.2. `is_self` if the two are the same controller.
+    #[must_use]
+    pub fn admits(self, own: Option<TeamId>, other: Option<TeamId>, is_self: bool) -> bool {
+        let teams = own.zip(other);
+        match self {
+            Self::Any => true,
+            Self::SelfOnly => is_self,
+            Self::ExcludeSelf => !is_self,
+            Self::Allied => is_self || teams.is_some_and(|(a, b)| a == b),
+            Self::Hostile => !is_self && teams.is_some_and(|(a, b)| a != b),
+            Self::Neutral => !is_self && teams.is_none(),
+        }
+    }
+}
+
 /// One step of an ability.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Task {

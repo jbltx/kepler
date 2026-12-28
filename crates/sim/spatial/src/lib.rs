@@ -1,4 +1,5 @@
-//! Regions of the world, such as a lava block, and who enters, stays and leaves.
+//! Regions of the world, such as a lava block, and who enters, stays and leaves. And who is near, in
+//! a cone or in sight: [`overlap_sphere`], [`overlap_cone`] and [`line_of_sight`] (UGAS §17.2).
 //!
 //! [`Regions`] is a [`Part`] of the world. It has to be: who was inside decides who enters next, and
 //! the positions after a restore can't tell. It is a crate of its own because it has its own state
@@ -45,6 +46,10 @@
 //!
 //! If a thin region must not miss anything, make it thicker, or ask [`Physics::cast_shape`] about the
 //! way of what is fast.
+
+mod query;
+
+pub use query::{SpatialFilter, line_of_sight, overlap_cone, overlap_sphere};
 
 use kepler_ecs::codec::{CodecError, Reader, Writer};
 use kepler_ecs::{Entity, Part};

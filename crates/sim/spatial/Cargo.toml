@@ -1,6 +1,6 @@
 [package]
 name = "kepler-spatial"
-description = "Regions of the world, and who enters, stays and leaves"
+description = "Regions of the world, who enters, stays and leaves, and who is near or in sight"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -14,6 +14,7 @@ workspace = true
 kepler-ecs = { workspace = true }
 kepler-math = { workspace = true }
 kepler-physics = { workspace = true }
+kepler-ugas = { workspace = true }
 serde = { workspace = true }
 
 # A wasm module without a runner, see there.

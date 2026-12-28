@@ -1046,6 +1046,19 @@ pub fn view(world: &World, entity: Entity) -> Option<View<'_>> {
 }
 
 impl View<'_> {
+    /// Its side (UGAS §17.2). It never changes.
+    #[must_use]
+    pub fn team(&self) -> Option<TeamId> {
+        self.controller.team
+    }
+
+    /// Orders all controllers by when they were made: the one made first is the lowest. UGAS §17.2
+    /// calls it creation order. A number of its own, so a dead entity's index doesn't count.
+    #[must_use]
+    pub fn born(&self) -> u64 {
+        self.controller.born
+    }
+
     /// `None` if the controller lacks the attribute.
     #[must_use]
     pub fn base(&self, attribute: AttributeId) -> Option<f64> {
