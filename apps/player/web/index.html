@@ -72,12 +72,19 @@
         if (text !== null && (!/^\d+$/.test(text) || bodies > 10000)) {
             throw "?bodies= needs a number from 0 to 10000.";
         }
-        const { default: load, play } = await import("./kepler-player.js");
+        const { default: load, play, keys: changeKeys } = await import("./kepler-player.js");
         await load();
+        const checked = document.getElementById("checked");
+        // ?key=Fire:Mouse.LeftButton:Key.F changes a key of arena, and ?key=reset gives back those
+        // of its documents. The browser keeps them for the next visits.
+        const key = new URLSearchParams(location.search).get("key");
+        if (key !== null && text === null) {
+            checked.textContent = changeKeys(key);
+            checked.hidden = false;
+        }
         // A replay that somebody drops here, such as one of the native player, plays again. The
         // state hash at the end is the one that `kepler replay check` shows for it.
         // It plays in a worker, see check.js, so the picture doesn't stop.
-        const checked = document.getElementById("checked");
         let worker;
         addEventListener("dragover", (e) => e.preventDefault());
         addEventListener("drop", async (e) => {

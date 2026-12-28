@@ -1,6 +1,10 @@
 //! The player on a web page. `web/index.html` is that page.
 
-use crate::{hashes, window};
+use crate::{
+    hashes,
+    remap::{self, Remaps},
+    window,
+};
 use wasm_bindgen::prelude::wasm_bindgen;
 use web_sys::HtmlCanvasElement;
 
@@ -24,6 +28,23 @@ pub fn play(canvas: HtmlCanvasElement, bodies: Option<u16>) {
     if let Err(e) = window::play(bodies, canvas) {
         failed(&e.to_string());
     }
+}
+
+/// As `kepler-player --key`, or `--reset-keys` for `reset`. The browser keeps the keys for the next
+/// visits. Says what changed, or why nothing did.
+#[wasm_bindgen]
+pub fn keys(change: &str) -> String {
+    let setup =
+        kepler_arena::Setup::from_texts(&kepler_arena::DOCUMENTS).expect("arena's documents");
+    let mut remaps = Remaps::kept(&setup);
+    let said = if change == "reset" {
+        remaps
+            .reset()
+            .map(|()| "arena has the keys of its documents again".into())
+    } else {
+        remap::change(&mut remaps, change)
+    };
+    said.unwrap_or_else(|e| e.to_string())
 }
 
 /// As `kepler-player --hashes`. It needs no page.
