@@ -36,7 +36,8 @@
 //!
 //! 1. **Input**, before the tick, in the order it comes. A press tries its **abilities** at once: they
 //!    pay, and run up to their first wait. They see everybody where the last tick left them.
-//! 2. **Movement**: whether the player may walk now.
+//! 2. **Movement**: whether the player may walk now. Each goblin that sees somebody turns to it and
+//!    walks there, see the [`chase`] module.
 //! 3. **Physics** moves everybody to where they are at the end of the tick.
 //! 4. **Regions**: who is inside there gets the effects, then who is not loses them.
 //! 5. **Perception**: goblins look, each every few ticks, see the [`perception`] module.
@@ -44,6 +45,7 @@
 //!    expiries happen at their own times in between. What a region applied counts from the start.
 
 mod behavior;
+pub mod chase;
 mod clock;
 mod explain;
 mod game;
