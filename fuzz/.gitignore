@@ -1,0 +1,7 @@
+# `cargo xtask fuzz` copies it from the root, so that the versions are the ones the gates check.
+/Cargo.lock
+# What `cargo fuzz` writes, if you use it.
+/target
+/corpus
+/artifacts
+/coverage
