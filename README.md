@@ -39,4 +39,4 @@ cargo xtask tools && node apps/player/web/run.mjs
 
 ## License
 
-[MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option.
+[Apache-2.0](LICENSE-APACHE). See [NOTICE](NOTICE).
