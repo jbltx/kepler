@@ -365,11 +365,11 @@ fn which_thread_decision_or_task_led_to_it() {
     assert_eq!(sequences(&thread.messages), all);
     assert_eq!(sequences(&second.decisions), [s.decided]);
     assert!(second.tasks.is_empty());
-    // Fire's merge links nothing, but lava's first message links this value. The task comes from
-    // fire's step in the workspace.
+    // Fire's merge links nothing, but lava's first message links this value. The whole thread
+    // comes, also what was said after the merge. The task comes from fire's step in the workspace.
     let thread = &first.threads[0];
     assert!(!thread.linked);
-    assert_eq!(sequences(&thread.messages), [s.lava_asks, s.fire_answers]);
+    assert_eq!(sequences(&thread.messages), all);
     assert_eq!(sequences(&first.tasks), [s.task, s.task_done]);
     assert!(first.decisions.is_empty());
 }
@@ -461,7 +461,8 @@ fn time_spent_waiting() {
     assert_eq!(waiting.for_answers.count, 3);
     assert_eq!(waiting.for_answers.total, (45 + 85 + 10) * 1000);
     assert_eq!(waiting.for_answers.longest, 85 * 1000);
-    assert_eq!(waiting.unanswered, [demo.seqs.fire_settles]);
+    // Fire's last word answers lava, and lava's merge links the thread.
+    assert!(waiting.unanswered.is_empty());
     // From lava's conflict to its merge.
     assert_eq!(waiting.after_conflicts.count, 1);
     assert_eq!(waiting.after_conflicts.total, (20 + 10 + 30) * 1000);
@@ -492,8 +493,11 @@ fn what_isnt_an_edit() {
     let wrong = |target| audit(&past, &target).unwrap_err().code;
     assert_eq!(wrong(Target::Revision(Revision(99))), Code::NotFound);
     assert_eq!(wrong(Target::Entry(Sequence(999))), Code::NotFound);
-    assert_eq!(wrong(Target::Entry(demo.conflict)), Code::BadRequest);
     assert_eq!(wrong(Target::Time(0)), Code::NotFound);
+    // An entry that made no revision is shown as it is.
+    let conflict = audit_at(&past, Target::Entry(demo.conflict));
+    assert_eq!(conflict.entry.unwrap().sequence, demo.conflict);
+    assert!(conflict.edits.is_empty() && conflict.value.is_none());
     // A value that nobody changed.
     let still = of(
         &demo.project,
@@ -552,6 +556,10 @@ fn refused_calls_count_by_kind() {
         log.add("lava", refused("release", Some("notFound"), None)),
         log.add("fire", refused("games", Some("unsupported"), None)),
         log.add("fire", refused("submit", None, None)),
+        log.add(
+            "fire",
+            json!({ "type": "turnedDown", "tool": "block", "code": "badRequest" }),
+        ),
     ];
     let project = Project::new();
     project.write(log);
@@ -562,6 +570,7 @@ fn refused_calls_count_by_kind() {
     assert_eq!(
         kinds,
         [
+            ("block: badRequest", 1),
             ("claim: claimed", 1),
             ("edit: claimed", 1),
             ("edit: notAllowed", 2),
@@ -571,4 +580,131 @@ fn refused_calls_count_by_kind() {
             ("submit: invalid", 1),
         ]
     );
+}
+
+/// Who wrote last says whether a message waits: a closing word to one who wrote before answers
+/// them, and a merge that links the thread settles it. A question nobody answered still waits.
+#[test]
+fn a_closing_word_waits_for_nothing() {
+    let log = &mut Log::default();
+    log.found(SCENE, json!({ "regions": [] }));
+    let (asked, closed, ignored) = ("a1", "a2", "a3");
+    log.said("lava", "fire", asked, "Can I take the regions?", json!([]));
+    log.pass(5);
+    log.said("fire", "lava", asked, "Yes.", json!([]));
+    log.pass(5);
+    // Fire answered, so this answers fire and waits for nothing.
+    log.said("lava", "fire", asked, "Done, thanks.", json!([]));
+    let settled = log.said("lava", "fire", closed, "I set them.", json!([]));
+    log.merge(
+        "lava",
+        &[(REGIONS, json!(["LavaLeft"]))],
+        "regions",
+        json!([{ "type": "thread", "thread": closed }]),
+        None,
+    );
+    // Nobody wrote in this thread before, and nothing settled it.
+    let waits = log.said("lava", "fire", ignored, "And the curve?", json!([]));
+    let project = Project::new();
+    project.write(log);
+    let waiting = retro(&project.past()).unwrap().waiting;
+    assert_eq!(waiting.unanswered, [waits]);
+    assert!(!waiting.unanswered.contains(&settled));
+    // Fire's answer, and lava's closing word to it.
+    assert_eq!(waiting.for_answers.count, 2);
+}
+
+/// A thread that begins on a value while another is open there is a note in the retro. A change
+/// there, or a merge that links the thread, closes it.
+#[test]
+fn a_second_thread_on_one_value() {
+    let log = &mut Log::default();
+    log.found(
+        SCENE,
+        json!({ "placements": [{}, { "attributeOverrides": { "Health": 50 } }], "regions": [] }),
+    );
+    let (first, second, later) = ("t1", "t2", "t3");
+    log.said(
+        "lava",
+        "fire",
+        first,
+        "100?",
+        json!([value_link(HEALTH, 0)]),
+    );
+    log.said("fire", "lava", first, "70.", json!([]));
+    // The whole scene holds the Health.
+    let beside = log.said(
+        "fire",
+        "lava",
+        second,
+        "About the scene",
+        json!([value_link(SCENE, 0)]),
+    );
+    log.said(
+        "lava",
+        "fire",
+        first,
+        "Again",
+        json!([value_link(HEALTH, 0)]),
+    );
+    log.merge("fire", &[(HEALTH, json!(70))], "70", json!([]), None);
+    // Both are closed now.
+    log.said(
+        "lava",
+        "fire",
+        later,
+        "Why 70?",
+        json!([value_link(HEALTH, 1)]),
+    );
+    let project = Project::new();
+    project.write(log);
+    let notes = retro(&project.past()).unwrap().second_threads;
+    let [note] = &notes[..] else {
+        panic!("{notes:?}")
+    };
+    assert_eq!(note.message, beside);
+    assert_eq!((&*note.thread.0, &*note.open.0), (second, first));
+    assert_eq!(note.path.untrusted_path.to_string(), SCENE);
+}
+
+/// The reply that decided a value may come after its edit and link nothing. It is there, in its
+/// thread. The thread of the next change is not, but the newest edit has both.
+#[test]
+fn a_thread_that_decided_after_the_edit() {
+    let log = &mut Log::default();
+    log.found(
+        SCENE,
+        json!({ "placements": [{}, { "attributeOverrides": { "Health": 50 } }], "regions": [] }),
+    );
+    let (kept, next) = ("k1", "k2");
+    log.merge("fire", &[(HEALTH, json!(70))], "70", json!([]), None);
+    let asks = log.said(
+        "lava",
+        "fire",
+        kept,
+        "Keep 70?",
+        json!([value_link(HEALTH, 1)]),
+    );
+    let decides = log.said("fire", "lava", kept, "Yes, keep it.", json!([]));
+    log.merge("lava", &[(HEALTH, json!(80))], "80", json!([]), None);
+    log.said(
+        "lava",
+        "fire",
+        next,
+        "Now 80",
+        json!([value_link(HEALTH, 2)]),
+    );
+    let project = Project::new();
+    project.write(log);
+    let audit = of(&project, HEALTH);
+    let [newest, first] = &audit.edits[..] else {
+        panic!("{:?}", audit.edits)
+    };
+    let [thread] = &first.threads[..] else {
+        panic!("{:?}", first.threads)
+    };
+    assert_eq!(thread.thread.0, kept);
+    assert_eq!(sequences(&thread.messages), [asks, decides]);
+    let threads: Vec<_> = newest.threads.iter().map(|t| &*t.thread.0).collect();
+    assert_eq!(threads, [kept, next]);
 }
