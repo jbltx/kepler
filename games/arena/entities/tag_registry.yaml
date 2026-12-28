@@ -84,6 +84,10 @@ tags:
     description: Plays hit feedback when a character takes damage
     allowMultiple: false
 
+  - tag: GameplayCue.Lava.Burn
+    description: Plays the sound of lava while somebody burns in it
+    allowMultiple: false
+
   # Input action set tags (onfoot_action_set.yaml)
   - tag: State.InVehicle
     description: Entity is driving or riding a vehicle

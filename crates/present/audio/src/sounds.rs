@@ -29,9 +29,8 @@ pub struct Sound {
 
 /// Each cue that has a sound. An entry for one effect comes before the one for any effect.
 ///
-/// Lava has no cue in its documents yet, so the player tells `GameplayCue.Lava.Burn` while somebody
-/// burns. A cue in `lava_burn_effect.yaml` would change the state hashes, so it waits for a PR of
-/// its own. For the same reason the player tells `GameplayCue.Fireball.Cast` when the hero starts a
+/// `GameplayCue.Lava.Burn` comes from `lava_burn_effect.yaml`. The documents have no cue for a cast
+/// or the end of a round yet, so the player tells `GameplayCue.Fireball.Cast` when the hero starts a
 /// cast, and `GameplayCue.Round.Won` or `GameplayCue.Round.Lost` when the round ends.
 ///
 /// Each volume brings its file near -19 LUFS. The loudness of each file, measured with `ffmpeg -af
