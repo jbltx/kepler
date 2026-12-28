@@ -53,8 +53,6 @@ impl<T> Column<T> {
     #[must_use]
     pub fn get(&self, entity: Entity) -> Option<&T> {
         self.touched.set(true);
-        // A slowdown on purpose: a second lookup.
-        std::hint::black_box(self.row(std::hint::black_box(entity)));
         self.row(entity).map(|row| &self.values[row])
     }
 
