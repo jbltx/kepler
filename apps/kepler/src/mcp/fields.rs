@@ -48,11 +48,18 @@ pub fn describe(kind: &str, at: &str) -> Result<String, String> {
     let mut node = &schema;
     let mut walked = Vec::new();
     for key in at.split(['/', '.']).filter(|key| !key.is_empty()) {
-        node = items(&schema, node);
         let is_item = key == "*" || key == "-" || key.bytes().all(|b| b.is_ascii_digit());
         if is_item {
+            let list = items(&schema, node);
+            if std::ptr::eq(list, resolve(&schema, node)) {
+                let place = place(kind, &walked);
+                return Err(format!("{place} is not a list, so it has no item `{key}`"));
+            }
+            node = list;
             continue;
         }
+        // A list may go without its index.
+        node = items(&schema, node);
         let fields = properties(&schema, node, 0);
         let Some((_, found)) = fields.iter().find(|(name, _)| *name == key) else {
             let place = place(kind, &walked);
@@ -98,6 +105,13 @@ pub fn describe(kind: &str, at: &str) -> Result<String, String> {
             let _ = write!(text, ". {about}");
         }
         text.push('\n');
+    }
+    let rules = merge(rules(&schema, node, 0));
+    if !rules.is_empty() {
+        let _ = writeln!(text, "rules:");
+        rules.iter().for_each(|rule| {
+            let _ = writeln!(text, "  {rule}");
+        });
     }
     let deeper = fields.iter().find(|(_, field)| {
         let field = items(&schema, resolve(&schema, field));
@@ -234,6 +248,174 @@ fn required<'a>(schema: &'a Value, node: &'a Value, depth: usize) -> Vec<&'a str
     all
 }
 
+/// The rules that tie the fields at a place together, such as a field that needs another.
+fn rules(schema: &Value, node: &Value, depth: usize) -> Vec<String> {
+    let node = resolve(schema, node);
+    let mut all: Vec<String> = clause(node, false).into_iter().collect();
+    let tied = node.get("dependencies").and_then(Value::as_object);
+    for (name, needs) in tied.into_iter().flatten() {
+        if let Some(needs) = names_in(needs) {
+            all.push(format!("`{name}` needs {}", and(&needs)));
+        }
+    }
+    if let Some(when) = node.get("if").and_then(condition) {
+        if let Some(then) = node.get("then").and_then(|then| clause(then, true)) {
+            all.push(format!("if {when}: {then}"));
+        }
+        if let Some(other) = node.get("else").and_then(|other| clause(other, true)) {
+            all.push(format!("if not {when}: {other}"));
+        }
+    }
+    let parts = node.get("allOf").and_then(Value::as_array);
+    if depth < DEPTH {
+        for part in parts.into_iter().flatten() {
+            for rule in rules(schema, part, depth + 1) {
+                if !all.contains(&rule) {
+                    all.push(rule);
+                }
+            }
+        }
+    }
+    all
+}
+
+/// A field, its values and what they ask, or a whole rule.
+type Merged<'a> = Result<(&'a str, Vec<&'a str>, &'a str), &'a str>;
+
+/// Says the rules that only differ in the value of one field once, such as
+/// ``if `type` is "A" or "B": needs `params` ``.
+fn merge(rules: Vec<String>) -> Vec<String> {
+    let mut merged: Vec<Merged> = Vec::new();
+    for rule in &rules {
+        let parts = rule.strip_prefix("if ").and_then(|rest| {
+            let (when, then) = rest.split_once(": ")?;
+            let (name, value) = when.split_once(" is ")?;
+            let simple = name.starts_with('`') && !value.contains(" and ");
+            simple.then_some((name, value, then))
+        });
+        let Some((name, value, then)) = parts else {
+            merged.push(Err(rule));
+            continue;
+        };
+        let same = merged.iter_mut().find_map(|known| match known {
+            Ok((known, values, asks)) if *known == name && *asks == then => Some(values),
+            _ => None,
+        });
+        match same {
+            Some(values) => values.push(value),
+            None => merged.push(Ok((name, vec![value], then))),
+        }
+    }
+    let say = |rule: Merged| match rule {
+        Ok((name, values, then)) => {
+            let values: Vec<_> = values.into_iter().map(str::to_string).collect();
+            format!("if {name} is {}: {then}", or(&values))
+        }
+        Err(whole) => whole.to_string(),
+    };
+    merged.into_iter().map(say).collect()
+}
+
+/// What a part of a schema asks of the fields that a document has, or `None` if it asks nothing
+/// that this can say. `required` is shown next to each field, so only a branch says it.
+fn clause(node: &Value, with_required: bool) -> Option<String> {
+    let mut parts = Vec::new();
+    if let Some(names) = node.get("required").and_then(names_in)
+        && with_required
+    {
+        parts.push(format!("needs {}", and(&names)));
+    }
+    if let Some(names) = node.get("anyOf").and_then(each_required) {
+        parts.push(format!("needs at least one of {}", or(&names)));
+    }
+    if let Some(names) = node.get("oneOf").and_then(each_required) {
+        parts.push(format!("needs exactly one of {}", or(&names)));
+    }
+    if let Some(not) = node.get("not") {
+        if let Some(names) = not.get("required").and_then(names_in) {
+            match names.as_slice() {
+                [one] => parts.push(format!("must not have {one}")),
+                [_, _] => parts.push(format!("must not have both {}", and(&names))),
+                names => parts.push(format!("must not have all of {}", and(names))),
+            }
+        } else if let Some(names) = not.get("anyOf").and_then(each_required) {
+            parts.push(format!("must not have {}", or(&names)));
+        }
+    }
+    (!parts.is_empty()).then(|| parts.join(", "))
+}
+
+/// The case that an `if` stands for, or `None` if this can't say it in a few words.
+fn condition(when: &Value) -> Option<String> {
+    let mut parts = Vec::new();
+    let checks = when.get("properties").and_then(Value::as_object);
+    for (name, check) in checks.into_iter().flatten() {
+        if let Some(only) = check.get("const") {
+            parts.push(format!("`{name}` is {only}"));
+        } else {
+            let values = check.get("enum").and_then(Value::as_array)?;
+            let values: Vec<_> = values.iter().map(Value::to_string).collect();
+            parts.push(format!("`{name}` is {}", or(&values)));
+        }
+    }
+    let has = when.get("required").and_then(names_in).unwrap_or_default();
+    let has: Vec<_> = has
+        .into_iter()
+        .filter(|name| checks.is_none_or(|checks| !checks.contains_key(name.trim_matches('`'))))
+        .collect();
+    if !has.is_empty() {
+        parts.push(format!("it has {}", and(&has)));
+    }
+    if let Some(none) = when
+        .get("not")
+        .and_then(|not| not.get("anyOf"))
+        .and_then(each_required)
+    {
+        parts.push(format!("it has no {}", or(&none)));
+    }
+    (!parts.is_empty()).then(|| parts.join(" and "))
+}
+
+/// The names in a list such as `required`, each in backquotes.
+fn names_in(list: &Value) -> Option<Vec<String>> {
+    let names: Vec<_> = list
+        .as_array()?
+        .iter()
+        .filter_map(Value::as_str)
+        .map(|name| format!("`{name}`"))
+        .collect();
+    (!names.is_empty()).then_some(names)
+}
+
+/// The names in branches that each only need some fields, such as `[{"required": ["a"]}, ...]`.
+fn each_required(branches: &Value) -> Option<Vec<String>> {
+    let mut all = Vec::new();
+    for branch in branches.as_array()? {
+        let only_needs = branch.as_object()?.keys().all(|key| key == "required");
+        if !only_needs {
+            return None;
+        }
+        all.push(and(&names_in(&branch["required"])?));
+    }
+    (!all.is_empty()).then_some(all)
+}
+
+fn and(names: &[String]) -> String {
+    join(names, "and")
+}
+
+fn or(names: &[String]) -> String {
+    join(names, "or")
+}
+
+fn join(names: &[String], word: &str) -> String {
+    match names {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} {word} {last}", rest.join(", ")),
+    }
+}
+
 /// Says in a few words what a value can be.
 fn type_of(schema: &Value, node: &Value) -> String {
     let node = resolve(schema, node);
@@ -271,11 +453,28 @@ fn type_of(schema: &Value, node: &Value) -> String {
         other => other.into(),
     };
     if types.is_empty() {
-        return if properties(schema, node, 0).is_empty() {
-            "anything".into()
-        } else {
-            "an object".into()
-        };
+        if !properties(schema, node, 0).is_empty() {
+            return "an object".into();
+        }
+        // Such as `"oneOf": [{"type": "number"}, {"type": "string"}]`.
+        for key in ["oneOf", "anyOf"] {
+            let Some(choices) = node.get(key).and_then(Value::as_array) else {
+                continue;
+            };
+            let mut kinds: Vec<String> = Vec::new();
+            for choice in choices.iter().map(|choice| type_of(schema, choice)) {
+                if choice == "anything" {
+                    return choice;
+                }
+                if !kinds.contains(&choice) {
+                    kinds.push(choice);
+                }
+            }
+            if !kinds.is_empty() {
+                return kinds.join(" or ");
+            }
+        }
+        return "anything".into();
     }
     types.into_iter().map(each).collect::<Vec<_>>().join(" or ")
 }
@@ -347,5 +546,78 @@ mod tests {
             deep,
             "`name` in a `Scene` has no fields, so none is named `x`"
         );
+    }
+
+    #[test]
+    fn choices_and_conditions() {
+        let regions = describe("Scene", "regions").unwrap();
+        let rules = "rules:
+  needs at least one of `appliedEffects` or `grantedTags`
+  if `shape` is \"Sphere\": needs `radius`
+  if `shape` is \"Box\": needs `halfExtents`
+  if `shape` is \"Capsule\": needs `p0`, `p1` and `radius`
+";
+        assert!(regions.contains(rules), "{regions}");
+        let bindings = describe("InputMapping", "bindings").unwrap();
+        let one = "rules:\n  needs exactly one of `inputs` or `compositeInputs`\n";
+        assert!(bindings.contains(one), "{bindings}");
+        let effect = describe("GameplayEffect", "").unwrap();
+        for rule in [
+            "  if `durationPolicy` is \"HasDuration\": needs `duration`\n",
+            "  if `durationPolicy` is \"Instant\": must not have `grantedTags` or `grantedAbilities`\n",
+            "  if it has `expirationEffects`: needs at least one of `durationPolicy` or `duration`\n",
+        ] {
+            assert!(effect.contains(rule), "{effect}");
+        }
+        let ability = describe("GameplayAbility", "").unwrap();
+        assert!(
+            ability.contains("  must not have both `effects` and `tasks`\n"),
+            "{ability}"
+        );
+        // Ten task types need `params`: one line says it.
+        let tasks = describe("GameplayAbility", "tasks").unwrap();
+        let params = "  if `type` is \"WaitDelay\", \"WaitInputRelease\",";
+        assert!(tasks.contains(params), "{tasks}");
+        assert_eq!(tasks.matches("needs `params`").count(), 1, "{tasks}");
+        // A place without rules says none.
+        let top = describe("Scene", "").unwrap();
+        assert!(!top.contains("rules:"), "{top}");
+    }
+
+    #[test]
+    fn scalar_choices() {
+        let attributes = describe("AttributeSet", "attributes").unwrap();
+        assert!(
+            attributes.contains("  min: number or text\n"),
+            "{attributes}"
+        );
+        assert!(
+            attributes.contains("  max: number or text\n"),
+            "{attributes}"
+        );
+        let min = describe("AttributeSet", "attributes/min").unwrap();
+        assert_eq!(
+            min,
+            "`attributes/min` in a `AttributeSet` is number or text.\n"
+        );
+    }
+
+    #[test]
+    fn only_a_list_has_items() {
+        let name = describe("Scene", "name/0").unwrap_err();
+        assert_eq!(
+            name,
+            "`name` in a `Scene` is not a list, so it has no item `0`"
+        );
+        let top = describe("Scene", "0/regions").unwrap_err();
+        assert_eq!(top, "a `Scene` is not a list, so it has no item `0`");
+        let twice = describe("Scene", "regions/*/-").unwrap_err();
+        assert_eq!(
+            twice,
+            "`regions` in a `Scene` is not a list, so it has no item `-`"
+        );
+        // A list still goes without its index.
+        assert!(describe("Scene", "regions/filter").is_ok());
+        assert!(describe("Scene", "regions/-/filter").is_ok());
     }
 }
