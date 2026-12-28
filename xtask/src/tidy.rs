@@ -263,8 +263,8 @@ impl Checkout {
         if prs.iter().any(|pr| pr["state"] != "closed") {
             return stay("its PR is open");
         }
-        // GitHub doesn't mark a PR as merged if the train merged it. But the train merges a PR of
-        // its own, whose branch holds this very commit, so GitHub lists that one here.
+        // Another PR may have merged this commit, such as one that held a whole stack. GitHub
+        // lists that one here too.
         let is_merged = |pr: &Value| pr["merged_at"].is_string() && pr["base"]["ref"] == "main";
         if !prs.iter().any(is_merged) {
             return stay("no PR brought its last commit to `main`");

@@ -5,8 +5,7 @@ use std::{
 
 use crate::Result;
 
-/// Works on the checkout around the current folder, so that the train can run `main`'s copy of
-/// this program on another checkout.
+/// Works on the checkout around the current folder, wherever in it this runs.
 pub fn go_to_root() -> Result {
     let root = output("git", &["rev-parse", "--show-toplevel"])?;
     std::env::set_current_dir(&root).map_err(|e| format!("can't go to {root}: {e}"))

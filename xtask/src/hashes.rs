@@ -229,7 +229,7 @@ pub fn write_golden() -> Result {
     let (_, got) = native(Options::default())?;
     let text = serde_json::to_string_pretty(&got).map_err(|e| e.to_string())?;
     std::fs::write(GOLDEN, text + "\n").map_err(|e| format!("{GOLDEN}: {e}"))?;
-    println!("wrote {GOLDEN}. Say in the PR why it changed. The owner has to add `gate-change`.");
+    println!("wrote {GOLDEN}. Say in the PR why it changed.");
     Ok(())
 }
 

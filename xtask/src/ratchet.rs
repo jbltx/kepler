@@ -1,0 +1,226 @@
+//! After a merge, writes the numbers that got better to `gates/baselines`, through a PR of its own.
+//!
+//! CI runs the gates on each commit of `main`. Its job `baselines` then runs this, on that commit,
+//! with what the gates measured in `MEASURED`. The PR changes nothing but baselines, so the job sets
+//! `gate` and `review` on it and turns on auto-merge: these very numbers were measured on this very
+//! tree. It only ever makes a baseline stricter. The owner makes one looser by hand.
+
+use std::path::{Path, PathBuf};
+
+use serde_json::Value;
+
+use crate::{
+    Result, baselines,
+    run::{command, output},
+};
+
+/// The branch of the PR. One at a time: a new run replaces what an open one holds.
+const BRANCH: &str = "baselines/stricter";
+/// Who the commit comes from.
+const NAME: &str = "github-actions[bot]";
+const EMAIL: &str = "41898282+github-actions[bot]@users.noreply.github.com";
+
+pub fn run() -> Result {
+    let measured = std::env::var("MEASURED").unwrap_or_default();
+    if measured.trim().is_empty() {
+        println!("the gates measured nothing");
+        return Ok(());
+    }
+    let measured: Value = serde_json::from_str(&measured).map_err(|e| format!("MEASURED: {e}"))?;
+    let tested = output("git", &["rev-parse", "HEAD"])?;
+    // The numbers belong to this tree. A newer `main` gets a run of its own.
+    if fetch_main()? != tested {
+        println!("`main` moved since {tested}, its own run measures again");
+        return Ok(());
+    }
+    let changed = baselines::tightened(&measured, |gate| baseline_at(&tested, gate))?;
+    if changed.is_empty() {
+        println!("no baseline got stricter");
+        return Ok(());
+    }
+    let subject = output("git", &["log", "-1", "--format=%s", &tested])?;
+    let title = format!(
+        "chore(baselines): stricter after {}",
+        after(&subject, &tested)
+    );
+    let mut body =
+        format!("The gates measured better numbers on {tested}. They are the new baselines:\n");
+    let mut files = vec![];
+    for (gate, before, after) in &changed {
+        body += &format!("\n{}:\n", gate.what);
+        for line in baselines::changes(gate, before, after) {
+            body += &format!("\n- {line}");
+        }
+        body += "\n";
+        files.push((gate.file(), baselines::show(after)));
+    }
+    let commit = commit_files(&tested, &files, &title)?;
+    // Not `main`: only the branch of this PR, which nobody else writes.
+    let refspec = format!("+{commit}:refs/heads/{BRANCH}");
+    output("git", &["push", "--quiet", "origin", &refspec])?;
+    let repo = repo()?;
+    for (context, why) in [
+        ("gate", "only baselines, measured on these files"),
+        ("review", "only baselines, which only get stricter"),
+    ] {
+        output(
+            "gh",
+            &[
+                "api",
+                &format!("repos/{repo}/statuses/{commit}"),
+                "-f",
+                "state=success",
+                "-f",
+                &format!("context={context}"),
+                "-f",
+                &format!("description={why}"),
+            ],
+        )?;
+    }
+    let open = output(
+        "gh",
+        &[
+            "pr",
+            "list",
+            "--repo",
+            &repo,
+            "--head",
+            BRANCH,
+            "--state",
+            "open",
+            "--json",
+            "url",
+            "--jq",
+            ".[0].url // \"\"",
+        ],
+    )?;
+    let url = if open.is_empty() {
+        output(
+            "gh",
+            &[
+                "pr", "create", "--repo", &repo, "--base", "main", "--head", BRANCH, "--title",
+                &title, "--body", &body,
+            ],
+        )?
+    } else {
+        output(
+            "gh",
+            &["pr", "edit", &open, "--title", &title, "--body", &body],
+        )?;
+        open
+    };
+    output("gh", &["pr", "merge", &url, "--auto", "--squash"])?;
+    println!("baselines stricter with {url}");
+    Ok(())
+}
+
+/// What the baselines come after: the PR that the commit merged, or else the commit.
+fn after(subject: &str, commit: &str) -> String {
+    let number = subject
+        .strip_suffix(')')
+        .and_then(|rest| rest.rsplit_once("(#"))
+        .map(|(_, digits)| digits)
+        .filter(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()));
+    match number {
+        Some(number) => format!("#{number}"),
+        None => commit.chars().take(10).collect(),
+    }
+}
+
+fn repo() -> Result<String> {
+    match std::env::var("GITHUB_REPOSITORY") {
+        Ok(repo) if !repo.is_empty() => Ok(repo),
+        _ => output(
+            "gh",
+            &[
+                "repo",
+                "view",
+                "--json",
+                "nameWithOwner",
+                "--jq",
+                ".nameWithOwner",
+            ],
+        ),
+    }
+}
+
+fn fetch_main() -> Result<String> {
+    let refspec = "+refs/heads/main:refs/remotes/origin/main";
+    output("git", &["fetch", "--quiet", "origin", refspec])?;
+    output("git", &["rev-parse", "origin/main"])
+}
+
+/// The baseline of a gate in a commit.
+fn baseline_at(commit: &str, gate: &baselines::Gate) -> Result<baselines::Values> {
+    let spec = format!("{commit}:{}", gate.file().display());
+    match output("git", &["show", &spec]) {
+        Ok(text) => baselines::parse(&text),
+        // A new gate.
+        Err(_) => Ok(baselines::Values::new()),
+    }
+}
+
+/// A commit on top of `base` with these files, made without a checkout.
+fn commit_files(base: &str, files: &[(PathBuf, String)], message: &str) -> Result<String> {
+    let index = std::env::temp_dir().join(format!("kepler-baselines-{}", std::process::id()));
+    let git = |args: &[&str], index: Option<&Path>| {
+        let mut git = command("git", &["-c", &format!("user.name={NAME}")]);
+        git.args(["-c", &format!("user.email={EMAIL}")]).args(args);
+        if let Some(index) = index {
+            git.env("GIT_INDEX_FILE", index);
+        }
+        let out = git.output().map_err(|e| e.to_string())?;
+        if !out.status.success() {
+            return Err(format!(
+                "git {}: {}",
+                args.join(" "),
+                String::from_utf8_lossy(&out.stderr)
+            ));
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
+    };
+    let made = (|| {
+        git(&["read-tree", base], Some(&index))?;
+        for (path, text) in files {
+            let blob = index.with_extension("blob");
+            std::fs::write(&blob, text).map_err(|e| e.to_string())?;
+            let id = git(&["hash-object", "-w", &blob.display().to_string()], None);
+            let _ = std::fs::remove_file(&blob);
+            let info = format!("100644,{},{}", id?, path.display());
+            git(
+                &["update-index", "--add", "--cacheinfo", &info],
+                Some(&index),
+            )?;
+        }
+        let tree = git(&["write-tree"], Some(&index))?;
+        git(&["commit-tree", &tree, "-p", base, "-m", message], None)
+    })();
+    let _ = std::fs::remove_file(&index);
+    made
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_the_pr_that_merged() {
+        let commit = "0123456789abcdef";
+        assert_eq!(after("feat(ecs): keep rows (#277)", commit), "#277");
+        assert_eq!(after("fix: (#12) is fixed", commit), "0123456789");
+        assert_eq!(after("fix: a (#)", commit), "0123456789");
+        assert_eq!(after("fix: a (#1a)", commit), "0123456789");
+    }
+
+    /// CI runs this after each merge, with what the gates measured on `main`.
+    #[test]
+    fn ci_runs_it_on_main() {
+        let ci = include_str!("../../.github/workflows/ci.yml");
+        assert!(
+            ci.contains("run: cargo xtask ratchet"),
+            "no ratchet in ci.yml"
+        );
+        assert!(ci.contains("MEASURED: ${{ needs.part.outputs.measured }}"));
+        assert!(ci.contains("if: matrix.part == 'tests' && github.event_name == 'push'"));
+    }
+}

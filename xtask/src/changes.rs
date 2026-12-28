@@ -1,8 +1,7 @@
 //! How a change is described: the PR's title, and a change file for what users notice.
 //!
-//! The title becomes the title of the commit on `main`. The train can squash several PRs into one
-//! commit, so titles alone would lose some of them. Change files don't: each PR brings its own, and
-//! `knope` turns them into the changelog and the next version.
+//! The title becomes the title of the commit on `main`. Change files say what users notice: each PR
+//! brings its own, and `knope` turns them into the changelog and the next version.
 
 use std::{io::ErrorKind, path::Path};
 
@@ -10,6 +9,11 @@ use crate::{
     Result,
     run::{output, read},
 };
+
+/// Set by CI on a PR: its title. The rules then check it against what the PR changes.
+const TITLE: &str = "KEPLER_PR_TITLE";
+/// Set by CI: what the PR is compared with, such as `HEAD^1`.
+const BASE: &str = "KEPLER_DIFF_BASE";
 
 /// The folder of the change files. `knope` has the name built in.
 pub const FOLDER: &str = ".changeset/";
@@ -84,13 +88,29 @@ pub fn check(problems: &mut Vec<String>) -> Result {
             problems.push(format!("{file}: {what}"));
         }
     }
+    let title = std::env::var(TITLE).unwrap_or_default();
+    if title.is_empty() {
+        return Ok(());
+    }
+    let base = std::env::var(BASE).unwrap_or_else(|_| "HEAD^1".into());
+    let diff = |filter: &str| -> Result<Vec<String>> {
+        let args = ["diff", "--name-only", "--no-renames", filter, &base, "HEAD"];
+        Ok(output("git", &args)?.lines().map(str::to_owned).collect())
+    };
+    if let Err(why) = judge(
+        &title,
+        &diff("--diff-filter=ACDMRT")?,
+        &diff("--diff-filter=A")?,
+    ) {
+        problems.push(format!("the PR: {why}"));
+    }
     Ok(())
 }
 
 /// What's wrong with a file that git lists in the folder.
 fn problem(root: &Path, file: &str) -> Result<Option<&'static str>> {
     let path = root.join(file);
-    // The train counts a link as a change file too, so don't follow it.
+    // A PR counts a link as a change file too, so don't follow it.
     let is_file = match path.symlink_metadata() {
         Ok(data) => data.is_file(),
         // A deleted file stays listed until the commit.

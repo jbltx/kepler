@@ -249,7 +249,7 @@ A finding outside the PR's scope becomes a GitHub issue, linked from the PR.
 
 **Workers can't weaken the gates.** The train refuses a PR that touches `gates/`, `.github/` or a golden file unless you added the `gate-change` label.
 
-**Merge train** (`xtask train`, a GitHub Action that runs one at a time):
+**Merge train** (`xtask train`, a GitHub Action that runs one at a time). **Since then** ([#293](https://github.com/jbltx/kepler/issues/293)): the train is gone. Each PR merges by itself with auto-merge once `gate` and `review` pass, and CI on `main` makes the baselines stricter. The rest of this section is history.
 1. Take the green, reviewed PRs and order them by dependency.
 2. Combine them in a batch on top of `main` and run the full gates once.
 3. If green, fast-forward `main`. Never force-push. **Since then:** `main` has a ruleset that requires a PR, so the train merges the tested batch through one and never pushes to `main`.
@@ -314,7 +314,6 @@ M0 is done when these pass here and in CI:
 ```bash
 cargo xtask gate            # every PR gate, locally
 cargo xtask hash-compare    # physics scene, native vs wasm32, 10,000 ticks
-cargo xtask train --dry-run # merge order and batch, no push
 cargo xtask timings         # build and test times against the budgets
 ```
 
