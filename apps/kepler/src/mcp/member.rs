@@ -14,7 +14,7 @@ use kepler_protocol::{
     hub::{Code, Entry, Link, Refusal, Reply, Request, Role},
 };
 
-use super::{text, tools::Tool};
+use super::{fields, text, tools::Tool};
 use crate::{
     audit,
     hub::{Line, open_session},
@@ -137,6 +137,10 @@ impl Member {
                 Ok(((Ok(Reply::Values { revision, values }), inbox), None))
             }),
             Tool::Ask(request) => self.ask_inside(request),
+            Tool::Fields { kind, at } => fields::describe(&kind, &at).map(|text| Answer {
+                text,
+                ..Answer::default()
+            }),
             Tool::Audit(target) => Ok(self.look(Some(&target))),
             Tool::Retro => Ok(self.look(None)),
             Tool::Wait(_) => Err("`wait` has its own thread".into()),

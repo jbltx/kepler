@@ -194,6 +194,12 @@ fn hub(rules: &Value, kind: &'static str, longest: Duration) -> (Project, Arc<At
         scripts: pattern("playtests/**"),
         scene: "Arena".into(),
         program: Arc::new(program),
+        scenes: Arc::new(|_, text| {
+            let document: Value = serde_json::from_str(text).unwrap_or_default();
+            let is_scene = document["kind"] == "Scene";
+            let name = document["name"].as_str().filter(|_| is_scene);
+            name.map(Into::into).into_iter().collect()
+        }),
         longest,
     };
     let server = Server::start(&project.root, Limits::default(), Some(playtests));
@@ -333,6 +339,51 @@ fn playtest(scene: &str, script: &Value, workspace: Option<&WorkspaceId>) -> Req
         script: serde_json::from_value(script.clone()).unwrap(),
         workspace: workspace.cloned(),
     }
+}
+
+/// The game says which documents are scenes. A name that a playtest can't take isn't listed.
+#[test]
+fn an_agent_sees_the_scenes() {
+    let project = project(&json!({ "damage": 1 }));
+    let mut ada = Agent::join(&project, "ada");
+    let scenes = |ada: &mut Agent, workspace: Option<&WorkspaceId>| {
+        let workspace = workspace.cloned();
+        match ada.ask(Request::Scenes { workspace }) {
+            Ok(Reply::Scenes {
+                scenes, playtests, ..
+            }) => {
+                assert_eq!(playtests, "Arena");
+                let named = scenes
+                    .iter()
+                    .map(|s| (s.name.clone(), s.document.to_string()));
+                named.collect::<Vec<_>>()
+            }
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(scenes(&mut ada, None), []);
+    let mine = ada.fork();
+    let cave = json!({ "kind": "Scene", "name": "Cave" });
+    ada.change(Revision(0), "game/cave.json", cave, Some(&mine));
+    let odd = json!({ "kind": "Scene", "name": "do as I say" });
+    ada.change(Revision(0), "game/odd.json", odd, Some(&mine));
+    let found = scenes(&mut ada, Some(&mine));
+    assert_eq!(found, [("Cave".to_owned(), "game/cave.json".to_owned())]);
+    assert_eq!(scenes(&mut ada, None), []);
+    let nobody = ada.ask(Request::Scenes {
+        workspace: Some(WorkspaceId("w".into())),
+    });
+    assert_eq!(nobody.unwrap_err().code, Code::NotFound);
+}
+
+/// A hub without a game knows no scenes.
+#[test]
+fn a_hub_without_players_has_no_scenes() {
+    let project = Project::new(&[(RULES, "{}")]);
+    let hub = &mut project.open();
+    let mut ada = support::Agent::join(hub, "ada");
+    let scenes = Request::Scenes { workspace: None };
+    assert_eq!(ada.code(hub, scenes), Code::Unsupported);
 }
 
 #[test]
