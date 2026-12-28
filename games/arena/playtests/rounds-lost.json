@@ -1,0 +1,28 @@
+{
+  "steps": [
+    { "observe": "start" },
+    { "expect": "player-1", "attributes": { "Health": 100 }, "without": ["Round.Won", "Round.Lost"] },
+    { "set": { "Key.S": 1 } },
+    { "advance": 1.6 },
+    { "set": { "Key.S": 0 } },
+    { "advance": 18.7 },
+    { "observe": "first-down" },
+    { "expect": "player-1", "attributes": { "Health": 0 }, "tags": ["State.Dead"], "without": ["Round.Lost"] },
+    { "advance": 3.0 },
+    { "observe": "last-life" },
+    { "expect": "player-1", "attributes": { "Health": 100 }, "without": ["State.Dead", "Round.Lost"] },
+    { "set": { "Key.S": 1 } },
+    { "advance": 3.2 },
+    { "set": { "Key.S": 0 } },
+    { "advance": 18.3 },
+    { "observe": "last-health" },
+    { "expect": "player-1", "attributes": { "Health": 5 }, "tags": ["State.Debuff.Burning"], "without": ["Round.Lost"] },
+    { "advance": 0.4 },
+    { "observe": "lost" },
+    { "expect": "player-1", "attributes": { "Health": 0 }, "tags": ["State.Dead", "Round.Lost"], "without": ["Round.Won"] },
+    { "expect": "goblin-1", "attributes": { "Health": 60 }, "without": ["State.Dead"] },
+    { "advance": 5.0 },
+    { "observe": "stays-down" },
+    { "expect": "player-1", "attributes": { "Health": 0 }, "tags": ["State.Dead", "Round.Lost"] }
+  ]
+}

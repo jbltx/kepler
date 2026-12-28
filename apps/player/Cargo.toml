@@ -13,14 +13,19 @@ workspace = true
 [dependencies]
 kepler-arena = { workspace = true }
 kepler-ecs = { workspace = true }
+kepler-input = { workspace = true }
 kepler-math = { workspace = true }
 kepler-physics = { workspace = true }
 kepler-render = { workspace = true }
 kepler-replay = { workspace = true }
+kepler-ui = { workspace = true }
 serde = { workspace = true }
 web-time = { workspace = true }
 wgpu = { workspace = true }
 winit = { workspace = true }
+
+[dev-dependencies]
+kepler-render = { workspace = true, features = ["noop"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 lexopt = { workspace = true }

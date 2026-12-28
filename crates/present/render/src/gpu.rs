@@ -84,9 +84,13 @@ impl Gpu {
     }
 
     /// One that draws nothing, for the tests of a machine without a graphics card, such as CI's.
-    /// wgpu still checks each call.
-    #[cfg(test)]
-    pub(crate) fn noop() -> Self {
+    /// wgpu still checks each call. Needs the feature `noop`.
+    ///
+    /// # Panics
+    /// Never: wgpu always has this one.
+    #[cfg(any(test, feature = "noop"))]
+    #[must_use]
+    pub fn noop() -> Self {
         let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
         descriptor.backends = wgpu::Backends::NOOP;
         descriptor.backend_options.noop = wgpu::NoopBackendOptions {

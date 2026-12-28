@@ -5,14 +5,17 @@ use crate::{
     arena::ArenaShow,
     calm::Calm,
     follow::Follow,
+    hud::{self, Hud},
     keys,
     orbit::Orbit,
     player::Player,
+    remap::Remaps,
     scene::Pile,
     show::{Controls, Show},
 };
-use kepler_arena::{DOCUMENTS, Setup};
+use kepler_arena::{DOCUMENTS, SCREENS, Setup};
 use kepler_render::{Gpu, Renderer, Screen};
+use kepler_ui::Screen as Shown;
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
@@ -60,14 +63,28 @@ pub fn play(bodies: Option<u16>, canvas: web_sys::HtmlCanvasElement) -> Result {
 
 fn start(bodies: Option<u16>, replay: Option<PathBuf>, attributes: WindowAttributes) -> Result {
     if let Some(bodies) = bodies {
-        return open(Pile { bodies }, Orbit::new(bodies), None, attributes);
+        return open(
+            Pile { bodies },
+            Orbit::new(bodies),
+            None,
+            attributes,
+            vec![],
+        );
     }
     let setup = Arc::new(Setup::from_texts(&DOCUMENTS)?);
-    let follow = Follow::new(&setup);
-    open(ArenaShow::new(setup), follow, replay, attributes)
+    let screens = hud::read(&SCREENS, "ui/")?;
+    // The keys that the player changed in an earlier run.
+    let follow = Follow::with_remaps(&setup, Remaps::kept(&setup));
+    open(ArenaShow::new(setup), follow, replay, attributes, screens)
 }
 
-fn open<S, C>(show: S, controls: C, replay: Option<PathBuf>, attributes: WindowAttributes) -> Result
+fn open<S, C>(
+    show: S,
+    controls: C,
+    replay: Option<PathBuf>,
+    attributes: WindowAttributes,
+    screens: Vec<Shown>,
+) -> Result
 where
     S: Show + 'static,
     C: Controls<S::Game> + 'static,
@@ -79,6 +96,7 @@ where
     let events = events?;
     let mut app = App::new(show, controls, attributes, events.create_proxy());
     app.replay = replay;
+    app.screens = screens;
     #[cfg(target_arch = "wasm32")]
     events.spawn_app(app);
     #[cfg(not(target_arch = "wasm32"))]
@@ -112,6 +130,16 @@ pub fn arrive<S: Show>(player: &Player<S>, controls: &mut impl Controls<S::Game>
     }
 }
 
+/// Whether a key may be a shortcut of the player, such as P for a pause. A key that the game reads
+/// is the game's alone, so a fireball on P never pauses too. The game reads where a key is, and the
+/// shortcuts read the letter on it: asking the game about the place is right on any layout.
+fn is_free<G: kepler_replay::Game>(controls: &impl Controls<G>, key: PhysicalKey) -> bool {
+    match key {
+        PhysicalKey::Code(code) => !controls.uses(&keys::key(code)),
+        PhysicalKey::Unidentified(_) => true,
+    }
+}
+
 /// Gives the person a replay. If that doesn't work, the game still goes on.
 #[cfg(target_arch = "wasm32")]
 fn save<S: Show>(player: &Player<S>, _: Option<&Path>) {
@@ -136,6 +164,8 @@ struct App<S: Show, C> {
     replay: Option<PathBuf>,
     /// What window to open. `None` once that began.
     attributes: Option<WindowAttributes>,
+    /// Of the game, until the window is open.
+    screens: Vec<Shown>,
     proxy: EventLoopProxy<Opened>,
     /// Nothing before the graphics card is ready.
     open: Option<Open>,
@@ -152,16 +182,18 @@ struct Open {
     gpu: Gpu,
     screen: Screen<Arc<Window>>,
     renderer: Renderer,
+    hud: Hud,
     /// How long the frames took since the title changed, and how many there were.
     took: Duration,
     frames: u32,
 }
 
 impl Open {
-    async fn new(window: Arc<Window>) -> Opened {
+    async fn new(window: Arc<Window>, screens: Vec<Shown>) -> Opened {
         let (gpu, screen) = Screen::new(window.clone(), window.inner_size().into()).await?;
         Ok(Self {
             renderer: Renderer::new(&gpu, screen.format()),
+            hud: Hud::new(&gpu, screen.format(), screens),
             window,
             gpu,
             screen,
@@ -193,6 +225,8 @@ impl Open {
         let (things, signs) = (&picture.things, &picture.signs);
         self.renderer
             .draw_with_signs(&self.gpu, &frame, &controls.view(), things, signs);
+        let scale = self.window.scale_factor() as f32;
+        self.hud.draw(&self.gpu, &frame, &player.values(), scale);
         self.window.pre_present_notify();
         self.screen.show(&self.gpu, frame);
 
@@ -230,6 +264,7 @@ impl<S: Show, C: Controls<S::Game>> App<S, C> {
             controls,
             replay: None,
             attributes: Some(attributes),
+            screens: vec![],
             proxy,
             open: None,
             cursor: None,
@@ -247,9 +282,10 @@ impl<S: Show, C: Controls<S::Game>> App<S, C> {
         };
         let window = Arc::new(events.create_window(attributes)?);
         let proxy = self.proxy.clone();
+        let screens = std::mem::take(&mut self.screens);
         run(async move {
             // It fails if somebody closed the window meanwhile.
-            let _ = proxy.send_event(Open::new(window).await);
+            let _ = proxy.send_event(Open::new(window, screens).await);
         });
         Ok(())
     }
@@ -301,12 +337,13 @@ impl<S: Show, C: Controls<S::Game>> App<S, C> {
                     self.player.input(inputs);
                 }
                 match logical_key.as_ref() {
-                    _ if !down => {}
+                    _ if !down || !is_free(&self.controls, physical_key) => {}
                     // Only this one makes sense while a key is held.
                     Key::Character("n" | "N") => self.player.step()?,
                     _ if repeat => {}
                     // Arena's documents have other plans for Space and R.
                     Key::Character("p" | "P") => self.player.pause_or_go_on(),
+                    Key::Character("k" | "K") => open.hud.keys = !open.hud.keys,
                     Key::Named(NamedKey::Enter) => {
                         self.player.restart();
                         // A key that is still down counts again after its next press.
@@ -393,5 +430,33 @@ impl<S: Show, C: Controls<S::Game>> ApplicationHandler<Opened> for App<S, C> {
     fn window_event(&mut self, events: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
         let result = self.event(events, event);
         self.end(events, result);
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+    use kepler_input::Mode;
+    use winit::keyboard::KeyCode;
+
+    #[test]
+    fn a_key_of_the_game_is_never_a_shortcut() {
+        let setup = Setup::from_texts(&DOCUMENTS).unwrap();
+        let mut follow = Follow::new(&setup);
+        let p = PhysicalKey::Code(KeyCode::KeyP);
+        let enter = PhysicalKey::Code(KeyCode::Enter);
+        assert!(is_free(&follow, p) && is_free(&follow, enter));
+        assert!(!is_free(&follow, PhysicalKey::Code(KeyCode::KeyD)));
+
+        // Fire on P doesn't pause, and walking right on Enter doesn't start again.
+        follow
+            .remap("Fire", "Mouse.LeftButton", "Key.P", Mode::Report)
+            .unwrap();
+        follow
+            .remap("Move", "Key.D", "Key.Enter", Mode::Report)
+            .unwrap();
+        assert!(!is_free(&follow, p));
+        assert!(!is_free(&follow, enter));
+        assert!(is_free(&follow, PhysicalKey::Code(KeyCode::KeyN)));
     }
 }
