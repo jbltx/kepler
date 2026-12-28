@@ -6,7 +6,9 @@
 //!
 //! **Withdrawn tokens.** The commands only change the file. A hub that runs looks into it before each
 //! call and each reply, so a withdrawn token stops at once. It ends the open connections about a
-//! second later. If the file can't be read, no token is right.
+//! second later. If the file can't be read, no new connection gets in. One that is open keeps going
+//! for [`GRACE`] with the tokens that the hub read last, so that a short problem of the disk or a lack
+//! of file handles doesn't end them all. The hub says why on stderr, and tries again at each look.
 //!
 //! **A project from a stranger** can bring a file with tokens that the stranger knows. The hub refuses
 //! one that other users can read, and git gives a file those rights. An archive can keep the
@@ -17,6 +19,7 @@ use std::{
     fs::{self, File, TryLockError},
     io::{self, ErrorKind, Read},
     path::{Path, PathBuf},
+    sync::{Mutex, PoisonError},
     thread,
     time::{Duration, Instant},
 };
@@ -43,6 +46,11 @@ const MAX_FILE: u64 = 1 << 20;
 /// How long a command waits for another one that changes the tokens. That takes milliseconds.
 const PATIENCE: Duration = Duration::from_secs(5);
 const TOO_LARGE: &str = "the file would have more than 1 MiB";
+/// How long an open connection outlives a file that can't be read.
+pub(crate) const GRACE: Duration = Duration::from_secs(10);
+/// Why a connection ends.
+pub(crate) const WITHDRAWN: &str = "the token was withdrawn";
+pub(crate) const UNREADABLE: &str = "the hub can't read its tokens";
 
 /// What an agent shows to a hub. It has no `Debug` and no `Display`, so that no message can show it by
 /// accident.
@@ -147,6 +155,16 @@ pub(crate) struct Badge {
 /// The tokens of one project.
 pub struct Tokens {
     project: PathBuf,
+    last: Mutex<Last>,
+}
+
+/// What the hub read last.
+#[derive(Default)]
+struct Last {
+    /// The hashes of the last file that could be read.
+    good: Vec<Entry>,
+    /// Since when the file can't be read.
+    broken: Option<Instant>,
 }
 
 impl Tokens {
@@ -154,6 +172,7 @@ impl Tokens {
     pub fn of(project: &Path) -> Self {
         Self {
             project: project.into(),
+            last: Mutex::default(),
         }
     }
 
@@ -212,24 +231,43 @@ impl Tokens {
         self.find(&hash)
     }
 
-    /// Whether nobody withdrew the token since.
-    pub(crate) fn is_valid(&self, badge: &Badge) -> bool {
-        self.find(&badge.hash)
-            .is_some_and(|found| found.agent == badge.agent)
+    /// Whether nobody withdrew the token since. Gives why not.
+    pub(crate) fn is_valid(&self, badge: &Badge) -> Result<(), &'static str> {
+        self.is_valid_at(badge, Instant::now())
     }
 
-    /// Looks at all of them, so the time doesn't say which one it was.
-    fn find(&self, hash: &Hash) -> Option<Badge> {
-        let mut found = None;
-        for entry in self.read().ok()?.tokens {
-            if is_same(entry.sha256.0.as_bytes(), hash.0.as_bytes()) {
-                found = Some(Badge {
-                    agent: entry.agent,
-                    hash: entry.sha256,
-                });
+    fn is_valid_at(&self, badge: &Badge, now: Instant) -> Result<(), &'static str> {
+        let is_own = |found: Badge| found.agent == badge.agent;
+        let read = self.read();
+        let mut last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
+        let entries = match read {
+            Ok(stored) => {
+                last.broken = None;
+                last.good = stored.tokens;
+                &last.good
             }
+            Err(why) => {
+                let since = *last.broken.get_or_insert_with(|| {
+                    // Once, and not for each connection and each second.
+                    eprintln!("{why}. Open connections end in {}s", GRACE.as_secs());
+                    now
+                });
+                if now.saturating_duration_since(since) >= GRACE {
+                    return Err(UNREADABLE);
+                }
+                &last.good
+            }
+        };
+        if find(entries, &badge.hash).is_some_and(is_own) {
+            Ok(())
+        } else {
+            Err(WITHDRAWN)
         }
-        found
+    }
+
+    /// `None` also if the file can't be read: a new connection can wait.
+    fn find(&self, hash: &Hash) -> Option<Badge> {
+        find(&self.read().ok()?.tokens, hash)
     }
 
     fn read(&self) -> Result<Stored, String> {
@@ -292,6 +330,20 @@ impl Tokens {
         }
         Ok(())
     }
+}
+
+/// Looks at all of them, so the time doesn't say which one it was.
+fn find(entries: &[Entry], hash: &Hash) -> Option<Badge> {
+    let mut found = None;
+    for entry in entries {
+        if is_same(entry.sha256.0.as_bytes(), hash.0.as_bytes()) {
+            found = Some(Badge {
+                agent: entry.agent.clone(),
+                hash: entry.sha256.clone(),
+            });
+        }
+    }
+    found
 }
 
 impl Hub {
@@ -366,6 +418,49 @@ mod tests {
         fs::remove_file(&file).unwrap();
         assert!(Token::find(None, Some(&file)).is_err());
     }
+    #[test]
+    fn a_file_that_cant_be_read_ends_open_connections_only_after_a_while() {
+        let project = std::env::temp_dir().join(format!("kepler-tokens-{}", secret().unwrap()));
+        let members = r#"{ "members": [
+            { "agent": "ada", "roles": ["author"], "writes": ["**"] },
+            { "agent": "bob", "roles": ["author"], "writes": ["**"] }
+        ] }"#;
+        fs::create_dir_all(project.join(".kepler")).unwrap();
+        fs::write(project.join(CONFIG), members).unwrap();
+        let tokens = Tokens::of(&project);
+        let (ada, bob) = (AgentId("ada".into()), AgentId("bob".into()));
+        let ada_token = tokens.add(&ada).unwrap();
+        let ada_badge = tokens.check(ada_token.reveal()).unwrap();
+        let bob_badge = tokens.check(tokens.add(&bob).unwrap().reveal()).unwrap();
+        let start = Instant::now();
+        assert_eq!(tokens.is_valid_at(&ada_badge, start), Ok(()));
+        tokens.remove(&bob).unwrap();
+        assert_eq!(tokens.is_valid_at(&bob_badge, start), Err(WITHDRAWN));
+
+        let file = project.join(TOKENS);
+        let good = fs::read(&file).unwrap();
+        write_private(&file, b"{ not json").unwrap();
+        // A new connection can't show a token.
+        assert!(tokens.check(ada_token.reveal()).is_none());
+        // An open one keeps going for a while, a withdrawn one doesn't.
+        let soon = start + GRACE / 2;
+        assert_eq!(tokens.is_valid_at(&ada_badge, start), Ok(()));
+        assert_eq!(tokens.is_valid_at(&ada_badge, soon), Ok(()));
+        assert_eq!(tokens.is_valid_at(&bob_badge, soon), Err(WITHDRAWN));
+        assert_eq!(
+            tokens.is_valid_at(&ada_badge, start + GRACE),
+            Err(UNREADABLE)
+        );
+
+        // It reads the file again each time.
+        write_private(&file, &good).unwrap();
+        let later = start + GRACE * 2;
+        assert_eq!(tokens.is_valid_at(&ada_badge, later), Ok(()));
+        write_private(&file, b"{ not json").unwrap();
+        assert_eq!(tokens.is_valid_at(&ada_badge, later + GRACE / 2), Ok(()));
+        fs::remove_dir_all(&project).unwrap();
+    }
+
     #[test]
     fn a_command_does_not_wait_forever_for_the_lock() {
         let name = format!("kepler-tokens-{}", secret().unwrap());

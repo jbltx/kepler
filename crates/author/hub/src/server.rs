@@ -629,10 +629,11 @@ impl Door {
         Some(Watched(self, id))
     }
 
-    /// Also ends those that wait for an answer, or say nothing.
+    /// Also ends those that wait for an answer, or say nothing. And those whose token the hub can't
+    /// read any more, after a while.
     fn hang_up_on_withdrawn(&self) {
         for (badge, line) in self.badges().open.values() {
-            if !self.tokens.is_valid(badge) {
+            if self.tokens.is_valid(badge).is_err() {
                 // An error means that it is gone already.
                 let _ = line.shutdown(Shutdown::Both);
             }
@@ -648,10 +649,7 @@ impl Door {
     }
 
     fn check_again(&self, badge: Option<&Badge>) -> Result<(), &'static str> {
-        match badge {
-            Some(badge) if !self.tokens.is_valid(badge) => Err("the token was withdrawn"),
-            _ => Ok(()),
-        }
+        badge.map_or(Ok(()), |badge| self.tokens.is_valid(badge))
     }
 
     /// Gives the badge of an agent with a token of its own, or `None` for the user's programs.
