@@ -23,8 +23,7 @@ pub type Values = BTreeMap<String, f64>;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Better {
     Higher,
-    // For times and sizes, which no gate measures yet.
-    #[cfg_attr(not(test), expect(dead_code))]
+    /// For times and sizes.
     Lower,
 }
 
