@@ -6,10 +6,6 @@
   },
   "digitalSourceType": "trainedAlgorithmicMedia",
   "modelId": "elevenlabs-sound-effects-v3",
-  "orgId": "9070976479278",
-  "jobId": "01a2bcf5-c9ee-7cc2-8503-f7f18d5866c4",
-  "assetId": "01a2bcf5-ea8b-7ce8-aff8-b5bfe7e09078",
-  "approval": "yes",
   "prompt": "A fireball cast: a fiery whoosh with an ignition burst. stylized fantasy game sound, punchy and clean, dry, no reverb",
   "modelName": "ElevenLabs Sound Effects V3",
   "modality": "Sound",
@@ -21,10 +17,8 @@
   "output": {
     "index": 1,
     "count": 1,
-    "generationId": "01a2bcf5-c9ee-7cc2-8503-f7f18d5866c4",
     "format": "wav",
     "sha256": "8fea589606745cfd679661b43c3518a7802ff56e8e64fe13657c84be1a8fdd59"
   },
-  "pointsCost": 2,
   "createdAt": "2026-12-28T14:02:43.8913310+00:00"
 }

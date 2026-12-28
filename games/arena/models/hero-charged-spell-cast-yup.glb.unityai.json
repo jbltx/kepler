@@ -6,10 +6,6 @@
   },
   "digitalSourceType": "trainedAlgorithmicMedia",
   "modelId": "model3d-meshy-animation",
-  "orgId": "9070976479278",
-  "jobId": "01a2bcfe-58b0-7246-b63b-30ffb79a76ef",
-  "assetId": "01a2bcfe-f7a6-71eb-a45a-a3131064484d",
-  "approval": "yes",
   "modelName": "Meshy Animation",
   "modality": "Model3d",
   "params": {
@@ -17,20 +13,17 @@
     "skeleton_template": "unity_humanoid",
     "include_fingers": false,
     "post_process_operation": "extract_armature",
-    "targetFormat": "glb",
-    "reference_model": "01a2bcfe-4033-7692-92a8-e77890d9c3ec"
+    "targetFormat": "glb"
   },
   "inputs": [
     {
       "param": "reference_model",
-      "file": "hero.glb",
-      "assetId": "01a2bcfe-4033-7692-92a8-e77890d9c3ec"
+      "file": "hero.glb"
     }
   ],
   "output": {
     "format": "glb",
-    "sha256": "2ae14a0f4877953149c23365a62a474549a45b293ed3994d59375247c9aa402e",
-    "generationId": "01a2bcfe-58b0-7246-b63b-30ffb79a76ef"
+    "sha256": "2ae14a0f4877953149c23365a62a474549a45b293ed3994d59375247c9aa402e"
   },
   "edits": [
     {
