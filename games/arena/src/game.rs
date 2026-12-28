@@ -130,6 +130,9 @@ pub enum NotTaken {
     Undriven(String),
     /// The character doesn't see whom it should chase.
     Unseen { character: String, target: String },
+    /// Whom the character should chase is down: it stands nowhere. The character may not know yet,
+    /// because it looks only every few ticks.
+    Down(String),
 }
 
 impl fmt::Display for NotTaken {
@@ -142,6 +145,7 @@ impl fmt::Display for NotTaken {
                 "nobody called `{name}` walks by itself, so nobody can decide for it"
             ),
             Self::Unseen { character, target } => write!(f, "`{character}` doesn't see `{target}`"),
+            Self::Down(target) => write!(f, "`{target}` is down, so nobody can chase it"),
         }
     }
 }
@@ -443,8 +447,15 @@ impl Arena {
                     character: name.to_owned(),
                     target: target.clone(),
                 };
+                let named = target;
                 let target = self.entity(target).filter(|t| seen.contains(t));
-                Order::Chase(target.ok_or_else(unseen)?)
+                let target = target.ok_or_else(unseen)?;
+                // What it saw may be older than the fall. An order on a fallen target would hold
+                // for its next life, which `rounds::fall` can no longer end.
+                if self.world.read::<Anchor>().get(target).is_none() {
+                    return Err(NotTaken::Down(named.clone()));
+                }
+                Order::Chase(target)
             }
             Decision::Stand => Order::Stand,
         };
