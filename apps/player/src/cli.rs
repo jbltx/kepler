@@ -396,6 +396,12 @@ mod tests {
     }
 
     #[test]
+    fn the_bubble_is_tracked_without_a_window() {
+        let options = parse(&["--bubble", "3"]).unwrap().unwrap();
+        play(&options).unwrap();
+    }
+
+    #[test]
     fn options_that_make_no_sense_are_refused() {
         let good = parse(&[
             "--frames",
