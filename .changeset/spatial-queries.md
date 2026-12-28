@@ -2,6 +2,6 @@
 default: minor
 ---
 
-# Physics can say what is where
+# Who is near, in a cone or in sight
 
-`Physics::cast_ray`, `Physics::cast_shape` and `Physics::overlap` find bodies and characters. Hits come nearest first, and at the same distance the lowest entity first. Overlaps come in the order of entities. Input that makes no sense is an error.
+`kepler-spatial` answers `overlap_sphere`, `overlap_cone` and `line_of_sight` (UGAS §17.2). A `SpatialFilter` takes tags, an affiliation with the default team model, and a cap. Results come in creation order. `kepler-ugas` adds `View::team`, `View::born` and `Affiliation::admits`.
