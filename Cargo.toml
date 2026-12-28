@@ -63,6 +63,8 @@ lexopt = "0.3"
 toml = { version = "1.2", default-features = false, features = ["parse", "preserve_order", "serde", "std"] }
 # Graphics, only for `crates/present` and the apps. Metal on a Mac, WebGPU in a browser, Vulkan elsewhere.
 wgpu = { version = "31.0.1", default-features = false, features = ["std", "wgsl", "metal", "vulkan", "webgpu"] }
+# Checks the WGSL of post passes as a browser would, also in a browser, where wgpu leaves it out.
+naga = { version = "31.0.1", default-features = false, features = ["wgsl-in"] }
 # X11 also works on Wayland desktops, and needs fewer dependencies than both.
 winit = { version = "0.30.13", default-features = false, features = ["rwh_06", "x11"] }
 bytemuck = { version = "1.25", features = ["derive"] }

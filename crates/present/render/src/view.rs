@@ -3,8 +3,8 @@ use kepler_math::Vec3;
 /// By columns, as shaders want it.
 pub(crate) type Matrix = [[f32; 4]; 4];
 
-const NEAR: f32 = 0.1;
-const FAR: f32 = 1000.0;
+pub(crate) const NEAR: f32 = 0.1;
+pub(crate) const FAR: f32 = 1000.0;
 
 /// Where the picture is taken from, and its light.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -45,6 +45,13 @@ impl View {
         let zoom = aspect.min(1.0) / (self.angle * 0.5).tan();
         let way = right * (x * aspect / zoom) + up * (y / zoom) - back;
         way.normalized().unwrap_or(-back)
+    }
+
+    /// Right, up and back, of length one, and the half width and height of the picture at a
+    /// depth of one metre.
+    pub(crate) fn frame(&self, aspect: f32) -> ((Vec3, Vec3, Vec3), [f32; 2]) {
+        let zoom = aspect.min(1.0) / (self.angle * 0.5).tan();
+        (axes(self.eye - self.target), [aspect / zoom, 1.0 / zoom])
     }
 
     /// From the world to the shadow map. The sun is so far away that its rays are parallel.
