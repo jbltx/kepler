@@ -629,6 +629,32 @@ mod tests {
         }
     }
 
+    /// wgpu checks each call, also on a device that draws nothing, such as on CI.
+    #[test]
+    fn the_calls_to_wgpu_are_valid() {
+        let gpu = Gpu::noop();
+        let view = View {
+            eye: Vec3::new(0.0, 5.0, 5.0),
+            target: Vec3::ZERO,
+            angle: 1.0,
+            to_sun: Vec3::Y,
+            shadows: 10.0,
+            sight: 100.0,
+        };
+        let mut renderer = Renderer::new(&gpu, crate::Canvas::FORMAT);
+        // More than there was room for.
+        let things: Vec<_> = (0..3000)
+            .map(|i| thing([BOX, BALL, CAPSULE][i % 3], 0.0, i % 2 == 0))
+            .collect();
+        let canvas = crate::Canvas::new(&gpu, [64, 32]);
+        renderer.draw_with_signs(&gpu, &canvas.frame(), &view, &things, &things[..2]);
+        // Another size needs other layers.
+        let small = crate::Canvas::new(&gpu, [16, 16]);
+        renderer.draw(&gpu, &small.frame(), &view, &[]);
+        assert_eq!(small.frame().size(), [16, 16]);
+        assert_eq!(canvas.read(&gpu).unwrap().len(), 64 * 32 * 4);
+    }
+
     /// Also on a machine without a graphics card, where nothing else reads the shader.
     #[test]
     fn the_shader_is_valid() {

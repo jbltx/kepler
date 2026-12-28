@@ -745,6 +745,9 @@ mod tests {
                 parse(name, b"{}", &AgentId("ada".into())).is_some(),
                 "{name}"
             );
+            // So that the hub can log a call of it that this process turned down.
+            let known = serde_json::from_value::<kepler_protocol::hub::Tool>(json!(name));
+            assert!(known.is_ok(), "{name}");
         }
     }
 
