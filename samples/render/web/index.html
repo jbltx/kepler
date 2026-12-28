@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Kepler render samples</title>
+<link rel="icon" href="data:,">
+<style>
+    html, body { margin: 0; height: 100%; background: #14161c; color: #e8eaf0; }
+    body { font: 15px/1.5 system-ui, sans-serif; }
+    canvas { display: block; width: 100%; height: 100%; outline: none; touch-action: none; }
+    main { max-width: 64em; margin: 0 auto; padding: 2em 1.5em; }
+    h1 { font-weight: 500; margin: 0 0 0.25em; }
+    p.lead { margin: 0 0 1.5em; color: #a8adbb; }
+    ol { list-style: none; padding: 0; margin: 0; display: grid; gap: 12px;
+         grid-template-columns: repeat(auto-fill, minmax(18em, 1fr)); }
+    li a { display: block; height: 100%; box-sizing: border-box; padding: 1em 1.2em; border-radius: 8px;
+           background: #1f222b; color: inherit; text-decoration: none; border: 1px solid #2c303c; }
+    li a:hover, li a:focus-visible { border-color: #7aa7ff; }
+    li b { display: block; font-weight: 500; font-size: 17px; }
+    li code { color: #7aa7ff; font-size: 13px; }
+    li span { display: block; color: #a8adbb; margin-top: 0.4em; }
+    #back { position: fixed; right: 12px; bottom: 8px; color: #e8eaf0; }
+    #failed {
+        position: fixed; inset: 0; margin: auto; width: fit-content; height: fit-content; max-width: 36em;
+        padding: 1em 1.5em; background: #fff; color: #1d2733; border-radius: 8px; white-space: pre-line;
+    }
+</style>
+<main id="gallery" hidden>
+    <h1>Kepler render samples</h1>
+    <p class="lead">Each scene shows one feature of the renderer. A panel lists its switches: number keys
+        turn them on and off, Tab splits the screen into without and with a stage.</p>
+    <ol id="list"></ol>
+</main>
+<canvas id="canvas" tabindex="0" hidden></canvas>
+<a id="back" href="?" hidden>All samples</a>
+<p id="failed" role="alert" hidden></p>
+<script type="module">
+    const [gallery, list, canvas, back, failed] =
+        ["gallery", "list", "canvas", "back", "failed"].map((id) => document.getElementById(id));
+
+    // The samples call this, see src/web.rs.
+    globalThis.kepler = {
+        failed(why) {
+            // The first one is the reason. More can follow from it.
+            if (!failed.hidden) return;
+            failed.textContent = why;
+            failed.hidden = false;
+            canvas.hidden = true;
+        },
+    };
+
+    // ?sample=bloom shows one sample. ?bench measures all, ?bench=bloom one, for `run.mjs bench`.
+    const query = new URLSearchParams(location.search);
+    const name = query.get("sample");
+    try {
+        const { default: load, list: samples, show, measure } = await import("./kepler-render-samples.js");
+        await load();
+        if (query.has("bench")) {
+            if (!navigator.gpu) throw "This browser has no WebGPU.";
+            document.title = "Kepler | measuring";
+            const result = await measure(query.get("bench") || undefined);
+            document.body.textContent = result;
+            document.body.style.whiteSpace = "pre";
+            await fetch("/bench", { method: "POST", body: result });
+        } else if (name === null) {
+            for (const line of samples().trim().split("\n")) {
+                const [id, title, about] = line.split("\t");
+                const item = document.createElement("li");
+                const link = document.createElement("a");
+                link.href = `?sample=${encodeURIComponent(id)}`;
+                const [b, code, span] = ["b", "code", "span"].map((tag) => document.createElement(tag));
+                b.textContent = title;
+                code.textContent = `?sample=${id}`;
+                span.textContent = about;
+                link.append(b, code, span);
+                item.append(link);
+                list.append(item);
+            }
+            gallery.hidden = false;
+        } else {
+            if (!navigator.gpu) {
+                throw "This browser has no WebGPU, and Kepler can't draw without it.\n"
+                    + "Use a current Chrome or Edge, or Safari 26 or newer.";
+            }
+            document.body.style.overflow = "hidden";
+            canvas.hidden = back.hidden = false;
+            // Tab splits the screen. It mustn't move the focus away from the picture.
+            canvas.addEventListener("keydown", (e) => { if (e.key === "Tab") e.preventDefault(); });
+            for (const event of ["wheel", "gesturestart", "gesturechange"]) {
+                canvas.addEventListener(event, (e) => e.preventDefault(), { passive: false });
+            }
+            show(canvas, name);
+            canvas.focus();
+        }
+    } catch (error) {
+        kepler.failed(String(error));
+        // `run.mjs bench` waits for an answer.
+        if (query.has("bench")) fetch("/bench", { method: "POST", body: `over\n${error}\n` });
+    }
+</script>
+</html>

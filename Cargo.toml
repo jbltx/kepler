@@ -7,6 +7,7 @@ members = [
     "gates/scenes",
     "gates/scripts",
     "games/*",
+    "samples/*",
     "sdk",
     "sdk/examples/combat",
     "sdk/tests/engine",

@@ -1851,6 +1851,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "kepler-render-samples"
+version = "0.0.0"
+dependencies = [
+ "kepler-math",
+ "kepler-render",
+ "kepler-ui",
+ "lexopt",
+ "png",
+ "pollster",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+ "web-time",
+ "wgpu",
+ "winit",
+]
+
+[[package]]
 name = "kepler-replay"
 version = "0.0.0"
 dependencies = [
