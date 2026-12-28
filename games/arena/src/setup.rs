@@ -210,6 +210,10 @@ pub(crate) struct Rounds {
     /// Where the player stands up: the first spawn point of the scene with `Spawn.Player`. Without
     /// one, it doesn't.
     pub spawn: Option<[f64; 3]>,
+    /// What the player gets when the round is won: the effect that grants `Round.Won`.
+    pub won: Option<EffectId>,
+    /// And when it is lost: the effect that grants `Round.Lost`.
+    pub lost: Option<EffectId>,
 }
 
 impl Rounds {
@@ -253,6 +257,8 @@ impl Rounds {
         )]
         Self {
             death: granting(game, "State.Dead", problems),
+            won: granting(game, "Round.Won", problems),
+            lost: granting(game, "Round.Lost", problems),
             lives: rules[0] as u32,
             respawn: (rules[1] * 60.0).round() as u64,
             spawn: spawn.next().map(|p| p.position),

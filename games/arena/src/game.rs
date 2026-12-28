@@ -1,7 +1,7 @@
 //! The running game.
 
 use crate::regions::{self, Applied};
-use crate::rounds::{self, Down, Respawn, Round};
+use crate::rounds::{self, Down, Outcome, Respawn, Round};
 use crate::{Input, Setup};
 use kepler_ecs::codec::{CodecError, Reader, Writer};
 use kepler_ecs::{Entity, Part, Resource, Schedule, World};
@@ -52,6 +52,11 @@ pub(crate) struct Rules {
     pub death: Option<EffectId>,
     /// How the player stands up again. `None` if it doesn't.
     pub respawn: Option<Respawn>,
+    /// Everybody on another team than the player. The round is won when all of them are down.
+    pub foes: Vec<Entity>,
+    /// What the player gets when the round is won or lost.
+    pub won: Option<EffectId>,
+    pub lost: Option<EffectId>,
 }
 
 struct Loaded(Arc<Rules>);
@@ -80,6 +85,19 @@ impl Rules {
                 self.required.iter().all(has) && !self.blocked.iter().any(has)
             })
     }
+}
+
+/// Everybody whose team is another one than the player's. Without teams, nobody.
+fn foes(setup: &Setup, entities: &[Entity]) -> Vec<Entity> {
+    let placements = &setup.scene.placements;
+    let Some(own) = &placements[setup.player].team else {
+        return vec![];
+    };
+    let teams = placements.iter().map(|p| p.team.as_ref());
+    let foes = teams
+        .zip(entities)
+        .filter(|(team, _)| team.is_some_and(|t| t != own));
+    foes.map(|(_, entity)| *entity).collect()
 }
 
 /// UGAS has positions in `f64`, physics in `f32`. Those that came from physics stay the same.
@@ -197,10 +215,14 @@ impl Arena {
                 ticks: setup.rounds.respawn,
                 config: setup.scene.placements[setup.player].config,
             }),
+            foes: foes(setup, &entities),
+            won: setup.rounds.won,
+            lost: setup.rounds.lost,
         };
         world.set_resource(Round {
             lives: setup.rounds.lives,
             seeds,
+            outcome: None,
         });
         world.add_part(Rules::NAME, Loaded(Arc::new(rules)));
         regions::update(&mut world);
@@ -212,7 +234,8 @@ impl Arena {
             .add("physics", physics_step)
             .add("regions", regions::update)
             .add("effects", kepler_ugas::tick)
-            .add("deaths", rounds::deaths);
+            .add("deaths", rounds::deaths)
+            .add("outcome", rounds::outcome);
         Self {
             world,
             schedule,
@@ -293,6 +316,12 @@ impl Arena {
     #[must_use]
     pub fn entity(&self, name: &str) -> Option<Entity> {
         self.names().find(|(n, _)| n == name).map(|(_, e)| e)
+    }
+
+    /// How the round ended, if it did.
+    #[must_use]
+    pub fn outcome(&self) -> Option<Outcome> {
+        self.world.resource::<Round>().outcome
     }
 
     /// The shape and place of each part of somebody's ragdoll, the pelvis first. Empty while it

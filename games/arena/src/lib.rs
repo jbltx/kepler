@@ -44,6 +44,9 @@
 //!    expiries happen at their own times in between. What a region applied counts from the start.
 //! 7. **Deaths**: who has no Health left goes down. It gets the effect that grants `State.Dead`,
 //!    and its body falls as a ragdoll. The player loses a life.
+//! 8. **Outcome**: the round is lost when the player is down with no life left, and won when
+//!    everybody on another team is down. The player gets the effect that grants `Round.Lost` or
+//!    `Round.Won`.
 
 mod clock;
 mod explain;
@@ -61,4 +64,5 @@ pub use input::{Input, Keys};
 /// Of a region in [`Setup::scene`].
 pub use kepler_content::Shape as RegionShape;
 pub use regions::on_ground;
+pub use rounds::Outcome;
 pub use setup::{DOCUMENTS, Refused, Setup};

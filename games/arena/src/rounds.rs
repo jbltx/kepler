@@ -15,6 +15,17 @@ pub(crate) struct Round {
     pub lives: u32,
     /// For the controller that each new life gets.
     pub seeds: Pcg32,
+    /// How the round ended. Nothing changes it after that.
+    pub outcome: Option<Outcome>,
+}
+
+/// How a round ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Outcome {
+    /// Everybody on another team than the player's is down.
+    Won,
+    /// The player is down, with no life left.
+    Lost,
 }
 
 impl Resource for Round {
@@ -237,4 +248,29 @@ pub(crate) fn ragdoll(world: &World, entity: Entity) -> Vec<(Shape, Transform)> 
             (limb.shape.clone(), at)
         })
         .collect()
+}
+
+/// Ends the round once the player is down for good, or everybody on another team is. A round that
+/// can end both ways in one tick is lost. The player gets the effect of the outcome.
+pub(crate) fn outcome(world: &mut World) {
+    if world.resource::<Round>().outcome.is_some() {
+        return;
+    }
+    let rules = Rules::of(world);
+    let downs = world.read::<Down>();
+    let is_lost = downs
+        .get(rules.player)
+        .is_some_and(|down| down.stands_at.is_none());
+    let is_won = !rules.foes.is_empty() && rules.foes.iter().all(|foe| downs.contains(*foe));
+    drop(downs);
+    let (outcome, effect) = match (is_lost, is_won) {
+        (true, _) => (Outcome::Lost, rules.lost),
+        (false, true) => (Outcome::Won, rules.won),
+        (false, false) => return,
+    };
+    world.resource_mut::<Round>().outcome = Some(outcome);
+    if let Some(effect) = effect {
+        // A document can refuse it, such as with a tag that blocks it. The round is over all the same.
+        let _ = kepler_ugas::apply(world, rules.player, EffectSpec::new(effect));
+    }
 }
