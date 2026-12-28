@@ -16,13 +16,15 @@ use std::collections::{BTreeMap, VecDeque};
 
 use kepler_protocol::{
     ContentHash, Path, Pattern, Revision, Seed, SessionId, WorkspaceId,
-    hub::{Author, Call, Code, Event, FromHub, NoResult, Refusal, Reply, Request, Untrusted},
+    hub::{
+        Author, Call, Code, Event, FromHub, NoResult, Refusal, Reply, Request, Scene, Untrusted,
+    },
     playtest::{Report, Script, Step},
 };
 use sha2::{Digest, Sha256};
 
 use crate::{
-    Hub, data,
+    Hub, Playtests, data,
     edits::documents as names_of,
     files::New,
     game::{Order, Played, Seen, ticks},
@@ -168,6 +170,48 @@ pub(crate) fn check_script(script: &Script) -> Result<ContentHash, Refusal> {
 }
 
 impl Hub {
+    /// Answers a [`Request::Scenes`]: the game says which documents hold a scene.
+    pub(crate) fn scenes(&mut self, call: Call, game: &Playtests) -> FromHub {
+        let session = match self.prepare(call.session.as_ref(), &call.request) {
+            Ok(Some(session)) => session,
+            Ok(None) => return self.call(call),
+            Err(refusal) => {
+                return FromHub::Reply {
+                    id: call.id,
+                    result: Err(refusal),
+                    inbox: vec![],
+                };
+            }
+        };
+        let Request::Scenes { workspace } = call.request else {
+            return self.answer(call.id, &session, |_| {
+                refuse(Code::Internal, "expected a request for the scenes")
+            });
+        };
+        self.answer(call.id, &session, |hub| {
+            let (revision, texts) = hub.texts(&session, &game.documents, workspace.as_ref())?;
+            let mut scenes = Vec::new();
+            for (doc, text) in &texts {
+                let Ok(document) = Path::parse(doc) else {
+                    continue;
+                };
+                // Others can't be played, so they aren't scenes here.
+                let names = (game.scenes)(doc, text)
+                    .into_iter()
+                    .filter(|name| is_scene(name));
+                scenes.extend(names.map(|name| Scene {
+                    name,
+                    document: document.clone(),
+                }));
+            }
+            Ok(Reply::Scenes {
+                revision,
+                scenes,
+                playtests: game.scene.clone(),
+            })
+        })
+    }
+
     /// Gets everything ready for a [`Request::Playtest`].
     pub(crate) fn begin_playtest(&mut self, call: Call, documents: &Pattern) -> Begun {
         let id = call.id;

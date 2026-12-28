@@ -40,8 +40,24 @@ pub fn playtests() -> Result<Playtests, String> {
             command.args(["hub", "player"]);
             Ok(command)
         }),
+        scenes: Arc::new(scenes_in),
         longest: LONGEST,
     })
+}
+
+/// The valid scenes in a document, by their names.
+fn scenes_in(name: &str, text: &str) -> Vec<String> {
+    let Some(format) = Format::of(name) else {
+        return vec![];
+    };
+    let report = check(name, text, format);
+    let scenes = report
+        .documents
+        .iter()
+        .filter(|doc| doc.kind == Kind::Scene);
+    scenes
+        .filter_map(|doc| doc.name().map(Into::into))
+        .collect()
 }
 
 pub fn run() -> io::Result<()> {
@@ -231,4 +247,23 @@ impl Game for Running {
 fn short(value: f32) -> f64 {
     // Adding zero turns -0 into 0.
     (f64::from(value) * 1000.0).round() / 1000.0 + 0.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_scene_is_a_valid_document_of_that_kind() {
+        let arena = kepler_arena::DOCUMENTS
+            .iter()
+            .find(|(name, _)| name.contains("scene"));
+        let (name, text) = arena.expect("arena has a scene");
+        assert_eq!(scenes_in(name, text), ["Arena"]);
+        let two =
+            "kind: Scene\nname: A\nplacements: []\n---\nkind: Scene\nname: B\nplacements: []\n";
+        assert_eq!(scenes_in("a.yaml", two), ["A", "B"]);
+        assert!(scenes_in("a.yaml", "kind: Curve\nname: c\n").is_empty());
+        assert!(scenes_in("README.md", "kind: Scene").is_empty());
+    }
 }
