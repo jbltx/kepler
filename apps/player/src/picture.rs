@@ -21,20 +21,26 @@ const SIZE: [u32; 2] = [1920, 1080];
 /// As a window of 1280 points across.
 const SCALE: f32 = 1.5;
 
+/// Where a run without a window writes what it made.
+#[derive(Clone, Copy, Default)]
+pub struct Out<'a> {
+    pub screenshot: Option<&'a Path>,
+    pub replay: Option<&'a Path>,
+}
+
 /// Draws one frame per tick, as fast as it can. `presses` are in the order of their ticks.
 pub fn play<S: Show>(
+    gpu: &Gpu,
     show: S,
     mut controls: impl Controls<S::Game>,
     presses: &[Press],
     frames: u64,
-    screenshot: Option<&Path>,
-    replay: Option<&Path>,
+    out: Out<'_>,
     screens: Vec<Screen>,
 ) -> Result {
-    let gpu = pollster::block_on(Gpu::new())?;
-    let canvas = Canvas::new(&gpu, SIZE);
-    let mut renderer = Renderer::new(&gpu, Canvas::FORMAT);
-    let mut hud = Hud::new(&gpu, Canvas::FORMAT, screens);
+    let canvas = Canvas::new(gpu, SIZE);
+    let mut renderer = Renderer::new(gpu, Canvas::FORMAT);
+    let mut hud = Hud::new(gpu, Canvas::FORMAT, screens);
     let mut player = Player::new(show);
     window::arrive(&player, &mut controls);
     let mut presses = presses.iter().peekable();
@@ -53,8 +59,8 @@ pub fn play<S: Show>(
         }
         let (things, signs) = (&picture.things, &picture.signs);
         let frame = canvas.frame();
-        renderer.draw_with_signs(&gpu, &frame, &controls.view(), things, signs);
-        hud.draw(&gpu, &frame, &player.values(), SCALE);
+        renderer.draw_with_signs(gpu, &frame, &controls.view(), things, signs);
+        hud.draw(gpu, &frame, &player.values(), SCALE);
         gpu.wait()?;
         draws.push(start.elapsed());
     }
@@ -64,11 +70,11 @@ pub fn play<S: Show>(
     println!("{}, {width} x {height}", gpu.name());
     println!("tick   {}", summary(ticks));
     println!("frame  {}", summary(draws));
-    if let Some(path) = screenshot {
-        save(path, &canvas.read(&gpu)?)
+    if let Some(path) = out.screenshot {
+        save(path, &canvas.read(gpu)?)
             .map_err(|e| format!("can't write {}: {e}", path.display()))?;
     }
-    if let Some(path) = replay {
+    if let Some(path) = out.replay {
         file::save(path, &player.replay()?)?;
     }
     Ok(())
@@ -91,4 +97,36 @@ fn save(path: &Path, pixels: &[u8]) -> Result {
     writer.write_image_data(pixels)?;
     writer.finish()?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{arena::ArenaShow, follow::Follow, hud};
+    use kepler_arena::{DOCUMENTS, SCREENS, Setup};
+    use std::sync::Arc;
+
+    /// On a device that draws nothing, so that it also runs on CI. wgpu still checks each call.
+    #[test]
+    fn arena_and_its_screens_are_drawn_and_saved() {
+        let setup = Arc::new(Setup::from_texts(&DOCUMENTS).unwrap());
+        let folder = std::env::temp_dir().join(format!("kepler-picture-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let (screenshot, replay) = (folder.join("a.png"), folder.join("a.replay"));
+        let out = Out {
+            screenshot: Some(&screenshot),
+            replay: Some(&replay),
+        };
+        let presses = [Press {
+            tick: 1,
+            key: "Mouse.LeftButton".into(),
+            down: true,
+        }];
+        let screens = hud::read(&SCREENS, "ui/").unwrap();
+        let (show, follow) = (ArenaShow::new(setup.clone()), Follow::new(&setup));
+        play(&Gpu::noop(), show, follow, &presses, 3, out, screens).unwrap();
+        assert!(std::fs::metadata(&screenshot).unwrap().len() > 0);
+        assert!(std::fs::metadata(&replay).unwrap().len() > 0);
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
 }
