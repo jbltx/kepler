@@ -162,7 +162,13 @@ impl Fixture {
             .env("CARGO_TARGET_DIR", self.root.join("target"))
             .env("CARGO_NET_OFFLINE", "true")
             .env("PRS", file)
-            .env("MERGED", merged_file);
+            .env("MERGED", merged_file)
+            // The gate measures the coverage of the tests with these, and its
+            // wrapper can't stand in for the rustc that `update` runs Clippy with.
+            .env_remove("RUSTFLAGS")
+            .env_remove("CARGO_ENCODED_RUSTFLAGS")
+            .env_remove("RUSTC_WRAPPER")
+            .env_remove("RUSTC_WORKSPACE_WRAPPER");
         identify(&mut update);
         let out = update.output().unwrap();
         // It cleans up, also if it stops.
