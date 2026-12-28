@@ -19,7 +19,12 @@
 //! **Other machines** reach a second address, see [`Server::let_others_in`]. It speaks only TLS and
 //! takes only tokens of agents, never the one of the file. What strangers do there can't take the
 //! places of this machine's programs. One address may only have a few connections without a token, and
-//! one agent only a few with it. An agent that sends too much waits for its answers.
+//! one agent only a few with it. An agent that sends too much waits for its answers. The time that
+//! the hub spends on its calls counts too.
+//!
+//! **One call at a time.** All callers take turns, see [`Turns`], and the hub parses a call only in
+//! its turn. So a few large calls don't take the memory of many, and an agent with many connections
+//! holds up nobody longer than one with a single connection.
 //!
 //! **Lost clients.** The id of a session is its key. If the client that opened one breaks off without
 //! a goodbye, which is WebSocket's close message, maybe nobody has the key. So the session ends,
@@ -65,6 +70,7 @@ use crate::{
     timed::Timed,
     tls::{self, Fingerprint, Line},
     tokens::{Badge, Tokens},
+    turns::{Turn, Turns},
 };
 
 /// The header with the hub's proof.
@@ -92,6 +98,10 @@ pub struct Limits {
     /// How long a [`Wait`](kepler_protocol::hub::Request::Wait) lasts at most. It is also never
     /// longer than half a lease.
     pub wait: Duration,
+    /// Whether the two limits of one address below hold. Turn them off where all clients seem to
+    /// come from one address, such as behind Docker Desktop or a NAT: there they would hold for all
+    /// of them together.
+    pub by_address: bool,
     /// Connections that one address on another machine may have before they show a token. More of
     /// them are closed.
     pub strangers_of_address: usize,
@@ -102,6 +112,9 @@ pub struct Limits {
     /// What one agent with a token may send and get: 1 for a message, and 1 more for each 64 KiB in
     /// it or in the reply. After that it waits.
     pub agent: Rate,
+    /// What one second of the hub's own work on a call costs that agent, in the units of `agent`.
+    /// Parsing the call counts too.
+    pub work: f64,
 }
 
 impl Default for Limits {
@@ -113,6 +126,7 @@ impl Default for Limits {
             idle: Duration::from_secs(60),
             send: Duration::from_secs(30),
             wait: Duration::from_secs(60),
+            by_address: true,
             strangers_of_address: 8,
             // Each call of `kepler mcp` is a new connection, and many machines can share an address.
             address: Rate {
@@ -124,6 +138,8 @@ impl Default for Limits {
                 each_second: 50.0,
                 burst: 300.0,
             },
+            // So one agent keeps the hub busy for a fifth of the time at most, after 1.2 s at once.
+            work: 250.0,
         }
     }
 }
@@ -217,7 +233,12 @@ impl Server {
             others: None,
             project: project.into(),
             playtests: None,
-            door: Arc::new(Door::new(Guard::Local(address), limits, tokens)),
+            door: Arc::new(Door::new(
+                Guard::Local(address),
+                limits,
+                tokens,
+                Arc::default(),
+            )),
         })
     }
 
@@ -241,7 +262,9 @@ impl Server {
         let (address, listener) =
             bound.map_err(|e| format!("the hub can't listen on {}: {e}", others.address))?;
         let limits = self.door.limits.clone();
-        let door = Door::new(Guard::Tls(config), limits, tokens);
+        // Both doors lead to the same thread.
+        let turns = Arc::clone(&self.door.turns);
+        let door = Door::new(Guard::Tls(config), limits, tokens, turns);
         self.others = Some((listener, Arc::new(door)));
         Ok((address, fingerprint))
     }
@@ -392,18 +415,30 @@ fn answer_calls(
             // The library answers a goodbye too, and then the next read fails.
             _ => continue,
         };
-        door.check_again(badge)?;
+        let turn = door.take_turn(badge)?;
+        let start = Instant::now();
         let reply = match serde_json::from_str::<Call>(&text) {
             Ok(call) => {
                 let (reply, answer) = channel();
+                let (done, is_done) = channel();
                 let job = Job { call, reply };
                 orders.send(match badge {
-                    Some(badge) => Order::CallAs(badge.agent.clone(), job),
-                    None => Order::Call(job),
+                    Some(badge) => Order::CallAs(badge.agent.clone(), job, done),
+                    None => Order::Call(job, done),
                 })?;
+                // The owner says nothing, it drops `done`.
+                let _ = is_done.recv();
+                drop(turn);
+                door.charge(badge, door.limits.work * start.elapsed().as_secs_f64());
                 door.wait_for(&answer, badge)?
             }
-            Err(_) => misunderstood(&text)?,
+            Err(_) => {
+                // Parsing a broken call can take as long as a good one, so it counts the same.
+                let reply = misunderstood(&text);
+                drop(turn);
+                door.charge(badge, door.limits.work * start.elapsed().as_secs_f64());
+                reply?
+            }
         };
         drop(text);
         // Before the reply goes out, because that can fail too.
@@ -463,6 +498,8 @@ struct Door {
     guests: Guests,
     addresses: Debts<IpAddr>,
     agents: Debts<AgentId>,
+    /// Shared with the other door.
+    turns: Arc<Turns>,
     /// The open connections of agents with a token.
     badges: Mutex<Badges>,
 }
@@ -476,7 +513,8 @@ struct Badges {
 /// How many connections each address has that didn't show a token yet.
 type Guests = Arc<Mutex<BTreeMap<IpAddr, usize>>>;
 
-/// A connection of an address that didn't show a token yet. `None` on this machine.
+/// A connection of an address that didn't show a token yet. `None` on this machine, and where
+/// addresses have no limits.
 struct Guest(Option<(Guests, IpAddr)>);
 
 impl Drop for Guest {
@@ -504,7 +542,7 @@ impl Drop for Watched<'_> {
 }
 
 impl Door {
-    fn new(guard: Guard, limits: Limits, tokens: Tokens) -> Self {
+    fn new(guard: Guard, limits: Limits, tokens: Tokens, turns: Arc<Turns>) -> Self {
         Self {
             guard,
             clients: Slots::new(limits.clients),
@@ -512,6 +550,7 @@ impl Door {
             guests: Arc::default(),
             addresses: Debts::new(limits.address),
             agents: Debts::new(limits.agent),
+            turns,
             badges: Mutex::default(),
             limits,
         }
@@ -519,7 +558,7 @@ impl Door {
 
     /// Lets a connection try to prove who it is. `None` if its address has too many of them.
     fn greet(&self, address: IpAddr) -> Option<Guest> {
-        if matches!(self.guard, Guard::Local(_)) {
+        if matches!(self.guard, Guard::Local(_)) || !self.limits.by_address {
             return Some(Guest(None));
         }
         let address = caller(address);
@@ -598,6 +637,14 @@ impl Door {
                 let _ = line.shutdown(Shutdown::Both);
             }
         }
+    }
+
+    /// Waits for the caller's turn. That can take long, so the token is checked after it too.
+    fn take_turn(&self, badge: Option<&Badge>) -> Result<Turn<'_>, &'static str> {
+        self.check_again(badge)?;
+        let turn = self.turns.take(badge.map(|badge| badge.agent.clone()));
+        self.check_again(badge)?;
+        Ok(turn)
     }
 
     fn check_again(&self, badge: Option<&Badge>) -> Result<(), &'static str> {
@@ -681,5 +728,49 @@ impl Drop for Slot {
     fn drop(&mut self) {
         *self.0.free.lock().unwrap_or_else(PoisonError::into_inner) += 1;
         self.0.freed.notify_one();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use super::*;
+
+    #[test]
+    fn a_token_withdrawn_while_its_call_waits_for_a_turn_ends_the_call() {
+        let project = std::env::temp_dir().join(format!("kepler-turn-{}", secret().unwrap()));
+        let member =
+            r#"{ "members": [{ "agent": "ada", "roles": ["author"], "writes": ["**"] }] }"#;
+        fs::create_dir_all(project.join(".kepler")).unwrap();
+        fs::write(project.join(".kepler/hub.json"), member).unwrap();
+        let ada = AgentId("ada".into());
+        let tokens = Tokens::of(&project);
+        let token = tokens.add(&ada).unwrap();
+        let badge = tokens.check(token.reveal()).unwrap();
+        let address = Address {
+            port: 0,
+            token: String::new(),
+            proof: String::new(),
+        };
+        let limits = Limits::default();
+        let door = Door::new(
+            Guard::Local(address),
+            limits,
+            Tokens::of(&project),
+            Arc::default(),
+        );
+
+        let running = door.turns.take(None);
+        thread::scope(|scope| {
+            let waiting = scope.spawn(|| door.take_turn(Some(&badge)).map(drop));
+            while !door.turns.has_waiting() {
+                thread::yield_now();
+            }
+            tokens.remove(&ada).unwrap();
+            drop(running);
+            assert_eq!(waiting.join().unwrap(), Err("the token was withdrawn"));
+        });
+        fs::remove_dir_all(&project).unwrap();
     }
 }

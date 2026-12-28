@@ -22,14 +22,18 @@ use crate::{
 
 /// What a connection tells the owner.
 pub(crate) enum Order {
-    Call(Job),
+    Call(Job, Done),
     /// A call of an agent with a token of its own.
-    CallAs(AgentId, Job),
+    CallAs(AgentId, Job, Done),
     /// The client that opened this session went away without a goodbye.
     Lost(SessionId),
     /// A playtest ended.
     Played(Box<Ended>),
 }
+
+/// Dropped once the owner is done with a call, also if the answer comes later. Until then, nobody
+/// else has a turn, see [`Turns`](crate::turns::Turns).
+pub(crate) type Done = Sender<()>;
 
 pub(crate) struct Job {
     pub call: Call,
@@ -75,13 +79,19 @@ impl Owner {
                 Some(until) => orders.recv_timeout(until.saturating_duration_since(Instant::now())),
             };
             match order {
-                Ok(Order::Call(job)) => self.take(job),
-                Ok(Order::CallAs(agent, job)) => match self.hub.check_name(&agent, &job.call) {
-                    Ok(()) => self.take(job),
-                    Err(refusal) => {
-                        let _ = job.reply.send(refused(&job.call, refusal));
+                Ok(Order::Call(job, done)) => {
+                    self.take(job);
+                    drop(done);
+                }
+                Ok(Order::CallAs(agent, job, done)) => {
+                    match self.hub.check_name(&agent, &job.call) {
+                        Ok(()) => self.take(job),
+                        Err(refusal) => {
+                            let _ = job.reply.send(refused(&job.call, refusal));
+                        }
                     }
-                },
+                    drop(done);
+                }
                 Ok(Order::Lost(session)) => {
                     // If the disk fails, its lease still ends it.
                     let _ = self.hub.abandon(&session);
@@ -111,6 +121,9 @@ impl Owner {
         }
         if let (Some(players), Request::Submit { .. }) = (&mut self.players, &job.call.request) {
             return players.submit(&mut self.hub, job);
+        }
+        if let (Some(players), Request::Scenes { .. }) = (&self.players, &job.call.request) {
+            return players.scenes(&mut self.hub, job);
         }
         if let (Some(players), Request::Edit { edit, workspace }) =
             (&self.players, &job.call.request)
@@ -390,6 +403,7 @@ mod tests {
             scripts: Pattern::parse("playtests/**").unwrap(),
             scene: "Arena".into(),
             program,
+            scenes: Arc::new(|_, _| vec![]),
             longest: MINUTE,
         };
         let (orders, ended) = channel();

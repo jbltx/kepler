@@ -16,7 +16,7 @@ use kepler_protocol::{
 
 use super::{
     blocks::{self, Order},
-    text,
+    fields, text,
     tools::Tool,
 };
 use crate::{
@@ -146,6 +146,10 @@ impl Member {
                 Ok(((Ok(Reply::Values { revision, values }), inbox), None))
             }),
             Tool::Ask(request) => self.ask_inside(request),
+            Tool::Fields { kind, at } => fields::describe(&kind, &at).map(|text| Answer {
+                text,
+                ..Answer::default()
+            }),
             Tool::Audit(target) => Ok(self.look(Some(&target))),
             Tool::Retro => Ok(self.look(None)),
             Tool::Block(order) => Ok(self.block(order)),

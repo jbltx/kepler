@@ -24,7 +24,7 @@ use rustls::{
 };
 use serde_json::{Value, json};
 use support::{Project, agent, open};
-use tungstenite::client::IntoClientRequest;
+use tungstenite::{Message, client::IntoClientRequest};
 
 const CERTIFICATE: &str = ".kepler/local/cert.pem";
 const KEY: &str = ".kepler/local/key.pem";
@@ -395,6 +395,26 @@ fn an_address_can_not_try_without_end() {
     Client::connect(&project.root).unwrap();
 }
 
+/// Behind a NAT, everybody has one address. Then its limits would hold for all together.
+#[test]
+fn the_limits_of_one_address_can_be_off() {
+    let project = project();
+    let limits = Limits {
+        by_address: false,
+        strangers_of_address: 1,
+        address: Rate {
+            each_second: 1e-6,
+            burst: 3.0,
+        },
+        handshake: Duration::from_secs(600),
+        ..Limits::default()
+    };
+    let hub = Hub::new(&project, limits);
+    let _stranger = TcpStream::connect(hub.address).unwrap();
+    let joined = (0..6).filter(|_| hub.join(&hub.ada).is_ok()).count();
+    assert_eq!(joined, 6);
+}
+
 #[test]
 fn an_agent_has_a_few_connections_and_others_keep_theirs() {
     let project = project();
@@ -439,6 +459,61 @@ fn an_agent_that_sends_too_much_waits_and_holds_nobody_up() {
         ask(&mut user, &session, json!({ "type": "brief" }));
     }
     enter(&mut hub.join(&hub.bob).unwrap(), "bob");
+}
+
+/// A small call can keep the hub busy, so its time costs too. Here even a microsecond costs more
+/// than the agent may spend, so each call waits for as long as the hub lets one wait.
+#[test]
+fn the_time_that_the_hub_spends_on_a_call_counts() {
+    let project = project();
+    let limits = Limits {
+        agent: Rate {
+            each_second: 20.0,
+            burst: 5.0,
+        },
+        work: 1e9,
+        wait: Duration::from_millis(300),
+        ..Limits::default()
+    };
+    let hub = Hub::new(&project, limits);
+    let mut ada = hub.join(&hub.ada).unwrap();
+    let session = enter(&mut ada, "ada");
+    let start = Instant::now();
+    for _ in 0..2 {
+        ask(&mut ada, &session, json!({ "type": "brief" }));
+    }
+    assert!(start.elapsed() >= Duration::from_millis(500));
+}
+
+/// Parsing a broken call keeps the hub busy too, so it costs the same.
+#[test]
+fn the_time_that_the_hub_spends_on_a_broken_call_counts() {
+    let project = project();
+    let limits = Limits {
+        agent: Rate {
+            each_second: 20.0,
+            burst: 5.0,
+        },
+        work: 1e9,
+        wait: Duration::from_millis(300),
+        ..Limits::default()
+    };
+    let hub = Hub::new(&project, limits);
+    let mut request = format!("wss://{}/", hub.address)
+        .into_client_request()
+        .unwrap();
+    let token = format!("Bearer {}", hub.ada).parse().unwrap();
+    request.headers_mut().insert("authorization", token);
+    let (mut socket, _) = tungstenite::client::client(request, hub.tls()).unwrap();
+    let start = Instant::now();
+    for _ in 0..3 {
+        let broken = r#"{ "id": 1, "request": { "type": "nonsense" } }"#;
+        socket.send(Message::text(broken)).unwrap();
+        let reply = socket.read().unwrap();
+        let reply: Value = serde_json::from_str(reply.to_text().unwrap()).unwrap();
+        assert_eq!(reply["result"]["Err"]["code"], "badRequest", "{reply}");
+    }
+    assert!(start.elapsed() >= Duration::from_millis(500));
 }
 
 #[test]
