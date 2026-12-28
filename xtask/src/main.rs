@@ -1,5 +1,6 @@
 //! `cargo xtask <command>`. Run it without a command for the list.
 
+mod anim;
 mod baselines;
 mod changes;
 mod coverage;
@@ -46,6 +47,9 @@ const USAGE: &str = "usage: cargo xtask <command>
   golden               writes new golden hashes. Say in the PR why they changed
   tools                downloads the C++ compiler for wasm32
       --mutants        also installs cargo-mutants
+  anim                 how far each marker of each clip of arena's characters misses, such as a
+                       planted foot that slides
+      --model <file>   of this GLB file instead
   ratchet              after a merge, opens a PR with the baselines that got stricter, for CI";
 
 fn main() -> ExitCode {
@@ -54,6 +58,8 @@ fn main() -> ExitCode {
     }
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    // Before going to the root, for a path that the person gives.
+    let here = std::env::current_dir().ok();
     let result = run::go_to_root().and_then(|()| match args[..] {
         ["gate"] => machine::with_slot(gate::all),
         ["gate", "--part", part] => {
@@ -76,6 +82,8 @@ fn main() -> ExitCode {
         ["tools"] => tools::wasi_sdk().map(|path| println!("{}", path.display())),
         ["tools", "--mutants"] => tools::wasi_sdk().and(mutants::program()).map(|_| ()),
         ["ratchet"] => ratchet::run(),
+        ["anim"] => anim::run(None, None),
+        ["anim", "--model", model] => anim::run(Some(model), here.as_deref()),
         _ => Err(USAGE.into()),
     });
     match result {

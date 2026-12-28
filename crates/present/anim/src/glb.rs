@@ -574,6 +574,7 @@ impl File<'_> {
             name,
             seconds,
             channels,
+            markers: vec![],
         })
     }
 

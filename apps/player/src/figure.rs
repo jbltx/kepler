@@ -16,36 +16,77 @@ pub struct Character {
     pub height: f32,
     /// How tall it stands, as a part of the height of its shape in the game.
     pub size: f32,
+    /// How fast the floor goes under the planted feet of its walk, in units of the model for each
+    /// second of the clip. See [`Model::stride_speed`].
+    pub stride: Option<f32>,
 }
 
 impl Character {
+    /// `markers` is the text of the marker file beside `glb`, which changes the markers of its
+    /// first clip. See [`Model::mark`].
+    ///
     /// # Errors
-    /// If the engine can't read `glb`, or it has no triangles.
-    pub fn new(glb: &[u8]) -> Result<Self, String> {
-        let model = Model::from_glb(glb).map_err(|e| e.to_string())?;
+    /// If the engine can't read `glb` or `markers`, or `glb` has no triangles.
+    pub fn new(glb: &[u8], markers: Option<&str>) -> Result<Self, String> {
+        let mut model = Model::from_glb(glb).map_err(|e| e.to_string())?;
+        for clip in 0..model.clips.len() {
+            let markers = if clip == 0 { markers } else { None };
+            model.mark(clip, markers).map_err(|e| e.to_string())?;
+        }
         let (low, high) = model.bounds().ok_or("the model has no triangles")?;
         let height = high.y - low.y;
         if height <= 0.0 || !height.is_finite() {
             return Err("the model has no height".into());
         }
-        Ok(Self {
+        let mut character = Self {
             clips: Clips::new(&model),
             model,
             feet: low.y,
             height,
             size: 1.0,
-        })
+            stride: None,
+        };
+        character.stride = character.walk_stride();
+        Ok(character)
+    }
+
+    /// Metres for each unit of the model: as tall as `shape`, or a part of that.
+    pub fn scale(&self, shape: &kepler_physics::Shape) -> f32 {
+        let &kepler_physics::Shape::Capsule { half, radius } = shape else {
+            unreachable!("everybody in arena is a capsule");
+        };
+        self.size * 2.0 * (half + radius) / self.height
+    }
+
+    fn walk_stride(&self) -> Option<f32> {
+        self.model.stride_speed(self.clips.get(Doing::Walking)?)
+    }
+
+    /// The rate at which its walk plays while it goes `speed` metres in a second at `scale` metres
+    /// for each unit of the model, so that its planted feet stay put. 1 without planted feet.
+    pub fn walk_rate(&self, speed: f32, scale: f32) -> f32 {
+        match self.stride {
+            Some(stride) if speed > 0.0 && scale > 0.0 => speed / (scale * stride),
+            _ => 1.0,
+        }
     }
 
     /// Adds the first clip of `glb`, a file with the same bones, as `name`. See
-    /// [`kepler_anim::CLIPS`] for the names that a [`Doing`] plays. With `in_place`, the hips stay
+    /// [`kepler_anim::CLIPS`] for the names that a [`Doing`] plays. `markers` is the text of the
+    /// marker file beside `glb`, as in [`Character::new`]. With `in_place`, the hips stay
     /// where the clip starts them across the floor, because the game says where a character is.
     /// The clip of [`Doing::Down`] always keeps them on the standing origin, where the ragdoll's
     /// pelvis is.
     ///
     /// # Errors
-    /// If the engine can't read `glb`, or it has no clip for these bones.
-    pub fn with_clip(mut self, name: &str, glb: &[u8], in_place: bool) -> Result<Self, String> {
+    /// If the engine can't read `glb` or `markers`, or `glb` has no clip for these bones.
+    pub fn with_clip(
+        mut self,
+        name: &str,
+        glb: &[u8],
+        markers: Option<&str>,
+        in_place: bool,
+    ) -> Result<Self, String> {
         let from = Model::from_glb(glb).map_err(|e| e.to_string())?;
         let clip = self
             .model
@@ -58,6 +99,9 @@ impl Character {
         if self.clips.get(Doing::Down) == Some(clip) {
             self.hold_on_origin(clip);
         }
+        // After the fixes above, which move the feet.
+        self.model.mark(clip, markers).map_err(|e| e.to_string())?;
+        self.stride = self.walk_stride();
         Ok(self)
     }
 
@@ -82,19 +126,37 @@ impl Character {
 /// The root bone of a humanoid skeleton, as Unity names it.
 const HIPS: &str = "Hips";
 
-/// A file of `games/arena/models`, in the program, as a browser has no folder to read.
+// `MARKERS`, which `build.rs` writes. A marker file is beside the model file that it marks:
+// `hero.glb` has `hero.glb.markers.json`.
+include!(concat!(env!("OUT_DIR"), "/markers.rs"));
+
+/// The text of the marker file beside `file`, a model of `games/arena/models`.
+fn markers(file: &str) -> Option<&'static str> {
+    MARKERS
+        .iter()
+        .find(|(f, _)| *f == file)
+        .map(|(_, text)| *text)
+}
+
+/// A file of `games/arena/models`, by its name, in the program, as a browser has no folder to read.
 macro_rules! model {
     ($name:literal) => {
-        include_bytes!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../games/arena/models/",
-            $name
-        ))
+        (
+            $name,
+            include_bytes!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../games/arena/models/",
+                $name
+            )) as &[u8],
+        )
     };
 }
 
+/// The name of a model file and its bytes.
+type File = (&'static str, &'static [u8]);
+
 /// A model, and for each other clip its name, its file, and whether it stays in place.
-type Files = (&'static [u8], [(&'static str, &'static [u8], bool); 4]);
+type Files = (File, [(&'static str, File, bool); 4]);
 
 /// Arena's hero and goblin: a model with its idle clip, then a file for each other clip, by the
 /// name that [`kepler_anim::CLIPS`] knows, and whether it stays in place. They were made with Unity
@@ -142,22 +204,37 @@ impl Characters {
         }
     }
 
-    /// The model of the tests, a box of two bones.
-    pub fn test() -> Self {
-        Self::all(Character::new(TEST_FIGURE).expect("the test model loads"))
+    /// The model of a player or of somebody else.
+    pub fn of(&self, actor: &kepler_arena::Actor) -> &Arc<Character> {
+        if actor.is_player {
+            &self.hero
+        } else {
+            &self.goblin
+        }
     }
 
-    /// Arena's own hero and goblin, with their clips.
+    /// The model of the tests, a box of two bones.
+    pub fn test() -> Self {
+        Self::all(Character::new(TEST_FIGURE, None).expect("the test model loads"))
+    }
+
+    /// Arena's own hero and goblin, with their clips and the marker files beside them.
     pub fn arena() -> Self {
-        let load = |(glb, clips): Files| {
-            let mut character = Character::new(glb)?;
+        Self::arena_with(markers)
+    }
+
+    /// Arena's hero and goblin, with `markers` giving the text of the marker file beside a model
+    /// file, by its name.
+    fn arena_with<'a>(markers: impl Fn(&str) -> Option<&'a str>) -> Self {
+        let load = |((file, glb), clips): Files| {
+            let mut character = Character::new(glb, markers(file))?;
             // Its one clip is the idle one, named `Armature|Idle|baselayer`. The clips that
             // follow find it by its name.
             let idle = character.model.clips.first_mut().ok_or("no idle clip")?;
             idle.name = "idle".into();
-            for (name, glb, in_place) in clips {
+            for (name, (file, glb), in_place) in clips {
                 character = character
-                    .with_clip(name, glb, in_place)
+                    .with_clip(name, glb, markers(file), in_place)
                     .map_err(|e| format!("{name}: {e}"))?;
             }
             Ok::<_, String>(character)
@@ -328,7 +405,7 @@ mod tests {
         let (start, end) = (at(0.0), at(seconds));
         assert_eq!((start.x, start.z), (end.x, end.z));
         // Without the fix it steps back about a metre.
-        let raw = Model::from_glb(HERO.1[2].1).unwrap();
+        let raw = Model::from_glb(HERO.1[2].1.1).unwrap();
         let moved = raw.pose(Some(0), seconds).locals[hips].translation
             - raw.pose(Some(0), 0.0).locals[hips].translation;
         assert!(moved.length() > 0.5, "{moved:?}");
@@ -353,16 +430,64 @@ mod tests {
             }
         }
         // Without the fix the hero ends about 2 m away.
-        let raw = Model::from_glb(HERO.1[3].1).unwrap();
+        let raw = Model::from_glb(HERO.1[3].1.1).unwrap();
         let seconds = raw.clips[0].seconds;
         let end = raw.pose(Some(0), seconds).locals[hips(&raw)].translation;
         assert!(Vec3::new(end.x, 0.0, end.z).length() > 1.0, "{end:?}");
     }
 
+    /// A marker file beside a clip changes what the player and `--marks` see.
+    #[test]
+    fn a_marker_file_beside_a_clip_changes_its_markers() {
+        let walk = HERO.1[0].1.0;
+        let rows = |characters: &Characters| {
+            let rows = crate::marks::rows(characters);
+            let walk = rows
+                .iter()
+                .filter(|r| r.character == "hero" && r.clip == "walk");
+            walk.map(|r| r.marker.clone()).collect::<Vec<_>>()
+        };
+        let before = rows(&Characters::arena_with(|_| None));
+        let foot = before.first().expect("the walk has planted feet").clone();
+        let text = format!(
+            r#"{{ "markers": [
+                {{ "name": "{foot}", "windows": [] }},
+                {{ "name": "hand", "bone": "RightHand",
+                   "constraint": {{ "kind": "reach", "target": "foe", "within": 0.1 }},
+                   "windows": [[0, 0.5]] }}
+            ] }}"#
+        );
+        let marked = Characters::arena_with(|file| (file == walk).then_some(text.as_str()));
+        let after = rows(&marked);
+        assert!(!after.contains(&foot), "{after:?}");
+        assert!(after.contains(&"hand".to_owned()), "{after:?}");
+        // The other clips keep theirs.
+        let others = |c: &Characters| {
+            let rows = crate::marks::rows(c);
+            rows.into_iter()
+                .filter(|r| r.clip != "walk")
+                .map(|r| (r.character, r.clip, r.marker))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(others(&marked), others(&Characters::arena_with(|_| None)));
+    }
+
+    /// A marker file must mark a file that arena loads, or it changes nothing without a word.
+    #[test]
+    fn each_marker_file_marks_a_file_of_arena() {
+        let files: Vec<_> = [HERO, GOBLIN]
+            .iter()
+            .flat_map(|(model, clips)| std::iter::once(model.0).chain(clips.iter().map(|c| c.1.0)))
+            .collect();
+        for (file, _) in MARKERS {
+            assert!(files.contains(file), "{file}.markers.json");
+        }
+    }
+
     #[test]
     fn a_model_without_triangles_is_refused() {
-        assert!(Character::new(b"glTF").is_err());
-        let character = Character::new(TEST_FIGURE).unwrap();
+        assert!(Character::new(b"glTF", None).is_err());
+        let character = Character::new(TEST_FIGURE, None).unwrap();
         assert_eq!((character.feet, character.height), (0.0, 2.0));
     }
 }

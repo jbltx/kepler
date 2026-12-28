@@ -6,7 +6,7 @@ use crate::{
     follow::{RIGHT, TO_EYE, UP},
     show::{Seen, Show},
 };
-use kepler_anim::{Animator, Doing, Signs};
+use kepler_anim::{Animator, Doing, Signs, TICKS_PER_SECOND};
 use kepler_arena::{Actor, Arena, GROUND, GROUND_POSITION, Happened, Outcome, Setup, on_ground};
 use kepler_audio::{Cue, Kind};
 use kepler_ecs::Entity;
@@ -262,7 +262,17 @@ impl ArenaShow {
             is_casting: actor.is_casting,
             is_moving,
         };
-        body.animator.update(Doing::of(signs), tick);
+        let doing = Doing::of(signs);
+        // A walk plays as fast as the character goes, so that its feet stay put on the floor.
+        let rate = match (doing, &self.characters) {
+            (Doing::Walking, Some(characters)) => {
+                let character = characters.of(&actor);
+                let speed = step.length() * TICKS_PER_SECOND;
+                character.walk_rate(speed, character.scale(&actor.shape))
+            }
+            _ => 1.0,
+        };
+        body.animator.update_at_rate(doing, tick, rate);
         body.place = place;
     }
 
@@ -302,13 +312,8 @@ impl ArenaShow {
         };
         let model = self.characters.as_ref().zip(self.bodies.get(&entity));
         if let Some((characters, model)) = model {
-            let character = if actor.is_player {
-                &characters.hero
-            } else {
-                &characters.goblin
-            };
-            // As tall as the shape, or a part of that, standing where it does.
-            let scale = character.size * 2.0 * (half + radius) / character.height;
+            let character = characters.of(actor);
+            let scale = character.scale(&actor.shape);
             // Down, the middle is the pelvis of the ragdoll, and the clip lays the model down.
             let stands = if is_down {
                 Vec3::new(middle.x, floor_top(), middle.z)
@@ -820,6 +825,43 @@ mod tests {
         let (without, same) = clips(None, 200);
         assert!(without.iter().all(Option::is_none));
         assert_eq!(hash, same);
+    }
+
+    /// The walk of arena's hero plays as fast as the hero goes, so that its planted feet stay put.
+    /// In demo 2 it played at rate 1, and the feet slid.
+    #[test]
+    fn the_heros_walk_plays_as_fast_as_it_goes() {
+        let setup = setup();
+        let characters = Characters::arena();
+        let hero = characters.hero.clone();
+        let mut show = ArenaShow::new(setup.clone()).with_characters(Some(characters));
+        let mut follow = Follow::new(&setup);
+        let mut arena = show.start();
+        let mut posed = None;
+        // Keys from `hashes::ARENA`: S from tick 50.
+        for tick in 0..80 {
+            for (_, key, down) in hashes::ARENA.iter().filter(|(at, ..)| *at == tick) {
+                for input in follow.key(key, *down) {
+                    arena.input(&input).unwrap();
+                }
+            }
+            arena.tick().unwrap();
+            let seen = show.see(&arena);
+            let focus = seen.into_iter().find(|s| s.is_focus).unwrap();
+            posed = focus.figure;
+        }
+        let posed = posed.unwrap();
+        assert_eq!(posed.animator.doing(), Doing::Walking);
+        let at = |part| {
+            let (_, seconds) = posed
+                .animator
+                .time(&hero.model, &hero.clips, posed.tick, part);
+            seconds
+        };
+        let rate = (at(0.5) - at(0.0)) / 0.5 * TICKS_PER_SECOND;
+        let want = hero.walk_rate(kepler_arena::WALK_SPEED, posed.scale);
+        assert!(want > 2.0, "{want}");
+        assert!((rate - want).abs() < 0.01 * want, "{rate} {want}");
     }
 
     /// A model takes the place of the body and the horns, standing on the floor and as tall.

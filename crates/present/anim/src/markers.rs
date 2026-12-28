@@ -1,0 +1,669 @@
+//! Markers: named points on bones that a clip promises something about in some of its time.
+//!
+//! A [`Marker`] is a bone, or a point beside it, with a [`Constraint`] in time windows of the clip.
+//! The feet are `planted` while they bear weight, a hand `reach`es a target that the game gives, the
+//! head `look`s at one. [`Model::mark`] finds the planted windows of the feet from the clip itself,
+//! and a small file beside the clip can add markers or change them.
+//!
+//! The same markers serve the picture and the gates. The picture plays a walk at the rate that keeps
+//! its planted feet still on the floor ([`Model::stride_speed`]), and [`Model::measure`] plays any
+//! clip at the game's speed and targets and says how far each marker misses its constraint.
+
+use crate::{Error, Model};
+use kepler_math::{
+    Vec3,
+    f32::{max, min},
+};
+use serde::Deserialize;
+
+/// A point on a bone, and what the clip promises about it in some of its time.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Marker {
+    pub name: String,
+    /// A node.
+    pub bone: usize,
+    /// From the bone, in its space.
+    pub offset: Vec3,
+    pub constraint: Constraint,
+    /// Seconds of the clip, from and to.
+    pub windows: Vec<[f32; 2]>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Constraint {
+    /// It stays where it is in the world during each window.
+    Planted,
+    /// At some time in each window it comes within `within` metres of the game's target `target`.
+    Reach { target: String, within: f32 },
+    /// During each window its `axis`, in the bone's space, points at the game's target `target`.
+    Look { target: String, axis: Vec3 },
+}
+
+/// A [`Constraint`] without its numbers, to name it and to find its limit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Kind {
+    Planted,
+    Reach,
+    Look,
+}
+
+impl Constraint {
+    #[must_use]
+    pub fn kind(&self) -> Kind {
+        match self {
+            Self::Planted => Kind::Planted,
+            Self::Reach { .. } => Kind::Reach,
+            Self::Look { .. } => Kind::Look,
+        }
+    }
+}
+
+impl Kind {
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Planted => "planted",
+            Self::Reach => "reach",
+            Self::Look => "look",
+        }
+    }
+
+    /// The most that a marker may miss by, in [`Kind::unit`]s.
+    ///
+    /// - A planted foot may slide 5 cm in one window. A step of a walk takes about half a second,
+    ///   so that is 10 cm/s at most, about a fifteenth of a slow walk. Less than that doesn't show
+    ///   at the distance of arena's camera. The walk of demo 2 slid more than a metre.
+    /// - A hand may miss its target by 5 cm, about half the width of a hand.
+    /// - A head may look 10° away, which the eye doesn't see on a character that turns.
+    #[must_use]
+    pub fn limit(self) -> f32 {
+        match self {
+            Self::Planted | Self::Reach => 0.05,
+            Self::Look => 10.0,
+        }
+    }
+
+    #[must_use]
+    pub fn unit(self) -> &'static str {
+        match self {
+            Self::Planted | Self::Reach => "m",
+            Self::Look => "deg",
+        }
+    }
+}
+
+/// The bones that bear weight in a step: the ankle, then the toes when the heel lifts. These are the
+/// names of a Unity humanoid, and of Mixamo for the toes.
+pub const FEET: [&str; 6] = [
+    "LeftFoot",
+    "RightFoot",
+    "LeftToes",
+    "RightToes",
+    "LeftToeBase",
+    "RightToeBase",
+];
+
+/// A foot can be planted while it is at most this part of the model's height above the lowest it
+/// gets in the clip: 3.4 cm for a character of 1.7 m.
+const NEAR_FLOOR: f32 = 0.02;
+/// A foot is planted while it also goes with the floor of the clip, at most this part of the
+/// model's height in a second away from it: 25 cm/s for a character of 1.7 m. A clip that walks in
+/// place moves its floor back under the feet, so the floor's speed is that of most feet near it.
+const WITH_FLOOR: f32 = 0.08;
+/// A planted window lasts at least this many seconds of the clip. Shorter ones are a foot that only
+/// brushes the floor.
+const SHORTEST: f32 = 0.08;
+/// Samples of a clip in each of its seconds.
+const SAMPLES: f32 = 240.0;
+
+/// How a clip plays for [`Model::measure`]: the character starts at the origin, faces +Z and goes
+/// that way.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Play<'a> {
+    /// Seconds of the clip in each second of the game.
+    pub rate: f32,
+    /// Metres in a second.
+    pub speed: f32,
+    /// Metres for each unit of the model.
+    pub scale: f32,
+    /// Where each target is, in metres.
+    pub targets: &'a [(&'a str, Vec3)],
+}
+
+/// How far one marker misses its constraint, in [`Kind::unit`]s, at worst over its windows. A target
+/// that the game doesn't give misses by infinity.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Miss {
+    pub marker: String,
+    pub kind: Kind,
+    pub by: f32,
+}
+
+impl Miss {
+    #[must_use]
+    pub fn is_within_limit(&self) -> bool {
+        self.by <= self.kind.limit()
+    }
+}
+
+impl Model {
+    /// The nodes named as one of [`FEET`], without regard to case, also after the last `:` or `|`
+    /// as in `mixamorig:LeftFoot`.
+    #[must_use]
+    pub fn feet(&self) -> Vec<usize> {
+        let is_foot = |name: &str| {
+            let last = name.rsplit([':', '|']).next().unwrap_or(name);
+            FEET.iter().any(|f| f.eq_ignore_ascii_case(last.trim()))
+        };
+        let names = self.nodes.iter().map(|n| n.name.as_deref());
+        names
+            .enumerate()
+            .filter_map(|(i, name)| name.is_some_and(is_foot).then_some(i))
+            .collect()
+    }
+
+    /// Gives clip `clip` its markers: the planted windows of the feet, then the changes of
+    /// `sidecar`, the text of a file beside the clip.
+    ///
+    /// The file lists markers by name. One with a name that the clip has changes the fields it
+    /// gives, and with no windows it goes. A new one gives them all:
+    ///
+    /// ```json
+    /// { "markers": [
+    ///   { "name": "RightHand", "bone": "RightHand", "offset": [0, 0, 0.08],
+    ///     "constraint": { "kind": "reach", "target": "foe", "within": 0.1 },
+    ///     "windows": [[0.4, 0.6]] },
+    ///   { "name": "LeftToes", "windows": [] }
+    /// ] }
+    /// ```
+    ///
+    /// # Errors
+    /// If `sidecar` isn't such a file, or names a bone that the model doesn't have.
+    pub fn mark(&mut self, clip: usize, sidecar: Option<&str>) -> Result<(), Error> {
+        let mut markers = self.planted(clip);
+        if let Some(text) = sidecar {
+            let file: Sidecar =
+                serde_json::from_str(text).map_err(|e| Error(format!("markers: {e}")))?;
+            for entry in file.markers {
+                self.change(&mut markers, entry)?;
+            }
+        }
+        if let Some(c) = self.clips.get_mut(clip) {
+            c.markers = markers;
+        }
+        Ok(())
+    }
+
+    fn change(&self, markers: &mut Vec<Marker>, entry: Entry) -> Result<(), Error> {
+        let bone = match &entry.bone {
+            Some(name) => Some(
+                self.nodes
+                    .iter()
+                    .position(|n| n.name.as_deref() == Some(name))
+                    .ok_or_else(|| Error(format!("markers: no bone {name}")))?,
+            ),
+            None => None,
+        };
+        let offset = entry.offset.map(|[x, y, z]| Vec3::new(x, y, z));
+        let constraint = entry.constraint.map(|c| match c {
+            ConstraintText::Planted => Constraint::Planted,
+            ConstraintText::Reach { target, within } => Constraint::Reach { target, within },
+            ConstraintText::Look {
+                target,
+                axis: [x, y, z],
+            } => Constraint::Look {
+                target,
+                axis: Vec3::new(x, y, z),
+            },
+        });
+        if let Some(i) = markers.iter().position(|m| m.name == entry.name) {
+            let marker = &mut markers[i];
+            marker.bone = bone.unwrap_or(marker.bone);
+            marker.offset = offset.unwrap_or(marker.offset);
+            marker.constraint = constraint.unwrap_or_else(|| marker.constraint.clone());
+            if let Some(windows) = entry.windows {
+                marker.windows = windows;
+            }
+            if marker.windows.is_empty() {
+                markers.remove(i);
+            }
+            return Ok(());
+        }
+        let missing = |what| Error(format!("markers: {} needs {what}", entry.name));
+        markers.push(Marker {
+            bone: bone.ok_or_else(|| missing("a bone"))?,
+            offset: offset.unwrap_or(Vec3::ZERO),
+            constraint: constraint.ok_or_else(|| missing("a constraint"))?,
+            windows: entry.windows.ok_or_else(|| missing("windows"))?,
+            name: entry.name,
+        });
+        Ok(())
+    }
+
+    /// A planted marker for each foot that bears weight in clip `clip`, with the windows where it
+    /// does: near the floor, and going with the floor of the clip.
+    #[must_use]
+    pub fn planted(&self, clip: usize) -> Vec<Marker> {
+        let feet = self.feet();
+        let Some(samples) = self.samples(clip) else {
+            return vec![];
+        };
+        if feet.is_empty() {
+            return vec![];
+        }
+        let height = self.bounds().map_or(0.0, |(low, high)| high.y - low.y);
+        let paths: Vec<Vec<Vec3>> = feet
+            .iter()
+            .map(|&foot| {
+                let at = |s| self.globals(&self.pose(Some(clip), s))[foot].point(Vec3::ZERO);
+                samples.times().map(at).collect()
+            })
+            .collect();
+        let near: Vec<Vec<bool>> = paths
+            .iter()
+            .map(|path| {
+                let lowest = path.iter().map(|p| p.y).fold(f32::INFINITY, min);
+                path.iter()
+                    .map(|p| p.y <= lowest + NEAR_FLOOR * height)
+                    .collect()
+            })
+            .collect();
+        let velocity = |path: &[Vec3], k: usize| flat(path[k + 1] - path[k]) * (1.0 / samples.step);
+        // The floor goes at the middle velocity of the feet near it, on each axis.
+        let mut xs = vec![];
+        let mut zs = vec![];
+        for (path, near) in paths.iter().zip(&near) {
+            for k in 0..path.len() - 1 {
+                if near[k] && near[k + 1] {
+                    let v = velocity(path, k);
+                    xs.push(v.x);
+                    zs.push(v.z);
+                }
+            }
+        }
+        let floor = Vec3::new(middle(&mut xs), 0.0, middle(&mut zs));
+        let mut markers = vec![];
+        for ((path, near), &foot) in paths.iter().zip(&near).zip(&feet) {
+            let mut windows = vec![];
+            let mut from = None;
+            for k in 0..path.len() {
+                let planted = k + 1 < path.len()
+                    && near[k]
+                    && near[k + 1]
+                    && (velocity(path, k) - floor).length() <= WITH_FLOOR * height;
+                match (planted, from) {
+                    (true, None) => from = Some(k),
+                    (false, Some(f)) => {
+                        from = None;
+                        #[allow(clippy::cast_precision_loss)] // Far fewer samples than 2^24.
+                        let window = [samples.step * f as f32, samples.step * k as f32];
+                        if window[1] - window[0] >= SHORTEST {
+                            windows.push(window);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if !windows.is_empty() {
+                markers.push(Marker {
+                    name: self.nodes[foot].name.clone().unwrap_or_default(),
+                    bone: foot,
+                    offset: Vec3::ZERO,
+                    constraint: Constraint::Planted,
+                    windows,
+                });
+            }
+        }
+        markers
+    }
+
+    /// How fast the floor goes under the planted markers of clip `clip`, in units of the model for
+    /// each second of the clip. A clip that walks in place goes as fast as this, the other way.
+    /// `None` without planted markers, or if they don't move.
+    #[must_use]
+    pub fn stride_speed(&self, clip: usize) -> Option<f32> {
+        let samples = self.samples(clip)?;
+        let markers = &self.clips[clip].markers;
+        let (mut went, mut seconds) = (0.0, 0.0);
+        for marker in markers
+            .iter()
+            .filter(|m| m.constraint == Constraint::Planted)
+        {
+            let mut before: Option<Vec3> = None;
+            for s in samples.times() {
+                let now = marker.inside(s).then(|| self.marker_at(clip, marker, s));
+                if let (Some(a), Some(b)) = (before, now) {
+                    went += flat(b - a).length();
+                    seconds += samples.step;
+                }
+                before = now;
+            }
+        }
+        (seconds > 0.0 && went > 0.0).then(|| went / seconds)
+    }
+
+    /// Plays clip `clip` once as `play` says, and says how far each of its markers misses its
+    /// constraint: how far a planted one slides, how far a reaching one stays from its target, and
+    /// how many degrees a looking one turns away from its target.
+    #[must_use]
+    pub fn measure(&self, clip: usize, play: &Play) -> Vec<Miss> {
+        let Some(samples) = self.samples(clip) else {
+            return vec![];
+        };
+        let world = |marker: &Marker, s: f32| {
+            let seconds = if play.rate > 0.0 { s / play.rate } else { 0.0 };
+            Vec3::Z * (play.speed * seconds) + self.marker_at(clip, marker, s) * play.scale
+        };
+        let target = |name: &str| {
+            let mut targets = play.targets.iter();
+            targets.find(|(n, _)| *n == name).map(|(_, at)| *at)
+        };
+        let mut misses = vec![];
+        for marker in &self.clips[clip].markers {
+            let mut worst: f32 = 0.0;
+            for &[from, to] in &marker.windows {
+                let times: Vec<f32> = samples.times().filter(|&s| s >= from && s <= to).collect();
+                let by = match &marker.constraint {
+                    Constraint::Planted => match times.first() {
+                        Some(&first) => {
+                            let start = world(marker, first);
+                            times
+                                .iter()
+                                .map(|&s| flat(world(marker, s) - start).length())
+                                .fold(0.0, max)
+                        }
+                        None => 0.0,
+                    },
+                    Constraint::Reach { target: t, within } => match target(t) {
+                        Some(at) => {
+                            let nearest = times
+                                .iter()
+                                .map(|&s| (world(marker, s) - at).length())
+                                .fold(f32::INFINITY, min);
+                            max(nearest - within, 0.0)
+                        }
+                        None => f32::INFINITY,
+                    },
+                    Constraint::Look { target: t, axis } => match target(t) {
+                        Some(at) => times
+                            .iter()
+                            .map(|&s| {
+                                let aim = self.globals(&self.pose(Some(clip), s))[marker.bone]
+                                    .vector(*axis);
+                                degrees(aim, at - world(marker, s))
+                            })
+                            .fold(0.0, max),
+                        None => f32::INFINITY,
+                    },
+                };
+                worst = max(worst, by);
+            }
+            misses.push(Miss {
+                marker: marker.name.clone(),
+                kind: marker.constraint.kind(),
+                by: worst,
+            });
+        }
+        misses
+    }
+
+    /// Where `marker` is in the model's space at `seconds` of clip `clip`.
+    fn marker_at(&self, clip: usize, marker: &Marker, seconds: f32) -> Vec3 {
+        self.globals(&self.pose(Some(clip), seconds))[marker.bone].point(marker.offset)
+    }
+
+    fn samples(&self, clip: usize) -> Option<Samples> {
+        let length = self.clips.get(clip)?.seconds;
+        if length <= 0.0 {
+            return None;
+        }
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // A clip of minutes.
+        let count = kepler_math::f32::ceil(length * SAMPLES).max(1.0) as u32;
+        #[allow(clippy::cast_precision_loss)] // Far fewer than 2^24.
+        let step = length / count as f32;
+        Some(Samples { step, count })
+    }
+}
+
+impl Marker {
+    /// Whether `seconds` of the clip are in one of its windows.
+    #[must_use]
+    pub fn inside(&self, seconds: f32) -> bool {
+        self.windows
+            .iter()
+            .any(|&[from, to]| seconds >= from && seconds <= to)
+    }
+}
+
+/// Evenly spaced times of a clip, from its start to its end.
+#[derive(Clone, Copy)]
+struct Samples {
+    step: f32,
+    count: u32,
+}
+
+impl Samples {
+    #[allow(clippy::cast_precision_loss)] // Far fewer than 2^24.
+    fn times(self) -> impl Iterator<Item = f32> {
+        (0..=self.count).map(move |k| self.step * k as f32)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Sidecar {
+    markers: Vec<Entry>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Entry {
+    name: String,
+    bone: Option<String>,
+    offset: Option<[f32; 3]>,
+    constraint: Option<ConstraintText>,
+    windows: Option<Vec<[f32; 2]>>,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
+enum ConstraintText {
+    Planted,
+    Reach { target: String, within: f32 },
+    Look { target: String, axis: [f32; 3] },
+}
+
+/// Along the floor only.
+fn flat(v: Vec3) -> Vec3 {
+    Vec3::new(v.x, 0.0, v.z)
+}
+
+/// The middle value, or 0 of none.
+fn middle(values: &mut [f32]) -> f32 {
+    values.sort_by(f32::total_cmp);
+    values.get(values.len() / 2).copied().unwrap_or(0.0)
+}
+
+/// The angle between two directions, or 180° if either has no length.
+fn degrees(a: Vec3, b: Vec3) -> f32 {
+    match (a.normalized(), b.normalized()) {
+        (Some(a), Some(b)) => {
+            kepler_math::f32::acos(kepler_math::f32::clamp(a.dot(b), -1.0, 1.0)).to_degrees()
+        }
+        _ => 180.0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Channel, Clip, Interpolation, Node, Part, Path, Textures, Trs};
+    use kepler_math::Quat;
+    use std::sync::Arc;
+
+    /// Hips at the origin, 1.7 units tall, and a left foot that walks in place for two seconds: on
+    /// the floor from +Z to -Z at one unit a second, then up and forward again.
+    fn walker() -> Model {
+        let rest = Trs {
+            translation: Vec3::ZERO,
+            rotation: Quat::IDENTITY,
+            scale: Vec3::new(1.0, 1.0, 1.0),
+        };
+        let node = |name: &str, parent| Node {
+            name: Some(name.into()),
+            parent,
+            rest,
+            matrix: None,
+        };
+        let step = Channel {
+            node: 1,
+            path: Path::Translation,
+            interpolation: Interpolation::Linear,
+            times: vec![0.0, 1.0, 1.5, 2.0],
+            values: vec![
+                [0.0, 0.0, 0.5, 0.0],
+                [0.0, 0.0, -0.5, 0.0],
+                [0.0, 0.3, 0.0, 0.0],
+                [0.0, 0.0, 0.5, 0.0],
+            ],
+        };
+        Model {
+            nodes: vec![node("Hips", None), node("mixamorig:LeftFoot", Some(0))],
+            order: vec![0, 1],
+            skins: vec![],
+            parts: vec![Part {
+                node: 0,
+                skin: None,
+                positions: vec![Vec3::ZERO, Vec3::new(0.0, 1.7, 0.0), Vec3::X],
+                normals: vec![Vec3::Z; 3],
+                joints: vec![],
+                weights: vec![],
+                indices: Arc::from([0, 1, 2]),
+                color: [0; 3],
+                uvs: Arc::from([]),
+                textures: Textures::default(),
+            }],
+            clips: vec![Clip {
+                name: "walk".into(),
+                seconds: 2.0,
+                channels: vec![step],
+                markers: vec![],
+            }],
+        }
+    }
+
+    fn marked(sidecar: Option<&str>) -> Model {
+        let mut model = walker();
+        model.mark(0, sidecar).unwrap();
+        model
+    }
+
+    fn play(rate: f32, speed: f32) -> Play<'static> {
+        Play {
+            rate,
+            speed,
+            scale: 1.0,
+            targets: &[],
+        }
+    }
+
+    #[test]
+    fn a_foot_is_planted_while_it_goes_with_the_floor() {
+        let model = marked(None);
+        let markers = &model.clips[0].markers;
+        assert_eq!(markers.len(), 1);
+        let foot = &markers[0];
+        assert_eq!((foot.name.as_str(), foot.bone), ("mixamorig:LeftFoot", 1));
+        assert_eq!(foot.constraint, Constraint::Planted);
+        // Near the floor a little after a second too, but going forward then, against the floor.
+        assert_eq!(foot.windows.len(), 1, "{:?}", foot.windows);
+        let [from, to] = foot.windows[0];
+        assert!(from < 0.01 && (to - 1.0).abs() < 0.01, "{from} {to}");
+        let stride = model.stride_speed(0).unwrap();
+        assert!((stride - 1.0).abs() < 1e-3, "{stride}");
+    }
+
+    #[test]
+    fn a_planted_foot_stays_put_only_at_the_rate_of_the_stride() {
+        let model = marked(None);
+        let at = |rate, speed| model.measure(0, &play(rate, speed))[0].by;
+        assert!(at(1.0, 1.0) < 1e-3);
+        assert!(at(3.0, 3.0) < 1e-3);
+        // Too slow for the speed: the foot goes forward 2 m in its window of a second.
+        let slow = model.measure(0, &play(1.0, 3.0));
+        assert!((slow[0].by - 2.0).abs() < 0.01, "{slow:?}");
+        assert!(!slow[0].is_within_limit());
+        // Standing still, an in-place walk slides back as far as its stride.
+        assert!((at(1.0, 0.0) - 1.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_hand_reaches_and_a_head_looks_at_the_targets_of_the_game() {
+        let sidecar = r#"{ "markers": [
+            { "name": "hand", "bone": "Hips", "offset": [0, 1, 0],
+              "constraint": { "kind": "reach", "target": "foe", "within": 0.1 },
+              "windows": [[0, 0.5]] },
+            { "name": "head", "bone": "Hips",
+              "constraint": { "kind": "look", "target": "foe", "axis": [0, 0, 1] },
+              "windows": [[0, 0.5]] }
+        ] }"#;
+        let model = marked(Some(sidecar));
+        let by = |foe: Vec3| {
+            let targets = [("foe", foe)];
+            let misses = model.measure(
+                0,
+                &Play {
+                    targets: &targets,
+                    ..play(1.0, 1.0)
+                },
+            );
+            let find = |name: &str| misses.iter().find(|m| m.marker == name).unwrap().clone();
+            (find("hand"), find("head"))
+        };
+        // The hips go one unit a second along Z, so the hand passes this target at 0.25 s.
+        let (hand, head) = by(Vec3::new(0.0, 1.0, 0.25));
+        assert_eq!((hand.kind, hand.by), (Kind::Reach, 0.0));
+        assert_eq!(head.kind, Kind::Look);
+        assert!(head.by > 80.0, "{head:?}");
+        // Far ahead: the hand gets to 1.5 m of it, and the head looks straight at it.
+        let (hand, head) = by(Vec3::new(0.0, 0.0, 2.0));
+        assert!(
+            (hand.by - (1.5_f32.hypot(1.0) - 0.1)).abs() < 0.01,
+            "{hand:?}"
+        );
+        assert!(head.by < 1e-3, "{head:?}");
+        // Without a target the game doesn't give.
+        let misses = model.measure(0, &play(1.0, 1.0));
+        let no_target = misses.iter().filter(|m| m.kind != Kind::Planted);
+        assert!(no_target.into_iter().all(|m| m.by == f32::INFINITY));
+    }
+
+    #[test]
+    fn a_sidecar_changes_or_removes_markers() {
+        let foot = "mixamorig:LeftFoot";
+        let moved =
+            format!(r#"{{ "markers": [{{ "name": "{foot}", "windows": [[0.2, 0.4]] }}] }}"#);
+        let model = marked(Some(&moved));
+        assert_eq!(model.clips[0].markers[0].windows, [[0.2, 0.4]]);
+        assert_eq!(model.clips[0].markers[0].constraint, Constraint::Planted);
+        let gone = format!(r#"{{ "markers": [{{ "name": "{foot}", "windows": [] }}] }}"#);
+        assert!(marked(Some(&gone)).clips[0].markers.is_empty());
+        let refused = |text: &str| walker().mark(0, Some(text)).unwrap_err().to_string();
+        assert_eq!(
+            refused(r#"{ "markers": [{ "name": "a", "bone": "Tail" }] }"#),
+            "markers: no bone Tail"
+        );
+        assert_eq!(
+            refused(r#"{ "markers": [{ "name": "a", "bone": "Hips", "windows": [] }] }"#),
+            "markers: a needs a constraint"
+        );
+        assert!(refused(r#"{ "markers": [{ "name": "a", "colour": 1 }] }"#).contains("unknown"));
+    }
+
+    #[test]
+    fn feet_are_found_by_name() {
+        let mut model = walker();
+        model.nodes[0].name = Some("Armature|RIGHTTOES".into());
+        assert_eq!(model.feet(), [0, 1]);
+    }
+}
