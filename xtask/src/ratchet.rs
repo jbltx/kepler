@@ -111,21 +111,29 @@ pub fn run() -> Result {
             open
         }
     };
-    // Only these numbers: if the branch moved since, GitHub refuses.
-    output(
-        "gh",
-        &[
-            "pr",
-            "merge",
-            &url,
-            "--auto",
-            "--squash",
-            "--match-head-commit",
-            &commit,
-        ],
-    )?;
+    merge(&url, &commit, |args| output("gh", args))?;
     println!("baselines stricter with {url}");
     Ok(())
+}
+
+/// Merges the PR once its checks pass. Only these numbers: if the branch moved since, GitHub refuses.
+/// The job set the PR's statuses itself, so it is often mergeable already, and then GitHub refuses
+/// auto-merge with "clean status". It merges it right away instead.
+fn merge(url: &str, commit: &str, mut gh: impl FnMut(&[&str]) -> Result<String>) -> Result {
+    let squash = [
+        "pr",
+        "merge",
+        url,
+        "--squash",
+        "--match-head-commit",
+        commit,
+    ];
+    let mut auto = squash.to_vec();
+    auto.insert(3, "--auto");
+    match gh(&auto) {
+        Err(e) if e.contains("clean status") => gh(&squash).map(drop),
+        done => done.map(drop),
+    }
 }
 
 /// The URL of this repository's open PR, from `gh pr list --json url,headRefOid,isCrossRepository`.
@@ -266,6 +274,36 @@ mod tests {
             .is_err()
         );
         assert!(ours("{}", "abc").is_err());
+    }
+
+    #[test]
+    fn merges_at_once_only_when_already_mergeable() {
+        let run = |answers: Vec<Result<String>>| {
+            let mut answers = answers.into_iter();
+            let mut calls = vec![];
+            let result = merge("u", "abc", |args| {
+                calls.push(args.join(" "));
+                answers.next().expect("one call too many")
+            });
+            (result, calls)
+        };
+        let auto = "pr merge u --auto --squash --match-head-commit abc";
+        let now = "pr merge u --squash --match-head-commit abc";
+        assert_eq!(run(vec![Ok(String::new())]), (Ok(()), vec![auto.into()]));
+        let clean = "GraphQL: Pull request Pull request is in clean status \
+                     (enablePullRequestAutoMerge)";
+        assert_eq!(
+            run(vec![Err(clean.into()), Ok(String::new())]),
+            (Ok(()), vec![auto.into(), now.into()])
+        );
+        assert_eq!(
+            run(vec![Err(clean.into()), Err("moved".into())]),
+            (Err("moved".into()), vec![auto.into(), now.into()])
+        );
+        assert_eq!(
+            run(vec![Err("head moved".into())]),
+            (Err("head moved".into()), vec![auto.into()])
+        );
     }
 
     /// CI runs this after each merge, with what the gates measured on `main`.
