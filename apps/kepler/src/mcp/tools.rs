@@ -69,8 +69,9 @@ pub enum Tool {
         role: Role,
         goal: Text,
     },
-    /// Reads the log, and no hub.
-    Audit(Target),
+    /// Reads the log, and no hub on this machine. The text is what the agent wrote, for a hub on
+    /// another machine.
+    Audit(Target, Text),
     Retro,
     Read {
         paths: NonEmpty<Path>,
@@ -582,9 +583,11 @@ pub fn parse(name: &str, message: &[u8], me: &AgentId) -> Option<Result<Tool, St
         "update_task" => arguments(message).and_then(|update| update_task(update, me)),
         "decide" => arguments(message)
             .map(|Decide { title, why }| Tool::Ask(Request::Decide { title, why })),
-        "audit" => {
-            arguments(message).and_then(|Audit { what }| Target::parse(&what).map(Tool::Audit))
-        }
+        "audit" => arguments(message).and_then(|Audit { what }| {
+            let target = Target::parse(&what)?;
+            let what = Text::new(what).ok_or("say what to audit")?;
+            Ok(Tool::Audit(target, what))
+        }),
         "retro" => arguments(message).map(|Nothing {}| Tool::Retro),
         "block" => arguments(message).and_then(block),
         "wait" => arguments(message).map(|Wait { seconds }| Tool::Wait(seconds.min(MAX_WAIT))),
@@ -718,7 +721,7 @@ mod tests {
         let what = "path:effects/burn.json#/a@12";
         let message = json!({ "params": { "arguments": { "what": what } } }).to_string();
         let read = parse("audit", message.as_bytes(), &AgentId("ada".into())).unwrap();
-        let Ok(Tool::Audit(target)) = read else {
+        let Ok(Tool::Audit(target, _)) = read else {
             panic!("it isn't an audit");
         };
         assert_eq!(target, Target::parse(what).unwrap());

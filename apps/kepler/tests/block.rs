@@ -593,6 +593,13 @@ fn a_file_with_several_documents_stays_out_of_the_hub() {
     write(&project, "registry/lava/entities/heat.yaml", &several);
     let hub = project.serve();
     let mut ada = Client::started(&project, "ada");
+    // It says which folder is missing, and where it looked.
+    let nowhere = json!({ "do": "add", "name": "lava", "from": "nowhere" });
+    let refused = ada.fails("block", nowhere);
+    assert!(
+        refused.contains("no folder \"nowhere\" in the project, on this machine"),
+        "{refused}"
+    );
     let add = json!({ "do": "add", "name": "lava", "from": "registry", "controller": "Hero" });
     let refused = ada.fails("block", add);
     assert!(

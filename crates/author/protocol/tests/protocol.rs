@@ -6,8 +6,8 @@ use kepler_protocol::{
     edit::{Change, ChangedBy, Conflict, Edit, Outcome, Problem},
     hub::{
         self, Asked, Author, Brief, Call, Claim, Clash, Code, Control, File, FromHub, Game, Link,
-        NoResult, Read, Recipient, Refusal, Reply, Request, Role, Scene, Session, Settled, Stopped,
-        Take, Task, TaskState, Untrusted, UntrustedPath,
+        NoResult, Question, Read, Recipient, Refusal, Reply, Request, Role, Scene, Session,
+        Settled, Stopped, Take, Task, TaskState, Untrusted, UntrustedPath,
     },
     path::MAX_DOC,
     playtest::{Failure, Report, Script, Step},
@@ -903,6 +903,16 @@ fn every_message_from_the_hub_survives_json() {
             }],
             playtests: "Arena".into(),
         },
+        Reply::Block { files: None },
+        Reply::Block {
+            files: Some(
+                [
+                    ("block.toml".into(), "name = \"lava\"\n".into()),
+                    ("entities/heat.yaml".into(), String::new()),
+                ]
+                .into(),
+            ),
+        },
     ];
     for value in awkward() {
         replies.push(Reply::Values {
@@ -932,6 +942,9 @@ fn every_message_from_the_hub_survives_json() {
                 .collect(),
         }));
         let Some(state) = value else { continue };
+        replies.push(Reply::Looked {
+            answer: state.clone(),
+        });
         replies.push(Reply::Observed {
             state: state.clone(),
         });
@@ -1156,6 +1169,18 @@ fn every_message_to_the_hub_survives_json() {
                 },
             ])
             .unwrap(),
+        },
+        Request::Look {
+            question: Question::Retro {},
+        },
+        Request::Look {
+            question: Question::Audit {
+                what: Text::new("effects/burn.json#/damage@12").unwrap(),
+            },
+        },
+        Request::ReadBlock {
+            registry: path("registry"),
+            name: "lava".into(),
         },
     ];
     let command = |command| Control::Command { command };
@@ -1441,6 +1466,31 @@ fn refused_calls_read_from_the_log() {
     assert_eq!(to_value(&parsed).unwrap(), invalid);
     let unknown = json!({ "type": "refused", "request": "dance", "code": "badRequest" });
     assert!(from_value::<hub::Event>(unknown).is_err());
+}
+
+#[test]
+fn a_look_and_a_block_read_from_json() {
+    let retro = json!({ "type": "look", "question": { "type": "retro" } });
+    let parsed: Request = from_value(retro).unwrap();
+    assert_eq!(parsed.asked(), Asked::Look);
+    let block = json!({ "type": "readBlock", "registry": "registry", "name": "lava" });
+    assert_eq!(
+        from_value::<Request>(block).unwrap().asked(),
+        Asked::ReadBlock
+    );
+    // A registry is a folder inside the project.
+    for bad in ["..", "../registry", "/srv/registry", ""] {
+        let block = json!({ "type": "readBlock", "registry": bad, "name": "lava" });
+        assert!(from_value::<Request>(block).is_err(), "{bad}");
+    }
+    let blank = json!({ "type": "look", "question": { "type": "audit", "what": " " } });
+    assert!(from_value::<Request>(blank).is_err());
+    let unknown = json!({ "type": "look", "question": { "type": "retro", "all": true } });
+    assert!(from_value::<Request>(unknown).is_err());
+    let twice = r#"{"type":"block","files":{"a":"1","a":"2"}}"#;
+    assert!(serde_json::from_str::<Reply>(twice).is_err());
+    let none: Reply = from_value(json!({ "type": "block" })).unwrap();
+    assert_eq!(none, Reply::Block { files: None });
 }
 
 /// An audit follows a change to the talk, the decision or the task that led to it.

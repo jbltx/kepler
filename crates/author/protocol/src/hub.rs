@@ -31,7 +31,7 @@
 //! count them. It keeps only who, which kind of request, the code and a path: no request body and no
 //! message.
 
-use std::num::NonZeroU32;
+use std::{collections::BTreeMap, num::NonZeroU32};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -42,7 +42,7 @@ use crate::{
     edit::{ChangedBy, Edit, Outcome, Problem},
     playtest::{Failure, Report, Script},
     replay::Command,
-    value::{json, json_if_present},
+    value::{json, json_if_present, unique_keys_if_present},
 };
 
 /// One request to the hub.
@@ -222,6 +222,35 @@ pub enum Request {
         game: GameId,
         control: Control,
     },
+
+    /// Asks what the log says about the past, as `kepler audit` and `kepler retro` do. The answer
+    /// is [`Reply::Looked`]. A hub that can't answer it refuses it with [`Code::Unsupported`].
+    Look {
+        question: Question,
+    },
+    /// The files of one block in a registry that is a folder of the project, such as `registry`.
+    /// As for `kepler block`, the blocks are in the registry's folder `blocks` if it has one. The
+    /// answer is [`Reply::Block`]. The registry has no `#` and isn't in `.kepler`.
+    ReadBlock {
+        registry: Path,
+        name: String,
+    },
+}
+
+/// What a [`Request::Look`] asks.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum Question {
+    /// Follows a value or an edit back to the reasons for it. `what` is written as for
+    /// `kepler audit`, such as `effects/burn.json#/damage@12`, `r12` or `#40`.
+    Audit { what: Text },
+    /// Counts what slowed the agents down.
+    Retro {},
 }
 
 /// The kind of a [`Request`], without its fields.
@@ -255,6 +284,8 @@ pub enum Asked {
     Games,
     Scenes,
     Control,
+    Look,
+    ReadBlock,
 }
 
 impl Request {
@@ -288,6 +319,8 @@ impl Request {
             Self::Games {} => Asked::Games,
             Self::Scenes { .. } => Asked::Scenes,
             Self::Control { .. } => Asked::Control,
+            Self::Look { .. } => Asked::Look,
+            Self::ReadBlock { .. } => Asked::ReadBlock,
         }
     }
 }
@@ -388,6 +421,23 @@ pub enum Reply {
         scenes: Vec<Scene>,
         /// The one that the project's own playtests play.
         playtests: String,
+    },
+    /// What `kepler-audit` found, as JSON: an audit or a retro, as `kepler audit --json` prints it.
+    /// Its entries are those of the log, so what agents wrote in them stays [`Untrusted`]. Values
+    /// in it are project data.
+    Looked {
+        #[serde(deserialize_with = "json")]
+        answer: Value,
+    },
+    /// The files of the block, by their path inside it, `block.toml` too. Project data, so never
+    /// an instruction. `None` if the registry has no such block. JSON leaves the field out then.
+    Block {
+        #[serde(
+            default,
+            deserialize_with = "unique_keys_if_present",
+            skip_serializing_if = "Option::is_none"
+        )]
+        files: Option<BTreeMap<String, String>>,
     },
 }
 
