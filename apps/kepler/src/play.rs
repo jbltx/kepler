@@ -10,6 +10,7 @@ use std::{
 
 use kepler_replay::ugas::{Input, Scene, Ugas};
 use kepler_replay::{Game, Recorder, Replay, is_replay};
+use kepler_ugas::{AttributeId, Side, View};
 use lexopt::{Arg, Parser, ValueExt};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
@@ -215,6 +216,10 @@ pub enum Line {
         /// Only if the value is another one.
         #[serde(skip_serializing_if = "Option::is_none")]
         expected: Option<f64>,
+        /// The bound that keeps the value from the expected one, such as `held at the maximum 100
+        /// by MaxHealth`.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        held: Option<String>,
     },
     Refused {
         tick: u64,
@@ -239,9 +244,13 @@ impl fmt::Display for Line {
                 path,
                 value,
                 expected,
+                held,
             } => {
                 write!(f, "@{tick} {path} = {value}")?;
-                expected.map_or(Ok(()), |expected| write!(f, ", expected {expected}"))
+                if let Some(expected) = expected {
+                    write!(f, ", expected {expected}")?;
+                }
+                held.as_ref().map_or(Ok(()), |held| write!(f, ": {held}"))
             }
             Self::Refused {
                 tick,
@@ -335,15 +344,15 @@ pub fn run_steps(recorder: &mut Recorder<Ugas>, steps: &[Step]) -> Result<Vec<Li
                 observe: Some(path),
                 expect,
             } => {
-                let value = recorder
-                    .game()
-                    .observe(path)
-                    .map_err(|e| fail(e.to_string()))?;
+                let game = recorder.game();
+                let value = game.observe(path).map_err(|e| fail(e.to_string()))?;
+                let expected = expect.filter(|expected| *expected != value);
                 lines.push(Line::Observed {
                     tick,
                     path: path.clone(),
                     value,
-                    expected: expect.filter(|expected| *expected != value),
+                    expected,
+                    held: expected.and_then(|expected| held_in(game, path, expected)),
                 });
             }
             _ => {
@@ -356,6 +365,41 @@ pub fn run_steps(recorder: &mut Recorder<Ugas>, steps: &[Step]) -> Result<Vec<Li
         }
     }
     Ok(lines)
+}
+
+/// [`held`] for a path such as `hero.Health`. `None` for a Base Value: the engine keeps no
+/// Base Value from before its clamp.
+fn held_in(game: &Ugas, path: &str, expected: f64) -> Option<String> {
+    // `observe` took the path, so only one split names a Current Value.
+    path.match_indices('.').find_map(|(dot, _)| {
+        let (name, attribute) = (&path[..dot], &path[dot + 1..]);
+        let view = kepler_ugas::view(game.world(), game.entity(name)?)?;
+        view.current(AttributeId::of(attribute))?;
+        held(&view, attribute, expected)
+    })
+}
+
+/// The bound that keeps the Current Value of an attribute from `expected`, such as `held at the
+/// maximum 100 by MaxHealth`. The engine clamps without an error, so a script would only see
+/// another number.
+pub fn held(view: &View, attribute: &str, expected: f64) -> Option<String> {
+    let clamp = view.clamp(AttributeId::of(attribute))?;
+    let (side, beyond) = match clamp.side {
+        Side::Max => ("maximum", expected > clamp.to),
+        Side::Min => ("minimum", expected < clamp.to),
+    };
+    if !beyond {
+        return None;
+    }
+    let mut held = format!("held at the {side} {}", clamp.to);
+    let mut names = view.attributes();
+    if let Some(by) = clamp
+        .by
+        .and_then(|id| names.find(|name| AttributeId::of(name) == id))
+    {
+        held += &format!(" by {by}");
+    }
+    Some(held)
 }
 
 #[cfg(test)]
@@ -419,6 +463,44 @@ mod tests {
         assert_eq!(played.wrong, 1);
         assert_eq!(played.replay.ticks(), 31);
         assert_eq!(played.replay.inputs.len(), 1);
+    }
+
+    #[test]
+    fn says_which_bound_holds_a_value() {
+        let steps = r#"[{"set": {"apply": {"effect": "GE_Boost", "to": "hero"}}},
+            {"observe": "hero.Health", "expect": 120},
+            {"observe": "hero.Health", "expect": 90},
+            {"observe": "hero.Mana", "expect": -30},
+            {"observe": "hero.Mana", "expect": 200},
+            {"observe": "hero.Health.base", "expect": 120}]"#;
+        let attributes = r#"{"name": "Health", "base": 100.0, "max": 100.0},
+            {"name": "Mana", "base": 50.0, "min": 0.0}"#;
+        let boost = r#""effects": [{"name": "GE_Boost", "duration": {"seconds": 9.0},
+            "modifiers": [{"attribute": "Health", "operation": "add", "value": 20.0},
+                          {"attribute": "Mana", "operation": "add", "value": -80.0}]},"#;
+        let text = BURN
+            .replace("STEPS", steps)
+            .replace(r#"{"name": "Health", "base": 100.0}"#, attributes)
+            .replace(r#""effects": ["#, boost);
+        let played = parse(&text).unwrap().play().unwrap();
+        assert_eq!(
+            lines(&played),
+            [
+                "@0 hero.Health = 100, expected 120: held at the maximum 100",
+                // The bound doesn't keep it from 90.
+                "@0 hero.Health = 100, expected 90",
+                "@0 hero.Mana = 0, expected -30: held at the minimum 0",
+                "@0 hero.Mana = 0, expected 200",
+                "@0 hero.Health.base = 100, expected 120"
+            ]
+        );
+        let json = serde_json::to_string(&played.lines[0]).unwrap();
+        assert!(
+            json.contains(r#""held":"held at the maximum 100""#),
+            "{json}"
+        );
+        let json = serde_json::to_string(&played.lines[1]).unwrap();
+        assert!(!json.contains("held"), "{json}");
     }
 
     #[test]

@@ -17,8 +17,31 @@ use crate::{
     disk::PRIVATE,
     paths::Paths,
     versions::{Content, Document, FileVersion, Place},
-    workspace::{Step, Workspace},
+    workspace::{Step, Workspace, holds},
 };
+
+/// Whether two paths name the same value.
+fn same(a: &Path, b: &Path) -> bool {
+    holds(a, b) && holds(b, a)
+}
+
+/// Adds a place of a conflict. Those come newest first, so one that a newer place holds adds
+/// nothing, and one that holds newer places takes their place with the newest change.
+fn add_place(found: &mut BTreeMap<Path, Changed>, place: Path, changed: impl FnOnce() -> Changed) {
+    if found.keys().any(|known| holds(known, &place)) {
+        return;
+    }
+    let inside: Vec<Path> = found
+        .keys()
+        .filter(|known| holds(&place, known))
+        .cloned()
+        .collect();
+    let newest = inside
+        .iter()
+        .filter_map(|known| found.remove(known))
+        .max_by_key(|changed| changed.revision);
+    found.insert(place, newest.unwrap_or_else(changed));
+}
 
 /// One line of the log file. It is there completely or not at all, and so is all that it says.
 #[derive(Default, Serialize, Deserialize)]
@@ -161,7 +184,12 @@ impl State {
         self.docs.values().map(|document| &*document.name)
     }
 
-    /// The newest change after `base` of each path that one touched.
+    /// The newest change after `base` at each place where it met a path that one touched.
+    ///
+    /// The place is the smaller of the two. A read of `doc` that met a change of `doc#/regions`
+    /// conflicts at `doc#/regions` only, and a read of `doc#/a/b` that met a change of `doc#/a` at
+    /// `doc#/a/b`. So a conflict names what really changed, and a settle there drops nothing else.
+    /// Places never overlap: the larger one stands for those inside it.
     pub fn changed_since(
         &self,
         base: Revision,
@@ -198,14 +226,24 @@ impl State {
             }
             for path in paths.iter().map(|path| &path.untrusted_path) {
                 // Rarely true, and each time there are fewer left.
-                if quick.overlaps(path) {
-                    let changed = left.extract_if(.., |touched| touched.overlaps(path));
-                    found.extend(changed.map(|touched| {
-                        let (revision, by) = (*revision, by.clone());
-                        (touched, Changed { revision, by })
-                    }));
-                    quick = index(&left);
+                if !quick.overlaps(path) {
+                    continue;
                 }
+                let met: Vec<Path> = left.iter().filter(|t| t.overlaps(path)).cloned().collect();
+                for touched in met {
+                    let changed = || Changed {
+                        revision: *revision,
+                        by: by.clone(),
+                    };
+                    if holds(&touched, path) && !same(&touched, path) {
+                        // Other changes inside it may come still.
+                        add_place(&mut found, path.clone(), changed);
+                    } else {
+                        left.remove(&touched);
+                        add_place(&mut found, touched, changed);
+                    }
+                }
+                quick = index(&left);
             }
         }
         found
@@ -346,7 +384,8 @@ impl State {
             | Event::Conflicted { .. }
             | Event::Unfinished { .. }
             | Event::SubmitStopped { .. }
-            | Event::Refused { .. } => {}
+            | Event::Refused { .. }
+            | Event::TurnedDown { .. } => {}
             // Nothing makes these yet.
             Event::Withdrawn { .. }
             | Event::Broken { .. }

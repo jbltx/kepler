@@ -19,7 +19,10 @@ struct There {
 
 impl There {
     fn new() -> Self {
-        let project = Project::new(&[(BURN, json!({ "period": 1.0 }))]);
+        Self::with(Project::new(&[(BURN, json!({ "period": 1.0 }))]))
+    }
+
+    fn with(project: Project) -> Self {
         let home = Project::new(&[]);
         fs::remove_dir_all(home.root.join(".kepler")).unwrap();
 
@@ -182,6 +185,92 @@ fn a_hub_listens_for_others_only_with_all_it_needs() {
     let _hub = project.serve();
     let (code, text) = serve(&all);
     assert!(code == 1 && text.contains("runs already"), "{text}");
+}
+
+const LAVA: &str = "name = \"lava\"\nversion = \"1.0.0\"\nabout = \"Hot.\"\nlicense = \"MIT\"\n\
+                    adds = [\"entities/heat.yaml\"]\n\n[[insert]]\ninto = \"controller\"\n\
+                    list = \"ownedTags\"\nvalue = \"Zone.Hot\"\n";
+
+/// A game with a controller, and a registry inside it. Ada may also review and play.
+fn game_with_registry() -> Project {
+    let vitals = json!({
+        "kind": "AttributeSet", "name": "Vitals",
+        "attributes": [{ "name": "Health", "defaultBaseValue": 100 }],
+    });
+    let hero = json!({ "kind": "GameplayController", "name": "Hero", "attributeSets": [{ "name": "Vitals" }] });
+    let project = Project::new(&[
+        ("entities/vitals.json", vitals),
+        ("entities/hero.json", hero),
+    ]);
+    let ada =
+        json!({ "agent": "ada", "roles": ["author", "reviewer", "player"], "writes": ["**"] });
+    project.write(".kepler/hub.json", &json!({ "members": [ada] }));
+    let heat = "kind: TagRegistry\ntags:\n  - tag: Zone.Hot\n    description: Hot\n";
+    for (file, text) in [
+        ("registry/lava/block.toml", LAVA),
+        ("registry/lava/KB.md", "# Lava\n"),
+        ("registry/lava/entities/heat.yaml", heat),
+    ] {
+        let file = project.root.join(file);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, text).unwrap();
+    }
+    project
+}
+
+#[test]
+fn a_remote_agent_adds_a_block_of_the_project_and_reads_the_log() {
+    let there = There::with(game_with_registry());
+    let mut ada = Client::run(there.command("mcp"));
+    ada.ok("start", json!({ "goal": "add lava" }));
+    // Her machine has no registry. The hub's project has one.
+    let add = json!({ "do": "add", "name": "lava", "from": "registry", "controller": "Hero" });
+    let out = ada.ok("block", add.clone());
+    assert!(out.contains("added lava 1.0.0"), "{out}");
+    assert_eq!(there.project.text("blocks/lava/KB.md"), "# Lava\n");
+    assert!(
+        there
+            .project
+            .text("entities/hero.json")
+            .contains("Zone.Hot")
+    );
+
+    let from = |from: &str| json!({ "do": "add", "name": "lava", "from": from });
+    let refused = ada.fails("block", from(".kepler"));
+    assert!(
+        refused.contains("\".kepler\"") && refused.contains("`.kepler` belongs to the hub"),
+        "{refused}"
+    );
+    let refused = ada.fails("block", from("../registry"));
+    assert!(refused.contains("is no folder of the project"), "{refused}");
+    let refused = ada.fails("block", from("nowhere"));
+    assert!(
+        refused.contains("\"nowhere\"") && refused.contains("on the hub's machine"),
+        "{refused}"
+    );
+
+    let retro = ada.ok("retro", json!({}));
+    assert!(
+        retro.contains("refused calls: 2") && retro.contains("readBlock: notAllowed: 1"),
+        "{retro}"
+    );
+    let audit = ada.ok("audit", json!({ "what": "entities/hero.json#/ownedTags" }));
+    assert!(audit.contains("the block lava"), "{audit}");
+
+    // A reviewer reads the log, and adds no block.
+    ada.ok("start", json!({ "goal": "review", "role": "reviewer" }));
+    let retro = ada.ok("retro", json!({}));
+    assert!(retro.contains("that made a revision"), "{retro}");
+    let refused = ada.fails("block", add);
+    assert!(
+        refused.contains("\"registry\"") && refused.contains("can't do that"),
+        "{refused}"
+    );
+    // A player doesn't read the log.
+    ada.ok("start", json!({ "goal": "play", "role": "player" }));
+    let refused = ada.fails("audit", json!({ "what": "r1" }));
+    assert!(refused.contains("can't do that"), "{refused}");
+    leave(ada);
 }
 
 /// Ends `kepler mcp` as an agent's program does.

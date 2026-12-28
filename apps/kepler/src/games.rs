@@ -244,9 +244,11 @@ impl Documents {
             let value = value.ok_or_else(|| format!("`{name}` has no attribute `{attribute}`"))?;
             // Each run gives the same bits, so a script can say the exact value.
             if value != wanted {
-                found.push(format!(
-                    "{attribute} of {name} is {value}, expected {wanted}"
-                ));
+                let mut why = format!("{attribute} of {name} is {value}, expected {wanted}");
+                if let Some(held) = play::held(&view, attribute, wanted) {
+                    why += &format!(": {held}");
+                }
+                found.push(why);
             }
         }
         let tags = expect.tags.iter().map(|tag| (tag, true));

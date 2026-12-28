@@ -55,7 +55,8 @@ input and output, with the Model Context Protocol. The hub must run: `kepler hub
   --project <folder>   the project. Otherwise this folder, or the next one above it with a
                        .kepler/hub.json
 
-For a hub on another machine, which needs no project here:
+For a hub on another machine, which needs no project here. `audit`, `retro` and a `block` from a
+folder of the project, such as `registry`, go through it, in a session:
   --hub <host>:<port>  where it is, or KEPLER_HUB
   --token-file <file>  who you are there, or KEPLER_TOKEN_FILE. Only you may be able to read the
                        file. KEPLER_TOKEN can also hold the token itself

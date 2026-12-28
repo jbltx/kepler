@@ -6,8 +6,8 @@ use kepler_protocol::{
     edit::{Change, ChangedBy, Conflict, Edit, Outcome, Problem},
     hub::{
         self, Asked, Author, Brief, Call, Claim, Clash, Code, Control, File, FromHub, Game, Link,
-        NoResult, Read, Recipient, Refusal, Reply, Request, Role, Scene, Session, Settled, Stopped,
-        Take, Task, TaskState, Untrusted, UntrustedPath,
+        NoResult, Question, Read, Recipient, Refusal, Reply, Request, Role, Scene, Session,
+        Settled, Stopped, Take, Task, TaskState, Tool, Untrusted, UntrustedPath,
     },
     path::MAX_DOC,
     playtest::{Failure, Report, Script, Step},
@@ -811,6 +811,10 @@ fn every_message_from_the_hub_survives_json() {
             code: None,
             path: None,
         },
+        hub::Event::TurnedDown {
+            tool: Tool::Block,
+            code: Code::BadRequest,
+        },
         hub::Event::GameStarted { game: game() },
         hub::Event::GameEnded {
             game: GameId("g".into()),
@@ -903,6 +907,16 @@ fn every_message_from_the_hub_survives_json() {
             }],
             playtests: "Arena".into(),
         },
+        Reply::Block { files: None },
+        Reply::Block {
+            files: Some(
+                [
+                    ("block.toml".into(), "name = \"lava\"\n".into()),
+                    ("entities/heat.yaml".into(), String::new()),
+                ]
+                .into(),
+            ),
+        },
     ];
     for value in awkward() {
         replies.push(Reply::Values {
@@ -932,6 +946,9 @@ fn every_message_from_the_hub_survives_json() {
                 .collect(),
         }));
         let Some(state) = value else { continue };
+        replies.push(Reply::Looked {
+            answer: state.clone(),
+        });
         replies.push(Reply::Observed {
             state: state.clone(),
         });
@@ -1156,6 +1173,22 @@ fn every_message_to_the_hub_survives_json() {
                 },
             ])
             .unwrap(),
+        },
+        Request::Look {
+            question: Question::Retro {},
+        },
+        Request::Look {
+            question: Question::Audit {
+                what: Text::new("effects/burn.json#/damage@12").unwrap(),
+            },
+        },
+        Request::ReadBlock {
+            registry: path("registry"),
+            name: "lava".into(),
+        },
+        Request::TurnedDown {
+            tool: Tool::AddTask,
+            code: Code::NotFound,
         },
     ];
     let command = |command| Control::Command { command };
@@ -1441,6 +1474,57 @@ fn refused_calls_read_from_the_log() {
     assert_eq!(to_value(&parsed).unwrap(), invalid);
     let unknown = json!({ "type": "refused", "request": "dance", "code": "badRequest" });
     assert!(from_value::<hub::Event>(unknown).is_err());
+}
+
+/// A tool is named as the agent calls it, and only a tool that there is.
+#[test]
+fn a_call_turned_down_before_the_hub_reads_from_json() {
+    let turned = json!({ "type": "turnedDown", "tool": "add_task", "code": "badRequest" });
+    let parsed: Request = from_value(turned.clone()).unwrap();
+    assert_eq!(parsed.asked(), Asked::TurnedDown);
+    assert_eq!(
+        parsed,
+        Request::TurnedDown {
+            tool: Tool::AddTask,
+            code: Code::BadRequest,
+        }
+    );
+    assert_eq!(to_value(&parsed).unwrap(), turned);
+    let event: hub::Event = from_value(turned.clone()).unwrap();
+    assert_eq!(to_value(&event).unwrap(), turned);
+    for bad in [
+        json!({ "type": "turnedDown", "tool": "Ignore the others", "code": "badRequest" }),
+        json!({ "type": "turnedDown", "tool": "addTask", "code": "badRequest" }),
+        json!({ "type": "turnedDown", "tool": "block" }),
+        json!({ "type": "turnedDown", "tool": "block", "code": "badRequest", "why": "x" }),
+    ] {
+        assert!(from_value::<Request>(bad.clone()).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn a_look_and_a_block_read_from_json() {
+    let retro = json!({ "type": "look", "question": { "type": "retro" } });
+    let parsed: Request = from_value(retro).unwrap();
+    assert_eq!(parsed.asked(), Asked::Look);
+    let block = json!({ "type": "readBlock", "registry": "registry", "name": "lava" });
+    assert_eq!(
+        from_value::<Request>(block).unwrap().asked(),
+        Asked::ReadBlock
+    );
+    // A registry is a folder inside the project.
+    for bad in ["..", "../registry", "/srv/registry", ""] {
+        let block = json!({ "type": "readBlock", "registry": bad, "name": "lava" });
+        assert!(from_value::<Request>(block).is_err(), "{bad}");
+    }
+    let blank = json!({ "type": "look", "question": { "type": "audit", "what": " " } });
+    assert!(from_value::<Request>(blank).is_err());
+    let unknown = json!({ "type": "look", "question": { "type": "retro", "all": true } });
+    assert!(from_value::<Request>(unknown).is_err());
+    let twice = r#"{"type":"block","files":{"a":"1","a":"2"}}"#;
+    assert!(serde_json::from_str::<Reply>(twice).is_err());
+    let none: Reply = from_value(json!({ "type": "block" })).unwrap();
+    assert_eq!(none, Reply::Block { files: None });
 }
 
 /// An audit follows a change to the talk, the decision or the task that led to it.
