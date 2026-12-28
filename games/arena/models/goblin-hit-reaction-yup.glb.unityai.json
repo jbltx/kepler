@@ -1,0 +1,49 @@
+{
+  "schemaVersion": 1,
+  "generator": {
+    "name": "unity-ai",
+    "version": "0.5.0-alpha.2"
+  },
+  "digitalSourceType": "trainedAlgorithmicMedia",
+  "modelId": "model3d-meshy-animation",
+  "orgId": "9070976479278",
+  "jobId": "01a2bd01-04e2-7d33-96ab-51b7aa20de24",
+  "assetId": "01a2bd01-cf07-74c4-9032-aa81ae2ee6a6",
+  "approval": "yes",
+  "modelName": "Meshy Animation",
+  "modality": "Model3d",
+  "params": {
+    "action_id": 178,
+    "skeleton_template": "unity_humanoid",
+    "include_fingers": false,
+    "post_process_operation": "extract_armature",
+    "targetFormat": "glb",
+    "reference_model": "01a2bd00-f3ba-7c18-a43f-fc41555fa6dc"
+  },
+  "inputs": [
+    {
+      "param": "reference_model",
+      "file": "goblin.glb",
+      "assetId": "01a2bd00-f3ba-7c18-a43f-fc41555fa6dc"
+    }
+  ],
+  "output": {
+    "format": "glb",
+    "sha256": "aa7133eab7c2952160d02f2090064f9326a58d95c4aa1ee9c49faaff2009b4e7",
+    "generationId": "01a2bd01-04e2-7d33-96ab-51b7aa20de24"
+  },
+  "edits": [
+    {
+      "kind": "convert",
+      "at": "2026-12-28T14:16:44.2130270+00:00",
+      "from": [
+        {
+          "file": "goblin-hit-reaction.glb",
+          "sha256": "766b3bb56442a74392f053ee1d110d39d015640fa33264da869932e31ed3fbe3"
+        }
+      ],
+      "detail": "baked the Armature root's +90 deg X rotation into the Hips keys, so the clip binds to the Y-up idle file"
+    }
+  ],
+  "createdAt": "2026-12-28T14:16:44.2130270+00:00"
+}

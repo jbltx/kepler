@@ -21,13 +21,17 @@ extern "C" {
 }
 
 /// Plays arena in a canvas until the page goes away, or a pile with this many bodies. With
-/// `figures`, arena's characters are the test model, see `--model`.
+/// `figures`, arena's characters are the test model of `kepler-anim`, see `--model`.
 #[wasm_bindgen]
 pub fn play(canvas: HtmlCanvasElement, bodies: Option<u16>, figures: bool) {
     // Without this, a panic would only stop the picture.
     std::panic::set_hook(Box::new(|panic| failed(&panic.to_string())));
     let bodies = bodies.map(|bodies| bodies.min(crate::scene::MOST_BODIES));
-    let characters = figures.then(Characters::test);
+    let characters = Some(if figures {
+        Characters::test()
+    } else {
+        Characters::arena()
+    });
     if let Err(e) = window::play(bodies, characters, canvas) {
         failed(&e.to_string());
     }

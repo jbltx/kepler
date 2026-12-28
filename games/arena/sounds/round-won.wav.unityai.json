@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 1,
+  "generator": {
+    "name": "unity-ai",
+    "version": "0.5.0-alpha.2"
+  },
+  "digitalSourceType": "trainedAlgorithmicMedia",
+  "modelId": "elevenlabs-sound-effects-v3",
+  "orgId": "9070976479278",
+  "jobId": "01a2bcf8-902e-7309-b6a4-df2dc57be613",
+  "assetId": "01a2bcf8-b1e0-7c9a-a5a0-60dac2a2ec55",
+  "approval": "yes",
+  "prompt": "Round won: a short bright victory fanfare sting. stylized fantasy game sound, punchy and clean, dry, no reverb",
+  "modelName": "ElevenLabs Sound Effects V3",
+  "modality": "Sound",
+  "params": {
+    "prompt": "Round won: a short bright victory fanfare sting. stylized fantasy game sound, punchy and clean, dry, no reverb",
+    "duration": 2.5,
+    "output_format": "wav"
+  },
+  "output": {
+    "index": 1,
+    "count": 1,
+    "generationId": "01a2bcf8-902e-7309-b6a4-df2dc57be613",
+    "format": "wav",
+    "sha256": "edd532b8c887837e1a774750dc7245cab74b18c8b998238fa5b6421488e92eda"
+  },
+  "pointsCost": 2,
+  "createdAt": "2026-12-28T14:05:45.7014920+00:00"
+}

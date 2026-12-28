@@ -1,0 +1,49 @@
+{
+  "schemaVersion": 1,
+  "generator": {
+    "name": "unity-ai",
+    "version": "0.5.0-alpha.2"
+  },
+  "digitalSourceType": "trainedAlgorithmicMedia",
+  "modelId": "model3d-meshy-animation",
+  "orgId": "9070976479278",
+  "jobId": "01a2bd01-1aee-7e92-a0df-378ac61de837",
+  "assetId": "01a2bd01-e37c-7b5d-b180-9a6c833a7790",
+  "approval": "yes",
+  "modelName": "Meshy Animation",
+  "modality": "Model3d",
+  "params": {
+    "action_id": 669,
+    "skeleton_template": "unity_humanoid",
+    "include_fingers": false,
+    "post_process_operation": "extract_armature",
+    "targetFormat": "glb",
+    "reference_model": "01a2bd00-f47b-7e7c-8526-1f4803f9abe8"
+  },
+  "inputs": [
+    {
+      "param": "reference_model",
+      "file": "goblin.glb",
+      "assetId": "01a2bd00-f47b-7e7c-8526-1f4803f9abe8"
+    }
+  ],
+  "output": {
+    "format": "glb",
+    "sha256": "a023c8dad504b1a71efcc38b6d2cb64693290dd2a981c6357376f6fff2ecb383",
+    "generationId": "01a2bd01-1aee-7e92-a0df-378ac61de837"
+  },
+  "edits": [
+    {
+      "kind": "convert",
+      "at": "2026-12-28T14:16:43.8197660+00:00",
+      "from": [
+        {
+          "file": "goblin-slow-orc-walk-inplace.glb",
+          "sha256": "4a748a1bbcc4ff62e52eccfcac0f87f3a79b6f50e4420210a0e65ddea99f2c6d"
+        }
+      ],
+      "detail": "baked the Armature root's +90 deg X rotation into the Hips keys, so the clip binds to the Y-up idle file"
+    }
+  ],
+  "createdAt": "2026-12-28T14:16:43.8197660+00:00"
+}

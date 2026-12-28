@@ -1,0 +1,51 @@
+{
+  "schemaVersion": 1,
+  "generator": {
+    "name": "unity-ai",
+    "version": "0.5.0-alpha.2"
+  },
+  "digitalSourceType": "trainedAlgorithmicMedia",
+  "modelId": "model3d-meshy-animation",
+  "orgId": "9070976479278",
+  "jobId": "01a2bcff-a1b6-729c-8edd-dbe61b995892",
+  "assetId": "01a2bd00-4bf6-771f-b3cb-c04aed72bd03",
+  "approval": "yes",
+  "modelName": "Meshy Animation",
+  "modality": "Model3d",
+  "params": {
+    "action_id": 0,
+    "skeleton_template": "unity_humanoid",
+    "include_fingers": false,
+    "targetFormat": "glb",
+    "reference_model": "01a2bcff-6b59-7e19-ac45-bcc0ca60f743"
+  },
+  "inputs": [
+    {
+      "param": "reference_model",
+      "file": "goblin.glb",
+      "assetId": "01a2bcff-6b59-7e19-ac45-bcc0ca60f743"
+    }
+  ],
+  "output": {
+    "index": 1,
+    "count": 1,
+    "generationId": "01a2bcff-a1b6-729c-8edd-dbe61b995892",
+    "material": {
+      "roughnessMedian": 0.67,
+      "metallicMedian": 0.0,
+      "metalShare": 0.0,
+      "glossyShare": 0.0,
+      "samples": 11777
+    },
+    "faces": {
+      "triangles": 30000,
+      "flipped": 6,
+      "flippedShare": 0.0,
+      "unchecked": 0
+    },
+    "format": "glb",
+    "sha256": "dafffd8ceb45bcd26df47d238b2dc194cd4e9a430d126f304e4e41c04be72d5f"
+  },
+  "pointsCost": 27,
+  "createdAt": "2026-12-28T14:14:05.1866320+00:00"
+}

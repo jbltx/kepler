@@ -1,0 +1,49 @@
+{
+  "schemaVersion": 1,
+  "generator": {
+    "name": "unity-ai",
+    "version": "0.5.0-alpha.2"
+  },
+  "digitalSourceType": "trainedAlgorithmicMedia",
+  "modelId": "model3d-meshy-animation",
+  "orgId": "9070976479278",
+  "jobId": "01a2bcfe-549b-7e90-b51b-e5a31ee42943",
+  "assetId": "01a2bcfe-e187-7ce9-9d2e-fff462ba5aad",
+  "approval": "yes",
+  "modelName": "Meshy Animation",
+  "modality": "Model3d",
+  "params": {
+    "action_id": 178,
+    "skeleton_template": "unity_humanoid",
+    "include_fingers": false,
+    "post_process_operation": "extract_armature",
+    "targetFormat": "glb",
+    "reference_model": "01a2bcfe-4065-7041-83ff-e406b3a55add"
+  },
+  "inputs": [
+    {
+      "param": "reference_model",
+      "file": "hero.glb",
+      "assetId": "01a2bcfe-4065-7041-83ff-e406b3a55add"
+    }
+  ],
+  "output": {
+    "format": "glb",
+    "sha256": "d4270162c7b6c22c8a1b3f34e2d513080b3397f07d1a07c6e6d2f149551c42cf",
+    "generationId": "01a2bcfe-549b-7e90-b51b-e5a31ee42943"
+  },
+  "edits": [
+    {
+      "kind": "convert",
+      "at": "2026-12-28T14:16:43.2173380+00:00",
+      "from": [
+        {
+          "file": "hero-hit-reaction.glb",
+          "sha256": "f99987030c6c20598c9402ceb7dfc4cda7ad7deb54877e9e595ba3df5b5bc03f"
+        }
+      ],
+      "detail": "baked the Armature root's +90 deg X rotation into the Hips keys, so the clip binds to the Y-up idle file"
+    }
+  ],
+  "createdAt": "2026-12-28T14:16:43.2173380+00:00"
+}

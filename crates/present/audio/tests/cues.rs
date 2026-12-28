@@ -17,16 +17,16 @@ fn fireball_and_lava_have_their_own_sounds() {
     let fireball = sound_for(DAMAGE, "SimpleDamageEffect").unwrap();
     assert_eq!(
         (fireball.file, fireball.placeholder, fireball.looping),
-        ("fireball_hit.wav", Placeholder::Burst, false)
+        ("fireball-impact.wav", Placeholder::Burst, false)
     );
     let lava = sound_for(LAVA, "LavaBurnEffect").unwrap();
     assert_eq!(
         (lava.file, lava.placeholder, lava.looping),
-        ("lava_loop.wav", Placeholder::Rumble, true)
+        ("lava-loop.wav", Placeholder::Rumble, true)
     );
     // Another effect with the tag of the fireball, such as a claw, sounds different.
     let claw = sound_for(DAMAGE, "GoblinClawEffect").unwrap();
-    assert_eq!(claw.file, "claw_hit.wav");
+    assert_eq!(claw.file, "goblin-claw.wav");
     assert_eq!(sound_for("GameplayCue.Nothing", "SimpleDamageEffect"), None);
 }
 
@@ -36,7 +36,8 @@ fn each_sound_has_its_own_file() {
     assert_eq!(files.len(), SOUNDS.len());
     for sound in &SOUNDS {
         assert!(sound.file.ends_with(".wav"), "{}", sound.file);
-        assert!((0.0..=1.0).contains(&sound.volume), "{}", sound.file);
+        // Louder than four times would clip all but the quietest file.
+        assert!(sound.volume > 0.0 && sound.volume <= 4.0, "{}", sound.file);
         // Otherwise the entry for any effect would hide it.
         if sound.effect.is_some() {
             let first = SOUNDS.iter().position(|s| s.tag == sound.tag).unwrap();

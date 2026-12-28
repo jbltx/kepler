@@ -14,6 +14,7 @@ mod glb;
 mod image;
 mod matrix;
 mod pose;
+mod share;
 
 pub use clips::{Animator, CLIPS, Clips, Doing, Signs};
 pub use glb::Error;

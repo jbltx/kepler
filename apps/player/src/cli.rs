@@ -26,8 +26,9 @@ const USAGE: &str = "usage: kepler-player [options]
                         replay` can check, branch, compare and explain it
   --hashes <n>          plays with fixed keys, prints the state hash of each of this many ticks, and
                         draws nothing
-  --model <file>        draws arena's characters with this glTF model, a GLB file. Its clips named
-                        idle, walk, cast, hit and death follow what each character does
+  --model <file>        draws arena's characters with this glTF model, a GLB file, instead of
+                        arena's hero and goblin. Its clips named idle, walk, cast, hit and death
+                        follow what each character does
   --figure <n>          prints a hash of the skinned test model at each of this many ticks, and
                         draws nothing
   --key <change>        changes a key of arena for the next runs in the window, such as
@@ -170,10 +171,13 @@ fn play(options: &Options) -> Result {
     }
 }
 
-/// From `--model`.
+/// From `--model`, or else arena's own. A pile has none.
 fn characters(options: &Options) -> Result<Option<Characters>> {
-    let Some(path) = &options.model else {
+    if options.bodies.is_some() {
         return Ok(None);
+    }
+    let Some(path) = &options.model else {
+        return Ok(Some(Characters::arena()));
     };
     let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let character = Character::new(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;

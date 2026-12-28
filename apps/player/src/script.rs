@@ -48,7 +48,7 @@ pub fn read(path: &Path) -> Result<Vec<Press>> {
     Ok(parse(&text).map_err(|e| format!("{}: {e}", path.display()))?)
 }
 
-fn parse(text: &str) -> std::result::Result<Vec<Press>, String> {
+pub(crate) fn parse(text: &str) -> std::result::Result<Vec<Press>, String> {
     let script: Script = serde_json::from_str(text).map_err(|e| e.to_string())?;
     let (mut clock, mut tick, mut presses) = (ScriptClock::default(), 0, vec![]);
     for step in script.steps {
