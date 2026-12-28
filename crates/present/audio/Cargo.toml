@@ -10,9 +10,8 @@ publish.workspace = true
 [lints]
 workspace = true
 
-# On Linux cpal needs the headers of ALSA to build, and CI doesn't have them yet. There a game is
-# silent for now.
-[target.'cfg(not(any(target_os = "linux", target_arch = "wasm32")))'.dependencies]
+# On Linux cpal needs the headers of ALSA to build: the package `libasound2-dev` on Ubuntu.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 rodio = { workspace = true }
 
 # A browser starts audio only after a click or a key: the player opens the device then.

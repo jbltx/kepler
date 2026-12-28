@@ -33,6 +33,7 @@
 
 mod diff;
 mod file;
+pub mod live;
 mod run;
 pub mod ugas;
 pub mod why;

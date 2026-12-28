@@ -48,7 +48,7 @@ The gates check this with lints and by comparing state hashes between Linux x64,
 
 ## Gates
 
-`cargo xtask gate` runs every PR gate. CI runs its three parts at the same time, each on a machine of its own: `checks`, `tests` and `mutants`. `cargo xtask gate --part tests` runs one of them. The check `gate` passes only if all parts pass. A new gate goes into the part that builds the same things.
+`cargo xtask gate` runs every PR gate. CI runs its four parts at the same time, each on a machine of its own: `checks`, `tests`, `benches` and `mutants`. `cargo xtask gate --part tests` runs one of them. The check `gate` passes only if all parts pass. A new gate goes into the part that builds the same things.
 
 **The build cache.** It holds the dependencies, one cache per part. Only CI on `main` writes the one that PRs read, and only if there is none for this `Cargo.lock`. Until that run ends, PRs build new dependencies themselves.
 
@@ -58,6 +58,8 @@ The gates check this with lints and by comparing state hashes between Linux x64,
 
 **The web page.** The part `checks` lints the code that only a browser runs, builds the page of the player, and plays arena on both sides: as wasm in Node and natively. The states and replays must be the same.
 
+**Benchmarks.** `cargo xtask benches` builds the programs in `crates/sim/*/benches` as `cargo bench` does. Callgrind counts the instructions of each `bench_*` function, one call, without the setup around it. A count stays the same from run to run, also on a busy machine, which a time doesn't. Valgrind is a pinned version that xtask builds once, as Ubuntu's can't read some AVX instructions of Jolt. It runs on Linux only: elsewhere the gate passes and says so, except in CI. A new benchmark is a function `bench_<name>`, `#[inline(never)]`, that `main` calls once.
+
 **Baselines.** Some gates measure a number per crate and keep `main`'s numbers in `gates/baselines/<gate>.json`. A PR fails if a number gets worse than that, beyond a small tolerance for noise. A new crate passes and starts at its first number.
 
 Baselines only get stricter. After a merge, CI on `main` writes the numbers that got better, through a PR of its own that changes nothing else: `cargo xtask ratchet`. It sets `gate` and `review` on that PR, because these numbers were measured on that very tree, and turns on auto-merge. Only the owner makes one looser.
@@ -65,6 +67,7 @@ Baselines only get stricter. After a merge, CI on `main` writes the numbers that
 | Gate | Number | Better | Tolerance |
 |---|---|---|---|
 | `coverage` | Line coverage from the tests, without the code in `tests/` | Higher | 0.5 points |
+| `benches` | Instructions of each `bench_*` function in `crates/sim/*/benches`, counted by callgrind | Lower | 5 % |
 
 **Mutants.** This part changes the lines of `crates/sim` that a PR touches in small ways, such as `<` to `<=`. A test must fail with each change. The part gets about 2 minutes on CI. If a PR has more mutants than that, it checks some from each file, always the same ones, and prints how many it left out. CI minutes are paid, so the nightly run checks a seventh of `crates/sim` each night, about 300 mutants. We estimate 30 to 60 minutes on CI for that. Each mutant gets its turn once a week, so a gap that the gate left out is found within a week. `cargo xtask mutants --part <0-6>` runs the same part by hand. CI on `main` skips the part: the change is already in. A mutant that changes nothing a test could see goes into `crates/sim/equivalent-mutants.txt` with a reason, which the reviewer checks.
 

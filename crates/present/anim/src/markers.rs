@@ -9,9 +9,9 @@
 //! its planted feet still on the floor ([`Model::stride_speed`]), and [`Model::measure`] plays any
 //! clip at the game's speed and targets and says how far each marker misses its constraint.
 
-use crate::{CLIPS, Clips, Error, Model};
+use crate::{CLIPS, Clips, Error, Ik, Matrix, Model};
 use kepler_math::{
-    Vec3,
+    Quat, Vec3,
     f32::{max, min},
 };
 use serde::Deserialize;
@@ -132,6 +132,8 @@ pub struct Play<'a> {
     pub scale: f32,
     /// Where each target is, in metres.
     pub targets: &'a [(&'a str, Vec3)],
+    /// Through the [`Ik`] of the picture, which holds planted markers and reaches for targets.
+    pub ik: bool,
 }
 
 /// How far one marker misses its constraint, in [`Kind::unit`]s, at worst over its windows. A target
@@ -155,10 +157,6 @@ impl Model {
     /// as in `mixamorig:LeftFoot`.
     #[must_use]
     pub fn feet(&self) -> Vec<usize> {
-        let is_foot = |name: &str| {
-            let last = name.rsplit([':', '|']).next().unwrap_or(name);
-            FEET.iter().any(|f| f.eq_ignore_ascii_case(last.trim()))
-        };
         let names = self.nodes.iter().map(|n| n.name.as_deref());
         names
             .enumerate()
@@ -396,78 +394,104 @@ impl Model {
         (seconds > 0.0 && went > 0.0).then(|| went / seconds)
     }
 
-    /// Plays clip `clip` once as `play` says, and says how far each of its markers misses its
+    /// Plays clip `clip` as `play` says, and says how far each of its markers misses its
     /// constraint: how far a planted one slides, how far a reaching one stays from its target, and
     /// how many degrees a looking one turns away from its target.
+    ///
+    /// With [`Play::ik`] the clip goes through an [`Ik`], frame by frame, as in the picture. A loop
+    /// plays three times and is measured the second time, so that what the IK holds across the
+    /// seam is as in the picture too.
     #[must_use]
     pub fn measure(&self, clip: usize, play: &Play) -> Vec<Miss> {
         let Some(samples) = self.samples(clip) else {
             return vec![];
         };
         let length = self.clips[clip].seconds;
-        // At `s` of the clip, after `went` seconds of it since the start of the window's clip.
-        let world = |marker: &Marker, (s, went): (f32, f32)| {
-            let seconds = if play.rate > 0.0 {
-                went / play.rate
-            } else {
-                0.0
-            };
-            Vec3::Z * (play.speed * seconds) + self.marker_at(clip, marker, s) * play.scale
-        };
+        let markers = &self.clips[clip].markers;
+        // Each sample, and each end of a window exactly.
+        let mut times: Vec<f32> = samples.times().collect();
+        times.extend(markers.iter().flat_map(|m| m.windows.iter().flatten()));
+        times.sort_by(f32::total_cmp);
+        times.dedup();
+        let loops = self.loops(clip);
+        // The time that is measured, and the passes before and after it.
+        let (passes, measured) = if loops { (3, 1) } else { (1, 0) };
+        let mut ik = Ik::default();
+        // For each frame: its pass, its time, and where each marker is and where its axis points.
+        let mut frames = vec![];
+        for pass in 0..passes {
+            #[allow(clippy::cast_precision_loss)] // Three passes at most.
+            let before = (pass as f32 - measured as f32) * length;
+            for &s in &times {
+                // The seconds of the game since the start of the measured pass.
+                let went = before + s;
+                let seconds = if play.rate > 0.0 {
+                    went / play.rate
+                } else {
+                    0.0
+                };
+                let scale = Vec3::new(play.scale, play.scale, play.scale);
+                let place =
+                    Matrix::from_trs(Vec3::Z * (play.speed * seconds), Quat::IDENTITY, scale);
+                let pose = if play.ik {
+                    ik.update(self, Some(clip), s, &place);
+                    ik.pose(self, Some(clip), s, &place, play.targets)
+                } else {
+                    self.pose(Some(clip), s)
+                };
+                let globals = self.globals(&pose);
+                let at: Vec<(Vec3, Vec3)> = markers
+                    .iter()
+                    .map(|m| {
+                        let axis = match m.constraint {
+                            Constraint::Look { axis, .. } => axis,
+                            _ => Vec3::ZERO,
+                        };
+                        let bone = &globals[m.bone];
+                        (place.point(bone.point(m.offset)), bone.vector(axis))
+                    })
+                    .collect();
+                frames.push((pass, s, at));
+            }
+        }
         let target = |name: &str| {
             let mut targets = play.targets.iter();
             targets.find(|(n, _)| *n == name).map(|(_, at)| *at)
         };
         let mut misses = vec![];
-        for marker in &self.clips[clip].markers {
+        for (i, marker) in markers.iter().enumerate() {
             let mut worst: f32 = 0.0;
             for &[from, to] in &marker.windows {
-                let times = if from <= to {
-                    samples
-                        .window(from, to)
-                        .into_iter()
-                        .map(|s| (s, s))
-                        .collect()
-                } else {
-                    // Across the seam: the clip starts again, and the game goes on.
-                    let mut times: Vec<_> = samples
-                        .window(from, length)
-                        .into_iter()
-                        .map(|s| (s, s))
-                        .collect();
-                    let again = samples.window(0.0, to).into_iter();
-                    times.extend(again.map(|s| (s, length + s)));
-                    times
+                // Across the seam the clip starts again, and the game goes on.
+                let inside = |&&(pass, s, _): &&(usize, f32, _)| {
+                    if from <= to {
+                        pass == measured && s >= from && s <= to
+                    } else {
+                        (pass == measured && s >= from) || (pass == measured + 1 && s <= to)
+                    }
                 };
+                let at: Vec<(Vec3, Vec3)> = frames.iter().filter(inside).map(|f| f.2[i]).collect();
                 let by = match &marker.constraint {
-                    Constraint::Planted => match times.first() {
-                        Some(&first) => {
-                            let start = world(marker, first);
-                            times
-                                .iter()
-                                .map(|&s| (world(marker, s) - start).length())
-                                .fold(0.0, max)
+                    Constraint::Planted => match at.first() {
+                        Some(&(start, _)) => {
+                            at.iter().map(|&(p, _)| (p - start).length()).fold(0.0, max)
                         }
                         None => 0.0,
                     },
                     Constraint::Reach { target: t, within } => match target(t) {
-                        Some(at) => {
-                            let nearest = times
+                        Some(goal) => {
+                            let nearest = at
                                 .iter()
-                                .map(|&s| (world(marker, s) - at).length())
+                                .map(|&(p, _)| (p - goal).length())
                                 .fold(f32::INFINITY, min);
                             max(nearest - within, 0.0)
                         }
                         None => f32::INFINITY,
                     },
-                    Constraint::Look { target: t, axis } => match target(t) {
-                        Some(at) => times
+                    Constraint::Look { target: t, .. } => match target(t) {
+                        Some(goal) => at
                             .iter()
-                            .map(|&(s, went)| {
-                                let aim = self.globals(&self.pose(Some(clip), s))[marker.bone]
-                                    .vector(*axis);
-                                degrees(aim, at - world(marker, (s, went)))
-                            })
+                            .map(|&(p, aim)| degrees(aim, goal - p))
                             .fold(0.0, max),
                         None => f32::INFINITY,
                     },
@@ -515,6 +539,12 @@ impl Marker {
     }
 }
 
+/// Whether `name` is one of [`FEET`], as [`Model::feet`] says.
+pub(crate) fn is_foot(name: &str) -> bool {
+    let last = name.rsplit([':', '|']).next().unwrap_or(name);
+    FEET.iter().any(|f| f.eq_ignore_ascii_case(last.trim()))
+}
+
 /// Evenly spaced times of a clip, from its start to its end.
 #[derive(Clone, Copy)]
 struct Samples {
@@ -526,17 +556,6 @@ impl Samples {
     #[allow(clippy::cast_precision_loss)] // Far fewer than 2^24.
     fn times(self) -> impl Iterator<Item = f32> {
         (0..=self.count).map(move |k| self.step * k as f32)
-    }
-
-    /// The times from `from` to `to`: both ends, exactly, and the samples between them. A window
-    /// shorter than a step still has its ends.
-    fn window(self, from: f32, to: f32) -> Vec<f32> {
-        let mut times = vec![from];
-        times.extend(self.times().filter(|&s| s > from && s < to));
-        if to > from {
-            times.push(to);
-        }
-        times
     }
 }
 
@@ -655,6 +674,7 @@ mod tests {
             speed,
             scale: 1.0,
             targets: &[],
+            ik: false,
         }
     }
 
