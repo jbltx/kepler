@@ -1422,7 +1422,12 @@ fn a_reply_has_the_number_of_its_call() {
 fn a_reply_has_a_limited_size() {
     let large = "x".repeat(3 << 20);
     let document = json!({ "large": large, "small": 1 }).to_string();
-    let project = Project::new(&[("a.json", &document), ("b.json", r#"{"x":1}"#)]);
+    let files = [
+        ("a.json", &*document),
+        ("b.json", r#"{"x":1}"#),
+        ("c.json", &document),
+    ];
+    let project = Project::new(&files);
     let hub = &mut project.open();
     let mut ada = Agent::join(hub, "ada");
     let mut read = |hub: &mut _, paths: &[&str]| {
@@ -1447,16 +1452,21 @@ fn a_reply_has_a_limited_size() {
     let twice = ["a.json#/large", "a.json"];
     assert_eq!(read(hub, &twice), Err(Code::BadRequest));
 
-    // The same for the values of a conflict.
+    // The same for the values of a conflict. Each changed place is one, so it takes two documents.
     let mut bob = Agent::join(hub, "bob");
+    bob.read(hub, "c.json");
     let (base, _) = bob.read(hub, "b.json");
     project.write("a.json", &document.replace("xxx", "yyy"));
+    project.write("c.json", &document.replace("xxx", "zzz"));
     let change = || vec![set("b.json#/x", json!(2))];
-    let (now, conflicts) = bob.conflicts(hub, edit(base, &["a.json"], change(), "x"));
-    assert_eq!(conflicts.len(), 1);
-    let request = edit(base, &twice, change(), "x");
+    let (_, conflicts) = bob.conflicts(hub, edit(base, &["a.json"], change(), "x"));
+    let places: Vec<_> = conflicts.iter().map(|c| c.path.to_string()).collect();
+    assert_eq!(places, ["a.json#/large"]);
+    let (now, _) = bob.conflicts(hub, edit(base, &["c.json"], change(), "x"));
+    let two = ["a.json", "c.json"];
+    let request = edit(base, &two, change(), "x");
     assert_eq!(bob.code(hub, request), Code::BadRequest);
-    bob.applied(hub, edit(now, &twice, change(), "x"));
+    bob.applied(hub, edit(now, &two, change(), "x"));
 }
 
 #[test]

@@ -36,7 +36,7 @@ pub(crate) struct Respawn {
 pub(crate) struct Down {
     /// The tick at whose end it went down.
     pub since: u64,
-    /// The bodies of its ragdoll, in the order of [`LIMBS`]. The first is the pelvis.
+    /// The bodies of its ragdoll, in the order of [`PARTS`]. The first is the pelvis.
     pub parts: Vec<Entity>,
     /// The tick at whose start it stands up again. `None` if it stays down.
     pub stands_at: Option<u64>,
@@ -58,50 +58,41 @@ struct Limb {
     twist: [f32; 2],
 }
 
-const fn limb(
-    parent: usize,
-    shape: Shape,
-    center: [f32; 3],
-    joint: [f32; 3],
-    cone: f32,
-    twist: [f32; 2],
-) -> Limb {
-    Limb {
-        parent,
-        shape,
-        center: Vec3::new(center[0], center[1], center[2]),
-        joint: Vec3::new(joint[0], joint[1], joint[2]),
-        cone,
-        twist,
-    }
-}
+/// A shape, from the pelvis: where its middle is and where it hangs on its parent, standing.
+type Part = (usize, Shape, [f32; 3], [f32; 3], f32, [f32; 2]);
 
-const fn block(x: f32, y: f32, z: f32) -> Shape {
-    Shape::Box {
-        half: Vec3::new(x, y, z),
-    }
-}
-
-const fn bone(half: f32, radius: f32) -> Shape {
-    Shape::Capsule { half, radius }
-}
-
-/// Eleven parts and ten joints: the ragdoll of `gates/scenes`, which drops eight of them.
+/// Eleven parts and ten joints: the ragdoll of `gates/scenes`, which drops eight of them. Plain data:
+/// a `const fn` would only run while it compiles, and coverage would count its lines as missed.
 #[rustfmt::skip]
-const LIMBS: [Limb; 11] = [
-    limb(0, block(0.17, 0.10, 0.11), [0.0, 0.0, 0.0], [0.0; 3], 0.0, [0.0; 2]),
-    limb(0, block(0.18, 0.22, 0.11), [0.0, 0.34, 0.0], [0.0, 0.11, 0.0], 0.5, [-0.3, 0.5]),
-    limb(1, Shape::Sphere { radius: 0.12 }, [0.0, 0.71, 0.0], [0.0, 0.57, 0.0], 0.6, [-0.7, 0.4]),
+const PARTS: [Part; 11] = [
+    (0, Shape::Box { half: Vec3::new(0.17, 0.10, 0.11) }, [0.0, 0.0, 0.0], [0.0; 3], 0.0, [0.0; 2]),
+    (0, Shape::Box { half: Vec3::new(0.18, 0.22, 0.11) }, [0.0, 0.34, 0.0], [0.0, 0.11, 0.0], 0.5, [-0.3, 0.5]),
+    (1, Shape::Sphere { radius: 0.12 }, [0.0, 0.71, 0.0], [0.0, 0.57, 0.0], 0.6, [-0.7, 0.4]),
     // The left arm and leg, then the right ones.
-    limb(1, bone(0.10, 0.06), [-0.26, 0.36, 0.0], [-0.26, 0.52, 0.0], 1.2, [-0.5, 0.9]),
-    limb(3, bone(0.10, 0.05), [-0.26, 0.03, 0.0], [-0.26, 0.19, 0.0], 0.9, [-0.2, 0.6]),
-    limb(0, bone(0.13, 0.07), [-0.12, -0.32, 0.0], [-0.12, -0.11, 0.0], 0.9, [-0.2, 0.4]),
-    limb(5, bone(0.13, 0.06), [-0.12, -0.73, 0.0], [-0.12, -0.53, 0.0], 0.8, [-0.1, 0.3]),
-    limb(1, bone(0.10, 0.06), [0.26, 0.36, 0.0], [0.26, 0.52, 0.0], 1.2, [-0.5, 0.9]),
-    limb(7, bone(0.10, 0.05), [0.26, 0.03, 0.0], [0.26, 0.19, 0.0], 0.9, [-0.2, 0.6]),
-    limb(0, bone(0.13, 0.07), [0.12, -0.32, 0.0], [0.12, -0.11, 0.0], 0.9, [-0.2, 0.4]),
-    limb(9, bone(0.13, 0.06), [0.12, -0.73, 0.0], [0.12, -0.53, 0.0], 0.8, [-0.1, 0.3]),
+    (1, Shape::Capsule { half: 0.10, radius: 0.06 }, [-0.26, 0.36, 0.0], [-0.26, 0.52, 0.0], 1.2, [-0.5, 0.9]),
+    (3, Shape::Capsule { half: 0.10, radius: 0.05 }, [-0.26, 0.03, 0.0], [-0.26, 0.19, 0.0], 0.9, [-0.2, 0.6]),
+    (0, Shape::Capsule { half: 0.13, radius: 0.07 }, [-0.12, -0.32, 0.0], [-0.12, -0.11, 0.0], 0.9, [-0.2, 0.4]),
+    (5, Shape::Capsule { half: 0.13, radius: 0.06 }, [-0.12, -0.73, 0.0], [-0.12, -0.53, 0.0], 0.8, [-0.1, 0.3]),
+    (1, Shape::Capsule { half: 0.10, radius: 0.06 }, [0.26, 0.36, 0.0], [0.26, 0.52, 0.0], 1.2, [-0.5, 0.9]),
+    (7, Shape::Capsule { half: 0.10, radius: 0.05 }, [0.26, 0.03, 0.0], [0.26, 0.19, 0.0], 0.9, [-0.2, 0.6]),
+    (0, Shape::Capsule { half: 0.13, radius: 0.07 }, [0.12, -0.32, 0.0], [0.12, -0.11, 0.0], 0.9, [-0.2, 0.4]),
+    (9, Shape::Capsule { half: 0.13, radius: 0.06 }, [0.12, -0.73, 0.0], [0.12, -0.53, 0.0], 0.8, [-0.1, 0.3]),
 ];
+
+fn limbs() -> Vec<Limb> {
+    let vector = |[x, y, z]: [f32; 3]| Vec3::new(x, y, z);
+    PARTS
+        .into_iter()
+        .map(|(parent, shape, center, joint, cone, twist)| Limb {
+            parent,
+            shape,
+            center: vector(center),
+            joint: vector(joint),
+            cone,
+            twist,
+        })
+        .collect()
+}
 
 /// From the feet to the pelvis. The lowest foot is then a little above them.
 const PELVIS: f32 = 0.94;
@@ -148,7 +139,8 @@ fn fall(world: &mut World, entity: Entity) {
         }
     }
     world.remove::<Anchor>(entity);
-    let parts: Vec<Entity> = LIMBS.iter().map(|_| world.spawn()).collect();
+    let limbs = limbs();
+    let parts: Vec<Entity> = limbs.iter().map(|_| world.spawn()).collect();
     let mut physics = world.part_mut::<Physics>(Physics::NAME);
     let character = physics
         .transform(entity)
@@ -157,7 +149,7 @@ fn fall(world: &mut World, entity: Entity) {
     physics.remove_character(entity);
     let pelvis = character.position + Vec3::Y * (PELVIS - MIDDLE);
     let walk = Vec3::new(speed.x, 0.0, speed.z);
-    for (limb, &part) in LIMBS.iter().zip(&parts) {
+    for (limb, &part) in limbs.iter().zip(&parts) {
         let body = Body::new(limb.shape.clone(), Motion::Dynamic, pelvis + limb.center);
         let body = Body {
             linear: walk + TOPPLE.cross(limb.center),
@@ -166,8 +158,8 @@ fn fall(world: &mut World, entity: Entity) {
         };
         physics.add_body(part, body);
     }
-    for (limb, &part) in LIMBS.iter().zip(&parts).skip(1) {
-        let parent = &LIMBS[limb.parent];
+    for (limb, &part) in limbs.iter().zip(&parts).skip(1) {
+        let parent = &limbs[limb.parent];
         physics.add_joint(Joint {
             a: parts[limb.parent],
             b: part,
@@ -229,12 +221,12 @@ pub(crate) fn ragdoll(world: &World, entity: Entity) -> Vec<(Shape, Transform)> 
         return vec![];
     };
     let physics = world.part::<Physics>(Physics::NAME);
-    LIMBS
-        .iter()
+    limbs()
+        .into_iter()
         .zip(&down.parts)
         .map(|(limb, &part)| {
             let at = physics.transform(part).expect("a part has a body");
-            (limb.shape.clone(), at)
+            (limb.shape, at)
         })
         .collect()
 }

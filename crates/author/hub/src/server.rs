@@ -48,7 +48,7 @@ use std::{
 
 use kepler_protocol::{
     AgentId, SessionId, VERSION,
-    hub::{Call, Code, FromHub, Refusal, Reply},
+    hub::{Call, Code, FromHub, Question, Refusal, Reply},
 };
 use rustls::ServerConfig;
 use serde::Deserialize;
@@ -61,7 +61,7 @@ use tungstenite::{
 };
 
 use crate::{
-    Client, Config, Folder, Hub, Playtests,
+    Client, Config, Folder, Hub, Past, Playtests,
     machine::Machine,
     owner::{Job, Order, Owner},
     players::Players,
@@ -267,6 +267,17 @@ impl Server {
         let door = Door::new(Guard::Tls(config), limits, tokens, turns);
         self.others = Some((listener, Arc::new(door)));
         Ok((address, fingerprint))
+    }
+
+    /// Answers each [`Request::Look`](kepler_protocol::hub::Request::Look) with `look`, on the
+    /// log as it is then.
+    pub fn answer_looks(
+        &mut self,
+        look: impl Fn(&Past, &Question) -> Result<serde_json::Value, Refusal> + Send + 'static,
+    ) {
+        let project = self.project.clone();
+        let looker = move |question: &Question| look(&Past::open(&project)?, question);
+        self.hub.answer_looks(Box::new(looker));
     }
 
     /// The one for the programs of this machine.

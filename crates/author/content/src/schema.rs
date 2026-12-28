@@ -225,7 +225,6 @@ impl Schema {
     pub fn short_key(&self) -> Option<&str> {
         let takes = |t| self.types.contains(&t);
         let short = takes(Type::Object) && (takes(Type::Number) || takes(Type::String));
-        // Only an attribute set of a controller has no required key. Its first one is `name`.
         short.then(|| self.required.first().map_or("name", String::as_str))
     }
 
@@ -427,7 +426,7 @@ impl Checker<'_> {
         }
         for (key, value) in map.iter() {
             if let Some(names) = &schema.property_names {
-                self.key(names, key, context);
+                self.key(names.resolve(self.root), key, context);
             }
             if let Some(schema) = schema.of_key(key) {
                 self.inside(key, schema, value, context);
@@ -460,7 +459,8 @@ impl Checker<'_> {
                     let message = format!("needs {}", names.join(" or "));
                     self.report("required", message, context);
                 } else {
-                    let types = choices.iter().flat_map(|s| &s.types).map(|t| t.name());
+                    let types = choices.iter().flat_map(|s| &s.resolve(root).types);
+                    let types = types.map(|t| t.name());
                     let types: Vec<&str> = types.collect();
                     let message = format!("expected {}, not {}", types.join(" or "), value.show());
                     self.report("type", message, context);
@@ -519,7 +519,7 @@ mod tests {
     use super::*;
 
     /// Goes through a schema and all schemas in it.
-    fn each(schema: &Schema, visit: &mut impl FnMut(&Schema)) {
+    fn each(schema: &'static Schema, visit: &mut impl FnMut(&'static Schema)) {
         visit(schema);
         let one = [
             &schema.property_names,
@@ -546,6 +546,7 @@ mod tests {
         let mut short = Vec::new();
         for kind in Kind::ALL {
             let root = of(kind);
+            let resolve = |s: &'static Schema| s.resolve(root);
             each(root, &mut |schema| {
                 if let Some(key) = schema.short_key() {
                     assert!(
@@ -564,11 +565,18 @@ mod tests {
                 }
                 for choices in [&schema.any_of, &schema.one_of] {
                     let required = choices.iter().all(|s| s.only_requires().is_some());
-                    let types = choices.iter().all(|s| !s.types.is_empty());
+                    let types = choices.iter().all(|s| !resolve(s).types.is_empty());
                     assert!(required || types, "{}: {choices:?}", kind.name());
                 }
+                // A key is text, so a rule for keys checks a pattern or nothing.
                 if let Some(names) = &schema.property_names {
-                    assert!(names.pattern.is_some(), "{}: {names:?}", kind.name());
+                    let names = resolve(names);
+                    let text = names.types == [Type::String];
+                    assert!(
+                        names.pattern.is_some() || text,
+                        "{}: {names:?}",
+                        kind.name()
+                    );
                 }
             });
         }

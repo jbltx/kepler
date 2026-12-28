@@ -18,6 +18,14 @@ pub const CAST_FIREBALL: &str = include_str!("../playtests/cast-fireball.json");
 pub const WALK_INTO_LAVA: &str = include_str!("../playtests/walk-into-lava.json");
 pub const FIREBALL_DOWNS_GOBLIN: &str = include_str!("../playtests/rounds-goblin-goes-down.json");
 pub const HERO_RESPAWNS: &str = include_str!("../playtests/rounds-hero-respawns.json");
+/// All of them, in the order of the digest.
+pub const PLAYTESTS: [&str; 5] = [
+    MOVE_RIGHT,
+    CAST_FIREBALL,
+    WALK_INTO_LAVA,
+    FIREBALL_DOWNS_GOBLIN,
+    HERO_RESPAWNS,
+];
 
 pub enum Step {
     /// What the keys of this step changed.
@@ -90,13 +98,7 @@ pub fn run(setup: &Arc<Setup>, script: &str, mut see: impl FnMut(Option<&str>, &
 pub extern "C" fn arena_digest() -> u64 {
     let setup = Arc::new(Setup::from_texts(&DOCUMENTS).unwrap());
     let mut digest = 0xcbf2_9ce4_8422_2325u64;
-    for script in [
-        MOVE_RIGHT,
-        CAST_FIREBALL,
-        WALK_INTO_LAVA,
-        FIREBALL_DOWNS_GOBLIN,
-        HERO_RESPAWNS,
-    ] {
+    for script in PLAYTESTS {
         run(&setup, script, |_, arena| {
             for byte in arena.world().hash().unwrap().to_le_bytes() {
                 digest = (digest ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
