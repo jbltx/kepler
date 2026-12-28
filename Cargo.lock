@@ -1669,6 +1669,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "kepler-input"
+version = "0.0.0"
+dependencies = [
+ "kepler-content",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "kepler-math"
 version = "0.0.0"
 dependencies = [
@@ -1696,6 +1705,7 @@ dependencies = [
  "kepler-physics",
  "kepler-render",
  "kepler-replay",
+ "kepler-ui",
  "lexopt",
  "png",
  "pollster",

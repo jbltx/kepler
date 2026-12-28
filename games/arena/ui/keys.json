@@ -1,0 +1,25 @@
+{
+  "$comment": "The keys, until they can be changed here.",
+  "kind": "Screen",
+  "name": "Keys",
+  "root": {
+    "when": "keys",
+    "align": "center",
+    "justify": "center",
+    "children": [
+      {
+        "background": "#181a22e0",
+        "padding": 24,
+        "gap": 8,
+        "children": [
+          { "text": "Keys", "size": 32 },
+          { "text": "W A S D: walk", "size": 20 },
+          { "text": "Left click: fireball", "size": 20 },
+          { "text": "P: pause    N: one tick    Enter: play again", "size": 20 },
+          { "text": "Changing a key comes later.", "size": 16, "color": "#ffffffa0" },
+          { "text": "K: close", "size": 16, "color": "#ffffffa0" }
+        ]
+      }
+    ]
+  }
+}
