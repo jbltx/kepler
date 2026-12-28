@@ -170,3 +170,57 @@ fn a_replay_of_decisions_gives_the_same_hashes() {
     advance(&mut alone, 200);
     assert_ne!(alone.world().hash(), game.world().hash());
 }
+
+/// The documents, with a hero of 5 Health that stands up again three ticks after it goes down.
+fn frail_hero() -> Arc<Setup> {
+    let mut texts = DOCUMENTS.map(|(name, text)| (name, text.to_owned()));
+    for (file, from, to) in [
+        (
+            "arena_scene.yaml",
+            "    team: Player\n",
+            "    team: Player\n    attributeOverrides:\n      Health: 5\n",
+        ),
+        (
+            "rounds_rules.yaml",
+            "defaultBaseValue: 3.0",
+            "defaultBaseValue: 0.05",
+        ),
+    ] {
+        let (_, text) = texts.iter_mut().find(|(name, _)| *name == file).unwrap();
+        assert!(text.contains(from), "{file} has no {from:?}");
+        *text = text.replacen(from, to, 1);
+    }
+    let texts: Vec<_> = texts
+        .iter()
+        .map(|(name, text)| (*name, &text[..]))
+        .collect();
+    Arc::new(Setup::from_texts(&texts).unwrap())
+}
+
+fn is_down(arena: &Arena, name: &str) -> bool {
+    arena.actors().any(|a| a.name == Some(name) && a.is_down)
+}
+
+/// The hero stands up again as the same entity. A chase order on its last life must not hold for
+/// the new one, which the goblin never saw.
+#[test]
+fn a_chase_ends_when_its_target_goes_down_even_if_it_stands_up_before_the_deadline() {
+    let setup = frail_hero();
+    let mut arena = Arena::new(&setup, 7);
+    walk_until_it_sees(&mut arena);
+    arena
+        .input(&decide("goblin-1", Decision::Chase("player-1".into())))
+        .unwrap();
+    let until = arena.sight("goblin-1").unwrap().until.unwrap();
+    while !is_down(&arena, "player-1") {
+        assert!(arena.world().tick() < until, "the hero never went down");
+        arena.tick().unwrap();
+    }
+    assert_eq!(arena.sight("goblin-1").unwrap().decision, None);
+    while is_down(&arena, "player-1") {
+        arena.tick().unwrap();
+    }
+    assert!(arena.world().tick() < until, "the hero stood up too late");
+    let sight = arena.sight("goblin-1").unwrap();
+    assert_eq!((sight.decision, sight.until), (None, None));
+}
