@@ -1,0 +1,21 @@
+# Arena's look after the scene: post effects, in this order. Each `use` names a stage of
+# kepler-render, or one in `stages/` here. The other keys are its parameters. `E` in the player,
+# `--no-post`, or `?post=off` on the web turns them off.
+
+# Contact shadows where the hero, the goblins and the walls meet the floor.
+[[stage]]
+use = "gtao"
+strength = 0.7
+
+# A moderate glow around the fireball and the lava, which are brighter than white. A lit floor
+# stays below the threshold.
+[[stage]]
+use = "bloom"
+threshold = 0.8
+strength = 0.6
+
+[[stage]]
+use = "tone_map"
+
+[[stage]]
+use = "fxaa"

@@ -1,0 +1,17 @@
+# Maps light of any brightness to what a screen shows, 0 to 1, with the ACES filmic curve. Light
+# above 1 rolls off instead of being cut, so the fireball keeps its shape.
+
+budget = 0.5
+
+[parameters]
+# Multiplies the light first. More is brighter. With 1.6, light from 0.2 to 0.6 stays within a
+# few hundredths of where it was, and only what is brighter rolls off.
+exposure = 1.6
+
+[[steps]]
+use = "pass"
+shader = "aces.wgsl"
+entry = "aces"
+reads = { source = "color" }
+writes = "color"
+values = ["exposure"]

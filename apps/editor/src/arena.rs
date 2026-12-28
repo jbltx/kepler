@@ -74,6 +74,7 @@ impl Show for Arena {
                 at: at(actor.position?),
                 color,
                 squares: false,
+                glow: 0.0,
             };
             Some((actor.entity, thing))
         };
@@ -89,6 +90,7 @@ impl Show for Arena {
             at: at(GROUND_POSITION),
             color: FLOOR,
             squares: true,
+            glow: 0.0,
         }];
         for region in &self.setup().scene().regions {
             let Some(shape) = on_ground(region) else {
@@ -184,6 +186,7 @@ fn plate(at: Transform, x: f32, z: f32) -> Thing {
         at,
         color: LAVA,
         squares: false,
+        glow: 0.0,
     }
 }
 

@@ -69,6 +69,7 @@ fn thing(shape: Shape, position: Vec3, color: [u8; 3]) -> Thing {
         },
         color,
         squares: false,
+        glow: 0.0,
     }
 }
 
@@ -467,4 +468,30 @@ fn stages_get_the_depth_and_normals_of_the_scene() {
     // The side of the ball faces away.
     let [up, _, _] = picture.at(0.55, 0.0);
     assert!(up < 200, "{up}");
+}
+
+#[test]
+fn a_glowing_sign_changes_nothing_without_post_effects_and_blooms_with_them() {
+    let Some(gpu) = gpu() else { return };
+    let fire = |glow| Thing {
+        glow,
+        ..thing(Shape::Sphere { radius: 0.3 }, Vec3::Y, [255, 140, 30])
+    };
+    let draw = |glow, passes: Option<&Passes>| {
+        let canvas = Canvas::new(&gpu, [SIZE, SIZE]);
+        let mut renderer = Renderer::new(&gpu, Canvas::FORMAT);
+        renderer.set_post(&gpu, passes).unwrap();
+        renderer.draw_with_signs(&gpu, &canvas.frame(), &VIEW, &[floor()], &[fire(glow)]);
+        Picture(canvas.read(&gpu).unwrap())
+    };
+    assert_eq!(largest_step(&draw(0.0, None), &draw(2.0, None)), 0);
+    let bloom = Stages::built_in()
+        .pipeline("[[stage]]\nuse = \"bloom\"\nstrength = 0.5\n")
+        .unwrap();
+    let (plain, glowing) = (draw(0.0, Some(&bloom)), draw(2.0, Some(&bloom)));
+    // Next to the ball, on the floor.
+    let (before, after) = (plain.light(0.5, 0.0), glowing.light(0.5, 0.0));
+    assert!(after > before + 10, "{before} {after}");
+    // Far away, nothing.
+    assert!((plain.light(3.0, 3.0) - glowing.light(3.0, 3.0)).abs() <= 2);
 }
