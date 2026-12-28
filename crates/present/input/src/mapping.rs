@@ -17,6 +17,11 @@ pub struct Binding {
     pub inputs: Inputs,
     /// `false` keeps the binding as authored: a remap never matches it.
     pub is_rebindable: bool,
+    /// The bindings of an action with the highest priority give its value, and an on binding hides
+    /// its inputs from those of other actions with a lower one (§11.2, §11.10).
+    pub priority: i64,
+    /// The names of `InputModifier` documents, in the order they apply.
+    pub modifiers: Vec<String>,
 }
 
 /// The slots of a binding.
@@ -73,11 +78,14 @@ impl Inputs {
         list.chain(composite.into_iter().flatten().map(|(_, input)| input))
     }
 
-    pub(crate) fn iter_mut(&mut self) -> Box<dyn Iterator<Item = &mut DeviceInput> + '_> {
-        match self {
-            Self::List(list) => Box::new(list.iter_mut()),
-            Self::Composite(sides) => Box::new(sides.iter_mut().map(|(_, input)| input)),
-        }
+    /// The side of each slot, in the order of [`iter`](Self::iter). `None` in a list.
+    pub fn sides(&self) -> impl Iterator<Item = Option<Side>> + '_ {
+        let (list, composite) = match self {
+            Self::List(list) => (list.len(), None),
+            Self::Composite(sides) => (0, Some(sides)),
+        };
+        let list = std::iter::repeat_n(None, list);
+        list.chain(composite.into_iter().flatten().map(|(side, _)| Some(*side)))
     }
 }
 
@@ -111,10 +119,21 @@ fn binding(value: &Value) -> Option<Binding> {
         Inputs::Composite(sides.collect::<Option<_>>()?)
     };
     let rebindable = map.get("isRebindable").map(|v| *v != Value::Bool(false));
+    let modifiers = match map.get("modifiers") {
+        Some(list) => list
+            .as_list()?
+            .iter()
+            .map(|m| m.as_text().map(str::to_owned))
+            .collect::<Option<_>>()?,
+        None => vec![],
+    };
+    let priority = map.get("priority").map_or(Some(0), integer)?;
     Some(Binding {
         action: map.get("action")?.as_text()?.to_owned(),
         inputs,
         is_rebindable: rebindable.unwrap_or(true),
+        priority,
+        modifiers,
     })
 }
 
@@ -126,4 +145,14 @@ fn input(value: &Value) -> Option<DeviceInput> {
         input: text("input")?.to_owned(),
         custom_device_name: text("customDeviceName").map(str::to_owned),
     })
+}
+
+/// A whole number, also one that a document wrote as `2.0`.
+pub(crate) fn integer(value: &Value) -> Option<i64> {
+    let number = value.as_number()?;
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "checked to be whole and in range"
+    )]
+    (number.fract() == 0.0 && number.abs() < 9.0e15).then_some(number as i64)
 }

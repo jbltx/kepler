@@ -7,7 +7,9 @@ use crate::{
     show::{Seen, Show},
 };
 use kepler_anim::{Animator, Doing, Ik, Signs, TICKS_PER_SECOND};
-use kepler_arena::{Actor, Arena, GROUND, GROUND_POSITION, Happened, Outcome, Setup, on_ground};
+use kepler_arena::{
+    Actor, Arena, GROUND, GROUND_POSITION, Happened, Input, Outcome, Setup, on_ground,
+};
 use kepler_audio::{Cue, Kind};
 use kepler_ecs::Entity;
 use kepler_math::{Quat, Transform, Vec3};
@@ -511,8 +513,20 @@ impl Show for ArenaShow {
     type Game = Arena;
 
     fn start(&mut self) -> Arena {
-        *self = Self::new(self.setup.clone()).with_characters(self.characters.take());
+        self.forget();
         Arena::new(&self.setup, SEED)
+    }
+
+    fn again(&self) -> Option<Input> {
+        Some(Input::Restart)
+    }
+
+    fn is_again(&self, input: &Input) -> bool {
+        *input == Input::Restart
+    }
+
+    fn forget(&mut self) {
+        *self = Self::new(self.setup.clone()).with_characters(self.characters.take());
     }
 
     fn record(&self) -> Option<(Arena, Header)> {
@@ -776,9 +790,16 @@ fn is_down(actor: &Actor) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{follow::Follow, hashes, player::Player, show::Controls};
+    use crate::{
+        follow::Follow,
+        hashes,
+        live::{Heard, Link},
+        player::Player,
+        show::Controls,
+    };
     use kepler_arena::DOCUMENTS;
-    use std::collections::BTreeSet;
+    use kepler_replay::live::{Start, Step};
+    use std::{cell::RefCell, collections::BTreeSet, rc::Rc, time::Duration};
 
     fn setup() -> Arc<Setup> {
         Arc::new(Setup::from_texts(&DOCUMENTS).unwrap())
@@ -1406,6 +1427,110 @@ mod tests {
                 "{tick}"
             );
         }
+    }
+
+    /// A host on the other end of a live run, played by the test.
+    #[derive(Clone, Default)]
+    struct Wire {
+        sent: Rc<RefCell<Vec<Input>>>,
+        heard: Rc<RefCell<Vec<Heard>>>,
+    }
+
+    impl Link<Input> for Wire {
+        fn send(&mut self, inputs: Vec<Input>) {
+            self.sent.borrow_mut().extend(inputs);
+        }
+
+        fn heard(&mut self) -> Vec<Heard> {
+            self.heard.take()
+        }
+
+        fn ended(&mut self, _: u64, _: u64, _: &str) {}
+    }
+
+    #[test]
+    fn enter_starts_a_live_round_again_through_the_host() {
+        // A hero with 5 Health goes down at once in the lava.
+        let scene = DOCUMENTS
+            .iter()
+            .find(|(name, _)| *name == "arena_scene.yaml");
+        let weak = scene.unwrap().1.replacen(
+            "    team: Player\n",
+            "    team: Player\n    attributeOverrides:\n      Health: 5\n",
+            1,
+        );
+        let texts = DOCUMENTS.map(|(name, text)| match name {
+            "arena_scene.yaml" => (name, &weak[..]),
+            _ => (name, text),
+        });
+        let setup = Arc::new(Setup::from_texts(&texts).unwrap());
+        let wire = Wire::default();
+        let mut player = Player::live(ArenaShow::new(setup.clone()), Box::new(wire.clone()));
+        let mut host = Arena::new(&setup, SEED);
+        let start = Start {
+            start: 0,
+            hash: host.world().hash().unwrap(),
+        };
+        wire.heard.borrow_mut().extend([
+            Heard::Text(serde_json::to_string(&start).unwrap()),
+            Heard::Bytes(host.world().save().unwrap()),
+        ]);
+        let frame = Duration::from_nanos(1_000_000_000 / 60 + 1);
+        let mut tick = |player: &mut Player<ArenaShow>| {
+            let inputs = wire.sent.take();
+            for input in &inputs {
+                host.input(input).unwrap();
+            }
+            let step = Step {
+                tick: host.world().tick(),
+                inputs,
+                hash: 0,
+            };
+            host.tick().unwrap();
+            let step = Step {
+                hash: host.world().hash().unwrap(),
+                ..step
+            };
+            let text = serde_json::to_string(&step).unwrap();
+            wire.heard.borrow_mut().push(Heard::Text(text));
+            // The player checks each hash.
+            player.advance(frame).unwrap();
+            let lost = player.heard().into_iter().filter(|cue| cue.tag == LOST_CUE);
+            (lost.count(), host.outcome())
+        };
+        // Into the lava, again after each new life, until no life is left.
+        type Tick<'a> = dyn FnMut(&mut Player<ArenaShow>) -> (usize, Option<Outcome>) + 'a;
+        let lose = |player: &mut Player<ArenaShow>, tick: &mut Tick| {
+            let mut lost = 0;
+            for at in 0..2000 {
+                if at % 60 == 0 {
+                    player.input(vec![Input::Move([0.0, -1.0])]);
+                }
+                let (cues, outcome) = tick(player);
+                lost += cues;
+                if outcome.is_some() {
+                    for _ in 0..30 {
+                        lost += tick(player).0;
+                    }
+                    return (lost, outcome);
+                }
+            }
+            panic!("the round never ended");
+        };
+        assert_eq!(lose(&mut player, &mut tick), (1, Some(Outcome::Lost)));
+        let ended = player.ticks();
+
+        player.restart();
+        assert_eq!(*wire.sent.borrow(), [Input::Restart], "to the host");
+        tick(&mut player);
+        assert_eq!(player.ticks(), ended + 1, "the tick goes on");
+        assert!(
+            player.status().contains("player-1: Health 5 of"),
+            "{}",
+            player.status()
+        );
+        // The page forgot the last round, so it says again that this one is lost.
+        assert_eq!(lose(&mut player, &mut tick), (1, Some(Outcome::Lost)));
     }
 
     #[test]
