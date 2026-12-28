@@ -157,6 +157,20 @@ fn the_same_as_tools() {
     assert!(missing.contains("no such edit"), "{missing}");
     let wrong = ada.fails("audit", json!({ "what": "a.json#x" }));
     assert!(wrong.contains("no path"), "{wrong}");
+    // An entry that made no revision: the first, ada's session.
+    let entry = ada.ok("audit", json!({ "what": "#1" }));
+    assert!(entry.contains("Entry #1 made no revision"), "{entry}");
+
+    // Calls that this process turned down reach the log in a session, with their tool.
+    ada.ok("start", json!({ "goal": "look" }));
+    let block = ada.fails("block", json!({ "do": "add", "name": "lava" }));
+    assert!(block.contains("arguments"), "{block}");
+    let fields = ada.fails("fields", json!({ "kind": "NoSuchKind" }));
+    assert!(!fields.is_empty());
+    let retro = ada.ok("retro", json!({}));
+    for part in ["block: badRequest: 1", "fields: badRequest: 1"] {
+        assert!(retro.contains(part), "{part}: {retro}");
+    }
 }
 
 #[test]
