@@ -58,7 +58,7 @@ impl Project {
     /// A copy of `games/arena` as it is in the repo.
     pub fn arena() -> Self {
         let project = Self::new(&[]);
-        for folder in ["entities", "playtests"] {
+        for folder in ["entities", "playtests", "ui"] {
             fs::create_dir(project.root.join(folder)).unwrap();
             for file in fs::read_dir(ARENA.join(folder)).unwrap() {
                 let file = file.unwrap();
