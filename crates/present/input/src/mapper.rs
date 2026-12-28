@@ -274,15 +274,32 @@ impl Mapper {
             if input == slot.authored || remaps.contains_key(&slot) {
                 continue;
             }
-            let places = self.all_places().into_iter();
-            let places: Vec<Place> = places.filter(|p| p.rebindable && p.slot == slot).collect();
-            remaps.insert(slot.clone(), input);
-            let twice = places
+            let fits = self
+                .all_places()
                 .iter()
-                .any(|p| self.has_twice((p.mapping, p.binding), &remaps));
-            if places.is_empty() || twice {
-                remaps.remove(&slot);
+                .any(|p| p.rebindable && p.slot == slot);
+            if fits {
+                remaps.insert(slot, input);
             }
+        }
+        // Duplicates are checked against all the remaps together: one remap alone can clash with
+        // an input that another one moves away. A binding with an input twice loses its remaps,
+        // and that can change another binding that shares a slot, so this runs until none has.
+        loop {
+            let places = self.all_places();
+            let none = BTreeMap::new();
+            // A binding authored with an input twice stays so: that is not the remaps' fault.
+            let twice = places.iter().find(|p| {
+                let at = (p.mapping, p.binding);
+                p.rebindable && self.has_twice(at, &remaps) && !self.has_twice(at, &none)
+            });
+            let Some(twice) = twice else { break };
+            let (i, j) = (twice.mapping, twice.binding);
+            remaps.retain(|slot, _| {
+                !places
+                    .iter()
+                    .any(|p| (p.mapping, p.binding) == (i, j) && p.slot == *slot)
+            });
         }
         self.replace(remaps)
     }

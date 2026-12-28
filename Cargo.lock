@@ -1740,6 +1740,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "kepler-ui"
+version = "0.0.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "kurbo"
 version = "0.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
