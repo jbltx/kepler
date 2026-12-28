@@ -88,51 +88,58 @@ pub enum Tool {
     Block(Order),
 }
 
+/// The steps in short. A wrong step gets [`STEPS`].
+const STEPS_SHORT: &str = "\
+In order. Each is one of: `{\"set\": {\"Key.S\": 1}}` holds a mapped key until a `set` to 0. \
+`{\"advance\": 1.6}` runs seconds, at most 600 in all. \
+`{\"expect\": \"player-1\", \"attributes\": {\"Health\": 95}, \"tags\": [], \"without\": []}` checks an instance now. \
+`{\"observe\": \"label\"}` adds the state to the answer. A step may have a `name`.";
+
 pub fn list() -> Value {
     let text = |about: &str| json!({ "type": "string", "description": about });
     let texts = |about: &str| json!({ "type": "array", "items": { "type": "string" }, "minItems": 1, "description": about });
-    let why = || text("Why, in a sentence. Other agents see it.");
+    let revision = |about: &str| json!({ "type": "integer", "minimum": 0, "description": about });
+    let why = || text("Why, in a sentence. Others see it.");
     let string = json!({ "type": "string" });
     let strings = json!({ "type": "array", "items": string });
     let change = json!({
         "type": "object",
         "properties": {
             "do": { "enum": ["set", "insert", "remove", "setText"], "description":
-                "`set` replaces or creates a value or a whole document. `insert` puts a value into an array, before the index at the end of `path`, or at the end with `-`. `remove` removes a value or a document. `setText` replaces a whole `.md` or `.txt` file." },
+                "`set` a value or document, `insert` into an array before the index that ends `path` (`-`: the end), `remove` one, `setText` a whole `.md` or `.txt` file." },
             "path": text("Such as `effects/burn.json#/period`."),
-            "value": { "description": "For `set` and `insert`. Any JSON without `null`." },
+            "value": { "description": "For `set` and `insert`. No `null`." },
             "text": text("For `setText`."),
         },
         "required": ["do", "path"],
-        "additionalProperties": false,
     });
     let tool = |name: &str, about: &str, reads: bool, required: &[&str], properties: Value| {
-        json!({
-            "name": name,
-            "description": about,
-            "inputSchema": {
-                "type": "object",
-                "properties": properties,
-                "required": required,
-                "additionalProperties": false,
-            },
-            "annotations": { "readOnlyHint": reads, "openWorldHint": false },
-        })
+        // Without `additionalProperties`: an unknown argument gets an error that names the right ones.
+        let mut schema = json!({ "type": "object", "properties": properties });
+        if !required.is_empty() {
+            schema["required"] = json!(required);
+        }
+        let mut tool = json!({ "name": name, "description": about, "inputSchema": schema });
+        // `false` is the default.
+        if reads {
+            tool["annotations"] = json!({ "readOnlyHint": true });
+        }
+        tool
     };
     json!([
         tool(
             "start",
-            "Starts your session with the hub and returns a brief. Call it first. It ends your last session and its claims, so use `brief` if you only need the state again.",
+            "Call it first. Starts your session, returns a brief, and ends your last session and its claims. Use `brief` to see the state again.",
             false,
             &["goal"],
             json!({
-                "goal": text("What you are going to do. Other agents see it."),
-                "role": { "enum": ["author", "reviewer", "coordinator", "player"], "description": "`author` if you don't say. The owner of the project decides which ones you can have." },
+                "goal": text("What you will do. Others see it."),
+                "role": { "enum": ["author", "reviewer", "coordinator", "player"], "description": "`author` by default. The owner decides which you may have." },
             }),
         ),
         tool(
             "brief",
-            "Your goal, open tasks, claims, decisions, and what happened since your last call. Use it when you lost track, such as after your context was compacted.",
+            "Your goal, tasks, claims, decisions and news since your last call. Use it after compaction or when you lost track.",
             true,
             &[],
             json!({}),
@@ -146,47 +153,47 @@ pub fn list() -> Value {
         ),
         tool(
             "read",
-            "Reads values and the revision that they are from. Later changes to them become news for you. A large value comes as its keys, a long string in parts.",
+            "Reads values and their revision. Later changes to them become news for you.",
             true,
             &["paths"],
             json!({
-                "paths": texts("Such as `effects/burn.json` or `effects/burn.json#/period`."),
-                "revision": { "type": "integer", "minimum": 0, "description": "Reads them as they were then, such as for a link `path@revision`. Leave it out for the newest values." },
-                "from": { "type": "integer", "description": "The byte where long strings start." },
+                "paths": texts("Such as `effects/burn.json#/period`."),
+                "revision": revision("To read older values."),
+                "from": { "type": "integer", "description": "Where long strings start, in bytes." },
             }),
         ),
         tool(
             "edit",
-            "Changes values, all or none. If somebody changed what you read or write since `base`, nothing is applied and you get the new values, who changed them and why.",
+            "Changes values, all or none. If what you read or write changed since `base`, nothing applies and you get the new values, who and why.",
             false,
             &["base", "changes", "why"],
             json!({
-                "base": { "type": "integer", "minimum": 0, "description": "The revision of the values that you looked at." },
-                "reads": { "type": "array", "items": { "type": "string" }, "description": "Paths of other values that you based this on. If one of them changed since `base`, that is a conflict too." },
+                "base": revision("The revision you read."),
+                "reads": { "type": "array", "items": string, "description": "Other paths you relied on. Their changes since `base` conflict too." },
                 "changes": { "type": "array", "items": change, "minItems": 1 },
                 "why": why(),
             }),
         ),
         tool(
             "workspace",
-            "Your private copy of the project. After `fork`, `list`, `read` and `edit` work in it. `submit` runs the playtests of the project on the result and merges all its edits as one. If there is a conflict or a playtest fails, it tells you and merges nothing. `discard` throws it away. It outlives your session, and ends a week after its last edit.",
+            "A private copy of the project. After `fork`, `list`, `read` and `edit` work in it. `submit` runs the playtests and merges its edits as one, or nothing if one fails or conflicts. `discard` drops it. It lasts until a week after its last edit.",
             false,
             &["do"],
             json!({
                 "do": { "enum": ["fork", "submit", "discard"] },
-                "why": text("For `submit`: why, in a sentence. Other agents see it."),
-                "workspace": text("For `discard`: another one of yours, by its name in the answer to a `fork` that found too many. The one you are in if you don't say."),
+                "why": text("For `submit`. Others see it."),
+                "workspace": text("For `discard`: another of yours, by name."),
             }),
         ),
         tool(
             "playtest",
-            "Plays a script on the game without a window, in your workspace if you are in one, and says what it saw. It is fast, so use it after each change. The first line says whether each `expect` was right, or the first that wasn't, with the value and the tick. An equal playtest on the same documents isn't played twice.",
+            "Plays a script on the game without a window, in your workspace if any. Fast: use it after each change. The first line says if each `expect` held, or which didn't, with value and tick.",
             true,
             &["scene", "steps"],
             json!({
-                "scene": text("The `name` in the scene's document, such as `Arena`."),
-                "steps": { "type": "array", "items": { "type": "object" }, "description": STEPS },
-                "seed": text("16 hex digits, for other random numbers. Always the same ones if you don't say."),
+                "scene": text("The scene's `name`, such as `Arena`."),
+                "steps": { "type": "array", "items": { "type": "object" }, "description": STEPS_SHORT },
+                "seed": text("16 hex digits, for other randomness."),
             }),
         ),
         tool(
@@ -198,60 +205,59 @@ pub fn list() -> Value {
         ),
         tool(
             "fields",
-            "The fields of a kind of document, with types and meaning. Use it before you write one, or a part such as a box region.",
+            "The fields of a kind of document, with types and meaning. Use it before you write one.",
             true,
             &["kind"],
             json!({
                 "kind": text("Such as `Scene` or `Effect`."),
-                "at": text("Keys with `/`, such as `regions/filter`. The whole document if you don't say."),
+                "at": text("Only this part, such as `regions/filter`."),
             }),
         ),
         tool(
             "settle",
-            "Settles all conflicts of your workspace at once. At each path, `theirs` drops your change, `mine` keeps it on top of theirs.",
+            "Settles all conflicts of your workspace. At each path, `theirs` drops your change, `mine` keeps it on top of theirs.",
             false,
             &["base", "paths"],
             json!({
-                "base": { "type": "integer", "minimum": 0, "description": "The revision of the conflict." },
+                "base": revision("The revision of the conflict."),
                 "paths": { "type": "array", "minItems": 1, "items": {
                     "type": "object",
                     "properties": {
-                        "path": text("A path of the conflict, or one that holds it."),
+                        "path": text("A conflict's path, or one holding it."),
                         "take": { "enum": ["theirs", "mine"] },
                     },
                     "required": ["path", "take"],
-                    "additionalProperties": false,
                 } },
             }),
         ),
         tool(
             "claim",
-            "Tells others what you work on, and makes changes there news for you. Do it before you edit. Others can still edit there, unless it is exclusive.",
+            "Tells others what you work on; changes there become news for you. Claim before you edit. Others can still edit there unless exclusive.",
             false,
             &["what", "why"],
             json!({
-                "what": texts("Patterns of documents, such as `effects/**`."),
+                "what": texts("Document patterns, such as `effects/**`."),
                 "why": why(),
-                "exclusive": { "type": "boolean", "description": "Nobody else can write there. Only for what can't be merged. False if you don't say." },
+                "exclusive": { "type": "boolean", "description": "Nobody else can write there. Only for what can't be merged." },
             }),
         ),
         tool(
             "release",
-            "Gives up one of your claims. Do it as soon as you are done there.",
+            "Gives up a claim. Do it once you are done there.",
             false,
             &["claim"],
-            json!({ "claim": text("The id that `claim` returned.") }),
+            json!({ "claim": text("The id from `claim`.") }),
         ),
         tool(
             "say",
-            "Sends a message to other agents. The answer comes as news.",
+            "Sends a message to other agents. Answers come as news.",
             false,
             &["to", "text"],
             json!({
-                "to": text("`agent:<name>`, `role:<role>`, or `docs:<pattern>` for whoever claims or recently changed these documents."),
-                "text": text("Short. Link to values instead of repeating them."),
-                "thread": text("The id of a thread, to answer in it."),
-                "links": { "type": "array", "items": { "type": "string" }, "description": "Values that you mean, as `<path>@<revision>`, such as `effects/burn.json#/period@12`." },
+                "to": text("`agent:<name>`, `role:<role>`, or `docs:<pattern>` for who claims or recently changed them."),
+                "text": text("Short. Link values instead of repeating them."),
+                "thread": text("A thread's id, to answer in it."),
+                "links": { "type": "array", "items": string, "description": "Such as `effects/burn.json#/period@12`." },
             }),
         ),
         tool(
@@ -261,7 +267,7 @@ pub fn list() -> Value {
             &["title", "done_when"],
             json!({
                 "title": text("What to do."),
-                "done_when": text("How to tell that it is done."),
+                "done_when": text("How to tell it is done."),
             }),
         ),
         tool(
@@ -270,28 +276,28 @@ pub fn list() -> Value {
             false,
             &["task", "state"],
             json!({
-                "task": text("The id of the task."),
+                "task": string,
                 "state": { "enum": ["taken", "done", "dropped", "open"] },
-                "agent": text("Who takes it. You, if you don't say. Only a coordinator can name others."),
+                "agent": text("Who takes it. You by default. Only a coordinator names others."),
             }),
         ),
         tool(
             "decide",
-            "Writes down a decision that later work should follow. It is kept in the project.",
+            "Writes down a decision that later work should follow.",
             false,
             &["title", "why"],
             json!({ "title": text("The decision."), "why": why() }),
         ),
         tool(
             "audit",
-            "Follows a value back to the edits that made it: who, when and why, the goal and claims of that session, the steps in its workspace, the threads, decisions and tasks that led there, conflicts, the playtests that ran on it, and whether it was taken back. It only reads the log, so it needs no session.",
+            "Follows a value back to the edits that made it: who, when, why, their goal and claims, workspace steps, threads, decisions, tasks, conflicts, playtests, and if it was taken back. Needs no session.",
             true,
             &["what"],
-            json!({ "what": text("A path like `effects/burn.json#/damage`, with `@12` at revision 12 (`path:a.json#/b@12` is the key `b@12`), `r12` for the edit that made revision 12, `#40` for a log entry, or a UTC time like `2026-12-27T14:17Z`.") }),
+            json!({ "what": text("A path like `effects/burn.json#/damage`, `@12` for revision 12 (`path:a.json#/b@12` is the key `b@12`), `r12` for the edit that made it, `#40` for a log entry, or a UTC time like `2026-12-27T14:17Z`.") }),
         ),
         tool(
             "retro",
-            "Counts what slowed the agents down: conflicts, refused calls, edits taken back, workspaces thrown away, failed playtests, and time spent waiting for answers or after conflicts. It only reads the log, so it needs no session.",
+            "Counts what slowed agents down: conflicts, refused calls, edits taken back, discarded workspaces, failed playtests, time spent waiting. Needs no session.",
             true,
             &[],
             json!({}),
@@ -314,12 +320,12 @@ pub fn list() -> Value {
         ),
         tool(
             "wait",
-            "Returns as soon as there is news for you, such as an answer or a change to what you claimed or read. Use it only if you can't go on without it: other results bring news too.",
+            "Returns once there is news for you, such as an answer or a change to what you claimed or read. Other results bring news too, so wait only when stuck.",
             true,
             &[],
             json!({
                 "seconds": { "type": "integer", "minimum": 0, "maximum": MAX_WAIT, "description":
-                    format!("{WAIT} if you don't say. More only works if your client allows long tool calls.") },
+                    format!("{WAIT} by default. More needs a client that allows long calls.") },
             }),
         ),
     ])
@@ -737,5 +743,17 @@ mod tests {
                 "{name}"
             );
         }
+    }
+
+    #[test]
+    fn an_unknown_argument_names_the_right_ones() {
+        // The list leaves out `additionalProperties`, so this error must say it.
+        let message = json!({ "params": { "arguments": { "goal": "g", "rol": "author" } } });
+        let message = message.to_string();
+        let parsed = parse("start", message.as_bytes(), &AgentId("ada".into())).unwrap();
+        let Err(why) = parsed else {
+            panic!("it takes an unknown argument");
+        };
+        assert!(why.contains("`rol`") && why.contains("`role`"), "{why}");
     }
 }
