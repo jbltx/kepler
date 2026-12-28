@@ -18,7 +18,6 @@ use serde_json::Value;
 use crate::{
     Result,
     run::{bytes_in, command, output},
-    train,
 };
 
 const MAIN: &str = "refs/remotes/origin/main";
@@ -87,8 +86,8 @@ pub fn run(target: &str) -> Result {
     args.extend(push.iter().map(String::as_str));
     output("git", &args)?;
     println!(
-        "pushed. The new commits need the status `review` again, and the label `gate-change` if \
-         they had it. Pull before you work on in another checkout"
+        "pushed. The new commits need the status `review` again. Pull before you work on in another \
+         checkout"
     );
     Ok(())
 }
@@ -107,11 +106,32 @@ fn open_prs() -> Result<Vec<Open>> {
                 number: pr["number"].as_u64().ok_or("a PR without a number")?,
                 branch: text(&pr["headRefName"]),
                 base: text(&pr["baseRefName"]),
-                needs: train::needs(&text(&pr["body"])),
+                needs: needs(&text(&pr["body"])),
                 fork: pr["isCrossRepository"] == true,
             })
         })
         .collect()
+}
+
+/// Finds `Depends on #12` and `Depends on https://github.com/a/b/pull/12`.
+pub fn needs(body: &str) -> Vec<u64> {
+    let mut found = vec![];
+    for line in body.lines() {
+        let line = line.trim_start_matches(['-', '*', ' ']).to_lowercase();
+        let Some(rest) = line.strip_prefix("depends on") else {
+            continue;
+        };
+        for (at, mark) in rest.match_indices("/pull/").chain(rest.match_indices('#')) {
+            let digits: String = rest[at + mark.len()..]
+                .chars()
+                .take_while(char::is_ascii_digit)
+                .collect();
+            found.extend(digits.parse::<u64>().ok());
+        }
+    }
+    found.sort_unstable();
+    found.dedup();
+    found
 }
 
 /// The branches to update for this PR or branch, each after those that it needs.
@@ -132,7 +152,7 @@ fn steps(open: &[Open], target: &str) -> Result<Vec<Step>> {
         }),
     }
     if steps.iter().any(|step| step.branch == "main") {
-        return Err("`main` only changes through the train".into());
+        return Err("`main` only changes through a PR".into());
     }
     Ok(steps)
 }
@@ -229,7 +249,7 @@ impl Shop {
                 files.join("\n  ")
             ));
         }
-        // From the commit that comes in, as the train does: what is on `main` was tested.
+        // From the commit that comes in: what is on `main` was tested.
         self.git(&["checkout", commit, "--", LOCK])?;
         bytes_in(&self.folder, "cargo", &["update", "--workspace", "--quiet"]).map_err(|why| {
             format!("{branch}: can't make {LOCK} again, nothing was pushed\n{why}")
@@ -405,11 +425,18 @@ mod tests {
             ("4", "a fork"),
             ("5", "a fork"),
             ("6", "isn't an open PR"),
-            ("main", "only changes through the train"),
+            ("main", "only changes through a PR"),
         ] {
             let error = steps(&open, target).unwrap_err();
             assert!(error.contains(why), "{target}: {error}");
         }
+    }
+
+    #[test]
+    fn reads_dependencies() {
+        let body = "Adds x.\n\nDepends on #12 and https://github.com/a/b/pull/7.\n- depends on #9\nSee #3.";
+        assert_eq!(needs(body), [7, 9, 12]);
+        assert!(needs("It depends on #4.").is_empty());
     }
 
     /// A manifest with a conflict, as `git checkout --conflict=diff3` writes it.

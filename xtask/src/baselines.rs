@@ -1,9 +1,9 @@
 //! Gates that only get stricter.
 //!
 //! A measured gate keeps its numbers from `main` in `gates/baselines/<name>.json`, one number per
-//! key, such as a crate. A PR fails if one gets worse than that. After a merge, the train writes the
-//! numbers that got better, so the next PR must hold them. Nothing here ever makes one worse: the
-//! owner does that by hand, in a PR with the label `gate-change`.
+//! key, such as a crate. A PR fails if one gets worse than that. After a merge, CI writes the
+//! numbers that got better, so the next PR must hold them: see `ratchet`. Nothing here ever makes
+//! one worse: the owner does that by hand.
 
 use std::{
     collections::BTreeMap,
@@ -23,8 +23,7 @@ pub type Values = BTreeMap<String, f64>;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Better {
     Higher,
-    // For times and sizes, which no gate measures yet.
-    #[cfg_attr(not(test), expect(dead_code))]
+    /// For times and sizes.
     Lower,
 }
 
@@ -42,7 +41,7 @@ pub struct Gate {
     pub tolerance: f64,
 }
 
-/// Every gate with a baseline. The train tightens these after a merge.
+/// Every gate with a baseline. CI tightens these after a merge.
 pub const ALL: [Gate; 1] = [crate::coverage::GATE];
 
 /// Numbers keep this many decimals, so that noise below doesn't change the file.
@@ -58,7 +57,7 @@ impl Gate {
         PathBuf::from(format!("gates/baselines/{}.json", self.name))
     }
 
-    /// Where the gate leaves what it measured, for the train, in a build folder.
+    /// Where the gate leaves what it measured, for CI, in a build folder.
     pub fn measured_file(&self, target: &Path) -> PathBuf {
         target.join("baselines").join(format!("{}.json", self.name))
     }
@@ -122,7 +121,7 @@ impl Gate {
         parse(&read(&file)?).map_err(|e| format!("{}: {e}", file.display()))
     }
 
-    /// Compares with the baseline, and keeps the numbers for the train.
+    /// Compares with the baseline, and keeps the numbers for CI.
     pub fn check(&self, now: &Values) -> Result {
         let file = self.measured_file(&target()?);
         let folder = file.parent().ok_or("no folder")?;
@@ -131,36 +130,6 @@ impl Gate {
             .map_err(|e| format!("{}: {e}", file.display()))?;
         self.compare(&self.read()?, now)
     }
-}
-
-/// What the last gate measured in a build folder, by gate name, for the train. Removes it, so that
-/// it can't count twice.
-pub fn take_measured(target: &Path) -> Result<Value> {
-    let mut all = serde_json::Map::new();
-    for gate in ALL {
-        let file = gate.measured_file(target);
-        if let Ok(text) = read(&file) {
-            all.insert(
-                gate.name.into(),
-                serde_json::to_value(parse(&text)?).map_err(|e| e.to_string())?,
-            );
-            let _ = std::fs::remove_file(&file);
-        }
-    }
-    Ok(Value::Object(all))
-}
-
-/// Says whether numbers from an earlier run hold these baselines. Each gate must have measured.
-pub fn hold(measured: &Value, baseline: impl Fn(&Gate) -> Result<Values>) -> Result {
-    for gate in ALL {
-        let now = measured.get(gate.name).ok_or("a gate has no numbers")?;
-        let now = parse(&now.to_string()).map_err(|e| format!("{}: {e}", gate.name))?;
-        if now.is_empty() {
-            return Err(format!("{}: no numbers", gate.name));
-        }
-        gate.compare(&baseline(&gate)?, &now)?;
-    }
-    Ok(())
 }
 
 /// The baselines that get stricter with what the gates measured, as file and new text. `main`
@@ -332,7 +301,7 @@ mod tests {
     }
 
     #[test]
-    fn the_train_tightens_only_what_got_better() {
+    fn only_what_got_better_tightens() {
         let measured = serde_json::json!({ "coverage": { "a": 70.0, "b": 40.0, "c": 5.0 } });
         let main = |_: &Gate| Ok(values(&[("a", 60.0), ("b", 50.0)]));
         let changed = tightened(&measured, main).unwrap();

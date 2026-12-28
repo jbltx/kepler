@@ -21,7 +21,7 @@ use serde_json::Value;
 
 pub use follow::{Audit, Edit, Thread, Values, WorkspaceEdit, audit};
 pub use retro::{Discarded, Retro, TakenBack, Wait, Waiting, retro};
-pub use target::{Target, format_time};
+pub use target::{LITERAL_PATH, Target, format_time};
 
 /// A value at some revision, as the log knew it.
 #[derive(Clone, Debug, PartialEq, Serialize)]

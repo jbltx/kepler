@@ -121,10 +121,25 @@ impl Member {
     pub fn run(&self, tool: Tool) -> Answer {
         let done = match tool {
             Tool::Start { role, goal } => self.start(role, goal),
-            Tool::Read(paths, revision) => self.ask(|client, session| {
+            Tool::Read {
+                paths,
+                revision: None,
+                from,
+            } => self.ask_inside(
+                Request::Read {
+                    paths,
+                    workspace: None,
+                },
+                from,
+            ),
+            Tool::Read {
+                paths,
+                revision: Some(revision),
+                from,
+            } => self.ask(from, |client, session| {
                 let mut values = Vec::new();
                 let mut inbox = Vec::new();
-                for path in &paths {
+                for path in paths.iter() {
                     let link = Link::Value {
                         path: path.clone(),
                         revision,
@@ -145,7 +160,7 @@ impl Member {
                 }
                 Ok(((Ok(Reply::Values { revision, values }), inbox), None))
             }),
-            Tool::Ask(request) => self.ask_inside(request),
+            Tool::Ask(request) => self.ask_inside(request, 0),
             Tool::Fields { kind, at } => fields::describe(&kind, &at).map(|text| Answer {
                 text,
                 ..Answer::default()
@@ -229,10 +244,13 @@ impl Member {
         });
         let mut answer = match planned {
             Ok((Some(edit), said)) => {
-                let edited = self.ask_inside(Request::Edit {
-                    edit,
-                    workspace: None,
-                });
+                let edited = self.ask_inside(
+                    Request::Edit {
+                        edit,
+                        workspace: None,
+                    },
+                    0,
+                );
                 let mut answer = edited.unwrap_or_else(Answer::failed);
                 let head = if answer.failed {
                     "nothing of the block was applied:\n".into()
@@ -250,15 +268,15 @@ impl Member {
         answer
     }
 
-    /// Asks in the workspace that the agent is in.
-    fn ask_inside(&self, mut request: Request) -> Result<Answer, String> {
+    /// Asks in the workspace that the agent is in. Long strings in the answer start at byte `from`.
+    fn ask_inside(&self, mut request: Request, from: usize) -> Result<Answer, String> {
         let session = self.session().ok_or(NO_SESSION)?;
         // If another program has the seat, the hub refuses the session.
         let current = self.seat(&session).and_then(|seat| seat.workspace);
         workspace::aim(&mut request, current.as_ref())?;
         let mut unsaved = None;
         let inside = Inside::new(&request, current.as_ref());
-        let answer = self.ask(|client, session| {
+        let answer = self.ask(from, |client, session| {
             let ((mut result, inbox), inside) =
                 workspace::call(client, session, request.clone(), inside)?;
             let (project, agent) = (self.hub.folder(), &self.agent);
@@ -275,6 +293,7 @@ impl Member {
     /// Asks the hub, and also for the news.
     fn ask<'a>(
         &self,
+        from: usize,
         ask: impl FnOnce(
             &mut Client,
             &SessionId,
@@ -286,7 +305,7 @@ impl Member {
             ask(&mut client, &session).map_err(|e| describe_trouble(&e))?;
         let mut answer = match result {
             Ok(reply) => {
-                let (text, told) = text::reply(&reply, inside);
+                let (text, told) = text::reply(&reply, inside, from);
                 Answer {
                     text,
                     failed: match &reply {
