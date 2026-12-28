@@ -16,19 +16,22 @@ pub fn decode(bytes: &[u8]) -> Result<Image, Error> {
         Err("only PNG and JPEG pictures are supported".into())
     }
     .map_err(Error)?;
-    if image.width == 0 || image.height == 0 || image.width.max(image.height) > LARGEST {
-        return Err(Error(format!(
-            "a picture of {} by {} pixels",
-            image.width, image.height
-        )));
-    }
     Ok(image)
+}
+
+/// Runs on the header's size, before any buffer for the pixels exists.
+fn fits(width: u32, height: u32) -> Result<(), String> {
+    if width == 0 || height == 0 || width.max(height) > LARGEST {
+        return Err(format!("a picture of {width} by {height} pixels"));
+    }
+    Ok(())
 }
 
 fn png(bytes: &[u8]) -> Result<Image, String> {
     let mut decoder = png::Decoder::new(Cursor::new(bytes));
     decoder.set_transformations(png::Transformations::normalize_to_color8());
     let mut reader = decoder.read_info().map_err(|e| format!("a PNG: {e}"))?;
+    fits(reader.info().width, reader.info().height)?;
     let size = reader.output_buffer_size().ok_or("a PNG too large")?;
     let mut buffer = vec![0; size];
     let info = reader
@@ -54,8 +57,17 @@ fn jpeg(bytes: &[u8]) -> Result<Image, String> {
     use zune_jpeg::zune_core::{
         bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions,
     };
-    let options = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::RGBA);
+    // Our own size check, so both formats refuse alike.
+    let options = DecoderOptions::default()
+        .jpeg_set_out_colorspace(ColorSpace::RGBA)
+        .set_max_width(usize::MAX)
+        .set_max_height(usize::MAX);
     let mut decoder = zune_jpeg::JpegDecoder::new_with_options(ZCursor::new(bytes), options);
+    decoder
+        .decode_headers()
+        .map_err(|e| format!("a JPEG: {e:?}"))?;
+    let info = decoder.info().ok_or("a JPEG without a size")?;
+    fits(u32::from(info.width), u32::from(info.height))?;
     let pixels = decoder.decode().map_err(|e| format!("a JPEG: {e:?}"))?;
     let info = decoder.info().ok_or("a JPEG without a size")?;
     let (width, height) = (u32::from(info.width), u32::from(info.height));
@@ -92,6 +104,36 @@ mod tests {
         assert_eq!(rgba(&[7, 9], 2), [7, 7, 7, 9]);
         assert_eq!(rgba(&[1, 2, 3], 3), [1, 2, 3, 255]);
         assert_eq!(rgba(&[1, 2, 3, 4], 4), [1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn huge_pictures_are_refused_from_the_header() {
+        // A header that claims 100 000 by 100 000 pixels, with no pixels behind it.
+        let mut png = Vec::new();
+        {
+            let mut writer = png::Encoder::new(&mut png, 100_000, 100_000)
+                .write_header()
+                .unwrap();
+            writer.write_chunk(png::chunk::IDAT, &[]).unwrap();
+        }
+        assert_eq!(
+            decode(&png).unwrap_err().0,
+            "a picture of 100000 by 100000 pixels"
+        );
+        // A grey baseline frame of 60 000 by 60 000, its tables, and a scan with no data.
+        let mut jpeg = vec![0xFF, 0xD8, 0xFF, 0xDB, 0, 67, 0];
+        jpeg.extend([1; 64]);
+        jpeg.extend([0xFF, 0xC0, 0, 11, 8, 0xEA, 0x60, 0xEA, 0x60, 1, 1, 0x11, 0]);
+        for class in [0x00, 0x10] {
+            jpeg.extend([0xFF, 0xC4, 0, 20, class, 1]);
+            jpeg.extend([0; 15]);
+            jpeg.push(0);
+        }
+        jpeg.extend([0xFF, 0xDA, 0, 8, 1, 1, 0, 0, 63, 0, 0xFF, 0xD9]);
+        assert_eq!(
+            decode(&jpeg).unwrap_err().0,
+            "a picture of 60000 by 60000 pixels"
+        );
     }
 
     #[test]
