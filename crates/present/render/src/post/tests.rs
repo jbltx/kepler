@@ -1622,3 +1622,33 @@ fn the_passes_of_every_step_are_valid_for_wgpu() {
     let fixed = read(&gpu, &chain, "all_fixed");
     assert_eq!(fixed.len(), 15);
 }
+
+#[test]
+fn a_stage_without_a_budget_says_so_and_a_file_outside_a_stage_is_left_out() {
+    let stages = all_stages().with_files([("readme.md", "Not a stage.")]);
+    assert_eq!(stages.names().collect::<Vec<_>>(), ["all"]);
+    let e = stages.budget("all").unwrap_err().to_string();
+    assert!(e.contains("`all`: its stage.toml says no `budget`"), "{e}");
+    let e = stages.budget("none").unwrap_err().to_string();
+    assert!(
+        e.contains("there is no post stage `none`. There are: all"),
+        "{e}"
+    );
+}
+
+#[test]
+fn a_depth_pyramid_keeps_the_least_or_the_most() {
+    for (how, mode) in [
+        (Reduce::Average, 0.0),
+        (Reduce::Least, 1.0),
+        (Reduce::Most, 2.0),
+    ] {
+        let mut passes = Passes::default();
+        passes.depth_pyramid("hiz", 3, how);
+        let levels: Vec<_> = passes.passes[1..]
+            .iter()
+            .map(|p| (p.level, p.values.clone()))
+            .collect();
+        assert_eq!(levels, [(1, vec![mode]), (2, vec![mode])], "{how:?}");
+    }
+}
