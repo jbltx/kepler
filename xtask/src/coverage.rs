@@ -8,7 +8,7 @@
 
 use std::{
     collections::BTreeMap,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     process::{Command, Stdio},
     sync::{
         Mutex, PoisonError,
@@ -331,40 +331,69 @@ fn crates() -> Result<Vec<Crate>> {
         .collect())
 }
 
+/// The path without `.` and `..`, resolved by name only. A `#[path]` module of one crate names a
+/// file of another one as `gates/scenes/src/../../../crates/...`, and it belongs to the second.
+fn lexical(path: &str) -> PathBuf {
+    let mut clean = PathBuf::new();
+    for part in Path::new(path).components() {
+        match part {
+            Component::CurDir => {}
+            // Above the root is the root.
+            Component::ParentDir => match clean.components().next_back() {
+                Some(Component::Normal(_)) => {
+                    clean.pop();
+                }
+                Some(Component::RootDir | Component::Prefix(_)) => {}
+                _ => clean.push(part),
+            },
+            _ => clean.push(part),
+        }
+    }
+    clean
+}
+
 /// Line coverage in percent, per crate, from the JSON of `llvm-cov export --summary-only`. A file
-/// belongs to the crate with the longest folder around it: crates can hold other crates.
+/// belongs to the crate with the longest folder around it: crates can hold other crates. A file
+/// that two crates compile, through `#[path]`, counts once, for the crate whose folder holds it.
 fn per_crate(report: &str, crates: &[Crate]) -> Result<Values> {
     let value: Value = serde_json::from_str(report).map_err(|e| e.to_string())?;
     let files = value["data"][0]["files"]
         .as_array()
         .ok_or("no files in the coverage report")?;
-    let mut lines: BTreeMap<&str, (u64, u64)> = BTreeMap::new();
+    let folders: Vec<(PathBuf, &Crate)> = crates.iter().map(|c| (lexical(&c.folder), c)).collect();
+    // One entry per real file. llvm-cov merges a file only under one spelling of its path, so
+    // keep the spelling whose tests reached the most lines.
+    let mut unique: BTreeMap<PathBuf, (u64, u64)> = BTreeMap::new();
     for file in files {
-        let name = file["filename"].as_str().unwrap_or_default();
-        let owner = crates
+        let path = lexical(file["filename"].as_str().unwrap_or_default());
+        let summary = &file["summary"]["lines"];
+        let covered = summary["covered"].as_u64().unwrap_or(0);
+        let count = summary["count"].as_u64().unwrap_or(0);
+        let entry = unique.entry(path).or_default();
+        if (covered, count) > *entry {
+            *entry = (covered, count);
+        }
+    }
+    let mut lines: BTreeMap<&str, (u64, u64)> = BTreeMap::new();
+    for (path, (covered, count)) in &unique {
+        let Some((folder, owner)) = folders
             .iter()
-            .filter(|c| name.starts_with(c.folder.as_str()))
-            .max_by_key(|c| c.folder.len());
-        let Some(Crate {
-            name: owner,
-            folder,
-            ..
-        }) = owner
+            .filter(|(folder, _)| path.starts_with(folder))
+            .max_by_key(|(folder, _)| folder.components().count())
         else {
             continue;
         };
         // Tests cover themselves. Only the code that they test counts.
-        let inner = &name[folder.len()..];
-        if ["tests/", "benches/", "examples/"]
+        let inner = path.strip_prefix(folder).unwrap_or(path);
+        if ["tests", "benches", "examples"]
             .iter()
             .any(|d| inner.starts_with(d))
         {
             continue;
         }
-        let summary = &file["summary"]["lines"];
-        let entry = lines.entry(owner.as_str()).or_default();
-        entry.0 += summary["covered"].as_u64().unwrap_or(0);
-        entry.1 += summary["count"].as_u64().unwrap_or(0);
+        let entry = lines.entry(owner.name.as_str()).or_default();
+        entry.0 += covered;
+        entry.1 += count;
     }
     Ok(lines
         .into_iter()
@@ -407,6 +436,49 @@ mod tests {
         let now = per_crate(&report.to_string(), &crates).unwrap();
         let expected: Values = [("combat".to_owned(), 50.0), ("sdk".to_owned(), 50.0)].into();
         assert_eq!(now, expected);
+    }
+
+    #[test]
+    fn a_file_counts_for_the_crate_whose_folder_holds_it() {
+        let crates = [
+            ("kepler-scenes", "/w/gates/scenes/"),
+            ("kepler-spatial", "/w/crates/sim/spatial/"),
+            ("kepler-arena", "/w/games/arena/"),
+        ]
+        .map(|(name, folder)| Crate {
+            name: name.into(),
+            folder: folder.into(),
+            targets: vec![],
+        });
+        let file = |name: &str, covered: u64, count: u64| {
+            serde_json::json!({
+                "filename": name,
+                "summary": { "lines": { "covered": covered, "count": count } }
+            })
+        };
+        let report = serde_json::json!({ "data": [{ "files": [
+            file("/w/gates/scenes/src/lib.rs", 9, 10),
+            // Scenes compiles both examples with `#[path]`.
+            file("/w/gates/scenes/src/../../../crates/sim/spatial/examples/region_digest.rs", 0, 30),
+            file("/w/gates/scenes/src/../../../games/arena/examples/arena_digest.rs", 1, 20),
+            file("/w/crates/sim/spatial/src/./grid.rs", 3, 4),
+            // The same file, once through scenes and once in its own crate.
+            file("/w/gates/scenes/src/../../../crates/sim/spatial/src/shared.rs", 1, 4),
+            file("/w/crates/sim/spatial/src/shared.rs", 4, 4),
+            file("/w/games/arena/src/lib.rs", 1, 2),
+            // A folder whose name only starts like a crate's.
+            file("/w/games/arena-old/src/lib.rs", 0, 50),
+        ]}]});
+        let now = per_crate(&report.to_string(), &crates).unwrap();
+        let expected: Values = [
+            ("kepler-arena".to_owned(), 50.0),
+            ("kepler-scenes".to_owned(), 90.0),
+            ("kepler-spatial".to_owned(), 87.5),
+        ]
+        .into();
+        assert_eq!(now, expected);
+        assert_eq!(lexical("/a/b/../../../c"), PathBuf::from("/c"));
+        assert_eq!(lexical("a/../../c"), PathBuf::from("../c"));
     }
 
     #[test]
