@@ -1,0 +1,172 @@
+//! Goblins that somebody drives: decisions, their deadline in ticks, and replays without anybody.
+
+use kepler_arena::{Arena, DEADLINE, DOCUMENTS, Decision, Input, NotTaken, Setup};
+use kepler_replay::{Game, Recorder, play};
+use std::sync::Arc;
+
+fn setup() -> Arc<Setup> {
+    Arc::new(Setup::from_texts(&DOCUMENTS).unwrap())
+}
+
+fn decide(character: &str, decision: Decision) -> Input {
+    Input::Decide {
+        character: character.into(),
+        decision,
+    }
+}
+
+fn feet(arena: &Arena, name: &str) -> [f64; 3] {
+    arena.sight(name).unwrap().me.position
+}
+
+fn advance(arena: &mut Arena, ticks: u64) {
+    for _ in 0..ticks {
+        arena.tick().unwrap();
+    }
+}
+
+/// Walks goblin-1 from where it starts towards the hero, until it sees the hero.
+fn walk_until_it_sees(arena: &mut Arena) {
+    arena
+        .input(&decide("goblin-1", Decision::Walk([-1.0, -0.6])))
+        .unwrap();
+    for _ in 0..DEADLINE {
+        if !arena.sight("goblin-1").unwrap().sees.is_empty() {
+            return;
+        }
+        arena.tick().unwrap();
+    }
+    panic!("goblin-1 never saw the hero");
+}
+
+#[test]
+fn a_goblin_walks_where_it_decided_until_the_deadline() {
+    let setup = setup();
+    let mut arena = Arena::new(&setup, 7);
+    let start = feet(&arena, "goblin-1");
+    arena
+        .input(&decide("goblin-1", Decision::Walk([1.0, 0.0])))
+        .unwrap();
+    let sight = arena.sight("goblin-1").unwrap();
+    assert_eq!(sight.decision, Some(Decision::Walk([1.0, 0.0])));
+    assert_eq!(sight.until, Some(DEADLINE));
+    advance(&mut arena, 60);
+    let after = feet(&arena, "goblin-1");
+    // Three metres a second, its chase speed.
+    assert!(
+        (after[0] - start[0] - 3.0).abs() < 0.1,
+        "{start:?} {after:?}"
+    );
+    assert!((after[2] - start[2]).abs() < 0.01, "{start:?} {after:?}");
+    assert!(arena.sight("goblin-1").unwrap().facing[0] > 0.0);
+    advance(&mut arena, DEADLINE - 60);
+    let sight = arena.sight("goblin-1").unwrap();
+    assert_eq!((sight.decision, sight.until), (None, None));
+    // By itself it sees nobody from there, so it stands.
+    let stopped = feet(&arena, "goblin-1");
+    advance(&mut arena, 30);
+    assert!((feet(&arena, "goblin-1")[0] - stopped[0]).abs() < 0.01);
+    // The other goblin decides by itself all along.
+    assert_eq!(arena.sight("goblin-2").unwrap().decision, None);
+}
+
+#[test]
+fn a_newer_decision_takes_over_and_restarts_the_deadline() {
+    let setup = setup();
+    let mut arena = Arena::new(&setup, 7);
+    arena
+        .input(&decide("goblin-1", Decision::Walk([1.0, 0.0])))
+        .unwrap();
+    advance(&mut arena, 30);
+    arena.input(&decide("goblin-1", Decision::Stand)).unwrap();
+    assert_eq!(arena.sight("goblin-1").unwrap().until, Some(30 + DEADLINE));
+    let there = feet(&arena, "goblin-1");
+    advance(&mut arena, 60);
+    assert!((feet(&arena, "goblin-1")[0] - there[0]).abs() < 0.01);
+}
+
+#[test]
+fn a_goblin_chases_only_whom_it_sees_and_claws_it() {
+    let setup = setup();
+    let mut arena = Arena::new(&setup, 7);
+    // It looks away from the hero at the start.
+    let chase = decide("goblin-1", Decision::Chase("player-1".into()));
+    assert_eq!(
+        arena.input(&chase),
+        Err(NotTaken::Unseen {
+            character: "goblin-1".into(),
+            target: "player-1".into(),
+        })
+    );
+    walk_until_it_sees(&mut arena);
+    let sight = arena.sight("goblin-1").unwrap();
+    assert_eq!(sight.sees[0].name, "player-1");
+    assert_eq!(sight.sees[0].team.as_deref(), Some("Player"));
+    let health = arena.value("player-1", "Health").unwrap();
+    arena.input(&chase).unwrap();
+    advance(&mut arena, DEADLINE);
+    assert!(arena.value("player-1", "Health").unwrap() < health);
+}
+
+#[test]
+fn decisions_that_make_no_sense_are_refused() {
+    let setup = setup();
+    let mut arena = Arena::new(&setup, 7);
+    let hash = arena.world().hash().unwrap();
+    for (input, refused) in [
+        (
+            decide("player-1", Decision::Stand),
+            NotTaken::Undriven("player-1".into()),
+        ),
+        (
+            decide("nobody", Decision::Stand),
+            NotTaken::Undriven("nobody".into()),
+        ),
+        (
+            decide("goblin-1", Decision::Walk([1.5, 0.0])),
+            NotTaken::Walk([1.5, 0.0]),
+        ),
+        (
+            decide("goblin-1", Decision::Chase("nobody".into())),
+            NotTaken::Unseen {
+                character: "goblin-1".into(),
+                target: "nobody".into(),
+            },
+        ),
+    ] {
+        assert_eq!(arena.input(&input), Err(refused));
+    }
+    let nan = decide("goblin-1", Decision::Walk([f32::NAN, 0.0]));
+    assert!(matches!(arena.input(&nan), Err(NotTaken::Walk(_))));
+    assert_eq!(arena.world().hash().unwrap(), hash);
+}
+
+/// A decision of whoever drove the goblin is an input of the journal, so the replay plays without
+/// them. A snapshot holds the decisions that hold.
+#[test]
+fn a_replay_of_decisions_gives_the_same_hashes() {
+    let setup = setup();
+    let mut recorder = Recorder::new(Arena::new(&setup, 7), setup.header(7), 50);
+    recorder
+        .input(decide("goblin-1", Decision::Walk([-1.0, -0.6])))
+        .unwrap();
+    recorder.advance(80).unwrap();
+    recorder
+        .input(decide("goblin-1", Decision::Chase("player-1".into())))
+        .unwrap();
+    recorder.advance(40).unwrap();
+    recorder.input(Input::Move([1.0, 0.0])).unwrap();
+    recorder.advance(200).unwrap();
+    let (replay, game) = recorder.finish().unwrap();
+    let fresh = || Arena::new(&setup, 7);
+    let again = play(&replay, fresh(), fresh).unwrap();
+    assert_eq!(again.world().hash(), game.world().hash());
+
+    // Without the decisions the run is another one.
+    let mut alone = fresh();
+    advance(&mut alone, 80);
+    advance(&mut alone, 40);
+    alone.input(&Input::Move([1.0, 0.0])).unwrap();
+    advance(&mut alone, 200);
+    assert_ne!(alone.world().hash(), game.world().hash());
+}
