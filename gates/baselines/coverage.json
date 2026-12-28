@@ -1,6 +1,6 @@
 {
   "kepler": 94.47,
-  "kepler-arena": 98.29,
+  "kepler-arena": 98.37,
   "kepler-audit": 99.35,
   "kepler-blocks": 96.39,
   "kepler-content": 98.29,
@@ -9,17 +9,19 @@
   "kepler-editor": 76.49,
   "kepler-example-combat": 93.75,
   "kepler-hub": 96.64,
+  "kepler-input": 97.05,
   "kepler-math": 99.79,
   "kepler-physics": 99.37,
-  "kepler-player": 83.49,
+  "kepler-player": 86.84,
   "kepler-protocol": 97.25,
-  "kepler-render": 43.2,
+  "kepler-render": 89.41,
   "kepler-replay": 98.89,
-  "kepler-scenes": 95.79,
+  "kepler-scenes": 99.74,
   "kepler-script": 89.37,
   "kepler-sdk": 86.94,
   "kepler-spatial": 100,
   "kepler-test-engine": 99.26,
   "kepler-test-mischief": 87.86,
-  "kepler-ugas": 98.91
+  "kepler-ugas": 98.91,
+  "kepler-ui": 97
 }
