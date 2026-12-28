@@ -1587,6 +1587,7 @@ dependencies = [
  "kepler-content",
  "serde",
  "serde_json",
+ "web-sys",
 ]
 
 [[package]]
