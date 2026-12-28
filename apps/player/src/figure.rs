@@ -1,9 +1,9 @@
 //! Characters as skinned models: the clip follows what each does in the game. Only the picture
 //! knows a pose, so no model can change a state hash.
 
-use kepler_anim::{Animator, Clips, Doing, Model, TEST_FIGURE};
+use kepler_anim::{Animator, Clips, Doing, Image, Model, TEST_FIGURE};
 use kepler_math::{Transform, Vec3};
-use kepler_render::Figure;
+use kepler_render::{Figure, Texture};
 use std::sync::Arc;
 
 /// A model and the clip of each [`Doing`], loaded once.
@@ -96,8 +96,19 @@ impl Posed {
                 normals: s.normals,
                 indices: s.indices,
                 color: s.color,
+                uvs: s.uvs,
+                base_color: s.textures.base_color.map(texture),
+                normal: s.textures.normal.map(texture),
             })
             .collect()
+    }
+}
+
+/// The same bytes, so that the renderer sends them once.
+fn texture(image: Image) -> Texture {
+    Texture {
+        size: [image.width, image.height],
+        rgba: image.rgba,
     }
 }
 

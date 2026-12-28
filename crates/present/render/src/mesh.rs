@@ -9,6 +9,8 @@ pub(crate) struct Vertex {
     /// 1 or -1 for the two ends of a capsule. The shader moves them apart along Y, so that one mesh
     /// is right for every capsule. A capsule of length zero is a sphere.
     pub end: f32,
+    /// Where it is on the pictures of a [`Figure`](crate::Figure).
+    pub uv: [f32; 2],
 }
 
 pub(crate) struct Mesh {
@@ -33,6 +35,7 @@ pub(crate) fn cube() -> Mesh {
                     position,
                     normal,
                     end: 0.0,
+                    uv: [0.0; 2],
                 });
             }
             indices.extend([0, 1, 2, 0, 2, 3].map(|i| first + i));
@@ -56,6 +59,7 @@ pub(crate) fn capsule() -> Mesh {
                     position,
                     normal: position,
                     end,
+                    uv: [0.0; 2],
                 });
             }
         }

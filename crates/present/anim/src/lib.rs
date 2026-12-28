@@ -11,6 +11,7 @@
 
 mod clips;
 mod glb;
+mod image;
 mod matrix;
 mod pose;
 
@@ -26,7 +27,7 @@ use std::sync::Arc;
 /// clip for each [`Doing`]. `tests/fixture.rs` makes it.
 pub const TEST_FIGURE: &[u8] = include_bytes!("../fixtures/two-bones.glb");
 
-/// What a GLB file holds that a picture needs: nodes, skins, triangles and clips.
+/// What a GLB file holds that a picture needs: nodes, skins, triangles, pictures and clips.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Model {
     pub nodes: Vec<Node>,
@@ -68,8 +69,30 @@ pub struct Part {
     pub weights: Vec<[f32; 4]>,
     /// Three for each triangle, counterclockwise.
     pub indices: Arc<[u32]>,
-    /// sRGB, from the material's base color.
+    /// sRGB, from the material's base color factor.
     pub color: [u8; 3],
+    /// Where each vertex is on the pictures of its material, from `TEXCOORD_0`. Empty without one.
+    pub uvs: Arc<[[f32; 2]]>,
+    /// The material's pictures. Each needs [`Part::uvs`].
+    pub textures: Textures,
+}
+
+/// The pictures of a material that a picture of the game draws.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Textures {
+    /// sRGB, times [`Part::color`].
+    pub base_color: Option<Image>,
+    /// A normal in the space of the surface: X along U, Y against V, as glTF says.
+    pub normal: Option<Image>,
+}
+
+/// A decoded picture: four bytes for each pixel, red, green, blue and alpha, row by row from the
+/// top. Parts that share one share its bytes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Image {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Arc<[u8]>,
 }
 
 /// A glTF animation.

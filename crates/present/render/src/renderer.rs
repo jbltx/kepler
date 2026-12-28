@@ -1,4 +1,5 @@
 use crate::mesh::{Mesh, Vertex, capsule, cube};
+use crate::texture::{Pair, Textures};
 use crate::view::Matrix;
 use crate::{Figure, Frame, Gpu, Shape, Thing, View};
 use bytemuck::{Pod, Zeroable};
@@ -87,34 +88,44 @@ struct Figures {
     indices: Vec<u32>,
     /// Indices, the first vertex, and the instance of each figure.
     draws: Vec<(Range<u32>, i32, u32)>,
+    /// The group of the pictures of each figure.
+    pictures: Vec<Pair>,
 }
 
 impl Figures {
-    /// Adds an instance for each figure.
-    fn new(figures: &[Figure], instances: &mut Vec<Instance>) -> Self {
+    /// Adds an instance for each figure, and sends their pictures that are new.
+    fn new(
+        figures: &[Figure],
+        instances: &mut Vec<Instance>,
+        mut pictures: impl FnMut(&Figure) -> Pair,
+    ) -> Self {
         let mut all = Self::default();
         for figure in figures {
             debug_assert_eq!(figure.positions.len(), figure.normals.len());
+            debug_assert!(figure.uvs.is_empty() || figure.uvs.len() == figure.positions.len());
+            let uv = |i: usize| figure.uvs.get(i).copied().unwrap_or_default();
             let count = |n: usize| u32::try_from(n).expect("fewer vertices than memory holds");
             let base = i32::try_from(all.vertices.len()).expect("fewer vertices than memory holds");
             let start = count(all.indices.len());
-            all.vertices
-                .extend(
-                    figure
-                        .positions
-                        .iter()
-                        .zip(&figure.normals)
-                        .map(|(p, n)| Vertex {
-                            position: [p.x, p.y, p.z],
-                            normal: [n.x, n.y, n.z],
-                            end: 0.0,
-                        }),
-                );
+            all.vertices.extend(
+                figure
+                    .positions
+                    .iter()
+                    .zip(&figure.normals)
+                    .enumerate()
+                    .map(|(i, (p, n))| Vertex {
+                        position: [p.x, p.y, p.z],
+                        normal: [n.x, n.y, n.z],
+                        end: 0.0,
+                        uv: uv(i),
+                    }),
+            );
             all.indices.extend(figure.indices.iter());
             let instance = count(instances.len());
             instances.push(Instance::figure(figure));
             all.draws
                 .push((start..count(all.indices.len()), base, instance));
+            all.pictures.push(pictures(figure));
         }
         all
     }
@@ -160,6 +171,8 @@ pub struct Renderer {
     /// For [`Figure`]s: vertices and indices, which grow as needed.
     figure_vertices: wgpu::Buffer,
     figure_indices: wgpu::Buffer,
+    /// The pictures of figures, and plain ones for things.
+    textures: Textures,
     /// Color and depth with [`SAMPLES`], for frames of this size.
     layers: Option<([u32; 2], wgpu::TextureView, wgpu::TextureView)>,
 }
@@ -215,12 +228,17 @@ impl Renderer {
             ],
         );
         let shader = device.create_shader_module(wgpu::include_wgsl!("shader.wgsl"));
-        let both = [Some(&globals_layout), Some(&shadow_layout)];
+        let textures = Textures::new(gpu);
+        let all = [
+            Some(&globals_layout),
+            Some(&shadow_layout),
+            Some(&textures.layout),
+        ];
         Self {
             format,
-            picture: pipeline(device, &shader, "vertex", &both, Some(format)),
+            picture: pipeline(device, &shader, "vertex", &all, Some(format)),
             // It draws the shadow map, so it can't read it.
-            shadow: pipeline(device, &shader, "shadow", &both[..1], None),
+            shadow: pipeline(device, &shader, "shadow", &all[..1], None),
             globals,
             globals_group,
             shadow_map,
@@ -230,6 +248,7 @@ impl Renderer {
             instances: instance_buffer(device, 1024),
             figure_vertices: buffer(device, 1 << 16, BufferUsages::VERTEX),
             figure_indices: buffer(device, 1 << 16, BufferUsages::INDEX),
+            textures,
             layers: None,
         }
     }
@@ -265,7 +284,12 @@ impl Renderer {
         let mut instances = Vec::with_capacity(things.len() + signs.len() + figures.len());
         let things = parts(&mut instances, things, false);
         let signs = parts(&mut instances, signs, true);
-        let figures = Figures::new(figures, &mut instances);
+        self.textures.forget_unused();
+        let textures = &mut self.textures;
+        let plain = textures.prepare(gpu, None, None);
+        let figures = Figures::new(figures, &mut instances, |f| {
+            textures.prepare(gpu, f.base_color.as_ref(), f.normal.as_ref())
+        });
         let bytes: &[u8] = bytemuck::cast_slice(&instances);
         if bytes.len() as u64 > self.instances.size() {
             self.instances = instance_buffer(&gpu.device, instances.len().next_power_of_two());
@@ -307,8 +331,8 @@ impl Renderer {
             });
             pass.set_pipeline(&self.shadow);
             pass.set_bind_group(0, &self.globals_group, &[]);
-            self.models(&mut pass, &things);
-            self.figures(&mut pass, &figures);
+            self.models(&mut pass, &things, None);
+            self.figures(&mut pass, &figures, false);
         }
         {
             let [r, g, b] = SKY.map(f64::from);
@@ -329,14 +353,18 @@ impl Renderer {
             pass.set_pipeline(&self.picture);
             pass.set_bind_group(0, &self.globals_group, &[]);
             pass.set_bind_group(1, &self.shadow_group, &[]);
-            self.models(&mut pass, &things);
-            self.figures(&mut pass, &figures);
-            self.models(&mut pass, &signs);
+            self.models(&mut pass, &things, Some(plain));
+            self.figures(&mut pass, &figures, true);
+            self.models(&mut pass, &signs, Some(plain));
         }
         gpu.queue.submit([encoder.finish()]);
     }
 
-    fn models(&self, pass: &mut wgpu::RenderPass<'_>, parts: &[Part]) {
+    /// With `pictures` for a pipeline that reads them.
+    fn models(&self, pass: &mut wgpu::RenderPass<'_>, parts: &[Part], pictures: Option<Pair>) {
+        if let Some(pictures) = pictures {
+            pass.set_bind_group(2, self.textures.group(pictures), &[]);
+        }
         pass.set_vertex_buffer(1, self.instances.slice(..));
         // A browser warns about a draw of nothing.
         for (boxes, instances) in parts.iter().filter(|(_, some)| !some.is_empty()) {
@@ -347,18 +375,22 @@ impl Renderer {
         }
     }
 
-    fn figures(&self, pass: &mut wgpu::RenderPass<'_>, figures: &Figures) {
+    fn figures(&self, pass: &mut wgpu::RenderPass<'_>, figures: &Figures, pictures: bool) {
         if figures.draws.is_empty() {
             return;
         }
         pass.set_vertex_buffer(0, self.figure_vertices.slice(..));
         pass.set_vertex_buffer(1, self.instances.slice(..));
         pass.set_index_buffer(self.figure_indices.slice(..), wgpu::IndexFormat::Uint32);
-        for (indices, base, instance) in &figures.draws {
+        for ((indices, base, instance), &pair) in figures.draws.iter().zip(&figures.pictures) {
             // A browser warns about a draw of nothing.
-            if !indices.is_empty() {
-                pass.draw_indexed(indices.clone(), *base, *instance..instance + 1);
+            if indices.is_empty() {
+                continue;
             }
+            if pictures {
+                pass.set_bind_group(2, self.textures.group(pair), &[]);
+            }
+            pass.draw_indexed(indices.clone(), *base, *instance..instance + 1);
         }
     }
 }
@@ -499,7 +531,9 @@ const VERTEX_BUFFERS: [wgpu::VertexBufferLayout<'static>; 2] = [
     wgpu::VertexBufferLayout {
         array_stride: size_of::<Vertex>() as u64,
         step_mode: wgpu::VertexStepMode::Vertex,
-        attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32],
+        attributes: &wgpu::vertex_attr_array![
+            0 => Float32x3, 1 => Float32x3, 2 => Float32, 8 => Float32x2
+        ],
     },
     wgpu::VertexBufferLayout {
         array_stride: size_of::<Instance>() as u64,
@@ -623,14 +657,23 @@ mod tests {
             normals: vec![Vec3::Y; vertices],
             indices: indices.into(),
             color: [10, 20, 30],
+            uvs: vec![[0.5, 0.25]; vertices].into(),
+            base_color: None,
+            normal: None,
         };
         let mut instances = vec![Instance::new(&thing(BOX, 0.0, false), false)];
         let figures = [
             figure(3, &[0, 1, 2], 1.0),
             figure(4, &[0, 1, 2, 0, 2, 3], 2.0),
         ];
-        let all = Figures::new(&figures, &mut instances);
+        let mut asked = 0;
+        let all = Figures::new(&figures, &mut instances, |_| {
+            asked += 1;
+            (Some(asked), None)
+        });
         assert_eq!(all.vertices.len(), 7);
+        assert_eq!(all.vertices[6].uv, [0.5, 0.25]);
+        assert_eq!(all.pictures, [(Some(1), None), (Some(2), None)]);
         assert_eq!(all.indices, [0, 1, 2, 0, 1, 2, 0, 2, 3]);
         assert_eq!(all.draws, [(0..3, 0, 1), (3..9, 3, 2)]);
         let i = &instances[2];
@@ -738,7 +781,8 @@ mod tests {
             [
                 offset_of!(Vertex, position),
                 offset_of!(Vertex, normal),
-                offset_of!(Vertex, end)
+                offset_of!(Vertex, end),
+                offset_of!(Vertex, uv)
             ]
         );
         assert_eq!(
@@ -768,6 +812,7 @@ mod tests {
             let taken = module.types[member.ty].inner.components().unwrap_or(1);
             let numbers = match given.format {
                 wgpu::VertexFormat::Float32 => 1,
+                wgpu::VertexFormat::Float32x2 => 2,
                 wgpu::VertexFormat::Float32x3 => 3,
                 wgpu::VertexFormat::Float32x4 | wgpu::VertexFormat::Unorm8x4 => 4,
                 other => panic!("{other:?}"),
@@ -803,9 +848,31 @@ mod tests {
             normals: vec![Vec3::Y; vertices],
             indices: (0..u32::try_from(vertices).unwrap()).collect(),
             color: [1, 2, 3],
+            uvs: vec![[0.0; 2]; vertices].into(),
+            base_color: None,
+            normal: None,
         };
-        let figures = [figure(30_000), figure(0), figure(3)];
+        // A picture of odd size, shared by two figures, and one without.
+        let picture = crate::Texture {
+            size: [3, 5],
+            rgba: vec![200; 4 * 15].into(),
+        };
+        let textured = Figure {
+            base_color: Some(picture.clone()),
+            normal: Some(picture.clone()),
+            ..figure(3)
+        };
+        let figures = [figure(30_000), figure(0), textured.clone(), textured];
         renderer.draw_with_figures(&gpu, &canvas.frame(), &view, &things, &[], &figures);
+        // Each picture once, and a group for plain things and one for the pictures.
+        assert_eq!(renderer.textures.count(), (2, 2));
+        drop((figures, picture));
+        renderer.draw(&gpu, &canvas.frame(), &view, &[]);
+        assert_eq!(
+            renderer.textures.count(),
+            (0, 1),
+            "nobody holds the picture any more"
+        );
         // Another size needs other layers.
         let small = crate::Canvas::new(&gpu, [16, 16]);
         renderer.draw(&gpu, &small.frame(), &view, &[]);

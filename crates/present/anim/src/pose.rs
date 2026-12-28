@@ -1,4 +1,4 @@
-use crate::{Channel, Interpolation, Matrix, Model, Path};
+use crate::{Channel, Interpolation, Matrix, Model, Path, Textures};
 use kepler_math::{Quat, Vec3};
 use std::sync::Arc;
 
@@ -30,6 +30,8 @@ pub struct Skinned {
     pub normals: Vec<Vec3>,
     pub indices: Arc<[u32]>,
     pub color: [u8; 3],
+    pub uvs: Arc<[[f32; 2]]>,
+    pub textures: Textures,
 }
 
 impl Model {
@@ -125,6 +127,8 @@ impl Model {
                     normals,
                     indices: part.indices.clone(),
                     color: part.color,
+                    uvs: part.uvs.clone(),
+                    textures: part.textures.clone(),
                 }
             })
             .collect()

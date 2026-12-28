@@ -13,11 +13,16 @@ struct Globals {
 @group(0) @binding(0) var<uniform> globals: Globals;
 @group(1) @binding(0) var shadow_map: texture_depth_2d;
 @group(1) @binding(1) var shadow_sampler: sampler_comparison;
+// The pictures of a figure. Things get white and a normal straight out.
+@group(2) @binding(0) var base_color: texture_2d<f32>;
+@group(2) @binding(1) var normal_map: texture_2d<f32>;
+@group(2) @binding(2) var picture_sampler: sampler;
 
 struct Input {
     @location(0) position: vec3f,
     @location(1) normal: vec3f,
     @location(2) end: f32,
+    @location(8) uv: vec2f,
     // One per thing.
     @location(3) center: vec3f,
     @location(4) half: f32,
@@ -33,6 +38,7 @@ struct Point {
     @location(1) normal: vec3f,
     @location(2) local: vec3f,
     @location(3) @interpolate(flat) color: vec4f,
+    @location(4) uv: vec2f,
 }
 
 fn rotate(q: vec4f, v: vec3f) -> vec3f {
@@ -59,7 +65,32 @@ fn vertex(in: Input) -> Point {
     out.normal = rotate(in.rotation, in.normal);
     out.position = globals.picture_from_world * vec4f(out.world, 1.0);
     out.color = vec4f(pow(in.color.rgb, vec3f(2.2)), in.color.a);
+    out.uv = in.uv;
     return out;
+}
+
+// The normal of the normal map, in a frame made from how the position and the picture change
+// between pixels, so that a mesh needs no tangents.
+// See http://www.thetenthplanet.de/archives/1180
+fn mapped(normal: vec3f, world: vec3f, uv: vec2f) -> vec3f {
+    let map = textureSample(normal_map, picture_sampler, uv).xyz * 2.0 - 1.0;
+    let dp1 = dpdx(world);
+    let dp2 = dpdy(world);
+    let duv1 = dpdx(uv);
+    let duv2 = dpdy(uv);
+    let dp2_across = cross(dp2, normal);
+    let dp1_across = cross(normal, dp1);
+    // The article leaves out a division by this, which only changes the length, but its sign
+    // depends on which way the rows of pixels go.
+    let side = select(-1.0, 1.0, dot(cross(dp1, dp2), normal) >= 0.0);
+    let along_u = (dp2_across * duv1.x + dp1_across * duv2.x) * side;
+    let along_v = (dp2_across * duv1.y + dp1_across * duv2.y) * side;
+    let most = max(dot(along_u, along_u), dot(along_v, along_v));
+    let scale = inverseSqrt(max(most, 1e-30));
+    // V goes down the picture, and Y of a glTF normal map up.
+    let bent = normalize(along_u * scale * map.x - along_v * scale * map.y + normal * map.z);
+    // A thing has the same point of the picture everywhere, so no frame.
+    return select(normal, bent, most > 1e-20);
 }
 
 // 1 or -1 for the squares, and the average of what a pixel covers where they are smaller than that.
@@ -93,11 +124,12 @@ fn sunlight(world: vec3f, normal: vec3f) -> f32 {
 
 @fragment
 fn fragment(in: Point) -> @location(0) vec4f {
-    let normal = normalize(in.normal);
-    let to_eye = normalize(globals.eye - in.world);
-    // Outside of the condition, because it compares neighbouring pixels.
+    // Outside of the conditions, because these compare neighbouring pixels.
+    let normal = mapped(normalize(in.normal), in.world, in.uv);
+    let surface = textureSample(base_color, picture_sampler, in.uv).rgb;
     let shade = 1.0 + 0.16 * squares(in.local);
-    let color = in.color.rgb * select(1.0, shade, in.color.a > 0.75);
+    let to_eye = normalize(globals.eye - in.world);
+    let color = in.color.rgb * surface * select(1.0, shade, in.color.a > 0.75);
     if in.color.a > 0.25 && in.color.a < 0.75 {
         return vec4f(in.color.rgb, 1.0);
     }

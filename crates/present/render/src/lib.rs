@@ -10,6 +10,7 @@ mod gpu;
 mod mesh;
 mod overlay;
 mod renderer;
+mod texture;
 mod view;
 
 pub use gpu::{Canvas, Error, Frame, Gpu, Screen};
@@ -57,6 +58,22 @@ pub struct Figure {
     pub normals: Vec<Vec3>,
     /// Three for each triangle, counterclockwise from the front.
     pub indices: Arc<[u32]>,
-    /// sRGB, as in a picture editor.
+    /// sRGB, as in a picture editor. It multiplies [`Figure::base_color`].
     pub color: [u8; 3],
+    /// Where each vertex is on its pictures. Empty without pictures.
+    pub uvs: Arc<[[f32; 2]]>,
+    /// The colors of its surface, sRGB.
+    pub base_color: Option<Texture>,
+    /// Normals in the space of the surface: X along U, Y against V, as glTF has them.
+    pub normal: Option<Texture>,
+}
+
+/// A picture of four bytes for each pixel, red, green, blue and alpha, row by row from the top. The
+/// renderer sends it to the graphics card the first time it sees these bytes, and keeps it until
+/// nobody holds them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Texture {
+    /// Width and height in pixels.
+    pub size: [u32; 2],
+    pub rgba: Arc<[u8]>,
 }

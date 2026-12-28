@@ -1,7 +1,7 @@
 //! Draws real pictures. A machine without a graphics card skips these, and says so.
 
 use kepler_math::{Quat, Transform, Vec3};
-use kepler_render::{Canvas, Figure, Gpu, Overlay, Quad, Renderer, Shape, Thing, View};
+use kepler_render::{Canvas, Figure, Gpu, Overlay, Quad, Renderer, Shape, Texture, Thing, View};
 use std::io::Write;
 
 const SIZE: u32 = 200;
@@ -236,6 +236,9 @@ fn a_figure_is_drawn_where_its_transform_puts_it() {
         normals: vec![Vec3::Y; 4],
         indices: vec![0, 1, 2, 0, 2, 3].into(),
         color: [30, 30, 220],
+        uvs: [].into(),
+        base_color: None,
+        normal: None,
     };
     let picture = Picture::with_figures(&gpu, &[floor()], &[], std::slice::from_ref(&square));
     let [r, _, b] = picture.at(1.0, 0.0);
@@ -255,4 +258,88 @@ fn a_figure_is_drawn_where_its_transform_puts_it() {
     let both = Picture::with_figures(&gpu, &[floor()], &[], &[square, moved]);
     assert!(both.at(-1.5, 0.0)[2] > both.at(-1.5, 0.0)[0] + 50);
     assert!(both.at(1.0, 0.0)[2] > both.at(1.0, 0.0)[0] + 50);
+}
+
+/// A square of two metres facing up at `x`, with each corner at `uv` of its pictures.
+fn tile(x: f32, uv: impl Fn(f32, f32) -> [f32; 2]) -> Figure {
+    let corners = [[-1.0, -1.0], [-1.0, 1.0], [1.0, 1.0], [1.0, -1.0]];
+    Figure {
+        at: Transform {
+            position: Vec3::new(x, 0.5, 0.0),
+            rotation: Quat::IDENTITY,
+        },
+        scale: 1.0,
+        positions: corners.map(|[x, z]| Vec3::new(x, 0.0, z)).to_vec(),
+        normals: vec![Vec3::Y; 4],
+        indices: vec![0, 1, 2, 0, 2, 3].into(),
+        color: [255, 255, 255],
+        uvs: corners.map(|[x, z]| uv(x, z)).to_vec().into(),
+        base_color: None,
+        normal: None,
+    }
+}
+
+fn texture(pixels: &[[u8; 4]], width: u32) -> Texture {
+    let height = u32::try_from(pixels.len()).unwrap() / width;
+    Texture {
+        size: [width, height],
+        rgba: pixels.concat().into(),
+    }
+}
+
+#[test]
+fn a_figure_shows_its_picture() {
+    let Some(gpu) = gpu() else { return };
+    // Red on the left half of the picture, blue on the right.
+    let square = Figure {
+        base_color: Some(texture(&[[255, 0, 0, 255], [0, 0, 255, 255]], 2)),
+        ..tile(0.0, |x, z| [(x + 1.0) / 2.0, (z + 1.0) / 2.0])
+    };
+    let picture = Picture::with_figures(&gpu, &[floor()], &[], &[square]);
+    let [r, _, b] = picture.at(-0.7, 0.0);
+    assert!(r > b + 80, "red on the left: {:?}", picture.at(-0.7, 0.0));
+    let [r, _, b] = picture.at(0.7, 0.0);
+    assert!(b > r + 80, "blue on the right: {:?}", picture.at(0.7, 0.0));
+}
+
+/// The sun comes from the right, so a normal that leans to the right is lit more. glTF normal
+/// maps have X along U and Y against V.
+#[test]
+fn a_normal_map_turns_the_surface_to_the_sun_or_away() {
+    let Some(gpu) = gpu() else { return };
+    let lean = |x: u8, y: u8| Some(texture(&[[x, y, 218, 255]], 1));
+    type Uv = fn(f32, f32) -> [f32; 2];
+    // U to the right, then V to the left, so that against V is to the right.
+    let along_u: Uv = |x, z| [(x + 1.0) / 2.0, (z + 1.0) / 2.0];
+    let against_v: Uv = |x, z| [(z + 1.0) / 2.0, (1.0 - x) / 2.0];
+    for (name, uv, right, left) in [
+        ("along u", along_u, lean(218, 128), lean(38, 128)),
+        ("against v", against_v, lean(128, 218), lean(128, 38)),
+    ] {
+        // Grey, so that more light still shows.
+        let grey = |x| Figure {
+            color: [100; 3],
+            ..tile(x, uv)
+        };
+        let to_sun = Figure {
+            normal: right,
+            ..grey(-2.0)
+        };
+        let away = Figure {
+            normal: left,
+            ..grey(2.0)
+        };
+        let flat = grey(0.0);
+        let picture = Picture::with_figures(&gpu, &[], &[], &[to_sun, flat, away]);
+        let (lit, plain, dark) = (
+            picture.light(-2.0, 0.0),
+            picture.light(0.0, 0.0),
+            picture.light(2.0, 0.0),
+        );
+        // Less sky falls on a leaning surface, so it gains less than it loses.
+        assert!(
+            lit > plain + 5 && plain > dark + 60,
+            "{name}: {lit} {plain} {dark}"
+        );
+    }
 }

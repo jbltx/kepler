@@ -1,9 +1,11 @@
 //! Reads a GLB file: the JSON of glTF 2.0 and its binary chunk.
 
-use crate::{Channel, Clip, Interpolation, Matrix, Model, Node, Part, Path, Skin, Trs};
+use crate::{
+    Channel, Clip, Image, Interpolation, Matrix, Model, Node, Part, Path, Skin, Textures, Trs,
+};
 use kepler_math::{Quat, Vec3};
 use serde::Deserialize;
-use std::{collections::BTreeMap, fmt};
+use std::{cell::RefCell, collections::BTreeMap, fmt};
 
 const MAGIC: u32 = 0x4654_6C67;
 const JSON: u32 = 0x4E4F_534A;
@@ -45,6 +47,10 @@ struct Root {
     materials: Vec<JMaterial>,
     #[serde(default)]
     animations: Vec<JAnimation>,
+    #[serde(default)]
+    textures: Vec<JTexture>,
+    #[serde(default)]
+    images: Vec<JImage>,
 }
 
 #[derive(Deserialize)]
@@ -114,12 +120,33 @@ struct JBuffer {
 #[serde(rename_all = "camelCase")]
 struct JMaterial {
     pbr_metallic_roughness: Option<JPbr>,
+    normal_texture: Option<JTextureRef>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct JPbr {
     base_color_factor: Option<[f32; 4]>,
+    base_color_texture: Option<JTextureRef>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct JTextureRef {
+    index: usize,
+    #[serde(default)]
+    tex_coord: usize,
+}
+
+#[derive(Deserialize)]
+struct JTexture {
+    source: Option<usize>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct JImage {
+    buffer_view: Option<usize>,
 }
 
 #[derive(Deserialize)]
@@ -152,7 +179,11 @@ pub fn read(bytes: &[u8]) -> Result<Model, Error> {
     let (json, bin) = chunks(bytes)?;
     let root: Root =
         serde_json::from_slice(json).map_err(|e| Error(format!("the JSON of the GLB: {e}")))?;
-    let file = File { root: &root, bin };
+    let file = File {
+        root: &root,
+        bin,
+        images: RefCell::new(BTreeMap::new()),
+    };
     let nodes = file.nodes()?;
     let order = order(&root.nodes)?;
     let skins = root
@@ -252,6 +283,8 @@ fn order(nodes: &[JNode]) -> Result<Vec<usize>, Error> {
 struct File<'a> {
     root: &'a Root,
     bin: &'a [u8],
+    /// Each picture decoded once, for all the parts that use it.
+    images: RefCell<BTreeMap<usize, Image>>,
 }
 
 impl File<'_> {
@@ -390,12 +423,34 @@ impl File<'_> {
         if normals.len() != count {
             return error(at("not one NORMAL for each POSITION"));
         }
-        let factor = p
-            .material
-            .and_then(|m| self.root.materials.get(m))
-            .and_then(|m| m.pbr_metallic_roughness.as_ref())
+        let material = match p.material {
+            None => None,
+            Some(m) => Some(
+                self.root
+                    .materials
+                    .get(m)
+                    .ok_or_else(|| Error(at(&format!("no material {m}"))))?,
+            ),
+        };
+        let pbr = material.and_then(|m| m.pbr_metallic_roughness.as_ref());
+        let factor = pbr
             .and_then(|pbr| pbr.base_color_factor)
             .unwrap_or([1.0; 4]);
+        let textures = Textures {
+            base_color: self.texture(pbr.and_then(|pbr| pbr.base_color_texture.as_ref()))?,
+            normal: self.texture(material.and_then(|m| m.normal_texture.as_ref()))?,
+        };
+        let uvs: Vec<[f32; 2]> = match attribute("TEXCOORD_0") {
+            Some(accessor) => {
+                let (values, width) = self.floats(accessor)?;
+                if width != 2 || values.len() != 2 * count {
+                    return error(at("not one TEXCOORD_0 for each POSITION"));
+                }
+                values.as_chunks::<2>().0.to_vec()
+            }
+            None if textures == Textures::default() => vec![],
+            None => return error(at("a texture needs TEXCOORD_0")),
+        };
         Ok(Part {
             node,
             skin,
@@ -405,7 +460,59 @@ impl File<'_> {
             weights,
             indices: indices.into(),
             color: [factor[0], factor[1], factor[2]].map(srgb),
+            uvs: uvs.into(),
+            textures,
         })
+    }
+
+    /// The picture of a texture of a material, decoded.
+    fn texture(&self, texture: Option<&JTextureRef>) -> Result<Option<Image>, Error> {
+        let Some(texture) = texture else {
+            return Ok(None);
+        };
+        let at = |what: &str| Error(format!("texture {}: {what}", texture.index));
+        if texture.tex_coord != 0 {
+            return Err(at("only TEXCOORD_0 is supported"));
+        }
+        let image = self
+            .root
+            .textures
+            .get(texture.index)
+            .ok_or_else(|| at("no such texture"))?
+            .source
+            .ok_or_else(|| at("no picture"))?;
+        if let Some(decoded) = self.images.borrow().get(&image) {
+            return Ok(Some(decoded.clone()));
+        }
+        let view = self
+            .root
+            .images
+            .get(image)
+            .ok_or_else(|| at(&format!("no picture {image}")))?
+            .buffer_view
+            .ok_or_else(|| at("only a picture in the binary chunk of the GLB is supported"))?;
+        let decoded = crate::image::decode(self.view(view)?)
+            .map_err(|e| Error(format!("picture {image}: {e}")))?;
+        self.images.borrow_mut().insert(image, decoded.clone());
+        Ok(Some(decoded))
+    }
+
+    /// The bytes of a buffer view.
+    fn view(&self, i: usize) -> Result<&[u8], Error> {
+        let at = |what: &str| Error(format!("buffer view {i}: {what}"));
+        let view = self
+            .root
+            .buffer_views
+            .get(i)
+            .ok_or_else(|| at("there is none"))?;
+        match self.root.buffers.get(view.buffer) {
+            Some(JBuffer { uri: None }) if view.buffer == 0 => {}
+            _ => return Err(at("only the binary chunk of the GLB can hold data")),
+        }
+        view.byte_offset
+            .checked_add(view.byte_length)
+            .and_then(|end| self.bin.get(view.byte_offset..end))
+            .ok_or_else(|| at("it goes past the data"))
     }
 
     fn clip(&self, i: usize, a: &JAnimation) -> Result<Clip, Error> {
