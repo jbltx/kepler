@@ -1,0 +1,68 @@
+# Fuzz targets for what takes bytes from outside. `cargo xtask fuzz` builds and runs them, also with
+# `cargo fuzz run <target>` if you have cargo-fuzz. See docs/architecture.md, Gates.
+#
+# A workspace of its own: its programs only link with the coverage of a fuzzing build, so the main
+# workspace's tests, lints and coverage must not build them.
+[workspace]
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+unused_must_use = "deny"
+
+[workspace.lints.clippy]
+all = { level = "deny", priority = -1 }
+
+[package]
+name = "kepler-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+kepler-content = { path = "../crates/author/content" }
+kepler-protocol = { path = "../crates/author/protocol" }
+kepler-replay = { path = "../crates/sim/replay" }
+libfuzzer-sys = "0.4.13"
+serde_json = { version = "1", features = ["float_roundtrip"] }
+xxhash-rust = { version = "0.8", features = ["xxh3"] }
+
+[lints]
+workspace = true
+
+# A panic is what the fuzzer looks for, so the checks of a debug build stay on.
+[profile.release]
+debug = "line-tables-only"
+debug-assertions = true
+overflow-checks = true
+
+[[bin]]
+name = "snapshot"
+path = "fuzz_targets/snapshot.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "replay"
+path = "fuzz_targets/replay.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "protocol"
+path = "fuzz_targets/protocol.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ugas_document"
+path = "fuzz_targets/ugas_document.rs"
+test = false
+doc = false
+bench = false
