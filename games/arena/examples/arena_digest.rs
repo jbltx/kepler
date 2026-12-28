@@ -21,8 +21,9 @@ pub const HERO_RESPAWNS: &str = include_str!("../playtests/rounds-hero-respawns.
 pub const ROUND_WON: &str = include_str!("../playtests/rounds-won.json");
 pub const ROUND_LOST: &str = include_str!("../playtests/rounds-lost.json");
 pub const GOBLIN_SEES_YOU: &str = include_str!("../playtests/goblin-sees-you.json");
+pub const GOBLIN_HITS_YOU: &str = include_str!("../playtests/goblin-hits-you.json");
 /// All of them, in the order of the digest.
-pub const PLAYTESTS: [&str; 8] = [
+pub const PLAYTESTS: [&str; 9] = [
     MOVE_RIGHT,
     CAST_FIREBALL,
     WALK_INTO_LAVA,
@@ -31,6 +32,7 @@ pub const PLAYTESTS: [&str; 8] = [
     ROUND_WON,
     ROUND_LOST,
     GOBLIN_SEES_YOU,
+    GOBLIN_HITS_YOU,
 ];
 
 pub enum Step {

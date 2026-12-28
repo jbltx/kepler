@@ -9,7 +9,8 @@ use std::sync::Arc;
 #[path = "../examples/arena_digest.rs"]
 mod arena_digest;
 use arena_digest::{
-    CAST_FIREBALL, GOBLIN_SEES_YOU, MOVE_RIGHT, Step, WALK_INTO_LAVA, arena_digest, run, steps,
+    CAST_FIREBALL, GOBLIN_HITS_YOU, GOBLIN_SEES_YOU, MOVE_RIGHT, Step, WALK_INTO_LAVA,
+    arena_digest, run, steps,
 };
 
 /// What `look` finds at each `observe`.
@@ -206,6 +207,25 @@ fn a_goblin_chases_whom_it_sees_until_it_is_out_of_sight() {
         "it walked {:?}",
         gone - start
     );
+}
+
+#[test]
+fn a_goblin_claws_whom_it_reaches() {
+    let claw = number("GoblinClawDamage", "/modifiers/0/magnitude/value");
+    let seen = observe(GOBLIN_HITS_YOU, |arena| {
+        let health = arena.value("player-1", "Health").unwrap();
+        (health, has(arena, "goblin-1", "Cooldown.Ability.Claw"))
+    });
+    let hits = |n: f64| 100.0 + n * claw;
+    let expected = [
+        ("start", (100.0, false)),
+        ("seen", (100.0, false)),
+        ("first-hit", (hits(1.0), true)),
+        ("second-hit", (hits(2.0), true)),
+        ("ran-away", (hits(2.0), false)),
+        ("safe", (hits(2.0), false)),
+    ];
+    assert_eq!(seen, expected.map(|(label, row)| (label.to_owned(), row)));
 }
 
 #[test]

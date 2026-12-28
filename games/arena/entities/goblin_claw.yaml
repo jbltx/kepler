@@ -1,0 +1,57 @@
+# Arena's own, not UGAS's, like each file goblin_*. A goblin claws whom it chases once it is within
+# its Reach (goblin_behavior.yaml). The hit lands after a short wind-up, and only if the target is
+# still within maxRange then: step back in time and it misses.
+
+$schema: https://ugas.jbltx.com/v1.0.0-draft.37/schemas/gameplay_tag.json
+tags:
+  - tag: Ability.Melee.Claw
+    description: A goblin's claw
+    allowMultiple: false
+  - tag: Cooldown.Ability.Claw
+    description: The claw is on cooldown
+    allowMultiple: false
+---
+$schema: https://ugas.jbltx.com/v1.0.0-draft.37/schemas/gameplay_ability.json
+name: GoblinClawAbility
+abilityTags:
+  - Ability.Melee.Claw
+  - Ability.Offensive
+activationBlockedTags:
+  - State.Dead
+  - State.Stunned
+activationOwnedTags:
+  - State.Busy
+cooldown: GoblinClawCooldown
+tasks:
+  - type: WaitDelay
+    params:
+      duration: 0.4  # wind-up, in seconds
+  - type: ApplyEffectToTarget
+    params:
+      effectClass: GoblinClawDamage
+      affiliation: Hostile
+      maxRange: 2.0
+metadata:
+  displayName: Claw
+  description: Hits whom the goblin chases, if it is still near
+---
+$schema: https://ugas.jbltx.com/v1.0.0-draft.37/schemas/gameplay_effect.json
+name: GoblinClawCooldown
+durationPolicy: HasDuration
+duration:
+  type: ScalableFloat
+  value: 1.5
+grantedTags:
+  - Cooldown.Ability.Claw
+---
+$schema: https://ugas.jbltx.com/v1.0.0-draft.37/schemas/gameplay_effect.json
+name: GoblinClawDamage
+durationPolicy: Instant
+modifiers:
+  - attribute: Health
+    operation: Add
+    magnitude:
+      type: ScalableFloat
+      value: -10.0
+gameplayCues:
+  - GameplayCue.Character.Damage

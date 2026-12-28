@@ -1,14 +1,15 @@
 //! Who sees a hostile walks towards it (the behavior `ChaseSpeed`).
 //!
 //! Each tick, a goblin that sees somebody faces the nearest one it sees and walks there along the
-//! ground, until it is `Reach` away. Whom it sees changes only when it looks, see
+//! ground, until it is `Reach` away. There it tries its attacks on it: the abilities of its behavior,
+//! such as `GoblinClawAbility`. One on cooldown doesn't start. Whom it sees changes only when it looks, see
 //! [`perception`](crate::perception). Without anybody in sight it stands, and faces where it last
 //! walked. The dead stand.
 
 use crate::game::Rules;
 use crate::perception::{Aware, Facing};
 use kepler_ecs::{Entity, Resource, World};
-use kepler_ugas::{Anchor, TagId};
+use kepler_ugas::{Anchor, TagId, activate_by_name};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -55,7 +56,7 @@ pub(crate) fn update(world: &mut World) {
             continue;
         };
         let is_dead = kepler_ugas::view(world, chaser).is_none_or(|v| v.all_tag_count(dead) > 0);
-        let Some((_, [x, _, z])) = target(world, chaser).filter(|_| !is_dead) else {
+        let Some((target, [x, _, z])) = target(world, chaser).filter(|_| !is_dead) else {
             continue;
         };
         let along = kepler_math::f64::sqrt(x * x + z * z);
@@ -68,6 +69,11 @@ pub(crate) fn update(world: &mut World) {
             #[expect(clippy::cast_possible_truncation, reason = "`Setup` caps the speed")]
             let stride = [x, z].map(|v| (v / along * speed) as f32);
             strides.insert(chaser, stride);
+        } else {
+            for attack in &behavior.attacks {
+                // One that can't start now, such as one on cooldown, is no error.
+                let _ = activate_by_name(world, chaser, attack.ability, Some(target));
+            }
         }
     }
     world.resource_mut::<Strides>().0 = strides;

@@ -37,6 +37,9 @@ $schema: https://ugas.jbltx.com/v1.0.0-draft.37/schemas/gameplay_controller.json
 name: GoblinBehavior
 attributeSets:
   - name: GoblinBehaviorSet
+abilities:
+  - abilityClass: GoblinClawAbility  # arena grants it to each Goblin, and uses it within Reach
+    level: 1
 metadata:
   displayName: Goblin behavior
   description: Holds what each Goblin does by itself. No scene places it
