@@ -16,9 +16,15 @@ pub enum Target {
     Time(u64),
 }
 
+/// Asks for this exact path, with no revision: `path:a.json#/damage@12` is the key `damage@12`.
+/// A path can't hold a `:`, so this can't be one.
+pub const LITERAL_PATH: &str = "path:";
+
 impl Target {
     /// Reads `effects/burn.json#/damage`, the same with `@12` for revision 12, `r12`, `#40` for
-    /// an entry of the log, or a time in UTC such as `2026-12-27T14:17Z`.
+    /// an entry of the log, or a time in UTC such as `2026-12-27T14:17Z`. Text that starts like a
+    /// date but is no time is a path if it can be one, such as `2026-level.json#/damage`.
+    /// [`LITERAL_PATH`] before a path reads all of it as the path, `@` included.
     ///
     /// # Errors
     /// If it is none of these. The message says how to write them.
@@ -27,27 +33,38 @@ impl Target {
             let all = !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
             all.then(|| text.parse::<u64>().ok()).flatten()
         };
+        if let Some(literal) = text.strip_prefix(LITERAL_PATH) {
+            return Path::parse(literal)
+                .map(|path| Self::Value { path, at: None })
+                .map_err(|bad| format!("`{literal}` is no path ({})", bad.reason));
+        }
         if let Some(sequence) = text.strip_prefix('#').and_then(digits) {
             return Ok(Self::Entry(Sequence(sequence)));
         }
         if let Some(revision) = text.strip_prefix('r').and_then(digits) {
             return Ok(Self::Revision(Revision(revision)));
         }
-        let is_date = text.len() > 4 && text.as_bytes()[4] == b'-' && digits(&text[..4]).is_some();
-        if is_date {
-            return parse_time(text).map(Self::Time).ok_or_else(|| {
-                format!("`{text}` is no time. Write one in UTC, such as `2026-12-27T14:17:05Z`")
-            });
-        }
         let (path, at) = match text.rsplit_once('@') {
             Some((path, at)) if digits(at).is_some() => (path, digits(at).map(Revision)),
             _ => (text, None),
         };
-        match Path::parse(path) {
+        let path = Path::parse(path);
+        let is_date = text.len() > 4 && text.as_bytes()[4] == b'-' && digits(&text[..4]).is_some();
+        if is_date {
+            return match (parse_time(text), path) {
+                (Some(time), _) => Ok(Self::Time(time)),
+                (None, Ok(path)) => Ok(Self::Value { path, at }),
+                (None, Err(_)) => Err(format!(
+                    "`{text}` is no time. Write one in UTC, such as `2026-12-27T14:17:05Z`"
+                )),
+            };
+        }
+        match path {
             Ok(path) => Ok(Self::Value { path, at }),
             Err(bad) => Err(format!(
                 "`{text}` is no path ({}), revision such as `r12`, entry such as `#40` or time \
-                 such as `2026-12-27T14:17Z`",
+                 such as `2026-12-27T14:17Z`. Write `{LITERAL_PATH}` before a path to read all of it \
+                 as the path",
                 bad.reason
             )),
         }
@@ -190,8 +207,6 @@ mod tests {
             "2026-01-01T24:00",
             "2026-01-01T00:60",
             "2026-01-01T00:00:60",
-            "2026-01-01",
-            "2026-01-01T00",
             "2026-01-01T00:00:00:00",
             "2026-01-01T00:00.1234",
             "2026-1-01T00:00",
@@ -203,6 +218,50 @@ mod tests {
         assert!(wrong("../x.json").contains("no path"));
         assert!(wrong("a.json#x").contains("no path"));
         assert!(wrong("#x").contains("no path"));
+    }
+
+    #[test]
+    fn what_starts_like_a_date_but_is_a_path_is_a_path() {
+        let parse = |text| Target::parse(text).unwrap();
+        for (text, at) in [
+            ("2026-level.json#/damage", None),
+            ("2026-level.json#/damage@3", Some(Revision(3))),
+            ("2026-01-01", None),
+            ("2026-01-01T00", None),
+        ] {
+            let path = path(text.split('@').next().unwrap());
+            assert_eq!(parse(text), Target::Value { path, at }, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_literal_path_keeps_its_at() {
+        let parse = |text| Target::parse(text).unwrap();
+        let value = |text| Target::Value {
+            path: path(text),
+            at: None,
+        };
+        let key = "effects/burn.json#/damage@12";
+        let literal = format!("{LITERAL_PATH}{key}");
+        assert_eq!(parse(&literal), value(key));
+        // Also what would read as a revision, an entry or a time.
+        assert_eq!(parse("path:r12"), value("r12"));
+        assert_eq!(parse("path:2026-01-01"), value("2026-01-01"));
+        assert!(
+            Target::parse("path:2026-01-01T00:00")
+                .unwrap_err()
+                .contains("no path")
+        );
+        assert!(
+            Target::parse("path:a.json#x")
+                .unwrap_err()
+                .contains("no path")
+        );
+        assert!(
+            Target::parse("a.json#x")
+                .unwrap_err()
+                .contains(LITERAL_PATH)
+        );
     }
 
     #[test]

@@ -30,7 +30,8 @@ playtests that ran on it, and whether it was taken back. It only reads the hub's
   effects/burn.json#/damage@12    the same, as it was at revision 12
   r12                             the edit that made revision 12
   #40                             the edit with this entry in the log
-  2026-12-27T14:17Z               the edit that was the newest then, in UTC";
+  2026-12-27T14:17Z               the edit that was the newest then, in UTC
+  path:effects/burn.json#/a@12    exactly this path, with no revision: the key `a@12`";
 
 const RETRO: &str = "usage: kepler retro [--project <folder>] [--json | --text]
 
@@ -74,12 +75,15 @@ fn options(mut args: Parser) -> Result<Options, lexopt::Error> {
     Ok(options)
 }
 
-pub fn run_audit(args: Parser) -> ExitCode {
-    let check = |values: &[String]| match values {
+fn audit_target(values: &[String]) -> Result<Target, String> {
+    match values {
         [what] => Target::parse(what),
         _ => Err("say what to audit: one path, revision, entry or time".into()),
-    };
-    run(args, AUDIT, check, |past, target| {
+    }
+}
+
+pub fn run_audit(args: Parser) -> ExitCode {
+    run(args, AUDIT, audit_target, |past, target| {
         let audit = kepler_audit::audit(past, &target)?;
         Ok((json!({ "audit": audit }), audit_text(&audit)))
     })
@@ -381,6 +385,21 @@ pub fn look(project: &Path, target: Option<&Target>) -> Looked {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_literal_path_is_in_the_help_and_keeps_its_at() {
+        let example = AUDIT
+            .lines()
+            .find_map(|line| line.trim().strip_prefix(kepler_audit::LITERAL_PATH))
+            .and_then(|rest| rest.split_whitespace().next())
+            .unwrap();
+        let what = format!("{}{example}", kepler_audit::LITERAL_PATH);
+        let Ok(Target::Value { path, at: None }) = audit_target(&[what]) else {
+            panic!("{example} isn't read as a path");
+        };
+        assert_eq!(path.to_string(), example);
+        assert!(example.contains('@'));
+    }
 
     #[test]
     fn durations() {

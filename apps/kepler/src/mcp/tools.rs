@@ -281,7 +281,7 @@ pub fn list() -> Value {
             "Follows a value back to the edits that made it: who, when and why, the goal and claims of that session, the steps in its workspace, the threads, decisions and tasks that led there, conflicts, the playtests that ran on it, and whether it was taken back. It only reads the log, so it needs no session.",
             true,
             &["what"],
-            json!({ "what": text("A path such as `effects/burn.json#/damage`, the same with `@12` as it was at revision 12, `r12` for the edit that made revision 12, `#40` for an entry of the log, or a time in UTC such as `2026-12-27T14:17Z`.") }),
+            json!({ "what": text("A path like `effects/burn.json#/damage`, with `@12` at revision 12 (`path:a.json#/b@12` is the key `b@12`), `r12` for the edit that made revision 12, `#40` for a log entry, or a UTC time like `2026-12-27T14:17Z`.") }),
         ),
         tool(
             "retro",
@@ -691,6 +691,23 @@ mod tests {
             .err()
             .unwrap();
         assert!(wrong.contains("scene"), "{wrong}");
+    }
+
+    #[test]
+    fn audit_reads_a_literal_path_as_the_cli_does() {
+        let help = list().to_string();
+        assert!(help.contains("`path:a.json#/b@12`"), "{help}");
+        let what = "path:effects/burn.json#/a@12";
+        let message = json!({ "params": { "arguments": { "what": what } } }).to_string();
+        let read = parse("audit", message.as_bytes(), &AgentId("ada".into())).unwrap();
+        let Ok(Tool::Audit(target)) = read else {
+            panic!("it isn't an audit");
+        };
+        assert_eq!(target, Target::parse(what).unwrap());
+        let Target::Value { path, at: None } = target else {
+            panic!("it isn't a path");
+        };
+        assert_eq!(path.to_string(), "effects/burn.json#/a@12");
     }
 
     #[test]
