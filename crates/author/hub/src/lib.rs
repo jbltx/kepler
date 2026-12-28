@@ -427,6 +427,7 @@ impl Hub {
                 refuse(Code::Unsupported, "this hub has no game, so no scenes")
             }
             Request::ReadFile { .. }
+            | Request::ReadText { .. }
             | Request::Upload { .. }
             | Request::Withdraw { .. }
             | Request::Games {}

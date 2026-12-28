@@ -1362,6 +1362,19 @@ fn what_is_not_there_yet_is_refused() {
             document: path("a.json").try_into().unwrap(),
             workspace: None,
         },
+        Request::ReadText {
+            document: path("a.md").try_into().unwrap(),
+            workspace: None,
+        },
+        edit(
+            Revision(0),
+            &[],
+            vec![Change::SetText {
+                path: path("a.md").try_into().unwrap(),
+                text: "# A\n".into(),
+            }],
+            "x",
+        ),
         Request::Upload {
             bytes: Bytes(vec![1, 2, 3]),
         },
@@ -1388,6 +1401,7 @@ fn what_is_not_there_yet_is_refused() {
         assert!(refusal.message.contains("yet"), "{}", refusal.message);
     }
     assert_eq!(project.text("a.json").as_deref(), Some("{}"));
+    assert_eq!(project.text("a.md"), None);
 }
 
 #[test]
