@@ -110,6 +110,44 @@ fn a_sleeping_body_falls_when_its_support_goes() {
     assert!(g.height(high) < 0.6);
 }
 
+#[test]
+fn a_removed_joint_no_longer_holds() {
+    let mut g = Game::new();
+    let hook = g.add(Body::new(
+        Shape::Sphere { radius: 0.1 },
+        Motion::Static,
+        Vec3::Y * 5.0,
+    ));
+    let load = g.ball(0.0, 3.9);
+    let id = g.physics().add_joint(Joint {
+        anchor_b: Vec3::Y * 1.1,
+        ..joint(hook, load)
+    });
+    g.run(100);
+    assert!((g.height(load) - 3.9).abs() < 0.05);
+    assert!(g.physics().remove_joint(id));
+    assert!(!g.physics().remove_joint(id), "it is gone already");
+    g.run(100);
+    assert!(g.height(load) < 0.6);
+}
+
+/// Whichever end of a joint the body is, and no other joint.
+#[test]
+fn a_body_takes_only_its_own_joints_with_it() {
+    let mut g = Game::new();
+    let [a, b, c, d] = [0.0, 2.0, 4.0, 6.0].map(|x| g.ball(x, 0.5));
+    let ab = g.physics().add_joint(joint(a, b));
+    let cd = g.physics().add_joint(joint(c, d));
+    let da = g.physics().add_joint(joint(d, a));
+    assert!(g.0.despawn(b));
+    assert!(!g.physics().remove_joint(ab), "b was at its end");
+    assert!(g.0.despawn(d));
+    assert!(!g.physics().remove_joint(cd), "d was at its end");
+    assert!(!g.physics().remove_joint(da), "d was at its start");
+    g.run(10);
+    assert_eq!(g.physics().entities().len(), 3, "the floor, a and c");
+}
+
 /// The case the safe `oxijolt` crate refuses, and the one that rollback needs.
 #[test]
 fn a_restore_undoes_created_and_removed_bodies() {
