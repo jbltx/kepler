@@ -126,11 +126,8 @@ impl Character {
 /// The root bone of a humanoid skeleton, as Unity names it.
 const HIPS: &str = "Hips";
 
-/// The end of the name of a marker file, beside the model file that it marks: `hero.glb` has
-/// `hero.glb.markers.json`.
-pub const MARKERS_SUFFIX: &str = ".markers.json";
-
-// `MARKERS`, which `build.rs` writes.
+// `MARKERS`, which `build.rs` writes. A marker file is beside the model file that it marks:
+// `hero.glb` has `hero.glb.markers.json`.
 include!(concat!(env!("OUT_DIR"), "/markers.rs"));
 
 /// The text of the marker file beside `file`, a model of `games/arena/models`.
@@ -483,7 +480,7 @@ mod tests {
             .flat_map(|(model, clips)| std::iter::once(model.0).chain(clips.iter().map(|c| c.1.0)))
             .collect();
         for (file, _) in MARKERS {
-            assert!(files.contains(file), "{file}{MARKERS_SUFFIX}");
+            assert!(files.contains(file), "{file}.markers.json");
         }
     }
 
