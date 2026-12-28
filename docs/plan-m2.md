@@ -52,7 +52,7 @@ Lanes 1, 4 and 5 start together. 2 and 3 follow 1, because they use the same fil
 | Rounds | Death with a ragdoll, respawn, winning and losing. Reuses the joints of `crates/sim/physics` and the ragdoll of `gates/scenes`. | A round can be won and lost in a playtest |
 | Keys | Remapping (UGAS §11.8) | You change a key, and it is still changed after a restart |
 
-- **Decisions first.** The sound library and the text and layout library each get a trial of at most half a day of agent time, and a page in `docs/decisions/`.
+- **Decisions first.** The sound library and the text and layout library each get a trial of at most half a day of agent time, and a page in `docs/decisions/`: [sound](decisions/0003-sound.md), [text and layout](decisions/0004-game-ui-text.md).
 - **Models and sounds** must be CC0 or made by us. I ask you before I download any.
 - **UGAS** stays at draft.37. draft.39 is out already. We move once, at the start of part 2, and only if §11.8 or §17.5 need it.
 
