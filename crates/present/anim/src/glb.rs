@@ -31,6 +31,9 @@ fn error<T>(why: impl Into<String>) -> Result<T, Error> {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Root {
+    scene: Option<usize>,
+    #[serde(default)]
+    scenes: Vec<JScene>,
     #[serde(default)]
     nodes: Vec<JNode>,
     #[serde(default)]
@@ -51,6 +54,12 @@ struct Root {
     textures: Vec<JTexture>,
     #[serde(default)]
     images: Vec<JImage>,
+}
+
+#[derive(Deserialize)]
+struct JScene {
+    #[serde(default)]
+    nodes: Vec<usize>,
 }
 
 #[derive(Deserialize)]
@@ -192,8 +201,12 @@ pub fn read(bytes: &[u8]) -> Result<Model, Error> {
         .enumerate()
         .map(|(i, skin)| file.skin(i, skin))
         .collect::<Result<_, _>>()?;
+    let shown = shown(&root)?;
     let mut parts = vec![];
     for (node, n) in root.nodes.iter().enumerate() {
+        if !shown[node] {
+            continue;
+        }
         if let Some(mesh) = n.mesh {
             let mesh = root
                 .meshes
@@ -278,6 +291,29 @@ fn order(nodes: &[JNode]) -> Result<Vec<usize>, Error> {
         return error("the nodes make a loop");
     }
     Ok(order)
+}
+
+/// The nodes of the scene that the file shows: `scene`, or else the first one. A file without
+/// scenes shows every node. Needs [`order`] first, which checks the children.
+fn shown(root: &Root) -> Result<Vec<bool>, Error> {
+    let Some(scene) = root.scenes.get(root.scene.unwrap_or(0)) else {
+        return match root.scene {
+            Some(scene) => error(format!("no scene {scene}")),
+            None => Ok(vec![true; root.nodes.len()]),
+        };
+    };
+    let mut shown = vec![false; root.nodes.len()];
+    let mut next = scene.nodes.clone();
+    while let Some(node) = next.pop() {
+        let Some(seen) = shown.get_mut(node) else {
+            return error(format!("the scene has no node {node}"));
+        };
+        if !*seen {
+            *seen = true;
+            next.extend(&root.nodes[node].children);
+        }
+    }
+    Ok(shown)
 }
 
 struct File<'a> {
@@ -381,8 +417,8 @@ impl File<'_> {
             return error(at("indices that make no triangles"));
         }
         let normals = match attribute("NORMAL") {
-            Some(accessor) => self.vectors(accessor)?,
-            None => smooth_normals(&positions, &indices),
+            Some(accessor) => Some(self.vectors(accessor)?),
+            None => None,
         };
         let (mut joints, mut weights) = (vec![], vec![]);
         if let Some(skin) = skin {
@@ -420,7 +456,7 @@ impl File<'_> {
                 weights.push([w[0] / sum, w[1] / sum, w[2] / sum, w[3] / sum]);
             }
         }
-        if normals.len() != count {
+        if normals.as_ref().is_some_and(|n| n.len() != count) {
             return error(at("not one NORMAL for each POSITION"));
         }
         let material = match p.material {
@@ -450,6 +486,19 @@ impl File<'_> {
             }
             None if textures == Textures::default() => vec![],
             None => return error(at("a texture needs TEXCOORD_0")),
+        };
+        let (positions, normals, joints, weights, uvs, indices) = match normals {
+            Some(normals) => (positions, normals, joints, weights, uvs, indices),
+            // glTF asks for flat normals, so each triangle gets its own three vertices.
+            None => (
+                unweld(&positions, &indices),
+                flat_normals(&positions, &indices),
+                unweld(&joints, &indices),
+                unweld(&weights, &indices),
+                unweld(&uvs, &indices),
+                (0..u32::try_from(indices.len()).map_err(|_| Error(at("too many vertices")))?)
+                    .collect(),
+            ),
         };
         Ok(Part {
             node,
@@ -705,19 +754,25 @@ impl File<'_> {
     }
 }
 
-/// The average of the faces around each vertex, for a model without normals.
-fn smooth_normals(positions: &[Vec3], indices: &[u32]) -> Vec<Vec3> {
-    let mut normals = vec![Vec3::ZERO; positions.len()];
-    for t in indices.as_chunks::<3>().0 {
-        let [a, b, c] = [t[0], t[1], t[2]].map(|i| i as usize);
-        let face = (positions[b] - positions[a]).cross(positions[c] - positions[a]);
-        for i in [a, b, c] {
-            normals[i] += face;
-        }
+/// The vertex of each index, in their order. Empty stays empty.
+fn unweld<T: Copy>(values: &[T], indices: &[u32]) -> Vec<T> {
+    if values.is_empty() {
+        return vec![];
     }
-    normals
-        .into_iter()
-        .map(|n| n.normalized().unwrap_or(Vec3::Y))
+    indices.iter().map(|&i| values[i as usize]).collect()
+}
+
+/// The normal of its triangle for each index, for a model without normals.
+fn flat_normals(positions: &[Vec3], indices: &[u32]) -> Vec<Vec3> {
+    indices
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .flat_map(|t| {
+            let [a, b, c] = t.map(|i| positions[i as usize]);
+            let face = (b - a).cross(c - a).normalized().unwrap_or(Vec3::Y);
+            [face; 3]
+        })
         .collect()
 }
 
@@ -773,8 +828,8 @@ mod tests {
     }
 
     #[test]
-    fn smooth_normals_face_out() {
+    fn flat_normals_face_out() {
         let p = [Vec3::ZERO, Vec3::X, Vec3::Y];
-        assert_eq!(smooth_normals(&p, &[0, 1, 2]), [Vec3::Z; 3]);
+        assert_eq!(flat_normals(&p, &[0, 1, 2]), [Vec3::Z; 3]);
     }
 }

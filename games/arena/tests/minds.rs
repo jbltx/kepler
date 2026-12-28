@@ -171,6 +171,88 @@ fn a_replay_of_decisions_gives_the_same_hashes() {
     assert_ne!(alone.world().hash(), game.world().hash());
 }
 
+/// A hero of 5 Health, so that the lava or one claw takes all of it.
+fn weak_hero() -> Arena {
+    let texts = DOCUMENTS.map(|(name, text)| {
+        let text = if name == "arena_scene.yaml" {
+            let weak = "    team: Player\n    attributeOverrides:\n      Health: 5\n";
+            text.replacen("    team: Player\n", weak, 1)
+        } else {
+            text.to_owned()
+        };
+        (name, text)
+    });
+    let texts: Vec<_> = texts.iter().map(|(n, t)| (*n, &t[..])).collect();
+    Arena::new(&Arc::new(Setup::from_texts(&texts).unwrap()), 7)
+}
+
+#[test]
+fn a_goblin_whose_target_went_down_does_what_it_does_by_itself() {
+    let mut arena = weak_hero();
+    // The hero walks into the lava, if a claw doesn't come first.
+    arena.input(&Input::Move([0.0, -1.0])).unwrap();
+    walk_until_it_sees(&mut arena);
+    arena
+        .input(&decide("goblin-1", Decision::Chase("player-1".into())))
+        .unwrap();
+    let chase = Some(Decision::Chase("player-1".into()));
+    assert_eq!(arena.sight("goblin-1").unwrap().decision, chase);
+    let mut down_at = None;
+    for _ in 0..DEADLINE - 30 {
+        arena.tick().unwrap();
+        if arena.value("player-1", "Health") == Some(0.0) {
+            down_at = Some(feet(&arena, "goblin-1"));
+            break;
+        }
+    }
+    let there = down_at.expect("the hero never went down");
+    advance(&mut arena, 20);
+    // The fall ended the decision, and by itself it sees nobody.
+    assert_eq!(arena.sight("goblin-1").unwrap().decision, None);
+    let now = feet(&arena, "goblin-1");
+    assert!(
+        (0..3).all(|i| (now[i] - there[i]).abs() < 0.05),
+        "{there:?} {now:?}"
+    );
+}
+
+#[test]
+fn a_walk_of_zero_stands_and_keeps_the_facing() {
+    let setup = setup();
+    let mut arena = Arena::new(&setup, 7);
+    let (start, facing) = (
+        feet(&arena, "goblin-1"),
+        arena.sight("goblin-1").unwrap().facing,
+    );
+    arena
+        .input(&decide("goblin-1", Decision::Walk([0.0, 0.0])))
+        .unwrap();
+    advance(&mut arena, 30);
+    let sight = arena.sight("goblin-1").unwrap();
+    assert_eq!((sight.me.position, sight.facing), (start, facing));
+}
+
+#[test]
+fn a_refused_decision_says_why_in_words() {
+    let said = [
+        NotTaken::Walk([1.5, 0.0]).to_string(),
+        NotTaken::Undriven("player-1".into()).to_string(),
+        NotTaken::Unseen {
+            character: "goblin-1".into(),
+            target: "player-1".into(),
+        }
+        .to_string(),
+    ];
+    assert_eq!(
+        said,
+        [
+            "[1.5, 0.0] isn't two numbers from -1 to 1",
+            "nobody called `player-1` walks by itself, so nobody can decide for it",
+            "`goblin-1` doesn't see `player-1`",
+        ]
+    );
+}
+
 /// The documents, with a hero of 5 Health that stands up again three ticks after it goes down.
 fn frail_hero() -> Arc<Setup> {
     let mut texts = DOCUMENTS.map(|(name, text)| (name, text.to_owned()));
