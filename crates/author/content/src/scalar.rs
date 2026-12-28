@@ -95,11 +95,14 @@ pub(crate) fn plain(text: &str) -> Result<Value, String> {
             && (whole.bytes().chain(part.bytes())).all(|b| decimal(b) || b == b'_')
             && exponent.is_none_or(|e| e.starts_with(['+', '-']) && all(&e[1..], decimal))
     };
-    // `010` is eight or ten.
-    let leading_zero =
-        fraction.is_none() && exponent.is_none() && whole.starts_with("0") && whole != "0";
+    // `010` is eight or ten. `0010.5` is the same number in both, and §1.3 refuses it all the same.
+    let leading_zero = whole.starts_with('0') && whole != "0";
+    let integer = fraction.is_none() && exponent.is_none();
     match (old, new) {
-        (true, true) if leading_zero => twofold("an octal number", "a decimal number"),
+        (true, true) if leading_zero && integer => twofold("an octal number", "a decimal number"),
+        (true, true) if leading_zero => {
+            Err("has a leading zero, and no UGAS number can: write it without".into())
+        }
         (true, true) => match text.parse::<f64>() {
             Ok(value) if value.is_finite() => Ok(Value::Number(value)),
             _ => Err("is too large".into()),
@@ -217,7 +220,6 @@ mod tests {
             ("+3", 3.0),
             ("1.", 1.0),
             (".5", 0.5),
-            ("01.5", 1.5),
             ("1.5e+3", 1500.0),
             ("0.1", 0.1),
             ("0x1F", 31.0),
@@ -294,6 +296,17 @@ mod tests {
         ] {
             let error = plain(text).expect_err(text);
             assert!(error.contains("YAML 1.1"), "{text}: {error}");
+        }
+    }
+
+    #[test]
+    fn numbers_with_a_leading_zero_are_refused() {
+        for text in ["0010.5", "00.5", "-00.5", "+01.5", "01.0e+3", "00.0"] {
+            let error = plain(text).expect_err(text);
+            assert!(error.contains("leading zero"), "{text}: {error}");
+        }
+        for (text, value) in [("0.5", 0.5), ("-0.5", -0.5), ("0", 0.0), ("0.0e+3", 0.0)] {
+            assert_eq!(plain(text), Ok(Value::Number(value)), "{text}");
         }
     }
 
