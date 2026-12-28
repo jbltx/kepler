@@ -193,6 +193,19 @@ attributeSets:
 }
 
 #[test]
+fn a_set_and_an_attribute_of_a_controller_have_a_name() {
+    let report =
+        yaml("kind: Controller\nname: Hero\nattributeSets: [{attributes: [{baseValue: 1}]}]\n");
+    let missing = [
+        ("required", "/attributeSets/0"),
+        ("required", "/attributeSets/0/attributes/0"),
+    ];
+    assert_eq!(found(&report.problems), missing);
+    let named = "attributeSets: [Vitals, {name: Stats, attributes: [{name: Speed, baseValue: 1}]}]";
+    assert!(yaml(&format!("kind: Controller\nname: Hero\n{named}\n")).is_valid());
+}
+
+#[test]
 fn keys_written_twice_are_refused() {
     let report = yaml("kind: Curve\nname: A\nname: B\npoints: [{in: 1, in: 2, out: 1}]\n");
     let twice = [("duplicate", "/name"), ("duplicate", "/points/0/in")];
