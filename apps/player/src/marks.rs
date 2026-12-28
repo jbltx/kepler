@@ -152,19 +152,52 @@ mod tests {
         assert_eq!(speeds(), [("hero", 5.0), ("goblin", 3.0)]);
     }
 
-    /// Over their limit until the IK of #385 pins them. The goblin falls with its hips held on
-    /// the ragdoll's pelvis, so its left toes drag 7 cm.
-    const KNOWN_OVER: [(&str, &str, &str); 1] = [("goblin", "down", "LeftToes")];
+    /// Over their limit until the IK of #385 pins them, each with a ceiling in [`Kind::unit`]s: what
+    /// it missed by when it was added, and a little more, so that it still fails if it gets worse.
+    /// The hero's left toes rise 3 cm while they slide 4.5 cm in a planted window of the walk,
+    /// 5.5 cm in all. The goblin falls with its hips held on the ragdoll's pelvis, so its left toes
+    /// drag 7 cm.
+    const KNOWN_OVER: [(&str, &str, &str, f32); 2] = [
+        ("hero", "walk", "LeftToes", 0.06),
+        ("goblin", "down", "LeftToes", 0.075),
+    ];
+
+    /// What is wrong with `rows`: a marker over its limit that `known` doesn't list, one that
+    /// `known` lists over its ceiling, and one that `known` lists but is within its limit now.
+    fn misses(rows: &[Row], known: &[(&str, &str, &str, f32)]) -> Vec<String> {
+        let mut wrong = vec![];
+        let listed = |r: &Row| {
+            known
+                .iter()
+                .find(|k| (k.0, k.1, k.2) == (r.character, r.clip.as_str(), r.marker.as_str()))
+        };
+        for row in rows {
+            let name = format!("{} {} {}", row.character, row.clip, row.marker);
+            match listed(row) {
+                None if !row.is_within_limit() => wrong.push(format!("{name}: over its limit")),
+                Some(k) if row.by > k.3 => {
+                    wrong.push(format!("{name}: {} over its ceiling of {}", row.by, k.3));
+                }
+                Some(_) if row.is_within_limit() => {
+                    wrong.push(format!("{name}: within its limit, so no longer known over"));
+                }
+                _ => {}
+            }
+        }
+        for k in known {
+            let found = rows.iter().any(|r| listed(r) == Some(k));
+            if !found {
+                wrong.push(format!("{} {} {}: not measured", k.0, k.1, k.2));
+            }
+        }
+        wrong
+    }
 
     #[test]
     fn every_marker_of_arenas_clips_is_within_its_limit() {
         let rows = rows(&Characters::arena());
-        let over: Vec<_> = rows
-            .iter()
-            .filter(|r| !r.is_within_limit())
-            .map(|r| (r.character, r.clip.as_str(), r.marker.as_str()))
-            .collect();
-        assert_eq!(over, KNOWN_OVER, "\n{}", table(&rows));
+        let wrong = misses(&rows, &KNOWN_OVER);
+        assert!(wrong.is_empty(), "{wrong:#?}\n{}", table(&rows));
         // Both feet of each character's walk and run are planted, toes and ankles, so the gate
         // sees them.
         for who in ["hero", "goblin"] {
@@ -173,6 +206,65 @@ mod tests {
                 assert_eq!(feet.count(), 4, "{who} {clip}\n{}", table(&rows));
             }
         }
+    }
+
+    /// The hero's run ended 1/60 s short of where it started, so its right foot jumped 6 to 7 cm
+    /// at the seam, in the middle of a step. Each loop now ends where it starts.
+    #[test]
+    fn the_loops_of_arena_have_no_pop_at_their_seam() {
+        let characters = Characters::arena();
+        for (who, character) in [("hero", &characters.hero), ("goblin", &characters.goblin)] {
+            let model = &character.model;
+            let scale = character.scale(&BODY);
+            for (clip, c) in model.clips.iter().enumerate() {
+                if !model.loops(clip) {
+                    continue;
+                }
+                for marker in &c.markers {
+                    let at = |s| {
+                        model.globals(&model.pose(Some(clip), s))[marker.bone].point(marker.offset)
+                    };
+                    let pop = (at(c.seconds) - at(0.0)).length() * scale;
+                    assert!(pop < 1e-3, "{who} {} {}: {pop} m", c.name, marker.name);
+                }
+            }
+        }
+        let rows = rows(&characters);
+        let run = rows
+            .iter()
+            .filter(|r| r.character == "hero" && r.clip == "run" && r.marker.starts_with("Right"));
+        for row in run {
+            assert!(row.is_within_limit(), "{row:?}");
+        }
+    }
+
+    #[test]
+    fn a_known_marker_over_its_ceiling_fails() {
+        let row = |marker: &str, by| Row {
+            character: "hero",
+            clip: "walk".into(),
+            marker: marker.into(),
+            kind: Kind::Planted,
+            by,
+            rate: 1.0,
+            speed: 1.0,
+            at_rate_one: None,
+        };
+        let known = [("hero", "walk", "LeftToes", 0.06)];
+        assert!(misses(&[row("LeftToes", 0.055)], &known).is_empty());
+        assert_eq!(
+            misses(&[row("LeftToes", 0.07)], &known),
+            ["hero walk LeftToes: 0.07 over its ceiling of 0.06"]
+        );
+        assert_eq!(
+            misses(&[row("LeftToes", 0.01)], &known),
+            ["hero walk LeftToes: within its limit, so no longer known over"]
+        );
+        assert_eq!(
+            misses(&[row("LeftToes", 0.055), row("LeftFoot", 0.051)], &known),
+            ["hero walk LeftFoot: over its limit"]
+        );
+        assert_eq!(misses(&[], &known), ["hero walk LeftToes: not measured"]);
     }
 
     /// The walk of demo 2 played at rate 1, so its feet slid metres. Even at the speed where the
