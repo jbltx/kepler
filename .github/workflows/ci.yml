@@ -144,6 +144,27 @@ jobs:
         env:
           RESULT: ${{ needs.part.result }}
 
+  # Demo 3 over a bad network: the host in one container, headless Chrome as the hero and a scripted
+  # player session in another, with delay, jitter and loss. See apps/kepler/tests/live/run.sh. Not a
+  # part of the gate: it needs Docker and a minute of real time.
+  live:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The part `checks` builds the page and a release `kepler` too.
+      - uses: ./.github/actions/setup
+        with:
+          cache: checks
+      - run: cargo xtask tools
+      - run: node apps/player/web/run.mjs build
+      - run: cargo build --release --locked --package kepler
+      # The containers can't load the module for netem themselves.
+      - run: sudo modprobe sch_netem || (sudo apt-get install -y "linux-modules-extra-$(uname -r)" && sudo modprobe sch_netem)
+      - run: apps/kepler/tests/live/run.sh target/release/kepler target/player-web
+
   # After a merge, the numbers that got better become the new baselines, through a PR of their own
   # that merges by itself. It runs code from `main` only, so its token can write.
   baselines:

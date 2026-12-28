@@ -1803,6 +1803,7 @@ dependencies = [
 name = "kepler-player"
 version = "0.0.0"
 dependencies = [
+ "js-sys",
  "kepler-anim",
  "kepler-arena",
  "kepler-audio",

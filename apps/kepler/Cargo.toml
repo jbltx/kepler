@@ -22,6 +22,7 @@ kepler-ugas = { workspace = true }
 lexopt = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+tungstenite = { workspace = true }
 
 # On Windows, a client closes our input instead.
 [target.'cfg(unix)'.dependencies]
@@ -30,4 +31,3 @@ signal-hook = { workspace = true }
 [dev-dependencies]
 kepler-ui = { workspace = true }
 rcgen = { workspace = true }
-tungstenite = { workspace = true }
