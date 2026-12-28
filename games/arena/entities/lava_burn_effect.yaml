@@ -19,6 +19,8 @@ grantedTags:
   - State.Debuff.Burning
 effectTags:
   - DamageType.Fire
+gameplayCues:
+  - GameplayCue.Lava.Burn
 metadata:
   displayName: Burning
   description: Standing in lava burns for 5 Health every second

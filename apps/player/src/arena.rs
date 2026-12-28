@@ -54,11 +54,12 @@ const FLASH: u64 = 10;
 /// How long an ember of the lava flies, in ticks.
 const EMBER: u64 = 30;
 
-/// Lava's documents have no cue yet, so we tell this one while somebody burns. See
-/// `kepler_audio::SOUNDS`.
+/// The cue of `lava_burn_effect.yaml`.
+#[cfg(test)]
 const LAVA_CUE: &str = "GameplayCue.Lava.Burn";
+#[cfg(test)]
 const LAVA_EFFECT: &str = "LavaBurnEffect";
-/// Nor is there a cue when the hero starts a cast, or when the round ends.
+/// The documents have no cue when the hero starts a cast, or when the round ends.
 const CAST_CUE: &str = "GameplayCue.Fireball.Cast";
 const WON_CUE: &str = "GameplayCue.Round.Won";
 const LOST_CUE: &str = "GameplayCue.Round.Lost";
@@ -198,22 +199,9 @@ impl ArenaShow {
             .filter(|a| a.is_burning)
             .map(|a| a.entity)
             .collect();
-        let gone: Vec<_> = self
-            .burning
-            .keys()
-            .filter(|e| !burning.contains(e))
-            .copied()
-            .collect();
-        for entity in gone {
-            self.burning.remove(&entity);
-            self.heard
-                .push(Cue::new(LAVA_CUE, LAVA_EFFECT, Kind::Remove));
-        }
+        self.burning.retain(|e, _| burning.contains(e));
         for entity in burning {
-            if let std::collections::btree_map::Entry::Vacant(new) = self.burning.entry(entity) {
-                new.insert(tick);
-                self.heard.push(Cue::new(LAVA_CUE, LAVA_EFFECT, Kind::Add));
-            }
+            self.burning.entry(entity).or_insert(tick);
         }
         if let (None, Some(outcome)) = (self.outcome, arena.outcome()) {
             self.outcome = Some(outcome);

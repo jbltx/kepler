@@ -96,6 +96,42 @@ fn the_hit_of_a_fireball_has_its_cue() {
     assert_eq!(all, [want]);
 }
 
+/// The lava's own document has the cue, so whoever shows the arena needn't make one up.
+#[test]
+fn the_lava_has_its_cue_while_somebody_burns() {
+    let mut arena = arena();
+    let hero = arena.entity("player-1").unwrap();
+    let mut kinds = vec![];
+    let mut walk = |arena: &mut Arena, to: [f32; 2], ticks: u32| {
+        arena.input(&Input::Move(to)).unwrap();
+        for _ in 0..ticks {
+            arena.tick().unwrap();
+            for cue in arena.cues() {
+                assert_eq!(
+                    (cue.target, cue.tag, cue.effect),
+                    (hero, "GameplayCue.Lava.Burn", "LavaBurnEffect")
+                );
+                kinds.push(cue.kind);
+            }
+        }
+    };
+    walk(&mut arena, [0.0, -1.0], 100);
+    assert!(hero_burns(&arena));
+    walk(&mut arena, [0.0, 1.0], 200);
+    assert!(!hero_burns(&arena));
+    let [first, .., last] = kinds[..] else {
+        panic!("{kinds:?}")
+    };
+    assert_eq!((first, last), (CueKind::Add, CueKind::Remove));
+    let burns = &kinds[1..kinds.len() - 1];
+    assert!(burns.iter().all(|k| *k == CueKind::Execute), "{kinds:?}");
+    assert!(!burns.is_empty(), "{kinds:?}");
+}
+
+fn hero_burns(arena: &Arena) -> bool {
+    hero(arena).is_burning
+}
+
 #[test]
 fn the_burn_of_a_region_is_no_hit() {
     let mut arena = arena();
