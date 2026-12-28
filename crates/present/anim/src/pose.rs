@@ -136,7 +136,7 @@ impl Model {
 }
 
 /// The value of a channel at `t`.
-fn sample(channel: &Channel, t: f32) -> [f32; 4] {
+pub(crate) fn sample(channel: &Channel, t: f32) -> [f32; 4] {
     let times = &channel.times;
     let cubic = channel.interpolation == Interpolation::CubicSpline;
     // With cubic splines the value is the middle one of three.

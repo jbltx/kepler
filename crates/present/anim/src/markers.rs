@@ -208,7 +208,8 @@ impl Model {
     /// by the names of [`CLIPS`].
     ///
     /// [`Doing`]: crate::Doing
-    fn loops(&self, clip: usize) -> bool {
+    #[must_use]
+    pub fn loops(&self, clip: usize) -> bool {
         let clips = Clips::new(self);
         CLIPS
             .iter()
