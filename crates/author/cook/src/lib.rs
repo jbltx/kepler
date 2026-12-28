@@ -1,4 +1,5 @@
-//! Builds a script crate as wasm, checks it and stores it by content hash.
+//! Builds a script crate as wasm, checks it and stores it by content hash. [`cook_model`] does the
+//! same for a model.
 //!
 //! A script crate is a library that depends on `kepler-sdk` only. [`Cook::cook`] refuses it before
 //! it builds anything if:
@@ -35,6 +36,7 @@
 //! that one doesn't read the files of another's build.
 
 mod check;
+mod model;
 mod stage;
 mod store;
 
@@ -45,6 +47,7 @@ use std::{
     process::Command,
 };
 
+pub use model::{CookedModel, ModelError, cook_model};
 pub use store::{Hash, Store};
 
 /// The stack of a wasm build, in bytes. The engine resets a script's memory after each call, and

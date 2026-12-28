@@ -4,6 +4,7 @@ use crate::{
     Result,
     arena::ArenaShow,
     calm::Calm,
+    figure::Characters,
     follow::Follow,
     hud::{self, Hud},
     keys,
@@ -42,26 +43,39 @@ const HIDDEN: Duration = Duration::from_millis(100);
 type Opened = Result<Open>;
 
 /// Plays until somebody closes the window: arena, or a pile with this many bodies. Then it writes a
-/// replay, if there is a file for it.
+/// replay, if there is a file for it. Arena's characters are models if there are `characters`.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn play(bodies: Option<u16>, replay: Option<PathBuf>) -> Result {
+pub fn play(
+    bodies: Option<u16>,
+    characters: Option<Characters>,
+    replay: Option<PathBuf>,
+) -> Result {
     let attributes = Window::default_attributes()
         .with_title("Kepler")
         .with_inner_size(winit::dpi::LogicalSize::new(1280, 800));
-    start(bodies, replay, attributes)
+    start(bodies, characters, replay, attributes)
 }
 
 /// Plays in a canvas. It returns at once, and the browser calls us from then on.
 #[cfg(target_arch = "wasm32")]
-pub fn play(bodies: Option<u16>, canvas: web_sys::HtmlCanvasElement) -> Result {
+pub fn play(
+    bodies: Option<u16>,
+    characters: Option<Characters>,
+    canvas: web_sys::HtmlCanvasElement,
+) -> Result {
     let attributes = Window::default_attributes()
         .with_canvas(Some(canvas))
         // Or no key of the browser works, such as the one that loads the page again.
         .with_prevent_default(false);
-    start(bodies, None, attributes)
+    start(bodies, characters, None, attributes)
 }
 
-fn start(bodies: Option<u16>, replay: Option<PathBuf>, attributes: WindowAttributes) -> Result {
+fn start(
+    bodies: Option<u16>,
+    characters: Option<Characters>,
+    replay: Option<PathBuf>,
+    attributes: WindowAttributes,
+) -> Result {
     if let Some(bodies) = bodies {
         return open(
             Pile { bodies },
@@ -75,7 +89,8 @@ fn start(bodies: Option<u16>, replay: Option<PathBuf>, attributes: WindowAttribu
     let screens = hud::read(&SCREENS, "ui/")?;
     // The keys that the player changed in an earlier run.
     let follow = Follow::with_remaps(&setup, Remaps::kept(&setup));
-    open(ArenaShow::new(setup), follow, replay, attributes, screens)
+    let show = ArenaShow::new(setup).with_characters(characters);
+    open(show, follow, replay, attributes, screens)
 }
 
 fn open<S, C>(
@@ -223,8 +238,14 @@ impl Open {
             controls.follow(focus, elapsed.unwrap_or_default());
         }
         let (things, signs) = (&picture.things, &picture.signs);
-        self.renderer
-            .draw_with_signs(&self.gpu, &frame, &controls.view(), things, signs);
+        self.renderer.draw_with_figures(
+            &self.gpu,
+            &frame,
+            &controls.view(),
+            things,
+            signs,
+            &picture.figures,
+        );
         let scale = self.window.scale_factor() as f32;
         self.hud.draw(&self.gpu, &frame, &player.values(), scale);
         self.window.pre_present_notify();

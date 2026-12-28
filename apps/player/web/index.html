@@ -112,7 +112,8 @@
             const bytes = await file.arrayBuffer();
             mine.postMessage(bytes, [bytes]);
         });
-        play(canvas, bodies);
+        // ?figures draws arena's characters as the test model of kepler-anim.
+        play(canvas, bodies, new URLSearchParams(location.search).has("figures"));
         canvas.focus();
     } catch (error) {
         kepler.failed(String(error));

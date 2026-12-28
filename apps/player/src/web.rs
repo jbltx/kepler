@@ -1,6 +1,7 @@
 //! The player on a web page. `web/index.html` is that page.
 
 use crate::{
+    figure::{self, Characters},
     hashes,
     remap::{self, Remaps},
     window,
@@ -19,13 +20,15 @@ extern "C" {
     pub fn save(replay: &[u8]);
 }
 
-/// Plays arena in a canvas until the page goes away, or a pile with this many bodies.
+/// Plays arena in a canvas until the page goes away, or a pile with this many bodies. With
+/// `figures`, arena's characters are the test model, see `--model`.
 #[wasm_bindgen]
-pub fn play(canvas: HtmlCanvasElement, bodies: Option<u16>) {
+pub fn play(canvas: HtmlCanvasElement, bodies: Option<u16>, figures: bool) {
     // Without this, a panic would only stop the picture.
     std::panic::set_hook(Box::new(|panic| failed(&panic.to_string())));
     let bodies = bodies.map(|bodies| bodies.min(crate::scene::MOST_BODIES));
-    if let Err(e) = window::play(bodies, canvas) {
+    let characters = figures.then(Characters::test);
+    if let Err(e) = window::play(bodies, characters, canvas) {
         failed(&e.to_string());
     }
 }
@@ -51,6 +54,12 @@ pub fn keys(change: &str) -> String {
 #[wasm_bindgen]
 pub fn hashes(bodies: Option<u16>, ticks: u32) -> Vec<u64> {
     hashes::hashes(bodies, ticks.into()).expect("a game without NaN")
+}
+
+/// As `kepler-player --figure`. It needs no page.
+#[wasm_bindgen]
+pub fn figure(ticks: u32) -> Vec<u64> {
+    figure::digests(ticks.into())
 }
 
 /// A replay of the same run of arena. `kepler replay check` plays it natively.

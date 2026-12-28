@@ -1,7 +1,7 @@
 //! Draws real pictures. A machine without a graphics card skips these, and says so.
 
 use kepler_math::{Quat, Transform, Vec3};
-use kepler_render::{Canvas, Gpu, Overlay, Quad, Renderer, Shape, Thing, View};
+use kepler_render::{Canvas, Figure, Gpu, Overlay, Quad, Renderer, Shape, Thing, View};
 use std::io::Write;
 
 const SIZE: u32 = 200;
@@ -35,9 +35,13 @@ impl Picture {
     }
 
     fn with_signs(gpu: &Gpu, things: &[Thing], signs: &[Thing]) -> Self {
+        Self::with_figures(gpu, things, signs, &[])
+    }
+
+    fn with_figures(gpu: &Gpu, things: &[Thing], signs: &[Thing], figures: &[Figure]) -> Self {
         let canvas = Canvas::new(gpu, [SIZE, SIZE]);
         let mut renderer = Renderer::new(gpu, Canvas::FORMAT);
-        renderer.draw_with_signs(gpu, &canvas.frame(), &VIEW, things, signs);
+        renderer.draw_with_figures(gpu, &canvas.frame(), &VIEW, things, signs, figures);
         Self(canvas.read(gpu).unwrap())
     }
 
@@ -210,4 +214,45 @@ fn quads_cover_the_picture_in_their_order_and_glyphs_cover_what_the_atlas_says()
         of(&before, 170, 140),
         "the atlas covers nothing there"
     );
+}
+
+/// A square of its own mesh, seen from above, turned and scaled by its transform.
+#[test]
+fn a_figure_is_drawn_where_its_transform_puts_it() {
+    let Some(gpu) = gpu() else { return };
+    let square = Figure {
+        at: Transform {
+            position: Vec3::new(1.0, 0.5, 0.0),
+            rotation: Quat::IDENTITY,
+        },
+        scale: 2.0,
+        // Half a metre wide, facing up.
+        positions: vec![
+            Vec3::new(-0.25, 0.0, -0.25),
+            Vec3::new(-0.25, 0.0, 0.25),
+            Vec3::new(0.25, 0.0, 0.25),
+            Vec3::new(0.25, 0.0, -0.25),
+        ],
+        normals: vec![Vec3::Y; 4],
+        indices: vec![0, 1, 2, 0, 2, 3].into(),
+        color: [30, 30, 220],
+    };
+    let picture = Picture::with_figures(&gpu, &[floor()], &[], std::slice::from_ref(&square));
+    let [r, _, b] = picture.at(1.0, 0.0);
+    assert!(b > r + 50, "{:?}", picture.at(1.0, 0.0));
+    // Scaled to a metre: 0.4 m from its middle is still on it, 0.6 m isn't.
+    assert!(picture.at(1.4, 0.0)[2] > picture.at(1.4, 0.0)[0] + 50);
+    let [r, _, b] = picture.at(1.6, 0.0);
+    assert!((r - b).abs() < 30, "{:?}", picture.at(1.6, 0.0));
+    // Another one after it, in the same frame, with its own vertices.
+    let moved = Figure {
+        at: Transform {
+            position: Vec3::new(-1.5, 0.5, 0.0),
+            ..square.at
+        },
+        ..square.clone()
+    };
+    let both = Picture::with_figures(&gpu, &[floor()], &[], &[square, moved]);
+    assert!(both.at(-1.5, 0.0)[2] > both.at(-1.5, 0.0)[0] + 50);
+    assert!(both.at(1.0, 0.0)[2] > both.at(1.0, 0.0)[0] + 50);
 }

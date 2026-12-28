@@ -2,9 +2,11 @@
 //! state and the events of the ticks so far.
 
 use crate::{
+    figure::{Characters, Posed},
     follow::{RIGHT, TO_EYE, UP},
     show::{Seen, Show},
 };
+use kepler_anim::{Animator, Doing, Signs};
 use kepler_arena::{Actor, Arena, GROUND, GROUND_POSITION, Happened, Setup, on_ground};
 use kepler_ecs::Entity;
 use kepler_math::{Quat, Transform, Vec3};
@@ -41,6 +43,10 @@ const FLAMES: [[u8; 3]; 2] = [[196, 22, 12], [255, 240, 150]];
 const HIT: u64 = 24;
 /// How long somebody who lost Health is white, in ticks.
 const HURT: u64 = 7;
+/// How long somebody who lost Health plays the clip for a hit, in ticks.
+const HIT_CLIP: u64 = 30;
+/// How far somebody goes in a tick before it counts as walking, in metres: 6 cm a second.
+const STEP: f32 = 0.001;
 
 /// The parts of [`Seen::key`]. Each has room up to the next.
 mod part {
@@ -64,6 +70,18 @@ pub struct ArenaShow {
     hit: Option<Hit>,
     /// The Health at the last tick, and the last tick that took some of it.
     health: BTreeMap<Entity, (f64, Option<u64>)>,
+    /// Models instead of shapes, if there are any.
+    characters: Option<Characters>,
+    bodies: BTreeMap<Entity, Body>,
+}
+
+/// What a model needs to know about the ticks before.
+struct Body {
+    animator: Animator,
+    /// The place at the last tick.
+    place: Vec3,
+    /// Where it last walked to.
+    facing: Quat,
 }
 
 /// The last ability that somebody started.
@@ -86,7 +104,15 @@ impl ArenaShow {
             casts: BTreeMap::new(),
             hit: None,
             health: BTreeMap::new(),
+            characters: None,
+            bodies: BTreeMap::new(),
         }
+    }
+
+    /// Draws the characters with these models, and not as shapes.
+    pub fn with_characters(mut self, characters: Option<Characters>) -> Self {
+        self.characters = characters;
+        self
     }
 
     fn remember(&mut self, arena: &Arena) {
@@ -128,6 +154,39 @@ impl ArenaShow {
             }
             *before = health;
         }
+        if self.characters.is_some() {
+            for actor in arena.actors() {
+                self.body(actor, tick);
+            }
+        }
+    }
+
+    /// What the actor does, for the clip of its model, and where it faces.
+    fn body(&mut self, actor: Actor, tick: u64) {
+        let Some(place) = actor.position else { return };
+        let hurt = self.health.get(&actor.entity).and_then(|(_, hurt)| *hurt);
+        let body = self.bodies.entry(actor.entity).or_insert(Body {
+            animator: Animator::new(Doing::Idle, tick),
+            place,
+            facing: Quat::IDENTITY,
+        });
+        let step = place - body.place;
+        let step = Vec3::new(step.x, 0.0, step.z);
+        let is_down = is_down(&actor);
+        let is_moving = !is_down && step.length() > STEP;
+        if is_moving {
+            // A glTF model faces +Z.
+            let yaw = kepler_math::f32::atan2(step.x, step.z);
+            body.facing = Quat::from_axis_angle(Vec3::Y, yaw);
+        }
+        let signs = Signs {
+            is_down,
+            was_hit: hurt.is_some_and(|hurt| tick - hurt < HIT_CLIP),
+            is_casting: actor.is_casting,
+            is_moving,
+        };
+        body.animator.update(Doing::of(signs), tick);
+        body.place = place;
     }
 
     fn actor(&self, actor: &Actor, friends: Option<&str>, tick: u64, seen: &mut Vec<Seen>) {
@@ -137,7 +196,7 @@ impl ArenaShow {
             unreachable!("everybody in arena is a capsule");
         };
         let feet = middle - Vec3::Y * (half + radius);
-        let is_down = actor.health.is_some_and(|health| health <= 0.0);
+        let is_down = is_down(actor);
         let is_friend = actor.is_player || actor.team == friends;
         let team = if is_friend { FRIEND } else { ENEMY };
         let hurt = self.health.get(&entity).and_then(|(_, hurt)| *hurt);
@@ -164,12 +223,42 @@ impl ArenaShow {
             color,
             squares: false,
         };
-        seen.push(Seen {
-            is_focus: actor.is_player,
-            ..Seen::thing(entity, part::BODY, body)
-        });
+        let model = self.characters.as_ref().zip(self.bodies.get(&entity));
+        if let Some((characters, model)) = model {
+            let character = if actor.is_player {
+                &characters.hero
+            } else {
+                &characters.goblin
+            };
+            // As tall as the shape, standing where it does.
+            let scale = 2.0 * (half + radius) / character.height;
+            let posed = Posed {
+                character: character.clone(),
+                animator: model.animator,
+                tick,
+                scale,
+                offset: feet - middle - Vec3::Y * (character.feet * scale),
+            };
+            let place = Thing {
+                at: Transform {
+                    position: middle,
+                    rotation: model.facing,
+                },
+                ..body
+            };
+            seen.push(Seen {
+                is_focus: actor.is_player,
+                figure: Some(posed),
+                ..Seen::thing(entity, part::BODY, place)
+            });
+        } else {
+            seen.push(Seen {
+                is_focus: actor.is_player,
+                ..Seen::thing(entity, part::BODY, body)
+            });
+        }
         // Not only the color tells an enemy.
-        if !is_friend {
+        if !is_friend && model.is_none() {
             for (i, side) in (0..).zip([-1.0, 1.0]) {
                 let local = Vec3::new(side * 0.24, half + radius, 0.0);
                 let horn = Thing {
@@ -326,7 +415,7 @@ impl Show for ArenaShow {
     type Game = Arena;
 
     fn start(&mut self) -> Arena {
-        *self = Self::new(self.setup.clone());
+        *self = Self::new(self.setup.clone()).with_characters(self.characters.take());
         Arena::new(&self.setup, SEED)
     }
 
@@ -519,6 +608,11 @@ fn disc(
     })
 }
 
+/// Whether it has no Health left.
+fn is_down(actor: &Actor) -> bool {
+    actor.is_down || actor.health.is_some_and(|health| health <= 0.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -548,6 +642,74 @@ mod tests {
         }
         let status = show.status(&arena);
         (seen, arena, status)
+    }
+
+    /// What the hero does at each tick, by the clip of its model, with the keys of
+    /// [`hashes::ARENA`]. Also the state hash at the end.
+    fn clips(characters: Option<Characters>, ticks: u64) -> (Vec<Option<Doing>>, u64) {
+        let setup = setup();
+        let mut show = ArenaShow::new(setup.clone()).with_characters(characters);
+        let mut follow = Follow::new(&setup);
+        let mut arena = show.start();
+        let mut doing = vec![];
+        for tick in 0..ticks {
+            for (_, key, down) in hashes::ARENA.iter().filter(|(at, ..)| *at == tick) {
+                for input in follow.key(key, *down) {
+                    arena.input(&input).unwrap();
+                }
+            }
+            arena.tick().unwrap();
+            let seen = show.see(&arena);
+            let hero = seen.iter().find(|s| s.is_focus).unwrap();
+            doing.push(hero.figure.as_ref().map(|f| f.animator.doing()));
+        }
+        (doing, arena.world().hash().unwrap())
+    }
+
+    #[test]
+    fn the_heros_clip_follows_what_it_does_and_no_model_changes_the_state() {
+        let (doing, hash) = clips(Some(Characters::test()), 200);
+        let at = |tick: usize| doing[tick - 1].unwrap();
+        // Keys from `hashes::ARENA`: a cast from tick 10, and S from tick 50 into the lava, which
+        // burns.
+        let want = [
+            (5, Doing::Idle),
+            (12, Doing::Casting),
+            (45, Doing::Idle),
+            (80, Doing::Walking),
+            (130, Doing::Hit),
+            (160, Doing::Idle),
+        ];
+        for (tick, want) in want {
+            assert_eq!(at(tick), want, "tick {tick}");
+        }
+        let (without, same) = clips(None, 200);
+        assert!(without.iter().all(Option::is_none));
+        assert_eq!(hash, same);
+    }
+
+    /// A model takes the place of the body and the horns, standing on the floor and as tall.
+    #[test]
+    fn a_model_stands_where_the_body_is() {
+        let setup = setup();
+        let mut show = ArenaShow::new(setup.clone()).with_characters(Some(Characters::test()));
+        let arena = show.start();
+        let seen = show.see(&arena);
+        let goblin = arena.entity("goblin-1").unwrap();
+        let mine: Vec<_> = seen.iter().filter(|s| s.key.0 == goblin).collect();
+        assert!(mine.iter().all(|s| s.key.1 != part::HORNS));
+        let body = mine.iter().find(|s| s.key.1 == part::BODY).unwrap();
+        let posed = body.figure.as_ref().unwrap();
+        let Shape::Capsule { half, radius } = body.thing.shape else {
+            panic!("a capsule");
+        };
+        // The test model is two metres tall and stands on its origin.
+        assert!((posed.scale * 2.0 - 2.0 * (half + radius)).abs() < 1e-6);
+        let feet = body.thing.at.position + posed.offset;
+        assert!((body.thing.at.position.y - feet.y - (half + radius)).abs() < 1e-5);
+        let figures = posed.figures(body.thing.at, 1.0);
+        assert_eq!(figures.len(), 1);
+        assert_eq!(figures[0].at.position, feet);
     }
 
     /// The parts of somebody from `first` on, that aren't too small to be seen.

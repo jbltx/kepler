@@ -1,6 +1,6 @@
 [package]
 name = "kepler-cook"
-description = "Builds script crates, checks them and stores them by content hash"
+description = "Builds script crates and checks models, and stores them by content hash"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -11,6 +11,8 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+# The engine's own loader checks each model.
+kepler-anim = { workspace = true }
 # The engine's own loader checks what cook builds, so cook needs wasmtime.
 kepler-script = { workspace = true, features = ["wasm"] }
 proc-macro2 = { version = "1.0.109", features = ["span-locations"] }

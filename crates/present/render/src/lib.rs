@@ -1,4 +1,5 @@
-//! Draws a list of [`Thing`]s, lit by one sun with shadows, as a [`View`] sees them.
+//! Draws a list of [`Thing`]s and [`Figure`]s, lit by one sun with shadows, as a [`View`] sees
+//! them.
 //!
 //! It knows nothing about the simulation: it takes values and gives nothing back, so drawing can't
 //! change state. [`Gpu`] is the graphics card, [`Screen`] a window to draw to and [`Canvas`] a
@@ -17,6 +18,7 @@ pub use renderer::Renderer;
 pub use view::View;
 
 use kepler_math::{Transform, Vec3};
+use std::sync::Arc;
 
 /// Centred on its thing. Lengths are in metres.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -42,4 +44,19 @@ pub struct Thing {
     pub color: [u8; 3],
     /// Squares of one metre in two shades. They show that a ball rolls, and how large a floor is.
     pub squares: bool,
+}
+
+/// A mesh of its own, such as a posed character. It is lit and casts shadows as a [`Thing`] does.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Figure {
+    pub at: Transform,
+    /// The same on each axis.
+    pub scale: f32,
+    /// In its own space. One normal for each position.
+    pub positions: Vec<Vec3>,
+    pub normals: Vec<Vec3>,
+    /// Three for each triangle, counterclockwise from the front.
+    pub indices: Arc<[u32]>,
+    /// sRGB, as in a picture editor.
+    pub color: [u8; 3],
 }
