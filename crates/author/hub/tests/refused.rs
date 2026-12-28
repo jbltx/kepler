@@ -5,8 +5,8 @@ mod support;
 use std::num::NonZeroU32;
 
 use kepler_protocol::{
-    ClaimId, Sequence, SessionId,
-    hub::{Code, Request},
+    ClaimId, Path, Revision, Sequence, SessionId,
+    hub::{Code, Link, Request},
 };
 use serde_json::{Value, json};
 use support::{Agent, LOG, Project, call, edit, pattern, set, text};
@@ -87,6 +87,14 @@ fn each_refused_call_is_in_the_log() {
     };
     assert_eq!(bob.code(hub, ahead), Code::BadRequest);
     assert_eq!(bob.code(hub, Request::Games {}), Code::Unsupported);
+    let follow = Request::Follow {
+        link: Link::Value {
+            path: Path::parse("effects/burn.json#/damage").unwrap(),
+            revision: Revision(1 << 40),
+        },
+        after: Sequence(0),
+    };
+    assert_eq!(bob.code(hub, follow), Code::BadRequest);
     // Nobody vouches for a call without a session, so it isn't there.
     let nobody = SessionId("no-such-session".into());
     let (result, _) = call(hub, Some(&nobody), Request::Games {});
@@ -113,6 +121,12 @@ fn each_refused_call_is_in_the_log() {
             row("bob", "release", "notFound", None),
             row("bob", "log", "badRequest", None),
             row("bob", "games", "unsupported", None),
+            row(
+                "bob",
+                "follow",
+                "badRequest",
+                Some("effects/burn.json#/damage")
+            ),
         ]
     );
     // Refusals are nobody else's news.
