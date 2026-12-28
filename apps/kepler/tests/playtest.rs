@@ -15,7 +15,7 @@ const REGIONS: &str = "entities/arena_scene.yaml#/regions/-";
 const DAMAGE: &str = "entities/damage_by_level_curve.yaml#/points/0/out";
 
 fn project() -> (Project, Hub) {
-    let project = Project::arena();
+    let project = Project::arena_of_m1();
     let hub = project.serve();
     (project, hub)
 }

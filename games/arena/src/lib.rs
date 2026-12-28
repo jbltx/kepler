@@ -41,6 +41,8 @@
 //! 4. **Regions**: who is inside there gets the effects, then who is not loses them.
 //! 5. **Effects**: UGAS runs from the start of the tick to its end. Waits of abilities, periods and
 //!    expiries happen at their own times in between. What a region applied counts from the start.
+//! 6. **Deaths**: who has no Health left goes down. It gets the death effect of the scene's
+//!    `metadata.rounds`, and its body falls as a ragdoll.
 
 mod clock;
 mod explain;
@@ -48,6 +50,7 @@ mod game;
 mod happened;
 mod input;
 mod regions;
+mod rounds;
 mod setup;
 
 pub use clock::ScriptClock;

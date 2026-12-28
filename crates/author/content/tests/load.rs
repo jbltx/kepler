@@ -280,7 +280,8 @@ fn the_order_of_the_files_changes_nothing() {
     };
     let effects = game.definitions.effects.iter().map(|e| &*e.name);
     let mut expected = names(Kind::GameplayEffect);
-    assert!(expected.is_sorted() && expected.len() == 4);
+    // Four of UGAS's arena, and the death of `rounds_dead_effect.yaml`.
+    assert!(expected.is_sorted() && expected.len() == 5);
     expected.push("Arena#/regions/0/grantedTags");
     assert_eq!(effects.collect::<Vec<_>>(), expected);
 }
@@ -877,13 +878,17 @@ fn the_names_of_the_genre_packs_are_right() {
     assert_eq!(packs, 10);
 }
 
-/// The copy has to stay the one that the gates vendor, but for the version in the URLs.
+/// The copy has to stay the one that the gates vendor, but for the version in the URLs. Only
+/// the files of rounds are arena's own.
 #[test]
 fn the_arena_is_that_of_the_specification() {
     let gates = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../gates/ugas");
     let mut files = 0;
     for file in std::fs::read_dir(arena().join("entities")).unwrap() {
         let file = file.unwrap();
+        if file.file_name().to_string_lossy().starts_with("rounds_") {
+            continue;
+        }
         let example = gates.join("schemas/examples").join(file.file_name());
         let example = std::fs::read_to_string(example).unwrap();
         let example = example.replace("%%UGAS_VERSION%%", "v1.0.0-draft.37");
