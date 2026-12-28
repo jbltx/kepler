@@ -47,7 +47,7 @@ fi
 const MERGED: &str =
     r#"[{"state":"closed","merged_at":"2026-01-01T00:00:00Z","base":{"ref":"main"}}]"#;
 /// GitHub's answer for the last commit of PR 39, 1a052aa432d4eb71d1dce012d76d727def98713e, without
-/// the other fields. A train merged that PR with its own, 55.
+/// the other fields. Another PR, 55, merged that commit.
 const LANDED: &str = r#"[{"number":55,"state":"closed","merged_at":"2026-12-26T20:02:37Z",
     "head":{"ref":"train/678fc920e9"},"base":{"ref":"main"}}]"#;
 
@@ -263,7 +263,7 @@ fn a_copy_of_the_settings_can_go() {
 }
 
 #[test]
-fn work_that_a_train_merged_goes() {
+fn work_that_another_pr_merged_goes() {
     let fixture = Fixture::new("train");
     let landed = fixture.agent("landed", Some(LANDED));
     // GitHub could list the PR itself too, which it only calls closed.

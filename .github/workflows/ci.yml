@@ -4,7 +4,6 @@ on:
   pull_request:
   push:
     branches: [main]
-  # The merge train starts it on `main` if it had to merge something untested.
   workflow_dispatch:
 
 # This runs code from PRs, so its token can only read.
@@ -73,9 +72,13 @@ jobs:
       - run: cargo xtask gate --part ${{ matrix.part }}
         env:
           KEPLER_DIFF_BASE: HEAD^1
-      - name: What the gates with a baseline measured, for the merge train
+          # The rules check it with the change files. Empty on `main`.
+          KEPLER_PR_TITLE: ${{ github.event.pull_request.title }}
+          # Its `Depends on #12` lines: a stacked PR needs a change file that those don't have.
+          KEPLER_PR_BODY: ${{ github.event.pull_request.body }}
+      - name: What the gates with a baseline measured, for the job `baselines`
         id: measured
-        if: matrix.part == 'tests' && github.event_name == 'pull_request'
+        if: matrix.part == 'tests' && github.event_name == 'push'
         run: |
           all=$(jq -nc '[inputs | {(input_filename | split("/")[-1] | rtrimstr(".json")): .}] | add' target/baselines/*.json)
           echo "measured=$all" >> "$GITHUB_OUTPUT"
@@ -105,7 +108,7 @@ jobs:
       - name: Drop our own crates, which change with every commit
         if: ${{ !cancelled() && github.event_name != 'pull_request' && steps.setup.outputs.hit != 'true' }}
         run: |
-          rm -rf target/hash-compare target/tmp target/train target/baselines target/llvm-cov-target/*.prof*
+          rm -rf target/hash-compare target/tmp target/baselines target/llvm-cov-target/*.prof*
           cargo clean --workspace
           cargo clean --workspace --target-dir target/llvm-cov-target
           cargo clean --workspace --target wasm32-unknown-unknown
@@ -119,7 +122,7 @@ jobs:
             target
           key: ${{ steps.setup.outputs.key }}
 
-  # The merge train and the ruleset look for a check with this name. It must fail, not be skipped,
+  # The ruleset looks for a check with this name. It must fail, not be skipped,
   # if a part failed: GitHub takes a skipped check for a green one.
   gate:
     needs: part
@@ -130,12 +133,22 @@ jobs:
       - run: test "$RESULT" = success
         env:
           RESULT: ${{ needs.part.result }}
-      # The train reads this note and doesn't test the same files again, see `tested` in
-      # xtask/src/train.rs. This job runs no code from the PR, but the numbers come from such code.
-      # Without the characters that `tr` drops, they can't write a note of their own.
-      - if: github.event_name == 'pull_request'
-        run: |
-          numbers=$(printf '%s' "$MEASURED" | tr -cd 'a-zA-Z0-9{}":.,_-')
-          echo "::notice title=tested::$GITHUB_SHA $numbers"
+
+  # After a merge, the numbers that got better become the new baselines, through a PR of their own
+  # that merges by itself. It runs code from `main` only, so its token can write.
+  baselines:
+    needs: [part, gate]
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+      statuses: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup
+      - run: cargo xtask ratchet
         env:
+          GH_TOKEN: ${{ github.token }}
           MEASURED: ${{ needs.part.outputs.measured }}

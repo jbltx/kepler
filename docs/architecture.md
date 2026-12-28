@@ -25,7 +25,7 @@ sdk/             Rust script SDK
 blocks/          reusable blocks
 games/arena/     the vertical slice game
 gates/           lints, golden hashes, budgets, vendored UGAS corpora
-xtask/           gate, train, update, hash-compare, timings
+xtask/           gate, ratchet, update, hash-compare, timings
 deploy/          a container for the hub
 docs/            this file, the plan, decisions
 ```
@@ -48,9 +48,9 @@ The gates check this with lints and by comparing state hashes between Linux x64,
 
 ## Gates
 
-`cargo xtask gate` runs every PR gate. CI runs its three parts at the same time, each on a machine of its own: `checks`, `tests` and `mutants`. `cargo xtask gate --part tests` runs one of them. The check `gate` passes only if all parts pass. A new gate goes into the part that builds the same things. The train runs all parts but the mutants on one machine, on the merged result.
+`cargo xtask gate` runs every PR gate. CI runs its three parts at the same time, each on a machine of its own: `checks`, `tests` and `mutants`. `cargo xtask gate --part tests` runs one of them. The check `gate` passes only if all parts pass. A new gate goes into the part that builds the same things.
 
-**The build cache.** It holds the dependencies, one cache per part. Only CI on `main` writes the one that PRs read, and only if there is none for this `Cargo.lock`. The train starts that run after it merges a new `Cargo.lock`, because GitHub doesn't start CI for what a workflow merges. Until the run ends, PRs build the new dependencies themselves.
+**The build cache.** It holds the dependencies, one cache per part. Only CI on `main` writes the one that PRs read, and only if there is none for this `Cargo.lock`. Until that run ends, PRs build new dependencies themselves.
 
 **Rules.** `cargo xtask rules` needs no build. It refuses `static` and hidden lints in `crates/sim`, and `thread::sleep` in the tests of any crate, unless `gates/rules/exceptions.txt` lists the place with a reason. In `gates/` it refuses `env!("CARGO_MANIFEST_DIR")`: checkouts can share a build folder, and a gate would then test the files of another one.
 
@@ -60,31 +60,19 @@ The gates check this with lints and by comparing state hashes between Linux x64,
 
 **Baselines.** Some gates measure a number per crate and keep `main`'s numbers in `gates/baselines/<gate>.json`. A PR fails if a number gets worse than that, beyond a small tolerance for noise. A new crate passes and starts at its first number.
 
-Baselines only get stricter. After a merge, the train writes the numbers that got better, through a PR of its own that changes nothing else. Only the owner makes one looser, in a PR with the label `gate-change`.
+Baselines only get stricter. After a merge, CI on `main` writes the numbers that got better, through a PR of its own that changes nothing else: `cargo xtask ratchet`. It sets `gate` and `review` on that PR, because these numbers were measured on that very tree, and turns on auto-merge. Only the owner makes one looser.
 
 | Gate | Number | Better | Tolerance |
 |---|---|---|---|
 | `coverage` | Line coverage from the tests, without the code in `tests/` | Higher | 0.5 points |
 
-**Mutants.** This part changes the lines of `crates/sim` that a PR touches in small ways, such as `<` to `<=`. A test must fail with each change. The part gets about 2 minutes on CI. If a PR has more mutants than that, it checks some from each file, always the same ones, and prints how many it left out. CI minutes are paid, so the nightly run checks a seventh of `crates/sim` each night, about 300 mutants. We estimate 30 to 60 minutes on CI for that. Each mutant gets its turn once a week, so a gap that the gate left out is found within a week. `cargo xtask mutants --part <0-6>` runs the same part by hand. The train skips the part, because each PR's own gate ran it. A mutant that changes nothing a test could see goes into `crates/sim/equivalent-mutants.txt` with a reason, which the reviewer checks.
+**Mutants.** This part changes the lines of `crates/sim` that a PR touches in small ways, such as `<` to `<=`. A test must fail with each change. The part gets about 2 minutes on CI. If a PR has more mutants than that, it checks some from each file, always the same ones, and prints how many it left out. CI minutes are paid, so the nightly run checks a seventh of `crates/sim` each night, about 300 mutants. We estimate 30 to 60 minutes on CI for that. Each mutant gets its turn once a week, so a gap that the gate left out is found within a week. `cargo xtask mutants --part <0-6>` runs the same part by hand. CI on `main` skips the part: the change is already in. A mutant that changes nothing a test could see goes into `crates/sim/equivalent-mutants.txt` with a reason, which the reviewer checks.
 
-## Merge train
+## How PRs merge
 
-The train merges only through a pull request. It never pushes to `main`.
+Each PR merges by itself, as one squashed commit. GitHub's merge queue needs an organization, so there is none. The ruleset `main` requires `gate` and `review` on the last commit of a PR. The coordinator sets `review` and turns on auto-merge, and GitHub merges once both pass. See [AGENTS.md](../AGENTS.md).
 
-`main` only takes squashed commits, so a batch becomes one commit with exactly the files that passed the gates. GitHub shows the PRs of a batch as closed, not as merged. Their status `train` names the commit. If the train can't close one, the next train does. If somebody pushed to a PR in the meantime, it stays open or opens again.
-
-**Each PR has a review on record.** The status `review` only says that the coordinator is done. So the train also looks for a comment with the review, or for a `No review: <reason>` line on a small change. [AGENTS.md](../AGENTS.md) has the format. The repository is public, so comments of strangers don't count.
-
-**What CI just tested isn't tested again.** CI tests a PR merged into `main`. The job `gate` leaves a note on its check that names that merge commit. If the batch would land the same files, the train merges it without a test. That works for one PR, or for a stack, while `main` stays the same. `gates/baselines/` may differ if the numbers that CI measured hold the new baselines too. A batch that changes a protected file is always tested. The numbers of CI also make the baselines stricter.
-
-**A change of the gates is tested with its own gates.** If a PR in the batch changes `xtask/` and has the owner's label, the train builds `xtask` from the batch and runs those gates. Otherwise a new rule could never land together with its exceptions. The train only takes their pass or fail. Which PRs may merge, and which one broke a batch, is decided by the `xtask` of `main`.
-
-**A refusal is checked twice.** The train posts it minutes after it chose the PRs. So it looks at each refused PR again first, and says nothing if a label, a review or a green `gate` came in between. If the PR is ready now, the next train starts.
-
-**A gap of a few seconds stays.** The train checks `main` right before it merges, but [GitHub's merge](https://docs.github.com/en/rest/pulls/pulls#merge-a-pull-request) compares only the PR's commit, not `main`. If the owner merges something in between, `main` gets a combination that nobody tested. The train sees this after the merge, fails, and starts CI on `main`.
-
-**Required checks.** From M1 on, the ruleset `main` requires `gate` and `review` on the last commit of a PR. The train sets both on its own commit, because it tested that commit and all PRs in it were reviewed. The owner can also close the gap above: turn on "Require branches to be up to date before merging". Each PR merged by hand then needs the latest `main` first.
+**A gap stays.** `main` doesn't require a branch to be up to date, so two PRs that pass alone can fail together. CI runs on `main` after each merge and shows it. A red `main` is fixed forward before anything else merges. The owner can close the gap with "Require branches to be up to date before merging", at the cost of a CI run per PR after each merge.
 
 ## Why our own ECS
 

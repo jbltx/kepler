@@ -13,7 +13,7 @@ pub enum Part {
     Checks,
     /// The tests, in a build with coverage.
     Tests,
-    /// Only for PRs. The train takes only PRs whose own gate ran it.
+    /// Only for PRs. On `main` the change is already in.
     Mutants,
 }
 
@@ -46,12 +46,6 @@ fn cargo(args: &'static str) -> impl Fn() -> Result {
 /// Every PR gate, cheapest first.
 pub fn all() -> Result {
     run(|_| true, None)
-}
-
-/// What the train runs.
-pub fn without_mutants() -> Result {
-    println!("no mutants: the gate of each PR tested them");
-    run(|part| part != Part::Mutants, None)
 }
 
 /// One part, for a job of CI.

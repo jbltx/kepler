@@ -10,14 +10,13 @@ mod leftovers;
 mod loosening;
 mod machine;
 mod mutants;
-mod review;
+mod ratchet;
 mod rules;
 mod run;
 mod sleeps;
 mod tidy;
 mod timings;
 mod tools;
-mod train;
 mod update;
 mod web;
 
@@ -30,7 +29,6 @@ const USAGE: &str = "usage: cargo xtask <command>
 
   gate                 every PR gate
       --part <part>    only checks, tests or mutants. CI runs them at the same time
-      --no-mutants     without the last part, for the train
   rules                only the rules that need no build
   licenses             licenses and sources of all dependencies, known problems of new ones
   advisories           known problems of all dependencies, for the nightly run
@@ -45,14 +43,10 @@ const USAGE: &str = "usage: cargo xtask <command>
   tidy                 removes the checkouts of agents whose PR is merged
       --dry-run        only says what it would do
   update <pr|branch>   merges `main` into it and what it needs, settles Cargo.lock, and pushes
-  golden               writes new golden hashes. The PR needs the `gate-change` label
+  golden               writes new golden hashes. Say in the PR why they changed
   tools                downloads the C++ compiler for wasm32
       --mutants        also installs cargo-mutants
-  train                merges the PRs that are ready
-      --dry-run        only says what it would do, after running the gates
-      --pick <bundle>  first job: merges the PRs into one commit
-      --test <bundle>  second job: runs the gates on that commit
-      --land <bundle>  third job: puts that commit on `main`, or refuses a PR";
+  ratchet              after a merge, opens a PR with the baselines that got stricter, for CI";
 
 fn main() -> ExitCode {
     if let Some(code) = coverage::wrap_rustc() {
@@ -62,7 +56,6 @@ fn main() -> ExitCode {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let result = run::go_to_root().and_then(|()| match args[..] {
         ["gate"] => machine::with_slot(gate::all),
-        ["gate", "--no-mutants"] => machine::with_slot(gate::without_mutants),
         ["gate", "--part", part] => {
             gate::Part::parse(part).and_then(|part| machine::with_slot(|| gate::part(part)))
         }
@@ -82,10 +75,7 @@ fn main() -> ExitCode {
         ["golden"] => hashes::write_golden(),
         ["tools"] => tools::wasi_sdk().map(|path| println!("{}", path.display())),
         ["tools", "--mutants"] => tools::wasi_sdk().and(mutants::program()).map(|_| ()),
-        ["train", "--dry-run"] => train::dry_run(),
-        ["train", "--pick", bundle] => train::pick(bundle),
-        ["train", "--test", bundle] => train::test(bundle),
-        ["train", "--land", bundle] => train::land(bundle),
+        ["ratchet"] => ratchet::run(),
         _ => Err(USAGE.into()),
     });
     match result {

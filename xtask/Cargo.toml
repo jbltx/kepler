@@ -1,6 +1,6 @@
 [package]
 name = "xtask"
-description = "Gates, goldens and the merge train"
+description = "Gates, goldens and baselines"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

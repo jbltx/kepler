@@ -1,8 +1,7 @@
 //! How a change is described: the PR's title, and a change file for what users notice.
 //!
-//! The title becomes the title of the commit on `main`. The train can squash several PRs into one
-//! commit, so titles alone would lose some of them. Change files don't: each PR brings its own, and
-//! `knope` turns them into the changelog and the next version.
+//! The title becomes the title of the commit on `main`. Change files say what users notice: each PR
+//! brings its own, and `knope` turns them into the changelog and the next version.
 
 use std::{io::ErrorKind, path::Path};
 
@@ -10,6 +9,13 @@ use crate::{
     Result,
     run::{output, read},
 };
+
+/// Set by CI on a PR: its title. The rules then check it against what the PR changes.
+const TITLE: &str = "KEPLER_PR_TITLE";
+/// Set by CI: what the PR is compared with, such as `HEAD^1`.
+const BASE: &str = "KEPLER_DIFF_BASE";
+/// Set by CI on a PR: its description, for the PRs it says it depends on.
+const BODY: &str = "KEPLER_PR_BODY";
 
 /// The folder of the change files. `knope` has the name built in.
 pub const FOLDER: &str = ".changeset/";
@@ -84,13 +90,55 @@ pub fn check(problems: &mut Vec<String>) -> Result {
             problems.push(format!("{file}: {what}"));
         }
     }
+    let title = std::env::var(TITLE).unwrap_or_default();
+    if title.is_empty() {
+        return Ok(());
+    }
+    let base = std::env::var(BASE).unwrap_or_else(|_| "HEAD^1".into());
+    let diff = |filter: &str| -> Result<Vec<String>> {
+        let args = ["diff", "--name-only", "--no-renames", filter, &base, "HEAD"];
+        Ok(output("git", &args)?.lines().map(str::to_owned).collect())
+    };
+    // A stacked PR holds the change files of the PRs below it. Those aren't its own.
+    let below = dependencies(&std::env::var(BODY).unwrap_or_default())?;
+    let added = own(diff("--diff-filter=A")?, |file| {
+        below.iter().any(|tree| has(tree, file))
+    });
+    if let Err(why) = judge(&title, &diff("--diff-filter=ACDMRT")?, &added) {
+        problems.push(format!("the PR: {why}"));
+    }
     Ok(())
+}
+
+/// The files added that no PR below has.
+fn own(added: Vec<String>, below_has: impl Fn(&str) -> bool) -> Vec<String> {
+    added.into_iter().filter(|f| !below_has(f)).collect()
+}
+
+/// The last commits of the PRs that this one depends on, fetched from GitHub.
+fn dependencies(body: &str) -> Result<Vec<String>> {
+    crate::update::needs(body)
+        .into_iter()
+        .map(|number| {
+            let local = format!("refs/kepler/below/{number}");
+            let refspec = format!("+refs/pull/{number}/head:{local}");
+            output(
+                "git",
+                &["fetch", "--quiet", "--depth=1", "origin", &refspec],
+            )?;
+            output("git", &["rev-parse", &local])
+        })
+        .collect()
+}
+
+fn has(commit: &str, file: &str) -> bool {
+    output("git", &["cat-file", "-e", &format!("{commit}:{file}")]).is_ok()
 }
 
 /// What's wrong with a file that git lists in the folder.
 fn problem(root: &Path, file: &str) -> Result<Option<&'static str>> {
     let path = root.join(file);
-    // The train counts a link as a change file too, so don't follow it.
+    // A PR counts a link as a change file too, so don't follow it.
     let is_file = match path.symlink_metadata() {
         Ok(data) => data.is_file(),
         // A deleted file stays listed until the commit.
@@ -174,6 +222,15 @@ mod tests {
         assert!(!judge("refactor!: a", &[engine], &[]));
         assert!(judge("refactor: a", &[engine], &[]));
         assert!(judge("fix(train): a", &["xtask/src/train.rs"], &[]));
+    }
+
+    #[test]
+    fn a_stacked_pr_needs_a_change_file_of_its_own() {
+        let added = vec![".changeset/below.md".to_owned(), "crates/a.rs".to_owned()];
+        let below = |file: &str| file == ".changeset/below.md";
+        let own = own(added, below);
+        assert_eq!(own, ["crates/a.rs"]);
+        assert!(judge("fix: a", &own, &own).is_err());
     }
 
     #[cfg(unix)]
