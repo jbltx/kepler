@@ -2,6 +2,7 @@
 
 use kepler_arena::{Actor, Arena, DOCUMENTS, Happened, Input, Setup};
 use kepler_replay::Game;
+use kepler_ugas::CueKind;
 use std::sync::Arc;
 
 /// The documents, with one part of a file changed.
@@ -64,6 +65,35 @@ fn a_cast_and_its_hit_are_told_once() {
     // Too early, so nothing starts.
     fire(&mut arena);
     assert_eq!(happened(&mut arena, 100), []);
+}
+
+#[test]
+fn the_hit_of_a_fireball_has_its_cue() {
+    let mut arena = arena();
+    fire(&mut arena);
+    let target = arena.entity("goblin-1").unwrap();
+    let mut all = vec![];
+    for _ in 0..100 {
+        arena.tick().unwrap();
+        let tick = arena.world().tick();
+        all.extend(arena.cues().into_iter().map(|c| {
+            (
+                tick,
+                c.target,
+                c.tag.to_owned(),
+                c.effect.to_owned(),
+                c.kind,
+            )
+        }));
+    }
+    let want = (
+        31,
+        target,
+        "GameplayCue.Character.Damage".to_owned(),
+        "SimpleDamageEffect".to_owned(),
+        CueKind::Execute,
+    );
+    assert_eq!(all, [want]);
 }
 
 #[test]

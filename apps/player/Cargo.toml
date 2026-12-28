@@ -12,12 +12,14 @@ workspace = true
 
 [dependencies]
 kepler-arena = { workspace = true }
+kepler-audio = { workspace = true }
 kepler-ecs = { workspace = true }
 kepler-input = { workspace = true }
 kepler-math = { workspace = true }
 kepler-physics = { workspace = true }
 kepler-render = { workspace = true }
 kepler-replay = { workspace = true }
+kepler-ugas = { workspace = true }
 kepler-ui = { workspace = true }
 serde = { workspace = true }
 web-time = { workspace = true }
