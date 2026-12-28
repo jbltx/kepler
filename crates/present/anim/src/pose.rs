@@ -120,7 +120,7 @@ impl Model {
                         None => globals[part.node],
                     };
                     positions.push(m.point(p));
-                    normals.push(m.vector(n).normalized().unwrap_or(n));
+                    normals.push(m.normal(n).normalized().unwrap_or(n));
                 }
                 Skinned {
                     positions,

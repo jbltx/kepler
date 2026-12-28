@@ -50,18 +50,14 @@ pub(crate) fn target(world: &World, observer: Entity) -> Option<(Entity, [f64; 3
     nearest.map(|(.., target, way)| (target, way))
 }
 
-/// The way from `observer` to `target`, if that one stands somewhere and isn't down.
+/// The way from `observer` to `target`, if that one stands somewhere. Who is down has no
+/// [`Anchor`].
 fn way_to(world: &World, observer: Entity, target: Entity) -> Option<(Entity, [f64; 3])> {
     let anchors = world.read::<Anchor>();
     let (from, to) = (
         anchors.get(observer)?.position,
         anchors.get(target)?.position,
     );
-    let dead = TagId::of("State.Dead");
-    let view = kepler_ugas::view(world, target)?;
-    if view.all_tag_count(dead) > 0 {
-        return None;
-    }
     Some((target, [0, 1, 2].map(|i| to[i] - from[i])))
 }
 
