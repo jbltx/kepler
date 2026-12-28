@@ -184,8 +184,8 @@ fn two_agents_author_arena_conflict_settle_it_play_it_and_merge() {
     let (own, played): (Vec<_>, Vec<_>) = played
         .filter(|event| event["type"] == "played")
         .partition(|event| !event["document"].is_null());
-    // The three of arena ran at each of the four submits that didn't conflict.
-    assert_eq!(own.len(), 12);
+    // The four of arena ran at each of the four submits that didn't conflict.
+    assert_eq!(own.len(), 16);
     assert_eq!(
         own.iter()
             .filter(|event| !event["failure"].is_null())

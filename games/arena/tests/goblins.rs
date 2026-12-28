@@ -1,0 +1,153 @@
+//! What goblins do by themselves, beyond the playtests: other numbers, the dead, and saves.
+
+use kepler_arena::{Arena, DOCUMENTS, Refused, Setup};
+use kepler_ugas::TagId;
+use std::sync::Arc;
+
+#[path = "../examples/arena_digest.rs"]
+mod arena_digest;
+use arena_digest::{GOBLIN_SEES_YOU, run};
+
+const BEHAVIOR: &str = "goblin_behavior.yaml";
+const SCENE: &str = "arena_scene.yaml";
+
+/// The documents, with parts of them changed: the file, what was there, and what is there now.
+fn changed(changes: &[(&str, &str, &str)]) -> Result<Arc<Setup>, Refused> {
+    let mut texts = DOCUMENTS.map(|(name, text)| (name, text.to_owned()));
+    for (file, from, to) in changes {
+        let (_, text) = texts.iter_mut().find(|(name, _)| name == file).unwrap();
+        assert!(text.contains(from), "{file} has no {from:?}");
+        *text = text.replacen(from, to, 1);
+    }
+    let texts: Vec<_> = texts.iter().map(|(n, t)| (*n, &t[..])).collect();
+    Setup::from_texts(&texts).map(Arc::new)
+}
+
+/// Whom each goblin was aware of at each `observe` of the playtest.
+fn seen(setup: &Arc<Setup>) -> Vec<(String, [Vec<String>; 2])> {
+    let mut seen = vec![];
+    run(setup, GOBLIN_SEES_YOU, |label, arena| {
+        if let Some(label) = label {
+            let aware = ["goblin-1", "goblin-2"].map(|name| arena.aware_of(name));
+            seen.push((label.to_owned(), aware));
+        }
+    });
+    seen
+}
+
+fn nobody_ever(setup: &Arc<Setup>) -> bool {
+    seen(setup)
+        .iter()
+        .all(|(_, [one, two])| one.is_empty() && two.is_empty())
+}
+
+#[test]
+fn numbers_that_make_no_sense_are_refused() {
+    for (from, to, name) in [
+        (
+            "defaultBaseValue: 45.0",
+            "defaultBaseValue: 180.5",
+            "SightHalfAngle",
+        ),
+        (
+            "defaultBaseValue: 45.0",
+            "defaultBaseValue: -1",
+            "SightHalfAngle",
+        ),
+        (
+            "defaultBaseValue: 6.0",
+            "defaultBaseValue: -0.5",
+            "SightRange",
+        ),
+        (
+            "defaultBaseValue: 6.0",
+            "defaultBaseValue: 1000.5",
+            "SightRange",
+        ),
+    ] {
+        let Refused(problems) = changed(&[(BEHAVIOR, from, to)]).unwrap_err();
+        let said = problems
+            .iter()
+            .map(|p| p.message.clone())
+            .collect::<Vec<_>>();
+        let want = format!("`{name}` of the controller GoblinBehavior is");
+        assert!(said.len() == 1 && said[0].starts_with(&want), "{said:?}");
+    }
+    let edges = [
+        ("6.0", "1000"),
+        ("6.0", "0"),
+        ("45.0", "180"),
+        ("45.0", "0"),
+    ];
+    for (from, to) in edges {
+        let from = format!("defaultBaseValue: {from}");
+        let to = format!("defaultBaseValue: {to}");
+        assert!(changed(&[(BEHAVIOR, &from, &to)]).is_ok(), "{to}");
+    }
+}
+
+#[test]
+fn arena_applies_one_effect_for_awareness() {
+    let two = (
+        "goblin_perceiving.yaml",
+        "  displayName: Perceiving\n  description: Sees a hostile controller\n",
+        "  displayName: Perceiving\n  description: Sees a hostile controller\n---\n$schema: https://ugas.jbltx.com/v1.0.0-draft.37/schemas/gameplay_effect.json\nname: Other\ndurationPolicy: Infinite\ngrantedTags: [State.Perceiving]\n",
+    );
+    let Refused(problems) = changed(&[two]).unwrap_err();
+    let said: Vec<_> = problems.iter().map(|p| &p.message[..]).collect();
+    assert_eq!(
+        said,
+        [
+            "arena applies the one effect that grants `State.Perceiving`, and Other, PerceivingEffect do"
+        ]
+    );
+}
+
+#[test]
+fn without_a_behavior_or_the_effect_nobody_becomes_aware() {
+    assert!(
+        !nobody_ever(&changed(&[]).unwrap()),
+        "the playtest has somebody"
+    );
+    let renamed = (BEHAVIOR, "name: GoblinBehavior\n", "name: OgreBehavior\n");
+    assert!(nobody_ever(&changed(&[renamed]).unwrap()));
+    let no_range = (BEHAVIOR, "name: SightRange", "name: SightRangeLater");
+    assert!(nobody_ever(&changed(&[no_range]).unwrap()));
+    let no_effect = (
+        "goblin_perceiving.yaml",
+        "  - State.Perceiving\nmetadata",
+        "  - State.Combat\nmetadata",
+    );
+    assert!(nobody_ever(&changed(&[no_effect]).unwrap()));
+}
+
+#[test]
+fn the_dead_see_nobody_and_nobody_sees_them() {
+    let dead = |placement: &str| {
+        let with = format!("{placement}\n    startupTags: [State.Dead]");
+        changed(&[(SCENE, placement, &with)]).unwrap()
+    };
+    assert!(nobody_ever(&dead("instanceId: goblin-2")));
+    assert!(nobody_ever(&dead("instanceId: player-1")));
+}
+
+#[test]
+fn who_sees_all_around_sees_the_player_from_the_start() {
+    let around = (BEHAVIOR, "defaultBaseValue: 45.0", "defaultBaseValue: 180");
+    let setup = changed(&[around]).unwrap();
+    let mut arena = Arena::new(&setup, 7);
+    for _ in 0..5 {
+        kepler_replay::Game::tick(&mut arena).unwrap();
+    }
+    // goblin-1 is 5.8 m away, goblin-2 7.2 m.
+    assert_eq!(arena.aware_of("goblin-1"), ["player-1"]);
+    assert_eq!(arena.aware_of("goblin-2"), [] as [&str; 0]);
+    let perceiving = arena
+        .view("goblin-1")
+        .unwrap()
+        .tag_count(TagId::of("State.Perceiving"));
+    assert_eq!(perceiving, 1);
+    let document = arena.save_document("goblin-1").unwrap();
+    assert_eq!(document.active_effects.len(), 0, "awareness isn't saved");
+    assert!(arena.aware_of("nobody").is_empty());
+}

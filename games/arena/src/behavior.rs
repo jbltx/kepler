@@ -1,0 +1,104 @@
+//! What a controller does by itself, such as a goblin that looks around.
+//!
+//! UGAS has no document for it, so arena reads the Base Values of a controller that no scene places:
+//! `GoblinBehavior` for each placement of `Goblin`, and so on for any name. Each file `goblin_*` in
+//! `entities/` is arena's own.
+
+use kepler_content::{Game, Problem, Scene};
+use kepler_ugas::EffectId;
+use std::collections::BTreeMap;
+
+/// Of one controller. A change needs a new game: the state doesn't hold it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Behavior {
+    /// Metres. Without `SightRange` it sees nothing.
+    pub sight_range: Option<f64>,
+    /// Degrees from straight ahead. 180 without `SightHalfAngle`.
+    pub sight_half_angle: f64,
+}
+
+/// For the whole game.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Behaviors {
+    /// For each placement, if its controller has one.
+    pub of: Vec<Option<Behavior>>,
+    /// The effect that grants `State.Perceiving`. Without it, nobody becomes aware.
+    pub perceiving: Option<EffectId>,
+}
+
+/// Larger ones would ask the physics for more than it answers.
+const LONGEST_SIGHT: f64 = 1000.0;
+
+impl Behaviors {
+    pub fn read(game: &Game, scene: &Scene, problems: &mut Vec<Problem>) -> Self {
+        let controllers = &game.definitions.controllers;
+        let mut read = |controller: &str| {
+            let name = format!("{controller}Behavior");
+            let found = controllers.iter().find(|c| c.name == name)?;
+            let attributes = found.attribute_sets.iter().flat_map(|s| &s.attributes);
+            let mut behavior = Behavior {
+                sight_range: None,
+                sight_half_angle: 180.0,
+            };
+            for attribute in attributes {
+                let value = attribute.base;
+                let (slot, most) = match &attribute.name[..] {
+                    "SightRange" => (behavior.sight_range.insert(0.0), LONGEST_SIGHT),
+                    "SightHalfAngle" => (&mut behavior.sight_half_angle, 180.0),
+                    _ => continue,
+                };
+                if (0.0..=most).contains(&value) {
+                    *slot = value;
+                } else {
+                    problems.push(whole_game(format!(
+                        "`{}` of the controller {name} is {value}, not from 0 to {most}",
+                        attribute.name
+                    )));
+                }
+            }
+            Some(behavior)
+        };
+        // Each controller once, so each problem is told once.
+        let mut read_once = BTreeMap::new();
+        let of = scene.placements.iter().map(|p| {
+            let controller = &p.controller[..];
+            *read_once
+                .entry(controller)
+                .or_insert_with(|| read(controller))
+        });
+        Self {
+            of: of.collect(),
+            perceiving: granting(game, "State.Perceiving", problems),
+        }
+    }
+}
+
+fn whole_game(message: String) -> Problem {
+    Problem {
+        source: "the whole game".into(),
+        document: 0,
+        path: String::new(),
+        rule: "unsupported",
+        message,
+    }
+}
+
+/// The one effect that grants a tag. Two would leave arena to guess.
+fn granting(game: &Game, tag: &str, problems: &mut Vec<Problem>) -> Option<EffectId> {
+    let effects = game.definitions.effects.iter();
+    let found: Vec<_> = effects
+        .filter(|e| e.granted_tags.iter().any(|t| t.name() == tag))
+        .map(|e| &e.name[..])
+        .collect();
+    match found[..] {
+        [] => None,
+        [name] => Some(EffectId::of(name)),
+        _ => {
+            problems.push(whole_game(format!(
+                "arena applies the one effect that grants `{tag}`, and {} do",
+                found.join(", ")
+            )));
+            None
+        }
+    }
+}

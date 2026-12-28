@@ -1,5 +1,6 @@
 //! What a game starts from: the documents, checked and ready to run.
 
+use crate::behavior::Behaviors;
 use crate::game::{BODY, middle};
 use crate::input::{self, Actions, problem};
 use kepler_content::{Document, Format, Kind, Load, Problem, Scene, Value, check, load};
@@ -40,6 +41,8 @@ pub struct Setup {
     pub(crate) player: usize,
     /// For each placement the largest Mana that it can have, if its documents have a number for it.
     pub(crate) most_mana: Vec<Option<f64>>,
+    /// What placements do by themselves.
+    pub(crate) behaviors: Behaviors,
     /// For each placement what it has from the start, without the bounds of its attributes.
     starts: Vec<ControllerDef>,
     /// Of the registry, with those that hold others, such as `State` for `State.Dead`.
@@ -98,6 +101,7 @@ impl Setup {
                 0
             }
         };
+        let behaviors = Behaviors::read(&game, &scene, &mut problems);
         let regions: Vec<Region> = scene.regions.iter().map(region).collect();
         for (i, region) in regions.iter().enumerate() {
             if let Err(why) = region.shape.check_query(region.at) {
@@ -126,6 +130,7 @@ impl Setup {
             regions,
             player,
             most_mana,
+            behaviors,
             starts,
             tags,
             hash,

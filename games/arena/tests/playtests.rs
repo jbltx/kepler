@@ -8,7 +8,9 @@ use std::sync::Arc;
 
 #[path = "../examples/arena_digest.rs"]
 mod arena_digest;
-use arena_digest::{CAST_FIREBALL, MOVE_RIGHT, Step, WALK_INTO_LAVA, arena_digest, run, steps};
+use arena_digest::{
+    CAST_FIREBALL, GOBLIN_SEES_YOU, MOVE_RIGHT, Step, WALK_INTO_LAVA, arena_digest, run, steps,
+};
 
 /// What `look` finds at each `observe`.
 fn observe<T>(script: &str, look: impl Fn(&Arena) -> T) -> Vec<(String, T)> {
@@ -149,6 +151,37 @@ fn walk_into_lava() {
         seen,
         expected.map(|(label, inside, burnt)| (label.to_owned(), inside, burnt))
     );
+}
+
+#[test]
+fn a_goblin_sees_who_stands_in_front_of_it() {
+    let seen = observe(GOBLIN_SEES_YOU, |arena| {
+        let sees = |name| (arena.aware_of(name), has(arena, name, "State.Perceiving"));
+        (sees("goblin-1"), sees("goblin-2"))
+    });
+    let nobody = || (vec![], false);
+    let player = (vec!["player-1".to_owned()], true);
+    let expected = [
+        ("start", nobody(), nobody()),
+        ("beside", nobody(), nobody()),
+        ("in-front", nobody(), player),
+        ("gone", nobody(), nobody()),
+    ];
+    let expected = expected.map(|(label, one, two)| (label.to_owned(), (one, two)));
+    assert_eq!(seen, expected);
+}
+
+#[test]
+fn the_goblins_of_the_ugas_playtests_see_nobody() {
+    let setup = Arc::new(Setup::from_texts(&DOCUMENTS).unwrap());
+    for script in [MOVE_RIGHT, CAST_FIREBALL, WALK_INTO_LAVA] {
+        run(&setup, script, |label, arena| {
+            for goblin in ["goblin-1", "goblin-2"] {
+                assert_eq!(arena.aware_of(goblin), [] as [String; 0], "{label:?}");
+                assert!(!has(arena, goblin, "State.Perceiving"));
+            }
+        });
+    }
 }
 
 #[test]

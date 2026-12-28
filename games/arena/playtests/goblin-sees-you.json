@@ -1,0 +1,26 @@
+{
+  "steps": [
+    { "observe": "start" },
+    { "expect": "goblin-1", "without": ["State.Perceiving"] },
+    { "expect": "goblin-2", "without": ["State.Perceiving"] },
+    { "set": { "Key.A": 1 } },
+    { "advance": 1.2 },
+    { "set": { "Key.A": 0 } },
+    { "set": { "Key.S": 1 } },
+    { "advance": 1.2 },
+    { "observe": "beside" },
+    { "expect": "goblin-2", "without": ["State.Perceiving"] },
+    { "advance": 0.8 },
+    { "set": { "Key.S": 0 } },
+    { "advance": 0.1 },
+    { "observe": "in-front" },
+    { "expect": "goblin-1", "without": ["State.Perceiving"] },
+    { "expect": "goblin-2", "tags": ["State.Perceiving"] },
+    { "set": { "Key.W": 1 } },
+    { "advance": 2.0 },
+    { "set": { "Key.W": 0 } },
+    { "advance": 0.1 },
+    { "observe": "gone" },
+    { "expect": "goblin-2", "without": ["State.Perceiving"] }
+  ]
+}

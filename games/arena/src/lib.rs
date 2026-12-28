@@ -39,14 +39,17 @@
 //! 2. **Movement**: whether the player may walk now.
 //! 3. **Physics** moves everybody to where they are at the end of the tick.
 //! 4. **Regions**: who is inside there gets the effects, then who is not loses them.
-//! 5. **Effects**: UGAS runs from the start of the tick to its end. Waits of abilities, periods and
+//! 5. **Perception**: goblins look, each every few ticks, see the [`perception`] module.
+//! 6. **Effects**: UGAS runs from the start of the tick to its end. Waits of abilities, periods and
 //!    expiries happen at their own times in between. What a region applied counts from the start.
 
+mod behavior;
 mod clock;
 mod explain;
 mod game;
 mod happened;
 mod input;
+pub mod perception;
 mod regions;
 mod setup;
 

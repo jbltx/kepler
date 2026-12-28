@@ -1,0 +1,30 @@
+# Arena's own, not UGAS's, like each file goblin_*. UGAS has no document for what a controller does
+# by itself, so arena reads it from the Base Values of the controller <Name>Behavior: here of
+# GoblinBehavior for each Goblin. No scene places it.
+
+$schema: https://ugas.jbltx.com/v1.0.0-draft.37/schemas/attribute_set.json
+name: GoblinBehaviorSet
+attributes:
+  - name: SightRange
+    defaultBaseValue: 6.0
+    category: Statistic
+    metadata:
+      displayName: Sight range
+      description: How far a goblin sees, in metres (§17.5)
+  - name: SightHalfAngle
+    defaultBaseValue: 45.0
+    category: Statistic
+    metadata:
+      displayName: Sight half angle
+      description: How far from straight ahead a goblin sees, in degrees. 180 sees all around
+metadata:
+  displayName: Goblin behavior
+  description: What a goblin does by itself
+---
+$schema: https://ugas.jbltx.com/v1.0.0-draft.37/schemas/gameplay_controller.json
+name: GoblinBehavior
+attributeSets:
+  - name: GoblinBehaviorSet
+metadata:
+  displayName: Goblin behavior
+  description: Holds what each Goblin does by itself. No scene places it
