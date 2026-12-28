@@ -4,20 +4,40 @@ use crate::{Action, Files, RATE, SOUNDS, Sound, synthesize};
 use rodio::{Decoder, MixerDeviceSink, Player, Source, buffer::SamplesBuffer, mixer::Mixer};
 use std::{collections::BTreeMap, io::Cursor, num::NonZero};
 
+/// Where the mix goes: the sound card, or in a test a bare [`Mixer`] that the test reads itself.
+pub(crate) trait Output: Send {
+    fn mixer(&self) -> &Mixer;
+}
+
+impl Output for MixerDeviceSink {
+    fn mixer(&self) -> &Mixer {
+        MixerDeviceSink::mixer(self)
+    }
+}
+
+/// The default sound card. The only code that needs one, so CI, without a card, skips just this.
+pub(crate) fn default_output() -> Result<Box<dyn Output>, String> {
+    let mut sink =
+        rodio::DeviceSinkBuilder::open_default_sink().map_err(|e| format!("no sound: {e}"))?;
+    // It would print to the terminal when the player ends.
+    sink.log_on_drop(false);
+    Ok(Box::new(sink))
+}
+
 pub(crate) struct Device {
     /// Plays while it lives.
-    _sink: MixerDeviceSink,
+    _output: Box<dyn Output>,
     mix: Mix,
 }
 
 impl Device {
-    pub(crate) fn open(files: &Files) -> Result<(Self, Vec<String>), String> {
-        let mut sink =
-            rodio::DeviceSinkBuilder::open_default_sink().map_err(|e| format!("no sound: {e}"))?;
-        // It would print to the terminal when the player ends.
-        sink.log_on_drop(false);
-        let (mix, problems) = Mix::new(sink.mixer().clone(), files);
-        Ok((Self { _sink: sink, mix }, problems))
+    pub(crate) fn new(output: Box<dyn Output>, files: &Files) -> (Self, Vec<String>) {
+        let (mix, problems) = Mix::new(output.mixer().clone(), files);
+        let device = Self {
+            _output: output,
+            mix,
+        };
+        (device, problems)
     }
 
     pub(crate) fn act(&mut self, action: Action) {
@@ -99,7 +119,21 @@ fn decode(bytes: &'static [u8]) -> Result<SamplesBuffer, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{Audio, Cue, Kind};
     use rodio::mixer::{MixerSource, mixer};
+
+    /// A bare mixer is an output without a card: the test hears what it plays.
+    impl Output for Mixer {
+        fn mixer(&self) -> &Mixer {
+            self
+        }
+    }
+
+    fn open(files: &Files) -> (Audio, MixerSource) {
+        let (mixer, output) = mixer(NonZero::<u16>::MIN, NonZero::new(RATE).unwrap());
+        let audio = Audio::open_on(Ok(Box::new(mixer)), files).unwrap();
+        (audio, output)
+    }
 
     fn sound(file: &str) -> &'static Sound {
         SOUNDS.iter().find(|s| s.file == file).unwrap()
@@ -181,5 +215,52 @@ mod tests {
         assert!(!loud(&heard(&mut output, 0.5)));
         // Stopping what doesn't play changes nothing.
         mix.act(Action::Stop(lava));
+    }
+
+    #[test]
+    fn audio_plays_cues_on_its_output() {
+        let (mut audio, mut output) = open(&[]);
+        assert!(audio.problems().is_empty());
+        assert!(!loud(&heard(&mut output, 0.1)), "quiet until a cue");
+
+        audio.hear(&Cue::new(
+            "GameplayCue.Character.Damage",
+            "SimpleDamageEffect",
+            Kind::Execute,
+        ));
+        assert!(loud(&heard(&mut output, 0.1)), "a hit");
+        heard(&mut output, 0.5);
+        assert!(!loud(&heard(&mut output, 0.5)), "only once");
+
+        let lava = Cue::new("GameplayCue.Lava.Burn", "LavaBurnEffect", Kind::Add);
+        audio.hear(&lava);
+        heard(&mut output, 3.0);
+        assert!(loud(&heard(&mut output, 0.5)), "the rumble loops");
+
+        audio.quiet();
+        heard(&mut output, 0.05);
+        assert!(!loud(&heard(&mut output, 0.5)), "quiet stops the loop");
+        // A cue that has no sound reaches no player.
+        audio.hear(&Cue::new("GameplayCue.Nothing", "X", Kind::Execute));
+        assert!(!loud(&heard(&mut output, 0.1)));
+    }
+
+    #[test]
+    fn audio_names_a_file_that_doesnt_decode() {
+        let (audio, _output) = open(&[("goblin-claw.wav", &b"not a wav"[..])]);
+        assert_eq!(audio.problems().len(), 1, "{:?}", audio.problems());
+        assert!(audio.problems()[0].starts_with("goblin-claw.wav: "));
+    }
+
+    #[test]
+    fn audio_without_an_output_gives_its_error() {
+        let error = Audio::open_on(Err("no sound: none here".into()), &[]).err();
+        assert_eq!(error.as_deref(), Some("no sound: none here"));
+    }
+
+    #[test]
+    fn audio_can_move_to_another_thread() {
+        fn send<T: Send>() {}
+        send::<Audio>();
     }
 }

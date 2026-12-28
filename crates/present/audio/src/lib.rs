@@ -81,7 +81,15 @@ impl Audio {
     /// # Errors
     /// If there is no device.
     pub fn open(files: &Files) -> Result<Self, String> {
-        let (device, problems) = device::Device::open(files)?;
+        Self::open_on(device::default_output(), files)
+    }
+
+    /// Plays on `output`, or gives its error. A test passes a mixer of its own here.
+    fn open_on(
+        output: Result<Box<dyn device::Output>, String>,
+        files: &Files,
+    ) -> Result<Self, String> {
+        let (device, problems) = device::Device::new(output?, files);
         Ok(Self {
             device: Some(device),
             problems,
