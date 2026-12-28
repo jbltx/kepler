@@ -1,6 +1,6 @@
 {
   "kepler": 94.47,
-  "kepler-anim": 93.58,
+  "kepler-anim": 93.65,
   "kepler-arena": 98.59,
   "kepler-audio": 95.87,
   "kepler-audit": 99.35,
@@ -14,7 +14,7 @@
   "kepler-input": 97.05,
   "kepler-math": 99.79,
   "kepler-physics": 99.37,
-  "kepler-player": 86.84,
+  "kepler-player": 86.96,
   "kepler-protocol": 97.25,
   "kepler-render": 92.08,
   "kepler-replay": 98.89,
