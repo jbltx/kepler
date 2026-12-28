@@ -283,6 +283,7 @@ mod tests {
             },
             color: [0; 3],
             squares: false,
+            glow: 0.0,
         };
         let behind_wall = Vec3::new(0.0, 0.5, 0.0);
         let aside = Vec3::new(6.0, 0.5, 0.0);

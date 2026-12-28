@@ -100,6 +100,7 @@ mod tests {
             at: Transform { position, rotation },
             color: [0; 3],
             squares: false,
+            glow: 0.0,
         }
     }
 

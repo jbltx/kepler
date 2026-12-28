@@ -780,6 +780,7 @@ mod tests {
                 },
                 color: [0; 3],
                 squares: false,
+                glow: 0.0,
             };
             let mut tag = bubble(Vec3::ZERO, "Grr", [255, 255, 255, 200]);
             tag.occlusion = Occlusion::Fade(0.5);
