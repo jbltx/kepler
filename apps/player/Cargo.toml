@@ -11,6 +11,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+kepler-anim = { workspace = true }
 kepler-arena = { workspace = true }
 kepler-audio = { workspace = true }
 kepler-ecs = { workspace = true }

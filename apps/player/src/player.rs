@@ -7,7 +7,7 @@ use crate::{
 };
 use kepler_ecs::Entity;
 use kepler_math::{Quat, Transform, Vec3};
-use kepler_render::Thing;
+use kepler_render::{Figure, Thing};
 use kepler_replay::{Game, Recorder};
 use std::{collections::BTreeMap, time::Duration};
 use web_time::Instant;
@@ -37,6 +37,8 @@ pub struct Player<S: Show> {
 pub struct Picture {
     pub things: Vec<Thing>,
     pub signs: Vec<Thing>,
+    /// Characters in their pose.
+    pub figures: Vec<Figure>,
     /// Where the camera should look, if the game has an opinion.
     pub focus: Option<Vec3>,
 }
@@ -183,6 +185,10 @@ impl<S: Show> Player<S> {
             }
             if seen.is_focus {
                 picture.focus = Some(thing.at.position);
+            }
+            if let Some(posed) = &seen.figure {
+                picture.figures.extend(posed.figures(thing.at, part));
+                continue;
             }
             let list = if seen.is_sign {
                 &mut picture.signs

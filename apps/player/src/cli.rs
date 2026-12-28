@@ -1,6 +1,7 @@
 use crate::{
     Result,
     arena::ArenaShow,
+    figure::{self, Character, Characters},
     file,
     follow::Follow,
     hashes, hud,
@@ -24,6 +25,10 @@ const USAGE: &str = "usage: kepler-player [options]
   --replay <file>       writes a replay of arena when the run ends or the window closes. `kepler
                         replay` can check, branch, compare and explain it
   --hashes <n>          plays with fixed keys, prints the state hash of each of this many ticks, and
+                        draws nothing
+  --model <file>        draws arena's characters with this glTF model, a GLB file. Its clips named
+                        idle, walk, cast, hit and death follow what each character does
+  --figure <n>          prints a hash of the skinned test model at each of this many ticks, and
                         draws nothing
   --key <change>        changes a key of arena for the next runs in the window, such as
                         `Fire:Mouse.LeftButton:Key.F`. With `:swap` at the end, the action that has
@@ -52,6 +57,8 @@ struct Options {
     hashes: Option<u64>,
     key: Option<String>,
     reset_keys: bool,
+    model: Option<PathBuf>,
+    figure: Option<u64>,
 }
 
 /// `None` for `--help`.
@@ -68,6 +75,8 @@ fn options(mut args: lexopt::Parser) -> std::result::Result<Option<Options>, lex
             Long("hashes") => options.hashes = Some(args.value()?.parse()?),
             Long("key") => options.key = Some(args.value()?.string()?),
             Long("reset-keys") => options.reset_keys = true,
+            Long("model") => options.model = Some(args.value()?.into()),
+            Long("figure") => options.figure = Some(args.value()?.parse()?),
             Long("help") | Short('h') => return Ok(None),
             _ => return Err(arg.unexpected()),
         }
@@ -101,12 +110,23 @@ fn options(mut args: lexopt::Parser) -> std::result::Result<Option<Options>, lex
         || [&options.script, &options.screenshot, &options.replay]
             .iter()
             .any(|o| o.is_some())
-        || options.bodies.is_some();
+        || options.bodies.is_some()
+        || options.model.is_some();
     if (options.key.is_some() || options.reset_keys) && plays {
         return Err("--key and --reset-keys change the keys, and play nothing".into());
     }
     if options.key.is_some() && options.reset_keys {
         return Err("--key or --reset-keys, not both".into());
+    }
+    if options.model.is_some() && (options.hashes.is_some() || options.bodies.is_some()) {
+        return Err("--model goes with arena, and not with --hashes or --bodies".into());
+    }
+    let alone = Options {
+        figure: options.figure,
+        ..Options::default()
+    };
+    if options.figure.is_some() && options != alone {
+        return Err("--figure goes alone".into());
     }
     Ok(Some(options))
 }
@@ -134,14 +154,30 @@ fn play(options: &Options) -> Result {
     if options.key.is_some() || options.reset_keys {
         return change_keys(options);
     }
+    if let Some(ticks) = options.figure {
+        for hash in figure::digests(ticks) {
+            println!("{hash:016x}");
+        }
+        return Ok(());
+    }
     if let Some(path) = &options.replay {
         file::may_replace(path)?;
     }
     match (options.hashes, options.frames) {
         (Some(ticks), _) => print_hashes(options.bodies, ticks),
         (None, Some(frames)) => without_window(options, frames),
-        (None, None) => window::play(options.bodies, options.replay.clone()),
+        (None, None) => window::play(options.bodies, characters(options)?, options.replay.clone()),
     }
+}
+
+/// From `--model`.
+fn characters(options: &Options) -> Result<Option<Characters>> {
+    let Some(path) = &options.model else {
+        return Ok(None);
+    };
+    let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let character = Character::new(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(Some(Characters::all(character)))
 }
 
 fn without_window(options: &Options, frames: u64) -> Result {
@@ -160,7 +196,7 @@ fn without_window(options: &Options, frames: u64) -> Result {
     let setup = Arc::new(Setup::from_texts(&DOCUMENTS)?);
     let follow = Follow::new(&setup);
     out.replay = options.replay.as_deref();
-    let show = ArenaShow::new(setup);
+    let show = ArenaShow::new(setup).with_characters(characters(options)?);
     let screens = hud::read(&SCREENS, "ui/")?;
     picture::play(&gpu, show, follow, &presses, frames, out, screens)
 }
@@ -214,8 +250,15 @@ mod tests {
             hashes: None,
             key: None,
             reset_keys: false,
+            model: None,
+            figure: None,
         };
         assert_eq!(good, Some(want));
+        let model = parse(&["--model", "hero.glb", "--frames", "9"])
+            .unwrap()
+            .unwrap();
+        assert_eq!(model.model, Some("hero.glb".into()));
+        assert_eq!(parse(&["--figure", "9"]).unwrap().unwrap().figure, Some(9));
         let key = parse(&["--key", "Fire:Mouse.LeftButton:Key.F"])
             .unwrap()
             .unwrap();
@@ -236,6 +279,10 @@ mod tests {
             &["--reset-keys", "--bodies", "5"],
             &["--reset-keys", "--key", "Fire:Mouse.LeftButton:Key.F"],
             &["--key"],
+            &["--model", "a.glb", "--bodies", "5"],
+            &["--model", "a.glb", "--hashes", "5"],
+            &["--figure", "9", "--frames", "9"],
+            &["--figure", "9", "--model", "a.glb"],
         ] {
             assert!(parse(bad).is_err(), "{bad:?}");
         }

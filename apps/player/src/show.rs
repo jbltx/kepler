@@ -1,3 +1,4 @@
+use crate::figure::Posed;
 use kepler_audio::Cue;
 use kepler_ecs::Entity;
 use kepler_math::Vec3;
@@ -47,6 +48,8 @@ pub struct Seen {
     pub is_sign: bool,
     /// The camera follows this one.
     pub is_focus: bool,
+    /// A model that takes the place of the shape of `thing`, at its place.
+    pub figure: Option<Posed>,
 }
 
 impl Seen {
@@ -56,6 +59,7 @@ impl Seen {
             thing,
             is_sign: false,
             is_focus: false,
+            figure: None,
         }
     }
 

@@ -18,7 +18,7 @@ inputs ──► sim: tick ──► state ──► snapshot ──► present
 
 ```
 crates/sim/      math ecs ugas physics spatial script replay net
-crates/present/  gpu render audio ui input
+crates/present/  gpu render anim audio ui input
 crates/author/   protocol hub content cook blocks
 apps/            kepler (CLI, MCP server and headless)  player  editor
 sdk/             Rust script SDK

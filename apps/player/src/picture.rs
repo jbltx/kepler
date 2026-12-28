@@ -59,7 +59,14 @@ pub fn play<S: Show>(
         }
         let (things, signs) = (&picture.things, &picture.signs);
         let frame = canvas.frame();
-        renderer.draw_with_signs(gpu, &frame, &controls.view(), things, signs);
+        renderer.draw_with_figures(
+            gpu,
+            &frame,
+            &controls.view(),
+            things,
+            signs,
+            &picture.figures,
+        );
         hud.draw(gpu, &frame, &player.values(), SCALE);
         gpu.wait()?;
         draws.push(start.elapsed());

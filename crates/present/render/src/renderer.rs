@@ -1,6 +1,6 @@
 use crate::mesh::{Mesh, Vertex, capsule, cube};
 use crate::view::Matrix;
-use crate::{Frame, Gpu, Shape, Thing, View};
+use crate::{Figure, Frame, Gpu, Shape, Thing, View};
 use bytemuck::{Pod, Zeroable};
 use std::ops::Range;
 use wgpu::util::DeviceExt;
@@ -65,6 +65,59 @@ impl Instance {
             color: [r, g, b, paint],
         }
     }
+
+    fn figure(figure: &Figure) -> Self {
+        let (p, q) = (figure.at.position, figure.at.rotation);
+        let [r, g, b] = figure.color;
+        Self {
+            center: [p.x, p.y, p.z],
+            half: 0.0,
+            rotation: [q.x, q.y, q.z, q.w],
+            size: [figure.scale; 3],
+            color: [r, g, b, PLAIN],
+        }
+    }
+}
+
+/// The meshes of all [`Figure`]s of a frame, one after the other. The indices of each count from
+/// its first vertex.
+#[derive(Default)]
+struct Figures {
+    vertices: Vec<Vertex>,
+    indices: Vec<u32>,
+    /// Indices, the first vertex, and the instance of each figure.
+    draws: Vec<(Range<u32>, i32, u32)>,
+}
+
+impl Figures {
+    /// Adds an instance for each figure.
+    fn new(figures: &[Figure], instances: &mut Vec<Instance>) -> Self {
+        let mut all = Self::default();
+        for figure in figures {
+            debug_assert_eq!(figure.positions.len(), figure.normals.len());
+            let count = |n: usize| u32::try_from(n).expect("fewer vertices than memory holds");
+            let base = i32::try_from(all.vertices.len()).expect("fewer vertices than memory holds");
+            let start = count(all.indices.len());
+            all.vertices
+                .extend(
+                    figure
+                        .positions
+                        .iter()
+                        .zip(&figure.normals)
+                        .map(|(p, n)| Vertex {
+                            position: [p.x, p.y, p.z],
+                            normal: [n.x, n.y, n.z],
+                            end: 0.0,
+                        }),
+                );
+            all.indices.extend(figure.indices.iter());
+            let instance = count(instances.len());
+            instances.push(Instance::figure(figure));
+            all.draws
+                .push((start..count(all.indices.len()), base, instance));
+        }
+        all
+    }
 }
 
 /// A mesh on the graphics card.
@@ -104,6 +157,9 @@ pub struct Renderer {
     cube: Model,
     capsule: Model,
     instances: wgpu::Buffer,
+    /// For [`Figure`]s: vertices and indices, which grow as needed.
+    figure_vertices: wgpu::Buffer,
+    figure_indices: wgpu::Buffer,
     /// Color and depth with [`SAMPLES`], for frames of this size.
     layers: Option<([u32; 2], wgpu::TextureView, wgpu::TextureView)>,
 }
@@ -172,6 +228,8 @@ impl Renderer {
             cube: Model::new(gpu, &cube()),
             capsule: Model::new(gpu, &capsule()),
             instances: instance_buffer(device, 1024),
+            figure_vertices: buffer(device, 1 << 16, BufferUsages::VERTEX),
+            figure_indices: buffer(device, 1 << 16, BufferUsages::INDEX),
             layers: None,
         }
     }
@@ -191,14 +249,40 @@ impl Renderer {
         things: &[Thing],
         signs: &[Thing],
     ) {
-        let mut instances = Vec::with_capacity(things.len() + signs.len());
+        self.draw_with_figures(gpu, frame, view, things, signs, &[]);
+    }
+
+    /// Also draws `figures`, such as posed characters.
+    pub fn draw_with_figures(
+        &mut self,
+        gpu: &Gpu,
+        frame: &Frame,
+        view: &View,
+        things: &[Thing],
+        signs: &[Thing],
+        figures: &[Figure],
+    ) {
+        let mut instances = Vec::with_capacity(things.len() + signs.len() + figures.len());
         let things = parts(&mut instances, things, false);
         let signs = parts(&mut instances, signs, true);
+        let figures = Figures::new(figures, &mut instances);
         let bytes: &[u8] = bytemuck::cast_slice(&instances);
         if bytes.len() as u64 > self.instances.size() {
             self.instances = instance_buffer(&gpu.device, instances.len().next_power_of_two());
         }
         gpu.queue.write_buffer(&self.instances, 0, bytes);
+        write(
+            gpu,
+            &mut self.figure_vertices,
+            bytemuck::cast_slice(&figures.vertices),
+            BufferUsages::VERTEX,
+        );
+        write(
+            gpu,
+            &mut self.figure_indices,
+            bytemuck::cast_slice(&figures.indices),
+            BufferUsages::INDEX,
+        );
         gpu.queue.write_buffer(
             &self.globals,
             0,
@@ -224,6 +308,7 @@ impl Renderer {
             pass.set_pipeline(&self.shadow);
             pass.set_bind_group(0, &self.globals_group, &[]);
             self.models(&mut pass, &things);
+            self.figures(&mut pass, &figures);
         }
         {
             let [r, g, b] = SKY.map(f64::from);
@@ -245,6 +330,7 @@ impl Renderer {
             pass.set_bind_group(0, &self.globals_group, &[]);
             pass.set_bind_group(1, &self.shadow_group, &[]);
             self.models(&mut pass, &things);
+            self.figures(&mut pass, &figures);
             self.models(&mut pass, &signs);
         }
         gpu.queue.submit([encoder.finish()]);
@@ -260,6 +346,40 @@ impl Renderer {
             pass.draw_indexed(0..model.count, 0, instances.clone());
         }
     }
+
+    fn figures(&self, pass: &mut wgpu::RenderPass<'_>, figures: &Figures) {
+        if figures.draws.is_empty() {
+            return;
+        }
+        pass.set_vertex_buffer(0, self.figure_vertices.slice(..));
+        pass.set_vertex_buffer(1, self.instances.slice(..));
+        pass.set_index_buffer(self.figure_indices.slice(..), wgpu::IndexFormat::Uint32);
+        for (indices, base, instance) in &figures.draws {
+            // A browser warns about a draw of nothing.
+            if !indices.is_empty() {
+                pass.draw_indexed(indices.clone(), *base, *instance..instance + 1);
+            }
+        }
+    }
+}
+
+/// Writes `bytes` to the start of `buffer`, which first grows if they don't fit.
+fn write(gpu: &Gpu, buffer: &mut wgpu::Buffer, bytes: &[u8], usage: BufferUsages) {
+    if bytes.len() as u64 > buffer.size() {
+        *buffer = self::buffer(&gpu.device, bytes.len().next_power_of_two(), usage);
+    }
+    if !bytes.is_empty() {
+        gpu.queue.write_buffer(buffer, 0, bytes);
+    }
+}
+
+fn buffer(device: &wgpu::Device, size: usize, usage: BufferUsages) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("figures"),
+        size: size as u64,
+        usage: usage | BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    })
 }
 
 /// Whether these are boxes, not round things, and which instances they are.
@@ -492,6 +612,33 @@ mod tests {
     }
 
     #[test]
+    fn each_figure_has_its_own_vertices_indices_and_instance() {
+        let figure = |vertices: usize, indices: &[u32], x: f32| Figure {
+            at: Transform {
+                position: Vec3::X * x,
+                rotation: Quat::IDENTITY,
+            },
+            scale: 2.0,
+            positions: vec![Vec3::ZERO; vertices],
+            normals: vec![Vec3::Y; vertices],
+            indices: indices.into(),
+            color: [10, 20, 30],
+        };
+        let mut instances = vec![Instance::new(&thing(BOX, 0.0, false), false)];
+        let figures = [
+            figure(3, &[0, 1, 2], 1.0),
+            figure(4, &[0, 1, 2, 0, 2, 3], 2.0),
+        ];
+        let all = Figures::new(&figures, &mut instances);
+        assert_eq!(all.vertices.len(), 7);
+        assert_eq!(all.indices, [0, 1, 2, 0, 1, 2, 0, 2, 3]);
+        assert_eq!(all.draws, [(0..3, 0, 1), (3..9, 3, 2)]);
+        let i = &instances[2];
+        assert_eq!((i.center, i.size, i.half), ([2.0, 0.0, 0.0], [2.0; 3], 0.0));
+        assert_eq!(i.color, [10, 20, 30, PLAIN]);
+    }
+
+    #[test]
     fn a_shape_gives_its_mesh_the_right_size() {
         for (shape, size, half) in [
             (BOX, [1.0, 2.0, 3.0], 0.0),
@@ -648,6 +795,17 @@ mod tests {
             .collect();
         let canvas = crate::Canvas::new(&gpu, [64, 32]);
         renderer.draw_with_signs(&gpu, &canvas.frame(), &view, &things, &things[..2]);
+        // More vertices than there was room for, and a figure without triangles.
+        let figure = |vertices: usize| Figure {
+            at: Transform::default(),
+            scale: 1.0,
+            positions: vec![Vec3::ZERO; vertices],
+            normals: vec![Vec3::Y; vertices],
+            indices: (0..u32::try_from(vertices).unwrap()).collect(),
+            color: [1, 2, 3],
+        };
+        let figures = [figure(30_000), figure(0), figure(3)];
+        renderer.draw_with_figures(&gpu, &canvas.frame(), &view, &things, &[], &figures);
         // Another size needs other layers.
         let small = crate::Canvas::new(&gpu, [16, 16]);
         renderer.draw(&gpu, &small.frame(), &view, &[]);

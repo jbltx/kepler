@@ -1,0 +1,672 @@
+//! Reads a GLB file: the JSON of glTF 2.0 and its binary chunk.
+
+use crate::{Channel, Clip, Interpolation, Matrix, Model, Node, Part, Path, Skin, Trs};
+use kepler_math::{Quat, Vec3};
+use serde::Deserialize;
+use std::{collections::BTreeMap, fmt};
+
+const MAGIC: u32 = 0x4654_6C67;
+const JSON: u32 = 0x4E4F_534A;
+const BIN: u32 = 0x004E_4942;
+const TRIANGLES: u32 = 4;
+
+/// Why a GLB file can't be read. The text says where.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Error(pub String);
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Error {}
+
+fn error<T>(why: impl Into<String>) -> Result<T, Error> {
+    Err(Error(why.into()))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Root {
+    #[serde(default)]
+    nodes: Vec<JNode>,
+    #[serde(default)]
+    meshes: Vec<JMesh>,
+    #[serde(default)]
+    skins: Vec<JSkin>,
+    #[serde(default)]
+    accessors: Vec<JAccessor>,
+    #[serde(default)]
+    buffer_views: Vec<JView>,
+    #[serde(default)]
+    buffers: Vec<JBuffer>,
+    #[serde(default)]
+    materials: Vec<JMaterial>,
+    #[serde(default)]
+    animations: Vec<JAnimation>,
+}
+
+#[derive(Deserialize)]
+struct JNode {
+    name: Option<String>,
+    #[serde(default)]
+    children: Vec<usize>,
+    mesh: Option<usize>,
+    skin: Option<usize>,
+    translation: Option<[f32; 3]>,
+    rotation: Option<[f32; 4]>,
+    scale: Option<[f32; 3]>,
+    matrix: Option<[f32; 16]>,
+}
+
+#[derive(Deserialize)]
+struct JMesh {
+    primitives: Vec<JPrimitive>,
+}
+
+#[derive(Deserialize)]
+struct JPrimitive {
+    attributes: BTreeMap<String, usize>,
+    indices: Option<usize>,
+    material: Option<usize>,
+    mode: Option<u32>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct JSkin {
+    joints: Vec<usize>,
+    inverse_bind_matrices: Option<usize>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct JAccessor {
+    buffer_view: Option<usize>,
+    #[serde(default)]
+    byte_offset: usize,
+    component_type: u32,
+    #[serde(default)]
+    normalized: bool,
+    count: usize,
+    #[serde(rename = "type")]
+    kind: String,
+    sparse: Option<serde_json::Value>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct JView {
+    buffer: usize,
+    #[serde(default)]
+    byte_offset: usize,
+    byte_length: usize,
+    byte_stride: Option<usize>,
+}
+
+#[derive(Deserialize)]
+struct JBuffer {
+    uri: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct JMaterial {
+    pbr_metallic_roughness: Option<JPbr>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct JPbr {
+    base_color_factor: Option<[f32; 4]>,
+}
+
+#[derive(Deserialize)]
+struct JAnimation {
+    name: Option<String>,
+    channels: Vec<JChannel>,
+    samplers: Vec<JSampler>,
+}
+
+#[derive(Deserialize)]
+struct JChannel {
+    sampler: usize,
+    target: JTarget,
+}
+
+#[derive(Deserialize)]
+struct JTarget {
+    node: Option<usize>,
+    path: String,
+}
+
+#[derive(Deserialize)]
+struct JSampler {
+    input: usize,
+    output: usize,
+    interpolation: Option<String>,
+}
+
+pub fn read(bytes: &[u8]) -> Result<Model, Error> {
+    let (json, bin) = chunks(bytes)?;
+    let root: Root =
+        serde_json::from_slice(json).map_err(|e| Error(format!("the JSON of the GLB: {e}")))?;
+    let file = File { root: &root, bin };
+    let nodes = file.nodes()?;
+    let order = order(&root.nodes)?;
+    let skins = root
+        .skins
+        .iter()
+        .enumerate()
+        .map(|(i, skin)| file.skin(i, skin))
+        .collect::<Result<_, _>>()?;
+    let mut parts = vec![];
+    for (node, n) in root.nodes.iter().enumerate() {
+        if let Some(mesh) = n.mesh {
+            let mesh = root
+                .meshes
+                .get(mesh)
+                .ok_or_else(|| Error(format!("node {node}: no mesh {mesh}")))?;
+            for primitive in &mesh.primitives {
+                parts.push(file.part(node, n.skin, primitive)?);
+            }
+        }
+    }
+    let clips = root
+        .animations
+        .iter()
+        .enumerate()
+        .map(|(i, a)| file.clip(i, a))
+        .collect::<Result<_, _>>()?;
+    Ok(Model {
+        nodes,
+        order,
+        skins,
+        parts,
+        clips,
+    })
+}
+
+fn u32_at(bytes: &[u8], at: usize) -> Option<u32> {
+    let word = bytes.get(at..at + 4)?;
+    Some(u32::from_le_bytes(word.try_into().ok()?))
+}
+
+/// The JSON and, if there is one, the binary chunk.
+fn chunks(bytes: &[u8]) -> Result<(&[u8], &[u8]), Error> {
+    if u32_at(bytes, 0) != Some(MAGIC) {
+        return error("not a GLB file: glTF in JSON needs its buffers in the same file");
+    }
+    if u32_at(bytes, 4) != Some(2) {
+        return error("only glTF 2 is supported");
+    }
+    let (mut json, mut bin) = (None, &[][..]);
+    let mut at = 12;
+    while at < bytes.len() {
+        let (Some(length), Some(kind)) = (u32_at(bytes, at), u32_at(bytes, at + 4)) else {
+            return error("a chunk of the GLB is cut off");
+        };
+        let start = at + 8;
+        let data = start
+            .checked_add(length as usize)
+            .and_then(|end| bytes.get(start..end))
+            .ok_or_else(|| Error("a chunk of the GLB is cut off".into()))?;
+        match kind {
+            JSON if json.is_none() => json = Some(data),
+            BIN if bin.is_empty() => bin = data,
+            _ => {}
+        }
+        at = start + data.len();
+    }
+    Ok((
+        json.ok_or_else(|| Error("the GLB has no JSON".into()))?,
+        bin,
+    ))
+}
+
+/// Each parent before its children. Refuses a node with two parents, and a loop.
+fn order(nodes: &[JNode]) -> Result<Vec<usize>, Error> {
+    let mut parent = vec![None; nodes.len()];
+    for (i, node) in nodes.iter().enumerate() {
+        for &child in &node.children {
+            match parent.get_mut(child) {
+                None => return error(format!("node {i}: no child {child}")),
+                Some(Some(_)) => return error(format!("node {child} has two parents")),
+                Some(p) => *p = Some(i),
+            }
+        }
+    }
+    let mut order: Vec<usize> = (0..nodes.len()).filter(|&i| parent[i].is_none()).collect();
+    let mut next = 0;
+    while next < order.len() {
+        order.extend(&nodes[order[next]].children);
+        next += 1;
+    }
+    if order.len() != nodes.len() {
+        return error("the nodes make a loop");
+    }
+    Ok(order)
+}
+
+struct File<'a> {
+    root: &'a Root,
+    bin: &'a [u8],
+}
+
+impl File<'_> {
+    fn nodes(&self) -> Result<Vec<Node>, Error> {
+        let mut parent = vec![None; self.root.nodes.len()];
+        for (i, node) in self.root.nodes.iter().enumerate() {
+            for &child in &node.children {
+                if let Some(p) = parent.get_mut(child) {
+                    *p = Some(i);
+                }
+            }
+        }
+        self.root
+            .nodes
+            .iter()
+            .zip(parent)
+            .enumerate()
+            .map(|(i, (n, parent))| {
+                let [x, y, z] = n.translation.unwrap_or([0.0; 3]);
+                let [qx, qy, qz, qw] = n.rotation.unwrap_or([0.0, 0.0, 0.0, 1.0]);
+                let [sx, sy, sz] = n.scale.unwrap_or([1.0; 3]);
+                let numbers = [x, y, z, qx, qy, qz, qw, sx, sy, sz];
+                let matrix = n.matrix.map(Matrix);
+                if !numbers
+                    .iter()
+                    .chain(matrix.iter().flat_map(|m| &m.0))
+                    .all(|v| v.is_finite())
+                {
+                    return error(format!("node {i}: a number that isn't finite"));
+                }
+                Ok(Node {
+                    name: n.name.clone(),
+                    parent,
+                    rest: Trs {
+                        translation: Vec3::new(x, y, z),
+                        rotation: Quat {
+                            x: qx,
+                            y: qy,
+                            z: qz,
+                            w: qw,
+                        }
+                        .normalized(),
+                        scale: Vec3::new(sx, sy, sz),
+                    },
+                    matrix,
+                })
+            })
+            .collect()
+    }
+
+    fn skin(&self, i: usize, skin: &JSkin) -> Result<Skin, Error> {
+        if let Some(&bad) = skin.joints.iter().find(|&&j| j >= self.root.nodes.len()) {
+            return error(format!("skin {i}: no node {bad}"));
+        }
+        let inverse_bind = match skin.inverse_bind_matrices {
+            None => vec![Matrix::IDENTITY; skin.joints.len()],
+            Some(accessor) => {
+                let (values, width) = self.floats(accessor)?;
+                if width != 16 || values.len() != 16 * skin.joints.len() {
+                    return error(format!("skin {i}: not one MAT4 per joint"));
+                }
+                values
+                    .as_chunks::<16>()
+                    .0
+                    .iter()
+                    .map(|m| Matrix(*m))
+                    .collect()
+            }
+        };
+        Ok(Skin {
+            joints: skin.joints.clone(),
+            inverse_bind,
+        })
+    }
+
+    fn part(&self, node: usize, skin: Option<usize>, p: &JPrimitive) -> Result<Part, Error> {
+        let at = |what: &str| format!("node {node}: {what}");
+        if p.mode.unwrap_or(TRIANGLES) != TRIANGLES {
+            return error(at("only triangles are supported"));
+        }
+        let attribute = |name: &str| p.attributes.get(name).copied();
+        let Some(positions) = attribute("POSITION") else {
+            return error(at("no POSITION"));
+        };
+        let positions = self.vectors(positions)?;
+        let count = positions.len();
+        let indices: Vec<u32> = match p.indices {
+            Some(accessor) => self.integers(accessor)?,
+            None => {
+                (0..u32::try_from(count).map_err(|_| Error(at("too many vertices")))?).collect()
+            }
+        };
+        if !indices.len().is_multiple_of(3) || indices.iter().any(|&i| i as usize >= count) {
+            return error(at("indices that make no triangles"));
+        }
+        let normals = match attribute("NORMAL") {
+            Some(accessor) => self.vectors(accessor)?,
+            None => smooth_normals(&positions, &indices),
+        };
+        let (mut joints, mut weights) = (vec![], vec![]);
+        if let Some(skin) = skin {
+            let Some(s) = self.root.skins.get(skin) else {
+                return error(at(&format!("no skin {skin}")));
+            };
+            let (Some(j), Some(w)) = (attribute("JOINTS_0"), attribute("WEIGHTS_0")) else {
+                return error(at("a skin needs JOINTS_0 and WEIGHTS_0"));
+            };
+            let j = self.integers(j)?;
+            let (w, width) = self.floats(w)?;
+            if j.len() != 4 * count || width != 4 || w.len() != 4 * count {
+                return error(at("not four joints and weights for each vertex"));
+            }
+            for (j, w) in j.as_chunks::<4>().0.iter().zip(w.as_chunks::<4>().0) {
+                // A joint without weight may be anything, and then counts as the first.
+                let joint = |k: usize| {
+                    if w[k] == 0.0 {
+                        return Some(0);
+                    }
+                    u16::try_from(j[k])
+                        .ok()
+                        .filter(|&j| usize::from(j) < s.joints.len())
+                };
+                let (Some(a), Some(b), Some(c), Some(d)) = (joint(0), joint(1), joint(2), joint(3))
+                else {
+                    return error(at("a joint that the skin doesn't have"));
+                };
+                joints.push([a, b, c, d]);
+                // Exporters round, and the weights must add up to one.
+                let sum: f32 = w.iter().sum();
+                if !(sum > 0.0 && sum.is_finite()) {
+                    return error(at("a vertex without weight"));
+                }
+                weights.push([w[0] / sum, w[1] / sum, w[2] / sum, w[3] / sum]);
+            }
+        }
+        if normals.len() != count {
+            return error(at("not one NORMAL for each POSITION"));
+        }
+        let factor = p
+            .material
+            .and_then(|m| self.root.materials.get(m))
+            .and_then(|m| m.pbr_metallic_roughness.as_ref())
+            .and_then(|pbr| pbr.base_color_factor)
+            .unwrap_or([1.0; 4]);
+        Ok(Part {
+            node,
+            skin,
+            positions,
+            normals,
+            joints,
+            weights,
+            indices: indices.into(),
+            color: [factor[0], factor[1], factor[2]].map(srgb),
+        })
+    }
+
+    fn clip(&self, i: usize, a: &JAnimation) -> Result<Clip, Error> {
+        let name = a.name.clone().unwrap_or_else(|| format!("clip {i}"));
+        let at = |what: &str| format!("clip {name}: {what}");
+        let mut channels = vec![];
+        let mut seconds: f32 = 0.0;
+        for c in &a.channels {
+            let path = match c.target.path.as_str() {
+                "translation" => Path::Translation,
+                "rotation" => Path::Rotation,
+                "scale" => Path::Scale,
+                // Morph targets don't move joints.
+                _ => continue,
+            };
+            let Some(node) = c.target.node.filter(|&n| n < self.root.nodes.len()) else {
+                return error(at("a channel without a node"));
+            };
+            if self.root.nodes[node].matrix.is_some() {
+                return error(at("a channel moves a node that has a matrix"));
+            }
+            let Some(sampler) = a.samplers.get(c.sampler) else {
+                return error(at("no such sampler"));
+            };
+            let interpolation = match sampler.interpolation.as_deref() {
+                None | Some("LINEAR") => Interpolation::Linear,
+                Some("STEP") => Interpolation::Step,
+                Some("CUBICSPLINE") => Interpolation::CubicSpline,
+                Some(other) => return error(at(&format!("no interpolation {other}"))),
+            };
+            let (times, width) = self.floats(sampler.input)?;
+            if width != 1 || times.is_empty() || times.windows(2).any(|t| t[0] >= t[1]) {
+                return error(at("times that don't rise"));
+            }
+            let (values, width) = self.floats(sampler.output)?;
+            let want = if path == Path::Rotation { 4 } else { 3 };
+            let per_time = if interpolation == Interpolation::CubicSpline {
+                3
+            } else {
+                1
+            };
+            if width != want || values.len() != times.len() * per_time * want {
+                return error(at("not one value for each time"));
+            }
+            let values = values
+                .chunks_exact(want)
+                .map(|v| [v[0], v[1], v[2], v.get(3).copied().unwrap_or(0.0)])
+                .collect();
+            seconds = seconds.max(*times.last().expect("not empty"));
+            channels.push(Channel {
+                node,
+                path,
+                interpolation,
+                times,
+                values,
+            });
+        }
+        Ok(Clip {
+            name,
+            seconds,
+            channels,
+        })
+    }
+
+    fn vectors(&self, accessor: usize) -> Result<Vec<Vec3>, Error> {
+        let (values, width) = self.floats(accessor)?;
+        if width != 3 {
+            return error(format!("accessor {accessor}: not a VEC3"));
+        }
+        Ok(values
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .map(|v| Vec3::new(v[0], v[1], v[2]))
+            .collect())
+    }
+
+    /// Whole numbers, for indices and joints.
+    fn integers(&self, accessor: usize) -> Result<Vec<u32>, Error> {
+        let a = self.accessor(accessor)?;
+        if a.normalized || matches!(a.component_type, 5126 | 5120 | 5122) {
+            return error(format!("accessor {accessor}: not unsigned whole numbers"));
+        }
+        let (raw, _) = self.raw(accessor)?;
+        // Each fits: u8, u16 or u32.
+        Ok(raw.into_iter().map(|v| v as u32).collect())
+    }
+
+    /// The numbers, and how many make one element.
+    fn floats(&self, accessor: usize) -> Result<(Vec<f32>, usize), Error> {
+        let a = self.accessor(accessor)?;
+        let (raw, width) = self.raw(accessor)?;
+        let scale = match (a.normalized, a.component_type) {
+            (false, _) => None,
+            (true, 5120) => Some(127.0),
+            (true, 5121) => Some(255.0),
+            (true, 5122) => Some(32767.0),
+            (true, 5123) => Some(65535.0),
+            (true, _) => return error(format!("accessor {accessor}: can't be normalized")),
+        };
+        #[allow(clippy::cast_possible_truncation)] // Integers below 2^32, floats from f32.
+        let values: Vec<f32> = raw
+            .into_iter()
+            .map(|v| match scale {
+                Some(s) => (v / s).max(-1.0) as f32,
+                None => v as f32,
+            })
+            .collect();
+        if values.iter().any(|v| !v.is_finite()) {
+            return error(format!("accessor {accessor}: a number that isn't finite"));
+        }
+        Ok((values, width))
+    }
+
+    fn accessor(&self, i: usize) -> Result<&JAccessor, Error> {
+        self.root
+            .accessors
+            .get(i)
+            .ok_or_else(|| Error(format!("no accessor {i}")))
+    }
+
+    /// Every number of an accessor, exactly.
+    fn raw(&self, i: usize) -> Result<(Vec<f64>, usize), Error> {
+        let a = self.accessor(i)?;
+        let at = |what: &str| Error(format!("accessor {i}: {what}"));
+        if a.sparse.is_some() {
+            return Err(at("sparse accessors are not supported"));
+        }
+        let width = match a.kind.as_str() {
+            "SCALAR" => 1,
+            "VEC2" => 2,
+            "VEC3" => 3,
+            "VEC4" | "MAT2" => 4,
+            "MAT3" => 9,
+            "MAT4" => 16,
+            other => return Err(at(&format!("no type {other}"))),
+        };
+        let size = match a.component_type {
+            5120 | 5121 => 1,
+            5122 | 5123 => 2,
+            5125 | 5126 => 4,
+            other => return Err(at(&format!("no component type {other}"))),
+        };
+        let Some(view) = a.buffer_view else {
+            // All zeros, as glTF says.
+            return Ok((vec![0.0; a.count * width], width));
+        };
+        let view = self
+            .root
+            .buffer_views
+            .get(view)
+            .ok_or_else(|| at("no such buffer view"))?;
+        match self.root.buffers.get(view.buffer) {
+            Some(JBuffer { uri: None }) if view.buffer == 0 => {}
+            _ => return Err(at("only the binary chunk of the GLB can hold data")),
+        }
+        let data = view
+            .byte_offset
+            .checked_add(view.byte_length)
+            .and_then(|end| self.bin.get(view.byte_offset..end))
+            .ok_or_else(|| at("its buffer view goes past the data"))?;
+        // Matrices of small numbers have padding in each column, which no model here uses.
+        if size < 4 && a.kind.starts_with("MAT") {
+            return Err(at("matrices of small numbers are not supported"));
+        }
+        let element = width * size;
+        let stride = view.byte_stride.unwrap_or(element);
+        if stride < element {
+            return Err(at("a stride shorter than an element"));
+        }
+        let mut values = Vec::with_capacity(a.count * width);
+        for e in 0..a.count {
+            let start = a.byte_offset + e * stride;
+            let bytes = data
+                .get(start..start + element)
+                .ok_or_else(|| at("it goes past its buffer view"))?;
+            for c in bytes.chunks_exact(size) {
+                values.push(match (a.component_type, c) {
+                    (5120, [b]) => f64::from(i8::from_le_bytes([*b])),
+                    (5121, [b]) => f64::from(*b),
+                    (5122, [a, b]) => f64::from(i16::from_le_bytes([*a, *b])),
+                    (5123, [a, b]) => f64::from(u16::from_le_bytes([*a, *b])),
+                    (5125, w) => f64::from(u32::from_le_bytes(w.try_into().expect("4 bytes"))),
+                    (_, w) => f64::from(f32::from_le_bytes(w.try_into().expect("4 bytes"))),
+                });
+            }
+        }
+        Ok((values, width))
+    }
+}
+
+/// The average of the faces around each vertex, for a model without normals.
+fn smooth_normals(positions: &[Vec3], indices: &[u32]) -> Vec<Vec3> {
+    let mut normals = vec![Vec3::ZERO; positions.len()];
+    for t in indices.as_chunks::<3>().0 {
+        let [a, b, c] = [t[0], t[1], t[2]].map(|i| i as usize);
+        let face = (positions[b] - positions[a]).cross(positions[c] - positions[a]);
+        for i in [a, b, c] {
+            normals[i] += face;
+        }
+    }
+    normals
+        .into_iter()
+        .map(|n| n.normalized().unwrap_or(Vec3::Y))
+        .collect()
+}
+
+/// Linear light to sRGB, as in a picture editor.
+fn srgb(linear: f32) -> u8 {
+    let c = linear.clamp(0.0, 1.0);
+    let s = if c <= 0.003_130_8 {
+        c * 12.92
+    } else {
+        1.055 * kepler_math::f32::pow(c, 1.0 / 2.4) - 0.055
+    };
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // From 0 to 255.
+    let byte = (s * 255.0).round() as u8;
+    byte
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn linear_light_becomes_srgb() {
+        assert_eq!([0.0, 1.0, 0.2, 2.0, -1.0].map(srgb), [0, 255, 124, 255, 0]);
+    }
+
+    #[test]
+    fn a_file_that_isnt_glb_is_refused() {
+        assert!(read(b"{}").unwrap_err().0.starts_with("not a GLB"));
+        let mut cut = MAGIC.to_le_bytes().to_vec();
+        cut.extend(2u32.to_le_bytes());
+        cut.extend(100u32.to_le_bytes());
+        cut.extend(50u32.to_le_bytes());
+        cut.extend(JSON.to_le_bytes());
+        assert_eq!(read(&cut).unwrap_err().0, "a chunk of the GLB is cut off");
+    }
+
+    #[test]
+    fn a_node_loop_is_refused() {
+        let node = |children: Vec<usize>| JNode {
+            name: None,
+            children,
+            mesh: None,
+            skin: None,
+            translation: None,
+            rotation: None,
+            scale: None,
+            matrix: None,
+        };
+        assert_eq!(order(&[node(vec![1]), node(vec![])]).unwrap(), [0, 1]);
+        assert!(order(&[node(vec![1]), node(vec![0])]).is_err());
+        assert!(order(&[node(vec![1]), node(vec![]), node(vec![1])]).is_err());
+        assert!(order(&[node(vec![5])]).is_err());
+    }
+
+    #[test]
+    fn smooth_normals_face_out() {
+        let p = [Vec3::ZERO, Vec3::X, Vec3::Y];
+        assert_eq!(smooth_normals(&p, &[0, 1, 2]), [Vec3::Z; 3]);
+    }
+}

@@ -1,4 +1,4 @@
-//! Cooked scripts by content hash.
+//! Cooked scripts and models by content hash.
 
 use std::{
     fmt, fs, io,
@@ -8,7 +8,7 @@ use std::{
 
 use sha2::{Digest, Sha256};
 
-/// The SHA-256 of a cooked script. Its text is lowercase hex.
+/// The SHA-256 of a cooked script or model. Its text is lowercase hex.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Hash(pub [u8; 32]);
 
@@ -24,20 +24,33 @@ impl fmt::Display for Hash {
     }
 }
 
-/// A folder of cooked scripts, one file `<hash>.wasm` each. Sessions can share one: a file is
-/// complete once it has its name, and the same hash always means the same bytes.
+/// A folder of cooked files, one file `<hash>.wasm` or `<hash>.glb` each. Sessions can share one: a
+/// file is complete once it has its name, and the same hash always means the same bytes.
 #[derive(Clone, Debug)]
 pub struct Store {
     root: PathBuf,
+    extension: &'static str,
 }
 
 impl Store {
+    /// For scripts.
     pub fn new(root: impl Into<PathBuf>) -> Self {
-        Self { root: root.into() }
+        Self {
+            root: root.into(),
+            extension: "wasm",
+        }
+    }
+
+    /// For models, see [`cook_model`](crate::cook_model). It can share a folder with scripts.
+    pub fn models(root: impl Into<PathBuf>) -> Self {
+        Self {
+            root: root.into(),
+            extension: "glb",
+        }
     }
 
     pub fn path(&self, hash: Hash) -> PathBuf {
-        self.root.join(format!("{hash}.wasm"))
+        self.root.join(format!("{hash}.{}", self.extension))
     }
 
     /// Stores `bytes` and returns their hash and file. Bytes that are there already stay.
@@ -132,6 +145,15 @@ mod tests {
             assert_eq!(store.get(Hash::of(&bytes)).unwrap(), Some(bytes.clone()));
         }
         let _ = fs::remove_dir_all(store.root());
+    }
+
+    #[test]
+    fn models_have_their_own_name() {
+        let root = store("models").root().to_path_buf();
+        let (hash, path) = Store::models(&root).put(b"model").unwrap();
+        assert_eq!(path, root.join(format!("{hash}.glb")));
+        assert_eq!(Store::new(&root).get(hash).unwrap(), None);
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]
