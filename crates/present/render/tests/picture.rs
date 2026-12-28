@@ -1,7 +1,7 @@
 //! Draws real pictures. A machine without a graphics card skips these, and says so.
 
 use kepler_math::{Quat, Transform, Vec3};
-use kepler_render::{Canvas, Gpu, Renderer, Shape, Thing, View};
+use kepler_render::{Canvas, Gpu, Overlay, Quad, Renderer, Shape, Thing, View};
 use std::io::Write;
 
 const SIZE: u32 = 200;
@@ -150,4 +150,64 @@ fn a_sign_has_its_own_color_and_no_shadow() {
     for (x, z) in [(-1.5, 0.0), (-2.0, 2.0)] {
         assert!(is_near(picture.at(x, z), empty.at(x, z)), "{x} {z}");
     }
+}
+
+#[test]
+fn quads_cover_the_picture_in_their_order_and_glyphs_cover_what_the_atlas_says() {
+    let Some(gpu) = gpu() else { return };
+    let canvas = Canvas::new(&gpu, [SIZE, SIZE]);
+    let mut renderer = Renderer::new(&gpu, Canvas::FORMAT);
+    renderer.draw(&gpu, &canvas.frame(), &VIEW, &[floor()]);
+    let before = canvas.read(&gpu).unwrap();
+    let mut overlay = Overlay::new(&gpu, Canvas::FORMAT);
+    overlay.resize_atlas(&gpu, [8, 8]);
+    assert_eq!(overlay.atlas_size(), [8, 8]);
+    // Left half covered, right half not.
+    let pixels: Vec<u8> = (0..16).map(|i| if i % 4 < 2 { 255 } else { 0 }).collect();
+    overlay.write_atlas(&gpu, [2, 2], [4, 4], &pixels);
+    let (at, half) = (2.0 / 8.0, 4.0 / 8.0);
+    let quads = [
+        Quad::solid([10.0, 10.0, 60.0, 60.0], [255, 0, 0, 255]),
+        // Half over the red one, and half seen through.
+        Quad::solid([40.0, 10.0, 90.0, 60.0], [0, 0, 255, 128]),
+        Quad {
+            rect: [100.0, 100.0, 180.0, 180.0],
+            uv: [at, at, at + half, at + half],
+            color: [255, 255, 255, 255],
+        },
+        // Dark and not a primary: a rough curve gets it wrong by several steps.
+        Quad::solid([10.0, 100.0, 60.0, 150.0], [40, 80, 20, 255]),
+    ];
+    overlay.draw(&gpu, &canvas.frame(), &quads);
+    overlay.draw(&gpu, &canvas.frame(), &[]);
+    let picture = canvas.read(&gpu).unwrap();
+    let of = |picture: &[u8], x: usize, y: usize| {
+        let pixel = (y * SIZE as usize + x) * 4;
+        [0, 1, 2].map(|i| i32::from(picture[pixel + i]))
+    };
+    let at = |x, y| of(&picture, x, y);
+    assert_eq!(at(20, 30), [255, 0, 0]);
+    let [red, green, blue] = at(50, 30);
+    assert!(
+        red > 100 && blue > 100 && green < 20,
+        "red and blue: {red} {green} {blue}"
+    );
+    let [red, green, blue] = at(80, 30);
+    assert!(
+        blue > red + 60 && blue > green + 60,
+        "blue over the floor: {red} {green} {blue}"
+    );
+    assert_eq!(at(120, 140), [255, 255, 255]);
+    let dark = at(30, 120);
+    assert!(
+        dark.iter()
+            .zip([40, 80, 20])
+            .all(|(a, b)| (a - b).abs() <= 1),
+        "a dark color comes back as it went in: {dark:?}"
+    );
+    assert_eq!(
+        at(170, 140),
+        of(&before, 170, 140),
+        "the atlas covers nothing there"
+    );
 }

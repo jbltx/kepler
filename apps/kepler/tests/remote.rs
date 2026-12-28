@@ -251,7 +251,9 @@ fn a_remote_agent_adds_a_block_of_the_project_and_reads_the_log() {
 
     let retro = ada.ok("retro", json!({}));
     assert!(
-        retro.contains("refused calls: 2") && retro.contains("readBlock: notAllowed: 1"),
+        retro.contains("refused calls: 3")
+            && retro.contains("readBlock: notAllowed: 1")
+            && retro.contains("block: badRequest: 1"),
         "{retro}"
     );
     let audit = ada.ok("audit", json!({ "what": "entities/hero.json#/ownedTags" }));

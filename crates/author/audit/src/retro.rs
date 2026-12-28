@@ -4,8 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use kepler_hub::{Past, WorkspaceChange};
 use kepler_protocol::{
-    AgentId, Sequence, WorkspaceId,
-    hub::{Entry, Event, Recipient, Refusal, UntrustedPath},
+    AgentId, Path, Sequence, ThreadId, WorkspaceId,
+    hub::{Entry, Event, Link, Recipient, Refusal, UntrustedPath},
 };
 use serde::{Deserialize, Serialize};
 
@@ -21,12 +21,16 @@ pub struct Retro {
     pub edits: u64,
     /// Edits and submits that ran into a change they hadn't seen.
     pub conflicts: Vec<Entry>,
-    /// Calls that were turned down: the conflicts, submits that stopped, and every other refusal.
-    /// Logs of older hubs only have the first two.
+    /// Calls that were turned down: the conflicts, submits that stopped, every other refusal, and
+    /// the calls that an agent's own program turned down before they reached the hub. Logs of
+    /// older hubs only have the first two.
     pub refused: Vec<Entry>,
     /// How many of [`Retro::refused`] there are of each kind: the request, then why, such as
-    /// `edit: notAllowed`, `submit: conflict` or `submit: invalid`.
+    /// `edit: notAllowed`, `submit: conflict` or `submit: invalid`. A call that never reached the
+    /// hub names its tool, such as `block: badRequest`.
     pub refused_by_kind: BTreeMap<String, u64>,
+    /// Threads that began on a value while another thread on it was still open.
+    pub second_threads: Vec<SecondThread>,
     /// Changes that a later edit set back to what they were.
     pub taken_back: Vec<TakenBack>,
     /// Workspaces thrown away, with their edits.
@@ -44,6 +48,19 @@ pub struct TakenBack {
     pub by: Sequence,
 }
 
+/// A thread that began beside an open one. A thread is open on a value from the first message
+/// that links it, until a change to it or a merge that links the thread.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SecondThread {
+    /// The first message of the new thread.
+    pub message: Sequence,
+    pub thread: ThreadId,
+    pub path: UntrustedPath,
+    /// The thread that was open there.
+    pub open: ThreadId,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Discarded {
@@ -57,7 +74,9 @@ pub struct Discarded {
 pub struct Waiting {
     /// From a message to an agent until that agent's next message in the thread.
     pub for_answers: Wait,
-    /// Messages to an agent that it never answered in their thread.
+    /// Messages to an agent that it never answered in their thread. Not the last word of a thread
+    /// that the agent wrote in before, which answers it, nor one before a merge that links the
+    /// thread, which settled it.
     pub unanswered: Vec<Sequence>,
     /// From a conflict until its author's next merge.
     pub after_conflicts: Wait,
@@ -151,6 +170,7 @@ pub fn retro(past: &Past) -> Result<Retro, Refusal> {
         conflicts,
         refused,
         refused_by_kind,
+        second_threads: second_threads(&all),
         taken_back,
         discarded,
         failed_playtests,
@@ -175,6 +195,10 @@ fn refusal_kind(event: &Event) -> Option<String> {
             };
             format!("{request}: {why}")
         }
+        Event::TurnedDown { tool, code } => {
+            let tool = name(serde_json::to_value(tool).ok()?);
+            format!("{tool}: {}", name(serde_json::to_value(code).ok()?))
+        }
         _ => return None,
     })
 }
@@ -190,12 +214,25 @@ fn waiting(all: &[&Entry]) -> Waiting {
                 to: Recipient::Agent(to),
                 ..
             } => {
-                let answer = later.iter().find(|a| {
-                    agent(a).as_ref() == Some(to)
-                        && matches!(&a.event, Event::Said { thread: t, .. } if t == thread)
+                let in_thread =
+                    |a: &&&Entry| matches!(&a.event, Event::Said { thread: t, .. } if t == thread);
+                let answer = later
+                    .iter()
+                    .filter(in_thread)
+                    .find(|a| agent(a).as_ref() == Some(to));
+                // The last word, to one who wrote in the thread before, answers them.
+                let earlier = all[..i].iter().filter(in_thread);
+                let is_reply = earlier.into_iter().any(|a| agent(a).as_ref() == Some(to));
+                let is_last = later.iter().find(in_thread).is_none();
+                let settled = later.iter().any(|m| match &m.event {
+                    Event::Merged { links, .. } => links
+                        .iter()
+                        .any(|l| matches!(l, Link::Thread { thread: t } if t == thread)),
+                    _ => false,
                 });
                 match answer {
                     Some(answer) => waiting.for_answers.add(e.time, answer.time),
+                    None if (is_reply && is_last) || settled => {}
                     None => waiting.unanswered.push(e.sequence),
                 }
             }
@@ -212,4 +249,48 @@ fn waiting(all: &[&Entry]) -> Waiting {
         }
     }
     waiting
+}
+
+/// Each thread that began on a value while another one was open there. Oldest first.
+fn second_threads(all: &[&Entry]) -> Vec<SecondThread> {
+    let mut open: Vec<(Path, ThreadId)> = Vec::new();
+    let mut begun = BTreeSet::new();
+    let mut found = Vec::new();
+    for e in all {
+        match &e.event {
+            Event::Said { thread, links, .. } => {
+                let paths = links.iter().filter_map(|link| match link {
+                    Link::Value { path, .. } => Some(path),
+                    _ => None,
+                });
+                let paths: Vec<&Path> = paths.collect();
+                if begun.insert(thread.clone()) {
+                    let beside = paths.iter().find_map(|path| {
+                        let other = open.iter().find(|(p, t)| t != thread && p.overlaps(path));
+                        other.map(|(_, t)| (*path, t))
+                    });
+                    if let Some((path, other)) = beside {
+                        found.push(SecondThread {
+                            message: e.sequence,
+                            thread: thread.clone(),
+                            path: path.clone().into(),
+                            open: other.clone(),
+                        });
+                    }
+                }
+                open.extend(paths.into_iter().map(|path| (path.clone(), thread.clone())));
+            }
+            Event::Merged { paths, links, .. } => {
+                let closes = |t: &ThreadId| {
+                    links
+                        .iter()
+                        .any(|l| matches!(l, Link::Thread { thread } if thread == t))
+                };
+                open.retain(|(p, t)| !closes(t) && !crate::touches(paths, p));
+            }
+            Event::ChangedOutside { paths, .. } => open.retain(|(p, _)| !crate::touches(paths, p)),
+            _ => {}
+        }
+    }
+    found
 }

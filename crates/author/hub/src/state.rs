@@ -384,7 +384,8 @@ impl State {
             | Event::Conflicted { .. }
             | Event::Unfinished { .. }
             | Event::SubmitStopped { .. }
-            | Event::Refused { .. } => {}
+            | Event::Refused { .. }
+            | Event::TurnedDown { .. } => {}
             // Nothing makes these yet.
             Event::Withdrawn { .. }
             | Event::Broken { .. }

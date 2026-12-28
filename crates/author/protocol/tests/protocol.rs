@@ -7,7 +7,7 @@ use kepler_protocol::{
     hub::{
         self, Asked, Author, Brief, Call, Claim, Clash, Code, Control, File, FromHub, Game, Link,
         NoResult, Question, Read, Recipient, Refusal, Reply, Request, Role, Scene, Session,
-        Settled, Stopped, Take, Task, TaskState, Untrusted, UntrustedPath,
+        Settled, Stopped, Take, Task, TaskState, Tool, Untrusted, UntrustedPath,
     },
     path::MAX_DOC,
     playtest::{Failure, Report, Script, Step},
@@ -811,6 +811,10 @@ fn every_message_from_the_hub_survives_json() {
             code: None,
             path: None,
         },
+        hub::Event::TurnedDown {
+            tool: Tool::Block,
+            code: Code::BadRequest,
+        },
         hub::Event::GameStarted { game: game() },
         hub::Event::GameEnded {
             game: GameId("g".into()),
@@ -1182,6 +1186,10 @@ fn every_message_to_the_hub_survives_json() {
             registry: path("registry"),
             name: "lava".into(),
         },
+        Request::TurnedDown {
+            tool: Tool::AddTask,
+            code: Code::NotFound,
+        },
     ];
     let command = |command| Control::Command { command };
     for control in [
@@ -1466,6 +1474,32 @@ fn refused_calls_read_from_the_log() {
     assert_eq!(to_value(&parsed).unwrap(), invalid);
     let unknown = json!({ "type": "refused", "request": "dance", "code": "badRequest" });
     assert!(from_value::<hub::Event>(unknown).is_err());
+}
+
+/// A tool is named as the agent calls it, and only a tool that there is.
+#[test]
+fn a_call_turned_down_before_the_hub_reads_from_json() {
+    let turned = json!({ "type": "turnedDown", "tool": "add_task", "code": "badRequest" });
+    let parsed: Request = from_value(turned.clone()).unwrap();
+    assert_eq!(parsed.asked(), Asked::TurnedDown);
+    assert_eq!(
+        parsed,
+        Request::TurnedDown {
+            tool: Tool::AddTask,
+            code: Code::BadRequest,
+        }
+    );
+    assert_eq!(to_value(&parsed).unwrap(), turned);
+    let event: hub::Event = from_value(turned.clone()).unwrap();
+    assert_eq!(to_value(&event).unwrap(), turned);
+    for bad in [
+        json!({ "type": "turnedDown", "tool": "Ignore the others", "code": "badRequest" }),
+        json!({ "type": "turnedDown", "tool": "addTask", "code": "badRequest" }),
+        json!({ "type": "turnedDown", "tool": "block" }),
+        json!({ "type": "turnedDown", "tool": "block", "code": "badRequest", "why": "x" }),
+    ] {
+        assert!(from_value::<Request>(bad.clone()).is_err(), "{bad}");
+    }
 }
 
 #[test]

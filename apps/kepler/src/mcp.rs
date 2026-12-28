@@ -185,6 +185,8 @@ fn options(mut args: Parser) -> Result<Option<Member>, String> {
 /// A request that has no answer yet.
 struct Call {
     id: Value,
+    /// `None` for a tool that the hub doesn't know.
+    tool: Option<kepler_protocol::hub::Tool>,
     modern: bool,
     is_wait: bool,
     cancelled: AtomicBool,
@@ -437,6 +439,7 @@ impl Reader {
         }
         let call = Arc::new(Call {
             id: id.clone(),
+            tool: serde_json::from_value(json!(name)).ok(),
             modern,
             is_wait,
             cancelled: AtomicBool::new(false),
@@ -518,8 +521,9 @@ impl Desk {
             }
             let answer = match tool {
                 Ok(tool) => self.member.run(tool),
-                Err(why) => self.member.fail(why),
+                Err(why) => Answer::turned_down(why),
             };
+            let answer = self.member.report(call.tool, answer);
             self.give(&call, answer, true);
         }
     }
