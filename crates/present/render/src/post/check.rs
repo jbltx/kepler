@@ -327,8 +327,24 @@ pub(crate) fn plan(passes: &Passes) -> Result<Plan, Error> {
     Ok(Plan { targets, steps })
 }
 
-/// Where each target ends up after all passes, for whoever reads them afterwards.
-pub(crate) fn last_slots(plan: &Plan) -> Vec<Slot> {
+/// The slots a plan's steps use when only those that `runs` says run.
+pub(crate) struct Slots {
+    /// For each step, the slots of its reads.
+    pub reads: Vec<Vec<Slot>>,
+    /// For each step, the slot it writes.
+    pub writes: Vec<Slot>,
+    /// Where each target ends up after all passes, for whoever reads them afterwards.
+    pub last: Vec<Slot>,
+}
+
+/// A step left out that reads and writes the same target doesn't swap its two textures, so the
+/// steps after it, and whoever reads the target afterwards, find it in the other one.
+pub(crate) fn slots(plan: &Plan, runs: &[bool]) -> Slots {
+    let mut swapped = vec![false; plan.targets.len()];
+    let at = |bound: &Bound, swapped: &[bool]| match bound.slot {
+        Slot::Fixed(s) if swapped[bound.target] => Slot::Fixed(1 - s),
+        s => s,
+    };
     let mut last: Vec<Slot> = plan
         .targets
         .iter()
@@ -340,8 +356,25 @@ pub(crate) fn last_slots(plan: &Plan) -> Vec<Slot> {
             }
         })
         .collect();
-    for step in &plan.steps {
-        last[step.write.target] = step.write.slot;
+    let mut reads = vec![];
+    let mut writes = vec![];
+    for (step, runs) in plan.steps.iter().zip(runs) {
+        reads.push(step.reads.iter().map(|b| at(b, &swapped)).collect());
+        let target = step.write.target;
+        let ping_pong = step
+            .reads
+            .iter()
+            .any(|r| r.target == target && r.level.is_none() && matches!(r.slot, Slot::Fixed(_)));
+        if !runs && ping_pong {
+            swapped[target] = !swapped[target];
+        }
+        let write = at(&step.write, &swapped);
+        writes.push(write);
+        last[target] = write;
     }
-    last
+    Slots {
+        reads,
+        writes,
+        last,
+    }
 }

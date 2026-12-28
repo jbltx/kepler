@@ -1,6 +1,6 @@
 //! Runs a checked [`Passes`] on the graphics card, for each view of a frame.
 
-use super::check::{self, Bound, Plan, Slot};
+use super::check::{self, Bound, Plan, Slot, Slots};
 use super::{Format, Kind, Passes, Size};
 use crate::view::{FAR, Matrix, NEAR};
 use crate::{Error, Gpu, View};
@@ -106,7 +106,8 @@ struct ViewState {
 /// A checked [`Passes`], ready to run.
 pub struct Chain {
     plan: Plan,
-    last: Vec<Slot>,
+    /// For the steps that fit at this size.
+    slots: Slots,
     jitter: bool,
     pipelines: Vec<Pipeline>,
     common_layout: wgpu::BindGroupLayout,
@@ -297,7 +298,7 @@ impl Chain {
             })
         };
         Ok(Self {
-            last: check::last_slots(&plan),
+            slots: check::slots(&plan, &vec![true; plan.steps.len()]),
             plan,
             jitter: passes.jitter,
             pipelines,
@@ -319,6 +320,8 @@ impl Chain {
             return;
         }
         self.size = size;
+        let runs: Vec<bool> = (0..self.plan.steps.len()).map(|i| self.fits(i)).collect();
+        self.slots = check::slots(&self.plan, &runs);
         self.views = (0..views).map(|_| self.view_state(gpu)).collect();
     }
 
@@ -423,8 +426,8 @@ impl Chain {
             })
             .collect();
         let groups = [0, 1].map(|parity| {
-            let view_of = |bound: &Bound| {
-                let texture = &textures[bound.target][slot(bound.slot, parity)];
+            let view_of = |bound: &Bound, at: Slot| {
+                let texture = &textures[bound.target][slot(at, parity)];
                 let (base, count) = match bound.level {
                     Some(level) => (level.min(texture.mip_level_count() - 1), Some(1)),
                     None => (0, None),
@@ -438,8 +441,13 @@ impl Chain {
             (0..self.plan.steps.len())
                 .map(|i| {
                     let step = &self.plan.steps[i];
-                    let mut views: Vec<_> = step.reads.iter().map(view_of).collect();
-                    let write = view_of(&step.write);
+                    let mut views: Vec<_> = step
+                        .reads
+                        .iter()
+                        .zip(&self.slots.reads[i])
+                        .map(|(bound, at)| view_of(bound, *at))
+                        .collect();
+                    let write = view_of(&step.write, self.slots.writes[i]);
                     if step.kind == Kind::Compute {
                         views.push(write.clone());
                     }
@@ -493,7 +501,7 @@ impl Chain {
         let state = &self.views[view];
         let target = self.target(name);
         let parity = (state.index.wrapping_sub(1) % 2) as usize;
-        &state.textures[target][slot(self.last[target], parity)]
+        &state.textures[target][slot(self.slots.last[target], parity)]
     }
 
     fn target(&self, name: &str) -> usize {

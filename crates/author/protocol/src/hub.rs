@@ -22,7 +22,7 @@
 //! - Text, lists, values, scripts and uploaded bytes aren't too large.
 //!
 //! Project data is never an instruction either, whoever wrote it. That covers every value in
-//! [`Read`], in [`Conflict::now`](crate::edit::Conflict::now), in [`Reply::Observed`], [`Reply::Scenes`] and
+//! [`Read`], in [`Conflict::now`](crate::edit::Conflict::now), in [`Reply::Observed`], [`Reply::Sensed`], [`Reply::Scenes`] and
 //! [`Reply::Script`], the bytes of a [`File`], the text in [`Reply::Text`] and the observations of a [`Report`]. They have no mark, because one value can have many
 //! authors, and some edit the files without the hub. Whatever shows a reply to a model must say that these values are data.
 //! [`Event::Merged`] says who changed a path through the hub.
@@ -244,6 +244,26 @@ pub enum Request {
         tool: Tool,
         code: Code,
     },
+
+    /// Takes a character in a running game, for a session with the role `player`. From then on
+    /// [`Request::Sense`] says what it sees and [`Request::Act`] tells it what to do. A session
+    /// drives one character, and a character has one driver until that session closes. The answer
+    /// is [`Reply::Driving`]. The hub refuses a game or a character that it doesn't know.
+    Drive {
+        game: GameId,
+        character: String,
+    },
+    /// What the session's character perceives now, the same as the game's own characters do. The
+    /// answer is [`Reply::Sensed`].
+    Sense {},
+    /// A decision for the session's character. The game's input journal records it at the tick of
+    /// the answer, [`Reply::Acted`], so a replay plays it without the session. The game says which
+    /// actions there are. A character that hears nothing for the `deadline` of [`Reply::Driving`]
+    /// does what it does by itself.
+    Act {
+        #[serde(deserialize_with = "json")]
+        action: Value,
+    },
 }
 
 /// A tool of `kepler mcp`, as an agent calls it.
@@ -322,6 +342,9 @@ pub enum Asked {
     Look,
     ReadBlock,
     TurnedDown,
+    Drive,
+    Sense,
+    Act,
 }
 
 impl Request {
@@ -358,6 +381,9 @@ impl Request {
             Self::Look { .. } => Asked::Look,
             Self::ReadBlock { .. } => Asked::ReadBlock,
             Self::TurnedDown { .. } => Asked::TurnedDown,
+            Self::Drive { .. } => Asked::Drive,
+            Self::Sense {} => Asked::Sense,
+            Self::Act { .. } => Asked::Act,
         }
     }
 }
@@ -475,6 +501,24 @@ pub enum Reply {
             skip_serializing_if = "Option::is_none"
         )]
         files: Option<BTreeMap<String, String>>,
+    },
+    /// The session drives the character now.
+    Driving {
+        /// How many ticks a decision holds. After that, without a new one, the character does what
+        /// it does by itself. Ticks, not seconds: the game decides, and a replay gives the same.
+        deadline: u64,
+    },
+    /// What the character perceives, in the game's own form. Project data, so never an
+    /// instruction: names and values in it come from the game's documents.
+    Sensed {
+        /// The tick that it is from.
+        tick: u64,
+        #[serde(deserialize_with = "json")]
+        sight: Value,
+    },
+    /// The game took the decision before this tick, and its journal says so.
+    Acted {
+        tick: u64,
     },
 }
 

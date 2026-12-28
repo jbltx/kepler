@@ -36,7 +36,10 @@
 //! same values in both. An edit changes only its own lines of a file, and comments stay. `yaml.rs`
 //! says how.
 //!
-//! **What it can't do yet.** It refuses requests about running games and files of other types. It
+//! **Characters.** A session with the role `player` drives a character in a running game. The hub
+//! runs no game itself: [`Stage`] names one, and `stage.rs` says how.
+//!
+//! **What it can't do yet.** It refuses requests to control running games, and files of other types. It
 //! doesn't check schemas or references, so no edit is
 //! [`Invalid`](kepler_protocol::edit::Outcome::Invalid). [`Hub::call`] answers a [`Request::Wait`] at once,
 //! and refuses a [`Request::Playtest`]. The server does the waiting and has the players. The hub doesn't
@@ -65,6 +68,7 @@ mod rate;
 mod refused;
 mod server;
 mod settle;
+mod stage;
 mod state;
 mod submit;
 mod talk;
@@ -79,7 +83,7 @@ mod yaml;
 use std::collections::BTreeMap;
 
 use kepler_protocol::{
-    AgentId, Path, Pattern, Sequence, SessionId, Text, VERSION,
+    AgentId, GameId, Path, Pattern, Sequence, SessionId, Text, VERSION,
     hub::{
         Author, Call, Code, Entry, Event, FromHub, Question, Refusal, Reply, Request, Role, Session,
     },
@@ -99,6 +103,7 @@ pub use private::{open_lock, private_folder, write_private};
 pub use rate::Rate;
 use refused::About;
 pub use server::{Found, Limits, MAX_MESSAGE, Others, Server};
+pub use stage::Stage;
 use state::{Pending, State, untrusted};
 pub use tls::Fingerprint;
 pub use tokens::{Token, Tokens};
@@ -170,6 +175,7 @@ pub struct Hub {
     /// Of old playtests.
     results: playtest::Results,
     looker: Option<Looker>,
+    stage: Option<Box<dyn Stage>>,
 }
 
 struct Live {
@@ -185,6 +191,8 @@ struct Live {
     /// How many of its playtests run or wait. It isn't silent as long as there is one.
     playing: u32,
     reads: Paths,
+    /// The game and the character that it drives.
+    drives: Option<(GameId, String)>,
 }
 
 impl Live {
@@ -279,6 +287,7 @@ impl Hub {
             unmarked: false,
             results: playtest::Results::default(),
             looker: None,
+            stage: None,
         };
         hub.load()?;
         hub.finish()?;
@@ -290,6 +299,12 @@ impl Hub {
     /// Answers each [`Request::Look`] with `looker`. Without one, the hub refuses them.
     pub fn answer_looks(&mut self, looker: Looker) {
         self.looker = Some(looker);
+    }
+
+    /// Lets sessions with the role `player` drive characters in the games of `stage`. Without one,
+    /// the hub refuses that.
+    pub fn play_on(&mut self, stage: Box<dyn Stage>) {
+        self.stage = Some(stage);
     }
 
     /// Handles one call. The reply is always a [`FromHub::Reply`].
@@ -392,6 +407,7 @@ impl Hub {
             }
             // It is for adding a block, which is an edit.
             Request::ReadBlock { .. } => matches!(role, Role::Author | Role::Coordinator),
+            Request::Drive { .. } | Request::Sense {} | Request::Act { .. } => role == Role::Player,
             _ => true,
         };
         if !allowed {
@@ -457,10 +473,66 @@ impl Hub {
             | Request::Withdraw { .. }
             | Request::Games {}
             | Request::Control { .. } => unsupported(),
+            Request::Drive { game, character } => self.drive(id, game, character),
+            Request::Sense {} => self.sense(id),
+            Request::Act { action } => self.act(id, &action),
             Request::Look { question } => self.answer_look(&question),
             Request::ReadBlock { registry, name } => self.read_block(&registry, &name),
             Request::TurnedDown { tool, code } => self.turned_down(id, by, tool, code),
         }
+    }
+
+    fn stage(&mut self) -> Result<&mut dyn Stage, Refusal> {
+        match &mut self.stage {
+            Some(stage) => Ok(stage.as_mut()),
+            None => refuse(Code::Unsupported, "this hub runs no game to play in"),
+        }
+    }
+
+    fn drive(&mut self, id: &SessionId, game: GameId, character: String) -> Result<Reply, Refusal> {
+        let wanted = (game, character);
+        let others = self.sessions.iter().filter(|(other, _)| *other != id);
+        if others
+            .into_iter()
+            .any(|(_, live)| live.drives.as_ref() == Some(&wanted))
+        {
+            return refuse(
+                Code::Claimed,
+                "another session drives that character. Pick another one",
+            );
+        }
+        let deadline = self.stage()?.drive(&wanted.0, &wanted.1)?;
+        let live = self.sessions.get_mut(id).expect("the caller's session");
+        live.drives = Some(wanted);
+        Ok(Reply::Driving { deadline })
+    }
+
+    fn driven(&self, id: &SessionId) -> Result<(GameId, String), Refusal> {
+        match &self.sessions[id].drives {
+            Some(driven) => Ok(driven.clone()),
+            None => refuse(
+                Code::BadRequest,
+                "this session drives no character. Drive one first",
+            ),
+        }
+    }
+
+    fn sense(&mut self, id: &SessionId) -> Result<Reply, Refusal> {
+        let (game, character) = self.driven(id)?;
+        let (tick, sight) = self.stage()?.sense(&game, &character)?;
+        Ok(Reply::Sensed { tick, sight })
+    }
+
+    fn act(&mut self, id: &SessionId, action: &serde_json::Value) -> Result<Reply, Refusal> {
+        let (game, character) = self.driven(id)?;
+        if action.to_string().len() > MAX_TEXT {
+            return refuse(
+                Code::BadRequest,
+                format!("an action has at most {MAX_TEXT} bytes"),
+            );
+        }
+        let tick = self.stage()?.act(&game, &character, action)?;
+        Ok(Reply::Acted { tick })
     }
 
     fn answer_look(&mut self, question: &Question) -> Result<Reply, Refusal> {
@@ -545,6 +617,7 @@ impl Hub {
             used: false,
             playing: 0,
             reads,
+            drives: None,
         };
         self.sessions.insert(id, live);
         Ok(session)
