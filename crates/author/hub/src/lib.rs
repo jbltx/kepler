@@ -43,6 +43,7 @@
 //! watch the files, so a change without it is news only once somebody needs that document.
 
 mod access;
+mod blocks;
 mod client;
 mod data;
 mod disk;
@@ -79,7 +80,9 @@ use std::collections::BTreeMap;
 
 use kepler_protocol::{
     AgentId, Path, Pattern, Sequence, SessionId, Text, VERSION,
-    hub::{Author, Call, Code, Entry, Event, FromHub, Refusal, Reply, Request, Role, Session},
+    hub::{
+        Author, Call, Code, Entry, Event, FromHub, Question, Refusal, Reply, Request, Role, Session,
+    },
 };
 use serde::Deserialize;
 
@@ -108,6 +111,10 @@ const DECISIONS: &str = ".kepler/decisions";
 const MAX_TEXT: usize = 8 << 10;
 /// The most items in one list of an agent.
 const MAX_ITEMS: usize = 256;
+
+/// Answers a [`Request::Look`]. `kepler-audit` reads the log, and it sits above the hub, so the
+/// program that runs the hub gives it this.
+pub type Looker = Box<dyn FnMut(&Question) -> Result<serde_json::Value, Refusal> + Send>;
 
 /// What the hub needs from the machine. Tests put their own here.
 pub trait Host: Send {
@@ -162,6 +169,7 @@ pub struct Hub {
     unmarked: bool,
     /// Of old playtests.
     results: playtest::Results,
+    looker: Option<Looker>,
 }
 
 struct Live {
@@ -270,12 +278,18 @@ impl Hub {
             pending: vec![],
             unmarked: false,
             results: playtest::Results::default(),
+            looker: None,
         };
         hub.load()?;
         hub.finish()?;
         hub.close_old_sessions()?;
         hub.sync_notes()?;
         Ok(hub)
+    }
+
+    /// Answers each [`Request::Look`] with `looker`. Without one, the hub refuses them.
+    pub fn answer_looks(&mut self, looker: Looker) {
+        self.looker = Some(looker);
     }
 
     /// Handles one call. The reply is always a [`FromHub::Reply`].
@@ -373,7 +387,11 @@ impl Hub {
             | Request::Settle { .. }
             | Request::Claim { .. }
             | Request::Decide { .. } => matches!(role, Role::Author | Role::Coordinator),
-            Request::AddTask { .. } | Request::UpdateTask { .. } => role != Role::Player,
+            Request::AddTask { .. } | Request::UpdateTask { .. } | Request::Look { .. } => {
+                role != Role::Player
+            }
+            // It is for adding a block, which is an edit.
+            Request::ReadBlock { .. } => matches!(role, Role::Author | Role::Coordinator),
             _ => true,
         };
         if !allowed {
@@ -439,7 +457,28 @@ impl Hub {
             | Request::Withdraw { .. }
             | Request::Games {}
             | Request::Control { .. } => unsupported(),
+            Request::Look { question } => self.answer_look(&question),
+            Request::ReadBlock { registry, name } => self.read_block(&registry, &name),
+            Request::TurnedDown { tool, code } => self.turned_down(id, by, tool, code),
         }
+    }
+
+    fn answer_look(&mut self, question: &Question) -> Result<Reply, Refusal> {
+        let Some(looker) = &mut self.looker else {
+            return refuse(
+                Code::Unsupported,
+                "this hub can't read its log for others. `kepler hub serve` can",
+            );
+        };
+        let answer = looker(question)?;
+        if serde_json::to_vec(&answer).map_or(true, |json| json.len() > data::MAX_BYTES) {
+            return refuse(
+                Code::BadRequest,
+                "the answer is too large to send. Run `kepler audit` or `kepler retro` where the \
+                 hub runs",
+            );
+        }
+        Ok(Reply::Looked { answer })
     }
 
     fn open_session(&mut self, request: Request) -> Result<Session, Refusal> {

@@ -55,7 +55,8 @@ input and output, with the Model Context Protocol. The hub must run: `kepler hub
   --project <folder>   the project. Otherwise this folder, or the next one above it with a
                        .kepler/hub.json
 
-For a hub on another machine, which needs no project here:
+For a hub on another machine, which needs no project here. `audit`, `retro` and a `block` from a
+folder of the project, such as `registry`, go through it, in a session:
   --hub <host>:<port>  where it is, or KEPLER_HUB
   --token-file <file>  who you are there, or KEPLER_TOKEN_FILE. Only you may be able to read the
                        file. KEPLER_TOKEN can also hold the token itself
@@ -184,6 +185,8 @@ fn options(mut args: Parser) -> Result<Option<Member>, String> {
 /// A request that has no answer yet.
 struct Call {
     id: Value,
+    /// `None` for a tool that the hub doesn't know.
+    tool: Option<kepler_protocol::hub::Tool>,
     modern: bool,
     is_wait: bool,
     cancelled: AtomicBool,
@@ -436,6 +439,7 @@ impl Reader {
         }
         let call = Arc::new(Call {
             id: id.clone(),
+            tool: serde_json::from_value(json!(name)).ok(),
             modern,
             is_wait,
             cancelled: AtomicBool::new(false),
@@ -517,8 +521,9 @@ impl Desk {
             }
             let answer = match tool {
                 Ok(tool) => self.member.run(tool),
-                Err(why) => self.member.fail(why),
+                Err(why) => Answer::turned_down(why),
             };
+            let answer = self.member.report(call.tool, answer);
             self.give(&call, answer, true);
         }
     }

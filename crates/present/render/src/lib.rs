@@ -2,15 +2,17 @@
 //!
 //! It knows nothing about the simulation: it takes values and gives nothing back, so drawing can't
 //! change state. [`Gpu`] is the graphics card, [`Screen`] a window to draw to and [`Canvas`] a
-//! picture in memory.
+//! picture in memory. [`Overlay`] draws flat quads and glyphs over it, for the screens of a game.
 
 mod access;
 mod gpu;
 mod mesh;
+mod overlay;
 mod renderer;
 mod view;
 
 pub use gpu::{Canvas, Error, Frame, Gpu, Screen};
+pub use overlay::{Overlay, Quad};
 pub use renderer::Renderer;
 pub use view::View;
 

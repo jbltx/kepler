@@ -7,23 +7,26 @@ use kepler_protocol::{
     DecisionId, Path, Revision, Sequence, TaskId, ThreadId, WorkspaceId,
     hub::{Clash, Code, Entry, Event, Link, Refusal, Untrusted, UntrustedPath},
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::{Change, Changes, Target, Was, made, refusal, touches, was};
 
 /// What the log says about a value or an edit.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Audit {
     /// For a value: what it was at the revision asked for, or now.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub value: Option<Was>,
+    /// For an entry of the log that made no revision: that entry. Then there are no edits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry: Option<Entry>,
     /// Newest first. For a value, each edit that changed it up to that revision. Otherwise one.
     pub edits: Vec<Edit>,
 }
 
 /// One edit, and what the log links to it.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Edit {
     /// The [`Event::Merged`] or [`Event::ChangedOutside`]: who, when, why and its own links.
@@ -38,7 +41,8 @@ pub struct Edit {
     pub claims: Vec<Entry>,
     /// The edits in the workspace that this merged, oldest first.
     pub steps: Vec<WorkspaceEdit>,
-    /// Threads that the edit links, and those whose messages link to a value it changed.
+    /// Threads that the edit links, and those with a message that links to a value it changed,
+    /// before the next change there.
     pub threads: Vec<Thread>,
     /// Decisions that the edit or those threads link, and their withdrawals.
     pub decisions: Vec<Entry>,
@@ -54,7 +58,7 @@ pub struct Edit {
     pub taken_back: Option<Entry>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Values {
     pub before: Was,
@@ -62,7 +66,7 @@ pub struct Values {
 }
 
 /// An edit in a workspace. Only its author saw it before the merge.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkspaceEdit {
     /// Milliseconds since 1970.
@@ -73,19 +77,19 @@ pub struct WorkspaceEdit {
     pub links: Vec<Link>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Thread {
     pub thread: ThreadId,
     /// The edit links it. Otherwise one of its messages links to a value that the edit changed.
     pub linked: bool,
-    /// Up to the edit.
+    /// All of them, oldest first, also those after the edit: the replies that decided it may not
+    /// link the value.
     pub messages: Vec<Entry>,
 }
 
 /// # Errors
-/// [`Code::NotFound`] if the log has no such edit, [`Code::BadRequest`] if an entry isn't one, and
-/// what [`Past::value`] says.
+/// [`Code::NotFound`] if the log has no such edit or entry, and what [`Past::value`] says.
 pub fn audit(past: &Past, target: &Target) -> Result<Audit, Refusal> {
     let mut changes = Changes::default();
     let made_by = |wanted: &dyn Fn(&Entry) -> bool| {
@@ -104,10 +108,11 @@ pub fn audit(past: &Past, target: &Target) -> Result<Audit, Refusal> {
             let entry =
                 entry.ok_or_else(|| refusal(Code::NotFound, "the log has no such entry"))?;
             if made(entry).is_none() {
-                return Err(refusal(
-                    Code::BadRequest,
-                    "that entry made no revision. Audit a path, a revision or a time",
-                ));
+                return Ok(Audit {
+                    value: None,
+                    entry: Some(entry.clone()),
+                    edits: vec![],
+                });
             }
             entry
         }
@@ -131,6 +136,7 @@ pub fn audit(past: &Past, target: &Target) -> Result<Audit, Refusal> {
     edit.taken_back = taken_back;
     Ok(Audit {
         value: None,
+        entry: None,
         edits: vec![edit],
     })
 }
@@ -163,6 +169,7 @@ fn value<'a>(
     }
     Ok(Audit {
         value: Some(now),
+        entry: None,
         edits,
     })
 }
@@ -244,7 +251,17 @@ fn context(
             matches!(link, Link::Value { path, .. } if scope.iter().any(|p| p.overlaps(path)))
         })
     };
-    for e in &before {
+    let all: Vec<&Entry> = past.entries().collect();
+    // A thread may decide a value after it changed, until the next change.
+    let next = until.and_then(|until| {
+        all.iter()
+            .find(|e| made(e).is_some_and(|(r, _)| r == until))
+    });
+    let next = next.map(|e| e.sequence);
+    for e in all
+        .iter()
+        .take_while(|e| next.is_none_or(|next| e.sequence < next))
+    {
         if let Event::Said { thread, links, .. } = &e.event
             && links_here(links)
         {
@@ -253,7 +270,7 @@ fn context(
     }
     let mut threads = Vec::new();
     for thread in &leads.threads {
-        let messages: Vec<Entry> = before
+        let messages: Vec<Entry> = all
             .iter()
             .filter(|e| matches!(&e.event, Event::Said { thread: t, .. } if t == thread))
             .map(|e| (*e).clone())
@@ -270,7 +287,6 @@ fn context(
         }
     }
 
-    let all: Vec<&Entry> = past.entries().collect();
     let pick = |wanted: &dyn Fn(&Event) -> bool| -> Vec<Entry> {
         let found = all.iter().filter(|e| wanted(&e.event));
         found.map(|e| (*e).clone()).collect()

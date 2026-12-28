@@ -6,7 +6,7 @@
 use kepler_protocol::{
     Path, SessionId,
     edit::Outcome,
-    hub::{Asked, Event, Link, Refusal, Reply, Request},
+    hub::{Asked, Author, Code, Event, Link, Refusal, Reply, Request, Tool},
 };
 
 use crate::{Hub, files::New};
@@ -43,6 +43,7 @@ impl About {
             }
             Request::Edit { edit, .. } => edit.changes.iter().map(|c| c.path()).collect(),
             Request::Settle { paths, .. } => paths.iter().map(|settled| &settled.path).collect(),
+            Request::ReadBlock { registry, .. } => vec![registry],
             Request::Follow {
                 link: Link::Value { path, .. },
                 ..
@@ -68,6 +69,19 @@ fn one(paths: &[&Path]) -> Option<Path> {
 }
 
 impl Hub {
+    /// Logs a call that the agent's own program turned down. It holds no text, so the log stays
+    /// small.
+    pub(crate) fn turned_down(
+        &mut self,
+        id: &SessionId,
+        by: Author,
+        tool: Tool,
+        code: Code,
+    ) -> Result<Reply, Refusal> {
+        let event = Event::TurnedDown { tool, code };
+        self.commit(New::by(id, by, event)).map(|()| Reply::Done)
+    }
+
     /// Logs the answer to a call of a session if it is a refusal. A conflict is in the log
     /// already, and so is a submit that stopped.
     pub(crate) fn log_refused(

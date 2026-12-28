@@ -1,6 +1,7 @@
 //! The agent that this process works for: its session with the hub, and its news.
 
 use std::{
+    cell::Cell,
     fs::File,
     io,
     sync::{Mutex, MutexGuard, PoisonError},
@@ -11,7 +12,7 @@ use kepler_hub::{Access, Client, Trouble};
 use kepler_protocol::{
     AgentId, Path, Sequence, SessionId, Text,
     edit::Outcome,
-    hub::{Code, Entry, Link, Refusal, Reply, Request, Role},
+    hub::{self, Code, Entry, Link, Question, Refusal, Reply, Request, Role},
 };
 
 use super::{
@@ -40,6 +41,8 @@ pub struct Answer {
     pub heard: Option<(SessionId, Sequence)>,
     /// Entries that `text` shows already.
     pub told: Vec<Sequence>,
+    /// This process refused the call, so the hub never saw it.
+    pub turned_down: bool,
 }
 
 impl Answer {
@@ -53,6 +56,14 @@ impl Answer {
             text: why.into() + "\n",
             failed: true,
             ..Self::default()
+        }
+    }
+
+    /// A call that this process refused itself.
+    pub fn turned_down(why: impl Into<String>) -> Self {
+        Self {
+            turned_down: true,
+            ..Self::failed(why)
         }
     }
 }
@@ -161,31 +172,61 @@ impl Member {
                 Ok(((Ok(Reply::Values { revision, values }), inbox), None))
             }),
             Tool::Ask(request) => self.ask_inside(request, 0),
-            Tool::Fields { kind, at } => fields::describe(&kind, &at).map(|text| Answer {
-                text,
-                ..Answer::default()
-            }),
-            Tool::Audit(target) => Ok(self.look(Some(&target))),
-            Tool::Retro => Ok(self.look(None)),
+            Tool::Fields { kind, at } => Ok(fields::describe(&kind, &at).map_or_else(
+                Answer::turned_down,
+                |text| Answer {
+                    text,
+                    ..Answer::default()
+                },
+            )),
+            Tool::Audit(target, what) => Ok(self.look(Some(&target), Question::Audit { what })),
+            Tool::Retro => Ok(self.look(None, Question::Retro {})),
             Tool::Block(order) => Ok(self.block(order)),
             Tool::Wait(_) => Err("`wait` has its own thread".into()),
         };
         done.unwrap_or_else(Answer::failed)
     }
 
-    /// Reads the log of a hub on this machine. One on another machine keeps its log there.
-    fn look(&self, target: Option<&kepler_audit::Target>) -> Answer {
-        let Access::Here(project) = &self.hub else {
+    /// Reads the log of a hub on this machine. One on another machine reads its own, in a session.
+    fn look(&self, target: Option<&kepler_audit::Target>, question: Question) -> Answer {
+        if let Access::Here(project) = &self.hub {
+            let looked = audit::look(project, target);
+            return Answer {
+                text: text::long(looked.text),
+                failed: looked.failed,
+                ..Answer::default()
+            };
+        }
+        let Some(session) = self.session() else {
             return Answer::failed(
-                "the log of a hub on another machine is there. Run this where the hub runs",
+                "a hub on another machine answers this in a session. Call `start` first",
             );
         };
-        let looked = audit::look(project, target);
-        Answer {
-            text: text::long(looked.text),
-            failed: looked.failed,
-            ..Answer::default()
-        }
+        let mut client = match self.hub.connect() {
+            Ok(client) => client,
+            Err(trouble) => return Answer::failed(describe_trouble(&trouble)),
+        };
+        let request = Request::Look {
+            question: question.clone(),
+        };
+        let (result, inbox) = match client.call(Some(&session), request) {
+            Ok(answer) => answer,
+            Err(trouble) => return Answer::failed(describe_trouble(&trouble)),
+        };
+        let mut answer = match result {
+            Ok(Reply::Looked { answer }) => match audit::looked(&question, answer) {
+                Ok(looked) => Answer {
+                    text: text::long(looked),
+                    ..Answer::default()
+                },
+                Err(why) => Answer::failed(why),
+            },
+            Ok(_) => Answer::failed(blocks::ODD),
+            Err(refusal) => Answer::failed(self.refused(&session, refusal)),
+        };
+        answer.news = inbox;
+        self.add_news(&mut answer, &mut client, session);
+        answer
     }
 
     /// Ends the last session of this agent, and holds everybody off until the new one is known.
@@ -230,17 +271,26 @@ impl Member {
         };
         let current = self.seat(&session).and_then(|seat| seat.workspace);
         let mut news = vec![];
-        let planned = self.hub.connect().map_err(|e| describe_trouble(&e));
+        // The hub logs its own refusals.
+        let from_hub = Cell::new(false);
+        let to_hub = |why: String| {
+            from_hub.set(true);
+            why
+        };
+        let planned = self.hub.connect().map_err(|e| to_hub(describe_trouble(&e)));
         let planned = planned.and_then(|mut client| {
-            let mut ask = |request| {
+            let mut ask = |request: Request| {
                 let (result, inbox) = client
                     .call(Some(&session), request)
-                    .map_err(|e| describe_trouble(&e))?;
+                    .map_err(|e| to_hub(describe_trouble(&e)))?;
                 news.extend(inbox);
-                result.map_err(|refusal| self.refused(&session, refusal))
+                result.map_err(|refusal| to_hub(self.refused(&session, refusal)))
             };
             let seen = blocks::read(&mut ask, current.as_ref())?;
-            blocks::plan(order, &seen, self.hub.folder())
+            // A hub on this machine has the same folders.
+            let through =
+                matches!(self.hub, Access::There(_)).then_some(&mut ask as &mut blocks::Ask);
+            blocks::plan(order, &seen, self.hub.folder(), through)
         });
         let mut answer = match planned {
             Ok((Some(edit), said)) => {
@@ -261,7 +311,10 @@ impl Member {
                 answer
             }
             Ok((None, said)) => self.fail(said).with(false),
-            Err(why) => self.fail(why),
+            Err(why) => Answer {
+                turned_down: !from_hub.get(),
+                ..self.fail(why)
+            },
         };
         news.append(&mut answer.news);
         answer.news = news;
@@ -273,7 +326,9 @@ impl Member {
         let session = self.session().ok_or(NO_SESSION)?;
         // If another program has the seat, the hub refuses the session.
         let current = self.seat(&session).and_then(|seat| seat.workspace);
-        workspace::aim(&mut request, current.as_ref())?;
+        if let Err(why) = workspace::aim(&mut request, current.as_ref()) {
+            return Ok(Answer::turned_down(why));
+        }
         let mut unsaved = None;
         let inside = Inside::new(&request, current.as_ref());
         let answer = self.ask(from, |client, session| {
@@ -331,6 +386,32 @@ impl Member {
         if let Some(session) = self.session()
             && let Ok(mut client) = self.hub.connect()
         {
+            self.add_news(&mut answer, &mut client, session);
+        }
+        answer
+    }
+
+    /// Tells the hub about a call that this process turned down, so that a retro counts it. Then
+    /// the answer brings the news like any other. Without a session nobody vouches for the call.
+    pub fn report(&self, tool: Option<hub::Tool>, mut answer: Answer) -> Answer {
+        if !answer.turned_down {
+            return answer;
+        }
+        let Some(session) = self.session() else {
+            return answer;
+        };
+        let Ok(mut client) = self.hub.connect() else {
+            return answer;
+        };
+        if let Some(tool) = tool {
+            let code = Code::BadRequest;
+            let turned = Request::TurnedDown { tool, code };
+            // An older hub refuses it. The agent's answer stays what it was.
+            if let Ok((_, inbox)) = client.call(Some(&session), turned) {
+                answer.news.extend(inbox);
+            }
+        }
+        if answer.heard.is_none() {
             self.add_news(&mut answer, &mut client, session);
         }
         answer
