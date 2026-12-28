@@ -6,13 +6,15 @@ use crate::{
     show::{Seen, Show},
 };
 use kepler_arena::{Actor, Arena, GROUND, GROUND_POSITION, Happened, Setup, on_ground};
+use kepler_audio::{Cue, Kind};
 use kepler_ecs::Entity;
 use kepler_math::{Quat, Transform, Vec3};
 use kepler_render::{Shape, Thing};
 use kepler_replay::{Game, Header};
+use kepler_ugas::CueKind;
 use kepler_ui::Values;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     f32::consts::{FRAC_PI_2, PI, TAU},
     sync::Arc,
 };
@@ -41,6 +43,17 @@ const FLAMES: [[u8; 3]; 2] = [[196, 22, 12], [255, 240, 150]];
 const HIT: u64 = 24;
 /// How long somebody who lost Health is white, in ticks.
 const HURT: u64 = 7;
+/// How long the flash of a cue lasts, in ticks.
+const FLASH: u64 = 10;
+/// How long an ember of the lava flies, in ticks.
+const EMBER: u64 = 30;
+
+/// Lava's documents have no cue yet, so we tell this one while somebody burns. See
+/// `kepler_audio::SOUNDS`.
+const LAVA_CUE: &str = "GameplayCue.Lava.Burn";
+const LAVA_EFFECT: &str = "LavaBurnEffect";
+/// The cues that wait for [`Show::heard`]. Without a device nobody asks, and older ones go.
+const HEARD: usize = 256;
 
 /// The parts of [`Seen::key`]. Each has room up to the next.
 mod part {
@@ -49,9 +62,11 @@ mod part {
     pub const ORB: u16 = 3;
     pub const BARS: u16 = 10;
     pub const FLAMES: u16 = 20;
+    pub const EMBERS: u16 = 32;
     pub const MARK: u16 = 40;
     pub const TRAIL: u16 = 50;
     pub const BURST: u16 = 70;
+    pub const FLASH: u16 = 90;
     pub const GROUND: u16 = 100;
     /// Up to 1000 for each region.
     pub const REGIONS: u16 = 1000;
@@ -64,6 +79,11 @@ pub struct ArenaShow {
     hit: Option<Hit>,
     /// The Health at the last tick, and the last tick that took some of it.
     health: BTreeMap<Entity, (f64, Option<u64>)>,
+    /// The last cue that executed on somebody, at this tick.
+    flashes: BTreeMap<Entity, u64>,
+    /// Who stands in the lava, since this tick.
+    burning: BTreeMap<Entity, u64>,
+    heard: Vec<Cue>,
 }
 
 /// The last ability that somebody started.
@@ -86,6 +106,9 @@ impl ArenaShow {
             casts: BTreeMap::new(),
             hit: None,
             health: BTreeMap::new(),
+            flashes: BTreeMap::new(),
+            burning: BTreeMap::new(),
+            heard: vec![],
         }
     }
 
@@ -120,6 +143,42 @@ impl ArenaShow {
             }
         }
         self.hit.take_if(|hit| tick - hit.tick >= HIT);
+        for cued in arena.cues() {
+            let kind = match cued.kind {
+                CueKind::Execute => Kind::Execute,
+                CueKind::Add => Kind::Add,
+                CueKind::Remove => Kind::Remove,
+            };
+            if kind == Kind::Execute {
+                self.flashes.insert(cued.target, tick);
+            }
+            self.heard.push(Cue::new(cued.tag, cued.effect, kind));
+        }
+        self.flashes.retain(|_, at| tick - *at < FLASH);
+        let burning: BTreeSet<_> = arena
+            .actors()
+            .filter(|a| a.is_burning)
+            .map(|a| a.entity)
+            .collect();
+        let gone: Vec<_> = self
+            .burning
+            .keys()
+            .filter(|e| !burning.contains(e))
+            .copied()
+            .collect();
+        for entity in gone {
+            self.burning.remove(&entity);
+            self.heard
+                .push(Cue::new(LAVA_CUE, LAVA_EFFECT, Kind::Remove));
+        }
+        for entity in burning {
+            if let std::collections::btree_map::Entry::Vacant(new) = self.burning.entry(entity) {
+                new.insert(tick);
+                self.heard.push(Cue::new(LAVA_CUE, LAVA_EFFECT, Kind::Add));
+            }
+        }
+        let over = self.heard.len().saturating_sub(HEARD);
+        self.heard.drain(..over);
         for actor in arena.actors() {
             let health = actor.health.unwrap_or_default();
             let (before, hurt) = self.health.entry(actor.entity).or_insert((health, None));
@@ -195,6 +254,12 @@ impl ArenaShow {
         self.bars(actor, middle, tick, seen);
         if actor.is_burning {
             flames(entity, feet, tick, seen);
+        }
+        if let Some(since) = self.burning.get(&entity) {
+            embers(entity, feet, tick - since, seen);
+        }
+        if let Some(at) = self.flashes.get(&entity) {
+            flash(entity, middle, tick - at, seen);
         }
         if let (true, Some(cast)) = (actor.is_casting, self.casts.get(&entity)) {
             // The ball that will fly grows until it does.
@@ -353,6 +418,10 @@ impl Show for ArenaShow {
         seen
     }
 
+    fn heard(&mut self) -> Vec<Cue> {
+        std::mem::take(&mut self.heard)
+    }
+
     fn status(&self, arena: &Arena) -> String {
         let mut parts = vec!["Arena".to_owned()];
         let of = |now: Option<f64>, most: Option<f64>| {
@@ -472,6 +541,39 @@ fn flames(entity: Entity, feet: Vec3, tick: u64, seen: &mut Vec<Seen>) {
         let color = FLAMES[usize::from(i % 2)];
         seen.push(ball(entity, part::FLAMES + i, position, radius, color));
     }
+}
+
+/// Sparks that jump out of the lava around somebody in it, `age` ticks after they stepped in.
+fn embers(entity: Entity, feet: Vec3, age: u64, seen: &mut Vec<Seen>) {
+    const COUNT: u16 = 8;
+    for i in 0..COUNT {
+        // Each one starts at another time and flies another way, and then again.
+        let life = (age + u64::from(i) * 7) % EMBER;
+        let t = life as f32 / EMBER as f32;
+        let angle = TAU * (f32::from(i) * 0.618 + (age / EMBER) as f32 * 0.37);
+        let (z, x) = angle.sin_cos();
+        let out = 0.5 + 0.9 * t;
+        // Up, and down again a bit before it's gone.
+        let up = 0.1 + 2.4 * t - 1.6 * t * t;
+        let position = feet + Vec3::new(x * out, up, z * out);
+        let radius = 0.07 * (1.0 - t);
+        let color = LAVA[2 - usize::from(i % 2)];
+        seen.push(ball(entity, part::EMBERS + i, position, radius, color));
+    }
+}
+
+/// A bright ball that grows and goes, `age` ticks after a cue executed on somebody.
+fn flash(entity: Entity, middle: Vec3, age: u64, seen: &mut Vec<Seen>) {
+    let t = age as f32 / FLASH as f32;
+    let radius = (0.4 + 1.1 * t) * (1.0 - t * t);
+    let color = mix(WHITE, FIRE[1], t);
+    seen.push(ball(
+        entity,
+        part::FLASH,
+        middle + TO_EYE * 0.6,
+        radius,
+        color,
+    ));
 }
 
 fn sign(entity: Entity, part: u16, shape: Shape, position: Vec3, color: [u8; 3]) -> Seen {
@@ -862,6 +964,68 @@ mod tests {
         assert!(!arena.actors().next().unwrap().is_burning);
     }
 
+    /// The fixed keys of `--hashes` cast two fireballs and walk through the lava.
+    #[test]
+    fn fireball_and_lava_are_heard_and_seen() {
+        use kepler_audio::{Action, Voices, sound_for};
+        let setup = setup();
+        let mut show = ArenaShow::new(setup.clone());
+        let mut follow = Follow::new(&setup);
+        let mut arena = show.start();
+        let (mut voices, mut actions) = (Voices::default(), vec![]);
+        let (mut flashes, mut embers) = (0, 0);
+        for tick in 0..600 {
+            for (_, key, down) in hashes::ARENA.iter().filter(|(at, ..)| *at == tick) {
+                for input in follow.key(key, *down) {
+                    arena.input(&input).unwrap();
+                }
+            }
+            arena.tick().unwrap();
+            let seen = show.see(&arena);
+            let heard = show.heard();
+            actions.extend(heard.iter().filter_map(|cue| voices.cue(cue)));
+            let goblin = parts(&seen, &arena, "goblin-1", part::FLASH, 1);
+            flashes += goblin.len();
+            embers += parts(&seen, &arena, "player-1", part::EMBERS, 8).len();
+        }
+        let fireball = sound_for("GameplayCue.Character.Damage", "SimpleDamageEffect").unwrap();
+        let lava = sound_for(LAVA_CUE, LAVA_EFFECT).unwrap();
+        let want = [
+            Action::Play(fireball),
+            Action::Start(lava),
+            Action::Stop(lava),
+        ];
+        for action in want {
+            assert!(actions.contains(&action), "{action:?} in {actions:?}");
+        }
+        let plays = actions.iter().filter(|a| **a == Action::Play(fireball));
+        assert_eq!(plays.count(), 2);
+        let starts = actions.iter().filter(|a| **a == Action::Start(lava));
+        assert_eq!(starts.count(), 1);
+        // Each flash lasts a few ticks.
+        assert!((10..=2 * FLASH as usize).contains(&flashes), "{flashes}");
+        assert!(embers > 60, "{embers}");
+        assert!(show.heard().is_empty(), "each cue is heard once");
+    }
+
+    #[test]
+    fn cues_that_nobody_hears_do_not_pile_up() {
+        let mut show = ArenaShow::new(setup());
+        let mut arena = show.start();
+        for _ in 0..10 {
+            show.heard.push(Cue::new(LAVA_CUE, LAVA_EFFECT, Kind::Add));
+        }
+        for _ in 0..HEARD {
+            show.heard
+                .push(Cue::new(LAVA_CUE, LAVA_EFFECT, Kind::Remove));
+        }
+        arena.tick().unwrap();
+        show.see(&arena);
+        let heard = show.heard();
+        assert_eq!(heard.len(), HEARD);
+        assert!(heard.iter().all(|cue| cue.kind == Kind::Remove));
+    }
+
     #[test]
     fn a_view_does_not_change_the_state() {
         let setup = setup();
@@ -897,5 +1061,6 @@ mod tests {
         assert_ne!(player.picture(), picture);
         player.restart();
         assert_eq!((player.picture(), player.status()), (picture, status));
+        assert!(player.heard().is_empty());
     }
 }

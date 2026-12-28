@@ -1,3 +1,4 @@
+use kepler_audio::Cue;
 use kepler_ecs::Entity;
 use kepler_math::Vec3;
 use kepler_render::{Thing, View};
@@ -24,6 +25,11 @@ pub trait Show {
 
     /// For the title of the window, where there is text.
     fn status(&self, game: &Self::Game) -> String;
+
+    /// The cues since the last call, for the sounds.
+    fn heard(&mut self) -> Vec<Cue> {
+        vec![]
+    }
 
     /// What the screens of the game show now, such as its HUD. See [`crate::hud::NAMES`].
     fn values(&self, _game: &Self::Game) -> Values {

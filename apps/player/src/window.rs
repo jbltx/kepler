@@ -14,6 +14,7 @@ use crate::{
     show::{Controls, Show},
 };
 use kepler_arena::{DOCUMENTS, SCREENS, Setup};
+use kepler_audio::Audio;
 use kepler_render::{Gpu, Renderer, Screen};
 use kepler_ui::Screen as Shown;
 use std::{
@@ -37,6 +38,11 @@ use winit::{
 const TITLE: Duration = Duration::from_millis(250);
 /// How long to wait before we look again whether somebody can see the window.
 const HIDDEN: Duration = Duration::from_millis(100);
+
+/// The real sound files, by the names in `kepler_audio::SOUNDS`, such as
+/// `("fireball_hit.wav", include_bytes!("../sounds/fireball_hit.wav"))`. Until a sound has one, it
+/// plays a placeholder made in code.
+const SOUND_FILES: &kepler_audio::Files = &[];
 
 /// The graphics card is ready, or there is none.
 type Opened = Result<Open>;
@@ -140,6 +146,14 @@ fn is_free<G: kepler_replay::Game>(controls: &impl Controls<G>, key: PhysicalKey
     }
 }
 
+/// Says why there is no sound, or not the real one. The game goes on.
+fn note(why: &str) {
+    #[cfg(target_arch = "wasm32")]
+    crate::web::status(why);
+    #[cfg(not(target_arch = "wasm32"))]
+    eprintln!("{why}");
+}
+
 /// Gives the person a replay. If that doesn't work, the game still goes on.
 #[cfg(target_arch = "wasm32")]
 fn save<S: Show>(player: &Player<S>, _: Option<&Path>) {
@@ -174,6 +188,10 @@ struct App<S: Show, C> {
     is_command: bool,
     /// Wheel events that still come after C.
     calm: Calm,
+    /// Silent until the device is open. A browser lets a page play only after a click or a key.
+    audio: Audio,
+    /// Whether to open it at the next input.
+    wants_audio: bool,
     failed: Option<Box<dyn std::error::Error>>,
 }
 
@@ -270,10 +288,38 @@ impl<S: Show, C: Controls<S::Game>> App<S, C> {
             cursor: None,
             is_command: false,
             calm: Calm::default(),
+            audio: Audio::silent(),
+            wants_audio: true,
             failed: None,
         };
+        // A browser waits for the first input.
+        #[cfg(not(target_arch = "wasm32"))]
+        app.open_audio();
         arrive(&app.player, &mut app.controls);
         app
+    }
+
+    /// Once. Without a device the game goes on in silence.
+    fn open_audio(&mut self) {
+        if !std::mem::take(&mut self.wants_audio) {
+            return;
+        }
+        match Audio::open(SOUND_FILES) {
+            Ok(audio) => {
+                for problem in audio.problems() {
+                    note(problem);
+                }
+                self.audio = audio;
+            }
+            Err(e) => note(&e),
+        }
+    }
+
+    /// Plays the cues of the ticks since the last frame.
+    fn listen(&mut self) {
+        for cue in self.player.heard() {
+            self.audio.hear(&cue);
+        }
     }
 
     fn open(&mut self, events: &ActiveEventLoop) -> Result {
@@ -291,6 +337,9 @@ impl<S: Show, C: Controls<S::Game>> App<S, C> {
     }
 
     fn event(&mut self, events: &ActiveEventLoop, event: WindowEvent) -> Result {
+        if let WindowEvent::KeyboardInput { .. } | WindowEvent::MouseInput { .. } = event {
+            self.open_audio();
+        }
         let Some(open) = &mut self.open else {
             return Ok(());
         };
@@ -300,10 +349,13 @@ impl<S: Show, C: Controls<S::Game>> App<S, C> {
             // A browser gives a hidden page no frames, and doesn't say so with the next one.
             WindowEvent::Occluded(true) => self.player.rest(),
             WindowEvent::RedrawRequested => {
-                if !open.draw(&mut self.player, &mut self.controls)? {
+                let drawn = open.draw(&mut self.player, &mut self.controls)?;
+                let window = open.window.clone();
+                self.listen();
+                if !drawn {
                     events.set_control_flow(ControlFlow::WaitUntil(Instant::now() + HIDDEN));
                 } else if !self.player.is_paused() {
-                    open.window.request_redraw();
+                    window.request_redraw();
                 }
                 return Ok(());
             }
@@ -346,6 +398,7 @@ impl<S: Show, C: Controls<S::Game>> App<S, C> {
                     Key::Character("k" | "K") => open.hud.keys = !open.hud.keys,
                     Key::Named(NamedKey::Enter) => {
                         self.player.restart();
+                        self.audio.quiet();
                         // A key that is still down counts again after its next press.
                         self.controls.release();
                         arrive(&self.player, &mut self.controls);

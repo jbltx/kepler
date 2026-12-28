@@ -4,7 +4,7 @@ use crate::Arena;
 use kepler_ecs::Entity;
 use kepler_replay::Game;
 use kepler_ugas::content::{AbilityDef, Duration, Magnitude, Task};
-use kepler_ugas::{AbilityEventKind, EventKind, Events};
+use kepler_ugas::{AbilityEventKind, CueKind, EventKind, Events};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Happened {
@@ -20,7 +20,39 @@ pub enum Happened {
     Hit { target: Entity },
 }
 
+/// A gameplay cue of the last tick, for a sound or a picture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Cued<'a> {
+    pub target: Entity,
+    /// The tag of the cue, such as `GameplayCue.Character.Damage`.
+    pub tag: &'a str,
+    /// The name of the effect that shows it.
+    pub effect: &'a str,
+    pub kind: CueKind,
+}
+
 impl Arena {
+    /// The cues of the last tick, in the order UGAS sent them.
+    #[must_use]
+    pub fn cues(&self) -> Vec<Cued<'_>> {
+        let events = self.world().resource::<Events>();
+        let content = &self.setup().content;
+        let cued = events.as_slice().iter().filter_map(|event| {
+            let EventKind::Cue { kind, tag } = event.kind else {
+                return None;
+            };
+            let effect = content.effect(event.effect)?;
+            let tag = effect.cues.iter().find(|cue| cue.id() == tag)?;
+            Some(Cued {
+                target: event.target,
+                tag: tag.name(),
+                effect: &effect.name,
+                kind,
+            })
+        });
+        cued.collect()
+    }
+
     /// What happened in the last tick and in the inputs before it, in the order of UGAS: first the
     /// casts, then the hits.
     #[must_use]
