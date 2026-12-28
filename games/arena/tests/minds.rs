@@ -242,6 +242,7 @@ fn a_refused_decision_says_why_in_words() {
             target: "player-1".into(),
         }
         .to_string(),
+        NotTaken::Down("player-1".into()).to_string(),
     ];
     assert_eq!(
         said,
@@ -249,6 +250,7 @@ fn a_refused_decision_says_why_in_words() {
             "[1.5, 0.0] isn't two numbers from -1 to 1",
             "nobody called `player-1` walks by itself, so nobody can decide for it",
             "`goblin-1` doesn't see `player-1`",
+            "`player-1` is down, so nobody can chase it",
         ]
     );
 }
@@ -305,4 +307,23 @@ fn a_chase_ends_when_its_target_goes_down_even_if_it_stands_up_before_the_deadli
     assert!(arena.world().tick() < until, "the hero stood up too late");
     let sight = arena.sight("goblin-1").unwrap();
     assert_eq!((sight.decision, sight.until), (None, None));
+}
+
+/// A goblin looks only every few ticks, so it may still see a hero who just went down. A chase
+/// order on it would hold for the hero's next life, which the goblin never saw.
+#[test]
+fn a_chase_on_whom_it_saw_before_the_fall_is_refused() {
+    let setup = frail_hero();
+    let mut arena = Arena::new(&setup, 7);
+    walk_until_it_sees(&mut arena);
+    let chase = decide("goblin-1", Decision::Chase("player-1".into()));
+    arena.input(&chase).unwrap();
+    while !is_down(&arena, "player-1") {
+        arena.tick().unwrap();
+    }
+    assert_eq!(arena.input(&chase), Err(NotTaken::Down("player-1".into())));
+    while is_down(&arena, "player-1") {
+        arena.tick().unwrap();
+    }
+    assert_eq!(arena.sight("goblin-1").unwrap().decision, None);
 }
