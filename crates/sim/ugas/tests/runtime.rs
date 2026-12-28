@@ -1287,3 +1287,51 @@ fn a_cost_can_be_checked_if_its_new_minimum_is_not_in_the_state() {
     new.load(&old.save().unwrap()).unwrap();
     assert!(view(&new, entity).unwrap().affordable(spec("Cost")));
 }
+
+/// Errors name what failed, so that a log says what to fix.
+#[test]
+fn each_error_says_what_it_is_about() {
+    let invalid = InvalidContent {
+        name: "Burn".into(),
+        why: "the period is too short",
+    };
+    assert_eq!(invalid.to_string(), "`Burn`: the period is too short");
+
+    let mut world = world(vec![]);
+    let overflow = Overflow {
+        target: spawn(&mut world),
+        effect: EffectId::of("Burn"),
+        attribute: AttributeId::of(HEALTH),
+    };
+    let text = format!("a Base Value would not be finite: {overflow:?}");
+    assert_eq!(overflow.to_string(), text);
+
+    for missing in [
+        MissingContent::Controller(ControllerId::of(HERO)),
+        MissingContent::Effect(EffectId::of("Burn")),
+    ] {
+        assert_eq!(
+            missing.to_string(),
+            format!("the content lacks {missing:?}")
+        );
+    }
+}
+
+/// UGAS §9.3 rule 4: what is due at the current instant waits for the calls made at it. Here the
+/// content shortened the period after a save, so executions are due even before it.
+#[test]
+fn advancing_to_the_current_instant_does_nothing() {
+    let mut old = world(vec![burn("Burn", 10.0, 1.0)]);
+    let entity = spawn(&mut old);
+    apply(&mut old, entity, spec("Burn")).unwrap();
+    advance(&mut old, at(5.0)).unwrap();
+    assert_eq!(health(&old, entity), 96.0);
+
+    let mut new = world(vec![burn("Burn", 10.0, 0.25)]);
+    new.load(&old.save().unwrap()).unwrap();
+    assert_eq!(check(&new), Ok(()));
+    advance(&mut new, at(5.0)).unwrap();
+    assert_eq!(health(&new, entity), 96.0);
+    advance(&mut new, at(5.1)).unwrap();
+    assert!(health(&new, entity) < 96.0);
+}
