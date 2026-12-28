@@ -1,7 +1,7 @@
 //! Characters as skinned models: the clip follows what each does in the game. Only the picture
 //! knows a pose, so no model can change a state hash.
 
-use kepler_anim::{Animator, Clips, Doing, Image, Model, TEST_FIGURE};
+use kepler_anim::{Animator, Clips, Doing, Image, Model, Path, TEST_FIGURE};
 use kepler_math::{Transform, Vec3};
 use kepler_render::{Figure, Texture};
 use std::sync::Arc;
@@ -40,6 +40,8 @@ impl Character {
     /// Adds the first clip of `glb`, a file with the same bones, as `name`. See
     /// [`kepler_anim::CLIPS`] for the names that a [`Doing`] plays. With `in_place`, the hips stay
     /// where the clip starts them across the floor, because the game says where a character is.
+    /// The clip of [`Doing::Down`] always keeps them on the standing origin, where the ragdoll's
+    /// pelvis is.
     ///
     /// # Errors
     /// If the engine can't read `glb`, or it has no clip for these bones.
@@ -53,7 +55,27 @@ impl Character {
             self.model.hold_in_place(clip, HIPS);
         }
         self.clips = Clips::new(&self.model);
+        if self.clips.get(Doing::Down) == Some(clip) {
+            self.hold_on_origin(clip);
+        }
         Ok(self)
+    }
+
+    /// Keeps the hips of clip `clip` on the standing origin along X and Z. A clip that ends down
+    /// may fall a metre or two away, but down the game puts the model on the ragdoll's pelvis.
+    fn hold_on_origin(&mut self, clip: usize) {
+        self.model.hold_in_place(clip, HIPS);
+        let nodes = &self.model.nodes;
+        let channels = self.model.clips[clip].channels.iter_mut();
+        let hips = channels
+            .filter(|c| c.path == Path::Translation && nodes[c.node].name.as_deref() == Some(HIPS));
+        for channel in hips {
+            // Each key now holds the first one's X and Z, and tangents hold zero.
+            for v in &mut channel.values {
+                v[0] = 0.0;
+                v[2] = 0.0;
+            }
+        }
     }
 }
 
@@ -310,6 +332,31 @@ mod tests {
         let moved = raw.pose(Some(0), seconds).locals[hips].translation
             - raw.pose(Some(0), 0.0).locals[hips].translation;
         assert!(moved.length() > 0.5, "{moved:?}");
+    }
+
+    /// Down, the game puts the model on the ragdoll's pelvis, so the clip mustn't carry it away.
+    #[test]
+    fn the_hips_stay_on_the_origin_when_down() {
+        let hips = |model: &Model| {
+            let mut nodes = model.nodes.iter();
+            nodes.position(|n| n.name.as_deref() == Some(HIPS)).unwrap()
+        };
+        let characters = Characters::arena();
+        for (name, character) in [("hero", &characters.hero), ("goblin", &characters.goblin)] {
+            let model = &character.model;
+            let clip = character.clips.get(Doing::Down);
+            let seconds = clip.map(|c| model.clips[c].seconds).unwrap();
+            for step in 0..=100u8 {
+                let s = seconds * f32::from(step) / 100.0;
+                let at = model.pose(clip, s).locals[hips(model)].translation;
+                assert!(at.x.abs() < 0.01 && at.z.abs() < 0.01, "{name} {s}: {at:?}");
+            }
+        }
+        // Without the fix the hero ends about 2 m away.
+        let raw = Model::from_glb(HERO.1[3].1).unwrap();
+        let seconds = raw.clips[0].seconds;
+        let end = raw.pose(Some(0), seconds).locals[hips(&raw)].translation;
+        assert!(Vec3::new(end.x, 0.0, end.z).length() > 1.0, "{end:?}");
     }
 
     #[test]
