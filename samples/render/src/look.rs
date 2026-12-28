@@ -8,10 +8,41 @@ use kepler_render::post::{COLOR, Pass, Passes, Stages};
 pub const BEFORE: &str = "split_before";
 
 const SPLIT: &str = include_str!("../shaders/split.wgsl");
+const OCCLUSION: &str = include_str!("../shaders/occlusion.wgsl");
+const INSET: &str = include_str!("../shaders/inset.wgsl");
+
+/// The stages of the samples that are files, as a block would bring them.
+pub const STAGE_FILES: [(&str, &str); 6] = [
+    (
+        "stages/exposure/stage.toml",
+        include_str!("../stages/exposure/stage.toml"),
+    ),
+    (
+        "stages/exposure/exposure.wgsl",
+        include_str!("../stages/exposure/exposure.wgsl"),
+    ),
+    (
+        "stages/outline/stage.toml",
+        include_str!("../stages/outline/stage.toml"),
+    ),
+    (
+        "stages/outline/outline.wgsl",
+        include_str!("../stages/outline/outline.wgsl"),
+    ),
+    (
+        "stages/vignette/stage.toml",
+        include_str!("../stages/vignette/stage.toml"),
+    ),
+    (
+        "stages/vignette/vignette.wgsl",
+        include_str!("../stages/vignette/vignette.wgsl"),
+    ),
+];
+
 /// The built-in stages and those of the samples.
 #[must_use]
 pub fn stages() -> Stages {
-    Stages::built_in()
+    Stages::built_in().with_files(STAGE_FILES)
 }
 
 /// The passes of the stages that are on, in their order, then those of the switches of
@@ -53,6 +84,28 @@ pub fn split(at: f32) -> Pass {
         .values(&[at])
 }
 
+/// The occlusion of the stage `gtao` as the picture, if the stage is on.
+#[must_use]
+pub fn occlusion(state: &State) -> Option<Pass> {
+    let shown = state.is_on("gtao") || state.split == Some("gtao");
+    shown.then(|| {
+        Pass::new("occlusion", OCCLUSION, "show_occlusion", COLOR)
+            .read("gtao", "gtao_occlusion")
+            .read("source", COLOR)
+            .values(&[0.0])
+    })
+}
+
+/// A zoomed inset in the top right corner, of the middle of the picture.
+#[must_use]
+pub fn inset(_: &State) -> Option<Pass> {
+    Some(
+        Pass::new("inset", INSET, "inset", COLOR)
+            .read("source", COLOR)
+            .values(&[0.5, 0.5, 6.0, 0.4]),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -69,7 +122,7 @@ mod tests {
                 Toggle {
                     id: "inset",
                     label: "Inset",
-                    kind: Kind::End(|_| Some(Pass::new("inset", "", "inset", COLOR))),
+                    kind: Kind::End(inset),
                     on: false,
                 },
             ],
@@ -136,5 +189,25 @@ mod tests {
         let state = State::new(&s);
         let e = passes(&s, &state).unwrap_err().to_string();
         assert!(e.contains("brightness"), "{e}");
+    }
+
+    #[test]
+    fn the_occlusion_view_needs_its_stage() {
+        let s = sample();
+        let mut state = State::new(&s);
+        assert!(occlusion(&state).is_none());
+        state.on.insert("gtao", true);
+        assert!(occlusion(&state).is_some());
+        state.on.insert("gtao", false);
+        state.split = Some("gtao");
+        assert!(occlusion(&state).is_some());
+    }
+
+    #[test]
+    fn every_stage_of_the_samples_has_a_budget() {
+        let stages = stages();
+        for name in ["exposure", "outline", "vignette"] {
+            assert!(stages.budget(name).unwrap() > 0.0, "{name}");
+        }
     }
 }

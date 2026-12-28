@@ -207,3 +207,157 @@ fn the_split_shows_the_picture_without_the_stage_on_the_left_and_with_it_on_the_
     let line = (0..h).filter(|&y| s.light(w / 2, y).max(s.light(w / 2 - 1, y)) > 3 * 230);
     assert_eq!(line.count(), h);
 }
+
+#[test]
+fn occlusion_darkens_under_the_table_and_shows_its_buffer() {
+    let Some(gpu) = gpu() else { return };
+    let sample = samples::find("occlusion").unwrap();
+    let on = with(&sample, &[]);
+    let off = with(&sample, &[("gtao", false)]);
+    let buffer = with(&sample, &[("buffer", true)]);
+    let (a, b, c) = (
+        Shot::new(&gpu, &sample, &on),
+        Shot::new(&gpu, &sample, &off),
+        Shot::new(&gpu, &sample, &buffer),
+    );
+    let under = Vec3::new(-0.7, 0.0, 0.0);
+    let open = Vec3::new(2.4, 0.0, -1.0);
+    let (with, without) = (
+        a.light_at(&sample, &on, under),
+        b.light_at(&sample, &off, under),
+    );
+    assert!(with + 15 < without, "under the table: {with} {without}");
+    let (with, without) = (
+        a.light_at(&sample, &on, open),
+        b.light_at(&sample, &off, open),
+    );
+    assert!(with + 6 > without, "the open floor: {with} {without}");
+    // The buffer is grey: white where the sky is open, darker under the table.
+    let [r, g, bl] = c.pixel(160, 90);
+    assert!((r - g).abs() < 3 && (g - bl).abs() < 3, "{r} {g} {bl}");
+    let (dark, light) = (
+        c.light_at(&sample, &buffer, under),
+        c.light_at(&sample, &buffer, open),
+    );
+    assert!(dark + 60 < light, "{dark} {light}");
+}
+
+#[test]
+fn bloom_spreads_the_light_of_a_lamp() {
+    let Some(gpu) = gpu() else { return };
+    let sample = samples::find("bloom").unwrap();
+    let on = with(&sample, &[]);
+    let off = with(&sample, &[("bloom", false)]);
+    let (a, b) = (
+        Shot::new(&gpu, &sample, &on),
+        Shot::new(&gpu, &sample, &off),
+    );
+    let beside = Vec3::new(3.6 - 0.45, 2.6, 0.4);
+    let (with, without) = (
+        a.light_at(&sample, &on, beside),
+        b.light_at(&sample, &off, beside),
+    );
+    assert!(with > without + 5, "beside the lamp: {with} {without}");
+    let (w, h) = (SIZE[0] as usize, SIZE[1] as usize);
+    assert!(
+        a.mean(0..w, 0..h) > b.mean(0..w, 0..h) + 1.0,
+        "bloom adds light"
+    );
+}
+
+#[test]
+fn fxaa_smooths_the_edges_and_the_inset_shows_big_pixels() {
+    let Some(gpu) = gpu() else { return };
+    let sample = samples::find("antialiasing").unwrap();
+    let on = with(&sample, &[("inset", false)]);
+    let off = with(&sample, &[("inset", false), ("fxaa", false)]);
+    let (a, b) = (
+        Shot::new(&gpu, &sample, &on),
+        Shot::new(&gpu, &sample, &off),
+    );
+    let (w, h) = (SIZE[0] as usize, SIZE[1] as usize);
+    let (smooth, steps) = (
+        a.roughness(0..w - 1, 0..h - 1),
+        b.roughness(0..w - 1, 0..h - 1),
+    );
+    assert!(smooth < steps * 0.97, "{smooth} {steps}");
+
+    // In the inset each pixel of the picture is a square of 6 by 6.
+    let inset = with(&sample, &[]);
+    let c = Shot::new(&gpu, &sample, &inset);
+    let side = (0.4 * h as f32) as usize;
+    let (left, top) = (w - side - 12, 12);
+    let mut same = 0;
+    let mut pairs = 0;
+    for y in top + 3..top + side - 3 {
+        for x in left + 3..left + side - 3 {
+            pairs += 1;
+            same += usize::from(c.pixel(x, y) == c.pixel(x + 1, y));
+        }
+    }
+    assert!(same * 10 > pairs * 7, "{same} of {pairs}");
+}
+
+#[test]
+fn outlines_and_the_vignette_from_data_change_the_picture_where_they_should() {
+    let Some(gpu) = gpu() else { return };
+    let sample = samples::find("custom").unwrap();
+    let all = with(&sample, &[]);
+    let none = with(&sample, &[("outline", false), ("vignette", false)]);
+    let vignette = with(&sample, &[("outline", false)]);
+    let (a, b, v) = (
+        Shot::new(&gpu, &sample, &all),
+        Shot::new(&gpu, &sample, &none),
+        Shot::new(&gpu, &sample, &vignette),
+    );
+    let (w, h) = (SIZE[0] as usize, SIZE[1] as usize);
+    // Corners darker, the middle the same.
+    let corner = |s: &Shot| s.mean(0..20, h - 20..h);
+    let middle = |s: &Shot| s.mean(w / 2 - 10..w / 2 + 10, h / 2 - 10..h / 2 + 10);
+    assert!(
+        corner(&v) < corner(&b) * 0.9,
+        "{} {}",
+        corner(&v),
+        corner(&b)
+    );
+    assert!((middle(&v) - middle(&b)).abs() < 3.0);
+    // Lines: a few pixels much darker, at the edges of things, not everywhere.
+    let mut darker = 0;
+    for y in 0..h {
+        for x in 0..w {
+            darker += usize::from(a.light(x, y) + 90 < v.light(x, y));
+        }
+    }
+    let share = darker as f64 / (w * h) as f64;
+    assert!((0.005..0.2).contains(&share), "{share}");
+}
+
+#[test]
+fn two_views_see_the_room_from_two_places() {
+    let Some(gpu) = gpu() else { return };
+    let sample = samples::find("multiview").unwrap();
+    let stereo = with(&sample, &[]);
+    let apart = with(&sample, &[("stereo", false)]);
+    let (a, b) = (
+        Shot::new(&gpu, &sample, &stereo),
+        Shot::new(&gpu, &sample, &apart),
+    );
+    let (w, h) = (SIZE[0] as usize, SIZE[1] as usize);
+    let half = |s: &Shot, right: bool| {
+        let x0 = if right { w / 2 } else { 0 };
+        s.mean(x0..x0 + w / 2, 0..h)
+    };
+    // The eyes see nearly the same, the camera from above something else.
+    let eyes = (half(&a, false) - half(&a, true)).abs();
+    let above = (half(&b, false) - half(&b, true)).abs();
+    assert!(eyes < above, "{eyes} {above}");
+    assert!(
+        (half(&a, false) - half(&b, false)).abs() < 3.0,
+        "the left view stays"
+    );
+    let differ = (0..h)
+        .step_by(4)
+        .filter(|&y| a.pixel(w / 4, y) != a.pixel(w / 4 + w / 2, y))
+        .count();
+    assert!(differ > 0, "the eyes are apart");
+}
