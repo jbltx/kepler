@@ -1,6 +1,12 @@
 //! The samples, in the order of the gallery.
 
+pub mod antialiasing;
+pub mod bloom;
+pub mod custom;
 pub mod materials;
+pub mod multiview;
+pub mod occlusion;
+pub mod presets;
 
 use crate::Sample;
 use kepler_math::Vec3;
@@ -9,7 +15,15 @@ use kepler_render::View;
 /// Every sample, in the order of the gallery.
 #[must_use]
 pub fn all() -> Vec<Sample> {
-    vec![materials::sample()]
+    vec![
+        materials::sample(),
+        occlusion::sample(),
+        bloom::sample(),
+        antialiasing::sample(),
+        custom::sample(),
+        presets::sample(),
+        multiview::sample(),
+    ]
 }
 
 /// The sample of this name.
@@ -55,7 +69,7 @@ mod tests {
         let Err(e) = find("nothing") else {
             panic!("found");
         };
-        assert!(e.contains("materials"), "{e}");
+        assert!(e.contains("materials") && e.contains("multiview"), "{e}");
     }
 
     #[test]

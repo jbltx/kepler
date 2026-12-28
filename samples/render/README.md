@@ -6,14 +6,17 @@ Small scenes that each show one feature of the renderer. Each runs in a window, 
 | Sample | Shows |
 |---|---|
 | `materials` | Spheres from dark to light, with colour pictures, normal maps and both. Roughness and metalness wait for #447. |
-
-More samples follow: ambient occlusion, bloom and HDR, anti-aliasing, a stage from data, and two
-views (#446).
+| `occlusion` | GTAO in a room with corners, pillars, stairs and a table, and the occlusion buffer alone. |
+| `bloom` | A street at night: exposure, bloom, and ACES against light cut at 1. |
+| `antialiasing` | Wires, a fence and black and white tiles, FXAA and a zoomed inset. An MSAA switch waits for #448. |
+| `custom` | Outlines and a vignette from `stages/`: a `stage.toml` and WGSL each, as a block brings them. |
+| `presets` | Waits for quality presets, #423. |
+| `multiview` | Two cameras through the same stages, as a stereo pair or far apart. One chain for both waits for #449. |
 
 ```bash
 cargo run --release -p kepler-render-samples                     # lists them
-cargo run --release -p kepler-render-samples materials           # in a window
-cargo run --release -p kepler-render-samples materials --picture materials.png
+cargo run --release -p kepler-render-samples bloom               # in a window
+cargo run --release -p kepler-render-samples bloom --picture bloom.png
 cargo run --release -p kepler-render-samples -- --bench          # frame budgets at 1920 x 1080
 node samples/render/web/run.mjs                                  # the page of all samples
 node samples/render/web/run.mjs bench                            # the budgets in headless Chrome
@@ -25,8 +28,10 @@ turn the dials, the arrows move the line, H hides the panel, and dragging turns 
 
 ## Gates
 
-- `tests/picture.rs` draws the key frame of each sample and checks what it shows, such as rows of
-  spheres that change with their pictures and normal maps, and the split screen.
+- `tests/picture.rs` draws the key frame of each sample and checks what it shows: rows that change
+  with their pictures, darker corners with GTAO, light around a lamp with bloom, fewer steps with
+  FXAA, lines and dark corners from the stages of `stages/`, two views that differ, and the split
+  screen.
 - `--bench` and `run.mjs bench` fail if a stage takes longer than the `budget` of its `stage.toml`,
   or a frame longer than 8 ms.
 - The unit tests draw every switch and every split of every sample on a device that draws nothing,

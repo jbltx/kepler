@@ -1,5 +1,6 @@
-//! Small scenes that each show one feature of the renderer, such as materials. Each runs in a
-//! window, in a browser with `?sample=<name>`, and as a picture without a screen.
+//! Small scenes that each show one feature of the renderer: materials, ambient occlusion, bloom
+//! and HDR, anti-aliasing, a stage from data, and two views. Each runs in a window, in a browser
+//! with `?sample=<name>`, and as a picture without a screen.
 //!
 //! A [`Sample`] is data: its switches, its dials and a function that gives the scene at a time.
 //! [`look::passes`] turns the switches into post passes, and [`Drawer`] draws a frame with a panel
