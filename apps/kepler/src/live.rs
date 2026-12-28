@@ -175,6 +175,7 @@ impl Live {
                     refusal(Code::NotAllowed, "nobody can decide for that one")
                 }
                 NotTaken::Unseen { .. } => refusal(Code::BadRequest, "it doesn't see that one"),
+                NotTaken::Down(_) => refusal(Code::BadRequest, "that one is down"),
                 NotTaken::Walk(_) => {
                     refusal(Code::BadRequest, "walk takes two numbers from -1 to 1")
                 }
