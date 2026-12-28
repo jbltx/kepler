@@ -5,6 +5,9 @@
 //! - `Cargo.lock` is made again: the versions of `main`, plus what the branch needs.
 //! - In the `Cargo.toml` of the root, lines that both sides add at the same place are all kept.
 //!
+//! - A file that a squashed PR changed, when the branch holds that PR's last head and `main` still
+//!   has the file as that head left it: the branch's side is right, because it went on from there.
+//!
 //! Anything else is for a person or an agent, so it stops and names the files.
 //!
 //! A merge that git settles can still not build, such as a match arm that the other side made
@@ -42,6 +45,16 @@ struct Open {
     fork: bool,
 }
 
+/// A PR that merged into `main` as one new commit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Squashed {
+    number: u64,
+    /// The last commit of its branch.
+    head: String,
+    /// Its commit on `main`.
+    merged: String,
+}
+
 /// One branch to update, and the branches that go into it before `main`.
 #[derive(Debug, PartialEq, Eq)]
 struct Step {
@@ -62,18 +75,28 @@ pub fn run(target: &str) -> Result {
     output("git", &fetch.iter().map(String::as_str).collect::<Vec<_>>())?;
 
     let shop = Shop::new()?;
+    let squashed = squashed()?;
     let mut done: Vec<(&str, String)> = vec![];
     let mut push = vec![];
     for step in &steps {
         let branch = &step.branch;
         let before = output("git", &["rev-parse", &place(branch)])?;
         shop.git(&["reset", "--hard", "--quiet", &before])?;
+        // Only those that it went on from. A head that isn't here can't be in it.
+        let held: Vec<Squashed> = squashed
+            .iter()
+            .filter(|pr| {
+                shop.git(&["merge-base", "--is-ancestor", &pr.head, &before])
+                    .is_ok()
+            })
+            .cloned()
+            .collect();
         let below = step.below.iter().map(|name| {
             let made = done.iter().find(|(branch, _)| branch == name);
             made.map(|(_, commit)| (name.as_str(), commit.as_str()))
         });
         for (name, commit) in below.flatten().chain([("main", MAIN)]) {
-            shop.merge(name, commit, branch)?;
+            shop.merge(name, commit, branch, &held)?;
         }
         shop.refuse_markers(branch)?;
         let after = shop.git(&["rev-parse", "HEAD"])?;
@@ -101,6 +124,34 @@ pub fn run(target: &str) -> Result {
          checkout"
     );
     Ok(())
+}
+
+/// The PRs that merged into `main` last. Those from long ago have no branch left on top of them.
+fn squashed() -> Result<Vec<Squashed>> {
+    let args = [
+        "pr",
+        "list",
+        "--state",
+        "merged",
+        "--base",
+        "main",
+        "--limit",
+        "100",
+        "--json",
+        "number,headRefOid,mergeCommit",
+    ];
+    let all: Value = serde_json::from_str(&output("gh", &args)?).map_err(|e| e.to_string())?;
+    let all = all.as_array().ok_or("gh gave no list of PRs")?;
+    Ok(all
+        .iter()
+        .filter_map(|pr| {
+            Some(Squashed {
+                number: pr["number"].as_u64()?,
+                head: pr["headRefOid"].as_str()?.to_owned(),
+                merged: pr["mergeCommit"]["oid"].as_str()?.to_owned(),
+            })
+        })
+        .collect())
 }
 
 fn open_prs() -> Result<Vec<Open>> {
@@ -217,13 +268,13 @@ impl Shop {
         let root = std::env::current_dir().map_err(|e| e.to_string())?;
         // Two runs at once don't share it.
         let name = format!("update-{}", std::process::id());
-        let folder = root.join(&target).join(name);
+        let target = root.join(target);
+        let folder = target.join(name);
         let path = folder.display().to_string();
         output(
             "git",
             &["worktree", "add", "--detach", "--quiet", &path, MAIN],
         )?;
-        let target = root.join(target);
         Ok(Self { folder, target })
     }
 
@@ -233,7 +284,8 @@ impl Shop {
     }
 
     /// Merges a commit into `branch`, which is checked out here. `name` is what it is called.
-    fn merge(&self, name: &str, commit: &str, branch: &str) -> Result {
+    /// `held` are the squashed PRs whose last head `branch` holds.
+    fn merge(&self, name: &str, commit: &str, branch: &str, held: &[Squashed]) -> Result {
         let message = format!("chore: merge {name} into {branch}");
         // A recorded resolution could be wrong here, and nobody would see it.
         let args = [
@@ -253,23 +305,81 @@ impl Shop {
         if files.is_empty() {
             return Err(why);
         }
-        if files.contains(&MANIFEST) && self.keep_additions()? {
-            files.retain(|file| *file != MANIFEST);
-        }
+        // Any manifest can change what the lock file needs.
+        let manifests = files.iter().any(|file| file.ends_with(MANIFEST));
+        let lock = files.contains(&LOCK);
         files.retain(|file| *file != LOCK);
-        if !files.is_empty() {
+        // What both sides had already. A squash in there can settle nothing: main changed on after it.
+        let base = self.git(&["merge-base", "HEAD", commit])?;
+        let held: Vec<&Squashed> = held
+            .iter()
+            .filter(|pr| {
+                self.git(&["merge-base", "--is-ancestor", &pr.merged, &base])
+                    .is_err()
+            })
+            .collect();
+        let mut left = vec![];
+        for file in files {
+            match self.went_on_from(commit, file, &held)? {
+                Some(pr) => {
+                    self.take_branch_side(file)?;
+                    println!("{branch}: keeps its side of {file}, which went on from #{pr}");
+                }
+                None => left.push(file),
+            }
+        }
+        if left.contains(&MANIFEST) && self.keep_additions()? {
+            left.retain(|file| *file != MANIFEST);
+            self.git(&["add", MANIFEST])?;
+        }
+        if !left.is_empty() {
             return Err(format!(
                 "{branch} conflicts with {name}. Merge it by hand, nothing was pushed:\n  {}",
-                files.join("\n  ")
+                left.join("\n  ")
             ));
         }
-        // From the commit that comes in: what is on `main` was tested.
-        self.git(&["checkout", commit, "--", LOCK])?;
-        bytes_in(&self.folder, "cargo", &["update", "--workspace", "--quiet"]).map_err(|why| {
-            format!("{branch}: can't make {LOCK} again, nothing was pushed\n{why}")
-        })?;
-        self.git(&["add", LOCK, MANIFEST])?;
+        if manifests || lock {
+            // From the commit that comes in: what is on `main` was tested.
+            self.git(&["checkout", commit, "--", LOCK])?;
+            bytes_in(&self.folder, "cargo", &["update", "--workspace", "--quiet"]).map_err(
+                |why| format!("{branch}: can't make {LOCK} again, nothing was pushed\n{why}"),
+            )?;
+            self.git(&["add", LOCK])?;
+        }
         self.git(&["commit", "--quiet", "-m", &message]).map(|_| ())
+    }
+
+    /// The squashed PR that `file` went on from, on the branch, if `commit` still has it as that
+    /// PR's last head left it. Then the branch has all that `commit` has in it, and more.
+    /// `held` must not be in the merge base yet.
+    fn went_on_from(&self, commit: &str, file: &str, held: &[&Squashed]) -> Result<Option<u64>> {
+        // Nothing if there is no such file.
+        let blob = |at: &str| {
+            self.git(&["rev-parse", "--verify", "--quiet", &format!("{at}:{file}")])
+                .ok()
+        };
+        let incoming = blob(commit);
+        for pr in held {
+            let parent = format!("{}^", pr.merged);
+            let changed = self.git(&["diff", "--name-only", "-z", &parent, &pr.merged])?;
+            if changed.split('\0').any(|name| name == file) && blob(&pr.head) == incoming {
+                return Ok(Some(pr.number));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Settles a conflict with the side of the branch, which is checked out: the file, or none.
+    fn take_branch_side(&self, file: &str) -> Result {
+        if self
+            .git(&["cat-file", "-e", &format!("HEAD:{file}")])
+            .is_ok()
+        {
+            self.git(&["checkout", "HEAD", "--", file])?;
+        } else {
+            self.git(&["rm", "--quiet", "--force", "--", file])?;
+        }
+        Ok(())
     }
 
     /// Settles the root's manifest if both sides only added lines. Returns whether it could.
@@ -487,6 +597,93 @@ mod tests {
         let body = "Adds x.\n\nDepends on #12 and https://github.com/a/b/pull/7.\n- depends on #9\nSee #3.";
         assert_eq!(needs(body), [7, 9, 12]);
         assert!(needs("It depends on #4.").is_empty());
+    }
+
+    /// A repository where PR #7 changed `a`, a branch went on from its last head, and #7 squashed.
+    /// Returns it, with the branch checked out, and #7.
+    fn after_a_squash(name: &str) -> (Shop, Squashed) {
+        let folder = crate::run::target().unwrap().join("tmp").join(name);
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let shop = Shop {
+            folder: folder.clone(),
+            target: folder.clone(),
+        };
+        let git = |args: &[&str]| shop.git(args).unwrap();
+        let commit = |file: &str, text: &str| {
+            std::fs::write(folder.join(file), text).unwrap();
+            git(&["add", file]);
+            git(&["commit", "--quiet", "-m", file]);
+            git(&["rev-parse", "HEAD"])
+        };
+        git(&["init", "--quiet", "-b", "main"]);
+        git(&["config", "user.name", "a"]);
+        git(&["config", "user.email", "a@example.com"]);
+        commit("a", "1\n2\n3\n");
+        commit("b", "1\n");
+        git(&["switch", "--quiet", "-c", "pr"]);
+        let head = commit("a", "1\ntwo\n3\n");
+        git(&["switch", "--quiet", "-c", "branch"]);
+        commit("a", "1\nTWO\n3\n");
+        git(&["switch", "--quiet", "main"]);
+        let merged = commit("a", "1\ntwo\n3\n");
+        commit("b", "one\n");
+        git(&["switch", "--quiet", "branch"]);
+        let pr = Squashed {
+            number: 7,
+            head,
+            merged,
+        };
+        (shop, pr)
+    }
+
+    #[test]
+    fn keeps_the_side_of_a_branch_that_went_on_from_a_squashed_pr() {
+        let (shop, pr) = after_a_squash("update-squashed");
+        shop.merge("main", "main", "branch", &[pr]).unwrap();
+        let read = |file: &str| crate::run::read(shop.folder.join(file)).unwrap();
+        assert_eq!(read("a"), "1\nTWO\n3\n");
+        assert_eq!(read("b"), "one\n");
+        assert_eq!(shop.git(&["status", "--porcelain"]).unwrap(), "");
+        std::mem::forget(shop);
+    }
+
+    #[test]
+    fn a_squashed_pr_settles_nothing_that_main_changed_since() {
+        let (shop, pr) = after_a_squash("update-changed-since");
+        shop.git(&["switch", "--quiet", "main"]).unwrap();
+        std::fs::write(shop.folder.join("a"), "1\ndeux\n3\n").unwrap();
+        shop.git(&["commit", "--quiet", "-am", "a"]).unwrap();
+        shop.git(&["switch", "--quiet", "branch"]).unwrap();
+        let error = shop
+            .merge("main", "main", "branch", std::slice::from_ref(&pr))
+            .unwrap_err();
+        assert!(error.contains("conflicts with main"), "{error}");
+        shop.git(&["merge", "--abort"]).unwrap();
+        // Nor does a PR that the branch didn't go on from.
+        let error = shop.merge("main", "main", "branch", &[]).unwrap_err();
+        assert!(error.contains("conflicts with main"), "{error}");
+        std::mem::forget(shop);
+    }
+
+    #[test]
+    fn a_squash_that_both_sides_have_settles_nothing() {
+        let (shop, pr) = after_a_squash("update-squash-in-base");
+        let git = |args: &[&str]| shop.git(args).unwrap();
+        let write = |text: &str| std::fs::write(shop.folder.join("a"), text).unwrap();
+        git(&["switch", "--quiet", "main"]);
+        write("1\nzwei\n3\n");
+        git(&["commit", "--quiet", "-am", "a"]);
+        git(&["switch", "--quiet", "branch"]);
+        git(&["merge", "--quiet", "-s", "ours", "-m", "m", "main"]);
+        // Main goes back to what #7 left: a real change, which the branch must not drop.
+        git(&["switch", "--quiet", "main"]);
+        write("1\ntwo\n3\n");
+        git(&["commit", "--quiet", "-am", "a"]);
+        git(&["switch", "--quiet", "branch"]);
+        let error = shop.merge("main", "main", "branch", &[pr]).unwrap_err();
+        assert!(error.contains("conflicts with main"), "{error}");
+        std::mem::forget(shop);
     }
 
     /// A manifest with a conflict, as `git checkout --conflict=diff3` writes it.
