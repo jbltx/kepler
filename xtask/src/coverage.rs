@@ -21,7 +21,7 @@ use serde_json::Value;
 
 use crate::{
     Result,
-    baselines::{Better, Gate, Values},
+    baselines::{Better, Gate, Tolerance, Values},
     run::{command, output, show_command, target},
 };
 
@@ -31,7 +31,8 @@ pub const GATE: Gate = Gate {
     unit: "%",
     better: Better::Higher,
     // Tests with threads don't always take the same lines.
-    tolerance: 0.5,
+    tolerance: Tolerance::Points(0.5),
+    decimals: 2,
 };
 
 /// Crates whose coverage isn't a gate. The tests of `xtask` take other paths with the load of

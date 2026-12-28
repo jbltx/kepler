@@ -18,3 +18,7 @@ xxhash-rust = { version = "0.8", features = ["xxh3"] }
 
 [dev-dependencies]
 serde_json = { workspace = true }
+
+[[bench]]
+name = "ugas"
+harness = false

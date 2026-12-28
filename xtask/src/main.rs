@@ -2,6 +2,7 @@
 
 mod anim;
 mod baselines;
+mod benches;
 mod changes;
 mod coverage;
 mod deny;
@@ -29,8 +30,9 @@ type Result<T = ()> = std::result::Result<T, String>;
 const USAGE: &str = "usage: cargo xtask <command>
 
   gate                 every PR gate
-      --part <part>    only checks, tests or mutants. CI runs them at the same time
+      --part <part>    only checks, tests, benches or mutants. CI runs them at the same time
   rules                only the rules that need no build
+  benches              counts the instructions of the benchmarks of `crates/sim`, against `main`
   licenses             licenses and sources of all dependencies, known problems of new ones
   advisories           known problems of all dependencies, for the nightly run
   hash-compare         state hashes of the fixed scenes: native, wasm32 and golden
@@ -66,6 +68,7 @@ fn main() -> ExitCode {
             gate::Part::parse(part).and_then(|part| machine::with_slot(|| gate::part(part)))
         }
         ["rules"] => rules::check(),
+        ["benches"] => machine::with_slot(benches::check),
         ["licenses"] => deny::check(),
         ["advisories"] => deny::advisories(),
         ["hash-compare", ref flags @ ..] => hashes::Options::parse(flags)
