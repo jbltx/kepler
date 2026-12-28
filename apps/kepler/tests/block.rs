@@ -581,3 +581,29 @@ fn an_agent_adds_and_updates_blocks_through_the_hub() {
     let out = ada.ok("block", json!({ "do": "update", "name": "lava" }));
     assert!(out.contains("lava 1.1.0 is already the newest"), "{out}");
 }
+
+/// The hub writes a new YAML file with one document, so a block's file with several can't come in
+/// through the hub as it is.
+#[test]
+fn a_file_with_several_documents_stays_out_of_the_hub() {
+    let project = project();
+    let several = format!(
+        "{HEAT}---\nkind: AttributeSet\nname: Heat\nattributes:\n  - name: Warmth\n    defaultBaseValue: 0\n"
+    );
+    write(&project, "registry/lava/entities/heat.yaml", &several);
+    let hub = project.serve();
+    let mut ada = Client::started(&project, "ada");
+    let add = json!({ "do": "add", "name": "lava", "from": "registry", "controller": "Hero" });
+    let refused = ada.fails("block", add);
+    assert!(
+        refused.contains("entities/heat.yaml has several YAML documents")
+            && refused.contains("`kepler block`"),
+        "{refused}"
+    );
+    assert!(!project.root.join("entities/heat.yaml").exists());
+    assert!(!project.root.join("blocks/lava").exists());
+    drop((ada, hub));
+    // In the game's folder, the file comes in as it is.
+    ok(&project, &ADD);
+    assert_eq!(project.text("entities/heat.yaml"), several);
+}
