@@ -27,11 +27,7 @@ These crates hold game state. The same inputs must give the same bits on every p
 
 `crates/present` reads snapshots and sends inputs. It never writes state.
 
-After a merge, CI on `main` opens a `chore(baselines): stricter after #…` PR with the numbers that got better. It sets `gate` and `review` itself and merges by itself.
-
-**A looser gate** fails CI, for example a new exception, an equivalent mutant, a higher budget or a new golden file. A reviewer who didn't write the PR judges only whether the gate gets weaker for a good reason. If so, the coordinator sets the status `gate-review` on the last commit, then runs the gate again, because a status doesn't start CI:
-   `gh api repos/jbltx/kepler/statuses/<sha> -f state=success -f context=gate-review && gh run rerun <run-id> --failed`
-CI counts it only from the owner or this repo's bot, and never for a fork.
+The gate changes your lines here in small ways, and a test must fail each time. If no test can, add the mutant to `crates/sim/equivalent-mutants.txt` with the reason. That loosens a gate, so it needs the status `gate-review` (see How a PR merges).
 
 ## Rules for tests
 
@@ -85,7 +81,7 @@ CI counts it only from the owner or this repo's bot, and never for a fork.
 
 **A PR that conflicts with `main`** gets no CI. Run `cargo xtask update <number or branch>`. It merges `main`, makes `Cargo.lock` again and keeps the lines that both sides added to the root `Cargo.toml`. If anything else conflicts, it names the files and pushes nothing: merge those by hand. For a stack, name the top PR. Its branches are updated from the bottom up.
 
-Put `Depends on #12` in the description if another PR must merge first. If your branch contains that PR's commits, merge `main` into it afterwards: a squash gives them a new commit. Changes to `.github/workflows/` are merged by the owner, because GitHub doesn't let a workflow push them.
+Put `Depends on #12` in the description if another PR must merge first. If your branch contains that PR's commits, merge `main` into it afterwards: a squash gives them a new commit. The coordinator's token may change `.github/workflows/`, so those PRs merge like the others.
 
 ## Roles
 
