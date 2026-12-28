@@ -119,12 +119,12 @@ pub fn list() -> Value {
         if !required.is_empty() {
             schema["required"] = json!(required);
         }
-        let mut tool = json!({ "name": name, "description": about, "inputSchema": schema });
-        // `false` is the default.
+        // MCP takes `openWorldHint` as `true` when it is missing, and `readOnlyHint` as `false`.
+        let mut annotations = json!({ "openWorldHint": false });
         if reads {
-            tool["annotations"] = json!({ "readOnlyHint": true });
+            annotations["readOnlyHint"] = json!(true);
         }
-        tool
+        json!({ "name": name, "description": about, "inputSchema": schema, "annotations": annotations })
     };
     json!([
         tool(
