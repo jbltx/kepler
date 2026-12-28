@@ -121,7 +121,7 @@ impl Hub {
         }
         let mut changes = resolved.changes.to_vec();
         for change in &mut changes {
-            if matches!(change, Change::SetFile { .. }) {
+            if matches!(change, Change::SetFile { .. } | Change::SetText { .. }) {
                 continue;
             }
             let doc = document(&mut working, change.path())?;
@@ -135,7 +135,7 @@ impl Hub {
                     let place = resolve(current, at.path())?.try_into();
                     *at = place.or_else(|e: BadPath| refuse(Code::Internal, e.to_string()))?;
                 }
-                Change::SetFile { .. } => {}
+                Change::SetFile { .. } | Change::SetText { .. } => {}
             }
             // A change that doesn't fit is refused later, with its reason.
             if let Some(document) = working.get_mut(&doc) {

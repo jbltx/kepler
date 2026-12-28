@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use kepler_protocol::{
-    ClaimId, NonEmpty, Path, Pattern, Revision, SessionId, Text, WorkspaceId,
+    ClaimId, Document, NonEmpty, Path, Pattern, Revision, SessionId, Text, WorkspaceId,
     edit::{Change, Conflict, Edit, Outcome},
     hub::{Claim, Clash, Code, Event, Link, Read, Refusal, Reply},
 };
@@ -69,10 +69,17 @@ pub(crate) fn check_path(path: &Path) -> Result<(), Refusal> {
     if is_private(path.doc()) {
         return refuse(Code::NotAllowed, "`.kepler` belongs to the hub");
     }
-    if !data::is_data(path) {
+    if !data::is_data(path) && !data::is_text(path) {
         return refuse(
             Code::NotAllowed,
-            "this hub only reads and writes `.json`, `.yaml` and `.yml` documents yet",
+            "this hub only reads and writes `.json`, `.yaml` and `.yml` documents, and `.md` and \
+             `.txt` text files, yet",
+        );
+    }
+    if data::is_text(path) && !path.pointer().is_empty() {
+        return refuse(
+            Code::BadRequest,
+            "a text file has no values inside. Read and write it whole, without `#`",
         );
     }
     if path.pointer().len() > data::MAX_POINTER {
@@ -83,6 +90,29 @@ pub(crate) fn check_path(path: &Path) -> Result<(), Refusal> {
         );
     }
     Ok(())
+}
+
+/// Refuses a change that doesn't fit the kind of its document.
+fn check_change(change: &Change) -> Result<(), Refusal> {
+    let is_text = data::is_text(change.path());
+    match change {
+        Change::SetFile { .. } => {
+            refuse(Code::BadRequest, "`setFile` is for files that aren't data")
+        }
+        Change::SetText { .. } if !is_text => refuse(
+            Code::BadRequest,
+            "`setText` is for `.md` and `.txt` files. Use `set` for data",
+        ),
+        Change::SetText { text, .. } if text.len() > data::MAX_TEXT => refuse(
+            Code::BadRequest,
+            format!("a text file has at most {} KiB", data::MAX_TEXT >> 10),
+        ),
+        Change::Set { .. } | Change::Insert { .. } if is_text => refuse(
+            Code::BadRequest,
+            "a text file has no values inside. Use `setText` with the whole text",
+        ),
+        _ => Ok(()),
+    }
 }
 
 /// The text of a document with a new value. `None` if it is gone.
@@ -222,6 +252,39 @@ impl Hub {
         let values = values.map(|(path, value)| Read { path, value }).collect();
         self.remember(id, paths.iter().cloned());
         Ok(Reply::Values { revision, values })
+    }
+
+    /// A whole text file, now or in a workspace.
+    pub(crate) fn read_text(
+        &mut self,
+        id: &SessionId,
+        document: &Document,
+        workspace: Option<&WorkspaceId>,
+    ) -> Result<Reply, Refusal> {
+        let path = document.path();
+        check_path(path)?;
+        if !data::is_text(path) {
+            return refuse(
+                Code::BadRequest,
+                "`readText` is for `.md` and `.txt` files. Use `read` for data",
+            );
+        }
+        self.sync(&documents([path]), false)?;
+        let workspace = match workspace {
+            Some(workspace) => {
+                self.catch_up(id, workspace)?;
+                Some(self.workspace(id, workspace)?)
+            }
+            None => None,
+        };
+        let revision = workspace.map_or(self.state.revision, |workspace| workspace.base);
+        let text = match self.document(path.doc(), workspace)? {
+            Some(Value::String(text)) => Some(text),
+            None => None,
+            Some(_) => return refuse(Code::Internal, "a text file holds something else"),
+        };
+        self.remember(id, [path.clone()]);
+        Ok(Reply::Text { revision, text })
     }
 
     /// Later changes to these paths go into the session's inbox.
@@ -396,9 +459,7 @@ impl Hub {
         for change in &*edit.changes {
             check_path(change.path())?;
             self.may_write(id, change.path().doc())?;
-            if matches!(change, Change::SetFile { .. }) {
-                return refuse(Code::BadRequest, "`setFile` is for files that aren't data");
-            }
+            check_change(change)?;
         }
 
         // From here on, the hub knows what is really in the files.

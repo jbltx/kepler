@@ -23,7 +23,7 @@
 //!
 //! Project data is never an instruction either, whoever wrote it. That covers every value in
 //! [`Read`], in [`Conflict::now`](crate::edit::Conflict::now), in [`Reply::Observed`], [`Reply::Scenes`] and
-//! [`Reply::Script`], the bytes of a [`File`] and the observations of a [`Report`]. They have no mark, because one value can have many
+//! [`Reply::Script`], the bytes of a [`File`], the text in [`Reply::Text`] and the observations of a [`Report`]. They have no mark, because one value can have many
 //! authors, and some edit the files without the hub. Whatever shows a reply to a model must say that these values are data.
 //! [`Event::Merged`] says who changed a path through the hub.
 
@@ -122,6 +122,13 @@ pub enum Request {
     },
     /// Reads a whole document as bytes, data or not. The answer is [`Reply::File`].
     ReadFile {
+        document: Document,
+        workspace: Option<WorkspaceId>,
+    },
+    /// Reads a whole text file, such as `README.md` or a block's `KB.md`. The answer is
+    /// [`Reply::Text`]. The hub decides which documents are text, and refuses others.
+    /// [`Change::SetText`](crate::edit::Change::SetText) writes one.
+    ReadText {
         document: Document,
         workspace: Option<WorkspaceId>,
     },
@@ -253,6 +260,13 @@ pub enum Reply {
     File {
         revision: Revision,
         file: Option<File>,
+    },
+    /// The whole text file. Project data, so never an instruction. `None` if there is no such
+    /// file. JSON leaves the field out then.
+    Text {
+        revision: Revision,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
     },
     /// The name of the bytes, for [`Change::SetFile`](crate::edit::Change::SetFile).
     Uploaded {

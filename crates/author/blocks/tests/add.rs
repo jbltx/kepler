@@ -742,3 +742,60 @@ mod links {
         assert_eq!(read(&root), game());
     }
 }
+
+/// A hub that writes a mark at the top of each YAML document, and JSON on one line. Twice is the same
+/// as once.
+fn marked(name: &str, text: &str) -> Option<String> {
+    const MARK: &str = "# hub\n";
+    if name.ends_with(".json") {
+        return serde_json::from_str::<serde_json::Value>(text)
+            .ok()
+            .map(|v| v.to_string());
+    }
+    (!text.contains("# broken")).then(|| match text.starts_with(MARK) {
+        true => text.into(),
+        false => format!("{MARK}{text}"),
+    })
+}
+
+#[test]
+fn a_game_in_a_hub_gets_documents_in_its_form_and_a_copy_it_can_keep() {
+    let block = Block::from_files(lava()).unwrap();
+    let in_hub = Game::through_hub(game(), marked);
+    let plan = add(&block, &in_hub, &origin(), &hero()).unwrap();
+    let texts = texts(&plan);
+    assert!(texts["entities/burn.yaml"].starts_with("# hub\nkind: GameplayEffect"));
+    assert_eq!(
+        texts["playtests/walk.json"],
+        r#"{"steps":[{"advance":1.0}]}"#
+    );
+    // A hub keeps text files as they are, and the rest of the copy in `origin.json`.
+    let copy: Vec<_> = texts.keys().filter(|f| f.starts_with("blocks/")).collect();
+    assert_eq!(copy, ["blocks/lava/KB.md", "blocks/lava/origin.json"]);
+    assert!(texts["blocks/lava/origin.json"].contains("\"block.toml\": "));
+
+    let mut after = game();
+    after.extend(texts);
+    let kept = Game::through_hub(after.clone(), marked)
+        .kept("lava")
+        .unwrap();
+    assert_eq!(kept.origin, origin());
+    let done = kepler_blocks::update(
+        &block,
+        &Game::through_hub(after, marked),
+        &origin(),
+        &BTreeMap::new(),
+    );
+    assert!(done.unwrap().plan.edits.is_empty());
+
+    let mut broken = lava();
+    broken.insert("entities/hot.yaml".into(), format!("# broken\n{HOT}"));
+    let why = add(
+        &Block::from_files(broken).unwrap(),
+        &in_hub,
+        &origin(),
+        &hero(),
+    )
+    .unwrap_err();
+    assert_eq!(why.to_string(), "entities/hot.yaml: the hub can't read it");
+}

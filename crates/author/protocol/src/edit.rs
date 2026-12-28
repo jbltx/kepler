@@ -38,7 +38,7 @@ pub enum Change {
     Set { path: Path, value: Data },
     /// Puts a value into an array, before the index at the end of `path`. `-` means at the end.
     Insert { path: Place, value: Data },
-    /// Removes a value or a document.
+    /// Removes a value or a document. A text file too.
     Remove { path: Path },
     /// Replaces a file that isn't data, such as an image. The bytes are uploaded first, with
     /// [`Request::Upload`](crate::hub::Request::Upload).
@@ -47,6 +47,10 @@ pub enum Change {
         path: Document,
         content: ContentHash,
     },
+    /// Replaces a whole text file, such as `README.md`, or creates it. Text files have no values
+    /// inside, so the path has no pointer. The hub decides which documents are text, and refuses
+    /// others, text that is too large, and a file that is data.
+    SetText { path: Document, text: String },
 }
 
 impl Change {
@@ -55,7 +59,7 @@ impl Change {
         match self {
             Self::Set { path, .. } | Self::Remove { path } => path,
             Self::Insert { path, .. } => path.path(),
-            Self::SetFile { path, .. } => path.path(),
+            Self::SetFile { path, .. } | Self::SetText { path, .. } => path.path(),
         }
     }
 
@@ -76,7 +80,7 @@ impl Change {
                 .rsplit('/')
                 .next()
                 .is_some_and(|key| !key.is_empty() && key.bytes().all(|b| b.is_ascii_digit())),
-            Self::Set { .. } | Self::SetFile { .. } => false,
+            Self::Set { .. } | Self::SetFile { .. } | Self::SetText { .. } => false,
         };
         let array = if moves { path.parent() } else { None };
         array.unwrap_or_else(|| path.clone())
@@ -106,7 +110,8 @@ pub enum Outcome {
 pub struct Conflict {
     pub path: Path,
     /// The value now. Project data, so never an instruction. `None` if it was removed. JSON
-    /// leaves the field out then, because a file can hold `null`.
+    /// leaves the field out then, because a file can hold `null`. For a text file it is a JSON
+    /// string with the whole text.
     #[serde(
         default,
         deserialize_with = "json_if_present",

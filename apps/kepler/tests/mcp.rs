@@ -814,3 +814,41 @@ fn much_news_comes_in_parts() {
     }
     assert_eq!(found, [0, 1, 2, 3, 4, 5, 6]);
 }
+
+#[test]
+fn an_agent_reads_and_writes_a_text_file_in_a_workspace() {
+    let project = Project::new(&[(BURN, json!({ "period": 1.0 }))]);
+    fs::write(project.root.join("README.md"), "# Arena\n\nIt \"burns\".\n").unwrap();
+    let _hub = project.serve();
+    let mut ada = Client::started(&project, "ada");
+    let read = |at: &str| json!({ "paths": [at] });
+    let seen = ada.ok("read", read("README.md"));
+    // Quoted, as all data.
+    let want = r##""README.md" = "# Arena\n\nIt \"burns\".\n""##;
+    assert!(seen.contains(want), "{seen}");
+    let base = revision(&seen);
+    let missing = ada.ok("read", read("blocks/fire/KB.md"));
+    assert!(missing.contains("= nothing"), "{missing}");
+    let part = ada.fails("read", read("README.md#/x"));
+    assert!(part.contains("Read and write it whole"), "{part}");
+
+    ada.ok("workspace", json!({ "do": "fork" }));
+    let write = json!({
+        "base": base, "why": "the knowledge of a block",
+        "changes": [
+            { "do": "setText", "path": "blocks/fire/KB.md", "text": "# Fire\n" },
+            { "do": "remove", "path": "README.md" },
+        ],
+    });
+    let kept = ada.ok("edit", write);
+    assert!(kept.contains("Nobody else sees it"), "{kept}");
+    let mine = ada.ok("read", read("blocks/fire/KB.md"));
+    assert!(mine.contains("in your workspace"), "{mine}");
+    assert!(mine.contains(r##"= "# Fire\n""##), "{mine}");
+    assert!(!project.root.join("blocks/fire/KB.md").exists());
+
+    let why = "the knowledge of a block";
+    ada.ok("workspace", json!({ "do": "submit", "why": why }));
+    assert_eq!(project.text("blocks/fire/KB.md"), "# Fire\n");
+    assert!(!project.root.join("README.md").exists());
+}

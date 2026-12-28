@@ -11,7 +11,7 @@ use std::{
 use kepler_content::{Format, Load, MAX_TEXT, Report, check, load};
 
 use crate::folder::{self, Kind};
-use crate::{Plan, Refused};
+use crate::{Block, Plan, Refused};
 
 /// Where the documents of a game are.
 pub(crate) const DOCUMENTS: &str = "entities";
@@ -29,7 +29,12 @@ pub struct Game {
     pub(crate) files: BTreeMap<String, String>,
     /// Those of all files, also of links and images.
     pub(crate) names: Names,
+    /// How the hub of the game writes a document, if it is in one. See [`through_hub`](Self::through_hub).
+    pub(crate) form: Option<Form>,
 }
+
+/// The text that a hub writes for the text of a document, by its path. `None` if it can't read it.
+pub type Form = fn(&str, &str) -> Option<String>;
 
 impl Game {
     /// A game in memory, by the paths of its files.
@@ -40,7 +45,44 @@ impl Game {
             // Two that are already there aren't the fault of a block.
             let _ = names.add(name);
         }
-        Self { files, names }
+        Self {
+            files,
+            names,
+            form: None,
+        }
+    }
+
+    /// A game that changes only through a hub, by its documents as `form` writes them.
+    ///
+    /// A hub writes data in its own way, so the documents of a block come in that form, and an
+    /// update compares them so. It writes only data and text files, so the copy of a block keeps
+    /// the others in `origin.json`.
+    #[must_use]
+    pub fn through_hub(files: BTreeMap<String, String>, form: Form) -> Self {
+        Self {
+            form: Some(form),
+            ..Self::new(files)
+        }
+    }
+
+    /// A block with its documents as the hub of this game writes them.
+    pub(crate) fn formed(&self, block: &Block) -> Result<Block, Refused> {
+        let Some(form) = self.form else {
+            return Ok(block.clone());
+        };
+        let mut files = block.files.clone();
+        let mut problems = vec![];
+        for (name, text) in block.added() {
+            if Format::of(name).is_none() {
+                continue;
+            }
+            match form(name, text) {
+                Some(formed) => drop(files.insert(name.into(), formed)),
+                None => problems.push(format!("{name}: the hub can't read it")),
+            }
+        }
+        Refused::unless(problems, ())?;
+        Block::from_files(files)
     }
 
     /// Reads the game in a folder. There can be none yet.

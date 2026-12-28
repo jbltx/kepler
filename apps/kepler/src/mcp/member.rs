@@ -14,7 +14,11 @@ use kepler_protocol::{
     hub::{Code, Entry, Link, Refusal, Reply, Request, Role},
 };
 
-use super::{fields, text, tools::Tool};
+use super::{
+    blocks::{self, Order},
+    fields, text,
+    tools::Tool,
+};
 use crate::{
     audit,
     hub::{Line, open_session},
@@ -39,6 +43,11 @@ pub struct Answer {
 }
 
 impl Answer {
+    fn with(mut self, failed: bool) -> Self {
+        self.failed = failed;
+        self
+    }
+
     pub fn failed(why: impl Into<String>) -> Self {
         Self {
             text: why.into() + "\n",
@@ -143,6 +152,7 @@ impl Member {
             }),
             Tool::Audit(target) => Ok(self.look(Some(&target))),
             Tool::Retro => Ok(self.look(None)),
+            Tool::Block(order) => Ok(self.block(order)),
             Tool::Wait(_) => Err("`wait` has its own thread".into()),
         };
         done.unwrap_or_else(Answer::failed)
@@ -196,6 +206,48 @@ impl Member {
         answer.text.insert_str(0, &start);
         answer.news.extend(inbox);
         Ok(answer)
+    }
+
+    /// Adds or updates a block with one edit, in the workspace that the agent is in.
+    fn block(&self, order: Order) -> Answer {
+        let Some(session) = self.session() else {
+            return Answer::failed(NO_SESSION);
+        };
+        let current = self.seat(&session).and_then(|seat| seat.workspace);
+        let mut news = vec![];
+        let planned = self.hub.connect().map_err(|e| describe_trouble(&e));
+        let planned = planned.and_then(|mut client| {
+            let mut ask = |request| {
+                let (result, inbox) = client
+                    .call(Some(&session), request)
+                    .map_err(|e| describe_trouble(&e))?;
+                news.extend(inbox);
+                result.map_err(|refusal| self.refused(&session, refusal))
+            };
+            let seen = blocks::read(&mut ask, current.as_ref())?;
+            blocks::plan(order, &seen, self.hub.folder())
+        });
+        let mut answer = match planned {
+            Ok((Some(edit), said)) => {
+                let edited = self.ask_inside(Request::Edit {
+                    edit,
+                    workspace: None,
+                });
+                let mut answer = edited.unwrap_or_else(Answer::failed);
+                let head = if answer.failed {
+                    "nothing of the block was applied:\n".into()
+                } else {
+                    said
+                };
+                answer.text.insert_str(0, &head);
+                answer
+            }
+            Ok((None, said)) => self.fail(said).with(false),
+            Err(why) => self.fail(why),
+        };
+        news.append(&mut answer.news);
+        answer.news = news;
+        answer
     }
 
     /// Asks in the workspace that the agent is in.

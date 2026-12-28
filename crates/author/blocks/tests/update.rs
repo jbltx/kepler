@@ -429,6 +429,26 @@ fn an_update_never_leaves_a_game_that_can_not_be_read_again() {
 }
 
 #[test]
+fn a_merged_playtest_must_still_be_one() {
+    const LONG_WALK: &str = "{\n  \"steps\": [\n    { \"advance\": 1.0 },\n    { \"observe\": \"a\" },\n    { \"advance\": 1.0 }\n  ]\n}\n";
+    let mut block = lava();
+    block.insert("playtests/walk.json".into(), LONG_WALK.into());
+    let mut game = game_with(block.clone());
+    // Each side gives the playtest a seed, at another place. Together it has two.
+    let mine = LONG_WALK.replacen("{\n", "{\n  \"seed\": \"0000000000000001\",\n", 1);
+    game.insert("playtests/walk.json".into(), mine);
+    let mut new = block.clone();
+    change(&mut new, "block.toml", "1.0.0", "1.1.0");
+    let theirs = LONG_WALK.replacen("  ]\n", "  ],\n  \"seed\": \"0000000000000002\"\n", 1);
+    new.insert("playtests/walk.json".into(), theirs);
+    let why = refused(new, &game);
+    assert!(
+        why.starts_with("playtests/walk.json: with this update it isn't a playtest: "),
+        "{why}"
+    );
+}
+
+#[test]
 fn an_update_is_not_written_if_the_game_changed_since() {
     let root = folder("update-stale");
     let mut new = next(&[("block.toml", "entities/heat.yaml", "entities/Heat.yaml")]);

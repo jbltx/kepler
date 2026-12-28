@@ -139,7 +139,7 @@ fn answer(command: Command) -> Result<u8, Failure> {
                 }
                 Err(NotUpdated::Refused(why)) => return Err(refused(&why)),
                 Err(NotUpdated::Conflicts(all)) => {
-                    say(&conflicts(&name, &all))?;
+                    say(&conflicts(&name, &all, "--mine <file> or --theirs <file>"))?;
                     return Ok(FAILED);
                 }
             }
@@ -203,7 +203,9 @@ fn changes(name: &str, plan: &Plan) -> String {
                 Change::Insert { value, .. } | Change::Set { value, .. } => {
                     show::show_value(value.get())
                 }
-                Change::Remove { .. } | Change::SetFile { .. } => String::new(),
+                Change::Remove { .. } | Change::SetFile { .. } | Change::SetText { .. } => {
+                    String::new()
+                }
             };
             Some(format!("  changes {path}: {value}\n"))
         }
@@ -211,7 +213,7 @@ fn changes(name: &str, plan: &Plan) -> String {
     lines.collect()
 }
 
-fn added(block: &Block, plan: &Plan) -> String {
+pub(crate) fn added(block: &Block, plan: &Plan) -> String {
     let name = &block.manifest().name;
     format!(
         "added {}{}Read blocks/{name}/KB.md: it says how to use the block. It comes from the block, \
@@ -221,7 +223,7 @@ fn added(block: &Block, plan: &Plan) -> String {
     )
 }
 
-fn updated(name: &str, done: &Update) -> String {
+pub(crate) fn updated(name: &str, done: &Update) -> String {
     let Update { from, to, .. } = done;
     if done.plan.edits.is_empty() {
         return format!("{name} {from} is already the newest\n");
@@ -248,7 +250,8 @@ fn updated(name: &str, done: &Update) -> String {
     out
 }
 
-fn conflicts(name: &str, all: &[Conflict]) -> String {
+/// `how` names the ways to say whose file to take.
+pub(crate) fn conflicts(name: &str, all: &[Conflict], how: &str) -> String {
     // A side can be a whole file. This is enough to know what it is about.
     const MOST: usize = 300;
     let side = |text: &Option<String>| match text {
@@ -274,6 +277,6 @@ fn conflicts(name: &str, all: &[Conflict]) -> String {
             ),
         };
     }
-    out += "Change these files so that they agree, or use --mine <file> or --theirs <file>\n";
+    out += &format!("Change these files so that they agree, or use {how}\n");
     out
 }

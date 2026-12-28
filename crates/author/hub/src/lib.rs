@@ -216,6 +216,19 @@ fn check_count(count: usize) -> Result<(), Refusal> {
     Ok(())
 }
 
+/// The value that the hub reads in the text of a document, as an agent gets it. `None` if it can't
+/// read it.
+#[must_use]
+pub fn read_document(doc: &str, text: &str) -> Option<serde_json::Value> {
+    data::parse(doc, text)
+}
+
+/// The text that the hub writes for a new document with this value. `None` if it can't.
+#[must_use]
+pub fn write_document(doc: &str, value: &serde_json::Value) -> Option<String> {
+    data::render(doc, None, value).ok()
+}
+
 /// Agents see each other's names without a mark, so a name must not have room for a message.
 #[must_use]
 pub fn is_name(agent: &AgentId) -> bool {
@@ -406,6 +419,10 @@ impl Hub {
                 paths,
             } => self.settle(id, &workspace, base, &paths),
             Request::Playtest { .. } => refuse(Code::Unsupported, "this hub has no game to play"),
+            Request::ReadText {
+                document,
+                workspace,
+            } => self.read_text(id, &document, workspace.as_ref()),
             Request::Scenes { .. } => {
                 refuse(Code::Unsupported, "this hub has no game, so no scenes")
             }

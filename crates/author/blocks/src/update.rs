@@ -3,7 +3,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
+use kepler_protocol::playtest::Script;
+
 use crate::add::{Plan, check_whole, missing};
+use crate::game::KEPT;
 use crate::merge::merge;
 use crate::{Block, Game, Insert, Origin, Refused, Version};
 
@@ -80,6 +83,7 @@ pub fn update(
     origin: &Origin,
     sides: &BTreeMap<String, Side>,
 ) -> Result<Update, NotUpdated> {
+    let new = &game.formed(new)?;
     let name = &new.manifest.name;
     let old = game.kept(name)?;
     let (from, to) = (old.block.manifest.version, new.manifest.version);
@@ -174,11 +178,23 @@ pub fn update(
     if !conflicts.is_empty() {
         return Err(NotUpdated::Conflicts(conflicts));
     }
+    // A merge of two playtests can be no playtest, and nothing else would read it before it runs.
+    let playtests = texts
+        .iter()
+        .filter(|(file, _)| file.starts_with("playtests/"));
+    let broken = playtests.filter_map(|(file, text)| {
+        let why = serde_json::from_str::<Script>(text.as_deref()?).err()?;
+        Some(format!(
+            "{file}: with this update it isn't a playtest: {why}"
+        ))
+    });
+    Refused::unless(broken.collect(), ())?;
 
-    let new_copy = crate::origin::keep(new, origin, &without);
-    for file in crate::origin::keep(&old.block, &old.origin, &old.without).into_keys() {
-        if !new_copy.contains_key(&file) {
-            texts.insert(file, None);
+    let new_copy = crate::origin::keep(new, origin, &without, game);
+    let copy = format!("{KEPT}/{name}/");
+    for file in game.files.keys().filter(|file| file.starts_with(&copy)) {
+        if !new_copy.contains_key(file) {
+            texts.insert(file.clone(), None);
         }
     }
     for (file, text) in new_copy {
