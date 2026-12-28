@@ -131,3 +131,12 @@ fn silence_hears_everything() {
     audio.quiet();
     assert!(audio.problems().is_empty());
 }
+
+/// Linux has sound too. A machine without a device, such as CI, gets the error of rodio.
+#[test]
+fn open_asks_rodio_on_every_platform() {
+    match Audio::open(&[]) {
+        Ok(audio) => assert!(audio.problems().is_empty()),
+        Err(e) => assert!(e.starts_with("no sound: "), "{e}"),
+    }
+}
