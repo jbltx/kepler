@@ -172,6 +172,7 @@ impl Show for Pile {
                 at: physics.transform(entity)?,
                 color: look.color,
                 squares: look.squares,
+                glow: 0.0,
             };
             Some((entity, thing))
         };

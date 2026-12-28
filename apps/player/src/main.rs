@@ -2,6 +2,7 @@
 //! web page, see `web.rs`.
 
 mod arena;
+mod bench;
 mod calm;
 #[cfg(not(target_arch = "wasm32"))]
 mod cli;
@@ -13,6 +14,7 @@ mod follow;
 mod hashes;
 mod hud;
 mod keys;
+mod look;
 #[cfg(not(target_arch = "wasm32"))]
 mod marks;
 mod orbit;

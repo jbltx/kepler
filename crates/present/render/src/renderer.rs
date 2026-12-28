@@ -45,6 +45,7 @@ struct Instance {
     rotation: [f32; 4],
     size: [f32; 3],
     color: [u8; 4],
+    glow: f32,
 }
 
 impl Instance {
@@ -67,6 +68,7 @@ impl Instance {
             rotation: [q.x, q.y, q.z, q.w],
             size,
             color: [r, g, b, paint],
+            glow: thing.glow,
         }
     }
 
@@ -79,6 +81,7 @@ impl Instance {
             rotation: [q.x, q.y, q.z, q.w],
             size: [figure.scale; 3],
             color: [r, g, b, PLAIN],
+            glow: 0.0,
         }
     }
 }
@@ -600,7 +603,8 @@ const VERTEX_BUFFERS: [wgpu::VertexBufferLayout<'static>; 2] = [
         array_stride: size_of::<Instance>() as u64,
         step_mode: wgpu::VertexStepMode::Instance,
         attributes: &wgpu::vertex_attr_array![
-            3 => Float32x3, 4 => Float32, 5 => Float32x4, 6 => Float32x3, 7 => Unorm8x4
+            3 => Float32x3, 4 => Float32, 5 => Float32x4, 6 => Float32x3, 7 => Unorm8x4,
+            9 => Float32
         ],
     },
 ];
@@ -682,6 +686,7 @@ mod tests {
             },
             color: [10, 20, 30],
             squares,
+            glow: 0.0,
         }
     }
 
@@ -858,7 +863,8 @@ mod tests {
                 offset_of!(Instance, half),
                 offset_of!(Instance, rotation),
                 offset_of!(Instance, size),
-                offset_of!(Instance, color)
+                offset_of!(Instance, color),
+                offset_of!(Instance, glow)
             ]
         );
         // The shader takes as many numbers for each as we give.

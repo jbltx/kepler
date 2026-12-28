@@ -321,15 +321,19 @@ impl Passes {
         self.pass(Pass::new("linear depth", DEPTHS, "linear", to).read("depth", DEPTH))
     }
 
-    /// A pyramid of `levels` sizes in one target, each pixel the least (or most) linear depth of
-    /// the four below it: what screen-space reflections and occlusion march through. Level 0 is
-    /// the linear depth itself.
+    /// A pyramid of `levels` sizes in one target, each pixel the least, most or average linear
+    /// depth of the four below it: what screen-space reflections and occlusion march through.
+    /// Level 0 is the linear depth itself.
     pub fn depth_pyramid(&mut self, to: &str, levels: u32, how: Reduce) -> &mut Self {
         let mut target = Target::new(to, Size::Frame(1), Format::Precise);
         target.levels = levels.max(1);
         self.target(target);
         self.pass(Pass::new("linear depth", DEPTHS, "linear", to).read("depth", DEPTH));
-        let mode = if how == Reduce::Most { 2.0 } else { 1.0 };
+        let mode = match how {
+            Reduce::Average => 0.0,
+            Reduce::Least => 1.0,
+            Reduce::Most => 2.0,
+        };
         for level in 1..levels {
             self.pass(
                 Pass::new("depth pyramid", REDUCE, "reduce", to)

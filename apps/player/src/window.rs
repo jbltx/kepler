@@ -7,7 +7,7 @@ use crate::{
     figure::Characters,
     follow::Follow,
     hud::{self, Hud},
-    keys,
+    keys, look,
     orbit::Orbit,
     player::Player,
     remap::Remaps,
@@ -75,11 +75,12 @@ pub fn play(
     bodies: Option<u16>,
     characters: Option<Characters>,
     replay: Option<PathBuf>,
+    post: bool,
 ) -> Result {
     let attributes = Window::default_attributes()
         .with_title("Kepler")
         .with_inner_size(winit::dpi::LogicalSize::new(1280, 800));
-    start(bodies, characters, replay, attributes)
+    start(bodies, characters, replay, attributes, post)
 }
 
 /// Plays in a canvas. It returns at once, and the browser calls us from then on.
@@ -88,12 +89,13 @@ pub fn play(
     bodies: Option<u16>,
     characters: Option<Characters>,
     canvas: web_sys::HtmlCanvasElement,
+    post: bool,
 ) -> Result {
     let attributes = Window::default_attributes()
         .with_canvas(Some(canvas))
         // Or no key of the browser works, such as the one that loads the page again.
         .with_prevent_default(false);
-    start(bodies, characters, None, attributes)
+    start(bodies, characters, None, attributes, post)
 }
 
 fn start(
@@ -101,13 +103,14 @@ fn start(
     characters: Option<Characters>,
     replay: Option<PathBuf>,
     attributes: WindowAttributes,
+    post: bool,
 ) -> Result {
     if let Some(bodies) = bodies {
         return open(
             Pile { bodies },
             Orbit::new(bodies),
             None,
-            attributes,
+            (attributes, post),
             vec![],
         );
     }
@@ -116,14 +119,14 @@ fn start(
     // The keys that the player changed in an earlier run.
     let follow = Follow::with_remaps(&setup, Remaps::kept(&setup));
     let show = ArenaShow::new(setup).with_characters(characters);
-    open(show, follow, replay, attributes, screens)
+    open(show, follow, replay, (attributes, post), screens)
 }
 
 fn open<S, C>(
     show: S,
     controls: C,
     replay: Option<PathBuf>,
-    attributes: WindowAttributes,
+    (attributes, post): (WindowAttributes, bool),
     screens: Vec<Shown>,
 ) -> Result
 where
@@ -138,6 +141,7 @@ where
     let mut app = App::new(show, controls, attributes, events.create_proxy());
     app.replay = replay;
     app.screens = screens;
+    app.post = post;
     #[cfg(target_arch = "wasm32")]
     events.spawn_app(app);
     #[cfg(not(target_arch = "wasm32"))]
@@ -182,7 +186,7 @@ fn is_free<G: kepler_replay::Game>(controls: &impl Controls<G>, key: PhysicalKey
 }
 
 /// Says why there is no sound, or not the real one. The game goes on.
-fn note(why: &str) {
+pub fn note(why: &str) {
     #[cfg(target_arch = "wasm32")]
     crate::web::status(why);
     #[cfg(not(target_arch = "wasm32"))]
@@ -215,6 +219,8 @@ struct App<S: Show, C> {
     attributes: Option<WindowAttributes>,
     /// Of the game, until the window is open.
     screens: Vec<Shown>,
+    /// Whether the picture has post effects. `E` changes it.
+    post: bool,
     proxy: EventLoopProxy<Opened>,
     /// Nothing before the graphics card is ready.
     open: Option<Open>,
@@ -242,10 +248,12 @@ struct Open {
 }
 
 impl Open {
-    async fn new(window: Arc<Window>, screens: Vec<Shown>) -> Opened {
+    async fn new(window: Arc<Window>, screens: Vec<Shown>, post: bool) -> Opened {
         let (gpu, screen) = Screen::new(window.clone(), window.inner_size().into()).await?;
+        let mut renderer = Renderer::new(&gpu, screen.format());
+        look::set(&mut renderer, &gpu, post);
         Ok(Self {
-            renderer: Renderer::new(&gpu, screen.format()),
+            renderer,
             hud: Hud::new(&gpu, screen.format(), screens),
             window,
             gpu,
@@ -324,6 +332,7 @@ impl<S: Show, C: Controls<S::Game>> App<S, C> {
             replay: None,
             attributes: Some(attributes),
             screens: vec![],
+            post: true,
             proxy,
             open: None,
             cursor: None,
@@ -370,9 +379,10 @@ impl<S: Show, C: Controls<S::Game>> App<S, C> {
         let window = Arc::new(events.create_window(attributes)?);
         let proxy = self.proxy.clone();
         let screens = std::mem::take(&mut self.screens);
+        let post = self.post;
         run(async move {
             // It fails if somebody closed the window meanwhile.
-            let _ = proxy.send_event(Open::new(window, screens).await);
+            let _ = proxy.send_event(Open::new(window, screens, post).await);
         });
         Ok(())
     }
@@ -437,6 +447,15 @@ impl<S: Show, C: Controls<S::Game>> App<S, C> {
                     // Arena's documents have other plans for Space and R.
                     Key::Character("p" | "P") => self.player.pause_or_go_on(),
                     Key::Character("k" | "K") => open.hud.keys = !open.hud.keys,
+                    Key::Character("e" | "E") => {
+                        self.post = !open.renderer.has_post();
+                        self.post = look::set(&mut open.renderer, &open.gpu, self.post);
+                        note(if self.post {
+                            "post effects on"
+                        } else {
+                            "post effects off"
+                        });
+                    }
                     Key::Named(NamedKey::Enter) => {
                         self.player.restart();
                         self.audio.quiet();

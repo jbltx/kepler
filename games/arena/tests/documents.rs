@@ -38,6 +38,19 @@ fn it_lists_each_document_by_name() {
 }
 
 #[test]
+fn the_look_is_toml_and_wgsl() {
+    let folder = folder("look-listed");
+    for name in ["post.toml", "deep/a.wgsl"] {
+        fs::write(folder.join(name), "").unwrap();
+    }
+    let list = build::list(&folder, "render", "RENDER").unwrap();
+    assert_eq!(names(&list), ["deep/a.wgsl", "post.toml"]);
+    fs::write(folder.join("hud.json"), "{}").unwrap();
+    let why = build::list(&folder, "render", "RENDER").unwrap_err();
+    assert!(why.contains("must end in .toml, .wgsl"), "{why}");
+}
+
+#[test]
 fn it_refuses_what_it_would_leave_out() {
     let refused = |name: &str, bytes: &[u8]| {
         let folder = folder("documents-refused");

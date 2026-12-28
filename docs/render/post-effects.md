@@ -50,13 +50,15 @@ Every pass can call these from `library.wgsl`:
 
 | Effect | Primitives |
 |---|---|
-| Ambient occlusion (GTAO) | depth pyramid, normals, `view_position`, compute pass, interleaved noise, bilateral blur, history, motion, jitter |
+| Ambient occlusion (GTAO) | Built in. Depth pyramid, normals, `view_position`, compute pass, interleaved noise, bilateral blur and upsample, history, motion, jitter |
 | Screen-space reflections | depth pyramid (nearest), normals, `world_position`, colour pyramid, history. ✗ roughness and metalness of the surface |
 | TAA | jitter, motion, history, `accumulate` with clamp. ✗ motion of things that move on their own |
 | Depth of field with bokeh | linear depth, `downsample`, circle of confusion in a pass, gather in a compute pass, bilateral upsample |
 | Motion blur | motion, `reduce` (most) into tiles, gather along the motion. ✗ motion of things that move on their own |
 | Auto exposure | `average_luminance`, history to adapt over time |
 | Colour grading | `grade`, a constant 3D table |
+| Tone mapping | Built in. One pass |
+| FXAA | Built in. `edges`, then one pass |
 | Volumetric fog | compute pass, volume targets, `world_position`, noise, history. ✗ the sun's shadow map as an input |
 | God rays | `world_position`, radial blur in a pass, `downsample`, `upsample` |
 | Outlines | `edges` on depth (relative) and normals |
@@ -64,7 +66,7 @@ Every pass can call these from `library.wgsl`:
 | Film grain | `random` or `interleaved_noise`, one pass |
 | Sharpening | `convolve`, or contrast-adaptive sharpening in one pass |
 | Lens flare | `downsample`, a pass that samples ghosts and a halo, `blur` |
-| Bloom | `downsample`, `pyramid`, `upsample`, `copy` |
+| Bloom | Built in. `pyramid`, `upsample`, a bright pass and an add |
 | Subsurface scattering | `bilateral` blur in screen space. ✗ a mask of which surfaces scatter |
 | Vignette | one pass |
 
@@ -102,6 +104,25 @@ strength = 0.3
 `Stages::pipeline` turns that into `Passes`, and `Renderer::set_post` runs them after the scene. `set_post(None)` turns post effects off. If a stage is wrong, `set_post` says why and the renderer draws without post effects.
 
 The scene renders into a target of 16-bit floats with 4 samples, resolves light and normals, and copies the first sample of depth. After the passes, the frame gets `color`, cut to 0 to 1. A stage that maps tones does better than the cut.
+
+## Built-in stages
+
+These come with the engine, as files in `crates/present/render/src/post/stages/`. They use only the parts above.
+
+| Stage | What it does | Made of |
+|---|---|---|
+| `gtao` | Ground-truth ambient occlusion (Jimenez 2016), with multiple bounces | depth pyramid, a compute pass at half size, bilateral blur, motion, history, bilateral upsample |
+| `bloom` | Light above a threshold spreads around | a bright pass, `pyramid`, `upsample` chain, an add |
+| `tone_map` | ACES (Hill's fit) maps any light to 0..1 | one pass |
+| `fxaa` | Smooths the steps of edges | `edges` on luma, then FXAA where they are |
+
+A `Thing` with `glow` adds its colour times `glow` as light of its own, so that bloom spreads it. Without post effects it changes nothing.
+
+## Budgets
+
+Each `stage.toml` says how many milliseconds a frame of 1920 × 1080 may spend in it. `kepler-player --bench` measures arena natively, and `node apps/player/web/run.mjs bench` measures it in headless Chrome. Each measures the scene alone, each stage alone, and all of them. They fail if a stage takes longer than its budget, or a frame longer than 8 ms, half of a frame at 60 Hz.
+
+A stage from a block needs a `budget` too, or the bench refuses it.
 
 ## Rules
 

@@ -310,6 +310,7 @@ impl ArenaShow {
             at,
             color,
             squares: false,
+            glow: 0.0,
         };
         let model = self.characters.as_ref().zip(self.bodies.get(&entity));
         if let Some((characters, model)) = model {
@@ -361,6 +362,7 @@ impl ArenaShow {
                     },
                     color,
                     squares: false,
+                    glow: 0.0,
                 };
                 seen.push(Seen::thing(entity, part::HORNS + i, horn));
             }
@@ -474,6 +476,7 @@ impl ArenaShow {
             },
             color: FLOOR,
             squares: true,
+            glow: 0.0,
         };
         seen.push(Seen::thing(entity, part::GROUND, floor));
         // It glows brighter and darker, once in two seconds.
@@ -686,14 +689,13 @@ fn flash(entity: Entity, middle: Vec3, age: u64, seen: &mut Vec<Seen>) {
     let t = age as f32 / FLASH as f32;
     let radius = (0.4 + 1.1 * t) * (1.0 - t * t);
     let color = mix(WHITE, FIRE[1], t);
-    seen.push(ball(
-        entity,
-        part::FLASH,
-        middle + TO_EYE * 0.6,
-        radius,
-        color,
-    ));
+    let mut flash = ball(entity, part::FLASH, middle + TO_EYE * 0.6, radius, color);
+    flash.thing.glow = GLOW;
+    seen.push(flash);
 }
+
+/// How much fire and the bright parts of lava shine with post effects, so that bloom spreads them.
+const GLOW: f32 = 0.4;
 
 fn sign(entity: Entity, part: u16, shape: Shape, position: Vec3, color: [u8; 3]) -> Seen {
     let thing = Thing {
@@ -704,6 +706,11 @@ fn sign(entity: Entity, part: u16, shape: Shape, position: Vec3, color: [u8; 3])
         },
         color,
         squares: false,
+        glow: if FIRE.contains(&color) || LAVA[1..].contains(&color) {
+            GLOW
+        } else {
+            0.0
+        },
     };
     Seen::sign(entity, part, thing)
 }
