@@ -12,7 +12,11 @@ use crate::{
 };
 use kepler_arena::{DOCUMENTS, SCREENS, Setup};
 use kepler_render::Gpu;
-use std::{path::PathBuf, process::ExitCode, sync::Arc};
+use std::{
+    path::{Path, PathBuf},
+    process::ExitCode,
+    sync::Arc,
+};
 
 const USED_WRONG: u8 = 2;
 
@@ -28,7 +32,8 @@ const USAGE: &str = "usage: kepler-player [options]
                         draws nothing
   --model <file>        draws arena's characters with this glTF model, a GLB file, instead of
                         arena's hero and goblin. Its clips named idle, walk, cast, hit and death
-                        follow what each character does
+                        follow what each character does. A file beside it with `.markers.json`
+                        added to its name changes the markers of its first clip
   --marks               plays each clip of arena's characters, or of --model, at arena's speeds, and
                         prints how far each marker misses its constraint, such as how far a planted
                         foot slides. `cargo xtask anim` runs it
@@ -200,9 +205,23 @@ fn characters(options: &Options) -> Result<Option<Characters>> {
     let Some(path) = &options.model else {
         return Ok(Some(Characters::arena()));
     };
+    Ok(Some(Characters::all(read_model(path)?)))
+}
+
+/// The model in `path`, with the marker file beside it if there is one.
+fn read_model(path: &Path) -> Result<Character> {
     let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let character = Character::new(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
-    Ok(Some(Characters::all(character)))
+    let mut beside = path.as_os_str().to_owned();
+    beside.push(figure::MARKERS_SUFFIX);
+    let beside = PathBuf::from(beside);
+    let markers = match std::fs::read_to_string(&beside) {
+        Ok(text) => Some(text),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(format!("{}: {e}", beside.display()).into()),
+    };
+    let character = Character::new(&bytes, markers.as_deref())
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(character)
 }
 
 fn without_window(options: &Options, frames: u64) -> Result {
@@ -251,6 +270,40 @@ mod tests {
 
     fn parse(args: &[&str]) -> std::result::Result<Option<Options>, String> {
         options(lexopt::Parser::from_args(args)).map_err(|e| e.to_string())
+    }
+
+    /// `--model`, and so `cargo xtask anim --model`, reads the marker file beside the model.
+    #[test]
+    fn a_model_comes_with_the_marker_file_beside_it() {
+        let folder = std::env::temp_dir().join(format!("kepler-markers-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let model = folder.join("figure.glb");
+        std::fs::write(&model, kepler_anim::TEST_FIGURE).unwrap();
+        let names = |c: &Character| {
+            let markers = &c.model.clips[0].markers;
+            markers.iter().map(|m| m.name.clone()).collect::<Vec<_>>()
+        };
+        let without = read_model(&model).unwrap();
+        assert!(!names(&without).contains(&"head".to_owned()));
+        let beside = folder.join(format!("figure.glb{}", figure::MARKERS_SUFFIX));
+        let text = r#"{ "markers": [{ "name": "head", "bone": "upper",
+            "constraint": { "kind": "look", "target": "foe", "axis": [0, 0, 1] },
+            "windows": [[0, 0.5]] }] }"#;
+        std::fs::write(&beside, text).unwrap();
+        let with = read_model(&model).unwrap();
+        assert!(
+            names(&with).contains(&"head".to_owned()),
+            "{:?}",
+            names(&with)
+        );
+        std::fs::write(
+            &beside,
+            r#"{ "markers": [{ "name": "a", "bone": "Tail" }] }"#,
+        )
+        .unwrap();
+        let refused = read_model(&model).unwrap_err().to_string();
+        assert!(refused.contains("no bone Tail"), "{refused}");
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]

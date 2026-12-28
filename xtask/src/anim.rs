@@ -5,7 +5,8 @@
 use crate::{Result, run};
 use std::path::Path;
 
-/// `model` is a GLB file to check instead of arena's hero and goblin, from the folder `here`.
+/// `model` is a GLB file to check instead of arena's hero and goblin, from the folder `here`. The
+/// player reads the marker file beside it, `<model>.markers.json`, from the disk.
 pub fn run(model: Option<&str>, here: Option<&Path>) -> Result {
     let mut args = vec![
         "run".to_owned(),
