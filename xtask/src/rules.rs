@@ -75,6 +75,13 @@ fn manifests(problems: &mut Vec<String>) -> Result {
     }
     for file in files(&["*Cargo.toml"])? {
         let text = read(&file)?;
+        // Another workspace, such as `fuzz/`, has the same lints.
+        if text.contains("[workspace]\n") && !text.contains(table.join("\n").trim()) {
+            problems.push(format!(
+                "{}: the lints differ from gates/rules/lints.toml",
+                file.display()
+            ));
+        }
         if text.contains("[package]") && !text.contains("[lints]\nworkspace = true") {
             problems.push(format!(
                 "{}: add `[lints] workspace = true`",
