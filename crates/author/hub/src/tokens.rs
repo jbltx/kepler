@@ -19,7 +19,7 @@ use std::{
     fs::{self, File, TryLockError},
     io::{self, ErrorKind, Read},
     path::{Path, PathBuf},
-    sync::{Mutex, PoisonError},
+    sync::{Mutex, MutexGuard, PoisonError},
     thread,
     time::{Duration, Instant},
 };
@@ -228,7 +228,10 @@ impl Tokens {
     /// Whose token this is.
     pub(crate) fn check(&self, shown: &str) -> Option<Badge> {
         let hash = Hash::of(shown);
-        self.find(&hash)
+        // A new connection can wait while the file can't be read.
+        let (last, read) = self.look();
+        read.ok()?;
+        find(&last.good, &hash)
     }
 
     /// Whether nobody withdrew the token since. Gives why not.
@@ -237,37 +240,33 @@ impl Tokens {
     }
 
     fn is_valid_at(&self, badge: &Badge, now: Instant) -> Result<(), &'static str> {
-        let is_own = |found: Badge| found.agent == badge.agent;
-        let read = self.read();
-        let mut last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
-        let entries = match read {
-            Ok(stored) => {
-                last.broken = None;
-                last.good = stored.tokens;
-                &last.good
+        let (mut last, read) = self.look();
+        if let Err(why) = read {
+            let since = *last.broken.get_or_insert_with(|| {
+                // Once, and not for each connection and each second.
+                eprintln!("{why}. Open connections end in {}s", GRACE.as_secs());
+                now
+            });
+            if now.saturating_duration_since(since) >= GRACE {
+                return Err(UNREADABLE);
             }
-            Err(why) => {
-                let since = *last.broken.get_or_insert_with(|| {
-                    // Once, and not for each connection and each second.
-                    eprintln!("{why}. Open connections end in {}s", GRACE.as_secs());
-                    now
-                });
-                if now.saturating_duration_since(since) >= GRACE {
-                    return Err(UNREADABLE);
-                }
-                &last.good
-            }
-        };
-        if find(entries, &badge.hash).is_some_and(is_own) {
+        }
+        if find(&last.good, &badge.hash).is_some_and(|found| found.agent == badge.agent) {
             Ok(())
         } else {
             Err(WITHDRAWN)
         }
     }
 
-    /// `None` also if the file can't be read: a new connection can wait.
-    fn find(&self, hash: &Hash) -> Option<Badge> {
-        find(&self.read().ok()?.tokens, hash)
+    /// Reads the file and keeps what it found. It reads while it holds `last`, so that an older read
+    /// can't replace a newer one, which could bring back a withdrawn token.
+    fn look(&self) -> (MutexGuard<'_, Last>, Result<(), String>) {
+        let mut last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
+        let read = self.read().map(|stored| {
+            last.broken = None;
+            last.good = stored.tokens;
+        });
+        (last, read)
     }
 
     fn read(&self) -> Result<Stored, String> {
@@ -458,6 +457,40 @@ mod tests {
         assert_eq!(tokens.is_valid_at(&ada_badge, later), Ok(()));
         write_private(&file, b"{ not json").unwrap();
         assert_eq!(tokens.is_valid_at(&ada_badge, later + GRACE / 2), Ok(()));
+        fs::remove_dir_all(&project).unwrap();
+    }
+
+    /// A project with a token for ada, and her badge.
+    fn ada_project() -> (PathBuf, Tokens, Token) {
+        let project = std::env::temp_dir().join(format!("kepler-tokens-{}", secret().unwrap()));
+        let members =
+            r#"{ "members": [{ "agent": "ada", "roles": ["author"], "writes": ["**"] }] }"#;
+        fs::create_dir_all(project.join(".kepler")).unwrap();
+        fs::write(project.join(CONFIG), members).unwrap();
+        let tokens = Tokens::of(&project);
+        let token = tokens.add(&AgentId("ada".into())).unwrap();
+        (project, tokens, token)
+    }
+
+    #[test]
+    fn a_new_connection_gets_the_grace_too() {
+        let (project, tokens, token) = ada_project();
+        let badge = tokens.check(token.reveal()).unwrap();
+        write_private(&project.join(TOKENS), b"{ not json").unwrap();
+        assert_eq!(tokens.is_valid_at(&badge, Instant::now()), Ok(()));
+        fs::remove_dir_all(&project).unwrap();
+    }
+
+    #[test]
+    fn a_withdrawal_that_a_new_connection_saw_stays() {
+        let (project, tokens, token) = ada_project();
+        let badge = tokens.check(token.reveal()).unwrap();
+        let now = Instant::now();
+        assert_eq!(tokens.is_valid_at(&badge, now), Ok(()));
+        tokens.remove(&badge.agent).unwrap();
+        assert!(tokens.check(token.reveal()).is_none());
+        write_private(&project.join(TOKENS), b"{ not json").unwrap();
+        assert_eq!(tokens.is_valid_at(&badge, now), Err(WITHDRAWN));
         fs::remove_dir_all(&project).unwrap();
     }
 
