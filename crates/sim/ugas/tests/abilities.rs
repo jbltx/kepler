@@ -768,6 +768,24 @@ fn a_target_can_go_away_during_the_cast() {
     assert_eq!(arena.value(near, "Health"), 35.0);
 }
 
+/// A range is measured from the caster, wherever it stands.
+#[test]
+fn a_range_starts_at_the_caster() {
+    let mut arena = play(arena());
+    let [near, far] = arena.goblins;
+    for (entity, [x, y, z]) in [
+        (arena.hero, [0.0, 0.0, 0.0]),
+        (near, [5.0, 0.0, 3.0]),
+        (far, [-4.0, 0.0, 6.0]),
+    ] {
+        let position = [x + 100.0, y - 40.0, z + 70.0];
+        arena.world.insert(entity, Anchor { position });
+    }
+    arena.cast(FIREBALL).unwrap();
+    arena.go_to(1.0);
+    assert_eq!(arena.healths(), [35.0, 60.0]);
+}
+
 /// UGAS §10.8 rule 1: only a range or an affiliation of the ability itself stops the activation.
 #[test]
 fn a_target_can_be_gone_before_the_cast() {

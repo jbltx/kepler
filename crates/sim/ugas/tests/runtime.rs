@@ -174,6 +174,21 @@ fn a_call_at_an_instant_comes_before_what_is_due() {
     assert_eq!(health(&world, entity), 100.0);
 }
 
+/// Each tick runs up to its end. The 61st one ends after 1 s, so the execution there is done.
+#[test]
+fn a_tick_runs_until_it_ends() {
+    let mut world = world(vec![burn("Burn", 2.0, 1.0)]);
+    let entity = spawn(&mut world);
+    apply(&mut world, entity, spec("Burn")).unwrap();
+    let schedule = schedule();
+    for _ in 0..60 {
+        schedule.tick(&mut world).unwrap();
+    }
+    assert_eq!(health(&world, entity), 100.0);
+    schedule.tick(&mut world).unwrap();
+    assert_eq!(health(&world, entity), 99.0);
+}
+
 /// These lengths are half units, which `f64` can't hold exactly: UGAS §9.3 rule 7. In the last case
 /// `f64` seconds are coarser than a unit.
 #[test]

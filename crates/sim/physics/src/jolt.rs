@@ -887,6 +887,25 @@ unsafe fn create_shape(shape: &Shape) -> *mut JPH_Shape {
     }
 }
 
+/// The checks of a load leave Jolt no reason to refuse its state. If it does, they are wrong.
+fn refused() -> CodecError {
+    CodecError::Invalid("Jolt can't read its state".into())
+}
+
+impl Physics {
+    /// Jolt refuses some states, and reads past the end of others but still says yes. Both are an
+    /// error. `bytes` passed [`state::check_system`] for the objects the system has now, or hold no
+    /// bodies: Jolt trusts the rest of what it reads.
+    fn restore_system(&mut self, bytes: &[u8]) -> Result<(), CodecError> {
+        let stream = Recorder::playing(bytes);
+        // SAFETY: the system and the stream are live, and the bytes are as above.
+        if !unsafe { JPH_PhysicsSystem_RestoreState(self.system, stream.0) } || stream.failed() {
+            return Err(refused());
+        }
+        Ok(())
+    }
+}
+
 impl Part for Physics {
     fn save(&self, out: &mut Writer) -> Result<(), CodecError> {
         self.check(&mut Writer::checking())?;
@@ -938,13 +957,7 @@ impl Part for Physics {
 
         self.gravity = gravity;
         self.rebuild(target);
-        // The checks leave Jolt no reason to refuse. If it does, they are wrong.
-        let refused = || CodecError::Invalid("Jolt can't read its state".into());
-        let stream = Recorder::playing(system);
-        // SAFETY: the system and the stream are live, and the objects are those of the save.
-        if !unsafe { JPH_PhysicsSystem_RestoreState(self.system, stream.0) } || stream.failed() {
-            return Err(refused());
-        }
+        self.restore_system(system)?;
         for (&c, bytes) in self.characters.values().zip(characters) {
             let stream = Recorder::playing(bytes);
             // SAFETY: the character and the stream are live.
@@ -1018,6 +1031,18 @@ mod tests {
         assert_eq!(ours.ID, 1, "zero is not an id");
         (ours.ID, ours.mass) = (theirs.ID, theirs.mass);
         assert_eq!(format!("{ours:?}"), format!("{theirs:?}"));
+    }
+
+    /// The checks of a load would refuse this, so only a bug in them lets Jolt see it.
+    #[test]
+    fn a_state_that_ends_too_early_is_refused() {
+        // `EStateRecorderState::Global` without the gravity and the time step. Jolt says yes.
+        let short = [1];
+        assert_eq!(
+            Physics::default().restore_system(&short),
+            Err(refused()),
+            "the stream ran out"
+        );
     }
 
     fn save_and_load(change: impl FnOnce(&mut Physics)) -> Result<(), CodecError> {
