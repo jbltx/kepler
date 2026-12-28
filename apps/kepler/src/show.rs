@@ -621,6 +621,20 @@ pub fn describe(out: &mut String, entry: &Entry) {
                 revision.0
             )
         }
+        Event::Refused {
+            request,
+            code,
+            path,
+        } => {
+            let name = |kind: Value| kind.as_str().unwrap_or_default().to_owned();
+            let request = name(serde_json::to_value(request).unwrap_or_default());
+            let why = code.map_or("its result would break a playtest".into(), |code| {
+                name(serde_json::to_value(code).unwrap_or_default())
+            });
+            let at = path.as_ref().map(|path| quote_path(&path.untrusted_path));
+            let at = at.map(|at| format!(" about {at}")).unwrap_or_default();
+            format!("was refused a {request}{at}: {why}")
+        }
         // This hub doesn't make these yet.
         Event::Broken { .. } | Event::GameStarted { .. } | Event::GameEnded { .. } => {
             serde_json::to_string(&entry.event).unwrap_or_default()
