@@ -70,6 +70,39 @@ Every pass can call these from `library.wgsl`:
 
 The missing parts need the scene to write more: a target of motion for things that move, a buffer of materials, and the sun's shadow map. Each is a new input, not a change to the chain.
 
+## Stages
+
+A stage is a post effect as data: a `stage.toml` and its WGSL files, registered by name in `Stages`. Its steps are primitives or passes of its own shaders. Its own targets get the stage's name in front, so two stages never share one by chance.
+
+```toml
+# stages/vignette/stage.toml
+[parameters]
+strength = 0.4
+start = 0.5
+
+[[steps]]
+use = "pass"
+shader = "vignette.wgsl"
+entry = "vignette"
+reads = { source = "color" }
+writes = "color"
+values = ["strength", "start"]
+```
+
+A read can be `name`, `name@before` for its history, or `name@2` for level 2. A number can be written out or name a parameter. The targets a pass reads are declared before its shader by their names, so the entry points of one file must read the same names.
+
+A game picks its stages, their order and their parameters in its `post.toml`:
+
+```toml
+[[stage]]
+use = "vignette"
+strength = 0.3
+```
+
+`Stages::pipeline` turns that into `Passes`, and `Renderer::set_post` runs them after the scene. `set_post(None)` turns post effects off. If a stage is wrong, `set_post` says why and the renderer draws without post effects.
+
+The scene renders into a target of 16-bit floats with 4 samples, resolves light and normals, and copies the first sample of depth. After the passes, the frame gets `color`, cut to 0 to 1. A stage that maps tones does better than the cut.
+
 ## Rules
 
 - Present never writes state. A post pass reads targets and writes targets, nothing else.
