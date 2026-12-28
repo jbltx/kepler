@@ -11,7 +11,7 @@ use std::{
     },
 };
 
-use kepler_arena::{Arena, DEADLINE, DOCUMENTS, Decision, Input, NotTaken, Setup};
+use kepler_arena::{Action, Arena, DEADLINE, DOCUMENTS, Input, NotTaken, Setup};
 use kepler_hub::{Config, Folder, Host, Hub, Member, Stage};
 use kepler_protocol::{
     AgentId, GameId, SessionId, Text, VERSION,
@@ -68,15 +68,13 @@ impl Stage for ArenaStage {
 
     fn act(&mut self, game: &GameId, character: &str, action: &Value) -> Result<u64, Refusal> {
         self.arena(game, character)?;
-        let decision: Decision = serde_json::from_value(action.clone()).map_err(|_| {
-            let says = r#"an action is {"walk": [x, z]}, {"chase": <name>} or "stand""#;
+        let action: Action = serde_json::from_value(action.clone()).map_err(|_| {
+            let says =
+                r#"an action is {"walk": [x, z]}, {"chase": <name>}, "stand" or {"say": <words>}"#;
             refusal(Code::BadRequest, says)
         })?;
         let tick = self.recorder.tick();
-        let input = Input::Decide {
-            character: character.into(),
-            decision,
-        };
+        let input = action.input(character);
         self.recorder
             .input(input)
             .map_err(|refused| match refused {
@@ -84,6 +82,7 @@ impl Stage for ArenaStage {
                     refusal(Code::NotAllowed, "nobody can decide for that one")
                 }
                 NotTaken::Unseen { .. } => refusal(Code::BadRequest, "it doesn't see that one"),
+                NotTaken::Words(_) => refusal(Code::BadRequest, "words are too long"),
                 _ => refusal(Code::BadRequest, "walk takes two numbers from -1 to 1"),
             })?;
         Ok(tick)
@@ -190,6 +189,9 @@ fn thinks_at(tick: u64) -> bool {
 }
 
 const TICKS: u64 = 900;
+/// When the script says something instead of deciding.
+const SAYS_AT: u64 = 300;
+const WORDS: &str = "I see you, hero!";
 
 #[test]
 fn a_scripted_player_drives_a_goblin_and_the_replay_needs_no_session() {
@@ -229,7 +231,11 @@ fn a_scripted_player_drives_a_goblin_and_the_replay_needs_no_session() {
                 panic!("no sight");
             };
             assert_eq!(at, tick);
-            let action = decide(&sight);
+            let action = if tick == SAYS_AT {
+                json!({ "say": WORDS })
+            } else {
+                decide(&sight)
+            };
             chased |= action.get("chase").is_some();
             match claude.call(&mut hub, Request::Act { action }) {
                 Ok(Reply::Acted { tick: at }) => decided.push(at),
@@ -237,6 +243,12 @@ fn a_scripted_player_drives_a_goblin_and_the_replay_needs_no_session() {
                 Err(refused) => assert_eq!(refused.code, Code::BadRequest, "{refused:?}"),
                 Ok(other) => panic!("{other:?}"),
             }
+        }
+        if tick == SAYS_AT + 1 {
+            let stage = stage.lock().unwrap();
+            let mut actors = stage.recorder.game().actors();
+            let goblin = actors.find(|a| a.name == Some("goblin-1")).unwrap();
+            assert_eq!(goblin.says.as_deref(), Some(WORDS));
         }
         if tick == 400 + DEADLINE {
             let stage = stage.lock().unwrap();
@@ -262,7 +274,7 @@ fn a_scripted_player_drives_a_goblin_and_the_replay_needs_no_session() {
     let journal: Vec<u64> = replay
         .inputs
         .iter()
-        .filter(|timed| matches!(timed.input, Input::Decide { .. }))
+        .filter(|timed| matches!(timed.input, Input::Decide { .. } | Input::Say { .. }))
         .map(|timed| timed.tick)
         .collect();
     assert_eq!(journal, decided);

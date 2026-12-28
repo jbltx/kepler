@@ -2,6 +2,7 @@
 
 mod anim;
 mod baselines;
+mod benches;
 mod changes;
 mod coverage;
 mod deny;
@@ -10,14 +11,18 @@ mod hashes;
 mod leftovers;
 mod loosening;
 mod machine;
+mod miri;
 mod mutants;
+mod planted;
 mod ratchet;
 mod rules;
 mod run;
+mod sanitizers;
 mod sleeps;
 mod tidy;
 mod timings;
 mod tools;
+mod unsafes;
 mod update;
 mod web;
 
@@ -29,10 +34,15 @@ type Result<T = ()> = std::result::Result<T, String>;
 const USAGE: &str = "usage: cargo xtask <command>
 
   gate                 every PR gate
-      --part <part>    only checks, tests or mutants. CI runs them at the same time
+      --part <part>    only checks, tests, benches or mutants. CI runs them at the same time
   rules                only the rules that need no build
+  benches              counts the instructions of the benchmarks of `crates/sim`, against `main`
   licenses             licenses and sources of all dependencies, known problems of new ones
   advisories           known problems of all dependencies, for the nightly run
+  miri                 unit tests of the crates with `unsafe` for miri, for the nightly run.
+                       First a bug on purpose
+  sanitizers           tests of Jolt and wasmtime with AddressSanitizer and LeakSanitizer, for
+                       the nightly run. First a bug on purpose
   hash-compare         state hashes of the fixed scenes: native, wasm32 and golden
       --native         without wasm32
       --release        with a release build
@@ -43,7 +53,7 @@ const USAGE: &str = "usage: cargo xtask <command>
   room                 says whether one more worker fits on this machine
   tidy                 removes the checkouts of agents whose PR is merged
       --dry-run        only says what it would do
-  update <pr|branch>   merges `main` into it and what it needs, settles Cargo.lock, and pushes
+  update <pr|branch>   merges `main` into it and what it needs, settles Cargo.lock, runs Clippy, and pushes
   golden               writes new golden hashes. Say in the PR why they changed
   tools                downloads the C++ compiler for wasm32
       --mutants        also installs cargo-mutants
@@ -66,8 +76,11 @@ fn main() -> ExitCode {
             gate::Part::parse(part).and_then(|part| machine::with_slot(|| gate::part(part)))
         }
         ["rules"] => rules::check(),
+        ["benches"] => machine::with_slot(benches::check),
         ["licenses"] => deny::check(),
         ["advisories"] => deny::advisories(),
+        ["miri"] => machine::with_slot(miri::run),
+        ["sanitizers"] => machine::with_slot(sanitizers::run),
         ["hash-compare", ref flags @ ..] => hashes::Options::parse(flags)
             .and_then(|options| machine::with_slot(|| hashes::compare(options))),
         ["web"] => machine::with_slot(|| web::lints().and_then(|()| web::check())),

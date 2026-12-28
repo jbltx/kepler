@@ -2,6 +2,7 @@
 //! it has lives left.
 
 use crate::game::{MIDDLE, Rules, middle};
+use crate::minds::{Minds, Order};
 use kepler_ecs::{Component, Entity, Resource, World};
 use kepler_math::{Pcg32, Transform, Vec3};
 use kepler_physics::{Body, Joint, Motion, Physics, Shape};
@@ -150,6 +151,14 @@ fn fall(world: &mut World, entity: Entity) {
         }
     }
     world.remove::<Anchor>(entity);
+    // An order to chase it ends here. Else a goblin would chase a new life that it never saw.
+    let tick = world.tick();
+    world.resource_mut::<Minds>().0.retain(|_, mind| {
+        if mind.holds.is_some_and(|h| h.order == Order::Chase(entity)) {
+            mind.holds = None;
+        }
+        mind.forget(tick)
+    });
     let limbs = limbs();
     let parts: Vec<Entity> = limbs.iter().map(|_| world.spawn()).collect();
     let mut physics = world.part_mut::<Physics>(Physics::NAME);

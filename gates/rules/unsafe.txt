@@ -1,0 +1,25 @@
+# Each file that may hold `unsafe`: how often the word may be there at most, the gate that runs it,
+# ` # ` and why it is there. `cargo xtask rules` refuses `unsafe` in any other file, and more of it.
+# The gates: `miri` and `sanitizers` run the tests of its crate each night, `wasm32` is code only
+# for a wasm module, which can't reach past its own memory, and `review` is code that no gate runs.
+crates/author/hub/tests/large_calls.rs 5 review # A test's allocator that counts, and leaves the work to `System`.
+crates/author/hub/tests/size.rs 5 review # A test's allocator that counts, and leaves the work to `System`.
+crates/sim/physics/examples/query_digest.rs 1 wasm32 # The export of a wasm module that `hash-compare` runs.
+crates/sim/physics/src/jolt.rs 45 sanitizers # Calls into Jolt, which is C++.
+crates/sim/physics/src/jolt/query.rs 23 sanitizers # Calls into Jolt, which is C++.
+crates/sim/script/src/web.rs 11 wasm32 # In a browser, scripts run through the JavaScript of the page.
+crates/sim/spatial/examples/region_digest.rs 1 wasm32 # The export of a wasm module that `hash-compare` runs.
+games/arena/examples/arena_digest.rs 1 wasm32 # The export of a wasm module that `hash-compare` runs.
+games/arena/examples/arena_replay.rs 9 wasm32 # The exports of a wasm module that `hash-compare` runs, with the bytes that it is given.
+gates/scenes/src/wasm.rs 5 wasm32 # The exports of a wasm module that `hash-compare` runs, with the bytes that it is given.
+gates/scripts/tasks/t1.rs 4 review # A script for a grader task. Natively it calls the functions of `gates/scripts/tests/grade.rs`.
+gates/scripts/tasks/t2.rs 5 review # A script for a grader task. Natively it calls the functions of `gates/scripts/tests/grade.rs`.
+gates/scripts/tasks/t3.rs 3 review # A script for a grader task. Natively it calls the functions of `gates/scripts/tests/grade.rs`.
+gates/scripts/tasks/t4.rs 1 review # A script for a grader task. Natively it calls the functions of `gates/scripts/tests/grade.rs`.
+gates/scripts/tasks/t5.rs 5 review # A script for a grader task. Natively it calls the functions of `gates/scripts/tests/grade.rs`.
+gates/scripts/tests/grade.rs 4 review # The functions that the native scripts of the grader call.
+sdk/src/lib.rs 6 wasm32 # The exports of a script, and its allocator.
+sdk/src/wasm.rs 18 wasm32 # The calls to the engine, and the allocator of a script.
+sdk/tests/engine/src/wasm.rs 13 wasm32 # A test engine as a wasm module.
+sdk/tests/mischief/src/lib.rs 3 wasm32 # Scripts that misbehave on purpose, inside their own memory.
+xtask/src/machine.rs 1 review # Sets a variable before any thread starts.

@@ -2,11 +2,11 @@
 //! state and the events of the ticks so far.
 
 use crate::{
-    figure::{Characters, Posed},
+    figure::{self, Character, Characters, Posed},
     follow::{RIGHT, TO_EYE, UP},
     show::{Seen, Show},
 };
-use kepler_anim::{Animator, Doing, Signs, TICKS_PER_SECOND};
+use kepler_anim::{Animator, Doing, Ik, Signs, TICKS_PER_SECOND};
 use kepler_arena::{Actor, Arena, GROUND, GROUND_POSITION, Happened, Outcome, Setup, on_ground};
 use kepler_audio::{Cue, Kind};
 use kepler_ecs::Entity;
@@ -109,6 +109,8 @@ struct Body {
     place: Vec3,
     /// Where it last walked to.
     facing: Quat,
+    /// Where its planted feet are held.
+    ik: Ik,
 }
 
 /// The last ability that somebody started.
@@ -234,6 +236,7 @@ impl ArenaShow {
             animator: Animator::new(Doing::Idle, tick),
             place,
             facing: Quat::IDENTITY,
+            ik: Ik::default(),
         });
         let step = place - body.place;
         let step = Vec3::new(step.x, 0.0, step.z);
@@ -263,6 +266,18 @@ impl ArenaShow {
         }
         body.animator.update_at_rate(doing, tick, rate);
         body.place = place;
+        if let Some(characters) = &self.characters {
+            let character = characters.of(&actor);
+            let scale = character.scale(&actor.shape);
+            let at = Transform {
+                position: model_at(&actor, place, character, scale),
+                rotation: body.facing,
+            };
+            let model = &character.model;
+            let (clip, seconds) = body.animator.time(model, &character.clips, tick, 0.0);
+            body.ik
+                .update(model, clip, seconds, &figure::place(at, scale));
+        }
     }
 
     fn actor(&self, actor: &Actor, friends: Option<&str>, tick: u64, seen: &mut Vec<Seen>) {
@@ -303,18 +318,13 @@ impl ArenaShow {
         if let Some((characters, model)) = model {
             let character = characters.of(actor);
             let scale = character.scale(&actor.shape);
-            // Down, the middle is the pelvis of the ragdoll, and the clip lays the model down.
-            let stands = if is_down {
-                Vec3::new(middle.x, floor_top(), middle.z)
-            } else {
-                feet
-            };
             let posed = Posed {
                 character: character.clone(),
                 animator: model.animator,
                 tick,
                 scale,
-                offset: stands - middle - Vec3::Y * (character.feet * scale),
+                offset: model_at(actor, middle, character, scale) - middle,
+                ik: model.ik.clone(),
             };
             let place = Thing {
                 at: Transform {
@@ -737,6 +747,21 @@ fn floor_top() -> f32 {
     GROUND_POSITION.y + half.y
 }
 
+/// Where the origin of the model of `actor` is, with its middle at `middle` and `scale` metres for
+/// each unit of the model: its lowest point on the floor. Down, the middle is the pelvis of the
+/// ragdoll, and the clip lays the model down.
+fn model_at(actor: &Actor, middle: Vec3, character: &Character, scale: f32) -> Vec3 {
+    let kepler_physics::Shape::Capsule { half, radius } = actor.shape else {
+        unreachable!("everybody in arena is a capsule");
+    };
+    let stands = if is_down(actor) {
+        Vec3::new(middle.x, floor_top(), middle.z)
+    } else {
+        middle - Vec3::Y * (half + radius)
+    };
+    stands - Vec3::Y * (character.feet * scale)
+}
+
 fn is_down(actor: &Actor) -> bool {
     actor.is_down || actor.health.is_some_and(|health| health <= 0.0)
 }
@@ -854,6 +879,68 @@ mod tests {
         let walk = hero.rate(Doing::Walking, kepler_arena::WALK_SPEED, posed.scale);
         assert!(walk > 2.0, "{walk}");
         assert!((rate - want).abs() < 0.01 * want, "{rate} {want}");
+    }
+
+    /// While the hero runs, the picture holds each planted foot where it touched the floor. The
+    /// run plays at the hero's speed, but alone its feet still slide 4 cm.
+    #[test]
+    fn the_picture_holds_the_planted_feet_of_the_run() {
+        let setup = setup();
+        let characters = Characters::arena();
+        let hero = characters.hero.clone();
+        let mut show = ArenaShow::new(setup.clone()).with_characters(Some(characters));
+        let mut follow = Follow::new(&setup);
+        let mut arena = show.start();
+        // For each planted marker, where it was at the start of its window, with the IK and
+        // without, and the most it went from there.
+        let mut start: BTreeMap<String, (Vec3, Vec3)> = BTreeMap::new();
+        let (mut held, mut raw) = (0.0_f32, 0.0_f32);
+        let mut windows = 0;
+        // Keys from `hashes::ARENA`: S from tick 50, and a hit from the lava at about 130.
+        for tick in 0..125 {
+            for (_, key, down) in hashes::ARENA.iter().filter(|(at, ..)| *at == tick) {
+                for input in follow.key(key, *down) {
+                    arena.input(&input).unwrap();
+                }
+            }
+            arena.tick().unwrap();
+            let seen = show.see(&arena);
+            let focus = seen.into_iter().find(|s| s.is_focus).unwrap();
+            let posed = focus.figure.unwrap();
+            if tick < 60 || posed.animator.doing() != Doing::Running {
+                start.clear();
+                continue;
+            }
+            let at = Transform {
+                position: focus.thing.at.position + posed.offset,
+                rotation: focus.thing.at.rotation,
+            };
+            let place = figure::place(at, posed.scale);
+            let model = &hero.model;
+            let (clip, seconds) = posed.animator.time(model, &hero.clips, tick, 0.0);
+            let with = model.globals(&posed.pose(at, 1.0));
+            let without = model.globals(&model.pose(clip, seconds));
+            for marker in &model.clips[clip.unwrap()].markers {
+                if !marker.inside(seconds) {
+                    start.remove(&marker.name);
+                    continue;
+                }
+                let world =
+                    |g: &[kepler_anim::Matrix]| place.point(g[marker.bone].point(marker.offset));
+                let now = (world(&with), world(&without));
+                let (a, b) = *start.entry(marker.name.clone()).or_insert_with(|| {
+                    windows += 1;
+                    now
+                });
+                held = held.max((now.0 - a).length());
+                raw = raw.max((now.1 - b).length());
+            }
+        }
+        assert!(windows >= 4, "{windows}");
+        assert!(raw > 0.04, "{raw}");
+        // The toes miss by a few millimetres as they push off: there the leg is straight and
+        // can't reach further.
+        assert!(held < 0.012, "{held} {raw}");
     }
 
     /// A model takes the place of the body and the horns, standing on the floor and as tall.

@@ -26,12 +26,21 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # A PR runs on a merge commit. Its first parent is `main`.
+          fetch-depth: 2
           persist-credentials: false
       - run: rm -rf ~/.cargo ~/.rustup
       - run: sudo env -i HOME=/root PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin xtask/cloud/setup.sh ${{ matrix.kind }}
       - name: The first test in a new checkout
+        env:
+          EVENT: ${{ github.event_name }}
         run: |
           sudo git clone -q "$PWD" /srv/kepler
+          # A cloud session has `origin/main`, which the gate compares with. A clone of a PR's
+          # merge commit has no `main`: its first parent is.
+          if [[ $EVENT == pull_request ]]; then
+            sudo git -C /srv/kepler update-ref refs/remotes/origin/main "$(git rev-parse HEAD^1)"
+          fi
           cd /srv/kepler
           time sudo -H cargo test -p kepler-ecs --locked --quiet
       - name: The first full gate
