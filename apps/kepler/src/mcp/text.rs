@@ -26,6 +26,8 @@ const LINE: usize = 12 << 10;
 const LIST: usize = 5 << 10;
 /// The most bytes of keys that stand for a large object.
 const KEYS: usize = 2 << 10;
+/// The fewest bytes of a string that are worth a part of their own.
+const PART: usize = 1 << 10;
 
 fn cut(mut text: String, most: usize) -> String {
     if text.len() > most {
@@ -52,14 +54,17 @@ fn entry_line(entry: &Entry) -> String {
 }
 
 /// The answer of the hub, and what to do next. Also the log entries that it shows.
-pub fn reply(reply: &Reply, inside: Option<Inside>) -> (String, Vec<Sequence>) {
+///
+/// Long strings start at byte `from`.
+pub fn reply(reply: &Reply, inside: Option<Inside>, from: usize) -> (String, Vec<Sequence>) {
     let mut told = Vec::new();
     let mut text = match reply {
         Reply::Brief { brief } => self::brief(brief, &mut told),
         Reply::Documents { documents, .. } => list_documents(documents),
         reply => {
             let mut room = REPLY;
-            let described = show::describe_reply(reply, &mut |value| value_in(value, &mut room));
+            let described =
+                show::describe_reply(reply, &mut |value| value_in(value, &mut room, from));
             described.unwrap_or_else(|e| format!("the hub's answer can't be shown: {e}\n"))
         }
     };
@@ -88,15 +93,49 @@ pub fn reply(reply: &Reply, inside: Option<Inside>) -> (String, Vec<Sequence>) {
     (text, told)
 }
 
-fn value_in(value: &Value, room: &mut usize) -> String {
+fn value_in(value: &Value, room: &mut usize, from: usize) -> String {
     let text = show::show_value(value);
-    let text = if text.len() <= *room {
-        text
-    } else {
-        outline(value, text.len())
+    let text = match value {
+        Value::String(string) if from > 0 || text.len() > *room => {
+            part(string, from, *room).unwrap_or_else(|| outline(value, text.len()))
+        }
+        _ if text.len() <= *room => text,
+        _ => outline(value, text.len()),
     };
     *room = room.saturating_sub(text.len());
     text
+}
+
+/// The part of a long string from byte `from` that fits into `room`, and where the rest starts.
+/// `None` if too little fits.
+fn part(string: &str, from: usize, room: usize) -> Option<String> {
+    // For the note at the end.
+    let most = room.checked_sub(100).filter(|&most| most >= PART)?;
+    let size = string.len();
+    let start = string.floor_char_boundary(from.min(size));
+    let mut end = string.floor_char_boundary(start.saturating_add(most).min(size));
+    let shown = loop {
+        let shown = show::show_value(&Value::String(string[start..end].into()));
+        if shown.len() <= most {
+            break shown;
+        }
+        // Escapes take more room than the bytes themselves.
+        let over = (shown.len() - most).min(end - start);
+        end = string.floor_char_boundary(end - over);
+    };
+    // A whole line reads better, if one ends in the second half.
+    let shown = match string[start..end].rfind('\n') {
+        Some(i) if end < size && i + 1 > (end - start) / 2 => {
+            end = start + i + 1;
+            show::show_value(&Value::String(string[start..end].into()))
+        }
+        _ => shown,
+    };
+    Some(if end < size {
+        format!("{shown} (bytes {start} to {end} of {size}. Read the rest with `from` {end})")
+    } else {
+        format!("{shown} (bytes {start} to {end} of {size}, the end)")
+    })
 }
 
 /// Stands for a value that is too large.
@@ -124,6 +163,7 @@ fn outline(value: &Value, size: usize) -> String {
             "(too large to show, {size} bytes. Read some of its {} items, such as `/0`)",
             items.len()
         ),
+        Value::String(_) => format!("(too large to show, {size} bytes. Read it alone)"),
         _ => format!("(too large to show, {size} bytes. Look into the file)"),
     }
 }
@@ -245,7 +285,7 @@ mod tests {
     }
 
     fn reply_to(reply: &Reply) -> (String, Vec<Sequence>) {
-        super::reply(reply, None)
+        super::reply(reply, None, 0)
     }
 
     #[test]
@@ -275,6 +315,33 @@ mod tests {
         let text = list_documents(&names.collect::<Vec<_>>());
         assert!(
             text.len() < 32 << 10 && text.contains("more. Use"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_long_string_comes_in_parts() {
+        let line = "é \"a\" line\n";
+        let long = line.repeat(4 * REPLY / line.len());
+        let mut found = String::new();
+        let mut from = 0;
+        loop {
+            let (text, _) = super::reply(&values(vec![json!(long)]), None, from);
+            assert!(text.len() <= REPLY, "{}", text.len());
+            let shown = text.split_once(" = ").unwrap().1;
+            let (part, note) = shown.rsplit_once(" (bytes ").unwrap();
+            found += serde_json::from_str::<String>(part).unwrap().as_str();
+            assert!(note.starts_with(&format!("{from} to ")), "{note}");
+            match note.split_once("with `from` ") {
+                Some((_, rest)) => from = rest.trim_end_matches(")\n").parse().unwrap(),
+                None => break assert!(note.ends_with("the end)\n"), "{note}"),
+            }
+        }
+        assert_eq!(found, long);
+        // A start inside a character moves back to it.
+        let (text, _) = super::reply(&values(vec![json!("aé")]), None, 2);
+        assert!(
+            text.contains(r#"= "é" (bytes 1 to 3 of 3, the end)"#),
             "{text}"
         );
     }
