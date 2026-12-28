@@ -852,3 +852,41 @@ fn an_agent_reads_and_writes_a_text_file_in_a_workspace() {
     assert_eq!(project.text("blocks/fire/KB.md"), "# Fire\n");
     assert!(!project.root.join("README.md").exists());
 }
+
+#[test]
+fn an_agent_reads_a_text_file_larger_than_one_reply_in_parts() {
+    let line = "A line of the \"readme\", é.\n";
+    let long = line.repeat((60 << 10) / line.len());
+    let project = Project::new(&[]);
+    fs::write(project.root.join("README.md"), &long).unwrap();
+    let _hub = project.serve();
+    let mut ada = Client::started(&project, "ada");
+    let (mut found, mut from, mut parts) = (String::new(), 0, 0);
+    let base = loop {
+        let seen = ada.ok("read", json!({ "paths": ["README.md"], "from": from }));
+        assert!(seen.len() < 26 << 10, "{}", seen.len());
+        let shown = seen.split_once("\"README.md\" = ").unwrap().1;
+        let (part, note) = shown.rsplit_once(" (bytes ").unwrap();
+        found += serde_json::from_str::<String>(part).unwrap().as_str();
+        parts += 1;
+        match note.split_once("with `from` ") {
+            Some((_, rest)) => from = rest.trim_end_matches(')').parse().unwrap(),
+            None => break revision(&seen),
+        }
+    };
+    assert_eq!(found, long);
+    assert!(parts >= 3, "{parts}");
+    // Also as it was at a revision.
+    let old = json!({ "paths": ["README.md"], "revision": base, "from": long.len() - 3 });
+    let old = ada.ok("read", old);
+    let (size, start) = (long.len(), long.len() - 4);
+    let end = format!(r#"= "é.\n" (bytes {start} to {size} of {size}, the end)"#);
+    assert!(old.contains(&end), "{old}");
+
+    let write = json!({
+        "base": base, "why": "a shorter readme",
+        "changes": [{ "do": "setText", "path": "README.md", "text": "# Arena\n" }],
+    });
+    ada.ok("edit", write);
+    assert_eq!(project.text("README.md"), "# Arena\n");
+}
