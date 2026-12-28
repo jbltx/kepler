@@ -10,6 +10,7 @@ use kepler_ecs::Entity;
 use kepler_math::{Quat, Transform, Vec3};
 use kepler_render::{Shape, Thing};
 use kepler_replay::{Game, Header};
+use kepler_ui::Values;
 use std::{
     collections::BTreeMap,
     f32::consts::{FRAC_PI_2, PI, TAU},
@@ -387,6 +388,63 @@ impl Show for ArenaShow {
         }
         parts.join(" | ")
     }
+
+    fn values(&self, arena: &Arena) -> Values {
+        let mut values = Values::default();
+        let actors: Vec<_> = arena.actors().collect();
+        let is_down = |actor: &Actor| actor.health.is_some_and(|health| health <= 0.0);
+        let Some(player) = actors.iter().find(|a| a.is_player) else {
+            return values;
+        };
+        let numbers = [
+            ("health", player.health),
+            ("maxHealth", player.max_health),
+            ("mana", player.mana),
+            ("maxMana", player.max_mana),
+        ];
+        for (name, number) in numbers {
+            if let Some(number) = number {
+                values.set_number(name, number);
+            }
+        }
+        let cast = self.casts.get(&player.entity);
+        let cooling = player.is_on_cooldown && !player.is_casting;
+        let (left, over) = match cast.filter(|_| cooling) {
+            Some(cast) => {
+                let seconds = (arena.world().tick() - cast.tick) as f64 / 60.0;
+                let all = cast.cooldown.unwrap_or_default();
+                let over = if all > 0.0 { seconds / all } else { 1.0 };
+                ((all - seconds).max(0.0), over.clamp(0.0, 1.0))
+            }
+            None if cooling => (0.0, 0.0),
+            None => (0.0, 1.0),
+        };
+        values.set_number("cooldown", left);
+        values.set_number("cooldownOver", over);
+        values.set_flag("casting", player.is_casting);
+        values.set_flag("cooling", cooling);
+        values.set_flag(
+            "ready",
+            !player.is_on_cooldown && !player.is_casting && player.can_pay,
+        );
+        values.set_flag(
+            "noMana",
+            !player.is_on_cooldown && !player.is_casting && !player.can_pay,
+        );
+        values.set_flag("burning", player.is_burning);
+        let friends = player.team;
+        let mut enemies = actors
+            .iter()
+            .filter(|a| !a.is_player && (a.team.is_none() || a.team != friends))
+            .peekable();
+        let lost = is_down(player);
+        values.set_flag("lost", lost);
+        values.set_flag(
+            "won",
+            !lost && enemies.peek().is_some() && enemies.all(is_down),
+        );
+        values
+    }
 }
 
 /// How much of this many seconds is over: 0 to 1.
@@ -545,6 +603,63 @@ mod tests {
     }
 
     const FIRE_DOWN: (u64, &str, bool) = (0, "Mouse.LeftButton", true);
+
+    /// What the screens show after these keys and ticks.
+    fn values(keys: &[(u64, &str, bool)], ticks: u64) -> Values {
+        let setup = setup();
+        let mut show = ArenaShow::new(setup.clone());
+        let mut follow = Follow::new(&setup);
+        let mut arena = show.start();
+        show.see(&arena);
+        for tick in 0..ticks {
+            for (_, key, down) in keys.iter().filter(|(at, ..)| *at == tick) {
+                for input in follow.key(key, *down) {
+                    arena.input(&input).unwrap();
+                }
+            }
+            arena.tick().unwrap();
+            show.see(&arena);
+        }
+        show.values(&arena)
+    }
+
+    fn flags(values: &Values) -> Vec<&'static str> {
+        let flags = crate::hud::NAMES.flags.iter();
+        flags.copied().filter(|flag| values.flag(flag)).collect()
+    }
+
+    #[test]
+    fn the_screens_get_the_values_of_the_hero() {
+        let start = values(&[], 0);
+        let number = |values: &Values, name| values.number(name).unwrap();
+        for (name, want) in [("health", 100.0), ("maxHealth", 100.0), ("mana", 100.0)] {
+            assert_eq!(number(&start, name), want, "{name}");
+        }
+        assert_eq!(number(&start, "cooldownOver"), 1.0);
+        assert_eq!(flags(&start), ["ready"]);
+
+        assert_eq!(flags(&values(&[FIRE_DOWN], 10)), ["casting"]);
+        let after = values(&[FIRE_DOWN], 31 + 150);
+        assert_eq!(number(&after, "mana"), 75.0);
+        assert!((number(&after, "cooldown") - 2.0).abs() < 0.02);
+        assert!((number(&after, "cooldownOver") - 0.6).abs() < 0.01);
+        assert_eq!(flags(&after), ["cooling"]);
+
+        let keys: Vec<_> = (0..4)
+            .flat_map(|i| {
+                [
+                    (i * 310, "Mouse.LeftButton", true),
+                    (i * 310 + 5, "Mouse.LeftButton", false),
+                ]
+            })
+            .collect();
+        // One goblin is down, the other isn't: nobody won yet.
+        assert_eq!(flags(&values(&keys, 1300)), ["noMana"]);
+        assert_eq!(
+            flags(&values(&[(0, "Key.S", true)], 100)),
+            ["ready", "burning"]
+        );
+    }
 
     #[test]
     fn the_start_shows_who_is_who() {

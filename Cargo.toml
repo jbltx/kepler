@@ -38,6 +38,7 @@ kepler-script = { path = "crates/sim/script" }
 kepler-sdk = { path = "sdk" }
 kepler-spatial = { path = "crates/sim/spatial" }
 kepler-ugas = { path = "crates/sim/ugas" }
+kepler-ui = { path = "crates/present/ui" }
 # Gives YAML as events, so that `kepler-content` decides what each scalar means.
 saphyr-parser = "=0.4.1"
 serde = { version = "1", default-features = false, features = ["derive", "std"] }
@@ -78,6 +79,9 @@ tungstenite = { version = "0.30", default-features = false, features = ["handsha
 egui = { version = "0.38.1", default-features = false, features = ["bytemuck"] }
 egui-winit = { version = "0.38.1", default-features = false }
 epaint_default_fonts = "0.38.1"
+# The game's own screens: text and boxes. See docs/decisions/0004-game-ui-text.md.
+glyph_brush = "0.7.12"
+taffy = { version = "0.17.0", default-features = false, features = ["std", "taffy_tree", "flexbox", "content_size"] }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

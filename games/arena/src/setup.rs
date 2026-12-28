@@ -14,6 +14,8 @@ use std::sync::Arc;
 use xxhash_rust::xxh3::xxh3_64;
 
 include!(concat!(env!("OUT_DIR"), "/documents.rs"));
+// The screens, such as `hud.json`. `kepler-player` reads and draws them, and the game never does.
+include!(concat!(env!("OUT_DIR"), "/screens.rs"));
 
 /// Everything that is wrong with the documents.
 #[derive(Clone, Debug, PartialEq, Eq)]

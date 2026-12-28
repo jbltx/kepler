@@ -11,4 +11,12 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+# The font of the screens: Ubuntu Light, under the Ubuntu Font Licence, which lets a closed game ship it.
+epaint_default_fonts = { workspace = true }
+glyph_brush = { workspace = true }
+kepler-render = { workspace = true }
 serde_json = { workspace = true }
+taffy = { workspace = true }
+
+[dev-dependencies]
+pollster = { workspace = true }

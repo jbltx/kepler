@@ -10,6 +10,7 @@ mod clock;
 mod file;
 mod follow;
 mod hashes;
+mod hud;
 mod keys;
 mod orbit;
 #[cfg(not(target_arch = "wasm32"))]
