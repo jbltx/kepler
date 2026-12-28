@@ -329,3 +329,100 @@ fn is_number(ty: wasmparser::ValType) -> bool {
 fn text(error: impl std::fmt::Display) -> String {
     error.to_string()
 }
+
+#[cfg(test)]
+mod tests {
+    use wasm_encoder::{Function, Instruction};
+
+    use super::*;
+
+    /// A module with one exported function for each of `types`, given as results, and `body` as
+    /// the code of each.
+    fn module(types: &[&[ValType]], body: &[Instruction]) -> Vec<u8> {
+        let (mut section, mut functions) = (TypeSection::new(), FunctionSection::new());
+        let (mut exports, mut code) = (ExportSection::new(), CodeSection::new());
+        for (index, results) in (0..).zip(types) {
+            section.ty().function([], results.iter().copied());
+            functions.function(index);
+            exports.export(&format!("f{index}"), ExportKind::Func, index);
+            let mut function = Function::new([]);
+            for instruction in body {
+                function.instruction(instruction);
+            }
+            for &result in *results {
+                function.instruction(&match result {
+                    ValType::I64 => Instruction::I64Const(0),
+                    _ => Instruction::I32Const(0),
+                });
+            }
+            code.function(function.instruction(&Instruction::End));
+        }
+        let mut module = Module::new();
+        module
+            .section(&section)
+            .section(&functions)
+            .section(&exports)
+            .section(&code);
+        module.finish()
+    }
+
+    /// The operators of each function in the prepared module, the engine's own included.
+    fn code(bytes: &[u8]) -> Vec<Vec<String>> {
+        let prepared = prepare(bytes).unwrap();
+        let mut functions = vec![];
+        for payload in Parser::new(0).parse_all(&prepared.bytes) {
+            if let Payload::CodeSectionEntry(body) = payload.unwrap() {
+                let reader = body.get_operators_reader().unwrap();
+                let operators = reader.into_iter().map(|o| format!("{:?}", o.unwrap()));
+                functions.push(operators.collect());
+            }
+        }
+        functions
+    }
+
+    fn type_count(bytes: &[u8]) -> u32 {
+        let prepared = prepare(bytes).unwrap();
+        let types = Parser::new(0)
+            .parse_all(&prepared.bytes)
+            .find_map(|p| match p {
+                Ok(Payload::TypeSection(types)) => Some(types.count()),
+                _ => None,
+            });
+        types.unwrap()
+    }
+
+    /// A block type that names a function type needs an entry of its own. Only several results
+    /// need one, so a script doesn't get more types than it needs.
+    #[test]
+    fn a_block_of_one_result_or_none_needs_no_new_type() {
+        let (none, one, two): (&[_], &[_], &[_]) =
+            (&[], &[ValType::I32], &[ValType::I32, ValType::I64]);
+        // The engine adds one type, for its own functions.
+        assert_eq!(type_count(&module(&[none], &[])), 2);
+        assert_eq!(type_count(&module(&[one], &[])), 2);
+        assert_eq!(type_count(&module(&[two], &[])), 3);
+        assert_eq!(type_count(&module(&[none, one], &[])), 3);
+    }
+
+    /// Code that costs nothing, such as nested blocks, takes nothing from the fuel either.
+    #[test]
+    fn free_code_does_not_count() {
+        let fuel = |bytes: &[u8]| {
+            let functions = code(bytes);
+            let uses = |code: &Vec<String>| {
+                let sets = code
+                    .iter()
+                    .filter(|o| *o == "GlobalSet { global_index: 0 }");
+                sets.count()
+            };
+            functions.iter().map(uses).collect::<Vec<_>>()
+        };
+        let block = Instruction::Block(BlockType::Empty);
+        let end = Instruction::End;
+        let free = [block.clone(), Instruction::Nop, block, end.clone(), end];
+        // The script's function, then `pay` and `grow` of the engine.
+        assert_eq!(fuel(&module(&[&[]], &free)), [0, 1, 0]);
+        let costs = [&free[..], &[Instruction::I32Const(1), Instruction::Drop]].concat();
+        assert_eq!(fuel(&module(&[&[]], &costs)), [1, 1, 0]);
+    }
+}
