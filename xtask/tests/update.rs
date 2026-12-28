@@ -140,7 +140,11 @@ impl Fixture {
             .env("PATH", format!("{}:{path}", bin.display()))
             .env("CARGO_TARGET_DIR", self.root.join("target"))
             .env("CARGO_NET_OFFLINE", "true")
-            .env("PRS", file);
+            .env("PRS", file)
+            // The gate runs these tests with its coverage wrapper around rustc. The Clippy that
+            // `update` runs on the fixture would get it too, around clippy-driver, and fail.
+            .env_remove("RUSTC_WRAPPER")
+            .env_remove("RUSTC_WORKSPACE_WRAPPER");
         identify(&mut update);
         let out = update.output().unwrap();
         // It cleans up, also if it stops.
