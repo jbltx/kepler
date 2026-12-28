@@ -872,6 +872,51 @@ fn a_pass_that_reads_what_it_writes_gets_a_second_texture() {
     assert_eq!(plan.targets[0].slots, 2);
 }
 
+#[test]
+fn a_pass_left_out_at_a_small_size_keeps_the_texture_it_would_have_swapped() {
+    let Some(gpu) = gpu() else { return };
+    let mut passes = Passes::default();
+    let mut mips = Target::new("mips", Size::Frame(1), Format::Color);
+    mips.levels = 2;
+    passes.target(mips);
+    passes.copy(COLOR, "mips", 1.0);
+    passes.pass(
+        Pass::new("mip", COPY_LEVEL, "copy_level", "mips")
+            .read_from("source", "mips", Which::Level(0))
+            .level(1),
+    );
+    passes.copy(COLOR, "out", 1.0);
+    // Reads and writes `out`, so it swaps its textures, and needs level 1, which 1 × 1 lacks.
+    passes.pass(
+        Pass::new("add", ADD, "add", "out")
+            .read("base", "out")
+            .read_from("small", "mips", Which::Level(1)),
+    );
+    passes.copy("out", "twice", 2.0);
+    let mut chain = Chain::new(&gpu, &passes).unwrap_or_else(|e| panic!("{e}"));
+    for size in [[4, 4], [1, 1]] {
+        chain.prepare(&gpu, size, 1);
+        let colour = image(size, |_, _| [0.25, 0.5, 0.75, 1.0]);
+        frame(&gpu, &mut chain, &[camera(&VIEW, size)], &[(COLOR, colour)]);
+    }
+    assert_eq!(read(&gpu, &chain, "out"), [[0.25, 0.5, 0.75, 1.0]]);
+    assert_eq!(read(&gpu, &chain, "twice"), [[0.5, 1.0, 1.5, 2.0]]);
+}
+
+const COPY_LEVEL: &str = "
+@fragment
+fn copy_level(in: Varying) -> @location(0) vec4f {
+    return textureLoad(source, vec2i(in.position.xy) * 2, 0);
+}
+";
+
+const ADD: &str = "
+@fragment
+fn add(in: Varying) -> @location(0) vec4f {
+    return textureLoad(base, vec2i(in.position.xy), 0) + textureLoad(small, vec2i(0), 0);
+}
+";
+
 fn every_primitive() -> Passes {
     let mut p = Passes {
         jitter: true,
