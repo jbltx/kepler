@@ -489,6 +489,86 @@ mod tests {
     }
 
     #[test]
+    fn a_registry_of_the_project_comes_through_a_hub_on_another_machine() {
+        let lava = [
+            (
+                "block.toml",
+                "name = \"lava\"\nversion = \"1.0.0\"\nabout = \"Hot.\"\nlicense = \"MIT\"\nadds = [\"entities/heat.yaml\"]\n",
+            ),
+            ("KB.md", "# Lava\n"),
+            (
+                "entities/heat.yaml",
+                "kind: TagRegistry\ntags:\n  - tag: Zone.Hot\n    description: Hot\n",
+            ),
+        ];
+        let lava: BTreeMap<String, String> = lava.map(|(a, b)| (a.to_owned(), b.to_owned())).into();
+        let here = Folder::new("/nowhere-at-all");
+        let fetch_with = |from: &str, name: &str, reply: Result<Reply, String>| {
+            let mut asked = vec![];
+            let mut ask = |request: Request| {
+                asked.push(request);
+                reply.clone()
+            };
+            let fetched = fetch(from, name, here, Some(&mut ask))
+                .map(|(block, origin)| (block.manifest().name.clone(), origin));
+            (fetched, asked)
+        };
+        let block = |files: Option<BTreeMap<String, String>>| Ok(Reply::Block { files });
+
+        let (fetched, asked) = fetch_with("registry", "lava", block(Some(lava.clone())));
+        let origin = Origin {
+            from: "registry".into(),
+            commit: None,
+        };
+        assert_eq!(fetched, Ok(("lava".into(), origin)));
+        let expected = Request::ReadBlock {
+            registry: Path::parse("registry").unwrap(),
+            name: "lava".into(),
+        };
+        assert_eq!(asked, [expected]);
+
+        let why = fetch_with("registry", "lava", block(None)).0.unwrap_err();
+        assert!(
+            why.contains("no block \"lava\" in \"registry\", on the hub's machine"),
+            "{why}"
+        );
+        let why = fetch_with("nowhere", "lava", Err("refused: no".into()))
+            .0
+            .unwrap_err();
+        assert!(
+            why.contains("the hub read no block from \"nowhere\": refused: no"),
+            "{why}"
+        );
+        let why = fetch_with("registry", "ice", block(Some(lava)))
+            .0
+            .unwrap_err();
+        assert!(why.contains("says that it is \"lava\""), "{why}");
+        let why = fetch_with("registry", "lava", Ok(Reply::Done))
+            .0
+            .unwrap_err();
+        assert_eq!(why, ODD);
+        let (fetched, asked) = fetch_with("../registry", "lava", Ok(Reply::Done));
+        assert!(fetched.unwrap_err().contains("is no folder of the project"));
+        assert!(asked.is_empty());
+        let wrong = fetch_with("registry", "lava", block(Some(BTreeMap::new())));
+        assert!(wrong.0.unwrap_err().starts_with("nothing changed: "));
+
+        // An absolute folder is on this machine, as without a hub there.
+        let (fetched, asked) = fetch_with("/nowhere-at-all/registry", "lava", Ok(Reply::Done));
+        let why = fetched.unwrap_err();
+        assert!(
+            why.contains("\"/nowhere-at-all/registry\", on this machine"),
+            "{why}"
+        );
+        assert!(asked.is_empty());
+        let why = fetch("registry", "lava", here, None).unwrap_err();
+        assert!(
+            why.contains("\"registry\" in the project, on this machine"),
+            "{why}"
+        );
+    }
+
+    #[test]
     fn a_document_has_one_form_that_comes_back() {
         let yaml = "# A comment\nname: A\nlist: [1, 2]\n---\nname: B\n";
         let formed = form("a.yaml", yaml).unwrap();

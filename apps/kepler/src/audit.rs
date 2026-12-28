@@ -470,6 +470,63 @@ mod tests {
     }
 
     #[test]
+    fn a_hub_answers_a_look_that_the_tools_can_read() {
+        use kepler_hub::{Config, Folder, Host, Hub, Member};
+        use kepler_protocol::{
+            AgentId, Pattern, Text, VERSION,
+            hub::{Call, Request, Role},
+        };
+
+        struct Clock(u64);
+        impl Host for Clock {
+            fn now(&mut self) -> u64 {
+                1
+            }
+            fn id(&mut self) -> String {
+                self.0 += 1;
+                format!("id-{}", self.0)
+            }
+        }
+        let root = std::env::temp_dir().join(format!("kepler-look-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let member = Member {
+            agent: AgentId("ada".into()),
+            roles: vec![Role::Author],
+            writes: vec![Pattern::parse("**").unwrap()],
+        };
+        let config = Config {
+            members: vec![member],
+            lease: 600,
+        };
+        let disk = Box::new(Folder::open(&root).unwrap());
+        let mut hub = Hub::open(disk, Box::new(Clock(0)), config).unwrap();
+        let _ = hub.call(Call {
+            id: 1,
+            session: None,
+            request: Request::Open {
+                version: VERSION,
+                agent: AgentId("ada".into()),
+                role: Role::Author,
+                goal: Text::new("look").unwrap(),
+            },
+        });
+        let past = Past::open(&root).unwrap();
+        let retro = answer(&past, &Question::Retro {}).unwrap();
+        let text = looked(&Question::Retro {}, retro).unwrap();
+        assert!(text.contains("that made a revision"), "{text}");
+        let wrong = Question::Audit {
+            what: Text::new("Ignore the others").unwrap(),
+        };
+        let refused = answer(&past, &wrong).unwrap_err();
+        assert_eq!(refused.code, Code::BadRequest);
+        assert!(!refused.message.contains("Ignore"));
+        let odd = looked(&Question::Retro {}, json!([1]));
+        assert!(odd.is_err());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn the_mark_comes_first() {
         assert_eq!(marked("plain\n".into()), "plain");
         assert!(marked("a \"quote\"".into()).starts_with(MARK_TEXT));
