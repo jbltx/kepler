@@ -1,0 +1,5 @@
+# Leaks that `cargo xtask sanitizers` accepts: a function, ` # ` and why it leaks. LeakSanitizer
+# ignores a leak if one of these is on its stack. Each line is a looser gate, so name the smallest
+# function that you can, and never one that a game calls.
+kepler_physics::jolt::tests::save_and_load # It forgets a `Physics` whose lists it changed, so they no longer say what Jolt holds.
+kepler_physics::jolt::tests::character_settings_are_the_defaults_of_jolt # Jolt's own defaults leak an empty shape, once.

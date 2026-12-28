@@ -31,3 +31,10 @@ runs:
     - name: Install the toolchain from rust-toolchain.toml
       shell: bash
       run: rustup toolchain install
+    # rodio plays sound through ALSA on Linux, and cpal needs its headers to build.
+    - name: Install the headers of ALSA
+      if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        sudo apt-get update -qq
+        sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends libasound2-dev >/dev/null

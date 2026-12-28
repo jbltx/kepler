@@ -16,3 +16,7 @@ xxhash-rust = { version = "0.8", features = ["xxh3"] }
 
 [dev-dependencies]
 kepler-math = { workspace = true }
+
+[[bench]]
+name = "ecs"
+harness = false

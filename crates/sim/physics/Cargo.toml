@@ -21,3 +21,7 @@ serde = { workspace = true }
 [[example]]
 name = "query_digest"
 crate-type = ["cdylib"]
+
+[[bench]]
+name = "physics"
+harness = false
