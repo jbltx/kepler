@@ -32,6 +32,9 @@ impl Character {
     pub fn new(glb: &[u8], markers: Option<&str>) -> Result<Self, String> {
         let mut model = Model::from_glb(glb).map_err(|e| e.to_string())?;
         for clip in 0..model.clips.len() {
+            if model.loops(clip) {
+                model.close_loop(clip, SEAM);
+            }
             let markers = if clip == 0 { markers } else { None };
             model.mark(clip, markers).map_err(|e| e.to_string())?;
         }
@@ -140,6 +143,9 @@ impl Character {
         if self.clips.get(Doing::Down) == Some(clip) {
             self.hold_on_origin(clip);
         }
+        if self.model.loops(clip) {
+            self.model.close_loop(clip, SEAM);
+        }
         // After the fixes above, which move the feet.
         self.model.mark(clip, markers).map_err(|e| e.to_string())?;
         self.measure_strides();
@@ -182,6 +188,12 @@ fn start_at_first_key(model: &mut Model, clip: usize) {
         c.seconds -= first;
     }
 }
+
+/// Seconds at the end of a clip that loops in which it blends towards its first pose. The run of
+/// arena's hero ends about 1/60 s short of where it starts, so its right foot jumped 6 to 7 cm at
+/// the seam, in the middle of a step. Over 0.1 s it still slid 4.7 cm of the 5 that a planted
+/// foot may. See [`Model::close_loop`].
+const SEAM: f32 = 0.15;
 
 /// The root bone of a humanoid skeleton, as Unity names it.
 const HIPS: &str = "Hips";
