@@ -163,6 +163,11 @@ impl<S: Show> Player<S> {
         self.show.status(&self.game)
     }
 
+    /// The cues since the last call, for the sounds.
+    pub fn heard(&mut self) -> Vec<kepler_audio::Cue> {
+        self.show.heard()
+    }
+
     /// What the screens show now.
     pub fn values(&self) -> kepler_ui::Values {
         self.show.values(&self.game)

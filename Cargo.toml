@@ -24,6 +24,7 @@ publish = false
 [workspace.dependencies]
 kepler-anim = { path = "crates/present/anim" }
 kepler-arena = { path = "games/arena" }
+kepler-audio = { path = "crates/present/audio" }
 kepler-audit = { path = "crates/author/audit" }
 kepler-blocks = { path = "crates/author/blocks" }
 kepler-content = { path = "crates/author/content" }
@@ -80,6 +81,9 @@ tungstenite = { version = "0.30", default-features = false, features = ["handsha
 egui = { version = "0.38.1", default-features = false, features = ["bytemuck"] }
 egui-winit = { version = "0.38.1", default-features = false }
 epaint_default_fonts = "0.38.1"
+# Sound, only for `crates/present`. See docs/decisions/0003-sound.md: symphonia, rodio's default
+# decoder, is MPL-2.0, so hound reads WAV instead.
+rodio = { version = "=0.23.0", default-features = false, features = ["playback", "hound"] }
 # The game's own screens: text and boxes. See docs/decisions/0004-game-ui-text.md.
 glyph_brush = "0.7.12"
 taffy = { version = "0.17.0", default-features = false, features = ["std", "taffy_tree", "flexbox", "content_size"] }

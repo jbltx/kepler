@@ -1,0 +1,20 @@
+[package]
+name = "kepler-audio"
+description = "Plays the sounds of gameplay cues, with rodio"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+# On Linux cpal needs the headers of ALSA to build, and CI doesn't have them yet. There a game is
+# silent for now.
+[target.'cfg(not(any(target_os = "linux", target_arch = "wasm32")))'.dependencies]
+rodio = { workspace = true }
+
+# A browser starts audio only after a click or a key: the player opens the device then.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+rodio = { workspace = true, features = ["wasm-bindgen"] }
