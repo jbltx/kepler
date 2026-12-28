@@ -974,6 +974,16 @@ mod tests {
         }
     }
 
+    /// At a distance of one, the weight is not rounded on its own. Both ways are close, but only one
+    /// gives the same bits as before.
+    #[test]
+    fn a_share_one_level_away_is_divided_last() {
+        let points = [(1.0, -9e307), (4.0, 9e307)];
+        let value: f64 = -9e307 * (2.0 / 3.0) + 9e307 / 3.0;
+        assert_ne!(value, -9e307 * (2.0 / 3.0) + 9e307 * (1.0 / 3.0));
+        assert_eq!(at(2.0, points).to_bits(), value.to_bits());
+    }
+
     #[test]
     fn a_curve_is_close_to_the_exact_value() {
         let mut numbers = vec![0.0];

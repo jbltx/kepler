@@ -306,3 +306,63 @@ fn a_character_falls_no_faster_than_the_limit() {
     (0..1000).for_each(|_| p.step(&BTreeMap::new()));
     assert_eq!(p.velocity(hero).unwrap().y, -FASTEST);
 }
+
+/// A joint holds each shape up to its leverage, along each axis and across them, and a large body
+/// up to how far from its centre a joint can reach.
+#[test]
+fn a_joint_holds_each_shape_up_to_its_limit() {
+    let shapes = [
+        Shape::Box {
+            half: Vec3::new(0.5, 1.0, 2.0),
+        },
+        Shape::Capsule {
+            half: 1.5,
+            radius: 0.5,
+        },
+        Shape::Sphere { radius: 0.7 },
+    ];
+    let directions = [
+        Vec3::X,
+        Vec3::Y,
+        Vec3::Z,
+        Vec3::new(0.3, 0.5, 0.8),
+        Vec3::new(-0.8, 0.5, -0.3),
+    ];
+    let mut cases = Vec::new();
+    for shape in &shapes {
+        for d in directions {
+            let d = d / d.dot(d).sqrt();
+            let reach = (LARGEST_LEVERAGE / leverage(shape, d)).sqrt();
+            assert!(reach < LARGEST_MOVING * 0.9, "{shape:?}");
+            cases.push((shape.clone(), d * reach));
+        }
+    }
+    // The leverage of this one is far from its limit.
+    let large = Shape::Sphere { radius: 50.0 };
+    let d = Vec3::new(1.0, 1.0, 1.0) / 3.0f32.sqrt();
+    assert!(leverage(&large, d * LARGEST_MOVING) < LARGEST_LEVERAGE / 2.0);
+    cases.push((large, d * LARGEST_MOVING));
+
+    for (shape, limit) in cases {
+        for (scale, holds) in [(0.999, true), (1.001, false)] {
+            let mut w = world(-9.81);
+            let [ground, load] = [(); 2].map(|()| w.spawn());
+            let mut p = w.part_mut::<Physics>(Physics::NAME);
+            p.add_body(ground, ball(Motion::Static, Vec3::ZERO, 1.0));
+            p.add_body(
+                load,
+                Body::new(shape.clone(), Motion::Dynamic, Vec3::Y * 200.0),
+            );
+            let joint = Joint {
+                a: load,
+                b: ground,
+                anchor_a: limit * scale,
+                anchor_b: Vec3::ZERO,
+                cone: 0.5,
+                twist: [0.0, 0.0],
+            };
+            let added = catch_unwind(AssertUnwindSafe(|| p.add_joint(joint)));
+            assert_eq!(added.is_ok(), holds, "{shape:?} at {}", scale);
+        }
+    }
+}
