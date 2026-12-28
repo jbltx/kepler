@@ -18,13 +18,17 @@ pub const CAST_FIREBALL: &str = include_str!("../playtests/cast-fireball.json");
 pub const WALK_INTO_LAVA: &str = include_str!("../playtests/walk-into-lava.json");
 pub const FIREBALL_DOWNS_GOBLIN: &str = include_str!("../playtests/rounds-goblin-goes-down.json");
 pub const HERO_RESPAWNS: &str = include_str!("../playtests/rounds-hero-respawns.json");
+pub const ROUND_WON: &str = include_str!("../playtests/rounds-won.json");
+pub const ROUND_LOST: &str = include_str!("../playtests/rounds-lost.json");
 /// All of them, in the order of the digest.
-pub const PLAYTESTS: [&str; 5] = [
+pub const PLAYTESTS: [&str; 7] = [
     MOVE_RIGHT,
     CAST_FIREBALL,
     WALK_INTO_LAVA,
     FIREBALL_DOWNS_GOBLIN,
     HERO_RESPAWNS,
+    ROUND_WON,
+    ROUND_LOST,
 ];
 
 pub enum Step {

@@ -1,6 +1,6 @@
 //! Rounds: who has no Health left goes down, and the body falls as a ragdoll.
 
-use kepler_arena::{Arena, DOCUMENTS, Input, Refused, Setup};
+use kepler_arena::{Arena, DOCUMENTS, Input, Outcome, Refused, Setup};
 use kepler_ecs::Entity;
 use kepler_math::Vec3;
 use kepler_replay::Game;
@@ -10,7 +10,7 @@ use std::sync::Arc;
 #[path = "../examples/arena_digest.rs"]
 #[allow(dead_code)] // Only its playtests.
 mod arena_digest;
-use arena_digest::{FIREBALL_DOWNS_GOBLIN, HERO_RESPAWNS, run};
+use arena_digest::{FIREBALL_DOWNS_GOBLIN, HERO_RESPAWNS, ROUND_LOST, ROUND_WON, run};
 
 /// The documents, with parts of them changed: the file, what was there, and what is there now.
 fn changed(changes: &[(&str, &str, &str)]) -> Result<Arc<Setup>, Refused> {
@@ -356,4 +356,94 @@ fn rules_out_of_range_are_refused() {
         let messages: Vec<_> = problems.iter().map(|p| &p.message[..]).collect();
         assert_eq!(messages, [message]);
     }
+}
+
+fn has(arena: &Arena, tag: &str) -> bool {
+    arena.view("player-1").unwrap().tag_count(TagId::of(tag)) > 0
+}
+
+/// The outcome at each label of a playtest, and whether the hero has the tags of both.
+fn outcomes(script: &str) -> Vec<(String, Option<Outcome>, bool, bool)> {
+    let setup = Arc::new(Setup::from_texts(&DOCUMENTS).unwrap());
+    let mut seen = vec![];
+    let mut ended = None;
+    run(&setup, script, |label, arena| {
+        // Once over, it stays over.
+        if ended.is_some() {
+            assert_eq!(arena.outcome(), ended);
+        }
+        ended = arena.outcome();
+        if let Some(label) = label {
+            let tags = (has(arena, "Round.Won"), has(arena, "Round.Lost"));
+            seen.push((label.to_owned(), arena.outcome(), tags.0, tags.1));
+        }
+    });
+    seen
+}
+
+fn rows(rows: &[(&str, Option<Outcome>)]) -> Vec<(String, Option<Outcome>, bool, bool)> {
+    let row = |(label, outcome): &(&str, Option<Outcome>)| {
+        let won = *outcome == Some(Outcome::Won);
+        let lost = *outcome == Some(Outcome::Lost);
+        ((*label).to_owned(), *outcome, won, lost)
+    };
+    rows.iter().map(row).collect()
+}
+
+#[test]
+fn the_round_is_won_when_both_goblins_are_down() {
+    // Four fireballs aren't enough for both. The hero gets a new life in the lava, with new Mana.
+    let expected = [
+        ("start", None),
+        ("one-down", None),
+        ("out-of-mana", None),
+        ("hero-down", None),
+        ("new-life", None),
+        ("won", Some(Outcome::Won)),
+        ("still-won", Some(Outcome::Won)),
+    ];
+    assert_eq!(outcomes(ROUND_WON), rows(&expected));
+}
+
+#[test]
+fn the_round_is_lost_when_the_hero_has_no_life_left() {
+    let expected = [
+        ("start", None),
+        ("first-down", None),
+        ("last-life", None),
+        ("last-health", None),
+        ("lost", Some(Outcome::Lost)),
+        ("stays-down", Some(Outcome::Lost)),
+    ];
+    assert_eq!(outcomes(ROUND_LOST), rows(&expected));
+}
+
+#[test]
+fn without_foes_the_round_is_never_won() {
+    let setup = changed(&[
+        ("arena_scene.yaml", "    team: Enemy\n", ""),
+        ("arena_scene.yaml", "    team: Enemy\n", ""),
+    ])
+    .unwrap();
+    let mut seen = None;
+    run(&setup, FIREBALL_DOWNS_GOBLIN, |_, arena| {
+        seen = Some(arena.outcome())
+    });
+    assert_eq!(seen, Some(None));
+}
+
+#[test]
+fn without_its_effect_a_round_still_ends() {
+    let weak = weak_hero_texts();
+    let kept: Vec<_> = weak
+        .iter()
+        .filter(|(name, _)| *name != "rounds_outcome.yaml")
+        .map(|(name, text)| (*name, &text[..]))
+        .collect();
+    let setup = Arc::new(Setup::from_texts(&kept).unwrap());
+    let mut arena = Arena::new(&setup, 7);
+    walk_into_lava(&mut arena);
+    ticks(&mut arena, 180);
+    walk_into_lava(&mut arena);
+    assert_eq!(arena.outcome(), Some(Outcome::Lost));
 }

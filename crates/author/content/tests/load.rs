@@ -280,8 +280,8 @@ fn the_order_of_the_files_changes_nothing() {
     };
     let effects = game.definitions.effects.iter().map(|e| &*e.name);
     let mut expected = names(Kind::GameplayEffect);
-    // Four of UGAS's arena, and the death of `rounds_dead_effect.yaml`.
-    assert!(expected.is_sorted() && expected.len() == 5);
+    // Four of UGAS's arena, and three of arena's own files `rounds_*`.
+    assert!(expected.is_sorted() && expected.len() == 7);
     expected.push("Arena#/regions/0/grantedTags");
     assert_eq!(effects.collect::<Vec<_>>(), expected);
 }
