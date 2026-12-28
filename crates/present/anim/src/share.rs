@@ -49,6 +49,7 @@ impl Model {
             name: name.to_owned(),
             seconds,
             channels,
+            markers: vec![],
         });
         Ok(self.clips.len() - 1)
     }

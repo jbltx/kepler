@@ -4,7 +4,7 @@ use crate::{
     figure::{self, Character, Characters},
     file,
     follow::Follow,
-    hashes, hud,
+    hashes, hud, marks,
     orbit::Orbit,
     picture,
     remap::{self, Remaps},
@@ -12,9 +12,17 @@ use crate::{
 };
 use kepler_arena::{DOCUMENTS, SCREENS, Setup};
 use kepler_render::Gpu;
-use std::{path::PathBuf, process::ExitCode, sync::Arc};
+use std::{
+    path::{Path, PathBuf},
+    process::ExitCode,
+    sync::Arc,
+};
 
 const USED_WRONG: u8 = 2;
+
+/// The end of the name of a marker file, beside the model file that it marks: `hero.glb` has
+/// `hero.glb.markers.json`. `build.rs` embeds arena's by the same name.
+const MARKERS_SUFFIX: &str = ".markers.json";
 
 const USAGE: &str = "usage: kepler-player [options]
 
@@ -28,7 +36,11 @@ const USAGE: &str = "usage: kepler-player [options]
                         draws nothing
   --model <file>        draws arena's characters with this glTF model, a GLB file, instead of
                         arena's hero and goblin. Its clips named idle, walk, cast, hit and death
-                        follow what each character does
+                        follow what each character does. A file beside it with `.markers.json`
+                        added to its name changes the markers of its first clip
+  --marks               plays each clip of arena's characters, or of --model, at arena's speeds, and
+                        prints how far each marker misses its constraint, such as how far a planted
+                        foot slides. `cargo xtask anim` runs it
   --figure <n>          prints a hash of the skinned test model at each of this many ticks, and
                         draws nothing
   --key <change>        changes a key of arena for the next runs in the window, such as
@@ -60,6 +72,7 @@ struct Options {
     reset_keys: bool,
     model: Option<PathBuf>,
     figure: Option<u64>,
+    marks: bool,
 }
 
 /// `None` for `--help`.
@@ -78,6 +91,7 @@ fn options(mut args: lexopt::Parser) -> std::result::Result<Option<Options>, lex
             Long("reset-keys") => options.reset_keys = true,
             Long("model") => options.model = Some(args.value()?.into()),
             Long("figure") => options.figure = Some(args.value()?.parse()?),
+            Long("marks") => options.marks = true,
             Long("help") | Short('h') => return Ok(None),
             _ => return Err(arg.unexpected()),
         }
@@ -122,6 +136,14 @@ fn options(mut args: lexopt::Parser) -> std::result::Result<Option<Options>, lex
     if options.model.is_some() && (options.hashes.is_some() || options.bodies.is_some()) {
         return Err("--model goes with arena, and not with --hashes or --bodies".into());
     }
+    let with_model = Options {
+        marks: true,
+        model: options.model.clone(),
+        ..Options::default()
+    };
+    if options.marks && options != with_model {
+        return Err("--marks goes alone or with --model".into());
+    }
     let alone = Options {
         figure: options.figure,
         ..Options::default()
@@ -155,6 +177,14 @@ fn play(options: &Options) -> Result {
     if options.key.is_some() || options.reset_keys {
         return change_keys(options);
     }
+    if options.marks {
+        let characters = characters(options)?.ok_or("no characters")?;
+        let rows = marks::rows(&characters);
+        print!("{}", marks::table(&rows));
+        let over = rows.iter().filter(|r| !r.is_within_limit()).count();
+        println!("{over} of {} markers over their limit", rows.len());
+        return Ok(());
+    }
     if let Some(ticks) = options.figure {
         for hash in figure::digests(ticks) {
             println!("{hash:016x}");
@@ -179,9 +209,23 @@ fn characters(options: &Options) -> Result<Option<Characters>> {
     let Some(path) = &options.model else {
         return Ok(Some(Characters::arena()));
     };
+    Ok(Some(Characters::all(read_model(path)?)))
+}
+
+/// The model in `path`, with the marker file beside it if there is one.
+fn read_model(path: &Path) -> Result<Character> {
     let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let character = Character::new(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
-    Ok(Some(Characters::all(character)))
+    let mut beside = path.as_os_str().to_owned();
+    beside.push(MARKERS_SUFFIX);
+    let beside = PathBuf::from(beside);
+    let markers = match std::fs::read_to_string(&beside) {
+        Ok(text) => Some(text),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(format!("{}: {e}", beside.display()).into()),
+    };
+    let character = Character::new(&bytes, markers.as_deref())
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(character)
 }
 
 fn without_window(options: &Options, frames: u64) -> Result {
@@ -232,6 +276,40 @@ mod tests {
         options(lexopt::Parser::from_args(args)).map_err(|e| e.to_string())
     }
 
+    /// `--model`, and so `cargo xtask anim --model`, reads the marker file beside the model.
+    #[test]
+    fn a_model_comes_with_the_marker_file_beside_it() {
+        let folder = std::env::temp_dir().join(format!("kepler-markers-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let model = folder.join("figure.glb");
+        std::fs::write(&model, kepler_anim::TEST_FIGURE).unwrap();
+        let names = |c: &Character| {
+            let markers = &c.model.clips[0].markers;
+            markers.iter().map(|m| m.name.clone()).collect::<Vec<_>>()
+        };
+        let without = read_model(&model).unwrap();
+        assert!(!names(&without).contains(&"head".to_owned()));
+        let beside = folder.join(format!("figure.glb{}", MARKERS_SUFFIX));
+        let text = r#"{ "markers": [{ "name": "head", "bone": "upper",
+            "constraint": { "kind": "look", "target": "foe", "axis": [0, 0, 1] },
+            "windows": [[0, 0.5]] }] }"#;
+        std::fs::write(&beside, text).unwrap();
+        let with = read_model(&model).unwrap();
+        assert!(
+            names(&with).contains(&"head".to_owned()),
+            "{:?}",
+            names(&with)
+        );
+        std::fs::write(
+            &beside,
+            r#"{ "markers": [{ "name": "a", "bone": "Tail" }] }"#,
+        )
+        .unwrap();
+        let refused = read_model(&model).unwrap_err().to_string();
+        assert!(refused.contains("no bone Tail"), "{refused}");
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
     #[test]
     fn options_that_make_no_sense_are_refused() {
         let good = parse(&[
@@ -256,6 +334,7 @@ mod tests {
             reset_keys: false,
             model: None,
             figure: None,
+            marks: false,
         };
         assert_eq!(good, Some(want));
         let model = parse(&["--model", "hero.glb", "--frames", "9"])
@@ -263,6 +342,8 @@ mod tests {
             .unwrap();
         assert_eq!(model.model, Some("hero.glb".into()));
         assert_eq!(parse(&["--figure", "9"]).unwrap().unwrap().figure, Some(9));
+        let marks = parse(&["--marks", "--model", "a.glb"]).unwrap().unwrap();
+        assert!(marks.marks && marks.model.is_some());
         let key = parse(&["--key", "Fire:Mouse.LeftButton:Key.F"])
             .unwrap()
             .unwrap();
@@ -287,6 +368,7 @@ mod tests {
             &["--model", "a.glb", "--hashes", "5"],
             &["--figure", "9", "--frames", "9"],
             &["--figure", "9", "--model", "a.glb"],
+            &["--marks", "--frames", "9"],
         ] {
             assert!(parse(bad).is_err(), "{bad:?}");
         }

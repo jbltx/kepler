@@ -12,12 +12,14 @@
 mod clips;
 mod glb;
 mod image;
+mod markers;
 mod matrix;
 mod pose;
 mod share;
 
-pub use clips::{Animator, CLIPS, Clips, Doing, Signs};
+pub use clips::{Animator, CLIPS, Clips, Doing, Signs, TICKS_PER_SECOND};
 pub use glb::Error;
+pub use markers::{Constraint, FEET, Kind, Marker, Miss, Play};
 pub use matrix::Matrix;
 pub use pose::{Pose, Skinned, Trs};
 
@@ -103,6 +105,8 @@ pub struct Clip {
     /// The last time of its keys, in seconds.
     pub seconds: f32,
     pub channels: Vec<Channel>,
+    /// What it promises about points on its bones. [`Model::mark`] gives them.
+    pub markers: Vec<Marker>,
 }
 
 #[derive(Clone, Debug, PartialEq)]

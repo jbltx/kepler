@@ -1,13 +1,16 @@
 use crate::Model;
 
 /// The ticks of the simulation in a second.
-const TICKS_PER_SECOND: f32 = 60.0;
+pub const TICKS_PER_SECOND: f32 = 60.0;
 
 /// What a character does in the game, as far as its clip goes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Doing {
     Idle,
     Walking,
+    /// Walking fast. [`Doing::of`] never says it: the picture picks it from the speed, and a model
+    /// without a run clip plays its walk.
+    Running,
     Casting,
     Hit,
     Down,
@@ -24,7 +27,8 @@ pub struct Signs {
 }
 
 impl Doing {
-    /// The one that matters most: down, then hit, then casting, then walking.
+    /// The one that matters most: down, then hit, then casting, then walking. Walking stands for
+    /// any speed: the picture may run instead.
     #[must_use]
     pub fn of(signs: Signs) -> Self {
         if signs.is_down {
@@ -43,7 +47,7 @@ impl Doing {
     /// Whether its clip starts again at its end. The others hold their last pose.
     #[must_use]
     pub fn loops(self) -> bool {
-        matches!(self, Self::Idle | Self::Walking)
+        matches!(self, Self::Idle | Self::Walking | Self::Running)
     }
 
     fn index(self) -> usize {
@@ -53,9 +57,10 @@ impl Doing {
 
 /// The names of the clip for each [`Doing`]. The first one that a model has wins. A name matches
 /// without regard to case, and also after the last `|`, as Blender writes `Armature|Walk`.
-pub const CLIPS: [(Doing, &[&str]); 5] = [
+pub const CLIPS: [(Doing, &[&str]); 6] = [
     (Doing::Idle, &["idle"]),
     (Doing::Walking, &["walk", "run"]),
+    (Doing::Running, &["run"]),
     (Doing::Casting, &["cast", "attack", "claw"]),
     (Doing::Hit, &["hit", "hurt"]),
     (Doing::Down, &["death", "die", "down"]),
@@ -64,7 +69,7 @@ pub const CLIPS: [(Doing, &[&str]); 5] = [
 /// The clip of a model for each [`Doing`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Clips {
-    chosen: [Option<usize>; 5],
+    chosen: [Option<usize>; 6],
 }
 
 impl Clips {
@@ -76,7 +81,7 @@ impl Clips {
 
     #[must_use]
     pub fn with_names(model: &Model, names: &[(Doing, &[&str])]) -> Self {
-        let mut chosen = [None; 5];
+        let mut chosen = [None; 6];
         for (doing, names) in names {
             chosen[doing.index()] = names.iter().find_map(|name| {
                 model
@@ -89,10 +94,20 @@ impl Clips {
     }
 
     /// The clip for `doing`. A model without one plays its idle clip, and without that its rest
-    /// pose.
+    /// pose. Without a run clip it plays its walk.
     #[must_use]
     pub fn get(&self, doing: Doing) -> Option<usize> {
-        self.chosen[doing.index()].or(self.chosen[Doing::Idle.index()])
+        let mut chosen = self.chosen[doing.index()];
+        if doing == Doing::Running {
+            chosen = chosen.or(self.chosen[Doing::Walking.index()]);
+        }
+        chosen.or(self.chosen[Doing::Idle.index()])
+    }
+
+    /// Whether the model has a clip of its own for `doing`, without falling back to another.
+    #[must_use]
+    pub fn has(&self, doing: Doing) -> bool {
+        self.chosen[doing.index()].is_some()
     }
 }
 
@@ -103,25 +118,53 @@ fn matches(clip: &str, name: &str) -> bool {
         .any(|c| c.trim().eq_ignore_ascii_case(name))
 }
 
-/// The clip of one character, and the tick it began. Only the picture keeps it: it follows from
-/// the [`Doing`] of each tick, and nothing goes back into the game.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// The clip of one character, the tick it began, and how far into it the character is. Only the
+/// picture keeps it: it follows from the [`Doing`] of each tick, and nothing goes back into the game.
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Animator {
     doing: Doing,
     since: u64,
+    /// The last tick of [`Animator::update`], the seconds of the clip then, and the seconds of the
+    /// clip in each second of the game since.
+    at: u64,
+    seconds: f32,
+    rate: f32,
 }
 
 impl Animator {
     #[must_use]
     pub fn new(doing: Doing, tick: u64) -> Self {
-        Self { doing, since: tick }
+        Self {
+            doing,
+            since: tick,
+            at: tick,
+            seconds: 0.0,
+            rate: 1.0,
+        }
     }
 
     /// A clip starts again only when the [`Doing`] changes.
     pub fn update(&mut self, doing: Doing, tick: u64) {
-        if doing != self.doing {
+        self.update_at_rate(doing, tick, 1.0);
+    }
+
+    /// As [`Animator::update`], and from `tick` on the clip plays `rate` seconds in each second of
+    /// the game, as a walk does at the speed of the character. The clip goes on from where it is,
+    /// so a new rate doesn't make it jump.
+    pub fn update_at_rate(&mut self, doing: Doing, tick: u64, rate: f32) {
+        if doing == self.doing {
+            #[allow(clippy::cast_precision_loss)] // Ticks between two updates, a few.
+            let ticks = tick.saturating_sub(self.at) as f32;
+            self.seconds += ticks / TICKS_PER_SECOND * self.rate;
+            self.at = self.at.max(tick);
+        } else {
             *self = Self::new(doing, tick);
         }
+        self.rate = if rate.is_finite() && rate > 0.0 {
+            rate
+        } else {
+            1.0
+        };
     }
 
     #[must_use]
@@ -134,14 +177,22 @@ impl Animator {
     #[must_use]
     pub fn time(&self, model: &Model, clips: &Clips, tick: u64, part: f32) -> (Option<usize>, f32) {
         let clip = clips.get(self.doing);
-        #[allow(clippy::cast_precision_loss)] // Far fewer ticks than 2^24 in one clip.
-        let seconds = (tick.saturating_sub(self.since) as f32 + part) / TICKS_PER_SECOND;
+        // Before the clip began it is at its start.
+        let tick = tick.max(self.since);
+        #[allow(clippy::cast_precision_loss)] // Far fewer ticks than 2^24 from the last update.
+        let ticks = if tick >= self.at {
+            (tick - self.at) as f32
+        } else {
+            -((self.at - tick) as f32)
+        } + part;
+        let seconds = self.seconds + ticks / TICKS_PER_SECOND * self.rate;
         let length = clip.map_or(0.0, |c| model.clips[c].seconds);
         let seconds = if self.doing.loops() && length > 0.0 {
             // `%` on floats is exact.
-            seconds % length
+            let s = seconds % length;
+            if s < 0.0 { s + length } else { s }
         } else {
-            seconds.min(length)
+            kepler_math::f32::clamp(seconds, 0.0, length)
         };
         (clip, seconds)
     }
@@ -188,8 +239,8 @@ mod tests {
     }
 
     #[test]
-    fn only_idle_and_walking_loop() {
+    fn only_idle_walking_and_running_loop() {
         let loops: Vec<_> = CLIPS.iter().map(|(d, _)| d.loops()).collect();
-        assert_eq!(loops, [true, true, false, false, false]);
+        assert_eq!(loops, [true, true, true, false, false, false]);
     }
 }

@@ -9,6 +9,7 @@ cargo xtask gate                 # every PR gate, CI runs it for you
 cargo test -p kepler-ecs         # one crate, while you work
 cargo xtask rules                # the rules that need no build
 cargo xtask hash-compare         # state hashes: native, wasm32 and golden
+cargo xtask anim                 # how far the markers of each clip miss, such as sliding feet
 cargo xtask room                 # is there room for one more worker here?
 cargo xtask update 12            # merges main into the branch of PR 12, and of the PRs it needs
 cargo xtask tidy                 # removes the checkouts of agents whose PR is merged

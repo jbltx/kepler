@@ -381,6 +381,35 @@ fn the_clip_follows_what_the_character_does() {
     assert!((seconds - 0.5).abs() < 1e-6, "{seconds}");
 }
 
+/// A walk plays as fast as the character goes, and a new rate goes on from where the clip is.
+#[test]
+fn a_clip_plays_at_its_rate_without_a_jump() {
+    let model = model();
+    let clips = Clips::new(&model);
+    let mut walking = Animator::new(Doing::Walking, 0);
+    walking.update_at_rate(Doing::Walking, 0, 0.5);
+    let at = |a: &Animator, tick, part| a.time(&model, &clips, tick, part).1;
+    // Half a second of the clip in a second of the game.
+    assert!((at(&walking, 30, 0.0) - 0.25).abs() < 1e-6);
+    walking.update_at_rate(Doing::Walking, 30, 1.5);
+    assert!((at(&walking, 30, 0.0) - 0.25).abs() < 1e-6);
+    // The tick before the update, and part of the way to it, at the new rate.
+    let before = at(&walking, 29, 0.5);
+    assert!(
+        (before - (0.25 - 0.5 / 60.0 * 1.5)).abs() < 1e-6,
+        "{before}"
+    );
+    assert!((at(&walking, 40, 0.0) - (0.25 + 10.0 / 60.0 * 1.5)).abs() < 1e-6);
+    // A clip that starts again starts at rate 1, and before it began it is at its start.
+    walking.update_at_rate(Doing::Idle, 50, 3.0);
+    walking.update(Doing::Idle, 50);
+    assert!((at(&walking, 49, 0.5) - 0.5 / 60.0).abs() < 1e-6);
+    // A rate that isn't above 0 plays at 1.
+    let mut stuck = Animator::new(Doing::Walking, 0);
+    stuck.update_at_rate(Doing::Walking, 0, f32::NAN);
+    assert!((at(&stuck, 30, 0.0) - 0.5).abs() < 1e-6);
+}
+
 #[test]
 fn a_model_without_a_clip_plays_idle_or_rests() {
     let model = model();
@@ -389,6 +418,20 @@ fn a_model_without_a_clip_plays_idle_or_rests() {
     let none = Clips::with_names(&model, &[(Doing::Idle, &["sleep"])]);
     assert_eq!(none.get(Doing::Walking), None);
     assert_eq!(model.pose(None, 0.3), model.rest());
+}
+
+#[test]
+fn a_model_without_a_run_clip_runs_with_its_walk() {
+    let model = model();
+    let clips = Clips::new(&model);
+    assert!(!clips.has(Doing::Running) && clips.has(Doing::Walking));
+    assert_eq!(clips.get(Doing::Running), model.clip("walk"));
+    let run = Clips::with_names(
+        &model,
+        &[(Doing::Walking, &["walk"]), (Doing::Running, &["cast"])],
+    );
+    assert!(run.has(Doing::Running));
+    assert_eq!(run.get(Doing::Running), model.clip("cast"));
 }
 
 #[test]
