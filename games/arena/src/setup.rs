@@ -184,6 +184,15 @@ impl Setup {
         self.tags.contains(tag)
     }
 
+    /// The `InputMapping` document. A player can change its keys, see [`Keys::rebind`](crate::Keys::rebind).
+    #[must_use]
+    pub fn input_mapping(&self) -> &Value {
+        self.actions
+            .mapping
+            .as_ref()
+            .expect("`new` refuses a game without one")
+    }
+
     /// What the documents say and the game doesn't do yet.
     #[must_use]
     pub fn notes(&self) -> &[Problem] {

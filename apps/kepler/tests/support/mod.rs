@@ -68,7 +68,7 @@ impl Project {
 
     fn arena_without(left_out: impl Fn(&str) -> bool) -> Self {
         let project = Self::new(&[]);
-        for folder in ["entities", "playtests"] {
+        for folder in ["entities", "playtests", "ui"] {
             fs::create_dir(project.root.join(folder)).unwrap();
             for file in fs::read_dir(ARENA.join(folder)).unwrap() {
                 let file = file.unwrap();
