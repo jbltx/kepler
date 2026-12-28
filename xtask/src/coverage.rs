@@ -383,9 +383,10 @@ fn per_crate(report: &str, crates: &[Crate]) -> Result<Values> {
         else {
             continue;
         };
-        // Tests cover themselves. Only the code that they test counts.
+        // Tests cover themselves. Only the code that they test counts. A build script runs only
+        // while cargo builds, where coverage never sees it, even when a test includes it.
         let inner = path.strip_prefix(folder).unwrap_or(path);
-        if ["tests", "benches", "examples"]
+        if ["tests", "benches", "examples", "build.rs"]
             .iter()
             .any(|d| inner.starts_with(d))
         {
@@ -466,6 +467,8 @@ mod tests {
             file("/w/gates/scenes/src/../../../crates/sim/spatial/src/shared.rs", 1, 4),
             file("/w/crates/sim/spatial/src/shared.rs", 4, 4),
             file("/w/games/arena/src/lib.rs", 1, 2),
+            // Arena's tests include its build script, whose `main` only cargo runs.
+            file("/w/games/arena/tests/../build.rs", 5, 20),
             // A folder whose name only starts like a crate's.
             file("/w/games/arena-old/src/lib.rs", 0, 50),
         ]}]});
