@@ -4,7 +4,7 @@
 //! `GoblinBehavior` for each placement of `Goblin`, and so on for any name. Each file `goblin_*` in
 //! `entities/` is arena's own.
 
-use kepler_content::{Game, Problem, Scene};
+use kepler_content::{Game, Kind, Problem, Scene, Value};
 use kepler_ugas::EffectId;
 use std::collections::BTreeMap;
 
@@ -24,6 +24,8 @@ pub(crate) struct Behaviors {
     pub of: Vec<Option<Behavior>>,
     /// The effect that grants `State.Perceiving`. Without it, nobody becomes aware.
     pub perceiving: Option<EffectId>,
+    /// The document of that effect. A run that goes on holds effects made from it.
+    pub perceiving_document: Option<Value>,
 }
 
 /// Larger ones would ask the physics for more than it answers.
@@ -66,9 +68,18 @@ impl Behaviors {
                 .entry(controller)
                 .or_insert_with(|| read(controller))
         });
+        let of = of.collect();
+        let perceiving = granting(game, "State.Perceiving", problems);
+        let documents = game.documents.iter();
+        let mut effects = documents.filter(|d| d.kind == Kind::GameplayEffect);
+        let perceiving_document = perceiving.and_then(|id| {
+            let found = effects.find(|d| d.name().map(EffectId::of) == Some(id))?;
+            Some(found.value.clone())
+        });
         Self {
-            of: of.collect(),
-            perceiving: granting(game, "State.Perceiving", problems),
+            of,
+            perceiving,
+            perceiving_document,
         }
     }
 }

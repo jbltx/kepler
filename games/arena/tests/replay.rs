@@ -167,6 +167,30 @@ fn a_run_goes_on_with_other_rules_but_not_with_another_start() {
             "    level: 2\n",
             "of `PlayerCharacter`",
         ),
+        (
+            "goblin_behavior.yaml",
+            "defaultBaseValue: 6.0",
+            "defaultBaseValue: 7.0",
+            "by themselves",
+        ),
+        (
+            "goblin_behavior.yaml",
+            "name: GoblinBehavior\n",
+            "name: OgreBehavior\n",
+            "by themselves",
+        ),
+        (
+            "goblin_perceiving.yaml",
+            "  - State.Perceiving\nmetadata",
+            "  - State.Combat\nmetadata",
+            "`State.Perceiving`",
+        ),
+        (
+            "goblin_perceiving.yaml",
+            "displayName: Perceiving",
+            "displayName: Aware",
+            "`State.Perceiving`",
+        ),
     ] {
         let why = next(file, from, to).unwrap_err();
         assert!(why.contains(what), "{why}");

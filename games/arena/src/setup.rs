@@ -151,7 +151,8 @@ impl Setup {
     }
 
     /// Whether a game with the documents of `before` can go on with these. The scene, and what a
-    /// controller starts with, are in the state, so a change to them would do nothing.
+    /// controller starts with, are in the state, so a change to them would do nothing. Who sees
+    /// whom is in the state too, so behaviors and the effect of perceiving can't change either.
     ///
     /// # Errors
     /// Says what such a game can't change.
@@ -173,6 +174,11 @@ impl Setup {
                     "the attributes of `{name}`, their Base Values, its abilities or its tags"
                 ));
             }
+        }
+        if self.behaviors != before.behaviors {
+            return fail(
+                "what controllers do by themselves, or the effect that grants `State.Perceiving`",
+            );
         }
         Ok(())
     }
