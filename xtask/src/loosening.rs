@@ -18,6 +18,7 @@ use crate::{
     baselines::{self, Better},
     mutants,
     run::{bytes_in, output},
+    unsafes,
 };
 
 /// Set by CI once a reviewer set the status `gate-review` on the PR's last commit.
@@ -27,9 +28,10 @@ const BUDGETS: &str = "gates/budgets.json";
 const BASELINES: &str = "gates/baselines";
 const GOLDEN: &str = "gates/golden";
 /// Each line lets one place break a rule.
-const LISTS: [&str; 2] = [
+const LISTS: [&str; 3] = [
     "gates/rules/exceptions.txt",
     "crates/sim/equivalent-mutants.txt",
+    crate::sanitizers::LEAKS,
 ];
 /// The other gates in TOML. `rules` refuses a `clippy.toml` anywhere else.
 const TOMLS: [&str; 3] = [
@@ -135,12 +137,20 @@ fn loosened(files: &impl Versions) -> Result<Vec<String>> {
         let gate = baselines::ALL.iter().find(|g| Some(g.name) == name);
         numbers(&path, gate.map(|g| g.better))?;
     }
+    // A list that wasn't there is a new gate: nothing checked those places before.
     for path in LISTS {
-        let added = new_lines(
-            &files.before(path)?.unwrap_or_default(),
-            &files.now(path)?.unwrap_or_default(),
-        );
+        let Some(before) = files.before(path)? else {
+            continue;
+        };
+        let added = new_lines(&before, &files.now(path)?.unwrap_or_default());
         found.extend(added.into_iter().map(|l| format!("{path}: new line: {l}")));
+    }
+    // The same for this list.
+    let path = unsafes::LIST;
+    if let Some(before) = files.before(path)? {
+        let now = unsafes::parse(&files.now(path)?.unwrap_or_default())?;
+        let looser = unsafes::looser(&unsafes::parse(&before)?, &now);
+        found.extend(looser.into_iter().map(|w| format!("{path}: {w}")));
     }
     for path in TOMLS {
         let before = toml(path, files.before(path)?)?;
@@ -418,7 +428,30 @@ mod tests {
                 "# changed\na.rs allow # why not\na.rs allow # b\n",
             );
             assert_eq!(found, [format!("{path}: new line: a.rs allow")]);
+            let mut first = Fake::default();
+            first.now.insert(path, before.into());
+            assert_eq!(loosened(&first).unwrap(), [] as [String; 0]);
         }
+    }
+
+    #[test]
+    fn unsafe_may_not_get_more_room() {
+        let path = unsafes::LIST;
+        let before = "a.rs 2 miri # A.\n";
+        assert_eq!(
+            change(path, before, "a.rs 1 miri # Fewer.\n"),
+            [] as [String; 0]
+        );
+        assert_eq!(
+            change(path, before, "a.rs 3 miri # A.\nb.rs 1 review # B.\n"),
+            [
+                format!("{path}: a.rs: 2 to 3"),
+                format!("{path}: b.rs is new")
+            ]
+        );
+        let mut first = Fake::default();
+        first.now.insert(path, before.into());
+        assert_eq!(loosened(&first).unwrap(), [] as [String; 0]);
     }
 
     #[test]
