@@ -4,6 +4,7 @@
 //! somebody changed the key bindings, it is the same from a keyboard and from a touch screen, and an
 //! agent can play without inventing keys. Which keys are down isn't state: only [`Keys`] knows it.
 
+use crate::Decision;
 use kepler_content::{Document, Game, Kind, Problem, Value};
 use kepler_ugas::TagId;
 use serde::{Deserialize, Serialize};
@@ -19,6 +20,12 @@ pub enum Input {
     Move([f32; 2]),
     /// Pressed an action, such as `Fire`. Tries the abilities that have it as their input.
     Press(String),
+    /// A decision for a character that somebody drives, such as a goblin. See
+    /// [`minds`](crate::minds).
+    Decide {
+        character: String,
+        decision: Decision,
+    },
 }
 
 /// What the input documents say.

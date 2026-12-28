@@ -38,7 +38,8 @@
 //!    pay, and run up to their first wait. They see everybody where the last tick left them.
 //! 2. **Respawns**: the player stands up again at its spawn point if it is due, with a new life.
 //! 3. **Movement**: whether the player may walk now. Each goblin that sees somebody turns to it and
-//!    walks there, see the [`chase`] module.
+//!    walks there, see the [`chase`] module. One that somebody drives does what it decided, see the
+//!    [`minds`] module.
 //! 4. **Physics** moves everybody to where they are at the end of the tick.
 //! 5. **Regions**: who is inside there gets the effects, then who is not loses them.
 //! 6. **Perception**: goblins look, each every few ticks, see the [`perception`] module.
@@ -57,6 +58,7 @@ mod explain;
 mod game;
 mod happened;
 mod input;
+pub mod minds;
 pub mod perception;
 mod regions;
 mod rounds;
@@ -68,6 +70,7 @@ pub use happened::{Cued, Happened};
 pub use input::{Input, Keys};
 /// Of a region in [`Setup::scene`].
 pub use kepler_content::Shape as RegionShape;
+pub use minds::{DEADLINE, Decision, Seen, Sight};
 pub use regions::on_ground;
 pub use rounds::Outcome;
 pub use setup::{DOCUMENTS, Refused, SCREENS, Setup};

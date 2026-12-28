@@ -917,6 +917,12 @@ fn every_message_from_the_hub_survives_json() {
                 .into(),
             ),
         },
+        Reply::Driving { deadline: 120 },
+        Reply::Sensed {
+            tick: 7,
+            sight: json!({ "sees": [{ "name": "player-1", "position": [0.0, 0.0, -3.5] }] }),
+        },
+        Reply::Acted { tick: 8 },
     ];
     for value in awkward() {
         replies.push(Reply::Values {
@@ -1189,6 +1195,17 @@ fn every_message_to_the_hub_survives_json() {
         Request::TurnedDown {
             tool: Tool::AddTask,
             code: Code::NotFound,
+        },
+        Request::Drive {
+            game: GameId("g".into()),
+            character: "goblin-1".into(),
+        },
+        Request::Sense {},
+        Request::Act {
+            action: json!({ "chase": "player-1" }),
+        },
+        Request::Act {
+            action: json!("stand"),
         },
     ];
     let command = |command| Control::Command { command };
@@ -1500,6 +1517,37 @@ fn a_call_turned_down_before_the_hub_reads_from_json() {
     ] {
         assert!(from_value::<Request>(bad.clone()).is_err(), "{bad}");
     }
+}
+
+/// A player drives a character: it takes one, senses and acts. The game reads the action, so any
+/// JSON goes through, but the requests themselves have no other fields.
+#[test]
+fn a_player_drives_a_character_in_json() {
+    let drive = json!({ "type": "drive", "game": "g", "character": "goblin-1" });
+    let parsed: Request = from_value(drive.clone()).unwrap();
+    assert_eq!(parsed.asked(), Asked::Drive);
+    assert_eq!(to_value(&parsed).unwrap(), drive);
+    let sense: Request = from_value(json!({ "type": "sense" })).unwrap();
+    assert_eq!((sense.asked(), sense), (Asked::Sense, Request::Sense {}));
+    let act = json!({ "type": "act", "action": { "walk": [1.0, 0.0] } });
+    let parsed: Request = from_value(act.clone()).unwrap();
+    assert_eq!(parsed.asked(), Asked::Act);
+    assert_eq!(to_value(&parsed).unwrap(), act);
+    for bad in [
+        json!({ "type": "drive", "game": "g" }),
+        json!({ "type": "drive", "game": "g", "character": "goblin-1", "as": "admin" }),
+        json!({ "type": "sense", "character": "goblin-1" }),
+        json!({ "type": "act" }),
+        json!({ "type": "act", "action": "stand", "tick": 3 }),
+    ] {
+        assert!(from_value::<Request>(bad.clone()).is_err(), "{bad}");
+    }
+    let sensed = json!({ "type": "sensed", "tick": 3, "sight": null });
+    let reply: Reply = from_value(sensed.clone()).unwrap();
+    assert_eq!(to_value(&reply).unwrap(), sensed);
+    let driving: Reply = from_value(json!({ "type": "driving", "deadline": 120 })).unwrap();
+    assert_eq!(driving, Reply::Driving { deadline: 120 });
+    assert!(from_value::<Reply>(json!({ "type": "acted" })).is_err());
 }
 
 #[test]

@@ -17,14 +17,43 @@ const VIEW: View = View {
     sight: 100.0,
 };
 
-fn gpu() -> Option<Gpu> {
+/// A device for the tests that draw, and whether it does. Without a graphics card, such as on CI,
+/// it is one that draws nothing: wgpu still checks every call and the read back still runs, but
+/// the pixels are zero, so [`check!`] doesn't judge them.
+struct Device {
+    gpu: Gpu,
+    draws: bool,
+}
+
+impl std::ops::Deref for Device {
+    type Target = Gpu;
+    fn deref(&self) -> &Gpu {
+        &self.gpu
+    }
+}
+
+fn device() -> Device {
     match pollster::block_on(Gpu::new()) {
-        Ok(gpu) => Some(gpu),
+        Ok(gpu) => Device { gpu, draws: true },
         Err(e) => {
-            let _ = writeln!(std::io::stderr(), "SKIPPED a test that draws: {e}");
-            None
+            let _ = writeln!(
+                std::io::stderr(),
+                "SKIPPED the pixels of a test that draws, which runs on a device that draws nothing: {e}"
+            );
+            Device {
+                gpu: Gpu::noop(),
+                draws: false,
+            }
         }
     }
+}
+
+/// `assert!` about pixels, which only a device that draws can fail. The condition always runs.
+macro_rules! check {
+    ($device:expr, $holds:expr $(, $($message:tt)+)?) => {{
+        let holds: bool = $holds;
+        assert!(holds || !$device.draws $(, $($message)+)?);
+    }};
 }
 
 type Image = Vec<[f32; 4]>;
@@ -135,6 +164,23 @@ fn halves_round_trip() {
 }
 
 #[test]
+fn halves_keep_nan_infinity_and_the_sign() {
+    assert!(f32_from(half_from(f32::NAN)).is_nan());
+    assert_eq!(f32_from(half_from(f32::NEG_INFINITY)), f32::NEG_INFINITY);
+    assert_eq!(f32_from(half_from(-2.5)), -2.5);
+    // Too small for 16 bits: zero, with its sign.
+    assert_eq!(half_from(-1e-10), 0x8000);
+}
+
+#[test]
+fn sizes_halve_to_at_least_one_pixel() {
+    assert_eq!(Size::Frame(2).half(), Size::Frame(4));
+    assert_eq!(Size::Fixed([5, 1]).half(), Size::Fixed([2, 1]));
+    assert_eq!(Size::Volume(1).half(), Size::Volume(1));
+    assert_eq!(Size::Volume(8).half().pixels([100, 100]), [4, 4, 4]);
+}
+
+#[test]
 fn the_jitter_stays_inside_a_pixel_and_averages_to_its_middle() {
     let points: Vec<_> = (0..16).map(jitter).collect();
     assert!(points.iter().flatten().all(|v| (-0.5..0.5).contains(v)));
@@ -146,7 +192,7 @@ fn the_jitter_stays_inside_a_pixel_and_averages_to_its_middle() {
 
 #[test]
 fn a_separable_blur_matches_the_cpu() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = device();
     let size = [24, 16];
     let input = image(size, |x, y| {
         let i = y * 24 + x;
@@ -161,13 +207,13 @@ fn a_separable_blur_matches_the_cpu() {
         let got = read(&gpu, &chain, "out");
         let error = largest_difference(&got, &want, 4);
         // Within what 16 bits keep, twice.
-        assert!(error < 6e-3, "{error}");
+        check!(gpu, error < 6e-3, "{error}");
     }
 }
 
 #[test]
 fn a_square_kernel_matches_the_cpu() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = device();
     let size = [17, 11];
     let input = image(size, |x, y| [noise(y * 17 + x, 7), 0.5, 0.0, 1.0]);
     let random: Vec<f32> = (0..25).map(|i| noise(i, 9) - 0.5).collect();
@@ -196,7 +242,7 @@ fn a_square_kernel_matches_the_cpu() {
             sum
         });
         let error = largest_difference(&read(&gpu, &chain, "out"), &want, 4);
-        assert!(error < 4e-3, "{side}: {error}");
+        check!(gpu, error < 4e-3, "{side}: {error}");
     }
 }
 
@@ -208,7 +254,7 @@ fn mean(pixels: &[[f32; 4]], channel: usize) -> f32 {
 
 #[test]
 fn downsampling_keeps_the_average_and_upsampling_adds() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = device();
     let size = [64, 32];
     #[allow(clippy::cast_precision_loss)]
     let smooth = image(size, |x, y| {
@@ -223,20 +269,26 @@ fn downsampling_keeps_the_average_and_upsampling_adds() {
     assert_eq!(half.len(), 32 * 16);
     let quarter = read(&gpu, &chain, &levels[1]);
     for level in [&half, &quarter] {
-        assert!((mean(level, 0) - mean(&smooth, 0)).abs() < 0.01);
-        assert!(
+        check!(gpu, (mean(level, 0) - mean(&smooth, 0)).abs() < 0.01);
+        check!(
+            gpu,
             level.iter().all(|p| (p[1] - 2.0).abs() < 2e-3),
             "flat light stays"
         );
     }
     // The constant channel: 2 + 2 × 2.
     let up = read(&gpu, &chain, "up");
-    assert!(up.iter().all(|p| (p[1] - 6.0).abs() < 1e-2), "{:?}", up[0]);
+    check!(
+        gpu,
+        up.iter().all(|p| (p[1] - 6.0).abs() < 1e-2),
+        "{:?}",
+        up[0]
+    );
 }
 
 #[test]
 fn wide_blurs_spread_a_bright_pixel_and_keep_flat_light() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = device();
     let size = [64, 64];
     let spot = image(size, |x, y| {
         let bright = if (x, y) == (32, 32) { 100.0 } else { 0.0 };
@@ -252,21 +304,25 @@ fn wide_blurs_spread_a_bright_pixel_and_keep_flat_light() {
         let chain = run(&gpu, &passes, size, &[(COLOR, spot.clone())]);
         let out = read(&gpu, &chain, "out");
         let at = |x: usize, y: usize| out[y * 64 + x][0];
-        assert!(
+        check!(
+            gpu,
             at(32, 32) < 20.0,
             "{name}: the peak spreads: {}",
             at(32, 32)
         );
-        assert!(
+        check!(
+            gpu,
             at(36, 32) > 0.05 && at(32, 28) > 0.05,
             "{name}: light around it"
         );
         let total: f32 = out.iter().map(|p| p[0]).sum();
-        assert!(
+        check!(
+            gpu,
             (total - 100.0).abs() < 15.0,
             "{name}: as much light: {total}"
         );
-        assert!(
+        check!(
+            gpu,
             out.iter().all(|p| (p[1] - 0.75).abs() < 2e-3),
             "{name}: flat light stays"
         );
@@ -275,7 +331,7 @@ fn wide_blurs_spread_a_bright_pixel_and_keep_flat_light() {
 
 #[test]
 fn sobel_finds_known_edges() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = device();
     let size = [16, 8];
     let step = image(size, |x, _| {
         let right = x >= 8;
@@ -309,11 +365,11 @@ fn sobel_finds_known_edges() {
         for x in 0..16 {
             let (l, n) = (luma[y * 16 + x], normal[y * 16 + x]);
             let on_edge = x == 7 || x == 8;
-            assert_eq!(l[0] > 0.5, on_edge, "luma {x} {y}: {l:?}");
-            assert_eq!(n[0] > 0.5, on_edge, "normals {x} {y}: {n:?}");
+            check!(gpu, (l[0] > 0.5) == on_edge, "luma {x} {y}: {l:?}");
+            check!(gpu, (n[0] > 0.5) == on_edge, "normals {x} {y}: {n:?}");
             if on_edge {
                 // Brighter to the right, and the same up and down.
-                assert!(l[1] > 0.5 && l[2].abs() < 1e-3, "{l:?}");
+                check!(gpu, l[1] > 0.5 && l[2].abs() < 1e-3, "{l:?}");
             }
         }
     }
@@ -353,7 +409,7 @@ fn ndc(x: usize, y: usize, [w, h]: [u32; 2]) -> [f32; 2] {
 
 #[test]
 fn depth_becomes_metres_and_positions_land_where_the_camera_saw_them() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = device();
     let size = [20, 12];
     let depth = image(size, |x, y| {
         [0.9 + 0.099 * noise(y * 20 + x, 4), 0.0, 0.0, 0.0]
@@ -370,7 +426,12 @@ fn depth_becomes_metres_and_positions_land_where_the_camera_saw_them() {
     let metres = read(&gpu, &chain, "metres");
     for (got, raw) in metres.iter().zip(&depth) {
         let want = cpu_linear(raw[0]);
-        assert!((got[0] - want).abs() < want * 1e-4, "{} {want}", got[0]);
+        check!(
+            gpu,
+            (got[0] - want).abs() < want * 1e-4,
+            "{} {want}",
+            got[0]
+        );
     }
     let world = read(&gpu, &chain, "world");
     let m = VIEW.matrix(20.0 / 12.0);
@@ -380,18 +441,19 @@ fn depth_becomes_metres_and_positions_land_where_the_camera_saw_them() {
             let [px, py, pz] = project(m, [p[0], p[1], p[2]]);
             let [nx, ny] = ndc(x, y, size);
             // 16 bits of a position some metres away.
-            assert!(
+            check!(
+                gpu,
                 (px - nx).abs() < 0.01 && (py - ny).abs() < 0.01,
                 "{x} {y}: {px} {py}"
             );
-            assert!((pz - depth[y * 20 + x][0]).abs() < 1e-3, "{pz}");
+            check!(gpu, (pz - depth[y * 20 + x][0]).abs() < 1e-3, "{pz}");
         }
     }
 }
 
 #[test]
 fn the_depth_pyramid_keeps_the_nearest_of_each_block() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = device();
     let size = [30, 18];
     let depth = image(size, |x, y| {
         [0.5 + 0.49 * noise(y * 30 + x, 5), 0.0, 0.0, 0.0]
@@ -424,7 +486,12 @@ fn the_depth_pyramid_keeps_the_nearest_of_each_block() {
                 .collect()
         };
         for (g, w) in got.iter().zip(&want) {
-            assert!((g[0] - w).abs() <= w * 1e-5, "level {level}: {} {w}", g[0]);
+            check!(
+                gpu,
+                (g[0] - w).abs() <= w * 1e-5,
+                "level {level}: {} {w}",
+                g[0]
+            );
         }
         below = want;
         from = to;
@@ -433,7 +500,7 @@ fn the_depth_pyramid_keeps_the_nearest_of_each_block() {
 
 #[test]
 fn motion_follows_the_camera() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = device();
     let size = [16, 10];
     let depth = image(size, |x, y| {
         [0.95 + 0.04 * noise(y * 16 + x, 6), 0.0, 0.0, 0.0]
@@ -449,7 +516,8 @@ fn motion_follows_the_camera() {
     let inputs = [(DEPTH, depth.clone())];
     frame(&gpu, &mut chain, &[camera(&VIEW, size)], &inputs);
     let still = read(&gpu, &chain, "motion");
-    assert!(
+    check!(
+        gpu,
         still.iter().all(|p| p[0].abs() < 1e-4 && p[1].abs() < 1e-4),
         "no movement yet"
     );
@@ -469,7 +537,8 @@ fn motion_follows_the_camera() {
             let [cx, cy, _] = project(now, [p.x, p.y, p.z]);
             let want = [(cx - bx) * 0.5, (by - cy) * 0.5];
             let got = motion[y * 16 + x];
-            assert!(
+            check!(
+                gpu,
                 (got[0] - want[0]).abs() < 2e-3 && (got[1] - want[1]).abs() < 2e-3,
                 "{x} {y}: {got:?} {want:?}"
             );
@@ -479,7 +548,7 @@ fn motion_follows_the_camera() {
 
 #[test]
 fn a_bilateral_blur_stays_on_its_side_of_a_depth_edge() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = device();
     let size = [32, 8];
     let color = image(size, |x, y| {
         let base = if x >= 16 { 1.0 } else { 0.0 };
@@ -505,17 +574,19 @@ fn a_bilateral_blur_stays_on_its_side_of_a_depth_edge() {
     );
     let (sharp, soft) = (read(&gpu, &chain, "sharp"), read(&gpu, &chain, "soft"));
     let row = |img: &Image, x: usize| (0..8).map(|y| img[y * 32 + x][0]).sum::<f32>() / 8.0;
-    assert!(
+    check!(
+        gpu,
         row(&soft, 15) > 0.15,
         "a plain blur crosses: {}",
         row(&soft, 15)
     );
-    assert!(
+    check!(
+        gpu,
         row(&sharp, 15).abs() < 0.05,
         "this one doesn't: {}",
         row(&sharp, 15)
     );
-    assert!((row(&sharp, 16) - 1.0).abs() < 0.05);
+    check!(gpu, (row(&sharp, 16) - 1.0).abs() < 0.05);
     // It still smooths each side.
     let spread = |img: &Image| {
         let left: Vec<f32> = (0..8)
@@ -525,12 +596,12 @@ fn a_bilateral_blur_stays_on_its_side_of_a_depth_edge() {
         let m = left.iter().sum::<f32>() / 80.0;
         left.iter().map(|v| (v - m) * (v - m)).sum::<f32>() / 80.0
     };
-    assert!(spread(&sharp) < spread(&color) / 4.0);
+    check!(gpu, spread(&sharp) < spread(&color) / 4.0);
 }
 
 #[test]
 fn a_bilateral_upsample_keeps_a_depth_edge_sharp() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = device();
     let size = [32, 8];
     let raw = |m: f32| {
         let (near, far) = (crate::view::NEAR, crate::view::FAR);
@@ -555,16 +626,20 @@ fn a_bilateral_upsample_keeps_a_depth_edge_sharp() {
     let chain = run(&gpu, &passes, size, &[(COLOR, color), (DEPTH, depth)]);
     let (sharp, plain) = (read(&gpu, &chain, "sharp"), read(&gpu, &chain, "plain"));
     let at = |img: &Image, x: usize| img[3 * 32 + x][0];
-    assert!(
+    check!(
+        gpu,
         at(&plain, edge - 1) > 0.1 || at(&plain, edge) < 0.9,
         "a plain one blurs the edge"
     );
-    assert!(at(&sharp, edge - 2) < 0.05 && at(&sharp, edge + 1) > 0.95);
+    check!(
+        gpu,
+        at(&sharp, edge - 2) < 0.05 && at(&sharp, edge + 1) > 0.95
+    );
 }
 
 #[test]
 fn the_average_luminance_matches_the_cpu() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = device();
     let size = [100, 60];
     let color = image(size, |x, y| {
         let i = y * 100 + x;
@@ -584,17 +659,18 @@ fn the_average_luminance_matches_the_cpu() {
     let n = 6000.0;
     let average = color.iter().map(luma).sum::<f32>() / n;
     let log = color.iter().map(|p| luma(p).max(1e-5).log2()).sum::<f32>() / n;
-    assert!(
+    check!(
+        gpu,
         (got[0][0] - average).abs() < average * 0.01,
         "{} {average}",
         got[0][0]
     );
-    assert!((got[0][1] - log).abs() < 0.02, "{} {log}", got[0][1]);
+    check!(gpu, (got[0][1] - log).abs() < 0.02, "{} {log}", got[0][1]);
 }
 
 #[test]
 fn history_gathers_frames_and_forgets_on_a_cut() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = device();
     let size = [8, 8];
     let mut passes = Passes::default();
     passes.motion("motion");
@@ -610,7 +686,8 @@ fn history_gathers_frames_and_forgets_on_a_cut() {
         &cameras,
         &[(COLOR, flat(1.0)), depth.clone()],
     );
-    assert!(
+    check!(
+        gpu,
         (read(&gpu, &chain, "gathered")[0][0] - 1.0).abs() < 1e-3,
         "no history at first"
     );
@@ -624,18 +701,22 @@ fn history_gathers_frames_and_forgets_on_a_cut() {
         );
     }
     let gathered = read(&gpu, &chain, "gathered")[0][0];
-    assert!(
+    check!(
+        gpu,
         (gathered - 0.5).abs() < 0.06,
         "the average of the frames: {gathered}"
     );
     chain.clear_history();
     frame(&gpu, &mut chain, &cameras, &[(COLOR, flat(0.25)), depth]);
-    assert!((read(&gpu, &chain, "gathered")[0][0] - 0.25).abs() < 1e-3);
+    check!(
+        gpu,
+        (read(&gpu, &chain, "gathered")[0][0] - 0.25).abs() < 1e-3
+    );
 }
 
 #[test]
 fn an_identity_table_changes_no_colour_and_another_grades_them() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = device();
     let size = [16, 4];
     let color = image(size, |x, y| {
         let i = y * 16 + x;
@@ -662,7 +743,12 @@ fn an_identity_table_changes_no_colour_and_another_grades_them() {
                     1.055 * c[i].powf(1.0 / 2.4) - 0.055
                 };
                 let want = if invert { 1.0 - srgb } else { srgb };
-                assert!((got[i] - want).abs() < 3e-3, "{invert}: {} {want}", got[i]);
+                check!(
+                    gpu,
+                    (got[i] - want).abs() < 3e-3,
+                    "{invert}: {} {want}",
+                    got[i]
+                );
             }
         }
     }
@@ -682,7 +768,7 @@ fn sequences(@builtin(global_invocation_id) id: vec3u) {
 
 #[test]
 fn noise_and_sequences_match_the_cpu_in_every_pixel_of_a_compute_pass() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = device();
     // Not a multiple of the workgroup, which must still cover it.
     let size = [13, 7];
     let mut passes = Passes::default();
@@ -712,14 +798,18 @@ fn noise_and_sequences_match_the_cpu_in_every_pixel_of_a_compute_pass() {
             [random, p[1], p[2], r2]
         };
         for c in 0..4 {
-            assert!((p[c] - want[c]).abs() < 2e-3, "{i}, {c}: {p:?} {want:?}");
+            check!(
+                gpu,
+                (p[c] - want[c]).abs() < 2e-3,
+                "{i}, {c}: {p:?} {want:?}"
+            );
         }
     }
 }
 
 #[test]
 fn two_views_have_their_own_cameras_and_history() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = device();
     let size = [12, 8];
     let mut passes = Passes::default();
     passes.target(Target::new("world", Size::Frame(1), Format::Color));
@@ -752,22 +842,29 @@ fn two_views_have_their_own_cameras_and_history() {
     chain.write(&gpu, 0, COLOR, &image(size, |_, _| [0.0; 4]));
     frame(&gpu, &mut chain, &cameras, &[]);
     let gathered = |v| chain.read(&gpu, v, "gathered", 0).unwrap()[0][0];
-    assert!((gathered(0) - 0.5).abs() < 1e-3, "left: {}", gathered(0));
-    assert!(gathered(1).abs() < 1e-3, "right: {}", gathered(1));
+    check!(
+        gpu,
+        (gathered(0) - 0.5).abs() < 1e-3,
+        "left: {}",
+        gathered(0)
+    );
+    check!(gpu, gathered(1).abs() < 1e-3, "right: {}", gathered(1));
     for (v, view) in [(0, left), (1, right)] {
         let world = chain.read(&gpu, v, "world", 0).unwrap();
         let m = view.matrix(1.5);
         for (i, p) in world.iter().enumerate() {
             let [px, py, _] = project(m, [p[0], p[1], p[2]]);
             let [nx, ny] = ndc(i % 12, i / 12, size);
-            assert!(
+            check!(
+                gpu,
                 (px - nx).abs() < 0.01 && (py - ny).abs() < 0.01,
                 "view {v}, {i}"
             );
         }
     }
     let [a, b] = [0, 1].map(|v| chain.read(&gpu, v, "world", 0).unwrap()[0][0]);
-    assert!(
+    check!(
+        gpu,
         (a - b).abs() > 0.01,
         "the eyes see from other places: {a} {b}"
     );
@@ -854,6 +951,44 @@ fn a_wrong_list_of_passes_says_what_is_wrong() {
             .level(1),
     );
     assert!(error_of(&p).contains("read another level"));
+    let mut p = plain();
+    p.targets[0].levels = 0;
+    assert!(error_of(&p).contains("`out` can't have 0 levels"));
+    let mut p = Passes::default();
+    let mut lut = Target::new("lut", Size::Volume(4), Format::Color);
+    lut.levels = 2;
+    p.target(lut);
+    assert!(error_of(&p).contains("`lut` can't have 2 levels"));
+    let mut p = plain();
+    p.targets[0].levels = 2;
+    p.targets[0].history = true;
+    assert!(error_of(&p).contains("`out` can't keep a history"));
+    let mut p = plain();
+    p.passes[0].level = 1;
+    assert!(error_of(&p).contains("`out` has no level 1"));
+    let mut p = plain();
+    p.passes[0].reads[0].name = "output".into();
+    assert!(error_of(&p).contains("`output` isn't a name WGSL allows"));
+    let mut p = plain();
+    p.passes[0] = p.passes[0].clone().read("source", DEPTH);
+    assert!(error_of(&p).contains("reads two targets as `source`"));
+    let mut p = Passes::default();
+    p.depth_pyramid("hiz", 3, Reduce::Least);
+    p.target(Target::new("out", Size::Frame(1), Format::Color));
+    p.pass(Pass::new("early", "", "x", "out").read_from("small", "hiz", Which::Level(3)));
+    assert!(
+        error_of(&p).contains("reads level 3 of `hiz` before passes wrote it"),
+        "{}",
+        error_of(&p)
+    );
+    let mut p = Passes::default();
+    p.depth_pyramid("hiz", 3, Reduce::Least);
+    p.pass(
+        Pass::new("same", "", "x", "hiz")
+            .read_from("small", "hiz", Which::Level(1))
+            .level(1),
+    );
+    assert!(error_of(&p).contains("reads and writes level 1 of `hiz`"));
 }
 
 #[test]
@@ -871,6 +1006,57 @@ fn a_pass_that_reads_what_it_writes_gets_a_second_texture() {
     assert_eq!(slots, [(Fixed(0), Fixed(1)), (Fixed(1), Fixed(0))]);
     assert_eq!(plan.targets[0].slots, 2);
 }
+
+#[test]
+fn a_pass_left_out_at_a_small_size_keeps_the_texture_it_would_have_swapped() {
+    let gpu = device();
+    let mut passes = Passes::default();
+    let mut mips = Target::new("mips", Size::Frame(1), Format::Color);
+    mips.levels = 2;
+    passes.target(mips);
+    passes.copy(COLOR, "mips", 1.0);
+    passes.pass(
+        Pass::new("mip", COPY_LEVEL, "copy_level", "mips")
+            .read_from("source", "mips", Which::Level(0))
+            .level(1),
+    );
+    passes.copy(COLOR, "out", 1.0);
+    // Reads and writes `out`, so it swaps its textures, and needs level 1, which 1 × 1 lacks.
+    passes.pass(
+        Pass::new("add", ADD, "add", "out")
+            .read("base", "out")
+            .read_from("small", "mips", Which::Level(1)),
+    );
+    passes.copy("out", "twice", 2.0);
+    let mut chain = Chain::new(&gpu, &passes).unwrap_or_else(|e| panic!("{e}"));
+    for size in [[4, 4], [1, 1]] {
+        chain.prepare(&gpu, size, 1);
+        let colour = image(size, |_, _| [0.25, 0.5, 0.75, 1.0]);
+        frame(&gpu, &mut chain, &[camera(&VIEW, size)], &[(COLOR, colour)]);
+    }
+    let (out, twice) = (read(&gpu, &chain, "out"), read(&gpu, &chain, "twice"));
+    assert_eq!(
+        (out.len(), twice.len()),
+        (1, 1),
+        "the size of the last frame"
+    );
+    check!(gpu, out == [[0.25, 0.5, 0.75, 1.0]], "{out:?}");
+    check!(gpu, twice == [[0.5, 1.0, 1.5, 2.0]], "{twice:?}");
+}
+
+const COPY_LEVEL: &str = "
+@fragment
+fn copy_level(in: Varying) -> @location(0) vec4f {
+    return textureLoad(source, vec2i(in.position.xy) * 2, 0);
+}
+";
+
+const ADD: &str = "
+@fragment
+fn add(in: Varying) -> @location(0) vec4f {
+    return textureLoad(base, vec2i(in.position.xy), 0) + textureLoad(small, vec2i(0), 0);
+}
+";
 
 fn every_primitive() -> Passes {
     let mut p = Passes {
@@ -911,6 +1097,79 @@ fn every_primitive() -> Passes {
             .compute(),
     );
     p
+}
+
+/// Writes a cube of colours, in a compute pass.
+const CUBE: &str = "
+@compute @workgroup_size(4, 4, 4)
+fn cube(@builtin(global_invocation_id) id: vec3u) {
+    textureStore(output, id, vec4f(vec3f(id) / 4.0, 1.0));
+}
+";
+
+/// Writes each pixel's column to a precise target, in a compute pass.
+const COLUMNS: &str = "
+@compute @workgroup_size(8, 8)
+fn columns(@builtin(global_invocation_id) id: vec3u) {
+    textureStore(output, id.xy, vec4f(f32(id.x), 0.0, 0.0, 1.0));
+}
+";
+
+/// The rest of the choices of the primitives, and compute passes that write a volume and a
+/// precise target.
+fn other_choices() -> Passes {
+    let mut p = Passes::default();
+    p.linear_depth("metres");
+    p.edges("metres", "value_edges", Edges::Value);
+    p.target(Target::new("most", Size::Fixed([5, 3]), Format::Precise));
+    p.reduce("metres", "most", Reduce::Most);
+    p.target(Target::new("cube", Size::Volume(4), Format::Color));
+    p.pass(Pass::new("cube", CUBE, "cube", "cube").compute());
+    p.target(Target::new("exact", Size::Frame(1), Format::Precise));
+    p.pass(Pass::new("columns", COLUMNS, "columns", "exact").compute());
+    p
+}
+
+#[test]
+fn the_calls_to_wgpu_are_valid_for_the_other_choices() {
+    let gpu = device();
+    let mut chain = Chain::new(&gpu, &other_choices()).unwrap_or_else(|e| panic!("{e}"));
+    let size = [10, 6];
+    chain.prepare(&gpu, size, 1);
+    // The same size again keeps the targets, and what they hold.
+    let input: *const wgpu::Texture = chain.input(0, DEPTH);
+    chain.prepare(&gpu, size, 1);
+    assert!(std::ptr::eq(input, chain.input(0, DEPTH)));
+    assert_eq!(chain.input(0, COLOR).format(), Format::Color.wgpu());
+    let depth = image(size, |_, _| [0.9, 0.0, 0.0, 0.0]);
+    frame(&gpu, &mut chain, &[camera(&VIEW, size)], &[(DEPTH, depth)]);
+    let most = chain.output(0, "most");
+    assert_eq!([most.width(), most.height()], [5, 3]);
+    assert_eq!(read(&gpu, &chain, "most").len(), 15);
+    let exact = read(&gpu, &chain, "exact");
+    assert_eq!(exact.len(), 60);
+    check!(gpu, exact[3] == [3.0, 0.0, 0.0, 1.0], "{:?}", exact[3]);
+    // Without `jitter`, and for a view it doesn't have, the camera stays in the middle.
+    assert_eq!(chain.jitter(0), [0.0; 2]);
+    assert_eq!(chain.jitter(7), [0.0; 2]);
+}
+
+#[test]
+fn a_precise_target_reads_back_what_was_written() {
+    let gpu = device();
+    let mut passes = Passes::default();
+    passes.target(Target::new("exact", Size::Frame(1), Format::Precise));
+    let mut chain = Chain::new(&gpu, &passes).unwrap_or_else(|e| panic!("{e}"));
+    let size = [7, 3];
+    chain.prepare(&gpu, size, 1);
+    // More than 16 bits keep.
+    let pixels = image(size, |x, y| {
+        [1000.0 + 0.001 * (y * 7 + x) as f32, 0.0, 0.0, 1.0]
+    });
+    chain.write(&gpu, 0, "exact", &pixels);
+    let back = read(&gpu, &chain, "exact");
+    assert_eq!(back.len(), pixels.len());
+    check!(gpu, back == pixels, "{back:?}");
 }
 
 /// wgpu checks each call, also on a device that draws nothing, such as on CI.
