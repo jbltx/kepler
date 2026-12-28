@@ -1876,6 +1876,7 @@ dependencies = [
 name = "kepler-script"
 version = "0.0.0"
 dependencies = [
+ "kepler-example-combat",
  "kepler-math",
  "kepler-sdk",
  "wasm-encoder",

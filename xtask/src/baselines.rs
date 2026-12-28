@@ -38,11 +38,22 @@ pub struct Gate {
     pub unit: &'static str,
     pub better: Better,
     /// How much worse a number may get before the gate fails, for noise.
-    pub tolerance: f64,
+    pub tolerance: Tolerance,
+    /// Decimals of a number in messages.
+    pub decimals: usize,
+}
+
+/// How much worse a number may get.
+#[derive(Clone, Copy, Debug)]
+pub enum Tolerance {
+    /// In the gate's unit, such as 0.5 points of coverage.
+    Points(f64),
+    /// A share of the baseline, in percent, such as 5 % more instructions.
+    Percent(f64),
 }
 
 /// Every gate with a baseline. CI tightens these after a merge.
-pub const ALL: [Gate; 1] = [crate::coverage::GATE];
+pub const ALL: [Gate; 2] = [crate::coverage::GATE, crate::benches::GATE];
 
 /// Numbers keep this many decimals, so that noise below doesn't change the file.
 const DECIMALS: i32 = 2;
@@ -63,9 +74,33 @@ impl Gate {
     }
 
     fn worse(&self, now: f64, before: f64) -> bool {
+        let slack = match self.tolerance {
+            Tolerance::Points(points) => points,
+            Tolerance::Percent(percent) => before.abs() * percent / 100.0,
+        };
         match self.better {
-            Better::Higher => now < before - self.tolerance,
-            Better::Lower => now > before + self.tolerance,
+            Better::Higher => now < before - slack,
+            Better::Lower => now > before + slack,
+        }
+    }
+
+    /// The tolerance, for messages: "0.5%" or "5 %".
+    fn tolerance(&self) -> String {
+        match self.tolerance {
+            Tolerance::Points(points) => format!("{points}{}", self.unit),
+            Tolerance::Percent(percent) => format!("{percent} %"),
+        }
+    }
+
+    /// A number with its unit, and how far it is from the baseline when that is in percent.
+    fn show(&self, now: f64, before: f64) -> String {
+        let (unit, decimals) = (self.unit, self.decimals);
+        let both = format!("{now:.decimals$}{unit}, `main` has {before:.decimals$}{unit}");
+        match self.tolerance {
+            Tolerance::Percent(_) if before != 0.0 => {
+                format!("{both} ({:+.1} %)", (now - before) / before.abs() * 100.0)
+            }
+            _ => both,
         }
     }
 
@@ -83,20 +118,17 @@ impl Gate {
             .iter()
             .filter_map(|(key, &now)| {
                 let &before = baseline.get(key)?;
-                self.worse(now, before).then(|| {
-                    let unit = self.unit;
-                    format!("{key}: {now:.2}{unit}, `main` has {before:.2}{unit}")
-                })
+                self.worse(now, before)
+                    .then(|| format!("{key}: {}", self.show(now, before)))
             })
             .collect();
         if worse.is_empty() {
             return Ok(());
         }
         Err(format!(
-            "{} got worse, by more than {}{}:\n  {}",
+            "{} got worse, by more than {}:\n  {}",
             self.what,
-            self.tolerance,
-            self.unit,
+            self.tolerance(),
             worse.join("\n  ")
         ))
     }
@@ -205,7 +237,8 @@ mod tests {
         what: "line coverage",
         unit: "%",
         better: Better::Higher,
-        tolerance: 0.5,
+        tolerance: Tolerance::Points(0.5),
+        decimals: 2,
     };
 
     const TIME: Gate = Gate {
@@ -213,7 +246,17 @@ mod tests {
         what: "time",
         unit: " s",
         better: Better::Lower,
-        tolerance: 0.0,
+        tolerance: Tolerance::Points(0.0),
+        decimals: 2,
+    };
+
+    const INSTRUCTIONS: Gate = Gate {
+        name: "instructions",
+        what: "instructions",
+        unit: "",
+        better: Better::Lower,
+        tolerance: Tolerance::Percent(5.0),
+        decimals: 0,
     };
 
     fn values(pairs: &[(&str, f64)]) -> Values {
@@ -262,6 +305,20 @@ mod tests {
         assert!(why.contains("gate: 101.00 s, `main` has 100.00 s"), "{why}");
         let tight = TIME.tighten(&baseline, &values(&[("gate", 98.0)]));
         assert_eq!(tight, values(&[("gate", 98.0)]));
+    }
+
+    #[test]
+    fn a_share_of_the_baseline_is_noise() {
+        let baseline = values(&[("ecs/iterate", 1_000_000.0), ("ecs/restore", 2_000.0)]);
+        let within = values(&[("ecs/iterate", 1_050_000.0), ("ecs/restore", 1_000.0)]);
+        assert!(INSTRUCTIONS.compare(&baseline, &within).is_ok());
+        let slower = values(&[("ecs/iterate", 1_050_001.0), ("ecs/restore", 2_100.0)]);
+        let why = INSTRUCTIONS.compare(&baseline, &slower).unwrap_err();
+        assert_eq!(
+            why,
+            "instructions got worse, by more than 5 %:\n  \
+             ecs/iterate: 1050001, `main` has 1000000 (+5.0 %)"
+        );
     }
 
     #[test]
