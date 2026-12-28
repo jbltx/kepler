@@ -113,16 +113,24 @@ fn part(string: &str, from: usize, room: usize) -> Option<String> {
     let most = room.checked_sub(100).filter(|&most| most >= PART)?;
     let size = string.len();
     let start = string.floor_char_boundary(from.min(size));
-    let mut end = string.floor_char_boundary(start.saturating_add(most).min(size));
-    let shown = loop {
-        let shown = show::show_value(&Value::String(string[start..end].into()));
-        if shown.len() <= most {
-            break shown;
-        }
-        // Escapes take more room than the bytes themselves.
-        let over = (shown.len() - most).min(end - start);
-        end = string.floor_char_boundary(end - over);
+    let show = |end: usize| show::show_value(&Value::String(string[start..end].into()));
+    // A shown string is never shorter than its bytes, so no end past this one fits.
+    let upper = string.floor_char_boundary(start.saturating_add(most).min(size));
+    let ends: Vec<_> = string[start..upper]
+        .char_indices()
+        .map(|(i, c)| start + i + c.len_utf8())
+        .collect();
+    // Escapes take more room than the bytes themselves, up to six times.
+    let fit = ends.partition_point(|&end| show(end).len() <= most);
+    // At least one character, so that `from` always moves on.
+    let mut end = match fit.checked_sub(1) {
+        Some(last) => ends[last],
+        None => string[start..]
+            .chars()
+            .next()
+            .map_or(start, |c| start + c.len_utf8()),
     };
+    let shown = show(end);
     // A whole line reads better, if one ends in the second half.
     let shown = match string[start..end].rfind('\n') {
         Some(i) if end < size && i + 1 > (end - start) / 2 => {
@@ -344,6 +352,42 @@ mod tests {
             text.contains(r#"= "é" (bytes 1 to 3 of 3, the end)"#),
             "{text}"
         );
+    }
+
+    /// Reads `long` part by part, and checks that each part moves on.
+    fn read_in_parts(long: &str) -> String {
+        let mut found = String::new();
+        let mut from = 0;
+        loop {
+            let (text, _) = super::reply(&values(vec![json!(long)]), None, from);
+            let shown = text.split_once(" = ").unwrap().1;
+            let (part, note) = shown.rsplit_once(" (bytes ").unwrap();
+            let part = serde_json::from_str::<String>(part).unwrap();
+            assert!(!part.is_empty(), "{note}");
+            found += &part;
+            match note.split_once("with `from` ") {
+                Some((_, rest)) => {
+                    let next = rest.trim_end_matches(")\n").parse().unwrap();
+                    assert!(next > from, "{note}");
+                    from = next;
+                }
+                None => break,
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn escapes_do_not_stop_the_parts() {
+        let control: String = (0..32u8).map(char::from).collect();
+        for long in [
+            "\n".repeat(3 * REPLY),
+            "\\".repeat(3 * REPLY),
+            control.repeat(REPLY / 8),
+            "é\u{1}\"".repeat(REPLY),
+        ] {
+            assert_eq!(read_in_parts(&long), long);
+        }
     }
 
     #[test]
