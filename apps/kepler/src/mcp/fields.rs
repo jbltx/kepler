@@ -113,6 +113,9 @@ pub fn describe(kind: &str, at: &str) -> Result<String, String> {
             let _ = writeln!(text, "  {rule}");
         });
     }
+    if let Some(caps) = caps(kind, &walked) {
+        let _ = writeln!(text, "caps: {caps}");
+    }
     let deeper = fields.iter().find(|(_, field)| {
         let field = items(&schema, resolve(&schema, field));
         !properties(&schema, field, 0).is_empty()
@@ -130,6 +133,17 @@ pub fn describe(kind: &str, at: &str) -> Result<String, String> {
         );
     }
     Ok(text)
+}
+
+/// What the engine does with a value beyond a bound. The schema can't say it, and a clamp gives
+/// no error, so an agent would only see a value that isn't the one it wrote.
+fn caps(kind: Kind, walked: &[&str]) -> Option<&'static str> {
+    let attributes = matches!(walked, [] | ["attributes"]);
+    (kind == Kind::AttributeSet && attributes).then_some(
+        "the engine holds the Base and the Current Value of an attribute between its `min` and \
+         `max`, without an error. A text bound names another attribute: `max: MaxHealth` keeps \
+         Health at or below MaxHealth, also after an override. `min` wins if they cross.",
+    )
 }
 
 fn place(kind: Kind, walked: &[&str]) -> String {
@@ -317,13 +331,13 @@ fn merge(rules: Vec<String>) -> Vec<String> {
 }
 
 /// What a part of a schema asks of the fields that a document has, or `None` if it asks nothing
-/// that this can say. `required` is shown next to each field, so only a branch says it.
-fn clause(node: &Value, with_required: bool) -> Option<String> {
+/// that this can say. `required` is shown next to each field, so only a branch says it. Only a
+/// branch says the values that its `properties` ask, too: elsewhere they describe the fields.
+fn clause(node: &Value, branch: bool) -> Option<String> {
     let mut parts = Vec::new();
-    if let Some(names) = node.get("required").and_then(names_in)
-        && with_required
-    {
-        parts.push(format!("needs {}", and(&names)));
+    let needs = node.get("required").and_then(names_in).unwrap_or_default();
+    if !needs.is_empty() && branch {
+        parts.push(format!("needs {}", and(&needs)));
     }
     if let Some(names) = node.get("anyOf").and_then(each_required) {
         parts.push(format!("needs at least one of {}", or(&names)));
@@ -331,18 +345,41 @@ fn clause(node: &Value, with_required: bool) -> Option<String> {
     if let Some(names) = node.get("oneOf").and_then(each_required) {
         parts.push(format!("needs exactly one of {}", or(&names)));
     }
-    if let Some(not) = node.get("not") {
-        if let Some(names) = not.get("required").and_then(names_in) {
-            match names.as_slice() {
-                [one] => parts.push(format!("must not have {one}")),
-                [_, _] => parts.push(format!("must not have both {}", and(&names))),
-                names => parts.push(format!("must not have all of {}", and(names))),
-            }
-        } else if let Some(names) = not.get("anyOf").and_then(each_required) {
-            parts.push(format!("must not have {}", or(&names)));
+    if let Some(not) = node.get("not").and_then(forbids) {
+        parts.push(not);
+    }
+    let values = node.get("properties").and_then(Value::as_object);
+    for (name, check) in values.into_iter().flatten().filter(|_| branch) {
+        let field = format!("`{name}`");
+        // A field that the branch needs is there, so its value is not "if given".
+        let given = if needs.contains(&field) {
+            ""
+        } else {
+            " if given"
+        };
+        if let Some(only) = check.get("const") {
+            parts.push(format!("{field} must be {only}{given}"));
+        } else if let Some(values) = check.get("enum").and_then(Value::as_array) {
+            let values: Vec<_> = values.iter().map(Value::to_string).collect();
+            parts.push(format!("{field} must be {}{given}", or(&values)));
+        } else if let Some(not) = check.get("not").and_then(forbids) {
+            parts.push(format!("{field} {not}"));
         }
     }
     (!parts.is_empty()).then(|| parts.join(", "))
+}
+
+/// What a `not` forbids, such as ``must not have `a` ``.
+fn forbids(not: &Value) -> Option<String> {
+    if let Some(names) = not.get("required").and_then(names_in) {
+        return Some(match names.as_slice() {
+            [one] => format!("must not have {one}"),
+            [_, _] => format!("must not have both {}", and(&names)),
+            names => format!("must not have all of {}", and(names)),
+        });
+    }
+    let names = not.get("anyOf").and_then(each_required)?;
+    Some(format!("must not have {}", or(&names)))
 }
 
 /// The case that an `if` stands for, or `None` if this can't say it in a few words.
@@ -566,6 +603,9 @@ mod tests {
             "  if `durationPolicy` is \"HasDuration\": needs `duration`\n",
             "  if `durationPolicy` is \"Instant\": must not have `grantedTags` or `grantedAbilities`\n",
             "  if it has `expirationEffects`: needs at least one of `durationPolicy` or `duration`\n",
+            // A value that a condition asks, apart from the fields that it needs.
+            "  if it has `expirationEffects`: `durationPolicy` must be \"HasDuration\" if given\n",
+            "  if it has `description`: `metadata` must not have `description`\n",
         ] {
             assert!(effect.contains(rule), "{effect}");
         }
@@ -574,6 +614,10 @@ mod tests {
             ability.contains("  must not have both `effects` and `tasks`\n"),
             "{ability}"
         );
+        // A field that the branch needs has its value without "if given".
+        let check = describe("GameplayAbility", "asyncValidation").unwrap();
+        let predicted = "  if `predicted` is true: needs `required`, `required` must be true\n";
+        assert!(check.contains(predicted), "{check}");
         // Ten task types need `params`: one line says it.
         let tasks = describe("GameplayAbility", "tasks").unwrap();
         let params = "  if `type` is \"WaitDelay\", \"WaitInputRelease\",";
@@ -582,6 +626,19 @@ mod tests {
         // A place without rules says none.
         let top = describe("Scene", "").unwrap();
         assert!(!top.contains("rules:"), "{top}");
+    }
+
+    #[test]
+    fn caps_are_told() {
+        for at in ["", "attributes", "attributes/0"] {
+            let set = describe("AttributeSet", at).unwrap();
+            assert!(set.contains("\ncaps: the engine holds"), "{set}");
+            assert!(set.contains("Health at or below MaxHealth"), "{set}");
+        }
+        let min = describe("AttributeSet", "attributes/min").unwrap();
+        assert!(!min.contains("caps:"), "{min}");
+        let effect = describe("GameplayEffect", "").unwrap();
+        assert!(!effect.contains("caps:"), "{effect}");
     }
 
     #[test]
