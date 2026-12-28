@@ -594,4 +594,11 @@ mod tests {
         assert_eq!(place(&mut script), before);
         assert!(script.is_same(&saved, 0..PAGE));
     }
+
+    /// wasmtime may print the error that stopped a script, so it reads like the engine's own.
+    #[test]
+    fn a_stop_says_why() {
+        let error = Error::NoParameter("delay".into());
+        assert_eq!(stop(error.clone()).to_string(), error.to_string());
+    }
 }
