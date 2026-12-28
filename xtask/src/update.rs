@@ -300,9 +300,18 @@ impl Shop {
         let manifests = files.iter().any(|file| file.ends_with(MANIFEST));
         let lock = files.contains(&LOCK);
         files.retain(|file| *file != LOCK);
+        // What both sides had already. A squash in there can settle nothing: main changed on after it.
+        let base = self.git(&["merge-base", "HEAD", commit])?;
+        let held: Vec<&Squashed> = held
+            .iter()
+            .filter(|pr| {
+                self.git(&["merge-base", "--is-ancestor", &pr.merged, &base])
+                    .is_err()
+            })
+            .collect();
         let mut left = vec![];
         for file in files {
-            match self.went_on_from(commit, file, held)? {
+            match self.went_on_from(commit, file, &held)? {
                 Some(pr) => {
                     self.take_branch_side(file)?;
                     println!("{branch}: keeps its side of {file}, which went on from #{pr}");
@@ -333,7 +342,8 @@ impl Shop {
 
     /// The squashed PR that `file` went on from, on the branch, if `commit` still has it as that
     /// PR's last head left it. Then the branch has all that `commit` has in it, and more.
-    fn went_on_from(&self, commit: &str, file: &str, held: &[Squashed]) -> Result<Option<u64>> {
+    /// `held` must not be in the merge base yet.
+    fn went_on_from(&self, commit: &str, file: &str, held: &[&Squashed]) -> Result<Option<u64>> {
         // Nothing if there is no such file.
         let blob = |at: &str| {
             self.git(&["rev-parse", "--verify", "--quiet", &format!("{at}:{file}")])
@@ -633,6 +643,26 @@ mod tests {
         shop.git(&["merge", "--abort"]).unwrap();
         // Nor does a PR that the branch didn't go on from.
         let error = shop.merge("main", "main", "branch", &[]).unwrap_err();
+        assert!(error.contains("conflicts with main"), "{error}");
+        std::mem::forget(shop);
+    }
+
+    #[test]
+    fn a_squash_that_both_sides_have_settles_nothing() {
+        let (shop, pr) = after_a_squash("update-squash-in-base");
+        let git = |args: &[&str]| shop.git(args).unwrap();
+        let write = |text: &str| std::fs::write(shop.folder.join("a"), text).unwrap();
+        git(&["switch", "--quiet", "main"]);
+        write("1\nzwei\n3\n");
+        git(&["commit", "--quiet", "-am", "a"]);
+        git(&["switch", "--quiet", "branch"]);
+        git(&["merge", "--quiet", "-s", "ours", "-m", "m", "main"]);
+        // Main goes back to what #7 left: a real change, which the branch must not drop.
+        git(&["switch", "--quiet", "main"]);
+        write("1\ntwo\n3\n");
+        git(&["commit", "--quiet", "-am", "a"]);
+        git(&["switch", "--quiet", "branch"]);
+        let error = shop.merge("main", "main", "branch", &[pr]).unwrap_err();
         assert!(error.contains("conflicts with main"), "{error}");
         std::mem::forget(shop);
     }
