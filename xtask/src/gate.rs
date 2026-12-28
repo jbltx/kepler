@@ -2,7 +2,7 @@
 
 use std::time::Instant;
 
-use crate::{Result, coverage, deny, hashes, mutants, rules, run::show, timings, web};
+use crate::{Result, benches, coverage, deny, hashes, mutants, rules, run::show, timings, web};
 
 /// CI runs each part on a machine of its own, at the same time: see the matrix in
 /// `.github/workflows/ci.yml`. A gate goes into the part that builds the same things. If a part
@@ -13,17 +13,20 @@ pub enum Part {
     Checks,
     /// The tests, in a build with coverage.
     Tests,
+    /// Instruction counts, in a build for speed.
+    Benches,
     /// Only for PRs. On `main` the change is already in.
     Mutants,
 }
 
 impl Part {
-    const ALL: [Self; 3] = [Self::Checks, Self::Tests, Self::Mutants];
+    const ALL: [Self; 4] = [Self::Checks, Self::Tests, Self::Benches, Self::Mutants];
 
     pub fn name(self) -> &'static str {
         match self {
             Self::Checks => "checks",
             Self::Tests => "tests",
+            Self::Benches => "benches",
             Self::Mutants => "mutants",
         }
     }
@@ -54,7 +57,7 @@ pub fn part(part: Part) -> Result {
 }
 
 fn run(wanted: impl Fn(Part) -> bool, only: Option<Part>) -> Result {
-    let steps: [Step; 11] = [
+    let steps: [Step; 12] = [
         (Part::Checks, "format", &cargo("fmt --all --check")),
         (Part::Checks, "rules", &rules::check),
         (Part::Checks, "licenses", &deny::check),
@@ -83,6 +86,8 @@ fn run(wanted: impl Fn(Part) -> bool, only: Option<Part>) -> Result {
         // Both after the state hashes, which build Jolt for wasm32.
         (Part::Checks, "web lints", &web::lints),
         (Part::Checks, "web page", &web::check),
+        // Not more than 5 % more instructions than `main`'s, in each benchmark.
+        (Part::Benches, "benchmarks", &benches::check),
         // Last, because it runs the tests of a crate once per mutant.
         (Part::Mutants, "mutants", &mutants::check),
     ];

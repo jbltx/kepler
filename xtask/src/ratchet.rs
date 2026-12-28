@@ -1,7 +1,7 @@
 //! After a merge, writes the numbers that got better to `gates/baselines`, through a PR of its own.
 //!
 //! CI runs the gates on each commit of `main`. Its job `baselines` then runs this, on that commit,
-//! with what the gates measured in `MEASURED`. The PR changes nothing but baselines, so the job sets
+//! with what the gates measured in `MEASURED`, and in `MEASURED_BENCHES` from the part `benches`. The PR changes nothing but baselines, so the job sets
 //! `gate` and `review` on it and turns on auto-merge: these very numbers were measured on this very
 //! tree. It only ever makes a baseline stricter. The owner makes one looser by hand.
 
@@ -20,13 +20,17 @@ const BRANCH: &str = "baselines/stricter";
 const NAME: &str = "github-actions[bot]";
 const EMAIL: &str = "41898282+github-actions[bot]@users.noreply.github.com";
 
+/// Where CI gives what each part measured.
+const MEASURED: [&str; 2] = ["MEASURED", "MEASURED_BENCHES"];
+
 pub fn run() -> Result {
-    let measured = std::env::var("MEASURED").unwrap_or_default();
-    if measured.trim().is_empty() {
+    let parts = MEASURED.map(|name| (name, std::env::var(name).unwrap_or_default()));
+    let measured = merged(&parts)?;
+    if measured.is_empty() {
         println!("the gates measured nothing");
         return Ok(());
     }
-    let measured: Value = serde_json::from_str(&measured).map_err(|e| format!("MEASURED: {e}"))?;
+    let measured = Value::Object(measured);
     let tested = output("git", &["rev-parse", "HEAD"])?;
     // The numbers belong to this tree. A newer `main` gets a run of its own.
     if fetch_main()? != tested {
@@ -114,6 +118,26 @@ pub fn run() -> Result {
     merge(&url, &commit, |args| output("gh", args))?;
     println!("baselines stricter with {url}");
     Ok(())
+}
+
+/// The gates that each part measured, as one object. Each part has gates of its own.
+fn merged(parts: &[(&str, String)]) -> Result<serde_json::Map<String, Value>> {
+    let mut all = serde_json::Map::new();
+    for (name, text) in parts {
+        if text.trim().is_empty() {
+            continue;
+        }
+        let value: Value = serde_json::from_str(text).map_err(|e| format!("{name}: {e}"))?;
+        let Value::Object(gates) = value else {
+            return Err(format!("{name}: not an object"));
+        };
+        for (gate, numbers) in gates {
+            if all.insert(gate.clone(), numbers).is_some() {
+                return Err(format!("{name}: two parts measured {gate}"));
+            }
+        }
+    }
+    Ok(all)
 }
 
 /// Merges the PR once its checks pass. Only these numbers: if the branch moved since, GitHub refuses.
@@ -315,6 +339,31 @@ mod tests {
             "no ratchet in ci.yml"
         );
         assert!(ci.contains("MEASURED: ${{ needs.part.outputs.measured }}"));
-        assert!(ci.contains("if: matrix.part == 'tests' && github.event_name == 'push'"));
+        assert!(ci.contains("MEASURED_BENCHES: ${{ needs.part.outputs.benched }}"));
+        assert!(ci.contains("measured: ${{ steps.measured.outputs.tests }}"));
+        assert!(ci.contains("benched: ${{ steps.measured.outputs.benches }}"));
+        assert!(ci.contains(
+            "if: (matrix.part == 'tests' || matrix.part == 'benches') && github.event_name == 'push'"
+        ));
+    }
+
+    #[test]
+    fn takes_the_gates_of_every_part() {
+        let parts = |tests: &str, benches: &str| {
+            merged(&[
+                ("MEASURED", tests.into()),
+                ("MEASURED_BENCHES", benches.into()),
+            ])
+        };
+        let all = parts(r#"{"coverage":{"a":1}}"#, r#"{"benches":{"a/b":2}}"#).unwrap();
+        assert_eq!(
+            Value::Object(all),
+            serde_json::json!({ "coverage": { "a": 1 }, "benches": { "a/b": 2 } })
+        );
+        assert!(parts("", " ").unwrap().is_empty());
+        assert_eq!(parts(r#"{"coverage":{}}"#, "").unwrap().len(), 1);
+        assert!(parts(r#"{"coverage":{}}"#, r#"{"coverage":{}}"#).is_err());
+        assert!(parts("[]", "").is_err());
+        assert!(parts("{", "").is_err());
     }
 }

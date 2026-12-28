@@ -73,6 +73,7 @@ png = "0.18"
 # JPEG pictures of glTF materials, in pure Rust.
 zune-jpeg = "0.5"
 signal-hook = "0.4"
+rustix = { version = "1", default-features = false, features = ["std"] }
 # The browser build of the player. `apps/player/web/run.mjs` installs the `wasm-bindgen` program
 # of the version in Cargo.lock, because the two only work together.
 wasm-bindgen = "0.2"
