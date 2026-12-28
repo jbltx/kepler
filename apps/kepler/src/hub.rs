@@ -27,7 +27,7 @@ use serde::de::DeserializeOwned;
 use serde_json::json;
 
 use crate::{
-    player,
+    audit, player,
     seat::Seat,
     show::{self, Format},
     workspace::{self, Inside},
@@ -514,7 +514,8 @@ fn serve(project: &Path, others: Option<&Others>, limits: Limits, format: Format
     };
     let text = say_where(format, started, address, outside);
     show::print(format, &text)?;
-    if let Found::Here(server) = found {
+    if let Found::Here(mut server) = found {
+        server.answer_looks(audit::answer);
         server.run()?;
     }
     Ok(DONE)

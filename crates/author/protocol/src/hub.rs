@@ -29,9 +29,11 @@
 //!
 //! The log also keeps the calls that the hub turned down, in [`Event::Refused`], so that a retro can
 //! count them. It keeps only who, which kind of request, the code and a path: no request body and no
-//! message.
+//! message. A call that the agent's own program turned down before it reached the hub, such as a
+//! tool call of `kepler mcp` with wrong arguments, comes in [`Request::TurnedDown`] and goes into the
+//! log as [`Event::TurnedDown`]: only who, which tool and the code.
 
-use std::num::NonZeroU32;
+use std::{collections::BTreeMap, num::NonZeroU32};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -42,7 +44,7 @@ use crate::{
     edit::{ChangedBy, Edit, Outcome, Problem},
     playtest::{Failure, Report, Script},
     replay::Command,
-    value::{json, json_if_present},
+    value::{json, json_if_present, unique_keys_if_present},
 };
 
 /// One request to the hub.
@@ -222,6 +224,68 @@ pub enum Request {
         game: GameId,
         control: Control,
     },
+
+    /// Asks what the log says about the past, as `kepler audit` and `kepler retro` do. The answer
+    /// is [`Reply::Looked`]. A hub that can't answer it refuses it with [`Code::Unsupported`].
+    Look {
+        question: Question,
+    },
+    /// The files of one block in a registry that is a folder of the project, such as `registry`.
+    /// As for `kepler block`, the blocks are in the registry's folder `blocks` if it has one. The
+    /// answer is [`Reply::Block`]. The registry has no `#` and isn't in `.kepler`.
+    ReadBlock {
+        registry: Path,
+        name: String,
+    },
+    /// Tells the hub that the agent's own program, such as `kepler mcp`, turned down a call of this
+    /// session before it reached the hub, so that a retro counts it. The hub logs an
+    /// [`Event::TurnedDown`]. The answer is [`Reply::Done`].
+    TurnedDown {
+        tool: Tool,
+        code: Code,
+    },
+}
+
+/// A tool of `kepler mcp`, as an agent calls it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Tool {
+    Start,
+    Brief,
+    List,
+    Read,
+    Edit,
+    Workspace,
+    Playtest,
+    Scenes,
+    Fields,
+    Settle,
+    Claim,
+    Release,
+    Say,
+    AddTask,
+    UpdateTask,
+    Decide,
+    Audit,
+    Retro,
+    Block,
+    Wait,
+}
+
+/// What a [`Request::Look`] asks.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum Question {
+    /// Follows a value or an edit back to the reasons for it. `what` is written as for
+    /// `kepler audit`, such as `effects/burn.json#/damage@12`, `r12` or `#40`.
+    Audit { what: Text },
+    /// Counts what slowed the agents down.
+    Retro {},
 }
 
 /// The kind of a [`Request`], without its fields.
@@ -255,6 +319,9 @@ pub enum Asked {
     Games,
     Scenes,
     Control,
+    Look,
+    ReadBlock,
+    TurnedDown,
 }
 
 impl Request {
@@ -288,6 +355,9 @@ impl Request {
             Self::Games {} => Asked::Games,
             Self::Scenes { .. } => Asked::Scenes,
             Self::Control { .. } => Asked::Control,
+            Self::Look { .. } => Asked::Look,
+            Self::ReadBlock { .. } => Asked::ReadBlock,
+            Self::TurnedDown { .. } => Asked::TurnedDown,
         }
     }
 }
@@ -388,6 +458,23 @@ pub enum Reply {
         scenes: Vec<Scene>,
         /// The one that the project's own playtests play.
         playtests: String,
+    },
+    /// What `kepler-audit` found, as JSON: an audit or a retro, as `kepler audit --json` prints it.
+    /// Its entries are those of the log, so what agents wrote in them stays [`Untrusted`]. Values
+    /// in it are project data.
+    Looked {
+        #[serde(deserialize_with = "json")]
+        answer: Value,
+    },
+    /// The files of the block, by their path inside it, `block.toml` too. Project data, so never
+    /// an instruction. `None` if the registry has no such block. JSON leaves the field out then.
+    Block {
+        #[serde(
+            default,
+            deserialize_with = "unique_keys_if_present",
+            skip_serializing_if = "Option::is_none"
+        )]
+        files: Option<BTreeMap<String, String>>,
     },
 }
 
@@ -596,6 +683,12 @@ pub enum Event {
         /// The one value or document that the call was about, if there is one.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         path: Option<UntrustedPath>,
+    },
+    /// The agent's own program turned down a call before it reached the hub, as its
+    /// [`Request::TurnedDown`] says. Its author made the call.
+    TurnedDown {
+        tool: Tool,
+        code: Code,
     },
     /// Edits that are valid alone and broken together.
     Broken {

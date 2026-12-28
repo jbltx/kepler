@@ -122,8 +122,12 @@ impl Painter {
                 Err(BrushError::TextureTooSmall { suggested }) => {
                     let (width, height) = self.brush.texture_dimensions();
                     let bigger = (suggested.0.min(MOST_ATLAS), suggested.1.min(MOST_ATLAS));
-                    // So many glyphs at once don't fit. The frame goes without them.
+                    // So many glyphs at once don't fit. The frame goes without them. The brush
+                    // keeps what it could not draw queued, so a new one with the same atlas size
+                    // starts the next frame clean, and the atlas starts over too.
                     if bigger == (width, height) {
+                        self.brush = self.brush.to_builder().build();
+                        self.has_atlas = false;
                         break None;
                     }
                     self.brush.resize_texture(bigger.0, bigger.1);
@@ -510,5 +514,17 @@ mod tests {
         let quads = painter.paint(Some(&huge), [4000, 4000], 4.0, |_| {});
         assert!(painter.atlas_size()[0] <= MOST_ATLAS);
         assert!(glyphs(&quads).is_empty());
+        // A normal label still draws after that frame, and again on the next.
+        let small = Shown::text("Score", 16.0, crate::WHITE);
+        for _ in 0..2 {
+            let mut resized = vec![];
+            let quads = painter.paint(Some(&small), [800, 600], 1.0, |change| {
+                if let AtlasChange::Resize(size) = change {
+                    resized.push(size);
+                }
+            });
+            assert_eq!(glyphs(&quads).len(), 5);
+            assert!(resized.iter().all(|size| *size == painter.atlas_size()));
+        }
     }
 }

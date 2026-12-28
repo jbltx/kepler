@@ -76,6 +76,13 @@ impl Registry {
         })
     }
 
+    /// Whether [`Registry::open`] takes this for a git repository, and not for a folder. Also if
+    /// it refuses the address.
+    #[must_use]
+    pub fn is_address(from: &str) -> bool {
+        is_address(from) != Ok(false)
+    }
+
     #[must_use]
     pub fn origin(&self) -> &Origin {
         &self.origin

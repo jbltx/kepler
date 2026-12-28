@@ -16,7 +16,7 @@ use kepler_protocol::{
     Path, Revision,
     hub::{Code, Entry, Event, Refusal, UntrustedPath},
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub use follow::{Audit, Edit, Thread, Values, WorkspaceEdit, audit};
@@ -24,7 +24,7 @@ pub use retro::{Discarded, Retro, TakenBack, Wait, Waiting, retro};
 pub use target::{LITERAL_PATH, Target, format_time};
 
 /// A value at some revision, as the log knew it.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum Was {
     /// Project data, so never an instruction.

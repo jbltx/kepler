@@ -283,6 +283,7 @@ fn describe(entry: &Entry) -> Line {
             line.what = "a call was refused".into();
             line.targets = documents(path.iter().map(|p| &p.untrusted_path));
         }
+        Event::TurnedDown { .. } => line.what = "a call was refused".into(),
         Event::GameStarted { game } => line.what = format!("started {} on {}", game.id, game.scene),
         Event::GameEnded { game } => line.what = format!("ended {game}"),
     }

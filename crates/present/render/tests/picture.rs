@@ -175,6 +175,8 @@ fn quads_cover_the_picture_in_their_order_and_glyphs_cover_what_the_atlas_says()
             uv: [at, at, at + half, at + half],
             color: [255, 255, 255, 255],
         },
+        // Dark and not a primary: a rough curve gets it wrong by several steps.
+        Quad::solid([10.0, 100.0, 60.0, 150.0], [40, 80, 20, 255]),
     ];
     overlay.draw(&gpu, &canvas.frame(), &quads);
     overlay.draw(&gpu, &canvas.frame(), &[]);
@@ -196,6 +198,13 @@ fn quads_cover_the_picture_in_their_order_and_glyphs_cover_what_the_atlas_says()
         "blue over the floor: {red} {green} {blue}"
     );
     assert_eq!(at(120, 140), [255, 255, 255]);
+    let dark = at(30, 120);
+    assert!(
+        dark.iter()
+            .zip([40, 80, 20])
+            .all(|(a, b)| (a - b).abs() <= 1),
+        "a dark color comes back as it went in: {dark:?}"
+    );
     assert_eq!(
         at(170, 140),
         of(&before, 170, 140),

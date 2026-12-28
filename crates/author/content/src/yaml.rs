@@ -35,6 +35,7 @@ enum Key {
 pub(crate) fn read(text: &str, reader: &mut Reader) -> Result<Vec<(usize, Value)>, Stop> {
     let mut documents = Vec::new();
     let mut count = 0;
+    let mut empty = false;
     let mut tree = Tree::default();
     let mut parser = Parser::new_from_str(text);
     while let Some(event) = parser.next_event() {
@@ -59,12 +60,21 @@ pub(crate) fn read(text: &str, reader: &mut Reader) -> Result<Vec<(usize, Value)
                 if let Some(document) = tree.done.take() {
                     documents.push((count, document));
                     count += 1;
+                } else if empty {
+                    count += 1;
                 }
+                empty = false;
             }
             Event::Nothing | Event::StreamStart | Event::StreamEnd => {}
-            // An empty document, such as after a last `---`. A written `null` isn't one.
+            // An empty document, such as after a last `---`, is refused (§1.3). It defines nothing,
+            // so the names of the other documents are still sure. A written `null` isn't one.
             Event::Scalar(text, ScalarStyle::Plain, 0, None)
-                if text.is_empty() && tree.open.is_empty() => {}
+                if text.is_empty() && tree.open.is_empty() =>
+            {
+                let message = "is empty, and a document is a map: remove the `---` before it";
+                reader.problems.add("", "type", message);
+                empty = true;
+            }
             event => tree.take(event, &span.start, reader)?,
         }
     }

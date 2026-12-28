@@ -349,6 +349,16 @@ pub(crate) fn json_if_present<'de, D: Deserializer<'de>>(d: D) -> Result<Option<
     json(d).map(Some)
 }
 
+/// For a map that is left out if there is none.
+pub(crate) fn unique_keys_if_present<'de, D, K, V>(d: D) -> Result<Option<BTreeMap<K, V>>, D::Error>
+where
+    D: Deserializer<'de>,
+    K: Deserialize<'de> + Ord,
+    V: Deserialize<'de>,
+{
+    unique_keys(d).map(Some)
+}
+
 /// For a map of any JSON.
 pub(crate) fn json_map<'de, D: Deserializer<'de>>(
     d: D,
