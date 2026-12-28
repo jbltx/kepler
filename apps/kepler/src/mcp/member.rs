@@ -11,7 +11,7 @@ use kepler_hub::{Access, Client, Trouble};
 use kepler_protocol::{
     AgentId, Path, Sequence, SessionId, Text,
     edit::Outcome,
-    hub::{Code, Entry, Link, Refusal, Reply, Request, Role},
+    hub::{Code, Entry, Link, Question, Refusal, Reply, Request, Role},
 };
 
 use super::{
@@ -165,27 +165,54 @@ impl Member {
                 text,
                 ..Answer::default()
             }),
-            Tool::Audit(target) => Ok(self.look(Some(&target))),
-            Tool::Retro => Ok(self.look(None)),
+            Tool::Audit(target, what) => Ok(self.look(Some(&target), Question::Audit { what })),
+            Tool::Retro => Ok(self.look(None, Question::Retro {})),
             Tool::Block(order) => Ok(self.block(order)),
             Tool::Wait(_) => Err("`wait` has its own thread".into()),
         };
         done.unwrap_or_else(Answer::failed)
     }
 
-    /// Reads the log of a hub on this machine. One on another machine keeps its log there.
-    fn look(&self, target: Option<&kepler_audit::Target>) -> Answer {
-        let Access::Here(project) = &self.hub else {
+    /// Reads the log of a hub on this machine. One on another machine reads its own, in a session.
+    fn look(&self, target: Option<&kepler_audit::Target>, question: Question) -> Answer {
+        if let Access::Here(project) = &self.hub {
+            let looked = audit::look(project, target);
+            return Answer {
+                text: text::long(looked.text),
+                failed: looked.failed,
+                ..Answer::default()
+            };
+        }
+        let Some(session) = self.session() else {
             return Answer::failed(
-                "the log of a hub on another machine is there. Run this where the hub runs",
+                "a hub on another machine answers this in a session. Call `start` first",
             );
         };
-        let looked = audit::look(project, target);
-        Answer {
-            text: text::long(looked.text),
-            failed: looked.failed,
-            ..Answer::default()
-        }
+        let mut client = match self.hub.connect() {
+            Ok(client) => client,
+            Err(trouble) => return Answer::failed(describe_trouble(&trouble)),
+        };
+        let request = Request::Look {
+            question: question.clone(),
+        };
+        let (result, inbox) = match client.call(Some(&session), request) {
+            Ok(answer) => answer,
+            Err(trouble) => return Answer::failed(describe_trouble(&trouble)),
+        };
+        let mut answer = match result {
+            Ok(Reply::Looked { answer }) => match audit::looked(&question, answer) {
+                Ok(looked) => Answer {
+                    text: text::long(looked),
+                    ..Answer::default()
+                },
+                Err(why) => Answer::failed(why),
+            },
+            Ok(_) => Answer::failed(blocks::ODD),
+            Err(refusal) => Answer::failed(self.refused(&session, refusal)),
+        };
+        answer.news = inbox;
+        self.add_news(&mut answer, &mut client, session);
+        answer
     }
 
     /// Ends the last session of this agent, and holds everybody off until the new one is known.
@@ -232,7 +259,7 @@ impl Member {
         let mut news = vec![];
         let planned = self.hub.connect().map_err(|e| describe_trouble(&e));
         let planned = planned.and_then(|mut client| {
-            let mut ask = |request| {
+            let mut ask = |request: Request| {
                 let (result, inbox) = client
                     .call(Some(&session), request)
                     .map_err(|e| describe_trouble(&e))?;
@@ -240,7 +267,10 @@ impl Member {
                 result.map_err(|refusal| self.refused(&session, refusal))
             };
             let seen = blocks::read(&mut ask, current.as_ref())?;
-            blocks::plan(order, &seen, self.hub.folder())
+            // A hub on this machine has the same folders.
+            let through =
+                matches!(self.hub, Access::There(_)).then_some(&mut ask as &mut blocks::Ask);
+            blocks::plan(order, &seen, self.hub.folder(), through)
         });
         let mut answer = match planned {
             Ok((Some(edit), said)) => {

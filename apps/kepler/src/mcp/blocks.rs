@@ -10,7 +10,8 @@ use std::{
 };
 
 use kepler_blocks::{
-    Edit as Step, Game, NotUpdated, Plan, Refused, Registry, Side, Targets, add, update,
+    Block, Edit as Step, Game, NotUpdated, Origin, Plan, Refused, Registry, Side, Targets, add,
+    update,
 };
 use kepler_hub::{read_document, write_document};
 use kepler_protocol::{
@@ -27,7 +28,7 @@ use crate::show::quote;
 const FOLDERS: [&str; 3] = ["entities/**", "playtests/**", "blocks/**"];
 /// The most paths in one list of an edit.
 const MOST: usize = 256;
-const ODD: &str = "the hub gave an answer that doesn't fit";
+pub const ODD: &str = "the hub gave an answer that doesn't fit";
 
 pub enum Order {
     Add {
@@ -125,22 +126,28 @@ pub fn read(
 
 /// The edit that adds or updates a block, if there is anything to do, and what to say about it. The
 /// error is for the agent, and says that nothing happened.
-pub fn plan(order: Order, seen: &Seen, project: &Folder) -> Result<(Option<Edit>, String), String> {
+///
+/// `hub` is there if the hub runs on another machine. Then a registry that is a folder of the
+/// project comes through it. A git address or an absolute folder is still read on this machine.
+pub fn plan(
+    order: Order,
+    seen: &Seen,
+    project: &Folder,
+    hub: Option<&mut Ask<'_>>,
+) -> Result<(Option<Edit>, String), String> {
     let refused = |why: Refused| format!("nothing changed: {}", quote_lines(&why.to_string()));
-    let open = |from: &str| Registry::open_in(from, project).map_err(refused);
     let (name, plan, said) = match order {
         Order::Add { name, from, into } => {
-            let registry = open(&from)?;
-            let block = registry.read(&name).map_err(refused)?;
-            let plan = add(&block, &seen.game, registry.origin(), &into).map_err(refused)?;
+            let (block, origin) = fetch(&from, &name, project, hub)?;
+            let plan = add(&block, &seen.game, &origin, &into).map_err(refused)?;
             let said = added(&block, &plan);
             (name, plan, said)
         }
         Order::Update { name, from, sides } => {
             let kept = seen.game.kept(&name).map_err(refused)?;
-            let registry = open(from.as_ref().unwrap_or(&kept.origin.from))?;
-            let block = registry.read(&name).map_err(refused)?;
-            match update(&block, &seen.game, registry.origin(), &sides) {
+            let from = from.as_ref().unwrap_or(&kept.origin.from);
+            let (block, origin) = fetch(from, &name, project, hub)?;
+            match update(&block, &seen.game, &origin, &sides) {
                 Ok(done) if done.plan.edits.is_empty() => return Ok((None, updated(&name, &done))),
                 Ok(done) => {
                     let said = updated(&name, &done);
@@ -155,6 +162,75 @@ pub fn plan(order: Order, seen: &Seen, project: &Folder) -> Result<(Option<Edit>
     };
     let edit = edit(&name, &plan, seen)?;
     Ok((Some(edit), said))
+}
+
+/// Sends a request to the hub.
+pub type Ask<'a> = dyn FnMut(Request) -> Result<Reply, String> + 'a;
+
+/// A block, and where it comes from. The error is for the agent.
+fn fetch(
+    from: &str,
+    name: &str,
+    project: &Folder,
+    hub: Option<&mut Ask<'_>>,
+) -> Result<(Block, Origin), String> {
+    let refused = |why: Refused| format!("nothing changed: {}", quote_lines(&why.to_string()));
+    let is_here = Registry::is_address(from) || Folder::new(from).is_absolute();
+    if let Some(ask) = hub.filter(|_| !is_here) {
+        let registry = Path::parse(from).map_err(|bad| {
+            format!(
+                "nothing changed: {} is no folder of the project ({}). Name one like `registry`, \
+                 an absolute folder on this machine, or a git address",
+                quote(from),
+                bad.reason
+            )
+        })?;
+        let request = Request::ReadBlock {
+            registry,
+            name: name.into(),
+        };
+        let files = match ask(request) {
+            Ok(Reply::Block { files }) => files,
+            Ok(_) => return Err(ODD.into()),
+            Err(why) => {
+                return Err(format!(
+                    "nothing changed, the hub read no block from {}: {why}",
+                    quote(from)
+                ));
+            }
+        };
+        let files = files.ok_or_else(|| {
+            format!(
+                "nothing changed: there is no block {} in {}, on the hub's machine",
+                quote(name),
+                quote(from)
+            )
+        })?;
+        let block = Block::from_files(files).map_err(refused)?;
+        if block.manifest().name != name {
+            return Err(format!(
+                "nothing changed: the block in the folder {} says that it is {}",
+                quote(name),
+                quote(&block.manifest().name)
+            ));
+        }
+        let origin = Origin {
+            from: from.into(),
+            commit: None,
+        };
+        return Ok((block, origin));
+    }
+    // An address isn't quoted: it can have a password and a typing error.
+    if !Registry::is_address(from) && !project.join(from).is_dir() {
+        let place = if is_here { "" } else { " in the project" };
+        return Err(format!(
+            "nothing changed: there is no folder {}{place}, on this machine",
+            quote(from)
+        ));
+    }
+    let registry = Registry::open_in(from, project).map_err(refused)?;
+    let block = registry.read(name).map_err(refused)?;
+    Ok((block, registry.origin().clone()))
 }
 
 /// Each line of a refusal can quote the block.
@@ -388,7 +464,7 @@ mod tests {
             from: "registry".into(),
             into,
         };
-        let (edit, _) = plan(order, &seen, &root).unwrap();
+        let (edit, _) = plan(order, &seen, &root, None).unwrap();
         let edit = edit.unwrap();
         assert!(
             edit.reads

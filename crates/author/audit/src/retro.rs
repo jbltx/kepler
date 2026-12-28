@@ -7,12 +7,12 @@ use kepler_protocol::{
     AgentId, Sequence, WorkspaceId,
     hub::{Entry, Event, Recipient, Refusal, UntrustedPath},
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::{Changes, made};
 
 /// Counts of what slowed the agents down. Each list is oldest first.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Retro {
     /// All entries of the log.
@@ -36,7 +36,7 @@ pub struct Retro {
     pub waiting: Waiting,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TakenBack {
     pub edit: Sequence,
@@ -44,7 +44,7 @@ pub struct TakenBack {
     pub by: Sequence,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Discarded {
     pub workspace: WorkspaceId,
@@ -52,7 +52,7 @@ pub struct Discarded {
     pub edits: u64,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Waiting {
     /// From a message to an agent until that agent's next message in the thread.
@@ -65,7 +65,7 @@ pub struct Waiting {
     pub never_merged: Vec<Sequence>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Wait {
     pub count: u64,

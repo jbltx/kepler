@@ -7,12 +7,12 @@ use kepler_protocol::{
     DecisionId, Path, Revision, Sequence, TaskId, ThreadId, WorkspaceId,
     hub::{Clash, Code, Entry, Event, Link, Refusal, Untrusted, UntrustedPath},
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::{Change, Changes, Target, Was, made, refusal, touches, was};
 
 /// What the log says about a value or an edit.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Audit {
     /// For a value: what it was at the revision asked for, or now.
@@ -23,7 +23,7 @@ pub struct Audit {
 }
 
 /// One edit, and what the log links to it.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Edit {
     /// The [`Event::Merged`] or [`Event::ChangedOutside`]: who, when, why and its own links.
@@ -54,7 +54,7 @@ pub struct Edit {
     pub taken_back: Option<Entry>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Values {
     pub before: Was,
@@ -62,7 +62,7 @@ pub struct Values {
 }
 
 /// An edit in a workspace. Only its author saw it before the merge.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkspaceEdit {
     /// Milliseconds since 1970.
@@ -73,7 +73,7 @@ pub struct WorkspaceEdit {
     pub links: Vec<Link>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Thread {
     pub thread: ThreadId,

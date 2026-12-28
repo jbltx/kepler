@@ -10,7 +10,7 @@ use std::{
 
 use kepler_audit::{Audit, Edit, Retro, Target, Wait, Was, format_time};
 use kepler_hub::Past;
-use kepler_protocol::hub::{Code, Entry, Refusal};
+use kepler_protocol::hub::{Code, Entry, Question, Refusal};
 use lexopt::{Arg, Parser, ValueExt};
 use serde_json::json;
 
@@ -384,6 +384,46 @@ pub fn look(project: &Path, target: Option<&Target>) -> Looked {
             text: refusal.message + "\n",
             failed: true,
         },
+    }
+}
+
+/// What a hub answers to a [`Question`]: the JSON of an audit or a retro.
+///
+/// # Errors
+/// If `what` isn't something to audit, or as for the CLI.
+pub fn answer(past: &Past, question: &Question) -> Result<serde_json::Value, Refusal> {
+    let json = |value: serde_json::Result<serde_json::Value>| {
+        value.map_err(|e| Refusal {
+            code: Code::Internal,
+            message: format!("the hub can't write the answer: {e}"),
+        })
+    };
+    match question {
+        Question::Audit { what } => {
+            // Its message would quote the caller.
+            let target = Target::parse(what.as_str()).map_err(|_| Refusal {
+                code: Code::BadRequest,
+                message: "`what` is no path, revision, entry or time that an audit takes".into(),
+            })?;
+            json(serde_json::to_value(kepler_audit::audit(past, &target)?))
+        }
+        Question::Retro {} => json(serde_json::to_value(kepler_audit::retro(past)?)),
+    }
+}
+
+/// The text of what a hub on another machine answered.
+///
+/// # Errors
+/// If the answer doesn't fit the question.
+pub fn looked(question: &Question, answer: serde_json::Value) -> Result<String, String> {
+    let odd = |_| "the hub gave an answer that doesn't fit".to_owned();
+    match question {
+        Question::Audit { .. } => serde_json::from_value(answer)
+            .map(|audit| audit_text(&audit))
+            .map_err(odd),
+        Question::Retro {} => serde_json::from_value(answer)
+            .map(|retro| retro_text(&retro))
+            .map_err(odd),
     }
 }
 
