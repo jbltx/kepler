@@ -17,6 +17,7 @@ pub const MOVE_RIGHT: &str = include_str!("../playtests/move-right.json");
 pub const CAST_FIREBALL: &str = include_str!("../playtests/cast-fireball.json");
 pub const WALK_INTO_LAVA: &str = include_str!("../playtests/walk-into-lava.json");
 pub const FIREBALL_DOWNS_GOBLIN: &str = include_str!("../playtests/rounds-goblin-goes-down.json");
+pub const HERO_RESPAWNS: &str = include_str!("../playtests/rounds-hero-respawns.json");
 
 pub enum Step {
     /// What the keys of this step changed.
@@ -94,6 +95,7 @@ pub extern "C" fn arena_digest() -> u64 {
         CAST_FIREBALL,
         WALK_INTO_LAVA,
         FIREBALL_DOWNS_GOBLIN,
+        HERO_RESPAWNS,
     ] {
         run(&setup, script, |_, arena| {
             for byte in arena.world().hash().unwrap().to_le_bytes() {

@@ -36,13 +36,14 @@
 //!
 //! 1. **Input**, before the tick, in the order it comes. A press tries its **abilities** at once: they
 //!    pay, and run up to their first wait. They see everybody where the last tick left them.
-//! 2. **Movement**: whether the player may walk now.
-//! 3. **Physics** moves everybody to where they are at the end of the tick.
-//! 4. **Regions**: who is inside there gets the effects, then who is not loses them.
-//! 5. **Effects**: UGAS runs from the start of the tick to its end. Waits of abilities, periods and
+//! 2. **Respawns**: the player stands up again at its spawn point if it is due, with a new life.
+//! 3. **Movement**: whether the player may walk now.
+//! 4. **Physics** moves everybody to where they are at the end of the tick.
+//! 5. **Regions**: who is inside there gets the effects, then who is not loses them.
+//! 6. **Effects**: UGAS runs from the start of the tick to its end. Waits of abilities, periods and
 //!    expiries happen at their own times in between. What a region applied counts from the start.
-//! 6. **Deaths**: who has no Health left goes down. It gets the death effect of the scene's
-//!    `metadata.rounds`, and its body falls as a ragdoll.
+//! 7. **Deaths**: who has no Health left goes down. It gets the effect that grants `State.Dead`,
+//!    and its body falls as a ragdoll. The player loses a life.
 
 mod clock;
 mod explain;

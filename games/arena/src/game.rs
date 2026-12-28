@@ -1,7 +1,7 @@
 //! The running game.
 
 use crate::regions::{self, Applied};
-use crate::rounds::{self, Down};
+use crate::rounds::{self, Down, Respawn, Round};
 use crate::{Input, Setup};
 use kepler_ecs::codec::{CodecError, Reader, Writer};
 use kepler_ecs::{Entity, Part, Resource, Schedule, World};
@@ -43,13 +43,15 @@ impl Resource for Walk {
 
 /// What the systems need of the [`Setup`]. A snapshot and a hash hold nothing of it.
 pub(crate) struct Rules {
-    player: Entity,
+    pub player: Entity,
     required: Vec<TagId>,
     blocked: Vec<TagId>,
     /// For each region what it applies, in this order.
     pub regions: Vec<Vec<EffectId>>,
     /// What somebody gets whose Health reaches 0. Without it, nobody goes down.
     pub death: Option<EffectId>,
+    /// How the player stands up again. `None` if it doesn't.
+    pub respawn: Option<Respawn>,
 }
 
 struct Loaded(Arc<Rules>);
@@ -190,12 +192,22 @@ impl Arena {
             blocked: setup.actions.blocked.clone(),
             regions: effects.collect(),
             death: setup.rounds.death,
+            respawn: setup.rounds.spawn.map(|feet| Respawn {
+                feet,
+                ticks: setup.rounds.respawn,
+                config: setup.scene.placements[setup.player].config,
+            }),
         };
+        world.set_resource(Round {
+            lives: setup.rounds.lives,
+            seeds,
+        });
         world.add_part(Rules::NAME, Loaded(Arc::new(rules)));
         regions::update(&mut world);
 
         let mut schedule = Schedule::new();
         schedule
+            .add("respawns", rounds::respawns)
             .add("movement", movement)
             .add("physics", physics_step)
             .add("regions", regions::update)
