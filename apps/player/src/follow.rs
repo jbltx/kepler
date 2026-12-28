@@ -116,6 +116,10 @@ impl Controls<Arena> for Follow {
         self.keys.set(key, down)
     }
 
+    fn uses(&self, key: &str) -> bool {
+        self.keys.uses(key)
+    }
+
     fn release(&mut self) -> Vec<Input> {
         self.keys.release()
     }

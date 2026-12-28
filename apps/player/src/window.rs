@@ -114,6 +114,16 @@ pub fn arrive<S: Show>(player: &Player<S>, controls: &mut impl Controls<S::Game>
     }
 }
 
+/// Whether a key may be a shortcut of the player, such as P for a pause. A key that the game reads
+/// is the game's alone, so a fireball on P never pauses too. The game reads where a key is, and the
+/// shortcuts read the letter on it: asking the game about the place is right on any layout.
+fn is_free<G: kepler_replay::Game>(controls: &impl Controls<G>, key: PhysicalKey) -> bool {
+    match key {
+        PhysicalKey::Code(code) => !controls.uses(&keys::key(code)),
+        PhysicalKey::Unidentified(_) => true,
+    }
+}
+
 /// Gives the person a replay. If that doesn't work, the game still goes on.
 #[cfg(target_arch = "wasm32")]
 fn save<S: Show>(player: &Player<S>, _: Option<&Path>) {
@@ -303,7 +313,7 @@ impl<S: Show, C: Controls<S::Game>> App<S, C> {
                     self.player.input(inputs);
                 }
                 match logical_key.as_ref() {
-                    _ if !down => {}
+                    _ if !down || !is_free(&self.controls, physical_key) => {}
                     // Only this one makes sense while a key is held.
                     Key::Character("n" | "N") => self.player.step()?,
                     _ if repeat => {}
@@ -395,5 +405,33 @@ impl<S: Show, C: Controls<S::Game>> ApplicationHandler<Opened> for App<S, C> {
     fn window_event(&mut self, events: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
         let result = self.event(events, event);
         self.end(events, result);
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+    use kepler_input::Mode;
+    use winit::keyboard::KeyCode;
+
+    #[test]
+    fn a_key_of_the_game_is_never_a_shortcut() {
+        let setup = Setup::from_texts(&DOCUMENTS).unwrap();
+        let mut follow = Follow::new(&setup);
+        let p = PhysicalKey::Code(KeyCode::KeyP);
+        let enter = PhysicalKey::Code(KeyCode::Enter);
+        assert!(is_free(&follow, p) && is_free(&follow, enter));
+        assert!(!is_free(&follow, PhysicalKey::Code(KeyCode::KeyD)));
+
+        // Fire on P doesn't pause, and walking right on Enter doesn't start again.
+        follow
+            .remap("Fire", "Mouse.LeftButton", "Key.P", Mode::Report)
+            .unwrap();
+        follow
+            .remap("Move", "Key.D", "Key.Enter", Mode::Report)
+            .unwrap();
+        assert!(!is_free(&follow, p));
+        assert!(!is_free(&follow, enter));
+        assert!(is_free(&follow, PhysicalKey::Code(KeyCode::KeyN)));
     }
 }

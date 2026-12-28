@@ -75,6 +75,9 @@ pub trait Controls<G: Game> {
     /// `Mouse.LeftButton`.
     fn key(&mut self, key: &str, down: bool) -> Vec<G::Input>;
 
+    /// Whether the game reads this key, with the names of [`key`](Self::key).
+    fn uses(&self, key: &str) -> bool;
+
     /// No key is down any more, for example because the window isn't in front.
     fn release(&mut self) -> Vec<G::Input>;
 }
