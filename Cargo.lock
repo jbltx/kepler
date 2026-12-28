@@ -1805,6 +1805,7 @@ dependencies = [
  "kepler-anim",
  "kepler-arena",
  "kepler-audio",
+ "kepler-content",
  "kepler-ecs",
  "kepler-input",
  "kepler-math",

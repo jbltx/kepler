@@ -15,6 +15,8 @@ mod hud;
 mod keys;
 #[cfg(not(target_arch = "wasm32"))]
 mod marks;
+#[cfg(not(target_arch = "wasm32"))]
+mod menu;
 mod orbit;
 #[cfg(not(target_arch = "wasm32"))]
 mod picture;

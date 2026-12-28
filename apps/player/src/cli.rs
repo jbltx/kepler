@@ -47,6 +47,7 @@ const USAGE: &str = "usage: kepler-player [options]
                         `Fire:Mouse.LeftButton:Key.F`. With `:swap` at the end, the action that has
                         the new key gets the old one
   --reset-keys          gives arena the keys of its documents again
+  --controls            prints arena's controls menu, with the keys of the last run
 
 In the window:
   W A S D      walk
@@ -73,6 +74,7 @@ struct Options {
     model: Option<PathBuf>,
     figure: Option<u64>,
     marks: bool,
+    controls: bool,
 }
 
 /// `None` for `--help`.
@@ -92,6 +94,7 @@ fn options(mut args: lexopt::Parser) -> std::result::Result<Option<Options>, lex
             Long("model") => options.model = Some(args.value()?.into()),
             Long("figure") => options.figure = Some(args.value()?.parse()?),
             Long("marks") => options.marks = true,
+            Long("controls") => options.controls = true,
             Long("help") | Short('h') => return Ok(None),
             _ => return Err(arg.unexpected()),
         }
@@ -145,6 +148,13 @@ fn options(mut args: lexopt::Parser) -> std::result::Result<Option<Options>, lex
         return Err("--marks goes alone or with --model".into());
     }
     let alone = Options {
+        controls: true,
+        ..Options::default()
+    };
+    if options.controls && options != alone {
+        return Err("--controls goes alone".into());
+    }
+    let alone = Options {
         figure: options.figure,
         ..Options::default()
     };
@@ -174,6 +184,12 @@ pub fn run() -> ExitCode {
 }
 
 fn play(options: &Options) -> Result {
+    if options.controls {
+        for line in crate::menu::Menu::kept().lines() {
+            println!("{line}");
+        }
+        return Ok(());
+    }
     if options.key.is_some() || options.reset_keys {
         return change_keys(options);
     }
@@ -335,8 +351,10 @@ mod tests {
             model: None,
             figure: None,
             marks: false,
+            controls: false,
         };
         assert_eq!(good, Some(want));
+        assert!(parse(&["--controls"]).unwrap().unwrap().controls);
         let model = parse(&["--model", "hero.glb", "--frames", "9"])
             .unwrap()
             .unwrap();
@@ -369,6 +387,8 @@ mod tests {
             &["--figure", "9", "--frames", "9"],
             &["--figure", "9", "--model", "a.glb"],
             &["--marks", "--frames", "9"],
+            &["--controls", "--reset-keys"],
+            &["--controls", "--frames", "9"],
         ] {
             assert!(parse(bad).is_err(), "{bad:?}");
         }
