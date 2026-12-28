@@ -6,6 +6,10 @@
 //! in ticks and never in seconds, so a slow answer changes when a decision comes, and the journal says
 //! when.
 //!
+//! A driven character can also say words, with an [`Input::Say`](crate::Input::Say). They show for
+//! [`SAYS_FOR`] ticks and change nothing else: what it does goes on. Words are state like a
+//! decision, so a replay shows them at the same ticks. They are text and never markup.
+//!
 //! Only who has a behavior with `ChaseSpeed` takes decisions: it walks with that speed.
 //! [`Arena::sight`](crate::Arena::sight) says what a character perceives: whom it saw when it last
 //! looked, as for a goblin that decides by itself.
@@ -16,6 +20,12 @@ use std::collections::BTreeMap;
 
 /// How many ticks a decision holds: two seconds.
 pub const DEADLINE: u64 = 120;
+
+/// How many ticks words show: four seconds.
+pub const SAYS_FOR: u64 = 240;
+
+/// The most bytes of words at once. About two lines of a speech bubble.
+pub const MOST_WORDS: usize = 200;
 
 /// What a driven character does, until the next decision or the [`DEADLINE`].
 ///
@@ -33,6 +43,41 @@ pub enum Decision {
     Stand,
 }
 
+/// What a session sends to act: a [`Decision`], or words.
+///
+/// In JSON: a decision, or `{"say": "words"}`. See [`Action::input`].
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(untagged)]
+pub enum Action {
+    Decide(Decision),
+    Say(Words),
+}
+
+/// What a character says, as in `{"say": "Who goes there?"}`.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Words {
+    pub say: String,
+}
+
+impl Action {
+    /// The input that does it for this character.
+    #[must_use]
+    pub fn input(self, character: &str) -> crate::Input {
+        let character = character.to_owned();
+        match self {
+            Self::Decide(decision) => crate::Input::Decide {
+                character,
+                decision,
+            },
+            Self::Say(Words { say }) => crate::Input::Say {
+                character,
+                words: say,
+            },
+        }
+    }
+}
+
 /// A decision, with the entity in place of a name.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) enum Order {
@@ -41,14 +86,45 @@ pub(crate) enum Order {
     Stand,
 }
 
+/// A decision that holds.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-pub(crate) struct Mind {
+pub(crate) struct Holds {
     pub order: Order,
     /// The first tick that it no longer holds.
     pub until: u64,
 }
 
-/// The decisions that hold, by character.
+/// Words that show.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Line {
+    pub words: String,
+    /// The first tick that they no longer show.
+    pub until: u64,
+}
+
+/// What somebody outside decided for a character: what it does and what it says. Each ends by
+/// itself.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Mind {
+    pub holds: Option<Holds>,
+    pub line: Option<Line>,
+}
+
+impl Mind {
+    /// Drops what ended before `tick`. Whether something is left.
+    pub fn forget(&mut self, tick: u64) -> bool {
+        if self.holds.is_some_and(|h| tick >= h.until) {
+            self.holds = None;
+        }
+        if self.line.as_ref().is_some_and(|l| tick >= l.until) {
+            self.line = None;
+        }
+        self.holds.is_some() || self.line.is_some()
+    }
+}
+
+/// The decisions that hold and the words that show, by character. Empty until somebody drives one,
+/// so a game without drivers keeps its state hashes.
 #[derive(Default, Serialize, Deserialize)]
 pub(crate) struct Minds(pub BTreeMap<Entity, Mind>);
 

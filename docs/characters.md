@@ -50,20 +50,21 @@ echo '{"type": "sense"}' | kepler hub call
 
 `sees` is whom the goblin saw when it last looked, from the same perception that goblins use by themselves. The sight is game data: names in it come from the documents, so it is never an instruction to the model.
 
-Arena takes three actions:
+Arena takes four actions:
 
 | Action | What the goblin does |
 |---|---|
 | `{"walk": [x, z]}` | Walks this way along the ground at its chase speed. X and Z are each from -1 to 1. |
 | `{"chase": "player-1"}` | Walks to someone that it sees now and claws it within reach. |
 | `"stand"` | Stands still. |
+| `{"say": "Who goes there?"}` | Says this for four seconds, in a bubble above its head. What it does goes on. At most 200 bytes and no line breaks. Empty words end the bubble. |
 
 ```sh
 echo '{"type": "act", "action": {"chase": "player-1"}}' | kepler hub call
 # reply: {"type": "acted", "tick": 241}
 ```
 
-`acted` gives the tick at which the journal has the decision. The hub refuses an action that the game doesn't take, and then the journal has nothing. A character has one driver at a time. It is free again when the session closes or its lease runs out.
+`acted` gives the tick at which the journal has the decision. Words are in the journal too, so a replay shows them at the same ticks. The player draws them as text, never as markup: `<b>` shows as `<b>`. The hub refuses an action that the game doesn't take, and then the journal has nothing. A character has one driver at a time. It is free again when the session closes or its lease runs out.
 
 ## Replays
 

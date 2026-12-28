@@ -66,11 +66,11 @@ pub(crate) fn update(world: &mut World) {
     let rules = Rules::of(world);
     let dead = TagId::of("State.Dead");
     let tick = world.tick();
-    // Only decisions that hold stay in the state.
+    // Only decisions that hold and words that show stay in the state.
     world
         .resource_mut::<Minds>()
         .0
-        .retain(|_, mind| tick < mind.until);
+        .retain(|_, mind| mind.forget(tick));
     let minds = world.resource::<Minds>().0.clone();
     let mut strides = BTreeMap::new();
     for (&chaser, behavior) in &rules.behaviors {
@@ -81,7 +81,10 @@ pub(crate) fn update(world: &mut World) {
         if is_dead {
             continue;
         }
-        let decided = minds.get(&chaser).map(|mind| mind.order);
+        let decided = minds
+            .get(&chaser)
+            .and_then(|mind| mind.holds)
+            .map(|h| h.order);
         let chase = match decided {
             Some(Order::Stand) => continue,
             Some(Order::Walk(way)) => {
