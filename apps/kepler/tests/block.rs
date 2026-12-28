@@ -9,7 +9,10 @@ use std::{
 };
 
 use serde_json::json;
-use support::{ARENA, Project};
+use support::{
+    ARENA, Project,
+    mcp::{Client, revision},
+};
 
 const LAVA: &str = r#"
 name = "lava"
@@ -399,4 +402,182 @@ fn arena_can_update_its_blocks() {
         assert_eq!(origin["from"], "../..");
         ok(&project, &["update", name, "--from", REPO]);
     }
+}
+
+/// The blocks of the repo, in the order that they go into a game.
+const BLOCKS: [&str; 2] = ["fireball", "lava"];
+
+/// Arena without what the blocks bring: an empty game for them. The blocks go to `registry/`.
+fn empty_arena() -> Project {
+    let repo = ARENA.join("../../blocks");
+    let mut adds = vec![];
+    let mut tags = vec![];
+    for block in BLOCKS {
+        let manifest = fs::read_to_string(repo.join(block).join("block.toml")).unwrap();
+        adds.extend(manifest.lines().filter_map(|line| {
+            let line = line.trim().trim_end_matches(',');
+            Some(
+                line.strip_prefix("\"entities/")?
+                    .trim_end_matches('"')
+                    .to_owned(),
+            )
+        }));
+        let own = fs::read_to_string(repo.join(block).join(format!("entities/{block}_tags.yaml")));
+        let own = own.unwrap();
+        let found = own
+            .lines()
+            .filter_map(|line| line.strip_prefix("  - tag: "));
+        tags.extend(found.map(str::to_owned));
+    }
+    let project = Project::new(&[]);
+    for folder in ["entities", "playtests"] {
+        fs::create_dir(project.root.join(folder)).unwrap();
+    }
+    for file in fs::read_dir(ARENA.join("entities")).unwrap() {
+        let name = file.unwrap().file_name().into_string().unwrap();
+        if adds.contains(&name) {
+            continue;
+        }
+        let text = fs::read_to_string(ARENA.join("entities").join(&name)).unwrap();
+        let text = match &name[..] {
+            "arena_controllers.yaml" => without(
+                &text,
+                &[
+                    "  - name: SpellcastingSet\n",
+                    "abilities:\n  - abilityClass: FireballAbility\n    level: 1\n    inputId: Fire\n",
+                    "  - State.CanCast\n",
+                ],
+            ),
+            "arena_scene.yaml" => {
+                let start = text.find("  - name: LavaPit\n").unwrap();
+                let end = text.find("spawnPoints:").unwrap();
+                format!(
+                    "{}{}",
+                    text[..start].replace("regions:\n", "regions: []\n"),
+                    &text[end..]
+                )
+            }
+            // Each entry of a tag ends before the next one, a comment or an empty line.
+            "tag_registry.yaml" => {
+                let mut skip = false;
+                let lines = text.split_inclusive('\n').filter(|line| {
+                    if let Some(tag) = line.strip_prefix("  - tag: ") {
+                        skip = tags.iter().any(|t| t == tag.trim());
+                    } else if line.trim().is_empty() || line.trim_start().starts_with('#') {
+                        skip = false;
+                    }
+                    !skip
+                });
+                lines.collect()
+            }
+            _ => text,
+        };
+        write(&project, &format!("entities/{name}"), &text);
+    }
+    let walk = fs::read_to_string(ARENA.join("playtests/move-right.json")).unwrap();
+    write(&project, "playtests/move-right.json", &walk);
+    for block in BLOCKS {
+        copy(
+            &repo.join(block),
+            &project.root.join("registry").join(block),
+        );
+    }
+    project
+}
+
+fn without(text: &str, parts: &[&str]) -> String {
+    parts.iter().fold(text.to_owned(), |text, part| {
+        assert!(text.contains(part), "{part}");
+        text.replacen(part, "", 1)
+    })
+}
+
+fn copy(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let to = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy(&entry.path(), &to);
+        } else {
+            fs::copy(entry.path(), to).unwrap();
+        }
+    }
+}
+
+#[test]
+fn an_agent_adds_and_updates_blocks_through_the_hub() {
+    let project = empty_arena();
+    let _hub = project.serve();
+    let mut ada = Client::started(&project, "ada");
+    ada.ok("workspace", json!({ "do": "fork" }));
+    let fire = json!({ "do": "add", "name": "fireball", "from": "registry", "controller": "PlayerCharacter" });
+    let out = ada.ok("block", fire);
+    assert!(out.contains("\nadded fireball 1.0.0  \""), "{out}");
+    assert!(out.contains("Read blocks/fireball/KB.md"), "{out}");
+    assert!(out.contains("kept in your workspace"), "{out}");
+    let out = ada.ok(
+        "block",
+        json!({ "do": "add", "name": "lava", "from": "registry" }),
+    );
+    assert!(
+        out.contains("changes entities/arena_scene.yaml#/regions"),
+        "{out}"
+    );
+    // Their playtests run with the game's own, and pass.
+    ada.ok(
+        "workspace",
+        json!({ "do": "submit", "why": "fire and lava" }),
+    );
+    let kb = fs::read_to_string(ARENA.join("../../blocks/lava/KB.md")).unwrap();
+    assert_eq!(project.text("blocks/lava/KB.md"), kb);
+    let listed = ok(&project, &["list"]);
+    assert!(
+        listed.starts_with("fireball 1.0.0") && listed.contains("\nlava 1.0.0"),
+        "{listed}"
+    );
+    let found = ada.ok(
+        "audit",
+        json!({ "what": "entities/lava_burn_effect.yaml#/name" }),
+    );
+    assert!(found.contains("the block lava"), "{found}");
+    let again = json!({ "do": "add", "name": "lava", "from": "registry" });
+    let refused = ada.fails("block", again);
+    assert!(refused.contains("the game already has `lava`"), "{refused}");
+
+    // The game takes its own icon, and the block gets a new description.
+    let submit = |why: &str| json!({ "do": "submit", "why": why });
+    ada.ok("workspace", json!({ "do": "fork" }));
+    let icon = "entities/lava_burn_effect.yaml#/metadata/icon";
+    let base = revision(&ada.ok("read", json!({ "paths": [icon] })));
+    let change = json!({ "do": "set", "path": icon, "value": "ui/icons/lava.png" });
+    let edit = json!({ "base": base, "changes": [change], "why": "our own icon" });
+    ada.ok("edit", edit);
+    ada.ok("workspace", submit("our own icon"));
+    let effect = "registry/lava/entities/lava_burn_effect.yaml";
+    let text = project
+        .text(effect)
+        .replace("lava burns for", "lava hurts for");
+    write(&project, effect, &text);
+    let manifest = project.text("registry/lava/block.toml");
+    write(
+        &project,
+        "registry/lava/block.toml",
+        &manifest.replace("1.0.0", "1.1.0"),
+    );
+    ada.ok("workspace", json!({ "do": "fork" }));
+    let out = ada.ok("block", json!({ "do": "update", "name": "lava" }));
+    ada.ok("workspace", submit("a new lava"));
+    assert!(out.contains("updated lava from 1.0.0 to 1.1.0\n"), "{out}");
+    assert!(
+        out.contains("keeps your changes in entities/lava_burn_effect.yaml"),
+        "{out}"
+    );
+    let both = project.text("entities/lava_burn_effect.yaml");
+    assert!(
+        both.contains("ui/icons/lava.png") && both.contains("lava hurts for"),
+        "{both}"
+    );
+    let out = ada.ok("block", json!({ "do": "update", "name": "lava" }));
+    assert!(out.contains("lava 1.1.0 is already the newest"), "{out}");
 }

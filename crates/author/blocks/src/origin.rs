@@ -31,6 +31,10 @@ struct Written {
     /// Of all files of the copy. An update takes what differs from the copy for a change of the
     /// game, so a copy that somebody edited would give a wrong merge without a word.
     sha256: String,
+    /// The files of the copy that a hub can't keep as they are, by their name in the block. A hub
+    /// writes only data and text files, and data in its own way.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    files: BTreeMap<String, String>,
 }
 
 /// The copy of a block in a game.
@@ -43,24 +47,41 @@ pub struct Kept {
     pub without: BTreeSet<String>,
 }
 
-/// The files to keep of a block, by their path in the game.
+/// The files to keep of a block, by their path in the game. For a game in a hub, all but its texts go
+/// into `origin.json`.
 pub(crate) fn keep(
     block: &Block,
     origin: &Origin,
     without: &BTreeSet<String>,
+    game: &Game,
 ) -> BTreeMap<String, String> {
     let folder = format!("{KEPT}/{}", block.manifest.name);
+    let packs = game.form.is_some();
+    let (packed, files): (BTreeMap<_, _>, BTreeMap<_, _>) = block
+        .files
+        .iter()
+        .map(|(name, text)| (name.clone(), text.clone()))
+        .partition(|(name, _)| packs && !is_text(name));
     let written = Written {
         origin: origin.clone(),
         without: without.clone(),
         sha256: digest(&block.files),
+        files: packed,
     };
     let written = serde_json::to_string_pretty(&written).unwrap_or_default() + "\n";
-    let files = block.files.iter();
     files
-        .map(|(name, text)| (format!("{folder}/{name}"), text.clone()))
+        .into_iter()
+        .map(|(name, text)| (format!("{folder}/{name}"), text))
         .chain([(format!("{folder}/{ORIGIN}"), written)])
         .collect()
+}
+
+/// Whether a hub keeps this file as it is.
+fn is_text(name: &str) -> bool {
+    let end = name
+        .rsplit_once('.')
+        .map(|(_, end)| end.to_ascii_lowercase());
+    matches!(end.as_deref(), Some("md" | "txt"))
 }
 
 impl Game {
@@ -92,13 +113,19 @@ impl Game {
         let origin = origin.ok_or_else(|| Refused::one(format!("the game has no `{name}`")))?;
         let written: Written = serde_json::from_str(&origin)
             .map_err(|e| Refused::one(format!("{folder}{ORIGIN}: {e}")))?;
+        for (name, text) in written.files {
+            if files.insert(name.clone(), text).is_some() {
+                let why = format!("{folder}{ORIGIN} has {name:?}, and so has the folder");
+                return Err(Refused::one(why));
+            }
+        }
         if digest(&files) != written.sha256 {
             return Err(Refused::one(format!(
                 "somebody changed a file in {folder}. That is the block as it came, so take the \
                  change back, and change the files of the game instead"
             )));
         }
-        let block = Block::from_files(files)?;
+        let block = self.formed(&Block::from_files(files)?)?;
         Ok(Kept {
             block,
             origin: written.origin,

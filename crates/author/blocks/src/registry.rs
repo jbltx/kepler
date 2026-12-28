@@ -36,6 +36,14 @@ impl Registry {
     /// # Errors
     /// If the address isn't allowed, or there is nothing.
     pub fn open(from: &str) -> Result<Self, Refused> {
+        Self::open_in(from, Path::new(""))
+    }
+
+    /// The same, with a folder that isn't absolute taken from `folder`. The origin is still `from`.
+    ///
+    /// # Errors
+    /// The same.
+    pub fn open_in(from: &str, folder: &Path) -> Result<Self, Refused> {
         let mut origin = Origin {
             from: from.into(),
             commit: None,
@@ -49,7 +57,7 @@ impl Registry {
             origin.commit = Some(git(head)?.trim().into());
             (root, Some(clone))
         } else {
-            (PathBuf::from(from), None)
+            (folder.join(from), None)
         };
         // It isn't quoted: it can be an address with a password and a typing error.
         if !root.is_dir() {

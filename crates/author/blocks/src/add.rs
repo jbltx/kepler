@@ -99,6 +99,7 @@ impl Plan {
 /// If a file is already there, the game lacks a name that the block needs, it isn't clear which
 /// document gets an entry, or the documents don't fit together afterwards. It says all that it finds.
 pub fn add(block: &Block, game: &Game, origin: &Origin, into: &Targets) -> Result<Plan, Refused> {
+    let block = &game.formed(block)?;
     let name = &block.manifest.name;
     let kept = format!("{KEPT}/{name}/");
     if game.files.keys().any(|file| file.starts_with(&kept)) {
@@ -116,7 +117,7 @@ pub fn add(block: &Block, game: &Game, origin: &Origin, into: &Targets) -> Resul
     let own = own.map(|(file, text)| (file.to_owned(), text.to_owned()));
     let mut names = game.names.clone();
     let mut texts = BTreeMap::new();
-    for (file, text) in own.chain(keep(block, origin, &into.without)) {
+    for (file, text) in own.chain(keep(block, origin, &into.without, game)) {
         match names.add(&file) {
             Ok(()) => drop(texts.insert(file, Some(text))),
             Err(why) => problems.push(why),

@@ -34,7 +34,7 @@ mod update;
 
 pub use add::{Edit, Plan, Targets, add};
 pub use block::{Block, MAX_FILE, MAX_FILES, MAX_TOTAL};
-pub use game::Game;
+pub use game::{Form, Game};
 pub use manifest::{Holder, Insert, MAX_INSERTS, MAX_MANIFEST, Manifest, Needs, Version};
 pub use origin::{Kept, Origin};
 pub use registry::Registry;

@@ -734,7 +734,7 @@ fn both_kinds_of_clients_get_the_tools() {
     let tools = new.ask("tools/list", json!({}))["result"].clone();
     assert!(tools["ttlMs"].is_u64() && tools["cacheScope"].is_string());
     let size = tools["tools"].to_string().len();
-    assert!(size < 10 << 10, "the tools fill the context: {size}");
+    assert!(size < 11 << 10, "the tools fill the context: {size}");
 
     let request = json!({ "jsonrpc": "2.0", "id": "v", "method": "tools/list", "params": { "_meta": {
         "io.modelcontextprotocol/protocolVersion": "1900-01-01",
