@@ -8,6 +8,8 @@
 //! - **The changes of others** come by themselves, as long as they touch nothing that the workspace
 //!   read or changed: each read and each edit first moves its base to the newest revision. Otherwise
 //!   the workspace stays where it is, and the next edit or submit answers with the conflicts.
+//!   Each conflict is at the place that changed, or that was read, whichever is smaller. A read of
+//!   a whole document meets any change in it, but only at that change.
 //! - **To settle conflicts**, the agent sends an edit that names all these paths, as reads or as
 //!   changes, from the revision of the conflict. A whole document stands for all paths in it, and a
 //!   workspace rests on no more documents than one edit can name. So one edit is always enough. What the
@@ -157,7 +159,10 @@ impl Workspace {
     /// list. What was built on one of them goes with it.
     pub fn without(&self, theirs: &BTreeMap<Path, Changed>) -> (BTreeSet<usize>, Vec<Change>) {
         let writes: Vec<_> = self.changes.iter().map(Change::writes).collect();
-        let lost: Vec<_> = writes.iter().filter(|w| theirs.contains_key(w)).collect();
+        let lost: Vec<_> = writes
+            .iter()
+            .filter(|w| theirs.keys().any(|place| place.overlaps(w)))
+            .collect();
         let (mut dropped, mut kept) = (BTreeSet::new(), Vec::new());
         for (i, change) in self.changes.iter().enumerate() {
             if lost.iter().any(|lost| lost.overlaps(&writes[i])) {
@@ -261,6 +266,31 @@ impl Hub {
                  week. Nothing was done",
             ),
         }
+    }
+
+    /// The conflicts that an edit or a settle of a workspace leaves, and whether it settles one.
+    ///
+    /// It meets what changed after `base` at the paths it touches. The conflicts of the workspace
+    /// stay, unless one of these paths holds the place of one: then it saw the new value there.
+    pub(crate) fn left_over(
+        &self,
+        workspace: &Workspace,
+        base: Revision,
+        touched: &BTreeSet<Path>,
+    ) -> (BTreeMap<Path, Changed>, bool) {
+        let mut changed = self.state.changed_since(base, touched.clone());
+        let old = self
+            .state
+            .changed_since(workspace.base, workspace.touched.clone());
+        let is_seen = |place: &Path| touched.iter().any(|path| holds(path, place));
+        let settles = old.keys().any(is_seen);
+        for (place, then) in old {
+            if !is_seen(&place) {
+                changed.retain(|known, _| !holds(&place, known));
+                changed.insert(place, then);
+            }
+        }
+        (changed, settles)
     }
 
     /// Moves a workspace to the newest revision, unless that conflicts with it.

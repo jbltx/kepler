@@ -16,7 +16,7 @@ use crate::{
     names, refuse,
     state::{Changed, Held, is_private, untrusted},
     versions::{Content, FileVersion, Known, Stored},
-    workspace::{Step, Workspace, holds},
+    workspace::{Step, Workspace},
 };
 
 /// The most documents in one reply.
@@ -515,14 +515,10 @@ impl Hub {
         touched: BTreeSet<Path>,
     ) -> Result<Reply, Refusal> {
         let workspace = self.workspace(id, name)?;
-        let is_seen = |path: &Path| touched.iter().any(|touched| holds(touched, path));
-        let (seen, unseen) = workspace.touched.iter().cloned().partition(is_seen);
-        let mut changed = self.state.changed_since(edit.base, touched.clone());
-        changed.extend(self.state.changed_since(workspace.base, unseen));
+        let (changed, settles) = self.left_over(workspace, edit.base, &touched);
         if !changed.is_empty() {
             return self.conflict(id, (edit.base, Some(name), false), changed);
         }
-        let settles = !self.state.changed_since(workspace.base, seen).is_empty();
         let writes = workspace.changes.iter().map(Change::writes).collect();
         let (dropped, kept) = workspace.without(&self.state.changed_since(workspace.base, writes));
         workspace.check_room(&kept, &edit.changes, &touched, settles)?;
