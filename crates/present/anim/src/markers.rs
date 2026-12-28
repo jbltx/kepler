@@ -110,6 +110,9 @@ const NEAR_FLOOR: f32 = 0.02;
 /// model's height in a second away from it: 25 cm/s for a character of 1.7 m. A clip that walks in
 /// place moves its floor back under the feet, so the floor's speed is that of most feet near it.
 const WITH_FLOOR: f32 = 0.08;
+/// Or at most this part of the floor's own speed. A run lands and pushes off, so its planted foot
+/// goes from 3 to 4.5 m/s in one step, far more than [`WITH_FLOOR`].
+const WITH_FAST_FLOOR: f32 = 0.25;
 /// A planted window lasts at least this many seconds of the clip. Shorter ones are a foot that only
 /// brushes the floor.
 const SHORTEST: f32 = 0.08;
@@ -282,28 +285,43 @@ impl Model {
             }
         }
         let floor = Vec3::new(middle(&mut xs), 0.0, middle(&mut zs));
+        let within = (WITH_FLOOR * height).max(WITH_FAST_FLOOR * floor.length());
         let mut markers = vec![];
         for ((path, near), &foot) in paths.iter().zip(&near).zip(&feet) {
-            let mut windows = vec![];
+            // In samples.
+            let mut spans = vec![];
             let mut from = None;
             for k in 0..path.len() {
                 let planted = k + 1 < path.len()
                     && near[k]
                     && near[k + 1]
-                    && (velocity(path, k) - floor).length() <= WITH_FLOOR * height;
+                    && (velocity(path, k) - floor).length() <= within;
                 match (planted, from) {
                     (true, None) => from = Some(k),
                     (false, Some(f)) => {
                         from = None;
-                        #[allow(clippy::cast_precision_loss)] // Far fewer samples than 2^24.
-                        let window = [samples.step * f as f32, samples.step * k as f32];
-                        if window[1] - window[0] >= SHORTEST {
-                            windows.push(window);
-                        }
+                        spans.push((f, k));
                     }
                     _ => {}
                 }
             }
+            #[allow(clippy::cast_precision_loss)] // Far fewer samples than 2^24.
+            let seconds = |samples_in: usize| samples.step * samples_in as f32;
+            // A loop's step may cross its end: a span at the start and one at the end are one.
+            let end = path.len() - 1;
+            let n = spans.len();
+            let seam = n >= 2
+                && spans[0].0 == 0
+                && spans[n - 1].1 == end
+                && seconds(spans[0].1 + end - spans[n - 1].0) >= SHORTEST;
+            let windows: Vec<[f32; 2]> = spans
+                .iter()
+                .enumerate()
+                .filter(|&(i, &(f, k))| {
+                    seconds(k - f) >= SHORTEST || (seam && (i == 0 || i == n - 1))
+                })
+                .map(|(_, &(f, k))| [seconds(f), seconds(k)])
+                .collect();
             if !windows.is_empty() {
                 markers.push(Marker {
                     name: self.nodes[foot].name.clone().unwrap_or_default(),

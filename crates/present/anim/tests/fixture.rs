@@ -421,6 +421,20 @@ fn a_model_without_a_clip_plays_idle_or_rests() {
 }
 
 #[test]
+fn a_model_without_a_run_clip_runs_with_its_walk() {
+    let model = model();
+    let clips = Clips::new(&model);
+    assert!(!clips.has(Doing::Running) && clips.has(Doing::Walking));
+    assert_eq!(clips.get(Doing::Running), model.clip("walk"));
+    let run = Clips::with_names(
+        &model,
+        &[(Doing::Walking, &["walk"]), (Doing::Running, &["cast"])],
+    );
+    assert!(run.has(Doing::Running));
+    assert_eq!(run.get(Doing::Running), model.clip("cast"));
+}
+
+#[test]
 fn broken_files_are_refused_with_a_reason() {
     let broken = |edit: fn(&mut Value)| Model::from_glb(&figure(edit)).unwrap_err().to_string();
     assert_eq!(

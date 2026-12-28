@@ -18,8 +18,10 @@ pub struct Row {
     pub by: f32,
     /// Seconds of the clip in each second of the game.
     pub rate: f32,
-    /// For a walk, how far it missed at rate 1, as the picture played it before the rate followed
-    /// the speed.
+    /// How fast the character goes over the floor, in metres in a second.
+    pub speed: f32,
+    /// For a walk or a run, how far it missed at rate 1, as the picture played it before the rate
+    /// followed the speed.
     pub at_rate_one: Option<f32>,
 }
 
@@ -50,8 +52,10 @@ fn chase_speed() -> f32 {
     value.trim().parse().expect("ChaseSpeed is a number")
 }
 
-/// Each marker of each clip of both characters. The walk plays at the speed of [`speeds`] and the
-/// rate of [`Character::walk_rate`], the others standing still at rate 1.
+/// Each marker of each clip of both characters. The walk and the run play at the speed where the
+/// game shows them fastest and slowest, and at the rate of [`Character::rate`]: the run at the
+/// speed of [`speeds`], and the walk up to [`Character::run_from`]. The others stand still at rate
+/// 1.
 pub fn rows(characters: &Characters) -> Vec<Row> {
     let [(hero, hero_speed), (goblin, goblin_speed)] = speeds();
     let mut rows = vec![];
@@ -67,21 +71,25 @@ pub fn rows(characters: &Characters) -> Vec<Row> {
 fn of(name: &'static str, character: &Character, speed: f32) -> Vec<Row> {
     let model = &character.model;
     let scale = character.scale(&BODY);
-    let walk = character.clips.get(Doing::Walking);
+    let from = character.run_from(scale);
+    // Each clip that goes, and the speed at which to measure it.
+    let mut goes = vec![];
+    if character.clips.has(Doing::Running) {
+        goes.push((Doing::Running, from.map_or(speed, |f| f.max(speed))));
+    }
+    goes.push((Doing::Walking, from.map_or(speed, |f| f.min(speed))));
     let mut rows = vec![];
     for (clip, c) in model.clips.iter().enumerate() {
-        let is_walk = walk == Some(clip);
+        let gait = goes
+            .iter()
+            .find(|(doing, _)| character.clips.get(*doing) == Some(clip));
         let play = Play {
-            rate: if is_walk {
-                character.walk_rate(speed, scale)
-            } else {
-                1.0
-            },
-            speed: if is_walk { speed } else { 0.0 },
+            rate: gait.map_or(1.0, |&(doing, speed)| character.rate(doing, speed, scale)),
+            speed: gait.map_or(0.0, |&(_, speed)| speed),
             scale,
             targets: &[],
         };
-        let before = is_walk.then(|| {
+        let before = gait.is_some().then(|| {
             model.measure(
                 clip,
                 &Play {
@@ -98,6 +106,7 @@ fn of(name: &'static str, character: &Character, speed: f32) -> Vec<Row> {
                 kind: miss.kind,
                 by: miss.by,
                 rate: play.rate,
+                speed: play.speed,
                 at_rate_one: before.as_ref().map(|b| b[i].by),
             });
         }
@@ -108,8 +117,8 @@ fn of(name: &'static str, character: &Character, speed: f32) -> Vec<Row> {
 /// The rows as a table to read, a line for each.
 pub fn table(rows: &[Row]) -> String {
     let mut out = format!(
-        "{:<8} {:<10} {:<14} {:<8} {:>6} {:>9} {:>9} {:>11}\n",
-        "who", "clip", "marker", "kind", "rate", "miss", "limit", "at rate 1"
+        "{:<8} {:<10} {:<14} {:<8} {:>6} {:>6} {:>9} {:>9} {:>11}\n",
+        "who", "clip", "marker", "kind", "m/s", "rate", "miss", "limit", "at rate 1"
     );
     for row in rows {
         let unit = row.kind.unit();
@@ -119,11 +128,12 @@ pub fn table(rows: &[Row]) -> String {
         let over = if row.is_within_limit() { "" } else { "  OVER" };
         let _ = writeln!(
             out,
-            "{:<8} {:<10} {:<14} {:<8} {:>6.2} {:>9} {:>9} {:>11}{over}",
+            "{:<8} {:<10} {:<14} {:<8} {:>6.2} {:>6.2} {:>9} {:>9} {:>11}{over}",
             row.character,
             row.clip,
             row.marker,
             row.kind.name(),
+            row.speed,
             row.rate,
             format!("{:.3} {unit}", row.by),
             format!("{:.3} {unit}", row.kind.limit()),
@@ -155,16 +165,18 @@ mod tests {
             .map(|r| (r.character, r.clip.as_str(), r.marker.as_str()))
             .collect();
         assert_eq!(over, KNOWN_OVER, "\n{}", table(&rows));
-        // Each character's walk has planted feet, so the gate sees it.
+        // Both feet of each character's walk and run are planted, toes and ankles, so the gate
+        // sees them.
         for who in ["hero", "goblin"] {
-            let walk = rows
-                .iter()
-                .filter(|r| r.character == who && r.clip == "walk");
-            assert!(walk.count() >= 2, "{who}");
+            for clip in ["walk", "run"] {
+                let feet = rows.iter().filter(|r| r.character == who && r.clip == clip);
+                assert_eq!(feet.count(), 4, "{who} {clip}\n{}", table(&rows));
+            }
         }
     }
 
-    /// The walk of demo 2 played at rate 1, so its feet slid metres.
+    /// The walk of demo 2 played at rate 1, so its feet slid metres. Even at the speed where the
+    /// run takes over they slide.
     #[test]
     fn at_rate_one_the_walks_slide_over_the_limit() {
         let rows = rows(&Characters::arena());
@@ -172,7 +184,25 @@ mod tests {
         assert!(!walks.is_empty());
         for row in walks {
             let before = row.at_rate_one.unwrap();
-            assert!(before > 10.0 * Kind::Planted.limit(), "{row:?}");
+            assert!(before > 4.0 * Kind::Planted.limit(), "{row:?}");
+        }
+    }
+
+    /// The runs are made for about arena's speeds, so their legs don't race. The walks played
+    /// 7.5 and 16 times as fast there.
+    #[test]
+    fn the_runs_play_near_rate_one_at_arenas_speeds() {
+        let rows = rows(&Characters::arena());
+        for (who, speed) in speeds() {
+            let run: Vec<_> = rows
+                .iter()
+                .filter(|r| r.character == who && r.clip == "run")
+                .collect();
+            assert!(!run.is_empty(), "{who}");
+            for row in run {
+                assert_eq!(row.speed, speed, "{row:?}");
+                assert!((0.7..1.5).contains(&row.rate), "{row:?}");
+            }
         }
     }
 }

@@ -8,6 +8,9 @@ pub const TICKS_PER_SECOND: f32 = 60.0;
 pub enum Doing {
     Idle,
     Walking,
+    /// Walking fast. [`Doing::of`] never says it: the picture picks it from the speed, and a model
+    /// without a run clip plays its walk.
+    Running,
     Casting,
     Hit,
     Down,
@@ -24,7 +27,8 @@ pub struct Signs {
 }
 
 impl Doing {
-    /// The one that matters most: down, then hit, then casting, then walking.
+    /// The one that matters most: down, then hit, then casting, then walking. Walking stands for
+    /// any speed: the picture may run instead.
     #[must_use]
     pub fn of(signs: Signs) -> Self {
         if signs.is_down {
@@ -43,7 +47,7 @@ impl Doing {
     /// Whether its clip starts again at its end. The others hold their last pose.
     #[must_use]
     pub fn loops(self) -> bool {
-        matches!(self, Self::Idle | Self::Walking)
+        matches!(self, Self::Idle | Self::Walking | Self::Running)
     }
 
     fn index(self) -> usize {
@@ -53,9 +57,10 @@ impl Doing {
 
 /// The names of the clip for each [`Doing`]. The first one that a model has wins. A name matches
 /// without regard to case, and also after the last `|`, as Blender writes `Armature|Walk`.
-pub const CLIPS: [(Doing, &[&str]); 5] = [
+pub const CLIPS: [(Doing, &[&str]); 6] = [
     (Doing::Idle, &["idle"]),
     (Doing::Walking, &["walk", "run"]),
+    (Doing::Running, &["run"]),
     (Doing::Casting, &["cast", "attack", "claw"]),
     (Doing::Hit, &["hit", "hurt"]),
     (Doing::Down, &["death", "die", "down"]),
@@ -64,7 +69,7 @@ pub const CLIPS: [(Doing, &[&str]); 5] = [
 /// The clip of a model for each [`Doing`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Clips {
-    chosen: [Option<usize>; 5],
+    chosen: [Option<usize>; 6],
 }
 
 impl Clips {
@@ -76,7 +81,7 @@ impl Clips {
 
     #[must_use]
     pub fn with_names(model: &Model, names: &[(Doing, &[&str])]) -> Self {
-        let mut chosen = [None; 5];
+        let mut chosen = [None; 6];
         for (doing, names) in names {
             chosen[doing.index()] = names.iter().find_map(|name| {
                 model
@@ -89,10 +94,20 @@ impl Clips {
     }
 
     /// The clip for `doing`. A model without one plays its idle clip, and without that its rest
-    /// pose.
+    /// pose. Without a run clip it plays its walk.
     #[must_use]
     pub fn get(&self, doing: Doing) -> Option<usize> {
-        self.chosen[doing.index()].or(self.chosen[Doing::Idle.index()])
+        let mut chosen = self.chosen[doing.index()];
+        if doing == Doing::Running {
+            chosen = chosen.or(self.chosen[Doing::Walking.index()]);
+        }
+        chosen.or(self.chosen[Doing::Idle.index()])
+    }
+
+    /// Whether the model has a clip of its own for `doing`, without falling back to another.
+    #[must_use]
+    pub fn has(&self, doing: Doing) -> bool {
+        self.chosen[doing.index()].is_some()
     }
 }
 
@@ -224,8 +239,8 @@ mod tests {
     }
 
     #[test]
-    fn only_idle_and_walking_loop() {
+    fn only_idle_walking_and_running_loop() {
         let loops: Vec<_> = CLIPS.iter().map(|(d, _)| d.loops()).collect();
-        assert_eq!(loops, [true, true, false, false, false]);
+        assert_eq!(loops, [true, true, true, false, false, false]);
     }
 }
