@@ -1,25 +1,15 @@
 //! The screens of a game, such as arena's `ui/hud.json`, over the picture. They read values that
 //! the show takes from the state, and change nothing.
 
+use kepler_arena::{SCREEN_FLAGS, SCREEN_NUMBERS};
 use kepler_render::{Frame, Gpu, Overlay};
 use kepler_ui::{AtlasChange, Names, Painter, Screen, Values};
 use wgpu::TextureFormat;
 
 /// What arena's screens can show. [`ArenaShow`](crate::arena::ArenaShow) fills them in.
 pub const NAMES: Names<'static> = Names {
-    numbers: &[
-        "health",
-        "maxHealth",
-        "mana",
-        "maxMana",
-        // Seconds until the fireball can fly again.
-        "cooldown",
-        // From 0 to 1: how much of the cooldown is over.
-        "cooldownOver",
-    ],
-    flags: &[
-        "won", "lost", "casting", "cooling", "ready", "noMana", "burning", "keys",
-    ],
+    numbers: &SCREEN_NUMBERS,
+    flags: &SCREEN_FLAGS,
 };
 
 /// The flag of the menu of keys. Only the window knows whether it is open.

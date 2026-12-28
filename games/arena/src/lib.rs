@@ -58,3 +58,20 @@ pub use input::{Input, Keys};
 pub use kepler_content::Shape as RegionShape;
 pub use regions::on_ground;
 pub use setup::{DOCUMENTS, Refused, SCREENS, Setup};
+
+/// The numbers that arena's screens can show. `kepler-player` takes them from the hero.
+pub const SCREEN_NUMBERS: [&str; 6] = [
+    "health",
+    "maxHealth",
+    "mana",
+    "maxMana",
+    // Seconds until the fireball can fly again.
+    "cooldown",
+    // From 0 to 1: how much of the cooldown is over.
+    "cooldownOver",
+];
+
+/// The flags that show or hide a part of a screen. `keys` is whether the menu of keys is open.
+pub const SCREEN_FLAGS: [&str; 8] = [
+    "won", "lost", "casting", "cooling", "ready", "noMana", "burning", "keys",
+];

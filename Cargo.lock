@@ -1466,6 +1466,7 @@ dependencies = [
  "kepler-protocol",
  "kepler-replay",
  "kepler-ugas",
+ "kepler-ui",
  "lexopt",
  "rcgen",
  "serde",
