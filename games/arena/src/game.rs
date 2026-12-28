@@ -483,7 +483,11 @@ impl Arena {
         let mind = mind.filter(|m| self.world.tick() < m.until);
         let decision = mind.and_then(|m| match m.order {
             Order::Walk(way) => Some(Decision::Walk(way)),
-            Order::Chase(target) => seen(target).map(|s| Decision::Chase(s.name)),
+            // Also one that is down and stands nowhere.
+            Order::Chase(target) => {
+                let (name, _) = self.names().find(|(_, e)| *e == target)?;
+                Some(Decision::Chase(name))
+            }
             Order::Stand => Some(Decision::Stand),
         });
         Some(Sight {
