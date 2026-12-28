@@ -264,6 +264,39 @@ impl Stage for Live {
 /// Runs until `--ticks`, or until somebody stops it. Then writes the replay and ends the process,
 /// with the hub.
 pub fn run(options: Options) -> Result<u8, Failure> {
+    let Opened {
+        server,
+        live,
+        door,
+        stop,
+    } = open(&options)?;
+    let out = options.out.clone();
+    let ticks = options.ticks;
+    thread::Builder::new()
+        .name("arena".into())
+        .spawn(move || {
+            let code =
+                play(&live, ticks, &stop, &out, &door).unwrap_or_else(|Failure(code, why)| {
+                    eprintln!("{why}");
+                    code
+                });
+            // The hub ends with the process. A session's lease ends with it too.
+            std::process::exit(code.into());
+        })
+        .map_err(failed)?;
+    server.run().map_err(failed)?;
+    Ok(DONE)
+}
+
+/// A host that serves the page and listens for the hub, but runs no tick yet.
+struct Opened {
+    server: Box<Server>,
+    live: Shared,
+    door: Arc<Door>,
+    stop: Arc<AtomicBool>,
+}
+
+fn open(options: &Options) -> Result<Opened, Failure> {
     may_replace(&options.out)?;
     let project = find_project(options.project.clone()).map_err(failed)?;
     let page = match &options.page {
@@ -325,22 +358,12 @@ pub fn run(options: Options) -> Result<u8, Failure> {
         .name("pages".into())
         .spawn(move || accept(&listener, &accepting))
         .map_err(failed)?;
-    let out = options.out.clone();
-    let ticks = options.ticks;
-    thread::Builder::new()
-        .name("arena".into())
-        .spawn(move || {
-            let code =
-                play(&live, ticks, &stop, &out, &door).unwrap_or_else(|Failure(code, why)| {
-                    eprintln!("{why}");
-                    code
-                });
-            // The hub ends with the process. A session's lease ends with it too.
-            std::process::exit(code.into());
-        })
-        .map_err(failed)?;
-    server.run().map_err(failed)?;
-    Ok(DONE)
+    Ok(Opened {
+        server,
+        live,
+        door,
+        stop,
+    })
 }
 
 /// Ticks in real time, 60 a second.
@@ -898,6 +921,43 @@ mod tests {
         play(&door.live, None, &stop, &out, &door).unwrap();
         let replay = kepler_replay::Replay::<Input>::from_bytes(&fs::read(&out).unwrap()).unwrap();
         assert_eq!(replay.hashes.len(), 1);
+    }
+
+    #[test]
+    fn a_host_opens_the_hub_and_the_page_of_its_project() {
+        let project = Temp::new("open");
+        let hub = r#"{"members": [{"agent": "claude", "roles": ["player"], "writes": []}]}"#;
+        fs::create_dir_all(project.0.join(".kepler")).unwrap();
+        fs::write(project.0.join(".kepler/hub.json"), hub).unwrap();
+        fs::write(project.0.join("index.html"), "<p>arena</p>").unwrap();
+        let options = Options {
+            project: Some(project.0.clone()),
+            port: 0,
+            page: Some(project.0.clone()),
+            out: project.0.join("live.replay"),
+            ..Options::default()
+        };
+        let opened = open(&options).unwrap();
+        let address = opened.door.address;
+        assert!(address.ip().is_loopback() && !opened.door.is_open);
+        let host = format!("Host: 127.0.0.1:{}\r\n", address.port());
+        let page = ask(address, &format!("GET / HTTP/1.1\r\n{host}\r\n"));
+        assert!(page.ends_with("<p>arena</p>"), "{page}");
+        assert!(!opened.stop.load(SeqCst));
+        drop(opened);
+
+        // The port is taken, by the page of the host before.
+        let taken = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = taken.local_addr().unwrap().port();
+        let why = open(&Options { port, ..options }).err().unwrap().1;
+        assert!(why.contains("can't listen"), "{why}");
+
+        let unbuilt = Options {
+            project: Some(project.0.clone()),
+            page: Some(project.0.join("nothing")),
+            ..Options::default()
+        };
+        assert!(open(&unbuilt).err().unwrap().1.contains("run.mjs build"));
     }
 
     #[test]
