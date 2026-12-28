@@ -328,6 +328,37 @@ mod tests {
             .unwrap_or_else(|e| panic!("{}", e.emit_to_string(SOURCE)))
     }
 
+    /// wgpu checks each call, also on a device that draws nothing.
+    #[test]
+    fn the_calls_to_wgpu_are_valid() {
+        let gpu = Gpu::noop();
+        let canvas = crate::Canvas::new(&gpu, [64, 32]);
+        let mut overlay = Overlay::new(&gpu, crate::Canvas::FORMAT);
+        assert_eq!(overlay.atlas_size(), FIRST_ATLAS);
+        overlay.resize_atlas(&gpu, [16, 8]);
+        assert_eq!(overlay.atlas_size(), [16, 8]);
+        overlay.write_atlas(&gpu, [2, 1], [3, 2], &[255; 6]);
+        overlay.write_atlas(&gpu, [0, 0], [0, 4], &[]);
+        let glyph = Quad {
+            rect: [0.0, 0.0, 8.0, 8.0],
+            uv: [0.0, 0.0, 0.5, 1.0],
+            color: [255; 4],
+        };
+        let solid = Quad::solid([1.0, 2.0, 3.0, 4.0], [1, 2, 3, 4]);
+        assert_eq!(solid.uv, Quad::SOLID);
+        // More than there was room for.
+        overlay.draw(&gpu, &canvas.frame(), &vec![glyph; 1000]);
+        overlay.draw(&gpu, &canvas.frame(), &[solid]);
+        overlay.draw(&gpu, &canvas.frame(), &[]);
+    }
+
+    #[test]
+    #[should_panic(expected = "assertion `left == right` failed")]
+    fn pixels_of_another_size_are_refused() {
+        let gpu = Gpu::noop();
+        Overlay::new(&gpu, crate::Canvas::FORMAT).write_atlas(&gpu, [0, 0], [2, 2], &[0; 3]);
+    }
+
     #[test]
     fn the_shader_is_valid() {
         let module = shader();
