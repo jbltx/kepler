@@ -1,7 +1,7 @@
 //! `kepler play arena --hub`: a page plays the hero over a WebSocket, and a player session drives a
 //! goblin through the hub, both in real time. The replay then plays without either and gives the
-//! hashes of the run that the page saw. `apps/kepler/tests/live/` runs the same over a bad network,
-//! with a real browser.
+//! hashes of the run that the page saw, through the new round that the page starts.
+//! `apps/kepler/tests/live/` runs the same over a bad network, with a real browser.
 
 mod support;
 
@@ -36,12 +36,18 @@ fn status(port: u16, head: &str) -> String {
     answer.lines().next().unwrap_or_default().to_owned()
 }
 
-/// What the page saw: the tick and hash at the end, and how many steps had its inputs.
+/// What the page saw: the tick and hash at the end, how many steps had its inputs, and the tick of
+/// its new round.
 struct Seen {
     tick: u64,
     hash: u64,
     with_mine: usize,
+    restart: u64,
 }
+
+/// When the page starts a new round, after its start. The session is done with its first round
+/// by then, and acts in the new one.
+const RESTART: u64 = 400;
 
 /// Plays the hero as the page does: it follows the host's steps on a game of its own, checks each
 /// hash, and sends keys. Ends when the host closes the run.
@@ -70,6 +76,7 @@ fn page(port: u16) -> Seen {
     );
     let mut with_mine = 0;
     let mut sent = 0;
+    let mut restart = None;
     loop {
         let text = match socket.read() {
             Ok(Message::Text(text)) => text,
@@ -82,6 +89,9 @@ fn page(port: u16) -> Seen {
         with_mine += usize::from(mine.clone().any(|i| !matches!(i, Input::Decide { .. })));
         for input in &step.inputs {
             arena.input(input).unwrap();
+            if *input == Input::Restart {
+                restart = Some(step.tick);
+            }
         }
         arena.tick().unwrap();
         assert_eq!(
@@ -97,6 +107,9 @@ fn page(port: u16) -> Seen {
             130 => Some(json!([{ "Move": [0.0, 0.0] }, { "Press": "Fire" }])),
             // Nobody may drive a goblin from the page.
             150 => Some(json!([{ "Decide": { "character": "goblin-1", "decision": "stand" } }])),
+            // Enter, and on in the new round.
+            RESTART => Some(json!(["Restart"])),
+            410 => Some(json!([{ "Move": [0.0, 1.0] }])),
             _ => None,
         };
         if let Some(keys) = keys {
@@ -104,11 +117,12 @@ fn page(port: u16) -> Seen {
             sent += 1;
         }
     }
-    assert_eq!(sent, 4, "the run ended too early");
+    assert_eq!(sent, 6, "the run ended too early");
     Seen {
         tick: arena.world().tick(),
         hash: arena.world().hash().unwrap(),
         with_mine,
+        restart: restart.expect("the host took the restart"),
     }
 }
 
@@ -218,6 +232,10 @@ fn a_page_and_a_player_session_play_live_and_the_replay_needs_neither() {
     acted.push(tick);
     let sensed = sense_from(&claude, tick + 1);
     assert_eq!(sensed["sight"]["decision"], "stand", "{sensed}");
+    // The page starts a new round. The session still drives the goblin, without asking again.
+    sense_from(&claude, RESTART + 20);
+    let act = json!({ "type": "act", "action": { "walk": [0.0, 1.0] } });
+    acted.push(call(&claude, &act)["tick"].as_u64().unwrap());
     claude.ok(&["close"]);
 
     let seen = seen.join().unwrap();
@@ -227,7 +245,8 @@ fn a_page_and_a_player_session_play_live_and_the_replay_needs_neither() {
     said.read_to_string(&mut rest).unwrap();
     // In real time: 480 ticks are 8 seconds.
     assert!(started.elapsed() >= Duration::from_secs(7), "{rest}");
-    assert_eq!(seen.with_mine, 3, "the page's keys, but not its decision");
+    assert_eq!(seen.with_mine, 5, "the page's keys, but not its decision");
+    assert!(*acted.last().unwrap() > seen.restart, "{acted:?}");
 
     // The file plays without host, page or session, and gives the hashes of the run that the page
     // saw.
@@ -248,6 +267,9 @@ fn a_page_and_a_player_session_play_live_and_the_replay_needs_neither() {
         .map(|timed| timed.tick)
         .collect();
     assert_eq!(decided, acted);
+    let restarts = replay.inputs.iter().filter(|t| t.input == Input::Restart);
+    let restarts: Vec<u64> = restarts.map(|timed| timed.tick).collect();
+    assert_eq!(restarts, [seen.restart]);
 
     let checked = Command::new(env!("CARGO_BIN_EXE_kepler"))
         .args(["replay", "check"])

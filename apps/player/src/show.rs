@@ -20,6 +20,20 @@ pub trait Show {
         None
     }
 
+    /// The input that starts the game again in a run that a host owns, as Enter does. The host puts
+    /// it into the journal, so the replay starts again there too. `None` if the game has none.
+    fn again(&self) -> Option<<Self::Game as Game>::Input> {
+        None
+    }
+
+    /// Whether this input starts the game again. Then what this showed before is over.
+    fn is_again(&self, _input: &<Self::Game as Game>::Input) -> bool {
+        false
+    }
+
+    /// The game started again: what this showed before is over.
+    fn forget(&mut self) {}
+
     /// What there is to see. Called once at tick 0 and once after each tick, so it may remember what
     /// happened earlier.
     fn see(&mut self, game: &Self::Game) -> Vec<Seen>;
