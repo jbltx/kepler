@@ -74,7 +74,7 @@ fn a_problem_says_why_a_rule_applies() {
 #[test]
 fn a_file_can_hold_several_documents() {
     let report = yaml(
-        "# Only a comment.\n---\nkind: Curve\nname: A\npoints: [{in: 1, out: 1}]\n---\n---\nkind: Curve\nname: B\n",
+        "# Only a comment.\n---\nkind: Curve\nname: A\npoints: [{in: 1, out: 1}]\n---\nkind: Curve\nname: B\n",
     );
     assert_eq!(report.documents.len(), 1);
     assert_eq!(report.problems.len(), 1);
@@ -92,12 +92,28 @@ fn a_written_null_is_a_document() {
         assert_eq!(report.problems[0].document, 1, "{null}");
         assert_eq!(report.documents.len(), 2, "{null}");
     }
-    // Nothing is written in these.
+}
+
+#[test]
+fn an_empty_document_is_refused() {
+    let curve = "kind: Curve\nname: A\npoints: [{in: 1, out: 1}]\n";
+    // Nothing is written in these, and §1.3 refuses each: a document is a map.
     for empty in ["---\n", "--- # nothing\n", "---\n...\n"] {
         let report = yaml(&format!("{empty}{empty}---\n{curve}{empty}"));
-        assert_eq!(report.problems, [], "{empty:?}");
+        let places: Vec<usize> = report.problems.iter().map(|p| p.document).collect();
+        assert_eq!(places, [0, 1, 3], "{empty:?}");
+        assert!(
+            report.problems.iter().all(|p| p.rule == "type"),
+            "{empty:?}"
+        );
         assert_eq!(report.documents.len(), 1, "{empty:?}");
     }
+    // Such as the one a last `---` leaves.
+    let report = yaml(&format!("{curve}---\n"));
+    assert_eq!(found(&report.problems), [("type", "")]);
+    assert_eq!(report.problems[0].document, 1);
+    // A comment alone before the first `---` is no document.
+    assert!(yaml(&format!("# A curve.\n---\n{curve}")).is_valid());
 }
 
 #[test]
@@ -193,6 +209,19 @@ attributeSets:
 }
 
 #[test]
+fn a_set_and_an_attribute_of_a_controller_have_a_name() {
+    let report =
+        yaml("kind: Controller\nname: Hero\nattributeSets: [{attributes: [{baseValue: 1}]}]\n");
+    let missing = [
+        ("required", "/attributeSets/0"),
+        ("required", "/attributeSets/0/attributes/0"),
+    ];
+    assert_eq!(found(&report.problems), missing);
+    let named = "attributeSets: [Vitals, {name: Stats, attributes: [{name: Speed, baseValue: 1}]}]";
+    assert!(yaml(&format!("kind: Controller\nname: Hero\n{named}\n")).is_valid());
+}
+
+#[test]
 fn keys_written_twice_are_refused() {
     let report = yaml("kind: Curve\nname: A\nname: B\npoints: [{in: 1, in: 2, out: 1}]\n");
     let twice = [("duplicate", "/name"), ("duplicate", "/points/0/in")];
@@ -261,9 +290,11 @@ fn yaml_that_json_cannot_say_is_refused() {
 
 #[test]
 fn text_that_cannot_be_read() {
-    for text in ["", "# nothing\n", "---\n---\n"] {
+    for text in ["", "# nothing\n"] {
         assert_eq!(found(&yaml(text).problems), [("required", "")], "{text:?}");
     }
+    let empty = [("type", ""), ("type", "")];
+    assert_eq!(found(&yaml("---\n---\n").problems), empty);
     for text in ["a: [", "a: b: c", "\"", "a: *b", "a: &b [*b]", "%", "a: \0"] {
         assert_eq!(found(&yaml(text).problems), [("syntax", "")], "{text:?}");
     }

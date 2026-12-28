@@ -55,9 +55,7 @@ impl Hub {
         let workspace = self.workspace(id, name)?;
         let asked: Vec<_> = settled.iter().map(|settled| settled.path.clone()).collect();
         let paths = self.resolve_paths(&asked, Some(workspace))?;
-        let conflicts = self
-            .state
-            .changed_since(workspace.base, workspace.touched.clone());
+        let conflicts = self.conflicts_of(workspace);
         if let Some(free) = paths
             .iter()
             .find(|path| !conflicts.keys().any(|c| holds(path, c)))
@@ -88,10 +86,7 @@ impl Hub {
 
         // As in an edit: whatever came after `base`, or isn't named here, is a conflict still.
         let touched: BTreeSet<Path> = paths.iter().cloned().collect();
-        let is_seen = |path: &Path| touched.iter().any(|touched| holds(touched, path));
-        let (_, unseen): (BTreeSet<_>, _) = workspace.touched.iter().cloned().partition(is_seen);
-        let mut changed = self.state.changed_since(base, touched.clone());
-        changed.extend(self.state.changed_since(workspace.base, unseen));
+        let (changed, _) = self.left_over(workspace, base, &touched);
         if !changed.is_empty() {
             return self.conflict(id, (base, Some(name), false), changed);
         }
@@ -129,6 +124,20 @@ impl Hub {
             .filter(|(i, _)| !dropped.contains(i))
             .map(|(_, change)| change.clone())
             .collect();
+        // A step that leaves nothing to submit would only move the workspace.
+        if kept.is_empty() && changes.is_empty() {
+            let message = format!(
+                "this would leave the workspace with no changes, so nothing would remain to \
+                 submit. Take theirs only where the conflicts are, at {}, or discard the workspace",
+                conflicts
+                    .keys()
+                    .take(MAX_NAMED)
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+            return refuse(Code::BadRequest, message);
+        }
         workspace.check_room(&kept, &changes, &touched, true)?;
         for change in &changes {
             self.may_write(id, change.path().doc())?;

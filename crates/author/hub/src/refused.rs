@@ -43,6 +43,7 @@ impl About {
             }
             Request::Edit { edit, .. } => edit.changes.iter().map(|c| c.path()).collect(),
             Request::Settle { paths, .. } => paths.iter().map(|settled| &settled.path).collect(),
+            Request::ReadBlock { registry, .. } => vec![registry],
             Request::Follow {
                 link: Link::Value { path, .. },
                 ..

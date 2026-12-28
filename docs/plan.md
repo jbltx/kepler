@@ -28,7 +28,7 @@ Your decisions:
 | Physics | Jolt 5.7 through `oxijolt`, confirmed by a trial in M0. Rapier is the fallback. | See "Physics" below. |
 | ECS | Our own, small | Snapshots must restore exact row order, or iteration differs after a rollback. General-purpose ECS crates don't promise that. |
 | Editor UI | egui on the shared renderer | Native and web from one codebase, no CEF. Game UI is a separate data-driven system, in M2. |
-| Gameplay | UGAS `1.0.0-draft.37`, vendored and checksummed | Native Rust runtime, graded by the UGAS conformance corpora. |
+| Gameplay | UGAS `1.0.0-draft.40`, vendored and checksummed | Native Rust runtime, graded by the UGAS conformance corpora. |
 | License | MIT OR Apache-2.0 | Rust convention, compatible with UGAS (MIT). |
 
 ## Scripting numbers
@@ -177,7 +177,7 @@ A **block** is a folder with `block.toml`, `KB.md` (knowledge for agents), UGAS 
 What gets replaced: `engine/`, `editor/`, `tests/`, `docs/`, `CMakeLists.txt`, `README.md`, `.gitignore` and both files in `.github/workflows/`.
 
 What gets reused:
-- The UGAS schemas, conformance corpora and arena sample from [jbltx/UGAS](https://github.com/jbltx/UGAS), vendored at draft.37.
+- The UGAS schemas, conformance corpora and arena sample from [jbltx/UGAS](https://github.com/jbltx/UGAS), vendored at draft.40.
 - The bake-off's wasm host and task grader, as the start of `crates/sim/script` and its tests.
 
 The only change made so far outside the scratchpad is the `wasm32-unknown-unknown` target on the stable Rust toolchain.
