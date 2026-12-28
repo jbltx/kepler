@@ -3,10 +3,11 @@
 use crate::behavior::Behavior;
 use crate::perception::{self, Aware, Facing, START_FACING};
 use crate::regions::{self, Applied};
+use crate::rounds::{self, Down, Outcome, Respawn, Round};
 use crate::{Input, Setup};
 use kepler_ecs::codec::{CodecError, Reader, Writer};
 use kepler_ecs::{Entity, Part, Resource, Schedule, World};
-use kepler_math::{Pcg32, Vec3};
+use kepler_math::{Pcg32, Transform, Vec3};
 use kepler_physics::{Body, Motion, Physics, Shape};
 use kepler_replay::{Game, Place, Value};
 use kepler_spatial::Regions;
@@ -26,7 +27,7 @@ pub const BODY: Shape = Shape::Capsule {
     radius: 0.35,
 };
 /// From the feet to the middle of the body.
-const MIDDLE: f32 = 0.85;
+pub(crate) const MIDDLE: f32 = 0.85;
 
 /// A floor whose top is at height 0. The documents have none.
 pub const GROUND: Shape = Shape::Box {
@@ -44,7 +45,7 @@ impl Resource for Walk {
 
 /// What the systems need of the [`Setup`]. A snapshot and a hash hold nothing of it.
 pub(crate) struct Rules {
-    player: Entity,
+    pub player: Entity,
     required: Vec<TagId>,
     blocked: Vec<TagId>,
     /// For each region what it applies, in this order.
@@ -53,6 +54,15 @@ pub(crate) struct Rules {
     pub behaviors: BTreeMap<Entity, Behavior>,
     /// The effect that says whom somebody sees.
     pub perceiving: Option<EffectId>,
+    /// What somebody gets whose Health reaches 0. Without it, nobody goes down.
+    pub death: Option<EffectId>,
+    /// How the player stands up again. `None` if it doesn't.
+    pub respawn: Option<Respawn>,
+    /// Everybody on another team than the player. The round is won when all of them are down.
+    pub foes: Vec<Entity>,
+    /// What the player gets when the round is won or lost.
+    pub won: Option<EffectId>,
+    pub lost: Option<EffectId>,
 }
 
 struct Loaded(Arc<Rules>);
@@ -73,13 +83,27 @@ impl Rules {
         world.part::<Loaded>(Self::NAME).0.clone()
     }
 
-    /// Whether the tags of the player let it act, as the action set says.
+    /// Whether the tags of the player let it act, as the action set says. Nobody acts while down.
     fn can_act(&self, world: &World) -> bool {
-        kepler_ugas::view(world, self.player).is_some_and(|view| {
-            let has = |tag: &TagId| view.all_tag_count(*tag) > 0;
-            self.required.iter().all(has) && !self.blocked.iter().any(has)
-        })
+        !world.read::<Down>().contains(self.player)
+            && kepler_ugas::view(world, self.player).is_some_and(|view| {
+                let has = |tag: &TagId| view.all_tag_count(*tag) > 0;
+                self.required.iter().all(has) && !self.blocked.iter().any(has)
+            })
     }
+}
+
+/// Everybody whose team is another one than the player's. Without teams, nobody.
+fn foes(setup: &Setup, entities: &[Entity]) -> Vec<Entity> {
+    let placements = &setup.scene.placements;
+    let Some(own) = &placements[setup.player].team else {
+        return vec![];
+    };
+    let teams = placements.iter().map(|p| p.team.as_ref());
+    let foes = teams
+        .zip(entities)
+        .filter(|(team, _)| team.is_some_and(|t| t != own));
+    foes.map(|(_, entity)| *entity).collect()
 }
 
 /// UGAS has positions in `f64`, physics in `f32`. Those that came from physics stay the same.
@@ -137,6 +161,9 @@ pub struct Actor<'a> {
     /// Whether it has enough for one of its abilities, such as Mana.
     pub can_pay: bool,
     pub is_burning: bool,
+    /// Whether its Health reached 0. Its body is then a ragdoll, see [`Arena::ragdoll`], and
+    /// `position` is that of the pelvis.
+    pub is_down: bool,
 }
 
 /// A running game. The [crate](crate) says what happens in a tick.
@@ -158,6 +185,7 @@ impl Arena {
         world.set_resource(Applied::default());
         world.set_resource(Aware::default());
         world.register::<Facing>();
+        world.register::<Down>();
 
         let mut physics = Physics::default();
         let ground = world.spawn();
@@ -198,17 +226,34 @@ impl Arena {
             regions: effects.collect(),
             behaviors,
             perceiving: setup.behaviors.perceiving,
+            death: setup.rounds.death,
+            respawn: setup.rounds.spawn.map(|feet| Respawn {
+                feet,
+                ticks: setup.rounds.respawn,
+                config: setup.scene.placements[setup.player].config,
+            }),
+            foes: foes(setup, &entities),
+            won: setup.rounds.won,
+            lost: setup.rounds.lost,
         };
+        world.set_resource(Round {
+            lives: setup.rounds.lives,
+            seeds,
+            outcome: None,
+        });
         world.add_part(Rules::NAME, Loaded(Arc::new(rules)));
         regions::update(&mut world);
 
         let mut schedule = Schedule::new();
         schedule
+            .add("respawns", rounds::respawns)
             .add("movement", movement)
             .add("physics", physics_step)
             .add("regions", regions::update)
             .add("perception", perception::update)
-            .add("effects", kepler_ugas::tick);
+            .add("effects", kepler_ugas::tick)
+            .add("deaths", rounds::deaths)
+            .add("outcome", rounds::outcome);
         Self {
             world,
             schedule,
@@ -239,7 +284,10 @@ impl Arena {
                 controller: &placement.controller,
                 team: placement.team.as_deref(),
                 shape: BODY,
-                position: physics.transform(entity).map(|t| t.position),
+                position: physics.transform(entity).map(|t| t.position).or_else(|| {
+                    let ragdoll = rounds::ragdoll(&self.world, entity);
+                    ragdoll.first().map(|(_, at)| at.position)
+                }),
                 health: value("Health"),
                 max_health: value("MaxHealth"),
                 mana: value("Mana"),
@@ -252,6 +300,7 @@ impl Arena {
                 // Every cooldown gives a tag below this one.
                 is_on_cooldown: has("Cooldown"),
                 is_burning: has("State.Debuff.Burning"),
+                is_down: self.world.read::<Down>().contains(entity),
             }
         })
     }
@@ -285,6 +334,19 @@ impl Arena {
     #[must_use]
     pub fn entity(&self, name: &str) -> Option<Entity> {
         self.names().find(|(n, _)| n == name).map(|(_, e)| e)
+    }
+
+    /// How the round ended, if it did.
+    #[must_use]
+    pub fn outcome(&self) -> Option<Outcome> {
+        self.world.resource::<Round>().outcome
+    }
+
+    /// The shape and place of each part of somebody's ragdoll, the pelvis first. Empty while it
+    /// stands.
+    #[must_use]
+    pub fn ragdoll(&self, entity: Entity) -> Vec<(Shape, Transform)> {
+        rounds::ragdoll(&self.world, entity)
     }
 
     /// What UGAS knows about somebody.

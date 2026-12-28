@@ -1466,6 +1466,7 @@ dependencies = [
  "kepler-protocol",
  "kepler-replay",
  "kepler-ugas",
+ "kepler-ui",
  "lexopt",
  "rcgen",
  "serde",
@@ -1669,6 +1670,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "kepler-input"
+version = "0.0.0"
+dependencies = [
+ "kepler-content",
+ "serde",
+ "serde_json",
+ "web-sys",
+]
+
+[[package]]
 name = "kepler-math"
 version = "0.0.0"
 dependencies = [
@@ -1692,10 +1703,12 @@ version = "0.0.0"
 dependencies = [
  "kepler-arena",
  "kepler-ecs",
+ "kepler-input",
  "kepler-math",
  "kepler-physics",
  "kepler-render",
  "kepler-replay",
+ "kepler-ui",
  "lexopt",
  "png",
  "pollster",

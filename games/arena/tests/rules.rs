@@ -140,6 +140,58 @@ fn a_chord_needs_all_keys_and_another_binding_gives_no_second_press() {
     assert_eq!(keys.set("Key.G", true), fire);
 }
 
+/// Fire on F and walking right on L, as a player could change them.
+fn changed_keys(action: &str, key: &str) -> String {
+    match (action, key) {
+        ("Fire", "Mouse.LeftButton") => "Key.F".into(),
+        ("Move", "Key.D") => "Key.L".into(),
+        _ => key.into(),
+    }
+}
+
+#[test]
+fn a_changed_key_does_the_action_and_the_old_one_nothing() {
+    let setup = changed(&[]).unwrap();
+    let mapping = setup.input_mapping().as_map().unwrap();
+    assert_eq!(
+        mapping.get("actionSet").and_then(|s| s.as_text()),
+        Some("OnFoot")
+    );
+    let mut keys = Keys::new(&setup);
+    assert_eq!(keys.rebind(changed_keys), []);
+    assert!(keys.uses("Key.F") && !keys.uses("Mouse.LeftButton"));
+    assert_eq!(keys.set("Mouse.LeftButton", true), []);
+    assert_eq!(keys.set("Key.D", true), []);
+    assert_eq!(keys.set("Key.F", true), [Input::Press("Fire".into())]);
+    assert_eq!(keys.set("Key.L", true), [Input::Move([1.0, 0.0])]);
+    // And back to the keys of the document. D is still down, so it waits.
+    let stop = [Input::Move([0.0, 0.0])];
+    assert_eq!(keys.rebind(|_, key| key.into()), stop);
+    assert_eq!(keys.set("Key.D", false), []);
+    assert_eq!(keys.set("Key.D", true), [Input::Move([1.0, 0.0])]);
+}
+
+#[test]
+fn a_changed_binding_lets_go_and_a_held_new_key_waits_until_it_goes_up() {
+    let mut keys = Keys::new(&changed(&[]).unwrap());
+    assert_eq!(keys.set("Key.D", true), [Input::Move([1.0, 0.0])]);
+    assert_eq!(keys.set("Key.L", true), []);
+    assert_eq!(keys.set("Key.F", true), []);
+    // D does nothing now, and L waits.
+    assert_eq!(keys.rebind(changed_keys), [Input::Move([0.0, 0.0])]);
+    assert_eq!(keys.set("Key.L", false), []);
+    assert_eq!(keys.set("Key.F", false), []);
+    assert_eq!(keys.set("Key.L", true), [Input::Move([1.0, 0.0])]);
+    assert_eq!(keys.set("Key.F", true), [Input::Press("Fire".into())]);
+
+    // A key that went up while the window had no keys counts at its next press.
+    let mut keys = Keys::new(&changed(&[]).unwrap());
+    assert_eq!(keys.set("Key.F", true), []);
+    assert_eq!(keys.rebind(changed_keys), []);
+    assert_eq!(keys.release(), []);
+    assert_eq!(keys.set("Key.F", true), [Input::Press("Fire".into())]);
+}
+
 #[test]
 fn walking_goes_every_way_and_two_keys_are_not_faster() {
     let mut arena = start(&[]);

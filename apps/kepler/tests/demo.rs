@@ -44,9 +44,9 @@ WebAssembly.instantiate(fs.readFileSync(module)).then(({ instance }) => {
 });
 "#;
 
-/// Arena as it is in the repo, with its own `.kepler/hub.json`.
+/// Arena as in the demo of M1, with its own `.kepler/hub.json`.
 fn arena() -> Project {
-    let project = Project::arena();
+    let project = Project::arena_of_m1();
     let config = fs::read(ARENA.join(".kepler/hub.json")).unwrap();
     fs::write(project.root.join(".kepler/hub.json"), config).unwrap();
     project
