@@ -140,9 +140,10 @@ pub fn describe(kind: &str, at: &str) -> Result<String, String> {
 fn caps(kind: Kind, walked: &[&str]) -> Option<&'static str> {
     let attributes = matches!(walked, [] | ["attributes"]);
     (kind == Kind::AttributeSet && attributes).then_some(
-        "the engine holds the Base and the Current Value of an attribute between its `min` and \
-         `max`, without an error. A text bound names another attribute: `max: MaxHealth` keeps \
-         Health at or below MaxHealth, also after an override. `min` wins if they cross.",
+        "the engine clamps to an attribute's `min` and `max` without an error: the Base Value \
+         when it is written, the Current Value each time it is read. So the Base Value can stay \
+         beyond a bound that moves later. A text bound names another attribute: `max: MaxHealth` \
+         keeps Health at or below MaxHealth, also after an override. `min` wins if they cross.",
     )
 }
 
@@ -632,7 +633,9 @@ mod tests {
     fn caps_are_told() {
         for at in ["", "attributes", "attributes/0"] {
             let set = describe("AttributeSet", at).unwrap();
-            assert!(set.contains("\ncaps: the engine holds"), "{set}");
+            assert!(set.contains("\ncaps: the engine clamps"), "{set}");
+            assert!(set.contains("the Base Value when it is written"), "{set}");
+            assert!(set.contains("Current Value each time it is read"), "{set}");
             assert!(set.contains("Health at or below MaxHealth"), "{set}");
         }
         let min = describe("AttributeSet", "attributes/min").unwrap();
