@@ -665,7 +665,12 @@ fn follow(mut socket: WebSocket<TcpStream>, live: &Shared) -> io::Result<()> {
     let (sender, steps) = sync_channel(QUEUE);
     lock(live).joining.push(sender);
     socket.get_mut().set_read_timeout(Some(POLL))?;
-    let result = talk(&mut socket, &steps, live);
+    let mut walks = false;
+    let result = talk(&mut socket, &steps, live, &mut walks);
+    // Or the hero walks on with nobody at its keys. Through the journal, so the replay stops too.
+    if walks {
+        lock(live).hero(vec![Input::Move([0.0, 0.0])]);
+    }
     let _ = socket.close(None);
     // Until the browser answers the close, or the time is up.
     let end = Instant::now() + CLOSE;
@@ -700,6 +705,7 @@ fn talk(
     socket: &mut WebSocket<TcpStream>,
     steps: &Receiver<Message>,
     live: &Shared,
+    walks: &mut bool,
 ) -> io::Result<()> {
     let broken = |e: tungstenite::Error| io::Error::other(e.to_string());
     let mut quiet_since = Instant::now();
@@ -723,6 +729,11 @@ fn talk(
                     .map_err(|e| io::Error::new(ErrorKind::InvalidData, e))?;
                 if inputs.len() > INPUTS {
                     return Err(ErrorKind::InvalidData.into());
+                }
+                for input in &inputs {
+                    if let Input::Move(way) = input {
+                        *walks = *way != [0.0, 0.0];
+                    }
                 }
                 lock(live).hero(inputs);
             }
@@ -805,16 +816,26 @@ mod tests {
         }
     }
 
-    #[test]
-    fn the_door_serves_the_page_and_a_page_follows_the_run() {
-        let folder = Temp::new("door");
+    /// Runs a tick once inputs came for it.
+    fn tick_with_inputs(live: &Shared) {
+        loop {
+            let mut live = lock(live);
+            if !live.inputs.is_empty() {
+                live.tick().unwrap();
+                return;
+            }
+            drop(live);
+            thread::yield_now();
+        }
+    }
+
+    /// A door on a free port, that serves a page from `folder`.
+    fn serve(folder: &Temp) -> Arc<Door> {
         fs::write(folder.0.join("index.html"), "<p>arena</p>").unwrap();
-        fs::write(folder.0.join("notes.txt"), "not served").unwrap();
         let setup = Arc::new(Setup::from_texts(&DOCUMENTS).unwrap());
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-        let address = listener.local_addr().unwrap();
         let door = Arc::new(Door {
-            address,
+            address: listener.local_addr().unwrap(),
             is_open: false,
             files: Files::read(&folder.0).unwrap(),
             live: Arc::new(Mutex::new(Live::new(&setup))),
@@ -822,6 +843,83 @@ mod tests {
         });
         let accepting = Arc::clone(&door);
         thread::spawn(move || accept(&listener, &accepting));
+        door
+    }
+
+    /// A page that follows the run, once it got the state.
+    fn join(door: &Door) -> (WebSocket<TcpStream>, Start) {
+        let port = door.address.port();
+        let mut request = tungstenite::client::IntoClientRequest::into_client_request(format!(
+            "ws://127.0.0.1:{port}/live"
+        ))
+        .unwrap();
+        let origin = format!("http://127.0.0.1:{port}");
+        request
+            .headers_mut()
+            .insert("Origin", origin.parse().unwrap());
+        let (mut socket, _) =
+            tungstenite::client(request, TcpStream::connect(door.address).unwrap()).unwrap();
+        tick_until_joined(&door.live);
+        let Message::Text(start) = socket.read().unwrap() else {
+            panic!("no start");
+        };
+        let start: Start = serde_json::from_str(&start).unwrap();
+        assert!(matches!(socket.read().unwrap(), Message::Binary(_)));
+        (socket, start)
+    }
+
+    fn hero_at(live: &mut Live) -> String {
+        let arena = live.recorder().unwrap().game();
+        let hero = arena.actors().find(|actor| actor.is_player).unwrap();
+        format!("{:?}", hero.position)
+    }
+
+    #[test]
+    fn a_page_that_goes_lets_go_of_the_hero() {
+        let folder = Temp::new("gone");
+        let door = serve(&folder);
+        let (mut socket, _) = join(&door);
+        socket
+            .send(Message::text(r#"[{"Move": [0.0, 1.0]}]"#))
+            .unwrap();
+        tick_with_inputs(&door.live);
+        // Mid-walk.
+        socket.close(None).unwrap();
+        while socket.read().is_ok() {}
+        drop(socket);
+        while door.open.load(SeqCst) > 0 {
+            thread::yield_now();
+        }
+        let mut live = lock(&door.live);
+        // It may take a few ticks to come to a stop.
+        for _ in 0..60 {
+            live.tick().unwrap();
+        }
+        let stopped = hero_at(&mut live);
+        live.tick().unwrap();
+        assert_eq!(hero_at(&mut live), stopped);
+        let (replay, arena) = live.recorder.take().unwrap().finish().unwrap();
+        drop(live);
+        let walks = replay.inputs.iter().map(|timed| &timed.input);
+        assert_eq!(
+            walks.collect::<Vec<_>>(),
+            [&Input::Move([0.0, 1.0]), &Input::Move([0.0, 0.0])]
+        );
+        let setup = Arc::new(Setup::from_texts(&DOCUMENTS).unwrap());
+        let fresh = || Arena::new(&setup, SEED);
+        let played = kepler_replay::play(&replay, fresh(), fresh).unwrap();
+        assert_eq!(
+            played.world().hash().unwrap(),
+            arena.world().hash().unwrap()
+        );
+    }
+
+    #[test]
+    fn the_door_serves_the_page_and_a_page_follows_the_run() {
+        let folder = Temp::new("door");
+        fs::write(folder.0.join("notes.txt"), "not served").unwrap();
+        let door = serve(&folder);
+        let address = door.address;
 
         let host = format!("Host: 127.0.0.1:{}\r\n", address.port());
         let page = ask(address, &format!("GET /?live HTTP/1.1\r\n{host}\r\n"));
@@ -842,38 +940,13 @@ mod tests {
         assert!(get("GET / HTTP/1.1\r\nHost: evil.example\r\n\r\n".into()).contains("421"));
         assert!(get(format!("GET /live HTTP/1.1\r\n{host}\r\n")).contains("403"));
 
-        let mut request = tungstenite::client::IntoClientRequest::into_client_request(format!(
-            "ws://127.0.0.1:{}/live",
-            address.port()
-        ))
-        .unwrap();
-        let origin = format!("http://127.0.0.1:{}", address.port());
-        request
-            .headers_mut()
-            .insert("Origin", origin.parse().unwrap());
-        let (mut socket, _) =
-            tungstenite::client(request, TcpStream::connect(address).unwrap()).unwrap();
-        tick_until_joined(&door.live);
-        let Message::Text(start) = socket.read().unwrap() else {
-            panic!("no start");
-        };
-        let start: Start = serde_json::from_str(&start).unwrap();
-        assert!(matches!(socket.read().unwrap(), Message::Binary(_)));
+        let (mut socket, start) = join(&door);
 
         // The hero's keys go into the journal at the host's tick, and come back in its step.
         socket
             .send(Message::text(r#"[{"Move": [0.0, 1.0]}]"#))
             .unwrap();
-        loop {
-            let mut live = lock(&door.live);
-            let has = !live.inputs.is_empty();
-            if has {
-                live.tick().unwrap();
-                break;
-            }
-            drop(live);
-            thread::yield_now();
-        }
+        tick_with_inputs(&door.live);
         let Message::Text(step) = socket.read().unwrap() else {
             panic!("no step");
         };
