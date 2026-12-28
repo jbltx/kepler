@@ -27,7 +27,7 @@ These crates hold game state. The same inputs must give the same bits on every p
 
 `crates/present` reads snapshots and sends inputs. It never writes state.
 
-The gate changes your lines here in small ways, and a test must fail each time. If no test can, add the mutant to `crates/sim/equivalent-mutants.txt` with the reason. That needs no label.
+The gate changes your lines here in small ways, and a test must fail each time. If no test can, add the mutant to `crates/sim/equivalent-mutants.txt` with the reason. That loosens a gate, so it needs the status `gate-review` (see below), not a label.
 
 ## Rules for tests
 
@@ -75,6 +75,10 @@ Write `major`, `minor` or `patch` there. `default` is the whole engine: all crat
 - A line `No review: <reason>` in the PR's description. That works only for docs, tests, or a `fix` that changes at most 20 other lines, none of them in `crates/sim` or a file that needs the owner's label. It never works for a title with `!`.
 
 PRs that the train opens itself don't need one.
+
+**A looser gate** fails CI, for example a new exception, an equivalent mutant, a higher budget or a new golden file. A reviewer who didn't write the PR judges only whether the gate gets weaker for a good reason. If so, the coordinator sets the status `gate-review` on the last commit, then runs the gate again, because a status doesn't start CI:
+   `gh api repos/jbltx/kepler/statuses/<sha> -f state=success -f context=gate-review && gh run rerun <run-id> --failed`
+CI counts it only from the owner or this repo's bot, and never for a fork.
 
 The train starts after CI and after a `review` status. After anything else, such as a late label, a late review comment or a draft that is now ready, set `review` again.
 

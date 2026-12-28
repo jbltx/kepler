@@ -30,6 +30,10 @@ jobs:
         part: ${{ fromJSON(github.event_name == 'pull_request' && '["checks", "tests", "mutants"]' || '["checks", "tests"]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 40
+    permissions:
+      contents: read
+      # To read the status `gate-review`, see xtask/src/loosening.rs.
+      statuses: read
     outputs:
       # Only one part sets it, and an empty one doesn't replace it.
       measured: ${{ steps.measured.outputs.measured }}
@@ -51,6 +55,21 @@ jobs:
           cache: ${{ matrix.part != 'mutants' && matrix.part || steps.sim.outputs.changed && 'checks' || '' }}
           # `main` builds a new cache from nothing, or old dependencies would pile up in it.
           older: ${{ github.event_name == 'pull_request' }}
+      # A reviewer who didn't write the PR accepts a looser gate with the status `gate-review`.
+      # Only the owner or this repo's bot counts, and never for a fork. The newest one decides.
+      - name: Did a reviewer accept a looser gate?
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        run: |
+          latest=$(gh api "repos/$GITHUB_REPOSITORY/commits/$HEAD/statuses?per_page=100" \
+            --jq 'first(.[] | select(.context == "gate-review")) | "\(.state) \(.creator.login)"')
+          case "$latest" in
+            "success jbltx" | "success github-actions[bot]")
+              echo "KEPLER_GATE_REVIEWED=1" >> "$GITHUB_ENV" ;;
+          esac
+          echo "gate-review: ${latest:-none}"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
       - run: cargo xtask gate --part ${{ matrix.part }}
         env:
           KEPLER_DIFF_BASE: HEAD^1
