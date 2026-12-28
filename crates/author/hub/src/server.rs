@@ -61,7 +61,7 @@ use tungstenite::{
 };
 
 use crate::{
-    Client, Config, Folder, Hub, Past, Playtests,
+    Client, Config, Folder, Hub, Past, Playtests, Stage,
     machine::Machine,
     owner::{Job, Order, Owner},
     players::Players,
@@ -278,6 +278,11 @@ impl Server {
         let project = self.project.clone();
         let looker = move |question: &Question| look(&Past::open(&project)?, question);
         self.hub.answer_looks(Box::new(looker));
+    }
+
+    /// Lets sessions with the role `player` drive characters in the games of `stage`.
+    pub fn play_on(&mut self, stage: Box<dyn Stage>) {
+        self.hub.play_on(stage);
     }
 
     /// The one for the programs of this machine.
