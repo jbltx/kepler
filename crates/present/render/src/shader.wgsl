@@ -122,8 +122,12 @@ fn sunlight(world: vec3f, normal: vec3f) -> f32 {
     return select(1.0, light / 9.0, inside);
 }
 
-@fragment
-fn fragment(in: Point) -> @location(0) vec4f {
+struct Shaded {
+    color: vec4f,
+    normal: vec3f,
+}
+
+fn lighting(in: Point) -> Shaded {
     // Outside of the conditions, because these compare neighbouring pixels.
     let normal = mapped(normalize(in.normal), in.world, in.uv);
     let surface = textureSample(base_color, picture_sampler, in.uv).rgb;
@@ -131,7 +135,7 @@ fn fragment(in: Point) -> @location(0) vec4f {
     let to_eye = normalize(globals.eye - in.world);
     let color = in.color.rgb * surface * select(1.0, shade, in.color.a > 0.75);
     if in.color.a > 0.25 && in.color.a < 0.75 {
-        return vec4f(in.color.rgb, 1.0);
+        return Shaded(vec4f(in.color.rgb, 1.0), normal);
     }
 
     let facing = max(dot(normal, globals.to_sun), 0.0);
@@ -143,5 +147,22 @@ fn fragment(in: Point) -> @location(0) vec4f {
     let lit = color * (around + vec3f(1.15, 1.08, 0.96) * sun) + shine;
 
     let away = distance(globals.eye, in.world) / globals.sight;
-    return vec4f(mix(globals.sky, lit, exp(-3.0 * away * away * away)), 1.0);
+    return Shaded(vec4f(mix(globals.sky, lit, exp(-3.0 * away * away * away)), 1.0), normal);
+}
+
+@fragment
+fn fragment(in: Point) -> @location(0) vec4f {
+    return lighting(in).color;
+}
+
+// For post effects: light that isn't limited to 1, and the normal of each surface.
+struct Layers {
+    @location(0) color: vec4f,
+    @location(1) normal: vec4f,
+}
+
+@fragment
+fn fragment_layers(in: Point) -> Layers {
+    let shaded = lighting(in);
+    return Layers(shaded.color, vec4f(shaded.normal, 1.0));
 }
