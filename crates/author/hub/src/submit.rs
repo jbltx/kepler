@@ -55,6 +55,8 @@ pub(crate) struct Submit {
     done: Vec<(Key, Vec<Miss>)>,
     running: Vec<Key>,
     contents: Vec<ContentHash>,
+    /// It logged that it stopped.
+    stopped: bool,
 }
 
 pub(crate) enum Next {
@@ -138,23 +140,22 @@ impl Submit {
     /// Answers the client, and merges first if that is what comes next.
     pub fn end(self, hub: &mut Hub, next: Next) {
         hub.stop_playing(&self.session);
-        let answer =
-            hub.answer(
-                self.call,
-                &self.session,
-                About::new(Asked::Submit),
-                |hub| match next {
-                    Next::Merge(new) => {
-                        hub.commit(new)?;
-                        let revision = hub.state.revision;
-                        Ok(Reply::Edited {
-                            outcome: Outcome::Applied { revision },
-                        })
-                    }
-                    Next::Answer(answer) => answer,
-                    Next::Play(_) | Next::Wait => refuse(Code::Internal, "the submit didn't end"),
-                },
-            );
+        let answer = hub.answer(
+            self.call,
+            &self.session,
+            About::new(Asked::Submit).stopped(self.stopped),
+            |hub| match next {
+                Next::Merge(new) => {
+                    hub.commit(new)?;
+                    let revision = hub.state.revision;
+                    Ok(Reply::Edited {
+                        outcome: Outcome::Applied { revision },
+                    })
+                }
+                Next::Answer(answer) => answer,
+                Next::Play(_) | Next::Wait => refuse(Code::Internal, "the submit didn't end"),
+            },
+        );
         // An error means that the client is gone.
         let _ = self.reply.send(answer);
     }
@@ -226,6 +227,7 @@ impl Submits {
             done: vec![],
             running: vec![],
             contents: vec![],
+            stopped: false,
         });
         Some(self.last)
     }
@@ -244,10 +246,10 @@ impl Submits {
             return;
         };
         if let Some(mut next) = self.all[i].ended(run, played) {
-            let submit = self.all.remove(i);
+            let mut submit = self.all.remove(i);
             if let Some(lost) = lost
                 && let Err(refusal) = hub.log_stopped(
-                    &submit,
+                    &mut submit,
                     run.revision,
                     Stopped::Playtest { why: lost.clone() },
                 )
@@ -411,7 +413,7 @@ impl Hub {
     /// none is in the log already.
     fn log_stopped(
         &mut self,
-        submit: &Submit,
+        submit: &mut Submit,
         revision: Revision,
         why: Stopped,
     ) -> Result<(), Refusal> {
@@ -425,7 +427,9 @@ impl Hub {
             revision,
             why,
         };
-        self.commit(New::by(&submit.session, by, stopped))
+        self.commit(New::by(&submit.session, by, stopped))?;
+        submit.stopped = true;
+        Ok(())
     }
 
     /// Refuses an edit of the project itself that has to go through a workspace instead.
@@ -574,6 +578,27 @@ mod tests {
             _ => None,
         });
         assert_eq!(stopped, Some(Stopped::OutOfTime { seconds: 60 }));
+        let refused = |hub: &Hub| {
+            let lines = hub.state.after(Sequence(0)).iter();
+            let refused = lines.filter_map(|line| match &line.entry.event {
+                Event::Refused { request, code, .. } => Some((*request, *code)),
+                _ => None,
+            });
+            refused.collect::<Vec<_>>()
+        };
+        // The stop is in the log, so its refusal isn't.
+        assert_eq!(refused(&hub), []);
+
+        // The next submit of the session is refused. That one isn't in the log yet.
+        let (reply, _answer) = channel();
+        let submit = json!({ "type": "submit", "workspace": "no-such-workspace", "why": "x" });
+        let call = Call {
+            id: 3,
+            session: Some(ada),
+            request: serde_json::from_value(submit).unwrap(),
+        };
+        assert!(submits.take(&mut hub, Job { call, reply }).is_none());
+        assert_eq!(refused(&hub), [(Asked::Submit, Some(Code::NotFound))]);
     }
 
     #[test]

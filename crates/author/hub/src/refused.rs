@@ -4,9 +4,9 @@
 //! hub's message stay out, so an agent can't grow the log with text.
 
 use kepler_protocol::{
-    Path, Sequence, SessionId,
+    Path, SessionId,
     edit::Outcome,
-    hub::{Asked, Event, Refusal, Reply, Request},
+    hub::{Asked, Event, Link, Refusal, Reply, Request},
 };
 
 use crate::{Hub, files::New};
@@ -16,11 +16,23 @@ use crate::{Hub, files::New};
 pub(crate) struct About {
     asked: Asked,
     path: Option<Path>,
+    /// This call logged that it stopped, so its refusal is in the log already.
+    stopped: bool,
 }
 
 impl About {
     pub fn new(asked: Asked) -> Self {
-        Self { asked, path: None }
+        Self {
+            asked,
+            path: None,
+            stopped: false,
+        }
+    }
+
+    /// The call logged that it stopped. Only this call: the last entry of the log can be the stop
+    /// of an earlier one.
+    pub fn stopped(self, stopped: bool) -> Self {
+        Self { stopped, ..self }
     }
 
     pub fn of(request: &Request) -> Self {
@@ -32,11 +44,16 @@ impl About {
             Request::Edit { edit, .. } => edit.changes.iter().map(|c| c.path()).collect(),
             Request::Settle { paths, .. } => paths.iter().map(|settled| &settled.path).collect(),
             Request::ReadBlock { registry, .. } => vec![registry],
+            Request::Follow {
+                link: Link::Value { path, .. },
+                ..
+            } => vec![path],
             _ => vec![],
         };
         Self {
             asked: request.asked(),
             path: one(&paths),
+            stopped: false,
         }
     }
 }
@@ -71,15 +88,10 @@ impl Hub {
         let Some(live) = self.sessions.get(id) else {
             return;
         };
-        let by = live.author();
-        let last = self.state.after(Sequence(0)).last();
-        let stopped = last.is_some_and(|line| {
-            line.from.as_ref() == Some(id)
-                && matches!(line.entry.event, Event::SubmitStopped { .. })
-        });
-        if about.asked == Asked::Submit && stopped {
+        if about.stopped {
             return;
         }
+        let by = live.author();
         let refused = Event::Refused {
             request: about.asked,
             code,
