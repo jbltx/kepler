@@ -70,17 +70,10 @@ unsafe extern "C" fn run(player: &mut Player) -> usize {
     for script in &mut player.scripts[2..] {
         player.text += &loaded(script);
     }
+    // A run is the last use of the scripts. The browser test checks that dropping them drops their
+    // modules and instances.
+    player.scripts.clear();
     player.text.len()
-}
-
-/// Drops the player with all its scripts, so that the browser can drop their modules and instances.
-///
-/// # Safety
-/// `player` is from [`player`], and nothing uses it after this.
-#[unsafe(no_mangle)]
-unsafe extern "C" fn finish(player: *mut Player) {
-    // SAFETY: the caller's promise.
-    drop(unsafe { Box::from_raw(player) });
 }
 
 /// # Safety

@@ -41,9 +41,8 @@ export async function start(engine, files) {
     return { exports, player, live };
 }
 
-/** Drops the player, and throws if a module or an instance outlives it. */
-export function finish({ exports, player, live }) {
-    exports.finish(player);
+/** Throws if a module or an instance outlives the scripts. `play` drops them all. */
+export function finish({ live }) {
     if (live.modules !== 0 || live.instances !== 0) {
         throw new Error(`left behind: ${live.modules} modules, ${live.instances} instances`);
     }

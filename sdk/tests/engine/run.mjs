@@ -17,5 +17,5 @@ if (what === "time") {
     // The text is UTF-8, and one of the shells has no decoder.
     const text = decodeURIComponent(escape(Array.from(play(game), (b) => String.fromCharCode(b)).join("")));
     write(text.trimEnd());
+    finish(game);
 }
-finish(game);
