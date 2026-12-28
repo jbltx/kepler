@@ -2,6 +2,7 @@ use kepler_ecs::Entity;
 use kepler_math::Vec3;
 use kepler_render::{Thing, View};
 use kepler_replay::{Game, Header};
+use kepler_ui::Values;
 use std::time::Duration;
 
 /// How a game looks. It only ever reads the game, so a picture can't change the state.
@@ -23,6 +24,11 @@ pub trait Show {
 
     /// For the title of the window, where there is text.
     fn status(&self, game: &Self::Game) -> String;
+
+    /// What the screens of the game show now, such as its HUD. See [`crate::hud::NAMES`].
+    fn values(&self, _game: &Self::Game) -> Values {
+        Values::default()
+    }
 }
 
 /// Something to draw. Between two ticks it's on the way from where it was to where it is.

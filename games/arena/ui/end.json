@@ -1,0 +1,33 @@
+{
+  "$comment": "Says who won the round.",
+  "kind": "Screen",
+  "name": "End",
+  "root": {
+    "align": "center",
+    "justify": "center",
+    "children": [
+      {
+        "when": "won",
+        "background": "#181a22d0",
+        "padding": 28,
+        "gap": 10,
+        "align": "center",
+        "children": [
+          { "text": "Victory!", "size": 64, "color": "#ffd65a" },
+          { "text": "Enter plays again", "size": 22 }
+        ]
+      },
+      {
+        "when": "lost",
+        "background": "#181a22d0",
+        "padding": 28,
+        "gap": 10,
+        "align": "center",
+        "children": [
+          { "text": "Defeat", "size": 64, "color": "#ce3446" },
+          { "text": "Enter plays again", "size": 22 }
+        ]
+      }
+    ]
+  }
+}
