@@ -456,7 +456,10 @@ impl Hub {
             | Request::Upload { .. }
             | Request::Withdraw { .. }
             | Request::Games {}
-            | Request::Control { .. } => unsupported(),
+            | Request::Control { .. }
+            | Request::Drive { .. }
+            | Request::Sense {}
+            | Request::Act { .. } => unsupported(),
             Request::Look { question } => self.answer_look(&question),
             Request::ReadBlock { registry, name } => self.read_block(&registry, &name),
             Request::TurnedDown { tool, code } => self.turned_down(id, by, tool, code),
