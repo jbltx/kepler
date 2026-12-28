@@ -163,8 +163,9 @@ impl Fixture {
             .env("CARGO_NET_OFFLINE", "true")
             .env("PRS", file)
             .env("MERGED", merged_file)
-            // The gate measures the coverage of the tests with these, and its
-            // wrapper can't stand in for the rustc that `update` runs Clippy with.
+            // The gate measures the coverage of these tests with its flags and a wrapper around
+            // rustc. The Clippy that `update` runs on the fixture would get them too, around
+            // clippy-driver, and fail.
             .env_remove("RUSTFLAGS")
             .env_remove("CARGO_ENCODED_RUSTFLAGS")
             .env_remove("RUSTC_WRAPPER")
@@ -355,7 +356,7 @@ fn a_merge_that_does_not_build_is_not_pushed() {
     fixture.commit("main");
 
     let out = fixture.update("1", &[(1, None)]);
-    assert_stops(&out, "b1 doesn't pass Clippy after the merge");
+    assert_stops(&out, "b1 fails Clippy after the merge, nothing was pushed");
     assert_eq!(fixture.at("b1"), before);
 }
 
@@ -382,4 +383,26 @@ fn a_branch_that_moved_is_not_overwritten() {
     let out = fixture.update("1", &[(1, None)]);
     assert!(!out.status.success(), "{out:?}");
     assert_eq!(fixture.at("b1"), moved);
+}
+
+/// Git merges it without a conflict, but a match arm of the branch can't be reached any more.
+#[test]
+fn a_merge_that_fails_clippy_is_not_pushed() {
+    let fixture = Fixture::new("clippy");
+    let src = fixture.work().join("crates/a/src");
+    fs::write(src.join("lib.rs"), "pub mod kind;\npub mod name;\n").unwrap();
+    fs::write(src.join("kind.rs"), "pub enum Kind {\n    A,\n    B,\n}\n").unwrap();
+    fs::write(src.join("name.rs"), "").unwrap();
+    let base = fixture.commit("main");
+    let name = "use crate::kind::Kind;\n\npub fn name(kind: &Kind) -> u8 {\n    match kind {\n        Kind::A => 1,\n        _ => 2,\n    }\n}\n";
+    fs::write(src.join("name.rs"), name).unwrap();
+    let before = fixture.commit("b1");
+    fixture.go_to(&base);
+    fs::write(src.join("kind.rs"), "pub enum Kind {\n    A,\n}\n").unwrap();
+    fixture.commit("main");
+
+    let out = fixture.update("1", &[(1, None)]);
+    assert_stops(&out, "b1 fails Clippy after the merge, nothing was pushed");
+    assert_stops(&out, "crates/a/src/name.rs:6");
+    assert_eq!(fixture.at("b1"), before);
 }

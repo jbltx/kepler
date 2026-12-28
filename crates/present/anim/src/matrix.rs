@@ -50,8 +50,7 @@ impl Matrix {
         )
     }
 
-    /// Without the move. A normal needs the inverse transpose where the scale differs by axis, but
-    /// models are scaled the same way on each, and the normal is made length one after.
+    /// Without the move. For a normal, see [`Matrix::normal`].
     #[must_use]
     pub fn vector(&self, v: Vec3) -> Vec3 {
         let m = &self.0;
@@ -60,6 +59,64 @@ impl Matrix {
             m[1] * v.x + m[5] * v.y + m[9] * v.z,
             m[2] * v.x + m[6] * v.y + m[10] * v.z,
         )
+    }
+
+    /// A normal moved with the surface, by the inverse transpose, so that it stays square to the
+    /// surface under a scale that differs by axis. Not length one.
+    ///
+    /// The inverse transpose is the cofactor matrix over the determinant. Only the sign of the
+    /// determinant matters here, so this needs no division, and a flat matrix gives zero.
+    #[must_use]
+    pub fn normal(&self, n: Vec3) -> Vec3 {
+        let m = &self.0;
+        // The columns of the upper 3 by 3.
+        let (a, b, c) = (
+            Vec3::new(m[0], m[1], m[2]),
+            Vec3::new(m[4], m[5], m[6]),
+            Vec3::new(m[8], m[9], m[10]),
+        );
+        // The rows of the inverse are these crosses over the determinant, so its transpose has
+        // them as columns.
+        let (bc, ca, ab) = (b.cross(c), c.cross(a), a.cross(b));
+        let moved = bc * n.x + ca * n.y + ab * n.z;
+        // A mirror turns the surface inside out, and the cofactors with it.
+        if a.dot(bc) < 0.0 { -moved } else { moved }
+    }
+
+    /// The inverse of a matrix that scales, rotates and moves, by cofactors. `None` if it is flat.
+    #[must_use]
+    pub fn inverse(&self) -> Option<Self> {
+        let m = &self.0;
+        let (a, b, c) = (
+            Vec3::new(m[0], m[1], m[2]),
+            Vec3::new(m[4], m[5], m[6]),
+            Vec3::new(m[8], m[9], m[10]),
+        );
+        let det = a.dot(b.cross(c));
+        if det == 0.0 || !det.is_finite() {
+            return None;
+        }
+        // The rows of the inverse of the upper 3 by 3.
+        let (r0, r1, r2) = (b.cross(c) / det, c.cross(a) / det, a.cross(b) / det);
+        let t = Vec3::new(m[12], m[13], m[14]);
+        Some(Self([
+            r0.x,
+            r1.x,
+            r2.x,
+            0.0,
+            r0.y,
+            r1.y,
+            r2.y,
+            0.0,
+            r0.z,
+            r1.z,
+            r2.z,
+            0.0,
+            -r0.dot(t),
+            -r1.dot(t),
+            -r2.dot(t),
+            1.0,
+        ]))
     }
 
     /// `a * weight` added to `self`, for a blend of joints.
@@ -108,6 +165,35 @@ mod tests {
         // X scaled to 2, turned to Y, then moved.
         assert!(close(m.point(Vec3::X), Vec3::new(1.0, 4.0, 3.0)));
         assert!(close(m.vector(Vec3::X), Vec3::new(0.0, 2.0, 0.0)));
+    }
+
+    #[test]
+    fn a_normal_stays_square_to_a_surface_scaled_unevenly() {
+        let r = Quat::from_axis_angle(Vec3::Z, 0.3);
+        let m = Matrix::from_trs(Vec3::new(5.0, 0.0, 0.0), r, Vec3::new(1.0, 4.0, 1.0));
+        // A slope with its normal: both edges are square to it.
+        let (u, v) = (Vec3::new(1.0, -1.0, 0.0), Vec3::Z);
+        let n = Vec3::new(1.0, 1.0, 0.0);
+        let moved = m.normal(n);
+        for edge in [m.vector(u), m.vector(v)] {
+            assert!(moved.dot(edge).abs() < 1e-5, "{moved:?} {edge:?}");
+        }
+        // A mirror moves the normal as it moves the surface.
+        let mirror = Matrix::from_trs(Vec3::ZERO, Quat::IDENTITY, Vec3::new(-1.0, 1.0, 1.0));
+        assert!(close(mirror.normal(Vec3::X), Vec3::new(-1.0, 0.0, 0.0)));
+        assert!(close(mirror.normal(Vec3::Y), Vec3::Y));
+    }
+
+    #[test]
+    fn an_inverse_undoes_a_scale_a_turn_and_a_move() {
+        let r = Quat::from_axis_angle(Vec3::new(1.0, 2.0, 3.0), 0.7);
+        let m = Matrix::from_trs(Vec3::new(1.0, -2.0, 3.0), r, Vec3::new(2.0, 0.5, 3.0));
+        let inverse = m.inverse().unwrap();
+        let p = Vec3::new(0.3, 4.0, -1.0);
+        assert!(close(inverse.point(m.point(p)), p));
+        assert!(close(m.point(inverse.point(p)), p));
+        let flat = Matrix::from_trs(Vec3::X, r, Vec3::new(1.0, 0.0, 1.0));
+        assert_eq!(flat.inverse(), None);
     }
 
     #[test]

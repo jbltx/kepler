@@ -8,14 +8,19 @@
 //! - A file that a squashed PR changed, when the branch holds that PR's last head and `main` still
 //!   has the file as that head left it: the branch's side is right, because it went on from there.
 //!
-//! Anything else is for a person or an agent, so it stops and names the files. Before it pushes,
-//! Clippy checks each merge, because two sides that merge cleanly can still not build.
+//! Anything else is for a person or an agent, so it stops and names the files.
+//!
+//! A merge that git settles can still not build, such as a match arm that the other side made
+//! unreachable. So each merge must pass Clippy, as in CI, before anything is pushed.
 //!
 //! A PR can need others that are still open: a stack. Then each branch gets the one below it, from
 //! the bottom up. All branches are pushed at once, or none. It never force-pushes, so if somebody
 //! pushed in the meantime, git refuses.
 
-use std::path::PathBuf;
+use std::{
+    path::{Path, PathBuf},
+    process::Stdio,
+};
 
 use serde_json::Value;
 
@@ -98,8 +103,12 @@ pub fn run(target: &str) -> Result {
         if after == before {
             println!("{branch}: has everything already");
         } else {
-            shop.builds(branch)?;
-            println!("{branch}: {} -> {}", &before[..10], &after[..10]);
+            println!(
+                "{branch}: {} -> {}, checking it with Clippy",
+                &before[..10],
+                &after[..10]
+            );
+            clippy(&shop.folder, &shop.target, branch)?;
             push.push(format!("{after}:refs/heads/{branch}"));
         }
         done.push((branch, after));
@@ -249,7 +258,7 @@ fn add(open: &[Open], pr: &Open, above: &mut Vec<u64>, steps: &mut Vec<Step>) ->
 /// A checkout of its own, so that no other one changes.
 struct Shop {
     folder: PathBuf,
-    /// Where Clippy builds: the one of the checkout, which has most of it already.
+    /// Where Clippy builds, shared with the checkout around it so that it builds less.
     target: PathBuf,
 }
 
@@ -373,32 +382,6 @@ impl Shop {
         Ok(())
     }
 
-    /// Runs Clippy on what is checked out, as CI would.
-    fn builds(&self, branch: &str) -> Result {
-        let args = [
-            "clippy",
-            "--workspace",
-            "--all-targets",
-            "--locked",
-            "--quiet",
-            "--",
-            "-D",
-            "warnings",
-        ];
-        let out = command("cargo", &args)
-            .current_dir(&self.folder)
-            .env("CARGO_TARGET_DIR", &self.target)
-            .output()
-            .map_err(|e| format!("can't run cargo: {e}"))?;
-        if out.status.success() {
-            return Ok(());
-        }
-        Err(format!(
-            "{branch} doesn't pass Clippy after the merge, nothing was pushed:\n{}",
-            String::from_utf8_lossy(&out.stderr).trim_end()
-        ))
-    }
-
     /// Settles the root's manifest if both sides only added lines. Returns whether it could.
     fn keep_additions(&self) -> Result<bool> {
         // Shows the lines of the common ancestor too. Fails if one side deleted the file.
@@ -441,6 +424,42 @@ impl Drop for Shop {
         let path = self.folder.display().to_string();
         let _ = output("git", &["worktree", "remove", "--force", &path]);
     }
+}
+
+/// Runs Clippy on a checkout as CI does, and names the errors if it fails.
+fn clippy(folder: &Path, target: &Path, branch: &str) -> Result {
+    let target = target.display().to_string();
+    let args = [
+        "clippy",
+        "--workspace",
+        "--all-targets",
+        "--locked",
+        "--quiet",
+        "--message-format=short",
+        "--target-dir",
+        &target,
+        "--",
+        "-D",
+        "warnings",
+    ];
+    let out = command("cargo", &args)
+        .current_dir(folder)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("can't run cargo: {e}"))?;
+    if out.status.success() {
+        return Ok(());
+    }
+    let text = String::from_utf8_lossy(&out.stderr);
+    let errors: Vec<&str> = text.lines().filter(|line| line.contains("error")).collect();
+    let errors = if errors.is_empty() {
+        text.trim_end().to_owned()
+    } else {
+        errors.join("\n  ")
+    };
+    Err(format!(
+        "{branch} fails Clippy after the merge, nothing was pushed:\n  {errors}"
+    ))
 }
 
 /// The text of a manifest with conflicts, in git's style `diff3`, with the lines of both sides.

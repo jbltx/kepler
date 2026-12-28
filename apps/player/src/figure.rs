@@ -1,7 +1,7 @@
 //! Characters as skinned models: the clip follows what each does in the game. Only the picture
 //! knows a pose, so no model can change a state hash.
 
-use kepler_anim::{Animator, Clips, Doing, Image, Model, Path, TEST_FIGURE};
+use kepler_anim::{Animator, Clips, Doing, Ik, Image, Matrix, Model, Path, Pose, TEST_FIGURE};
 use kepler_math::{Transform, Vec3};
 use kepler_render::{Figure, Texture};
 use std::sync::Arc;
@@ -32,6 +32,9 @@ impl Character {
     pub fn new(glb: &[u8], markers: Option<&str>) -> Result<Self, String> {
         let mut model = Model::from_glb(glb).map_err(|e| e.to_string())?;
         for clip in 0..model.clips.len() {
+            if model.loops(clip) {
+                model.close_loop(clip, SEAM);
+            }
             let markers = if clip == 0 { markers } else { None };
             model.mark(clip, markers).map_err(|e| e.to_string())?;
         }
@@ -140,6 +143,9 @@ impl Character {
         if self.clips.get(Doing::Down) == Some(clip) {
             self.hold_on_origin(clip);
         }
+        if self.model.loops(clip) {
+            self.model.close_loop(clip, SEAM);
+        }
         // After the fixes above, which move the feet.
         self.model.mark(clip, markers).map_err(|e| e.to_string())?;
         self.measure_strides();
@@ -182,6 +188,12 @@ fn start_at_first_key(model: &mut Model, clip: usize) {
         c.seconds -= first;
     }
 }
+
+/// Seconds at the end of a clip that loops in which it blends towards its first pose. The run of
+/// arena's hero ends about 1/60 s short of where it starts, so its right foot jumped 6 to 7 cm at
+/// the seam, in the middle of a step. Over 0.1 s it still slid 4.7 cm of the 5 that a planted
+/// foot may. See [`Model::close_loop`].
+const SEAM: f32 = 0.15;
 
 /// The root bone of a humanoid skeleton, as Unity names it.
 const HIPS: &str = "Hips";
@@ -328,6 +340,8 @@ pub struct Posed {
     ///
     /// [`Seen`]: crate::show::Seen
     pub offset: Vec3,
+    /// What holds its planted feet, as of this tick.
+    pub ik: Ik,
 }
 
 impl Posed {
@@ -338,9 +352,7 @@ impl Posed {
             ..at
         };
         let c = &self.character;
-        let before = self.tick.saturating_sub(1);
-        let (clip, seconds) = self.animator.time(&c.model, &c.clips, before, part);
-        let pose = c.model.pose(clip, seconds);
+        let pose = self.pose(at, part);
         c.model
             .skin(&pose)
             .into_iter()
@@ -357,6 +369,24 @@ impl Posed {
             })
             .collect()
     }
+}
+
+impl Posed {
+    /// The pose of its model at `at`, the place of the model, `part` of the way from the tick
+    /// before to this one, with its feet where its [`Ik`] holds them.
+    pub fn pose(&self, at: Transform, part: f32) -> Pose {
+        let c = &self.character;
+        let before = self.tick.saturating_sub(1);
+        let (clip, seconds) = self.animator.time(&c.model, &c.clips, before, part);
+        self.ik
+            .pose(&c.model, clip, seconds, &place(at, self.scale), &[])
+    }
+}
+
+/// From the space of a model to the world, for a model at `at` with `scale` metres for each of its
+/// units, as the renderer draws a [`Figure`].
+pub fn place(at: Transform, scale: f32) -> Matrix {
+    Matrix::from_trs(at.position, at.rotation, Vec3::new(scale, scale, scale))
 }
 
 /// The same bytes, so that the renderer sends them once.
@@ -392,6 +422,7 @@ pub fn digests(ticks: u64) -> Vec<u64> {
                 tick,
                 scale: 1.0,
                 offset: Vec3::ZERO,
+                ik: Ik::default(),
             };
             // FNV-1a over the bits of each position and normal.
             let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
