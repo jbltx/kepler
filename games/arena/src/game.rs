@@ -2,6 +2,7 @@
 
 use crate::behavior::Behavior;
 use crate::chase::{self, Strides};
+use crate::minds::{DEADLINE, Decision, Mind, Minds, Order, Seen, Sight};
 use crate::perception::{self, Aware, Facing, START_FACING};
 use crate::regions::{self, Applied};
 use crate::rounds::{self, Down, Outcome, Respawn, Round};
@@ -125,6 +126,13 @@ pub enum NotTaken {
     Walk([f32; 2]),
     /// No ability has this input.
     Action(String),
+    /// Nobody of this name walks by itself, so nobody can decide for it.
+    Undriven(String),
+    /// The character doesn't see whom it should chase.
+    Unseen { character: String, target: String },
+    /// Whom the character should chase is down: it stands nowhere. The character may not know yet,
+    /// because it looks only every few ticks.
+    Down(String),
 }
 
 impl fmt::Display for NotTaken {
@@ -132,6 +140,12 @@ impl fmt::Display for NotTaken {
         match self {
             Self::Walk(value) => write!(f, "{value:?} isn't two numbers from -1 to 1"),
             Self::Action(name) => write!(f, "no ability has the input `{name}`"),
+            Self::Undriven(name) => write!(
+                f,
+                "nobody called `{name}` walks by itself, so nobody can decide for it"
+            ),
+            Self::Unseen { character, target } => write!(f, "`{character}` doesn't see `{target}`"),
+            Self::Down(target) => write!(f, "`{target}` is down, so nobody can chase it"),
         }
     }
 }
@@ -186,6 +200,7 @@ impl Arena {
         world.set_resource(Applied::default());
         world.set_resource(Aware::default());
         world.set_resource(Strides::default());
+        world.set_resource(Minds::default());
         world.register::<Facing>();
         world.register::<Down>();
 
@@ -407,6 +422,96 @@ impl Arena {
     }
 }
 
+impl Arena {
+    /// Keeps a decision for a character until the [`DEADLINE`].
+    fn decide(&self, rules: &Rules, name: &str, decision: &Decision) -> Result<(), NotTaken> {
+        let walks = |e: &Entity| {
+            rules
+                .behaviors
+                .get(e)
+                .is_some_and(|b| b.chase_speed.is_some())
+        };
+        let undriven = || NotTaken::Undriven(name.to_owned());
+        let character = self.entity(name).filter(walks).ok_or_else(undriven)?;
+        let order = match decision {
+            Decision::Walk(way) => {
+                // Also refuses a NaN.
+                if !way.iter().all(|v| (-1.0..=1.0).contains(v)) {
+                    return Err(NotTaken::Walk(*way));
+                }
+                Order::Walk(*way)
+            }
+            Decision::Chase(target) => {
+                let seen = self.world.resource::<Aware>().seen_by(character);
+                let unseen = || NotTaken::Unseen {
+                    character: name.to_owned(),
+                    target: target.clone(),
+                };
+                let named = target;
+                let target = self.entity(target).filter(|t| seen.contains(t));
+                let target = target.ok_or_else(unseen)?;
+                // What it saw may be older than the fall. An order on a fallen target would hold
+                // for its next life, which `rounds::fall` can no longer end.
+                if self.world.read::<Anchor>().get(target).is_none() {
+                    return Err(NotTaken::Down(named.clone()));
+                }
+                Order::Chase(target)
+            }
+            Decision::Stand => Order::Stand,
+        };
+        let until = self.world.tick().saturating_add(DEADLINE);
+        let mind = Mind { order, until };
+        self.world.resource_mut::<Minds>().0.insert(character, mind);
+        Ok(())
+    }
+
+    /// What a character perceives: itself, whom it saw when it last looked, and the decision that
+    /// holds. `None` if nobody has this name or it stands nowhere.
+    #[must_use]
+    pub fn sight(&self, name: &str) -> Option<Sight> {
+        let character = self.entity(name)?;
+        let seen = |entity: Entity| {
+            let (name, _) = self.names().find(|(_, e)| *e == entity)?;
+            let index = self.entities.iter().position(|e| *e == entity)?;
+            let position = self.world.read::<Anchor>().get(entity)?.position;
+            Some(Seen {
+                team: self.setup.scene.placements[index].team.clone(),
+                health: self.value(&name, "Health"),
+                name,
+                position,
+            })
+        };
+        let me = seen(character)?;
+        let aware = self.world.resource::<Aware>().seen_by(character);
+        // The lowest entity first, so in the order of the scene.
+        let sees = aware.into_iter().filter_map(seen).collect();
+        let facing = self
+            .world
+            .read::<Facing>()
+            .get(character)
+            .map_or(START_FACING, |f| f.0);
+        let mind = self.world.resource::<Minds>().0.get(&character).copied();
+        let mind = mind.filter(|m| self.world.tick() < m.until);
+        let decision = mind.and_then(|m| match m.order {
+            Order::Walk(way) => Some(Decision::Walk(way)),
+            // Also one that is down and stands nowhere.
+            Order::Chase(target) => {
+                let (name, _) = self.names().find(|(_, e)| *e == target)?;
+                Some(Decision::Chase(name))
+            }
+            Order::Stand => Some(Decision::Stand),
+        });
+        Some(Sight {
+            tick: self.world.tick(),
+            me,
+            facing,
+            sees,
+            decision,
+            until: mind.map(|m| m.until),
+        })
+    }
+}
+
 impl Game for Arena {
     const NAME: &'static str = "arena";
 
@@ -434,6 +539,10 @@ impl Game for Arena {
                     kepler_ugas::trigger(&mut self.world, rules.player, input, None);
                 }
             }
+            Input::Decide {
+                character,
+                decision,
+            } => self.decide(&rules, character, decision)?,
         }
         Ok(())
     }

@@ -167,7 +167,7 @@ A **block** is a folder with `block.toml`, `KB.md` (knowledge for agents), UGAS 
 ### M0. Foundation (I build this here, with fresh agents to review and fix)
 
 1. Physics trial, Jolt against Rapier, as described under "Physics". The Linux x64 run needs a pushed branch with a small CI job.
-2. Tag current `main` as `legacy-cpp`. Remove all old code. After the first merge, close PRs 18 to 26 and issues 1 to 12 with a short comment. Branches stay.
+2. Start from an empty workspace.
 3. Rust workspace, `AGENTS.md`, `CLAUDE.md`, license, README, architecture doc.
 4. `kepler-math`, `kepler-ecs`, snapshots and state hash.
 5. `kepler-protocol`: types shared by hub, editor, replay and scripts. Workers need these fixed before they start.
