@@ -4,7 +4,7 @@ use crate::{
     figure::{self, Character, Characters},
     file,
     follow::Follow,
-    hashes, hud,
+    hashes, hud, marks,
     orbit::Orbit,
     picture,
     remap::{self, Remaps},
@@ -29,6 +29,9 @@ const USAGE: &str = "usage: kepler-player [options]
   --model <file>        draws arena's characters with this glTF model, a GLB file, instead of
                         arena's hero and goblin. Its clips named idle, walk, cast, hit and death
                         follow what each character does
+  --marks               plays each clip of arena's characters, or of --model, at arena's speeds, and
+                        prints how far each marker misses its constraint, such as how far a planted
+                        foot slides. `cargo xtask anim` runs it
   --figure <n>          prints a hash of the skinned test model at each of this many ticks, and
                         draws nothing
   --key <change>        changes a key of arena for the next runs in the window, such as
@@ -60,6 +63,7 @@ struct Options {
     reset_keys: bool,
     model: Option<PathBuf>,
     figure: Option<u64>,
+    marks: bool,
 }
 
 /// `None` for `--help`.
@@ -78,6 +82,7 @@ fn options(mut args: lexopt::Parser) -> std::result::Result<Option<Options>, lex
             Long("reset-keys") => options.reset_keys = true,
             Long("model") => options.model = Some(args.value()?.into()),
             Long("figure") => options.figure = Some(args.value()?.parse()?),
+            Long("marks") => options.marks = true,
             Long("help") | Short('h') => return Ok(None),
             _ => return Err(arg.unexpected()),
         }
@@ -122,6 +127,14 @@ fn options(mut args: lexopt::Parser) -> std::result::Result<Option<Options>, lex
     if options.model.is_some() && (options.hashes.is_some() || options.bodies.is_some()) {
         return Err("--model goes with arena, and not with --hashes or --bodies".into());
     }
+    let with_model = Options {
+        marks: true,
+        model: options.model.clone(),
+        ..Options::default()
+    };
+    if options.marks && options != with_model {
+        return Err("--marks goes alone or with --model".into());
+    }
     let alone = Options {
         figure: options.figure,
         ..Options::default()
@@ -154,6 +167,14 @@ pub fn run() -> ExitCode {
 fn play(options: &Options) -> Result {
     if options.key.is_some() || options.reset_keys {
         return change_keys(options);
+    }
+    if options.marks {
+        let characters = characters(options)?.ok_or("no characters")?;
+        let rows = marks::rows(&characters);
+        print!("{}", marks::table(&rows));
+        let over = rows.iter().filter(|r| !r.is_within_limit()).count();
+        println!("{over} of {} markers over their limit", rows.len());
+        return Ok(());
     }
     if let Some(ticks) = options.figure {
         for hash in figure::digests(ticks) {
@@ -256,6 +277,7 @@ mod tests {
             reset_keys: false,
             model: None,
             figure: None,
+            marks: false,
         };
         assert_eq!(good, Some(want));
         let model = parse(&["--model", "hero.glb", "--frames", "9"])
@@ -263,6 +285,8 @@ mod tests {
             .unwrap();
         assert_eq!(model.model, Some("hero.glb".into()));
         assert_eq!(parse(&["--figure", "9"]).unwrap().unwrap().figure, Some(9));
+        let marks = parse(&["--marks", "--model", "a.glb"]).unwrap().unwrap();
+        assert!(marks.marks && marks.model.is_some());
         let key = parse(&["--key", "Fire:Mouse.LeftButton:Key.F"])
             .unwrap()
             .unwrap();
@@ -287,6 +311,7 @@ mod tests {
             &["--model", "a.glb", "--hashes", "5"],
             &["--figure", "9", "--frames", "9"],
             &["--figure", "9", "--model", "a.glb"],
+            &["--marks", "--frames", "9"],
         ] {
             assert!(parse(bad).is_err(), "{bad:?}");
         }

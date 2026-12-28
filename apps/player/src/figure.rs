@@ -16,25 +16,55 @@ pub struct Character {
     pub height: f32,
     /// How tall it stands, as a part of the height of its shape in the game.
     pub size: f32,
+    /// How fast the floor goes under the planted feet of its walk, in units of the model for each
+    /// second of the clip. See [`Model::stride_speed`].
+    pub stride: Option<f32>,
 }
 
 impl Character {
     /// # Errors
     /// If the engine can't read `glb`, or it has no triangles.
     pub fn new(glb: &[u8]) -> Result<Self, String> {
-        let model = Model::from_glb(glb).map_err(|e| e.to_string())?;
+        let mut model = Model::from_glb(glb).map_err(|e| e.to_string())?;
+        for clip in 0..model.clips.len() {
+            model.mark(clip, None).map_err(|e| e.to_string())?;
+        }
         let (low, high) = model.bounds().ok_or("the model has no triangles")?;
         let height = high.y - low.y;
         if height <= 0.0 || !height.is_finite() {
             return Err("the model has no height".into());
         }
-        Ok(Self {
+        let mut character = Self {
             clips: Clips::new(&model),
             model,
             feet: low.y,
             height,
             size: 1.0,
-        })
+            stride: None,
+        };
+        character.stride = character.walk_stride();
+        Ok(character)
+    }
+
+    /// Metres for each unit of the model: as tall as `shape`, or a part of that.
+    pub fn scale(&self, shape: &kepler_physics::Shape) -> f32 {
+        let &kepler_physics::Shape::Capsule { half, radius } = shape else {
+            unreachable!("everybody in arena is a capsule");
+        };
+        self.size * 2.0 * (half + radius) / self.height
+    }
+
+    fn walk_stride(&self) -> Option<f32> {
+        self.model.stride_speed(self.clips.get(Doing::Walking)?)
+    }
+
+    /// The rate at which its walk plays while it goes `speed` metres in a second at `scale` metres
+    /// for each unit of the model, so that its planted feet stay put. 1 without planted feet.
+    pub fn walk_rate(&self, speed: f32, scale: f32) -> f32 {
+        match self.stride {
+            Some(stride) if speed > 0.0 && scale > 0.0 => speed / (scale * stride),
+            _ => 1.0,
+        }
     }
 
     /// Adds the first clip of `glb`, a file with the same bones, as `name`. See
@@ -58,6 +88,9 @@ impl Character {
         if self.clips.get(Doing::Down) == Some(clip) {
             self.hold_on_origin(clip);
         }
+        // After the fixes above, which move the feet.
+        self.model.mark(clip, None).map_err(|e| e.to_string())?;
+        self.stride = self.walk_stride();
         Ok(self)
     }
 
@@ -139,6 +172,15 @@ impl Characters {
         Self {
             hero: character.clone(),
             goblin: character,
+        }
+    }
+
+    /// The model of a player or of somebody else.
+    pub fn of(&self, actor: &kepler_arena::Actor) -> &Arc<Character> {
+        if actor.is_player {
+            &self.hero
+        } else {
+            &self.goblin
         }
     }
 

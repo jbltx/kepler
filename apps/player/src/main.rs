@@ -13,6 +13,8 @@ mod follow;
 mod hashes;
 mod hud;
 mod keys;
+#[cfg(not(target_arch = "wasm32"))]
+mod marks;
 mod orbit;
 #[cfg(not(target_arch = "wasm32"))]
 mod picture;
