@@ -27,6 +27,12 @@ struct Point {
     @location(2) @interpolate(flat) solid: f32,
 }
 
+// The colors come in sRGB and the frame wants them linear. The exact curve, so that a dark color
+// comes back as it went in.
+fn linear(c: vec3f) -> vec3f {
+    return select(pow((c + 0.055) / 1.055, vec3f(2.4)), c / 12.92, c <= vec3f(0.04045));
+}
+
 @vertex
 fn vertex(in: Input) -> Point {
     // A strip of four: top left, top right, bottom left, bottom right.
@@ -35,7 +41,7 @@ fn vertex(in: Input) -> Point {
     var out: Point;
     out.position = vec4f(p.x / globals.size.x * 2.0 - 1.0, 1.0 - p.y / globals.size.y * 2.0, 0.0, 1.0);
     out.uv = mix(in.uv.xy, in.uv.zw, corner);
-    out.color = vec4f(pow(in.color.rgb, vec3f(2.2)), in.color.a);
+    out.color = vec4f(linear(in.color.rgb), in.color.a);
     out.solid = select(0.0, 1.0, in.uv.x < 0.0);
     return out;
 }
