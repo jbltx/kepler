@@ -20,12 +20,22 @@ struct ShadowView {
 // How much of the light of view `v` reaches `world`, from 0 to 1, or -1 where its tile knows
 // nothing. `normal` is that of the surface and `to_light` the way to the light.
 fn shadow_in(v: ShadowView, world: vec3f, normal: vec3f, to_light: vec3f) -> f32 {
-    // A surface would shade itself where the map is coarser than the picture. So look a bit above
-    // it, by a texel where it faces the light and three where the light comes in flat. A texel of
-    // a perspective view grows with the distance, which is w.
+    // A texel of a perspective view grows with the distance, which is w.
     let w = (v.from_world * vec4f(world, 1.0)).w;
+    return shadow_at(v, lifted(world, normal, to_light, v.texel * max(w, 0.0)));
+}
+
+// `world` a bit above its surface, where `texel` is the size of a texel of the map in metres. A
+// surface would shade itself where the map is coarser than the picture. So look above it, by a
+// texel where it faces the light and three where the light comes in flat.
+fn lifted(world: vec3f, normal: vec3f, to_light: vec3f, texel: f32) -> vec3f {
     let slope = 1.0 - max(dot(normal, to_light), 0.0);
-    let start = world + normal * (v.texel * max(w, 0.0) * (1.0 + 2.0 * slope));
+    return world + normal * (texel * (1.0 + 2.0 * slope));
+}
+
+// How much of the light of view `v` reaches `start`, a point already lifted off its surface, from
+// 0 to 1, or -1 where its tile knows nothing.
+fn shadow_at(v: ShadowView, start: vec3f) -> f32 {
     let c = v.from_world * vec4f(start, 1.0);
     if c.w <= 0.0 {
         return -1.0;
@@ -87,13 +97,14 @@ fn lamp_through(l: Lamp, world: vec3f, normal: vec3f, to_light: vec3f) -> vec3f 
     }
     let first = l.shadow & ~CUBE;
     if (l.shadow & CUBE) != 0u {
-        // The face that holds the point once it is lifted off the surface, as `shadow_in` lifts
-        // it, so that it stays inside that face.
+        // Lifted once, then looked up in the face that holds that point. Lifted again by the
+        // texel of that face, it could leave the face near its edge, and the tile knows nothing
+        // there. Every face has the same texel, and w on the face that holds a point is its
+        // largest coordinate.
         let away = world - l.at;
-        let texel = shadow_views[first].texel * max(max(abs(away.x), abs(away.y)), abs(away.z));
-        let slope = 1.0 - max(dot(normal, to_light), 0.0);
-        let face = face_toward(away + normal * texel * (1.0 + 2.0 * slope));
-        let light = shadow_in(shadow_views[first + face], world, normal, to_light);
+        let w = max(max(abs(away.x), abs(away.y)), abs(away.z));
+        let start = lifted(world, normal, to_light, shadow_views[first].texel * w);
+        let light = shadow_at(shadow_views[first + face_toward(start - l.at)], start);
         return vec3f(select(1.0, light, light >= 0.0));
     }
     let v = shadow_views[first];
