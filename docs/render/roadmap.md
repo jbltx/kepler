@@ -1,0 +1,61 @@
+# Render roadmap
+
+Kepler aims at the picture quality of current big games, such as path-traced open worlds, on any platform it targets. Most effects come from blocks. The engine's job is to be ready for them: each effect below needs inputs and primitives that exist, are tested and stay stable.
+
+Each feature is proven by a number, never by eye: a reference to match, an error to stay under, a frame budget to hold.
+
+## Tiers
+
+Quality presets ([#423](https://github.com/jbltx/kepler/issues/423)) pick a tier per platform.
+
+| Tier | Runs on | Lighting |
+|---|---|---|
+| Wide | Web, phones, every desktop | PBR, reflection probes, shadows, surface cache GI traced in compute |
+| High | Native with hardware ray tracing | Adds ray-traced reflections and shadows, many emissive lights, ReSTIR GI |
+
+## Done
+
+| Feature | Where |
+|---|---|
+| Post chain with primitives, any number of views | [post-effects.md](post-effects.md) |
+| GTAO, bloom, ACES tone mapping, FXAA | [post-effects.md](post-effects.md) |
+| One sun with a shadow map | `crates/present/render` |
+| Render samples with split screens and benches | `samples/render` |
+
+## Planned, in order
+
+The first five change the same lighting shader, so they go one at a time.
+
+| Feature | Issue |
+|---|---|
+| PBR: GGX with roughness and metalness, point and spot lights | [#447](https://github.com/jbltx/kepler/issues/447) |
+| Image-based lighting and reflection probes | [#500](https://github.com/jbltx/kepler/issues/500) |
+| Every light type with shadows, many lights per frame | [#501](https://github.com/jbltx/kepler/issues/501) |
+| Real-time GI from a surface cache traced in compute | [#502](https://github.com/jbltx/kepler/issues/502) |
+| More post effects: TAA, SSR, depth of field, motion blur, auto exposure, grading, fog, outlines, camera effects | [#409](https://github.com/jbltx/kepler/issues/409) |
+| MSAA samples, or none | [#448](https://github.com/jbltx/kepler/issues/448) |
+| Several views through one chain | [#449](https://github.com/jbltx/kepler/issues/449) |
+| ReSTIR GI on hardware ray tracing, optional | [#504](https://github.com/jbltx/kepler/issues/504) |
+
+## Engine readiness, by group
+
+What a block needs before it can build each effect.
+
+| Group | Effects it allows | Engine parts | Issue |
+|---|---|---|---|
+| Scene inputs and materials | TAA, motion blur, SSR, refraction, fog, any custom look | Motion of moving things, a material buffer with free bits, custom material WGSL, shadow maps and lights as pass inputs, scene colour before transparents | [#506](https://github.com/jbltx/kepler/issues/506) |
+| Large worlds | Open worlds, crowds, dense detail | Instancing, GPU culling, indirect draws, LODs, impostors, meshlets, streaming with a memory budget | [#507](https://github.com/jbltx/kepler/issues/507) |
+| Resolution | Upscaling, frame generation | Internal resolution apart from output, dynamic resolution, an upscaler slot, depth, motion and UI kept apart | [#508](https://github.com/jbltx/kepler/issues/508) |
+| Ray tracing | Traced reflections and shadows, emissive lights, ReSTIR | Acceleration structures, ray queries, a compute fallback scene with the same interface, a denoiser | [#509](https://github.com/jbltx/kepler/issues/509) |
+| Volumes, sky and weather | Fog, light shafts, clouds, rain, wet streets | Froxel volumes, participating media, a physical sky, weather inputs | [#510](https://github.com/jbltx/kepler/issues/510) |
+| Surfaces and transparency | Decals, graffiti, glass, mirrors, water, terrain | Decals into the material buffer, parallax and displacement, sorted and order-independent transparency, refraction, planar reflections | [#511](https://github.com/jbltx/kepler/issues/511) |
+| Characters | Skin, eyes, hair, cloth | Subsurface diffusion, eye refraction, strand hair, sheen | [#512](https://github.com/jbltx/kepler/issues/512) |
+| Particles and effects | Sparks, smoke, holograms, magic | Compute particles, sorting, soft and lit particles, trails, driven by gameplay cues | [#513](https://github.com/jbltx/kepler/issues/513) |
+| Output | HDR screens | HDR10 and scRGB, wide colour, UI after tone mapping | [#514](https://github.com/jbltx/kepler/issues/514) |
+
+## Rules for all of it
+
+- Presentation only. Nothing here writes game state or changes a state hash.
+- No dependency on one vendor. Vendor features (DLSS, XeSS, a platform's ray tracing) are blocks with an open fallback.
+- Techniques come from public papers and talks.
+- Every view counts the same, so stereo and XR need no special case.
