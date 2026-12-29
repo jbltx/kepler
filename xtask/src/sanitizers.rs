@@ -3,7 +3,11 @@
 //! program that never freed some memory. The C++ of Jolt is built with it too. It needs a nightly
 //! toolchain and a build of its own, so it runs at night.
 
-use std::{path::Path, process::Command};
+use std::{
+    ffi::OsString,
+    path::{Path, PathBuf},
+    process::Command,
+};
 
 use crate::{
     Result, planted,
@@ -27,8 +31,45 @@ fn features(folder: &str) -> &'static str {
 
 const FLAGS: &str = "-fsanitize=address -fno-omit-frame-pointer";
 
+/// The program that turns the addresses of a report into function names.
+const SYMBOLIZER: &str = "llvm-symbolizer";
+
+/// The symbolizer that the sanitizers get: the one in `ASAN_SYMBOLIZER_PATH`, else the first on
+/// `PATH`. Without one, a report names no function, so no line of `leaks.txt` matches and each
+/// accepted leak fails the run as if it were new.
+fn symbolizer(
+    given: Option<OsString>,
+    path: Option<OsString>,
+    is_file: impl Fn(&Path) -> bool,
+) -> Result<PathBuf> {
+    if let Some(given) = given.filter(|g| !g.is_empty()) {
+        let given = PathBuf::from(given);
+        return if is_file(&given) {
+            Ok(given)
+        } else {
+            Err(format!(
+                "ASAN_SYMBOLIZER_PATH names {}, which is no file",
+                given.display()
+            ))
+        };
+    }
+    let found = path
+        .iter()
+        .flat_map(std::env::split_paths)
+        .map(|folder| folder.join(SYMBOLIZER))
+        .find(|candidate| is_file(candidate));
+    found.ok_or_else(|| {
+        format!(
+            "no {SYMBOLIZER} on PATH, and no ASAN_SYMBOLIZER_PATH. Without it the reports of the \
+             sanitizers name no function, so no line of {LEAKS} matches and each accepted leak \
+             fails. Install it, such as with `sudo apt-get install llvm`, or set \
+             ASAN_SYMBOLIZER_PATH to it"
+        )
+    })
+}
+
 /// `cargo test` with AddressSanitizer in Rust and in C and C++.
-fn sanitized(args: &[&str]) -> Result<Command> {
+fn sanitized(args: &[&str], symbolizer: &Path) -> Result<Command> {
     let host = output("rustc", &["-vV"])?;
     let host = host.lines().find_map(|l| l.strip_prefix("host: "));
     let host = host.ok_or("rustc names no host")?;
@@ -48,15 +89,23 @@ fn sanitized(args: &[&str]) -> Result<Command> {
         .env(format!("CXX_{under}"), "clang++")
         .env(format!("CFLAGS_{under}"), FLAGS)
         .env(format!("CXXFLAGS_{under}"), FLAGS)
-        .env("ASAN_OPTIONS", "detect_leaks=1")
+        .env("ASAN_OPTIONS", "detect_leaks=1:symbolize=1")
+        .env("ASAN_SYMBOLIZER_PATH", symbolizer)
         .env("RUST_BACKTRACE", "0");
     Ok(command)
 }
 
 pub fn run() -> Result {
+    // Before the long build, so that a missing tool doesn't look like a leak at the end.
+    let symbolizer = symbolizer(
+        std::env::var_os("ASAN_SYMBOLIZER_PATH"),
+        std::env::var_os("PATH"),
+        Path::is_file,
+    )?;
+    println!("symbolizer: {}", symbolizer.display());
     // The tests of `sdk` build scripts for wasm32, with the same toolchain.
     planted::install(&[], &["wasm32-unknown-unknown"])?;
-    catches_planted_bugs()?;
+    catches_planted_bugs(&symbolizer)?;
     // Its own folder: nothing in it fits a normal build.
     let folder = target()?.join("sanitizers");
     let accepted = write_suppressions(&read(LEAKS)?, &folder)?;
@@ -67,7 +116,7 @@ pub fn run() -> Result {
         if !features.is_empty() {
             args.extend(["--features", features]);
         }
-        let mut test = sanitized(&args)?;
+        let mut test = sanitized(&args, &symbolizer)?;
         test.env("CARGO_TARGET_DIR", &folder).env(
             "LSAN_OPTIONS",
             format!("suppressions={}", accepted.display()),
@@ -84,7 +133,7 @@ pub fn run() -> Result {
 }
 
 /// Turns the list into a file for LeakSanitizer, and returns its path.
-fn write_suppressions(list: &str, folder: &Path) -> Result<std::path::PathBuf> {
+fn write_suppressions(list: &str, folder: &Path) -> Result<PathBuf> {
     let text = suppressions(list)?;
     std::fs::create_dir_all(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
     let path = folder.join("leaks.supp");
@@ -169,7 +218,7 @@ fn leaks_in_rust() {
 }
 ";
 
-fn catches_planted_bugs() -> Result {
+fn catches_planted_bugs(symbolizer: &Path) -> Result {
     let folder = planted::write(
         "planted-sanitizers",
         &[
@@ -180,7 +229,12 @@ fn catches_planted_bugs() -> Result {
     )?;
     let leak = "LeakSanitizer: detected memory leaks";
     for (test, bug, says) in [
-        ("leaks_in_cpp", "a leak in C++", leak),
+        // A suppression in `leaks.txt` matches a function by name, so the report must name it.
+        (
+            "leaks_in_cpp",
+            "a leak in C++, with the name of the function",
+            "in planted_leak",
+        ),
         (
             "reads_past_the_end_in_cpp",
             "a read past the end in C++",
@@ -188,7 +242,7 @@ fn catches_planted_bugs() -> Result {
         ),
         ("leaks_in_rust", "a leak in Rust", leak),
     ] {
-        let mut run = sanitized(&["--lib", "--", "--exact", test])?;
+        let mut run = sanitized(&["--lib", "--", "--exact", test], symbolizer)?;
         run.current_dir(&folder)
             .env("CARGO_TARGET_DIR", folder.join("target"));
         planted::must_catch(bug, &mut run, says)?;
@@ -213,5 +267,35 @@ mod tests {
                 .join(LEAKS),
         );
         suppressions(&ours.unwrap()).unwrap();
+    }
+
+    #[test]
+    fn it_refuses_to_run_without_a_symbolizer() {
+        let path = || Some(std::env::join_paths(["/a", "/b"]).unwrap());
+        let only = |file: &'static str| move |p: &Path| p == Path::new(file);
+        // The first one on PATH.
+        assert_eq!(
+            symbolizer(None, path(), only("/b/llvm-symbolizer")),
+            Ok("/b/llvm-symbolizer".into())
+        );
+        // An empty variable is no choice.
+        assert_eq!(
+            symbolizer(Some("".into()), path(), only("/a/llvm-symbolizer")),
+            Ok("/a/llvm-symbolizer".into())
+        );
+        // The one that it was given, even if PATH has another.
+        assert_eq!(
+            symbolizer(Some("/c/s".into()), path(), |p| p.starts_with("/")),
+            Ok("/c/s".into())
+        );
+        let given = symbolizer(Some("/c/s".into()), path(), only("/a/llvm-symbolizer"));
+        assert!(given.unwrap_err().contains("/c/s"));
+        for path in [path(), None] {
+            let none = symbolizer(None, path, |_| false).unwrap_err();
+            assert!(
+                none.contains("llvm-symbolizer") && none.contains(LEAKS),
+                "{none}"
+            );
+        }
     }
 }
