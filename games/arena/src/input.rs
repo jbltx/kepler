@@ -75,8 +75,9 @@ pub struct Keys {
     /// With the keys that the player changed.
     bindings: Vec<Binding>,
     down: BTreeSet<String>,
-    /// Down when a binding got them, so they wait until they go up.
-    waiting: BTreeSet<String>,
+    /// A binding, by its index, and a key that was down when the binding got it. The binding
+    /// ignores the key until it goes up. Other bindings with the key still see it.
+    waiting: BTreeSet<(usize, String)>,
 }
 
 impl Keys {
@@ -106,13 +107,16 @@ impl Keys {
             },
         });
         let before = std::mem::replace(&mut self.bindings, rebound.collect());
-        for (old, new) in before.iter().zip(&self.bindings) {
+        for (i, (old, new)) in before.iter().zip(&self.bindings).enumerate() {
             for (old, new) in old.keys().iter().zip(new.keys()) {
-                if old != new && self.down.remove(new) {
-                    self.waiting.insert(new.clone());
+                if old != new && self.down.contains(new) {
+                    self.waiting.insert((i, new.clone()));
                 }
             }
         }
+        let bindings = &self.bindings;
+        self.waiting
+            .retain(|(i, key)| bindings[*i].keys().contains(key));
         if self.walk() == walked {
             return vec![];
         }
@@ -130,14 +134,13 @@ impl Keys {
 
     /// A key went down or up. Returns what that changes for the game, often nothing.
     pub fn set(&mut self, key: &str, down: bool) -> Vec<Input> {
-        if self.waiting.remove(key) && !down {
-            return vec![];
-        }
         let (walked, pressed) = (self.walk(), self.pressed());
         if down {
+            // A repeat of a waiting key keeps it waiting: only going up ends the wait.
             self.down.insert(key.to_owned());
         } else {
             self.down.remove(key);
+            self.waiting.retain(|(_, k)| k != key);
         }
         let mut inputs = vec![];
         if self.walk() != walked {
@@ -160,11 +163,17 @@ impl Keys {
         vec![Input::Move([0.0; 2])]
     }
 
+    /// Whether a key is down for the binding at this index.
+    fn held(&self, binding: usize, key: &str) -> bool {
+        self.down.contains(key) && !self.waiting.contains(&(binding, key.to_owned()))
+    }
+
     /// The first binding that isn't zero.
     fn walk(&self) -> [f32; 2] {
-        let one = |key| f32::from(u8::from(self.down.contains(key)));
-        let mut values = self.bindings.iter().filter_map(|binding| match binding {
+        let bindings = self.bindings.iter().enumerate();
+        let mut values = bindings.filter_map(|(i, binding)| match binding {
             Binding::Move([right, left, forward, back]) => {
+                let one = |key| f32::from(u8::from(self.held(i, key)));
                 Some([one(right) - one(left), one(forward) - one(back)])
             }
             Binding::Press { .. } => None,
@@ -175,9 +184,9 @@ impl Keys {
     /// The actions that are on, each once, in the order of the document.
     fn pressed(&self) -> Vec<String> {
         let mut on = vec![];
-        for binding in &self.bindings {
+        for (i, binding) in self.bindings.iter().enumerate() {
             if let Binding::Press { action, keys } = binding
-                && keys.iter().all(|key| self.down.contains(key))
+                && keys.iter().all(|key| self.held(i, key))
                 && !on.contains(action)
             {
                 on.push(action.clone());
