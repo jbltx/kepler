@@ -1,6 +1,7 @@
 use super::*;
 use crate::{Canvas, Gpu, Material, Renderer, Shape, Texture, Thing};
 use kepler_math::{Quat, Transform};
+use wgpu::util::DeviceExt;
 
 const VIEW: View = View {
     eye: Vec3::new(0.0, 9.0, 9.0),
@@ -425,6 +426,94 @@ fn a_point_is_inside_the_face_of_the_cube_that_the_shader_picks() {
     let v = &plan.views[first + 3];
     let depth = |d: f32| project(&v.from_world, bulb.at - Vec3::Y * d).0[2];
     assert!(depth(1.0) < depth(2.0) && depth(2.0) < depth(7.0));
+}
+
+/// As `lifted` in shadow.wgsl.
+fn lifted(world: Vec3, normal: Vec3, to_light: Vec3, texel: f32) -> Vec3 {
+    let slope = 1.0 - normal.dot(to_light).max(0.0);
+    world + normal * (texel * (1.0 + 2.0 * slope))
+}
+
+/// Where a bulb's cube puts the points of [`seam_cases`].
+const SEAM_BULB: Vec3 = Vec3::new(1.0, 2.0, -3.0);
+
+/// The six views of a cube around [`SEAM_BULB`], each in a tile of [`SMALLEST`] texels: the
+/// coarsest, which lifts a point the most.
+fn seam_views() -> Vec<ShadowView> {
+    let kind = Kind::Cube {
+        at: SEAM_BULB,
+        reach: 8.0,
+    };
+    let side = u64::from(SMALLEST);
+    (0..6)
+        .map(|v| {
+            view_of(
+                kind,
+                v,
+                Some(tile(v as u64 * side * side, SMALLEST)),
+                &VIEW,
+                1.5,
+            )
+        })
+        .collect()
+}
+
+/// Points just inside an edge of a face of the cube around [`SEAM_BULB`], with the normal of
+/// their surface: one that faces the face's axis, one that faces the other, and the same two
+/// lit at a grazing angle, which lifts them the most.
+fn seam_cases() -> Vec<(Vec3, Vec3)> {
+    let axes = [Vec3::X, -Vec3::X, Vec3::Y, -Vec3::Y, Vec3::Z, -Vec3::Z];
+    let mut cases = vec![];
+    for a in axes {
+        for b in axes.into_iter().filter(|b| a.dot(*b) == 0.0) {
+            let c = a.cross(b);
+            let normals = [
+                -a,
+                -b,
+                (c - a * 0.15).normalized().unwrap(),
+                (c - b * 0.15).normalized().unwrap(),
+            ];
+            for distance in [0.5, 2.0, 5.0] {
+                for step in 0..200u8 {
+                    let away = (a + b * (0.95 + 0.05 * f32::from(step) / 200.0)) * distance;
+                    cases.extend(normals.map(|n| (SEAM_BULB + away, n)));
+                }
+            }
+        }
+    }
+    cases
+}
+
+/// The point a cube looks up for `world`, and its face, as `lamp_through` in shadow.wgsl.
+fn cube_start(views: &[ShadowView], world: Vec3, normal: Vec3) -> (Vec3, usize) {
+    let away = world - SEAM_BULB;
+    let w = away.x.abs().max(away.y.abs()).max(away.z.abs());
+    let to_light = (-away).normalized().unwrap();
+    let start = lifted(world, normal, to_light, views[0].texel * w);
+    (start, face_toward(start - SEAM_BULB))
+}
+
+#[test]
+fn a_lifted_point_is_inside_the_face_of_the_cube_that_the_shader_picks() {
+    let views = seam_views();
+    assert!(views.iter().all(|v| v.texel == views[0].texel));
+    let inside = |v: &ShadowView, p: Vec3| {
+        let ([x, y, z], _) = project(&v.from_world, p);
+        let core = 1.0 / v.widen + 1e-5;
+        x.abs() <= core && y.abs() <= core && z > 0.0 && z < 1.0
+    };
+    for (world, normal) in seam_cases() {
+        let (start, face) = cube_start(&views, world, normal);
+        assert!(inside(&views[face], start), "{world:?} {normal:?}");
+    }
+    // From #621: lifted again by the texel of the face it picks, this point leaves that face.
+    let world = SEAM_BULB + Vec3::new(1.0, 0.975, 0.0);
+    let (start, face) = cube_start(&views, world, -Vec3::X);
+    assert_eq!(face, 2);
+    let v = &views[face];
+    let to_light = (SEAM_BULB - world).normalized().unwrap();
+    let again = lifted(world, -Vec3::X, to_light, perspective_texel(v, world));
+    assert!(inside(v, start) && !inside(v, again));
 }
 
 #[test]
@@ -982,6 +1071,127 @@ fn a_wide_spot_casts_through_a_cube() {
         )
     };
     lamp_score(&gpu, draws, "wide spot", spot);
+}
+
+/// `lamp_through` of shadow.wgsl on the graphics card, for a bulb at [`SEAM_BULB`] whose atlas
+/// is all shadow: inside a face, no light passes. A point that leaves the face it looks up gets
+/// the light of a tile that knows nothing: all of it.
+#[test]
+fn a_cube_leaks_no_light_at_the_edges_of_its_faces() {
+    let (gpu, draws) = gpu();
+    let device = &gpu.device;
+    let cases = seam_cases();
+    let main = format!(
+        "@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) id: vec3u) {{
+    let i = id.x;
+    if i >= arrayLength(&results) {{
+        return;
+    }}
+    let at = vec3f({:?}, {:?}, {:?});
+    let bulb = Lamp(at, 8.0, vec3f(1.0), 0.0, vec3f(0.0, 1.0, 0.0), 1.0, -1.0, 0.0, CUBE, NO_VIEW);
+    let world = cases[2u * i].xyz;
+    let normal = cases[2u * i + 1u].xyz;
+    results[i] = lamp_through(bulb, world, normal, normalize(at - world)).x;
+}}",
+        SEAM_BULB.x, SEAM_BULB.y, SEAM_BULB.z
+    );
+    let source = format!(
+        "{}{}\n{}\n{main}",
+        crate::cluster::wgsl(),
+        "@group(0) @binding(0) var<uniform> globals: Globals; struct Globals { grid: Grid }
+@group(0) @binding(1) var atlas: texture_depth_2d_array;
+@group(0) @binding(2) var shadow_sampler: sampler_comparison;
+@group(0) @binding(3) var<storage, read> shadow_views: array<ShadowView>;
+@group(0) @binding(4) var cookies: texture_2d_array<f32>;
+@group(0) @binding(5) var cookie_sampler: sampler;
+@group(0) @binding(6) var<storage, read> cases: array<vec4f>;
+@group(0) @binding(7) var<storage, read_write> results: array<f32>;",
+        wgsl(),
+    );
+    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("seams"),
+        source: wgpu::ShaderSource::Wgsl(source.into()),
+    });
+    let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: Some("seams"),
+        layout: None,
+        module: &module,
+        entry_point: Some("main"),
+        compilation_options: Default::default(),
+        cache: None,
+    });
+    // Never drawn into, so every texel is at depth 0, in front of every point.
+    let atlas = Atlas::new(&gpu, ShadowBudget { views: 6, pages: 1 });
+    gpu.queue
+        .write_buffer(&atlas.views, 0, bytemuck::cast_slice(&seam_views()));
+    let input: Vec<[f32; 4]> = cases
+        .iter()
+        .flat_map(|(w, n)| [[w.x, w.y, w.z, 0.0], [n.x, n.y, n.z, 0.0]])
+        .collect();
+    let input = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("cases"),
+        contents: bytemuck::cast_slice(&input),
+        usage: wgpu::BufferUsages::STORAGE,
+    });
+    let size = (cases.len() * 4) as u64;
+    let output = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("results"),
+        size,
+        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+        mapped_at_creation: false,
+    });
+    let read = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("read"),
+        size,
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let shadow_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+        mag_filter: wgpu::FilterMode::Linear,
+        min_filter: wgpu::FilterMode::Linear,
+        compare: Some(wgpu::CompareFunction::LessEqual),
+        ..Default::default()
+    });
+    let cookie_sampler = device.create_sampler(&Default::default());
+    let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: None,
+        layout: &pipeline.get_bind_group_layout(0),
+        entries: &[
+            (1, wgpu::BindingResource::TextureView(&atlas.pages)),
+            (2, wgpu::BindingResource::Sampler(&shadow_sampler)),
+            (3, atlas.views.as_entire_binding()),
+            (4, wgpu::BindingResource::TextureView(&atlas.cookie_view)),
+            (5, wgpu::BindingResource::Sampler(&cookie_sampler)),
+            (6, input.as_entire_binding()),
+            (7, output.as_entire_binding()),
+        ]
+        .map(|(binding, resource)| wgpu::BindGroupEntry { binding, resource }),
+    });
+    let mut encoder = device.create_command_encoder(&Default::default());
+    {
+        let mut pass = encoder.begin_compute_pass(&Default::default());
+        pass.set_pipeline(&pipeline);
+        pass.set_bind_group(0, &group, &[]);
+        pass.dispatch_workgroups(u32::try_from(cases.len().div_ceil(64)).unwrap(), 1, 1);
+    }
+    encoder.copy_buffer_to_buffer(&output, 0, &read, 0, size);
+    gpu.queue.submit([encoder.finish()]);
+    read.map_async(wgpu::MapMode::Read, .., |_| ());
+    gpu.wait().unwrap();
+    let bytes = read.get_mapped_range(..).unwrap();
+    let light: &[f32] = bytemuck::cast_slice(&bytes);
+    if !draws {
+        return;
+    }
+    let leaks: Vec<_> = cases.iter().zip(light).filter(|(_, l)| **l > 0.0).collect();
+    assert!(
+        leaks.is_empty(),
+        "{} of {} leak, as {:?}",
+        leaks.len(),
+        cases.len(),
+        leaks[0]
+    );
 }
 
 /// A cookie whose top left quarter is white and the rest black darkens the floor under the spot
