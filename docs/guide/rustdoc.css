@@ -1,0 +1,121 @@
+/*
+ * Mono for rustdoc. Pass with `--extend-css` (or `--default-theme light` plus this file).
+ * Overrides rustdoc's own theme variables for its light and dark themes, so the API pages
+ * match the Kepler docs. Greys are neutral (R = G = B). Source: kepler-cloud packages/ui/rustdoc/mono.css.
+ *
+ * Checked against rustdoc 1.100 in kepler, which builds its API pages with this file. Kepler's
+ * changes: `--button-border-color` isn't a rustdoc variable, so the toolbar's buttons and the
+ * settings' boxes use `--settings-button-border-focus` and `--settings-input-border-color`. The
+ * highlight and link colours that the original left out, such as `self` and `?`, follow Mono too.
+ */
+
+:root {
+  --font-family: "Hanken Grotesk", "Helvetica Neue", Arial, sans-serif;
+  --font-family-code: "Fragment Mono", ui-monospace, Menlo, monospace;
+}
+
+body, .sidebar, .mobile-topbar, h1, h2, h3, h4, h5, h6, .main-heading, .docblock, .item-table {
+  font-family: var(--font-family);
+}
+
+code, pre, .code-header, .docblock code, .docblock pre, .item-name, .sidebar .location, .rustdoc .example-wrap {
+  font-family: var(--font-family-code);
+}
+
+:root[data-theme="light"], :root:not([data-theme]) {
+  --main-background-color: #FFFFFF;
+  --main-color: #000000;
+  --settings-input-color: #000000;
+  --sidebar-background-color: #FAFAFA;
+  --sidebar-background-color-hover: #F4F4F4;
+  --code-block-background-color: #F4F4F4;
+  --border-color: #E8E8E8;
+  --settings-button-border-focus: #ADADAD;
+  --settings-input-border-color: #ADADAD;
+  --button-background-color: #FFFFFF;
+  --right-side-color: #666666;
+  --code-attribute-color: #666666;
+  --toggles-color: #666666;
+  --search-color: #000000;
+  --search-input-focused-border-color: #000000;
+  --headings-border-bottom-color: #E8E8E8;
+  --link-color: #000000;
+  --sidebar-link-color: #000000;
+  --sidebar-current-link-background-color: #E8E8E8;
+  --stab-background-color: #FAF0DC;
+  --stab-code-color: #8A5B00;
+  --code-highlight-kw-color: #000000;
+  --code-highlight-comment-color: #8A8A8A;
+  --code-highlight-doc-comment-color: #666666;
+  --code-highlight-string-color: #0B7A53;
+  --code-highlight-number-color: #2F5B8A;
+  --code-highlight-literal-color: #2F5B8A;
+  --code-highlight-macro-color: #C2371F;
+  --code-highlight-lifetime-color: #8A5B00;
+  --code-highlight-kw-2-color: #000000;
+  --code-highlight-prelude-color: #000000;
+  --code-highlight-prelude-val-color: #2F5B8A;
+  --code-highlight-attribute-color: #666666;
+  --code-highlight-self-color: #000000;
+  --code-highlight-question-mark-color: #000000;
+  --type-link-color: #000000;
+  --trait-link-color: #000000;
+  --assoc-item-link-color: #000000;
+  --function-link-color: #000000;
+  --macro-link-color: #000000;
+  --keyword-link-color: #000000;
+  --attribute-link-color: #000000;
+  --mod-link-color: #000000;
+}
+
+:root[data-theme="dark"], :root[data-theme="ayu"] {
+  --main-background-color: #000000;
+  --main-color: #F4F4F4;
+  --settings-input-color: #F4F4F4;
+  --sidebar-background-color: #0A0A0A;
+  --sidebar-background-color-hover: #1F1F1F;
+  --code-block-background-color: #141414;
+  --border-color: #2B2B2B;
+  --settings-button-border-focus: #474747;
+  --settings-input-border-color: #474747;
+  --button-background-color: #141414;
+  --right-side-color: #ADADAD;
+  --code-attribute-color: #ADADAD;
+  --toggles-color: #ADADAD;
+  --search-color: #F4F4F4;
+  --search-input-focused-border-color: #FFFFFF;
+  --headings-border-bottom-color: #2B2B2B;
+  --link-color: #FFFFFF;
+  --sidebar-link-color: #F4F4F4;
+  --sidebar-current-link-background-color: #2B2B2B;
+  --stab-background-color: #2A2110;
+  --stab-code-color: #E6B655;
+  --code-highlight-kw-color: #FFFFFF;
+  --code-highlight-comment-color: #8A8A8A;
+  --code-highlight-doc-comment-color: #ADADAD;
+  --code-highlight-string-color: #4CC38A;
+  --code-highlight-number-color: #8DB3DC;
+  --code-highlight-literal-color: #8DB3DC;
+  --code-highlight-macro-color: #FF8B6B;
+  --code-highlight-lifetime-color: #E6B655;
+  --code-highlight-kw-2-color: #FFFFFF;
+  --code-highlight-prelude-color: #FFFFFF;
+  --code-highlight-prelude-val-color: #8DB3DC;
+  --code-highlight-attribute-color: #ADADAD;
+  --code-highlight-self-color: #FFFFFF;
+  --code-highlight-question-mark-color: #FFFFFF;
+  --type-link-color: #FFFFFF;
+  --trait-link-color: #FFFFFF;
+  --assoc-item-link-color: #FFFFFF;
+  --function-link-color: #FFFFFF;
+  --macro-link-color: #FFFFFF;
+  --keyword-link-color: #FFFFFF;
+  --attribute-link-color: #FFFFFF;
+  --mod-link-color: #FFFFFF;
+}
+
+/* Links stand out by weight and underline, not color: Mono is monochrome. */
+.docblock a:not(.doc-anchor), .item-table a { text-decoration: underline; text-underline-offset: 3px; text-decoration-thickness: 1px; }
+.docblock a:hover { text-decoration-thickness: 2px; }
+.stab { border-radius: 4px; }
+pre.rust, .example-wrap, .docblock code { border-radius: 8px; }
