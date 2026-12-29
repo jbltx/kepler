@@ -569,4 +569,23 @@ mod tests {
         assert!(text.contains("\ngpt, low: 2 reviews, P0 1, P1 1, P2 2, P3 0\n"));
         assert!(text.ends_with("\nopus, high: 1 reviews, P0 0, P1 0, P2 0, P3 4\n"));
     }
+
+    /// The record comes while CI runs, so the gate of a push can't check it. The status `review`
+    /// starts the check, and a missing record turns that status red.
+    #[test]
+    fn the_status_review_checks_the_record() {
+        let yml = include_str!("../../.github/workflows/review-record.yml");
+        assert!(yml.contains("\non:\n  status:\n"), "{yml}");
+        assert!(yml.contains("github.event.context == 'review'"), "{yml}");
+        assert!(
+            yml.contains(&format!("{NUMBER}=\"$n\" cargo xtask rules")),
+            "{yml}"
+        );
+        assert!(yml.contains("-f state=failure -f context=review"), "{yml}");
+        // The PR's code never runs with a token that can write.
+        assert!(
+            yml.contains("ref: ${{ github.event.repository.default_branch }}"),
+            "{yml}"
+        );
+    }
 }
