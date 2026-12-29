@@ -325,14 +325,8 @@ impl Mapper {
         for place in &others {
             if mode == Mode::Swap {
                 set(&place.slot, old);
-            } else if !conflicts
-                .iter()
-                .any(|c: &Conflict| c.action == place.slot.action)
-            {
-                conflicts.push(Conflict {
-                    action: place.slot.action.clone(),
-                    is_rebindable: place.rebindable,
-                });
+            } else {
+                add_conflict(&mut conflicts, place);
             }
         }
         let touched = matches.iter().chain(&others);
@@ -381,11 +375,8 @@ impl Mapper {
             let shared = self
                 .now_of(place)
                 .is_some_and(|input| mine.contains(&input));
-            if shared && !conflicts.iter().any(|c| c.action == place.slot.action) {
-                conflicts.push(Conflict {
-                    action: place.slot.action.clone(),
-                    is_rebindable: place.rebindable,
-                });
+            if shared {
+                add_conflict(&mut conflicts, place);
             }
         }
         conflicts
@@ -412,6 +403,17 @@ impl Mapper {
     /// without a word what doesn't fit the documents any more, and all of a text that isn't one of
     /// ours. Returns the slots that changed.
     pub fn load_mappings(&mut self, text: &str) -> Vec<Slot> {
+        self.load_mappings_if(text, |_| true)
+    }
+
+    /// As [`load_mappings`](Self::load_mappings), and drops each remap to an input that `keep`
+    /// refuses. It sees the typed remaps, so a remap written in another form of JSON, such as an
+    /// array, can't slip past it.
+    pub(crate) fn load_mappings_if(
+        &mut self,
+        text: &str,
+        keep: impl Fn(&DeviceInput) -> bool,
+    ) -> Vec<Slot> {
         let saved = serde_json::from_str(text).unwrap_or(Saved { remaps: vec![] });
         let mut remaps = BTreeMap::new();
         for remap in saved.remaps {
@@ -425,7 +427,7 @@ impl Mapper {
             let usable = |input: &DeviceInput| {
                 input.is_valid() && input.components() == slot.authored.components()
             };
-            if !input.as_ref().is_none_or(usable) {
+            if !input.as_ref().is_none_or(|i| usable(i) && keep(i)) {
                 continue;
             }
             if input.as_ref() == Some(&slot.authored) || remaps.contains_key(&slot) {
@@ -556,6 +558,18 @@ impl Mapper {
             .collect();
         self.remaps = remaps;
         changed
+    }
+}
+
+/// Lists the action of a place once. One binding of it that the player may not change makes the
+/// whole action so: a swap would refuse it.
+fn add_conflict(conflicts: &mut Vec<Conflict>, place: &Place) {
+    match conflicts.iter_mut().find(|c| c.action == place.slot.action) {
+        Some(conflict) => conflict.is_rebindable &= place.rebindable,
+        None => conflicts.push(Conflict {
+            action: place.slot.action.clone(),
+            is_rebindable: place.rebindable,
+        }),
     }
 }
 

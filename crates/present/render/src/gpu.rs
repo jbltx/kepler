@@ -47,16 +47,7 @@ impl Gpu {
             compatible_surface: surface,
             ..Default::default()
         };
-        let adapter = instance.request_adapter(&options).await.map_err(|e| {
-            let needs = if cfg!(target_arch = "wasm32") {
-                "WebGPU, and this browser doesn't offer it on this machine"
-            } else {
-                "Metal on a Mac, and Vulkan elsewhere"
-            };
-            Error(format!(
-                "no graphics card found. Kepler needs {needs}.\n{e}"
-            ))
-        })?;
+        let adapter = instance.request_adapter(&options).await.map_err(no_card)?;
         let name = adapter.get_info().name;
         let descriptor = wgpu::DeviceDescriptor {
             // Little is enough, but a large screen needs large textures.
@@ -133,11 +124,37 @@ impl Gpu {
     }
 }
 
+/// A function of its own, so that a test runs it also on a machine that has a graphics card.
+fn no_card(why: impl std::fmt::Display) -> Error {
+    let needs = if cfg!(target_arch = "wasm32") {
+        "WebGPU, and this browser doesn't offer it on this machine"
+    } else {
+        "Metal on a Mac, and Vulkan elsewhere"
+    };
+    Error(format!(
+        "no graphics card found. Kepler needs {needs}.\n{why}"
+    ))
+}
+
 fn is_srgb(format: &TextureFormat) -> bool {
     format.remove_srgb_suffix() != *format
 }
 
+/// One for the whole process. The Vulkan loader loads and unloads the drivers each time it makes
+/// one, and two threads that do it at once can crash it, as Mesa's software Vulkan showed (#451).
+#[cfg(not(target_arch = "wasm32"))]
 fn instance() -> wgpu::Instance {
+    static ONE: OnceLock<wgpu::Instance> = OnceLock::new();
+    ONE.get_or_init(new_instance).clone()
+}
+
+/// A browser runs it on one thread.
+#[cfg(target_arch = "wasm32")]
+fn instance() -> wgpu::Instance {
+    new_instance()
+}
+
+fn new_instance() -> wgpu::Instance {
     wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle())
 }
 
@@ -360,5 +377,58 @@ impl Canvas {
             .map_err(|e| Error(format!("can't read the picture back: {e}")))?;
         let rows = bytes.chunks(padded as usize);
         Ok(rows.flat_map(|r| &r[..row as usize]).copied().collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Barrier;
+
+    /// Threads that made one each at once crashed the whole process in the Vulkan loader, with
+    /// software Vulkan (#451). Opening devices to show it would fail on a driver that runs out of
+    /// them (#490), so this checks that the threads share one.
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn threads_that_ask_at_once_share_one_instance() {
+        const THREADS: usize = 16;
+        let start = Barrier::new(THREADS);
+        let got: Vec<wgpu::Instance> = std::thread::scope(|s| {
+            let threads: Vec<_> = (0..THREADS)
+                .map(|_| {
+                    s.spawn(|| {
+                        start.wait();
+                        instance()
+                    })
+                })
+                .collect();
+            threads.into_iter().map(|t| t.join().unwrap()).collect()
+        });
+        assert!(got.iter().all(|i| *i == got[0]));
+        assert!(instance() == got[0]);
+    }
+
+    #[test]
+    fn without_a_graphics_card_the_error_says_what_kepler_needs() {
+        let e = no_card("the driver said no").to_string();
+        assert!(
+            e.starts_with("no graphics card found. Kepler needs Metal"),
+            "{e}"
+        );
+        assert!(e.ends_with("\nthe driver said no"), "{e}");
+    }
+
+    #[test]
+    fn a_program_gets_the_wgpu_objects() {
+        let gpu = Gpu::noop();
+        let buffer = gpu.device().create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: 4,
+            usage: wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        gpu.queue().write_buffer(&buffer, 0, &[1, 2, 3, 4]);
+        gpu.queue().submit([]);
+        gpu.wait().unwrap();
     }
 }

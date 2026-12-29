@@ -224,6 +224,9 @@ pub struct Entry {
     input: Option<String>,
     remove_at: Option<f64>,
     ungrant_at: Option<f64>,
+    /// Only a load of a whole world takes one, and those are pending.
+    #[serde(rename = "expected_time")]
+    _expected_time: Option<f64>,
     #[serde(rename = "comment")]
     _comment: Option<String>,
 }

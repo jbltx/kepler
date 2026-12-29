@@ -4,7 +4,8 @@
 
 @fragment
 fn show_occlusion(in: Varying) -> @location(0) vec4f {
-    let seen = bilinear(gtao, in.uv).r;
+    // GTAO may give a little more than 1 on a surface seen from the side.
+    let seen = min(bilinear(gtao, in.uv).r, 1.0);
     let picture = nearest(source, in.uv, vec2i(0)).rgb;
     return vec4f(mix(vec3f(seen), picture * seen, values[0]), 1.0);
 }

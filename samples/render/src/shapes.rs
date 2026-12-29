@@ -70,6 +70,8 @@ impl Sphere {
             uvs: self.uvs.clone(),
             base_color,
             normal,
+            material: kepler_render::Material::PLAIN,
+            surface: None,
         }
     }
 }
@@ -85,6 +87,7 @@ pub fn thing(shape: Shape, position: Vec3, color: [u8; 3]) -> Thing {
         },
         color,
         squares: false,
+        material: kepler_render::Material::PLAIN,
         glow: 0.0,
     }
 }

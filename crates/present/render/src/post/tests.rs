@@ -33,7 +33,13 @@ impl std::ops::Deref for Device {
 }
 
 fn device() -> Device {
-    match pollster::block_on(Gpu::new()) {
+    device_from(pollster::block_on(Gpu::new()))
+}
+
+/// Both answers get a test, so that line coverage is the same with a graphics card and without
+/// (#490).
+fn device_from(opened: Result<Gpu, crate::Error>) -> Device {
+    match opened {
         Ok(gpu) => Device { gpu, draws: true },
         Err(e) => {
             let _ = writeln!(
@@ -52,8 +58,17 @@ fn device() -> Device {
 macro_rules! check {
     ($device:expr, $holds:expr $(, $($message:tt)+)?) => {{
         let holds: bool = $holds;
-        assert!(holds || !$device.draws $(, $($message)+)?);
+        // Read before `||`, which would skip it where the pixels hold, and leave the line
+        // uncovered only on a machine that draws (#490).
+        let draws = $device.draws;
+        assert!(holds || !draws $(, $($message)+)?);
     }};
+}
+
+#[test]
+fn a_device_draws_unless_no_graphics_card_opened() {
+    assert!(device_from(Ok(Gpu::noop())).draws);
+    assert!(!device_from(Err(crate::Error::new("none here".into()))).draws);
 }
 
 type Image = Vec<[f32; 4]>;
@@ -1642,6 +1657,7 @@ fn a_depth_pyramid_keeps_the_least_or_the_most() {
         (Reduce::Average, 0.0),
         (Reduce::Least, 1.0),
         (Reduce::Most, 2.0),
+        (Reduce::First, 3.0),
     ] {
         let mut passes = Passes::default();
         passes.depth_pyramid("hiz", 3, how);
@@ -1650,5 +1666,52 @@ fn a_depth_pyramid_keeps_the_least_or_the_most() {
             .map(|p| (p.level, p.values.clone()))
             .collect();
         assert_eq!(levels, [(1, vec![mode]), (2, vec![mode])], "{how:?}");
+    }
+}
+
+fn gtao() -> Passes {
+    Stages::built_in()
+        .pipeline("[[stage]]\nuse = \"gtao\"\n")
+        .unwrap_or_else(|e| panic!("{e}"))
+}
+
+#[test]
+fn gtao_builds_its_half_size_depth_from_the_pixel_it_samples() {
+    let passes = gtao();
+    let half: Vec<_> = passes
+        .passes
+        .iter()
+        .filter(|p| p.writes == "gtao_half_depth")
+        .map(|p| (p.label.as_str(), p.values.clone()))
+        .collect();
+    assert_eq!(half, [("gtao: reduce", vec![3.0])]);
+}
+
+#[test]
+fn gtao_keeps_the_top_left_depth_of_a_block_on_a_silhouette() {
+    let gpu = device();
+    // Odd, so that the last column and row of the frame are left out of the half size.
+    let size = [13, 9];
+    // Most 2×2 blocks mix a near and a far surface, some with the near one at the top left.
+    let raw = |x: usize, y: usize| {
+        if (x + y / 2).is_multiple_of(3) {
+            0.2
+        } else {
+            0.95
+        }
+    };
+    let depth = image(size, |x, y| [raw(x, y), 0.0, 0.0, 0.0]);
+    let chain = run(&gpu, &gtao(), size, &[(DEPTH, depth)]);
+    let half = read(&gpu, &chain, "gtao_half_depth");
+    assert_eq!(half.len(), 6 * 4);
+    for (i, got) in half.iter().enumerate() {
+        let (x, y) = (i % 6, i / 6);
+        let want = cpu_linear(raw(x * 2, y * 2));
+        check!(
+            gpu,
+            (got[0] - want).abs() <= want * 1e-5,
+            "pixel {x}, {y}: {} {want}",
+            got[0]
+        );
     }
 }

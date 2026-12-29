@@ -23,9 +23,18 @@ impl Time {
     pub const ZERO: Self = Self(0);
     pub(crate) const MAX: Self = Self(u64::MAX);
 
-    /// The shortest period an effect may have, 1/6000 s. The resolution may not exceed a millionth
+    /// The shortest period an effect may run with, 1/6000 s. The resolution may not exceed a millionth
     /// of a period.
     pub const MIN_PERIOD: Self = Self(1_000_000);
+
+    /// Whether the clock tells the executions of a period apart at this moment, so that an instance
+    /// may run with it (UGAS §9.3 rule 7). Never below [`MIN_PERIOD`](Self::MIN_PERIOD), and never at
+    /// the last number, where the clock has stopped.
+    #[must_use]
+    pub fn tells_apart(self, period: f64) -> bool {
+        // Seconds, not units: rounding would lift a period just below the minimum onto it.
+        self < Self::MAX && period.is_finite() && period >= Self::MIN_PERIOD.seconds()
+    }
 
     /// The nearest moment. `None` if the number is negative or not finite.
     #[must_use]
@@ -341,5 +350,21 @@ mod tests {
         let shortest = from_zero(1.0 / 6000.0);
         let all = shortest.executions_until(0, Time::MAX);
         assert_eq!(all, (u64::MAX - 1) / 1_000_000);
+    }
+
+    #[test]
+    fn a_period_just_below_the_minimum_is_too_short() {
+        let shortest = 1.0 / 6000.0;
+        assert!(Time::ZERO.tells_apart(shortest));
+        // Rounds to the minimum in units, but is shorter.
+        let below = 0.000_166_666_65;
+        assert_eq!(at(below), Time::MIN_PERIOD);
+        assert!(!Time::ZERO.tells_apart(below));
+        assert!(!Time::ZERO.tells_apart(f64::from_bits(shortest.to_bits() - 1)));
+        assert!(Time::ZERO.tells_apart(1.0));
+        assert!(!Time::MAX.tells_apart(1.0));
+        for bad in [f64::NAN, f64::INFINITY, -1.0, 0.0] {
+            assert!(!Time::ZERO.tells_apart(bad), "{bad}");
+        }
     }
 }

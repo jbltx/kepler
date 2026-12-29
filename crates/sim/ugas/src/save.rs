@@ -48,6 +48,9 @@ pub enum Reason {
     NotSupported,
     /// The time to advance by is negative or not finite.
     InvalidTime,
+    /// The times of a record don't fit the clock (UGAS §14.3.3): the clock can't tell the executions
+    /// of its period apart where it began, now, or where an advance would run it to.
+    ClockMismatch,
 }
 
 /// A document that wasn't accepted. Nothing has changed.
@@ -242,7 +245,7 @@ pub fn capture_without(
     let config = content.controller(gc.config);
     let config = config.ok_or(CaptureError::Missing(MissingContent::Controller(gc.config)))?;
     let document = write(content, config, gc, now, owner).map_err(CaptureError::Missing)?;
-    check(content, &document, &[config]).map_err(CaptureError::Refused)?;
+    check(content, &document, &[config], now).map_err(CaptureError::Refused)?;
     Ok(document)
 }
 
@@ -396,9 +399,15 @@ fn in_document_order(
     active
 }
 
-/// Checks everything of UGAS §14.4.1 but the owner and the Current Values. One of the configurations
-/// must have all attributes of the document, and no others: a document doesn't say which it is for.
-fn check(content: &Content, document: &Snapshot, configs: &[&Config]) -> Result<(), Refused> {
+/// Checks everything of UGAS §14.4.1 but the owner and the Current Values, for a clock at `now`. One
+/// of the configurations must have all attributes of the document, and no others: a document doesn't
+/// say which it is for.
+fn check(
+    content: &Content,
+    document: &Snapshot,
+    configs: &[&Config],
+    now: Time,
+) -> Result<(), Refused> {
     document.check_form()?;
     let configs = check_names(content, document, configs)?;
 
@@ -427,7 +436,7 @@ fn check(content: &Content, document: &Snapshot, configs: &[&Config]) -> Result<
     if let Some(name) = lacking.as_deref().and_then(<[_]>::first) {
         return refuse(Reason::ContentMismatch, format!("`{name}` has no value"));
     }
-    check_clock(content, document)
+    check_clock(content, document, now)
 }
 
 /// The first attribute set or attribute that this configuration doesn't have.
@@ -535,16 +544,28 @@ fn check_record(
     Ok(())
 }
 
-/// Refuses an instance whose next execution the clock can't reach: it would silently stop.
-fn check_clock(content: &Content, document: &Snapshot) -> Result<(), Refused> {
+/// Refuses a record outside the window of a clock at `now` (UGAS §14.3.3): the clock must tell its
+/// executions apart now, and reach back to where it began. Else they stop or pile up at one instant.
+/// UGAS asks this of active records. A waiting one would start outside it, so it is refused too.
+fn check_clock(content: &Content, document: &Snapshot, now: Time) -> Result<(), Refused> {
     for record in &document.active_effects {
         let effect = content.known(EffectId::of(&record.effect_class));
-        if let (Some(period), Some(state)) = (effect.period, record.periodic_state)
+        let Some(period) = effect.period else {
+            continue;
+        };
+        if !now.tells_apart(period.seconds) {
+            let detail = format!(
+                "the clock can't tell the executions of `{}` apart",
+                effect.name
+            );
+            return refuse(Reason::ClockMismatch, detail);
+        }
+        if let Some(state) = record.periodic_state
             && state.execution_count > 0
             && Time::periods(period.seconds, state.execution_count + 1) == Time::MAX
         {
             let detail = format!("`{}` is older than the clock can count", effect.name);
-            return refuse(Reason::NotSupported, detail);
+            return refuse(Reason::ClockMismatch, detail);
         }
     }
     Ok(())
@@ -578,7 +599,7 @@ pub fn restore(
         let detail = "the content lacks the configuration of the entity";
         return refuse(Reason::UnknownReference, detail);
     };
-    check(&content, document, &[config])?;
+    check(&content, document, &[config], clock.now)?;
     if document.owner_actor_id != owner {
         let detail = format!("it belongs to `{}`", document.owner_actor_id);
         return refuse(Reason::UnknownReference, detail);

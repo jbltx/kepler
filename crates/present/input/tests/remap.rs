@@ -484,3 +484,33 @@ fn a_document_that_is_no_mapping_is_none() {
     assert!(report.is_valid(), "{:?}", report.problems);
     assert_eq!(Mapping::from_value(&report.documents[0].value), None);
 }
+
+#[test]
+fn report_says_an_action_is_locked_if_any_of_its_bindings_is() {
+    // Fire has F twice: first in a binding the player may change, then in one they may not.
+    let text = "
+actionSet: OnFoot
+bindings:
+  - action: Jump
+    inputs:
+      - { device: Keyboard, input: Key.Space }
+  - action: Fire
+    inputs:
+      - { device: Keyboard, input: Key.F }
+  - action: Fire
+    isRebindable: false
+    inputs:
+      - { device: Keyboard, input: Key.F }
+";
+    let locked = [Conflict {
+        action: "Fire".into(),
+        is_rebindable: false,
+    }];
+    let mut mapper = Mapper::new(mappings(&[text]), Some("PC"));
+    let (space, f) = (key("Key.Space"), key("Key.F"));
+    let swap = mapper.remap_binding("OnFoot", "Jump", &space, &f, Mode::Swap);
+    assert_eq!(swap, Err(Refusal::SwapNotRebindable));
+    let done = mapper.remap_binding("OnFoot", "Jump", &space, &f, Mode::Report);
+    assert_eq!(done.unwrap().conflicts, locked);
+    assert_eq!(mapper.conflicts("OnFoot", "Jump"), locked);
+}

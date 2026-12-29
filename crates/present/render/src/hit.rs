@@ -40,15 +40,17 @@ fn distance_between(a: Vec3, b: Vec3, c: Vec3, d: Vec3) -> f32 {
     let (u, v, w) = (b - a, d - c, a - c);
     let (uu, vv, uv) = (u.dot(u), v.dot(v), u.dot(v));
     let (uw, vw) = (u.dot(w), v.dot(w));
-    if uu <= f32::EPSILON {
+    // Each test is relative to the lengths, so that a scene in millimetres works as one in metres.
+    if uu <= f32::EPSILON * vv {
         return distance_to_point(c, d, a);
     }
-    if vv <= f32::EPSILON {
+    if vv <= f32::EPSILON * uu {
         return distance_to_point(a, b, c);
     }
+    // uu * vv times the square of the sine of the angle between the lines.
     let denominator = uu * vv - uv * uv;
     // Parallel lines: any point of the first will do.
-    let mut s = if denominator > f32::EPSILON {
+    let mut s = if denominator > f32::EPSILON * uu * vv {
         ((uv * vw - vv * uw) / denominator).clamp(0.0, 1.0)
     } else {
         0.0
@@ -100,6 +102,7 @@ mod tests {
             at: Transform { position, rotation },
             color: [0; 3],
             squares: false,
+            material: crate::Material::PLAIN,
             glow: 0.0,
         }
     }
@@ -150,5 +153,34 @@ mod tests {
         let above = Vec3::new(0.0, 10.0, 0.0);
         assert!(!body.blocks(above, Vec3::new(0.0, 2.6, 0.0)));
         assert!(body.blocks(above, Vec3::new(0.0, 2.4, 0.0)));
+    }
+
+    #[test]
+    fn a_capsule_blocks_the_same_at_any_scale() {
+        for scale in [1.0, 1e-2, 1e-3] {
+            let shape = Shape::Capsule {
+                half: scale,
+                radius: 0.5 * scale,
+            };
+            let body = thing(shape, Vec3::ZERO, Quat::IDENTITY);
+            let line = |x: f32, y: f32, z: f32| {
+                body.blocks(Vec3::new(x, y, z) * scale, Vec3::new(x, y, -z) * scale)
+            };
+            // Short lines through the middle, the side and the round top, and beside it.
+            assert!(line(0.0, 0.0, 2.0), "the middle at {scale}");
+            assert!(line(0.45, 0.5, 2.0), "the side at {scale}");
+            assert!(line(0.0, 1.4, 2.0), "the top at {scale}");
+            assert!(!line(0.55, 0.5, 2.0), "beside at {scale}");
+            // Along the axis, as in metres.
+            let above = Vec3::new(0.0, 10.0, 0.0) * scale;
+            assert!(
+                body.blocks(above, Vec3::new(0.0, 1.4, 0.0) * scale),
+                "{scale}"
+            );
+            assert!(
+                !body.blocks(above, Vec3::new(0.0, 1.6, 0.0) * scale),
+                "{scale}"
+            );
+        }
     }
 }

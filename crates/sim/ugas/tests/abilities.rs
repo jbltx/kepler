@@ -11,8 +11,8 @@ use kepler_ugas::save::{CaptureError, Reason, Snapshot, capture, restore};
 use kepler_ugas::{
     AbilityEventKind as Kind, AbilityId, Anchor, AttributeId, ControllerId, CurveId, EffectId,
     EffectSpec, EventKind, Events, GrantHandle, InputId, MissingContent, NotActivated, Rejected,
-    TagId, TeamId, Time, activate, activate_by_name, add_controller, apply, cancel, grant, install,
-    remove, set_team, trigger, ungrant, view,
+    TagId, TeamId, Time, Unfit, activate, activate_by_name, add_controller, apply, cancel, grant,
+    install, remove, set_team, trigger, ungrant, view,
 };
 use std::num::NonZeroU32;
 use std::sync::Arc;
@@ -284,7 +284,8 @@ fn cast_fireball(reloads: bool) -> Vec<u64> {
             world = World::new();
             install(&mut world, Arc::new(Content::new(arena()).unwrap()));
             world.load(&save).unwrap();
-            kepler_ugas::check(&world).unwrap();
+            let expected = Time::from_ticks(world.tick());
+            kepler_ugas::check(&world, Some(expected)).unwrap();
         }
         schedule.tick(&mut world).unwrap();
         hashes.push(world.hash().unwrap());
@@ -1117,16 +1118,22 @@ fn a_cast_needs_the_content_it_was_made_with() {
         let mut world = World::new();
         install(&mut world, Arc::new(Content::new(definitions).unwrap()));
         world.load(&save).unwrap();
-        kepler_ugas::check(&world)
+        kepler_ugas::check(&world, None)
     };
     assert_eq!(check(arena()), Ok(()));
     let ball = AbilityId::of(FIREBALL);
     let mut shorter = arena();
     shorter.abilities[0].tasks.remove(0);
-    assert_eq!(check(shorter), Err(MissingContent::Tasks(ball)));
+    assert_eq!(
+        check(shorter),
+        Err(Unfit::Missing(MissingContent::Tasks(ball)))
+    );
     let mut without = arena();
     without.abilities.clear();
-    assert_eq!(check(without), Err(MissingContent::Ability(ball)));
+    assert_eq!(
+        check(without),
+        Err(Unfit::Missing(MissingContent::Ability(ball)))
+    );
 }
 
 /// The first grant that can start, with the level of that grant.

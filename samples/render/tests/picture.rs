@@ -169,17 +169,70 @@ fn materials_pictures_and_normal_maps_change_their_rows_only() {
         })
         .collect();
     assert!(lights.windows(2).all(|w| w[0] < w[1]), "{lights:?}");
-    // A normal map makes a white sphere uneven: more change between neighbours.
-    let bumpy = with(&sample, &[("pictures", false)]);
+    // A normal map makes a white sphere uneven: more change between neighbours. Without the
+    // lamps, whose cones cross the spheres with edges of their own.
+    let bumpy = with(&sample, &[("pictures", false), ("lamps", false)]);
+    let b = Shot::new(
+        &gpu,
+        &sample,
+        &with(
+            &sample,
+            &[("pictures", false), ("normals", false), ("lamps", false)],
+        ),
+    );
     let c = Shot::new(&gpu, &sample, &bumpy);
     let [x, y] = place(&sample, &bumpy, materials::place(2, 2));
-    let around = |s: &Shot| s.roughness(x - 8..x + 8, y - 8..y + 8);
+    // Inside the sphere, of a radius of some 11 pixels.
+    let around = |s: &Shot| s.roughness(x - 5..x + 5, y - 5..y + 5);
     assert!(
         around(&c) > around(&b) * 1.4,
         "{} {}",
         around(&c),
         around(&b)
     );
+}
+
+/// Materials from straight above the grid, so that each sphere of it is a whole disc.
+fn grid_from_above(state: &State, time: f32) -> kepler_render_samples::Scene {
+    let mut scene = (samples::find("materials").unwrap().scene)(state, time);
+    let middle = materials::place(5, 2);
+    scene.views[0].eye = middle + Vec3::new(0.0, 7.0, 0.01);
+    scene.views[0].target = middle;
+    scene
+}
+
+#[test]
+fn materials_smooth_spheres_have_a_small_bright_shine_and_lamps_light_the_grid() {
+    let Some(gpu) = gpu() else { return };
+    let mut sample = samples::find("materials").unwrap();
+    sample.scene = grid_from_above;
+    let dark = with(&sample, &[("lamps", false)]);
+    let shot = Shot::new(&gpu, &sample, &dark);
+    // The sun's shine on a smooth sphere is small and bright, on a rough one spread and dim: the
+    // brightest pixel of each tells them apart, on metal and on plastic.
+    let brightest = |row, column| {
+        let [x, y] = place(&sample, &dark, materials::place(row, column));
+        let mut most = 0;
+        for y in y - 6..=y + 6 {
+            for x in x - 6..=x + 6 {
+                most = most.max(shot.light(x, y));
+            }
+        }
+        most
+    };
+    for row in [4, 6] {
+        let (rough, smooth) = (brightest(row, 0), brightest(row, 4));
+        assert!(smooth > rough + 60, "row {row}: {smooth} {rough}");
+    }
+    // The bulb lights the spheres under it.
+    let lit = Shot::new(&gpu, &sample, &with(&sample, &[]));
+    let bulb = materials::lamps(sample.key_time)[0].at;
+    let under = Vec3::new(bulb.x, 0.0, bulb.z);
+    let (before, after) = (
+        shot.light_at(&sample, &dark, under),
+        lit.light_at(&sample, &dark, under),
+    );
+    assert!(after > before + 30, "{before} {after}");
 }
 
 #[test]
@@ -226,7 +279,9 @@ fn occlusion_darkens_under_the_table_and_shows_its_buffer() {
         a.light_at(&sample, &on, under),
         b.light_at(&sample, &off, under),
     );
-    assert!(with + 15 < without, "under the table: {with} {without}");
+    // Less than before #496, when the stage made all of the floor about 5% darker: with its few
+    // steps, GTAO finds the horizon of the table a little low.
+    assert!(with + 8 < without, "under the table: {with} {without}");
     let (with, without) = (
         a.light_at(&sample, &on, open),
         b.light_at(&sample, &off, open),
@@ -239,7 +294,7 @@ fn occlusion_darkens_under_the_table_and_shows_its_buffer() {
         c.light_at(&sample, &buffer, under),
         c.light_at(&sample, &buffer, open),
     );
-    assert!(dark + 60 < light, "{dark} {light}");
+    assert!(dark + 25 < light, "{dark} {light}");
 }
 
 #[test]

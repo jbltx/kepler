@@ -230,7 +230,8 @@ pub fn advance(
         return refuse(Reason::InvalidTime, "the timestamp isn't finite");
     }
     let configs: Vec<&Config> = content.controllers().collect();
-    check(content, document, &configs)?;
+    // The gap starts at a clock of zero, for a lone document.
+    check(content, document, &configs, Time::ZERO)?;
     check_provenance(document)?;
     let mut result = document.clone();
     if seconds == 0.0 {
@@ -243,6 +244,19 @@ pub fn advance(
 
     let mut gap = Gap::new(content, document, now);
     gap.run();
+    // Each periodic run must end where the clock still tells its executions apart (UGAS §14.5).
+    // Beyond, they all fall at the clock's last number, and no list could hold them.
+    for active in &gap.active {
+        let stop = active.timing.end.map_or(now, |end| end.min(now));
+        if let Some(period) = active.effect.period
+            && !stop.tells_apart(period.seconds)
+        {
+            let name = &active.effect.name;
+            let detail =
+                format!("`{name}` would run to where the clock can't tell its executions apart");
+            return refuse(Reason::ClockMismatch, detail);
+        }
+    }
     let mut active = gap.active;
     let executions = active.iter_mut().filter_map(|a| a.pass(now)).collect();
 
@@ -264,7 +278,7 @@ pub fn advance(
     result.last_effect_handle = last_handle(document.last_effect());
     result.last_grant_handle = last_handle(gap.last_grant);
     result.capture_timestamp = timestamp;
-    check(content, &result, &configs).or_else(|why| {
+    check(content, &result, &configs, Time::ZERO).or_else(|why| {
         refuse(
             Reason::NotSupported,
             format!("after that time, {}", why.detail),

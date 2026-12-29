@@ -82,6 +82,20 @@ pub enum Reduce {
     Average,
     Least,
     Most,
+    /// The pixel at the top left of the block, as a pass that samples only that one sees it.
+    First,
+}
+
+impl Reduce {
+    /// What `reduce.wgsl` finds in `values[0]`.
+    fn mode(self) -> f32 {
+        match self {
+            Self::Average => 0.0,
+            Self::Least => 1.0,
+            Self::Most => 2.0,
+            Self::First => 3.0,
+        }
+    }
 }
 
 /// Where the camera is inside a pixel in frame `index`, in pixels from -0.5 to 0.5: the Halton
@@ -284,14 +298,10 @@ impl Passes {
         self.pass(Pass::new("luminance", LUMINANCE, "luminance", to).read("source", from))
     }
 
-    /// Each pixel of `to`, which must exist, is the average, least or most of the pixels of
-    /// `from` that it covers.
+    /// Each pixel of `to`, which must exist, is the average, least, most or first of the pixels
+    /// of `from` that it covers.
     pub fn reduce(&mut self, from: &str, to: &str, how: Reduce) -> &mut Self {
-        let mode = match how {
-            Reduce::Average => 0.0,
-            Reduce::Least => 1.0,
-            Reduce::Most => 2.0,
-        };
+        let mode = how.mode();
         self.pass(
             Pass::new("reduce", REDUCE, "reduce", to)
                 .read("source", from)
@@ -329,11 +339,7 @@ impl Passes {
         target.levels = levels.max(1);
         self.target(target);
         self.pass(Pass::new("linear depth", DEPTHS, "linear", to).read("depth", DEPTH));
-        let mode = match how {
-            Reduce::Average => 0.0,
-            Reduce::Least => 1.0,
-            Reduce::Most => 2.0,
-        };
+        let mode = how.mode();
         for level in 1..levels {
             self.pass(
                 Pass::new("depth pyramid", REDUCE, "reduce", to)

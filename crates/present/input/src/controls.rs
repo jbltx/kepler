@@ -336,19 +336,10 @@ impl Controls {
         for (name, values) in saved.tuning {
             let _ = self.tune(&name, values);
         }
-        let mut text: serde_json::Value = serde_json::from_str(text).unwrap_or_default();
-        if let Some(remaps) = text.get_mut("remaps").and_then(|r| r.as_array_mut()) {
-            // A hand-edited file must not bind what the menu refuses, such as Escape.
-            remaps.retain(|remap| {
-                let input = remap.get("input").cloned().unwrap_or_default();
-                match serde_json::from_value::<Option<DeviceInput>>(input) {
-                    Ok(Some(input)) => {
-                        !self.reserved.contains(&input) && self.devices.contains(&input.device)
-                    }
-                    Ok(None) | Err(_) => true,
-                }
-            });
-        }
-        self.mapper.load_mappings(&text.to_string())
+        // A hand-edited file must not bind what the menu refuses, such as Escape.
+        let (reserved, devices) = (&self.reserved, &self.devices);
+        let allowed =
+            |input: &DeviceInput| !reserved.contains(input) && devices.contains(&input.device);
+        self.mapper.load_mappings_if(text, allowed)
     }
 }

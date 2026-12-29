@@ -1,0 +1,71 @@
+name: Red night
+
+# A scheduled run that fails opens an issue `nightly red: <job>` for each job that failed, or adds a
+# comment to the one that is still open. Nobody watches the runs of the night. The caller gives
+# this job `issues: write` and `actions: read`, and calls it last, only after a red scheduled run.
+on:
+  workflow_call:
+
+permissions: {}
+
+jobs:
+  report:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      issues: write
+      actions: read
+    steps:
+      - name: Open or update an issue per red job
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          ATTEMPT: ${{ github.run_attempt }}
+          WORKFLOW: ${{ github.workflow }}
+          SHA: ${{ github.sha }}
+          SERVER: ${{ github.server_url }}
+        run: |
+          set -euo pipefail
+          run_url="$SERVER/$GH_REPO/actions/runs/$RUN_ID"
+          # This job is still running, so it has no conclusion and never reports itself.
+          gh api --paginate "repos/$GH_REPO/actions/runs/$RUN_ID/attempts/$ATTEMPT/jobs?per_page=100" \
+            --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "timed_out") | [.id, .name, .html_url] | @tsv' \
+            > red.tsv
+          if [[ ! -s red.tsv ]]; then
+            echo "::error::The run is red, but no job of it failed."
+            exit 1
+          fi
+          # The whole list, not a search: the search index can lag by minutes and match loosely.
+          # Every page, so that an old issue past the first few hundred is still found. The list
+          # holds PRs too.
+          gh api --paginate "repos/$GH_REPO/issues?state=open&per_page=100" \
+            --jq '.[] | select(.pull_request == null) | {number, title}' \
+            | jq -s . > open.json
+          while IFS=$'\t' read -r -u 3 id name url; do
+            title="nightly red: $name"
+            steps=$(gh api "repos/$GH_REPO/actions/jobs/$id" \
+              --jq '[.steps[] | select(.conclusion == "failure") | "- " + .name] | join("\n")')
+            # The errors that the runner marks, without the time at the start of each line.
+            errors=$(gh api "repos/$GH_REPO/actions/jobs/$id/logs" 2>/dev/null \
+              | grep -F '##[error]' | sed -E 's/^[0-9TZ:.-]+ ##\[error\]//' | tail -n 20 || true)
+            {
+              echo "$WORKFLOW failed on \`$SHA\`: [the job]($url), in [run $RUN_ID]($run_url)."
+              echo
+              echo "Steps that failed:"
+              echo
+              echo "${steps:-- (none: the job itself failed or timed out)}"
+              if [[ -n $errors ]]; then
+                echo
+                echo '~~~~text'
+                echo "$errors"
+                echo '~~~~'
+              fi
+            } > body.md
+            number=$(jq --arg t "$title" 'map(select(.title == $t)) | first | .number // empty' open.json)
+            if [[ -n $number ]]; then
+              gh issue comment "$number" --body-file body.md
+            else
+              gh issue create --title "$title" --body-file body.md
+            fi
+          done 3< red.tsv

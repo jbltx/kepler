@@ -535,7 +535,7 @@ fn what_the_engine_cannot_do_is_an_error() {
         ),
         (effect("area: {shape: Sphere, radius: 3}"), "/area"),
         (effect("maxInstances: 5000000000"), "/maxInstances"),
-        (effect("duration: 5\nperiod: 0.00001"), ""),
+        (effect("duration: 5\nperiod: 0.00001"), "/period"),
         (effect("durationPolicy: Instant\nperiod: 1"), ""),
         (effect("durationPolicy: Infinite\nduration: 5"), "/duration"),
         (

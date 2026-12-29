@@ -20,6 +20,10 @@ use kepler_math::{
 /// before it. A planted foot that slid 7 cm would pop that far in one frame without it.
 pub const FADE: f32 = 0.1;
 
+/// The sine of the angle between the two bones of a limb below which [`Model::two_bone`] takes the
+/// limb as straight. Well above the rounding of `f32`, and far below a bend a clip means.
+const STRAIGHT: f32 = 1e-3;
+
 /// Where the planted markers of one clip touched the floor, in the world. Only the picture keeps
 /// it, so it never changes a state hash.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -181,11 +185,13 @@ impl Model {
         let d = clamp(to.length(), (l1 - l2).abs(), l1 + l2);
         // The middle joint stays in the plane where the clip bends the limb, on the same side.
         // The part of the upper bone square to the goal's line would flip once the goal crosses
-        // that bone. A straight limb gives no plane, and then that part is all there is.
+        // that bone. A straight limb gives no plane, and then that part is all there is. A nearly
+        // straight one gives a plane whose side can flip from one frame to the next, so the plane
+        // counts only once the bend is clear of rounding, measured against the bones' lengths.
         let bend = (b - a).cross(c - b);
-        let side = dir
-            .cross(bend)
-            .normalized()
+        let side = (bend.length() > STRAIGHT * l1 * l2)
+            .then(|| dir.cross(bend).normalized())
+            .flatten()
             .or_else(|| ((b - a) - dir * (b - a).dot(dir)).normalized())
             .unwrap_or_else(|| square_to(dir));
         // With bones of one length, a goal at the root folds the limb flat: d is zero.
@@ -687,6 +693,38 @@ mod tests {
             assert!(
                 bend.y.abs() < 1e-4 && bend.z.abs() < 1e-4,
                 "{goal:?}: {bend:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_nearly_straight_leg_keeps_the_knee_on_one_side() {
+        // The clip holds the leg straight, give or take a nudge of the knee forward or back far
+        // smaller than any bend it means. The knee must not jump across the goal's line.
+        let reach = |nudge: f32| {
+            let model = leg();
+            let mut pose = model.pose(Some(0), 0.0);
+            pose.locals[KNEE].translation = Vec3::new(0.0, -0.45, nudge);
+            pose.locals[ANKLE].translation = Vec3::new(0.0, -0.45, -nudge);
+            let ankle = Marker {
+                name: "a".into(),
+                bone: ANKLE,
+                offset: Vec3::ZERO,
+                constraint: Constraint::Planted,
+                windows: vec![],
+            };
+            let goal = Vec3::new(0.1, 0.3, 0.2);
+            model.two_bone(&mut pose, [1, KNEE], &ankle, goal);
+            let g = model.globals(&pose);
+            assert!((g[ANKLE].point(Vec3::ZERO) - goal).length() < 1e-4);
+            g[KNEE].point(Vec3::ZERO)
+        };
+        let straight = reach(0.0);
+        for nudge in [1e-5, -1e-5, 1e-4, -1e-4] {
+            let knee = reach(nudge);
+            assert!(
+                (knee - straight).length() < 1e-3,
+                "{nudge}: {knee:?} {straight:?}"
             );
         }
     }
