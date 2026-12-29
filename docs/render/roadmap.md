@@ -13,6 +13,10 @@ Quality presets ([#423](https://github.com/jbltx/kepler/issues/423)) pick a tier
 | Wide | Web, phones, every desktop | PBR, reflection probes, shadows, surface cache GI traced in compute |
 | High | Native with hardware ray tracing | Adds ray-traced reflections and shadows, many emissive lights, ReSTIR GI |
 
+## Pipeline
+
+Clustered forward: lights are binned into a 3D grid of clusters, and the forward pass reads only its cluster's lights ([#501](https://github.com/jbltx/kepler/issues/501)). An optional depth prepass and a thin material buffer ([#506](https://github.com/jbltx/kepler/issues/506)) give post stages and GI the inputs of a G-buffer. MSAA and transparency keep working, with less bandwidth than deferred. A deferred path can come as a block.
+
 ## Done
 
 | Feature | Where |
