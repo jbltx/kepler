@@ -1,6 +1,6 @@
 // Comes after brdf.wgsl, which has `Surface`, `seen` and `reflected_seen`, ibl.wgsl, which has the light
-// around, and cluster.wgsl, which has `Lamp`, `Grid` and `cluster_of`. `PROBES` and `LEVELS` come
-// before them, see `ibl.rs`.
+// around, cluster.wgsl, which has `Lamp`, `Grid` and `cluster_of`, and shadow.wgsl, which has
+// `ShadowView`, `cascaded` and `lamp_through`. `PROBES` and `LEVELS` come before them, see `ibl.rs`.
 
 // A reflection probe: its box, how far inside it fades, and where it was captured. Probe `i` is
 // cube `i + 1` of the environment, which starts with the sky's.
@@ -13,13 +13,12 @@ struct ProbeBox {
 
 struct Globals {
     picture_from_world: mat4x4f,
-    sun_from_world: mat4x4f,
     eye: vec3f,
     // How far one can see before all fades into the sky.
     sight: f32,
     to_sun: vec3f,
-    // The size of a pixel of the shadow map, in metres.
-    shadow_pixel: f32,
+    // The first of the sun's cascades in `shadow_views`, or `NO_VIEW`.
+    sun_shadow: u32,
     sky: vec3f,
     probe_count: u32,
     // The light of the sun over π.
@@ -30,12 +29,20 @@ struct Globals {
 }
 
 @group(0) @binding(0) var<uniform> globals: Globals;
-@group(1) @binding(0) var shadow_map: texture_depth_2d;
+// Only for the passes that draw shadows: from the world to the view of the tile they draw.
+@group(0) @binding(1) var<uniform> caster: mat4x4f;
+// The pages of the shadow atlas, see shadow.rs.
+@group(1) @binding(0) var atlas: texture_depth_2d_array;
 @group(1) @binding(1) var shadow_sampler: sampler_comparison;
 // The parallel lights, then the lamps, nearest first. See `Grid`.
 @group(1) @binding(2) var<storage, read> lights: array<Lamp>;
 // How many lamps each cluster has, then the lamps of each, `CLUSTER_LIGHTS` apart.
 @group(1) @binding(3) var<storage, read> clusters: array<u32>;
+// The views of the shadows of this frame: those of the sun, then those of the lights.
+@group(1) @binding(4) var<storage, read> shadow_views: array<ShadowView>;
+// The pictures that spots shine through, see `Renderer::set_cookies`.
+@group(1) @binding(5) var cookies: texture_2d_array<f32>;
+@group(1) @binding(6) var cookie_sampler: sampler;
 // The pictures of a figure. Things get white and a normal straight out.
 @group(2) @binding(0) var base_color: texture_2d<f32>;
 @group(2) @binding(1) var normal_map: texture_2d<f32>;
@@ -91,7 +98,7 @@ fn local_position(in: Input) -> vec3f {
 @vertex
 fn shadow(in: Input) -> @builtin(position) vec4f {
     let world = in.center + rotate(in.rotation, local_position(in));
-    return globals.sun_from_world * vec4f(world, 1.0);
+    return caster * vec4f(world, 1.0);
 }
 
 @vertex
@@ -141,27 +148,6 @@ fn squares(p: vec3f) -> f32 {
     return i.x * i.y * i.z;
 }
 
-// How much of the sun gets there: 0 to 1.
-fn sunlight(world: vec3f, normal: vec3f) -> f32 {
-    // A surface would shade itself where the map is coarser than the picture. So look a bit above
-    // it, and further where the light comes in flat.
-    let slope = 1.0 - max(dot(normal, globals.to_sun), 0.0);
-    let start = world + normal * globals.shadow_pixel * (1.0 + 2.0 * slope);
-    let p = (globals.sun_from_world * vec4f(start, 1.0)).xyz;
-    let at = vec2f(p.x, -p.y) * 0.5 + 0.5;
-    let pixel = 1.0 / vec2f(textureDimensions(shadow_map));
-    var light = 0.0;
-    for (var x = -1; x <= 1; x++) {
-        for (var y = -1; y <= 1; y++) {
-            let corner = at + vec2f(f32(x), f32(y)) * pixel;
-            light += textureSampleCompareLevel(shadow_map, shadow_sampler, corner, p.z);
-        }
-    }
-    // Nothing is known outside of the map.
-    let inside = all(abs(p.xy) < vec2f(1.0)) && p.z > 0.0 && p.z < 1.0;
-    return select(1.0, light / 9.0, inside);
-}
-
 struct Shaded {
     color: vec4f,
     normal: vec3f,
@@ -194,6 +180,17 @@ fn lamp(l: Lamp, world: vec3f) -> Lit {
     let off = l.toward + to_light;
     let cone = clamp(l.offset - dot(off, off) * l.scale, 0.0, 1.0);
     return Lit(l.color * (fade * fade * cone * cone / max(d2, 1e-4)), to_light);
+}
+
+// What lamp `l` gives a surface `s` at `world` seen from `eye`, through its shadows and cookie.
+fn lamp_light(s: Surface, eye: Seen, l: Lamp, world: vec3f, normal: vec3f) -> vec3f {
+    let lit = lamp(l, world);
+    // Shadows cost a few samples, so only where the lamp gives light.
+    if all(lit.light == vec3f(0.0)) {
+        return vec3f(0.0);
+    }
+    let through = lamp_through(l, world, normal, lit.to_light);
+    return lit.light * through * reflected_seen(s, eye, lit.to_light);
 }
 
 // The light around a point: from the probes whose boxes hold it, and from the sky for what they
@@ -246,23 +243,24 @@ fn lighting(in: Point) -> Shaded {
     let s = Surface(normal, color, material.x, material.y);
 
     let eye = seen(s, to_eye);
-    var lit = globals.sun * PI * reflected_seen(s, eye, globals.to_sun) * sunlight(in.world, normal);
+    let to_sun = globals.to_sun;
+    let sunlight = cascaded(globals.sun_shadow, in.world, normal, to_sun);
+    var lit = globals.sun * PI * reflected_seen(s, eye, to_sun) * sunlight;
     let grid = globals.grid;
     for (var i = 0u; i < grid.first; i++) {
         let l = lights[i];
-        lit += l.color * reflected_seen(s, eye, -l.toward);
+        let through = cascaded(l.shadow, in.world, normal, -l.toward);
+        lit += l.color * reflected_seen(s, eye, -l.toward) * through;
     }
     if grid.culled != 0u {
         let c = cluster_of(grid, in.world);
         let list = CLUSTERS + c * CLUSTER_LIGHTS;
         for (var k = 0u; k < min(clusters[c], CLUSTER_LIGHTS); k++) {
-            let l = lamp(lights[clusters[list + k]], in.world);
-            lit += l.light * reflected_seen(s, eye, l.to_light);
+            lit += lamp_light(s, eye, lights[clusters[list + k]], in.world, normal);
         }
     } else {
         for (var i = grid.first; i < grid.count; i++) {
-            let l = lamp(lights[i], in.world);
-            lit += l.light * reflected_seen(s, eye, l.to_light);
+            lit += lamp_light(s, eye, lights[i], in.world, normal);
         }
     }
     // The light around, from the probes and the sky.

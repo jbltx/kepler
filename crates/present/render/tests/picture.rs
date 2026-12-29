@@ -538,6 +538,8 @@ fn a_lamp_lights_what_is_near_and_a_cone_only_what_is_inside() {
         strength: 0.5,
         reach: 2.0,
         beam: Beam::Around,
+        shadows: false,
+        cookie: None,
     };
     let spot = Light {
         at: Vec3::new(2.0, 1.0, 0.0),
@@ -549,6 +551,8 @@ fn a_lamp_lights_what_is_near_and_a_cone_only_what_is_inside() {
             inner: 0.2,
             outer: 0.3,
         },
+        shadows: false,
+        cookie: None,
     };
     let dark = lit(&gpu, &[ground], &[], &[], None);
     let both = lit(&gpu, &[ground], &[], &[bulb, spot], None);
@@ -677,6 +681,8 @@ fn a_narrow_spot_lights_its_middle_from_a_few_millimetres() {
             inner: 0.3,
             outer: 0.4,
         },
+        shadows: false,
+        cookie: None,
     };
     let ground = Thing {
         color: [60; 3],
@@ -725,6 +731,8 @@ fn the_shine_of_smooth_metal_under_a_close_lamp_stays_a_finite_number() {
         strength: 1.0,
         reach: 5.0,
         beam: Beam::Around,
+        shadows: false,
+        cookie: None,
     };
     let picture = close_up(&gpu, mirror, &[lamp], Some(&passes));
     // The shine is narrower than a pixel, so look at all of them.

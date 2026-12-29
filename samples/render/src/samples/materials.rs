@@ -156,6 +156,8 @@ pub fn lamps(time: f32) -> [Light; 2] {
         strength: 1.2,
         reach: 4.0,
         beam: Beam::Around,
+        shadows: false,
+        cookie: None,
     };
     let spot = Light {
         at: Vec3::new(1.6 * (time * 0.5).sin(), 3.0, 0.0),
@@ -167,6 +169,8 @@ pub fn lamps(time: f32) -> [Light; 2] {
             inner: 0.25,
             outer: 0.4,
         },
+        shadows: false,
+        cookie: None,
     };
     [bulb, spot]
 }
@@ -259,6 +263,7 @@ fn scene(state: &State, time: f32) -> Scene {
         lights,
         probes,
         compare_probes: state.is_on("compare_probes"),
+        ..Scene::default()
     }
 }
 

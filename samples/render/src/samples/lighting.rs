@@ -1,12 +1,14 @@
 //! A square at night under 256 lamps that bob over the ground, spots from above and the moon as
 //! a parallel light. Each pixel reads only the lamps of its cluster, so the bench shows what 256
-//! lamps cost a frame.
+//! lamps cost a frame. Each kind of light casts shadows behind its own switch: cascades for the
+//! moon, one view for each spot, a cube for each of the nearest lamps, as the budget allows. The
+//! spots shine through a window.
 
 use super::view;
 use crate::shapes::{block, thing};
 use crate::{Dial, Sample, Scene, State, Toggle, look};
 use kepler_math::Vec3;
-use kepler_render::{Beam, Light, Material, Shape, Thing, temperature};
+use kepler_render::{Beam, Light, Material, Shape, Texture, Thing, temperature};
 
 /// Lamps on a side of the grid: 256 in all.
 pub const SIDE: usize = 16;
@@ -32,9 +34,9 @@ pub fn lamp_at(i: usize, time: f32) -> Vec3 {
     )
 }
 
-/// The lamps of the grid.
+/// The lamps of the grid, which cast shadows with `shadows`.
 #[must_use]
-pub fn lamps(time: f32) -> Vec<Light> {
+pub fn lamps(time: f32, shadows: bool) -> Vec<Light> {
     (0..SIDE * SIDE)
         .map(|i| Light {
             at: lamp_at(i, time),
@@ -46,13 +48,16 @@ pub fn lamps(time: f32) -> Vec<Light> {
             strength: 0.4,
             reach: 1.6,
             beam: Beam::Around,
+            shadows,
+            cookie: None,
         })
         .collect()
 }
 
-/// Spots high above the edges of the square, that point at its middle.
+/// Spots high above the edges of the square, that point at its middle, with shadows and through
+/// a window as asked.
 #[allow(clippy::cast_precision_loss)] // Small numbers.
-fn spots() -> Vec<Light> {
+fn spots(shadows: bool, window: bool) -> Vec<Light> {
     (0..SPOTS)
         .map(|i| {
             let angle = i as f32 / SPOTS as f32 * std::f32::consts::TAU;
@@ -67,13 +72,36 @@ fn spots() -> Vec<Light> {
                     inner: 0.15,
                     outer: 0.3,
                 },
+                shadows,
+                cookie: window.then_some(0),
             }
         })
         .collect()
 }
 
+/// A window of four panes in a dark wall, for the cookie of the spots.
+#[must_use]
+pub fn window() -> Texture {
+    const SIDE: u32 = 64;
+    let rgba = (0..SIDE * SIDE)
+        .flat_map(|i| {
+            let (x, y) = (i % SIDE, i / SIDE);
+            let frame = |a: u32| !(6..58).contains(&a) || (29..35).contains(&a);
+            if frame(x) || frame(y) {
+                [0, 0, 0, 255]
+            } else {
+                [255, 250, 235, 255]
+            }
+        })
+        .collect();
+    Texture {
+        size: [SIDE; 2],
+        rgba,
+    }
+}
+
 /// The moon: a faint cool light from far away.
-fn moon() -> Light {
+fn moon(shadows: bool) -> Light {
     Light {
         at: Vec3::ZERO,
         color: temperature(9000.0),
@@ -82,12 +110,13 @@ fn moon() -> Light {
         beam: Beam::Parallel {
             toward: Vec3::new(0.4, -1.0, -0.6),
         },
+        shadows,
+        cookie: None,
     }
 }
 
 #[allow(clippy::cast_precision_loss)] // Small numbers.
 fn scene(state: &State, time: f32) -> Scene {
-    let time = if state.is_on("move") { time } else { KEY_TIME };
     let mut floor = block(
         Vec3::new(-10.0, -0.2, -15.0),
         Vec3::new(10.0, 0.0, 7.0),
@@ -117,13 +146,13 @@ fn scene(state: &State, time: f32) -> Scene {
     }
     let mut lights = vec![];
     if state.is_on("moon") {
-        lights.push(moon());
+        lights.push(moon(state.is_on("moon_shadows")));
     }
     if state.is_on("lamps") {
-        lights.extend(lamps(time));
+        lights.extend(lamps(time, state.is_on("lamp_shadows")));
     }
     if state.is_on("spots") {
-        lights.extend(spots());
+        lights.extend(spots(state.is_on("spot_shadows"), state.is_on("window")));
     }
     Scene {
         // The sun is below the ground: only the sky and the lights.
@@ -134,6 +163,7 @@ fn scene(state: &State, time: f32) -> Scene {
         )],
         things,
         lights,
+        cookies: vec![window()],
         ..Scene::default()
     }
 }
@@ -144,15 +174,17 @@ pub fn sample() -> Sample {
     Sample {
         name: "lighting",
         title: "Many lights",
-        about: "256 lamps of every colour temperature, spots and the moon. Each pixel reads only the lamps of its cluster.",
+        about: "256 lamps of every colour temperature, spots and the moon, each with its shadows. Each pixel reads only the lamps of its cluster.",
         toggles: vec![
             Toggle::scene("lamps", "256 lamps", true),
             Toggle::scene("spots", "Spots from above", true),
             Toggle::scene("moon", "The moon, a parallel light", true),
-            Toggle::scene("move", "The lamps bob", true),
+            Toggle::scene("moon_shadows", "Shadows of the moon: cascades", true),
+            Toggle::scene("spot_shadows", "Shadows of the spots", true),
+            Toggle::scene("lamp_shadows", "Shadows of the nearest lamps: cubes", true),
+            Toggle::scene("window", "The spots shine through a window", true),
             Toggle::stage("exposure", "Exposure", true),
             Toggle::stage("tone_map", "Tone mapping (ACES)", true),
-            Toggle::stage("fxaa", "FXAA", true),
         ],
         dials: vec![Dial {
             stage: "exposure",
@@ -166,7 +198,8 @@ pub fn sample() -> Sample {
         compare: "tone_map",
         notes: vec![
             "Clustered forward: 16 x 9 tiles and 24 slices, at most 128 lamps a cluster.",
-            "Shadows for these lights and area lights come next, see #501.",
+            "Shadows share an atlas of two pages, and at most 40 views a frame.",
+            "Area lights come next, see #501.",
         ],
         stages: look::stages(),
         scene,
@@ -177,7 +210,9 @@ pub fn sample() -> Sample {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kepler_render::ShadowBudget;
     use kepler_render::cluster::{CLUSTER_LIGHTS, Clusters};
+    use kepler_render::shadow::Plan;
 
     /// No cluster is over its budget, so no lamp is left out, and a pixel reads a few lamps.
     #[test]
@@ -197,13 +232,45 @@ mod tests {
         }
     }
 
+    /// The default budget gives the moon and every spot their shadows, and the lamps nearest to
+    /// the eye what is left.
+    #[test]
+    fn every_kind_of_light_casts_shadows_within_the_budget() {
+        let sample = sample();
+        let state = State::new(&sample);
+        let scene = (sample.scene)(&state, KEY_TIME);
+        let budget = ShadowBudget::default();
+        let plan = Plan::new(&scene.views[0], 16.0 / 9.0, &scene.lights, budget);
+        let casting = plan.casting();
+        // The sun is below the ground.
+        assert!(!plan.sun_casts());
+        assert_eq!(casting[0], 0, "the moon first");
+        let spots = 1 + SIDE * SIDE..1 + SIDE * SIDE + SPOTS;
+        assert!(spots.clone().all(|i| casting.contains(&i)), "{casting:?}");
+        let lamps = casting
+            .iter()
+            .filter(|&&i| (1..=SIDE * SIDE).contains(&i))
+            .count();
+        assert_eq!(4 + SPOTS + 6 * lamps, budget.views, "{casting:?}");
+        assert_eq!(plan.tiles().len(), budget.views);
+        // Without the switches, none.
+        let mut state = State::new(&sample);
+        for id in ["moon_shadows", "spot_shadows", "lamp_shadows"] {
+            state.on.insert(id, false);
+        }
+        let scene = (sample.scene)(&state, KEY_TIME);
+        let plan = Plan::new(&scene.views[0], 16.0 / 9.0, &scene.lights, budget);
+        assert!(plan.casting().is_empty());
+        assert!(window().rgba.chunks(4).any(|p| p[0] == 0));
+    }
+
     #[test]
     fn the_lamps_stay_above_the_ground_and_differ_in_colour() {
         for time in [0.0, 3.0] {
             assert!((0..SIDE * SIDE).all(|i| lamp_at(i, time).y > 0.2));
         }
         let colors: std::collections::BTreeSet<[u8; 3]> =
-            lamps(0.0).iter().map(|l| l.color).collect();
+            lamps(0.0, false).iter().map(|l| l.color).collect();
         assert_eq!(colors.len(), KELVIN.len() + HUES.len());
     }
 }

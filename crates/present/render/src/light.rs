@@ -27,7 +27,11 @@ pub(crate) struct Lamp {
     /// Of the outer angle of a cone, for culling. A bulb has the cosine -1: all around.
     pub cos_outer: f32,
     pub sin_outer: f32,
-    pub pad: [f32; 2],
+    /// The first of its views in the atlas, with [`CUBE`](crate::shadow::CUBE) for the six of a
+    /// cube, or [`NONE`](crate::shadow::NONE). See [`Plan`](crate::shadow::Plan).
+    pub shadow: u32,
+    /// The layer of its cookie, or [`NONE`](crate::shadow::NONE).
+    pub cookie: u32,
 }
 
 impl Lamp {
@@ -75,7 +79,8 @@ impl Lamp {
             offset,
             cos_outer,
             sin_outer,
-            pad: [0.0; 2],
+            shadow: crate::shadow::NONE,
+            cookie: crate::shadow::NONE,
         }
     }
 
@@ -220,6 +225,8 @@ mod tests {
             strength,
             reach: 5.0,
             beam: Beam::Around,
+            shadows: false,
+            cookie: None,
         }
     }
 

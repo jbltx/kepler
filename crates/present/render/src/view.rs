@@ -16,7 +16,8 @@ pub struct View {
     pub angle: f32,
     /// Points from the ground towards the sun.
     pub to_sun: Vec3,
-    /// Things cast shadows up to this far from the target. Less gives sharper shadows.
+    /// Things cast the shadows of parallel lights and the sun up to this far beyond the target,
+    /// from the eye on. Less gives sharper shadows. See [`shadow`](crate::shadow).
     pub shadows: f32,
     /// How far one can see before all fades into the sky.
     pub sight: f32,
@@ -65,18 +66,6 @@ impl View {
             [0.0, 0.0, 0.0, 1.0],
         ])
     }
-
-    /// From the world to the shadow map. The sun is so far away that its rays are parallel.
-    pub(crate) fn sun_matrix(&self) -> Matrix {
-        let (right, up, back) = axes(self.to_sun);
-        let reach = self.shadows;
-        rows([
-            row(right, self.target, 1.0 / reach, 0.0),
-            row(up, self.target, 1.0 / reach, 0.0),
-            row(back, self.target, -0.25 / reach, 0.5),
-            [0.0, 0.0, 0.0, 1.0],
-        ])
-    }
 }
 
 /// Right, up and ahead for each face of a cube texture, in its order: +X, -X, +Y, -Y, +Z, -Z.
@@ -111,7 +100,7 @@ pub(crate) fn face_matrix(at: Vec3, face: usize) -> Matrix {
 }
 
 /// Right, up and back for somebody who looks along `-back`.
-fn axes(back: Vec3) -> (Vec3, Vec3, Vec3) {
+pub(crate) fn axes(back: Vec3) -> (Vec3, Vec3, Vec3) {
     let back = back.normalized().unwrap_or(Vec3::Z);
     // Straight up or down, any direction is right.
     let right = Vec3::Y.cross(back).normalized().unwrap_or(Vec3::X);
@@ -119,12 +108,12 @@ fn axes(back: Vec3) -> (Vec3, Vec3, Vec3) {
 }
 
 /// How far a point is from `origin` along `axis`, times `scale`, plus `offset`.
-fn row(axis: Vec3, origin: Vec3, scale: f32, offset: f32) -> [f32; 4] {
+pub(crate) fn row(axis: Vec3, origin: Vec3, scale: f32, offset: f32) -> [f32; 4] {
     let a = axis * scale;
     [a.x, a.y, a.z, offset - a.dot(origin)]
 }
 
-fn rows(rows: [[f32; 4]; 4]) -> Matrix {
+pub(crate) fn rows(rows: [[f32; 4]; 4]) -> Matrix {
     std::array::from_fn(|column| rows.map(|row| row[column]))
 }
 
@@ -217,15 +206,5 @@ mod tests {
             );
             assert_eq!(right.cross(*up), *ahead, "{face}: mirrored");
         }
-    }
-
-    #[test]
-    fn the_sun_sees_what_is_above_first() {
-        // Straight above, where up and back are the same line.
-        let m = VIEW.sun_matrix();
-        let depth = |y| project(m, Vec3::Y * y)[2];
-        assert!(depth(4.0) < depth(0.0) && depth(0.0) < depth(-4.0));
-        let edge = project(m, Vec3::X * 5.0);
-        assert!((edge[0].abs() - 1.0).abs() < 1e-4 || (edge[1].abs() - 1.0).abs() < 1e-4);
     }
 }

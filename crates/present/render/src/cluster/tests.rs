@@ -66,6 +66,8 @@ fn scattered(count: usize, random: &mut Random) -> Vec<Light> {
                 strength: 1.0,
                 reach: random.between(0.3, 4.0),
                 beam,
+                shadows: false,
+                cookie: None,
             }
         })
         .collect()
@@ -201,6 +203,8 @@ fn culling_leaves_out_no_lamp_at_the_sides_of_a_jittered_picture() {
                 strength: 1.0,
                 reach,
                 beam: Beam::Around,
+                shadows: false,
+                cookie: None,
             };
             (p, bulb)
         })
@@ -244,6 +248,8 @@ fn a_spot_lists_fewer_clusters_than_a_bulb_of_the_same_reach() {
         strength: 1.0,
         reach: 8.0,
         beam: Beam::Around,
+        shadows: false,
+        cookie: None,
     };
     let spot = Light {
         beam: Beam::Cone {
@@ -282,6 +288,8 @@ fn a_full_cluster_keeps_the_nearest_lamps_and_says_how_many_reach_it() {
             strength: 1.0,
             reach: 3.0,
             beam: Beam::Around,
+            shadows: false,
+            cookie: None,
         })
         .collect();
     let clusters = Clusters::new(&VIEW, ASPECT, &lights);

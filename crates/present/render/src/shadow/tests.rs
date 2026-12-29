@@ -1,0 +1,1220 @@
+use super::*;
+use crate::{Canvas, Gpu, Material, Renderer, Shape, Texture, Thing};
+use kepler_math::{Quat, Transform};
+
+const VIEW: View = View {
+    eye: Vec3::new(0.0, 9.0, 9.0),
+    target: Vec3::ZERO,
+    angle: 1.0,
+    to_sun: Vec3::new(1.0, 0.9, 0.6),
+    shadows: 20.0,
+    sight: 1000.0,
+};
+
+/// Numbers from 0 to 1 that look random, the same on each run.
+struct Random(u64);
+
+impl Random {
+    #[allow(clippy::cast_precision_loss)] // 24 bits.
+    fn next(&mut self) -> f32 {
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (self.0 >> 40) as f32 / (1u64 << 24) as f32
+    }
+
+    fn between(&mut self, low: f32, high: f32) -> f32 {
+        low + (high - low) * self.next()
+    }
+
+    fn way(&mut self) -> Vec3 {
+        loop {
+            let v = Vec3::new(
+                self.between(-1.0, 1.0),
+                self.between(-1.0, 1.0),
+                self.between(-1.0, 1.0),
+            );
+            if v.length_squared() > 0.01 && v.length_squared() <= 1.0 {
+                return v.normalized().unwrap();
+            }
+        }
+    }
+}
+
+fn light(at: Vec3, beam: Beam) -> Light {
+    Light {
+        at,
+        color: [255; 3],
+        strength: 4.0,
+        reach: 8.0,
+        beam,
+        shadows: true,
+        cookie: None,
+    }
+}
+
+const SPOT: Beam = Beam::Cone {
+    toward: Vec3::new(0.0, -1.0, 0.0),
+    inner: 0.4,
+    outer: 0.6,
+};
+
+/// Where `m` puts `p`: x, y and depth, and w.
+fn project(m: &Matrix, p: Vec3) -> ([f32; 3], f32) {
+    let p = [p.x, p.y, p.z, 1.0];
+    let out: [f32; 4] = std::array::from_fn(|r| (0..4).map(|c| m[c][r] * p[c]).sum());
+    ([out[0] / out[3], out[1] / out[3], out[2] / out[3]], out[3])
+}
+
+/// Bulbs, spots narrow and wide, and parallel lights, some without shadows, around the view.
+fn scattered(count: usize, random: &mut Random) -> Vec<Light> {
+    (0..count)
+        .map(|i| {
+            let at = Vec3::new(
+                random.between(-30.0, 30.0),
+                random.between(0.0, 8.0),
+                random.between(-40.0, 20.0),
+            );
+            let beam = match i % 7 {
+                0 => Beam::Parallel {
+                    toward: random.way(),
+                },
+                1 | 2 => Beam::Around,
+                3 => Beam::Cone {
+                    toward: random.way(),
+                    inner: 0.8,
+                    outer: 1.6,
+                },
+                _ => Beam::Cone {
+                    toward: random.way(),
+                    inner: 0.1,
+                    outer: random.between(0.1, 1.2),
+                },
+            };
+            Light {
+                reach: random.between(0.5, 12.0),
+                shadows: i % 5 != 4,
+                cookie: (i % 3 == 0).then_some(u16::try_from(i % 10).unwrap()),
+                ..light(at, beam)
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn tiles_never_overlap_and_stay_inside_the_budget() {
+    let mut random = Random(3);
+    for (n, budget) in [
+        (0, ShadowBudget::default()),
+        (40, ShadowBudget::default()),
+        (300, ShadowBudget::default()),
+        (
+            300,
+            ShadowBudget {
+                views: 256,
+                pages: 1,
+            },
+        ),
+        (
+            300,
+            ShadowBudget {
+                views: 256,
+                pages: 3,
+            },
+        ),
+        (300, ShadowBudget { views: 9, pages: 8 }),
+        (300, ShadowBudget { views: 0, pages: 0 }),
+        (
+            300,
+            ShadowBudget {
+                views: 9999,
+                pages: 99,
+            },
+        ),
+    ] {
+        let lights = scattered(n, &mut random);
+        let plan = Plan::new(&VIEW, 1.5, &lights, budget);
+        let budget = budget.clamped();
+        let tiles = plan.tiles();
+        assert!(tiles.len() <= budget.views, "{budget:?}");
+        for (i, a) in tiles.iter().enumerate() {
+            assert!(a.page < budget.pages, "{a:?}");
+            assert!(a.x + a.size <= ATLAS && a.y + a.size <= ATLAS, "{a:?}");
+            assert!(a.size.is_power_of_two() && (SMALLEST..=LARGEST).contains(&a.size));
+            assert_eq!((a.x % a.size, a.y % a.size), (0, 0), "{a:?}");
+            for b in &tiles[i + 1..] {
+                let apart = a.page != b.page
+                    || a.x + a.size <= b.x
+                    || b.x + b.size <= a.x
+                    || a.y + a.size <= b.y
+                    || b.y + b.size <= a.y;
+                assert!(apart, "{a:?} and {b:?}");
+            }
+        }
+        // Every view drawn has its tile, and a view without one only places a cookie.
+        let drawn: Vec<usize> = plan.drawn.iter().map(|&(v, _)| v).collect();
+        for (v, view) in plan.views.iter().enumerate() {
+            assert_eq!(view.page >= 0, drawn.contains(&v), "{v}");
+        }
+        // Many lights fill the budget: its views, or its pages.
+        if n == 300 && budget.views <= 40 {
+            assert_eq!(tiles.len(), budget.views, "{budget:?}");
+        }
+        if n == 300 && budget.views == MOST_VIEWS {
+            let area: u64 = tiles.iter().map(|t| u64::from(t.size).pow(2)).sum();
+            let room = u64::from(budget.pages) * u64::from(ATLAS).pow(2);
+            assert!(area * 4 > room * 3, "{area} of {room}, {budget:?}");
+        }
+    }
+}
+
+#[test]
+fn the_sun_comes_first_then_parallel_lights_then_the_largest_lamps() {
+    let near = light(VIEW.target + Vec3::Y, Beam::Around);
+    let far = Light {
+        reach: 3.0,
+        ..light(VIEW.target - Vec3::Z * 20.0, Beam::Around)
+    };
+    let spot = light(VIEW.target + Vec3::X * 3.0, SPOT);
+    let moon = light(Vec3::ZERO, Beam::Parallel { toward: -Vec3::Y });
+    let lights = [far, spot, near, moon];
+    let roomy = ShadowBudget {
+        views: 40,
+        pages: 4,
+    };
+    let plan = Plan::new(&VIEW, 1.5, &lights, roomy);
+    assert!(plan.sun_casts());
+    assert_eq!(plan.casting(), [3, 2, 1, 0]);
+    assert_eq!(plan.sun_tiles().len(), CASCADES);
+    assert!(plan.sun_tiles().iter().all(|t| t.size == LARGEST));
+    assert_eq!(plan.tiles_of(3).len(), CASCADES);
+    assert_eq!(plan.tiles_of(2).len(), 6);
+    assert_eq!(plan.tiles_of(1).len(), 1);
+    // The near bulb looks larger than the far one, so it gets larger tiles.
+    assert!(plan.tiles_of(2)[0].size > plan.tiles_of(0)[0].size);
+    assert_eq!(plan.tiles().len(), 4 + 4 + 6 + 1 + 6);
+    // Nine views: the sun, then the spot fits but neither bulb nor the moon do.
+    let small = Plan::new(&VIEW, 1.5, &lights, ShadowBudget { views: 5, pages: 2 });
+    assert_eq!(small.casting(), [1]);
+    assert!(small.sun_casts());
+    assert!(small.tiles_of(3).is_empty() && small.tiles_of(2).is_empty());
+    // A view without a sun puts the moon first.
+    let dark = View {
+        to_sun: Vec3::ZERO,
+        ..VIEW
+    };
+    let plan = Plan::new(&dark, 1.5, &lights, ShadowBudget { views: 4, pages: 1 });
+    assert!(!plan.sun_casts());
+    assert_eq!(plan.casting(), [3]);
+    // So does a sun below the horizon.
+    let night = View {
+        to_sun: Vec3::new(0.3, -1.0, 0.0),
+        ..VIEW
+    };
+    let plan = Plan::new(&night, 1.5, &lights, ShadowBudget { views: 4, pages: 1 });
+    assert!(!plan.sun_casts());
+    // Without shadows, or giving no light, a light casts none.
+    let quiet = [
+        Light {
+            shadows: false,
+            ..near
+        },
+        Light {
+            strength: 0.0,
+            ..near
+        },
+    ];
+    let plan = Plan::new(&VIEW, 1.5, &quiet, ShadowBudget::default());
+    assert!(plan.casting().is_empty());
+}
+
+#[test]
+fn when_the_pages_are_full_the_last_lights_get_smaller_tiles_first() {
+    // Bulbs near the eye, each wanting 512.
+    #[allow(clippy::cast_precision_loss)] // Small numbers.
+    let lights: Vec<Light> = (0..6)
+        .map(|i| light(VIEW.eye + Vec3::X * (i as f32 * 0.1 - 3.0), Beam::Around))
+        .collect();
+    let roomy = Plan::new(
+        &VIEW,
+        1.5,
+        &lights,
+        ShadowBudget {
+            views: 64,
+            pages: 8,
+        },
+    );
+    assert!(roomy.tiles()[4..].iter().all(|t| t.size == LARGEST / 2));
+    // One page: the sun takes it all at full size, so the bulbs shrink to the smallest first.
+    let tight = Plan::new(
+        &VIEW,
+        1.5,
+        &lights,
+        ShadowBudget {
+            views: 64,
+            pages: 1,
+        },
+    );
+    let sizes: Vec<u32> = tight.tiles().iter().map(|t| t.size).collect();
+    let area: u64 = sizes.iter().map(|&s| u64::from(s).pow(2)).sum();
+    assert!(area <= u64::from(ATLAS).pow(2));
+    assert_eq!(tight.casting().len(), 6, "{sizes:?}");
+    let sun = tight.sun_tiles();
+    let first = tight.tiles_of(tight.casting()[0])[0].size;
+    let last = tight.tiles_of(tight.casting()[5])[0].size;
+    assert!(sun[0].size >= first && first >= last, "{sizes:?}");
+    assert!(sun[0].size < LARGEST, "the sun gave up some too: {sizes:?}");
+}
+
+#[test]
+fn lamps_the_view_cannot_see_cast_no_shadows() {
+    let behind = light(VIEW.eye + Vec3::new(0.0, 5.0, 10.0), Beam::Around);
+    let beside = light(VIEW.target + Vec3::X * 60.0, Beam::Around);
+    // Its centre is outside, but its reach comes in.
+    let edge = Light {
+        reach: 50.0,
+        ..beside
+    };
+    let lights = [behind, beside, edge];
+    let plan = Plan::new(&VIEW, 1.5, &lights, ShadowBudget::default());
+    assert_eq!(plan.casting(), [2]);
+}
+
+/// The corners of the part of the view from `near` to `far`.
+fn corners(view: &View, aspect: f32, near: f32, far: f32) -> Vec<Vec3> {
+    let ((right, up, back), [w, h]) = view.frame(aspect);
+    let mut all = vec![];
+    for depth in [near, far] {
+        for (x, y) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+            all.push(view.eye + (right * (x * w) + up * (y * h) - back) * depth);
+        }
+    }
+    all
+}
+
+#[test]
+fn each_cascade_holds_its_share_of_the_view() {
+    let mut random = Random(9);
+    for _ in 0..50 {
+        let view = View {
+            eye: Vec3::new(
+                random.between(-50.0, 50.0),
+                random.between(1.0, 30.0),
+                random.between(-50.0, 50.0),
+            ),
+            target: Vec3::new(random.between(-5.0, 5.0), 0.0, random.between(-5.0, 5.0)),
+            angle: random.between(0.3, 1.8),
+            // Above the horizon, where the sun casts.
+            to_sun: {
+                let w = random.way();
+                Vec3::new(w.x, w.y.abs().max(0.05), w.z)
+            },
+            shadows: random.between(5.0, 80.0),
+            ..VIEW
+        };
+        let aspect = random.between(0.5, 2.5);
+        let plan = Plan::new(&view, aspect, &[], ShadowBudget::default());
+        let splits = splits(&view);
+        assert!(splits.windows(2).all(|w| w[0] < w[1]));
+        let reach = (view.eye - view.target).length() + view.shadows;
+        assert!((splits[CASCADES - 1] - reach).abs() < reach * 1e-5);
+        for c in 0..CASCADES {
+            let v = &plan.views[plan.sun as usize + c];
+            let near = if c == 0 { NEAR } else { splits[c - 1] };
+            assert_eq!(v.far, splits[c]);
+            for p in corners(&view, aspect, near, v.far) {
+                let ([x, y, z], _) = project(&v.from_world, p);
+                let core = 1.0 / v.widen + 1e-4;
+                assert!(x.abs() <= core && y.abs() <= core, "{c}: {x} {y}");
+                assert!(z > 0.0 && z < 1.0, "{c}: {z}");
+                // Above it toward the sun, things still cast into it.
+                let ([_, _, above], _) = project(
+                    &v.from_world,
+                    p + view.to_sun.normalized().unwrap() * near.max(1.0),
+                );
+                assert!(above > 0.0, "{c}: {above}");
+            }
+        }
+    }
+}
+
+/// The number that makes cascades stable: as the eye moves, a point of the world stays at the
+/// same place inside its texel, and as it turns, texels keep their size.
+#[test]
+fn cascades_move_in_whole_texels_and_keep_their_size_as_the_view_turns() {
+    let mut random = Random(4);
+    let point = Vec3::new(1.3, 0.2, -2.7);
+    let texel_of = |view: &View, c: usize| {
+        let plan = Plan::new(view, 1.5, &[], ShadowBudget::default());
+        let v = plan.views[plan.sun as usize + c];
+        let t = plan.drawn[plan.sun as usize + c].1;
+        let ([x, y, _], _) = project(&v.from_world, point);
+        // In texels of its tile.
+        let half = t.size as f32 / 2.0;
+        (v.texel, [x * half, y * half])
+    };
+    for c in 0..CASCADES {
+        let (texel, first) = texel_of(&VIEW, c);
+        let mut moved = 0;
+        for _ in 0..40 {
+            let step = random.way() * random.between(0.0, 0.5);
+            let view = View {
+                eye: VIEW.eye + step,
+                target: VIEW.target + step,
+                ..VIEW
+            };
+            let (t, there) = texel_of(&view, c);
+            assert!(
+                (t - texel).abs() <= texel * 1e-5,
+                "{c}: {t} against {texel}"
+            );
+            for i in 0..2 {
+                let shift = there[i] - first[i];
+                assert!(
+                    (shift - shift.round()).abs() < 0.02,
+                    "{c}: moved {shift} texels"
+                );
+                moved += usize::from(shift.round() != 0.0);
+            }
+            // Turned: the same size.
+            let turned = View {
+                target: VIEW.eye
+                    + Quat::from_axis_angle(random.way(), random.between(-3.0, 3.0))
+                        .rotate(VIEW.target - VIEW.eye),
+                ..VIEW
+            };
+            assert!((texel_of(&turned, c).0 - texel).abs() <= texel * 1e-5);
+        }
+        assert!(moved > 0, "{c}: the map follows the view");
+    }
+}
+
+/// As `face_toward` in shadow.wgsl.
+fn face_toward(way: Vec3) -> usize {
+    let a = Vec3::new(way.x.abs(), way.y.abs(), way.z.abs());
+    if a.x >= a.y && a.x >= a.z {
+        usize::from(way.x < 0.0)
+    } else if a.y >= a.z {
+        2 + usize::from(way.y < 0.0)
+    } else {
+        4 + usize::from(way.z < 0.0)
+    }
+}
+
+#[test]
+fn a_point_is_inside_the_face_of_the_cube_that_the_shader_picks() {
+    let mut random = Random(5);
+    let bulb = light(Vec3::new(1.0, 2.0, -3.0), Beam::Around);
+    let plan = Plan::new(&VIEW, 1.5, &[bulb], ShadowBudget::default());
+    let first = plan.shadows[0];
+    assert_ne!(first & CUBE, 0);
+    let first = (first & !CUBE) as usize;
+    for _ in 0..20_000 {
+        let way = random.way();
+        let distance = random.between(bulb.reach / 50.0, bulb.reach * 0.999);
+        let v = &plan.views[first + face_toward(way)];
+        let ([x, y, z], w) = project(&v.from_world, bulb.at + way * distance);
+        let core = 1.0 / v.widen + 1e-5;
+        assert!(x.abs() <= core && y.abs() <= core, "{way:?}: {x} {y}");
+        assert!(z > 0.0 && z < 1.0, "{way:?} at {distance}: {z}");
+        // A texel there, in metres, as the shader works it out.
+        assert!((w - way.dot(FACES[face_toward(way)][2]) * distance).abs() < 1e-3);
+    }
+    // Nearer depth for nearer points along the same way.
+    let v = &plan.views[first + 3];
+    let depth = |d: f32| project(&v.from_world, bulb.at - Vec3::Y * d).0[2];
+    assert!(depth(1.0) < depth(2.0) && depth(2.0) < depth(7.0));
+}
+
+#[test]
+fn a_spot_sees_its_whole_cone_and_a_wide_one_casts_as_a_bulb() {
+    let mut random = Random(6);
+    for outer in [0.05, 0.3, 0.8, 1.2, WIDEST_SPOT] {
+        let toward = random.way();
+        let spot = light(
+            Vec3::new(0.0, 3.0, 0.0),
+            Beam::Cone {
+                toward,
+                inner: 0.0,
+                outer,
+            },
+        );
+        let plan = Plan::new(&VIEW, 1.5, &[spot], ShadowBudget::default());
+        assert_eq!(plan.shadows[0] & CUBE, 0, "{outer}");
+        let v = &plan.views[plan.shadows[0] as usize];
+        let (right, up, _) = axes(-toward);
+        for k in 0..64 {
+            #[allow(clippy::cast_precision_loss)] // Small numbers.
+            let around = k as f32 / 64.0 * std::f32::consts::TAU;
+            let side = right * around.cos() + up * around.sin();
+            let edge = toward * outer.cos() + side * outer.sin();
+            let ([x, y, z], _) = project(&v.from_world, spot.at + edge * (spot.reach * 0.9));
+            let core = 1.0 / v.widen + 1e-4;
+            assert!(x.abs() <= core && y.abs() <= core, "{outer}: {x} {y}");
+            assert!(z > 0.0 && z < 1.0);
+        }
+    }
+    let wide = light(
+        Vec3::ZERO,
+        Beam::Cone {
+            toward: -Vec3::Y,
+            inner: 1.0,
+            outer: WIDEST_SPOT + 0.01,
+        },
+    );
+    let plan = Plan::new(&VIEW, 1.5, &[wide], ShadowBudget::default());
+    assert_ne!(plan.shadows[0] & CUBE, 0);
+    assert_eq!(plan.tiles_of(0).len(), 6);
+}
+
+#[test]
+fn a_spot_with_a_cookie_has_a_view_also_without_shadows() {
+    let cookie = |shadows, cookie, beam| Light {
+        shadows,
+        cookie,
+        ..light(Vec3::Y * 2.0, beam)
+    };
+    let lights = [
+        cookie(false, Some(2), SPOT),
+        cookie(true, Some(1), SPOT),
+        // Beyond the cookies there are, and on a bulb: none.
+        cookie(false, Some(u16::try_from(COOKIES).unwrap()), SPOT),
+        cookie(false, Some(0), Beam::Around),
+    ];
+    let plan = Plan::new(&VIEW, 1.5, &lights, ShadowBudget::default());
+    assert_eq!(plan.cookies, [2, 1, NONE, NONE]);
+    assert_eq!(plan.casting(), [1]);
+    let only = &plan.views[plan.shadows[0] as usize];
+    assert_eq!((only.page, only.widen), (-1, 1.0));
+    assert_eq!((plan.shadows[2], plan.shadows[3]), (NONE, NONE));
+    let mut lamps = crate::light::lamps(&lights, VIEW.eye).0;
+    plan.apply(&mut lamps);
+    assert_eq!(lamps[0].cookie, 2);
+    assert_eq!(lamps[1].shadow, plan.shadows[1]);
+}
+
+#[test]
+fn a_cookie_is_scaled_to_its_size_and_keeps_its_corners() {
+    let picture = Texture {
+        size: [2, 2],
+        rgba: vec![
+            255, 0, 0, 255, 0, 255, 0, 255, //
+            0, 0, 255, 255, 255, 255, 255, 255,
+        ]
+        .into(),
+    };
+    let scaled = cookie(&picture);
+    let side = COOKIE_SIZE as usize;
+    assert_eq!(scaled.len(), side * side * 4);
+    let at = |x: usize, y: usize| &scaled[(y * side + x) * 4..(y * side + x) * 4 + 4];
+    assert_eq!(at(0, 0), [255, 0, 0, 255]);
+    assert_eq!(at(side - 1, 0), [0, 255, 0, 255]);
+    assert_eq!(at(0, side - 1), [0, 0, 255, 255]);
+    assert_eq!(at(side - 1, side - 1), [255; 4]);
+    // Halfway, half of each.
+    assert_eq!(at(side / 2, 0)[0], 127);
+    // A picture with too few bytes is white.
+    let broken = Texture {
+        size: [4, 4],
+        rgba: vec![0; 3].into(),
+    };
+    assert!(cookie(&broken).iter().all(|&b| b == 255));
+}
+
+#[test]
+fn the_shader_finds_the_parts_of_a_view() {
+    use std::mem::offset_of;
+    let source = format!(
+        "{}{}\n{}",
+        crate::cluster::wgsl(),
+        "@group(0) @binding(0) var<uniform> globals: Globals; struct Globals { grid: Grid }
+@group(0) @binding(1) var atlas: texture_depth_2d_array;
+@group(0) @binding(2) var shadow_sampler: sampler_comparison;
+@group(0) @binding(3) var<storage, read> shadow_views: array<ShadowView>;
+@group(0) @binding(4) var cookies: texture_2d_array<f32>;
+@group(0) @binding(5) var cookie_sampler: sampler;",
+        wgsl()
+    );
+    let module = naga::front::wgsl::parse_str(&source)
+        .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
+    let ty = module
+        .types
+        .iter()
+        .find(|(_, t)| t.name.as_deref() == Some("ShadowView"))
+        .unwrap()
+        .1;
+    let naga::TypeInner::Struct { members, span } = &ty.inner else {
+        panic!("{ty:?}")
+    };
+    let found: Vec<_> = members
+        .iter()
+        .map(|m| (m.name.as_deref().unwrap(), m.offset as usize))
+        .collect();
+    let expected = [
+        ("from_world", offset_of!(ShadowView, from_world)),
+        ("rect", offset_of!(ShadowView, rect)),
+        ("page", offset_of!(ShadowView, page)),
+        ("texel", offset_of!(ShadowView, texel)),
+        ("far", offset_of!(ShadowView, far)),
+        ("widen", offset_of!(ShadowView, widen)),
+    ];
+    assert_eq!(found, expected);
+    assert_eq!(*span as usize, size_of::<ShadowView>());
+}
+
+// What follows draws, on a graphics card if there is one. Without, it checks only the calls.
+
+fn gpu() -> (Gpu, bool) {
+    match pollster::block_on(Gpu::new()) {
+        Ok(gpu) => (gpu, true),
+        Err(e) => {
+            use std::io::Write;
+            let _ = writeln!(
+                std::io::stderr(),
+                "SKIPPED the shadows of the graphics card: {e}"
+            );
+            (Gpu::noop(), false)
+        }
+    }
+}
+
+const SIZE: [u32; 2] = [256, 192];
+
+fn thing(shape: Shape, at: Vec3, turn: f32) -> Thing {
+    Thing {
+        shape,
+        at: Transform {
+            position: at,
+            rotation: Quat::from_axis_angle(Vec3::Y, turn),
+        },
+        color: [180; 3],
+        squares: false,
+        glow: 0.0,
+        material: Material::dielectric(0.9),
+    }
+}
+
+/// A floor, two boxes that stand on it, so that a shadow that leaves its caster shows, and a
+/// ball above it.
+fn stage() -> (Thing, Vec<Thing>) {
+    let floor = thing(
+        Shape::Box {
+            half: Vec3::new(30.0, 0.1, 30.0),
+        },
+        Vec3::new(0.0, -0.1, 0.0),
+        0.0,
+    );
+    let casters = vec![
+        thing(
+            Shape::Box {
+                half: Vec3::new(0.6, 0.8, 0.5),
+            },
+            Vec3::new(-2.0, 0.8, -1.0),
+            0.5,
+        ),
+        thing(
+            Shape::Box {
+                half: Vec3::new(0.4, 1.2, 0.4),
+            },
+            Vec3::new(2.2, 1.2, 1.5),
+            -0.3,
+        ),
+        thing(Shape::Sphere { radius: 0.6 }, Vec3::new(0.3, 1.4, 2.4), 0.0),
+    ];
+    (floor, casters)
+}
+
+fn draw(
+    gpu: &Gpu,
+    view: &View,
+    lights: &[Light],
+    budget: ShadowBudget,
+    things: &[Thing],
+) -> Vec<[f32; 3]> {
+    draw_with_cookies(gpu, view, lights, budget, things, &[])
+}
+
+fn draw_with_cookies(
+    gpu: &Gpu,
+    view: &View,
+    lights: &[Light],
+    budget: ShadowBudget,
+    things: &[Thing],
+    cookies: &[Texture],
+) -> Vec<[f32; 3]> {
+    let canvas = Canvas::new(gpu, SIZE);
+    let mut renderer = Renderer::new(gpu, Canvas::FORMAT);
+    renderer.set_shadow_budget(gpu, budget);
+    renderer.set_cookies(gpu, cookies);
+    renderer.set_lights(lights);
+    renderer.draw(gpu, &canvas.frame(), view, things);
+    let srgb = |c: u8| {
+        let c = f32::from(c) / 255.0;
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    canvas
+        .read(gpu)
+        .unwrap()
+        .chunks(4)
+        .map(|p| [srgb(p[0]), srgb(p[1]), srgb(p[2])])
+        .collect()
+}
+
+/// Where the ray through the middle of pixel `i` meets the floor, if it does before anything
+/// else.
+#[allow(clippy::cast_precision_loss)] // Small numbers.
+fn on_floor(view: &View, i: usize, casters: &[Thing]) -> Option<Vec3> {
+    let [w, h] = SIZE.map(|n| n as usize);
+    let (x, y) = (i % w, i / w);
+    let aspect = SIZE[0] as f32 / SIZE[1] as f32;
+    let ray = view.ray(
+        aspect,
+        (x as f32 + 0.5) / w as f32 * 2.0 - 1.0,
+        1.0 - (y as f32 + 0.5) / h as f32 * 2.0,
+    );
+    if ray.y >= -1e-3 {
+        return None;
+    }
+    let p = view.eye + ray * (-view.eye.y / ray.y);
+    if p.x.abs() > 25.0 || p.z.abs() > 25.0 || casters.iter().any(|c| c.blocks(view.eye, p)) {
+        return None;
+    }
+    Some(p)
+}
+
+/// How the light reaches a point, as the test sees it.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Truth {
+    Lit,
+    Shadowed,
+    /// Within `blur` of the edge of a shadow, where the samples around a point soften it.
+    Edge,
+}
+
+/// Whether `casters` hide the light from `p` and from the points around it on the floor.
+fn truth(p: Vec3, to_light: impl Fn(Vec3) -> Vec3, blur: f32, casters: &[Thing]) -> Truth {
+    let hidden = |q: Vec3| casters.iter().any(|c| c.blocks(q, to_light(q)));
+    let around = (0..8).map(|k| {
+        #[allow(clippy::cast_precision_loss)] // Small numbers.
+        let a = k as f32 / 8.0 * std::f32::consts::TAU;
+        p + Vec3::new(a.cos(), 0.0, a.sin()) * blur
+    });
+    let all: Vec<bool> = std::iter::once(p).chain(around).map(hidden).collect();
+    if all.iter().all(|&h| h) {
+        Truth::Shadowed
+    } else if all.iter().all(|&h| !h) {
+        Truth::Lit
+    } else {
+        Truth::Edge
+    }
+}
+
+/// How the shadows of one light came out on the floor.
+#[derive(Debug, Default)]
+struct Score {
+    lit: usize,
+    shadowed: usize,
+    /// Lit pixels that came out dark: acne.
+    acne: usize,
+    /// Shadowed pixels that came out lit: light that leaks, or a shadow that leaves its caster.
+    leaks: usize,
+}
+
+impl Score {
+    #[allow(clippy::cast_precision_loss)] // Small numbers.
+    fn shares(&self) -> (f64, f64) {
+        (
+            self.acne as f64 / self.lit.max(1) as f64,
+            self.leaks as f64 / self.shadowed.max(1) as f64,
+        )
+    }
+}
+
+/// Three pictures of one view, in linear light: lit by a light with its shadows, by the same
+/// light without them, and without the light.
+struct Pictures {
+    shadowed: Vec<[f32; 3]>,
+    open: Vec<[f32; 3]>,
+    none: Vec<[f32; 3]>,
+}
+
+/// Scores each pixel of the floor that the light reaches against the truth. `texel` is the size
+/// of a texel of the shadow at a point, in metres, from which the blur of an edge follows.
+fn tally(
+    view: &View,
+    pictures: &Pictures,
+    to_light: impl Fn(Vec3) -> Vec3,
+    texel: impl Fn(Vec3) -> f32,
+) -> Score {
+    let casters = stage().1;
+    let Pictures {
+        shadowed,
+        open,
+        none,
+    } = pictures;
+    let mut score = Score::default();
+    for i in 0..shadowed.len() {
+        let Some(p) = on_floor(view, i, &casters) else {
+            continue;
+        };
+        let light = open[i][1] - none[i][1];
+        // Where the light gives enough to tell, below white.
+        if light < 0.05 || open[i][1] > 0.95 {
+            continue;
+        }
+        let share = (open[i][1] - shadowed[i][1]) / light;
+        // The samples around a point reach 1.5 texels, and the point is lifted up to 3.
+        match truth(p, &to_light, 4.0 * texel(p), &casters) {
+            Truth::Lit => {
+                score.lit += 1;
+                score.acne += usize::from(share > 0.5);
+            }
+            Truth::Shadowed => {
+                score.shadowed += 1;
+                score.leaks += usize::from(share < 0.5);
+            }
+            Truth::Edge => {}
+        }
+    }
+    score
+}
+
+/// The floor and its casters.
+fn staged() -> Vec<Thing> {
+    let (floor, casters) = stage();
+    std::iter::once(floor).chain(casters).collect()
+}
+
+/// Draws the floor lit by `with`, then by `without`, then as `dark` has it.
+fn pictures(
+    gpu: &Gpu,
+    view: &View,
+    with: &[Light],
+    without: &[Light],
+    dark: (&View, &[Light]),
+) -> Pictures {
+    let things = staged();
+    let budget = ShadowBudget::default();
+    Pictures {
+        shadowed: draw(gpu, view, with, budget, &things),
+        open: draw(gpu, view, without, budget, &things),
+        none: draw(gpu, dark.0, dark.1, budget, &things),
+    }
+}
+
+fn report(name: &str, score: &Score) {
+    use std::io::Write;
+    let (acne, leaks) = score.shares();
+    let _ = writeln!(
+        std::io::stderr(),
+        "{name}: {} lit, {} shadowed, acne {:.4}%, leaks {:.4}%",
+        score.lit,
+        score.shadowed,
+        acne * 100.0,
+        leaks * 100.0
+    );
+}
+
+/// The numbers the issue asks for: a known occluder darkens the pixels it should, and acne and
+/// shadows that leave their casters stay below a set share.
+fn holds(name: &str, score: &Score) {
+    report(name, score);
+    let (acne, leaks) = score.shares();
+    assert!(
+        score.lit > 2000 && score.shadowed > 300,
+        "{name}: {score:?}"
+    );
+    assert!(acne < 0.002, "{name}: {score:?}");
+    assert!(leaks < 0.01, "{name}: {score:?}");
+}
+
+/// The texel of the cascade that holds `p`, as `cascaded` in shadow.wgsl picks it.
+fn cascade_texel(plan: &Plan, first: u32, view: &View, p: Vec3) -> f32 {
+    let m = view.eye_matrix();
+    let depth = -(m[0][2] * p.x + m[1][2] * p.y + m[2][2] * p.z + m[3][2]);
+    (0..CASCADES)
+        .map(|c| plan.views[first as usize + c])
+        .find(|v| depth <= v.far)
+        .map_or(0.0, |v| v.texel)
+}
+
+#[allow(clippy::cast_precision_loss)] // Small numbers.
+fn aspect() -> f32 {
+    SIZE[0] as f32 / SIZE[1] as f32
+}
+
+/// Where the sun shines from in [`VIEW`], far enough to pass every caster.
+fn sun_from(q: Vec3) -> Vec3 {
+    q + VIEW.to_sun.normalized().unwrap() * 100.0
+}
+
+#[test]
+fn the_sun_casts_through_its_cascades() {
+    let (gpu, draws) = gpu();
+    let below = View {
+        to_sun: -Vec3::Y,
+        ..VIEW
+    };
+    let plan = Plan::new(&VIEW, aspect(), &[], ShadowBudget::default());
+    let things = staged();
+    let pictures = Pictures {
+        shadowed: draw(&gpu, &VIEW, &[], ShadowBudget::default(), &things),
+        // Without a budget, the sun casts none.
+        open: draw(
+            &gpu,
+            &VIEW,
+            &[],
+            ShadowBudget { views: 0, pages: 1 },
+            &things,
+        ),
+        none: draw(&gpu, &below, &[], ShadowBudget::default(), &things),
+    };
+    if draws {
+        let texel = |p| cascade_texel(&plan, plan.sun, &VIEW, p);
+        holds("sun", &tally(&VIEW, &pictures, sun_from, texel));
+    }
+}
+
+#[test]
+fn a_parallel_light_casts_through_its_cascades() {
+    let (gpu, draws) = gpu();
+    let view = View {
+        to_sun: -Vec3::Y,
+        ..VIEW
+    };
+    let toward = Vec3::new(-0.8, -0.7, 0.4);
+    let moon = Light {
+        strength: 0.6,
+        ..light(Vec3::ZERO, Beam::Parallel { toward })
+    };
+    let plan = Plan::new(&view, aspect(), &[moon], ShadowBudget::default());
+    let first = plan.shadows[0];
+    let to_light = -toward.normalized().unwrap();
+    let without = Light {
+        shadows: false,
+        ..moon
+    };
+    let pictures = pictures(&gpu, &view, &[moon], &[without], (&view, &[]));
+    if draws {
+        let texel = |p| cascade_texel(&plan, first, &view, p);
+        holds(
+            "parallel",
+            &tally(&view, &pictures, |q| q + to_light * 100.0, texel),
+        );
+    }
+}
+
+/// The texel of view `v` of a perspective light at `p`, in metres.
+fn perspective_texel(v: &ShadowView, p: Vec3) -> f32 {
+    v.texel * project(&v.from_world, p).1
+}
+
+fn lamp_score(gpu: &Gpu, draws: bool, name: &str, lamp: Light) {
+    let view = View {
+        to_sun: -Vec3::Y,
+        ..VIEW
+    };
+    let plan = Plan::new(&view, aspect(), &[lamp], ShadowBudget::default());
+    let first = plan.shadows[0];
+    let cube = first & CUBE != 0;
+    let first = (first & !CUBE) as usize;
+    let without = Light {
+        shadows: false,
+        ..lamp
+    };
+    let pictures = pictures(gpu, &view, &[lamp], &[without], (&view, &[]));
+    if draws {
+        let texel = |p: Vec3| {
+            let face = if cube { face_toward(p - lamp.at) } else { 0 };
+            perspective_texel(&plan.views[first + face], p)
+        };
+        holds(name, &tally(&view, &pictures, |_| lamp.at, texel));
+    }
+}
+
+#[test]
+fn a_bulb_casts_through_its_cube() {
+    let (gpu, draws) = gpu();
+    let bulb = Light {
+        strength: 10.0,
+        reach: 14.0,
+        ..light(Vec3::new(0.4, 3.2, 0.2), Beam::Around)
+    };
+    lamp_score(&gpu, draws, "bulb", bulb);
+}
+
+#[test]
+fn a_spot_casts_through_its_view() {
+    let (gpu, draws) = gpu();
+    let spot = Light {
+        strength: 14.0,
+        reach: 14.0,
+        ..light(
+            Vec3::new(-0.5, 4.0, 1.0),
+            Beam::Cone {
+                toward: Vec3::new(0.1, -1.0, -0.15),
+                inner: 0.6,
+                outer: 0.9,
+            },
+        )
+    };
+    lamp_score(&gpu, draws, "spot", spot);
+}
+
+#[test]
+fn a_wide_spot_casts_through_a_cube() {
+    let (gpu, draws) = gpu();
+    let spot = Light {
+        strength: 10.0,
+        reach: 14.0,
+        ..light(
+            Vec3::new(0.5, 3.5, 0.0),
+            Beam::Cone {
+                toward: Vec3::new(0.0, -1.0, 0.1),
+                inner: 1.2,
+                outer: 1.5,
+            },
+        )
+    };
+    lamp_score(&gpu, draws, "wide spot", spot);
+}
+
+/// A cookie whose top left quarter is white and the rest black darkens the floor under the spot
+/// where it should: the top toward the spot's up, the left away from its right.
+#[test]
+fn a_cookie_shapes_the_light_of_a_spot() {
+    let (gpu, draws) = gpu();
+    let view = View {
+        to_sun: -Vec3::Y,
+        ..VIEW
+    };
+    let toward = Vec3::new(0.0, -1.0, 0.0);
+    let outer = 0.7;
+    let spot = Light {
+        strength: 10.0,
+        reach: 10.0,
+        // With a tile, whose border the cookie leaves out.
+        shadows: true,
+        cookie: Some(3),
+        ..light(
+            Vec3::new(0.0, 4.0, 0.0),
+            Beam::Cone {
+                toward,
+                inner: outer - 0.05,
+                outer,
+            },
+        )
+    };
+    let mut rgba = vec![0u8; 4 * 4 * 4];
+    for (i, p) in rgba.chunks_mut(4).enumerate() {
+        let white = i % 4 < 2 && i / 4 < 2;
+        p.copy_from_slice(&if white { [255; 4] } else { [0, 0, 0, 255] });
+    }
+    let picture = Texture {
+        size: [4, 4],
+        rgba: rgba.into(),
+    };
+    let floor = stage().0;
+    let blank = Texture {
+        size: [1, 1],
+        rgba: vec![255; 4].into(),
+    };
+    let mut cookies = vec![blank; 4];
+    cookies[3] = picture;
+    let budget = ShadowBudget::default();
+    let through = draw_with_cookies(&gpu, &view, &[spot], budget, &[floor], &cookies);
+    let open = draw(
+        &gpu,
+        &view,
+        &[Light {
+            cookie: None,
+            ..spot
+        }],
+        budget,
+        &[floor],
+    );
+    let none = draw(&gpu, &view, &[], budget, &[floor]);
+    if !draws {
+        return;
+    }
+    if draws {
+        let pictures = Pictures {
+            shadowed: through,
+            open,
+            none,
+        };
+        let (counted, wrong) = cookie_tally(&view, &spot, &pictures);
+        assert!(counted > 1000, "{counted}");
+        assert_eq!(wrong, 0, "of {counted}");
+    }
+}
+
+/// How much of a spot's light the cookie of [`a_cookie_shapes_the_light_of_a_spot`] lets
+/// through to `p`: all in its top left quarter, none elsewhere. None near where the picture
+/// blends its quarters.
+fn cookie_through(spot: &Light, p: Vec3) -> Option<f32> {
+    let Beam::Cone { toward, outer, .. } = spot.beam else {
+        return None;
+    };
+    let (right, up, _) = axes(-toward);
+    let away = p - spot.at;
+    let depth = away.dot(toward);
+    let (u, v) = (
+        away.dot(right) / (depth * outer.tan()) * 0.5 + 0.5,
+        0.5 - away.dot(up) / (depth * outer.tan()) * 0.5,
+    );
+    if (u - 0.5).abs() < 0.15 || (v - 0.5).abs() < 0.15 {
+        return None;
+    }
+    Some(if u < 0.5 && v < 0.5 { 1.0 } else { 0.0 })
+}
+
+/// The pixels of the floor that the spot lights and the cookie decides, and those of them whose
+/// light differs from what the cookie lets through by more than 0.2.
+fn cookie_tally(view: &View, spot: &Light, pictures: &Pictures) -> (usize, usize) {
+    let (mut counted, mut wrong) = (0, 0);
+    for i in 0..pictures.shadowed.len() {
+        let Some(p) = on_floor(view, i, &[]) else {
+            continue;
+        };
+        let (through, open, none) = (
+            pictures.shadowed[i][1],
+            pictures.open[i][1],
+            pictures.none[i][1],
+        );
+        let light = open - none;
+        if light < 0.05 || open > 0.95 {
+            continue;
+        }
+        let Some(expected) = cookie_through(spot, p) else {
+            continue;
+        };
+        counted += 1;
+        wrong += usize::from(((through - none) / light - expected).abs() > 0.2);
+    }
+    (counted, wrong)
+}
+
+/// The measures above, on pictures made from the truth, also without a graphics card: right
+/// pictures score nothing wrong, and each wrong one is counted.
+#[test]
+fn the_measures_count_acne_leaks_and_wrong_cookies() {
+    let floor = |value: &dyn Fn(Vec3) -> f32| -> Vec<[f32; 3]> {
+        (0..(SIZE[0] * SIZE[1]) as usize)
+            .map(|i| [on_floor(&VIEW, i, &stage().1).map_or(0.0, value); 3])
+            .collect()
+    };
+    // As a perfect renderer would light the floor: dim where a caster hides the light.
+    let casters = stage().1;
+    let lit = |p: Vec3, from: &dyn Fn(Vec3) -> Vec3| {
+        if casters.iter().any(|c| c.blocks(p, from(p))) {
+            0.1
+        } else {
+            0.5
+        }
+    };
+    let plan = Plan::new(&VIEW, aspect(), &[], ShadowBudget::default());
+    let texel = |p| cascade_texel(&plan, plan.sun, &VIEW, p);
+    let right = Pictures {
+        shadowed: floor(&|p| lit(p, &sun_from)),
+        open: floor(&|_| 0.5),
+        none: floor(&|_| 0.1),
+    };
+    let score = tally(&VIEW, &right, sun_from, texel);
+    holds("the truth", &score);
+    assert_eq!((score.acne, score.leaks), (0, 0));
+    let dark = Pictures {
+        shadowed: floor(&|_| 0.1),
+        ..right
+    };
+    let all_dark = tally(&VIEW, &dark, sun_from, texel);
+    assert_eq!(all_dark.acne, all_dark.lit);
+    let bright = Pictures {
+        shadowed: floor(&|_| 0.5),
+        ..dark
+    };
+    let all_bright = tally(&VIEW, &bright, sun_from, texel);
+    assert_eq!(
+        (all_bright.acne, all_bright.leaks),
+        (0, all_bright.shadowed)
+    );
+    // A bulb, with the texels of its cube.
+    let bulb = light(Vec3::new(0.4, 3.2, 0.2), Beam::Around);
+    let plan = Plan::new(&VIEW, aspect(), &[bulb], ShadowBudget::default());
+    let first = (plan.shadows[0] & !CUBE) as usize;
+    let texel = |p: Vec3| perspective_texel(&plan.views[first + face_toward(p - bulb.at)], p);
+    let pictures = Pictures {
+        shadowed: floor(&|p| lit(p, &|_| bulb.at)),
+        ..bright
+    };
+    let score = tally(&VIEW, &pictures, |_| bulb.at, texel);
+    assert!(score.lit > 2000 && score.shadowed > 300, "{score:?}");
+    assert_eq!((score.acne, score.leaks), (0, 0));
+    // A cookie: the light it lets through, then the opposite.
+    let spot = Light {
+        at: Vec3::new(0.0, 4.0, 0.0),
+        beam: Beam::Cone {
+            toward: -Vec3::Y,
+            inner: 0.65,
+            outer: 0.7,
+        },
+        ..bulb
+    };
+    let inside = |p: Vec3| (p - spot.at).normalized().unwrap().dot(-Vec3::Y) > 0.7f32.cos();
+    let through = |flip: bool| {
+        move |p: Vec3| match cookie_through(&spot, p) {
+            Some(t) if inside(p) => 0.1 + 0.4 * if flip { 1.0 - t } else { t },
+            _ => 0.1,
+        }
+    };
+    let cone = Pictures {
+        shadowed: floor(&through(false)),
+        open: floor(&|p| if inside(p) { 0.5 } else { 0.1 }),
+        none: floor(&|_| 0.1),
+    };
+    let (counted, wrong) = cookie_tally(&VIEW, &spot, &cone);
+    assert!(counted > 1000 && wrong == 0, "{counted} {wrong}");
+    let flipped = Pictures {
+        shadowed: floor(&through(true)),
+        ..cone
+    };
+    assert_eq!(cookie_tally(&VIEW, &spot, &flipped), (counted, counted));
+}
+
+/// Shadows of every kind at once, more than the budget, and a smaller budget after, also on CI.
+#[test]
+fn the_calls_to_wgpu_are_valid_with_every_kind_of_shadow() {
+    let gpu = Gpu::noop();
+    let mut random = Random(8);
+    let lights = scattered(200, &mut random);
+    let (floor, mut things) = stage();
+    things.push(floor);
+    let canvas = Canvas::new(&gpu, [32, 16]);
+    let mut renderer = Renderer::new(&gpu, Canvas::FORMAT);
+    renderer.set_lights(&lights);
+    renderer.set_cookies(
+        &gpu,
+        &[Texture {
+            size: [3, 2],
+            rgba: vec![9; 24].into(),
+        }],
+    );
+    renderer.draw(&gpu, &canvas.frame(), &VIEW, &things);
+    for budget in [
+        ShadowBudget {
+            views: 300,
+            pages: 9,
+        },
+        ShadowBudget { views: 3, pages: 1 },
+        ShadowBudget::default(),
+    ] {
+        renderer.set_shadow_budget(&gpu, budget);
+        assert_eq!(renderer.shadow_budget(), budget.clamped());
+        renderer.draw(&gpu, &canvas.frame(), &VIEW, &things);
+    }
+}
