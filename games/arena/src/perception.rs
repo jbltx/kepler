@@ -107,9 +107,12 @@ fn sees(world: &World, observer: Entity, behavior: &Behavior) -> Vec<Entity> {
 /// `State.Perceiving`.
 pub(crate) fn update(world: &mut World) {
     let rules = Rules::of(world);
-    // Of an observer that is gone, nothing is left to remove.
+    // Of an observer that is gone, nothing is left to remove. Nor of an effect that ended by itself,
+    // such as one with a duration: the next look applies a new one.
     let mut aware = std::mem::take(&mut world.resource_mut::<Aware>().0);
-    aware.retain(|(observer, _), _| kepler_ugas::view(world, *observer).is_some());
+    aware.retain(|(observer, _), handle| {
+        kepler_ugas::view(world, *observer).is_some_and(|v| v.handles().any(|h| h == *handle))
+    });
     world.resource_mut::<Aware>().0 = aware;
     let Some(effect) = rules.perceiving.map(EffectSpec::new) else {
         return;

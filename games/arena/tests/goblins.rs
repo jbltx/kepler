@@ -1,7 +1,8 @@
 //! What goblins do by themselves, beyond the playtests: other numbers, the dead, and saves.
 
-use kepler_arena::{Arena, DOCUMENTS, Refused, Setup};
-use kepler_ugas::TagId;
+use kepler_arena::{Arena, DOCUMENTS, Decision, Input, Refused, Setup};
+use kepler_replay::Game;
+use kepler_ugas::{EffectId, EffectSpec, TagId};
 use std::sync::Arc;
 
 #[path = "../examples/arena_digest.rs"]
@@ -119,13 +120,15 @@ fn the_dead_see_nobody_and_nobody_sees_them() {
     assert!(nobody_ever(&dead("instanceId: player-1")));
 }
 
+/// Goblins that see all around, so that goblin-1 sees the player from the start.
+const AROUND: (&str, &str, &str) = (BEHAVIOR, "defaultBaseValue: 45.0", "defaultBaseValue: 180");
+
 #[test]
 fn who_sees_all_around_sees_the_player_from_the_start() {
-    let around = (BEHAVIOR, "defaultBaseValue: 45.0", "defaultBaseValue: 180");
-    let setup = changed(&[around]).unwrap();
+    let setup = changed(&[AROUND]).unwrap();
     let mut arena = Arena::new(&setup, 7);
     for _ in 0..5 {
-        kepler_replay::Game::tick(&mut arena).unwrap();
+        arena.tick().unwrap();
     }
     // goblin-1 is 5.8 m away, goblin-2 7.2 m.
     assert_eq!(arena.aware_of("goblin-1"), ["player-1"]);
@@ -191,10 +194,121 @@ fn a_claw_needs_its_target_near_when_it_lands() {
         "",
     );
     assert_eq!(health_after_hits(&changed(&[unarmed]).unwrap()), 100.0);
-    let slow = ("goblin_claw.yaml", "  value: 1.5", "  value: 60");
+    let slow = ("goblin_claw.yaml", "  value: 1.9", "  value: 60");
     assert_eq!(
         health_after_hits(&changed(&[slow]).unwrap()),
         90.0,
         "one hit a minute"
+    );
+}
+
+/// Where somebody stands, along the ground.
+fn ground(arena: &Arena, name: &str) -> [f32; 2] {
+    let actor = arena.actors().find(|a| a.name == Some(name)).unwrap();
+    let p = actor.position.unwrap();
+    [p.x, p.z]
+}
+
+fn apart(arena: &Arena, one: &str, other: &str) -> f32 {
+    let ([x, z], [a, b]) = (ground(arena, one), ground(arena, other));
+    kepler_math::f32::sqrt((x - a) * (x - a) + (z - b) * (z - b))
+}
+
+#[test]
+fn a_fast_goblin_stops_at_its_reach() {
+    // 1.7 m in a tick, more than is left to 1.5 m.
+    let fast = (BEHAVIOR, "defaultBaseValue: 3.0", "defaultBaseValue: 100");
+    let setup = changed(&[AROUND, fast]).unwrap();
+    let mut arena = Arena::new(&setup, 7);
+    let mut nearest = f32::MAX;
+    for _ in 0..120 {
+        arena.tick().unwrap();
+        nearest = nearest.min(apart(&arena, "goblin-1", "player-1"));
+    }
+    assert!((1.48..1.5).contains(&nearest), "{nearest}");
+    assert!(
+        arena.value("player-1", "Health").unwrap() < 100.0,
+        "it claws"
+    );
+}
+
+#[test]
+fn a_goblin_doesnt_chase_who_died_since_it_looked() {
+    let setup = changed(&[AROUND]).unwrap();
+    let by_itself = Arena::new(&setup, 7);
+    let mut driven = Arena::new(&setup, 7);
+    for _ in 0..10 {
+        driven.tick().unwrap();
+    }
+    let chase = Input::Decide {
+        character: "goblin-1".into(),
+        decision: Decision::Chase("player-1".into()),
+    };
+    driven.input(&chase).unwrap();
+    for mut arena in [by_itself, driven] {
+        stays_when_its_target_dies(&mut arena);
+    }
+}
+
+fn stays_when_its_target_dies(arena: &mut Arena) {
+    for _ in 0..10 {
+        arena.tick().unwrap();
+    }
+    let player = arena.entity("player-1").unwrap();
+    let before = ground(arena, "goblin-1");
+    arena.tick().unwrap();
+    assert_ne!(ground(arena, "goblin-1"), before, "it chases");
+    // Not by its Health, so the body stays where it is.
+    let dead = EffectSpec::new(EffectId::of("DeadEffect"));
+    kepler_ugas::apply(arena.world_mut(), player, dead).unwrap();
+    assert_eq!(arena.aware_of("goblin-1"), ["player-1"]);
+    let before = ground(arena, "goblin-1");
+    arena.tick().unwrap();
+    assert_eq!(ground(arena, "goblin-1"), before);
+}
+
+#[test]
+fn awareness_that_runs_out_is_looked_for_again() {
+    let short = (
+        "goblin_perceiving.yaml",
+        "durationPolicy: Infinite\n",
+        "durationPolicy: HasDuration\nduration:\n  type: ScalableFloat\n  value: 0.2\n",
+    );
+    let setup = changed(&[AROUND, short]).unwrap();
+    let mut arena = Arena::new(&setup, 7);
+    let perceiving = TagId::of("State.Perceiving");
+    let mut stale = 0;
+    for _ in 0..120 {
+        arena.tick().unwrap();
+        let aware = arena.aware_of("goblin-1").len();
+        let tags = arena.view("goblin-1").unwrap().tag_count(perceiving);
+        if aware > tags {
+            stale += 1;
+        }
+    }
+    // An effect runs out at the end of a tick, at most once in 12, and arena sees it in the next.
+    assert!(stale <= 10, "{stale} ticks aware without the effect");
+    assert_eq!(arena.aware_of("goblin-1"), ["player-1"]);
+}
+
+#[test]
+fn a_claw_rests_for_1_5_s_after_its_hit() {
+    let setup = changed(&[AROUND]).unwrap();
+    let mut arena = Arena::new(&setup, 7);
+    let mut hits = vec![];
+    let mut health = 100.0;
+    for tick in 0..600 {
+        arena.tick().unwrap();
+        let now = arena.value("player-1", "Health").unwrap();
+        if now < health {
+            hits.push(tick);
+        }
+        health = now;
+    }
+    let gaps: Vec<u32> = hits.windows(2).map(|w| w[1] - w[0]).collect();
+    // The wind-up of 0.4 s, then 1.5 s, at 60 ticks a second.
+    assert!(
+        gaps.len() >= 3 && gaps.iter().all(|g| *g >= 114),
+        "{gaps:?}"
     );
 }

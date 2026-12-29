@@ -40,7 +40,7 @@ name: GoblinClawCooldown
 durationPolicy: HasDuration
 duration:
   type: ScalableFloat
-  value: 1.5
+  value: 1.9  # starts at activation: the wind-up of 0.4, then 1.5 after the hit
 grantedTags:
   - Cooldown.Ability.Claw
 ---

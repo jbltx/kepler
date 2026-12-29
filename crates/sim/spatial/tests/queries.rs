@@ -226,6 +226,62 @@ fn a_cone_has_its_apex_surface_and_angle() {
     assert_eq!(foes, [ahead, wide], "with the filter");
 }
 
+#[test]
+fn a_cone_holds_a_target_exactly_on_its_edge() {
+    let mut w = world();
+    let me = add(&mut w, "Red", Some([0.0; 3]));
+    let side = add(&mut w, "Blue", Some([0.0, 0.0, 3.0]));
+    let _behind_side = add(&mut w, "Blue", Some([-1e-9, 0.0, 3.0]));
+    let up = add(&mut w, "Blue", Some([0.0, 2.0, 0.0]));
+    let cone = |direction: [f64; 3], half: f64| {
+        overlap_cone(&w, me, [0.0; 3], direction, 4.0, half, &any()).unwrap()
+    };
+    // cos(90 degrees) rounds to 6e-17, not to 0.
+    assert_eq!(cone([1.0, 0.0, 0.0], 90.0), [me, side, up]);
+    assert_eq!(
+        cone([1.0, 1.0, 0.0], 45.0),
+        [me, up],
+        "on the edge of a diagonal"
+    );
+}
+
+/// Squares of these numbers would overflow to infinity, or underflow to 0.
+#[test]
+fn queries_take_the_largest_and_smallest_numbers() {
+    let mut w = world();
+    let me = add(&mut w, "Red", Some([0.0; 3]));
+    let huge = add(&mut w, "Blue", Some([1e200, 0.0, 0.0]));
+    let _huger = add(&mut w, "Blue", Some([1e201, 0.0, 0.0]));
+    assert_eq!(sphere(&w, me, 1e200, &any()), [me, huge]);
+    let x = [1.0, 0.0, 0.0];
+    let cone = |w: &World, range: f64, half: f64| {
+        overlap_cone(w, me, [0.0; 3], x, range, half, &any()).unwrap()
+    };
+    assert_eq!(cone(&w, 1e200, 10.0), [me, huge]);
+
+    let mut w = world();
+    let me = add(&mut w, "Red", Some([0.0; 3]));
+    let tiny = add(&mut w, "Blue", Some([1e-200, 0.0, 0.0]));
+    let _tinier = add(&mut w, "Blue", Some([2e-200, 0.0, 0.0]));
+    assert_eq!(sphere(&w, me, 1e-200, &any()), [me, tiny]);
+    assert_eq!(cone(&w, 1e-200, 10.0), [me, tiny]);
+    // 84 degrees away: a way this short is no reason to count it as the apex.
+    let mut w = world();
+    let me = add(&mut w, "Red", Some([0.0; 3]));
+    let _aside = add(&mut w, "Blue", Some([1e-200, 1e-199, 0.0]));
+    assert_eq!(cone(&w, 1.0, 10.0), [me]);
+
+    // The way from one end of the numbers to the other is longer than the largest.
+    let mut w = world();
+    let me = add(&mut w, "Red", Some([f64::MAX, 0.0, 0.0]));
+    let _other_end = add(&mut w, "Blue", Some([-f64::MAX, 0.0, 0.0]));
+    let found = overlap_sphere(&w, me, [f64::MAX, 0.0, 0.0], f64::MAX, &any()).unwrap();
+    assert_eq!(found, [me]);
+    let back = [-1.0, 0.0, 0.0];
+    let found = overlap_cone(&w, me, [f64::MAX, 0.0, 0.0], back, f64::MAX, 10.0, &any());
+    assert_eq!(found.unwrap(), [me]);
+}
+
 /// Distances count on each axis, and a direction off the axes keeps the angle of the cone.
 #[test]
 fn queries_measure_along_every_axis() {
