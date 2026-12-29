@@ -1,0 +1,20 @@
+[package]
+name = "kepler-delta"
+description = "Snapshot deltas: what a server sends a client, against the snapshot the client acknowledged"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+miniz_oxide = { workspace = true }
+
+[dev-dependencies]
+kepler-arena = { workspace = true }
+kepler-ecs = { workspace = true }
+kepler-replay = { workspace = true }
+serde_json = { workspace = true }
