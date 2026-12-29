@@ -1,5 +1,6 @@
 //! How long a frame of each sample takes on the graphics card: the scene alone, each of its stages
-//! alone, and all that is on at the start, against the budget of each stage and of a frame.
+//! alone, and all its stages that are on at the start, against the budget of each stage and of a
+//! frame.
 //! `kepler-render-samples --bench` measures natively, `node samples/render/web/run.mjs bench` in a
 //! browser.
 
@@ -27,8 +28,8 @@ pub struct Case {
     pub budget: Option<f64>,
 }
 
-/// For each sample, or the one named: the scene, each stage alone, and all that is on at the
-/// start.
+/// For each sample, or the one named: the scene, each stage alone, and all its stages that are
+/// on at the start.
 ///
 /// # Errors
 /// If a sample has no such name, or a stage has no budget.
@@ -69,10 +70,17 @@ pub fn cases(only: Option<&str>) -> crate::Result<(Vec<Sample>, Vec<Case>)> {
                 budget: Some(budget),
             });
         }
+        // An end pass, such as the zoomed inset, has no budget: its time would land on the stages.
+        let mut all = start;
+        for t in &sample.toggles {
+            if matches!(t.kind, Kind::End(_)) {
+                all.on.insert(t.id, false);
+            }
+        }
         cases.push(Case {
             name: format!("{}/all", sample.name),
             sample: i,
-            state: start,
+            state: all,
             budget: Some(total),
         });
     }
@@ -231,6 +239,22 @@ mod tests {
             .collect();
         // The scene keeps its own switches.
         assert_eq!(on, ["pictures", "normals", "sun", "fxaa"]);
+    }
+
+    #[test]
+    fn all_has_no_end_pass_on_since_it_has_no_budget() {
+        let (samples, all) = cases(None).unwrap();
+        let mut checked = 0;
+        for case in all.iter().filter(|c| c.name.ends_with("/all")) {
+            for t in &samples[case.sample].toggles {
+                if matches!(t.kind, Kind::End(_)) {
+                    assert!(!case.state.is_on(t.id), "{}: {}", case.name, t.id);
+                    checked += 1;
+                }
+            }
+        }
+        // The inset of anti-aliasing starts on.
+        assert!(checked > 0);
     }
 
     #[test]

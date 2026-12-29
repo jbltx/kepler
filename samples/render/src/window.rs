@@ -147,41 +147,41 @@ impl Open {
     }
 }
 
-struct App {
+/// What the window shows, and how somebody turned it. It needs no event loop, so a test can make
+/// one.
+struct Viewer {
     sample: Sample,
     state: State,
     panel: bool,
-    attributes: Option<WindowAttributes>,
-    proxy: EventLoopProxy<Opened>,
     open: Option<Open>,
     start: Instant,
     cursor: Option<PhysicalPosition<f64>>,
     dragging: bool,
-    failed: Option<Box<dyn std::error::Error>>,
 }
 
-impl App {
-    fn new(sample: Sample, attributes: WindowAttributes, proxy: EventLoopProxy<Opened>) -> Self {
+impl Viewer {
+    fn new(sample: Sample) -> Self {
         Self {
             state: State::new(&sample),
             sample,
             panel: true,
-            attributes: Some(attributes),
-            proxy,
             open: None,
             start: Instant::now(),
             cursor: None,
             dragging: false,
-            failed: None,
         }
     }
 
-    fn event(&mut self, events: &ActiveEventLoop, event: WindowEvent) -> Result {
+    /// Whether somebody wants to leave.
+    fn event(&mut self, event: WindowEvent) -> Result<bool> {
+        // The graphics card may take a while, and closing must work meanwhile too.
+        if matches!(event, WindowEvent::CloseRequested) {
+            return Ok(true);
+        }
         let Some(open) = &mut self.open else {
-            return Ok(());
+            return Ok(false);
         };
         match event {
-            WindowEvent::CloseRequested => events.exit(),
             WindowEvent::Resized(size) => open.screen.resize(&open.gpu, size.into()),
             WindowEvent::RedrawRequested => {
                 if let Some(frame) = open.screen.frame(&open.gpu)? {
@@ -236,7 +236,25 @@ impl App {
             }
             _ => {}
         }
-        Ok(())
+        Ok(false)
+    }
+}
+
+struct App {
+    viewer: Viewer,
+    attributes: Option<WindowAttributes>,
+    proxy: EventLoopProxy<Opened>,
+    failed: Option<Box<dyn std::error::Error>>,
+}
+
+impl App {
+    fn new(sample: Sample, attributes: WindowAttributes, proxy: EventLoopProxy<Opened>) -> Self {
+        Self {
+            viewer: Viewer::new(sample),
+            attributes: Some(attributes),
+            proxy,
+            failed: None,
+        }
     }
 
     fn end(&mut self, events: &ActiveEventLoop, result: Result) {
@@ -268,20 +286,24 @@ impl ApplicationHandler<Opened> for App {
     }
 
     fn user_event(&mut self, events: &ActiveEventLoop, opened: Opened) {
+        let viewer = &mut self.viewer;
         let opened = opened.map(|mut open| {
             open.screen
                 .resize(&open.gpu, open.window.inner_size().into());
-            open.drawer.set(&open.gpu, &self.sample, &self.state);
+            open.drawer.set(&open.gpu, &viewer.sample, &viewer.state);
             open.window.request_redraw();
-            self.start = Instant::now();
-            self.open = Some(open);
+            viewer.start = Instant::now();
+            viewer.open = Some(open);
         });
         self.end(events, opened);
     }
 
     fn window_event(&mut self, events: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
-        let result = self.event(events, event);
-        self.end(events, result);
+        match self.viewer.event(event) {
+            Ok(true) => events.exit(),
+            Ok(false) => {}
+            Err(e) => self.end(events, Err(e)),
+        }
     }
 }
 
@@ -322,6 +344,15 @@ mod tests {
             Some(Action::Move(-0.05))
         );
         assert_eq!(action(&Key::Named(NamedKey::Enter)), None);
+    }
+
+    #[test]
+    fn closing_works_before_the_graphics_card_is_ready() {
+        let mut viewer = Viewer::new(samples::find("materials").unwrap());
+        assert!(viewer.open.is_none());
+        let resized = WindowEvent::Resized(winit::dpi::PhysicalSize::new(10, 10));
+        assert!(!viewer.event(resized).unwrap());
+        assert!(viewer.event(WindowEvent::CloseRequested).unwrap());
     }
 
     #[test]
