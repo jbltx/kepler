@@ -617,9 +617,10 @@ impl Client {
         let checkpoint = arg(args, "checkpoint_frame").map_or(Some(0), whole);
         let checkpoint =
             checkpoint.ok_or_else(|| unsupported("a checkpoint that isn't a frame"))?;
+        // A frame the client hasn't run has no time: the client refuses the update for its frame.
         let at = usize::try_from(checkpoint).ok();
         let at = at.and_then(|f| self.frames.get(f).copied());
-        let at = at.ok_or_else(|| unsupported("a checkpoint frame that hasn't run"))?;
+        let at = at.unwrap_or(self.simulated);
         let number = |value: &Value| whole(value).and_then(|n| u32::try_from(n).ok());
         let numbers = |value: Option<&Value>| -> Result<Vec<u32>, Failure> {
             let values = value.and_then(Value::as_array).into_iter().flatten();
