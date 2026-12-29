@@ -31,8 +31,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 use tokio::runtime::Runtime;
-use tokio::sync::Semaphore;
 use tokio::sync::mpsc as queue;
+use tokio::sync::{Semaphore, SemaphorePermit};
 use tokio::task::JoinHandle;
 use wtransport::endpoint::endpoint_side;
 use wtransport::tls::Sha256Digest;
@@ -391,18 +391,8 @@ impl Transport for Connection {
                 let _ = self.connection.send_datagram(bytes);
             }
             Channel::Message => {
-                let connection = self.connection.clone();
-                self.runtime.spawn(async move {
-                    let Ok(opening) = connection.open_uni().await else {
-                        return;
-                    };
-                    let Ok(mut stream) = opening.await else {
-                        return;
-                    };
-                    if stream.write_all(&bytes).await.is_ok() {
-                        let _ = stream.finish().await;
-                    }
-                });
+                self.runtime
+                    .spawn(send_alone(self.connection.clone(), bytes));
             }
             Channel::Ordered => {
                 let _ = self.ordered.send(bytes);
@@ -416,6 +406,13 @@ impl Transport for Connection {
         self.room.add_permits(received.bytes.len());
         Some(received)
     }
+}
+
+/// Sends a message on a stream of its own. Nothing if the connection closed.
+async fn send_alone(connection: wtransport::Connection, bytes: Vec<u8>) -> Option<()> {
+    let mut stream = connection.open_uni().await.ok()?.await.ok()?;
+    stream.write_all(&bytes).await.ok()?;
+    stream.finish().await.ok()
 }
 
 /// A message on a stream of its own, or nothing if it is too large or the stream broke.
@@ -439,9 +436,8 @@ async fn read_whole(mut stream: RecvStream, most: usize) -> Option<Vec<u8>> {
 /// Takes `bytes` of room in the queue, and keeps them until the game takes the message.
 async fn take(room: &Semaphore, bytes: usize) {
     let bytes = u32::try_from(bytes).expect("at most the queue's room");
-    if let Ok(permit) = room.acquire_many(bytes).await {
-        permit.forget();
-    }
+    // The room never closes.
+    let _ = room.acquire_many(bytes).await.map(SemaphorePermit::forget);
 }
 
 /// [`take`] if there is room now.

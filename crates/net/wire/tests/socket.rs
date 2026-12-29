@@ -440,12 +440,23 @@ fn a_client_that_sends_more_than_the_server_reads_waits() {
         assert!(server.queued() <= MOST, "{} bytes queued", server.queued());
         server.queued() >= MOST - 2 * EACH
     });
+    // Datagrams that don't fit are dropped, as lost ones: about 240 KB, while less than 128 KiB
+    // is free.
+    for _ in 0..200 {
+        client
+            .send(Channel::Datagram, vec![0; client.max_datagram()])
+            .unwrap();
+    }
+    assert!(server.queued() <= MOST, "{} bytes queued", server.queued());
     let mut ordered = vec![];
     let mut messages = vec![];
     until("every message", || {
         server.wait(LOOK);
         while let Some(received) = server.receive() {
             assert!(server.queued() <= MOST, "{} bytes queued", server.queued());
+            if received.channel == Channel::Datagram {
+                continue;
+            }
             let i = u64::from_le_bytes(received.bytes[..8].try_into().unwrap());
             let i = usize::try_from(i).unwrap();
             assert_eq!(received.bytes, message(i));
@@ -459,12 +470,95 @@ fn a_client_that_sends_more_than_the_server_reads_waits() {
     assert_eq!(ordered, (COUNT..2 * COUNT).collect::<Vec<_>>());
     messages.sort_unstable();
     assert_eq!(messages, (0..COUNT).collect::<Vec<_>>());
-    // The ordered stream keeps room for its next read.
-    assert!(
-        server.queued() <= 16 * 1024,
-        "{} bytes queued",
-        server.queued()
+    // The ordered stream keeps room for its next read. Datagrams may still come, and go.
+    until("an empty queue", || {
+        while server.receive().is_some() {}
+        server.queued() <= 16 * 1024
+    });
+}
+
+/// A client that isn't ours, with streams that break: one too large, one reset. The server
+/// drops their messages and reads the others. An ordered stream that ends is no harm.
+#[test]
+fn streams_that_break_are_dropped() {
+    let (mut listener, url) = listen();
+    let runtime = raw_runtime();
+    let (_endpoint, raw) = runtime.block_on(raw_connect(&listener, &url));
+    let mut server = None;
+    until("the client", || {
+        server = listener.accept();
+        server.is_some()
+    });
+    let mut server = server.unwrap();
+    let mut reset = runtime.block_on(async {
+        let mut reset = raw.open_uni().await.unwrap().await.unwrap();
+        reset.write_all(b"half").await.unwrap();
+        reset
+    });
+    // The server reads it now: it took room for the largest message.
+    until("the server reading", || server.queued() >= 1 << 16);
+    runtime.block_on(async {
+        reset.reset(0u32.into()).unwrap();
+        let mut large = raw.open_uni().await.unwrap().await.unwrap();
+        // The server stops it, so the write may fail.
+        let _ = large.write_all(&vec![1; (1 << 16) + 1]).await;
+        let mut fine = raw.open_uni().await.unwrap().await.unwrap();
+        fine.write_all(b"fine").await.unwrap();
+        fine.finish().await.unwrap();
+        let (mut send, _receive) = raw.open_bi().await.unwrap().await.unwrap();
+        send.write_all(&[4, 0, 0, 0]).await.unwrap();
+        send.write_all(b"last").await.unwrap();
+        send.finish().await.unwrap();
+    });
+    let mut arrived = vec![];
+    until("the whole messages", || {
+        if server.wait(LOOK) {
+            // What arrived waits until `receive` takes it.
+            assert!(server.wait(LOOK));
+        }
+        arrived.extend(std::iter::from_fn(|| server.receive()));
+        arrived.len() == 2
+    });
+    arrived.sort_by_key(|r| r.channel == Channel::Ordered);
+    assert_eq!(
+        arrived
+            .iter()
+            .map(|r| (r.channel, &r.bytes[..]))
+            .collect::<Vec<_>>(),
+        [
+            (Channel::Message, &b"fine"[..]),
+            (Channel::Ordered, &b"last"[..])
+        ]
     );
+    // The ended ordered stream gives back its room.
+    until("an empty queue", || server.queued() == 0);
+    assert!(!server.is_closed());
+}
+
+fn raw_runtime() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap()
+}
+
+/// A connection made with wtransport alone, which can send what a `Connection` refuses to.
+async fn raw_connect(
+    listener: &Listener,
+    url: &str,
+) -> (
+    wtransport::Endpoint<wtransport::endpoint::endpoint_side::Client>,
+    wtransport::Connection,
+) {
+    let hash = wtransport::tls::Sha256Digest::new(listener.certificate_hash());
+    let config = wtransport::ClientConfig::builder()
+        .with_bind_default()
+        .with_server_certificate_hashes([hash])
+        .build();
+    let endpoint = wtransport::Endpoint::client(config).unwrap();
+    let raw = endpoint.connect(url).await.unwrap();
+    (endpoint, raw)
 }
 
 /// A client that isn't ours writes a length over 64 KiB on the ordered stream. Nothing after it can
@@ -472,19 +566,9 @@ fn a_client_that_sends_more_than_the_server_reads_waits() {
 #[test]
 fn a_broken_ordered_stream_closes_the_connection() {
     let (mut listener, url) = listen();
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(1)
-        .enable_all()
-        .build()
-        .unwrap();
-    let hash = wtransport::tls::Sha256Digest::new(listener.certificate_hash());
-    let config = wtransport::ClientConfig::builder()
-        .with_bind_default()
-        .with_server_certificate_hashes([hash])
-        .build();
+    let runtime = raw_runtime();
     let (_endpoint, _raw, _stream) = runtime.block_on(async {
-        let endpoint = wtransport::Endpoint::client(config).unwrap();
-        let raw = endpoint.connect(&url).await.unwrap();
+        let (endpoint, raw) = raw_connect(&listener, &url).await;
         let (mut send, receive) = raw.open_bi().await.unwrap().await.unwrap();
         send.write_all(&(1u32 << 17).to_le_bytes()).await.unwrap();
         (endpoint, raw, (send, receive))

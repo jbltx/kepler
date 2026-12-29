@@ -104,6 +104,7 @@ fn a_client_joins_and_learns_the_servers_clock() {
     assert_eq!(events, [Event::Joined]);
     let welcome = *client.welcome().unwrap();
     assert!(matches!(client_events[..], [ClientEvent::Welcome(w)] if w == welcome));
+    assert_eq!(client.refusal(), None);
     assert_eq!(welcome.player, player);
     assert_eq!(welcome.tick, 300);
     assert_eq!(welcome.tick_micros, TICK);
