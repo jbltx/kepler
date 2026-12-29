@@ -1,0 +1,731 @@
+//! Client prediction of abilities, as UGAS §13.4–§13.8 and §8.8.4 specify it.
+//!
+//! The owning client of an entity [`predict`]s its own activations: each one is a [`Request`] with
+//! its [`PredictionKey`], sent to the authority exactly once whether the client could predict it or
+//! not. While its Base has no terminal outcome the request is pending, and what it changed is
+//! speculation on top of the last confirmed state. The authority runs the request with [`serve`] and
+//! answers with an [`Update`]: the outcomes of the Bases it resolved and its own [`State`] of the
+//! entity, from [`capture`]. The client installs that State and replays, on the owner alone, every
+//! prediction that the State doesn't hold yet (§13.5). So a confirm keeps the speculation the
+//! authority agrees with, and a reject takes away the cost, the cooldown and the tags of the
+//! activation, and leaves only what the authority sent.
+//!
+//! What this runtime doesn't predict yet goes to the authority: an ability that applies an effect to
+//! another entity, and one whose cost, cooldown or effects grant abilities, apply effects on expiry
+//! or are marked `Gameplay.Effect.AuthoritativeOnly`. A request always has one node, Sub 0.
+//!
+//! An installed State and a replay rank their waits and instances after all that the client's world
+//! has ranked, in the authority's order, so their ranks can differ from the authority's. Ranks only order events at one instant, and the
+//! order on the owner stays that of the authority.
+//!
+//! Time is the simulation time of UGAS. Kepler steps at a fixed rate, so a time is also a frame, and
+//! [`State::at`] is the checkpoint frame of §13.8.6.
+
+use crate::ability::NotActivated;
+use crate::content::{Content, Task};
+use crate::controller::{Controller, GrantHandle};
+use crate::runtime::{Overflow, Runtime};
+use crate::{TagId, Time};
+use kepler_ecs::{Component, Entity, World};
+use kepler_math::Pcg32;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+
+/// The ParentSub of a root (UGAS §13.8.1).
+pub const NONE: u16 = u16::MAX;
+
+/// The tag that keeps an effect off every client (UGAS §13.7).
+const AUTHORITATIVE_ONLY: &str = "Gameplay.Effect.AuthoritativeOnly";
+
+/// The identity of one activation that a client requested (UGAS §13.8.1). The client and the owning
+/// entity are those of the connection, so they aren't part of it here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PredictionKey {
+    pub epoch: u64,
+    /// 1, 2, 3, … in each epoch, one per request, with no gaps.
+    pub base: u32,
+    /// 0 for the root.
+    pub sub: u16,
+    /// [`NONE`] for the root.
+    pub parent_sub: u16,
+    /// The seed the authority assigned to the Base. `None` if the client has none, which keeps the
+    /// request from being predicted.
+    pub seed: Option<u64>,
+}
+
+/// What a client sends to the authority for one input (UGAS §13.4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Request {
+    pub key: PredictionKey,
+    pub grant: GrantHandle,
+    pub target: Option<Entity>,
+}
+
+/// Why a request went to the authority without a prediction. It is sent all the same.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Declined {
+    /// The client awaits a fresh State, after an invalid update.
+    NotReady,
+    /// The request has no seed (UGAS §13.8.1).
+    NoSeed,
+    /// This runtime can't predict the ability yet. See the [module](self).
+    Unsupported,
+    /// A check of UGAS §8.3 failed on the client, or the cost or the cooldown couldn't be applied.
+    Ineligible(NotActivated),
+}
+
+/// A request that [`predict`] made.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Submission {
+    /// Send it once. [`request`] gives it again to retransmit.
+    pub request: Request,
+    /// `Ok` if the client applied it speculatively.
+    pub predicted: Result<(), Declined>,
+}
+
+/// Why [`predict`] made no request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refused {
+    /// The entity has no controller or doesn't predict: see [`connect`].
+    NotConnected,
+    /// As many requests as the limit allows await the watermark (UGAS §13.8.5). Try again later.
+    Backpressure,
+    /// The epoch has used every Base. Renew it.
+    BaseExhausted,
+}
+
+impl fmt::Display for Refused {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::NotConnected => "the entity doesn't predict",
+            Self::Backpressure => "request budget exhausted",
+            Self::BaseExhausted => "invalid or exhausted Base",
+        })
+    }
+}
+
+impl std::error::Error for Refused {}
+
+/// Why [`serve`] activated nothing. The request is rejected.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unserved {
+    /// The key names no root of a Base.
+    InvalidKey,
+    NotActivated(NotActivated),
+}
+
+impl fmt::Display for Unserved {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidKey => f.write_str("invalid prediction key"),
+            Self::NotActivated(why) => why.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for Unserved {}
+
+/// The finite limits of a client (UGAS §13.8.2), which an adapter documents.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Limits {
+    /// Requests that hold their identity, from [`predict`] until the watermark passes their Base.
+    pub max_requests: u32,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self { max_requests: 64 }
+    }
+}
+
+/// The authority's state of one entity (UGAS §13.8.6). It holds what a prediction checkpoint holds:
+/// attributes, effects with their streams, grants and the abilities that run.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct State {
+    controller: Controller,
+    at: Time,
+}
+
+impl State {
+    /// The time it represents: the client's steps up to it are in it, the later ones are replayed.
+    #[must_use]
+    pub fn at(&self) -> Time {
+        self.at
+    }
+}
+
+/// The complete outcome of one Base (UGAS §13.8.4): one entry per node, in Sub order.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GroupOutcome {
+    pub base: u32,
+    pub accepted: Vec<bool>,
+}
+
+/// An authoritative update for the owning client (UGAS §13.8.6).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Update {
+    pub epoch: u64,
+    /// Newer than every update before it.
+    pub revision: u64,
+    /// Every Base up to it is terminal. 0: none.
+    pub resolved_through: u32,
+    pub outcomes: Vec<GroupOutcome>,
+    /// The Bases that `state` holds and that have no outcome in this update.
+    pub included: Vec<u32>,
+    pub state: State,
+}
+
+/// What [`update`] did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Reconciled {
+    /// Another epoch, or a revision that isn't newer: nothing changed.
+    Ignored,
+    /// The State is installed. `replayed` lists the Bases predicted again on top of it, `dropped`
+    /// those that failed a check of UGAS §8.3 there and left the journal.
+    Applied {
+        replayed: Vec<u32>,
+        dropped: Vec<u32>,
+    },
+}
+
+/// Why an update was refused. Nothing of it was installed; speculation is discarded and the client
+/// predicts nothing until a valid update comes (UGAS §13.5).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InvalidUpdate {
+    DecreasingWatermark,
+    WatermarkExceedsAllocated,
+    UnknownOrDuplicateGroup,
+    PartialGroup,
+    TerminalOutcomeChanged,
+    WatermarkCrossedPending,
+    UnknownRequest,
+    /// The State is later than the client's own time.
+    CheckpointAhead,
+    /// A replayed execution overflowed. The State is installed, and the speculation is gone.
+    Overflow(Overflow),
+}
+
+impl fmt::Display for InvalidUpdate {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::DecreasingWatermark => "decreasing resolution watermark",
+            Self::WatermarkExceedsAllocated => "resolution watermark exceeds allocated inputs",
+            Self::UnknownOrDuplicateGroup => "unknown or duplicate outcome group",
+            Self::PartialGroup => "partial group outcome",
+            Self::TerminalOutcomeChanged => "terminal outcome changed",
+            Self::WatermarkCrossedPending => "watermark crossed pending input",
+            Self::UnknownRequest => "unknown request",
+            Self::CheckpointAhead => "the checkpoint is later than the client",
+            Self::Overflow(overflow) => return write!(f, "the replay failed: {overflow}"),
+        })
+    }
+}
+
+impl std::error::Error for InvalidUpdate {}
+
+/// How a client's prediction stands, for one entity.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Status {
+    pub epoch: u64,
+    /// False while the client awaits a fresh State.
+    pub ready: bool,
+    /// Of the last update accepted. 0: none.
+    pub revision: u64,
+    pub watermark: u32,
+    /// Bases with no terminal outcome yet, ascending.
+    pub pending: Vec<u32>,
+    /// Bases of the speculation that a replay would run again, in the order they were made.
+    pub journal: Vec<u32>,
+}
+
+/// A request until the watermark passes it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct Held {
+    request: Request,
+    /// One per node, once the Base is terminal.
+    outcome: Option<Vec<bool>>,
+}
+
+/// A prediction that a replay runs again.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct Entry {
+    /// When the client made it.
+    at: Time,
+    request: Request,
+}
+
+/// The prediction state of an owning client. It is state, so a snapshot of the client has it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct Predictor {
+    epoch: u64,
+    limits: Limits,
+    last_base: u32,
+    ready: bool,
+    revision: u64,
+    watermark: u32,
+    /// The confirmed state that the journal starts from. `None` while the journal is empty.
+    baseline: Option<State>,
+    /// In the order they were made.
+    journal: Vec<Entry>,
+    /// By Base.
+    requests: Vec<Held>,
+}
+
+impl Component for Predictor {
+    const NAME: &str = "ugas.prediction";
+}
+
+impl Predictor {
+    fn held(&self, base: u32) -> Option<&Held> {
+        self.requests.iter().find(|h| h.request.key.base == base)
+    }
+
+    /// The tests of UGAS §13.5 and §13.8.6, in the order of the model's errors.
+    fn validate(&self, update: &Update, now: Time) -> Result<(), InvalidUpdate> {
+        let through = update.resolved_through;
+        if through < self.watermark {
+            return Err(InvalidUpdate::DecreasingWatermark);
+        }
+        if through > self.last_base {
+            return Err(InvalidUpdate::WatermarkExceedsAllocated);
+        }
+        let mut seen = vec![];
+        for group in &update.outcomes {
+            let base = group.base;
+            if base == 0 || base > self.last_base || seen.contains(&base) {
+                return Err(InvalidUpdate::UnknownOrDuplicateGroup);
+            }
+            seen.push(base);
+            // Retired already: a repeat need not be sent, and changes nothing.
+            let Some(held) = self.held(base) else {
+                continue;
+            };
+            if group.accepted.len() != 1 {
+                return Err(InvalidUpdate::PartialGroup);
+            }
+            if held
+                .outcome
+                .as_ref()
+                .is_some_and(|old| *old != group.accepted)
+            {
+                return Err(InvalidUpdate::TerminalOutcomeChanged);
+            }
+        }
+        // Not `watermark + 1`: that overflows once the watermark is at the last Base.
+        if (self.watermark..=through).skip(1).any(|base| {
+            let terminal = self.held(base).is_some_and(|h| h.outcome.is_some());
+            !terminal && !seen.contains(&base)
+        }) {
+            return Err(InvalidUpdate::WatermarkCrossedPending);
+        }
+        if update
+            .included
+            .iter()
+            .any(|b| *b == 0 || *b > self.last_base)
+        {
+            return Err(InvalidUpdate::UnknownRequest);
+        }
+        if update.state.at > now {
+            return Err(InvalidUpdate::CheckpointAhead);
+        }
+        Ok(())
+    }
+
+    /// Takes the outcomes, the revision and the watermark of a valid update.
+    fn accept(&mut self, update: &Update) {
+        for group in &update.outcomes {
+            let base = group.base;
+            if let Some(held) = self
+                .requests
+                .iter_mut()
+                .find(|h| h.request.key.base == base)
+            {
+                held.outcome = Some(group.accepted.clone());
+            }
+        }
+        self.revision = update.revision;
+        self.watermark = update.resolved_through;
+        let watermark = self.watermark;
+        self.requests.retain(|h| h.request.key.base > watermark);
+    }
+}
+
+/// Whether this runtime can predict an ability. See the [module](self).
+fn is_supported(content: &Content, grant: crate::AbilityId) -> bool {
+    let ability = content.granted(grant);
+    let authoritative_only = TagId::of(AUTHORITATIVE_ONLY);
+    let mut effects = vec![];
+    effects.extend(ability.cost);
+    effects.extend(ability.cooldown);
+    for task in &ability.tasks {
+        match task {
+            Task::ApplyEffectToTarget { .. } => return false,
+            Task::ApplyEffectToOwner(effect) => effects.push(*effect),
+            Task::WaitDelay(_) | Task::RemoveEffectFromOwner(_) | Task::Presentation(_) => {}
+        }
+    }
+    effects.into_iter().all(|id| {
+        let effect = content.known(id);
+        effect.granted_abilities.is_empty()
+            && effect.expiration_effects.is_empty()
+            && !effect
+                .effect_tags
+                .iter()
+                .any(|t| t.id() == authoritative_only)
+    })
+}
+
+impl Runtime<'_> {
+    /// Gives the waits and instances of a controller from another world new ranks, after all that
+    /// this world has ranked, in the same order. Its own ranks could be those of another entity here,
+    /// and then the queue of [`Runtime::run`] would keep one of the two events.
+    fn rerank(&mut self, controller: &mut Controller) {
+        let ranks = controller.activations.iter().map(|a| a.rank);
+        let ranks: BTreeSet<u64> = ranks
+            .chain(controller.running.iter().map(|r| r.rank))
+            .collect();
+        let fresh: BTreeMap<u64, u64> = ranks.into_iter().zip(self.clock.last_rank + 1..).collect();
+        for activation in &mut controller.activations {
+            activation.rank = fresh[&activation.rank];
+        }
+        for running in &mut controller.running {
+            running.rank = fresh[&running.rank];
+        }
+        self.clock.last_rank += fresh.len() as u64;
+    }
+
+    /// The activation stream of a request (UGAS §9.5 rule 3).
+    fn stream_of(key: PredictionKey) -> Option<Pcg32> {
+        key.seed.map(|seed| Pcg32::new(seed, key.sub))
+    }
+
+    /// Applies one request speculatively.
+    fn predict(
+        &mut self,
+        owner: Entity,
+        p: &mut Predictor,
+        request: Request,
+    ) -> Result<(), Declined> {
+        if !p.ready {
+            return Err(Declined::NotReady);
+        }
+        let stream = Self::stream_of(request.key).ok_or(Declined::NoSeed)?;
+        let gc = self.on(owner);
+        let ability = gc.grants.iter().find(|g| g.handle == request.grant);
+        let ability = ability
+            .ok_or(Declined::Ineligible(NotActivated::NotGranted))?
+            .ability;
+        if !is_supported(&self.content.clone(), ability) {
+            return Err(Declined::Unsupported);
+        }
+        let now = self.clock.now;
+        let before = p.journal.is_empty().then(|| State {
+            controller: self.on(owner).clone(),
+            at: now,
+        });
+        self.activate_with(owner, request.grant, request.target, Some(stream))
+            .map_err(Declined::Ineligible)?;
+        if before.is_some() {
+            p.baseline = before;
+        }
+        p.journal.push(Entry { at: now, request });
+        Ok(())
+    }
+
+    /// Puts `from` on the owner and runs the owner alone up to now, with these predictions on the way
+    /// (UGAS §13.8.5). Each is checked again. Returns those that applied, and the Bases of the others.
+    /// Nothing of the replay is an event or a note. If it fails, the owner has `from` and no prediction.
+    fn rebuild(
+        &mut self,
+        owner: Entity,
+        from: &State,
+        entries: Vec<Entry>,
+    ) -> Result<(Vec<Entry>, Vec<u32>), Overflow> {
+        let now = self.clock.now;
+        let effects = self.events.effects.len();
+        let abilities = self.events.abilities.len();
+        let notes = self.notes.count();
+        let mut controller = from.controller.clone();
+        self.rerank(&mut controller);
+        *self.on(owner) = controller.clone();
+        self.clock.now = from.at;
+        self.only = Some(owner);
+        let result = self.replay(owner, entries, now);
+        self.only = None;
+        if result.is_err() {
+            // No speculation stays: only the State, with what is due still to come.
+            *self.on(owner) = controller;
+        }
+        self.clock.now = now;
+        self.events.effects.truncate(effects);
+        self.events.abilities.truncate(abilities);
+        self.notes.truncate(notes);
+        result
+    }
+
+    fn replay(
+        &mut self,
+        owner: Entity,
+        entries: Vec<Entry>,
+        now: Time,
+    ) -> Result<(Vec<Entry>, Vec<u32>), Overflow> {
+        let (mut kept, mut dropped) = (vec![], vec![]);
+        for entry in entries {
+            // A prediction from before the State is made at its start.
+            let at = entry.at.max(self.clock.now);
+            self.run(|due| due < at)?;
+            self.clock.now = at;
+            let request = entry.request;
+            let stream = Self::stream_of(request.key);
+            match self.activate_with(owner, request.grant, request.target, stream) {
+                Ok(()) => kept.push(entry),
+                Err(_) => dropped.push(request.key.base),
+            }
+        }
+        self.run(|due| due < now)?;
+        Ok((kept, dropped))
+    }
+
+    /// Back to the baseline, with no speculation, until a valid update comes.
+    fn discard(&mut self, owner: Entity, p: &mut Predictor) {
+        if let Some(baseline) = p.baseline.take() {
+            // An overflow here leaves the execution due, and the next tick reports it.
+            let _ = self.rebuild(owner, &baseline, vec![]);
+        }
+        p.journal.clear();
+        p.ready = false;
+    }
+}
+
+/// Lets a world predict. A world that loads a snapshot of a predicting world needs it too.
+///
+/// # Panics
+/// If it was added before.
+pub fn install(world: &mut World) {
+    world.register::<Predictor>();
+}
+
+/// Makes an entity's controller predict, for the owning client in a connection epoch. Its state now
+/// is the confirmed one. `false` if it has no controller.
+///
+/// # Panics
+/// If the world has no UGAS or no [`install`] of prediction.
+pub fn connect(world: &mut World, owner: Entity, epoch: u64, limits: Limits) -> bool {
+    if !Runtime::new(world).controllers.contains(owner) {
+        return false;
+    }
+    let predictor = Predictor {
+        epoch,
+        limits,
+        last_base: 0,
+        ready: true,
+        revision: 0,
+        watermark: 0,
+        baseline: None,
+        journal: vec![],
+        requests: vec![],
+    };
+    world.insert(owner, predictor);
+    true
+}
+
+/// Makes a request to activate a grant, and predicts it if it can (UGAS §13.4): it pays the cost,
+/// starts the cooldown and runs the tasks as [`activate`](crate::activate) does, with the activation
+/// stream of `seed` and Sub 0. `seed` is the one the authority assigned to the next Base.
+///
+/// # Errors
+/// If there is no request to send. Nothing has changed then.
+///
+/// # Panics
+/// As [`connect`].
+pub fn predict(
+    world: &mut World,
+    owner: Entity,
+    grant: GrantHandle,
+    target: Option<Entity>,
+    seed: Option<u64>,
+) -> Result<Submission, Refused> {
+    let mut predictors = world.write::<Predictor>();
+    let mut runtime = Runtime::new(world);
+    let p = predictors
+        .get_mut(owner)
+        .filter(|_| runtime.controllers.contains(owner));
+    let p = p.ok_or(Refused::NotConnected)?;
+    if p.requests.len() >= p.limits.max_requests as usize {
+        return Err(Refused::Backpressure);
+    }
+    let base = p.last_base.checked_add(1).ok_or(Refused::BaseExhausted)?;
+    p.last_base = base;
+    let key = PredictionKey {
+        epoch: p.epoch,
+        base,
+        sub: 0,
+        parent_sub: NONE,
+        seed,
+    };
+    let request = Request { key, grant, target };
+    p.requests.push(Held {
+        request,
+        outcome: None,
+    });
+    let predicted = runtime.predict(owner, p, request);
+    Ok(Submission { request, predicted })
+}
+
+/// Reconciles the client with an authoritative update (UGAS §13.5): installs its State and replays
+/// the predictions the State doesn't hold. A rejected Base is gone with it.
+///
+/// # Errors
+/// If the update is invalid. See [`InvalidUpdate`].
+///
+/// # Panics
+/// As [`connect`].
+pub fn update(
+    world: &mut World,
+    owner: Entity,
+    update: &Update,
+) -> Result<Reconciled, InvalidUpdate> {
+    let mut predictors = world.write::<Predictor>();
+    let mut runtime = Runtime::new(world);
+    let p = predictors
+        .get_mut(owner)
+        .filter(|_| runtime.controllers.contains(owner));
+    let Some(p) = p.filter(|p| update.epoch == p.epoch && update.revision > p.revision) else {
+        return Ok(Reconciled::Ignored);
+    };
+    if let Err(why) = p.validate(update, runtime.clock.now) {
+        runtime.discard(owner, p);
+        return Err(why);
+    }
+    p.accept(update);
+    let journal = std::mem::take(&mut p.journal);
+    // No node of an incorporated Base is replayed (UGAS §13.8.6).
+    let incorporated = |base: u32| {
+        base <= p.watermark
+            || update.included.contains(&base)
+            || p.held(base).is_some_and(|h| h.outcome.is_some())
+    };
+    let left: Vec<Entry> = journal
+        .into_iter()
+        .filter(|e| !incorporated(e.request.key.base))
+        .collect();
+    p.ready = true;
+    match runtime.rebuild(owner, &update.state, left) {
+        Ok((kept, dropped)) => {
+            let replayed = kept.iter().map(|e| e.request.key.base).collect();
+            p.baseline = (!kept.is_empty()).then(|| update.state.clone());
+            p.journal = kept;
+            Ok(Reconciled::Applied { replayed, dropped })
+        }
+        Err(overflow) => {
+            p.baseline = None;
+            p.ready = false;
+            Err(InvalidUpdate::Overflow(overflow))
+        }
+    }
+}
+
+/// The request of a Base, to send it again. `None` once the watermark has passed it.
+#[must_use]
+pub fn request(world: &World, owner: Entity, base: u32) -> Option<Request> {
+    let predictors = world.read::<Predictor>();
+    predictors.get(owner)?.held(base).map(|h| h.request)
+}
+
+/// How the prediction of an entity stands. `None` if it doesn't predict.
+#[must_use]
+pub fn status(world: &World, owner: Entity) -> Option<Status> {
+    let predictors = world.read::<Predictor>();
+    let p = predictors.get(owner)?;
+    let pending = p.requests.iter().filter(|h| h.outcome.is_none());
+    Some(Status {
+        epoch: p.epoch,
+        ready: p.ready,
+        revision: p.revision,
+        watermark: p.watermark,
+        pending: pending.map(|h| h.request.key.base).collect(),
+        journal: p.journal.iter().map(|e| e.request.key.base).collect(),
+    })
+}
+
+/// The authority's side of a request (UGAS §13.4): activates the grant it names, with the activation
+/// stream of the seed the authority assigned to its Base and of its Sub. Whether the result is
+/// accepted is the outcome of the request.
+///
+/// # Errors
+/// As [`activate`](crate::activate).
+pub fn serve(
+    world: &mut World,
+    owner: Entity,
+    request: &Request,
+    seed: u64,
+) -> Result<(), Unserved> {
+    let key = request.key;
+    // The client's key is not trusted: this runtime serves roots only, and Sub 65535 names no stream.
+    if key.sub != 0 || key.parent_sub != NONE || key.base == 0 {
+        return Err(Unserved::InvalidKey);
+    }
+    let stream = Pcg32::new(seed, key.sub);
+    let mut runtime = Runtime::new(world);
+    runtime
+        .activate_with(owner, request.grant, request.target, Some(stream))
+        .map_err(Unserved::NotActivated)
+}
+
+/// The state of an entity, for an [`Update`]. `None` if it has no controller.
+#[must_use]
+pub fn capture(world: &World, owner: Entity) -> Option<State> {
+    let runtime = Runtime::new(world);
+    let controller = runtime.controllers.get(owner)?.clone();
+    Some(State {
+        controller,
+        at: runtime.clock.now,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ControllerId;
+    use crate::content::{ControllerDef, Definitions};
+    use std::sync::Arc;
+
+    /// No public call reaches the last Base in a test: it takes `u32::MAX` requests.
+    #[test]
+    fn an_update_after_the_last_base_resolved_is_valid() {
+        let definitions = Definitions {
+            controllers: vec![ControllerDef {
+                name: "Hero".into(),
+                ..ControllerDef::default()
+            }],
+            ..Definitions::default()
+        };
+        let mut world = World::new();
+        crate::install(&mut world, Arc::new(Content::new(definitions).unwrap()));
+        let hero = world.spawn();
+        crate::add_controller(&mut world, hero, ControllerId::of("Hero"), 1).unwrap();
+        let state = capture(&world, hero).unwrap();
+        let p = Predictor {
+            epoch: 1,
+            limits: Limits::default(),
+            last_base: u32::MAX,
+            ready: true,
+            revision: 1,
+            watermark: u32::MAX,
+            baseline: None,
+            journal: vec![],
+            requests: vec![],
+        };
+        let now = state.at;
+        let update = Update {
+            epoch: 1,
+            revision: 2,
+            resolved_through: u32::MAX,
+            outcomes: vec![],
+            included: vec![],
+            state,
+        };
+        assert_eq!(p.validate(&update, now), Ok(()));
+    }
+}

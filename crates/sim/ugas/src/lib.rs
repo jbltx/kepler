@@ -3,6 +3,7 @@
 //! All state is in the world, so snapshots and hashes cover it. The [`content`], which designers
 //! write, isn't state. An ability starts with [`activate`], [`activate_by_name`] or [`trigger`], and
 //! goes on by itself. [`save`] turns the state of one entity into a portable document and back.
+//! [`prediction`] lets the owning client of an entity predict its abilities.
 //!
 //! ```
 //! use kepler_ecs::{Schedule, World};
@@ -60,6 +61,7 @@
 mod ability;
 pub mod content;
 mod controller;
+pub mod prediction;
 mod runtime;
 pub mod save;
 mod time;
