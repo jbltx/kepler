@@ -245,7 +245,7 @@ struct Layers {
 
 // The most light that post effects get. The shine of a smooth metal can pass the largest 16-bit
 // number, 65504, which would be written as infinity, and tone mapping makes NaN of that. Half of it
-// leaves room for a pass that adds as much again, as bloom does.
+// leaves room for a pass that adds as much again. Bloom adds five levels, so it caps them itself.
 const BRIGHTEST = 32768.0;
 
 @fragment
