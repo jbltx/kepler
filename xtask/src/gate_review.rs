@@ -430,24 +430,34 @@ mod tests {
         assert!(!moved(None, "b"));
     }
 
-    /// Concurrency keyed by the head commit, in the job: a status that isn't `gate-review` must not
-    /// cancel a run, and a PR run and a status run of one commit must not race.
+    /// Concurrency keyed by the head commit, at the workflow level as in main-green.yml (a job-level
+    /// group made every PR run fail to start). A status that isn't `gate-review` gets a group of
+    /// its own, so it can't cancel a run, and a PR run and a status run of one commit share one.
     #[test]
     fn loosening_yml_serializes_runs_of_one_commit() {
         let yml = include_str!("../../.github/workflows/loosening.yml");
+        let (head, job) = yml.split_once("\njobs:\n").unwrap();
         assert!(
-            !yml.lines().any(|l| l.starts_with("concurrency:")),
-            "concurrency belongs to the filtered job"
+            !job.lines()
+                .any(|l| l.trim_start().starts_with("concurrency:")),
+            "concurrency belongs to the workflow"
         );
-        let (_, job) = yml.split_once("\njobs:\n").unwrap();
-        let group = job
+        let group: String = head
             .lines()
-            .find(|l| l.trim_start().starts_with("group:"))
-            .expect("the job has a concurrency group");
+            .skip_while(|l| *l != "concurrency:")
+            .take_while(|l| !l.trim_start().starts_with("cancel-in-progress"))
+            .collect();
         assert!(
             group.contains("github.event.pull_request.head.sha || github.event.sha"),
             "{group}"
         );
+        assert!(
+            group.contains("github.event.context == 'gate-review'"),
+            "{group}"
+        );
+        assert!(group.contains("github.run_id"), "{group}");
+        // An edit that keeps the base sets nothing, so it must not share the group and cancel.
+        assert!(group.contains("github.event.changes.base"), "{group}");
         assert!(!group.contains(".number"), "{group}");
         // The run passes its commit, so that it skips a PR that moved on.
         assert!(yml.contains(r#"cargo xtask loosening "$n" "$SHA""#));
