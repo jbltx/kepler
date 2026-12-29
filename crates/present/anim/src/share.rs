@@ -59,7 +59,8 @@ impl Model {
     /// pop at its seam. A channel that already ends where it starts doesn't change.
     ///
     /// The blend adds the difference rather than mixing in the first pose, so the motion of those
-    /// keys stays: a foot that goes back under the body still goes back.
+    /// keys stays: a foot that goes back under the body still goes back. A channel with steps
+    /// closes in steps, at its keys: the last one before the seam holds the first value.
     pub fn close_loop(&mut self, clip: usize, seconds: f32) {
         let Some(clip) = self.clips.get_mut(clip) else {
             return;
@@ -69,39 +70,32 @@ impl Model {
             return;
         }
         let from = kepler_math::f32::max(length - seconds, 0.0);
+        // A blend too short to show in `f32` would divide by zero.
+        if from >= length {
+            return;
+        }
         for channel in &mut clip.channels {
-            let (mut first, last) = (sample(channel, 0.0), sample(channel, length));
+            let step = channel.interpolation == Interpolation::Step;
+            // A step's key at the seam only shows at the seam: the pop is from the hold before it.
+            let last = if step {
+                held(channel, length)
+            } else {
+                sample(channel, length)
+            };
+            let mut first = sample(channel, 0.0);
             // The same turn has two signs. Blend towards the near one.
             let dot: f32 = (0..4).map(|i| first[i] * last[i]).sum();
             if channel.path == Path::Rotation && dot < 0.0 {
                 first = first.map(|x| -x);
             }
             let gap = [0, 1, 2, 3].map(|i| first[i] - last[i]);
-            if gap == [0.0; 4] {
-                continue;
+            if gap != [0.0; 4] {
+                close(channel, gap, from, length);
             }
-            let cubic = channel.interpolation == Interpolation::CubicSpline;
-            if !cubic {
-                // Keys where the blend starts and ends, so that it starts from nothing and ends
-                // on the first value even if the channel's keys are few or end early.
-                for t in [from, length] {
-                    let at = channel.times.partition_point(|&k| k < t);
-                    if channel.times.get(at) != Some(&t) {
-                        let value = sample(channel, t);
-                        channel.times.insert(at, t);
-                        channel.values.insert(at, value);
-                    }
-                }
-            }
-            for (k, &t) in channel.times.iter().enumerate() {
-                if t <= from {
-                    continue;
-                }
-                let part = kepler_math::f32::min((t - from) / (length - from), 1.0);
-                // With cubic splines the value is the middle one of three.
-                let v = &mut channel.values[if cubic { 3 * k + 1 } else { k }];
-                for i in 0..4 {
-                    v[i] += gap[i] * part;
+            if step {
+                // A key at the seam starts the next loop, so it takes the first value.
+                for k in channel.times.partition_point(|&t| t < length)..channel.times.len() {
+                    channel.values[k] = first;
                 }
             }
         }
@@ -137,6 +131,97 @@ impl Model {
             }
         }
     }
+}
+
+/// Adds `gap` to `channel`, from none of it at `from` to all of it at `length`.
+fn close(channel: &mut Channel, gap: [f32; 4], from: f32, length: f32) {
+    let cubic = channel.interpolation == Interpolation::CubicSpline;
+    let step = channel.interpolation == Interpolation::Step;
+    // Keys where the blend starts and ends, so that it starts from nothing and ends on the first
+    // value even if the channel's keys are few or end early.
+    for t in [from, length] {
+        let at = channel.times.partition_point(|&k| k < t);
+        if channel.times.get(at) == Some(&t) {
+            continue;
+        }
+        let value = sample(channel, t);
+        if cubic {
+            // The same curve with one more key: its tangent is the slope there. Before the first
+            // key or after the last the channel holds still, so the key that now leads there
+            // must hold still too.
+            let slope = slope(channel, t);
+            if at == 0 {
+                channel.values[0] = [0.0; 4];
+            } else if at == channel.times.len() {
+                channel.values[3 * at - 1] = [0.0; 4];
+            }
+            channel.values.splice(3 * at..3 * at, [slope, value, slope]);
+        } else {
+            channel.values.insert(at, value);
+        }
+        channel.times.insert(at, t);
+    }
+    // The blend grows at this rate: a cubic channel's tangents take it too, so that its curve
+    // between keys gets the same blend as its keys.
+    let rate = gap.map(|g| g / (length - from));
+    for k in 0..channel.times.len() {
+        let t = channel.times[k];
+        // A step holds its value until the next key, so it takes the blend of where it ends.
+        let end = if step {
+            channel.times.get(k + 1).copied().unwrap_or(t)
+        } else {
+            t
+        };
+        // The first key of a step also holds before it, back to the start.
+        if end < from || (step && k == 0) {
+            continue;
+        }
+        let part = kepler_math::f32::min((end - from) / (length - from), 1.0);
+        if cubic {
+            // An in-tangent, a value and an out-tangent.
+            let key = &mut channel.values[3 * k..3 * k + 3];
+            for i in 0..4 {
+                key[1][i] += gap[i] * part;
+                if t > from {
+                    key[0][i] += rate[i];
+                }
+                if t < length {
+                    key[2][i] += rate[i];
+                }
+            }
+        } else {
+            let v = &mut channel.values[k];
+            for i in 0..4 {
+                v[i] += gap[i] * part;
+            }
+        }
+    }
+}
+
+/// The value a step `channel` holds just before `t`.
+fn held(channel: &Channel, t: f32) -> [f32; 4] {
+    let at = channel.times.partition_point(|&k| k < t);
+    channel.values[at.saturating_sub(1)]
+}
+
+/// How fast a cubic `channel` changes at `t`, per second.
+fn slope(channel: &Channel, t: f32) -> [f32; 4] {
+    let times = &channel.times;
+    let next = times.partition_point(|&time| time <= t);
+    if next == 0 || next == times.len() {
+        return [0.0; 4];
+    }
+    let k = next - 1;
+    let span = times[next] - times[k];
+    let s = (t - times[k]) / span;
+    let s2 = s * s;
+    let (a, out_tangent) = (channel.values[3 * k + 1], channel.values[3 * k + 2]);
+    let (in_tangent, b) = (channel.values[3 * next], channel.values[3 * next + 1]);
+    [0, 1, 2, 3].map(|i| {
+        (6.0 * s2 - 6.0 * s) * (a[i] - b[i]) / span
+            + (3.0 * s2 - 4.0 * s + 1.0) * out_tangent[i]
+            + (3.0 * s2 - 2.0 * s) * in_tangent[i]
+    })
 }
 
 #[cfg(test)]
@@ -244,6 +329,105 @@ mod tests {
         let at = |s: f32| model.pose(Some(walk), s).locals[1].translation.x;
         assert_eq!((at(0.25), at(0.5), at(1.0)), (2.0, 2.0, 0.0));
         assert!((at(0.75) - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_closed_loop_with_steps_holds_the_first_value_before_the_seam() {
+        use crate::{Channel, Interpolation};
+        let mut model = model();
+        let walk = model.clip("walk").unwrap();
+        model.clips[walk].channels = vec![Channel {
+            node: 1,
+            path: Path::Translation,
+            interpolation: Interpolation::Step,
+            times: vec![0.0, 0.5, 0.75],
+            values: vec![[0.0; 4], [2.0, 0.0, 0.0, 0.0], [2.0, 0.0, 0.0, 0.0]],
+        }];
+        model.close_loop(walk, 0.5);
+        let at = |s: f32| model.pose(Some(walk), s).locals[1].translation.x;
+        // Each hold takes the blend of where it ends: half of it at 0.75, all of it at the seam.
+        assert_eq!((at(0.25), at(0.6), at(0.9), at(0.99)), (0.0, 1.0, 0.0, 0.0));
+    }
+
+    #[test]
+    fn a_closed_loop_with_a_step_at_the_seam_closes_from_the_hold_before_it() {
+        use crate::{Channel, Interpolation};
+        let x = |x: f32| [x, 0.0, 0.0, 0.0];
+        // Ends on another value, and ends on the first value but holds another before it.
+        for end in [3.0, 0.0] {
+            let mut model = model();
+            let walk = model.clip("walk").unwrap();
+            model.clips[walk].channels = vec![Channel {
+                node: 1,
+                path: Path::Translation,
+                interpolation: Interpolation::Step,
+                times: vec![0.0, 0.5, 1.0],
+                values: vec![x(0.0), x(2.0), x(end)],
+            }];
+            model.close_loop(walk, 0.5);
+            let at = |s: f32| model.pose(Some(walk), s).locals[1].translation.x;
+            assert_eq!((at(0.25), at(0.99), at(1.0)), (0.0, 0.0, 0.0), "end {end}");
+        }
+    }
+
+    #[test]
+    fn a_blend_too_short_to_show_changes_nothing() {
+        use crate::{Channel, Interpolation};
+        let mut model = model();
+        let walk = model.clip("walk").unwrap();
+        let x = |x: f32| [x, 0.0, 0.0, 0.0];
+        model.clips[walk].channels = vec![Channel {
+            node: 1,
+            path: Path::Translation,
+            interpolation: Interpolation::CubicSpline,
+            times: vec![0.0, 1.0],
+            values: vec![x(0.0), x(0.0), x(1.0), x(1.0), x(1.0), x(0.0)],
+        }];
+        let before = model.clone();
+        model.close_loop(walk, 1e-9);
+        assert_eq!(model.clips[walk], before.clips[walk]);
+    }
+
+    #[test]
+    fn a_closed_loop_blends_a_cubic_channel_between_its_keys() {
+        use crate::{Channel, Interpolation};
+        let mut model = model();
+        let walk = model.clip("walk").unwrap();
+        let x = |x: f32| [x, 0.0, 0.0, 0.0];
+        model.clips[walk].channels = vec![
+            // Over the whole clip, with tangents: the blend starts inside its one span.
+            Channel {
+                node: 1,
+                path: Path::Translation,
+                interpolation: Interpolation::CubicSpline,
+                times: vec![0.0, 1.0],
+                values: vec![x(5.0), x(0.0), x(3.0), x(-1.0), x(1.0), x(7.0)],
+            },
+            // Starts after the blend does, and ends before the clip.
+            Channel {
+                node: 2,
+                path: Path::Translation,
+                interpolation: Interpolation::CubicSpline,
+                times: vec![0.6, 0.8],
+                values: vec![x(4.0), x(0.0), x(2.0), x(-2.0), x(1.0), x(6.0)],
+            },
+        ];
+        let before = model.clone();
+        model.close_loop(walk, 0.5);
+        for node in [1, 2] {
+            let at = |m: &Model, s: f32| m.pose(Some(walk), s).locals[node].translation.x;
+            let gap = at(&before, 0.0) - at(&before, 1.0);
+            for k in 0..=20 {
+                let s = k as f32 / 20.0;
+                let part = ((s - 0.5) / 0.5).max(0.0);
+                let want = at(&before, s) + gap * part;
+                let got = at(&model, s);
+                assert!(
+                    (got - want).abs() < 1e-5,
+                    "node {node} at {s}: {got} != {want}"
+                );
+            }
+        }
     }
 
     #[test]

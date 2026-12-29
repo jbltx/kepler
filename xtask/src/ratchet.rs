@@ -191,7 +191,7 @@ fn after(subject: &str, commit: &str) -> String {
     }
 }
 
-fn repo() -> Result<String> {
+pub fn repo() -> Result<String> {
     match std::env::var("GITHUB_REPOSITORY") {
         Ok(repo) if !repo.is_empty() => Ok(repo),
         _ => output(
