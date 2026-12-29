@@ -1,6 +1,7 @@
 //! A sample in a window, or in a canvas of a web page. The keys of the panel change it.
 
 use crate::panel::DIAL_KEYS;
+use crate::readout::{Clock, ms};
 use crate::{Drawer, Result, Sample, State};
 use kepler_render::{Gpu, Screen};
 use std::sync::Arc;
@@ -178,9 +179,9 @@ struct Viewer {
     shown: Overlays,
     open: Option<Open>,
     start: Instant,
-    /// When the last frame started, and how long the processor took to draw it: without the
-    /// waits for the screen, which only say its refresh rate.
-    last: Option<(Instant, f64)>,
+    /// The processor's time of a frame leaves out the waits for the screen, which only say its
+    /// refresh rate.
+    clock: Clock,
     cursor: Option<PhysicalPosition<f64>>,
     dragging: bool,
 }
@@ -193,7 +194,7 @@ impl Viewer {
             shown: Overlays::default(),
             open: None,
             start: Instant::now(),
-            last: None,
+            clock: Clock::new(Instant::now()),
             cursor: None,
             dragging: false,
         }
@@ -214,11 +215,9 @@ impl Viewer {
                 let now = Instant::now();
                 if open.drawer.is_measured() != self.shown.stats {
                     open.drawer.set_measured(&open.gpu, self.shown.stats);
-                    self.last = None;
+                    self.clock.forget();
                 }
-                if let Some((before, cpu)) = self.last {
-                    let at = now.duration_since(self.start).as_secs_f64();
-                    let interval = now.duration_since(before).as_secs_f64() * 1000.0;
+                if let Some((at, interval, cpu)) = self.clock.start(now) {
                     open.drawer.tick(at, interval, cpu);
                 }
                 let mut cpu = 0.0;
@@ -233,11 +232,11 @@ impl Viewer {
                     if self.shown.stats {
                         open.drawer.draw_stats(&open.gpu, &frame, scale);
                     }
-                    cpu = drawing.elapsed().as_secs_f64() * 1000.0;
+                    cpu = ms(drawing.elapsed());
                     open.window.pre_present_notify();
                     open.screen.show(&open.gpu, frame);
                 }
-                self.last = Some((now, cpu));
+                self.clock.drawn(now, cpu);
                 open.window.request_redraw();
             }
             WindowEvent::KeyboardInput {
@@ -338,6 +337,7 @@ impl ApplicationHandler<Opened> for App {
             open.drawer.set(&open.gpu, &viewer.sample, &viewer.state);
             open.window.request_redraw();
             viewer.start = Instant::now();
+            viewer.clock = Clock::new(viewer.start);
             viewer.open = Some(open);
         });
         self.end(events, opened);

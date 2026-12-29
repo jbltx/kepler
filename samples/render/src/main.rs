@@ -114,6 +114,7 @@ panel, F hides the stats, drag turns the camera. In a browser: samples/render/we
     /// With `stats`, the frames come one after the other as fast as they can, each waiting for
     /// the one before, and the stats are those of the last.
     fn picture(name: &str, path: &std::path::Path, size: [u32; 2], stats: bool) -> Result {
+        use kepler_render_samples::readout::{Clock, ms};
         use web_time::Instant;
         let sample = samples::find(name)?;
         let gpu = pollster::block_on(Gpu::new())?;
@@ -122,14 +123,11 @@ panel, F hides the stats, drag turns the camera. In a browser: samples/render/we
         let state = State::new(&sample);
         drawer.set(&gpu, &sample, &state);
         drawer.set_measured(&gpu, stats);
-        let start = Instant::now();
-        let mut last: Option<(Instant, f64)> = None;
+        let mut clock = Clock::new(Instant::now());
         for _ in 0..SETTLE {
             let now = Instant::now();
-            if let Some((before, cpu)) = last {
-                let ms = |d: std::time::Duration| d.as_secs_f64() * 1000.0;
-                let at = now.duration_since(start).as_secs_f64();
-                drawer.tick(at, ms(now.duration_since(before)), cpu);
+            if let Some((at, interval, cpu)) = clock.start(now) {
+                drawer.tick(at, interval, cpu);
             }
             drawer.draw(
                 &gpu,
@@ -139,7 +137,7 @@ panel, F hides the stats, drag turns the camera. In a browser: samples/render/we
                 sample.key_time,
                 Some(1.0),
             );
-            last = Some((now, now.elapsed().as_secs_f64() * 1000.0));
+            clock.drawn(now, ms(now.elapsed()));
             gpu.wait()?;
         }
         if stats {

@@ -6,6 +6,8 @@ use kepler_render::cluster::CLUSTER_LIGHTS;
 use kepler_render::{Frame, Gpu, Overlay, Stats, Times};
 use kepler_ui::{Align, AtlasChange, Color, Direction, Painter, Shown, ShownContent};
 use std::collections::VecDeque;
+use std::time::Duration;
+use web_time::Instant;
 use wgpu::TextureFormat;
 
 const WHITE: Color = Color([255, 255, 255, 255]);
@@ -35,6 +37,46 @@ struct Tick {
     interval: f64,
     /// Milliseconds the processor spent drawing it.
     cpu: f64,
+}
+
+/// Times the frames of a window or of `--picture`, for [`History`].
+#[derive(Clone, Copy, Debug)]
+pub struct Clock {
+    start: Instant,
+    /// When the last frame started, and the milliseconds the processor took to draw it.
+    last: Option<(Instant, f64)>,
+}
+
+impl Clock {
+    #[must_use]
+    pub fn new(start: Instant) -> Self {
+        Self { start, last: None }
+    }
+
+    /// A frame starts at `now`. Gives the frame before, for `Drawer::tick`: seconds from the
+    /// start, milliseconds since the frame before it, and milliseconds it took to draw.
+    #[must_use]
+    pub fn start(&self, now: Instant) -> Option<(f64, f64, f64)> {
+        let (before, cpu) = self.last?;
+        let at = now.saturating_duration_since(self.start).as_secs_f64();
+        Some((at, ms(now.saturating_duration_since(before)), cpu))
+    }
+
+    /// The frame that started at `now` took `cpu` milliseconds to draw.
+    pub fn drawn(&mut self, now: Instant, cpu: f64) {
+        self.last = Some((now, cpu));
+    }
+
+    /// Forgets the last frame, such as when the stats were hidden meanwhile.
+    pub fn forget(&mut self) {
+        self.last = None;
+    }
+}
+
+/// In milliseconds.
+#[must_use]
+pub fn ms(duration: Duration) -> f64 {
+    duration.as_secs_f64() * 1000.0
 }
 
 /// The frames of the last [`SECONDS`].
@@ -258,6 +300,21 @@ fn boxes(direction: Direction, align: Align, children: Vec<Shown>) -> ShownConte
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_clock_gives_each_frame_after_the_next_one_starts() {
+        let start = Instant::now();
+        let mut clock = Clock::new(start);
+        assert_eq!(clock.start(start), None, "no frame before the first");
+        clock.drawn(start + Duration::from_millis(500), 3.0);
+        let next = start + Duration::from_millis(520);
+        let (at, interval, cpu) = clock.start(next).unwrap();
+        assert!((at - 0.52).abs() < 1e-9 && (interval - 20.0).abs() < 1e-9);
+        assert_eq!(cpu, 3.0);
+        clock.forget();
+        assert_eq!(clock.start(next), None);
+        assert!((ms(Duration::from_micros(1500)) - 1.5).abs() < 1e-12);
+    }
 
     #[test]
     fn the_rate_and_the_cpu_are_those_of_the_last_second() {
