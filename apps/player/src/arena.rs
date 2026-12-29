@@ -16,7 +16,7 @@ use kepler_math::{Quat, Transform, Vec3};
 use kepler_render::{Shape, Thing};
 use kepler_replay::{Game, Header};
 use kepler_ugas::CueKind;
-use kepler_ui::Values;
+use kepler_ui::{Color, Edges, Occlusion, Shown, Tag, Values};
 use std::{
     collections::{BTreeMap, BTreeSet},
     f32::consts::{FRAC_PI_2, PI, TAU},
@@ -67,6 +67,11 @@ const WON_CUE: &str = "GameplayCue.Round.Won";
 const LOST_CUE: &str = "GameplayCue.Round.Lost";
 /// The cues that wait for [`Show::heard`]. Without a device nobody asks, and older ones go.
 const HEARD: usize = 256;
+
+/// Where the tags of a character are, from the middle of its body: above its bars.
+pub const TAGS: f32 = 1.75;
+/// How far a bubble is above a name, in points.
+pub const ABOVE_NAME: f32 = 24.0;
 
 /// The parts of [`Seen::key`]. Each has room up to the next.
 mod part {
@@ -317,6 +322,7 @@ impl ArenaShow {
             squares: false,
             glow: 0.0,
         };
+        let tags = if is_down { vec![] } else { tags(actor) };
         let model = self.characters.as_ref().zip(self.bodies.get(&entity));
         if let Some((characters, model)) = model {
             let character = characters.of(actor);
@@ -339,11 +345,13 @@ impl ArenaShow {
             seen.push(Seen {
                 is_focus: actor.is_player,
                 figure: Some(posed),
+                tags,
                 ..Seen::thing(entity, part::BODY, place)
             });
         } else {
             seen.push(Seen {
                 is_focus: actor.is_player,
+                tags,
                 ..Seen::thing(entity, part::BODY, body)
             });
         }
@@ -651,6 +659,51 @@ impl Show for ArenaShow {
 }
 
 /// How much of this many seconds is over: 0 to 1.
+/// Above a character that stands, from the middle of its body: the name of a goblin, and above it
+/// what the character says. The name goes off the frame with the goblin and fades behind things.
+/// Words stay on the frame, so that they can be read, and they are text: markup shows as it is.
+fn tags(actor: &Actor) -> Vec<Tag> {
+    let at = UP * TAGS;
+    let mut tags = vec![];
+    let name = actor.name.filter(|_| !actor.is_player);
+    if let Some(name) = name {
+        let mut shown = Shown::text(name, 14.0, Color([255; 4]));
+        shown.padding = 3.0;
+        shown.background = Some(Color([24, 26, 34, 170]));
+        tags.push(Tag {
+            at,
+            lift: 0.0,
+            wrap: 200.0,
+            shown,
+            edges: Edges::Hide,
+            occlusion: Occlusion::Fade(0.35),
+        });
+    }
+    if let Some(words) = &actor.says {
+        tags.push(bubble(
+            at,
+            words,
+            if name.is_some() { ABOVE_NAME } else { 0.0 },
+        ));
+    }
+    tags
+}
+
+/// What a character says, at `at`.
+pub fn bubble(at: Vec3, words: &str, lift: f32) -> Tag {
+    let mut shown = Shown::text(words, 16.0, Color([24, 26, 34, 255]));
+    shown.padding = 6.0;
+    shown.background = Some(Color([255; 4]));
+    Tag {
+        at,
+        lift,
+        wrap: 220.0,
+        shown,
+        edges: Edges::Clamp { margin: 12.0 },
+        occlusion: Occlusion::Ignore,
+    }
+}
+
 fn progress(ticks: u64, seconds: f64) -> f32 {
     if seconds <= 0.0 {
         return 1.0;

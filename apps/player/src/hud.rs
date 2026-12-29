@@ -2,8 +2,8 @@
 //! the show takes from the state, and change nothing.
 
 use kepler_arena::{SCREEN_FLAGS, SCREEN_NUMBERS};
-use kepler_render::{Frame, Gpu, Overlay};
-use kepler_ui::{AtlasChange, Names, Painter, Screen, Values};
+use kepler_render::{Frame, Gpu, Overlay, Thing, View};
+use kepler_ui::{AtlasChange, Names, Painter, Screen, Tag, Values};
 use wgpu::TextureFormat;
 
 /// What arena's screens can show. [`ArenaShow`](crate::arena::ArenaShow) fills them in.
@@ -38,11 +38,21 @@ pub fn read(texts: &[(&str, &str)], folder: &str) -> Result<Vec<Screen>, String>
     }
 }
 
-/// Draws screens over a frame.
+/// What the camera sees of the world, for the tags in it.
+pub struct World<'a> {
+    pub tags: &'a [Tag],
+    pub view: &'a View,
+    /// What can hide a tag.
+    pub occluders: &'a [Thing],
+}
+
+/// Draws tags in the world and screens over a frame.
 pub struct Hud {
     screens: Vec<Screen>,
     painters: Vec<Painter>,
     overlays: Vec<Overlay>,
+    /// For the tags, under the screens.
+    tags: (Painter, Overlay),
     /// Whether the menu of keys is open.
     pub keys: bool,
 }
@@ -53,13 +63,36 @@ impl Hud {
         Self {
             painters: screens.iter().map(|_| Painter::new()).collect(),
             overlays: screens.iter().map(|_| Overlay::new(gpu, format)).collect(),
+            tags: (Painter::new(), Overlay::new(gpu, format)),
             screens,
             keys: false,
         }
     }
 
     /// `scale` is pixels per point, as a window's scale factor.
-    pub fn draw(&mut self, gpu: &Gpu, frame: &Frame, values: &Values, scale: f32) {
+    pub fn draw(
+        &mut self,
+        gpu: &Gpu,
+        frame: &Frame,
+        world: &World<'_>,
+        values: &Values,
+        scale: f32,
+    ) {
+        let (painter, overlay) = &mut self.tags;
+        let quads = painter.paint_tags(
+            world.tags,
+            world.view,
+            world.occluders,
+            frame.size(),
+            scale,
+            |change| match change {
+                AtlasChange::Resize(size) => overlay.resize_atlas(gpu, size),
+                AtlasChange::Write { at, size, pixels } => {
+                    overlay.write_atlas(gpu, at, size, pixels);
+                }
+            },
+        );
+        overlay.draw(gpu, frame, &quads);
         let mut values = values.clone();
         values.set_flag(KEYS, self.keys);
         let parts = self.screens.iter().zip(&mut self.painters);
@@ -97,9 +130,25 @@ mod tests {
         let mut hud = Hud::new(&gpu, format, read(&SCREENS, "ui/").unwrap());
         let mut values = Values::default();
         values.set_flag("won", true);
-        hud.draw(&gpu, &canvas.frame(), &values, 1.0);
+        use crate::show::Controls as _;
+        let setup = kepler_arena::Setup::from_texts(&kepler_arena::DOCUMENTS).unwrap();
+        let view = crate::follow::Follow::new(&setup).view();
+        let tag = Tag {
+            at: kepler_math::Vec3::ZERO,
+            lift: 0.0,
+            wrap: 100.0,
+            shown: kepler_ui::Shown::text("Grr", 16.0, kepler_ui::WHITE),
+            edges: kepler_ui::Edges::Hide,
+            occlusion: kepler_ui::Occlusion::Ignore,
+        };
+        let world = World {
+            tags: &[tag],
+            view: &view,
+            occluders: &[],
+        };
+        hud.draw(&gpu, &canvas.frame(), &world, &values, 1.0);
         hud.keys = true;
-        hud.draw(&gpu, &canvas.frame(), &values, 2.0);
+        hud.draw(&gpu, &canvas.frame(), &world, &values, 2.0);
     }
 
     #[test]

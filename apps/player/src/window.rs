@@ -302,7 +302,13 @@ impl Open {
             &picture.figures,
         );
         let scale = self.window.scale_factor() as f32;
-        self.hud.draw(&self.gpu, &frame, &player.values(), scale);
+        let world = crate::hud::World {
+            tags: &picture.tags,
+            view: &controls.view(),
+            occluders: things,
+        };
+        self.hud
+            .draw(&self.gpu, &frame, &world, &player.values(), scale);
         self.window.pre_present_notify();
         self.screen.show(&self.gpu, frame);
 

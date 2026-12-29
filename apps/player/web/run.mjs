@@ -4,7 +4,8 @@
 //     node apps/player/web/run.mjs build     only builds it, into target/player-web
 //     node apps/player/web/run.mjs check     compares its state with the native player, plays its
 //                                            replay natively, and a native replay as wasm, and
-//                                            compares a skinned model, without a GPU
+//                                            compares a skinned model and where a speech bubble
+//                                            is, without a GPU
 //     node apps/player/web/run.mjs bench     measures a frame of arena with each post effect in
 //                                            headless Chrome, and fails if one is over its budget.
 //                                            CHROME names the browser, if it isn't in its usual place
@@ -102,12 +103,36 @@ const compareFigure = (figure) => {
     console.log(`the skinned model: ${TICKS} ticks as wasm are equal to native, ${got.at(-1)} at the end`);
 };
 
+// Where goblin-1's speech bubble is while it walks and talks: over the goblin, within a pixel, and
+// where the native player puts it, within half a pixel.
+const compareBubble = (bubble) => {
+    const NUMBERS = 8;
+    const args = ["run", "--release", "--locked", "-p", "kepler-player", "--", "--bubble", TICKS];
+    const options = { stdio: ["ignore", "pipe", "inherit"], encoding: "utf8" };
+    const want = run("cargo", args.map(String), options).trim().split("\n").map((line) => line.split(" ").map(Number));
+    const got = Array.from(bubble(TICKS));
+    if (want.length !== TICKS || got.length !== TICKS * NUMBERS) {
+        fail(`the bubble: ${want.length} native ticks, ${got.length / NUMBERS} as wasm`);
+    }
+    let worst = 0;
+    for (let tick = 0; tick < TICKS; tick++) {
+        const [x, y, left, , right, bottom, opacity, clamped] = got.slice(tick * NUMBERS, (tick + 1) * NUMBERS);
+        if (Number.isNaN(left) || opacity !== 1 || clamped !== 0) fail(`the bubble as wasm, tick ${tick + 1}: not over its goblin`);
+        worst = Math.max(worst, Math.abs((left + right) / 2 - x), Math.abs(bottom - y));
+        const off = want[tick].findIndex((n, i) => Math.abs(n - got[tick * NUMBERS + i]) > 0.5);
+        if (off >= 0) fail(`the bubble, tick ${tick + 1}: ${want[tick]} natively, but ${got.slice(tick * NUMBERS, (tick + 1) * NUMBERS)} as wasm`);
+    }
+    if (worst > 1) fail(`the bubble as wasm is ${worst} pixels from its goblin`);
+    console.log(`the bubble: ${TICKS} ticks as wasm are where native puts it, ${worst.toFixed(3)} pixels from its goblin at most`);
+};
+
 const check = async () => {
-    const { initSync, hashes, replay, check, figure } = await import(pathToFileURL(join(out, "kepler-player.js")));
+    const { initSync, hashes, replay, check, figure, bubble } = await import(pathToFileURL(join(out, "kepler-player.js")));
     initSync({ module: readFileSync(join(out, "kepler-player_bg.wasm")) });
     compare(hashes, "arena");
     compare(hashes, `a pile of ${BODIES}`, BODIES);
     compareFigure(figure);
+    compareBubble(bubble);
     const file = join(out, "arena.replay");
     writeFileSync(file, replay(TICKS));
     run("cargo", ["run", "--release", "--locked", "-p", "kepler", "--", "replay", "check", file]);

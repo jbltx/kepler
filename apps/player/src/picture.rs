@@ -2,7 +2,7 @@
 
 use crate::{
     Result, file,
-    hud::Hud,
+    hud::{self, Hud},
     player::Player,
     script::Press,
     show::{Controls, Show},
@@ -70,7 +70,12 @@ pub fn play<S: Show>(
             signs,
             &picture.figures,
         );
-        hud.draw(gpu, &frame, &player.values(), SCALE);
+        let world = hud::World {
+            tags: &picture.tags,
+            view: &controls.view(),
+            occluders: things,
+        };
+        hud.draw(gpu, &frame, &world, &player.values(), SCALE);
         gpu.wait()?;
         draws.push(start.elapsed());
     }

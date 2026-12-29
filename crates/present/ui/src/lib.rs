@@ -10,6 +10,9 @@
 //! glyph_brush in Ubuntu Light, and gives quads for [`kepler_render::Overlay`]. Nothing here writes
 //! state.
 //!
+//! A [`Tag`] shows the same kind of content in the world, at a point that a camera sees, such as a
+//! name or a speech bubble above a character. See [`Painter::paint_tags`].
+//!
 //! ```
 //! use kepler_ui::{Names, Screen, Values};
 //!
@@ -25,6 +28,7 @@
 mod document;
 mod paint;
 mod show;
+mod tags;
 mod template;
 
 pub use document::{
@@ -33,6 +37,7 @@ pub use document::{
 };
 pub use paint::{AtlasChange, Painter};
 pub use show::{Shown, ShownContent, Values};
+pub use tags::{Edges, Occlusion, Placed, Tag};
 pub use template::{Part, Template};
 
 /// The values and flags that a game gives its screens. A document may name only these.

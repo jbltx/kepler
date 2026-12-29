@@ -88,3 +88,82 @@ fn a_text_is_drawn_where_it_is_laid_out_and_changes_with_its_value() {
     let [l, _, r, _] = yellow(&long).unwrap();
     assert!(r - l > right - left + 40, "more digits are wider: {l} {r}");
 }
+
+/// A speech bubble in the world: white, with black words, over a black frame. Its white pixels
+/// sit on the point that it follows, wherever that is.
+#[test]
+fn a_bubble_is_drawn_over_its_point() {
+    use kepler_math::Vec3;
+    use kepler_render::View;
+    use kepler_ui::{Color, Edges, Occlusion, Shown, Tag};
+
+    let Some(gpu) = gpu() else { return };
+    let view = View {
+        eye: Vec3::new(0.0, 6.0, 10.0),
+        target: Vec3::ZERO,
+        angle: 1.0,
+        to_sun: Vec3::Y,
+        shadows: 10.0,
+        sight: 100.0,
+    };
+    let mut painter = Painter::new();
+    let mut overlay = Overlay::new(&gpu, Canvas::FORMAT);
+    for at in [Vec3::new(-2.0, 1.0, 0.0), Vec3::new(3.0, 2.0, -2.0)] {
+        let mut shown = Shown::text("<b>Grr</b>", 20.0, Color([0, 0, 0, 255]));
+        shown.padding = 6.0;
+        shown.background = Some(Color([255; 4]));
+        let tag = Tag {
+            at,
+            lift: 0.0,
+            wrap: 200.0,
+            shown,
+            edges: Edges::Hide,
+            occlusion: Occlusion::Ignore,
+        };
+        let tags = std::slice::from_ref(&tag);
+        let placed = painter.place_tags(tags, &view, &[], SIZE, 1.0)[0].unwrap();
+        let canvas = Canvas::new(&gpu, SIZE);
+        let black = kepler_render::Quad::solid([0.0, 0.0, 320.0, 200.0], [0, 0, 0, 255]);
+        let mut quads = vec![black];
+        quads.extend(
+            painter.paint_tags(tags, &view, &[], SIZE, 1.0, |change| match change {
+                AtlasChange::Resize(size) => overlay.resize_atlas(&gpu, size),
+                AtlasChange::Write { at, size, pixels } => {
+                    overlay.write_atlas(&gpu, at, size, pixels)
+                }
+            }),
+        );
+        overlay.draw(&gpu, &canvas.frame(), &quads);
+        let picture = canvas.read(&gpu).unwrap();
+        let width = SIZE[0] as usize;
+        let mut white: Option<[usize; 4]> = None;
+        let mut dark_inside = 0;
+        for (i, p) in picture.chunks(4).enumerate() {
+            let (x, y) = (i % width, i / width);
+            if p[0] > 250 && p[1] > 250 && p[2] > 250 {
+                let f = white.get_or_insert([x, y, x, y]);
+                *f = [f[0].min(x), f[1].min(y), f[2].max(x), f[3].max(y)];
+            }
+        }
+        let [left, top, right, bottom] = white.expect("a white bubble");
+        for (i, p) in picture.chunks(4).enumerate() {
+            let (x, y) = (i % width, i / width);
+            if (left..=right).contains(&x) && (top..=bottom).contains(&y) && p[0] < 160 {
+                dark_inside += 1;
+            }
+        }
+        // Within a pixel of where it was placed: its bottom middle on the point.
+        let middle = (left + right + 1) as f32 / 2.0;
+        assert!(
+            (middle - placed.anchor[0]).abs() <= 1.0,
+            "{middle} {placed:?}"
+        );
+        assert!(
+            ((bottom + 1) as f32 - placed.anchor[1]).abs() <= 1.0,
+            "{bottom} {placed:?}"
+        );
+        // All the letters of `<b>Grr</b>` are in it, as text.
+        assert!(right - left > 80, "{left} {right}");
+        assert!(dark_inside > 60, "{dark_inside}");
+    }
+}

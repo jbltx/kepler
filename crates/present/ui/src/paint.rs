@@ -3,12 +3,13 @@
 
 use crate::document::{Align, Direction};
 use crate::show::{Shown, ShownContent};
+use crate::tags::{self, Placed as PlacedTag, Tag};
 use glyph_brush::ab_glyph::FontArc;
 use glyph_brush::{
     BrushAction, BrushError, GlyphBrush, GlyphBrushBuilder, GlyphCruncher, GlyphVertex, Section,
     Text,
 };
-use kepler_render::Quad;
+use kepler_render::{Quad, Thing, View};
 use taffy::{
     AlignItems, AvailableSpace, Dimension, FlexDirection, JustifyContent, LengthPercentage, NodeId,
     Size, Style, TaffyTree,
@@ -33,10 +34,17 @@ pub enum AtlasChange<'a> {
     },
 }
 
+/// A quad, and the layer that it is drawn in: lower layers first.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Layered {
+    layer: f32,
+    quad: Quad,
+}
+
 /// Turns what a screen shows into quads. It keeps the glyphs that it drew before, in the atlas.
 pub struct Painter {
-    brush: GlyphBrush<Quad>,
-    glyphs: Vec<Quad>,
+    brush: GlyphBrush<Layered>,
+    glyphs: Vec<Layered>,
     /// Whether the atlas has the size of the brush yet.
     has_atlas: bool,
 }
@@ -54,6 +62,7 @@ struct Placed<'a> {
     text: &'a str,
     size: f32,
     color: [f32; 4],
+    layer: f32,
 }
 
 impl Painter {
@@ -80,6 +89,112 @@ impl Painter {
         shown: Option<&Shown>,
         size: [u32; 2],
         scale: f32,
+        atlas: impl FnMut(AtlasChange<'_>),
+    ) -> Vec<Quad> {
+        let mut quads = vec![];
+        let mut texts = vec![];
+        if let Some(shown) = shown {
+            self.place(shown, size, scale, &mut quads, &mut texts);
+        }
+        let boxes = quads.into_iter().map(|quad| Layered { layer: 0.0, quad });
+        self.draw(boxes.collect(), &texts, atlas)
+    }
+
+    /// Where each tag goes on a frame of `size` pixels, as `view` sees it, or `None` if it isn't
+    /// drawn. `occluders` can hide a tag, see [`Occlusion`](crate::Occlusion). `scale` is as for
+    /// [`paint`](Self::paint).
+    pub fn place_tags(
+        &mut self,
+        tags: &[Tag],
+        view: &View,
+        occluders: &[Thing],
+        size: [u32; 2],
+        scale: f32,
+    ) -> Vec<Option<PlacedTag>> {
+        tags.iter()
+            .map(|tag| {
+                let laid_out = self.lay_out_tag(tag, scale)?;
+                let layout = laid_out.0.layout(laid_out.1).ok()?;
+                let tag_size = [layout.size.width, layout.size.height];
+                tags::place(tag, tag_size, view, occluders, size, scale)
+            })
+            .collect()
+    }
+
+    /// The quads of the tags on a frame of `size` pixels, back to front: the farthest tag first,
+    /// each with its texts. As for [`place_tags`](Self::place_tags) and [`paint`](Self::paint).
+    pub fn paint_tags(
+        &mut self,
+        tags: &[Tag],
+        view: &View,
+        occluders: &[Thing],
+        size: [u32; 2],
+        scale: f32,
+        atlas: impl FnMut(AtlasChange<'_>),
+    ) -> Vec<Quad> {
+        let placed = self.place_tags(tags, view, occluders, size, scale);
+        let mut order: Vec<(&Tag, PlacedTag)> = tags
+            .iter()
+            .zip(placed)
+            .filter_map(|(tag, placed)| Some((tag, placed?)))
+            .collect();
+        // Far to near, so that a nearer bubble covers a farther one. Equal ones keep their order.
+        order.sort_by(|a, b| b.1.depth.total_cmp(&a.1.depth));
+        let mut boxes = vec![];
+        let mut texts = vec![];
+        for (layer, (tag, placed)) in (0_u16..).zip(&order) {
+            let Some((tree, root)) = self.lay_out_tag(tag, scale) else {
+                continue;
+            };
+            let (mut quads, first_text) = (vec![], texts.len());
+            let origin = [placed.rect[0], placed.rect[1]];
+            walk(&tree, root, &tag.shown, origin, &mut quads, &mut texts);
+            let layer = f32::from(layer);
+            let fade = |alpha: u8| {
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // 0 to 255.
+                let faded = (f32::from(alpha) * placed.opacity).round() as u8;
+                faded
+            };
+            boxes.extend(quads.into_iter().map(|mut quad| {
+                quad.color[3] = fade(quad.color[3]);
+                Layered { layer, quad }
+            }));
+            for text in &mut texts[first_text..] {
+                text.layer = layer;
+                text.color[3] *= placed.opacity;
+            }
+        }
+        self.draw(boxes, &texts, atlas)
+    }
+
+    /// Lays out a tag as large as it is, but no wider than its `wrap`.
+    fn lay_out_tag<'a>(
+        &mut self,
+        tag: &'a Tag,
+        scale: f32,
+    ) -> Option<(TaffyTree<(&'a str, f32)>, NodeId)> {
+        let as_large = Size {
+            width: AvailableSpace::MaxContent,
+            height: AvailableSpace::MaxContent,
+        };
+        let (tree, root) = lay_out(&mut self.brush, &tag.shown, scale, None, as_large)?;
+        let most = tag.wrap * scale;
+        if tree.layout(root).ok()?.size.width <= most {
+            return Some((tree, root));
+        }
+        let narrow = Size {
+            width: AvailableSpace::Definite(most),
+            height: AvailableSpace::MaxContent,
+        };
+        lay_out(&mut self.brush, &tag.shown, scale, None, narrow)
+    }
+
+    /// Turns boxes and texts into quads, lower layers first, and in each layer the boxes before the
+    /// glyphs.
+    fn draw(
+        &mut self,
+        boxes: Vec<Layered>,
+        texts: &[Placed<'_>],
         mut atlas: impl FnMut(AtlasChange<'_>),
     ) -> Vec<Quad> {
         if !self.has_atlas {
@@ -87,12 +202,7 @@ impl Painter {
             atlas(AtlasChange::Resize([width, height]));
             self.has_atlas = true;
         }
-        let mut quads = vec![];
-        let mut texts = vec![];
-        if let Some(shown) = shown {
-            self.place(shown, size, scale, &mut quads, &mut texts);
-        }
-        for text in &texts {
+        for text in texts {
             let [r, g, b, a] = text.color;
             self.brush.queue(
                 Section::default()
@@ -102,7 +212,8 @@ impl Painter {
                     .add_text(
                         Text::new(text.text)
                             .with_scale(text.size)
-                            .with_color([r, g, b, a]),
+                            .with_color([r, g, b, a])
+                            .with_z(text.layer),
                     ),
             );
         }
@@ -140,8 +251,13 @@ impl Painter {
             Some(BrushAction::ReDraw) => {}
             None => self.glyphs.clear(),
         }
-        quads.extend_from_slice(&self.glyphs);
-        quads
+        let boxes = boxes.into_iter().map(|b| (b, false));
+        let mut all: Vec<(Layered, bool)> = boxes
+            .chain(self.glyphs.iter().map(|g| (*g, true)))
+            .collect();
+        // Stable, so each keeps its order in its layer.
+        all.sort_by(|a, b| a.0.layer.total_cmp(&b.0.layer).then(a.1.cmp(&b.1)));
+        all.into_iter().map(|(layered, _)| layered.quad).collect()
     }
 
     /// Adds the boxes and bars to `quads`, and the texts to `texts`.
@@ -153,34 +269,14 @@ impl Painter {
         quads: &mut Vec<Quad>,
         texts: &mut Vec<Placed<'a>>,
     ) {
-        let mut tree: TaffyTree<(&str, f32)> = TaffyTree::new();
-        let Ok(root) = add(&mut tree, shown, scale) else {
-            return;
-        };
         // The root fills the frame.
-        let mut style = tree.style(root).cloned().unwrap_or_default();
         #[allow(clippy::cast_precision_loss)] // A frame is never 2^24 pixels wide.
         let frame = [width as f32, height as f32];
-        style.size = Size {
-            width: Dimension::length(frame[0]),
-            height: Dimension::length(frame[1]),
-        };
         let available = Size {
             width: AvailableSpace::Definite(frame[0]),
             height: AvailableSpace::Definite(frame[1]),
         };
-        let brush = &mut self.brush;
-        let laid_out = tree.set_style(root, style).and_then(|()| {
-            tree.compute_layout_with_measure(root, available, |inputs, _, text, style| {
-                taffy::compute_leaf_layout(
-                    inputs,
-                    style,
-                    |_, _| 0.0,
-                    |known, available| measure(brush, text.as_deref(), known, available),
-                )
-            })
-        });
-        if laid_out.is_ok() {
+        if let Some((tree, root)) = lay_out(&mut self.brush, shown, scale, Some(frame), available) {
             walk(&tree, root, shown, [0.0; 2], quads, texts);
         }
     }
@@ -192,20 +288,54 @@ impl Painter {
     }
 }
 
-/// A glyph as a quad.
-fn glyph(vertex: GlyphVertex<'_>) -> Quad {
+/// Lays out `shown` with taffy. `root` is the size of the root, if it has one.
+fn lay_out<'a>(
+    brush: &mut GlyphBrush<Layered>,
+    shown: &'a Shown,
+    scale: f32,
+    root_size: Option<[f32; 2]>,
+    available: Size<AvailableSpace>,
+) -> Option<(TaffyTree<(&'a str, f32)>, NodeId)> {
+    let mut tree: TaffyTree<(&str, f32)> = TaffyTree::new();
+    let root = add(&mut tree, shown, scale).ok()?;
+    if let Some([width, height]) = root_size {
+        let mut style = tree.style(root).cloned().unwrap_or_default();
+        style.size = Size {
+            width: Dimension::length(width),
+            height: Dimension::length(height),
+        };
+        tree.set_style(root, style).ok()?;
+    }
+    tree.compute_layout_with_measure(root, available, |inputs, _, text, style| {
+        taffy::compute_leaf_layout(
+            inputs,
+            style,
+            |_, _| 0.0,
+            |known, available| measure(brush, text.as_deref(), known, available),
+        )
+    })
+    .ok()?;
+    Some((tree, root))
+}
+
+/// A glyph as a quad, in the layer of its text.
+fn glyph(vertex: GlyphVertex<'_>) -> Layered {
     let (pixel, uv) = (vertex.pixel_coords, vertex.tex_coords);
-    Quad {
+    let quad = Quad {
         rect: [pixel.min.x, pixel.min.y, pixel.max.x, pixel.max.y],
         uv: [uv.min.x, uv.min.y, uv.max.x, uv.max.y],
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // From 0 to 1.
         color: vertex.extra.color.map(|c| (c.clamp(0.0, 1.0) * 255.0).round() as u8),
+    };
+    Layered {
+        layer: vertex.extra.z,
+        quad,
     }
 }
 
 /// How large a text is, if it may be as wide as `available`.
 fn measure(
-    brush: &mut GlyphBrush<Quad>,
+    brush: &mut GlyphBrush<Layered>,
     text: Option<&(&str, f32)>,
     known: Size<Option<f32>>,
     available: Size<AvailableSpace>,
@@ -344,6 +474,7 @@ fn walk<'a>(
                 text,
                 size,
                 color: color.0.map(|c| f32::from(c) / 255.0),
+                layer: 0.0,
             });
         }
         ShownContent::Bar { share, color } if *share > 0.0 => {
@@ -525,6 +656,173 @@ mod tests {
             });
             assert_eq!(glyphs(&quads).len(), 5);
             assert!(resized.iter().all(|size| *size == painter.atlas_size()));
+        }
+    }
+
+    mod tags {
+        use super::*;
+        use crate::{Color, Edges, Occlusion, Tag, WHITE};
+        use kepler_math::Vec3;
+
+        const FRAME: [u32; 2] = [800, 600];
+
+        fn view() -> View {
+            View {
+                eye: Vec3::new(0.0, 6.0, 10.0),
+                target: Vec3::ZERO,
+                angle: 1.0,
+                to_sun: Vec3::Y,
+                shadows: 10.0,
+                sight: 100.0,
+            }
+        }
+
+        fn bubble(at: Vec3, words: &str, background: [u8; 4]) -> Tag {
+            let mut shown = Shown::text(words, 18.0, Color([0, 0, 0, 255]));
+            shown.padding = 6.0;
+            shown.background = Some(Color(background));
+            Tag {
+                at,
+                lift: 4.0,
+                wrap: 160.0,
+                shown,
+                edges: Edges::Clamp { margin: 8.0 },
+                occlusion: Occlusion::Ignore,
+            }
+        }
+
+        fn paint(painter: &mut Painter, tags: &[Tag]) -> Vec<Quad> {
+            painter.paint_tags(tags, &view(), &[], FRAME, 1.0, |_| {})
+        }
+
+        #[test]
+        fn a_bubble_is_drawn_on_its_place_with_its_words_inside() {
+            let mut painter = Painter::new();
+            let tag = bubble(Vec3::new(1.0, 2.0, 0.0), "Grr", [255; 4]);
+            let placed = painter.place_tags(std::slice::from_ref(&tag), &view(), &[], FRAME, 1.0);
+            let placed = placed[0].unwrap();
+            let quads = paint(&mut painter, &[tag]);
+            assert_eq!(quads[0], Quad::solid(placed.rect, [255; 4]));
+            let glyphs = glyphs(&quads);
+            assert_eq!(glyphs.len(), 3);
+            let [left, top, right, bottom] = bounds(&glyphs);
+            let r = placed.rect;
+            assert!(
+                left >= r[0] + 6.0 && right <= r[2] - 6.0,
+                "{r:?} {left} {right}"
+            );
+            assert!(
+                top >= r[1] + 6.0 && bottom <= r[3] - 6.0 + 1.0,
+                "{r:?} {top} {bottom}"
+            );
+            let middle = (left + right) / 2.0;
+            assert!(
+                (middle - placed.anchor[0]).abs() < 2.0,
+                "{middle} {placed:?}"
+            );
+            assert!((r[3] - (placed.anchor[1] - 4.0)).abs() < 1e-3);
+        }
+
+        #[test]
+        fn words_are_text_and_never_values_or_markup() {
+            let words = "<b>{health}</b> & [i]x[/i]";
+            let quads = paint(&mut Painter::new(), &[bubble(Vec3::ZERO, words, [255; 4])]);
+            let letters = words.chars().filter(|c| !c.is_whitespace()).count();
+            assert_eq!(glyphs(&quads).len(), letters);
+        }
+
+        #[test]
+        fn long_words_wrap_to_the_width_of_the_bubble() {
+            let mut painter = Painter::new();
+            let short = bubble(Vec3::ZERO, "Hey", [255; 4]);
+            let long = bubble(Vec3::ZERO, &"Who goes there? ".repeat(6), [255; 4]);
+            let placed = painter.place_tags(&[short, long], &view(), &[], FRAME, 1.0);
+            let [short, long] = [placed[0].unwrap().rect, placed[1].unwrap().rect];
+            assert!(
+                short[2] - short[0] < 60.0,
+                "as narrow as its words: {short:?}"
+            );
+            assert!(long[2] - long[0] <= 160.0 + 1e-3, "{long:?}");
+            assert!(
+                long[3] - long[1] > 3.0 * (short[3] - short[1]),
+                "lines: {long:?}"
+            );
+            // Twice the pixels, twice as wide.
+            let again = bubble(Vec3::ZERO, &"Who goes there? ".repeat(6), [255; 4]);
+            let large = painter.place_tags(&[again], &view(), &[], FRAME, 2.0)[0].unwrap();
+            assert!(large.rect[2] - large.rect[0] > 160.0 * 1.5, "{large:?}");
+        }
+
+        #[test]
+        fn a_nearer_bubble_covers_a_farther_one_with_its_words() {
+            let near = bubble(Vec3::new(0.0, 1.0, 3.0), "near", [255, 0, 0, 255]);
+            let far = bubble(Vec3::new(0.0, 1.0, -3.0), "far", [0, 255, 0, 255]);
+            // In either order.
+            for tags in [[near.clone(), far.clone()], [far, near]] {
+                let quads = paint(&mut Painter::new(), &tags);
+                let position = |color: [u8; 4]| quads.iter().position(|q| q.color == color);
+                let (red, green) = (position([255, 0, 0, 255]), position([0, 255, 0, 255]));
+                let (red, green) = (red.unwrap(), green.unwrap());
+                assert!(green < red);
+                // The far one's 3 glyphs come between the two backgrounds, the near one's 4 after.
+                assert_eq!(red - green, 4, "{quads:?}");
+                assert_eq!(quads.len() - red, 5);
+            }
+        }
+
+        #[test]
+        fn a_faded_tag_has_less_alpha_and_a_hidden_one_none() {
+            let wall = Thing {
+                shape: kepler_render::Shape::Sphere { radius: 1.0 },
+                at: kepler_math::Transform {
+                    position: Vec3::new(0.0, 3.0, 5.0),
+                    ..Default::default()
+                },
+                color: [0; 3],
+                squares: false,
+                glow: 0.0,
+            };
+            let mut tag = bubble(Vec3::ZERO, "Grr", [255, 255, 255, 200]);
+            tag.occlusion = Occlusion::Fade(0.5);
+            let mut painter = Painter::new();
+            let faded = painter.paint_tags(
+                std::slice::from_ref(&tag),
+                &view(),
+                &[wall],
+                FRAME,
+                1.0,
+                |_| {},
+            );
+            assert_eq!(faded[0].color, [255, 255, 255, 100]);
+            assert!(glyphs(&faded).iter().all(|g| g.color[3] <= 128));
+            tag.occlusion = Occlusion::Hide;
+            let hidden = painter.paint_tags(&[tag], &view(), &[wall], FRAME, 1.0, |_| {});
+            assert!(hidden.is_empty());
+        }
+
+        #[test]
+        fn a_tag_can_be_a_health_bar() {
+            let bar = Shown {
+                width: Some(60.0),
+                height: Some(6.0),
+                grow: 0.0,
+                padding: 0.0,
+                background: Some(Color([0, 0, 0, 255])),
+                content: ShownContent::Bar {
+                    share: 0.25,
+                    color: WHITE,
+                },
+            };
+            let tag = Tag {
+                shown: bar,
+                ..bubble(Vec3::ZERO, "", [0; 4])
+            };
+            let quads = paint(&mut Painter::new(), &[tag]);
+            assert_eq!(quads.len(), 2);
+            let [back, full] = [quads[0].rect, quads[1].rect];
+            assert!((back[2] - back[0] - 60.0).abs() < 1e-3);
+            assert!((full[2] - full[0] - 15.0).abs() < 1e-3);
+            assert_eq!(full[0], back[0]);
         }
     }
 }
