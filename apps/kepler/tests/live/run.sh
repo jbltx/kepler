@@ -53,6 +53,8 @@ said() {
     for file in host.log page.json session.json; do
         echo "$file: $(cat "$work/shared/$file" 2> /dev/null)" >&2
     done
+    # Headless Chrome can't reach D-Bus in a container, and says so many times.
+    echo "chrome.log: $(grep -v dbus "$work/shared/chrome.log" 2> /dev/null | tail -n 30)" >&2
     docker logs "$name-host" >&2 || true
 }
 if ! docker run --name "$name-browser" "${machine[@]}" "$image" /test/browser.sh; then
