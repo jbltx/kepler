@@ -23,8 +23,8 @@ struct Loaded {
     content: Arc<Content>,
     /// No tick depends on them, see [`trace`](crate::trace()).
     notes: Notes,
-    /// The world keeps the attempts of [`validation`](crate::validation). Content and calls decide
-    /// it, the same in every world of a game, so a snapshot needs it not.
+    /// The world keeps the attempts of [`validation`](crate::validation). The content and the
+    /// calls of the game decide it, the same in every world of the game, so no snapshot holds it.
     attempts: bool,
 }
 
@@ -248,7 +248,7 @@ pub(crate) struct Runtime<'w> {
     pub notes: Ref<'w, Notes>,
     /// During a replay of predictions, the one entity that may change (UGAS §13.8.5).
     pub only: Option<Entity>,
-    /// `None` if the world keeps no attempts: then every activation commits at once.
+    /// `None` if the world keeps no attempts: then none is pending.
     pub attempts: Option<RefMut<'w, Column<Attempts>>>,
     /// The attempt order (UGAS §8.6) of the activation that commits next, if it was pending.
     pub committing: Option<u64>,
