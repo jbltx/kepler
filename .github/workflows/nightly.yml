@@ -161,3 +161,12 @@ jobs:
           # The one with `.old` is from the crates without `kepler-script`.
           path: target/mutants/mutants.out*
           retention-days: 7
+
+  # A red night opens an issue `nightly red: <job>`, or adds to the open one.
+  red:
+    needs: [changed, hashes, advisories, fuzz, miri, sanitizers, mutants]
+    if: always() && github.event_name == 'schedule' && contains(needs.*.result, 'failure')
+    permissions:
+      issues: write
+      actions: read
+    uses: ./.github/workflows/red-night.yml
