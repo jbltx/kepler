@@ -44,7 +44,9 @@ to = "metres"
 use = "reduce"
 from = "metres"
 to = "half_depth"
-how = "average"
+# The pixel `gtao.wgsl` samples. At a silhouette the average lies between the two surfaces, and the
+# blur and upsample would give the occlusion to neither.
+how = "first"
 
 [[steps]]
 use = "pass"
