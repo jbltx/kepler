@@ -73,6 +73,8 @@ struct Player {
     start: Instant,
     /// The hash of each snapshot that it loaded, by tick.
     loaded: Vec<(u64, u64)>,
+    /// What the server sent reliably.
+    told: Vec<Vec<u8>>,
 }
 
 impl Player {
@@ -86,6 +88,7 @@ impl Player {
             arena: Arena::new(setup, 7),
             start: Instant::now(),
             loaded: vec![],
+            told: vec![],
         }
     }
 
@@ -112,7 +115,8 @@ impl Player {
                     }
                     ClientEvent::Welcome(_) => {}
                     ClientEvent::Refused(why) => panic!("refused: {why:?}"),
-                    ClientEvent::Reliable(_) | ClientEvent::Dropped(_) => {}
+                    ClientEvent::Reliable(bytes) => self.told.push(bytes),
+                    ClientEvent::Dropped(_) => {}
                 }
             }
             if self.client.welcome().is_some() {
@@ -173,17 +177,29 @@ fn two_players_join_one_drives_and_ctrl_c_writes_the_replay() {
             .ends_with("watches")
     );
 
-    // Only the driver's walk reaches the game.
+    // Only the driver's walk reaches the game. The server told the watcher that it watches, so a
+    // client sends none, and refuses one that does.
     let walk = Input::Move([0.0, 1.0]);
     driver.input(&walk);
     watcher.input(&Input::Move([1.0, 0.0]));
     driver.follow(30);
     watcher.follow(30);
+    assert_eq!(watcher.told, [b"watch".to_vec()]);
+    assert!(driver.told.is_empty());
 
-    // The watcher drives once the driver left.
+    // The watcher drives once the driver left, and the server tells it so.
     drop(driver);
     assert_eq!(server.line_with("left"), "player 0 left");
     assert_eq!(server.line_with("drives"), "player 1 drives the hero now");
+    let end = Instant::now() + WAIT;
+    while watcher.told.len() < 2 {
+        assert!(
+            Instant::now() < end,
+            "the watcher wasn't told that it drives"
+        );
+        watcher.follow(1);
+    }
+    assert_eq!(watcher.told[1], b"drive");
 
     support::signal(&server.child, "-INT");
     let stopped = server.line_with("stopped after");

@@ -1970,6 +1970,7 @@ dependencies = [
  "kepler-ecs",
  "kepler-input",
  "kepler-math",
+ "kepler-netsim",
  "kepler-physics",
  "kepler-render",
  "kepler-replay",

@@ -1,9 +1,11 @@
 //! A run that a server owns, such as `kepler serve-game`: the player joins it by its address and
 //! the SHA-256 of its certificate, over the WebTransport of `kepler-wire`. It shows the server's
-//! snapshots and sends the person's inputs. It runs no tick of its own, and predicts nothing yet.
+//! snapshots and sends the person's inputs, unless the server says that the person watches. It runs
+//! no tick of its own, and predicts nothing yet.
 
 use kepler_wire::{Client, ClientEvent, Time, Transport};
 use serde::Serialize;
+use std::collections::VecDeque;
 use web_time::Instant;
 
 /// The way to a server.
@@ -37,8 +39,72 @@ impl Closes for kepler_wire::browser::Connection {
     }
 }
 
-/// How many ticks ahead of the server's clock an input goes, so that it comes before its tick.
+/// How many ticks ahead of the server's clock an input goes before the first snapshot came.
 const LEAD: u64 = 2;
+
+/// What the server sends reliably to a player that watches, and to one that drives again, such as
+/// `kepler serve-game` when the driver left. A player that watches sends no inputs.
+pub const WATCH: &[u8] = b"watch";
+pub const DRIVE: &[u8] = b"drive";
+
+/// How long a snapshot counts for the estimate of the server's tick, in microseconds. Long enough
+/// for several that came without delay, short enough to follow a server that fell behind.
+const WINDOW: Time = 1_000_000;
+/// Ticks that an input goes ahead on top of the round trip and the jitter, for the time between
+/// two frames of the client and the rounding.
+const MARGIN: u64 = 2;
+/// The most ticks an input goes ahead, below the server's limit for an early one.
+const MOST_LEAD: u64 = 90;
+
+/// The server's tick as its snapshots show it. The server's own clock isn't enough: its tick
+/// falls behind that clock when it stalls, and runs in bursts when it catches up.
+#[derive(Debug)]
+pub struct Ticks {
+    tick_micros: u64,
+    /// When each recent snapshot arrived on the client's clock, and how far its tick was ahead of
+    /// that time: the tick in microseconds minus the arrival.
+    heard: VecDeque<(Time, i128)>,
+}
+
+impl Ticks {
+    #[must_use]
+    pub fn new(tick_micros: u32) -> Self {
+        Ticks {
+            tick_micros: u64::from(tick_micros.max(1)),
+            heard: VecDeque::new(),
+        }
+    }
+
+    /// A snapshot of the server's `tick` arrived `now`.
+    pub fn heard(&mut self, tick: u64, now: Time) {
+        let ahead = i128::from(tick) * i128::from(self.tick_micros) - i128::from(now);
+        self.heard.push_back((now, ahead));
+        // The newest stays, so that a server that went quiet is still followed.
+        while self.heard.len() > 1
+            && self
+                .heard
+                .front()
+                .is_some_and(|(at, _)| at.saturating_add(WINDOW) < now)
+        {
+            self.heard.pop_front();
+        }
+    }
+
+    /// The tick for an input made `now`, which arrives before the server runs it: the server's
+    /// tick as the least delayed snapshot shows it, then a `round_trip` for the way of that
+    /// snapshot and of the input, the spread of the arrivals for the jitter, and a margin. None
+    /// before the first snapshot.
+    #[must_use]
+    pub fn input_tick(&self, now: Time, round_trip: Time) -> Option<u64> {
+        let ahead = self.heard.iter().map(|(_, ahead)| *ahead).max()?;
+        let behind = self.heard.iter().map(|(_, ahead)| *ahead).min()?;
+        let seen = (i128::from(now) + ahead).max(0) / i128::from(self.tick_micros);
+        let way = i128::from(round_trip) + (ahead - behind);
+        let lead =
+            (way.div_euclid(i128::from(self.tick_micros)) + 1).min(i128::from(MOST_LEAD - MARGIN));
+        u64::try_from(seen + lead + i128::from(MARGIN)).ok()
+    }
+}
 
 /// The client's side of `kepler-wire` over a real connection.
 pub struct Remote<T> {
@@ -46,6 +112,13 @@ pub struct Remote<T> {
     connection: T,
     start: Instant,
     over: Option<String>,
+    /// From the first snapshot on.
+    ticks: Option<Ticks>,
+    /// Whether the server said that this player watches.
+    watches: bool,
+    /// The tick of the last input. The next never goes earlier, though the estimate may drop:
+    /// a release that the server ran before its press would leave the key held.
+    last_tick: u64,
 }
 
 impl<T: Closes> Remote<T> {
@@ -61,6 +134,9 @@ impl<T: Closes> Remote<T> {
             connection,
             start: Instant::now(),
             over: None,
+            ticks: None,
+            watches: false,
+            last_tick: 0,
         })
     }
 
@@ -79,15 +155,24 @@ impl<T: Closes> Remote<T> {
     }
 }
 
-impl<T: Closes, I: Serialize> Server<I> for Remote<T> {
-    fn send(&mut self, inputs: Vec<I>) {
-        let now = self.now();
+impl<T: Closes> Remote<T> {
+    /// As [`Server::send`], at the client's time `now`.
+    fn send_at<I: Serialize>(&mut self, inputs: &[I], now: Time) {
+        if self.watches {
+            return;
+        }
         let Some(clock) = self.client.clock() else {
             // Before the welcome, a key does nothing.
             return;
         };
-        let tick = clock.server_tick(now) + LEAD;
-        for input in &inputs {
+        let tick = self
+            .ticks
+            .as_ref()
+            .and_then(|ticks| ticks.input_tick(now, clock.round_trip()))
+            .unwrap_or_else(|| clock.server_tick(now) + LEAD)
+            .max(self.last_tick);
+        self.last_tick = tick;
+        for input in inputs {
             let bytes = serde_json::to_vec(input).expect("inputs are JSON");
             if let Err(e) = self.client.input(tick, bytes) {
                 self.end(format!("can't send an input: {e}"));
@@ -99,21 +184,28 @@ impl<T: Closes, I: Serialize> Server<I> for Remote<T> {
         }
     }
 
-    fn newest(&mut self) -> Option<Vec<u8>> {
+    /// As [`Server::newest`], at the client's time `now`.
+    fn newest_at(&mut self, now: Time) -> Option<Vec<u8>> {
         if self.over.is_some() {
             return None;
         }
-        let now = self.now();
         let mut newest = None;
         for event in self.client.receive(&mut self.connection, now) {
             match event {
                 ClientEvent::Snapshot(rebuilt) => {
+                    if let Some(clock) = self.client.clock() {
+                        let tick_micros = clock.tick_micros();
+                        let ticks = self.ticks.get_or_insert_with(|| Ticks::new(tick_micros));
+                        ticks.heard(rebuilt.tick(), now);
+                    }
                     let state = rebuilt.snapshot().to_vec();
                     if let Err(e) = self.client.keep(&mut self.connection, rebuilt) {
                         self.end(format!("can't answer the server: {e}"));
                     }
                     newest = Some(state);
                 }
+                ClientEvent::Reliable(bytes) if bytes == WATCH => self.watches = true,
+                ClientEvent::Reliable(bytes) if bytes == DRIVE => self.watches = false,
                 ClientEvent::Refused(why) => self.end(format!("the server refused us: {why:?}")),
                 ClientEvent::Welcome(_) | ClientEvent::Reliable(_) | ClientEvent::Dropped(_) => {}
             }
@@ -128,6 +220,18 @@ impl<T: Closes, I: Serialize> Server<I> for Remote<T> {
             self.end("the server went away".into());
         }
         newest
+    }
+}
+
+impl<T: Closes, I: Serialize> Server<I> for Remote<T> {
+    fn send(&mut self, inputs: Vec<I>) {
+        let now = self.now();
+        self.send_at(&inputs, now);
+    }
+
+    fn newest(&mut self) -> Option<Vec<u8>> {
+        let now = self.now();
+        self.newest_at(now)
     }
 
     fn over(&self) -> Option<String> {
@@ -160,6 +264,7 @@ mod tests {
     use crate::player::{Owner, Player};
     use crate::scene::{Pile, Scene, Throw};
     use kepler_math::Vec3;
+    use kepler_netsim::{Chance, Channel, Impairments, Network, Received, SendError, Side};
     use kepler_replay::{Game, Header};
     use kepler_server::{Config, Host, Note};
     use kepler_wire::socket::{self, Listener};
@@ -266,6 +371,177 @@ mod tests {
         assert_eq!(said, "`abc` isn't a SHA-256: it takes 64 hex digits");
         assert!(certificate_hash(&"zz".repeat(32)).is_err());
         assert!(certificate_hash(&"é".repeat(32)).is_err());
+    }
+
+    /// One end of a simulated network, which the test and the remote share.
+    struct Sim(Rc<RefCell<Network>>, Side);
+
+    impl Transport for Sim {
+        fn max_datagram(&self) -> usize {
+            self.0.borrow_mut().endpoint(self.1).max_datagram()
+        }
+
+        fn send(&mut self, channel: Channel, bytes: Vec<u8>) -> Result<(), SendError> {
+            self.0.borrow_mut().endpoint(self.1).send(channel, bytes)
+        }
+
+        fn receive(&mut self) -> Option<Received> {
+            self.0.borrow_mut().endpoint(self.1).receive()
+        }
+    }
+
+    impl Closes for Sim {
+        fn is_closed(&self) -> bool {
+            false
+        }
+    }
+
+    /// A server that stalls as a busy machine does: it rushes the ticks it missed up to half a
+    /// second, and gives up more. In microseconds of the server's clock.
+    struct Stalls {
+        origin: u64,
+        done: u64,
+    }
+
+    const TICK: u64 = 16_667;
+    const SECOND: u64 = 1_000_000;
+
+    impl Stalls {
+        /// Whether a tick is due at `now`. If it is far too late, the missed ticks are given up.
+        fn due(&mut self, now: u64) -> bool {
+            let due = self.origin + TICK * (self.done + 1);
+            if now < due {
+                return false;
+            }
+            if now - due > SECOND / 2 {
+                self.origin += now - due;
+            }
+            self.done += 1;
+            true
+        }
+
+        /// Stalled at `now`: on joining, now and then for a few frames, and once for 1.5 s.
+        fn stalled(now: u64) -> bool {
+            let join = (2 * SECOND..2 * SECOND + 400_000).contains(&now);
+            let often = now % (5 * SECOND) < 300_000 && now > 3 * SECOND;
+            let long = (30 * SECOND..31 * SECOND + SECOND / 2).contains(&now);
+            join || often || long
+        }
+    }
+
+    /// A minute of a server whose tick runs in bursts, over a link with lag, jitter and loss, to
+    /// a client whose clock runs 0.2 % slow. Every input of the client reaches its tick, or
+    /// the next one, and not much earlier than needed.
+    #[test]
+    fn inputs_arrive_in_time_however_the_server_ticks() {
+        let link = Impairments {
+            delay: 25_000,
+            jitter: 15_000,
+            loss: Chance::percent(1),
+            ..Impairments::NONE
+        };
+        let network = Rc::new(RefCell::new(Network::symmetric(698, link)));
+        let mut theirs = Sim(network.clone(), Side::A);
+        let header = Header {
+            build: 0,
+            content: 0,
+            scripts: 0,
+            seed: 0,
+        };
+        let mut host = Host::new(Scene::new(3), header, Config::DEFAULT).unwrap();
+        let mut stalls = Stalls { origin: 0, done: 0 };
+        let mut remote: Option<Remote<Sim>> = None;
+        let player = host.connect();
+        let joined_at = 2 * SECOND;
+        let clock = |t: u64| (t - joined_at) - (t - joined_at) / 500;
+        let (mut queued, mut late, mut leads) = (0, vec![], vec![]);
+        let mut frame = 0_u64;
+        for t in (0..60 * SECOND).step_by(1000) {
+            network.borrow_mut().advance_to(t);
+            if t == joined_at {
+                remote = Some(Remote::join(Sim(network.clone(), Side::B)).unwrap());
+            }
+            if !Stalls::stalled(t) {
+                while stalls.due(t) {
+                    for note in host.receive(player, &mut theirs, t).unwrap() {
+                        match note {
+                            Note::Queued { tick, .. } => {
+                                queued += 1;
+                                leads.push(tick.saturating_sub(host.next()));
+                            }
+                            Note::Input { tick, refused } => late.push((tick, refused)),
+                            _ => {}
+                        }
+                    }
+                    assert!(host.tick(t).unwrap().is_empty());
+                    if host.players().next().is_some() {
+                        host.send(player, &mut theirs).unwrap();
+                    }
+                }
+            }
+            // The client's frames, and a throw now and then.
+            let Some(remote) = &mut remote else { continue };
+            if t % TICK < 1000 {
+                frame += 1;
+                remote.newest_at(clock(t));
+                if frame.is_multiple_of(20) {
+                    remote.send_at(&[ball()], clock(t));
+                }
+            }
+        }
+        assert!(late.is_empty(), "{} refused: {late:?}", late.len());
+        assert!(queued > 150, "{queued} inputs");
+        // Once the server ticks steadily again, an input goes no more than a few ticks ahead
+        // of the round trip of 50 ms and its jitter.
+        let steady = &leads[leads.len() - 5..];
+        assert!(steady.iter().all(|lead| *lead <= 8), "{steady:?}");
+    }
+
+    /// A late snapshot widens the spread of the arrivals, so the lead drops once it leaves the
+    /// window. A release sent just after that still goes no earlier than its press.
+    #[test]
+    fn an_input_never_goes_before_the_one_sent_before() {
+        let network = Rc::new(RefCell::new(Network::symmetric(699, Impairments::NONE)));
+        let mut theirs = Sim(network.clone(), Side::A);
+        let header = Header {
+            build: 0,
+            content: 0,
+            scripts: 0,
+            seed: 0,
+        };
+        let mut host = Host::new(Scene::new(3), header, Config::DEFAULT).unwrap();
+        let player = host.connect();
+        let mut remote = Remote::join(Sim(network.clone(), Side::B)).unwrap();
+        let late_at = 3 * SECOND;
+        let press_at = late_at + WINDOW - 1000;
+        let release_at = late_at + WINDOW + 2000;
+        let (mut queued, mut due) = (vec![], 0);
+        for t in (0..release_at + 20 * TICK).step_by(1000) {
+            network.borrow_mut().advance_to(t);
+            if t >= due {
+                due += TICK;
+                for note in host.receive(player, &mut theirs, t).unwrap() {
+                    if let Note::Queued { tick, .. } = note {
+                        queued.push(tick);
+                    }
+                }
+                host.tick(t).unwrap();
+                if host.players().next().is_some() {
+                    host.send(player, &mut theirs).unwrap();
+                }
+            }
+            remote.newest_at(t);
+            if t == late_at {
+                // A snapshot that came 10 ticks late.
+                let newest = remote.client.newest().expect("snapshots came");
+                remote.ticks.as_mut().unwrap().heard(newest - 10, t);
+            }
+            if t == press_at || t == release_at {
+                remote.send_at(&[ball()], t);
+            }
+        }
+        assert_eq!(queued.len(), 2, "{queued:?}");
+        assert!(queued[1] >= queued[0], "the release went first: {queued:?}");
     }
 
     /// A host of a pile on a free port of localhost, which the test ticks by hand.
