@@ -11,8 +11,8 @@ use kepler_ugas::save::{CaptureError, Reason, Snapshot, capture, restore};
 use kepler_ugas::{
     AbilityEventKind as Kind, AbilityId, Anchor, AttributeId, ControllerId, CurveId, EffectId,
     EffectSpec, EventKind, Events, GrantHandle, InputId, MissingContent, NotActivated, Rejected,
-    TagId, TeamId, Time, activate, activate_by_name, add_controller, apply, cancel, grant, install,
-    remove, set_team, trigger, ungrant, view,
+    TagId, TeamId, Time, Unfit, activate, activate_by_name, add_controller, apply, cancel, grant,
+    install, remove, set_team, trigger, ungrant, view,
 };
 use std::num::NonZeroU32;
 use std::sync::Arc;
@@ -284,7 +284,8 @@ fn cast_fireball(reloads: bool) -> Vec<u64> {
             world = World::new();
             install(&mut world, Arc::new(Content::new(arena()).unwrap()));
             world.load(&save).unwrap();
-            kepler_ugas::check(&world).unwrap();
+            let expected = Time::from_ticks(world.tick());
+            kepler_ugas::check(&world, Some(expected)).unwrap();
         }
         schedule.tick(&mut world).unwrap();
         hashes.push(world.hash().unwrap());
@@ -768,6 +769,24 @@ fn a_target_can_go_away_during_the_cast() {
     assert_eq!(arena.value(near, "Health"), 35.0);
 }
 
+/// A range is measured from the caster, wherever it stands.
+#[test]
+fn a_range_starts_at_the_caster() {
+    let mut arena = play(arena());
+    let [near, far] = arena.goblins;
+    for (entity, [x, y, z]) in [
+        (arena.hero, [0.0, 0.0, 0.0]),
+        (near, [5.0, 0.0, 3.0]),
+        (far, [-4.0, 0.0, 6.0]),
+    ] {
+        let position = [x + 100.0, y - 40.0, z + 70.0];
+        arena.world.insert(entity, Anchor { position });
+    }
+    arena.cast(FIREBALL).unwrap();
+    arena.go_to(1.0);
+    assert_eq!(arena.healths(), [35.0, 60.0]);
+}
+
 /// UGAS §10.8 rule 1: only a range or an affiliation of the ability itself stops the activation.
 #[test]
 fn a_target_can_be_gone_before_the_cast() {
@@ -1099,16 +1118,22 @@ fn a_cast_needs_the_content_it_was_made_with() {
         let mut world = World::new();
         install(&mut world, Arc::new(Content::new(definitions).unwrap()));
         world.load(&save).unwrap();
-        kepler_ugas::check(&world)
+        kepler_ugas::check(&world, None)
     };
     assert_eq!(check(arena()), Ok(()));
     let ball = AbilityId::of(FIREBALL);
     let mut shorter = arena();
     shorter.abilities[0].tasks.remove(0);
-    assert_eq!(check(shorter), Err(MissingContent::Tasks(ball)));
+    assert_eq!(
+        check(shorter),
+        Err(Unfit::Missing(MissingContent::Tasks(ball)))
+    );
     let mut without = arena();
     without.abilities.clear();
-    assert_eq!(check(without), Err(MissingContent::Ability(ball)));
+    assert_eq!(
+        check(without),
+        Err(Unfit::Missing(MissingContent::Ability(ball)))
+    );
 }
 
 /// The first grant that can start, with the level of that grant.
@@ -1131,4 +1156,94 @@ fn a_name_means_any_grant_of_the_ability() {
     assert_eq!(arena.cast_at("Slam", arena.goblins[1]), Ok(strong));
     assert_eq!(arena.healths(), [35.0, 0.0]);
     assert_eq!(arena.cast("Slam"), Err(NotActivated::Active));
+}
+
+/// A range of 0 sets no limit, just like none.
+#[test]
+fn a_range_of_zero_reaches_anywhere() {
+    let touch = AbilityDef {
+        name: "Touch".into(),
+        max_range: Some(0.0),
+        tasks: vec![to_target("SimpleDamageEffect")],
+        ..AbilityDef::default()
+    };
+    let mut arena = with(vec![], vec![touch]);
+    let far = arena.goblins[1];
+    arena.cast_at("Touch", far).unwrap();
+    assert_eq!(arena.healths(), [60.0, 35.0]);
+}
+
+/// As above, but the first wait is on the entity that comes first, so the order of entities
+/// can't stand in for the order of waits.
+#[test]
+fn waits_keep_their_order_whatever_the_order_of_entities() {
+    let duel = AbilityDef {
+        name: "Duel".into(),
+        tasks: vec![Task::WaitDelay(1.0), to_target("Stun")],
+        ..AbilityDef::default()
+    };
+    let mut arena = with(vec![lasting("Stun", 9.0, "State.Stunned")], vec![duel]);
+    let (hero, goblin) = (arena.hero, arena.goblins[0]);
+    arena.cast_at("Duel", goblin).unwrap();
+    let duel = AbilityGrant::new(AbilityId::of("Duel"));
+    let of_goblin = grant(&mut arena.world, goblin, duel).unwrap();
+    activate(&mut arena.world, goblin, of_goblin, Some(hero)).unwrap();
+    arena.go_to(1.5);
+    let events = arena.world.resource::<Events>().as_slice().to_vec();
+    let targets: Vec<_> = events.iter().map(|e| e.target).collect();
+    assert_eq!(targets, [goblin, hero]);
+}
+
+/// UGAS §17.2: of two that are equally near, the one made first, even if its entity comes later.
+/// Nearer still wins over older.
+#[test]
+fn the_nearest_target_is_the_oldest_of_the_nearest() {
+    let poke = AbilityDef {
+        name: "Poke".into(),
+        tasks: vec![to_target("SimpleDamageEffect")],
+        ..AbilityDef::default()
+    };
+    // Of the first and the second goblin, and who is hit.
+    let cases = [
+        ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [60.0, 35.0]),
+        ([1.0, 0.0, 0.0], [0.0, 2.0, 0.0], [35.0, 60.0]),
+    ];
+    for (first, second, healths) in cases {
+        let mut arena = with(vec![], vec![poke.clone()]);
+        let [younger, older] = arena.goblins;
+        // A new controller makes the first goblin younger than the second.
+        add_controller(&mut arena.world, younger, ControllerId::of(GOBLIN), 7).unwrap();
+        let born = |entity| view(&arena.world, entity).unwrap().born();
+        assert!(born(older) < born(younger));
+        arena.world.insert(younger, Anchor { position: first });
+        arena.world.insert(older, Anchor { position: second });
+        arena.cast("Poke").unwrap();
+        assert_eq!(arena.healths(), healths, "{first:?} {second:?}");
+    }
+}
+
+/// The events of abilities, like those of effects, stay for one tick.
+#[test]
+fn the_ability_events_of_one_tick_stay_until_the_next() {
+    let strike = AbilityDef {
+        name: "Strike".into(),
+        ..AbilityDef::default()
+    };
+    let mut arena = with(vec![], vec![strike]);
+    let mut schedule = Schedule::new();
+    schedule.add("ugas", kepler_ugas::tick);
+    schedule.tick(&mut arena.world).unwrap();
+    arena.cast("Strike").unwrap();
+    schedule.tick(&mut arena.world).unwrap();
+    let kinds = |arena: &Arena| {
+        let events = arena.world.resource::<Events>();
+        events
+            .abilities()
+            .iter()
+            .map(|e| e.kind)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(kinds(&arena), [Kind::Activated, Kind::Ended]);
+    schedule.tick(&mut arena.world).unwrap();
+    assert_eq!(kinds(&arena), []);
 }

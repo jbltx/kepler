@@ -403,10 +403,12 @@ impl EffectDef {
             }
             _ => {}
         }
-        if self.period.is_some_and(|p| {
-            Time::from_seconds(p.seconds).is_none_or(|period| period < Time::MIN_PERIOD)
-        }) {
-            return Err("a period is finite and at least 1/6000 s");
+        // A shorter one than the clock tells apart is refused at application (UGAS §9.1 test 6).
+        if self
+            .period
+            .is_some_and(|p| !(p.seconds.is_finite() && p.seconds > 0.0))
+        {
+            return Err("a period is finite and above zero");
         }
         if self.max_instances == Some(0) {
             return Err("the cap on instances is at least 1");
@@ -705,6 +707,15 @@ impl Content {
                 why,
             };
             effect.check().map_err(invalid)?;
+            // UGAS §9.1 test 6 refuses each application then. The content still loads (§9.3 rule 7).
+            if effect
+                .period
+                .is_some_and(|p| !Time::ZERO.tells_apart(p.seconds))
+            {
+                content.warnings.push(invalid(
+                    "a period below 1/6000 s is too short for the clock, so no application works",
+                ));
+            }
             // A cue listed twice is sent once.
             let mut seen = BTreeSet::new();
             effect.cues.retain(|cue| seen.insert(cue.id()));
@@ -972,6 +983,16 @@ mod tests {
             assert!((seen / value - 1.0).abs() < 1e-15, "{points:?}: {seen}");
             assert!(is_close(seen, x, points[0], points[1]), "{points:?}");
         }
+    }
+
+    /// At a distance of one, the weight is not rounded on its own. Both ways are close, but only one
+    /// gives the same bits as before.
+    #[test]
+    fn a_share_one_level_away_is_divided_last() {
+        let points = [(1.0, -9e307), (4.0, 9e307)];
+        let value: f64 = -9e307 * (2.0 / 3.0) + 9e307 / 3.0;
+        assert_ne!(value, -9e307 * (2.0 / 3.0) + 9e307 * (1.0 / 3.0));
+        assert_eq!(at(2.0, points).to_bits(), value.to_bits());
     }
 
     #[test]

@@ -639,3 +639,30 @@ fn a_tick_that_writes_a_nan_ends_the_run() {
         "tick 0: system `fall` wrote a NaN or an infinity to `test.height`"
     );
 }
+
+/// The build is the same on every platform: it comes from the version alone.
+#[test]
+fn the_build_is_the_hash_of_the_version() {
+    let version = concat!("kepler ", env!("CARGO_PKG_VERSION"));
+    assert_eq!(
+        kepler_replay::build(),
+        xxhash_rust::xxh3::xxh3_64(version.as_bytes())
+    );
+}
+
+/// Each entity's random stream follows from the seed and its name, also at the ends of the seeds.
+#[test]
+fn each_name_has_its_own_stream_for_every_seed() {
+    let alone = |name: &str| {
+        let mut scene = scene();
+        scene.entities.retain(|e| e.name == "hero");
+        scene.entities[0].name = name.into();
+        scene
+    };
+    let (hero, foe) = (alone("hero"), alone("foe"));
+    let hash = |scene: &Scene, seed| Ugas::new(scene, seed).unwrap().world().hash().unwrap();
+    for seed in [0, 7, u64::MAX] {
+        assert_ne!(hash(&hero, seed), hash(&foe, seed), "seed {seed}");
+        assert_ne!(hash(&hero, seed), hash(&hero, seed ^ 1), "seed {seed}");
+    }
+}

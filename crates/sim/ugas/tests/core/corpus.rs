@@ -217,6 +217,10 @@ corpus![
     "S75-a-stream-state-above-64-bits-is-refused",
     "S76-an-advance-leaves-every-stream-as-saved",
     "S77-an-advance-lists-the-expiration-effects-and-applies-none",
+    "S78-a-record-whose-activation-time-the-clock-cannot-hold-is-refused",
+    "S79-a-record-a-billion-periods-old-loads-and-executes-once-a-period",
+    "S80-an-advance-past-the-clock-window-is-refused",
+    "S81-a-period-the-clock-cannot-tell-apart-is-refused-at-application",
     "T01-two-effects-one-tag",
     "T02-removal-order-does-not-matter",
     "T03-parent-counts",
@@ -401,4 +405,6 @@ corpus![
     "E131-a-self-only-ability-refuses-another-target",
     "E132-without-a-target-a-task-excludes-the-owner",
     "E133-a-named-target-that-no-longer-exists-matches-no-affiliation",
+    "E134-a-world-load-whose-time-is-behind-the-expected-time-is-refused",
+    "E135-a-world-load-given-its-own-time-as-the-expected-time-is-accepted",
 ];

@@ -586,4 +586,33 @@ mod tests {
         }
         assert!(hidden > 0, "no bounds were off, so this tested nothing");
     }
+
+    /// The margin only covers rounding. More would send every query through more candidates.
+    #[test]
+    fn the_area_in_the_world_is_only_a_bit_larger() {
+        let area = JPH_AABox {
+            min: vec(Vec3::new(-1.0, -2.0, -3.0)),
+            max: vec(Vec3::new(1.0, 2.0, 3.0)),
+        };
+        for from in [Vec3::ZERO, Vec3::new(90_000.0, -90_000.0, 90_000.0)] {
+            let world = in_world(&area, from);
+            let low = from + from_vec(area.min) - from_vec(world.min);
+            let high = from_vec(world.max) - (from + from_vec(area.max));
+            for margin in [low, high].iter().flat_map(|v| [v.x, v.y, v.z]) {
+                assert!(margin > 0.0 && margin < 1.0, "{margin} at {from:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_query_error_says_what_is_wrong() {
+        assert_eq!(
+            QueryError::NonFinite.to_string(),
+            "a query has a NaN or an infinity"
+        );
+        assert_eq!(
+            QueryError::Invalid("it starts too far away").to_string(),
+            "a query isn't valid: it starts too far away"
+        );
+    }
 }

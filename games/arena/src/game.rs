@@ -21,6 +21,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
+use xxhash_rust::xxh3::xxh3_64;
 
 /// Metres per second. UGAS's own player for the arena uses this, and no document has another.
 pub const WALK_SPEED: f32 = 5.0;
@@ -191,6 +192,23 @@ pub struct Actor<'a> {
     pub says: Option<String>,
 }
 
+/// A world without parts that has finished this many ticks. Ticking it there would take time in
+/// proportion to the tick, so it loads the snapshot of that state instead.
+fn empty_at(tick: u64) -> World {
+    let mut snapshot = World::new().save().expect("an empty world saves");
+    // A header of 16 bytes ends with the hash of the body, which starts with the tick.
+    let (header, body) = snapshot.split_at_mut(16);
+    let mut at = Writer::new();
+    at.value(&tick).expect("a tick encodes");
+    body[..at.as_bytes().len()].copy_from_slice(at.as_bytes());
+    header[8..].copy_from_slice(&xxh3_64(body).to_le_bytes());
+    let mut world = World::new();
+    world
+        .load(&snapshot)
+        .expect("a world without parts loads at any tick it can reach");
+    world
+}
+
 /// A running game. The [crate](crate) says what happens in a tick.
 pub struct Arena {
     world: World,
@@ -209,12 +227,7 @@ impl Arena {
 
     /// The scene as at tick 0, but at this tick: a new round in a run that goes on.
     fn at(setup: &Arc<Setup>, seed: u64, tick: u64) -> Self {
-        let mut world = World::new();
-        // A world without parts takes no time to tick.
-        let on = Schedule::new();
-        for _ in 0..tick {
-            on.tick(&mut world).expect("an empty world holds no NaN");
-        }
+        let mut world = empty_at(tick);
         kepler_ugas::install(&mut world, Arc::clone(&setup.content));
         // Or UGAS would catch up on every tick before, at the next one.
         kepler_ugas::advance(&mut world, Time::from_ticks(tick)).expect("nothing is due yet");
@@ -628,7 +641,9 @@ impl Game for Arena {
     }
 
     fn check(&self) -> Result<(), String> {
-        kepler_ugas::check(&self.world).map_err(|missing| missing.to_string())
+        // Each tick of the world moves the clock to its end, so they must agree (UGAS §14.6).
+        let expected = kepler_ugas::Time::from_ticks(self.world.tick());
+        kepler_ugas::check(&self.world, Some(expected)).map_err(|unfit| unfit.to_string())
     }
 
     fn values(&self) -> BTreeMap<Place, Value> {
@@ -663,5 +678,34 @@ fn physics_step(world: &mut World) {
             .expect("who is somewhere has a body");
         let feet = body.position - Vec3::Y * MIDDLE;
         anchor.position = [feet.x, feet.y, feet.z].map(f64::from);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::DOCUMENTS;
+
+    #[test]
+    fn an_empty_world_at_a_tick_is_one_that_ticked_so_often() {
+        let schedule = Schedule::new();
+        let mut ticked = World::new();
+        for tick in 0..5 {
+            let at = empty_at(tick);
+            assert_eq!(at.tick(), tick);
+            assert_eq!(at.save().unwrap(), ticked.save().unwrap());
+            schedule.tick(&mut ticked).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_restart_late_in_a_long_run_takes_no_longer() {
+        // Ticking an empty world this far would take hours.
+        let tick = 1 << 40;
+        let setup = Arc::new(Setup::from_texts(&DOCUMENTS).unwrap());
+        let mut arena = Arena::at(&setup, 7, tick);
+        assert_eq!(arena.world().tick(), tick);
+        arena.tick().unwrap();
+        assert_eq!(arena.world().tick(), tick + 1);
     }
 }

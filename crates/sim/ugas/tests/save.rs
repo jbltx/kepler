@@ -14,7 +14,8 @@ use kepler_ugas::save::{
 };
 use kepler_ugas::{
     AbilityId, AttributeId, ControllerId, EffectId, EffectSpec, EventKind, Events, Handle, InputId,
-    MissingContent, TagId, Time, add_controller, apply, apply_from_world, grant, install, view,
+    MissingContent, Overflow, TagId, Time, add_controller, apply, apply_from_world, grant, install,
+    view,
 };
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -191,6 +192,8 @@ fn many_small_steps_lose_no_execution() {
         let mut count = 0;
         while !document.active_effects.is_empty() {
             let step = advance(&content, &document, 1.0 / 60.0, None).unwrap();
+            // An effect is listed only if it missed an execution.
+            assert!(step.executions.iter().all(|e| e.count > 0), "{period}");
             count += step.executions.iter().map(|e| e.count).sum::<u64>();
             document = step.document;
         }
@@ -385,8 +388,8 @@ fn a_load_refuses_what_the_world_cannot_have() {
         (Reason::UnknownReference, |d| {
             d.granted_abilities[0].input_id = Some("Jump".into());
         }),
-        // It would never execute again.
-        (Reason::NotSupported, |d| {
+        // It would never execute again (UGAS §14.3.3).
+        (Reason::ClockMismatch, |d| {
             let state = d.active_effects[0].periodic_state.as_mut();
             state.unwrap().execution_count = 1 << 61;
         }),
@@ -876,7 +879,9 @@ fn what_is_returned_can_be_loaded() {
                         away.document
                     }
                     (Some(_), Err(refused)) => {
-                        assert_eq!(refused.reason, Reason::NotSupported, "{n}: {refused}");
+                        // Past the clock's window, or a document that no controller could load.
+                        let reasons = [Reason::ClockMismatch, Reason::NotSupported];
+                        assert!(reasons.contains(&refused.reason), "{n}: {refused}");
                         assert!(seconds > 0.0, "{n}: {refused}");
                         stopped += 1;
                         continue;
@@ -1052,4 +1057,253 @@ fn a_document_can_leave_effects_out() {
     restore(&mut world, entity, HERO, &document).unwrap();
     assert_eq!(current(&world), 5e5);
     assert_eq!(view(&world, entity).unwrap().grants()[0].source, Some(kept));
+}
+
+fn attribute<'d>(document: &'d mut Snapshot, name: &str) -> &'d mut SavedAttribute {
+    let sets = document.attribute_sets.iter_mut();
+    let mut attributes = sets.flat_map(|s| s.attributes.iter_mut());
+    attributes.find(|a| a.name == name).unwrap()
+}
+
+/// JSON readers may lose the sign of a zero, so a document has none. Here a base is a negative
+/// zero, and so is a Current Value.
+#[test]
+fn a_document_has_no_negative_zero() {
+    let void = EffectDef {
+        modifiers: vec![Modifier {
+            attribute: AttributeId::of(HEALTH),
+            operation: Operation::Override,
+            magnitude: Magnitude::Value(-0.0),
+            channel: None,
+        }],
+        ..lasting("Void", 9.0)
+    };
+    let (mut world, entity) = world(content(vec![void]));
+    hit(&mut world, entity, "Void");
+    let mut document = capture(&mut world, entity, HERO).unwrap();
+    attribute(&mut document, "MaxHealth").base_value = -0.0;
+    for attribute in document
+        .attribute_sets
+        .iter_mut()
+        .flat_map(|s| &mut s.attributes)
+    {
+        attribute.current_value = None;
+    }
+    restore(&mut world, entity, HERO, &document).unwrap();
+    let current = view(&world, entity)
+        .unwrap()
+        .current(AttributeId::of(HEALTH));
+    assert!(current.unwrap().is_sign_negative());
+    let mut saved = capture(&mut world, entity, HERO).unwrap();
+    let max = attribute(&mut saved, "MaxHealth");
+    assert!(max.base_value.is_sign_positive());
+    let health = attribute(&mut saved, HEALTH).current_value.unwrap();
+    assert_eq!(health, 0.0);
+    assert!(health.is_sign_positive());
+}
+
+/// With one controller the detail names the attribute. With several only one is wrong for each.
+#[test]
+fn an_unknown_attribute_is_named_if_there_is_one_controller() {
+    let (mut world, entity) = world(content(vec![]));
+    let mut document = capture(&mut world, entity, HERO).unwrap();
+    attribute(&mut document, "MaxHealth").name = "Stamina".into();
+    let refused = restore(&mut world, entity, HERO, &document).unwrap_err();
+    assert_eq!(refused.reason, Reason::UnknownReference);
+    assert_eq!(refused.detail, "the attribute `Stamina` doesn't exist");
+
+    let document = empty_document(vec![saved_set("Vitals", &[HEALTH, "Stamina"])]);
+    let refused = advance(&three_controllers(vec![]), &document, 1.0, None).unwrap_err();
+    assert_eq!(refused.reason, Reason::UnknownReference);
+    assert_eq!(refused.detail, "no controller has all of its attributes");
+}
+
+/// UGAS §14.4.1: `periodElapsed` is below the period. At the period the execution was due.
+#[test]
+fn a_record_at_its_whole_period_is_refused() {
+    let (mut world, entity, mut document) = full();
+    let mut records = document.active_effects.iter_mut();
+    let burn = records.find(|r| r.effect_class == "Burn").unwrap();
+    burn.periodic_state.as_mut().unwrap().period_elapsed = 1.0;
+    let refused = restore(&mut world, entity, HERO, &document).unwrap_err();
+    assert_eq!(refused.reason, Reason::ContentMismatch);
+    assert_eq!(refused.detail, "`Burn` is further than its period");
+}
+
+/// The first execution of a period longer than the clock never comes, but nothing that ran is lost.
+#[test]
+fn a_period_longer_than_the_clock_is_saved_before_it_executes() {
+    let endless = EffectDef {
+        duration: Duration::Infinite,
+        ..burn("Age", 1.0, 4e9)
+    };
+    let (mut world, entity) = world(content(vec![endless]));
+    hit(&mut world, entity, "Age");
+    go_to(&mut world, 1.0);
+    let document = capture(&mut world, entity, HERO).unwrap();
+    let state = document.active_effects[0].periodic_state.unwrap();
+    assert_eq!(state.execution_count, 0);
+    restore(&mut world, entity, HERO, &document).unwrap();
+}
+
+/// The ranks of restored effects are used up: an effect applied later goes after them, also on an
+/// entity that comes first.
+#[test]
+fn an_effect_applied_after_a_load_comes_after_the_restored_one() {
+    let (mut world, first) = world(content(vec![burn("Burn", 9.0, 1.0)]));
+    let second = spawn(&mut world);
+    hit(&mut world, second, "Burn");
+    let document = capture(&mut world, second, HERO).unwrap();
+    restore(&mut world, second, HERO, &document).unwrap();
+    hit(&mut world, first, "Burn");
+    world.resource_mut::<Events>().take();
+    go_to(&mut world, 1.5);
+    let events = world.resource_mut::<Events>().take();
+    let targets: Vec<_> = events.iter().map(|e| e.target).collect();
+    assert_eq!(targets, [second, first]);
+}
+
+/// UGAS §14.4.1: a Current Value may differ by a small part of itself, also if that is more than the
+/// absolute tolerance.
+#[test]
+fn a_large_current_value_may_differ_by_a_small_part() {
+    let (mut world, entity) = world(content(vec![]));
+    let mut document = capture(&mut world, entity, HERO).unwrap();
+    let health = attribute(&mut document, HEALTH);
+    assert_eq!(health.current_value, Some(1e6));
+    health.current_value = Some(1e6 + 1e-4);
+    restore(&mut world, entity, HERO, &document).unwrap();
+    attribute(&mut document, HEALTH).current_value = Some(1e6 + 1e-2);
+    let refused = restore(&mut world, entity, HERO, &document).unwrap_err();
+    assert_eq!(refused.reason, Reason::ValueMismatch);
+}
+
+/// Two active records may not share an activation order. Waiting ones have none.
+#[test]
+fn two_records_with_the_same_activation_order_are_malformed() {
+    let (mut world, entity, mut document) = full();
+    let records = document.active_effects.iter_mut();
+    let active = records.filter(|r| r.execution_policy_state.is_none_or(|s| s.queue_index == 0));
+    let mut count = 0;
+    for record in active {
+        record.activation_order = Some(1);
+        count += 1;
+    }
+    assert!(count >= 2);
+    let refused = restore(&mut world, entity, HERO, &document).unwrap_err();
+    assert_eq!(refused.reason, Reason::Malformed);
+    assert_eq!(
+        refused.detail,
+        "the activation orders don't go up, or some are missing"
+    );
+}
+
+#[test]
+fn each_capture_error_says_what_went_wrong() {
+    let (_, entity) = world(content(vec![]));
+    let missing = MissingContent::Input(InputId::of("Lost"));
+    let overflow = Overflow {
+        target: entity,
+        effect: EffectId::of("Burn"),
+        attribute: AttributeId::of(HEALTH),
+    };
+    let refused = Refused {
+        reason: Reason::NotSupported,
+        detail: "not yet".into(),
+    };
+    for (error, text) in [
+        (
+            CaptureError::NoController,
+            "the entity has no controller".into(),
+        ),
+        (CaptureError::Missing(missing), missing.to_string()),
+        (CaptureError::Overflow(overflow), overflow.to_string()),
+        (
+            CaptureError::Refused(refused.clone()),
+            "NotSupported: not yet".into(),
+        ),
+    ] {
+        assert_eq!(error.to_string(), text);
+    }
+    assert_eq!(refused.to_string(), "NotSupported: not yet");
+    assert!(missing.to_string().starts_with("the content lacks "));
+    assert!(
+        overflow
+            .to_string()
+            .starts_with("a Base Value would not be finite")
+    );
+}
+
+/// The highest `executionCount` is well formed. Then the clock can't reach the next execution.
+#[test]
+fn the_highest_execution_count_is_not_malformed() {
+    let (mut world, entity, mut document) = full();
+    burn_count(&mut document, LIMIT);
+    let refused = restore(&mut world, entity, HERO, &document).unwrap_err();
+    assert_eq!(refused.reason, Reason::ClockMismatch, "{refused}");
+    burn_count(&mut document, LIMIT + 1);
+    let refused = restore(&mut world, entity, HERO, &document).unwrap_err();
+    assert_eq!(refused.reason, Reason::Malformed, "{refused}");
+}
+
+fn burn_count(document: &mut Snapshot, count: u64) {
+    let mut records = document.active_effects.iter_mut();
+    let burn = records.find(|r| r.effect_class == "Burn").unwrap();
+    burn.periodic_state.as_mut().unwrap().execution_count = count;
+}
+
+/// UGAS §14.2 and §14.3.3: where the clock has stopped, it tells no executions apart. A capture
+/// there would write what no load takes, and a load there would put an effect where it can't run.
+#[test]
+fn nothing_periodic_is_saved_or_loaded_where_the_clock_has_stopped() {
+    // Its period is long, so that it executes only three times before the clock stops.
+    let endless = || {
+        content(vec![EffectDef {
+            duration: Duration::Infinite,
+            ..burn("Burn", 1.0, 1e9)
+        }])
+    };
+    let stopped = Time::from_seconds(1e18).unwrap();
+    let (mut live, entity) = world(endless());
+    hit(&mut live, entity, "Burn");
+    let document = capture(&mut live, entity, HERO).unwrap();
+    kepler_ugas::advance(&mut live, stopped).unwrap();
+    let Err(CaptureError::Refused(refused)) = capture(&mut live, entity, HERO) else {
+        panic!("a capture where the clock has stopped");
+    };
+    assert_eq!(refused.reason, Reason::ClockMismatch, "{refused}");
+
+    let (mut early, entity) = world(endless());
+    restore(&mut early, entity, HERO, &document).unwrap();
+    let (mut late, entity) = world(endless());
+    kepler_ugas::advance(&mut late, stopped).unwrap();
+    let refused = restore(&mut late, entity, HERO, &document).unwrap_err();
+    assert_eq!(refused.reason, Reason::ClockMismatch, "{refused}");
+}
+
+/// UGAS §14.3.3: a record of a period that the clock doesn't tell apart is refused, active or
+/// waiting. The content may have shortened it since the save.
+#[test]
+fn a_record_of_a_period_too_short_is_refused() {
+    let (_, _, mut document) = full();
+    // Else it is further than the shorter period: `content-mismatch` comes first.
+    for state in document
+        .active_effects
+        .iter_mut()
+        .filter_map(|r| r.periodic_state.as_mut())
+    {
+        state.period_elapsed = 0.0;
+    }
+    let shortest = Time::MIN_PERIOD.seconds();
+    for name in ["Burn", "Chain"] {
+        let mut effects = one_of_everything();
+        for effect in effects.iter_mut().filter(|e| e.name == name) {
+            effect.period.as_mut().unwrap().seconds = shortest / 2.0;
+        }
+        let (mut world, entity) = world(content(effects.clone()));
+        let refused = restore(&mut world, entity, HERO, &document).unwrap_err();
+        assert_eq!(refused.reason, Reason::ClockMismatch, "{name}: {refused}");
+        let refused = advance(&content(effects), &document, 1.0, None).unwrap_err();
+        assert_eq!(refused.reason, Reason::ClockMismatch, "{name}: {refused}");
+    }
 }

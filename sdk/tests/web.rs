@@ -226,6 +226,20 @@ fn odd_scripts() -> Vec<Vec<u8>> {
         let more = format!("(func $deep {code})");
         scripts.push(described(&more, "(call $deep)"));
     }
+    // Its memory grows before the engine saves it, and again in a call. To go back, a fresh
+    // instance has to grow by the difference.
+    let grows = r#"(module
+        (import "kepler" "declare" (func $declare (param i32 i32 i32)))
+        (memory (export "memory") 1)
+        (global (mut i32) (i32.const 1024))
+        (data (i32.const 4096) "Grow")
+        (func (export "kepler_abi_1"))
+        (func (export "kepler_describe") (call $declare (i32.const 0) (i32.const 4096) (i32.const 4)))
+        (func (export "kepler_run") (param i32 i32) (drop (memory.grow (i32.const 1))))
+        (func (export "kepler_heap") (result i32)
+            (drop (memory.grow (i32.const 1)))
+            (i32.const 2048)))"#;
+    scripts.push(wat::parse_str(grows).unwrap());
     // Code that names a global or a function which only exists after the engine added its own.
     for code in [
         "(global.set 9 (i32.const 5))",
@@ -266,11 +280,13 @@ fn a_browser_does_what_wasmtime_and_native_code_do() {
     let mut loads = scripts.iter().map(|bytes| Script::wasm(&engine, bytes));
     let mut next = || loads.next().unwrap().unwrap();
     let mut wasmtime = play(&mut next(), &mut next(), Run::Wasm);
-    let others: Vec<String> = loads.map(|script| loaded(&script)).collect();
-    // The first of them is fine, and the others are not, except for seven.
+    let others: Vec<String> = loads.map(|mut script| loaded(&mut script)).collect();
+    // The first of them is fine, and the others are not, except for eight.
     assert!(others[0].contains("Ok"), "{}", others[0]);
     let good = others.iter().filter(|line| line.contains("Ok")).count();
-    assert_eq!(good, 7, "{others:#?}");
+    assert_eq!(good, 8, "{others:#?}");
+    let grows = others.iter().find(|line| line.contains("Grow")).unwrap();
+    assert_eq!(grows.matches("Ok(Outcome").count(), 2, "{grows}");
     let long = others
         .iter()
         .filter(|line| line.contains("TooLong"))

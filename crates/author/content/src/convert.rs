@@ -12,7 +12,7 @@ use kepler_ugas::content::{
     ControllerDef, CurveDef, Definitions, Duration, EffectDef, ExecutionPolicy, Magnitude,
     Modifier, Operation, OverflowPolicy, PRESENTATION, Period, Tag, Task,
 };
-use kepler_ugas::{AbilityId, AttributeId, CurveId, EffectId, InputId, TagId};
+use kepler_ugas::{AbilityId, AttributeId, CurveId, EffectId, InputId, TagId, Time};
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
 
@@ -164,6 +164,11 @@ impl Converter {
                 execute_on_application,
             }
         });
+        // The engine loads it, but refuses each application (UGAS §9.1 test 6).
+        if period.is_some_and(|p| p.seconds > 0.0 && !Time::ZERO.tells_apart(p.seconds)) {
+            let message = "Kepler runs no period below 1/6000 s: each application would fail";
+            fields.problem(&mut self.found, "period", "unsupported", message.into());
+        }
         let mut modifiers = Vec::new();
         for mut modifier in fields.maps("modifiers") {
             let magnitude = modifier.map("magnitude");

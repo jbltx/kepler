@@ -44,8 +44,8 @@ pub fn write(name: &str, files: &[(&str, &str)]) -> Result<PathBuf> {
     Ok(folder)
 }
 
-/// Runs a gate's command on a planted bug. It must fail and say `expected`.
-pub fn must_catch(bug: &str, command: &mut Command, expected: &str) -> Result {
+/// Runs a gate's command on a planted bug. It must fail and say all that is `expected`.
+pub fn must_catch(bug: &str, command: &mut Command, expected: &[&str]) -> Result {
     let shown = format!("{command:?}").replace('"', "");
     println!("$ {shown}");
     let out = command
@@ -55,14 +55,15 @@ pub fn must_catch(bug: &str, command: &mut Command, expected: &str) -> Result {
     judge(bug, out.status.success(), &said, expected)
 }
 
-fn judge(bug: &str, passed: bool, said: &str, expected: &str) -> Result {
-    if !passed && said.contains(expected) {
+pub fn judge(bug: &str, passed: bool, said: &str, expected: &[&str]) -> Result {
+    if !passed && expected.iter().all(|e| said.contains(e)) {
         println!("caught on purpose: {bug}");
         return Ok(());
     }
     Err(format!(
-        "{said}\nThe gate no longer catches {bug}: it should fail and say \"{expected}\". Fix the \
-         gate before you trust it on our code."
+        "{said}\nThe gate no longer catches {bug}: it should fail and say \"{}\". Fix the gate \
+         before you trust it on our code.",
+        expected.join("\" and \"")
     ))
 }
 
@@ -72,8 +73,9 @@ mod tests {
 
     #[test]
     fn a_gate_must_fail_on_the_bug_and_say_why() {
-        let expected = "LeakSanitizer: detected memory leaks";
-        let said = format!("==1==ERROR: {expected}\n");
+        let leak = "LeakSanitizer: detected memory leaks";
+        let expected = &[leak];
+        let said = format!("==1==ERROR: {leak}\n");
         assert_eq!(judge("a leak", false, &said, expected), Ok(()));
         // Green, or red for another reason, means the gate is blind.
         let why = judge("a leak", true, &said, expected).unwrap_err();

@@ -551,3 +551,54 @@ fn link_script(linker: &mut Linker<Data<Call>>) -> wasmtime::Result<()> {
     imports::functions!(link);
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wasm_encoder::{ExportKind, ExportSection, MemorySection, MemoryType};
+
+    /// A module with nothing but one page of memory.
+    fn memory_only(engine: &Engine) -> Module {
+        let mut memories = MemorySection::new();
+        memories.memory(MemoryType {
+            minimum: 1,
+            maximum: None,
+            memory64: false,
+            shared: false,
+            page_size_log2: None,
+        });
+        let mut exports = ExportSection::new();
+        exports.export("memory", ExportKind::Memory, 0);
+        let mut bytes = wasm_encoder::Module::new();
+        bytes.section(&memories).section(&exports);
+        Module::new(engine, &bytes.finish()).unwrap()
+    }
+
+    /// Each call of a script ends with a rewind. A new instance there would cost more than most
+    /// calls.
+    #[test]
+    fn a_rewind_keeps_a_memory_that_did_not_grow() {
+        let engine = Engine::new();
+        let module = memory_only(&engine);
+        let mut script = Instance::linked(&engine, &module, (), |_| Ok(())).unwrap();
+        let saved = script.save().unwrap();
+        let place = |script: &mut Instance<()>| {
+            let memory = memory(&script.instance, &mut script.store).unwrap();
+            memory.data_ptr(&script.store)
+        };
+        let before = place(&mut script);
+        let memory = memory(&script.instance, &mut script.store).unwrap();
+        memory.data_mut(&mut script.store)[7] = 1;
+
+        script.rewind(&saved).unwrap();
+        assert_eq!(place(&mut script), before);
+        assert!(script.is_same(&saved, 0..PAGE));
+    }
+
+    /// wasmtime may print the error that stopped a script, so it reads like the engine's own.
+    #[test]
+    fn a_stop_says_why() {
+        let error = Error::NoParameter("delay".into());
+        assert_eq!(stop(error.clone()).to_string(), error.to_string());
+    }
+}

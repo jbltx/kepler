@@ -5,3 +5,9 @@
 # The reviewer of a PR checks new entries. They need no label.
 crates/sim/ecs/src/entity.rs replace | with ^ in Entity::to_bits # The two halves share no bit, so both give the same number.
 crates/sim/math/src/random.rs replace | with ^ in Pcg32::derive # The two words share no bit, so both give the same seed.
+crates/sim/physics/src/jolt.rs replace << with >> # A temporary allocator of no size falls back to malloc in Jolt: only slower.
+crates/sim/physics/src/jolt.rs replace | with ^ in body_id # The sequence starts above the bits of the slot, so both give the same id.
+crates/sim/physics/src/jolt.rs replace <impl Drop for Recorder>::drop with () # Only leaks the stream. LeakSanitizer in `cargo xtask sanitizers` sees it, a test can't.
+crates/sim/physics/src/jolt.rs replace <impl Drop for Physics>::drop with () # Only leaks the Jolt system. LeakSanitizer in `cargo xtask sanitizers` sees it, a test can't.
+crates/sim/physics/src/jolt/query.rs replace <impl Drop for Probe>::drop with () # Only leaks the shape. LeakSanitizer in `cargo xtask sanitizers` sees it, a test can't.
+crates/sim/script/src/script.rs replace == with != in check_captures # The flag only tells the two sides apart, and its opposite does too.

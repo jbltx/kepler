@@ -137,7 +137,21 @@ fn is_srgb(format: &TextureFormat) -> bool {
     format.remove_srgb_suffix() != *format
 }
 
+/// One for the whole process. The Vulkan loader loads and unloads the drivers each time it makes
+/// one, and two threads that do it at once can crash it, as Mesa's software Vulkan showed (#451).
+#[cfg(not(target_arch = "wasm32"))]
 fn instance() -> wgpu::Instance {
+    static ONE: OnceLock<wgpu::Instance> = OnceLock::new();
+    ONE.get_or_init(new_instance).clone()
+}
+
+/// A browser runs it on one thread.
+#[cfg(target_arch = "wasm32")]
+fn instance() -> wgpu::Instance {
+    new_instance()
+}
+
+fn new_instance() -> wgpu::Instance {
     wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle())
 }
 
@@ -360,5 +374,32 @@ impl Canvas {
             .map_err(|e| Error(format!("can't read the picture back: {e}")))?;
         let rows = bytes.chunks(padded as usize);
         Ok(rows.flat_map(|r| &r[..row as usize]).copied().collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Barrier;
+
+    /// Tests open graphics cards on many threads at once. With software Vulkan this crashed the
+    /// whole process in the Vulkan loader, while it loaded the drivers.
+    #[test]
+    fn many_threads_can_open_a_graphics_card_at_once() {
+        const THREADS: usize = 16;
+        let start = Barrier::new(THREADS);
+        let opened: Vec<bool> = std::thread::scope(|s| {
+            let threads: Vec<_> = (0..THREADS)
+                .map(|_| {
+                    s.spawn(|| {
+                        start.wait();
+                        pollster::block_on(Gpu::new()).is_ok()
+                    })
+                })
+                .collect();
+            threads.into_iter().map(|t| t.join().unwrap()).collect()
+        });
+        // A machine without a graphics card opens none, and that's fine. Only some is wrong.
+        assert!(opened.iter().all(|&o| o == opened[0]), "{opened:?}");
     }
 }

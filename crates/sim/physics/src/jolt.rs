@@ -887,6 +887,25 @@ unsafe fn create_shape(shape: &Shape) -> *mut JPH_Shape {
     }
 }
 
+/// The checks of a load leave Jolt no reason to refuse its state. If it does, they are wrong.
+fn refused() -> CodecError {
+    CodecError::Invalid("Jolt can't read its state".into())
+}
+
+impl Physics {
+    /// Jolt refuses some states, and reads past the end of others but still says yes. Both are an
+    /// error. `bytes` passed [`state::check_system`] for the objects the system has now, or hold no
+    /// bodies: Jolt trusts the rest of what it reads.
+    fn restore_system(&mut self, bytes: &[u8]) -> Result<(), CodecError> {
+        let stream = Recorder::playing(bytes);
+        // SAFETY: the system and the stream are live, and the bytes are as above.
+        if !unsafe { JPH_PhysicsSystem_RestoreState(self.system, stream.0) } || stream.failed() {
+            return Err(refused());
+        }
+        Ok(())
+    }
+}
+
 impl Part for Physics {
     fn save(&self, out: &mut Writer) -> Result<(), CodecError> {
         self.check(&mut Writer::checking())?;
@@ -938,13 +957,7 @@ impl Part for Physics {
 
         self.gravity = gravity;
         self.rebuild(target);
-        // The checks leave Jolt no reason to refuse. If it does, they are wrong.
-        let refused = || CodecError::Invalid("Jolt can't read its state".into());
-        let stream = Recorder::playing(system);
-        // SAFETY: the system and the stream are live, and the objects are those of the save.
-        if !unsafe { JPH_PhysicsSystem_RestoreState(self.system, stream.0) } || stream.failed() {
-            return Err(refused());
-        }
+        self.restore_system(system)?;
         for (&c, bytes) in self.characters.values().zip(characters) {
             let stream = Recorder::playing(bytes);
             // SAFETY: the character and the stream are live.
@@ -1020,7 +1033,20 @@ mod tests {
         assert_eq!(format!("{ours:?}"), format!("{theirs:?}"));
     }
 
-    fn save_and_load(change: impl FnOnce(&mut Physics)) -> Result<(), CodecError> {
+    /// The checks of a load would refuse this, so only a bug in them lets Jolt see it.
+    #[test]
+    fn a_state_that_ends_too_early_is_refused() {
+        // `EStateRecorderState::Global` without the gravity and the time step. Jolt says yes.
+        let short = [1];
+        assert_eq!(
+            Physics::default().restore_system(&short),
+            Err(refused()),
+            "the stream ran out"
+        );
+    }
+
+    /// Two balls on a joint, terrain and a character.
+    fn example() -> Physics {
         let mut entities = kepler_ecs::World::new();
         let [a, b, c, d] = std::array::from_fn(|_| entities.spawn());
         let mut p = Physics::default();
@@ -1040,14 +1066,20 @@ mod tests {
             twist: [-0.1, 0.1],
         });
         p.add_character(d, Vec3::Y * 9.0);
+        p
+    }
+
+    fn save_and_load(change: impl FnOnce(&mut Physics)) -> Result<(), CodecError> {
+        let mut p = example();
+        // A drop destroys the bodies that this list names, so it must name Jolt's again.
+        let bodies = p.structure.bodies.clone();
         change(&mut p);
 
         let mut out = Writer::new();
-        p.save(&mut out)?;
-        let loaded = Physics::default().load(&mut Reader::new(out.as_bytes()));
-        // Its lists no longer say what Jolt holds, so it can't be dropped.
-        std::mem::forget(p);
-        loaded
+        let saved = p.save(&mut out);
+        p.structure.bodies = bodies;
+        saved?;
+        Physics::default().load(&mut Reader::new(out.as_bytes()))
     }
 
     #[test]
@@ -1251,6 +1283,120 @@ mod tests {
                 if let Ok(mut p) = load(&bad) {
                     (0..3).for_each(|_| p.step(&walk));
                 }
+            }
+        }
+    }
+
+    /// A load checks these before the stream of Jolt, which only checks itself.
+    #[test]
+    fn ids_that_no_call_gives_are_not_valid() {
+        type Change = fn(&mut Structure);
+        let p = example();
+        let mut out = Writer::new();
+        out.value(&p.structure).unwrap();
+        let copy = || -> Structure { Reader::new(out.as_bytes()).value().unwrap() };
+        assert!(copy().is_valid());
+        let changes: [(&str, Change); 3] = [
+            ("a body from an older use of its slot", |s| {
+                s.slots[0].0 += 1
+            }),
+            ("a joint not made yet", |s| {
+                s.joints[0].0 = JointId(s.next_joint)
+            }),
+            ("a character not made yet", |s| {
+                let next = s.next_character;
+                s.characters.values_mut().next().unwrap().0 = next;
+            }),
+        ];
+        for (name, change) in changes {
+            let mut s = copy();
+            change(&mut s);
+            assert!(!s.is_valid(), "{name}");
+        }
+    }
+
+    /// Jolt's stream is bytes, so the check asks Jolt for each pose and velocity.
+    #[test]
+    fn a_nan_that_jolt_holds_is_found() {
+        let mut entities = kepler_ecs::World::new();
+        let mut p = Physics::new(Vec3::ZERO);
+        let mut ball = Body::new(Shape::Sphere { radius: 0.5 }, Motion::Dynamic, Vec3::ZERO);
+        ball.angular = Vec3::new(0.0, 1.25, 0.0);
+        p.add_body(entities.spawn(), ball);
+        assert_eq!(p.check_finite(), Ok(()));
+        let mut out = Writer::new();
+        p.save(&mut out).unwrap();
+        let mut input = Reader::new(out.as_bytes());
+        let _: Vec3 = input.value().unwrap();
+        let _: Structure = input.value().unwrap();
+        let mut system = input.bytes().unwrap().to_vec();
+        // The angular velocity, as Jolt writes it. Jolt takes the bytes as they are.
+        let spin = 1.25f32.to_le_bytes();
+        let at = system.windows(4).position(|w| w == spin).unwrap();
+        system[at..at + 4].copy_from_slice(&f32::NAN.to_le_bytes());
+        p.restore_system(&system).unwrap();
+        assert_eq!(p.check_finite(), Err(CodecError::NonFinite));
+    }
+
+    /// The world looks for a NaN in a part only after a change, so each change must say so once.
+    #[test]
+    fn a_change_is_touched_once() {
+        let mut entities = kepler_ecs::World::new();
+        let mut p = Physics::default();
+        assert!(p.take_touched(), "a new one");
+        assert!(!p.take_touched());
+        let ball = Body::new(Shape::Sphere { radius: 0.5 }, Motion::Dynamic, Vec3::ZERO);
+        p.add_body(entities.spawn(), ball);
+        assert!(p.take_touched());
+        assert!(!p.take_touched());
+    }
+
+    /// The bodies beside a removed one wake, also within a gap smaller than the margin, on each
+    /// side along each axis.
+    #[test]
+    fn what_was_within_the_margin_of_a_removed_body_wakes() {
+        const MARGIN: f32 = 0.05;
+        let array = |v: JPH_Vec3| [v.x, v.y, v.z];
+        let mut entities = kepler_ecs::World::new();
+        let e = entities.spawn();
+        let mut p = Physics::new(Vec3::ZERO);
+        let half = Vec3::new(0.5, 0.5, 0.5);
+        p.add_body(
+            e,
+            Body::new(Shape::Box { half }, Motion::Dynamic, Vec3::ZERO),
+        );
+        let id = p.structure.bodies[&e].0;
+        let near = p.bounds(id);
+        let mut wakes = |axis: usize, above: bool, gap: f32| {
+            let (mut min, mut max) = (array(near.min), array(near.max));
+            if above {
+                min[axis] = max[axis] + gap;
+                max[axis] = min[axis] + 1.0;
+                assert!(gap != MARGIN || min[axis] - MARGIN == array(near.max)[axis]);
+            } else {
+                max[axis] = min[axis] - gap;
+                min[axis] = max[axis] - 1.0;
+            }
+            let [min, max] = [min, max].map(|[x, y, z]| vec(Vec3::new(x, y, z)));
+            // Without gravity, the box rests where it is until it sleeps.
+            for _ in 0..600 {
+                if p.is_asleep(e) == Some(true) {
+                    break;
+                }
+                p.step(&BTreeMap::new());
+            }
+            assert_eq!(p.is_asleep(e), Some(true));
+            assert_eq!(p.bounds(id).max.x, near.max.x, "it stays where it was");
+            p.wake_near(&JPH_AABox { min, max });
+            p.is_asleep(e) == Some(false)
+        };
+        for axis in 0..3 {
+            for above in [true, false] {
+                let case = format!("axis {axis}, above {above}");
+                assert!(wakes(axis, above, 0.0), "touching, {case}");
+                assert!(wakes(axis, above, MARGIN * 0.5), "a small gap, {case}");
+                assert!(wakes(axis, above, MARGIN), "exactly the margin, {case}");
+                assert!(!wakes(axis, above, MARGIN * 2.0), "a larger gap, {case}");
             }
         }
     }

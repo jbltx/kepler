@@ -33,7 +33,7 @@ const ENGINE_PENDING: &[&str] = &[
     "E48", "E66", "E117", // Saves of a whole world.
     "E70", "E71", "E72", "E73", "E74", "E75", "E76", "E77", "E78", "E79", "E80", "E81", "E82",
     "E83", "E84", "E85", "E86", "E87", "E88", "E89", "E90", "E91", "E92", "E93", "E94", "E95",
-    "E96", "E97", "E98", "E99", "E118", // Effects on an area.
+    "E96", "E97", "E98", "E99", "E118", "E134", "E135", // Effects on an area.
     "E102", "E103", "E104", "E105", "E106", "E107", "E108", "E109", "E110", "E111", "E112", "E113",
     "E114", "E115", "E116", // Waits for a tag.
     "E38",  // Seeds from a prediction.
