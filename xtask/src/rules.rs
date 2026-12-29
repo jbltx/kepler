@@ -154,7 +154,12 @@ fn sources(problems: &mut Vec<String>) -> Result {
         let text = read(&file)?;
         all.push((file, text));
     }
-    unsafes::check(&unsafes::parse(&read(unsafes::LIST)?)?, &all, problems)?;
+    let crates: Vec<PathBuf> = files(&["*Cargo.toml"])?
+        .iter()
+        .filter_map(|manifest| Some(manifest.parent()?.to_owned()))
+        .collect();
+    let list = unsafes::parse(&read(unsafes::LIST)?)?;
+    unsafes::check(&list, &all, &crates, problems)?;
     for (file, sleeps) in sleeps::in_tests(&all)? {
         for (line, function) in sleeps {
             if !exceptions.take(&file, &format!("{SLEEP}{function}")) {
