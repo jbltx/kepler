@@ -338,14 +338,10 @@ impl<'w> Runtime<'w> {
         }
     }
 
-    /// Whether what is due on this entity runs now.
-    fn runs(&self, target: Entity) -> bool {
-        self.may_change(target) && !self.held.contains(&target)
-    }
-
-    /// Whether a call may change this entity now.
+    /// Whether a call may change this entity now, and what is due on it runs. A held owner shows its
+    /// baseline, so not even another entity's ability changes it.
     pub fn may_change(&self, target: Entity) -> bool {
-        self.only.is_none_or(|only| only == target)
+        self.only.is_none_or(|only| only == target) && !self.held.contains(&target)
     }
 
     /// The controller of an entity that is known to have one.
@@ -773,7 +769,7 @@ impl<'w> Runtime<'w> {
     pub fn run(&mut self, is_due: impl Fn(Time) -> bool) -> Result<(), Overflow> {
         let mut queue = Queue::new();
         let entities: Vec<Entity> = self.controllers.iter().map(|(entity, _)| entity).collect();
-        for entity in entities.into_iter().filter(|e| self.runs(*e)) {
+        for entity in entities.into_iter().filter(|e| self.may_change(*e)) {
             self.enqueue(entity, &is_due, &mut queue);
         }
         while let Some(((at, due, rank), target)) = queue.pop_first() {
@@ -786,7 +782,7 @@ impl<'w> Runtime<'w> {
                 };
                 self.clock.now = at;
                 for changed in self.wake(target, grant) {
-                    if self.runs(changed) {
+                    if self.may_change(changed) {
                         self.enqueue(changed, &is_due, &mut queue);
                     }
                 }
@@ -1167,15 +1163,20 @@ pub fn remove(world: &mut World, target: Entity, handle: Handle) -> Result<bool,
 /// If an execution fails. What came before it has happened. The failed one stays due.
 pub fn advance(world: &mut World, to: Time) -> Result<(), Overflow> {
     let mut runtime = Runtime::holding(world);
-    if to > runtime.clock.now {
-        let length = to.since(runtime.clock.now);
-        for owner in runtime.held.clone() {
-            runtime.on(owner).shift(length);
-        }
-        runtime.run(|at| at < to)?;
+    let start = runtime.clock.now;
+    if to <= start {
+        return Ok(());
+    }
+    let result = runtime.run(|at| at < to);
+    if result.is_ok() {
         runtime.clock.now = to;
     }
-    Ok(())
+    // Only by the time that passed: after a failure, a retry moves the clock on from where it stopped.
+    let length = runtime.clock.now.since(start);
+    for owner in runtime.held.clone() {
+        runtime.on(owner).shift(length);
+    }
+    result
 }
 
 /// Processes what is due at the current instant too. Afterwards, no more calls should be made at it.
