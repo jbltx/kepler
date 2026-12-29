@@ -1,0 +1,46 @@
+name: Main green
+
+# The status `main-green`, which the ruleset of `main` requires: a PR merges only while the newest
+# CI run on `main` passed. See xtask/src/main_green.rs.
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [requested, completed]
+    branches: [main]
+  # Runs `main`'s code, never the PR's, so its token may write a status.
+  pull_request_target:
+    types: [opened, synchronize, reopened]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Each run reads the newest state itself, so a newer one may replace an older one.
+concurrency:
+  group: main-green-${{ github.event.pull_request.head.sha || 'all' }}
+  cancel-in-progress: true
+
+jobs:
+  status:
+    # A fork's branch named `main` runs CI too, as a PR.
+    if: >-
+      github.event_name != 'workflow_run' ||
+      (github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.head_repository.full_name == github.repository)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+      statuses: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: cargo xtask main-green ${HEAD:+--head "$HEAD"}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
