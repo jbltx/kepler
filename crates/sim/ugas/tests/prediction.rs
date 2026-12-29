@@ -694,7 +694,10 @@ fn an_invalid_update_discards_the_speculation_until_a_valid_one_comes() {
         (|u| u.included = vec![5], InvalidUpdate::UnknownRequest),
         (|u| u.state = ahead(), InvalidUpdate::CheckpointAhead),
         // The client hasn't made frame 1.
-        (|u| u.checkpoint = 1, InvalidUpdate::CheckpointAhead),
+        (
+            |u| u.checkpoint = 1,
+            InvalidUpdate::CheckpointBeyondClientFrame,
+        ),
     ];
     for (n, (spoil, error)) in cases.into_iter().enumerate() {
         let mut client = Side::client(&content, Limits::default());
@@ -940,6 +943,7 @@ fn errors_say_what_the_model_of_ugas_says() {
         InvalidUpdate::TerminalOutcomeChanged.to_string(),
         InvalidUpdate::WatermarkCrossedPending.to_string(),
         InvalidUpdate::UnknownRequest.to_string(),
+        InvalidUpdate::CheckpointBeyondClientFrame.to_string(),
         InvalidUpdate::CheckpointAhead.to_string(),
         Unserved::InvalidKey.to_string(),
         Unserved::NotActivated(NotActivated::Active).to_string(),
@@ -957,6 +961,7 @@ fn errors_say_what_the_model_of_ugas_says() {
             "terminal outcome changed",
             "watermark crossed pending input",
             "unknown request",
+            "checkpoint frame beyond client frame",
             "the checkpoint is later than the client",
             "invalid prediction key",
             "the ability runs already",

@@ -12,7 +12,7 @@ use kepler_ugas::prediction::{
     self, Declined, Limits, NONE, PredictionKey, Request as Wire, Unserved,
 };
 use kepler_ugas::validation::{
-    self, AttemptId, DEFAULT_TIMEOUT_MS, Outcome, Refused, Request, Started,
+    self, AttemptId, DEFAULT_MAX_ATTEMPTS, DEFAULT_TIMEOUT_MS, Outcome, Refused, Request, Started,
 };
 use kepler_ugas::{
     AbilityEvent, AbilityEventKind, AbilityId, AttributeId, ControllerId, CurveId, EffectId,
@@ -187,16 +187,63 @@ fn a_pending_attempt_pays_nothing_until_it_commits() {
 }
 
 #[test]
+fn timeouts_of_all_controllers_expire_in_one_order() {
+    let (mut world, hero) = fresh();
+    let foe = world.spawn();
+    add_controller(&mut world, foe, ControllerId::of(HERO), 8).unwrap();
+    // The hero comes first by every measure but entry: made first, and holding attempts first.
+    assert!(validation::connect(&mut world, hero, DEFAULT_MAX_ATTEMPTS));
+    assert!(validation::connect(&mut world, foe, DEFAULT_MAX_ATTEMPTS));
+    // The GC made last enters first: at equal deadlines its attempt expires first, whoever owns it.
+    let r = request(&world, foe, 1, "Ward");
+    validation::start(&mut world, foe, &r, 0).unwrap();
+    let r = request(&world, hero, 1, "Ward");
+    validation::start(&mut world, hero, &r, 0).unwrap();
+    // A later deadline comes after both, though its attempt entered before the hero's.
+    let r = request(&world, foe, 2, "Bolt");
+    validation::start(&mut world, foe, &r, 0).unwrap();
+    let r = request(&world, hero, 2, "Bolt");
+    validation::start(&mut world, hero, &r, 0).unwrap();
+    let r = request(&world, foe, 3, "Seen");
+    validation::start(&mut world, foe, &r, 1).unwrap();
+    let _ = events(&world);
+    let late = DEFAULT_TIMEOUT_MS as u64 + 1;
+    assert_eq!(
+        validation::expire(&mut world, late),
+        [
+            (foe, AttemptId(1)),
+            (hero, AttemptId(1)),
+            (foe, AttemptId(2)),
+            (hero, AttemptId(2)),
+            (foe, AttemptId(3)),
+        ]
+    );
+    let rejected = |id| AbilityEventKind::Resolved(AttemptId(id), Outcome::Rejected);
+    assert_eq!(
+        events(&world),
+        of(&[
+            ("Ward", rejected(1)),
+            ("Ward", rejected(1)),
+            ("Bolt", rejected(2)),
+            ("Bolt", rejected(2)),
+            ("Seen", rejected(3)),
+        ])
+    );
+    assert_eq!(validation::pending(&world, hero), []);
+    assert_eq!(validation::pending(&world, foe), []);
+}
+
+#[test]
 fn the_deadline_is_the_start_plus_the_timeout() {
     let (mut world, hero) = fresh();
     let ward = request(&world, hero, 1, "Ward");
     validation::start(&mut world, hero, &ward, 1000).unwrap();
     let bolt = request(&world, hero, 2, "Bolt");
     validation::start(&mut world, hero, &bolt, 1000).unwrap();
-    assert_eq!(validation::expire(&mut world, hero, 1099), []);
-    assert_eq!(validation::expire(&mut world, hero, 1100), [AttemptId(1)]);
+    assert_eq!(validation::expire(&mut world, 1099), []);
+    assert_eq!(validation::expire(&mut world, 1100), [(hero, AttemptId(1))]);
     let default = 1000 + DEFAULT_TIMEOUT_MS as u64;
-    assert_eq!(validation::expire(&mut world, hero, default - 1), []);
+    assert_eq!(validation::expire(&mut world, default - 1), []);
     assert_eq!(
         validation::resolve(&mut world, hero, AttemptId(2), true, default),
         Some(Outcome::Rejected)
@@ -360,7 +407,7 @@ fn a_restore_drops_pending_attempts_and_keeps_their_ids() {
         validation::resolve(&mut world, hero, AttemptId(1), true, 0),
         None
     );
-    assert_eq!(validation::expire(&mut world, hero, u64::MAX), []);
+    assert_eq!(validation::expire(&mut world, u64::MAX), []);
     assert_eq!(events(&world), []);
     // Its grant is free again.
     assert_eq!(start(&mut world, hero, 2, "Ward"), Ok(Started::Pending));
@@ -420,7 +467,7 @@ fn an_entity_without_a_controller_has_no_attempts() {
     let request = request(&world, hero, 1, "Ward");
     let started = validation::start(&mut world, nobody, &request, 0);
     assert_eq!(started, Err(Refused::NoController));
-    assert_eq!(validation::expire(&mut world, nobody, 0), []);
+    assert_eq!(validation::expire(&mut world, 0), []);
     assert!(!validation::cancel(&mut world, nobody, AttemptId(1)));
     assert!(!validation::forget(&mut world, nobody, AttemptId(1)));
     assert_eq!(validation::outcome(&world, nobody, AttemptId(1)), None);
@@ -644,4 +691,47 @@ fn retired_grants_leave_no_trace_in_the_attempts() {
         sizes.push(world.save().unwrap().len());
     }
     assert_eq!(sizes[2], sizes[19], "{sizes:?}");
+}
+
+/// UGAS §8.8.1: an attempt without a seed takes one from its GC's controller stream when it commits,
+/// not when it enters `PendingConfirmation`. One that never commits takes none.
+#[test]
+fn derived_seeds_go_in_commit_order_and_an_ended_attempt_draws_none() {
+    let roll = || {
+        let (mut world, hero) = world_of(with_drain());
+        validation::install(&mut world);
+        let second = kepler_ugas::grant(&mut world, hero, AbilityGrant::new(AbilityId::of("Roll")));
+        let first = request(&world, hero, 1, "Roll");
+        let second = Request {
+            id: AttemptId(2),
+            grant: second.unwrap(),
+            ..first
+        };
+        for request in [first, second] {
+            let started = validation::start(&mut world, hero, &request, 0);
+            assert_eq!(started, Ok(Started::Pending));
+        }
+        (world, hero)
+    };
+    let drawn = |world: &World, hero, before: f64| before - mana(world, hero);
+    // The first commit draws the first derived seed, whichever attempt entered first.
+    let mut firsts = vec![];
+    for (commits, ends) in [(1, None), (2, None), (2, Some(1))] {
+        let (mut world, hero) = roll();
+        if let Some(id) = ends {
+            assert!(validation::cancel(&mut world, hero, AttemptId(id)));
+        }
+        let resolved = validation::resolve(&mut world, hero, AttemptId(commits), true, 1);
+        assert_eq!(resolved, Some(Outcome::Accepted));
+        firsts.push(drawn(&world, hero, 10_000.0));
+    }
+    assert!(firsts[0] > 0.0);
+    assert_eq!(firsts[0], firsts[1]);
+    assert_eq!(firsts[0], firsts[2]);
+    // The second commit draws the next one.
+    let (mut world, hero) = roll();
+    validation::resolve(&mut world, hero, AttemptId(2), true, 1).unwrap();
+    let before = mana(&world, hero);
+    validation::resolve(&mut world, hero, AttemptId(1), true, 1).unwrap();
+    assert_ne!(drawn(&world, hero, before), firsts[0]);
 }
