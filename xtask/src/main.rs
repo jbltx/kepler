@@ -37,6 +37,9 @@ const USAGE: &str = "usage: cargo xtask <command>
   gate                 every PR gate
       --part <part>    only checks, tests, fuzz, benches or mutants. CI runs them at the same time
   rules                only the rules that need no build
+  coverage             runs the tests with coverage, against `gates/baselines/`
+      --like-ci        without a graphics card or a sound card, as CI measures it. Run it before
+                       a push
   benches              counts the instructions of the benchmarks of `crates/sim`, against `main`
   licenses             licenses and sources of all dependencies, known problems of new ones
   advisories           known problems of all dependencies, for the nightly run
@@ -82,6 +85,8 @@ fn main() -> ExitCode {
             gate::Part::parse(part).and_then(|part| machine::with_slot(|| gate::part(part)))
         }
         ["rules"] => rules::check(),
+        ["coverage"] => machine::with_slot(coverage::tests),
+        ["coverage", "--like-ci"] => machine::with_slot(coverage::tests_like_ci),
         ["benches"] => machine::with_slot(benches::check),
         ["licenses"] => deny::check(),
         ["advisories"] => deny::advisories(),

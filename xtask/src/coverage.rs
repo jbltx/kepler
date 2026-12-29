@@ -5,6 +5,10 @@
 //! run slower, and some tests build wasm with cargo themselves, where coverage has no runtime.
 //! `llvm-profdata` and `llvm-cov` come from the toolchain's `llvm-tools`. They read only the
 //! binaries of this build, so old ones in the folder don't count.
+//!
+//! CI's machine has no graphics card and no sound card, so tests that draw or play skip there, and
+//! their lines count as missed. `--like-ci` hides both from the tests, so that a drop shows before
+//! a push.
 
 use std::{
     collections::BTreeMap,
@@ -97,8 +101,46 @@ fn host() -> Result<(String, PathBuf)> {
     Ok((host, tools))
 }
 
+/// No file is there: a driver list that lists nothing.
+const NOWHERE: &str = "/nonexistent/kepler-like-ci";
+
+/// What hides CI's missing devices from a program on Linux. wgpu reaches the graphics card only
+/// through Vulkan here: its GL isn't built.
+const LIKE_CI: [(&str, &str); 4] = [
+    // The Vulkan loader reads no other driver list. The old name, then the new one.
+    ("VK_ICD_FILENAMES", NOWHERE),
+    ("VK_DRIVER_FILES", NOWHERE),
+    // ALSA, which cpal plays through on Linux, then knows no device `default`.
+    ("ALSA_CONFIG_PATH", "/dev/null"),
+    // As GitHub sets it.
+    ("CI", "true"),
+];
+
+/// It would add a driver to the empty list.
+const ADDS_A_DRIVER: &str = "VK_ADD_DRIVER_FILES";
+
+/// Makes a program see no graphics card and no sound card, as on CI's machine.
+fn like_ci(command: &mut Command) {
+    command.envs(LIKE_CI).env_remove(ADDS_A_DRIVER);
+}
+
 /// Runs the tests with coverage, then checks it against the baseline.
 pub fn tests() -> Result {
+    measure(false)
+}
+
+/// The same, without a graphics card or a sound card, as CI measures it.
+pub fn tests_like_ci() -> Result {
+    if !cfg!(target_os = "linux") {
+        println!(
+            "Only Linux can hide the graphics card and the sound card from the tests. Here they \
+             still draw and play, so a drop in a crate that needs them may show only in CI."
+        );
+    }
+    measure(true)
+}
+
+fn measure(hide_devices: bool) -> Result {
     let (host, tools) = host()?;
     let tool = |name: &str| tools.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
     if !tool("llvm-cov").exists() {
@@ -120,6 +162,9 @@ pub fn tests() -> Result {
             .env(WRAP, ours.join(","))
             .env(HOST, &host)
             .env("LLVM_PROFILE_FILE", folder.join("kepler-%p-%10m.profraw"));
+        if hide_devices {
+            like_ci(&mut command);
+        }
         command
     };
     let cargo = |args: &[&str]| with_coverage("cargo", args);
@@ -518,6 +563,35 @@ mod tests {
                 folder: "/w/crates/hub".into(),
             }]
         );
+    }
+
+    /// A test that asks for the graphics card or the sound card gets no answer, as on CI.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn like_ci_hides_the_graphics_card_and_the_sound_card() {
+        let mut shell = command(
+            "sh",
+            &[
+                "-c",
+                "echo \"$VK_ICD_FILENAMES|$VK_DRIVER_FILES|$ALSA_CONFIG_PATH|$CI|${VK_ADD_DRIVER_FILES-unset}\"",
+            ],
+        );
+        shell.env(
+            "VK_ADD_DRIVER_FILES",
+            "/usr/share/vulkan/icd.d/lvp_icd.json",
+        );
+        like_ci(&mut shell);
+        let out = shell.output().unwrap();
+        let seen = String::from_utf8_lossy(&out.stdout);
+        let [vulkan, driver, alsa, ci, added] = seen.trim().split('|').collect::<Vec<_>>()[..]
+        else {
+            panic!("{seen}");
+        };
+        assert!(
+            !Path::new(vulkan).exists() && !Path::new(driver).exists(),
+            "{seen}"
+        );
+        assert_eq!((alsa, ci, added), ("/dev/null", "true", "unset"));
     }
 
     #[cfg(unix)]
