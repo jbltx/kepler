@@ -203,28 +203,50 @@ pub fn split_sum(roughness: f32, nv: f32) -> [f32; 2] {
     })
 }
 
-/// The tables for a shader, which `brdf.wgsl` needs before it: [`SPLIT_SUM`] as
-/// `split_sum_table`, `SPLIT_SUM_SIDE` × `SPLIT_SUM_SIDE` `vec2f` row after row, and
-/// [`shine_on_average`] at each row as `shine_averages`.
+/// The tables for a shader, which `brdf.wgsl` needs before it: a read-only storage buffer
+/// `brdf_tables` at `@group(group) @binding(binding)`, with [`SPLIT_SUM`] as `cells`,
+/// `SPLIT_SUM_SIDE` × `SPLIT_SUM_SIDE` `vec2f` row after row, and [`shine_on_average`] at each row
+/// as `averages`. [`tables`] makes the buffer, and [`TABLES`] is its type in a layout.
+///
+/// Not an array in the shader's code: as `var<private>`, each pixel fills its own copy, which
+/// made the scene pass twenty times slower on Apple's GPUs. As a `const`, naga copies it at each
+/// index.
 #[must_use]
-pub fn wgsl() -> String {
-    let cells: Vec<String> = SPLIT_SUM
-        .iter()
-        .flatten()
-        .map(|[a, b]| format!("vec2f({a:?}, {b:?})"))
-        .collect();
-    let averages: Vec<String> = SHINE_AVERAGES.iter().map(|a| format!("{a:?}")).collect();
+pub fn wgsl(group: u32, binding: u32) -> String {
     let n = SPLIT_SUM_SIDE;
     format!(
         "const SPLIT_SUM_SIDE: u32 = {n}u;\n\
-         var<private> split_sum_table: array<vec2f, {}> = array<vec2f, {}>({});\n\
-         var<private> shine_averages: array<f32, {n}> = array<f32, {n}>({});\n",
-        cells.len(),
-        cells.len(),
-        cells.join(", "),
-        averages.join(", ")
+         struct BrdfTables {{\n    cells: array<vec2f, {}>,\n    averages: array<f32, {n}>,\n}}\n\
+         @group({group}) @binding({binding}) var<storage, read> brdf_tables: BrdfTables;\n",
+        n * n
     )
 }
+
+/// What the buffer of [`wgsl`] holds: [`SPLIT_SUM`], then the averages of its rows.
+#[must_use]
+pub fn table_bytes() -> Vec<u8> {
+    let mut bytes = bytemuck::cast_slice::<_, u8>(&SPLIT_SUM).to_vec();
+    bytes.extend_from_slice(bytemuck::cast_slice(&SHINE_AVERAGES));
+    bytes
+}
+
+/// The buffer of [`wgsl`], filled.
+#[must_use]
+pub fn tables(device: &wgpu::Device) -> wgpu::Buffer {
+    use wgpu::util::DeviceExt;
+    device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("brdf tables"),
+        contents: &table_bytes(),
+        usage: wgpu::BufferUsages::STORAGE,
+    })
+}
+
+/// The type of the buffer of [`wgsl`] in a bind group layout.
+pub const TABLES: wgpu::BindingType = wgpu::BindingType::Buffer {
+    ty: wgpu::BufferBindingType::Storage { read_only: true },
+    has_dynamic_offset: false,
+    min_binding_size: None,
+};
 
 /// The split-sum table at one place, integrated: the shine of a surface of `roughness`, seen at
 /// `nv`, lit by white light from all around, is `f0 * scale + bias`. Gives `[scale, bias]`.
@@ -564,29 +586,38 @@ mod tests {
 
     #[test]
     fn the_shader_gets_the_same_table() {
-        let text = wgsl();
-        let module = naga::front::wgsl::parse_str(&(text.clone() + include_str!("brdf.wgsl")))
+        let module = naga::front::wgsl::parse_str(&(wgsl(2, 5) + include_str!("brdf.wgsl")))
             .unwrap_or_else(|e| panic!("{e}"));
-        assert!(
-            module
-                .global_variables
-                .iter()
-                .any(|(_, v)| v.name.as_deref() == Some("split_sum_table"))
-        );
-        let numbers: Vec<f32> = text
-            .split("vec2f(")
-            .skip(1)
-            .flat_map(|cell| {
-                cell.split(')')
-                    .next()
-                    .unwrap()
-                    .split(", ")
-                    .map(|n| n.parse::<f32>().unwrap())
-                    .collect::<Vec<_>>()
+        let (_, tables) = module
+            .global_variables
+            .iter()
+            .find(|(_, v)| v.name.as_deref() == Some("brdf_tables"))
+            .unwrap();
+        assert_eq!(
+            tables.binding,
+            Some(naga::ResourceBinding {
+                group: 2,
+                binding: 5
             })
-            .collect();
+        );
+        assert_eq!(
+            tables.space,
+            naga::AddressSpace::Storage {
+                access: naga::StorageAccess::LOAD
+            }
+        );
+        // The buffer has the cells, then the averages, where the shader looks for them.
+        let bytes = table_bytes();
+        let naga::TypeInner::Struct { members, span } = &module.types[tables.ty].inner else {
+            panic!("not a struct");
+        };
+        assert_eq!(*span as usize, bytes.len());
+        let cells = size_of_val(&SPLIT_SUM);
+        assert_eq!((members[0].offset, members[1].offset), (0, cells as u32));
+        let numbers: &[f32] = bytemuck::cast_slice(&bytes);
         let expected: Vec<f32> = SPLIT_SUM.iter().flatten().flatten().copied().collect();
-        assert_eq!(numbers, expected);
+        assert_eq!(numbers[..cells / 4], expected);
+        assert_eq!(numbers[cells / 4..], SHINE_AVERAGES);
     }
 
     /// One case for the shader: a surface, the way to the eye and to the light.
@@ -685,7 +716,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
                 }
             }
         }
-        let source = wgsl() + include_str!("brdf.wgsl") + CASES;
+        let source = wgsl(0, 2) + include_str!("brdf.wgsl") + CASES;
         let device = &gpu.device;
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("brdf cases"),
@@ -717,6 +748,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
+        let tables = tables(device);
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None,
             layout: &pipeline.get_bind_group_layout(0),
@@ -728,6 +760,10 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
                 wgpu::BindGroupEntry {
                     binding: 1,
                     resource: output.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: tables.as_entire_binding(),
                 },
             ],
         });

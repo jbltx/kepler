@@ -877,7 +877,8 @@ fn the_shader_gives_the_same_numbers() {
             last: 0.0,
         });
     }
-    let source = brdf::wgsl() + include_str!("../brdf.wgsl") + include_str!("../ibl.wgsl") + CASES;
+    let source =
+        brdf::wgsl(0, 2) + include_str!("../brdf.wgsl") + include_str!("../ibl.wgsl") + CASES;
     let got = compute(&gpu, &source, bytemuck::cast_slice(&cases), expected.len());
     if !draws {
         return;
@@ -954,6 +955,7 @@ fn compute(gpu: &Gpu, source: &str, input: &[u8], count: usize) -> Vec<[f32; 4]>
         usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
         mapped_at_creation: false,
     });
+    let tables = brdf::tables(device);
     let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: None,
         layout: &pipeline.get_bind_group_layout(0),
@@ -965,6 +967,10 @@ fn compute(gpu: &Gpu, source: &str, input: &[u8], count: usize) -> Vec<[f32; 4]>
             wgpu::BindGroupEntry {
                 binding: 1,
                 resource: output.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: tables.as_entire_binding(),
             },
         ],
     });

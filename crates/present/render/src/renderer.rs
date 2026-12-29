@@ -27,7 +27,7 @@ const SUN: [f32; 3] = [1.15, 1.08, 0.96];
 fn shader() -> String {
     format!(
         "const PROBES: u32 = {PROBES}u;\nconst LEVELS: u32 = {LEVELS}u;\n{}{}{}{}{}",
-        crate::brdf::wgsl(),
+        crate::brdf::wgsl(3, 3),
         include_str!("brdf.wgsl"),
         include_str!("ibl.wgsl"),
         crate::cluster::wgsl(),
@@ -347,6 +347,7 @@ impl Renderer {
             multisampled: false,
         };
         let (environment_view, irradiance_view) = (environment.view(), irradiance.view());
+        let brdf_tables = crate::brdf::tables(device);
         let (environment_layout, environment_group) = group(
             device,
             &[
@@ -364,6 +365,12 @@ impl Renderer {
                     ShaderStages::VERTEX_FRAGMENT,
                     wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     wgpu::BindingResource::Sampler(&smooth),
+                ),
+                // The BRDF's tables, see `brdf::wgsl`. Only the fragment stage reads them.
+                (
+                    ShaderStages::FRAGMENT,
+                    crate::brdf::TABLES,
+                    brdf_tables.as_entire_binding(),
                 ),
             ],
         );
@@ -1200,6 +1207,24 @@ mod tests {
         match &ty.inner {
             naga::TypeInner::Struct { members, span } => (members, *span),
             other => panic!("{name} is {other:?}"),
+        }
+    }
+
+    /// A table in the shader's code is filled by each pixel for itself as `var<private>`, and
+    /// copied at each index as a `const`: twenty times slower on Apple's GPUs. Tables go in buffers.
+    #[test]
+    fn the_shader_has_no_table_in_its_code() {
+        let module = parsed();
+        for (_, v) in module.global_variables.iter() {
+            assert_ne!(v.space, naga::AddressSpace::Private, "{:?}", v.name);
+        }
+        for (_, c) in module.constants.iter() {
+            let inner = &module.types[c.ty].inner;
+            assert!(
+                !matches!(inner, naga::TypeInner::Array { .. }),
+                "{:?}",
+                c.name
+            );
         }
     }
 

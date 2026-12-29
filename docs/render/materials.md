@@ -31,4 +31,4 @@ The tests of `brdf.rs` measure the model, not pictures of it:
 
 Post passes read `surface`: roughness in red, metalness in green, 1 in alpha, 0 for the sky. Screen-space reflections need it.
 
-`brdf.wgsl` stands alone but for the tables, which `brdf::wgsl()` writes before it. The shader that filters cubes takes both. `split_sum` reads the table between its places, and `brdf::directional_albedo` gives it at any place, for a finer table.
+`brdf.wgsl` stands alone but for the tables. `brdf::wgsl(group, binding)` declares them before it, as a read-only storage buffer that `brdf::tables` makes, not as arrays in the code: as `var<private>`, each pixel fills its own copy, which made the scene pass twenty times slower on Apple's GPUs. The shader that filters cubes takes both. `split_sum` reads the table between its places, and `brdf::directional_albedo` gives it at any place, for a finer table.
