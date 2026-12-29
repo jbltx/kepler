@@ -636,6 +636,8 @@ mod tests {
 
     /// A repository where PR #7 changed `a`, a branch went on from its last head, and #7 squashed.
     /// Returns it, with the branch checked out, and #7.
+    /// `name` must not start with `update-`: the tests in `tests/update.rs` use those folders, and
+    /// the gate runs both at once.
     fn after_a_squash(name: &str) -> (Shop, Squashed) {
         let folder = crate::run::target().unwrap().join("tmp").join(name);
         let _ = std::fs::remove_dir_all(&folder);
@@ -674,7 +676,7 @@ mod tests {
 
     #[test]
     fn keeps_the_side_of_a_branch_that_went_on_from_a_squashed_pr() {
-        let (shop, pr) = after_a_squash("update-squashed");
+        let (shop, pr) = after_a_squash("shop-squashed");
         shop.merge("main", "main", "branch", &[pr]).unwrap();
         let read = |file: &str| crate::run::read(shop.folder.join(file)).unwrap();
         assert_eq!(read("a"), "1\nTWO\n3\n");
@@ -685,7 +687,7 @@ mod tests {
 
     #[test]
     fn a_squashed_pr_settles_nothing_that_main_changed_since() {
-        let (shop, pr) = after_a_squash("update-changed-since");
+        let (shop, pr) = after_a_squash("shop-changed-since");
         shop.git(&["switch", "--quiet", "main"]).unwrap();
         std::fs::write(shop.folder.join("a"), "1\ndeux\n3\n").unwrap();
         shop.git(&["commit", "--quiet", "-am", "a"]).unwrap();
@@ -703,7 +705,7 @@ mod tests {
 
     #[test]
     fn a_squash_that_both_sides_have_settles_nothing() {
-        let (shop, pr) = after_a_squash("update-squash-in-base");
+        let (shop, pr) = after_a_squash("shop-squash-in-base");
         let git = |args: &[&str]| shop.git(args).unwrap();
         let write = |text: &str| std::fs::write(shop.folder.join("a"), text).unwrap();
         git(&["switch", "--quiet", "main"]);
