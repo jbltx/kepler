@@ -76,6 +76,10 @@ pub struct Part {
     pub indices: Arc<[u32]>,
     /// sRGB, from the material's base color factor.
     pub color: [u8; 3],
+    /// From the material's roughness factor: 0 a mirror, 1 chalk. 1 without one, as glTF says.
+    pub roughness: f32,
+    /// From the material's metallic factor: 0 not metal, 1 metal. 1 without one, as glTF says.
+    pub metalness: f32,
     /// Where each vertex is on the pictures of its material, from `TEXCOORD_0`. Empty without one.
     pub uvs: Arc<[[f32; 2]]>,
     /// The material's pictures. Each needs [`Part::uvs`].
@@ -89,6 +93,9 @@ pub struct Textures {
     pub base_color: Option<Image>,
     /// A normal in the space of the surface: X along U, Y against V, as glTF says.
     pub normal: Option<Image>,
+    /// Linear: roughness in green and metalness in blue, times [`Part::roughness`] and
+    /// [`Part::metalness`].
+    pub metallic_roughness: Option<Image>,
 }
 
 /// A decoded picture: four bytes for each pixel, red, green, blue and alpha, row by row from the

@@ -30,6 +30,8 @@ pub struct Skinned {
     pub normals: Vec<Vec3>,
     pub indices: Arc<[u32]>,
     pub color: [u8; 3],
+    pub roughness: f32,
+    pub metalness: f32,
     pub uvs: Arc<[[f32; 2]]>,
     pub textures: Textures,
 }
@@ -127,6 +129,8 @@ impl Model {
                     normals,
                     indices: part.indices.clone(),
                     color: part.color,
+                    roughness: part.roughness,
+                    metalness: part.metalness,
                     uvs: part.uvs.clone(),
                     textures: part.textures.clone(),
                 }

@@ -137,6 +137,9 @@ struct JMaterial {
 struct JPbr {
     base_color_factor: Option<[f32; 4]>,
     base_color_texture: Option<JTextureRef>,
+    roughness_factor: Option<f32>,
+    metallic_factor: Option<f32>,
+    metallic_roughness_texture: Option<JTextureRef>,
 }
 
 #[derive(Deserialize)]
@@ -475,6 +478,8 @@ impl File<'_> {
         let textures = Textures {
             base_color: self.texture(pbr.and_then(|pbr| pbr.base_color_texture.as_ref()))?,
             normal: self.texture(material.and_then(|m| m.normal_texture.as_ref()))?,
+            metallic_roughness: self
+                .texture(pbr.and_then(|pbr| pbr.metallic_roughness_texture.as_ref()))?,
         };
         let uvs: Vec<[f32; 2]> = match attribute("TEXCOORD_0") {
             Some(accessor) => {
@@ -509,6 +514,8 @@ impl File<'_> {
             weights,
             indices: indices.into(),
             color: [factor[0], factor[1], factor[2]].map(srgb),
+            roughness: pbr.and_then(|pbr| pbr.roughness_factor).unwrap_or(1.0),
+            metalness: pbr.and_then(|pbr| pbr.metallic_factor).unwrap_or(1.0),
             uvs: uvs.into(),
             textures,
         })
