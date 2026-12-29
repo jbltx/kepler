@@ -1746,6 +1746,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "kepler-client"
+version = "0.0.0"
+dependencies = [
+ "kepler-arena",
+ "kepler-delta",
+ "kepler-ecs",
+ "kepler-netsim",
+ "kepler-replay",
+ "kepler-server",
+ "kepler-wire",
+ "serde_json",
+ "xxhash-rust",
+]
+
+[[package]]
 name = "kepler-content"
 version = "0.0.0"
 dependencies = [
