@@ -195,6 +195,8 @@ impl Expr {
             field,
             context,
             slots,
+            depth: 0,
+            values: 0,
         };
         let node = parser.sum()?;
         parser.skip_space();
@@ -323,7 +325,9 @@ fn wgsl(node: &Node) -> String {
         Node::Call(func, args) => {
             let a: Vec<String> = args.iter().map(wgsl).collect();
             match func {
-                Func::Fract => format!("({0} - floor({0}))", a[0]),
+                // A helper, as the argument written twice grows the shader exponentially when
+                // `fract` nests.
+                Func::Fract => format!("fract_of({})", a[0]),
                 // WGSL's `clamp` is undefined when the bounds cross. Ours lets `high` win.
                 Func::Clamp => format!("min(max({}, {}), {})", a[0], a[1], a[2]),
                 _ => {
@@ -379,7 +383,16 @@ struct Parser<'a> {
     field: &'a str,
     context: Context,
     slots: &'a mut u32,
+    /// How deep the parser recurses now, so that a hostile document can't overflow the stack.
+    depth: usize,
+    /// How many values it has read, which bounds the depth of every later walk of the tree.
+    values: usize,
 }
+
+/// How deep `-`, `(` and calls may nest.
+const MAX_DEPTH: usize = 32;
+/// How many numbers, names and calls one expression may hold.
+const MAX_VALUES: usize = 256;
 
 impl Parser<'_> {
     fn fail(&self, problem: &str, fix: &str) -> Error {
@@ -439,15 +452,32 @@ impl Parser<'_> {
     }
 
     fn unary(&mut self) -> Result<Node, Error> {
-        if self.eat('-') {
-            return Ok(Node::Neg(Box::new(self.unary()?)));
+        if self.depth == MAX_DEPTH {
+            return Err(self.fail(
+                &format!("the expression nests deeper than {MAX_DEPTH} levels"),
+                "write it with fewer `-`, `(` and calls inside each other",
+            ));
         }
-        self.primary()
+        self.depth += 1;
+        let node = if self.eat('-') {
+            self.unary().map(|a| Node::Neg(Box::new(a)))
+        } else {
+            self.primary()
+        };
+        self.depth -= 1;
+        node
     }
 
     fn primary(&mut self) -> Result<Node, Error> {
         self.skip_space();
         let start = self.at;
+        self.values += 1;
+        if self.values > MAX_VALUES {
+            return Err(self.fail(
+                &format!("the expression holds more than {MAX_VALUES} values"),
+                "make it shorter, such as with a `curve` in place of a long sum",
+            ));
+        }
         match self.peek() {
             Some('(') => {
                 self.at += 1;
@@ -698,7 +728,7 @@ mod tests {
         let e = parse("fract(time) + sin(speed) + life", Context::Each).unwrap();
         assert_eq!(
             e.wgsl(),
-            "(((time - floor(time)) + sin(length(p.velocity))) + p.life)"
+            "((fract_of(time) + sin(length(p.velocity))) + p.life)"
         );
         assert_eq!(
             curve_lengths([
@@ -709,6 +739,44 @@ mod tests {
         );
         assert!(Expr::number(2.0).is_number(2.0));
         assert!(!e.is_number(2.0));
+    }
+
+    #[test]
+    fn nested_fract_writes_its_argument_once() {
+        // Written twice, 20 levels would make a million copies of `p.age`.
+        let text = format!("{}age{}", "fract(".repeat(20), ")".repeat(20));
+        let e = parse(&text, Context::Each).unwrap();
+        let wgsl = e.wgsl();
+        assert_eq!(wgsl.matches("p.age").count(), 1, "{wgsl}");
+        assert!(wgsl.len() < 300, "{} bytes", wgsl.len());
+        let inputs = Inputs {
+            age: 2.75,
+            ..Inputs::default()
+        };
+        assert_eq!(e.eval(&inputs, &mut |_| 0.0).to_bits(), 0.75_f32.to_bits());
+    }
+
+    #[test]
+    fn deep_or_long_expressions_are_refused_before_the_stack_overflows() {
+        let deep = [
+            format!("{}1", "-".repeat(100_000)),
+            format!("{}1{}", "(".repeat(100_000), ")".repeat(100_000)),
+            format!("{}1{}", "abs(".repeat(100_000), ")".repeat(100_000)),
+        ];
+        for text in &deep {
+            let error = parse(text, Context::Each).unwrap_err().to_string();
+            assert!(error.contains("nests deeper than 32 levels"), "{error}");
+            assert!(error.contains("init.life"), "{error}");
+        }
+        let error = parse(&format!("1{}", " + 1".repeat(100_000)), Context::Each)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("more than 256 values"), "{error}");
+        // The limits themselves still parse.
+        let at_depth = format!("{}1{}", "(".repeat(31), ")".repeat(31));
+        assert!(parse(&at_depth, Context::Each).is_ok());
+        assert!(parse(&format!("1{}", " + 1".repeat(255)), Context::Each).is_ok());
+        assert!(parse(&format!("{}1", "-".repeat(32)), Context::Each).is_err());
     }
 
     #[test]

@@ -28,6 +28,10 @@ fn hash(x: u32) -> u32 {
     return (word >> 22u) ^ word;
 }
 
+fn fract_of(x: f32) -> f32 {
+    return x - floor(x);
+}
+
 fn ratio_of(p: Particle) -> f32 {
     return clamp(p.age / max(p.life, 1e-6), 0.0, 1.0);
 }
