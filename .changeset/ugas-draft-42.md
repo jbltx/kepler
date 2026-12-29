@@ -1,5 +1,5 @@
 ---
-default: major
+default: minor
 ---
 
 # UGAS draft.42: timeouts in one order across all controllers
