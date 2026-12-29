@@ -1,0 +1,17 @@
+# A stage from outside the engine: only this file and a shader. It darkens the corners.
+
+budget = 0.3
+
+[parameters]
+# How dark the corners get, from 0 to 1.
+strength = 0.6
+# Where it starts, from the middle (0) to a corner (1).
+start = 0.35
+
+[[steps]]
+use = "pass"
+shader = "vignette.wgsl"
+entry = "vignette"
+reads = { source = "color" }
+writes = "color"
+values = ["strength", "start"]

@@ -226,6 +226,27 @@ fn a_cone_has_its_apex_surface_and_angle() {
     assert_eq!(foes, [ahead, wide], "with the filter");
 }
 
+/// Distances count on each axis, and a direction off the axes keeps the angle of the cone.
+#[test]
+fn queries_measure_along_every_axis() {
+    let mut w = world();
+    let center = [1.0, 2.0, 3.0];
+    let me = add(&mut w, "Red", Some(center));
+    let up = add(&mut w, "Blue", Some([1.0, 4.0, 3.0]));
+    let back = add(&mut w, "Blue", Some([1.0, 2.0, 1.0]));
+    let _out = add(&mut w, "Blue", Some([1.0, 4.1, 3.0]));
+    let found = overlap_sphere(&w, me, center, 2.0, &any()).unwrap();
+    assert_eq!(found, [me, up, back]);
+
+    let mut w = world();
+    let me = add(&mut w, "Red", Some([0.0; 3]));
+    // 31 degrees away from the diagonal, and 56.
+    let near = add(&mut w, "Blue", Some([2.0, 0.5, 0.0]));
+    let _wide = add(&mut w, "Blue", Some([1.0, -0.2, 0.0]));
+    let found = overlap_cone(&w, me, [0.0; 3], [2.0, 2.0, 0.0], 10.0, 45.0, &any()).unwrap();
+    assert_eq!(found, [me, near]);
+}
+
 #[test]
 fn queries_refuse_numbers_that_make_no_sense() {
     let mut w = world();

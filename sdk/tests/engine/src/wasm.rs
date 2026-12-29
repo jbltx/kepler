@@ -67,9 +67,12 @@ unsafe extern "C" fn run(player: &mut Player) -> usize {
     let [combat, mischief] = first_two(player);
     let text = play(combat, mischief, Run::Wasm);
     player.text = text;
-    for script in &player.scripts[2..] {
+    for script in &mut player.scripts[2..] {
         player.text += &loaded(script);
     }
+    // A run is the last use of the scripts. The browser test checks that dropping them drops their
+    // modules and instances.
+    player.scripts.clear();
     player.text.len()
 }
 

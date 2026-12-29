@@ -89,6 +89,7 @@ impl Both {
 fn named<T>(name: &str, result: Result<T, kepler_script::Failure>) -> Result<T, Error> {
     result.map_err(|failure| {
         assert_eq!(failure.name, name);
+        assert_eq!(failure.to_string(), format!("{name}: {}", failure.error));
         failure.error
     })
 }
@@ -208,6 +209,15 @@ fn a_task_waits_for_its_threshold() {
             Err(Error::NoParameter("threshold".into()))
         );
     }
+}
+
+/// A task may wake in the same tick.
+#[test]
+fn a_task_can_wake_at_once() {
+    let mut both = Both::mischief();
+    let parameters = [("delay", number(0.0)), ("name", text(""))];
+    let step = both.start("Busy", &parameters, &Game::x(0.0)).unwrap();
+    assert_eq!(step.timer, Some(0.0));
 }
 
 #[test]
@@ -669,6 +679,12 @@ fn a_script_for_another_version_is_refused() {
         let result = Script::wasm(&Engine::new(), bytes);
         assert!(matches!(result, Err(Error::Invalid(_))));
     }
+    // The words of the parser that found it.
+    let error = Script::wasm(&Engine::new(), b"hello").err();
+    let Some(Error::Invalid(why)) = error else {
+        panic!("{error:?}")
+    };
+    assert!(why.starts_with("magic header not detected"), "{why}");
 }
 
 /// No module may make the engine panic, also not on a 32-bit machine.
@@ -708,6 +724,8 @@ fn a_script_with_another_layout_is_refused() {
     for heap in [
         "",
         "(result i64) (i64.const 2048)",
+        // It would crash if it ran.
+        "(result i64) (unreachable)",
         "(result i32) (i32.const 65537)",
         "(result i32) (i32.const -1)",
     ] {
@@ -905,4 +923,18 @@ fn time_per_calculation() {
             println!("{build}, {name}: {time:.2} microseconds per call");
         }
     }
+}
+
+/// A script without memory can't take one from a snapshot.
+#[test]
+fn a_snapshot_with_memory_does_not_fit_a_script_without() {
+    let engine = Engine::new();
+    let wat = r#"(module (func (export "f")))"#;
+    let module = Module::new(&engine, &wat::parse_str(wat).unwrap()).unwrap();
+    let mut script = Instance::new(&engine, &module, Nobody).unwrap();
+    let mut saved = script.save().unwrap();
+    assert_eq!(script.load(&saved), Ok(()));
+    saved.memory = vec![0; 1 << 16];
+    let wrong = Error::Invalid("the snapshot is from another script".into());
+    assert_eq!(script.load(&saved), Err(wrong));
 }

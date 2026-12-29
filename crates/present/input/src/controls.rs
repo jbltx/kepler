@@ -325,7 +325,9 @@ impl Controls {
     }
 
     /// Takes the settings of [`save`](Self::save) in place of those of now. What doesn't fit the
-    /// documents any more is dropped without a word. Returns the slots that changed.
+    /// documents any more is dropped without a word, and so is a remap to an input that
+    /// [`rebind`](Self::rebind) would refuse: a reserved one, or one of a device that the player
+    /// may not bind. Returns the slots that changed.
     pub fn load(&mut self, text: &str) -> Vec<Slot> {
         let saved: Saved = serde_json::from_str(text).unwrap_or(Saved {
             tuning: BTreeMap::new(),
@@ -334,6 +336,19 @@ impl Controls {
         for (name, values) in saved.tuning {
             let _ = self.tune(&name, values);
         }
-        self.mapper.load_mappings(text)
+        let mut text: serde_json::Value = serde_json::from_str(text).unwrap_or_default();
+        if let Some(remaps) = text.get_mut("remaps").and_then(|r| r.as_array_mut()) {
+            // A hand-edited file must not bind what the menu refuses, such as Escape.
+            remaps.retain(|remap| {
+                let input = remap.get("input").cloned().unwrap_or_default();
+                match serde_json::from_value::<Option<DeviceInput>>(input) {
+                    Ok(Some(input)) => {
+                        !self.reserved.contains(&input) && self.devices.contains(&input.device)
+                    }
+                    Ok(None) | Err(_) => true,
+                }
+            });
+        }
+        self.mapper.load_mappings(&text.to_string())
     }
 }
