@@ -5,19 +5,38 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Weak};
 use wgpu::TextureFormat;
 
-/// A pixel for a figure without that picture: white for the color, straight out for a normal.
-const WHITE: [u8; 4] = [255; 4];
-const FLAT: [u8; 4] = [128, 128, 255, 255];
-
-/// What a picture is for: its colors are sRGB, a normal's are not.
+/// What a picture is for: its colors are sRGB, those of the others are not.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Kind {
     Color,
     Normal,
+    /// Roughness in green and metalness in blue, as glTF has them.
+    Surface,
 }
 
-/// The two pictures of a figure, by the address of their bytes.
-pub(crate) type Pair = (Option<usize>, Option<usize>);
+impl Kind {
+    /// In the order of the bindings of the shader.
+    const ALL: [Self; 3] = [Self::Color, Self::Normal, Self::Surface];
+
+    /// The pixel of a figure without this picture: white for the color, straight out for a
+    /// normal, and the figure's own roughness and metalness, which it multiplies.
+    fn plain(self) -> [u8; 4] {
+        match self {
+            Self::Color | Self::Surface => [255; 4],
+            Self::Normal => [128, 128, 255, 255],
+        }
+    }
+
+    fn format(self) -> TextureFormat {
+        match self {
+            Self::Color => TextureFormat::Rgba8UnormSrgb,
+            Self::Normal | Self::Surface => TextureFormat::Rgba8Unorm,
+        }
+    }
+}
+
+/// The pictures of a figure, one for each [`Kind`], by the address of their bytes.
+pub(crate) type Pictures = [Option<usize>; 3];
 
 /// A picture on the graphics card, and its bytes while somebody holds them.
 type Sent = (Weak<[u8]>, wgpu::TextureView);
@@ -28,9 +47,9 @@ pub(crate) struct Textures {
     sampler: wgpu::Sampler,
     /// Holding a `Weak` keeps the address from being used for other bytes.
     sent: BTreeMap<(usize, Kind), Sent>,
-    groups: BTreeMap<Pair, wgpu::BindGroup>,
-    white: wgpu::TextureView,
-    flat: wgpu::TextureView,
+    groups: BTreeMap<Pictures, wgpu::BindGroup>,
+    /// One pixel of [`Kind::plain`] for each kind.
+    plain: [wgpu::TextureView; 3],
 }
 
 impl Textures {
@@ -56,6 +75,7 @@ impl Textures {
                     2,
                     wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                 ),
+                entry(3, picture),
             ],
         });
         // glTF repeats by default, and each picture here has smaller copies.
@@ -68,10 +88,10 @@ impl Textures {
             mipmap_filter: wgpu::MipmapFilterMode::Linear,
             ..Default::default()
         });
-        let one = |pixel: [u8; 4], kind| {
+        let one = |kind: Kind| {
             let texture = Texture {
                 size: [1, 1],
-                rgba: pixel.into(),
+                rgba: kind.plain().into(),
             };
             upload(gpu, &texture, kind)
         };
@@ -80,19 +100,13 @@ impl Textures {
             sampler,
             sent: BTreeMap::new(),
             groups: BTreeMap::new(),
-            white: one(WHITE, Kind::Color),
-            flat: one(FLAT, Kind::Normal),
+            plain: Kind::ALL.map(one),
         }
     }
 
-    /// Sends these two pictures if they are new, and makes their group. Each that is missing is
-    /// plain. [`Textures::group`] gives the group.
-    pub fn prepare(
-        &mut self,
-        gpu: &Gpu,
-        color: Option<&Texture>,
-        normal: Option<&Texture>,
-    ) -> Pair {
+    /// Sends these pictures, one of each [`Kind`], if they are new, and makes their group. Each
+    /// that is missing is plain. [`Textures::group`] gives the group.
+    pub fn prepare(&mut self, gpu: &Gpu, pictures: [Option<&Texture>; 3]) -> Pictures {
         let mut view = |texture: Option<&Texture>, kind| -> Option<usize> {
             let texture = texture?;
             let key = (address(&texture.rgba), kind);
@@ -101,48 +115,44 @@ impl Textures {
                 .or_insert_with(|| (Arc::downgrade(&texture.rgba), upload(gpu, texture, kind)));
             Some(key.0)
         };
-        let pair = (view(color, Kind::Color), view(normal, Kind::Normal));
-        if !self.groups.contains_key(&pair) {
-            let of = |at: Option<usize>, kind, plain| match at {
-                Some(at) => &self.sent[&(at, kind)].1,
-                None => plain,
+        let [color, normal, surface] = pictures;
+        let set = [
+            view(color, Kind::Color),
+            view(normal, Kind::Normal),
+            view(surface, Kind::Surface),
+        ];
+        if !self.groups.contains_key(&set) {
+            let of = |i: usize| match set[i] {
+                Some(at) => &self.sent[&(at, Kind::ALL[i])].1,
+                None => &self.plain[i],
+            };
+            let picture = |binding, i| wgpu::BindGroupEntry {
+                binding,
+                resource: wgpu::BindingResource::TextureView(of(i)),
             };
             let entries = [
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(of(
-                        pair.0,
-                        Kind::Color,
-                        &self.white,
-                    )),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(of(
-                        pair.1,
-                        Kind::Normal,
-                        &self.flat,
-                    )),
-                },
+                picture(0, 0),
+                picture(1, 1),
                 wgpu::BindGroupEntry {
                     binding: 2,
                     resource: wgpu::BindingResource::Sampler(&self.sampler),
                 },
+                picture(3, 2),
             ];
             let group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("textures"),
                 layout: &self.layout,
                 entries: &entries,
             });
-            self.groups.insert(pair, group);
+            self.groups.insert(set, group);
         }
-        pair
+        set
     }
 
     /// # Panics
     /// If [`Textures::prepare`] didn't make it, or [`Textures::forget_unused`] dropped it since.
-    pub fn group(&self, pair: Pair) -> &wgpu::BindGroup {
-        &self.groups[&pair]
+    pub fn group(&self, set: Pictures) -> &wgpu::BindGroup {
+        &self.groups[&set]
     }
 
     /// Lets go of the pictures that nobody holds any more.
@@ -151,7 +161,7 @@ impl Textures {
         let sent = &self.sent;
         let kept = |at: Option<usize>, kind| at.is_none_or(|at| sent.contains_key(&(at, kind)));
         self.groups
-            .retain(|&(color, normal), _| kept(color, Kind::Color) && kept(normal, Kind::Normal));
+            .retain(|set, _| set.iter().zip(Kind::ALL).all(|(&at, kind)| kept(at, kind)));
     }
 
     #[cfg(test)]
@@ -166,10 +176,7 @@ fn address(bytes: &Arc<[u8]>) -> usize {
 
 /// With all its smaller copies.
 fn upload(gpu: &Gpu, texture: &Texture, kind: Kind) -> wgpu::TextureView {
-    let format = match kind {
-        Kind::Color => TextureFormat::Rgba8UnormSrgb,
-        Kind::Normal => TextureFormat::Rgba8Unorm,
-    };
+    let format = kind.format();
     let largest = gpu.device.limits().max_texture_dimension_2d;
     let mut levels = mips(texture.size, &texture.rgba);
     // Too large for this graphics card: start with a smaller copy.

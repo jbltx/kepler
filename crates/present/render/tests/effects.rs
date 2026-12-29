@@ -223,26 +223,7 @@ impl Corner {
 
     /// The depth buffer and the normals of the scene.
     fn inputs(&self) -> (Image, Image) {
-        let (near, far) = (0.1, 1000.0);
-        let forward = (self.view.target - self.view.eye).normalized().unwrap();
-        let mut depth = vec![];
-        let mut normals = vec![];
-        for y in 0..self.size[1] as usize {
-            for x in 0..self.size[0] as usize {
-                match self.hit(x, y) {
-                    Some((p, n)) => {
-                        let d = (p - self.view.eye).dot(forward);
-                        depth.push([(far - near * far / d) / (far - near), 0.0, 0.0, 0.0]);
-                        normals.push([n.x, n.y, n.z, 1.0]);
-                    }
-                    None => {
-                        depth.push([1.0, 0.0, 0.0, 0.0]);
-                        normals.push([0.0; 4]);
-                    }
-                }
-            }
-        }
-        (depth, normals)
+        buffers(&self.view, self.size, |x, y| self.hit(x, y))
     }
 }
 
@@ -360,4 +341,264 @@ fn every_built_in_stage_has_a_budget() {
         let budget = stages.budget(name).unwrap();
         assert!(budget > 0.0 && budget <= 2.0, "{name}: {budget}");
     }
+}
+
+/// A floor at y = 0 and the top of a table above it, as in the `occlusion` sample.
+struct Table {
+    view: View,
+    size: [u32; 2],
+}
+
+const TOP: [Vec3; 2] = [Vec3::new(-1.2, 0.75, -0.6), Vec3::new(1.2, 0.85, 0.6)];
+
+impl Table {
+    /// Where the ray through `x`, `y` on the picture, in pixels from the top left, meets the
+    /// floor or the table first, and its normal.
+    fn hit(&self, x: f32, y: f32) -> Option<(Vec3, Vec3)> {
+        #[allow(clippy::cast_precision_loss)]
+        let [w, h] = self.size.map(|s| s as f32);
+        let ray = self.view.ray(w / h, x / w * 2.0 - 1.0, 1.0 - y / h * 2.0);
+        let eye = self.view.eye;
+        let mut best: Option<(f32, Vec3)> = (ray.y < 0.0).then(|| (-eye.y / ray.y, Vec3::Y));
+        // The box, one pair of planes for each axis.
+        let (o, d) = ([eye.x, eye.y, eye.z], [ray.x, ray.y, ray.z]);
+        let (lo, hi) = (
+            [TOP[0].x, TOP[0].y, TOP[0].z],
+            [TOP[1].x, TOP[1].y, TOP[1].z],
+        );
+        let (mut near, mut far, mut axis) = (0.0_f32, f32::MAX, 0);
+        for i in 0..3 {
+            if d[i].abs() < 1e-9 {
+                if o[i] < lo[i] || o[i] > hi[i] {
+                    near = f32::MAX;
+                }
+                continue;
+            }
+            let (a, b) = ((lo[i] - o[i]) / d[i], (hi[i] - o[i]) / d[i]);
+            let (a, b) = (a.min(b), a.max(b));
+            if a > near {
+                near = a;
+                axis = i;
+            }
+            far = far.min(b);
+        }
+        if near <= far && best.is_none_or(|(t, _)| near < t) {
+            let mut n = [0.0; 3];
+            n[axis] = -d[axis].signum();
+            best = Some((near, Vec3::new(n[0], n[1], n[2])));
+        }
+        best.map(|(t, n)| (eye + ray * t, n))
+    }
+}
+
+/// The depth buffer and the normals of a scene that `hit` gives for each pixel.
+fn buffers(
+    view: &View,
+    size: [u32; 2],
+    hit: impl Fn(usize, usize) -> Option<(Vec3, Vec3)>,
+) -> (Image, Image) {
+    let (near, far) = (0.1, 1000.0);
+    let forward = (view.target - view.eye).normalized().unwrap();
+    let mut depth = vec![];
+    let mut normals = vec![];
+    for y in 0..size[1] as usize {
+        for x in 0..size[0] as usize {
+            match hit(x, y) {
+                Some((p, n)) => {
+                    let d = (p - view.eye).dot(forward);
+                    depth.push([(far - near * far / d) / (far - near), 0.0, 0.0, 0.0]);
+                    normals.push([n.x, n.y, n.z, 1.0]);
+                }
+                None => {
+                    depth.push([1.0, 0.0, 0.0, 0.0]);
+                    normals.push([0.0; 4]);
+                }
+            }
+        }
+    }
+    (depth, normals)
+}
+
+/// GTAO as the stage computes it, but with many slices, a step for each pixel, the exact surface
+/// at each step instead of a depth buffer, and no noise, blur or history: what the stage should
+/// come close to.
+fn reference_gtao(table: &Table, x: usize, y: usize, radius: f32) -> Option<f32> {
+    use std::f32::consts::PI;
+    #[allow(clippy::cast_precision_loss)]
+    let [w, h] = table.size.map(|s| s as f32);
+    let camera = Camera::of(&table.view, w / h);
+    let to_view = |world: Vec3| {
+        let d = world - camera.eye;
+        Vec3::new(
+            d.dot(camera.right),
+            d.dot(camera.up),
+            -d.dot(camera.forward),
+        )
+    };
+    #[allow(clippy::cast_precision_loss)]
+    let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
+    let (world, world_normal) = table.hit(fx, fy)?;
+    let p = to_view(world);
+    let v = (-p).normalized().unwrap();
+    let n = Vec3::new(
+        world_normal.dot(camera.right),
+        world_normal.dot(camera.up),
+        -world_normal.dot(camera.forward),
+    );
+    let reach = radius / (-p.z * camera.ray[1]) * h * 0.5;
+    // Each slice jumps where it passes a corner of the table, so many of them, for small jumps.
+    let slices = 64;
+    let mut seen = 0.0;
+    for s in 0..slices {
+        #[allow(clippy::cast_precision_loss)]
+        let phi = (s as f32 + 0.5) / slices as f32 * PI;
+        let omega = (phi.cos(), phi.sin());
+        let direction = Vec3::new(omega.0, -omega.1, 0.0);
+        let across = (direction - v * direction.dot(v)).normalized().unwrap();
+        let axis = direction.cross(v).normalized().unwrap();
+        let projected = n - axis * n.dot(axis);
+        let length_n = projected.length();
+        let cos_n = (projected.dot(v) / length_n.max(1e-4)).clamp(-1.0, 1.0);
+        let angle_n = projected.dot(across).signum() * cos_n.acos();
+        let mut horizons = [-1.0_f32; 2];
+        for (side, way) in [-1.0_f32, 1.0].into_iter().enumerate() {
+            // `reach` is the radius at the depth of the point. What is nearer, such as the table,
+            // shows the radius larger, so look farther.
+            let mut k = 1.0;
+            while k <= 1.5 * reach {
+                let (sx, sy) = (fx + omega.0 * way * k, fy + omega.1 * way * k);
+                k += 1.0;
+                if sx < 0.0 || sy < 0.0 || sx > w || sy > h {
+                    break;
+                }
+                let Some((q, _)) = table.hit(sx, sy) else {
+                    continue;
+                };
+                let delta = to_view(q) - p;
+                let gap = delta.length();
+                let falloff = ((radius - gap) / (0.2 * radius)).clamp(0.0, 1.0);
+                let cos_h = -1.0 + (delta.dot(v) / gap.max(1e-4) + 1.0) * falloff;
+                horizons[side] = horizons[side].max(cos_h);
+            }
+        }
+        let arc =
+            |h: f32| 0.25 * (-(2.0 * h - angle_n).cos() + angle_n.cos() + 2.0 * h * angle_n.sin());
+        let h0 = angle_n + (-horizons[0].acos() - angle_n).max(-PI * 0.5);
+        let h1 = angle_n + (horizons[1].acos() - angle_n).min(PI * 0.5);
+        seen += length_n * (arc(h0) + arc(h1));
+    }
+    #[allow(clippy::cast_precision_loss)]
+    Some((seen / slices as f32).clamp(0.0, 1.0))
+}
+
+/// Turns of `values` up and down by more than `least` each: the steps of a line that should be
+/// smooth. Noise below `least` doesn't count.
+fn turns(values: &[f32], least: f32) -> usize {
+    let (mut count, mut way, mut extreme) = (0, 0.0_f32, values[0]);
+    let (mut low, mut high) = (values[0], values[0]);
+    for &v in &values[1..] {
+        if way == 0.0 {
+            // Which way it goes first.
+            (low, high) = (low.min(v), high.max(v));
+            if v - low > least {
+                (way, extreme) = (1.0, v);
+            } else if high - v > least {
+                (way, extreme) = (-1.0, v);
+            }
+        } else if (v - extreme) * way > 0.0 {
+            extreme = v;
+        } else if (extreme - v) * way > least {
+            count += 1;
+            (way, extreme) = (-way, v);
+        }
+    }
+    count
+}
+
+#[test]
+#[allow(clippy::cast_precision_loss)]
+fn gtao_stays_near_a_reference_and_shows_no_steps_as_the_radius_grows() {
+    let Some(gpu) = gpu() else { return };
+    // The camera and the table of the `occlusion` sample, at the size of its pictures.
+    let table = Table {
+        view: View {
+            eye: Vec3::new(2.2, 3.4, 5.2),
+            target: Vec3::new(-1.0, 0.8, -1.5),
+            angle: 0.9,
+            ..VIEW
+        },
+        size: [320, 180],
+    };
+    let [w, h] = table.size.map(|s| s as usize);
+    let hit = |x: usize, y: usize| table.hit(x as f32 + 0.5, y as f32 + 0.5);
+    let (depth, normals) = buffers(&table.view, table.size, hit);
+    let floor = |x: usize, y: usize| hit(x, y).is_some_and(|(p, n)| n.y > 0.5 && p.y < 1e-3);
+    // Only the floor, away from the edges of the table on the picture.
+    let open = |x: usize, y: usize| {
+        (3..w - 3).contains(&x)
+            && (3..h - 3).contains(&y)
+            && (0..=6).all(|i| floor(x + i - 3, y) && floor(x, y + i - 3))
+    };
+    // Rows across the streaks under the table, columns across those beside it.
+    let mut lines: Vec<Vec<(usize, usize)>> = vec![];
+    for y in [70, 100, 125, 135, 150] {
+        lines.push((0..w).map(|x| (x, y)).collect());
+    }
+    for x in [40, 100, 160, 240] {
+        lines.push((0..h).map(|y| (x, y)).collect());
+    }
+    let white = image(table.size, |_, _| [1.0; 4]);
+    let inputs = [(COLOR, white), (DEPTH, depth), (NORMALS, normals)];
+    let mut report = String::new();
+    let mut fine = true;
+    // From small to the largest of the sample's dial. Before #496, 0.04 to 0.05 from the reference
+    // on average, and 3 to 7 steps for 1000 pixels; after it, under 0.01 and under 2 on lavapipe.
+    for radius in [0.5, 1.5, 3.0] {
+        let config = format!("[[stage]]\nuse = \"gtao\"\nradius = {radius}\nalbedo = 0.0\n");
+        let out = run(&gpu, &passes(&config), table.size, &table.view, &inputs, 32);
+        let (mut error, mut pixels, mut steps) = (0.0, 0, 0);
+        for line in &lines {
+            let want: Vec<Option<f32>> = line
+                .iter()
+                .map(|&(x, y)| {
+                    open(x, y)
+                        .then(|| reference_gtao(&table, x, y, radius))
+                        .flatten()
+                })
+                .collect();
+            // Runs where the reference is smooth: its second difference is small.
+            let mut run: Vec<(f32, f32)> = vec![];
+            for i in 0..line.len() {
+                let smooth = i > 0
+                    && i + 1 < line.len()
+                    && match (want[i - 1], want[i], want[i + 1]) {
+                        (Some(a), Some(b), Some(c)) => (a - 2.0 * b + c).abs() < 0.004,
+                        _ => false,
+                    };
+                if smooth {
+                    let (x, y) = line[i];
+                    run.push((want[i].unwrap(), out[y * w + x][0]));
+                }
+                if !smooth || i + 1 == line.len() {
+                    if run.len() >= 8 {
+                        let (want, got): (Vec<f32>, Vec<f32>) = run.iter().copied().unzip();
+                        error += run.iter().map(|(a, b)| (a - b).abs()).sum::<f32>();
+                        pixels += run.len();
+                        steps += turns(&got, 0.01).saturating_sub(turns(&want, 0.01));
+                    }
+                    run.clear();
+                }
+            }
+        }
+        assert!(pixels > 1500, "{radius} m: only {pixels} pixels to compare");
+        let error = error / pixels as f32;
+        let per_thousand = steps as f32 * 1000.0 / pixels as f32;
+        report += &format!(
+            "{radius} m: {error:.4} from the reference on average, {per_thousand:.2} steps for \
+             1000 pixels, of {pixels} pixels\n"
+        );
+        fine &= error < 0.02 && per_thousand < 3.0;
+    }
+    assert!(fine, "{report}");
+    let _ = writeln!(std::io::stderr(), "{report}");
 }

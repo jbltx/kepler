@@ -238,7 +238,7 @@ mod tests {
             .map(|t| t.id)
             .collect();
         // The scene keeps its own switches.
-        assert_eq!(on, ["pictures", "normals", "sun", "fxaa"]);
+        assert_eq!(on, ["pictures", "normals", "sun", "lamps", "fxaa"]);
     }
 
     #[test]

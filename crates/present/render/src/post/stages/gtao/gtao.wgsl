@@ -1,17 +1,13 @@
-// Values: radius in metres, slices, steps. Writes how much of the sky each point sees, from 0 to 1,
+// Values: radius in metres, slices, steps. Writes how much of the sky each point sees, about 0 to 1,
 // without the bounces of light.
 
-const LEVELS: i32 = 4;
-
-// The point of the surface near `uv`, from a coarser level of the pyramid when the step is long:
-// the middle of the block there, at its average depth. `pixels` are those of the target, which
-// is half the size of level 0.
-fn surface_at(uv: vec2f, pixels: f32) -> vec3f {
-    let level = clamp(i32(log2(max(pixels, 1.0))) - 1, 1, LEVELS - 1);
-    let size = vec2i(textureDimensions(hiz, level));
+// The point of the surface at the pixel of the full picture under `uv`. Not from a coarser level of
+// a pyramid: a block there that covers an edge has the average depth of both sides, a surface
+// that floats between them, and its blocks are a grid, so long steps would draw stripes.
+fn surface_at(uv: vec2f) -> vec3f {
+    let size = vec2i(textureDimensions(metres));
     let p = clamp(vec2i(uv * vec2f(size)), vec2i(0), size - 1);
-    let middle = (vec2f(p) + 0.5) / vec2f(size);
-    return view_position(middle, textureLoad(hiz, p, level).r);
+    return view_position((vec2f(p) + 0.5) / vec2f(size), textureLoad(metres, p, 0).r);
 }
 
 // The part of the cosine-weighted arc from the normal at angle `n` to the horizon at `h`.
@@ -25,9 +21,11 @@ fn gtao(@builtin(global_invocation_id) id: vec3u) {
         return;
     }
     let pixel = vec2i(id.xy);
-    let uv = (vec2f(id.xy) + 0.5) * frame.texel;
-    // Level 1 has the size of the target.
-    let depth = textureLoad(hiz, pixel, 1).r;
+    // A pixel of the full picture inside this one, not the average of the four: on a floor seen
+    // from the side, the average depth lies under the floor, and the floor around hides it.
+    let full = pixel * 2;
+    let uv = (vec2f(full) + 0.5) / vec2f(textureDimensions(metres));
+    let depth = textureLoad(metres, full, 0).r;
     let world_normal = nearest(normals, uv, vec2i(0)).xyz;
     if depth > frame.far * 0.9 || dot(world_normal, world_normal) < 0.25 {
         textureStore(output, pixel, vec4f(1.0));
@@ -66,7 +64,7 @@ fn gtao(@builtin(global_invocation_id) id: vec3u) {
                 if any(at < vec2f(0.0)) || any(at > vec2f(1.0)) {
                     break;
                 }
-                let q = surface_at(at, pixels);
+                let q = surface_at(at);
                 let delta = q - p;
                 let gap = length(delta);
                 // What is farther than the radius hides nothing, with a short fade before it.
@@ -79,5 +77,7 @@ fn gtao(@builtin(global_invocation_id) id: vec3u) {
         let h1 = angle_n + min(acos(horizons.y) - angle_n, PI * 0.5);
         seen += length_n * (arc(h0, angle_n) + arc(h1, angle_n));
     }
-    textureStore(output, pixel, vec4f(vec3f(clamp(seen / f32(slices), 0.0, 1.0)), 1.0));
+    // Not clamped to 1: one slice of a surface seen from the side can give more than 1 and the
+    // next one less, and only their average over frames is right. `apply` clamps it.
+    textureStore(output, pixel, vec4f(vec3f(max(seen / f32(slices), 0.0)), 1.0));
 }

@@ -74,6 +74,7 @@ impl Show for Arena {
                 at: at(actor.position?),
                 color,
                 squares: false,
+                material: kepler_render::Material::PLAIN,
                 glow: 0.0,
             };
             Some((actor.entity, thing))
@@ -90,6 +91,7 @@ impl Show for Arena {
             at: at(GROUND_POSITION),
             color: FLOOR,
             squares: true,
+            material: kepler_render::Material::PLAIN,
             glow: 0.0,
         }];
         for region in &self.setup().scene().regions {
@@ -186,6 +188,7 @@ fn plate(at: Transform, x: f32, z: f32) -> Thing {
         at,
         color: LAVA,
         squares: false,
+        material: kepler_render::Material::PLAIN,
         glow: 0.0,
     }
 }

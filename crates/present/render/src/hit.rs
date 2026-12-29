@@ -102,6 +102,7 @@ mod tests {
             at: Transform { position, rotation },
             color: [0; 3],
             squares: false,
+            material: crate::Material::PLAIN,
             glow: 0.0,
         }
     }

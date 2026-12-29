@@ -43,6 +43,7 @@ fn scene(state: &State, time: f32) -> Scene {
         views: views.into(),
         things,
         figures: vec![],
+        lights: vec![],
     }
 }
 

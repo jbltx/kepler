@@ -79,6 +79,7 @@ enum ReduceName {
     Average,
     Least,
     Most,
+    First,
 }
 
 impl From<ReduceName> for Reduce {
@@ -87,6 +88,7 @@ impl From<ReduceName> for Reduce {
             ReduceName::Average => Self::Average,
             ReduceName::Least => Self::Least,
             ReduceName::Most => Self::Most,
+            ReduceName::First => Self::First,
         }
     }
 }

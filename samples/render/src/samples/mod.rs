@@ -122,7 +122,10 @@ mod tests {
                 let mut flipped = state.clone();
                 flipped.on.insert(t.id, !t.on);
                 let (a, b) = ((s.scene)(&state, 1.0), (s.scene)(&flipped, 1.0));
-                let same = a.things == b.things && a.figures == b.figures && a.views == b.views;
+                let same = a.things == b.things
+                    && a.figures == b.figures
+                    && a.views == b.views
+                    && a.lights == b.lights;
                 assert!(!same, "{}: `{}` changes nothing", s.name, t.id);
             }
         }
