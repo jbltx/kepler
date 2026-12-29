@@ -4,7 +4,7 @@
 //!
 //! A [`Sample`] is data: its switches, its dials and a function that gives the scene at a time.
 //! [`look::passes`] turns the switches into post passes, and [`Drawer`] draws a frame with a panel
-//! that lists them. The split screen compares one stage: left of the line without it, right of
+//! that lists them, and [`readout`] the stats of each frame. The split screen compares one stage: left of the line without it, right of
 //! the line with it.
 
 pub mod bench;
@@ -12,6 +12,7 @@ mod compose;
 mod draw;
 pub mod look;
 mod panel;
+pub mod readout;
 pub mod samples;
 pub mod shapes;
 mod state;

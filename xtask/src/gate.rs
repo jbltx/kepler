@@ -58,24 +58,36 @@ impl Part {
 
 type Step<'a> = (Part, &'a str, &'a dyn Fn() -> Result);
 
+/// Set by CI to `true` on a PR whose files `xtask/docs-only.sh` finds are only docs. Nothing there
+/// is built or tested, so only the rules run: titles, change files, the review record and the guide.
+const DOCS_ONLY: &str = "KEPLER_DOCS_ONLY";
+/// The one gate that a PR of docs still passes.
+const RULES: &str = "rules";
+
 fn cargo(args: &'static str) -> impl Fn() -> Result {
     move || show("cargo", &args.split(' ').collect::<Vec<_>>())
 }
 
 /// Every PR gate, cheapest first.
 pub fn all() -> Result {
-    run(|_| true, None)
+    run(|_, _| true, None)
 }
 
 /// One part, for a job of CI.
 pub fn part(part: Part) -> Result {
-    run(|p| p == part, Some(part))
+    let docs_only = std::env::var(DOCS_ONLY).is_ok_and(|value| value == "true");
+    run(wanted(part, docs_only), Some(part))
 }
 
-fn run(wanted: impl Fn(Part) -> bool, only: Option<Part>) -> Result {
+/// Whether a part of CI runs a gate.
+fn wanted(part: Part, docs_only: bool) -> impl Fn(Part, &str) -> bool {
+    move |p, name| p == part && (!docs_only || name == RULES)
+}
+
+fn run(wanted: impl Fn(Part, &str) -> bool, only: Option<Part>) -> Result {
     let steps: [Step; 15] = [
         (Part::Checks, "format", &cargo("fmt --all --check")),
-        (Part::Checks, "rules", &rules::check),
+        (Part::Checks, RULES, &rules::check),
         (Part::Checks, "licenses", &deny::check),
         (
             Part::Checks,
@@ -117,7 +129,7 @@ fn run(wanted: impl Fn(Part) -> bool, only: Option<Part>) -> Result {
     let mut times = vec![];
     // Counts what CI did before this, such as loading the cache.
     times.extend(timings::setup()?.map(|seconds| ("setup", seconds)));
-    for (_, name, step) in steps.iter().filter(|(part, ..)| wanted(*part)) {
+    for (_, name, step) in steps.iter().filter(|(part, name, _)| wanted(*part, name)) {
         let start = Instant::now();
         step().map_err(|e| format!("{e}\n\ngate failed: {name}"))?;
         times.push((*name, start.elapsed().as_secs_f64()));
@@ -156,6 +168,41 @@ mod tests {
             .expect("red-night.yml lists the open issues");
         assert!(list.contains("--paginate"), "{list}");
         assert!(!red.contains("--limit"), "red-night.yml stops at a limit");
+    }
+
+    /// A PR of docs passes the rules and nothing else, and any other PR every gate of its part.
+    #[test]
+    fn a_pr_of_docs_runs_only_the_rules() {
+        let docs = wanted(Part::Checks, true);
+        assert!(docs(Part::Checks, RULES));
+        assert!(!docs(Part::Checks, "format"));
+        assert!(!docs(Part::Checks, "lints"));
+        let tests = wanted(Part::Tests, true);
+        assert!(!tests(Part::Tests, "tests and coverage"));
+        assert!(!tests(Part::Checks, RULES));
+
+        let code = wanted(Part::Checks, false);
+        assert!(code(Part::Checks, RULES));
+        assert!(code(Part::Checks, "format"));
+        assert!(!code(Part::Tests, "tests and coverage"));
+    }
+
+    /// CI decides before it builds anything, and tells the gate.
+    #[test]
+    fn ci_asks_the_script_and_tells_the_gate() {
+        let ci = include_str!("../../.github/workflows/ci.yml");
+        assert!(
+            ci.contains("xtask/docs-only.sh HEAD^1"),
+            "ci.yml doesn't ask"
+        );
+        assert!(
+            ci.contains(&format!("{DOCS_ONLY}: ")),
+            "ci.yml doesn't set {DOCS_ONLY}"
+        );
+        assert!(
+            ci.contains(r#"'["checks"]'"#),
+            "a PR of docs still runs every part"
+        );
     }
 
     #[test]

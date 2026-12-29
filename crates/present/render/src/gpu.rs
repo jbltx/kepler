@@ -50,6 +50,8 @@ impl Gpu {
         let adapter = instance.request_adapter(&options).await.map_err(no_card)?;
         let name = adapter.get_info().name;
         let descriptor = wgpu::DeviceDescriptor {
+            // For the times of `Stats`, where the card has them.
+            required_features: adapter.features() & wgpu::Features::TIMESTAMP_QUERY,
             // Little is enough, but a large screen needs large textures.
             required_limits: wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()),
             ..Default::default()
@@ -88,14 +90,35 @@ impl Gpu {
     #[cfg(any(test, feature = "noop"))]
     #[must_use]
     pub fn noop() -> Self {
+        Self::noop_with(None)
+    }
+
+    /// As [`Gpu::noop`], as a card without timestamps, such as many phones.
+    #[cfg(any(test, feature = "noop"))]
+    #[must_use]
+    pub fn noop_without_timestamps() -> Self {
+        Self::noop_with(Some(wgpu::Features::empty()))
+    }
+
+    #[cfg(any(test, feature = "noop"))]
+    fn noop_with(features: Option<wgpu::Features>) -> Self {
         let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
         descriptor.backends = wgpu::Backends::NOOP;
         descriptor.backend_options.noop = wgpu::NoopBackendOptions {
             enable: true,
+            features,
             ..Default::default()
         };
         pollster::block_on(Self::open(wgpu::Instance::new(descriptor), None))
             .expect("a noop device")
+    }
+
+    /// Whether the card can say how long its passes take, for [`Stats`](crate::Stats).
+    #[must_use]
+    pub fn has_timestamps(&self) -> bool {
+        self.device
+            .features()
+            .contains(wgpu::Features::TIMESTAMP_QUERY)
     }
 
     /// The name of the graphics card.

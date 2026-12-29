@@ -21,15 +21,37 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # Whether a PR changes only docs, before anything is built. Such a PR runs only the rules: see
+  # xtask/docs-only.sh. Any other run, also on `main`, runs every part.
+  scope:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      docs: ${{ steps.docs.outputs.only }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.event_name == 'pull_request'
+        with:
+          # A PR runs on a merge commit. Its first parent is `main`.
+          fetch-depth: 2
+          persist-credentials: false
+      - id: docs
+        if: github.event_name == 'pull_request'
+        # An assignment, so that a script that fails fails the job.
+        run: |
+          only=$(bash xtask/docs-only.sh HEAD^1)
+          echo "only=$only" >> "$GITHUB_OUTPUT"
+
   # Each part of the gate on a machine of its own: see `Part` in xtask/src/gate.rs.
   part:
+    needs: scope
     strategy:
       # A part that fails on `main` must not keep the other one from writing its cache.
       fail-fast: ${{ github.event_name == 'pull_request' }}
       matrix:
         # On `main`, the change is already in: there is nothing to mutate, and no `main` to time
-        # it against.
-        part: ${{ fromJSON(github.event_name == 'pull_request' && '["checks", "tests", "fuzz", "benches", "frames", "mutants"]' || '["checks", "tests", "fuzz", "benches"]') }}
+        # it against. A PR of docs needs only the rules, which are in `checks`.
+        part: ${{ fromJSON(needs.scope.outputs.docs == 'true' && '["checks"]' || github.event_name == 'pull_request' && '["checks", "tests", "fuzz", "benches", "frames", "mutants"]' || '["checks", "tests", "fuzz", "benches"]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     permissions:
@@ -53,8 +75,8 @@ jobs:
         id: setup
         with:
           # The mutants start from the same builds as the checks. The frames have no cache: only
-          # `main` writes one, and it doesn't run them.
-          cache: ${{ !contains(fromJSON('["mutants", "frames"]'), matrix.part) && matrix.part || matrix.part == 'mutants' && steps.sim.outputs.changed && 'checks' || '' }}
+          # `main` writes one, and it doesn't run them. The rules alone build only xtask.
+          cache: ${{ needs.scope.outputs.docs != 'true' && (!contains(fromJSON('["mutants", "frames"]'), matrix.part) && matrix.part || matrix.part == 'mutants' && steps.sim.outputs.changed && 'checks') || '' }}
           # `main` builds a new cache from nothing, or old dependencies would pile up in it.
           older: ${{ github.event_name == 'pull_request' }}
       # Mesa's Vulkan for the CPU, lavapipe: the machine has no graphics card. See
@@ -75,7 +97,7 @@ jobs:
       # They are never committed. A new manifest fetches them again.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: gltf-samples
-        if: matrix.part == 'checks'
+        if: matrix.part == 'checks' && needs.scope.outputs.docs != 'true'
         with:
           path: target/gltf-samples
           key: gltf-samples-${{ hashFiles('crates/present/anim/samples.toml') }}
@@ -86,6 +108,8 @@ jobs:
           KEPLER_PR_TITLE: ${{ github.event.pull_request.title }}
           # Its `Depends on #12` lines: a stacked PR needs a change file that those don't have.
           KEPLER_PR_BODY: ${{ github.event.pull_request.body }}
+          # `true` on a PR of docs: then only the rules run.
+          KEPLER_DOCS_ONLY: ${{ needs.scope.outputs.docs }}
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: ${{ !cancelled() && matrix.part == 'checks' && github.event_name != 'pull_request' && steps.gltf-samples.outputs.cache-hit != 'true' && hashFiles('target/gltf-samples/*/read.txt') != '' }}
         with:
@@ -182,6 +206,8 @@ jobs:
   # player session in another, with delay, jitter and loss. See apps/kepler/tests/live/run.sh. Not a
   # part of the gate: it needs Docker and a minute of real time.
   live:
+    needs: scope
+    if: needs.scope.outputs.docs != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:

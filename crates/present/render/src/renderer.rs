@@ -3,7 +3,8 @@ use crate::ibl::{Cube, Filter, IRRADIANCE_SIZE, LEVELS, PROBE_SIZE, PROBES, Prob
 use crate::light::lamps;
 use crate::mesh::{Mesh, Vertex, capsule, cube};
 use crate::post::{Camera, Passes, scene::Scene};
-use crate::shadow::{Atlas, CASTER_STRIDE, Plan, ShadowBudget};
+use crate::shadow::{Atlas, CASTER_STRIDE, Plan, ShadowBudget, seen};
+use crate::stats::{Meter, Stats, bytes};
 use crate::texture::{Look, Set, Textures};
 use crate::view::{Matrix, face_matrix};
 use crate::{
@@ -440,6 +441,22 @@ pub struct Renderer {
     probes: Vec<Probe>,
     /// Whether each probe waits to be captured.
     stale: Vec<bool>,
+    meter: Meter,
+    stats: Stats,
+}
+
+/// Draw calls and their triangles.
+#[derive(Clone, Copy, Default)]
+struct Count {
+    draws: u32,
+    triangles: u64,
+}
+
+impl std::ops::AddAssign for Count {
+    fn add_assign(&mut self, other: Self) {
+        self.draws += other.draws;
+        self.triangles += other.triangles;
+    }
 }
 
 /// What a frame draws, on the graphics card.
@@ -622,6 +639,8 @@ impl Renderer {
             capture_depth: None,
             probes: vec![],
             stale: vec![],
+            meter: Meter::default(),
+            stats: Stats::default(),
         };
         for target in [Target::Picture, Target::Layers, Target::Capture] {
             renderer.make_pipeline(&gpu.device, target, Variant::default());
@@ -781,7 +800,7 @@ impl Renderer {
     ) {
         let at = view.eye;
         let drawn = self.prepare(gpu, view.eye, things, &[], figures);
-        let grid = self.write_lamps(gpu, view, 1.0, false);
+        let (grid, _) = self.write_lamps(gpu, view, 1.0, false);
         let sun = self.plan.as_ref().map_or(crate::shadow::NONE, |p| p.sun);
         let globals = globals(view, [1, 1], grid, sun, &[]);
         self.write_globals(gpu, 0, &globals);
@@ -789,8 +808,9 @@ impl Renderer {
         self.capture_depth(gpu, cube.size());
         let casting = self.write_casters(gpu, &drawn);
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
-        self.shadows(&mut encoder, &drawn, &casting);
-        self.record_capture(&mut encoder, &drawn, cube, index, 1);
+        let mut meter = Meter::default();
+        self.shadows(&mut encoder, &drawn, &casting, &mut meter);
+        self.record_capture(&mut encoder, &drawn, cube, index, 1, &mut meter);
         gpu.queue.submit([encoder.finish()]);
     }
 
@@ -812,6 +832,24 @@ impl Renderer {
     #[must_use]
     pub fn has_post(&self) -> bool {
         self.post.is_some()
+    }
+
+    /// Whether each frame from now on asks the graphics card how long its passes took and how
+    /// full the clusters are. The answers come a few frames late, in [`Renderer::stats`]. A card
+    /// without timestamps still answers for the clusters.
+    pub fn set_measured(&mut self, gpu: &Gpu, on: bool) {
+        self.meter = if on {
+            Meter::new(gpu)
+        } else {
+            Meter::default()
+        };
+    }
+
+    /// What the last frame cost. The counts are those of the last frame, the times and the
+    /// clusters those of the last frame that the card answered for.
+    #[must_use]
+    pub fn stats(&self) -> &Stats {
+        &self.stats
     }
 
     /// The order of `things` doesn't matter.
@@ -980,9 +1018,12 @@ impl Renderer {
         casting
     }
 
-    /// Sends the lamps of a frame seen by `view` and their shadows, and gives their grid.
-    fn write_lamps(&mut self, gpu: &Gpu, view: &View, aspect: f32, culled: bool) -> Grid {
+    /// Sends the lamps of a frame seen by `view` and their shadows, and gives their grid and the
+    /// lights in sight: every parallel one, and each lamp whose reach the view sees.
+    fn write_lamps(&mut self, gpu: &Gpu, view: &View, aspect: f32, culled: bool) -> (Grid, u32) {
         let (given, first) = crate::light::chosen(&self.lights, view.eye);
+        let near = given[first..].iter().map(|&i| &self.lights[i]);
+        let in_sight = first + near.filter(|l| seen(view, aspect, l.at, l.reach)).count();
         let plan = Plan::of(view, aspect, &self.lights, &given, first, self.atlas.budget);
         let mut lamps = lamps(&self.lights, view.eye).0;
         plan.apply(&mut lamps);
@@ -1003,7 +1044,8 @@ impl Renderer {
         self.binner.write(gpu, &lamps);
         self.atlas.write(gpu, &plan);
         self.plan = Some(plan);
-        Grid::new(view, aspect, first, lamps.len(), culled)
+        let grid = Grid::new(view, aspect, first, lamps.len(), culled);
+        (grid, u32::try_from(in_sight).expect("at most LIGHTS"))
     }
 
     fn write_globals(&self, gpu: &Gpu, slot: usize, globals: &Globals) {
@@ -1043,8 +1085,17 @@ impl Renderer {
 
     /// Draws each view of the plan into its tile of the atlas, with what `casting` says it sees:
     /// a pass for each page it uses.
-    fn shadows(&self, encoder: &mut wgpu::CommandEncoder, drawn: &Drawn, casting: &[Casting]) {
-        let Some(plan) = &self.plan else { return };
+    fn shadows(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        drawn: &Drawn,
+        casting: &[Casting],
+        meter: &mut Meter,
+    ) -> Count {
+        let mut count = Count::default();
+        let Some(plan) = &self.plan else {
+            return count;
+        };
         for (page, layer) in (0..).zip(&self.atlas.layers) {
             let tiles: Vec<(usize, crate::shadow::Tile)> = (0..)
                 .zip(&plan.drawn)
@@ -1054,9 +1105,11 @@ impl Renderer {
             if tiles.is_empty() {
                 continue;
             }
+            let timed = meter.pass("shadows");
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("shadow"),
                 depth_stencil_attachment: Some(cleared(layer, wgpu::StoreOp::Store)),
+                timestamp_writes: meter.render(timed),
                 ..Default::default()
             });
             pass.set_pipeline(&self.shadow);
@@ -1074,11 +1127,13 @@ impl Renderer {
                 let offset = u32::try_from(slot as u64 * CASTER_STRIDE).expect("at most 64 KiB");
                 pass.set_bind_group(0, &self.atlas.caster_group, &[offset]);
                 let c = &casting[slot];
-                self.draw_parts(&mut pass, &c.things, &self.shadow_instances);
+                count += self.draw_parts(&mut pass, &c.things, &self.shadow_instances);
                 let figures = &drawn.figures;
-                self.some_figures(&mut pass, figures, None, &c.figures, &self.shadow_instances);
+                count +=
+                    self.some_figures(&mut pass, figures, None, &c.figures, &self.shadow_instances);
             }
         }
+        count
     }
 
     /// The sky, then the scene over it, into each face of cube `index` of `cube`, with the
@@ -1090,11 +1145,14 @@ impl Renderer {
         cube: &Cube,
         index: u32,
         slot: usize,
-    ) {
+        meter: &mut Meter,
+    ) -> Count {
+        let mut count = Count::default();
         self.filter.sky(encoder, cube, index);
         let (_, depth) = self.capture_depth.as_ref().expect("made before");
         for face in 0..6 {
             let view = cube.face(index, face, 0);
+            let timed = meter.pass("probes");
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("capture"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -1107,6 +1165,7 @@ impl Renderer {
                     },
                 })],
                 depth_stencil_attachment: Some(cleared(depth, wgpu::StoreOp::Discard)),
+                timestamp_writes: meter.render(timed),
                 ..Default::default()
             });
             pass.set_pipeline(self.pipeline(Target::Capture, Variant::default()));
@@ -1115,9 +1174,10 @@ impl Renderer {
             pass.set_bind_group(0, &self.globals_group, &[offset]);
             pass.set_bind_group(1, &self.shadow_group, &[]);
             pass.set_bind_group(3, &self.environment_group, &[]);
-            self.models(&mut pass, &drawn.things, Some(&drawn.plain));
-            self.figures(&mut pass, &drawn.figures, Some(Target::Capture));
+            count += self.models(&mut pass, &drawn.things, Some(&drawn.plain));
+            count += self.figures(&mut pass, &drawn.figures, Some(Target::Capture));
         }
+        count
     }
 
     /// Also draws `figures`, such as posed characters.
@@ -1130,10 +1190,12 @@ impl Renderer {
         signs: &[Thing],
         figures: &[Figure],
     ) {
+        let mut meter = std::mem::take(&mut self.meter);
+        meter.read(gpu);
         let drawn = self.prepare(gpu, view.eye, things, signs, figures);
         #[allow(clippy::cast_precision_loss)] // A picture is never 2^24 pixels wide.
         let aspect = frame.size[0] as f32 / frame.size[1] as f32;
-        let mut grid = self.write_lamps(gpu, view, aspect, self.culled);
+        let (mut grid, lights) = self.write_lamps(gpu, view, aspect, self.culled);
         if self.post.as_ref().is_some_and(|post| post.chain.jitters()) {
             grid = grid.jittered(frame.size);
         }
@@ -1163,12 +1225,21 @@ impl Renderer {
         let casting = self.write_casters(gpu, &drawn);
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
         if self.culled {
-            self.binner.bin(gpu, &mut encoder, &grid);
+            let timed = meter.pass("clusters");
+            self.binner
+                .bin(gpu, &mut encoder, &grid, meter.compute(timed));
         }
-        self.shadows(&mut encoder, &drawn, &casting);
+        let mut count = self.shadows(&mut encoder, &drawn, &casting, &mut meter);
         for &i in &stale {
             let cube = u32::try_from(i + 1).expect("a few");
-            self.record_capture(&mut encoder, &drawn, &self.scratch, 0, 1 + 6 * i);
+            count += self.record_capture(
+                &mut encoder,
+                &drawn,
+                &self.scratch,
+                0,
+                1 + 6 * i,
+                &mut meter,
+            );
             self.filter.downsample(gpu, &mut encoder, &self.scratch);
             self.filter
                 .specular(gpu, &mut encoder, &self.scratch, &self.environment, cube);
@@ -1209,10 +1280,12 @@ impl Renderer {
                     (colors, depth, wgpu::StoreOp::Discard, Target::Picture)
                 }
             };
+            let timed = meter.pass("scene");
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("picture"),
                 color_attachments: &colors,
                 depth_stencil_attachment: Some(cleared(depth, store)),
+                timestamp_writes: meter.render(timed),
                 ..Default::default()
             });
             let plain = self.pipeline(picture, Variant::default());
@@ -1220,24 +1293,58 @@ impl Renderer {
             pass.set_bind_group(0, &self.globals_group, &[0]);
             pass.set_bind_group(1, &self.shadow_group, &[]);
             pass.set_bind_group(3, &self.environment_group, &[]);
-            self.models(&mut pass, &drawn.things, Some(&drawn.plain));
-            self.figures(&mut pass, &drawn.figures, Some(picture));
+            count += self.models(&mut pass, &drawn.things, Some(&drawn.plain));
+            count += self.figures(&mut pass, &drawn.figures, Some(picture));
             pass.set_pipeline(plain);
-            self.models(&mut pass, &drawn.signs, Some(&drawn.plain));
+            count += self.models(&mut pass, &drawn.signs, Some(&drawn.plain));
         }
         if let Some(post) = &mut self.post {
-            post.finish(gpu, &mut encoder, &camera, frame);
+            post.finish(gpu, &mut encoder, &camera, frame, &mut meter);
         }
+        meter.finish(&mut encoder, self.culled.then_some(&self.binner.clusters));
         gpu.queue.submit([encoder.finish()]);
+        meter.submitted();
+        let shadow_views = self.plan.as_ref().map_or(0, |p| p.drawn.len());
+        self.stats = Stats {
+            draw_calls: count.draws,
+            triangles: count.triangles,
+            lights,
+            shadow_views: u32::try_from(shadow_views).expect("at most MOST_VIEWS"),
+            fullest_cluster: if self.culled { meter.fullest } else { None },
+            target_bytes: self.target_bytes(),
+            times: meter.times.clone(),
+        };
+        self.meter = meter;
+    }
+
+    /// Bytes of what it draws into.
+    fn target_bytes(&self) -> u64 {
+        let own = match &self.post {
+            Some(post) => post.bytes(),
+            None => self.layers.as_ref().map_or(0, |(_, color, depth)| {
+                bytes(color.texture()) + bytes(depth.texture())
+            }),
+        };
+        let cubes = self.environment.bytes() + self.irradiance.bytes() + self.scratch.bytes();
+        let capture = self
+            .capture_depth
+            .as_ref()
+            .map_or(0, |(_, depth)| bytes(depth.texture()));
+        own + self.atlas.bytes() + cubes + capture
     }
 
     /// With `pictures` for a pipeline that reads them.
-    fn models(&self, pass: &mut wgpu::RenderPass<'_>, parts: &[Part], pictures: Option<&Set>) {
+    fn models(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        parts: &[Part],
+        pictures: Option<&Set>,
+    ) -> Count {
         if let Some(pictures) = pictures {
             let offset = Textures::offset(None);
             pass.set_bind_group(2, self.textures.group(pictures), &[offset]);
         }
-        self.draw_parts(pass, parts, &self.instances);
+        self.draw_parts(pass, parts, &self.instances)
     }
 
     /// `parts` of `instances`, each with its mesh.
@@ -1246,7 +1353,8 @@ impl Renderer {
         pass: &mut wgpu::RenderPass<'_>,
         parts: &[Part],
         instances: &wgpu::Buffer,
-    ) {
+    ) -> Count {
+        let mut count = Count::default();
         pass.set_vertex_buffer(1, instances.slice(..));
         // A browser warns about a draw of nothing.
         for (boxes, instances) in parts.iter().filter(|(_, some)| !some.is_empty()) {
@@ -1254,17 +1362,25 @@ impl Renderer {
             pass.set_vertex_buffer(0, model.vertices.slice(..));
             pass.set_index_buffer(model.indices.slice(..), wgpu::IndexFormat::Uint16);
             pass.draw_indexed(0..model.count, 0, instances.clone());
+            count.draws += 1;
+            count.triangles += u64::from(model.count / 3) * instances.len() as u64;
         }
+        count
     }
 
     /// Into `target` with the pipeline of each, or into the shadow atlas with `None`. Lines and
     /// points cast no shadows.
-    fn figures(&self, pass: &mut wgpu::RenderPass<'_>, figures: &Figures, target: Option<Target>) {
+    fn figures(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        figures: &Figures,
+        target: Option<Target>,
+    ) -> Count {
         let all: Vec<(usize, Range<u32>)> = (0..)
             .zip(&figures.draws)
             .map(|(f, draw)| (f, draw.instances.clone()))
             .collect();
-        self.some_figures(pass, figures, target, &all, &self.instances);
+        self.some_figures(pass, figures, target, &all, &self.instances)
     }
 
     /// As [`Renderer::figures`], only the draws of `figures` whose index is in `some`, each with
@@ -1276,9 +1392,10 @@ impl Renderer {
         target: Option<Target>,
         some: &[(usize, Range<u32>)],
         instances: &wgpu::Buffer,
-    ) {
+    ) -> Count {
+        let mut count = Count::default();
         if some.is_empty() {
-            return;
+            return count;
         }
         pass.set_vertex_buffer(0, self.figure_vertices.slice(..));
         pass.set_vertex_buffer(1, instances.slice(..));
@@ -1301,7 +1418,13 @@ impl Renderer {
                 None => {}
             }
             pass.draw_indexed(draw.indices.clone(), draw.base, instances.clone());
+            count.draws += 1;
+            if draw.variant.topology == Topology::Triangles {
+                count.triangles +=
+                    u64::from(draw.indices.len() as u32 / 3) * instances.len() as u64;
+            }
         }
+        count
     }
 }
 
@@ -1635,6 +1758,7 @@ mod tests {
     use crate::Beam;
     use crate::ibl::Cube;
     use crate::light::Lamp;
+    use crate::stats::Times;
     use kepler_math::{Quat, Transform, Vec3};
     use std::mem::offset_of;
     use wgpu::naga;
@@ -2298,6 +2422,26 @@ mod tests {
         assert!(alone.draws.iter().all(|d| d.instances.len() == 1));
     }
 
+    /// An instanced draw counts the triangles of each of its instances.
+    #[test]
+    fn the_stats_count_each_instance_of_a_shared_draw() {
+        let gpu = Gpu::noop();
+        let mut renderer = Renderer::new(&gpu, crate::Canvas::FORMAT);
+        let canvas = crate::Canvas::new(&gpu, [32, 16]);
+        let figures = [triangle(0.0), triangle(1.0), triangle(2.0)];
+        // Every view of the shadows draws them all.
+        renderer.casters_culled = false;
+        for (instanced, draws) in [(true, 1), (false, 3)] {
+            renderer.instanced = instanced;
+            renderer.draw_with_figures(&gpu, &canvas.frame(), &VIEW, &[], &[], &figures);
+            let stats = renderer.stats();
+            // The picture and each view of the shadows.
+            let views = 1 + stats.shadow_views;
+            let expected = (draws * views, 3 * u64::from(views));
+            assert_eq!((stats.draw_calls, stats.triangles), expected, "{instanced}");
+        }
+    }
+
     /// Within a draw, a view of the shadows keeps only the instances that it sees.
     #[test]
     fn a_view_of_the_shadows_draws_only_the_instances_that_it_sees() {
@@ -2535,6 +2679,189 @@ mod tests {
         assert!(!renderer.has_post());
         let canvas = crate::Canvas::new(&gpu, [8, 8]);
         renderer.draw(&gpu, &canvas.frame(), &view, &things);
+    }
+
+    /// A lamp that casts shadows: a bulb, or a spot down.
+    fn lamp(at: Vec3, spot: bool) -> Light {
+        Light {
+            at,
+            color: [255, 255, 255],
+            strength: 1.0,
+            reach: 3.0,
+            beam: if spot {
+                Beam::Cone {
+                    toward: -Vec3::Y,
+                    inner: 0.3,
+                    outer: 0.6,
+                }
+            } else {
+                Beam::Around
+            },
+            shadows: true,
+            cookie: None,
+        }
+    }
+
+    #[test]
+    fn the_stats_count_what_a_known_scene_draws() {
+        let gpu = Gpu::noop();
+        let view = View {
+            eye: Vec3::new(0.0, 5.0, 10.0),
+            target: Vec3::ZERO,
+            angle: 1.0,
+            to_sun: Vec3::Y,
+            shadows: 10.0,
+            sight: 100.0,
+        };
+        let mut renderer = Renderer::new(&gpu, crate::Canvas::FORMAT);
+        let canvas = crate::Canvas::new(&gpu, [64, 32]);
+        // Boxes and round things are a draw each, with all their instances.
+        let things = [
+            thing(BOX, 0.0, false),
+            thing(BOX, 2.0, false),
+            thing(BOX, 4.0, false),
+            thing(BALL, -2.0, false),
+            thing(CAPSULE, -4.0, false),
+        ];
+        let figure = Figure {
+            positions: vec![Vec3::ZERO; 4],
+            normals: vec![Vec3::Y; 4],
+            indices: vec![0, 1, 2, 0, 2, 3].into(),
+            color: [1, 2, 3],
+            ..Figure::default()
+        };
+        let moon = Light {
+            beam: Beam::Parallel { toward: -Vec3::Y },
+            shadows: false,
+            ..lamp(Vec3::ZERO, false)
+        };
+        renderer.set_lights(&[
+            moon,
+            // In sight: a cube of six views and one view.
+            lamp(Vec3::new(1.0, 1.0, 0.0), false),
+            lamp(Vec3::new(-1.0, 2.0, 0.0), true),
+            // Behind the eye: neither in sight nor in the shadows.
+            lamp(Vec3::new(0.0, 5.0, 30.0), false),
+        ]);
+        let signs = [thing(BOX, 0.0, false)];
+        let figures = [figure];
+        // First every shadow view draws everything.
+        renderer.casters_culled = false;
+        renderer.draw_with_figures(&gpu, &canvas.frame(), &view, &things, &signs, &figures);
+        let stats = renderer.stats().clone();
+        let (cube, round) = (
+            cube().indices.len() as u64 / 3,
+            capsule().indices.len() as u64 / 3,
+        );
+        let views = crate::shadow::CASCADES as u32 + 6 + 1;
+        assert_eq!((stats.lights, stats.shadow_views), (3, views));
+        // The picture: boxes, round things, the figure and the sign. Each shadow view: the same
+        // without the sign.
+        let scene = 3 * cube + 2 * round + 2;
+        assert_eq!(stats.draw_calls, 4 + 3 * views);
+        assert_eq!(stats.triangles, scene + cube + scene * u64::from(views));
+        assert_eq!((stats.fullest_cluster, &stats.times), (None, &Times::Off));
+        // Then each draws only what may cast into it, and the stats count that.
+        renderer.casters_culled = true;
+        renderer.draw_with_figures(&gpu, &canvas.frame(), &view, &things, &signs, &figures);
+        let culled = renderer.stats().clone();
+        let drawn = renderer.prepare(&gpu, view.eye, &things, &signs, &figures);
+        renderer.write_lamps(&gpu, &view, 2.0, true);
+        let (mut draws, mut triangles) = (4, scene + cube);
+        for c in renderer.write_casters(&gpu, &drawn) {
+            for (boxes, some) in c.things.iter().filter(|(_, some)| !some.is_empty()) {
+                draws += 1;
+                triangles += if *boxes { cube } else { round } * some.len() as u64;
+            }
+            draws += u32::try_from(c.figures.len()).unwrap();
+            triangles += 2 * c.figures.len() as u64;
+        }
+        assert_eq!((culled.draw_calls, culled.triangles), (draws, triangles));
+        assert!(culled.draw_calls < stats.draw_calls, "{culled:?}");
+        assert_eq!(culled.shadow_views, views);
+        // The layers grow with the frame, by four samples of colour and depth for each pixel.
+        let wide = crate::Canvas::new(&gpu, [128, 32]);
+        renderer.draw(&gpu, &wide.frame(), &view, &[]);
+        let more = renderer.stats();
+        assert_eq!(
+            more.target_bytes - stats.target_bytes,
+            64 * 32 * (4 + 4) * SAMPLES as u64
+        );
+        assert_eq!((more.draw_calls, more.triangles), (0, 0));
+    }
+
+    #[test]
+    fn lines_and_points_count_as_draws_without_triangles_or_shadows() {
+        let gpu = Gpu::noop();
+        let mut renderer = Renderer::new(&gpu, crate::Canvas::FORMAT);
+        let canvas = crate::Canvas::new(&gpu, [32, 16]);
+        renderer.set_lights(&[lamp(Vec3::new(0.0, 1.0, 0.0), false)]);
+        let figures = [crate::Topology::Lines, crate::Topology::Points].map(|topology| Figure {
+            positions: vec![Vec3::ZERO, Vec3::X],
+            normals: vec![Vec3::Y; 2],
+            // As many as two triangles have.
+            indices: vec![0, 1, 0, 1, 0, 1].into(),
+            topology,
+            ..Figure::default()
+        });
+        renderer.draw_with_figures(&gpu, &canvas.frame(), &VIEW, &[], &[], &figures);
+        let stats = renderer.stats();
+        assert!(stats.shadow_views > 0, "{stats:?}");
+        assert_eq!((stats.draw_calls, stats.triangles), (2, 0));
+    }
+
+    /// The card answers a few frames late, for each pass it ran.
+    fn measured(gpu: &Gpu, renderer: &mut Renderer) -> Stats {
+        let canvas = crate::Canvas::new(gpu, [32, 16]);
+        let things = [thing(BOX, 0.0, false)];
+        renderer.set_lights(&[lamp(Vec3::new(1.0, 1.0, 0.0), false)]);
+        for _ in 0..3 {
+            renderer.draw(gpu, &canvas.frame(), &VIEW, &things);
+            gpu.wait().unwrap();
+        }
+        renderer.stats().clone()
+    }
+
+    #[test]
+    fn measured_frames_time_each_pass_and_read_the_clusters() {
+        let gpu = Gpu::noop();
+        let mut renderer = Renderer::new(&gpu, crate::Canvas::FORMAT);
+        renderer.set_measured(&gpu, true);
+        let stats = measured(&gpu, &mut renderer);
+        let Times::Measured { parts, .. } = &stats.times else {
+            panic!("{:?}", stats.times);
+        };
+        let names: Vec<&str> = parts.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, ["clusters", "shadows", "scene"]);
+        // This card draws nothing, so its clusters are empty.
+        assert_eq!(stats.fullest_cluster, Some(0));
+        // With post effects, each stage and the pass to the frame.
+        let mut passes = Passes::default();
+        passes.copy(crate::post::COLOR, crate::post::COLOR, 1.0);
+        renderer.set_post(&gpu, Some(&passes)).unwrap();
+        let stats = measured(&gpu, &mut renderer);
+        let Times::Measured { parts, .. } = &stats.times else {
+            panic!("{:?}", stats.times);
+        };
+        assert_eq!(parts.len(), 5, "{parts:?}");
+        assert_eq!(parts.last().unwrap().0, "present");
+        // Every pixel reading every lamp has no clusters to read.
+        renderer.culled = false;
+        assert_eq!(measured(&gpu, &mut renderer).fullest_cluster, None);
+        renderer.set_measured(&gpu, false);
+        assert_eq!(measured(&gpu, &mut renderer).times, Times::Off);
+    }
+
+    #[test]
+    fn without_timestamps_the_times_are_missing_and_the_clusters_still_come() {
+        let gpu = Gpu::noop_without_timestamps();
+        let mut renderer = Renderer::new(&gpu, crate::Canvas::FORMAT);
+        renderer.set_measured(&gpu, true);
+        let stats = measured(&gpu, &mut renderer);
+        assert_eq!(
+            (stats.times, stats.fullest_cluster),
+            (Times::Missing, Some(0))
+        );
     }
 
     /// Figures of every kind: each topology, both sides, a mask and a blend, every picture with

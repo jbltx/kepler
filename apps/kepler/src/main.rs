@@ -10,6 +10,7 @@ mod play;
 mod player;
 mod replay;
 mod seat;
+mod serve;
 mod show;
 mod workspace;
 
@@ -24,7 +25,9 @@ const USAGE: &str = "usage: kepler <command>
   play     runs a script on a scene or on arena, or arena live for people and agents, and
            records a replay
   replay   checks a recorded run, branches it, compares two, or explains a value
-  retro    counts conflicts, refused calls, edits taken back, failed playtests and waiting";
+  retro    counts conflicts, refused calls, edits taken back, failed playtests and waiting
+  serve-game
+           runs arena for players on other programs and devices, over WebTransport";
 
 fn main() -> ExitCode {
     let mut args = lexopt::Parser::from_env();
@@ -35,6 +38,7 @@ fn main() -> ExitCode {
         Ok(Some(lexopt::Arg::Value(command))) if command == "mcp" => mcp::run(args),
         Ok(Some(lexopt::Arg::Value(command))) if command == "play" => play::run(args),
         Ok(Some(lexopt::Arg::Value(command))) if command == "replay" => replay::run(args),
+        Ok(Some(lexopt::Arg::Value(command))) if command == "serve-game" => serve::run(args),
         Ok(Some(lexopt::Arg::Value(command))) if command == "retro" => audit::run_retro(args),
         _ => {
             eprintln!("{USAGE}");

@@ -9,10 +9,12 @@ use std::{
     process::{Command, Output},
 };
 
+/// Notes each call that writes, for `pipeline sync`.
 const GH: &str = r#"#!/bin/sh
 case "$*" in
   *merged*) cat "$MERGED" ;;
-  *) cat "$PRS" ;;
+  "pr list"*) cat "$PRS" ;;
+  "pr edit"*|"pr comment"*) echo "$*" >> "$(dirname "$PRS")/gh-writes" ;;
 esac
 "#;
 
@@ -85,7 +87,7 @@ impl Fixture {
     fn add_crate(&self, name: &str) {
         let folder = self.work().join("crates").join(name);
         fs::create_dir_all(folder.join("src")).unwrap();
-        fs::write(folder.join("src/lib.rs"), "").unwrap();
+        fs::write(folder.join("src/lib.rs"), "pub fn a() {}\n").unwrap();
         let text = format!("[package]\nname = \"{name}\"\nedition = \"2024\"\n");
         fs::write(folder.join("Cargo.toml"), text).unwrap();
         let manifest = self.work().join("Cargo.toml");
@@ -149,12 +151,23 @@ impl Fixture {
         prs: &[(u64, Option<u64>)],
         squashed: &[(u64, &str, &str)],
     ) -> Output {
+        self.xtask(&["update", target], prs, squashed, &[])
+    }
+
+    /// Runs `cargo xtask` with these arguments and variables, GitHub faked as for `update`.
+    fn xtask(
+        &self,
+        args: &[&str],
+        prs: &[(u64, Option<u64>)],
+        squashed: &[(u64, &str, &str)],
+        vars: &[(&str, &str)],
+    ) -> Output {
         let prs: Vec<String> = prs
             .iter()
             .map(|(number, needs)| {
                 let body = needs.map_or(String::new(), |n| format!("Depends on #{n}"));
                 format!(
-                    r#"{{"number":{number},"headRefName":"b{number}","baseRefName":"main","body":"{body}","isCrossRepository":false}}"#
+                    r#"{{"number":{number},"headRefName":"b{number}","headRefOid":"h{number}","baseRefName":"main","body":"{body}","isCrossRepository":false}}"#
                 )
             })
             .collect();
@@ -172,7 +185,9 @@ impl Fixture {
         let bin = self.root.join("bin");
         let mut update = Command::new(env!("CARGO_BIN_EXE_xtask"));
         update
-            .args(["update", target])
+            .args(args)
+            .envs(vars.iter().copied())
+            .env("GITHUB_REPOSITORY", "o/r")
             .current_dir(self.work())
             .env("PATH", format!("{}:{path}", bin.display()))
             .env("CARGO_TARGET_DIR", self.root.join("target"))
@@ -231,9 +246,8 @@ fn crates_of_both_sides_stay() {
         "{manifest}"
     );
     assert!(is_locked(&fixture, "b1"));
-    // The merge's tests ran, with coverage as CI measures it.
-    let runs = fs::read_to_string(fixture.root.join("xtask-runs")).unwrap();
-    assert_eq!(runs, "fake-xtask coverage --like-ci\n");
+    // CI measures coverage on the pushed merge: on a slow machine it took half an hour.
+    assert!(!fixture.root.join("xtask-runs").exists());
 
     // There is nothing left to do.
     let after = fixture.at("b1");
@@ -366,12 +380,20 @@ fn a_stack_goes_on_after_the_pr_below_squashed() {
 fn a_merge_that_does_not_build_is_not_pushed() {
     let fixture = Fixture::new("build");
     let code = fixture.work().join("crates/a/src/lib.rs");
-    fs::write(&code, "pub fn f() {}\n\n\n\npub fn g() {}\n").unwrap();
+    fs::write(
+        &code,
+        "pub fn f() {}\n\n// Apart, so that git\n// merges both sides.\n\npub fn g() {}\n",
+    )
+    .unwrap();
     let base = fixture.commit("main");
-    fs::write(&code, "pub fn f() {}\n\n\n\npub fn g() {\n    f();\n}\n").unwrap();
+    fs::write(&code, "pub fn f() {}\n\n// Apart, so that git\n// merges both sides.\n\npub fn g() {\n    f();\n}\n").unwrap();
     let before = fixture.commit("b1");
     fixture.go_to(&base);
-    fs::write(&code, "pub fn h() {}\n\n\n\npub fn g() {}\n").unwrap();
+    fs::write(
+        &code,
+        "pub fn h() {}\n\n// Apart, so that git\n// merges both sides.\n\npub fn g() {}\n",
+    )
+    .unwrap();
     fixture.commit("main");
 
     let out = fixture.update("1", &[(1, None)]);
@@ -404,9 +426,9 @@ fn a_branch_that_moved_is_not_overwritten() {
     assert_eq!(fixture.at("b1"), moved);
 }
 
-/// Its coverage would drop in CI, after the push.
+/// Its coverage would drop in CI, after the push. Only `--coverage` measures it before.
 #[test]
-fn a_merge_that_fails_coverage_is_not_pushed() {
+fn a_merge_that_fails_coverage_is_not_pushed_with_the_flag() {
     let fixture = Fixture::new("coverage");
     let base = fixture.at("main");
     fixture.add_crate("b");
@@ -416,12 +438,60 @@ fn a_merge_that_fails_coverage_is_not_pushed() {
     fixture.commit("main");
     fs::write(fixture.root.join("coverage-fails"), "").unwrap();
 
-    let out = fixture.update("1", &[(1, None)]);
+    let prs = [(1, None)];
+    let out = fixture.xtask(&["update", "--coverage", "1"], &prs, &[], &[]);
     assert_stops(
         &out,
         "b1 fails the tests or coverage after the merge, nothing was pushed",
     );
     assert_eq!(fixture.at("b1"), before);
+    let runs = fs::read_to_string(fixture.root.join("xtask-runs")).unwrap();
+    assert_eq!(runs, "fake-xtask coverage --like-ci\n");
+
+    let out = fixture.update("1", &prs);
+    assert!(out.status.success(), "{out:?}");
+    assert!(fixture.has("b1", &before) && fixture.has("b1", &fixture.at("main")));
+}
+
+/// CI would fail on the format first.
+#[test]
+fn a_merge_that_fails_rustfmt_is_not_pushed() {
+    let fixture = Fixture::new("format");
+    let base = fixture.at("main");
+    fs::write(fixture.work().join("mine"), "").unwrap();
+    let before = fixture.commit("b1");
+    fixture.go_to(&base);
+    let code = fixture.work().join("crates/a/src/lib.rs");
+    fs::write(code, "pub fn f( ) {}\n").unwrap();
+    fixture.commit("main");
+
+    let out = fixture.update("1", &[(1, None)]);
+    assert_stops(&out, "b1 fails rustfmt after the merge, nothing was pushed");
+    assert_stops(&out, "crates/a/src/lib.rs");
+    assert_eq!(fixture.at("b1"), before);
+}
+
+/// Clippy checks only the crates that the merge changed. A warning that the branch had before
+/// is for CI to report, not a reason to hold the merge.
+#[test]
+fn clippy_checks_only_what_the_merge_changed() {
+    let fixture = Fixture::new("narrow");
+    fixture.add_crate("b");
+    let base = fixture.commit("main");
+    let code = fixture.work().join("crates/b/src/lib.rs");
+    fs::write(code, "pub fn f() {\n    let x = 1;\n}\n").unwrap();
+    let before = fixture.commit("b1");
+    fixture.go_to(&base);
+    fs::write(
+        fixture.work().join("crates/a/src/lib.rs"),
+        "pub fn g() {}\n",
+    )
+    .unwrap();
+    let main = fixture.commit("main");
+
+    let out = fixture.update("1", &[(1, None)]);
+    assert!(out.status.success(), "{out:?}");
+    assert!(fixture.has("b1", &before) && fixture.has("b1", &main));
 }
 
 /// Git merges it without a conflict, but a match arm of the branch can't be reached any more.
@@ -444,4 +514,47 @@ fn a_merge_that_fails_clippy_is_not_pushed() {
     assert_stops(&out, "b1 fails Clippy after the merge, nothing was pushed");
     assert_stops(&out, "crates/a/src/name.rs:6");
     assert_eq!(fixture.at("b1"), before);
+}
+
+/// `pipeline sync` pushes a clean merge without running Clippy or the tests: CI checks the new
+/// head. A conflict gets the label and a comment naming the files, and nothing is pushed.
+#[test]
+fn sync_merges_what_is_clean_and_labels_the_rest() {
+    let fixture = Fixture::new("sync");
+    let base = fixture.at("main");
+    let page = fixture.work().join("page");
+    fixture.add_crate("b");
+    let clean = fixture.commit("b1");
+    fixture.go_to(&base);
+    fs::write(&page, "two\n").unwrap();
+    let stuck = fixture.commit("b2");
+    fixture.go_to(&base);
+    fixture.add_crate("c");
+    fs::write(&page, "three\n").unwrap();
+    let main = fixture.commit("main");
+    let prs = [(1, None), (2, None)];
+    let sync = ["pipeline", "sync"];
+
+    // Without the bot token, a push would start no CI: nothing is pushed.
+    let out = fixture.xtask(&sync, &prs, &[], &[]);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(
+        [fixture.at("b1"), fixture.at("b2")],
+        [clean.clone(), stuck.clone()]
+    );
+
+    let out = fixture.xtask(&sync, &prs, &[], &[("KEPLER_PUSH", "true")]);
+    assert!(out.status.success(), "{out:?}");
+    assert!(fixture.has("b1", &main) && fixture.has("b1", &clean));
+    assert!(is_locked(&fixture, "b1"));
+    assert_eq!(fixture.at("b2"), stuck);
+    assert!(!fixture.root.join("xtask-runs").exists());
+    let writes = fs::read_to_string(fixture.root.join("gh-writes")).unwrap();
+    let writes: Vec<&str> = writes.lines().collect();
+    assert_eq!(writes[0], "pr edit 2 --repo o/r --add-label needs-merge");
+    assert!(
+        writes[1].starts_with("pr comment 2 --repo o/r --body <!-- kepler-needs-merge h2 -->"),
+        "{writes:?}"
+    );
+    assert!(writes.contains(&"- `page`"), "{writes:?}");
 }

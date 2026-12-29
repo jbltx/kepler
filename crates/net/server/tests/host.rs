@@ -317,3 +317,28 @@ fn refusals_and_errors_say_what_happened() {
     assert!(errors[2].starts_with("the snapshot: "), "{}", errors[2]);
     assert_eq!(Config::default(), Config::DEFAULT);
 }
+
+#[test]
+fn a_client_that_joins_a_server_started_late_on_its_clock_finds_tick_zero() {
+    // A monotonic clock starts wherever it starts: here 5 s, 300 ticks, before the first tick.
+    const ORIGIN: u64 = 5_000_000;
+    let mut host = host(Config::DEFAULT);
+    let mut network = Network::symmetric(1, Impairments::NONE);
+    let player = host.connect();
+    let mut client = Client::new();
+    client.join(&mut network.endpoint(Side::B), 0).unwrap();
+    let notes = host
+        .receive(player, &mut network.endpoint(Side::A), ORIGIN)
+        .unwrap();
+    assert_eq!(notes, [Note::Joined]);
+    client.receive(&mut network.endpoint(Side::B), 0);
+    let tick = client.clock().unwrap().server_tick(0);
+    assert_eq!(tick, 0, "the host hasn't ticked yet");
+    let mut seat = Seat {
+        network,
+        player,
+        client,
+    };
+    let notes = seat.send(&mut host, &[(tick + 1, walk(0.1))]);
+    assert_eq!(notes, [Note::Queued { tick: 1, at: 1 }]);
+}

@@ -11,14 +11,18 @@
 //! Anything else is for a person or an agent, so it stops and names the files.
 //!
 //! A merge that git settles can still not build, such as a match arm that the other side made
-//! unreachable. So each merge must pass Clippy, as in CI, before anything is pushed. Its tests
-//! run too, with coverage measured as CI does: a drop would only make CI red after the push.
+//! unreachable. So each merge must pass the quick checks before anything is pushed: rustfmt, and
+//! Clippy of the crates that the merge changed and of those that directly use them. Coverage
+//! waits for CI, which measures it on the pushed head: on a slow machine it took half an hour,
+//! and `main` moved on meanwhile. `--coverage` runs it before the push anyway.
+//! `cargo xtask pipeline sync` skips all checks: it runs in CI, which checks the pushed head.
 //!
 //! A PR can need others that are still open: a stack. Then each branch gets the one below it, from
 //! the bottom up. All branches are pushed at once, or none. It never force-pushes, so if somebody
 //! pushed in the meantime, git refuses.
 
 use std::{
+    collections::BTreeSet,
     path::{Path, PathBuf},
     process::{Command, Stdio},
 };
@@ -63,8 +67,50 @@ struct Step {
     below: Vec<String>,
 }
 
-/// `target` is the number of a PR, or a branch on GitHub.
-pub fn run(target: &str) -> Result {
+/// How `update` left the PR or branch it was asked about.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Outcome {
+    /// Every branch had all it needs already.
+    Current,
+    /// Merged without a conflict, and pushed if the mode says so.
+    Merged,
+    /// A conflict that needs a person or an agent. Nothing was pushed.
+    Conflict {
+        /// What to tell them.
+        why: String,
+        /// The files left to merge by hand.
+        files: Vec<String>,
+    },
+}
+
+/// What `update` does after a clean merge.
+#[derive(Clone, Copy, Debug)]
+pub struct Mode {
+    /// rustfmt and Clippy before the push. CI checks the new head anyway, but on the merge of
+    /// somebody's checkout a red gate after the push would only cost time.
+    pub checks: bool,
+    pub push: bool,
+}
+
+/// `target` is the number of a PR, or a branch on GitHub. With `coverage`, the merge's tests and
+/// coverage run before the push too.
+pub fn run(target: &str, coverage: bool) -> Result {
+    let mode = Mode {
+        checks: true,
+        push: true,
+    };
+    match update_with(target, mode, coverage)? {
+        Outcome::Conflict { why, .. } => Err(why),
+        Outcome::Current | Outcome::Merged => Ok(()),
+    }
+}
+
+/// Merges `main` into the branch of `target`, and those below it in a stack.
+pub fn update(target: &str, mode: Mode) -> Result<Outcome> {
+    update_with(target, mode, false)
+}
+
+fn update_with(target: &str, mode: Mode, with_coverage: bool) -> Result<Outcome> {
     let steps = steps(&open_prs()?, target)?;
     let place = |branch: &str| format!("refs/remotes/origin/{branch}");
     let mut fetch = vec!["fetch".to_owned(), "--quiet".into(), "origin".into()];
@@ -97,26 +143,40 @@ pub fn run(target: &str) -> Result {
             made.map(|(_, commit)| (name.as_str(), commit.as_str()))
         });
         for (name, commit) in below.flatten().chain([("main", MAIN)]) {
-            shop.merge(name, commit, branch, &held)?;
+            if let Err(why) = shop.merge(name, commit, branch, &held) {
+                return match shop.conflict.take() {
+                    Some(files) => Ok(Outcome::Conflict { why, files }),
+                    None => Err(why),
+                };
+            }
         }
         shop.refuse_markers(branch)?;
         let after = shop.git(&["rev-parse", "HEAD"])?;
         if after == before {
             println!("{branch}: has everything already");
         } else {
-            println!(
-                "{branch}: {} -> {}, checking it with Clippy and coverage",
-                &before[..10],
-                &after[..10]
-            );
-            clippy(&shop.folder, &shop.target, branch)?;
-            coverage(&shop.folder, &shop.target, branch)?;
+            println!("{branch}: {} -> {}", &before[..10], &after[..10]);
+            if mode.checks {
+                println!("{branch}: checking it with rustfmt and Clippy");
+                format(&shop.folder, branch)?;
+                let changed = shop.git(&["diff", "--name-only", &before, &after])?;
+                let lint = to_lint(changed.lines(), &packages(&shop.folder)?);
+                clippy(&shop.folder, &shop.target, branch, &lint)?;
+            }
+            if with_coverage {
+                println!("{branch}: running its tests with coverage");
+                coverage(&shop.folder, &shop.target, branch)?;
+            }
             push.push(format!("{after}:refs/heads/{branch}"));
         }
         done.push((branch, after));
     }
     if push.is_empty() {
-        return Ok(());
+        return Ok(Outcome::Current);
+    }
+    if !mode.push {
+        println!("merged, but not pushed");
+        return Ok(Outcome::Merged);
     }
     let mut args = vec!["push", "--quiet", "--atomic", "origin"];
     args.extend(push.iter().map(String::as_str));
@@ -125,7 +185,7 @@ pub fn run(target: &str) -> Result {
         "pushed. The new commits need the status `review` again. Pull before you work on in another \
          checkout"
     );
-    Ok(())
+    Ok(Outcome::Merged)
 }
 
 /// The PRs that merged into `main` last. Those from long ago have no branch left on top of them.
@@ -262,6 +322,8 @@ struct Shop {
     folder: PathBuf,
     /// Where Clippy builds, shared with the checkout around it so that it builds less.
     target: PathBuf,
+    /// The files that the last merge left in conflict, when it stopped for that.
+    conflict: std::cell::RefCell<Option<Vec<String>>>,
 }
 
 impl Shop {
@@ -277,7 +339,11 @@ impl Shop {
             "git",
             &["worktree", "add", "--detach", "--quiet", &path, MAIN],
         )?;
-        Ok(Self { folder, target })
+        Ok(Self {
+            folder,
+            target,
+            conflict: Default::default(),
+        })
     }
 
     fn git(&self, args: &[&str]) -> Result<String> {
@@ -336,6 +402,8 @@ impl Shop {
             self.git(&["add", MANIFEST])?;
         }
         if !left.is_empty() {
+            let files = left.iter().map(|file| (*file).to_owned()).collect();
+            self.conflict.replace(Some(files));
             return Err(format!(
                 "{branch} conflicts with {name}. Merge it by hand, nothing was pushed:\n  {}",
                 left.join("\n  ")
@@ -466,12 +534,131 @@ impl Drop for Shop {
     }
 }
 
+/// A crate of the workspace.
+#[derive(Debug)]
+struct Package {
+    name: String,
+    /// From the root of the workspace.
+    folder: PathBuf,
+    /// The crates of the workspace that it depends on.
+    uses: Vec<String>,
+}
+
+/// The crates of the workspace in a checkout.
+fn packages(folder: &Path) -> Result<Vec<Package>> {
+    let args = ["metadata", "--no-deps", "--format-version", "1", "--locked"];
+    let text = String::from_utf8_lossy(&bytes_in(folder, "cargo", &args)?).into_owned();
+    let value: Value = serde_json::from_str(&text).map_err(|e| format!("cargo metadata: {e}"))?;
+    let root = Path::new(
+        value["workspace_root"]
+            .as_str()
+            .ok_or("no workspace root")?,
+    );
+    let all = value["packages"].as_array().ok_or("no packages")?;
+    let names: BTreeSet<&str> = all.iter().filter_map(|p| p["name"].as_str()).collect();
+    all.iter()
+        .map(|package| {
+            let manifest = Path::new(package["manifest_path"].as_str().ok_or("no manifest")?);
+            let folder = manifest.parent().ok_or("no folder")?;
+            let uses = package["dependencies"].as_array().map_or(vec![], |deps| {
+                let deps = deps.iter().filter_map(|dep| dep["name"].as_str());
+                deps.filter(|name| names.contains(name))
+                    .map(str::to_owned)
+                    .collect()
+            });
+            Ok(Package {
+                name: package["name"].as_str().ok_or("no name")?.to_owned(),
+                folder: folder.strip_prefix(root).unwrap_or(folder).to_owned(),
+                uses,
+            })
+        })
+        .collect()
+}
+
+/// What Clippy checks after a merge.
+#[derive(Debug, PartialEq, Eq)]
+enum Lint {
+    /// A change that reaches every crate, such as one of `Cargo.lock` or a `clippy.toml`.
+    Workspace,
+    /// The crates that hold a changed file, and those that directly use them. None if the merge
+    /// changed no crate.
+    Packages(BTreeSet<String>),
+}
+
+/// The crates that `changed`, the files that the merge changed, can break.
+fn to_lint<'a>(changed: impl Iterator<Item = &'a str>, packages: &[Package]) -> Lint {
+    let mut hit = BTreeSet::new();
+    for file in changed {
+        let path = Path::new(file);
+        let name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("");
+        if name == "clippy.toml" || name == ".clippy.toml" || name == LOCK {
+            return Lint::Workspace;
+        }
+        let holder = packages
+            .iter()
+            .filter(|package| path.starts_with(&package.folder))
+            .max_by_key(|package| package.folder.components().count());
+        match holder {
+            Some(package) => {
+                hit.insert(package.name.clone());
+            }
+            // The root manifest, `.cargo/` or `rust-toolchain.toml`.
+            None if name.ends_with(".toml") || path.starts_with(".cargo") => {
+                return Lint::Workspace;
+            }
+            None => {}
+        }
+    }
+    let users = packages
+        .iter()
+        .filter(|package| package.uses.iter().any(|name| hit.contains(name)))
+        .map(|package| package.name.clone());
+    let users: Vec<String> = users.collect();
+    hit.extend(users);
+    Lint::Packages(hit)
+}
+
+/// Runs rustfmt on a checkout as CI does.
+fn format(folder: &Path, branch: &str) -> Result {
+    let out = command("cargo", &["fmt", "--all", "--check"])
+        .current_dir(folder)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("can't run cargo: {e}"))?;
+    if out.status.success() {
+        return Ok(());
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let files: Vec<&str> = text
+        .lines()
+        .filter(|line| line.starts_with("Diff in"))
+        .collect();
+    Err(format!(
+        "{branch} fails rustfmt after the merge, nothing was pushed:\n  {}",
+        files.join("\n  ")
+    ))
+}
+
 /// Runs Clippy on a checkout as CI does, and names the errors if it fails.
-fn clippy(folder: &Path, target: &Path, branch: &str) -> Result {
+fn clippy(folder: &Path, target: &Path, branch: &str, lint: &Lint) -> Result {
     let target = target.display().to_string();
-    let args = [
-        "clippy",
-        "--workspace",
+    let mut args = vec!["clippy"];
+    match lint {
+        Lint::Workspace => args.push("--workspace"),
+        Lint::Packages(names) if names.is_empty() => {
+            println!("{branch}: the merge changed no crate, no Clippy");
+            return Ok(());
+        }
+        Lint::Packages(names) => {
+            for name in names {
+                args.extend(["--package", name]);
+            }
+        }
+    }
+    args.extend([
         "--all-targets",
         "--locked",
         "--quiet",
@@ -481,7 +668,7 @@ fn clippy(folder: &Path, target: &Path, branch: &str) -> Result {
         "--",
         "-D",
         "warnings",
-    ];
+    ]);
     let out = command("cargo", &args)
         .current_dir(folder)
         .stdin(Stdio::null())
@@ -649,6 +836,51 @@ mod tests {
         }
     }
 
+    fn package(name: &str, folder: &str, uses: &[&str]) -> Package {
+        Package {
+            name: name.into(),
+            folder: folder.into(),
+            uses: uses.iter().map(|&name| name.to_owned()).collect(),
+        }
+    }
+
+    /// Clippy of the whole workspace took most of the time of an update.
+    #[test]
+    fn lints_the_crates_that_the_merge_changed_and_their_users() {
+        let packages = [
+            package("ecs", "crates/sim/ecs", &[]),
+            package("ecs-derive", "crates/sim/ecs/derive", &[]),
+            package("physics", "crates/sim/physics", &["ecs"]),
+            package("game", "crates/game", &["physics"]),
+            package("xtask", "xtask", &[]),
+        ];
+        let lint = |files: &[&str]| to_lint(files.iter().copied(), &packages);
+        let names = |names: &[&str]| Lint::Packages(names.iter().map(|&n| n.into()).collect());
+        // A crate inside another is its own.
+        assert_eq!(
+            lint(&["crates/sim/ecs/derive/src/lib.rs"]),
+            names(&["ecs-derive"])
+        );
+        // Direct users, not those further away.
+        assert_eq!(
+            lint(&["crates/sim/ecs/src/world.rs", "docs/a.md"]),
+            names(&["ecs", "physics"])
+        );
+        assert_eq!(lint(&["docs/a.md", "README.md"]), names(&[]));
+        // A crate named like the start of another's folder isn't in it.
+        assert_eq!(lint(&["crates/gameplay/notes.md"]), names(&[]));
+        for file in [
+            "Cargo.lock",
+            "Cargo.toml",
+            "clippy.toml",
+            "crates/game/clippy.toml",
+            ".cargo/config.toml",
+            "rust-toolchain.toml",
+        ] {
+            assert_eq!(lint(&[file]), Lint::Workspace, "{file}");
+        }
+    }
+
     /// A merge that drops coverage would push a red CI run.
     #[test]
     fn measures_coverage_as_ci_does_in_the_merge() {
@@ -683,6 +915,7 @@ mod tests {
         let shop = Shop {
             folder: folder.clone(),
             target: folder.clone(),
+            conflict: Default::default(),
         };
         let git = |args: &[&str]| shop.git(args).unwrap();
         let commit_as = |file: &str, text: &str, message: &str| {
@@ -736,6 +969,7 @@ mod tests {
             .merge("main", "main", "branch", std::slice::from_ref(&pr))
             .unwrap_err();
         assert!(error.contains("conflicts with main"), "{error}");
+        assert_eq!(shop.conflict.take(), Some(vec!["a".to_owned()]));
         shop.git(&["merge", "--abort"]).unwrap();
         // Nor does a PR that the branch didn't go on from.
         let error = shop.merge("main", "main", "branch", &[]).unwrap_err();

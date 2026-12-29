@@ -2,6 +2,7 @@
 //! that runs on what they resolve to, and the pass that puts its result on the frame.
 
 use super::{COLOR, Camera, Chain, DEPTH, NORMALS, Passes, SURFACE};
+use crate::stats::{Meter, bytes};
 use crate::{Error, Frame, Gpu};
 use wgpu::{TextureFormat, TextureUsages};
 
@@ -123,6 +124,17 @@ impl Scene {
         self.layers.as_ref().expect("made above")
     }
 
+    /// Bytes of the layers and of the chain's targets.
+    pub fn bytes(&self) -> u64 {
+        let layers = self.layers.as_ref().map_or(0, |l| {
+            [&l.color, &l.normals, &l.surface, &l.depth]
+                .into_iter()
+                .map(|v| bytes(v.texture()))
+                .sum()
+        });
+        layers + self.chain.bytes()
+    }
+
     /// Where the layers resolve to: the chain's light, normals and surface.
     pub fn resolved(&self) -> [wgpu::TextureView; 3] {
         [COLOR, NORMALS, SURFACE]
@@ -136,10 +148,12 @@ impl Scene {
         encoder: &mut wgpu::CommandEncoder,
         camera: &Camera,
         frame: &Frame,
+        meter: &mut Meter,
     ) {
         let layers = self.layers.as_ref().expect("layers before finish");
         let depth = self.chain.input(0, DEPTH).create_view(&Default::default());
         {
+            let timed = meter.pass("scene");
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("scene depth"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -151,14 +165,17 @@ impl Scene {
                         store: wgpu::StoreOp::Store,
                     },
                 })],
+                timestamp_writes: meter.render(timed),
                 ..Default::default()
             });
             pass.set_pipeline(&self.copy_depth);
             pass.set_bind_group(0, &layers.depth_group, &[]);
             pass.draw(0..3, 0..1);
         }
-        self.chain.run(gpu, encoder, std::slice::from_ref(camera));
+        self.chain
+            .run_measured(gpu, encoder, std::slice::from_ref(camera), meter);
         let result = self.chain.output(0, COLOR).create_view(&Default::default());
+        let timed = meter.pass("present");
         let group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("present"),
             layout: &self.present.get_bind_group_layout(0),
@@ -178,6 +195,7 @@ impl Scene {
                     store: wgpu::StoreOp::Store,
                 },
             })],
+            timestamp_writes: meter.render(timed),
             ..Default::default()
         });
         pass.set_pipeline(&self.present);

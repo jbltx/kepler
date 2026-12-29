@@ -1,0 +1,431 @@
+//! `kepler serve-game`: runs a game for clients on other processes or devices, over the
+//! WebTransport sockets of `kepler-wire`, as decision 6 says. `kepler-server`'s `Host` runs it.
+
+use std::{
+    cell::Cell,
+    io,
+    net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket},
+    path::{Path, PathBuf},
+    process::ExitCode,
+    rc::Rc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering::SeqCst},
+    },
+    time::{Duration, Instant},
+};
+
+use kepler_arena::{Arena, Input};
+use kepler_replay::Game;
+use kepler_server::{Config, Host, Note, Player, Rules};
+use kepler_wire::socket::{Connection, Listener};
+use lexopt::{Arg, Parser, ValueExt};
+
+use crate::{
+    games::{Documents, Start},
+    play::{DONE, Failure, exit, may_replace, write, wrong},
+};
+
+const USAGE: &str = "usage: kepler serve-game [<folder>] [--port <port>] [--lan] [--tick-rate <n>]
+                         [--players <n>] [--ticks <n>] [--out <file>]
+
+Runs arena for players on other programs and devices, over WebTransport. The first player that
+joins drives the hero, and the others watch. When it leaves, the next one drives.
+
+  <folder>         a game folder: arena with the documents in its entities/. Without it, the arena
+                   that this program was built with
+  --port <port>    the UDP port: 4433 if you don't say, 0 for any free one
+  --lan            listens on the local network too, so that another device can join. Without it,
+                   only this machine can
+  --tick-rate <n>  ticks a second, 60 if you don't say. Arena's tick is 1/60 s of its time, so
+                   another rate plays it faster or slower
+  --players <n>    the most players at once, 8 if you don't say
+  --ticks <n>      stops after this many ticks
+  --out <file>     writes the replay of the run there when it stops
+
+At the start it makes a new self-signed certificate and prints its SHA-256. A client needs it to
+join, such as `kepler-player --join <url> --cert-hash <hash>`, or the web player's page with
+`?join=<url>&hash=<hash>`. Ctrl+C stops the server.";
+
+/// As `kepler play arena --hub`, so that the same documents give the same first state.
+const SEED: u64 = crate::live::SEED;
+const PORT: u16 = 4433;
+const MOST_PLAYERS: usize = 64;
+/// If the server falls this far behind, it gives up on the ticks it missed instead of rushing them.
+const BREAK: Duration = Duration::from_millis(500);
+
+#[derive(Debug, PartialEq)]
+struct Options {
+    folder: Option<PathBuf>,
+    port: u16,
+    lan: bool,
+    tick_rate: u32,
+    players: usize,
+    ticks: Option<u64>,
+    out: Option<PathBuf>,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Options {
+            folder: None,
+            port: PORT,
+            lan: false,
+            tick_rate: 60,
+            players: Config::DEFAULT.most_players,
+            ticks: None,
+            out: None,
+        }
+    }
+}
+
+pub fn run(mut args: Parser) -> ExitCode {
+    let served = parse(&mut args).and_then(|options| match options {
+        Some(options) => serve(&options),
+        None => {
+            println!("{USAGE}");
+            Ok(DONE)
+        }
+    });
+    exit(served, "serve-game")
+}
+
+/// `None` for `--help`.
+fn parse(args: &mut Parser) -> Result<Option<Options>, Failure> {
+    let mut options = Options::default();
+    while let Some(arg) = args.next()? {
+        match arg {
+            Arg::Long("help") | Arg::Short('h') => return Ok(None),
+            Arg::Value(folder) if options.folder.is_none() => {
+                options.folder = Some(PathBuf::from(folder));
+            }
+            Arg::Long("port") => options.port = args.value()?.parse()?,
+            Arg::Long("lan") => options.lan = true,
+            Arg::Long("tick-rate") => options.tick_rate = args.value()?.parse()?,
+            Arg::Long("players") => options.players = args.value()?.parse()?,
+            Arg::Long("ticks") => options.ticks = Some(args.value()?.parse()?),
+            Arg::Long("out") => options.out = Some(PathBuf::from(args.value()?)),
+            other => return Err(other.unexpected().into()),
+        }
+    }
+    if !(1..=1000).contains(&options.tick_rate) {
+        return Err(wrong("--tick-rate takes 1 to 1000 ticks a second"));
+    }
+    if !(1..=MOST_PLAYERS).contains(&options.players) {
+        return Err(wrong(format!("--players takes 1 to {MOST_PLAYERS}")));
+    }
+    Ok(Some(options))
+}
+
+/// Arena's documents: those of the game folder, or those built in.
+fn documents(folder: Option<&Path>) -> Result<Documents, Failure> {
+    let Some(folder) = folder else {
+        return Ok(Documents::built_in().expect("arena has its own"));
+    };
+    let entities = folder.join("entities");
+    if !entities.is_dir() {
+        return Err(wrong(format!(
+            "{} has no entities/, so it isn't a game folder of arena",
+            folder.display()
+        )));
+    }
+    Documents::read(&entities)
+}
+
+/// Who drives the hero: the first player that joined and is still there. Nobody sends a goblin's
+/// decision or words: those come from the hub's sessions.
+#[derive(Clone, Default)]
+struct Driver(Rc<Cell<Option<Player>>>);
+
+impl Rules<Input> for Driver {
+    fn allows(&self, player: Player, input: &Input) -> bool {
+        self.0.get() == Some(player)
+            && matches!(input, Input::Move(_) | Input::Press(_) | Input::Restart)
+    }
+}
+
+struct Seat {
+    player: Player,
+    connection: Connection,
+}
+
+fn serve(options: &Options) -> Result<u8, Failure> {
+    let failed = |why: String| Failure(crate::play::FAILED, why);
+    if let Some(out) = &options.out {
+        may_replace(out)?;
+    }
+    let documents = documents(options.folder.as_deref())?;
+    let config = Config {
+        tick_micros: 1_000_000 / options.tick_rate,
+        most_players: options.players,
+        ..Config::DEFAULT
+    };
+    let driver = Driver::default();
+    let mut host = Host::with_rules(
+        documents.start(SEED)?,
+        documents.header(SEED)?,
+        config,
+        driver.clone(),
+    )
+    .map_err(|e| failed(e.to_string()))?;
+
+    let ip: IpAddr = if options.lan {
+        Ipv4Addr::UNSPECIFIED.into()
+    } else {
+        Ipv4Addr::LOCALHOST.into()
+    };
+    let mut listener = Listener::bind(SocketAddr::new(ip, options.port))
+        .map_err(|e| failed(format!("can't listen on {ip}:{}: {e}", options.port)))?;
+    let port = listener
+        .local_addr()
+        .map_err(|e| failed(e.to_string()))?
+        .port();
+    let hash = hex(&listener.certificate_hash());
+    println!(
+        "arena runs on https://127.0.0.1:{port}, {} ticks a second, for at most {} players",
+        options.tick_rate, options.players
+    );
+    if options.lan {
+        match lan_address() {
+            Some(lan) => println!(
+                "it is reachable from the network: other devices join on https://{lan}:{port}"
+            ),
+            None => println!(
+                "it is reachable from the network: other devices join on this machine's address, \
+                 port {port}"
+            ),
+        }
+    }
+    println!("the certificate's SHA-256 is {hash}");
+    println!("join with: kepler-player --join https://127.0.0.1:{port} --cert-hash {hash}");
+
+    let stop = Arc::new(AtomicBool::new(false));
+    stop_on_signal(&stop).map_err(|e| failed(e.to_string()))?;
+
+    let tick = Duration::from_micros(config.tick_micros.into());
+    let start = Instant::now();
+    let mut origin = start;
+    let mut seats: Vec<Seat> = vec![];
+    let mut done: u64 = 0;
+    while options.ticks.is_none_or(|ticks| done < ticks) && !stop.load(SeqCst) {
+        let due = origin + tick * u32::try_from(done + 1).unwrap_or(u32::MAX);
+        // Takes new players while it waits for the tick.
+        loop {
+            let left = due.saturating_duration_since(Instant::now());
+            match listener.wait_accept(left) {
+                Some(connection) => {
+                    let player = host.connect();
+                    seats.push(Seat { player, connection });
+                }
+                None if Instant::now() >= due => break,
+                None => {}
+            }
+        }
+        let late = Instant::now().saturating_duration_since(due);
+        if late > BREAK {
+            origin += late;
+        }
+        let now = micros(start.elapsed());
+        receive(&mut host, &mut seats, &driver, now)?;
+        for (player, note) in host.tick(now).map_err(|e| failed(e.to_string()))? {
+            if let Note::Input { refused, .. } = note {
+                eprintln!("{player}: {refused}");
+            }
+        }
+        for seat in &mut seats {
+            if host.players().any(|p| p == seat.player)
+                && let Err(e) = host.send(seat.player, &mut seat.connection)
+            {
+                eprintln!("{}: {e}", seat.player);
+            }
+        }
+        done += 1;
+    }
+    drop(seats);
+    let (replay, arena) = host.finish().map_err(|e| failed(e.to_string()))?;
+    let state = arena.world().hash().map_err(|e| failed(e.to_string()))?;
+    if let Some(out) = &options.out {
+        write(out, &replay)?;
+        println!("the replay is in {}", out.display());
+    }
+    println!(
+        "stopped after {} ticks, with the state hash {state:016x}",
+        replay.ticks()
+    );
+    Ok(DONE)
+}
+
+/// Reads what each player sent. Forgets those that left or were refused, and hands the hero on.
+fn receive<R: Rules<Input>>(
+    host: &mut Host<Arena, R>,
+    seats: &mut Vec<Seat>,
+    driver: &Driver,
+    now: u64,
+) -> Result<(), Failure> {
+    let mut gone = vec![];
+    for seat in seats.iter_mut() {
+        if seat.connection.is_closed() {
+            gone.push(seat.player);
+            continue;
+        }
+        let notes = host
+            .receive(seat.player, &mut seat.connection, now)
+            .map_err(|e| wrong(e.to_string()))?;
+        for note in notes {
+            match note {
+                Note::Joined => {
+                    let drives = driver.0.get().is_none();
+                    if drives {
+                        driver.0.set(Some(seat.player));
+                    }
+                    let does = if drives { "drives the hero" } else { "watches" };
+                    println!(
+                        "{} joined from {}, and {does}",
+                        seat.player,
+                        seat.connection.remote_address()
+                    );
+                }
+                Note::Refused(refusal) => {
+                    eprintln!("{} was refused: {refusal:?}", seat.player);
+                    gone.push(seat.player);
+                }
+                Note::Input { refused, .. } => eprintln!("{}: {refused}", seat.player),
+                Note::Dropped(e) => eprintln!("{}: {e}", seat.player),
+                Note::Queued { .. } | Note::Reliable(_) => {}
+            }
+        }
+    }
+    for player in gone {
+        let joined = host.players().any(|p| p == player);
+        host.disconnect(player);
+        seats.retain(|seat| seat.player != player);
+        if joined {
+            println!("{player} left");
+        }
+        if driver.0.get() == Some(player) {
+            driver.0.set(host.players().min());
+            if let Some(next) = driver.0.get() {
+                println!("{next} drives the hero now");
+            }
+        }
+    }
+    Ok(())
+}
+
+fn micros(elapsed: Duration) -> u64 {
+    u64::try_from(elapsed.as_micros()).unwrap_or(u64::MAX)
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// This machine's address on the network it would reach others through. Connecting a UDP socket
+/// sends nothing: it only asks the system for a route.
+fn lan_address() -> Option<IpAddr> {
+    let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
+    socket.connect((Ipv4Addr::new(192, 0, 2, 1), 9)).ok()?;
+    let ip = socket.local_addr().ok()?.ip();
+    (!ip.is_unspecified() && !ip.is_loopback()).then_some(ip)
+}
+
+#[cfg(unix)]
+fn stop_on_signal(stop: &Arc<AtomicBool>) -> io::Result<()> {
+    for signal in signal_hook::consts::TERM_SIGNALS {
+        signal_hook::flag::register(*signal, Arc::clone(stop))?;
+    }
+    Ok(())
+}
+
+/// There, Ctrl+C ends the process without a replay.
+#[cfg(not(unix))]
+fn stop_on_signal(_: &Arc<AtomicBool>) -> io::Result<()> {
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parsed(args: &[&str]) -> Result<Option<Options>, String> {
+        let mut parser = Parser::from_args(args.iter().copied());
+        parse(&mut parser).map_err(|Failure(_, why)| why)
+    }
+
+    #[test]
+    fn options_have_defaults_and_limits() {
+        assert_eq!(parsed(&[]).unwrap(), Some(Options::default()));
+        assert_eq!(parsed(&["--help"]).unwrap(), None);
+        let options = parsed(&[
+            "games/arena",
+            "--port",
+            "0",
+            "--lan",
+            "--tick-rate",
+            "30",
+            "--players",
+            "2",
+            "--ticks",
+            "5",
+            "--out",
+            "run.replay",
+        ])
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            options,
+            Options {
+                folder: Some("games/arena".into()),
+                port: 0,
+                lan: true,
+                tick_rate: 30,
+                players: 2,
+                ticks: Some(5),
+                out: Some("run.replay".into()),
+            }
+        );
+        let said = parsed(&["--tick-rate", "0"]).unwrap_err();
+        assert_eq!(said, "--tick-rate takes 1 to 1000 ticks a second");
+        let said = parsed(&["--players", "65"]).unwrap_err();
+        assert_eq!(said, "--players takes 1 to 64");
+        assert!(parsed(&["a", "b"]).is_err());
+        assert!(parsed(&["--port", "x"]).is_err());
+    }
+
+    #[test]
+    fn only_the_driver_moves_the_hero() {
+        let driver = Driver::default();
+        let walk = Input::Move([0.0, 1.0]);
+        assert!(!driver.allows(Player(0), &walk), "nobody drives yet");
+        driver.0.set(Some(Player(1)));
+        assert!(driver.allows(Player(1), &walk));
+        assert!(driver.allows(Player(1), &Input::Press("Fire".into())));
+        assert!(driver.allows(Player(1), &Input::Restart));
+        assert!(!driver.allows(Player(0), &walk));
+        let say = Input::Say {
+            character: "goblin-1".into(),
+            words: "hi".into(),
+        };
+        assert!(!driver.allows(Player(1), &say));
+    }
+
+    #[test]
+    fn a_folder_without_entities_isnt_a_game() {
+        let Err(Failure(_, why)) = documents(Some(Path::new("/nowhere/at/all"))) else {
+            panic!("a game from nothing");
+        };
+        assert_eq!(
+            why,
+            "/nowhere/at/all has no entities/, so it isn't a game folder of arena"
+        );
+        assert!(documents(None).is_ok());
+        let arena = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../games/arena");
+        assert!(documents(Some(&arena)).is_ok());
+    }
+
+    #[test]
+    fn a_hash_is_lowercase_hex() {
+        assert_eq!(hex(&[0, 0xab, 0x10]), "00ab10");
+        assert_eq!(micros(Duration::from_millis(3)), 3_000);
+    }
+}

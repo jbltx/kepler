@@ -1674,8 +1674,10 @@ dependencies = [
  "kepler-hub",
  "kepler-protocol",
  "kepler-replay",
+ "kepler-server",
  "kepler-ugas",
  "kepler-ui",
+ "kepler-wire",
  "lexopt",
  "rcgen",
  "serde",
@@ -1741,6 +1743,21 @@ dependencies = [
  "sha2 0.10.9",
  "similar",
  "toml",
+]
+
+[[package]]
+name = "kepler-client"
+version = "0.0.0"
+dependencies = [
+ "kepler-arena",
+ "kepler-delta",
+ "kepler-ecs",
+ "kepler-netsim",
+ "kepler-replay",
+ "kepler-server",
+ "kepler-wire",
+ "serde_json",
+ "xxhash-rust",
 ]
 
 [[package]]
@@ -1956,8 +1973,10 @@ dependencies = [
  "kepler-physics",
  "kepler-render",
  "kepler-replay",
+ "kepler-server",
  "kepler-ugas",
  "kepler-ui",
+ "kepler-wire",
  "lexopt",
  "png",
  "pollster",

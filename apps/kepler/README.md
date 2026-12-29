@@ -2,6 +2,19 @@
 
 The command line of Kepler. `kepler hub --help` and `kepler mcp --help` have all options.
 
+## Run a game server
+
+`kepler serve-game` runs arena for players in other programs, over WebTransport. In the folder of a game, `kepler serve-game .` plays its `entities/`. It prints the address and the SHA-256 of its certificate, which it makes new at each start:
+
+```bash
+kepler serve-game . --port 4433
+kepler-player --join https://127.0.0.1:4433 --cert-hash <the hash it printed>
+```
+
+The web player joins with `?join=https://127.0.0.1:4433&hash=<hash>`. The first player that joins drives the hero, and the others watch.
+
+It listens only on this machine. `--lan` lets other devices on the network join too: anybody who can reach the port can join. Ctrl+C stops it, and `--out run.replay` keeps the run for `kepler replay`. `kepler serve-game --help` has the rest.
+
 ## Add a block to a game
 
 A block is a reusable part of a game: documents with playtests, and a `KB.md` that says how to use them. In the folder of the game:
