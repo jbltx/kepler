@@ -672,6 +672,8 @@ mod tests {
                 weights: vec![],
                 indices: Arc::from([0, 1, 2]),
                 color: [0; 3],
+                roughness: 1.0,
+                metalness: 1.0,
                 uvs: Arc::from([]),
                 textures: Textures::default(),
             }],

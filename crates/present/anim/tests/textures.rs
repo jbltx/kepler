@@ -52,6 +52,9 @@ fn glb(edit: impl FnOnce(&mut Value)) -> Vec<u8> {
             "pbrMetallicRoughness": {
                 "baseColorFactor": [1.0, 1.0, 1.0, 1.0],
                 "baseColorTexture": { "index": 0 },
+                "roughnessFactor": 0.25,
+                "metallicFactor": 0.75,
+                "metallicRoughnessTexture": { "index": 0 },
             },
             "normalTexture": { "index": 1 },
         }],
@@ -116,6 +119,27 @@ fn a_jpeg_normal_map_is_read_with_its_colors() {
 }
 
 #[test]
+fn the_metallic_roughness_picture_and_factors_are_read() {
+    let model = Model::from_glb(&glb(|_| {})).unwrap();
+    let part = &model.parts[0];
+    assert_eq!((part.roughness, part.metalness), (0.25, 0.75));
+    let picture = part.textures.metallic_roughness.as_ref().unwrap();
+    assert_eq!(&*picture.rgba, [0, 255, 0, 255, 255, 255, 255, 128]);
+}
+
+#[test]
+fn without_factors_a_part_is_rough_metal_as_gltf_says() {
+    let model = Model::from_glb(&glb(|j| {
+        j["materials"] = json!([{}]);
+        j["meshes"][0]["primitives"][0]["attributes"] = json!({ "POSITION": 0 });
+    }))
+    .unwrap();
+    let part = &model.parts[0];
+    assert_eq!((part.roughness, part.metalness), (1.0, 1.0));
+    assert_eq!(part.textures.metallic_roughness, None);
+}
+
+#[test]
 fn parts_that_share_a_picture_share_its_bytes() {
     let model = Model::from_glb(&glb(|_| {})).unwrap();
     let [a, b] = [0, 1].map(|i| model.parts[i].textures.base_color.clone().unwrap());
@@ -144,6 +168,13 @@ fn broken_pictures_are_refused_with_a_reason() {
     assert_eq!(
         broken(|j| j["materials"][0]["normalTexture"]["texCoord"] = json!(1)),
         "texture 1: only TEXCOORD_0 is supported"
+    );
+    assert_eq!(
+        broken(|j| {
+            j["materials"][0]["pbrMetallicRoughness"]["metallicRoughnessTexture"]["index"] =
+                json!(5);
+        }),
+        "texture 5: no such texture"
     );
     assert_eq!(
         broken(|j| j["textures"][1]["source"] = json!(7)),

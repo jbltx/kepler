@@ -366,8 +366,11 @@ impl Posed {
                 uvs: s.uvs,
                 base_color: s.textures.base_color.map(texture),
                 normal: s.textures.normal.map(texture),
-                material: kepler_render::Material::PLAIN,
-                surface: None,
+                material: kepler_render::Material {
+                    roughness: s.roughness,
+                    metalness: s.metalness,
+                },
+                surface: s.textures.metallic_roughness.map(texture),
             })
             .collect()
     }
@@ -483,6 +486,27 @@ mod tests {
             );
         }
         assert_eq!((characters.hero.size, characters.goblin.size), (1.0, 0.6));
+    }
+
+    /// glTF's metallic-roughness picture and factors reach the renderer.
+    #[test]
+    fn arenas_figures_carry_their_metallic_roughness() {
+        let hero = Characters::arena().hero;
+        let part = &hero.model.parts[0];
+        let picture = part.textures.metallic_roughness.clone().map(texture);
+        assert!(picture.is_some());
+        let posed = Posed {
+            character: hero.clone(),
+            animator: Animator::new(Doing::Idle, 0),
+            tick: 1,
+            scale: 1.0,
+            offset: Vec3::ZERO,
+            ik: Ik::default(),
+        };
+        let figure = &posed.figures(Transform::default(), 1.0)[0];
+        // Its material has no factors, and glTF's defaults are 1.
+        assert_eq!(figure.material, kepler_render::Material::metal(1.0));
+        assert_eq!(figure.surface, picture);
     }
 
     /// The game says where a character is, so a hit doesn't step it back.
