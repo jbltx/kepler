@@ -40,8 +40,8 @@ const START: [u8; 8] = *b"KPLR\x01\0\0\0";
 const HEADER: usize = 16;
 /// The tick, the hash and the age of the baseline.
 const PACKET_HEAD: usize = 20;
-/// The most bytes a client rebuilds, unless it says otherwise. Damaged or hostile packets can't
-/// make it allocate more.
+/// The most bytes a client inflates from one packet, and the longest snapshot it rebuilds, unless it
+/// says otherwise. Damaged or hostile packets can't make it allocate more.
 pub const LIMIT: usize = 64 << 20;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -281,7 +281,9 @@ impl Decoder {
         Self::with_limit(LIMIT)
     }
 
-    /// Rebuilds at most `limit` bytes of delta from one packet.
+    /// Inflates at most `limit` bytes of delta from one packet, and rebuilds snapshots of at most
+    /// `limit` bytes. Unchanged parts cost the server one bit each, so without the second bound a
+    /// run of small deltas could grow the snapshot, and the [`WINDOW`] of kept ones, without end.
     #[must_use]
     pub fn with_limit(limit: usize) -> Self {
         Self {
@@ -324,17 +326,21 @@ impl Decoder {
             return Err(damaged("flags of parts that don't exist"));
         }
         let mut at = 4 + flags.len();
+        // The baseline was rebuilt under the same limit, so this capacity is bounded too.
         let mut snapshot = Vec::with_capacity(HEADER + baseline.map_or(0, |b| b.body().len()));
         snapshot.extend(START);
         snapshot.extend(hash.to_le_bytes());
         for index in 0..count {
             let old = baseline.and_then(|b| b.part(index));
             if flags[index / 8] & (1 << (index % 8)) == 0 {
-                snapshot.extend(old.ok_or(damaged("an unchanged part that isn't there"))?);
+                let old = old.ok_or(damaged("an unchanged part that isn't there"))?;
+                self.fits(&snapshot, old.len())?;
+                snapshot.extend(old);
                 continue;
             }
             let length = u32_at(&delta, at).ok_or(damaged("a part without a length"))?;
             let length = usize::try_from(length).map_err(|_| damaged("a part too long"))?;
+            self.fits(&snapshot, length)?;
             let xor = delta
                 .get(at + 4..)
                 .and_then(|rest| rest.get(..length))
@@ -354,6 +360,14 @@ impl Decoder {
             return Err(damaged("the tick differs from the snapshot's"));
         }
         Ok(Rebuilt { tick, snapshot })
+    }
+
+    /// Refuses to grow `snapshot` by `more` bytes past the limit, before anything is allocated.
+    fn fits(&self, snapshot: &[u8], more: usize) -> Result<(), Error> {
+        if snapshot.len().saturating_add(more) > self.limit {
+            return Err(Error::Damaged("a snapshot longer than the limit"));
+        }
+        Ok(())
     }
 
     /// Keeps a snapshot that `World::load` accepted, so that the server may send deltas against it,
@@ -599,6 +613,82 @@ mod tests {
             delta(&eight),
             damaged("the tick differs from the snapshot's")
         );
+    }
+
+    #[test]
+    fn a_run_of_small_deltas_cant_grow_the_snapshot_past_the_limit() {
+        // Each tick adds a part. The delta carries only the new part, but the client rebuilds the
+        // old ones from its baseline too.
+        let part = [5u8; 50];
+        let names: Vec<String> = (0..40).map(|i| format!("p{i}")).collect();
+        let parts_of = |count: usize| -> Vec<(&str, &[u8])> {
+            names[..count]
+                .iter()
+                .map(|n| (n.as_str(), &part[..]))
+                .collect()
+        };
+        let limit = 1000;
+        let mut encoder = Encoder::new(snapshot(0, &[])).unwrap();
+        let mut decoder = Decoder::with_limit(limit);
+        decoder.keep(decoder.decode(&encoder.encode(None)).unwrap());
+        let mut refused = None;
+        for tick in 1..40u64 {
+            encoder
+                .push(snapshot(tick, &parts_of(usize::try_from(tick).unwrap())))
+                .unwrap();
+            let packet = encoder.encode(Some(tick - 1));
+            let inflated = miniz_oxide::inflate::decompress_to_vec(&packet[PACKET_HEAD..]);
+            assert!(inflated.unwrap().len() < limit / 4, "each delta is small");
+            match decoder.decode(&packet) {
+                Ok(rebuilt) => {
+                    assert!(rebuilt.snapshot().len() <= limit);
+                    decoder.keep(rebuilt);
+                }
+                Err(error) => {
+                    refused = Some((tick, error));
+                    break;
+                }
+            }
+        }
+        let (tick, error) = refused.expect("the snapshot grows past the limit");
+        assert_eq!(error, Error::Damaged("a snapshot longer than the limit"));
+        // It was refused at the first tick whose snapshot is too long, not later.
+        let length = encoder.newest().bytes.len();
+        assert!(length > limit, "tick {tick}: {length} bytes");
+        encoder.saved.pop_back();
+        assert!(encoder.newest().bytes.len() <= limit);
+    }
+
+    #[test]
+    fn a_snapshot_of_exactly_the_limit_is_rebuilt() {
+        type Parts<'a> = &'a [(&'a str, &'a [u8])];
+        // The last part crosses the limit: first one copied from the baseline, then a changed one.
+        let cases: [(Parts, Parts); 2] = [
+            (
+                &[("a", b"x1"), ("b", b"abc")],
+                &[("a", b"x2"), ("b", b"abc")],
+            ),
+            (&[("a", b"x1")], &[("a", b"x1"), ("b", b"abc")]),
+        ];
+        for (old, new) in cases {
+            let mut encoder = Encoder::new(snapshot(1, old)).unwrap();
+            encoder.push(snapshot(2, new)).unwrap();
+            let length = encoder.newest().bytes.len();
+            for limit in [length, length - 1] {
+                let mut decoder = Decoder::new();
+                round_trip(&Encoder::new(snapshot(1, old)).unwrap(), &mut decoder, None);
+                decoder.limit = limit;
+                let rebuilt = decoder.decode(&encoder.encode(Some(1)));
+                if limit == length {
+                    assert_eq!(rebuilt.unwrap().snapshot(), encoder.newest().bytes);
+                } else {
+                    assert_eq!(
+                        rebuilt.err(),
+                        Some(Error::Damaged("a snapshot longer than the limit"))
+                    );
+                }
+            }
+        }
     }
 
     #[test]
