@@ -1,18 +1,6 @@
-// Comes after brdf.wgsl, which has `Surface` and `reflected`, and ibl.wgsl, which has the light
-// around. `PROBES` and `LEVELS` come before them, see `ibl.rs`.
-
-// A lamp. See `Lamp` in renderer.rs.
-struct Lamp {
-    at: vec3f,
-    reach: f32,
-    // Linear, times its strength and π.
-    color: vec3f,
-    scale: f32,
-    toward: vec3f,
-    offset: f32,
-}
-
-const LIGHTS: u32 = 8u;
+// Comes after brdf.wgsl, which has `Surface` and `reflected`, ibl.wgsl, which has the light
+// around, and cluster.wgsl, which has `Lamp`, `Grid` and `cluster_of`. `PROBES` and `LEVELS` come
+// before them, see `ibl.rs`.
 
 // A reflection probe: its box, how far inside it fades, and where it was captured. Probe `i` is
 // cube `i + 1` of the environment, which starts with the sky's.
@@ -33,17 +21,21 @@ struct Globals {
     // The size of a pixel of the shadow map, in metres.
     shadow_pixel: f32,
     sky: vec3f,
-    lamps: u32,
+    probe_count: u32,
     // The light of the sun over π.
     sun: vec3f,
-    probe_count: u32,
-    lights: array<Lamp, LIGHTS>,
+    pad: u32,
+    grid: Grid,
     probes: array<ProbeBox, PROBES>,
 }
 
 @group(0) @binding(0) var<uniform> globals: Globals;
 @group(1) @binding(0) var shadow_map: texture_depth_2d;
 @group(1) @binding(1) var shadow_sampler: sampler_comparison;
+// The parallel lights, then the lamps, nearest first. See `Grid`.
+@group(1) @binding(2) var<storage, read> lights: array<Lamp>;
+// How many lamps each cluster has, then the lamps of each, `CLUSTER_LIGHTS` apart.
+@group(1) @binding(3) var<storage, read> clusters: array<u32>;
 // The pictures of a figure. Things get white and a normal straight out.
 @group(2) @binding(0) var base_color: texture_2d<f32>;
 @group(2) @binding(1) var normal_map: texture_2d<f32>;
@@ -250,9 +242,23 @@ fn lighting(in: Point) -> Shaded {
     let s = Surface(normal, color, material.x, material.y);
 
     var lit = globals.sun * PI * reflected(s, to_eye, globals.to_sun) * sunlight(in.world, normal);
-    for (var i = 0u; i < min(globals.lamps, LIGHTS); i++) {
-        let l = lamp(globals.lights[i], in.world);
-        lit += l.light * reflected(s, to_eye, l.to_light);
+    let grid = globals.grid;
+    for (var i = 0u; i < grid.first; i++) {
+        let l = lights[i];
+        lit += l.color * reflected(s, to_eye, -l.toward);
+    }
+    if grid.culled != 0u {
+        let c = cluster_of(grid, in.world);
+        let list = CLUSTERS + c * CLUSTER_LIGHTS;
+        for (var k = 0u; k < min(clusters[c], CLUSTER_LIGHTS); k++) {
+            let l = lamp(lights[clusters[list + k]], in.world);
+            lit += l.light * reflected(s, to_eye, l.to_light);
+        }
+    } else {
+        for (var i = grid.first; i < grid.count; i++) {
+            let l = lamp(lights[i], in.world);
+            lit += l.light * reflected(s, to_eye, l.to_light);
+        }
     }
     // The light around, from the probes and the sky.
     let nv = max(dot(normal, to_eye), 1e-4);

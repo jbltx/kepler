@@ -1,5 +1,6 @@
-//! Draws a list of [`Thing`]s and [`Figure`]s, lit by one sun with shadows and a few [`Light`]s,
-//! as a [`View`] sees them. Each surface has a [`Material`], lit by the GGX model of [`brdf`].
+//! Draws a list of [`Thing`]s and [`Figure`]s, lit by one sun with shadows and many [`Light`]s,
+//! as a [`View`] sees them. Lamps are culled in clusters, see [`cluster`]. Each surface has a
+//! [`Material`], lit by the GGX model of [`brdf`].
 //!
 //! It knows nothing about the simulation: it takes values and gives nothing back, so drawing can't
 //! change state. [`Gpu`] is the graphics card, [`Screen`] a window to draw to and [`Canvas`] a
@@ -9,9 +10,11 @@
 
 mod access;
 pub mod brdf;
+pub mod cluster;
 mod gpu;
 mod hit;
 pub mod ibl;
+mod light;
 mod mesh;
 mod overlay;
 pub mod post;
@@ -21,8 +24,9 @@ mod view;
 
 pub use gpu::{Canvas, Error, Frame, Gpu, Screen};
 pub use ibl::Probe;
+pub use light::{LIGHTS, temperature};
 pub use overlay::{Overlay, Quad};
-pub use renderer::{LIGHTS, Renderer};
+pub use renderer::Renderer;
 pub use view::View;
 
 use kepler_math::{Transform, Vec3};
@@ -112,18 +116,20 @@ impl Default for Material {
     }
 }
 
-/// A lamp: light from a point, all around or in a cone. It casts no shadows. See
-/// [`Renderer::set_lights`].
+/// A light: from a point all around or in a cone, or from far away as the sun. It casts no
+/// shadows. See [`Renderer::set_lights`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Light {
+    /// Doesn't matter for a [`Beam::Parallel`] light.
     pub at: Vec3,
-    /// sRGB, as in a picture editor.
+    /// sRGB, as in a picture editor. [`temperature`] gives that of a black body, such as a bulb.
     pub color: [u8; 3],
     /// With 1, a white light lights a surface one metre away that faces it as much as a white sun
     /// would. It falls with the square of the distance.
     pub strength: f32,
     /// In metres. The light fades smoothly to nothing there, so that a lamp lights only what is
-    /// near.
+    /// near, and only the clusters it reaches read it. Doesn't matter for a [`Beam::Parallel`]
+    /// light.
     pub reach: f32,
     pub beam: Beam,
 }
@@ -140,6 +146,10 @@ pub enum Beam {
         inner: f32,
         outer: f32,
     },
+    /// From far away, along `toward`, the same everywhere, as the sun or the moon. With a
+    /// strength of 1, a white one lights as much as a white sun. Every pixel reads every parallel
+    /// light.
+    Parallel { toward: Vec3 },
 }
 
 /// A mesh of its own, such as a posed character. It is lit and casts shadows as a [`Thing`] does.

@@ -3,6 +3,7 @@
 pub mod antialiasing;
 pub mod bloom;
 pub mod custom;
+pub mod lighting;
 pub mod materials;
 pub mod multiview;
 pub mod occlusion;
@@ -17,6 +18,7 @@ use kepler_render::View;
 pub fn all() -> Vec<Sample> {
     vec![
         materials::sample(),
+        lighting::sample(),
         occlusion::sample(),
         bloom::sample(),
         antialiasing::sample(),
