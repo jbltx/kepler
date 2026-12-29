@@ -26,6 +26,7 @@ use crate::ability::{AbilityEvent, AbilityEventKind, NotActivated};
 use crate::controller::GrantHandle;
 use crate::runtime::{Runtime, keep_attempts, keeps_attempts};
 use kepler_ecs::{Component, Entity, World};
+use kepler_math::Pcg32;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
@@ -56,6 +57,10 @@ pub struct Request {
     pub id: AttemptId,
     pub grant: GrantHandle,
     pub target: Option<Entity>,
+    /// For a client's prediction, the seed the authority assigned to its Base. The commit draws
+    /// from its stream with Sub 0, as the client's prediction did (UGAS §9.5 rule 3), so both draw
+    /// the same numbers. `None`: from the owner's controller stream.
+    pub seed: Option<u64>,
 }
 
 /// What [`start`] did.
@@ -105,6 +110,8 @@ struct Pending {
     /// On the host's monotonic clock, in milliseconds.
     deadline: f64,
     order: u64,
+    /// See [`Request::seed`].
+    seed: Option<u64>,
 }
 
 /// An ID that the entity holds.
@@ -124,8 +131,8 @@ pub(crate) struct Attempts {
     max: u32,
     /// The attempt order (UGAS §8.6) of the last attempt that started.
     last: u64,
-    /// The attempt order of the last activation of each grant. Only the entries of grants that run
-    /// count.
+    /// The attempt order of the last activation of each grant that runs, and maybe of some that
+    /// ended since the last commit.
     started: Vec<(GrantHandle, u64)>,
     /// In attempt order.
     pending: Vec<Pending>,
@@ -153,6 +160,12 @@ impl Attempts {
     fn known_mut(&mut self, id: AttemptId) -> Option<&mut Known> {
         self.known.iter_mut().find(|k| k.id == id)
     }
+}
+
+/// The activation stream of an attempt: Sub 0 of its seed, as [`serve`](crate::prediction::serve)
+/// gives a root request.
+fn stream_of(seed: Option<u64>) -> Option<Pcg32> {
+    seed.map(|seed| Pcg32::new(seed, 0))
 }
 
 /// One attempt or activation to end.
@@ -187,10 +200,13 @@ impl Runtime<'_> {
             attempts.last += 1;
             attempts.last
         });
+        let gc = self.controllers.get(owner).expect("it commits");
+        // Only grants that run need their order: this keeps the entries of retired grants out.
+        let runs = |g: &GrantHandle| gc.activations.iter().any(|a| a.grant == *g);
+        attempts.started.retain(|(g, _)| runs(g));
         attempts.set_order(grant, order);
         let attempts = self.attempts.as_ref().and_then(|a| a.get(owner));
         let attempts = attempts.expect("found above");
-        let gc = self.controllers.get(owner).expect("it commits");
         let later = gc
             .activations
             .iter()
@@ -366,7 +382,8 @@ pub fn start(
     let order = attempts.last + 1;
     if !runtime.awaits_validation(owner, request.grant) {
         runtime.committing = Some(order);
-        let activated = runtime.activate_with(owner, request.grant, request.target, None);
+        let stream = stream_of(request.seed);
+        let activated = runtime.activate_with(owner, request.grant, request.target, stream);
         runtime.committing = None;
         if let Err(why) = activated {
             return rejected(&mut runtime, why);
@@ -392,6 +409,7 @@ pub fn start(
         // Exact: a deadline that a monotonic clock can reach is far below 2^53.
         deadline: now as f64 + timeout.unwrap_or(DEFAULT_TIMEOUT_MS),
         order,
+        seed: request.seed,
     };
     runtime.emit_attempt(owner, &pending, AbilityEventKind::Pending(request.id));
     let attempts = runtime.attempts_of(owner).expect("made above");
@@ -420,7 +438,8 @@ pub fn resolve(
     let pending = runtime.take_pending(owner, id)?;
     let accepted = ok && (now as f64) < pending.deadline && {
         runtime.committing = Some(pending.order);
-        let activated = runtime.activate_with(owner, pending.grant, pending.target, None);
+        let stream = stream_of(pending.seed);
+        let activated = runtime.activate_with(owner, pending.grant, pending.target, stream);
         runtime.committing = None;
         activated.is_ok()
     };

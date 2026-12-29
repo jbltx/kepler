@@ -2,10 +2,11 @@
 //! ways to activate, attempt order across commits, ungrant, teardown, restore and the IDs.
 
 use kepler_ecs::{Entity, World};
+use kepler_math::Pcg32;
 use kepler_ugas::content::{
-    AbilityDef, AbilityGrant, AsyncValidation, AttributeDef, AttributeSet, Content, ControllerDef,
-    CurveDef, Definitions, Duration, EffectDef, ExecutionPolicy, Magnitude, Modifier, Operation,
-    OverflowPolicy, Period, Tag, Task,
+    AbilityDef, AbilityGrant, AsyncValidation, AttributeDef, AttributeSet, Calculation, Change,
+    Content, ControllerDef, CurveDef, Definitions, Duration, EffectDef, ExecutionPolicy, Magnitude,
+    Modifier, Operation, OverflowPolicy, Period, Tag, Task,
 };
 use kepler_ugas::prediction::{
     self, Declined, Limits, NONE, PredictionKey, Request as Wire, Unserved,
@@ -121,6 +122,7 @@ fn request(world: &World, owner: Entity, id: u64, name: &str) -> Request {
         id: AttemptId(id),
         grant: grant(world, owner, name),
         target: None,
+        seed: None,
     }
 }
 
@@ -544,4 +546,102 @@ fn a_failed_application_takes_back_the_attempts_it_ended() {
     ));
     assert_eq!(world.hash().unwrap(), before);
     assert_eq!(validation::pending(&world, hero), [AttemptId(1)]);
+}
+
+/// Takes 1 to 1000 mana, drawn from the stream it is given.
+#[derive(Debug)]
+struct Drain;
+
+impl Calculation for Drain {
+    fn execute(&self, random: &mut Pcg32) -> Vec<Change> {
+        let amount = f64::from(random.next_int(1, 1001).unwrap());
+        vec![Change {
+            attribute: AttributeId::of(MANA),
+            operation: Operation::Add,
+            magnitude: -amount,
+        }]
+    }
+}
+
+/// `Roll` awaits validation and may be predicted, `Toss` doesn't await it. Both drain mana at
+/// random.
+fn with_drain() -> Definitions {
+    let mut definitions = definitions();
+    definitions.effects.push(EffectDef {
+        name: "Drain".into(),
+        calculations: vec![Arc::new(Drain)],
+        ..EffectDef::default()
+    });
+    for (name, validation) in [("Roll", awaits(None, true)), ("Toss", None)] {
+        definitions.abilities.push(AbilityDef {
+            name: name.into(),
+            tasks: vec![Task::ApplyEffectToOwner(EffectId::of("Drain"))],
+            async_validation: validation,
+            ..AbilityDef::default()
+        });
+        let grant = AbilityGrant::new(AbilityId::of(name));
+        definitions.controllers[0].abilities.push(grant);
+    }
+    definitions.controllers[0].attribute_sets[0].attributes[0].base = 10_000.0;
+    definitions
+}
+
+/// The mana the client predicts, and the authority commits, for one request of `name` with `seed`.
+fn drained(name: &str, seed: u64, pending: bool) -> (f64, f64) {
+    let (mut client, hero) = world_of(with_drain());
+    prediction::install(&mut client);
+    assert!(prediction::connect(&mut client, hero, 1, Limits::default()));
+    let handle = grant(&client, hero, name);
+    let sent = prediction::predict(&mut client, hero, handle, None, Some(seed)).unwrap();
+    assert_eq!(sent.predicted, Ok(()));
+    let (mut server, hero) = world_of(with_drain());
+    let request = Request {
+        seed: Some(seed),
+        ..request(&server, hero, 1, name)
+    };
+    if pending {
+        let started = validation::start(&mut server, hero, &request, 0);
+        assert_eq!(started, Ok(Started::Pending));
+        let resolved = validation::resolve(&mut server, hero, AttemptId(1), true, 1);
+        assert_eq!(resolved, Some(Outcome::Accepted));
+    } else {
+        let started = validation::start(&mut server, hero, &request, 0);
+        assert_eq!(started, Ok(Started::Accepted));
+    }
+    (mana(&client, hero), mana(&server, hero))
+}
+
+#[test]
+fn the_commit_draws_what_the_client_predicted() {
+    for seed in [3, 11, 977] {
+        let (client, server) = drained("Roll", seed, true);
+        assert!(client < 10_000.0);
+        assert_eq!(client, server, "seed {seed}");
+        let (client, server) = drained("Toss", seed, false);
+        assert_eq!(client, server, "seed {seed}");
+    }
+}
+
+#[test]
+fn retired_grants_leave_no_trace_in_the_attempts() {
+    let (mut world, hero) = world_of(with_drain());
+    validation::install(&mut world);
+    let mut sizes = vec![];
+    for id in 1..=20 {
+        let dash = kepler_ugas::grant(&mut world, hero, AbilityGrant::new(AbilityId::of("Dash")));
+        let request = Request {
+            id: AttemptId(id),
+            grant: dash.unwrap(),
+            target: None,
+            seed: None,
+        };
+        let started = validation::start(&mut world, hero, &request, 0);
+        assert_eq!(started, Ok(Started::Accepted));
+        assert!(ungrant(&mut world, hero, request.grant));
+        assert!(validation::forget(&mut world, hero, AttemptId(id)));
+        world.resource_mut::<Events>().take_abilities();
+        world.resource_mut::<Events>().take();
+        sizes.push(world.save().unwrap().len());
+    }
+    assert_eq!(sizes[2], sizes[19], "{sizes:?}");
 }

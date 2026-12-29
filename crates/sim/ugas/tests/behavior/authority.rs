@@ -180,6 +180,7 @@ impl Authority {
             id,
             grant: self.grants[at],
             target: None,
+            seed: None,
         };
         match validation::start(&mut self.world, self.gc, &request, self.now) {
             Ok(Started::Rejected(_)) => self.trace.push(format!("rejected:{}", self.name(id))),
