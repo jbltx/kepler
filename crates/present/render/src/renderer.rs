@@ -195,6 +195,8 @@ struct Alike<'f> {
     set: Set,
     look: Look,
     variant: Variant,
+    /// Whether it may cast shadows.
+    casts: bool,
 }
 
 impl Alike<'_> {
@@ -206,6 +208,7 @@ impl Alike<'_> {
             Arc::ptr_eq(a, b) || a[..] == b[..]
         }
         !self.variant.blend
+            && self.casts == other.casts
             && self.variant == other.variant
             && self.set == other.set
             && self.look == other.look
@@ -218,7 +221,7 @@ impl Alike<'_> {
     }
 
     /// What two figures must have alike to share a draw, cheap to compare: a key to find others.
-    fn key(&self) -> (Variant, Set, [usize; 5]) {
+    fn key(&self) -> (Variant, Set, bool, [usize; 5]) {
         let f = self.figure;
         let lengths = [
             f.positions.len(),
@@ -227,15 +230,18 @@ impl Alike<'_> {
             f.uvs1.len(),
             f.colors.len(),
         ];
-        (self.variant, self.set, lengths)
+        (self.variant, self.set, self.casts, lengths)
     }
 }
 
 impl Figures {
     /// Adds an instance and a sphere around it for each figure, those of a draw next to each
     /// other, and sends their pictures that are new. Without `instanced`, each figure is a draw.
+    /// The first `casting` figures may cast shadows and never share a draw with those after, so
+    /// the instances of those that cast come first.
     fn new(
         figures: &[Figure],
+        casting: usize,
         instances: &mut Vec<Instance>,
         bounds: &mut Vec<(Vec3, f32)>,
         eye: Vec3,
@@ -244,7 +250,7 @@ impl Figures {
     ) -> Self {
         // Each group of figures that share a draw, in the order of their first figure.
         let mut groups: Vec<(Alike<'_>, Vec<&Figure>)> = vec![];
-        let mut found: BTreeMap<(Variant, Set, [usize; 5]), Vec<usize>> = BTreeMap::new();
+        let mut found: BTreeMap<(Variant, Set, bool, [usize; 5]), Vec<usize>> = BTreeMap::new();
         for (index, figure) in figures.iter().enumerate() {
             debug_assert_eq!(figure.positions.len(), figure.normals.len());
             debug_assert!(figure.uvs.is_empty() || figure.uvs.len() == figure.positions.len());
@@ -254,6 +260,7 @@ impl Figures {
                 set: pictures(figure),
                 look: Look::of(figure),
                 variant: Variant::of(figure),
+                casts: index < casting,
             };
             let same = found.entry(kind.key()).or_default();
             let group = instanced
@@ -444,6 +451,8 @@ struct Drawn {
     /// Each instance, and the sphere around it, to cull them from the views of the shadows.
     instances: Vec<Instance>,
     bounds: Vec<(Vec3, f32)>,
+    /// The instances before this may cast shadows: those after are area lights that show.
+    casters: usize,
 }
 
 /// What a view of the shadows draws: its things, as parts of the instances of the shadows, and
@@ -833,36 +842,60 @@ impl Renderer {
         signs: &[Thing],
         figures: &[Figure],
     ) -> Drawn {
+        // The area lights that show, after the figures: they cast no shadow.
+        let shown: Vec<Figure> = self
+            .lights
+            .iter()
+            .filter_map(crate::area::surfaces)
+            .flatten()
+            .collect();
+        let with_lights;
+        let figures = if shown.is_empty() {
+            figures
+        } else {
+            with_lights = [figures, &shown].concat();
+            &with_lights[..]
+        };
         let mut instances = Vec::with_capacity(things.len() + signs.len() + figures.len());
         let mut bounds = Vec::with_capacity(instances.capacity());
         let things = parts(&mut instances, &mut bounds, things, false);
         let signs = parts(&mut instances, &mut bounds, signs, true);
+        let casting = figures.len() - shown.len();
+        let casters = instances.len() + casting;
         self.textures.forget_unused();
         self.textures.write_looks(gpu, figures);
         let textures = &mut self.textures;
         let plain = textures.prepare(gpu, [None; 5], [&crate::Sampling::default(); 5]);
         let instanced = self.instanced;
-        let figures = Figures::new(figures, &mut instances, &mut bounds, eye, instanced, |f| {
-            let s = &f.sampling;
-            textures.prepare(
-                gpu,
-                [
-                    &f.base_color,
-                    &f.normal,
-                    &f.surface,
-                    &f.occlusion,
-                    &f.emissive_map,
-                ]
-                .map(Option::as_ref),
-                [
-                    &s.base_color,
-                    &s.normal,
-                    &s.surface,
-                    &s.occlusion,
-                    &s.emissive,
-                ],
-            )
-        });
+        let figures = Figures::new(
+            figures,
+            casting,
+            &mut instances,
+            &mut bounds,
+            eye,
+            instanced,
+            |f| {
+                let s = &f.sampling;
+                textures.prepare(
+                    gpu,
+                    [
+                        &f.base_color,
+                        &f.normal,
+                        &f.surface,
+                        &f.occlusion,
+                        &f.emissive_map,
+                    ]
+                    .map(Option::as_ref),
+                    [
+                        &s.base_color,
+                        &s.normal,
+                        &s.surface,
+                        &s.occlusion,
+                        &s.emissive,
+                    ],
+                )
+            },
+        );
         let variants: Vec<Variant> = figures.draws.iter().map(|d| d.variant).collect();
         for variant in variants {
             for target in [Target::Picture, Target::Layers, Target::Capture] {
@@ -893,6 +926,7 @@ impl Renderer {
             plain,
             instances,
             bounds,
+            casters,
         }
     }
 
@@ -925,7 +959,10 @@ impl Renderer {
                     .map(|(f, draw)| {
                         let start = list.len();
                         let range = draw.instances.start as usize..draw.instances.end as usize;
-                        let seen = range.filter(|&i| sees(i)).map(|i| drawn.instances[i]);
+                        // The area lights that show come after the casters, in draws of their own.
+                        let seen = range
+                            .filter(|&i| i < drawn.casters && sees(i))
+                            .map(|i| drawn.instances[i]);
                         list.extend(seen);
                         (f, count(start)..count(list.len()))
                     })
@@ -1683,6 +1720,7 @@ mod tests {
         let mut bounds = vec![];
         let all = Figures::new(
             &figures,
+            figures.len(),
             &mut instances,
             &mut bounds,
             Vec3::ZERO,
@@ -1755,9 +1793,15 @@ mod tests {
             at(3.0, Alpha::Mask { cutoff: 0.5 }),
             at(4.0, Alpha::Blend),
         ];
-        let all = Figures::new(&figures, &mut vec![], &mut vec![], Vec3::ZERO, true, |_| {
-            set(0)
-        });
+        let all = Figures::new(
+            &figures,
+            figures.len(),
+            &mut vec![],
+            &mut vec![],
+            Vec3::ZERO,
+            true,
+            |_| set(0),
+        );
         let order: Vec<u32> = all.draws.iter().map(|d| d.instances.start).collect();
         assert_eq!(order, [1, 3, 2, 4, 0]);
         assert!(all.draws[2].variant.blend && !all.draws[1].variant.blend);
@@ -1765,9 +1809,67 @@ mod tests {
         assert_eq!(all.draws[2].look, Textures::offset(Some(2)));
         // Seen from the other side, the other way round.
         let eye = Vec3::X * 10.0;
-        let all = Figures::new(&figures, &mut vec![], &mut vec![], eye, true, |_| set(0));
+        let all = Figures::new(
+            &figures,
+            figures.len(),
+            &mut vec![],
+            &mut vec![],
+            eye,
+            true,
+            |_| set(0),
+        );
         let order: Vec<u32> = all.draws.iter().map(|d| d.instances.start).collect();
         assert_eq!(order, [1, 3, 0, 4, 2]);
+    }
+
+    /// An area light that shows casts no shadow, so it never joins the draw of a figure that
+    /// does, even one with the same mesh and look, and its instances come after theirs.
+    #[test]
+    fn figures_that_cast_and_those_that_do_not_share_no_draw() {
+        let figure = |x: f32| Figure {
+            at: Transform {
+                position: Vec3::X * x,
+                rotation: Quat::IDENTITY,
+            },
+            positions: vec![Vec3::ZERO, Vec3::Y],
+            normals: vec![Vec3::Y; 2],
+            indices: vec![0, 1, 1].into(),
+            ..Figure::default()
+        };
+        // Three of the same: those that cast come first.
+        let figures = [figure(1.0), figure(2.0), figure(3.0)];
+        let (mut instances, mut bounds) = (vec![], vec![]);
+        let cast = |casting| {
+            let all = Figures::new(
+                &figures,
+                casting,
+                &mut vec![],
+                &mut vec![],
+                Vec3::ZERO,
+                true,
+                |_| set(0),
+            );
+            all.draws
+                .iter()
+                .map(|d| d.instances.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(cast(figures.len()), [0..3]);
+        assert_eq!(cast(1), [0..1, 1..3]);
+        assert_eq!(cast(0), [0..3]);
+        // The bounds follow the instances.
+        Figures::new(
+            &figures,
+            2,
+            &mut instances,
+            &mut bounds,
+            Vec3::ZERO,
+            true,
+            |_| set(0),
+        );
+        assert_eq!(instances.len(), 3);
+        let xs: Vec<f32> = bounds.iter().map(|&(middle, _)| middle.x).collect();
+        assert_eq!(xs, [1.0, 2.0, 3.0]);
     }
 
     #[test]
@@ -2146,6 +2248,7 @@ mod tests {
         let (mut instances, mut bounds) = (vec![], vec![]);
         let all = Figures::new(
             &figures,
+            figures.len(),
             &mut instances,
             &mut bounds,
             Vec3::ZERO,
@@ -2184,6 +2287,7 @@ mod tests {
         // Without instancing, each figure has a draw.
         let alone = Figures::new(
             &figures,
+            figures.len(),
             &mut vec![],
             &mut vec![],
             Vec3::ZERO,

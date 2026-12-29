@@ -1378,6 +1378,11 @@ impl View<'_> {
         self.controller.activations.iter().any(|a| a.grant == grant)
     }
 
+    /// The grants whose abilities run, in the order of their activations.
+    pub fn active(&self) -> impl Iterator<Item = GrantHandle> {
+        self.controller.activations.iter().map(|a| a.grant)
+    }
+
     /// Whether the entity can pay this cost of an ability, an instant effect. `false` also if it lacks
     /// an attribute of the cost, or a magnitude has no value. If the cost is random, this looks at
     /// what an activation would pay now. An [`apply`] draws other numbers.
