@@ -363,18 +363,49 @@ impl Held {
     }
 }
 
-/// A node that the client cancelled (UGAS §8.8.5). A grant runs at most once at a time, so its
-/// running activation is the node's while the speculation or a State holds the node.
+/// A node of a request, and the grant that it activates.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-struct Cancelled {
+struct Started {
     base: u32,
     sub: u16,
     grant: GrantHandle,
 }
 
-impl Cancelled {
-    fn is(&self, key: PredictionKey) -> bool {
-        self.base == key.base && self.sub == key.sub
+impl Started {
+    fn of(request: &Request) -> Self {
+        Self {
+            base: request.key.base,
+            sub: request.key.sub,
+            grant: request.grant,
+        }
+    }
+}
+
+/// Which node started the running activation of each grant, for the nodes that the client knows.
+/// An activation has no key, and a grant runs at most once at a time: this tells a cancelled node's
+/// activation from a later one of the same grant.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct Runs(Vec<Started>);
+
+impl Runs {
+    fn started(&mut self, node: Started) {
+        self.0.retain(|r| r.grant != node.grant);
+        self.0.push(node);
+    }
+
+    fn owner(&self, grant: GrantHandle) -> Option<Started> {
+        self.0.iter().find(|r| r.grant == grant).copied()
+    }
+
+    fn holds(&self, node: &Started) -> bool {
+        self.0.contains(node)
+    }
+
+    /// Forgets the grants that don't run in this controller.
+    fn of(mut self, controller: &Controller) -> Self {
+        let runs = |grant| controller.activations.iter().any(|a| a.grant == grant);
+        self.0.retain(|r| runs(r.grant));
+        self
     }
 }
 
@@ -444,9 +475,19 @@ pub(crate) struct Predictor {
     local: u64,
     /// The nodes predicted in this frame.
     actions: u32,
-    /// Until the watermark passes their Base and an accepted State no longer holds them.
+    /// The cancelled nodes, until the watermark passes their Base and the State of an accepted
+    /// update no longer runs them.
     #[serde(default)]
-    cancelled: Vec<Cancelled>,
+    cancelled: Vec<Started>,
+    /// Of the owner now.
+    #[serde(default)]
+    runs: Runs,
+    /// Of the baseline.
+    #[serde(default)]
+    baseline_runs: Runs,
+    /// Of the State of the last accepted update.
+    #[serde(default)]
+    state_runs: Runs,
 }
 
 impl Component for Predictor {
@@ -555,16 +596,43 @@ impl Predictor {
         }
         self.revision = update.revision;
         self.watermark = update.resolved_through;
+        self.state_runs = self.runs_of(update);
         let watermark = self.watermark;
         self.requests.retain(|h| h.base() > watermark);
-        // A State that still holds a cancelled node ends it again, so its record stays.
-        let running = &update.state.controller.activations;
-        let holds = |c: &Cancelled| running.iter().any(|a| a.grant == c.grant);
-        self.cancelled.retain(|c| c.base > watermark || holds(c));
+        // A State that still runs a cancelled node ends it again, so its record stays.
+        let state = &self.state_runs;
+        self.cancelled
+            .retain(|c| c.base > watermark || state.holds(c));
     }
 
-    fn is_cancelled(&self, key: PredictionKey) -> bool {
-        self.cancelled.iter().any(|c| c.is(key))
+    /// Which node started each activation of the update's State: the newest node of its grant that
+    /// the State holds, accepted or included, or the one of the State before. A later node of a
+    /// grant starts after an earlier one.
+    fn runs_of(&self, update: &Update) -> Runs {
+        let holds = |held: &Held, sub: usize| match &held.outcome {
+            Some(accepted) => accepted[sub],
+            None => update.included.contains(&held.base()),
+        };
+        let held = self.requests.iter().flat_map(|held| {
+            let nodes = held.nodes.iter().enumerate();
+            let nodes = nodes.filter(move |(sub, _)| holds(held, *sub));
+            nodes.map(|(_, node)| Started::of(node))
+        });
+        let held: Vec<Started> = held.collect();
+        let mut runs = Runs::default();
+        for activation in &update.state.controller.activations {
+            let grant = activation.grant;
+            let nodes = held.iter().copied().filter(|n| n.grant == grant);
+            let nodes = nodes.chain(self.state_runs.owner(grant));
+            if let Some(owner) = nodes.max_by_key(|n| (n.base, n.sub)) {
+                runs.started(owner);
+            }
+        }
+        runs
+    }
+
+    fn is_cancelled(&self, node: &Started) -> bool {
+        self.cancelled.contains(node)
     }
 }
 
@@ -661,6 +729,8 @@ impl Runtime<'_> {
             controller: self.on(owner).clone(),
             at: now,
         });
+        let before_runs = std::mem::take(&mut p.runs).of(self.on(owner));
+        p.runs = before_runs.clone();
         let mut results: Vec<Result<(), Declined>> = Vec::with_capacity(nodes.len());
         for node in nodes {
             let parent = results.get(usize::from(node.key.parent_sub));
@@ -668,8 +738,11 @@ impl Runtime<'_> {
                 Err(Declined::ParentIneligible)
             } else {
                 let stream = Self::stream_of(node.key);
-                self.activate_with(owner, node.grant, node.target, stream)
-                    .map_err(Declined::Ineligible)
+                let result = self.activate_with(owner, node.grant, node.target, stream);
+                if result.is_ok() {
+                    p.runs.started(Started::of(node));
+                }
+                result.map_err(Declined::Ineligible)
             });
         }
         let applied: Vec<Request> = nodes
@@ -683,6 +756,7 @@ impl Runtime<'_> {
         }
         if before.is_some() {
             p.baseline = before;
+            p.baseline_runs = before_runs;
         }
         p.actions += applied.len() as u32;
         let entry = Entry {
@@ -716,6 +790,8 @@ impl Runtime<'_> {
                     controller: self.on(owner).clone(),
                     at: self.clock.now,
                 });
+                p.baseline_runs = std::mem::take(&mut p.runs).of(self.on(owner));
+                p.runs = p.baseline_runs.clone();
             }
             p.journal.push(Record {
                 frame,
@@ -743,41 +819,56 @@ impl Runtime<'_> {
         expired
     }
 
-    /// Puts the controller of a State on the owner, and ends each cancelled node that it holds.
-    fn install(&mut self, owner: Entity, state: &State, cancelled: &[Cancelled]) -> Controller {
+    /// Puts the controller of a State on the owner, and ends each cancelled node that it runs, as
+    /// `runs` says. Gives the controller, and which node started each of its activations.
+    fn install(
+        &mut self,
+        owner: Entity,
+        state: &State,
+        runs: &Runs,
+        cancelled: &[Started],
+    ) -> (Controller, Runs) {
         let mut controller = state.controller.clone();
         self.rerank(&mut controller);
+        let runs = runs.clone().of(&controller);
         *self.on(owner) = controller;
-        for node in cancelled {
+        for node in cancelled.iter().filter(|c| runs.holds(c)) {
             self.cancel(owner, node.grant);
         }
-        self.on(owner).clone()
+        let controller = self.on(owner).clone();
+        let runs = runs.of(&controller);
+        (controller, runs)
     }
 
     /// Puts `from` on the owner and runs the owner alone up to now, with the steps and predictions
     /// of these records on the way (UGAS §13.8.5). Each prediction is checked again. Returns the
     /// Bases of those that applied, and of the others. Nothing of the replay is an event or a note.
-    /// If it fails, the owner has `from` and no prediction.
+    /// If it fails, the owner has `from` and no prediction. `runs` is that of `from`, and becomes that
+    /// of the owner.
     fn rebuild(
         &mut self,
         owner: Entity,
         from: &State,
         records: &[Record],
-        cancelled: &[Cancelled],
+        runs: &mut Runs,
+        cancelled: &[Started],
     ) -> Result<Replayed, Overflow> {
         let now = self.clock.now;
         let effects = self.events.effects.len();
         let abilities = self.events.abilities.len();
         let notes = self.notes.count();
-        let controller = self.install(owner, from, cancelled);
+        let (controller, installed) = self.install(owner, from, runs, cancelled);
+        *runs = installed.clone();
         self.clock.now = from.at;
         self.only = Some(owner);
-        let result = self.replay(owner, records, now, cancelled);
+        let result = self.replay(owner, records, now, runs, cancelled);
         self.only = None;
         if result.is_err() {
             // No speculation stays: only the State, with what is due still to come.
             *self.on(owner) = controller;
+            *runs = installed;
         }
+        *runs = std::mem::take(runs).of(self.on(owner));
         self.clock.now = now;
         self.events.effects.truncate(effects);
         self.events.abilities.truncate(abilities);
@@ -790,7 +881,8 @@ impl Runtime<'_> {
         owner: Entity,
         records: &[Record],
         now: Time,
-        cancelled: &[Cancelled],
+        runs: &mut Runs,
+        cancelled: &[Started],
     ) -> Result<Replayed, Overflow> {
         let (mut kept, mut dropped) = (vec![], vec![]);
         for (n, record) in records.iter().enumerate() {
@@ -819,8 +911,10 @@ impl Runtime<'_> {
                             .is_ok()
                     {
                         applied.push(key.sub);
+                        let started = Started::of(node);
+                        runs.started(started);
                         // A cancel ends it again: its cost and cooldown stay (UGAS §8.8.5).
-                        if cancelled.iter().any(|c| c.is(key)) {
+                        if cancelled.contains(&started) {
                             self.cancel(owner, node.grant);
                         }
                     } else {
@@ -841,7 +935,8 @@ impl Runtime<'_> {
     fn discard(&mut self, owner: Entity, p: &mut Predictor) {
         if let Some(baseline) = p.baseline.take() {
             let now = self.clock.now;
-            self.install(owner, &baseline.moved(now), &p.cancelled);
+            let runs = &p.baseline_runs;
+            (_, p.runs) = self.install(owner, &baseline.moved(now), runs, &p.cancelled);
         }
         p.journal.clear();
         p.ready = false;
@@ -896,6 +991,9 @@ pub fn connect(world: &mut World, owner: Entity, epoch: u64, limits: Limits) -> 
         local: 0,
         actions: 0,
         cancelled: vec![],
+        runs: Runs::default(),
+        baseline_runs: Runs::default(),
+        state_runs: Runs::default(),
     };
     world.insert(owner, predictor);
     true
@@ -1022,7 +1120,8 @@ pub fn update(
         p.baseline = None;
         p.ready = false;
         // Nothing of the interval runs: the client can't vouch for it either.
-        runtime.install(owner, &update.state.moved(now), &p.cancelled);
+        let state = update.state.moved(now);
+        (_, p.runs) = runtime.install(owner, &state, &p.state_runs, &p.cancelled);
         return Ok(Reconciled::Resynchronized);
     }
     // The State is that of the checkpoint frame, wherever the authority's clock had it.
@@ -1045,7 +1144,9 @@ pub fn update(
         });
     }
     p.ready = true;
-    match runtime.rebuild(owner, &state, &records, &p.cancelled) {
+    p.runs = p.state_runs.clone();
+    let rebuilt = runtime.rebuild(owner, &state, &records, &mut p.runs, &p.cancelled);
+    match rebuilt {
         Ok((replayed, dropped)) => {
             for entry in records.iter_mut().flat_map(|r| &mut r.requests) {
                 let base = entry.base();
@@ -1060,6 +1161,7 @@ pub fn update(
             let steps = records.iter().filter(|r| r.step.is_some());
             let steps = steps.map(|r| r.frame).collect();
             p.baseline = (!records.is_empty()).then_some(state);
+            p.baseline_runs = p.state_runs.clone();
             p.journal = records;
             Ok(Reconciled::Applied {
                 replayed,
@@ -1090,19 +1192,21 @@ pub fn cancel(world: &mut World, owner: Entity, base: u32) -> bool {
     let Some(p) = p.filter(|_| runtime.controllers.contains(owner)) else {
         return false;
     };
-    let Some(held) = p.held(base) else {
+    let Some(nodes) = p.held(base).map(|h| h.nodes.clone()) else {
         return false;
     };
-    for node in held.nodes.clone() {
-        if !p.is_cancelled(node.key) {
-            p.cancelled.push(Cancelled {
-                base,
-                sub: node.key.sub,
-                grant: node.grant,
-            });
+    p.runs = std::mem::take(&mut p.runs).of(runtime.on(owner));
+    for node in nodes {
+        let node = Started::of(&node);
+        if !p.is_cancelled(&node) {
+            p.cancelled.push(node);
         }
-        runtime.cancel(owner, node.grant);
+        // Only its own activation: a later node may run the grant now.
+        if p.runs.holds(&node) {
+            runtime.cancel(owner, node.grant);
+        }
     }
+    p.runs = std::mem::take(&mut p.runs).of(runtime.on(owner));
     true
 }
 
@@ -1128,6 +1232,10 @@ pub fn reconnect(world: &mut World, owner: Entity, epoch: u64) -> Result<(), Rec
     // The baseline may hold a cancelled node: it stays ended.
     runtime.discard(owner, p);
     p.cancelled.clear();
+    // The new epoch's Bases count from 1 again: no node of the old one may be taken for them.
+    p.runs = Runs::default();
+    p.baseline_runs = Runs::default();
+    p.state_runs = Runs::default();
     p.epoch = epoch;
     p.last_base = 0;
     p.revision = 0;
@@ -1319,6 +1427,9 @@ mod tests {
             local: 0,
             actions: 0,
             cancelled: vec![],
+            runs: Runs::default(),
+            baseline_runs: Runs::default(),
+            state_runs: Runs::default(),
         };
         let now = state.at;
         let update = Update {

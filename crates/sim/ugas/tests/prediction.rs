@@ -1899,6 +1899,85 @@ fn a_replay_ends_a_cancelled_node_again() {
 }
 
 #[test]
+fn a_cancel_ends_only_the_activation_of_its_own_node() {
+    let content = content();
+    let mut client = Side::client(&content, Limits::default());
+    let mut server = Side::new(&content);
+    client.predict("Focus");
+    assert!(cancel(&mut client, 1));
+    // Base 2 reuses the grant before Base 1 resolves.
+    client.predict("Focus");
+    assert!(cancel(&mut client, 1));
+    assert_eq!(client.tags("State.Focus"), 1, "Base 2 runs the grant");
+    server.apply("Regen");
+    assert_eq!(
+        client.update(&update(1, 0, &[], &server)),
+        applied(&[1, 2], &[])
+    );
+    assert_eq!(client.tags("State.Focus"), 1);
+
+    // A first cancel after the grant was reused.
+    let mut client = Side::client(&content, Limits::default());
+    client.predict("Focus");
+    let grant = client.grant("Focus");
+    assert!(kepler_ugas::cancel(&mut client.world, client.hero, grant));
+    client.predict("Focus");
+    assert!(cancel(&mut client, 1));
+    assert_eq!(client.tags("State.Focus"), 1);
+    assert!(cancel(&mut client, 2));
+    assert_eq!(client.tags("State.Focus"), 0);
+}
+
+#[test]
+fn a_state_shows_a_later_activation_of_a_cancelled_nodes_grant() {
+    let content = content();
+    let mut client = Side::client(&content, Limits::default());
+    let mut server = Side::new(&content);
+    let first = client.predict("Focus").request;
+    assert!(cancel(&mut client, 1));
+    server.serve(&first).unwrap();
+    client.update(&update(1, 1, &[(1, true)], &server)).unwrap();
+    assert_eq!(client.tags("State.Focus"), 0, "the State runs Base 1");
+
+    // Between two updates, the authority ends Base 1 and starts Base 2 of the same grant.
+    let grant = server.grant("Focus");
+    assert!(kepler_ugas::cancel(&mut server.world, server.hero, grant));
+    let second = client.predict("Focus").request;
+    server.serve(&second).unwrap();
+    client.update(&update(2, 2, &[(2, true)], &server)).unwrap();
+    assert_eq!(client.tags("State.Focus"), 1);
+    client.update(&update(3, 2, &[], &server)).unwrap();
+    assert_eq!(client.tags("State.Focus"), 1);
+}
+
+#[test]
+fn a_later_node_that_the_state_lacks_leaves_the_grant_to_the_cancelled_one() {
+    let content = content();
+    // Base 2 is pending, and the update doesn't include it.
+    let mut client = Side::client(&content, Limits::default());
+    let mut server = Side::new(&content);
+    let first = client.predict("Focus").request;
+    assert!(cancel(&mut client, 1));
+    client.predict("Focus");
+    server.serve(&first).unwrap();
+    let result = client.update(&update(1, 1, &[(1, true)], &server));
+    assert_eq!(result, applied(&[2], &[]), "Base 1 ended, so Base 2 runs");
+
+    // The authority rejected Base 2: its State runs Base 1.
+    let mut client = Side::client(&content, Limits::default());
+    let first = client.predict("Focus").request;
+    assert!(cancel(&mut client, 1));
+    let second = client.predict("Focus").request;
+    server = Side::new(&content);
+    server.serve(&first).unwrap();
+    assert!(server.serve(&second).is_err());
+    client
+        .update(&update(1, 2, &[(1, true), (2, false)], &server))
+        .unwrap();
+    assert_eq!(client.tags("State.Focus"), 0);
+}
+
+#[test]
 fn a_state_that_holds_a_cancelled_node_has_it_ended_until_it_no_longer_does() {
     let content = content();
     let mut client = Side::client(&content, Limits::default());
