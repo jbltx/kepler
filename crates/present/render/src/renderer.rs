@@ -1,4 +1,5 @@
 use crate::cluster::{Binner, Grid};
+use crate::cull::{Batch, Culler};
 use crate::ibl::{Cube, Filter, IRRADIANCE_SIZE, LEVELS, PROBE_SIZE, PROBES, ProbeBox};
 use crate::light::lamps;
 use crate::mesh::{Mesh, Vertex, capsule, cube};
@@ -413,6 +414,10 @@ pub struct Renderer {
     /// Whether figures with the same mesh and material share a draw, or each has its own, to
     /// compare.
     pub(crate) instanced: bool,
+    /// Whether the graphics card culls the figures that don't blend, against the view and the
+    /// depth of what was visible in the last frame, or every figure is drawn, to compare.
+    pub(crate) occlusion: bool,
+    culler: Culler,
     /// The things that each view of the shadows draws, one view after the other.
     shadow_instances: wgpu::Buffer,
     cube: Model,
@@ -624,6 +629,8 @@ impl Renderer {
             instances: instance_buffer(device, 1024),
             casters_culled: true,
             instanced: true,
+            occlusion: true,
+            culler: Culler::new(gpu),
             shadow_instances: instance_buffer(device, 1024),
             figure_vertices: buffer(device, 1 << 16, BufferUsages::VERTEX),
             figure_indices: buffer(device, 1 << 16, BufferUsages::INDEX),
@@ -1217,7 +1224,8 @@ impl Renderer {
 
         if self.post.is_none() && self.layers.as_ref().is_none_or(|l| l.0 != frame.size) {
             let layer = |format| {
-                let usage = TextureUsages::RENDER_ATTACHMENT;
+                // The culling reads the depth.
+                let usage = TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING;
                 layer(&gpu.device, frame.size, format, SAMPLES, usage)
             };
             self.layers = Some((frame.size, layer(self.format), layer(DEPTH)));
@@ -1247,55 +1255,159 @@ impl Renderer {
                 .irradiance(gpu, &mut encoder, &self.scratch, &self.irradiance, cube);
         }
         self.stale.fill(false);
+        // The figures that the graphics card culls: all but blends, which come after them.
+        let culled: Vec<usize> = (0..drawn.figures.draws.len())
+            .filter(|&f| {
+                let draw = &drawn.figures.draws[f];
+                self.occlusion && !draw.variant.blend && !draw.indices.is_empty()
+            })
+            .collect();
+        let occlusion = !culled.is_empty();
+        if occlusion {
+            let batches: Vec<Batch> = culled
+                .iter()
+                .map(|&f| {
+                    let draw = &drawn.figures.draws[f];
+                    Batch {
+                        indices: draw.indices.clone(),
+                        base: draw.base,
+                        instances: draw.instances.clone(),
+                    }
+                })
+                .collect();
+            let matrix = globals.picture_from_world;
+            let size = size_of::<Instance>();
+            (self.culler).prepare(gpu, matrix, &camera, &batches, &drawn.bounds, size);
+            let timed = meter.pass("cull");
+            let timed = meter.compute(timed);
+            (self.culler).early(gpu, &mut encoder, &self.instances, timed);
+        }
         {
             let [r, g, b] = SKY.map(f64::from);
             let sky = wgpu::Color { r, g, b, a: 1.0 };
-            let attachment = |view, resolve, clear| {
-                Some(wgpu::RenderPassColorAttachment {
-                    view,
-                    depth_slice: None,
-                    resolve_target: Some(resolve),
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(clear),
-                        store: wgpu::StoreOp::Discard,
-                    },
-                })
-            };
-            let resolved;
-            let (colors, depth, store, picture) = match &mut self.post {
+            let clear = wgpu::Color::TRANSPARENT;
+            let (layers, depth, store, picture) = match &mut self.post {
                 Some(post) => {
-                    resolved = post.resolved();
+                    let [color, normals, surface] = post.resolved();
                     let layers = post.layers(gpu, frame.size, SAMPLES, DEPTH);
                     let colors = vec![
-                        attachment(&layers.color, &resolved[0], sky),
-                        attachment(&layers.normals, &resolved[1], wgpu::Color::TRANSPARENT),
-                        attachment(&layers.surface, &resolved[2], wgpu::Color::TRANSPARENT),
+                        (layers.color.clone(), color, sky),
+                        (layers.normals.clone(), normals, clear),
+                        (layers.surface.clone(), surface, clear),
                     ];
                     // The post passes read it.
-                    (colors, &layers.depth, wgpu::StoreOp::Store, Target::Layers)
+                    let depth = layers.depth.clone();
+                    (colors, depth, wgpu::StoreOp::Store, Target::Layers)
                 }
                 None => {
                     let (_, color, depth) = self.layers.as_ref().expect("made above");
-                    let colors = vec![attachment(color, &frame.view, sky)];
-                    (colors, depth, wgpu::StoreOp::Discard, Target::Picture)
+                    let colors = vec![(color.clone(), frame.view.clone(), sky)];
+                    (
+                        colors,
+                        depth.clone(),
+                        wgpu::StoreOp::Discard,
+                        Target::Picture,
+                    )
                 }
+            };
+            // With culling, the scene is drawn in two passes: the first keeps what it drew and
+            // doesn't resolve it yet.
+            let colors = |late: bool, last: bool| -> Vec<_> {
+                layers
+                    .iter()
+                    .map(|(view, resolve, clear)| {
+                        Some(wgpu::RenderPassColorAttachment {
+                            view,
+                            depth_slice: None,
+                            resolve_target: last.then_some(resolve),
+                            ops: wgpu::Operations {
+                                load: if late {
+                                    wgpu::LoadOp::Load
+                                } else {
+                                    wgpu::LoadOp::Clear(*clear)
+                                },
+                                store: if last {
+                                    wgpu::StoreOp::Discard
+                                } else {
+                                    wgpu::StoreOp::Store
+                                },
+                            },
+                        })
+                    })
+                    .collect()
+            };
+            let depths = |late: bool, store| wgpu::RenderPassDepthStencilAttachment {
+                view: &depth,
+                depth_ops: Some(wgpu::Operations {
+                    load: if late {
+                        wgpu::LoadOp::Load
+                    } else {
+                        wgpu::LoadOp::Clear(1.0)
+                    },
+                    store,
+                }),
+                stencil_ops: None,
+            };
+            // Owned, as the culling between the passes changes the renderer.
+            let plain = self.pipeline(picture, Variant::default()).clone();
+            let groups = [
+                &self.globals_group,
+                &self.shadow_group,
+                &self.environment_group,
+            ]
+            .map(Clone::clone);
+            let start = |pass: &mut wgpu::RenderPass<'_>| {
+                pass.set_pipeline(&plain);
+                pass.set_bind_group(0, &groups[0], &[0]);
+                pass.set_bind_group(1, &groups[1], &[]);
+                pass.set_bind_group(3, &groups[2], &[]);
             };
             let timed = meter.pass("scene");
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("picture"),
-                color_attachments: &colors,
-                depth_stencil_attachment: Some(cleared(depth, store)),
+                color_attachments: &colors(false, !occlusion),
+                depth_stencil_attachment: Some(depths(
+                    false,
+                    if occlusion {
+                        wgpu::StoreOp::Store
+                    } else {
+                        store
+                    },
+                )),
                 timestamp_writes: meter.render(timed),
                 ..Default::default()
             });
-            let plain = self.pipeline(picture, Variant::default());
-            pass.set_pipeline(plain);
-            pass.set_bind_group(0, &self.globals_group, &[0]);
-            pass.set_bind_group(1, &self.shadow_group, &[]);
-            pass.set_bind_group(3, &self.environment_group, &[]);
+            start(&mut pass);
             count += self.models(&mut pass, &drawn.things, Some(&drawn.plain));
-            count += self.figures(&mut pass, &drawn.figures, Some(picture));
-            pass.set_pipeline(plain);
+            if occlusion {
+                count += self.culled_figures(&mut pass, &drawn.figures, picture, &culled, false);
+                drop(pass);
+                let timed = meter.pass("cull");
+                let timed = meter.compute(timed);
+                (self.culler).pyramid(gpu, &mut encoder, &depth, frame.size, &camera);
+                (self.culler).late(gpu, &mut encoder, &self.instances, timed);
+                let timed = meter.pass("scene");
+                pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("picture, late"),
+                    color_attachments: &colors(true, true),
+                    depth_stencil_attachment: Some(depths(true, store)),
+                    timestamp_writes: meter.render(timed),
+                    ..Default::default()
+                });
+                start(&mut pass);
+                count += self.culled_figures(&mut pass, &drawn.figures, picture, &culled, true);
+                let blends: Vec<(usize, Range<u32>)> = (0..)
+                    .zip(&drawn.figures.draws)
+                    .filter(|(_, draw)| draw.variant.blend)
+                    .map(|(f, draw)| (f, draw.instances.clone()))
+                    .collect();
+                let figures = &drawn.figures;
+                count +=
+                    self.some_figures(&mut pass, figures, Some(picture), &blends, &self.instances);
+            } else {
+                count += self.figures(&mut pass, &drawn.figures, Some(picture));
+            }
+            pass.set_pipeline(&plain);
             count += self.models(&mut pass, &drawn.signs, Some(&drawn.plain));
         }
         if let Some(post) = &mut self.post {
@@ -1423,6 +1535,62 @@ impl Renderer {
                 count.triangles +=
                     u64::from(draw.indices.len() as u32 / 3) * instances.len() as u64;
             }
+        }
+        count
+    }
+    /// The draws of `figures` whose index is in `culled`, with the instances that the culling of
+    /// the early or the late pass kept. The triangles count all instances: the card alone knows
+    /// how many it drew.
+    fn culled_figures(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        figures: &Figures,
+        target: Target,
+        culled: &[usize],
+        late: bool,
+    ) -> Count {
+        let mut count = Count::default();
+        let out = self.culler.out();
+        let multi = self.culler.multi();
+        pass.set_vertex_buffer(0, self.figure_vertices.slice(..));
+        pass.set_index_buffer(self.figure_indices.slice(..), wgpu::IndexFormat::Uint32);
+        if multi {
+            pass.set_vertex_buffer(1, out.slice(..));
+        }
+        let mut current = None;
+        let mut i = 0;
+        while i < culled.len() {
+            let draw = &figures.draws[culled[i]];
+            if current != Some(draw.variant) {
+                pass.set_pipeline(self.pipeline(target, draw.variant));
+                current = Some(draw.variant);
+            }
+            pass.set_bind_group(2, self.textures.group(&draw.set), &[draw.look]);
+            let mut end = i + 1;
+            if multi {
+                // Batches with the same pipeline and pictures go out as one.
+                while culled.get(end).is_some_and(|&f| {
+                    let next = &figures.draws[f];
+                    (next.variant, next.set, next.look) == (draw.variant, draw.set, draw.look)
+                }) {
+                    end += 1;
+                }
+            } else {
+                let at = u64::from(draw.instances.start) * size_of::<Instance>() as u64;
+                pass.set_vertex_buffer(1, out.slice(at..));
+            }
+            self.culler.draw(pass, i..end, late);
+            count.draws += 1;
+            if !late {
+                for &f in &culled[i..end] {
+                    let draw = &figures.draws[f];
+                    if draw.variant.topology == Topology::Triangles {
+                        count.triangles +=
+                            u64::from(draw.indices.len() as u32 / 3) * draw.instances.len() as u64;
+                    }
+                }
+            }
+            i = end;
         }
         count
     }
@@ -1568,7 +1736,8 @@ fn instance_buffer(device: &wgpu::Device, count: usize) -> wgpu::Buffer {
     device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("things"),
         size: (count * size_of::<Instance>()) as u64,
-        usage: BufferUsages::VERTEX | BufferUsages::COPY_DST,
+        // The culling on the graphics card reads them.
+        usage: BufferUsages::VERTEX | BufferUsages::COPY_DST | BufferUsages::STORAGE,
         mapped_at_creation: false,
     })
 }
@@ -2431,13 +2600,20 @@ mod tests {
         let figures = [triangle(0.0), triangle(1.0), triangle(2.0)];
         // Every view of the shadows draws them all.
         renderer.casters_culled = false;
-        for (instanced, draws) in [(true, 1), (false, 3)] {
+        // With culling on the card, the picture draws each batch twice: what was visible in the
+        // last frame, then what shows now. The triangles count each instance once.
+        for (instanced, occlusion, picture, draws) in [
+            (true, false, 1, 1),
+            (false, false, 3, 3),
+            (true, true, 2, 1),
+        ] {
             renderer.instanced = instanced;
+            renderer.occlusion = occlusion;
             renderer.draw_with_figures(&gpu, &canvas.frame(), &VIEW, &[], &[], &figures);
             let stats = renderer.stats();
             // The picture and each view of the shadows.
             let views = 1 + stats.shadow_views;
-            let expected = (draws * views, 3 * u64::from(views));
+            let expected = (picture + draws * stats.shadow_views, 3 * u64::from(views));
             assert_eq!((stats.draw_calls, stats.triangles), expected, "{instanced}");
         }
     }
@@ -2559,6 +2735,94 @@ mod tests {
                 "the figures show"
             );
         }
+    }
+
+    /// A square of `side` metres facing the eye, at `at`.
+    fn square(at: Vec3, side: f32, color: [u8; 3]) -> Figure {
+        Figure {
+            at: Transform {
+                position: at,
+                rotation: Quat::IDENTITY,
+            },
+            positions: vec![Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::new(1.0, 1.0, 0.0)],
+            normals: vec![-Vec3::Z; 4],
+            indices: vec![0, 1, 2, 2, 1, 3].into(),
+            scale: side,
+            color,
+            double_sided: true,
+            ..Figure::default()
+        }
+    }
+
+    /// A wall hides most of a crowd. Some peek out at its edges, some stand in front, one
+    /// blends. Over frames the eye moves, so that hidden ones show and the other way round, and
+    /// each picture with culling on the card is the one without, to the last bit.
+    #[test]
+    fn culling_on_the_card_never_hides_what_shows() {
+        let gpu = match pollster::block_on(Gpu::new()) {
+            Ok(gpu) => gpu,
+            Err(e) => {
+                use std::io::Write;
+                let _ = writeln!(std::io::stderr(), "SKIPPED the pixels of culling: {e}");
+                return;
+            }
+        };
+        let mut figures = vec![square(Vec3::new(-4.0, -2.0, 6.0), 8.0, [90, 90, 100])];
+        for i in 0..400_u16 {
+            let (column, row) = (f32::from(i % 20), f32::from(i / 20));
+            let at = Vec3::new(column * 0.5 - 5.0, row * 0.25 - 2.5, 8.0 + f32::from(i % 7));
+            let [a, b] = [i % 200, i % 120].map(|n| u8::try_from(n).expect("small"));
+            let mut f = square(at, 0.3, [55 + a, 250 - b, 120]);
+            if i % 3 == 0 {
+                // Another mesh, so another batch.
+                f.positions = vec![Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::new(0.7, 1.2, 0.0)];
+            }
+            figures.push(f);
+        }
+        figures.push(square(Vec3::new(-0.5, -0.5, 3.0), 0.4, [250, 40, 40]));
+        let mut glass = square(Vec3::new(0.2, 0.0, 4.0), 1.0, [40, 40, 250]);
+        glass.alpha = Alpha::Blend;
+        glass.opacity = 0.5;
+        figures.push(glass);
+        let canvas = crate::Canvas::new(&gpu, [160, 96]);
+        let renderer = |occlusion: bool| {
+            let mut renderer = Renderer::new(&gpu, crate::Canvas::FORMAT);
+            renderer.occlusion = occlusion;
+            renderer
+        };
+        let (mut all, mut culled) = (renderer(false), renderer(true));
+        let mut hidden = 0;
+        for eye in [
+            Vec3::new(0.0, 0.0, -2.0),
+            Vec3::new(0.0, 0.0, -2.0),
+            Vec3::new(3.0, 1.0, -1.0),
+            Vec3::new(-6.0, 0.5, 0.0),
+            Vec3::new(0.0, 0.0, -2.0),
+        ] {
+            let view = View {
+                eye,
+                target: Vec3::new(0.0, 0.0, 8.0),
+                ..VIEW
+            };
+            let picture = |renderer: &mut Renderer| {
+                renderer.draw_with_figures(&gpu, &canvas.frame(), &view, &[], &[], &figures);
+                canvas.read(&gpu).unwrap()
+            };
+            let (expected, got) = (picture(&mut all), picture(&mut culled));
+            let wrong = expected
+                .chunks(4)
+                .zip(got.chunks(4))
+                .filter(|(a, b)| a != b);
+            assert_eq!(
+                wrong.count(),
+                0,
+                "culling changed pixels, seen from {eye:?}"
+            );
+            assert!(got.chunks(4).any(|p| p[1] > 200), "the crowd shows");
+            let [early, late] = culled.culler.drawn(&gpu);
+            hidden = hidden.max(figures.len() - 1 - (early + late) as usize);
+        }
+        assert!(hidden > 100, "the wall hides most of the crowd: {hidden}");
     }
 
     /// wgpu checks each call, also on a device that draws nothing, such as on CI.
@@ -2747,6 +3011,8 @@ mod tests {
         let figures = [figure];
         // First every shadow view draws everything.
         renderer.casters_culled = false;
+        // Each figure is one draw, not one in each pass of the culling.
+        renderer.occlusion = false;
         renderer.draw_with_figures(&gpu, &canvas.frame(), &view, &things, &signs, &figures);
         let stats = renderer.stats().clone();
         let (cube, round) = (
@@ -2807,7 +3073,8 @@ mod tests {
         renderer.draw_with_figures(&gpu, &canvas.frame(), &VIEW, &[], &[], &figures);
         let stats = renderer.stats();
         assert!(stats.shadow_views > 0, "{stats:?}");
-        assert_eq!((stats.draw_calls, stats.triangles), (2, 0));
+        // The card culls them too: each is drawn in both passes.
+        assert_eq!((stats.draw_calls, stats.triangles), (4, 0));
     }
 
     /// The card answers a few frames late, for each pass it ran.

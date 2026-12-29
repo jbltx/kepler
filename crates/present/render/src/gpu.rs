@@ -50,8 +50,10 @@ impl Gpu {
         let adapter = instance.request_adapter(&options).await.map_err(no_card)?;
         let name = adapter.get_info().name;
         let descriptor = wgpu::DeviceDescriptor {
-            // For the times of `Stats`, where the card has them.
-            required_features: adapter.features() & wgpu::Features::TIMESTAMP_QUERY,
+            // For the times of `Stats`, where the card has them, and for indirect draws that cover
+            // several batches of instances.
+            required_features: adapter.features()
+                & (wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::INDIRECT_FIRST_INSTANCE),
             // Little is enough, but a large screen needs large textures.
             required_limits: wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()),
             ..Default::default()
