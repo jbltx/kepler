@@ -16,6 +16,14 @@ case "$*" in
 esac
 "#;
 
+/// In place of `cargo xtask`, which the fixture doesn't have. It notes where and how it ran, and
+/// fails while the file `coverage-fails` is there.
+const XTASK: &str = r#"#!/bin/sh
+root=$(dirname "$(dirname "$0")")
+echo "$*" >> "$root/xtask-runs"
+test ! -e "$root/coverage-fails"
+"#;
+
 fn git(folder: &Path, args: &[&str]) -> String {
     let mut git = Command::new("git");
     git.arg("-C").arg(folder).args(args);
@@ -46,6 +54,7 @@ impl Fixture {
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(root.join("bin")).unwrap();
         common::program(&root.join("bin/gh"), GH);
+        common::program(&root.join("bin/cargo-fake-xtask"), XTASK);
         let bare = ["init", "--quiet", "--bare", "-b", "main", "origin"];
         git(&root, &bare);
         git(&root, &["init", "--quiet", "-b", "main", "work"]);
@@ -53,6 +62,13 @@ impl Fixture {
         let work = fixture.work();
         git(&work, &["remote", "add", "origin", "../origin"]);
         fs::write(work.join(".gitignore"), "/target\n").unwrap();
+        // Nearer than the alias of this repo, which a build folder inside it would find.
+        fs::create_dir_all(work.join(".cargo")).unwrap();
+        fs::write(
+            work.join(".cargo/config.toml"),
+            "[alias]\nxtask = \"fake-xtask\"\n",
+        )
+        .unwrap();
         fs::write(work.join("page"), "one\n").unwrap();
         let manifest = "[workspace]\nresolver = \"3\"\nmembers = [\"crates/*\"]\n\n[workspace.dependencies]\na = { path = \"crates/a\" }\n";
         fs::write(work.join("Cargo.toml"), manifest).unwrap();
@@ -215,6 +231,9 @@ fn crates_of_both_sides_stay() {
         "{manifest}"
     );
     assert!(is_locked(&fixture, "b1"));
+    // The merge's tests ran, with coverage as CI measures it.
+    let runs = fs::read_to_string(fixture.root.join("xtask-runs")).unwrap();
+    assert_eq!(runs, "fake-xtask coverage --like-ci\n");
 
     // There is nothing left to do.
     let after = fixture.at("b1");
@@ -383,6 +402,26 @@ fn a_branch_that_moved_is_not_overwritten() {
     let out = fixture.update("1", &[(1, None)]);
     assert!(!out.status.success(), "{out:?}");
     assert_eq!(fixture.at("b1"), moved);
+}
+
+/// Its coverage would drop in CI, after the push.
+#[test]
+fn a_merge_that_fails_coverage_is_not_pushed() {
+    let fixture = Fixture::new("coverage");
+    let base = fixture.at("main");
+    fixture.add_crate("b");
+    let before = fixture.commit("b1");
+    fixture.go_to(&base);
+    fixture.add_crate("c");
+    fixture.commit("main");
+    fs::write(fixture.root.join("coverage-fails"), "").unwrap();
+
+    let out = fixture.update("1", &[(1, None)]);
+    assert_stops(
+        &out,
+        "b1 fails the tests or coverage after the merge, nothing was pushed",
+    );
+    assert_eq!(fixture.at("b1"), before);
 }
 
 /// Git merges it without a conflict, but a match arm of the branch can't be reached any more.
