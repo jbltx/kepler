@@ -18,7 +18,7 @@ use crate::{Result, run::output};
 const NUMBER: &str = "KEPLER_PR_NUMBER";
 
 /// What `gh` reads of each PR.
-const FIELDS: &str = "number,title,body,author,comments,files";
+pub const FIELDS: &str = "number,title,body,author,comments,files";
 
 /// The most lines that a fix without a review changes, without its docs and tests.
 const SMALL: u64 = 20;
@@ -118,7 +118,7 @@ fn is_trusted(comment: &Value, can_write: &mut dyn FnMut(&str) -> Result<bool>) 
 }
 
 /// Whether an account can write to this repository, as GitHub says. `maintain` reads as `write`.
-fn can_write(login: &str) -> Result<bool> {
+pub fn can_write(login: &str) -> Result<bool> {
     let path = format!("repos/{{owner}}/{{repo}}/collaborators/{login}/permission");
     let permission = output("gh", &["api", &path, "--jq", ".permission"])?;
     Ok(["admin", "write"].contains(&permission.as_str()))

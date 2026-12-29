@@ -1,0 +1,682 @@
+//! The labels of the agent pipeline that need no agent (decision 0009, #685).
+//!
+//! `.github/workflows/pipeline.yml` runs these on events, never on a schedule:
+//! - `sync`, after each push to `main` and when `main`'s CI ends: each open PR into `main` that is
+//!   behind gets `main` merged in by `cargo xtask update`, without Clippy and coverage, since CI
+//!   checks the new head. A real conflict gets `needs-merge` and one comment per head that names
+//!   the files. This replaces the conflict check of #680, and it doesn't need GitHub's `mergeable`,
+//!   which is often still unknown right after a merge.
+//! - `gate`, when CI ends on a PR: a red `gate` sets `needs-fix`, with one comment per head that
+//!   names the parts that failed. A green one removes it.
+//! - `review`, on each push to a PR and when a review record is posted: a PR without a valid record
+//!   (see `review.rs`) gets `needs-review`, and loses it once the record is there.
+//!
+//! A push with the workflow's own token starts no CI, so the new head would never get `gate`. The
+//! workflow gives `sync` the bot token for its pushes, and sets `KEPLER_PUSH` once it has one.
+//! Without it, `sync` still labels conflicts but pushes nothing.
+
+use serde_json::Value;
+
+use crate::{
+    Result,
+    ratchet::repo,
+    review,
+    run::output,
+    update::{self, Outcome},
+};
+
+pub const NEEDS_MERGE: &str = "needs-merge";
+pub const NEEDS_FIX: &str = "needs-fix";
+pub const NEEDS_REVIEW: &str = "needs-review";
+
+/// Set by the workflow to `true` when it has a token whose pushes start CI.
+const PUSH: &str = "KEPLER_PUSH";
+
+/// What `gh` reads of each open PR.
+const FIELDS: &str = "number,headRefOid,baseRefName,isCrossRepository,labels";
+
+/// Runs `gh` with these arguments and gives what it printed. Tests put a fake in its place.
+type Gh<'a> = &'a mut dyn FnMut(&[&str]) -> Result<String>;
+
+fn gh(args: &[&str]) -> Result<String> {
+    output("gh", args)
+}
+
+/// An open PR, as `gh pr list --json` with `FIELDS` gives it.
+#[derive(Debug, PartialEq)]
+struct Pr {
+    number: u64,
+    head: String,
+    base: String,
+    fork: bool,
+    labels: Vec<String>,
+}
+
+pub fn sync() -> Result {
+    let push = std::env::var(PUSH).is_ok_and(|value| value == "true");
+    if !push {
+        println!("No bot token: clean merges stay unpushed, conflicts are still labeled");
+    }
+    let mode = update::Mode {
+        checks: false,
+        push,
+    };
+    sync_with(
+        &repo()?,
+        &mut |pr| update::update(&pr.number.to_string(), mode),
+        &mut gh,
+    )
+}
+
+/// `update` merges `main` into one PR. A PR it fails on doesn't stop the others.
+fn sync_with(repo: &str, update: &mut dyn FnMut(&Pr) -> Result<Outcome>, gh: Gh) -> Result {
+    let mut failed = vec![];
+    for pr in open(repo, gh)?.iter().filter(|pr| pr.base == "main") {
+        let number = pr.number;
+        if pr.fork {
+            println!("#{number}: comes from a fork, which this can't push to");
+            continue;
+        }
+        let done = match update(pr) {
+            Ok(Outcome::Conflict { files, .. }) => {
+                println!("#{number}: conflicts with main in {}", files.join(", "));
+                set_label(repo, pr, NEEDS_MERGE, true, gh).and_then(|()| {
+                    let body = merge_comment(number, &pr.head, &files);
+                    comment_once(repo, number, &body, gh)
+                })
+            }
+            Ok(Outcome::Current | Outcome::Merged) => set_label(repo, pr, NEEDS_MERGE, false, gh),
+            Err(why) => Err(why),
+        };
+        if let Err(why) = done {
+            failed.push(format!("#{number}: {why}"));
+        }
+    }
+    if failed.is_empty() {
+        Ok(())
+    } else {
+        Err(failed.join("\n"))
+    }
+}
+
+/// `run` is the id of a CI run that ended, on the commit `sha`.
+pub fn gate(run: &str, sha: &str) -> Result {
+    gate_with(&repo()?, run, sha, &mut gh)
+}
+
+fn gate_with(repo: &str, run: &str, sha: &str, gh: Gh) -> Result {
+    let jobs = gh(&[
+        "api",
+        "--paginate",
+        &format!("repos/{repo}/actions/runs/{run}/jobs?per_page=100"),
+        "--jq",
+        ".jobs[] | [.name, .conclusion] | @json",
+    ])?;
+    let verdict = verdict(&jobs)?;
+    let prs: Vec<Pr> = open(repo, gh)?
+        .into_iter()
+        .filter(|pr| pr.head == sha)
+        .collect();
+    if prs.is_empty() {
+        println!("no open PR has the head {sha}: it got a newer one, or it closed");
+    }
+    let server = std::env::var("GITHUB_SERVER_URL").unwrap_or_else(|_| "https://github.com".into());
+    let url = format!("{server}/{repo}/actions/runs/{run}");
+    for pr in &prs {
+        match &verdict {
+            Gate::Passed => set_label(repo, pr, NEEDS_FIX, false, gh)?,
+            Gate::Failed(parts) => {
+                println!("#{}: gate failed in {}", pr.number, parts.join(", "));
+                set_label(repo, pr, NEEDS_FIX, true, gh)?;
+                comment_once(repo, pr.number, &fix_comment(sha, parts, &url), gh)?;
+            }
+            Gate::Unknown => println!("#{}: the run didn't decide `gate`", pr.number),
+        }
+    }
+    Ok(())
+}
+
+/// Checks every open PR, so that each run leaves all labels right, whichever event came first.
+pub fn review() -> Result {
+    review_with(&repo()?, &mut gh, &mut review::can_write)
+}
+
+fn review_with(repo: &str, gh: Gh, can_write: &mut dyn FnMut(&str) -> Result<bool>) -> Result {
+    for pr in &open(repo, gh)? {
+        let number = pr.number.to_string();
+        let view = gh(&[
+            "pr",
+            "view",
+            &number,
+            "--repo",
+            repo,
+            "--json",
+            review::FIELDS,
+        ])?;
+        let view: Value =
+            serde_json::from_str(&view).map_err(|e| format!("gh pr view {number}: {e}"))?;
+        let missing = match review::record(&view, can_write) {
+            Ok(_) => false,
+            Err(why) => {
+                println!("#{number}: {why}");
+                true
+            }
+        };
+        set_label(repo, pr, NEEDS_REVIEW, missing, gh)?;
+    }
+    Ok(())
+}
+
+/// What a CI run says about `gate`.
+#[derive(Debug, PartialEq)]
+enum Gate {
+    Passed,
+    /// The parts that failed, such as `tests`.
+    Failed(Vec<String>),
+    /// Cancelled for a newer push, or still without `gate`: nothing to say.
+    Unknown,
+}
+
+/// From the run's jobs, each a JSON `[name, conclusion]` on its own line. The run's own conclusion
+/// doesn't do: the job `live` isn't a part of the gate.
+fn verdict(jobs: &str) -> Result<Gate> {
+    let mut gate = None;
+    let mut failed = vec![];
+    for line in jobs.lines().filter(|line| !line.trim().is_empty()) {
+        let (name, conclusion): (String, Option<String>) =
+            serde_json::from_str(line).map_err(|e| format!("a job: {e}: {line}"))?;
+        let conclusion = conclusion.unwrap_or_default();
+        if name == "gate" {
+            gate = Some(conclusion);
+        } else if let Some(part) = name.strip_prefix("part (").and_then(|p| p.strip_suffix(')'))
+            // A part that fails cancels the others. Those didn't fail.
+            && ["failure", "timed_out"].contains(&conclusion.as_str())
+        {
+            failed.push(part.to_owned());
+        }
+    }
+    Ok(match gate.as_deref() {
+        Some("success") => Gate::Passed,
+        // `gate` runs even in a cancelled run, and fails there with no part failed.
+        Some("failure") if !failed.is_empty() => Gate::Failed(failed),
+        _ => Gate::Unknown,
+    })
+}
+
+fn open(repo: &str, gh: Gh) -> Result<Vec<Pr>> {
+    let args = [
+        "pr", "list", "--repo", repo, "--state", "open", "--limit", "1000", "--json", FIELDS,
+    ];
+    list(&gh(&args)?)
+}
+
+fn list(json: &str) -> Result<Vec<Pr>> {
+    let list: Value = serde_json::from_str(json).map_err(|e| format!("gh pr list: {e}"))?;
+    let list = list.as_array().ok_or("gh pr list gave no list")?;
+    let text = |pr: &Value, key: &str| {
+        pr[key]
+            .as_str()
+            .map(str::to_owned)
+            .ok_or_else(|| format!("a PR without {key}: {pr}"))
+    };
+    list.iter()
+        .map(|pr| {
+            Ok(Pr {
+                number: pr["number"]
+                    .as_u64()
+                    .ok_or_else(|| format!("a PR without a number: {pr}"))?,
+                head: text(pr, "headRefOid")?,
+                base: text(pr, "baseRefName")?,
+                fork: pr["isCrossRepository"] == true,
+                labels: pr["labels"]
+                    .as_array()
+                    .map(Vec::as_slice)
+                    .unwrap_or_default()
+                    .iter()
+                    .filter_map(|label| label["name"].as_str().map(str::to_owned))
+                    .collect(),
+            })
+        })
+        .collect()
+}
+
+/// Adds the label or takes it away, unless the PR has it that way already.
+fn set_label(repo: &str, pr: &Pr, label: &str, on: bool, gh: Gh) -> Result {
+    if pr.labels.iter().any(|have| have == label) == on {
+        return Ok(());
+    }
+    let flag = if on { "--add-label" } else { "--remove-label" };
+    let number = pr.number.to_string();
+    gh(&["pr", "edit", &number, "--repo", repo, flag, label])?;
+    println!("#{number}: {flag} {label}");
+    Ok(())
+}
+
+/// Posts `body` unless the PR has it already. Its first line marks it, with the head in it: one
+/// comment per head and label.
+fn comment_once(repo: &str, number: u64, body: &str, gh: Gh) -> Result {
+    let mark = body.lines().next().unwrap_or_default();
+    let bodies = gh(&[
+        "api",
+        "--paginate",
+        &format!("repos/{repo}/issues/{number}/comments?per_page=100"),
+        "--jq",
+        ".[].body | @json",
+    ])?;
+    for line in bodies.lines().filter(|line| !line.trim().is_empty()) {
+        let old: String = serde_json::from_str(line).map_err(|e| format!("a comment: {e}"))?;
+        if old.lines().next() == Some(mark) {
+            return Ok(());
+        }
+    }
+    let number = number.to_string();
+    gh(&["pr", "comment", &number, "--repo", repo, "--body", body]).map(drop)
+}
+
+fn merge_comment(number: u64, head: &str, files: &[String]) -> String {
+    let files: Vec<String> = files.iter().map(|file| format!("- `{file}`")).collect();
+    format!(
+        "<!-- kepler-{NEEDS_MERGE} {head} -->\nThis PR conflicts with `main` at {head}, and \
+         `cargo xtask update {number}` can't settle it. Merge these files by hand:\n\n{}\n\n\
+         Then push. `{NEEDS_MERGE}` goes once `main` merges in cleanly. The new head needs the \
+         status `review` again.",
+        files.join("\n")
+    )
+}
+
+fn fix_comment(sha: &str, parts: &[String], url: &str) -> String {
+    let parts: Vec<String> = parts.iter().map(|part| format!("`{part}`")).collect();
+    format!(
+        "<!-- kepler-{NEEDS_FIX} {sha} -->\n`gate` failed on {sha}, in {}: {url}\n\nRun a part \
+         with `cargo xtask gate --part <part>`. `{NEEDS_FIX}` goes once `gate` passes.",
+        parts.join(", ")
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    const WORKFLOW: &str = include_str!("../../.github/workflows/pipeline.yml");
+
+    fn pr(number: u64, labels: &[&str]) -> Value {
+        json!({
+            "number": number,
+            "headRefOid": format!("h{number}"),
+            "baseRefName": "main",
+            "isCrossRepository": false,
+            "labels": labels.iter().map(|name| json!({ "name": name })).collect::<Vec<_>>(),
+        })
+    }
+
+    /// Runs `body` with a fake `gh` that answers each call with the first reply whose start it
+    /// matches, or nothing. Gives the result and the calls.
+    fn with_gh(
+        replies: &[(&str, String)],
+        body: impl FnOnce(Gh) -> Result,
+    ) -> (Result, Vec<String>) {
+        let mut calls = vec![];
+        let result = {
+            let mut gh = |args: &[&str]| {
+                let call = args.join(" ");
+                let reply = replies
+                    .iter()
+                    .find(|(start, _)| call.starts_with(start))
+                    .map(|(_, reply)| reply.clone());
+                calls.push(call);
+                match reply {
+                    Some(reply) if reply == "ERR" => Err("gh failed".to_owned()),
+                    reply => Ok(reply.unwrap_or_default()),
+                }
+            };
+            body(&mut gh)
+        };
+        (result, calls)
+    }
+
+    fn edits(calls: &[String]) -> Vec<&str> {
+        calls
+            .iter()
+            .filter(|call| call.starts_with("pr edit") || call.starts_with("pr comment"))
+            .map(String::as_str)
+            .collect()
+    }
+
+    #[test]
+    fn reads_the_list() {
+        let json = json!([
+            pr(1, &["needs-fix", "ready"]),
+            { "number": 2, "headRefOid": "b", "baseRefName": "x", "isCrossRepository": true },
+        ]);
+        assert_eq!(
+            list(&json.to_string()).unwrap(),
+            [
+                Pr {
+                    number: 1,
+                    head: "h1".into(),
+                    base: "main".into(),
+                    fork: false,
+                    labels: vec!["needs-fix".into(), "ready".into()],
+                },
+                Pr {
+                    number: 2,
+                    head: "b".into(),
+                    base: "x".into(),
+                    fork: true,
+                    labels: vec![],
+                },
+            ]
+        );
+        assert!(list(r#"[{"headRefOid": "a", "baseRefName": "main"}]"#).is_err());
+        assert!(list(r#"[{"number": 1, "baseRefName": "main"}]"#).is_err());
+        assert!(list(r#"[{"number": 1, "headRefOid": "a"}]"#).is_err());
+        assert!(list("{}").is_err());
+        assert!(list("not json").is_err());
+    }
+
+    #[test]
+    fn a_label_changes_only_when_it_must() {
+        let pr = list(&json!([pr(4, &[NEEDS_FIX])]).to_string())
+            .unwrap()
+            .remove(0);
+        let (result, calls) = with_gh(&[], |gh| {
+            set_label("o/r", &pr, NEEDS_FIX, true, gh)?;
+            set_label("o/r", &pr, NEEDS_REVIEW, false, gh)?;
+            set_label("o/r", &pr, NEEDS_FIX, false, gh)?;
+            set_label("o/r", &pr, NEEDS_REVIEW, true, gh)
+        });
+        result.unwrap();
+        assert_eq!(
+            calls,
+            [
+                "pr edit 4 --repo o/r --remove-label needs-fix",
+                "pr edit 4 --repo o/r --add-label needs-review",
+            ]
+        );
+    }
+
+    #[test]
+    fn one_comment_per_head() {
+        let ours = merge_comment(7, "abc", &["a".into()]);
+        let other = merge_comment(7, "abd", &["a".into()]);
+        let quoted = format!("LGTM\n{}", ours.lines().next().unwrap());
+        let bodies = |list: &[&str]| {
+            list.iter()
+                .map(|body| serde_json::to_string(body).unwrap() + "\n")
+                .collect::<String>()
+        };
+        for (old, posts) in [
+            (bodies(&[&quoted, &ours]), false),
+            (bodies(&[&quoted, &other]), true),
+            (String::new(), true),
+        ] {
+            let (result, calls) = with_gh(&[("api", old)], |gh| comment_once("o/r", 7, &ours, gh));
+            result.unwrap();
+            assert_eq!(
+                calls.last().unwrap().starts_with("pr comment 7"),
+                posts,
+                "{calls:?}"
+            );
+        }
+        // A head that starts like another one is not that one.
+        assert!(!merge_comment(7, "ab", &[]).starts_with(ours.lines().next().unwrap()));
+        let (result, _) = with_gh(&[("api", "not json".into())], |gh| {
+            comment_once("o/r", 7, &ours, gh)
+        });
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn the_comments_name_what_to_do() {
+        let text = merge_comment(649, "0123abc", &["page".into(), "Cargo.toml".into()]);
+        assert!(
+            text.starts_with("<!-- kepler-needs-merge 0123abc -->\n"),
+            "{text}"
+        );
+        assert!(text.contains("\n- `page`\n- `Cargo.toml`\n"), "{text}");
+        assert!(text.contains("`cargo xtask update 649`"), "{text}");
+        let text = fix_comment(
+            "0123abc",
+            &["tests".into(), "fuzz".into()],
+            "https://x/runs/9",
+        );
+        assert!(
+            text.starts_with("<!-- kepler-needs-fix 0123abc -->\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains("in `tests`, `fuzz`: https://x/runs/9"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn sync_labels_conflicts_and_clears_the_rest() {
+        let prs = json!([
+            pr(1, &[]),
+            pr(2, &[NEEDS_MERGE]),
+            pr(3, &[NEEDS_MERGE]),
+            { "number": 4, "headRefOid": "h4", "baseRefName": "b1", "isCrossRepository": false },
+            { "number": 5, "headRefOid": "h5", "baseRefName": "main", "isCrossRepository": true },
+            pr(6, &[]),
+            pr(7, &[]),
+        ]);
+        let mut updated = vec![];
+        let (result, calls) = with_gh(&[("pr list", prs.to_string())], |gh| {
+            sync_with(
+                "o/r",
+                &mut |pr| {
+                    updated.push(pr.number);
+                    match pr.number {
+                        1 | 3 => Ok(Outcome::Conflict {
+                            why: "stop".into(),
+                            files: vec!["page".into()],
+                        }),
+                        2 => Ok(Outcome::Merged),
+                        6 => Err("can't fetch".into()),
+                        _ => Ok(Outcome::Current),
+                    }
+                },
+                gh,
+            )
+        });
+        // One PR that failed fails the run, after the others.
+        assert_eq!(result.unwrap_err(), "#6: can't fetch");
+        // Not the PR into another branch: `update` of the PR into `main` takes its stack along.
+        // Not a fork's: its branch isn't ours to push.
+        assert_eq!(updated, [1, 2, 3, 6, 7]);
+        let edits = edits(&calls);
+        assert_eq!(edits.len(), 4, "{edits:?}");
+        assert_eq!(edits[0], "pr edit 1 --repo o/r --add-label needs-merge");
+        assert!(
+            edits[1].starts_with("pr comment 1 --repo o/r --body <!-- kepler-needs-merge h1 -->")
+        );
+        assert!(edits[1].contains("- `page`"));
+        assert_eq!(edits[2], "pr edit 2 --repo o/r --remove-label needs-merge");
+        assert!(edits[3].starts_with("pr comment 3 --repo o/r --body"));
+    }
+
+    #[test]
+    fn sync_goes_on_after_a_label_that_fails() {
+        let prs = json!([pr(1, &[]), pr(2, &[])]).to_string();
+        let mut updated = vec![];
+        let (result, _) = with_gh(&[("pr list", prs), ("pr edit 1", "ERR".into())], |gh| {
+            sync_with(
+                "o/r",
+                &mut |pr| {
+                    updated.push(pr.number);
+                    Ok(Outcome::Conflict {
+                        why: String::new(),
+                        files: vec![],
+                    })
+                },
+                gh,
+            )
+        });
+        assert_eq!(result.unwrap_err(), "#1: gh failed");
+        assert_eq!(updated, [1, 2]);
+    }
+
+    const JOBS: &str = "api --paginate repos/o/r/actions/runs/";
+
+    fn jobs(list: &[(&str, Option<&str>)]) -> String {
+        list.iter()
+            .map(|(name, conclusion)| json!([name, conclusion]).to_string() + "\n")
+            .collect()
+    }
+
+    #[test]
+    fn reads_the_gate_from_the_jobs() {
+        let red = jobs(&[
+            ("part (checks)", Some("success")),
+            ("part (tests)", Some("failure")),
+            ("part (fuzz)", Some("cancelled")),
+            ("part (benches)", Some("timed_out")),
+            ("gate", Some("failure")),
+            ("live", Some("success")),
+        ]);
+        assert_eq!(
+            verdict(&red).unwrap(),
+            Gate::Failed(vec!["tests".into(), "benches".into()])
+        );
+        // `live` isn't a part of the gate.
+        let green = jobs(&[
+            ("part (checks)", Some("success")),
+            ("gate", Some("success")),
+            ("live", Some("failure")),
+        ]);
+        assert_eq!(verdict(&green).unwrap(), Gate::Passed);
+        // A newer push cancelled the run.
+        let cancelled = jobs(&[
+            ("part (tests)", Some("cancelled")),
+            ("gate", Some("failure")),
+        ]);
+        assert_eq!(verdict(&cancelled).unwrap(), Gate::Unknown);
+        let unfinished = jobs(&[("part (tests)", Some("failure")), ("gate", None)]);
+        assert_eq!(verdict(&unfinished).unwrap(), Gate::Unknown);
+        assert_eq!(verdict("").unwrap(), Gate::Unknown);
+        assert!(verdict("{}").is_err());
+    }
+
+    #[test]
+    fn gate_labels_the_prs_with_this_head() {
+        let prs = json!([pr(1, &[]), pr(2, &[]), pr(3, &[NEEDS_FIX])]).to_string();
+        let red = jobs(&[("part (tests)", Some("failure")), ("gate", Some("failure"))]);
+        let (result, calls) = with_gh(&[("pr list", prs.clone()), (JOBS, red)], |gh| {
+            gate_with("o/r", "9", "h1", gh)
+        });
+        result.unwrap();
+        assert!(calls[0].starts_with("api --paginate repos/o/r/actions/runs/9/jobs"));
+        let red_edits = edits(&calls);
+        assert_eq!(red_edits.len(), 2, "{red_edits:?}");
+        assert_eq!(red_edits[0], "pr edit 1 --repo o/r --add-label needs-fix");
+        assert!(
+            red_edits[1].starts_with("pr comment 1 --repo o/r --body <!-- kepler-needs-fix h1 -->")
+        );
+        assert!(
+            red_edits[1].contains("/o/r/actions/runs/9"),
+            "{}",
+            red_edits[1]
+        );
+
+        let green = jobs(&[("gate", Some("success"))]);
+        let (result, calls) = with_gh(&[("pr list", prs.clone()), (JOBS, green)], |gh| {
+            gate_with("o/r", "9", "h3", gh)
+        });
+        result.unwrap();
+        assert_eq!(
+            edits(&calls),
+            ["pr edit 3 --repo o/r --remove-label needs-fix"]
+        );
+
+        // An old head, or a run that decided nothing: no label changes.
+        for (sha, jobs) in [
+            (
+                "old",
+                jobs(&[("gate", Some("failure")), ("part (x)", Some("failure"))]),
+            ),
+            ("h3", String::new()),
+        ] {
+            let (result, calls) = with_gh(&[("pr list", prs.clone()), (JOBS, jobs)], |gh| {
+                gate_with("o/r", "9", sha, gh)
+            });
+            result.unwrap();
+            assert_eq!(edits(&calls), Vec::<&str>::new());
+        }
+    }
+
+    #[test]
+    fn review_labels_the_prs_without_a_record() {
+        let prs = json!([pr(1, &[]), pr(2, &[NEEDS_REVIEW]), pr(3, &[NEEDS_REVIEW])]).to_string();
+        let view = |comment: &str| {
+            json!({
+                "number": 1,
+                "title": "ci: x",
+                "body": "",
+                "author": { "login": "worker", "is_bot": false },
+                "comments": [{
+                    "body": comment,
+                    "author": { "login": "jbltx" },
+                    "authorAssociation": "OWNER",
+                }],
+                "files": [{ "path": "xtask/src/main.rs", "additions": 1, "deletions": 0 }],
+            })
+            .to_string()
+        };
+        let record = "Review (gpt-6.3-astra, low): P0 0, P1 0, P2 0, P3 0";
+        let (result, calls) = with_gh(
+            &[
+                ("pr list", prs),
+                ("pr view 1", view("LGTM")),
+                ("pr view 2", view(record)),
+                ("pr view 3", view("nothing")),
+            ],
+            |gh| review_with("o/r", gh, &mut |_| Ok(true)),
+        );
+        result.unwrap();
+        assert!(calls.contains(&format!("pr view 1 --repo o/r --json {}", review::FIELDS)));
+        assert_eq!(
+            edits(&calls),
+            [
+                "pr edit 1 --repo o/r --add-label needs-review",
+                "pr edit 2 --repo o/r --remove-label needs-review",
+            ]
+        );
+        let (result, _) = with_gh(
+            &[
+                ("pr list", json!([pr(1, &[])]).to_string()),
+                ("pr view", "x".into()),
+            ],
+            |gh| review_with("o/r", gh, &mut |_| Ok(true)),
+        );
+        assert!(result.is_err());
+    }
+
+    /// Each job with the trigger it needs, and no schedule: GitHub delays and skips those.
+    #[test]
+    fn the_workflow_runs_on_events() {
+        assert!(!WORKFLOW.contains("schedule:"), "{WORKFLOW}");
+        assert!(!WORKFLOW.contains("pull_request_target"), "{WORKFLOW}");
+        for line in [
+            "  push:\n    branches: [main]\n",
+            "  workflow_run:\n    workflows: [CI]\n    types: [requested, completed]\n",
+            "  issue_comment:\n",
+            "- run: cargo xtask pipeline sync\n",
+            "- run: cargo xtask pipeline gate \"$RUN\" \"$SHA\"\n",
+            "- run: cargo xtask pipeline review\n",
+            // Pushes with the workflow's own token start no CI.
+            "token: ${{ secrets.KEPLER_BOT_TOKEN || github.token }}",
+            "KEPLER_PUSH: ${{ secrets.KEPLER_BOT_TOKEN != '' }}",
+            // Two syncs at once could both comment on one head.
+            "group: pipeline-sync\n      cancel-in-progress: false\n",
+            "group: pipeline-review\n      cancel-in-progress: true\n",
+        ] {
+            assert!(WORKFLOW.contains(line), "{line}");
+        }
+        assert!(WORKFLOW.contains(&format!("{PUSH}: ${{{{ secrets.")));
+        // A comment that isn't a review record changes no label.
+        assert!(WORKFLOW.contains("startsWith(github.event.comment.body, 'Review (')"));
+    }
+}
