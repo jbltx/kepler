@@ -20,15 +20,12 @@ on:
 permissions:
   contents: write
 
-# Two releases at once would each write `versions.json` without the other's bundle.
-concurrency:
-  group: release
-  cancel-in-progress: false
-
 env:
   CARGO_INCREMENTAL: 0
   CARGO_TERM_COLOR: always
 
+# Each tag builds and attaches its bundle at once, with no group: a group keeps one pending run
+# and cancels the one before it, which would lose that tag's bundle. Only `index` takes turns.
 jobs:
   docs:
     runs-on: ubuntu-24.04
@@ -37,6 +34,8 @@ jobs:
       TAG: ${{ inputs.tag || github.ref_name }}
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -44,6 +43,7 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup
       - name: The tag is the version in Cargo.toml
+        id: version
         run: |
           version=$(cargo metadata --no-deps --locked --format-version 1 | jq -r '.packages[] | select(.name == "xtask") | .version')
           if [ "$TAG" != "v$version" ]; then
@@ -51,11 +51,38 @@ jobs:
             exit 1
           fi
           echo "VERSION=$version" >> "$GITHUB_ENV"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
       - run: cargo xtask docs --extend-css docs/guide/rustdoc.css
       - name: Attach the bundle to the release
         run: |
-          gh release view "$TAG" > /dev/null 2>&1 || gh release create "$TAG" --verify-tag --generate-notes
+          # GitHub may mark a regular release latest, also v1.2.0-rc.1. A `-` before any `+` makes
+          # a semver prerelease.
+          prerelease=
+          case "${VERSION%%+*}" in *-*) prerelease=--prerelease ;; esac
+          gh release view "$TAG" > /dev/null 2>&1 || gh release create "$TAG" --verify-tag --generate-notes $prerelease
           gh release upload "$TAG" "target/docs/kepler-docs-$VERSION.tar.gz" --clobber
+
+  # Two of these at once would each write `versions.json` without the other's bundle, so they take
+  # turns. The group keeps one pending job and cancels an older one: the newer starts after the
+  # older's bundle was attached, and lists it.
+  index:
+    needs: docs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    concurrency:
+      group: release-index
+      cancel-in-progress: false
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+      VERSION: ${{ needs.docs.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ inputs.tag || github.ref_name }}
+          persist-credentials: false
+      - uses: ./.github/actions/setup
       - name: List every bundle in versions.json
         run: |
           gh api --paginate "repos/$GH_REPO/releases" > releases.json

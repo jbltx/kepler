@@ -383,6 +383,8 @@ struct Drawn {
     /// Each instance, and the sphere around it, to cull them from the views of the shadows.
     instances: Vec<Instance>,
     bounds: Vec<(Vec3, f32)>,
+    /// The instances before this may cast shadows: those after are area lights that show.
+    casters: usize,
 }
 
 /// What a view of the shadows draws: its things, as parts of the instances of the shadows, and
@@ -792,10 +794,25 @@ impl Renderer {
         signs: &[Thing],
         figures: &[Figure],
     ) -> Drawn {
+        // The area lights that show, after the figures: they cast no shadow.
+        let shown: Vec<Figure> = self
+            .lights
+            .iter()
+            .filter_map(crate::area::surfaces)
+            .flatten()
+            .collect();
+        let with_lights;
+        let figures = if shown.is_empty() {
+            figures
+        } else {
+            with_lights = [figures, &shown].concat();
+            &with_lights[..]
+        };
         let mut instances = Vec::with_capacity(things.len() + signs.len() + figures.len());
         let mut bounds = Vec::with_capacity(instances.capacity());
         let things = parts(&mut instances, &mut bounds, things, false);
         let signs = parts(&mut instances, &mut bounds, signs, true);
+        let casters = instances.len() + figures.len() - shown.len();
         bounds.extend(figures.iter().map(Figure::bounds));
         self.textures.forget_unused();
         self.textures.write_looks(gpu, figures);
@@ -852,6 +869,7 @@ impl Renderer {
             plain,
             instances,
             bounds,
+            casters,
         }
     }
 
@@ -881,7 +899,9 @@ impl Renderer {
                 });
                 // Blends are drawn last, so a draw finds its sphere by its instance.
                 let figures = (0..drawn.figures.draws.len())
-                    .filter(|&f| sees(drawn.figures.draws[f].instance as usize))
+                    .map(|f| (f, drawn.figures.draws[f].instance as usize))
+                    .filter(|&(_, i)| i < drawn.casters && sees(i))
+                    .map(|(f, _)| f)
                     .collect();
                 Casting { things, figures }
             })

@@ -45,6 +45,7 @@ kepler-spatial = { path = "crates/sim/spatial" }
 kepler-ugas = { path = "crates/sim/ugas" }
 kepler-ui = { path = "crates/present/ui" }
 kepler-vfx = { path = "crates/present/vfx" }
+kepler-wire = { path = "crates/net/wire" }
 # Gives YAML as events, so that `kepler-content` decides what each scalar means.
 saphyr-parser = "=0.4.1"
 serde = { version = "1", default-features = false, features = ["derive", "std"] }
@@ -122,3 +123,11 @@ debug = false
 
 [profile.release]
 debug = false
+
+# The player in a browser, see `apps/player/web/run.mjs`. The page is downloaded, so it is built for
+# size: 0.5 MB less gzipped than `release`, for a few percent more time in the simulation.
+[profile.web]
+inherits = "release"
+lto = "fat"
+codegen-units = 1
+opt-level = "s"

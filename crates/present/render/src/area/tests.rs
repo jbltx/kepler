@@ -260,6 +260,7 @@ fn rectangle() -> Beam {
         toward: Vec3::new(0.2, -1.0, 0.1),
         across: Vec3::new(1.0, 0.0, 0.3),
         size: [1.2, 0.5],
+        visible: false,
     }
 }
 
@@ -267,6 +268,7 @@ fn disc() -> Beam {
     Beam::Disc {
         toward: Vec3::new(-0.3, -1.0, 0.2),
         radius: 0.4,
+        visible: false,
     }
 }
 
@@ -275,6 +277,7 @@ fn tube() -> Beam {
         along: Vec3::new(1.0, 0.1, 0.4),
         length: 1.5,
         radius: 0.05,
+        visible: false,
     }
 }
 
@@ -429,15 +432,18 @@ fn an_area_light_gives_out_as_much_light_as_a_bulb_of_the_same_strength() {
             toward: Vec3::new(0.2, -1.0, 0.1),
             across: Vec3::X,
             size: [0.01, 0.02],
+            visible: false,
         },
         Beam::Disc {
             toward: Vec3::new(0.2, -1.0, 0.1),
             radius: 0.01,
+            visible: false,
         },
         Beam::Tube {
             along: Vec3::new(1.0, 0.1, 0.4),
             length: 0.02,
             radius: 0.005,
+            visible: false,
         },
     ];
     for beam in [rectangle(), disc(), tube()].into_iter().chain(shrunk) {
@@ -471,15 +477,18 @@ fn an_area_light_shrunk_to_a_point_lights_as_a_bulb() {
             toward: Vec3::new(0.2, -1.0, 0.1),
             across: Vec3::X,
             size: [0.01, 0.01],
+            visible: false,
         },
         Beam::Disc {
             toward: Vec3::new(0.2, -1.0, 0.1),
             radius: 0.005,
+            visible: false,
         },
         Beam::Tube {
             along: Vec3::new(1.0, 0.1, 0.4),
             length: 0.01,
             radius: 0.005,
+            visible: false,
         },
     ];
     for beam in shrunk {
@@ -630,6 +639,7 @@ fn a_lamp_has_the_shape_and_radiance_of_its_light() {
         toward: Vec3::ZERO,
         across: Vec3::Y,
         size: [0.0, -1.0],
+        visible: false,
     }));
     assert_eq!(odd.toward, [0.0, -1.0, 0.0]);
     assert!(v3(odd.across).length() > 0.0 && odd.color[0].is_finite());
@@ -641,6 +651,7 @@ fn a_lamp_has_the_shape_and_radiance_of_its_light() {
             toward: way,
             across: way * 3.0,
             size: [1.2, 0.5],
+            visible: false,
         }));
         let (across, up, toward) = (v3(diagonal.across), v3(diagonal.up), v3(diagonal.toward));
         assert!((across.length() - 0.6).abs() < 1e-6, "{across:?}");
@@ -651,12 +662,14 @@ fn a_lamp_has_the_shape_and_radiance_of_its_light() {
         along: Vec3::ZERO,
         length: f32::NAN,
         radius: 0.0,
+        visible: false,
     }));
     assert!(odd.color[0].is_finite() && odd.radius == SMALLEST_AREA);
     assert!(
         Beam::Disc {
             toward: Vec3::Y,
-            radius: 1.0
+            radius: 1.0,
+            visible: false,
         }
         .is_area()
     );
@@ -755,6 +768,7 @@ fn the_shader_gives_the_same_light() {
             toward: -Vec3::Y,
             across: Vec3::X,
             size: [0.01, 0.01],
+            visible: false,
         }])
         .map(|b| Lamp::new(&light(b)))
         .collect();
@@ -886,5 +900,191 @@ fn the_fit_of_the_angle_over_its_sine_holds() {
             (fit - exact).abs() / exact < 1e-3,
             "{theta}: {fit} against {exact}"
         );
+    }
+}
+
+/// `beam` with its shape shown.
+fn shown(beam: Beam) -> Beam {
+    match beam {
+        Beam::Rectangle {
+            toward,
+            across,
+            size,
+            ..
+        } => Beam::Rectangle {
+            toward,
+            across,
+            size,
+            visible: true,
+        },
+        Beam::Disc { toward, radius, .. } => Beam::Disc {
+            toward,
+            radius,
+            visible: true,
+        },
+        Beam::Tube {
+            along,
+            length,
+            radius,
+            ..
+        } => Beam::Tube {
+            along,
+            length,
+            radius,
+            visible: true,
+        },
+        other => other,
+    }
+}
+
+/// Each triangle of `f`: its area times its normal.
+fn triangles(f: &crate::Figure) -> Vec<(Vec3, Vec3)> {
+    f.indices
+        .chunks(3)
+        .map(|t| {
+            let [a, b, c] = [0, 1, 2].map(|i| f.positions[t[i] as usize]);
+            ((a + b + c) * (1.0 / 3.0), (b - a).cross(c - a) * 0.5)
+        })
+        .collect()
+}
+
+/// Off, and for a light that isn't an area, nothing is drawn: the picture is as before.
+#[test]
+fn a_light_shows_only_when_asked() {
+    for beam in [rectangle(), disc(), tube()] {
+        assert!(!beam.shows());
+        assert!(surfaces(&light(beam)).is_none());
+        assert!(shown(beam).shows());
+        assert!(surfaces(&light(shown(beam))).is_some());
+    }
+    let cone = Beam::Cone {
+        toward: -Vec3::Y,
+        inner: 0.1,
+        outer: 0.2,
+    };
+    for beam in [Beam::Around, Beam::Parallel { toward: -Vec3::Y }, cone] {
+        assert_eq!(shown(beam), beam);
+        assert!(!beam.shows());
+        assert!(surfaces(&light(beam)).is_none());
+    }
+}
+
+/// The glowing side has the shape and size of the light and faces where it shines: the front of a
+/// rectangle or a disc, the round side of a tube, outward. The dark side is the rest, facing away.
+#[test]
+fn a_light_that_shows_has_its_own_shape() {
+    for (beam, area) in [
+        (rectangle(), 1.2 * 0.5),
+        (disc(), PI * 0.4 * 0.4),
+        (tube(), 2.0 * PI * 0.05 * 1.5),
+    ] {
+        let l = light(shown(beam));
+        let lamp = Lamp::new(&l);
+        let [glowing, dark] = surfaces(&l).unwrap();
+        assert_eq!(glowing.emissive, lamp.color);
+        assert_eq!(glowing.color, [0; 3]);
+        assert!(glowing.normals.iter().all(|&n| n == Vec3::ZERO), "unlit");
+        assert_eq!(dark.emissive, [0.0; 3]);
+        assert_eq!(dark.color, DARK);
+        for f in [&glowing, &dark] {
+            assert_eq!(f.positions.len(), f.normals.len());
+            assert!(f.indices.iter().all(|&i| (i as usize) < f.positions.len()));
+            assert_eq!(f.indices.len() % 3, 0);
+            assert!(!f.double_sided);
+        }
+        let (at, toward, along) = (v3(lamp.at), v3(lamp.toward), v3(lamp.across));
+        let front = triangles(&glowing);
+        let sum: f32 = front.iter().map(|(_, n)| n.length()).sum();
+        // A polygon of 32 sides has 0.6 % less area than its circle.
+        assert!((sum / area - 1.0).abs() < 0.01, "{sum} {area}");
+        let back = triangles(&dark);
+        if matches!(beam, Beam::Tube { .. }) {
+            let along = along.normalized().unwrap();
+            for (middle, n) in front {
+                let out = middle - at;
+                let out = out - along * out.dot(along);
+                assert!(n.dot(out) > 0.0 && n.dot(along).abs() < 1e-4);
+            }
+            // The ends, as wide as the tube.
+            let ends: f32 = back.iter().map(|(_, n)| n.length()).sum();
+            assert!(
+                (ends / (2.0 * PI * 0.05 * 0.05) - 1.0).abs() < 0.01,
+                "{ends}"
+            );
+            for (middle, n) in &back {
+                assert!(n.dot(along) * (*middle - at).dot(along) > 0.0, "away");
+            }
+            for (&p, &n) in dark.positions.iter().zip(&dark.normals) {
+                assert!(n.dot(p - at) > 0.0, "away");
+            }
+            for &p in &glowing.positions {
+                let d = p - at;
+                let off = d - along * d.dot(along);
+                assert!((off.length() - lamp.radius).abs() < 1e-4);
+                assert!(d.dot(along).abs() <= v3(lamp.across).length() + 1e-4);
+            }
+        } else {
+            assert!(front.iter().all(|(_, n)| n.dot(toward) > 0.0));
+            assert!(back.iter().all(|(_, n)| n.dot(toward) < 0.0));
+            let backs: f32 = back.iter().map(|(_, n)| n.length()).sum();
+            assert!((backs - sum).abs() < 1e-4);
+            assert!(dark.normals.iter().all(|&n| n == -toward));
+            // Behind the light, so that it doesn't light its own back.
+            for &p in &dark.positions {
+                assert!((p - at).dot(toward) < -SMALLEST_AREA * 0.9);
+                assert_eq!(
+                    shade(&lamp, &surface(-toward, 0.5, 0.0), -toward, p),
+                    [0.0; 3]
+                );
+            }
+            assert!(
+                glowing
+                    .positions
+                    .iter()
+                    .all(|&p| (p - at).dot(toward).abs() < 1e-5)
+            );
+        }
+    }
+}
+
+/// What the surface of a light gives out is what its shine on a mirror shows, where the mirror
+/// sees the middle of the light: the light looks the same seen straight or in a mirror.
+#[test]
+fn a_light_that_shows_glows_as_much_as_its_shine_on_a_mirror() {
+    for beam in [rectangle(), disc(), tube()] {
+        let l = light(shown(beam));
+        let lamp = Lamp::new(&l);
+        let at = v3(lamp.at);
+        // A point in front of the light, where it shines most.
+        let out = match beam {
+            Beam::Tube { .. } => crate::view::axes(v3(lamp.toward)).0,
+            _ => v3(lamp.toward),
+        };
+        let world = at + out * 0.6;
+        let mirror = Surface {
+            color: [1.0; 3],
+            ..surface(-out, SMOOTHEST, 1.0)
+        };
+        // Straight along the normal, then a little aside.
+        let aside = crate::view::axes(out).0;
+        for (world, to_eye) in [
+            (world, -out),
+            (
+                world + aside * 0.05,
+                (aside * 0.1 - out).normalized().unwrap(),
+            ),
+        ] {
+            let seen = shade(&lamp, &mirror, to_eye, world);
+            let fade = fade(&lamp, world);
+            let [glowing, _] = surfaces(&l).unwrap();
+            for i in 0..3 {
+                let (shine, own) = (seen[i] / fade, glowing.emissive[i]);
+                assert!(own > 0.0);
+                assert!(
+                    (shine / own - 1.0).abs() < 0.01,
+                    "{beam:?} {i}: {shine} {own}"
+                );
+            }
+        }
     }
 }

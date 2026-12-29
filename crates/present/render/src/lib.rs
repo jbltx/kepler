@@ -185,15 +185,24 @@ pub enum Beam {
         toward: Vec3,
         across: Vec3,
         size: [f32; 2],
+        /// Whether the rectangle itself shows, see [`Beam::shows`].
+        visible: bool,
     },
     /// From a lit disc around [`Light::at`], lit on the side that faces `toward`. See [`area`].
-    Disc { toward: Vec3, radius: f32 },
+    Disc {
+        toward: Vec3,
+        radius: f32,
+        /// Whether the disc itself shows, see [`Beam::shows`].
+        visible: bool,
+    },
     /// From a lit tube around [`Light::at`], as a fluorescent tube: `length` metres along
     /// `along`, lit all around. See [`area`].
     Tube {
         along: Vec3,
         length: f32,
         radius: f32,
+        /// Whether the tube itself shows, see [`Beam::shows`].
+        visible: bool,
     },
 }
 
@@ -204,6 +213,20 @@ impl Beam {
         matches!(
             self,
             Self::Rectangle { .. } | Self::Disc { .. } | Self::Tube { .. }
+        )
+    }
+
+    /// Whether the shape of an area light is drawn, as a surface that gives out the light's own
+    /// radiance, so that it looks as its shine on a mirror does and bloom spreads it. A light
+    /// isn't a thing, so without this only its light and its shine show. Its front glows and its
+    /// back is dark; the surface casts no shadow. Off, the picture is as before.
+    #[must_use]
+    pub fn shows(&self) -> bool {
+        matches!(
+            self,
+            Self::Rectangle { visible: true, .. }
+                | Self::Disc { visible: true, .. }
+                | Self::Tube { visible: true, .. }
         )
     }
 }
