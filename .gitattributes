@@ -1,4 +1,6 @@
 * text=auto eol=lf
 # Checked byte by byte.
 gates/ugas/** -text
-docs/screenshots/** filter=lfs diff=lfs merge=lfs -text
+docs/screenshots/**/*.png filter=lfs diff=lfs merge=lfs -text
+docs/screenshots/**/*.jpg filter=lfs diff=lfs merge=lfs -text
+docs/screenshots/**/*.webp filter=lfs diff=lfs merge=lfs -text
