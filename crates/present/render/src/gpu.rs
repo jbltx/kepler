@@ -126,7 +126,12 @@ impl Gpu {
 
 /// A function of its own, so that a test runs it also on a machine that has a graphics card.
 fn no_card(why: impl std::fmt::Display) -> Error {
-    let needs = if cfg!(target_arch = "wasm32") {
+    no_card_in(cfg!(target_arch = "wasm32"), why)
+}
+
+/// Takes the target as a value, so that a native test checks the browser's words too (#536).
+fn no_card_in(browser: bool, why: impl std::fmt::Display) -> Error {
+    let needs = if browser {
         "WebGPU, and this browser doesn't offer it on this machine"
     } else {
         "Metal on a Mac, and Vulkan elsewhere"
@@ -410,12 +415,32 @@ mod tests {
 
     #[test]
     fn without_a_graphics_card_the_error_says_what_kepler_needs() {
-        let e = no_card("the driver said no").to_string();
+        let e = no_card_in(false, "the driver said no").to_string();
         assert!(
             e.starts_with("no graphics card found. Kepler needs Metal"),
             "{e}"
         );
         assert!(e.ends_with("\nthe driver said no"), "{e}");
+    }
+
+    #[test]
+    fn without_webgpu_the_error_names_the_browser() {
+        let e = no_card_in(true, "no adapter").to_string();
+        assert!(
+            e.starts_with("no graphics card found. Kepler needs WebGPU"),
+            "{e}"
+        );
+        assert!(e.ends_with("\nno adapter"), "{e}");
+    }
+
+    /// The same test binary runs on wasm32, where the browser's words are the right ones (#536).
+    #[test]
+    fn the_error_fits_the_target() {
+        let browser = cfg!(target_arch = "wasm32");
+        assert_eq!(
+            no_card("why").to_string(),
+            no_card_in(browser, "why").to_string()
+        );
     }
 
     #[test]
