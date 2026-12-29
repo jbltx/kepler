@@ -19,7 +19,7 @@
   "kepler-player": 89.38,
   "kepler-protocol": 97.53,
   "kepler-render": 97.82,
-  "kepler-render-samples": 93.65,
+  "kepler-render-samples": 93.79,
   "kepler-replay": 99.35,
   "kepler-scenes": 99.87,
   "kepler-script": 93.16,
@@ -27,7 +27,8 @@
   "kepler-spatial": 100,
   "kepler-test-engine": 99.28,
   "kepler-test-mischief": 88.05,
-  "kepler-ugas": 99.36,
+  "kepler-ugas": 99.38,
   "kepler-ui": 98.24,
+  "kepler-vfx": 98.42,
   "kepler-wire": 99.56
 }
