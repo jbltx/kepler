@@ -341,7 +341,7 @@ fn the_graphics_card_lists_what_the_rust_lists() {
     binner.write(&gpu, &lamps);
     let grid = Grid::new(&VIEW, ASPECT, first, lamps.len(), true).jittered(SMALL);
     let mut encoder = gpu.device.create_command_encoder(&Default::default());
-    binner.bin(&gpu, &mut encoder, &grid);
+    binner.bin(&gpu, &mut encoder, &grid, None);
     let size = binner.clusters.size();
     let read = gpu.device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("read"),

@@ -1,6 +1,7 @@
 //! A sample in a window, or in a canvas of a web page. The keys of the panel change it.
 
 use crate::panel::DIAL_KEYS;
+use crate::readout::{Clock, ms};
 use crate::{Drawer, Result, Sample, State};
 use kepler_render::{Gpu, Screen};
 use std::sync::Arc;
@@ -27,6 +28,8 @@ pub enum Action {
     /// The line of the split screen, by this share of the width.
     Move(f32),
     Panel,
+    /// The frame rate and what the renderer drew.
+    Stats,
     /// The camera as the sample has it.
     Reset,
 }
@@ -53,6 +56,7 @@ pub fn action(key: &Key) -> Option<Action> {
             }
             match c.to_ascii_lowercase() {
                 'h' => Some(Action::Panel),
+                'f' => Some(Action::Stats),
                 'r' => Some(Action::Reset),
                 _ => None,
             }
@@ -61,8 +65,24 @@ pub fn action(key: &Key) -> Option<Action> {
     }
 }
 
+/// What is shown over the picture.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Overlays {
+    pub panel: bool,
+    pub stats: bool,
+}
+
+impl Default for Overlays {
+    fn default() -> Self {
+        Self {
+            panel: true,
+            stats: true,
+        }
+    }
+}
+
 /// Changes `state` for `action`. `true` if the post passes have to be made again.
-pub fn apply(sample: &Sample, state: &mut State, action: Action, panel: &mut bool) -> bool {
+pub fn apply(sample: &Sample, state: &mut State, action: Action, shown: &mut Overlays) -> bool {
     match action {
         Action::Flip(n) => state.flip(sample, n),
         Action::Turn(n, steps) => {
@@ -78,7 +98,11 @@ pub fn apply(sample: &Sample, state: &mut State, action: Action, panel: &mut boo
             state.split.is_some()
         }
         Action::Panel => {
-            *panel = !*panel;
+            shown.panel = !shown.panel;
+            false
+        }
+        Action::Stats => {
+            shown.stats = !shown.stats;
             false
         }
         Action::Reset => {
@@ -152,9 +176,12 @@ impl Open {
 struct Viewer {
     sample: Sample,
     state: State,
-    panel: bool,
+    shown: Overlays,
     open: Option<Open>,
     start: Instant,
+    /// The processor's time of a frame leaves out the waits for the screen, which only say its
+    /// refresh rate.
+    clock: Clock,
     cursor: Option<PhysicalPosition<f64>>,
     dragging: bool,
 }
@@ -164,9 +191,10 @@ impl Viewer {
         Self {
             state: State::new(&sample),
             sample,
-            panel: true,
+            shown: Overlays::default(),
             open: None,
             start: Instant::now(),
+            clock: Clock::new(Instant::now()),
             cursor: None,
             dragging: false,
         }
@@ -184,15 +212,31 @@ impl Viewer {
         match event {
             WindowEvent::Resized(size) => open.screen.resize(&open.gpu, size.into()),
             WindowEvent::RedrawRequested => {
+                let now = Instant::now();
+                if open.drawer.is_measured() != self.shown.stats {
+                    open.drawer.set_measured(&open.gpu, self.shown.stats);
+                    self.clock.forget();
+                }
+                if let Some((at, interval, cpu)) = self.clock.start(now) {
+                    open.drawer.tick(at, interval, cpu);
+                }
+                let mut cpu = 0.0;
                 if let Some(frame) = open.screen.frame(&open.gpu)? {
+                    let drawing = Instant::now();
                     let time = self.start.elapsed().as_secs_f32();
                     #[allow(clippy::cast_possible_truncation)] // A scale is small.
-                    let scale = self.panel.then(|| open.window.scale_factor() as f32);
+                    let scale = open.window.scale_factor() as f32;
+                    let panel = self.shown.panel.then_some(scale);
                     open.drawer
-                        .draw(&open.gpu, &frame, &self.sample, &self.state, time, scale);
+                        .draw(&open.gpu, &frame, &self.sample, &self.state, time, panel);
+                    if self.shown.stats {
+                        open.drawer.draw_stats(&open.gpu, &frame, scale);
+                    }
+                    cpu = ms(drawing.elapsed());
                     open.window.pre_present_notify();
                     open.screen.show(&open.gpu, frame);
                 }
+                self.clock.drawn(now, cpu);
                 open.window.request_redraw();
             }
             WindowEvent::KeyboardInput {
@@ -205,7 +249,7 @@ impl Viewer {
                 ..
             } => {
                 if let Some(action) = action(&logical_key) {
-                    let changed = apply(&self.sample, &mut self.state, action, &mut self.panel);
+                    let changed = apply(&self.sample, &mut self.state, action, &mut self.shown);
                     if changed {
                         open.drawer.set(&open.gpu, &self.sample, &self.state);
                     }
@@ -293,6 +337,7 @@ impl ApplicationHandler<Opened> for App {
             open.drawer.set(&open.gpu, &viewer.sample, &viewer.state);
             open.window.request_redraw();
             viewer.start = Instant::now();
+            viewer.clock = Clock::new(viewer.start);
             viewer.open = Some(open);
         });
         self.end(events, opened);
@@ -336,6 +381,7 @@ mod tests {
         assert_eq!(action(&key("[")), Some(Action::Turn(0, -1.0)));
         assert_eq!(action(&key("'")), Some(Action::Turn(1, 1.0)));
         assert_eq!(action(&key("H")), Some(Action::Panel));
+        assert_eq!(action(&key("f")), Some(Action::Stats));
         assert_eq!(action(&key("r")), Some(Action::Reset));
         assert_eq!(action(&key("x")), None);
         assert_eq!(action(&Key::Named(NamedKey::Tab)), Some(Action::Split));
@@ -368,26 +414,33 @@ mod tests {
             most: 2.0,
         });
         let mut state = State::new(&sample);
-        let mut panel = true;
-        assert!(apply(&sample, &mut state, Action::Flip(1), &mut panel));
+        let mut shown = Overlays::default();
+        assert!(apply(&sample, &mut state, Action::Flip(1), &mut shown));
         assert!(!state.is_on("pictures"));
-        assert!(!apply(&sample, &mut state, Action::Flip(9), &mut panel));
-        assert!(apply(&sample, &mut state, Action::Turn(0, 1.0), &mut panel));
+        assert!(!apply(&sample, &mut state, Action::Flip(9), &mut shown));
+        assert!(apply(&sample, &mut state, Action::Turn(0, 1.0), &mut shown));
         assert!(!apply(
             &sample,
             &mut state,
             Action::Turn(5, 1.0),
-            &mut panel
+            &mut shown
         ));
         // The line moves, but there is no split yet.
-        assert!(!apply(&sample, &mut state, Action::Move(0.1), &mut panel));
-        assert!(apply(&sample, &mut state, Action::Split, &mut panel));
-        assert!(apply(&sample, &mut state, Action::Move(0.9), &mut panel));
+        assert!(!apply(&sample, &mut state, Action::Move(0.1), &mut shown));
+        assert!(apply(&sample, &mut state, Action::Split, &mut shown));
+        assert!(apply(&sample, &mut state, Action::Move(0.9), &mut shown));
         assert!((state.split_at - 0.95).abs() < 1e-6);
-        assert!(!apply(&sample, &mut state, Action::Panel, &mut panel));
-        assert!(!panel);
+        assert!(!apply(&sample, &mut state, Action::Panel, &mut shown));
+        assert!(!apply(&sample, &mut state, Action::Stats, &mut shown));
+        assert_eq!(
+            shown,
+            Overlays {
+                panel: false,
+                stats: false
+            }
+        );
         state.yaw = 1.0;
-        assert!(!apply(&sample, &mut state, Action::Reset, &mut panel));
+        assert!(!apply(&sample, &mut state, Action::Reset, &mut shown));
         assert!(state.yaw == 0.0 && (state.zoom - 1.0).abs() < 1e-6);
     }
 }

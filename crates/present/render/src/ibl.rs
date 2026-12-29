@@ -95,6 +95,11 @@ pub struct Cube {
 }
 
 impl Cube {
+    /// Bytes of every level of every face.
+    pub(crate) fn bytes(&self) -> u64 {
+        crate::stats::bytes(&self.texture)
+    }
+
     /// `count` cubes, each face `size` pixels wide, with `levels` levels, at most as many as halve
     /// the size down to 1.
     ///
