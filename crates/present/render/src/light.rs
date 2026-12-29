@@ -46,13 +46,23 @@ impl Lamp {
                 let outer = outer.clamp(0.0, std::f32::consts::PI);
                 let (sin_outer, cos_outer) = outer.sin_cos();
                 let inner = inner.clamp(0.0, outer).cos();
-                // Narrow cones keep their real width: their cosines differ by less than 1e-4.
-                // Only a cone of no width, at the resolution of f32 near 1, gets a hard edge.
-                let scale = 1.0 / (inner - cos_outer).max(f32::EPSILON);
+                // Narrow cones keep their real width, however small: near 1 the cosines of a cone
+                // under 0.00035 rad differ by one step of f32, less than its epsilon. Only a cone
+                // of no width gets a hard edge, full from its outer cosine on.
+                let width = inner - cos_outer;
+                let (scale, offset) = if width > 0.0 {
+                    let scale = 1.0 / width;
+                    (scale, -cos_outer * scale)
+                } else {
+                    // 2^24: one step of f32 below 1 takes the cone from 1 to 0. A power of two
+                    // keeps the outer cosine exact in the offset.
+                    const HARD: f32 = 16_777_216.0;
+                    (HARD, 1.0 - cos_outer * HARD)
+                };
                 (
                     toward.normalized().unwrap_or(-Vec3::Y),
                     scale,
-                    -cos_outer * scale,
+                    offset,
                     cos_outer,
                     sin_outer,
                 )
@@ -313,6 +323,37 @@ mod tests {
         assert_eq!(narrow(0.011), 0.0);
         let hard = spot(0.1, 0.1);
         assert_eq!((hard(0.0), hard(0.09), hard(0.11)), (1.0, 1.0, 0.0));
+    }
+
+    /// Below 0.00035 rad, the cosines of the inner and outer angles differ by less than the
+    /// epsilon of f32, or not at all.
+    #[test]
+    fn the_narrowest_cones_are_full_on_their_axis() {
+        let spot = |inner: f32, outer: f32| {
+            let l = Lamp::new(&Light {
+                beam: Beam::Cone {
+                    toward: -Vec3::Y,
+                    inner,
+                    outer,
+                },
+                ..lamp(1.0, 1.0)
+            });
+            move |cos: f32| {
+                let cone = (cos * l.scale + l.offset).clamp(0.0, 1.0);
+                cone * cone
+            }
+        };
+        let below = 1.0 - f32::EPSILON / 2.0;
+        // One step of f32 apart.
+        assert_eq!(0.0003f32.cos(), below);
+        let one_step = spot(0.0, 0.0003);
+        assert_eq!((one_step(1.0), one_step(below)), (1.0, 0.0));
+        // The same cosine: a hard edge, full on it.
+        assert_eq!(0.0001f32.cos(), 1.0);
+        let none = spot(0.0, 0.0001);
+        assert_eq!((none(1.0), none(below)), (1.0, 0.0));
+        let none = spot(0.0002, 0.0002);
+        assert_eq!((none(1.0), none(below)), (1.0, 0.0));
     }
 
     /// Where a black body lies on the chromaticity diagram, after Kim et al. (2002), a cubic

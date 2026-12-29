@@ -154,6 +154,89 @@ fn culling_never_leaves_out_a_lamp_that_reaches_a_point() {
     assert!(clusters.mean() < 30.0, "{}", clusters.mean());
 }
 
+/// A small picture, so that half a pixel is much more than the margin.
+const SMALL: [u32; 2] = [64, 36];
+
+/// A point that a pixel at a side of a jittered picture of [`SMALL`] may show, up to half a
+/// pixel outside the picture, and the way out of it. It lies just before the far end of a slice,
+/// where the box of an outer cluster is no wider than the picture.
+fn at_a_side(random: &mut Random) -> (Vec3, Vec3) {
+    #[allow(clippy::cast_precision_loss)] // Small numbers.
+    let half_pixel = SMALL.map(|n| 1.0 / n as f32);
+    let (x, y) = (
+        random.between(-1.0 - half_pixel[0], 1.0 + half_pixel[0]),
+        random.between(-1.0 - half_pixel[1], 1.0 + half_pixel[1]),
+    );
+    let ((right, up, _), _) = VIEW.frame(ASPECT);
+    let (side, beyond) = (random.next(), random.next());
+    let past = |n: f32| 1.0 + beyond * n;
+    let (x, y, out) = match side {
+        side if side < 0.25 => (past(half_pixel[0]), y, right),
+        side if side < 0.5 => (-past(half_pixel[0]), y, -right),
+        side if side < 0.75 => (x, past(half_pixel[1]), up),
+        _ => (x, -past(half_pixel[1]), -up),
+    };
+    let way = VIEW.ray(ASPECT, x, y);
+    let ahead = (VIEW.target - VIEW.eye).normalized().unwrap();
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // From 0 to 20.
+    let slice = (random.next() * 20.0) as u32;
+    #[allow(clippy::cast_precision_loss)] // Small numbers.
+    let depth = NEAR * ((slice + 1) as f32 / slice_scale()).exp() * 0.999;
+    (VIEW.eye + way * (depth / way.dot(ahead)), out * depth)
+}
+
+/// With jitter, a pixel at a side reads the lamps of a point outside the picture. Each point has
+/// a small bulb just beyond it, which a cluster that ends at the picture's side, grown only by
+/// the margin, leaves out.
+#[test]
+fn culling_leaves_out_no_lamp_at_the_sides_of_a_jittered_picture() {
+    let mut random = Random(5);
+    let (points, lights): (Vec<Vec3>, Vec<Light>) = (0..200)
+        .map(|_| {
+            let (p, out) = at_a_side(&mut random);
+            // As far out as it reaches, both in proportion to the depth.
+            let reach = out.length() * 0.01;
+            let bulb = Light {
+                at: p + out * 0.005,
+                color: [255; 3],
+                strength: 1.0,
+                reach,
+                beam: Beam::Around,
+            };
+            (p, bulb)
+        })
+        .unzip();
+    let (all, _) = lamps(&lights, VIEW.eye);
+    let (given, _) = chosen(&lights, VIEW.eye);
+    let misses = |clusters: &Clusters| {
+        let mut misses = 0;
+        for &p in &points {
+            let listed = clusters.at(p);
+            for (lamp, &index) in all.iter().zip(&given) {
+                misses += usize::from(reaches(lamp, p) && !listed.contains(&index));
+            }
+        }
+        misses
+    };
+    let jittered = Clusters::jittered(&VIEW, SMALL, &lights);
+    assert!(jittered.most() <= CLUSTER_LIGHTS as usize);
+    assert_eq!(misses(&jittered), 0, "lamps that culling leaves out");
+    // Without jitter the grid is as before, and these points are outside the picture.
+    let plain = Clusters::new(&VIEW, ASPECT, &lights);
+    let missed = misses(&plain);
+    assert!(missed > 50, "{missed}");
+    // Only the outer clusters grow.
+    let inner = TILES[0] + 1;
+    assert_eq!(jittered.lists[inner as usize], plain.lists[inner as usize]);
+    let (low, high) = Grid::new(&VIEW, ASPECT, 0, 0, true)
+        .jittered(SMALL)
+        .bounds(inner);
+    assert_eq!(
+        (low, high),
+        Grid::new(&VIEW, ASPECT, 0, 0, true).bounds(inner)
+    );
+}
+
 #[test]
 fn a_spot_lists_fewer_clusters_than_a_bulb_of_the_same_reach() {
     let bulb = Light {
@@ -244,11 +327,12 @@ fn the_graphics_card_lists_what_the_rust_lists() {
     let (gpu, draws) = gpu();
     let mut random = Random(11);
     let lights = scattered(300, &mut random);
-    let clusters = Clusters::new(&VIEW, ASPECT, &lights);
+    // Jittered, so that the outer clusters grow too.
+    let clusters = Clusters::jittered(&VIEW, SMALL, &lights);
     let binner = Binner::new(&gpu);
     let (lamps, first) = lamps(&lights, VIEW.eye);
     binner.write(&gpu, &lamps);
-    let grid = Grid::new(&VIEW, ASPECT, first, lamps.len(), true);
+    let grid = Grid::new(&VIEW, ASPECT, first, lamps.len(), true).jittered(SMALL);
     let mut encoder = gpu.device.create_command_encoder(&Default::default());
     binner.bin(&gpu, &mut encoder, &grid);
     let size = binner.clusters.size();

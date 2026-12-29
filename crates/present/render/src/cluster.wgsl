@@ -28,9 +28,9 @@ struct Grid {
     count: u32,
     // 0 when every pixel reads every lamp, such as for the faces of a cube.
     culled: u32,
-    pad0: u32,
-    pad1: u32,
-    pad2: u32,
+    pad: u32,
+    // How far the outer clusters reach past the sides of the picture, at a depth of one metre.
+    edge: vec2f,
 }
 
 // The cluster that holds a point of the world. Points outside the view go to the nearest.
@@ -61,8 +61,12 @@ fn cluster_bounds(g: Grid, c: u32) -> Bounds {
     let low = (vec2f(f32(x), f32(y)) / tiles * 2.0 - 1.0) * g.half;
     let high = (vec2f(f32(x + 1u), f32(y + 1u)) / tiles * 2.0 - 1.0) * g.half;
     // Across, the frustum is widest at its far end, on the side away from the middle.
-    let lo = min(low * near, low * far);
-    let hi = max(high * near, high * far);
+    // A jittered pixel at a side can show a point outside the picture, which `cluster_of` puts
+    // into the outer cluster.
+    let outer = g.edge * far;
+    let lo = min(low * near, low * far) - select(vec2f(0.0), outer, vec2u(x, y) == vec2u(0u));
+    let last = vec2u(TILES_X - 1u, TILES_Y - 1u);
+    let hi = max(high * near, high * far) + select(vec2f(0.0), outer, vec2u(x, y) == last);
     let margin = MARGIN * far;
     return Bounds(vec3f(lo, -far) - margin, vec3f(hi, -near) + margin);
 }

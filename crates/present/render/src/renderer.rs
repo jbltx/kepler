@@ -699,7 +699,10 @@ impl Renderer {
         let drawn = self.prepare(gpu, things, signs, figures);
         #[allow(clippy::cast_precision_loss)] // A picture is never 2^24 pixels wide.
         let aspect = frame.size[0] as f32 / frame.size[1] as f32;
-        let grid = self.write_lamps(gpu, view, aspect, self.culled);
+        let mut grid = self.write_lamps(gpu, view, aspect, self.culled);
+        if self.post.as_ref().is_some_and(|post| post.chain.jitters()) {
+            grid = grid.jittered(frame.size);
+        }
         let mut globals = globals(view, frame.size, grid, &self.probes);
         let camera = Camera::of(view, aspect);
         if let Some(post) = &mut self.post {
@@ -1291,16 +1294,14 @@ mod tests {
             .iter()
             .map(|m| (m.name.as_deref().unwrap(), m.offset as usize))
             .collect();
-        let pad = offset_of!(Grid, pad);
         let expected = [
             ("eye_from_world", offset_of!(Grid, eye_from_world)),
             ("half", offset_of!(Grid, half)),
             ("first", offset_of!(Grid, first)),
             ("count", offset_of!(Grid, count)),
             ("culled", offset_of!(Grid, culled)),
-            ("pad0", pad),
-            ("pad1", pad + 4),
-            ("pad2", pad + 8),
+            ("pad", offset_of!(Grid, pad)),
+            ("edge", offset_of!(Grid, edge)),
         ];
         assert_eq!(found, expected);
         assert_eq!(span as usize, size_of::<Grid>());
