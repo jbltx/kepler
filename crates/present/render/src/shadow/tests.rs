@@ -658,7 +658,7 @@ fn before_shadows() -> String {
     crate::brdf::wgsl(1, 0)
         + include_str!("../brdf.wgsl")
         + &crate::cluster::wgsl()
-        + &crate::area::wgsl()
+        + &crate::area::shader(true)
 }
 
 // What follows draws, on a graphics card if there is one. Without, it checks only the calls.
@@ -1821,6 +1821,54 @@ fn a_view_of_the_shadows_draws_only_what_may_cast_into_it() {
         drawn.len()
     );
     assert!(drawn.len() == 40 && pairs * 4 < all, "{pairs} of {all}");
+}
+
+/// A frame draws with the code of area lights only while it has one, and that code changes no
+/// pixel where no area light reaches.
+#[test]
+fn only_a_frame_with_area_lights_draws_with_their_code() {
+    let (gpu, draws) = gpu();
+    let (floor, mut things) = stage();
+    things.push(floor);
+    let bulb = Light {
+        strength: 6.0,
+        reach: 12.0,
+        ..light(Vec3::new(0.4, 3.6, 0.3), Beam::Around)
+    };
+    // Far from what the view sees, so that it lights nothing there.
+    let far = Light {
+        at: Vec3::new(0.0, 3.0, -300.0),
+        reach: 2.0,
+        shadows: false,
+        ..area(Beam::Disc {
+            toward: -Vec3::Y,
+            radius: 0.5,
+        })
+    };
+    let canvas = Canvas::new(&gpu, SIZE);
+    let mut renderer = Renderer::new(&gpu, Canvas::FORMAT);
+    let mut picture = |lights: &[Light]| {
+        renderer.set_lights(lights);
+        renderer.draw(&gpu, &canvas.frame(), &VIEW, &things);
+        (renderer.has_areas, canvas.read(&gpu).unwrap())
+    };
+    let (areas, plain) = picture(&[bulb]);
+    assert!(!areas);
+    let (areas, with) = picture(&[bulb, far]);
+    assert!(areas);
+    let (areas, again) = picture(&[bulb]);
+    assert!(!areas);
+    if draws {
+        assert!(plain == again);
+        let most = plain
+            .iter()
+            .zip(&with)
+            .map(|(a, b)| a.abs_diff(*b))
+            .max()
+            .unwrap();
+        assert!(most <= 1, "{most}");
+        assert!(plain.iter().any(|&b| b > 40), "the bulb lights the stage");
+    }
 }
 
 /// Culling the things of each view of the shadows changes no pixel, with lights of every kind,

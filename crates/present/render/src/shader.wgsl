@@ -1,6 +1,7 @@
 // Comes after brdf.wgsl, which has `Surface`, `seen` and `reflected_seen`, ibl.wgsl, which has the light
-// around, cluster.wgsl, which has `Lamp`, `Grid` and `cluster_of`, area.wgsl, which has
-// `area_light`, and shadow.wgsl, which has `ShadowView`, `cascaded` and `lamp_through`. `PROBES` and `LEVELS` come before them, see `ibl.rs`.
+// around, cluster.wgsl, which has `Lamp`, `Grid` and `cluster_of`, `area::shader`, which has
+// `AREA_LIGHTS` and `area_light`, and shadow.wgsl, which has `ShadowView`, `cascaded` and
+// `lamp_through`. `PROBES` and `LEVELS` come before them, see `ibl.rs`.
 
 // A reflection probe: its box, how far inside it fades, and where it was captured. Probe `i` is
 // cube `i + 1` of the environment, which starts with the sky's.
@@ -184,7 +185,8 @@ fn lamp(l: Lamp, world: vec3f) -> Lit {
 
 // What lamp `l` gives a surface `s` at `world` seen from `eye`, through its shadows and cookie.
 fn lamp_light(s: Surface, eye: Seen, l: Lamp, world: vec3f, normal: vec3f) -> vec3f {
-    if l.shape != 0u {
+    // Without area lights in the frame, the shader has none of their code, see `area::shader`.
+    if AREA_LIGHTS && l.shape != 0u {
         let light = area_light(l, s, eye, world);
         if all(light == vec3f(0.0)) {
             return vec3f(0.0);

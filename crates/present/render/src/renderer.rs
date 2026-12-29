@@ -23,16 +23,16 @@ const SKY: [f32; 3] = [0.50, 0.63, 0.78];
 /// The light of the sun on a surface that faces it, over π: what a white matt surface gives back.
 const SUN: [f32; 3] = [1.15, 1.08, 0.96];
 
-/// The shader, the BRDF that it calls and the BRDF's table, the light around, the clusters and
-/// the shadows.
-fn shader() -> String {
+/// The shader, the BRDF that it calls and the BRDF's table, the light around, the clusters,
+/// the area lights if `areas`, and the shadows.
+fn shader(areas: bool) -> String {
     format!(
         "const PROBES: u32 = {PROBES}u;\nconst LEVELS: u32 = {LEVELS}u;\n{}{}{}{}{}{}{}",
         crate::brdf::wgsl(3, 3),
         include_str!("brdf.wgsl"),
         include_str!("ibl.wgsl"),
         crate::cluster::wgsl(),
-        crate::area::wgsl(),
+        crate::area::shader(areas),
         crate::shadow::wgsl(),
         include_str!("shader.wgsl")
     )
@@ -205,14 +205,71 @@ impl Model {
     }
 }
 
-pub struct Renderer {
-    format: TextureFormat,
+/// The pipelines that draw the scene, from one variant of the shader.
+struct ScenePipelines {
     picture: wgpu::RenderPipeline,
     /// The same into the layers of post effects: light beyond 1, normals, roughness and
     /// metalness.
-    picture_layers: wgpu::RenderPipeline,
+    layers: wgpu::RenderPipeline,
     /// The same into a face of a cube: light beyond 1, one sample, mirrored.
     capture: wgpu::RenderPipeline,
+}
+
+impl ScenePipelines {
+    fn new(
+        device: &wgpu::Device,
+        format: TextureFormat,
+        shader: &wgpu::ShaderModule,
+        groups: &Groups,
+        shadow: &wgpu::BindGroupLayout,
+    ) -> Self {
+        let all = [
+            Some(&groups.globals),
+            Some(shadow),
+            Some(&groups.textures),
+            Some(&groups.environment),
+        ];
+        let picture = |colors: &[TextureFormat], samples, mirrored| {
+            pipeline(device, shader, "vertex", &all, colors, samples, mirrored)
+        };
+        Self {
+            picture: picture(&[format], SAMPLES, false),
+            layers: picture(&[HDR, HDR, HDR], SAMPLES, false),
+            capture: picture(&[crate::ibl::FORMAT], 1, true),
+        }
+    }
+}
+
+/// `areas` where the frame has area lights and they are made, else `plain`.
+fn pick<'a>(
+    plain: &'a ScenePipelines,
+    areas: Option<&'a ScenePipelines>,
+    has_areas: bool,
+) -> &'a ScenePipelines {
+    match areas {
+        Some(areas) if has_areas => areas,
+        _ => plain,
+    }
+}
+
+/// The layouts of the groups that the scene's pipelines read besides the shadows, to make one
+/// later.
+struct Groups {
+    globals: wgpu::BindGroupLayout,
+    textures: wgpu::BindGroupLayout,
+    environment: wgpu::BindGroupLayout,
+}
+
+pub struct Renderer {
+    format: TextureFormat,
+    /// Without area lights: no pixel pays for their code in a frame that has none.
+    plain: ScenePipelines,
+    /// With area lights, made the first time a frame has one.
+    areas: Option<ScenePipelines>,
+    /// Whether the lamps of the last frame or capture have an area light, so that it draws with
+    /// `areas`.
+    pub(crate) has_areas: bool,
+    groups: Groups,
     shadow: wgpu::RenderPipeline,
     /// [`GLOBALS`] of them, [`GLOBALS_STRIDE`] apart.
     globals: wgpu::Buffer,
@@ -371,23 +428,20 @@ impl Renderer {
         );
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("shader.wgsl"),
-            source: wgpu::ShaderSource::Wgsl(shader().into()),
+            source: wgpu::ShaderSource::Wgsl(shader(false).into()),
         });
         let textures = Textures::new(gpu);
-        let all = [
-            Some(&globals_layout),
-            Some(&shadow_layout),
-            Some(&textures.layout),
-            Some(&environment_layout),
-        ];
-        let picture = |colors: &[TextureFormat], samples, mirrored| {
-            pipeline(device, &shader, "vertex", &all, colors, samples, mirrored)
+        let groups = Groups {
+            globals: globals_layout,
+            textures: textures.layout.clone(),
+            environment: environment_layout,
         };
         let mut renderer = Self {
             format,
-            picture: picture(&[format], SAMPLES, false),
-            picture_layers: picture(&[HDR, HDR, HDR], SAMPLES, false),
-            capture: picture(&[crate::ibl::FORMAT], 1, true),
+            plain: ScenePipelines::new(device, format, &shader, &groups, &shadow_layout),
+            areas: None,
+            has_areas: false,
+            groups,
             // It draws the atlas, so it can't read it.
             shadow: pipeline(
                 device,
@@ -688,6 +742,19 @@ impl Renderer {
         let plan = Plan::of(view, aspect, &self.lights, &given, first, self.atlas.budget);
         let mut lamps = lamps(&self.lights, view.eye).0;
         plan.apply(&mut lamps);
+        self.has_areas = lamps.iter().any(|l| l.shape != crate::area::POINT);
+        if self.has_areas && self.areas.is_none() {
+            let shader = gpu
+                .device
+                .create_shader_module(wgpu::ShaderModuleDescriptor {
+                    label: Some("shader.wgsl with area lights"),
+                    source: wgpu::ShaderSource::Wgsl(shader(true).into()),
+                });
+            let (device, groups) = (&gpu.device, &self.groups);
+            let areas =
+                ScenePipelines::new(device, self.format, &shader, groups, &self.shadow_layout);
+            self.areas = Some(areas);
+        }
         self.binner.write(gpu, &lamps);
         self.atlas.write(gpu, &plan);
         self.plan = Some(plan);
@@ -727,6 +794,11 @@ impl Renderer {
             let depth = layer(&gpu.device, [size; 2], DEPTH, 1, usage);
             self.capture_depth = Some((size, depth));
         }
+    }
+
+    /// The pipelines of the scene for the lamps of the last frame or capture.
+    fn pictures(&self) -> &ScenePipelines {
+        pick(&self.plain, self.areas.as_ref(), self.has_areas)
     }
 
     /// Draws each view of the plan into its tile of the atlas, with what `casting` says it sees:
@@ -796,7 +868,7 @@ impl Renderer {
                 depth_stencil_attachment: Some(cleared(depth, wgpu::StoreOp::Discard)),
                 ..Default::default()
             });
-            pass.set_pipeline(&self.capture);
+            pass.set_pipeline(&self.pictures().capture);
             let offset = u32::try_from((slot + face as usize) as u64 * GLOBALS_STRIDE)
                 .expect("a few kilobytes");
             pass.set_bind_group(0, &self.globals_group, &[offset]);
@@ -878,6 +950,7 @@ impl Renderer {
                 })
             };
             let resolved;
+            let pictures = pick(&self.plain, self.areas.as_ref(), self.has_areas);
             let (colors, depth, store, picture) = match &mut self.post {
                 Some(post) => {
                     resolved = post.resolved();
@@ -892,13 +965,13 @@ impl Renderer {
                         colors,
                         &layers.depth,
                         wgpu::StoreOp::Store,
-                        &self.picture_layers,
+                        &pictures.layers,
                     )
                 }
                 None => {
                     let (_, color, depth) = self.layers.as_ref().expect("made above");
                     let colors = vec![attachment(color, &frame.view, sky)];
-                    (colors, depth, wgpu::StoreOp::Discard, &self.picture)
+                    (colors, depth, wgpu::StoreOp::Discard, &pictures.picture)
                 }
             };
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -1292,7 +1365,11 @@ mod tests {
     use wgpu::naga;
 
     fn parsed() -> naga::Module {
-        let source = shader();
+        parsed_with(false)
+    }
+
+    fn parsed_with(areas: bool) -> naga::Module {
+        let source = shader(areas);
         naga::front::wgsl::parse_str(&source)
             .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)))
     }
@@ -1824,10 +1901,37 @@ mod tests {
     /// cubes are all it needs beyond the least, and WebGPU has them.
     #[test]
     fn the_shader_is_valid() {
-        let module = parsed();
-        let needs = naga::valid::Capabilities::CUBE_ARRAY_TEXTURES;
-        naga::valid::Validator::new(Default::default(), needs)
-            .validate(&module)
-            .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&shader())));
+        for areas in [false, true] {
+            let module = parsed_with(areas);
+            let needs = naga::valid::Capabilities::CUBE_ARRAY_TEXTURES;
+            naga::valid::Validator::new(Default::default(), needs)
+                .validate(&module)
+                .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&shader(areas))));
+        }
+    }
+
+    /// The code of area lights costs registers on every pixel, also where none reaches, so the
+    /// shader of a frame without them has none of it.
+    #[test]
+    fn only_the_shader_with_area_lights_has_their_code() {
+        let names = |areas: bool| -> Vec<String> {
+            let module = parsed_with(areas);
+            module
+                .functions
+                .iter()
+                .filter_map(|(_, f)| f.name.clone())
+                .collect()
+        };
+        let (plain, areas) = (names(false), names(true));
+        for f in [
+            "polygon_of",
+            "form_factors",
+            "ltc_at",
+            "spiral",
+            "plane_depth",
+        ] {
+            assert!(!plain.iter().any(|n| n == f), "{f} in {plain:?}");
+            assert!(areas.iter().any(|n| n == f), "{f} not in {areas:?}");
+        }
     }
 }

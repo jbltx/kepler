@@ -17,13 +17,19 @@ fn ltc_at(roughness: f32, nv: f32) -> vec4f {
     return mix(top, bottom, t.x);
 }
 
-// The corners of a polygon seen from a point, from it, and the edge from each to the next: given
-// apart, so that a small polygon far away keeps its precision.
+// The polygon of an area light seen from a point: its middle from the point, and its corners
+// around it, `across * x + up * y` for (x, y) from `first`, each turned by `turn` from the last.
+// No arrays: a graphics card keeps an array it indexes in a loop in slow memory, and its
+// registers would cost every pixel. Corners and edges come apart, so that a small polygon far
+// away keeps its precision.
 struct Polygon {
-    corners: array<vec3f, 8>,
-    edges: array<vec3f, 8>,
-    count: u32,
     middle: vec3f,
+    across: vec3f,
+    up: vec3f,
+    first: vec2f,
+    // cos and sin of the turn from a corner to the next.
+    turn: vec2f,
+    count: u32,
 }
 
 // The polygon of area light `l` seen from `world`. No corners where it gives nothing: behind a
@@ -31,60 +37,76 @@ struct Polygon {
 fn polygon_of(l: Lamp, world: vec3f) -> Polygon {
     var p: Polygon;
     p.count = 0u;
-    let middle = l.at - world;
-    var across = l.across;
-    var up = l.up;
-    if l.shape != TUBE && dot(middle, l.toward) >= 0.0 {
+    p.middle = l.at - world;
+    p.across = l.across;
+    p.up = l.up;
+    if l.shape != TUBE && dot(p.middle, l.toward) >= 0.0 {
         return p;
     }
     if l.shape == TUBE {
         let along = normalize(l.across);
-        let facing = -middle + along * dot(middle, along);
+        let facing = -p.middle + along * dot(p.middle, along);
         let wide = cross(along, facing);
         let w2 = dot(wide, wide);
         if w2 <= 0.0 {
             return p;
         }
-        up = wide * (l.radius * inverseSqrt(w2));
+        p.up = wide * (l.radius * inverseSqrt(w2));
     }
-    var offsets: array<vec3f, 8>;
     if l.shape == DISC {
-        for (var k = 0u; k < 8u; k++) {
-            let a = f32(k) * PI / 4.0;
-            offsets[k] = (across * cos(a) + up * sin(a)) * OCTAGON;
-        }
+        // A regular octagon: a turn of an eighth.
+        p.first = vec2f(OCTAGON, 0.0);
+        p.turn = vec2f(sqrt(0.5));
         p.count = 8u;
     } else {
-        offsets[0] = -across - up;
-        offsets[1] = across - up;
-        offsets[2] = across + up;
-        offsets[3] = up - across;
+        // -across - up, across - up, across + up, up - across: a quarter turn, exact.
+        p.first = vec2f(-1.0);
+        p.turn = vec2f(0.0, 1.0);
         p.count = 4u;
     }
-    var sum = vec3f(0.0);
-    for (var k = 0u; k < p.count; k++) {
-        p.corners[k] = middle + offsets[k];
-        p.edges[k] = offsets[(k + 1u) % p.count] - offsets[k];
-        sum += p.corners[k];
-    }
-    p.middle = sum;
     return p;
 }
 
-// The vector form factor of `p` once each point goes through `m`: Σ θ (a × b) / |a × b| / 2π,
-// with a × b as a × the edge. Turned toward the polygon.
-fn vector_form_factor(p: Polygon, m: mat3x3f) -> vec3f {
-    var sum = vec3f(0.0);
-    for (var k = 0u; k < p.count; k++) {
-        let a = m * p.corners[k];
-        let e = m * p.edges[k];
-        let b = a + e;
-        let lengths = sqrt(dot(a, a) * dot(b, b));
-        if lengths > 0.0 {
-            sum += cross(a, e) * (angle_over_sine(dot(a, b) / lengths) / lengths);
-        }
+// What edge `e` from corner `a` adds to the vector form factor: θ (a × b) / |a × b| / 2π, with
+// a × b as a × e.
+fn edge_factor(a: vec3f, e: vec3f) -> vec3f {
+    let b = a + e;
+    let lengths = sqrt(dot(a, a) * dot(b, b));
+    if lengths <= 0.0 {
+        return vec3f(0.0);
     }
-    return select(sum, -sum, dot(sum, m * p.middle) < 0.0);
+    return cross(a, e) * (angle_over_sine(dot(a, b) / lengths) / lengths);
+}
+
+// The vector form factors of `p` as it is and once each point goes through `m`, each turned
+// toward the polygon.
+struct Factors {
+    plain: vec3f,
+    bent: vec3f,
+}
+
+fn form_factors(p: Polygon, m: mat3x3f) -> Factors {
+    var plain = vec3f(0.0);
+    var bent = vec3f(0.0);
+    var sum = vec3f(0.0);
+    var xy = p.first;
+    for (var k = 0u; k < p.count; k++) {
+        var next = vec2f(xy.x * p.turn.x - xy.y * p.turn.y, xy.x * p.turn.y + xy.y * p.turn.x);
+        // The last edge closes the polygon where it started.
+        next = select(next, p.first, k + 1u == p.count);
+        let offset = p.across * xy.x + p.up * xy.y;
+        let a = p.middle + offset;
+        let e = p.across * (next.x - xy.x) + p.up * (next.y - xy.y);
+        plain += edge_factor(a, e);
+        bent += edge_factor(m * a, m * e);
+        sum += a;
+        xy = next;
+    }
+    let toward = m * sum;
+    return Factors(
+        select(plain, -plain, dot(plain, sum) < 0.0),
+        select(bent, -bent, dot(bent, toward) < 0.0),
+    );
 }
 
 // θ / sin θ / 2π from cos θ, as Hill and Heitz fit it (2017): no atan2, whose error on a graphics
@@ -128,11 +150,6 @@ fn area_light(l: Lamp, s: Surface, eye: Seen, world: vec3f) -> vec3f {
         return vec3f(0.0);
     }
     let n = s.normal;
-    let identity = mat3x3f(vec3f(1.0, 0.0, 0.0), vec3f(0.0, 1.0, 0.0), vec3f(0.0, 0.0, 1.0));
-    let diffuse = vector_form_factor(p, identity);
-    let diffuse_share = clipped(diffuse, n);
-    let d = length(diffuse);
-    let nl = select(0.0, clamp(dot(diffuse, n) / d, 0.0, 1.0), d > 0.0);
     // The frame of the normal and the eye, then the inverse of the matrix, by columns.
     var side = eye.to_eye - n * dot(n, eye.to_eye);
     if dot(side, side) < 1e-12 {
@@ -144,7 +161,11 @@ fn area_light(l: Lamp, s: Surface, eye: Seen, world: vec3f) -> vec3f {
     let frame = transpose(mat3x3f(side, across, n));
     let t = ltc_at(max(s.roughness, SMOOTHEST), eye.nv);
     let bend = mat3x3f(vec3f(t.x, 0.0, t.z), vec3f(0.0, 1.0, 0.0), vec3f(t.y, 0.0, t.w)) * frame;
-    let shine = clipped(vector_form_factor(p, bend), vec3f(0.0, 0.0, 1.0));
+    let f = form_factors(p, bend);
+    let diffuse_share = clipped(f.plain, n);
+    let d = length(f.plain);
+    let nl = select(0.0, clamp(dot(f.plain, n) / d, 0.0, 1.0), d > 0.0);
+    let shine = clipped(f.bent, vec3f(0.0, 0.0, 1.0));
     let ab = split_sum(s.roughness, eye.nv);
     let entered = eye.left * (1.0 - dielectric_shine(s.roughness, nl)) * (1.0 - s.metalness);
     let light = (reflectance(s) * ab.x + ab.y) * shine + entered * diffuse_share * s.color;

@@ -85,6 +85,28 @@ pub(crate) fn wgsl() -> String {
     )
 }
 
+/// The area lights of the scene's shader: `AREA_LIGHTS`, `area_light` and `soft_at`, which
+/// `shadow.wgsl` calls. Without them, as for a frame that has none, `area_light` gives nothing and
+/// `soft_at` knows nothing, and the shader has none of their code. Their code costs registers
+/// even where no area light reaches, so on Apple's GPUs a scene without area lights took half as
+/// long again with it.
+pub(crate) fn shader(on: bool) -> String {
+    if on {
+        format!(
+            "const AREA_LIGHTS: bool = true;\n{}{}",
+            wgsl(),
+            include_str!("soft.wgsl")
+        )
+    } else {
+        "const AREA_LIGHTS: bool = false;\n\
+         fn area_light(l: Lamp, s: Surface, eye: Seen, world: vec3f) -> vec3f {\n    \
+         return vec3f(0.0);\n}\n\
+         fn soft_at(v: ShadowView, l: Lamp, start: vec3f, normal: vec3f) -> f32 {\n    \
+         return -1.0;\n}\n"
+            .to_owned()
+    }
+}
+
 /// [`LTC`] row after row, as the buffer of the BRDF's tables ends.
 #[must_use]
 pub fn table_bytes() -> Vec<u8> {
