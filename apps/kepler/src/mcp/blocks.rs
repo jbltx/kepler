@@ -47,7 +47,6 @@ pub enum Order {
 pub struct Seen {
     game: Game,
     revision: Revision,
-    documents: Vec<Path>,
     /// The YAML files with several documents. The hub keeps them so when it writes them again.
     several: BTreeSet<String>,
 }
@@ -119,7 +118,6 @@ pub fn read(
     Ok(Seen {
         game: Game::through_hub(files, form),
         revision: revision.ok_or(ODD)?,
-        documents: documents.into_values().collect(),
         several,
     })
 }
@@ -268,25 +266,23 @@ fn edit(name: &str, plan: &Plan, seen: &Seen) -> Result<Edit, String> {
             Step::Value(change) => change.clone(),
         });
     }
-    // Each document of the game says something about what may come in. What the edit writes whole,
-    // the hub checks anyway. A document with a change inside stays, for the changes beside it.
-    let written: BTreeSet<_> = plan
+    // Only what the plan used, so that a change elsewhere in the game isn't a conflict. The hub
+    // checks the whole game anyway, when it applies the edit.
+    let reads: BTreeSet<_> = plan
         .edits
         .iter()
-        .filter_map(|step| match step {
-            Step::File { path, .. } | Step::Remove { path } => Some(path.doc()),
-            Step::Value(_) => None,
+        .map(|step| match step {
+            Step::File { path, .. } | Step::Remove { path } => path.clone(),
+            // The list that it inserts into, which it checked for the entry. Or the place of a new
+            // list, which it checked was empty.
+            Step::Value(change) => change.writes(),
         })
         .collect();
-    let reads = seen.documents.iter();
-    let reads: Vec<_> = reads
-        .filter(|path| !written.contains(path.doc()))
-        .cloned()
-        .collect();
+    let reads: Vec<_> = reads.into_iter().collect();
     if reads.len() > MOST || changes.len() > MOST {
         return Err(format!(
-            "nothing changed: the game has too many documents for one edit, more than {MOST}. Use \
-             `kepler block` in its folder"
+            "nothing changed: the block changes too many documents for one edit, more than {MOST}. \
+             Use `kepler block` in the game's folder"
         ));
     }
     let changes = NonEmpty::new(changes).ok_or("nothing changed: the block changes nothing")?;
@@ -385,7 +381,7 @@ mod tests {
     }
 
     #[test]
-    fn a_change_beside_a_change_inside_a_document_is_a_conflict() {
+    fn only_a_change_to_what_the_block_uses_is_a_conflict() {
         let root = std::env::temp_dir().join(format!("kepler-blocks-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         let files = [
@@ -427,64 +423,78 @@ mod tests {
         let ada = open(&mut hub, "ada");
         let bob = open(&mut hub, "bob");
 
-        let seen = read(&mut |request| call(&mut hub, &ada, request), None).unwrap();
-        let note = Path::parse("entities/hero.json#/note").unwrap();
-        let change = Change::Set {
-            path: note,
-            value: Data::new(json!("mine")).unwrap(),
+        let set = |hub: &mut Hub, session: &str, at: &str, value, base| {
+            let change = Change::Set {
+                path: Path::parse(at).unwrap(),
+                value: Data::new(value).unwrap(),
+            };
+            let edit = Edit {
+                base,
+                reads: vec![],
+                changes: NonEmpty::new(vec![change]).unwrap(),
+                why: Text::new("a change").unwrap(),
+                links: vec![],
+            };
+            let request = Request::Edit {
+                edit,
+                workspace: None,
+            };
+            match call(hub, session, request) {
+                Ok(Reply::Edited { outcome }) => outcome,
+                other => panic!("{other:?}"),
+            }
         };
-        let theirs = Edit {
-            base: seen.revision,
-            reads: vec![],
-            changes: NonEmpty::new(vec![change]).unwrap(),
-            why: Text::new("a note").unwrap(),
-            links: vec![],
+        let add = |hub: &mut Hub, seen: &Seen| {
+            let into = Targets {
+                controller: Some("Hero".into()),
+                ..Targets::default()
+            };
+            let order = Order::Add {
+                name: "lava".into(),
+                from: "registry".into(),
+                into,
+            };
+            let (edit, _) = plan(order, seen, &root, None).unwrap();
+            let edit = edit.unwrap();
+            let request = Request::Edit {
+                edit: edit.clone(),
+                workspace: None,
+            };
+            match call(hub, &ada, request) {
+                Ok(Reply::Edited { outcome }) => (edit, outcome),
+                other => panic!("{other:?}"),
+            }
         };
-        let request = Request::Edit {
-            edit: theirs,
-            workspace: None,
-        };
-        let applied = call(&mut hub, &bob, request);
-        assert!(
-            matches!(
-                applied,
-                Ok(Reply::Edited {
-                    outcome: Outcome::Applied { .. }
-                })
-            ),
-            "{applied:?}"
-        );
 
-        let into = Targets {
-            controller: Some("Hero".into()),
-            ..Targets::default()
-        };
-        let order = Order::Add {
-            name: "lava".into(),
-            from: "registry".into(),
-            into,
-        };
-        let (edit, _) = plan(order, &seen, &root, None).unwrap();
-        let edit = edit.unwrap();
-        assert!(
-            edit.reads
-                .iter()
-                .any(|path| path.doc() == "entities/hero.json")
-        );
-        let request = Request::Edit {
-            edit,
-            workspace: None,
-        };
-        let outcome = call(&mut hub, &ada, request);
+        // The list that the block inserts into.
+        let seen = read(&mut |request| call(&mut hub, &ada, request), None).unwrap();
+        let tags = "entities/hero.json#/ownedTags";
+        let theirs = set(&mut hub, &bob, tags, json!([]), seen.revision);
+        assert!(matches!(theirs, Outcome::Applied { .. }), "{theirs:?}");
+        let (_, outcome) = add(&mut hub, &seen);
+        assert!(matches!(outcome, Outcome::Conflict { .. }), "{outcome:?}");
+
+        // A value beside it, in the same document.
+        let seen = read(&mut |request| call(&mut hub, &ada, request), None).unwrap();
+        let note = "entities/hero.json#/note";
+        let theirs = set(&mut hub, &bob, note, json!("mine"), seen.revision);
+        assert!(matches!(theirs, Outcome::Applied { .. }), "{theirs:?}");
+        let (edit, outcome) = add(&mut hub, &seen);
         let _ = fs::remove_dir_all(&root);
+        assert!(matches!(outcome, Outcome::Applied { .. }), "{outcome:?}");
+        let reads: Vec<_> = edit.reads.iter().map(Path::to_string).collect();
+        assert!(reads.contains(&tags.to_owned()), "{reads:?}");
         assert!(
-            matches!(
-                outcome,
-                Ok(Reply::Edited {
-                    outcome: Outcome::Conflict { .. }
-                })
-            ),
-            "{outcome:?}"
+            reads.contains(&"entities/heat.yaml".to_owned()),
+            "{reads:?}"
+        );
+        assert!(
+            !reads.iter().any(|read| read == "entities/hero.json"),
+            "{reads:?}"
+        );
+        assert!(
+            !reads.iter().any(|read| read.starts_with("entities/vitals")),
+            "{reads:?}"
         );
     }
 

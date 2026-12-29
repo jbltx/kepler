@@ -3,7 +3,10 @@
 
 mod support;
 
-use kepler_protocol::hub::{Code, Question, Reply, Request};
+use std::{io, path::PathBuf};
+
+use kepler_hub::{Disk, Folder, Hub, Kind};
+use kepler_protocol::hub::{Call, Code, FromHub, Question, Reply, Request};
 use serde_json::json;
 use support::{Agent, Project, path, text};
 
@@ -53,6 +56,23 @@ fn a_block_comes_from_a_folder_of_the_project() {
         None
     );
 
+    // The wire format refuses these, and so does a hub that gets them from its own program.
+    let direct = |hub: &mut Hub, agent: &Agent, registry: &str| {
+        let call = Call {
+            id: 1,
+            session: Some(agent.session.id.clone()),
+            request: read_block(registry, "lava"),
+        };
+        assert!(serde_json::from_value::<Call>(serde_json::to_value(&call).unwrap()).is_err());
+        match hub.call(call) {
+            FromHub::Reply { result, .. } => result.unwrap_err().code,
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(direct(hub, &ada, ".kepler"), Code::NotAllowed);
+    assert_eq!(direct(hub, &ada, ".Kepler/registry"), Code::NotAllowed);
+    assert_eq!(direct(hub, &ada, "registry#/a"), Code::BadRequest);
+
     let mut code = |agent: &mut Agent, request| agent.call(hub, request).unwrap_err();
     let refused = code(&mut ada, read_block("nowhere", "lava"));
     assert_eq!(refused.code, Code::NotFound);
@@ -62,14 +82,6 @@ fn a_block_comes_from_a_folder_of_the_project() {
         refused.message
     );
     assert!(!refused.message.contains("nowhere"));
-    assert_eq!(
-        code(&mut ada, read_block(".kepler", "local")).code,
-        Code::NotAllowed
-    );
-    assert_eq!(
-        code(&mut ada, read_block("registry#/a", "lava")).code,
-        Code::BadRequest
-    );
     for name in ["a/b", "..", "", "a b"] {
         let refused = code(&mut ada, read_block("registry", name));
         assert_eq!(refused.code, Code::BadRequest, "{name}");
@@ -135,4 +147,75 @@ fn a_look_needs_a_program_that_answers_it() {
     };
     assert_eq!(ada.code(hub, large), Code::BadRequest);
     assert_eq!(pat.code(hub, retro()), Code::NotAllowed);
+}
+
+/// Removes a file just before the hub reads it, as somebody else can while the hub reads a block.
+struct Vanishing {
+    folder: Folder,
+    root: PathBuf,
+    file: &'static str,
+}
+
+impl Disk for Vanishing {
+    fn entries(&self, folder: &str) -> io::Result<Vec<(String, Kind)>> {
+        self.folder.entries(folder)
+    }
+    fn read(&self, file: &str, limit: usize) -> io::Result<Option<Vec<u8>>> {
+        if file == self.file {
+            std::fs::remove_file(self.root.join(file))?;
+        }
+        self.folder.read(file, limit)
+    }
+    fn read_at(&self, file: &str, from: u64, into: &mut [u8]) -> io::Result<usize> {
+        self.folder.read_at(file, from, into)
+    }
+    fn make_folder(&mut self, folder: &str) -> io::Result<()> {
+        self.folder.make_folder(folder)
+    }
+    fn append(&mut self, file: &str, bytes: &[u8]) -> io::Result<()> {
+        self.folder.append(file, bytes)
+    }
+    fn cut(&mut self, file: &str, length: u64) -> io::Result<()> {
+        self.folder.cut(file, length)
+    }
+    fn put(&mut self, file: &str, bytes: &[u8]) -> io::Result<()> {
+        self.folder.put(file, bytes)
+    }
+    fn rename(&mut self, from: &str, to: &str) -> io::Result<()> {
+        self.folder.rename(from, to)
+    }
+    fn remove(&mut self, file: &str) -> io::Result<()> {
+        self.folder.remove(file)
+    }
+    fn sync_file(&mut self, file: &str) -> io::Result<()> {
+        self.folder.sync_file(file)
+    }
+    fn sync_folder(&mut self, folder: &str) -> io::Result<()> {
+        self.folder.sync_folder(folder)
+    }
+}
+
+/// An empty file in its place would look like a block that has one.
+#[test]
+fn a_file_that_goes_away_while_the_hub_reads_refuses_the_read() {
+    let project = Project::new(&[
+        ("registry/lava/block.toml", "name = \"lava\"\n"),
+        ("registry/lava/heat.yaml", "kind: TagRegistry\n"),
+    ]);
+    let disk = Vanishing {
+        folder: project.folder(),
+        root: project.root.clone(),
+        file: "registry/lava/heat.yaml",
+    };
+    let hub = &mut project.try_open(disk).unwrap();
+    let mut ada = Agent::join(hub, "ada");
+    let refused = ada.call(hub, read_block("registry", "lava")).unwrap_err();
+    assert_eq!(refused.code, Code::NotFound);
+    assert!(refused.message.contains("again"), "{}", refused.message);
+    // The read that comes next sees the block as it is now.
+    let found = files(ada.call(hub, read_block("registry", "lava")).unwrap()).unwrap();
+    assert_eq!(
+        found,
+        [("block.toml".to_owned(), "name = \"lava\"\n".to_owned())]
+    );
 }

@@ -107,7 +107,15 @@ impl Hub {
                             self.disk
                                 .read(&format!("{place}/{name}"), data::MAX_BYTES + 1),
                         )?;
-                        let bytes = read.unwrap_or_default();
+                        // Somebody removed it since the hub listed the folder. Without it, the
+                        // agent would add a block that has an empty file.
+                        let Some(bytes) = read else {
+                            return refuse(
+                                Code::NotFound,
+                                "a file of the block went away while the hub read it. Read the \
+                                 block again",
+                            );
+                        };
                         total += bytes.len();
                         if total > data::MAX_BYTES {
                             return refuse(Code::BadRequest, too_large());
