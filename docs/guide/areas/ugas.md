@@ -6,7 +6,7 @@ section: areas
 
 # Gameplay with UGAS
 
-A game's rules are data: attributes, effects, tags and abilities, as [UGAS](https://github.com/jbltx/UGAS) specifies them. Kepler runs UGAS `1.0.0-draft.41` natively in `kepler-ugas`, and an agent changes the documents through [the hub](../concepts/hub.md) like any other file.
+A game's rules are data: attributes, effects, tags and abilities, as [UGAS](https://github.com/jbltx/UGAS) specifies them. Kepler runs UGAS `1.0.0-draft.42` natively in `kepler-ugas`, and an agent changes the documents through [the hub](../concepts/hub.md) like any other file.
 
 ## Documents
 
