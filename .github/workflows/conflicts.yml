@@ -4,7 +4,7 @@ name: Conflicts
 # comment per head: run `cargo xtask update <n>`. GitHub runs no CI on them and never merges them,
 # yet they look done. Auto-merge stays on: the review still holds. See xtask/src/conflicts.rs.
 # A merge into `main` is what makes a PR conflict. GitHub often hasn't worked out `mergeable` yet
-# at the push, so the check runs again when `main`'s CI ends, by which time it has. No schedule:
+# at the push, so the check runs again when `main`'s CI ends, by which time it has. Never on a timer:
 # GitHub runs those late, skips them under load and turns them off in a quiet public repo.
 on:
   push:
