@@ -208,8 +208,12 @@ impl Reader<'_> {
 
     fn node(&mut self, value: &Value, path: &str, depth: usize) -> Option<Node> {
         self.nodes += 1;
-        if self.nodes == MAX_NODES + 1 {
-            self.add(path, format!("a screen has at most {MAX_NODES} nodes"));
+        if self.nodes > MAX_NODES {
+            if self.nodes == MAX_NODES + 1 {
+                self.add(path, format!("a screen has at most {MAX_NODES} nodes"));
+            }
+            // The screen is refused anyway: reading on would only cost time.
+            return None;
         }
         if depth > MAX_DEPTH {
             self.add(path, format!("nodes go at most {MAX_DEPTH} levels deep"));
@@ -266,6 +270,9 @@ impl Reader<'_> {
             None => {}
             Some(Value::Array(list)) => {
                 for (i, child) in list.iter().enumerate() {
+                    if self.nodes > MAX_NODES {
+                        break;
+                    }
                     children.extend(self.node(child, &format!("{path}/children/{i}"), depth + 1));
                 }
             }
@@ -638,6 +645,11 @@ mod tests {
                 "a screen has at most 512 nodes".into()
             )]
         );
+        // Nodes past the limit aren't read, so their own problems don't show.
+        let past = format!(r#"{{ "children": [{many}, 3, {{ "children": [3] }}] }}"#);
+        let found = problems(&screen(&past));
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].0, "/root/children/511");
 
         let broken = vec!["3"; 80].join(",");
         let found = problems(&screen(&format!(r#"{{ "children": [{broken}] }}"#)));
