@@ -25,16 +25,18 @@
 //! that step (§13.8.5), and an update names the client frame of its State, so the replay runs the
 //! later steps. The window of §13.8.2 runs from the oldest record: at `max_frames` steps or
 //! `max_millis` of local time the speculation is discarded, and the client predicts nothing until the
-//! next update it accepts.
+//! next update it accepts. Until then the owner shows the confirmed state as it was, and nothing of it
+//! runs: [`advance`](crate::advance) moves what it has due along with the clock.
 
 use crate::ability::NotActivated;
 use crate::content::{Content, Task};
 use crate::controller::{Controller, GrantHandle};
 use crate::runtime::{Overflow, Runtime};
 use crate::{TagId, Time};
-use kepler_ecs::{Component, Entity, World};
+use kepler_ecs::{Column, Component, Entity, World};
 use kepler_math::Pcg32;
 use serde::{Deserialize, Serialize};
+use std::cell::Ref;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
@@ -179,13 +181,7 @@ impl State {
     fn moved(&self, at: Time) -> Self {
         let length = at.since(self.at);
         let mut controller = self.controller.clone();
-        for running in &mut controller.running {
-            running.start = running.start.after(length);
-            running.end = running.end.map(|end| end.after(length));
-        }
-        for activation in &mut controller.activations {
-            activation.due = activation.due.after(length);
-        }
+        controller.shift(length);
         Self {
             controller,
             at: self.at.after(length),
@@ -343,7 +339,7 @@ impl Record {
 
 /// The prediction state of an owning client. It is state, so a snapshot of the client has it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-struct Predictor {
+pub(crate) struct Predictor {
     epoch: u64,
     limits: Limits,
     last_base: u32,
@@ -691,11 +687,12 @@ impl Runtime<'_> {
         Ok((kept, dropped))
     }
 
-    /// Back to the baseline, with no speculation, until a valid update comes.
+    /// Back to the baseline, with no speculation, until a valid update comes. Nothing of the time
+    /// since the baseline runs: the client can't simulate ahead of it (UGAS §13.8.2).
     fn discard(&mut self, owner: Entity, p: &mut Predictor) {
         if let Some(baseline) = p.baseline.take() {
-            // An overflow here leaves the execution due, and the next tick reports it.
-            let _ = self.rebuild(owner, &baseline, &[]);
+            let now = self.clock.now;
+            self.install(owner, &baseline.moved(now));
         }
         p.journal.clear();
         p.ready = false;
@@ -705,9 +702,26 @@ impl Runtime<'_> {
 /// Lets a world predict. A world that loads a snapshot of a predicting world needs it too.
 ///
 /// # Panics
-/// If it was added before.
+/// If it was added before, or the world has no UGAS.
 pub fn install(world: &mut World) {
     world.register::<Predictor>();
+    crate::runtime::mark_predicts(world);
+}
+
+/// The predictors of a world, if it has [`install`]ed prediction.
+pub(crate) fn predictors(world: &World) -> Option<Ref<'_, Column<Predictor>>> {
+    crate::runtime::predicts(world).then(|| world.read())
+}
+
+/// Whether an owner awaits an update and shows its baseline: nothing of it runs (UGAS §13.8.2).
+pub(crate) fn is_held(predictors: &Column<Predictor>, owner: Entity) -> bool {
+    predictors.get(owner).is_some_and(|p| !p.ready)
+}
+
+/// The owners that [`is_held`] names.
+pub(crate) fn held(predictors: &Column<Predictor>) -> Vec<Entity> {
+    let held = predictors.iter().filter(|(_, p)| !p.ready);
+    held.map(|(owner, _)| owner).collect()
 }
 
 /// Makes an entity's controller predict, for the owning client in a connection epoch. Its state now

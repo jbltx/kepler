@@ -378,7 +378,8 @@ impl Runtime<'_> {
         };
         let mut stream = activation.stream.clone();
         if !self.may_change(target) {
-            // A replay changes no other entity, but draws the seed all the same (UGAS §13.8.4).
+            // A replay changes no other entity, nor does anything change a held owner, but the seed is
+            // drawn all the same (UGAS §13.8.4).
             let content = self.content.clone();
             if content
                 .effect(effect)

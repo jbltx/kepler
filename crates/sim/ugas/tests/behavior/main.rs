@@ -28,17 +28,8 @@ const PENDING: &[&str] = &[
     "N8-invalid-group-shape",
     "N8-invalid-parent",
     "R4-streams-per-seed-and-sub",
-    // A periodic effect.
+    // A periodic effect with draws, or of a request of several nodes.
     "N3-numeric-representation",
-    "N4-clock-only-expiry",
-    "N4-idle-step-opens-window",
-    "N4-idle-window",
-    "N7-checkpoint-timer-suffix",
-    "N7-idle-periodic-replay",
-    "N7-multi-frame-advance",
-    "N7-multi-frame-uneven-split",
-    "N7-paused-simulation-still-expires",
-    "N7-scaled-simulation-replay",
     "R8-a-withheld-stream-is-not-drawn",
     "R8-holders-do-not-share-a-cursor",
     "R8-state-names-no-controller-stream",
@@ -235,6 +226,26 @@ fn values_are_compared_as_the_corpus_says() {
     assert!(!same(&json!([1]), &json!([1, 1])));
     assert!(same(&json!("1:0"), &json!("1:0")));
     assert!(!same(&json!("1"), &json!(1)));
+}
+
+#[test]
+fn only_the_elapsed_time_of_the_period_has_a_tolerance() {
+    let period = |elapsed: f64, count: f64| json!({"state": {"period": {"elapsed": elapsed, "count": count}}});
+    let want = json!({"state": {"period": {"elapsed": 5, "count": 2}}});
+    assert_eq!(problem(&want, &period(5.000_000_000_000_001, 2.0)), None);
+    assert_eq!(problem(&want, &period(5.000_000_001, 2.0)), None);
+    assert!(problem(&want, &period(5.000_000_01, 2.0)).is_some());
+    assert!(problem(&want, &period(5.0, 2.000_000_000_000_001)).is_some());
+    let big = json!({"state": {"period": {"elapsed": 1e7, "count": 2}}});
+    assert_eq!(problem(&big, &period(1e7 + 0.009, 2.0)), None);
+    assert!(problem(&big, &period(1e7 + 0.011, 2.0)).is_some());
+    // Elsewhere, numbers are exact.
+    assert!(!same(
+        &json!({"elapsed": 5}),
+        &json!({"elapsed": 5.000_000_000_000_001})
+    ));
+    let mana = |mana: f64| json!({"state": {"mana": mana}});
+    assert!(problem(&mana(5.0), &mana(5.000_000_000_000_001)).is_some());
 }
 
 #[test]

@@ -1284,15 +1284,13 @@ fn an_update_without_its_history_runs_nothing_of_the_interval() {
     message.complete_history = false;
     client.steps(18, 1);
 
-    // 0.3 s later, the State is shown as it was, and its period runs from now.
+    // 0.3 s later, the State is shown as it was, and it waits there for the next update: the client
+    // simulates nothing ahead of it (UGAS §13.8.2).
     assert_eq!(client.update(&message), Ok(Reconciled::Resynchronized));
     assert_eq!(client.mana(), 100.0);
     assert_eq!(client.tags("Cooldown.Heavy"), 0);
-    // What is due at the end of a tick runs in the next one.
-    client.ticks(6);
+    client.ticks(12);
     assert_eq!(client.mana(), 100.0);
-    client.ticks(1);
-    assert_eq!(client.mana(), 101.0);
 
     // So nothing that was due in the interval can overflow either.
     let mut client = Side::client(&content, Limits::default());
@@ -1304,6 +1302,114 @@ fn an_update_without_its_history_runs_nothing_of_the_interval() {
     assert_eq!(client.update(&message), Ok(Reconciled::Resynchronized));
     assert_eq!(client.mana(), 100.0);
     assert!(!client.status().ready);
+}
+
+/// The Trickle of the hero.
+fn trickle(side: &Side) -> kepler_ugas::ActiveEffect {
+    let view = view(&side.world, side.hero).unwrap();
+    let mut effects = view.effects();
+    effects
+        .find(|e| e.effect == EffectId::of("Trickle"))
+        .unwrap()
+}
+
+#[test]
+fn an_owner_that_awaits_an_update_runs_nothing() {
+    let content = content();
+    let mut client = Side::client(&content, Limits::default());
+    client.apply("Trickle");
+    client.predict("Heavy");
+    client.steps(15, 1);
+    assert_eq!(client.mana(), 82.0);
+    assert_eq!(trickle(&client).executions, 2);
+
+    // The baseline is shown as it was when the window opened, and its period waits with it.
+    assert!(client.step(1));
+    assert_eq!(client.mana(), 100.0);
+    let held = trickle(&client);
+    assert_eq!((held.executions, held.start), (0, Time::from_ticks(16)));
+    client.ticks(30);
+    assert_eq!(client.mana(), 100.0);
+    let held = trickle(&client);
+    assert_eq!((held.executions, held.start), (0, Time::from_ticks(46)));
+    assert_eq!(held.age, Time::ZERO);
+
+    // Not even what is due now: an execution that the server's State left at its own time.
+    let mut client = Side::client(&content, long());
+    let mut server = Side::new(&content);
+    server.apply("Trickle");
+    server.ticks(6);
+    let mut message = update(1, 0, &[], &server);
+    message.checkpoint = 6;
+    message.complete_history = false;
+    client.steps(18, 1);
+    assert_eq!(client.update(&message), Ok(Reconciled::Resynchronized));
+    kepler_ugas::settle(&mut client.world).unwrap();
+    assert_eq!(client.mana(), 100.0);
+    assert_eq!(trickle(&client).executions, 0);
+
+    // The next update it accepts lets it run. This one shows the State now, at frame 18.
+    let mut next = update(2, 0, &[], &server);
+    next.checkpoint = 18;
+    assert_eq!(client.update(&next), applied(&[], &[]));
+    kepler_ugas::settle(&mut client.world).unwrap();
+    assert_eq!(client.mana(), 101.0);
+    assert_eq!(trickle(&client).executions, 1);
+}
+
+/// A client whose hero holds a Trickle and has just closed its window at frame 16, with a goblin
+/// beside it that doesn't predict.
+fn held_with_goblin(content: &Arc<Content>) -> (Side, Entity) {
+    let mut client = Side::client(content, Limits::default());
+    client.apply("Trickle");
+    client.predict("Heavy");
+    client.steps(15, 1);
+    assert!(client.step(1));
+    let goblin = client.world.spawn();
+    kepler_ugas::add_controller(&mut client.world, goblin, ControllerId::of("Hero"), 2).unwrap();
+    (client, goblin)
+}
+
+#[test]
+fn a_held_owner_waits_only_as_long_as_the_clock_moved() {
+    let content = content();
+    let (mut client, goblin) = held_with_goblin(&content);
+    // The Surge of the goblin overflows at its second execution, at frame 28.
+    let surge = apply(
+        &mut client.world,
+        goblin,
+        EffectSpec::new(EffectId::of("Surge")),
+    )
+    .unwrap();
+    let to = Time::from_ticks(40);
+    assert!(kepler_ugas::advance(&mut client.world, to).is_err());
+    assert!(kepler_ugas::advance(&mut client.world, to).is_err());
+    assert!(kepler_ugas::remove(&mut client.world, goblin, surge.handle).unwrap());
+    kepler_ugas::advance(&mut client.world, to).unwrap();
+
+    let held = trickle(&client);
+    assert_eq!((held.executions, held.start), (0, to));
+    assert_eq!(client.mana(), 100.0);
+}
+
+#[test]
+fn another_entity_changes_no_held_owner() {
+    let content = content();
+    let (mut client, goblin) = held_with_goblin(&content);
+    // The goblin waits 0.2 s, then drains the hero.
+    let lob = view(&client.world, goblin)
+        .unwrap()
+        .grants()
+        .iter()
+        .find(|g| g.ability == AbilityId::of("Lob"))
+        .unwrap()
+        .handle;
+    kepler_ugas::activate(&mut client.world, goblin, lob, Some(client.hero)).unwrap();
+    client.ticks(18);
+
+    assert!(!view(&client.world, goblin).unwrap().is_active(lob));
+    assert_eq!(client.mana(), 100.0);
+    assert_eq!(trickle(&client).executions, 0);
 }
 
 /// A window that 18 steps don't close.

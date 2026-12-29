@@ -177,6 +177,17 @@ impl Component for Controller {
 }
 
 impl Controller {
+    /// Moves what is due later by `length`, as if that time hadn't passed for it.
+    pub fn shift(&mut self, length: Time) {
+        for running in &mut self.running {
+            running.start = running.start.after(length);
+            running.end = running.end.map(|end| end.after(length));
+        }
+        for activation in &mut self.activations {
+            activation.due = activation.due.after(length);
+        }
+    }
+
     /// `replaced` is the controller that the entity has. Its handles aren't given again.
     pub fn new(
         id: ControllerId,
