@@ -4,6 +4,7 @@ mod anim;
 mod baselines;
 mod benches;
 mod changes;
+mod conflicts;
 mod coverage;
 mod deny;
 mod docs;
@@ -99,7 +100,10 @@ const USAGE: &str = "usage: cargo xtask <command>
                        .github/workflows/loosening.yml
   ratchet              after a merge, opens a PR with the baselines that got stricter, for CI
   main-green           sets the status `main-green` on every open PR: is the newest run on `main`
-                       green, or is the PR's last commit a `fix-forward`? For CI";
+                       green, or is the PR's last commit a `fix-forward`? For CI
+  conflicts            flags open PRs with auto-merge on that conflict with `main`: the status
+                       `conflict` and one comment per head. For CI, see
+                       .github/workflows/conflicts.yml";
 
 fn main() -> ExitCode {
     if let Some(code) = coverage::wrap_rustc() {
@@ -165,6 +169,7 @@ fn main() -> ExitCode {
         ["loosening", pr] => gate_review::run(pr, None),
         ["loosening", pr, sha] => gate_review::run(pr, Some(sha)),
         ["main-green"] => main_green::run(),
+        ["conflicts"] => conflicts::run(),
         ["anim"] => anim::run(None, None),
         ["anim", "--model", model] => anim::run(Some(model), here.as_deref()),
         _ => Err(USAGE.into()),

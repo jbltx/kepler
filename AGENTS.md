@@ -85,6 +85,8 @@ A change that shows on screen, such as a render, UI or animation change, puts pi
    `gh api repos/jbltx/kepler/statuses/<sha> -f state=success -f context=review`
 4. The coordinator turns on auto-merge: `gh pr merge --auto --squash`. GitHub merges the PR as soon as `gate` and `review` pass. Only the coordinator does this.
 
+   A later merge can make the PR conflict with `main`. Then no CI runs and it never merges. The workflow `conflicts.yml` finds such PRs after each push to `main`, keeps auto-merge on, sets the status `conflict` and comments. Run `cargo xtask update <n>`, then set `review` on the new head.
+
 In a stack, the coordinator sets `review` on a PR only once the PR below it has merged.
 
 `main` doesn't need a branch to be up to date, so two green PRs can still break it together. CI runs on `main` after each merge, and is never cancelled there. The check `main-green` fails on every open PR while the newest run on `main` is red or still running. If `main` goes red, the coordinator fixes it forward first: the fixing PR gets the status `fix-forward` on its last commit, which lets its `main-green` pass:

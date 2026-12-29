@@ -1,0 +1,41 @@
+name: Conflicts
+
+# Open PRs with auto-merge on that conflict with `main` get the status `conflict` (pending) and one
+# comment per head: run `cargo xtask update <n>`. GitHub runs no CI on them and never merges them,
+# yet they look done. Auto-merge stays on: the review still holds. See xtask/src/conflicts.rs.
+# A merge into `main` is what makes a PR conflict. The schedule catches PRs that GitHub hadn't
+# worked out yet, and a push made with a token that starts no workflow.
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "23 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One run at a time, so two runs never both comment on one head. A newer run waits, it doesn't
+# cancel: a cancelled run could set the status and stop before its comment.
+concurrency:
+  group: conflicts
+  cancel-in-progress: false
+
+jobs:
+  flag:
+    # Not on a fork's `main`, which has no PRs to flag.
+    if: github.repository == 'jbltx/kepler'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pull-requests: write
+      statuses: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: cargo xtask conflicts
+        env:
+          GH_TOKEN: ${{ github.token }}
