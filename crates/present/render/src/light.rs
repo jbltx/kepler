@@ -110,6 +110,7 @@ impl Lamp {
                 toward,
                 across,
                 size: [w, h],
+                ..
             } => {
                 let (w, h) = (size(w), size(h));
                 let toward = toward.normalized().unwrap_or(-Vec3::Y);
@@ -127,7 +128,7 @@ impl Lamp {
                 // A flat light of area A gives out π A.
                 4.0 / (w * h)
             }
-            Beam::Disc { toward, radius } => {
+            Beam::Disc { toward, radius, .. } => {
                 let r = size(radius);
                 let toward = toward.normalized().unwrap_or(-Vec3::Y);
                 let (across, up, _) = crate::view::axes(toward);
@@ -142,6 +143,7 @@ impl Lamp {
                 along,
                 length,
                 radius,
+                ..
             } => {
                 let (length, r) = (size(length), size(radius));
                 let along = along.normalized().unwrap_or(Vec3::X);

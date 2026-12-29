@@ -105,7 +105,7 @@ pub fn window() -> Texture {
 }
 
 /// A lit panel at the back of the square, a disc above its left and a tube on its right, with
-/// soft shadows as asked.
+/// soft shadows as asked. Each shows its own shape, as bright as its shine.
 #[must_use]
 pub fn area_lights(shadows: bool) -> [Light; AREAS] {
     let light = |at, color, beam| Light {
@@ -125,6 +125,7 @@ pub fn area_lights(shadows: bool) -> [Light; AREAS] {
                 toward: Vec3::new(0.0, -0.3, 1.0),
                 across: Vec3::X,
                 size: [4.0, 1.2],
+                visible: true,
             },
         ),
         light(
@@ -133,6 +134,7 @@ pub fn area_lights(shadows: bool) -> [Light; AREAS] {
             Beam::Disc {
                 toward: -Vec3::Y,
                 radius: 0.5,
+                visible: true,
             },
         ),
         light(
@@ -142,6 +144,7 @@ pub fn area_lights(shadows: bool) -> [Light; AREAS] {
                 along: Vec3::new(1.0, 0.0, 0.3),
                 length: 2.5,
                 radius: 0.04,
+                visible: true,
             },
         ),
     ]
@@ -250,6 +253,7 @@ pub fn sample() -> Sample {
             "Clustered forward: 16 x 9 tiles and 24 slices, at most 128 lamps a cluster.",
             "Shadows share an atlas of two pages, and at most 40 views a frame.",
             "Area lights shine with linearly transformed cosines, and soften their shadows with their size.",
+            "Each area light shows its own shape, as bright as its shine on a mirror.",
             "A view of the shadows draws only what may cast into it.",
         ],
         stages: look::stages(),
@@ -317,6 +321,12 @@ mod tests {
         let plan = Plan::new(&scene.views[0], 16.0 / 9.0, &scene.lights, budget);
         assert!(plan.casting().is_empty());
         assert!(window().rgba.chunks(4).any(|p| p[0] == 0));
+    }
+
+    /// Each area light shows its shape, as the panel would in a room.
+    #[test]
+    fn the_area_lights_show_their_shape() {
+        assert!(area_lights(true).iter().all(|l| l.beam.shows()));
     }
 
     #[test]

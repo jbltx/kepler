@@ -1261,6 +1261,7 @@ fn area_lights_cast_soft_shadows_as_rays_see_them() {
                 toward: -Vec3::Y,
                 across: Vec3::new(1.0, 0.0, 0.3),
                 size: [1.6, 1.0],
+                visible: false,
             },
             0.12,
         ),
@@ -1269,6 +1270,7 @@ fn area_lights_cast_soft_shadows_as_rays_see_them() {
             Beam::Disc {
                 toward: Vec3::new(0.1, -1.0, 0.0),
                 radius: 0.6,
+                visible: false,
             },
             0.12,
         ),
@@ -1278,6 +1280,7 @@ fn area_lights_cast_soft_shadows_as_rays_see_them() {
                 along: Vec3::new(1.0, 0.0, 0.2),
                 length: 1.6,
                 radius: 0.04,
+                visible: false,
             },
             0.15,
         ),
@@ -1300,6 +1303,7 @@ fn the_soft_measure_scores_the_rays_and_counts_what_is_wrong() {
         toward: -Vec3::Y,
         across: Vec3::new(1.0, 0.0, 0.3),
         size: [1.6, 1.0],
+        visible: false,
     });
     let casters = stage().1;
     let points = over_light(&Lamp::new(&light), 12);
@@ -1343,6 +1347,7 @@ fn a_small_area_light_casts_a_sharp_shadow() {
         toward: -Vec3::Y,
         across: Vec3::X,
         size: [0.1, 0.1],
+        visible: false,
     });
     if let Some(score) = soft_score(&gpu, draws, "small rectangle", small) {
         #[allow(clippy::cast_precision_loss)] // Small numbers.
@@ -1843,6 +1848,7 @@ fn only_a_frame_with_area_lights_draws_with_their_code() {
         ..area(Beam::Disc {
             toward: -Vec3::Y,
             radius: 0.5,
+            visible: false,
         })
     };
     let canvas = Canvas::new(&gpu, SIZE);
@@ -1888,6 +1894,7 @@ fn culling_the_casters_changes_no_pixel() {
         toward: -Vec3::Y,
         across: Vec3::X,
         size: [1.0, 0.6],
+        visible: false,
     }));
     let mut things = staged();
     things.extend(scattered_things(150, &mut random));

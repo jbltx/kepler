@@ -1061,3 +1061,66 @@ fn lines_and_points_without_normals_show_their_color_unlit() {
         picture.at(1.5, 0.0)
     );
 }
+
+/// A panel 1 m up, seen from above, that shines up or down, with shadows. Shown, it glows where
+/// it faces the eye and is dark from behind. It casts no shadow: not from the sun, whose shadow
+/// of it would fall a metre to the left, nor from itself, which would hide all it lights.
+#[test]
+fn a_light_that_shows_glows_and_casts_no_shadow() {
+    let Some(gpu) = gpu() else { return };
+    let ground = Thing {
+        color: [120; 3],
+        ..floor()
+    };
+    let panel = |toward: Vec3, visible| Light {
+        at: Vec3::Y,
+        color: [255, 200, 150],
+        strength: 0.3,
+        reach: 4.0,
+        beam: Beam::Rectangle {
+            toward,
+            across: Vec3::X,
+            size: [0.8, 0.8],
+            visible,
+        },
+        shadows: true,
+        cookie: None,
+    };
+    let draw = |light| lit(&gpu, &[ground], &[], &[light], None);
+    // Off, the panel isn't drawn.
+    let up = draw(panel(Vec3::Y, false));
+    let ground_only = lit(&gpu, &[ground], &[], &[], None);
+    assert_eq!(up.at(0.0, 0.0), ground_only.at(0.0, 0.0));
+    let shown = draw(panel(Vec3::Y, true));
+    // Its radiance is far beyond what a picture without tone mapping holds.
+    assert!(
+        shown.at(0.0, 0.0).iter().all(|&c| c > 250),
+        "{:?}",
+        shown.at(0.0, 0.0)
+    );
+    assert!(ground_only.light(0.0, 0.0) < 3 * 200);
+    let down = draw(panel(-Vec3::Y, false));
+    let back = draw(panel(-Vec3::Y, true));
+    // Its back is dark, lit by the sun and the sky alone.
+    assert!(
+        back.light(0.0, 0.0) < down.light(0.0, 0.0) / 2,
+        "{:?} {:?}",
+        back.at(0.0, 0.0),
+        down.at(0.0, 0.0)
+    );
+    // Out of the panel's way, the ground is as lit as without it: by the panel, and in the sun.
+    for (x, z) in [
+        (-1.0, 0.0),
+        (-1.3, 0.3),
+        (1.0, 1.0),
+        (0.0, -1.2),
+        (-2.0, -1.0),
+    ] {
+        for (with, without) in [(&back, &down), (&shown, &up)] {
+            let (a, b) = (with.light(x, z), without.light(x, z));
+            assert!((a - b).abs() <= 6, "{x} {z}: {a} {b}");
+        }
+    }
+    // The panel facing down lights the ground below it.
+    assert!(down.light(-1.0, 0.0) > ground_only.light(-1.0, 0.0) + 20);
+}
