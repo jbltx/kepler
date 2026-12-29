@@ -206,6 +206,8 @@ struct Side {
     world: World,
     hero: Entity,
     schedule: Schedule,
+    /// The client's local monotonic time, in milliseconds.
+    local: u64,
 }
 
 impl Side {
@@ -221,6 +223,7 @@ impl Side {
             world,
             hero,
             schedule,
+            local: 0,
         }
     }
 
@@ -268,6 +271,27 @@ impl Side {
         }
     }
 
+    /// One step of the client, `millis` of local time after the last one. Whether the window expired.
+    fn step(&mut self, millis: u64) -> bool {
+        self.local += millis;
+        let expired = prediction::step(&mut self.world, self.hero, self.local);
+        self.schedule.tick(&mut self.world).unwrap();
+        expired
+    }
+
+    /// Steps that don't expire the window.
+    fn steps(&mut self, count: usize, millis: u64) {
+        for n in 0..count {
+            assert!(!self.step(millis), "step {n} expired the window");
+        }
+    }
+
+    /// Only the local clock moves.
+    fn elapse(&mut self, millis: u64) -> bool {
+        self.local += millis;
+        prediction::elapse(&mut self.world, self.hero, self.local)
+    }
+
     fn mana(&self) -> f64 {
         view(&self.world, self.hero)
             .unwrap()
@@ -308,6 +332,8 @@ fn update(revision: u64, through: u32, outcomes: &[(u32, bool)], server: &Side) 
             .collect(),
         included: vec![],
         state: server.state(),
+        checkpoint: 0,
+        complete_history: true,
     }
 }
 
@@ -315,6 +341,7 @@ fn applied(replayed: &[u32], dropped: &[u32]) -> Result<Reconciled, InvalidUpdat
     Ok(Reconciled::Applied {
         replayed: replayed.to_vec(),
         dropped: dropped.to_vec(),
+        steps: vec![],
     })
 }
 
@@ -490,6 +517,23 @@ fn a_replay_runs_the_steps_after_the_checkpoint() {
 }
 
 #[test]
+fn a_client_that_never_steps_replays_what_was_due_before_each_request() {
+    let content = content();
+    let mut client = Side::client(&content, Limits::default());
+    let mut server = Side::new(&content);
+    // Bolt's cooldown, from 0 to 1 s.
+    server.apply("BoltCooldown");
+    let state = update(1, 0, &[], &server);
+    client.ticks(66);
+    assert_eq!(client.predict("Bolt").predicted, Ok(()));
+
+    // At 1.1 s, the cooldown of the State has ended before the Bolt is made again.
+    assert_eq!(client.update(&state), applied(&[1], &[]));
+    assert_eq!(client.tags("Cooldown.Bolt"), 1);
+    assert_eq!(client.mana(), 90.0);
+}
+
+#[test]
 fn a_replay_makes_a_prediction_at_its_own_time_and_emits_nothing() {
     let content = content();
     let mut client = Side::client(&content, Limits::default());
@@ -581,7 +625,7 @@ type Spoil = fn(&mut Update);
 fn an_invalid_update_discards_the_speculation_until_a_valid_one_comes() {
     let content = content();
     let server = Side::new(&content);
-    let cases: [(Spoil, InvalidUpdate); 8] = [
+    let cases: [(Spoil, InvalidUpdate); 9] = [
         (
             |u| u.resolved_through = 3,
             InvalidUpdate::WatermarkExceedsAllocated,
@@ -629,6 +673,8 @@ fn an_invalid_update_discards_the_speculation_until_a_valid_one_comes() {
         ),
         (|u| u.included = vec![5], InvalidUpdate::UnknownRequest),
         (|u| u.state = ahead(), InvalidUpdate::CheckpointAhead),
+        // The client hasn't made frame 1.
+        (|u| u.checkpoint = 1, InvalidUpdate::CheckpointAhead),
     ];
     for (n, (spoil, error)) in cases.into_iter().enumerate() {
         let mut client = Side::client(&content, Limits::default());
@@ -705,7 +751,10 @@ fn a_terminal_outcome_cant_change_and_the_watermark_cant_go_back() {
 #[test]
 fn requests_wait_for_the_watermark_once_the_budget_is_spent() {
     let content = content();
-    let limits = Limits { max_requests: 2 };
+    let limits = Limits {
+        max_requests: 2,
+        ..Limits::default()
+    };
     let mut client = Side::client(&content, limits);
     let server = Side::new(&content);
     client.predict("Bolt");
@@ -965,4 +1014,348 @@ fn an_installed_state_shares_no_rank_with_another_entity() {
         assert_eq!(mana(&client), mana(&server), "tick {tick}");
     }
     assert_eq!(mana(&client), [105.0, 107.0]);
+}
+
+/// Back to the baseline, with no speculation, and nothing predicted until an update comes.
+fn assert_expired(client: &mut Side, pending: &[u32]) {
+    assert_eq!(client.mana(), 100.0);
+    assert_eq!(client.tags("Cooldown.Bolt"), 0);
+    let status = client.status();
+    assert!(!status.ready);
+    assert!(status.journal.is_empty());
+    assert_eq!(status.records, 0);
+    assert_eq!(status.pending, pending);
+    assert_eq!(client.predict("Heavy").predicted, Err(Declined::NotReady));
+}
+
+#[test]
+fn the_window_closes_at_the_sixteenth_step_since_it_opened() {
+    let content = content();
+    let mut client = Side::client(&content, Limits::default());
+    client.predict("Bolt");
+    client.steps(15, 1);
+    let status = client.status();
+    assert_eq!((status.journal, status.records), (vec![1], 16));
+    assert_eq!(status.frame, 15);
+    assert!(status.ready);
+    assert_eq!(client.mana(), 90.0);
+
+    assert!(client.step(1));
+    assert_eq!(client.status().frame, 16);
+    assert_expired(&mut client, &[1]);
+    // Nothing is recorded until an update comes, and the window doesn't expire again.
+    assert!(!client.step(1));
+    assert_eq!(client.status().records, 0);
+}
+
+#[test]
+fn the_window_closes_at_250_ms_of_local_time() {
+    let content = content();
+    let mut client = Side::client(&content, Limits::default());
+    client.predict("Bolt");
+    client.steps(1, 249);
+    assert!(client.status().ready);
+    assert!(client.step(1));
+    assert_expired(&mut client, &[1]);
+
+    let mut client = Side::client(&content, Limits::default());
+    client.predict("Bolt");
+    assert!(!client.elapse(249));
+    assert!(client.elapse(1));
+    assert_expired(&mut client, &[1]);
+}
+
+#[test]
+fn an_idle_step_opens_the_window_where_it_began() {
+    let content = content();
+    let mut client = Side::client(&content, Limits::default());
+    // The step from 0 to 100 ms is the oldest record, and the window counts from its start.
+    client.steps(1, 100);
+    let status = client.status();
+    assert_eq!((status.records, status.journal), (1, vec![]));
+    client.predict("Bolt");
+    assert_eq!(client.status().records, 1);
+    assert!(!client.elapse(149));
+    assert!(client.elapse(1));
+    assert_expired(&mut client, &[1]);
+
+    let mut client = Side::client(&content, Limits::default());
+    client.steps(1, 0);
+    client.predict("Bolt");
+    // Frame 1 began at boundary 0: frame 16 is the sixteenth step since.
+    client.steps(14, 0);
+    assert!(client.step(0));
+}
+
+#[test]
+fn a_first_idle_step_that_reaches_a_limit_closes_the_window() {
+    let content = content();
+    let mut client = Side::client(&content, Limits::default());
+    assert!(!client.step(249));
+    assert!(client.status().ready);
+
+    let mut client = Side::client(&content, Limits::default());
+    // The step would run 250 ms after it began.
+    assert!(client.step(250));
+    assert_expired(&mut client, &[]);
+
+    let limits = Limits {
+        max_frames: 1,
+        ..Limits::default()
+    };
+    let mut client = Side::client(&content, limits);
+    assert!(client.step(0));
+    assert_expired(&mut client, &[]);
+}
+
+#[test]
+fn the_clock_alone_checks_the_window_at_the_frame_the_client_is_at() {
+    let content = content();
+    let limits = Limits {
+        max_frames: 2,
+        ..Limits::default()
+    };
+    let mut client = Side::client(&content, limits);
+    client.predict("Bolt");
+    client.steps(1, 0);
+    assert!(!client.elapse(10));
+    assert!(client.status().ready);
+    assert!(client.step(0));
+}
+
+#[test]
+fn a_local_time_before_the_latest_counts_as_the_latest() {
+    let content = content();
+    let mut client = Side::client(&content, Limits::default());
+    assert!(!client.elapse(200));
+    client.predict("Bolt");
+    // 100 ms is 200 ms: the window began at 200 ms.
+    client.local = 100;
+    assert!(!client.step(0));
+    assert!(!client.elapse(149));
+    assert!(client.elapse(201));
+}
+
+#[test]
+fn an_update_slides_the_window_to_the_oldest_record_left() {
+    let content = content();
+    let mut client = Side::client(&content, Limits::default());
+    let mut server = Side::new(&content);
+    let bolt = client.predict("Bolt").request;
+    server.serve(&bolt).unwrap();
+    client.steps(10, 1);
+    server.ticks(10);
+    client.predict("Heavy");
+    assert_eq!(client.status().records, 11);
+
+    let mut message = update(1, 1, &[(1, true)], &server);
+    message.checkpoint = 10;
+    // The step of frame 10 is in the State: its record stays for Heavy alone.
+    assert_eq!(client.update(&message), applied(&[2], &[]));
+    let status = client.status();
+    assert_eq!((status.journal, status.records), (vec![2], 1));
+    assert_eq!(client.mana(), 70.0);
+
+    // The window began at frame 10 and at 10 ms, with Heavy.
+    client.steps(15, 1);
+    assert!(client.status().ready);
+    assert!(client.step(1));
+    assert_eq!(client.mana(), 90.0, "the baseline is the State");
+    assert_eq!(client.tags("Cooldown.Heavy"), 0);
+    assert_eq!(client.status().pending, [2]);
+}
+
+#[test]
+fn an_update_replays_the_steps_after_its_checkpoint_and_the_requests_it_lacks() {
+    let content = content();
+    let mut client = Side::client(&content, Limits::default());
+    let mut server = Side::new(&content);
+    client.predict("Bolt");
+    client.steps(2, 1);
+    client.predict("Heavy");
+    client.steps(3, 1);
+    server.ticks(3);
+
+    let mut message = update(1, 0, &[], &server);
+    message.checkpoint = 3;
+    let result = client.update(&message);
+    // Bolt, from before the checkpoint, is made again at its start.
+    let replayed = Reconciled::Applied {
+        replayed: vec![1, 2],
+        dropped: vec![],
+        steps: vec![4, 5],
+    };
+    assert_eq!(result, Ok(replayed));
+    let status = client.status();
+    assert_eq!((status.journal, status.records), (vec![1, 2], 4));
+    assert_eq!(client.mana(), 70.0);
+
+    // A request incorporated by its outcome leaves its record, and an empty one goes.
+    let mut message = update(2, 0, &[(1, true)], &server);
+    message.checkpoint = 5;
+    let result = client.update(&message);
+    let replayed = Reconciled::Applied {
+        replayed: vec![2],
+        dropped: vec![],
+        steps: vec![],
+    };
+    assert_eq!(result, Ok(replayed));
+    assert_eq!(client.status().records, 1);
+
+    // A dropped request leaves its record too.
+    let mut server = Side::new(&content);
+    server.apply("Sap");
+    let mut message = update(3, 0, &[], &server);
+    message.checkpoint = 5;
+    assert_eq!(client.update(&message), applied(&[], &[2]));
+    let status = client.status();
+    assert_eq!((status.journal, status.records), (vec![], 0));
+}
+
+#[test]
+fn a_frame_predicts_at_most_max_actions_nodes() {
+    let content = content();
+    let limits = Limits {
+        max_actions: 1,
+        ..Limits::default()
+    };
+    let mut client = Side::client(&content, limits);
+    assert_eq!(client.predict("Bolt").predicted, Ok(()));
+    assert_eq!(
+        client.predict("Heavy").predicted,
+        Err(Declined::ActionBound)
+    );
+    // The clock alone starts no frame.
+    client.elapse(1);
+    assert_eq!(
+        client.predict("Heavy").predicted,
+        Err(Declined::ActionBound)
+    );
+    client.steps(1, 1);
+    assert_eq!(client.predict("Heavy").predicted, Ok(()));
+    let status = client.status();
+    assert_eq!(status.pending, [1, 2, 3, 4]);
+    assert_eq!(status.journal, [1, 4]);
+    // A request that isn't predicted takes no action.
+    client.steps(1, 1);
+    let grant = client.grant("Gamble");
+    let unseeded = prediction::predict(&mut client.world, client.hero, grant, None, None).unwrap();
+    assert_eq!(unseeded.predicted, Err(Declined::NoSeed));
+    assert_eq!(client.predict("Gamble").predicted, Ok(()));
+    assert_eq!(client.status().journal, [1, 4, 6]);
+}
+
+#[test]
+fn an_update_without_its_history_shows_its_state_until_the_next() {
+    let content = content();
+    let mut client = Side::client(&content, Limits::default());
+    let mut server = Side::new(&content);
+    client.predict("Bolt");
+    client.predict("Heavy");
+    client.steps(2, 1);
+    server.ticks(2);
+    server.apply("Regen");
+
+    let mut message = update(1, 1, &[(1, false)], &server);
+    message.checkpoint = 2;
+    message.complete_history = false;
+    assert_eq!(client.update(&message), Ok(Reconciled::Resynchronized));
+    assert_eq!(client.state(), server.state());
+    let status = client.status();
+    assert!(!status.ready);
+    assert_eq!((status.journal, status.records), (vec![], 0));
+    assert_eq!((status.pending, status.revision), (vec![2], 1));
+    assert_eq!(client.predict("Bolt").predicted, Err(Declined::NotReady));
+
+    let next = update(2, 1, &[], &server);
+    assert_eq!(client.update(&next), applied(&[], &[]));
+    assert!(client.status().ready);
+}
+
+#[test]
+fn an_update_without_its_history_runs_nothing_of_the_interval() {
+    let content = content();
+    let mut client = Side::client(&content, long());
+    let mut server = Side::new(&content);
+    client.predict("Heavy");
+    // Applied at 0: it executes at 0.1 s, 0.2 s, and so on.
+    server.apply("Trickle");
+    let mut message = update(1, 0, &[], &server);
+    message.complete_history = false;
+    client.steps(18, 1);
+
+    // 0.3 s later, the State is shown as it was, and its period runs from now.
+    assert_eq!(client.update(&message), Ok(Reconciled::Resynchronized));
+    assert_eq!(client.mana(), 100.0);
+    assert_eq!(client.tags("Cooldown.Heavy"), 0);
+    // What is due at the end of a tick runs in the next one.
+    client.ticks(6);
+    assert_eq!(client.mana(), 100.0);
+    client.ticks(1);
+    assert_eq!(client.mana(), 101.0);
+
+    // So nothing that was due in the interval can overflow either.
+    let mut client = Side::client(&content, Limits::default());
+    let mut server = Side::new(&content);
+    server.apply("Surge");
+    let mut message = update(1, 0, &[], &server);
+    message.complete_history = false;
+    client.ticks(18);
+    assert_eq!(client.update(&message), Ok(Reconciled::Resynchronized));
+    assert_eq!(client.mana(), 100.0);
+    assert!(!client.status().ready);
+}
+
+/// A window that 18 steps don't close.
+fn long() -> Limits {
+    Limits {
+        max_frames: 64,
+        ..Limits::default()
+    }
+}
+
+#[test]
+fn the_state_is_installed_at_the_time_of_its_checkpoint_frame() {
+    let content = content();
+    let mut server = Side::new(&content);
+    // Applied at 0: it executes at 0.1 s, 0.2 s, and so on.
+    server.apply("Trickle");
+    // The client steps once a tick, to 0.3 s. Its frame 6 ends at 0.1 s.
+    let mana = |checkpoint: u64| {
+        let mut client = Side::client(&content, long());
+        client.steps(18, 1);
+        let mut message = update(1, 0, &[], &server);
+        message.checkpoint = checkpoint;
+        let result = client.update(&message);
+        let steps = (checkpoint + 1..=18).collect::<Vec<_>>();
+        let replayed = Reconciled::Applied {
+            replayed: vec![],
+            dropped: vec![],
+            steps: if checkpoint == 18 { vec![] } else { steps },
+        };
+        assert_eq!(result, Ok(replayed), "checkpoint {checkpoint}");
+        client.mana()
+    };
+    // Each step after the checkpoint runs again, and only those.
+    assert_eq!(mana(0), 102.0);
+    assert_eq!(mana(6), 101.0);
+    assert_eq!(mana(18), 100.0);
+
+    // A State later than its checkpoint frame is ahead of the client.
+    let mut client = Side::client(&content, long());
+    client.predict("Bolt");
+    client.steps(18, 1);
+    server.ticks(12);
+    let mut message = update(1, 0, &[], &server);
+    message.checkpoint = 6;
+    assert_eq!(client.update(&message), Err(InvalidUpdate::CheckpointAhead));
+    assert_eq!(client.mana(), 100.0);
+}
+
+#[test]
+fn only_a_predicting_entity_has_a_window() {
+    let content = content();
+    let mut side = Side::new(&content);
+    assert!(!prediction::step(&mut side.world, side.hero, 1000));
+    assert!(!prediction::elapse(&mut side.world, side.hero, 1000));
 }

@@ -20,8 +20,12 @@
 //! has ranked, in the authority's order, so their ranks can differ from the authority's. Ranks only order events at one instant, and the
 //! order on the owner stays that of the authority.
 //!
-//! Time is the simulation time of UGAS. Kepler steps at a fixed rate, so a time is also a frame, and
-//! [`State::at`] is the checkpoint frame of §13.8.6.
+//! The client calls [`step`] before each simulated step and [`elapse`] when only its local clock
+//! moves. While it predicts, the journal holds one record per step, with the requests predicted after
+//! that step (§13.8.5), and an update names the client frame of its State, so the replay runs the
+//! later steps. The window of §13.8.2 runs from the oldest record: at `max_frames` steps or
+//! `max_millis` of local time the speculation is discarded, and the client predicts nothing until the
+//! next update it accepts.
 
 use crate::ability::NotActivated;
 use crate::content::{Content, Task};
@@ -71,6 +75,8 @@ pub enum Declined {
     NotReady,
     /// The request has no seed (UGAS §13.8.1).
     NoSeed,
+    /// The frame has predicted [`Limits::max_actions`] nodes already (UGAS §13.8.2).
+    ActionBound,
     /// This runtime can't predict the ability yet. See the [module](self).
     Unsupported,
     /// A check of UGAS §8.3 failed on the client, or the cost or the cooldown couldn't be applied.
@@ -133,11 +139,22 @@ impl std::error::Error for Unserved {}
 pub struct Limits {
     /// Requests that hold their identity, from [`predict`] until the watermark passes their Base.
     pub max_requests: u32,
+    /// `MaxPredictionMillis`: how long the window stays open, in milliseconds of local monotonic time.
+    pub max_millis: u64,
+    /// `MaxPredictionFrames`: the window closes at the step this many steps after it opened.
+    pub max_frames: u32,
+    /// The nodes that one frame may predict. A request that doesn't fit goes to the authority whole.
+    pub max_actions: u32,
 }
 
 impl Default for Limits {
     fn default() -> Self {
-        Self { max_requests: 64 }
+        Self {
+            max_requests: 64,
+            max_millis: 250,
+            max_frames: 16,
+            max_actions: 8,
+        }
     }
 }
 
@@ -150,10 +167,29 @@ pub struct State {
 }
 
 impl State {
-    /// The time it represents: the client's steps up to it are in it, the later ones are replayed.
+    /// The time it represents. A client that knows the time of the checkpoint frame installs it
+    /// there instead, as [`update`] says.
     #[must_use]
     pub fn at(&self) -> Time {
         self.at
+    }
+
+    /// The same State on a clock that shows `at`, if that is later: what was due some time after
+    /// the State is due that time after `at`, so nothing of the interval runs.
+    fn moved(&self, at: Time) -> Self {
+        let length = at.since(self.at);
+        let mut controller = self.controller.clone();
+        for running in &mut controller.running {
+            running.start = running.start.after(length);
+            running.end = running.end.map(|end| end.after(length));
+        }
+        for activation in &mut controller.activations {
+            activation.due = activation.due.after(length);
+        }
+        Self {
+            controller,
+            at: self.at.after(length),
+        }
     }
 }
 
@@ -176,6 +212,14 @@ pub struct Update {
     /// The Bases that `state` holds and that have no outcome in this update.
     pub included: Vec<u32>,
     pub state: State,
+    /// `CheckpointFrame`: the client frame that `state` represents, as [`step`] counts them. The
+    /// client's steps after it are replayed. If the client knows the time of that frame, the State
+    /// is installed then: its own time may not be later.
+    pub checkpoint: u64,
+    /// False if the authority can't vouch for the steps after the checkpoint. The client then shows
+    /// `state` now, with nothing of the interval run and no speculation, and predicts nothing until
+    /// the next update.
+    pub complete_history: bool,
 }
 
 /// What [`update`] did.
@@ -184,11 +228,16 @@ pub enum Reconciled {
     /// Another epoch, or a revision that isn't newer: nothing changed.
     Ignored,
     /// The State is installed. `replayed` lists the Bases predicted again on top of it, `dropped`
-    /// those that failed a check of UGAS §8.3 there and left the journal.
+    /// those that failed a check of UGAS §8.3 there and left the journal, and `steps` the frames
+    /// whose steps ran again.
     Applied {
         replayed: Vec<u32>,
         dropped: Vec<u32>,
+        steps: Vec<u64>,
     },
+    /// The update had no complete history: its State is installed now, with nothing of the interval
+    /// run and no speculation, and the client predicts nothing until the next update.
+    Resynchronized,
 }
 
 /// Why an update was refused. Nothing of it was installed; speculation is discarded and the client
@@ -202,7 +251,8 @@ pub enum InvalidUpdate {
     TerminalOutcomeChanged,
     WatermarkCrossedPending,
     UnknownRequest,
-    /// The State is later than the client's own time.
+    /// The State is later than the client's own time or frame, or than the time of its checkpoint
+    /// frame on the client.
     CheckpointAhead,
     /// A replayed execution overflowed. The State is installed, and the speculation is gone.
     Overflow(Overflow),
@@ -239,6 +289,10 @@ pub struct Status {
     pub pending: Vec<u32>,
     /// Bases of the speculation that a replay would run again, in the order they were made.
     pub journal: Vec<u32>,
+    /// The records of the journal: one per step since the oldest one a replay needs.
+    pub records: usize,
+    /// The client's frame: the steps since [`connect`].
+    pub frame: u64,
 }
 
 /// A request until the watermark passes it.
@@ -254,7 +308,37 @@ struct Held {
 struct Entry {
     /// When the client made it.
     at: Time,
+    /// Its local time, in milliseconds.
+    local: u64,
     request: Request,
+}
+
+/// One frame of the journal (UGAS §13.8.5): its step, then the requests predicted after it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct Record {
+    frame: u64,
+    /// `None` if a replay doesn't run the step: the frame has none, or a checkpoint holds it.
+    step: Option<Step>,
+    requests: Vec<Entry>,
+}
+
+/// When a step began.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+struct Step {
+    /// In local time, in milliseconds.
+    local: u64,
+    at: Time,
+}
+
+impl Record {
+    /// Where the window starts if this is the oldest record: a frame boundary and a local time.
+    fn origin(&self) -> (u64, u64) {
+        match self.step {
+            Some(step) => (self.frame - 1, step.local),
+            // A record without a step keeps a request.
+            None => (self.frame, self.requests[0].local),
+        }
+    }
 }
 
 /// The prediction state of an owning client. It is state, so a snapshot of the client has it.
@@ -268,10 +352,16 @@ struct Predictor {
     watermark: u32,
     /// The confirmed state that the journal starts from. `None` while the journal is empty.
     baseline: Option<State>,
-    /// In the order they were made.
-    journal: Vec<Entry>,
+    /// By frame.
+    journal: Vec<Record>,
     /// By Base.
     requests: Vec<Held>,
+    /// The steps since [`connect`].
+    frame: u64,
+    /// The latest local time, in milliseconds.
+    local: u64,
+    /// The nodes predicted in this frame.
+    actions: u32,
 }
 
 impl Component for Predictor {
@@ -281,6 +371,31 @@ impl Component for Predictor {
 impl Predictor {
     fn held(&self, base: u32) -> Option<&Held> {
         self.requests.iter().find(|h| h.request.key.base == base)
+    }
+
+    fn entries(&self) -> impl Iterator<Item = &Entry> {
+        self.journal.iter().flat_map(|r| &r.requests)
+    }
+
+    /// Whether the window has reached a limit at this frame and local time (UGAS §13.8.2). With an
+    /// empty journal, it is measured from `opening`, the origin of a record about to be made.
+    fn expired(&self, frame: u64, local: u64, opening: Option<(u64, u64)>) -> bool {
+        let first = self.journal.first().map(Record::origin);
+        let Some((first, since)) = first.or(opening) else {
+            return false;
+        };
+        frame - first >= u64::from(self.limits.max_frames)
+            || local - since >= self.limits.max_millis
+    }
+
+    /// The client's time at the end of a frame, if it knows it: when the next recorded step began,
+    /// or now at the frame it is at. A client that never steps knows none.
+    fn time_of(&self, frame: u64, now: Time) -> Option<Time> {
+        if frame == self.frame && frame > 0 {
+            return Some(now);
+        }
+        let next = self.journal.iter().find(|r| r.frame == frame + 1);
+        next.and_then(|r| r.step).map(|step| step.at)
     }
 
     /// The tests of UGAS §13.5 and §13.8.6, in the order of the model's errors.
@@ -328,7 +443,11 @@ impl Predictor {
         {
             return Err(InvalidUpdate::UnknownRequest);
         }
-        if update.state.at > now {
+        let frame = self.time_of(update.checkpoint, now);
+        if update.state.at > now
+            || update.checkpoint > self.frame
+            || frame.is_some_and(|at| update.state.at > at)
+        {
             return Err(InvalidUpdate::CheckpointAhead);
         }
         Ok(())
@@ -421,6 +540,9 @@ impl Runtime<'_> {
             return Err(Declined::NotReady);
         }
         let stream = Self::stream_of(request.key).ok_or(Declined::NoSeed)?;
+        if p.actions >= p.limits.max_actions {
+            return Err(Declined::ActionBound);
+        }
         let gc = self.on(owner);
         let ability = gc.grants.iter().find(|g| g.handle == request.grant);
         let ability = ability
@@ -439,29 +561,91 @@ impl Runtime<'_> {
         if before.is_some() {
             p.baseline = before;
         }
-        p.journal.push(Entry { at: now, request });
+        p.actions += 1;
+        let entry = Entry {
+            at: now,
+            local: p.local,
+            request,
+        };
+        match p.journal.last_mut() {
+            Some(record) if record.frame == p.frame => record.requests.push(entry),
+            _ => p.journal.push(Record {
+                frame: p.frame,
+                step: None,
+                requests: vec![entry],
+            }),
+        }
         Ok(())
     }
 
-    /// Puts `from` on the owner and runs the owner alone up to now, with these predictions on the way
-    /// (UGAS §13.8.5). Each is checked again. Returns those that applied, and the Bases of the others.
-    /// Nothing of the replay is an event or a note. If it fails, the owner has `from` and no prediction.
+    /// Before a step: checks the window at the frame the step makes, and records the step.
+    fn step(&mut self, owner: Entity, p: &mut Predictor, local: u64) -> bool {
+        let local = local.max(p.local);
+        let frame = p.frame + 1;
+        // The record of this step opens the window if none is open.
+        let expired = p.expired(frame, local, p.ready.then_some((p.frame, p.local)));
+        if expired {
+            self.discard(owner, p);
+        }
+        if p.ready {
+            if p.journal.is_empty() {
+                p.baseline = Some(State {
+                    controller: self.on(owner).clone(),
+                    at: self.clock.now,
+                });
+            }
+            p.journal.push(Record {
+                frame,
+                step: Some(Step {
+                    local: p.local,
+                    at: self.clock.now,
+                }),
+                requests: vec![],
+            });
+        }
+        p.frame = frame;
+        p.local = local;
+        p.actions = 0;
+        expired
+    }
+
+    /// Only the local clock moves: checks the window at the frame it is at.
+    fn elapse(&mut self, owner: Entity, p: &mut Predictor, local: u64) -> bool {
+        let local = local.max(p.local);
+        let expired = p.expired(p.frame, local, None);
+        if expired {
+            self.discard(owner, p);
+        }
+        p.local = local;
+        expired
+    }
+
+    /// Puts the controller of a State on the owner, as it is.
+    fn install(&mut self, owner: Entity, state: &State) -> Controller {
+        let mut controller = state.controller.clone();
+        self.rerank(&mut controller);
+        *self.on(owner) = controller.clone();
+        controller
+    }
+
+    /// Puts `from` on the owner and runs the owner alone up to now, with the steps and predictions
+    /// of these records on the way (UGAS §13.8.5). Each prediction is checked again. Returns the
+    /// Bases of those that applied, and of the others. Nothing of the replay is an event or a note.
+    /// If it fails, the owner has `from` and no prediction.
     fn rebuild(
         &mut self,
         owner: Entity,
         from: &State,
-        entries: Vec<Entry>,
-    ) -> Result<(Vec<Entry>, Vec<u32>), Overflow> {
+        records: &[Record],
+    ) -> Result<(Vec<u32>, Vec<u32>), Overflow> {
         let now = self.clock.now;
         let effects = self.events.effects.len();
         let abilities = self.events.abilities.len();
         let notes = self.notes.count();
-        let mut controller = from.controller.clone();
-        self.rerank(&mut controller);
-        *self.on(owner) = controller.clone();
+        let controller = self.install(owner, from);
         self.clock.now = from.at;
         self.only = Some(owner);
-        let result = self.replay(owner, entries, now);
+        let result = self.replay(owner, records, now);
         self.only = None;
         if result.is_err() {
             // No speculation stays: only the State, with what is due still to come.
@@ -477,20 +661,30 @@ impl Runtime<'_> {
     fn replay(
         &mut self,
         owner: Entity,
-        entries: Vec<Entry>,
+        records: &[Record],
         now: Time,
-    ) -> Result<(Vec<Entry>, Vec<u32>), Overflow> {
+    ) -> Result<(Vec<u32>, Vec<u32>), Overflow> {
         let (mut kept, mut dropped) = (vec![], vec![]);
-        for entry in entries {
-            // A prediction from before the State is made at its start.
-            let at = entry.at.max(self.clock.now);
-            self.run(|due| due < at)?;
-            self.clock.now = at;
-            let request = entry.request;
-            let stream = Self::stream_of(request.key);
-            match self.activate_with(owner, request.grant, request.target, stream) {
-                Ok(()) => kept.push(entry),
-                Err(_) => dropped.push(request.key.base),
+        for (n, record) in records.iter().enumerate() {
+            if record.step.is_some() {
+                // The step lasts until the next one begins.
+                let next = records.get(n + 1).and_then(|r| r.step);
+                let end = next.map_or(now, |step| step.at);
+                let end = end.max(self.clock.now);
+                self.run(|due| due < end)?;
+                self.clock.now = end;
+            }
+            for entry in &record.requests {
+                // A prediction from before the State is made at its start.
+                let at = entry.at.max(self.clock.now);
+                self.run(|due| due < at)?;
+                self.clock.now = at;
+                let request = entry.request;
+                let stream = Self::stream_of(request.key);
+                match self.activate_with(owner, request.grant, request.target, stream) {
+                    Ok(()) => kept.push(request.key.base),
+                    Err(_) => dropped.push(request.key.base),
+                }
             }
         }
         self.run(|due| due < now)?;
@@ -501,7 +695,7 @@ impl Runtime<'_> {
     fn discard(&mut self, owner: Entity, p: &mut Predictor) {
         if let Some(baseline) = p.baseline.take() {
             // An overflow here leaves the execution due, and the next tick reports it.
-            let _ = self.rebuild(owner, &baseline, vec![]);
+            let _ = self.rebuild(owner, &baseline, &[]);
         }
         p.journal.clear();
         p.ready = false;
@@ -535,6 +729,9 @@ pub fn connect(world: &mut World, owner: Entity, epoch: u64, limits: Limits) -> 
         baseline: None,
         journal: vec![],
         requests: vec![],
+        frame: 0,
+        local: 0,
+        actions: 0,
     };
     world.insert(owner, predictor);
     true
@@ -583,8 +780,10 @@ pub fn predict(
     Ok(Submission { request, predicted })
 }
 
-/// Reconciles the client with an authoritative update (UGAS §13.5): installs its State and replays
-/// the predictions the State doesn't hold. A rejected Base is gone with it.
+/// Reconciles the client with an authoritative update (UGAS §13.5): installs its State at the
+/// client's time of the checkpoint frame, and replays the recorded steps after it and the
+/// predictions the State doesn't hold. A rejected Base is gone with it. A client that doesn't know
+/// the time of that frame installs the State at its own time, and runs from there.
 ///
 /// # Errors
 /// If the update is invalid. See [`InvalidUpdate`].
@@ -608,25 +807,56 @@ pub fn update(
         runtime.discard(owner, p);
         return Err(why);
     }
+    let now = runtime.clock.now;
+    let at = p.time_of(update.checkpoint, now);
     p.accept(update);
     let journal = std::mem::take(&mut p.journal);
-    // No node of an incorporated Base is replayed (UGAS §13.8.6).
+    if !update.complete_history {
+        p.baseline = None;
+        p.ready = false;
+        // Nothing of the interval runs: the client can't vouch for it either.
+        runtime.install(owner, &update.state.moved(now));
+        return Ok(Reconciled::Resynchronized);
+    }
+    // The State is that of the checkpoint frame, wherever the authority's clock had it.
+    let state = update.state.moved(at.unwrap_or(update.state.at));
+    // No node of an incorporated Base is replayed (UGAS §13.8.6), and no step the State holds.
     let incorporated = |base: u32| {
         base <= p.watermark
             || update.included.contains(&base)
             || p.held(base).is_some_and(|h| h.outcome.is_some())
     };
-    let left: Vec<Entry> = journal
-        .into_iter()
-        .filter(|e| !incorporated(e.request.key.base))
-        .collect();
+    let mut records = vec![];
+    for record in journal {
+        let step = record.step.filter(|_| record.frame > update.checkpoint);
+        let requests = record.requests.into_iter();
+        let requests: Vec<Entry> = requests
+            .filter(|e| !incorporated(e.request.key.base))
+            .collect();
+        records.push(Record {
+            frame: record.frame,
+            step,
+            requests,
+        });
+    }
     p.ready = true;
-    match runtime.rebuild(owner, &update.state, left) {
-        Ok((kept, dropped)) => {
-            let replayed = kept.iter().map(|e| e.request.key.base).collect();
-            p.baseline = (!kept.is_empty()).then(|| update.state.clone());
-            p.journal = kept;
-            Ok(Reconciled::Applied { replayed, dropped })
+    match runtime.rebuild(owner, &state, &records) {
+        Ok((replayed, dropped)) => {
+            for record in &mut records {
+                record
+                    .requests
+                    .retain(|e| !dropped.contains(&e.request.key.base));
+            }
+            records.retain(|r| r.step.is_some() || !r.requests.is_empty());
+            let steps = records.iter().filter(|r| r.step.is_some());
+            let steps = steps.map(|r| r.frame).collect();
+            p.baseline = (!records.is_empty()).then_some(state);
+            p.journal = records;
+            Ok(Reconciled::Applied {
+                replayed,
+                dropped,
+                steps,
+            })
         }
         Err(overflow) => {
             p.baseline = None;
@@ -634,6 +864,31 @@ pub fn update(
             Err(InvalidUpdate::Overflow(overflow))
         }
     }
+}
+
+/// Call it before each simulated step of the client, with its local monotonic time in milliseconds
+/// when the step runs. It checks the window of UGAS §13.8.2 at the frame the step makes: if a limit
+/// is reached, the speculation is discarded, the owner shows the confirmed state, and it predicts
+/// nothing until the next update it accepts. Then the step is a record of the journal. A time before
+/// the latest one counts as the latest one.
+///
+/// Returns whether the window expired now. `false` if the entity doesn't predict.
+pub fn step(world: &mut World, owner: Entity, local: u64) -> bool {
+    let mut predictors = world.write::<Predictor>();
+    let mut runtime = Runtime::new(world);
+    predictors
+        .get_mut(owner)
+        .is_some_and(|p| runtime.step(owner, p, local))
+}
+
+/// As [`step`], when the local clock moves and the simulation doesn't. It checks the window at the
+/// frame the client is at.
+pub fn elapse(world: &mut World, owner: Entity, local: u64) -> bool {
+    let mut predictors = world.write::<Predictor>();
+    let mut runtime = Runtime::new(world);
+    predictors
+        .get_mut(owner)
+        .is_some_and(|p| runtime.elapse(owner, p, local))
 }
 
 /// The request of a Base, to send it again. `None` once the watermark has passed it.
@@ -655,7 +910,9 @@ pub fn status(world: &World, owner: Entity) -> Option<Status> {
         revision: p.revision,
         watermark: p.watermark,
         pending: pending.map(|h| h.request.key.base).collect(),
-        journal: p.journal.iter().map(|e| e.request.key.base).collect(),
+        journal: p.entries().map(|e| e.request.key.base).collect(),
+        records: p.journal.len(),
+        frame: p.frame,
     })
 }
 
@@ -730,6 +987,9 @@ mod tests {
             baseline: None,
             journal: vec![],
             requests: vec![],
+            frame: 0,
+            local: 0,
+            actions: 0,
         };
         let now = state.at;
         let update = Update {
@@ -739,6 +999,8 @@ mod tests {
             outcomes: vec![],
             included: vec![],
             state,
+            checkpoint: 0,
+            complete_history: true,
         };
         assert_eq!(p.validate(&update, now), Ok(()));
     }

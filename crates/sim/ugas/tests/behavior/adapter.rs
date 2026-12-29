@@ -304,8 +304,12 @@ pub struct Client {
     sent: BTreeMap<u32, Value>,
     /// Local monotonic time, in milliseconds.
     millis: u64,
+    /// Simulation time, in milliseconds.
+    simulated: u64,
     /// The time at the end of each frame, from frame 0.
     frames: Vec<Time>,
+    /// The frame of each Base sent in this epoch.
+    sent_in: BTreeMap<u32, usize>,
     trace: Vec<String>,
 }
 
@@ -324,9 +328,14 @@ impl Client {
         let names = Names::new(fixture, mana)?;
         let (mut world, gc) = names.world();
         let epoch = setting("epoch").and_then(whole).unwrap_or(1);
-        let max_requests = setting("max_requests").and_then(whole).unwrap_or(64);
+        let limit = |name: &str, default: u64| setting(name).and_then(whole).unwrap_or(default);
+        let small =
+            |name: &str, default: u64| u32::try_from(limit(name, default)).map_err(unsupported);
         let limits = Limits {
-            max_requests: u32::try_from(max_requests).map_err(unsupported)?,
+            max_requests: small("max_requests", 64)?,
+            max_millis: limit("max_millis", 250),
+            max_frames: small("max_frames", 16)?,
+            max_actions: small("max_actions", 8)?,
         };
         assert!(prediction::connect(&mut world, gc, epoch, limits));
         let owner = setting("owner").and_then(Value::as_str).unwrap_or("player");
@@ -339,7 +348,9 @@ impl Client {
             last_base: 0,
             sent: BTreeMap::new(),
             millis: 0,
+            simulated: 0,
             frames: vec![Time::ZERO],
+            sent_in: BTreeMap::new(),
             trace: vec![],
         })
     }
@@ -409,12 +420,16 @@ impl Client {
         assert_eq!(submission.request.key.base, base);
         self.last_base = base;
         self.sent.insert(base, payload);
+        self.sent_in.insert(base, self.frames.len() - 1);
         self.trace.push(match submission.predicted {
             Ok(()) => format!("predict:{base}"),
             Err(Declined::Ineligible(_)) => format!("ineligible:{base}:0"),
-            Err(Declined::NotReady | Declined::NoSeed | Declined::Unsupported) => {
-                format!("authority:{base}")
-            }
+            Err(
+                Declined::NotReady
+                | Declined::NoSeed
+                | Declined::ActionBound
+                | Declined::Unsupported,
+            ) => format!("authority:{base}"),
         });
         self.trace.push(format!("send:{base}"));
         Ok(())
@@ -435,26 +450,32 @@ impl Client {
         if millis < 0.0 {
             return Err(error("time cannot move backwards"));
         }
-        let millis = whole(&json!(millis)).ok_or_else(|| unsupported("a fraction of a ms"))?;
+        let fraction = || unsupported("a fraction of a ms");
+        let millis = whole(&json!(millis)).ok_or_else(fraction)?;
         let frames = arg(args, "frames").map_or(Some(1), whole);
         let frames = frames.ok_or_else(|| unsupported("a fraction of a frame"))?;
-        let simulated = arg(args, "simulation_ms").and_then(Value::as_f64);
+        // Absent, it is the clock's time, but a clock that moves alone simulates nothing.
+        let simulated = arg(args, "simulation_ms").map_or(Some(millis * frames.min(1)), whole);
+        let simulated = simulated.ok_or_else(fraction)?;
+        let (start, from) = (self.millis, self.simulated);
         if frames == 0 {
-            if simulated.is_some_and(|s| s != 0.0) {
+            if simulated != 0 {
                 return Err(error("simulation time requires frame progress"));
             }
-            return Err(unsupported("a clock that moves without a step"));
+            if prediction::elapse(&mut self.world, self.gc, start + millis) {
+                self.trace.push("expired".into());
+            }
         }
-        if simulated.is_some_and(|s| s != millis as f64) {
-            return Err(unsupported("simulation time that differs from the clock"));
-        }
-        let start = self.millis;
         for i in 1..=frames {
-            let end = time(start + millis * i / frames);
+            if prediction::step(&mut self.world, self.gc, start + millis * i / frames) {
+                self.trace.push("expired".into());
+            }
+            let end = time(from + simulated * i / frames);
             kepler_ugas::advance(&mut self.world, end).map_err(error)?;
             self.frames.push(end);
         }
         self.millis = start + millis;
+        self.simulated = from + simulated;
         Ok(())
     }
 
@@ -496,11 +517,11 @@ impl Client {
         if epoch != Some(self.epoch) || owner != Some(&self.owner[..]) {
             return Ok(());
         }
-        if arg(args, "complete_history").and_then(Value::as_bool) == Some(false) {
-            return Err(unsupported("a missing replay suffix"));
-        }
         let checkpoint = arg(args, "checkpoint_frame").map_or(Some(0), whole);
-        let at = checkpoint.and_then(|f| self.frames.get(usize::try_from(f).ok()?).copied());
+        let checkpoint =
+            checkpoint.ok_or_else(|| unsupported("a checkpoint that isn't a frame"))?;
+        let at = usize::try_from(checkpoint).ok();
+        let at = at.and_then(|f| self.frames.get(f).copied());
         let at = at.ok_or_else(|| unsupported("a checkpoint frame that hasn't run"))?;
         let number = |value: &Value| whole(value).and_then(|n| u32::try_from(n).ok());
         let numbers = |value: Option<&Value>| -> Result<Vec<u32>, Failure> {
@@ -530,20 +551,41 @@ impl Client {
             outcomes,
             included: numbers(arg(args, "included"))?,
             state: self.state(&args["state"], at)?,
+            checkpoint,
+            complete_history: arg(args, "complete_history").and_then(Value::as_bool) != Some(false),
         };
         let journal = prediction::status(&self.world, self.gc)
             .expect("the GC predicts")
             .journal;
         match prediction::update(&mut self.world, self.gc, &update) {
             Ok(Reconciled::Ignored) => Ok(()),
-            Ok(Reconciled::Applied { replayed, dropped }) => {
+            Ok(Reconciled::Resynchronized) => {
+                self.trace.push("resync".into());
+                Ok(())
+            }
+            Ok(Reconciled::Applied {
+                replayed,
+                dropped,
+                steps,
+            }) => {
+                // By frame: a step comes before the requests of its frame.
+                let mut events: Vec<(usize, bool, String)> = vec![];
+                for frame in steps {
+                    let frame = usize::try_from(frame).expect("a frame that ran");
+                    events.push((frame, false, format!("replay-step:{frame}")));
+                }
                 for base in journal {
+                    let frame = self.sent_in[&base];
                     if replayed.contains(&base) {
-                        self.trace.push(format!("replay:{base}"));
+                        events.push((frame, true, format!("replay:{base}")));
                     } else if dropped.contains(&base) {
-                        self.trace.push(format!("ineligible:{base}:0"));
+                        events.push((frame, true, format!("ineligible:{base}:0")));
                     }
                 }
+                // Stable: the requests of a frame keep the journal's order.
+                events.sort_by_key(|(frame, request, _)| (*frame, *request));
+                self.trace
+                    .extend(events.into_iter().map(|(.., entry)| entry));
                 self.trace.push(format!("update:{}", update.revision));
                 Ok(())
             }
@@ -581,6 +623,7 @@ impl Client {
             "state": state,
             "pending": status.pending,
             "journal": status.journal,
+            "history_frames": status.records,
             "ready": status.ready,
             "revision": status.revision,
             "watermark": status.watermark,
