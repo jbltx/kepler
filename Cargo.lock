@@ -1703,6 +1703,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "kepler-delta"
+version = "0.0.0"
+dependencies = [
+ "kepler-arena",
+ "kepler-ecs",
+ "kepler-replay",
+ "miniz_oxide 0.8.9",
+ "serde_json",
+]
+
+[[package]]
 name = "kepler-ecs"
 version = "0.0.0"
 dependencies = [
