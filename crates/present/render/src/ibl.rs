@@ -433,9 +433,10 @@ fn group(
     })
 }
 
-/// The shader of [`Filter`], with the BRDF that it calls.
+/// The shader of [`Filter`], with the BRDF that it calls. It reads none of the BRDF's tables, so
+/// they need no binding.
 fn shader() -> String {
-    brdf::wgsl() + include_str!("brdf.wgsl") + include_str!("cube.wgsl")
+    brdf::wgsl(1, 0) + include_str!("brdf.wgsl") + include_str!("cube.wgsl")
 }
 
 /// The direction of a point of face `face` of a cube, `uv` across it from its top left corner,

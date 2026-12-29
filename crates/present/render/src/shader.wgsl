@@ -1,4 +1,4 @@
-// Comes after brdf.wgsl, which has `Surface` and `reflected`, ibl.wgsl, which has the light
+// Comes after brdf.wgsl, which has `Surface`, `seen` and `reflected_seen`, ibl.wgsl, which has the light
 // around, and cluster.wgsl, which has `Lamp`, `Grid` and `cluster_of`. `PROBES` and `LEVELS` come
 // before them, see `ibl.rs`.
 
@@ -48,6 +48,7 @@ struct Globals {
 // What a white matt surface gives back of each.
 @group(3) @binding(1) var irradiance: texture_cube_array<f32>;
 @group(3) @binding(2) var environment_sampler: sampler;
+// `brdf_tables` is binding 3 of this group, see `brdf::wgsl`.
 
 struct Input {
     @location(0) position: vec3f,
@@ -241,27 +242,28 @@ fn lighting(in: Point) -> Shaded {
     let material = clamp(in.material * map.gb, vec2f(0.0), vec2f(1.0));
     let s = Surface(normal, color, material.x, material.y);
 
-    var lit = globals.sun * PI * reflected(s, to_eye, globals.to_sun) * sunlight(in.world, normal);
+    let eye = seen(s, to_eye);
+    var lit = globals.sun * PI * reflected_seen(s, eye, globals.to_sun) * sunlight(in.world, normal);
     let grid = globals.grid;
     for (var i = 0u; i < grid.first; i++) {
         let l = lights[i];
-        lit += l.color * reflected(s, to_eye, -l.toward);
+        lit += l.color * reflected_seen(s, eye, -l.toward);
     }
     if grid.culled != 0u {
         let c = cluster_of(grid, in.world);
         let list = CLUSTERS + c * CLUSTER_LIGHTS;
         for (var k = 0u; k < min(clusters[c], CLUSTER_LIGHTS); k++) {
             let l = lamp(lights[clusters[list + k]], in.world);
-            lit += l.light * reflected(s, to_eye, l.to_light);
+            lit += l.light * reflected_seen(s, eye, l.to_light);
         }
     } else {
         for (var i = grid.first; i < grid.count; i++) {
             let l = lamp(lights[i], in.world);
-            lit += l.light * reflected(s, to_eye, l.to_light);
+            lit += l.light * reflected_seen(s, eye, l.to_light);
         }
     }
     // The light around, from the probes and the sky.
-    let nv = max(dot(normal, to_eye), 1e-4);
+    let nv = eye.nv;
     let around = light_around(in.world, normal, reflect(-to_eye, normal), s.roughness);
     lit += around_light(s, nv, around.specular, around.irradiance);
 
