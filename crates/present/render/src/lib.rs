@@ -8,6 +8,7 @@
 //! picture in memory. [`Overlay`] draws flat quads and glyphs over it, for the screens of a game.
 //! [`Thing::blocks`] says whether a thing stands between two points, such as the eye and a label.
 //! Light from all around comes from a sky made in code and from reflection probes, see [`ibl`].
+//! [`Stats`] say what a frame cost, such as for an overlay.
 
 mod access;
 pub mod brdf;
@@ -21,6 +22,7 @@ mod overlay;
 pub mod post;
 mod renderer;
 pub mod shadow;
+mod stats;
 mod texture;
 mod view;
 
@@ -30,6 +32,7 @@ pub use light::{LIGHTS, temperature};
 pub use overlay::{Overlay, Quad};
 pub use renderer::Renderer;
 pub use shadow::ShadowBudget;
+pub use stats::{Stats, Times};
 pub use view::View;
 
 use kepler_math::{Transform, Vec3};

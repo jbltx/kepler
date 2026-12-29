@@ -32,20 +32,21 @@ Shows one feature of the renderer per sample.
 
     kepler-render-samples                   lists the samples
     kepler-render-samples <sample>          shows one in a window
-    kepler-render-samples <sample> --picture <file.png> [--size 1280x720]
-                                            draws its key frame with the panel, without a window
+    kepler-render-samples <sample> --picture <file.png> [--size 1280x720] [--stats]
+                                            draws its key frame with the panel, without a window,
+                                            and with the stats of that frame if asked
     kepler-render-samples [<sample>] --bench
                                             measures a frame of each, or of one, at 1920 x 1080,
                                             and fails if a stage or a frame is over its budget
 
 In the window: 1 to 9 switch, Tab splits the screen, [ ] and ; ' turn the dials, H hides the
-panel, drag turns the camera. In a browser: samples/render/web/run.mjs.
+panel, F hides the stats, drag turns the camera. In a browser: samples/render/web/run.mjs.
 ";
 
     enum Command {
         List,
         Show(String),
-        Picture(String, PathBuf, [u32; 2]),
+        Picture(String, PathBuf, [u32; 2], bool),
         Bench(Option<String>),
     }
 
@@ -53,19 +54,21 @@ panel, drag turns the camera. In a browser: samples/render/web/run.mjs.
         use lexopt::prelude::*;
         let mut parser = lexopt::Parser::from_args(args);
         let (mut name, mut picture, mut size, mut bench) = (None, None, [1280, 720], false);
+        let mut stats = false;
         while let Some(arg) = parser.next()? {
             match arg {
                 Value(value) if name.is_none() => name = Some(value.string()?),
                 Long("picture") => picture = Some(PathBuf::from(parser.value()?)),
                 Long("size") => size = size_of(&parser.value()?.string()?)?,
                 Long("bench") => bench = true,
+                Long("stats") => stats = true,
                 Short('h') | Long("help") => return Ok(None),
                 _ => return Err(arg.unexpected().into()),
             }
         }
         Ok(Some(match (name, picture, bench) {
             (name, None, true) => Command::Bench(name),
-            (Some(name), Some(path), false) => Command::Picture(name, path, size),
+            (Some(name), Some(path), false) => Command::Picture(name, path, size, stats),
             (None, Some(_), _) => return Err("--picture needs a sample".into()),
             (Some(_), Some(_), true) => return Err("either --picture or --bench".into()),
             (Some(name), None, false) => Command::Show(name),
@@ -92,7 +95,7 @@ panel, drag turns the camera. In a browser: samples/render/web/run.mjs.
                 }
             }
             Command::Show(name) => window::show(samples::find(&name)?)?,
-            Command::Picture(name, path, size) => picture(&name, &path, size)?,
+            Command::Picture(name, path, size, stats) => picture(&name, &path, size, stats)?,
             Command::Bench(name) => {
                 let (table, fits) = bench::measure(name.as_deref())?;
                 print!("{table}");
@@ -108,14 +111,26 @@ panel, drag turns the camera. In a browser: samples/render/web/run.mjs.
     /// Frames before the picture, so that the history of stages such as GTAO has settled.
     const SETTLE: u32 = 8;
 
-    fn picture(name: &str, path: &std::path::Path, size: [u32; 2]) -> Result {
+    /// With `stats`, the frames come one after the other as fast as they can, each waiting for
+    /// the one before, and the stats are those of the last.
+    fn picture(name: &str, path: &std::path::Path, size: [u32; 2], stats: bool) -> Result {
+        use web_time::Instant;
         let sample = samples::find(name)?;
         let gpu = pollster::block_on(Gpu::new())?;
         let canvas = Canvas::new(&gpu, size);
         let mut drawer = Drawer::new(&gpu, Canvas::FORMAT);
         let state = State::new(&sample);
         drawer.set(&gpu, &sample, &state);
+        drawer.set_measured(&gpu, stats);
+        let start = Instant::now();
+        let mut last: Option<(Instant, f64)> = None;
         for _ in 0..SETTLE {
+            let now = Instant::now();
+            if let Some((before, cpu)) = last {
+                let ms = |d: std::time::Duration| d.as_secs_f64() * 1000.0;
+                let at = now.duration_since(start).as_secs_f64();
+                drawer.tick(at, ms(now.duration_since(before)), cpu);
+            }
             drawer.draw(
                 &gpu,
                 &canvas.frame(),
@@ -124,6 +139,11 @@ panel, drag turns the camera. In a browser: samples/render/web/run.mjs.
                 sample.key_time,
                 Some(1.0),
             );
+            last = Some((now, now.elapsed().as_secs_f64() * 1000.0));
+            gpu.wait()?;
+        }
+        if stats {
+            drawer.draw_stats(&gpu, &canvas.frame(), 1.0);
         }
         let rgba = canvas.read(&gpu)?;
         let file = std::fs::File::create(path).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -160,15 +180,19 @@ panel, drag turns the camera. In a browser: samples/render/web/run.mjs.
                 parse(args("bloom --bench")).unwrap(),
                 Some(Command::Bench(Some(n))) if n == "bloom"
             ));
-            let Some(Command::Picture(n, path, size)) =
+            let Some(Command::Picture(n, path, size, stats)) =
                 parse(args("bloom --picture a.png --size 640x360")).unwrap()
             else {
                 panic!("a picture");
             };
             assert_eq!(
-                (n.as_str(), path, size),
-                ("bloom", "a.png".into(), [640, 360])
+                (n.as_str(), path, size, stats),
+                ("bloom", "a.png".into(), [640, 360], false)
             );
+            assert!(matches!(
+                parse(args("bloom --picture a.png --stats")).unwrap(),
+                Some(Command::Picture(_, _, _, true))
+            ));
             assert!(parse(args("--picture a.png")).is_err());
             assert!(parse(args("bloom --picture a.png --bench")).is_err());
             assert!(parse(args("bloom --size 0x9")).is_err());

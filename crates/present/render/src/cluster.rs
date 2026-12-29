@@ -346,12 +346,18 @@ impl Binner {
     }
 
     /// Lists the lamps of each cluster of `grid`, before the passes that read them.
-    pub fn bin(&self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, grid: &Grid) {
+    pub fn bin(
+        &self,
+        gpu: &Gpu,
+        encoder: &mut wgpu::CommandEncoder,
+        grid: &Grid,
+        timestamp_writes: Option<wgpu::ComputePassTimestampWrites<'_>>,
+    ) {
         gpu.queue
             .write_buffer(&self.grid, 0, bytemuck::bytes_of(grid));
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("clusters"),
-            timestamp_writes: None,
+            timestamp_writes,
         });
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &self.group, &[]);

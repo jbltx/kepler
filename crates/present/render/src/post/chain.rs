@@ -2,6 +2,7 @@
 
 use super::check::{self, Bound, Plan, Slot, Slots};
 use super::{Format, Kind, Passes, Size};
+use crate::stats::Meter;
 use crate::view::{FAR, Matrix, NEAR};
 use crate::{Error, Gpu, View};
 use bytemuck::{Pod, Zeroable};
@@ -522,8 +523,19 @@ impl Chain {
     ///
     /// # Panics
     /// If there are more cameras than views.
-    #[allow(clippy::cast_precision_loss)] // A picture is never 2^24 pixels wide.
     pub fn run(&mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, cameras: &[Camera]) {
+        self.run_measured(gpu, encoder, cameras, &mut Meter::default());
+    }
+
+    /// As [`Chain::run`], with each pass timed as its stage: what its label says before `: `.
+    #[allow(clippy::cast_precision_loss)] // A picture is never 2^24 pixels wide.
+    pub(crate) fn run_measured(
+        &mut self,
+        gpu: &Gpu,
+        encoder: &mut wgpu::CommandEncoder,
+        cameras: &[Camera],
+        meter: &mut Meter,
+    ) {
         for (v, camera) in cameras.iter().enumerate() {
             let jitter = self.jitter(v);
             let state = &self.views[v];
@@ -561,6 +573,8 @@ impl Chain {
                 gpu.queue
                     .write_buffer(&state.frames[i], 0, bytemuck::bytes_of(&frame));
                 let (group, write) = &state.groups[parity][i];
+                let stage = step.label.split_once(": ").map_or(&*step.label, |(s, _)| s);
+                let timed = meter.pass(stage);
                 match &self.pipelines[i] {
                     Pipeline::Render(pipeline) => {
                         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -574,6 +588,7 @@ impl Chain {
                                     store: wgpu::StoreOp::Store,
                                 },
                             })],
+                            timestamp_writes: meter.render(timed),
                             ..Default::default()
                         });
                         pass.set_pipeline(pipeline);
@@ -584,7 +599,7 @@ impl Chain {
                     Pipeline::Compute(pipeline) => {
                         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                             label: Some(&step.label),
-                            timestamp_writes: None,
+                            timestamp_writes: meter.compute(timed),
                         });
                         pass.set_pipeline(pipeline);
                         pass.set_bind_group(0, &state.common[i], &[]);
@@ -600,6 +615,15 @@ impl Chain {
             state.index += 1;
             state.previous = Some(camera.picture_from_world);
         }
+    }
+
+    /// Bytes of the targets of every view.
+    pub(crate) fn bytes(&self) -> u64 {
+        self.views
+            .iter()
+            .flat_map(|v| v.textures.iter().flatten())
+            .map(crate::stats::bytes)
+            .sum()
     }
 
     /// Forgets the history of every view, as after a cut to another place.
