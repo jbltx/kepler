@@ -182,7 +182,7 @@ fn broken_pictures_are_refused_with_a_reason() {
     );
     assert_eq!(
         broken(|j| j["images"][0] = json!({ "uri": "color.png" })),
-        "texture 0: only a picture in the binary chunk of the GLB is supported"
+        "picture 0: color.png: another file needs Model::from_gltf"
     );
     assert_eq!(
         broken(|j| j["images"][0]["bufferView"] = json!(0)),

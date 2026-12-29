@@ -1,0 +1,1863 @@
+# The Khronos glTF sample models that test the loader: `cargo xtask gltf-samples` fetches each
+# file below, at this commit, into `target/gltf-samples/`, and refuses one whose SHA-256 is another.
+# The models are never committed. Only models whose every part is CC0-1.0 or CC-BY-4.0 are here,
+# with the credit that the model's `metadata.json` gives. `tests/samples.txt` says what each
+# variant reads as.
+
+repository = "https://github.com/KhronosGroup/glTF-Sample-Assets"
+commit = "6927e3f720516e33929f0361d564a2c075f4b3d2"
+
+[[model]]
+name = "ABeautifulGame"
+credit = [
+  { what = "Original model", by = "MaterialX Project", owner = "ASWF", year = "2020", license = "CC-BY-4.0" },
+  { what = "Conversion to glTF", by = "Ed Mackey", owner = "Ed Mackey", year = "2022", license = "CC-BY-4.0" },
+]
+read = ["glTF/ABeautifulGame.gltf"]
+files = [
+  ["glTF/ABeautifulGame.bin", "727eea28752b2b0c35cad89e726f0bc6a1800c3fa8696867ccf3d0c39933f5fb"],
+  ["glTF/ABeautifulGame.gltf", "2e1b63ae34173c6e3251f749b1b8b97a32e92517aab2cfd4bfffd9158f4dd278"],
+  ["glTF/Bishop_black_ORM.jpg", "2e02bf8975c9d0585b1b0a4fbb0448b99a20ce888b8065d37d71d2a6bb26a869"],
+  ["glTF/Bishop_black_base_color.jpg", "3ebe3fe7859d6ae50327033fd4cb61253e81f2441baa3ae752edf309b7491973"],
+  ["glTF/Bishop_black_normal.jpg", "243ed45b4e752f1dd6aa67673239afc8d54ce821ce081d1c8f8d8b877f4c5a3c"],
+  ["glTF/Bishop_white_ORM.jpg", "08fa51b364f6a4484bec3c9e1e3ce8cd0371d0959f38799acbde06e9b910806d"],
+  ["glTF/Bishop_white_base_color.jpg", "f1df1e4b755e95741a4170c73281fb5532394026f2683e5bd5478af053a4c40a"],
+  ["glTF/Bishop_white_normal.jpg", "ffe7997b80f831d099d386483fe195beeee1ff37a11e5e95dad5a830975ec312"],
+  ["glTF/Castle_ORM.jpg", "1e00bd2b6cc122da8fb77f4bf5db590ec10cea609719a334518b6cae7f416d0c"],
+  ["glTF/Castle_black_base_color.jpg", "025fdde8ae3a97c8d430e1ca2539acc36d071886ed4ff7c0396751094031b479"],
+  ["glTF/Castle_normal.jpg", "91342101f6e3fdced973c247165d4e244c4410e647a524d23a763b122e9881ed"],
+  ["glTF/Castle_white_base_color.jpg", "56aa97849639f9e5def51dd55edd1550038ec31cdd3a362060258ffa526b60ca"],
+  ["glTF/Chessboard_ORM.jpg", "18c357a7aa4beac43c604ebd73dca129e0db505adc74c19dfd3767f8df3d51c5"],
+  ["glTF/Chessboard_base_color.jpg", "31a0a9e3d82958f310ec6c817f13968bdddab4efe5b612d471b1c6177156a0a6"],
+  ["glTF/Chessboard_normal.jpg", "b496ad48f281a4ccbcf2b08378ac4693f21c3942e34340e9cbcd8bec18765bc1"],
+  ["glTF/King_black_ORM.jpg", "e77a83078879b7068420d2f7ad76a02c3fc78bcf752e82e037754a242895f3da"],
+  ["glTF/King_black_base_color.jpg", "68d65ffad3ddae474e17a7c028c0ec65af0a15b0a46a5fb03b856eb40f8fe725"],
+  ["glTF/King_black_normal.jpg", "2fdf5d40f38cac95175f2e685476e28f12c7e0555fb4345df34cc05420cef66e"],
+  ["glTF/King_white_ORM.jpg", "a9b0bde70cc75d7763dd658a2d5f26f9edb2739f453a88291071e20111b4581c"],
+  ["glTF/King_white_base_color.jpg", "f64a03112150d2e55bf716b11467a18cf30cab799f9081c2236b8f4ff668fa53"],
+  ["glTF/King_white_normal.jpg", "9e9630daee38e7eb3e7188540a1a7be1f49187a13cd4b72588ec709f53ce0cea"],
+  ["glTF/Knight_ORM.jpg", "64db87cfd2c2b31400248035817da7fc6e88e58f27ee02b540283e3aa38afc8e"],
+  ["glTF/Knight_black_base_color.jpg", "68db3a457ad7d7e2c6ef19320614cb0976038a9b5d10dc596ef9fa8e0efe71ff"],
+  ["glTF/Knight_normal.jpg", "28d817c0e3179b1bd76c99a8b634ab17cbdd55b9594ef4ec5843ff8cb2811f9f"],
+  ["glTF/Knight_white_base_color.jpg", "89ab1100fce0e724249e433cdf4089a3edfdcd4d9aec9f14ba44f83b7284181e"],
+  ["glTF/Pawn_ORM.jpg", "bb7ac27d4b650cf533e398e0477c9fbf129846d566e706d76146cdb947c3f17a"],
+  ["glTF/Pawn_black_base_color.jpg", "e3a42ac61d090cf23b5722e20b8b993f087ca09689500b74dde61c8a28899e26"],
+  ["glTF/Pawn_normal.jpg", "c1e2e201efcdc9184da793f6fe98bc54dace592274842dd7e42427a9294277c3"],
+  ["glTF/Pawn_white_base_color.jpg", "46153b809dfcc35f1a3c3508310a25dc423062204e95b328dddd420cb3d60952"],
+  ["glTF/Queen_black_ORM.jpg", "4df982f977eae6da3239e9e7a02534633f07473010025cd742d55ad4d85976ca"],
+  ["glTF/Queen_black_base_color.jpg", "26132e8fb23808295c7d77fedf1e760730d097d138e66a5947e0cc3a7f9302ed"],
+  ["glTF/Queen_black_normal.jpg", "b2dfb93933b47ff4589eca6acd8c96b9b17521e024060e7e0fca1a7f95a9401e"],
+  ["glTF/Queen_white_ORM.jpg", "07fba609ee23a02ea22a3d1f6d76df87a0cfa8eca5bc38ddbe7a1258d7448b33"],
+  ["glTF/Queen_white_base_color.jpg", "2cc4b5295ff58d920cc23c13ee089821e193f6006c966af395824fc1c94ce4e0"],
+  ["glTF/Queen_white_normal.jpg", "5270859cd49784272da97b92d9aeef4d6008033d654014b34328c7ea961cb282"],
+]
+
+[[model]]
+name = "AlphaBlendModeTest"
+credit = [
+  { what = "Everything", by = "Ed Mackey", owner = "Analytical Graphics, Inc.", year = "2018", license = "CC-BY-4.0" },
+]
+read = ["glTF/AlphaBlendModeTest.gltf"]
+files = [
+  ["glTF/AlphaBlendLabels.png", "19c705f7e207384ca1ab01e0665601c051ca33c5848c03ce4fffad625b416b53"],
+  ["glTF/AlphaBlendModeTest.bin", "bb89ab8d9ac0cfbc168e5d552e3ec2fe1285fd01bacb65c863d838b3db025c85"],
+  ["glTF/AlphaBlendModeTest.gltf", "49e06672900df95593040d35bbc7a2ee5921ae8d46edc44b64ccf2df65e64849"],
+  ["glTF/MatBed_baseColor.jpg", "71571cce0d86c7c5ed4ac73d852ec34e72e7234a2f905f2758e118519c950bcf"],
+  ["glTF/MatBed_normal.jpg", "d8891a9c08e375507ac8f1fb260577bda5e90506e79db92ebbfb5caa9216be49"],
+  ["glTF/MatBed_occlusionRoughnessMetallic.jpg", "e1472454ad6be574c3a418985f06a8ba36877108a94f61590f01e118804379b4"],
+]
+
+[[model]]
+name = "AnimatedColorsCube"
+credit = [
+  { what = "Everything", by = "Ed Mackey", owner = "Public", year = "2024", license = "CC0-1.0" },
+]
+read = ["glTF/AnimatedColorsCube.gltf"]
+files = [
+  ["glTF/AnimatedColorsCube.bin", "c5980c793c830b16b60b8eac80765b26dd2f868aa13b48ee76fbab8c42dd5b88"],
+  ["glTF/AnimatedColorsCube.gltf", "5639d1aa3489a4ebfeda2045876b671b94e0bb046c66e069c959b62939e8abca"],
+]
+
+[[model]]
+name = "AnimatedCube"
+credit = [
+  { what = "Everything", by = "Norbert Nopper", owner = "UX3D", year = "2017", license = "CC0-1.0" },
+]
+read = ["glTF/AnimatedCube.gltf"]
+files = [
+  ["glTF/AnimatedCube.bin", "82de770fc82b48a77a33bb26abd4d7e75620491b36ddf98e8dca69fa73dd798c"],
+  ["glTF/AnimatedCube.gltf", "59a3c451a5167b8ac4b59d61d4b94b2b7a215ee827efaed75629677a1217b552"],
+  ["glTF/AnimatedCube_BaseColor.png", "0750d5a03c1bebc640571e309f66c6e88efbff2ef4c120619466a7014551bb9a"],
+]
+
+[[model]]
+name = "AnimatedMorphCube"
+credit = [
+  { what = "Everything", by = "Microsoft", owner = "Public", year = "2017", license = "CC0-1.0" },
+]
+read = ["glTF/AnimatedMorphCube.gltf"]
+files = [
+  ["glTF/AnimatedMorphCube.bin", "4aba93918adba56c1cc688a38c527bc647e26f2c386802e119b4d01b7250dd23"],
+  ["glTF/AnimatedMorphCube.gltf", "0b910ed4b52fd9fbb565911fc7f9f285edb0f30fa4913a93143466d439d1092e"],
+]
+
+[[model]]
+name = "AnimatedTriangle"
+credit = [
+  { what = "Everything", by = "Marco Hutter (https://github.com/javagl/)", owner = "Public", year = "2017", license = "CC0-1.0" },
+]
+read = ["glTF/AnimatedTriangle.gltf", "glTF-Embedded/AnimatedTriangle.gltf"]
+files = [
+  ["glTF-Embedded/AnimatedTriangle.gltf", "7add176d00a1275208a383fbaed6fbdd6e486f6ad8f6580ec7f0bc5b20c48a17"],
+  ["glTF/AnimatedTriangle.gltf", "d326af21f8d2ae6b3853f1f3e4e0d673053b1c5938659dfefe5d28c7a9f42f76"],
+  ["glTF/AnimatedTriangle_animation.bin", "ec3bdaac71a222034affffef8a9ec531563bc02a3720e513cd8bf852e270f99b"],
+  ["glTF/AnimatedTriangle_geometry.bin", "898ed7f560dca9907a80c98be57fbbc0f3a092d2e3683b964ffcfa75c549ac62"],
+]
+
+[[model]]
+name = "AnimationPointerUVs"
+credit = [
+  { what = "3D asset and textures", by = "Eric Chadwick", owner = "Darmstadt Graphics Group GmbH", year = "2024", license = "CC-BY-4.0" },
+]
+read = ["glTF/AnimationPointerUVs.gltf"]
+files = [
+  ["glTF/AnimationPointerUVs.bin", "778d37467d4f0db480bead3b8e449e083999ce8344acc609910e4ba506cf751b"],
+  ["glTF/AnimationPointerUVs.gltf", "3fe92b05f5d9456c645692773df1bd9991fd95c90a97d1de9d0191c68aa61805"],
+  ["glTF/AnimationPointerUVs_Anisotropy.png", "5a608e67a8d1533c1f04f62836021e07a66316817b025998957eaf54958a0d51"],
+  ["glTF/AnimationPointerUVs_BaseColor.png", "ef4fabe76569d7c398e89ac2b1d1390e4c327f29bcb092285382fe85193352f1"],
+  ["glTF/AnimationPointerUVs_Clearcoat.png", "a247f4be0c363f49e66eda92def7ed2846d447e084e739c954b4c938651edeca"],
+  ["glTF/AnimationPointerUVs_ClearcoatNormal.png", "7ab95d9ebb6e3d2ff674a3d207f9ecc2b50ec626a45d58d86d3e829d07f5d8f9"],
+  ["glTF/AnimationPointerUVs_DiffuseTransmission.png", "e265142efb5f1eb8013036ed149121b1f3334033034a8695e1bdfa1240b5614c"],
+  ["glTF/AnimationPointerUVs_Emissive.png", "f595c38b0805562ee401c6ca4752234091e3fd604684f6e1050e5802c15a39bb"],
+  ["glTF/AnimationPointerUVs_Iridescence.png", "2bda03709d1eb682637cecabe8078411deb274e84ffbeaf8e8bc6b05a655c4d3"],
+  ["glTF/AnimationPointerUVs_Normal.png", "2bd6f7cfe118577b8dae7b6cf03fe799d2cf1f72c48561ecc603fff6b8d8236b"],
+  ["glTF/AnimationPointerUVs_NormalFlat.png", "962ef816bd2e27a85bf59470da4bb44b89747ab093ad91395837587faa2a7b6d"],
+  ["glTF/AnimationPointerUVs_Orm.png", "ea1d39549516d4a690c94a63f8f8fc6047b263c51935a2231f40dad80f0e3601"],
+  ["glTF/AnimationPointerUVs_Sheen.png", "3cb4848520e1067ab25df9eeab7b34de42235d17183986d6c35bbf0289a42354"],
+  ["glTF/AnimationPointerUVs_Specular.png", "570fa1a08bbdfbb5dce448c6c37f6a3bb178c5b54b40f68d20bd0541a73d6f93"],
+  ["glTF/AnimationPointerUVs_TransmissionVolume.png", "c3912b80e28ce7eaa7e96b02207f3cb741306117ae3bc5193af2866b38154b5e"],
+]
+
+[[model]]
+name = "AnisotropyBarnLamp"
+credit = [
+  { what = "Everything", by = "Eric Chadwick", owner = "Copyright 2023 Wayfair, LLC", year = "2023", license = "CC-BY-4.0" },
+]
+read = ["glTF/AnisotropyBarnLamp.gltf"]
+files = [
+  ["glTF/AnisotropyBarnLamp.bin", "50f196f7613c3cf40886c0058c8f4a51f6118d5654879f41bb2fcdb5ba989871"],
+  ["glTF/AnisotropyBarnLamp.gltf", "a9cd85ee50b263cee9a8bd5436cb2af1bb0759d6c20e24c1d698b2ad9743dffc"],
+  ["glTF/AnisotropyBarnLamp_anisotropy.png", "a6984933a23e9b01be337e22944abd332300c3f87a0db7debf2d96dd067cb393"],
+  ["glTF/AnisotropyBarnLamp_basecolor.png", "3827208d4de41289a1f698b0153778b14e713b00dd05ba3c5be55f2e19c5a264"],
+  ["glTF/AnisotropyBarnLamp_normalbump.png", "30749a9c852e8179164678e315657f5da37e60e4915f6000fb9dca8f42fd10c7"],
+  ["glTF/AnisotropyBarnLamp_occlusionroughnessmetal.png", "b70aef816e86ec7c2867e7babbaa94d818d9fd587dd2fcd447fc8af0a8055577"],
+]
+
+[[model]]
+name = "AnisotropyDiscTest"
+credit = [
+  { what = "Everything", by = "Eric Chadwick", owner = "Public", year = "2023", license = "CC0-1.0" },
+]
+read = ["glTF/AnisotropyDiscTest.gltf"]
+files = [
+  ["glTF/AnisotropyDiscTest.gltf", "0dae843c341a6bcd48fa36f482c89f7957d3e04b79c2fccc6c62d474af21b2a4"],
+  ["glTF/AnisotropyDiscTest_data.bin", "19d5cea81f73f0068600d133c62847144f1d2b37f55536c6b767d8950743309d"],
+  ["glTF/AnisotropyDiscs.png", "ee7571349f37d5a50ec52ad3708ff16e2802aa2ed940936f25764cc4f092ef07"],
+]
+
+[[model]]
+name = "AnisotropyRotationTest"
+credit = [
+  { what = "Everything", by = "Ed Mackey", owner = "Analytical Graphics, Inc.", year = "2023", license = "CC-BY-4.0" },
+]
+read = ["glTF/AnisotropyRotationTest.gltf"]
+files = [
+  ["glTF/AnisoDonutLabels.png", "2dc261bb7e042731d9d329377dfcda549b2c6a1ee4c8421e494701c697aaae77"],
+  ["glTF/AnisoDonuts.bin", "f86a69241db285ba73442aac895192dbb878f307b90b30175b2230166d68004b"],
+  ["glTF/AnisoRotation10_Linear.png", "3f0b20da89914605cb3b68c62b393837836c26ea389fb837faced1ae00c4270c"],
+  ["glTF/AnisoRotation30_Linear.png", "8e18ed0d8339b08c8ef97158d0d4c831ae736758615c42f5610b27089c14cc4f"],
+  ["glTF/AnisotropyRotationTest.gltf", "fa88231997dce23a3c6bfe2487b917725f2be9c24b6d358adb37e607d68ba0cc"],
+  ["glTF/GridWithMarkers.png", "a8f3c5da29eece1ba340cb00c0e07dafc67e385d02aedd932962f0382488fa25"],
+  ["glTF/GridWithMarkers_30deg.png", "367bd299208810b8b885f4346b6849732cf61ed2c7ea2e5ebe30c4b293ae5a74"],
+  ["glTF/Heights_1d_Normals_v2.png", "defac4f519579595050a626a526345eecae5ef43ea3cd458f1b9f64974fc6ebb"],
+]
+
+[[model]]
+name = "AnisotropyStrengthTest"
+credit = [
+  { what = "Everything", by = "Ed Mackey", owner = "Public", year = "2023", license = "CC0-1.0" },
+]
+read = ["glTF/AnisotropyStrengthTest.gltf"]
+files = [
+  ["glTF/AnisotropySpheresLabels.png", "9c9779ff502078bda171a645f15d4ac6998dc6c833c6b101fd0ed4fd8c2be6ae"],
+  ["glTF/AnisotropyStrengthTest.gltf", "4f50735d6cb3a3088709e576185ab74cb5a0b476b106bf96a53028475e996868"],
+  ["glTF/AnisotropyStrengthTest_data.bin", "24946d44e80827fa214c8b3c4b10a2289a2a97843e2b1aeb5781bc1259d9761b"],
+]
+
+[[model]]
+name = "AttenuationTest"
+credit = [
+  { what = "Everything", by = "Ed Mackey", owner = "Analytical Graphics, Inc.", year = "2021", license = "CC-BY-4.0" },
+]
+read = ["glTF/AttenuationTest.gltf"]
+files = [
+  ["glTF/AttenuationLabels.png", "27e70c599e643d2d093cad56f38232e7648d1d1fa6e8bdb1c4ab49ea23b7fbf4"],
+  ["glTF/AttenuationTest.bin", "cc2035622175e93adc8634686a583c64da39d4428f8a2af314874a475977910a"],
+  ["glTF/AttenuationTest.gltf", "b7902e3770da83b739f333763763ae48f181eee06dec99024c044f49175ea8b2"],
+  ["glTF/PlainGrid.png", "c67b0411f4f8d2c940c7e4583ce6c7607cc6c45779c88c3c16f2d2892fb9c411"],
+  ["glTF/ThicknessTexture.png", "9d1b2b183e8184c9c554ea75903ca94fc82222658983f792556d99f3229d4215"],
+]
+
+[[model]]
+name = "Avocado"
+credit = [
+  { what = "Everything", by = "Microsoft", owner = "Public", year = "2017", license = "CC0-1.0" },
+]
+read = ["glTF/Avocado.gltf"]
+files = [
+  ["glTF/Avocado.bin", "3bf7ce0ec994562eabf0cb72a52bbc7976818d630d62609a966b53a5ff9b9180"],
+  ["glTF/Avocado.gltf", "c9bde1d2f09514dad0a16971df2222beb582fad5dfc86203de1d56389d52feda"],
+  ["glTF/Avocado_baseColor.png", "385dce948c3b9e8bc93e1c930d796e72b02cbd474b121a160d577de95ebbb48f"],
+  ["glTF/Avocado_normal.png", "25783c211761b7e32497fdd3e2490f3bac05b738e5e2bc62fc5b78a270bb4e50"],
+  ["glTF/Avocado_roughnessMetallic.png", "33ee80f7ccfd36825acfbd5ef0a51326bea49e33efed852dca44798798bd6901"],
+]
+
+[[model]]
+name = "BarramundiFish"
+credit = [
+  { what = "Everything", by = "Microsoft", owner = "Public", year = "2017", license = "CC0-1.0" },
+]
+read = ["glTF/BarramundiFish.gltf"]
+files = [
+  ["glTF/BarramundiFish.bin", "5d6ca35ff4e498d84597956091cf5de8ce0f236cd9b8ebf48e19d372e4187112"],
+  ["glTF/BarramundiFish.gltf", "15e2c26d308ef73f227655703ba88c37cf817e60e25229fab5cbfd0bf6888d2e"],
+  ["glTF/BarramundiFish_baseColor.png", "c80f0a2b9752fb6fe1eda851afdad071b289982be036c1e6ee621592d64547c6"],
+  ["glTF/BarramundiFish_normal.png", "089f8ff777a1ab63ceb26f5b77bc758ff9db944b59f579dc3aee4143e3bc8f9d"],
+  ["glTF/BarramundiFish_occlusionRoughnessMetallic.png", "4a89d8a0bf9d960e17177411fb846eb9acbb737ab3c6c7716a8d97672e22fafc"],
+]
+
+[[model]]
+name = "BoomBox"
+credit = [
+  { what = "Everything", by = "Microsoft", owner = "Public", year = "2017", license = "CC0-1.0" },
+]
+read = ["glTF/BoomBox.gltf"]
+files = [
+  ["glTF/BoomBox.bin", "f6c61a95af3e0e2462a9ac01d1e681706149452e0191930e0591a81d50b5b944"],
+  ["glTF/BoomBox.gltf", "b1d2e0e56864c71a4b65fc560bfc1572b1eb32cfb9c8e86d06e6f9ace2803a43"],
+  ["glTF/BoomBox_baseColor.png", "099816a7afc5f6690494313ac8039806fd6d5b84179126a808b2678aaab3563a"],
+  ["glTF/BoomBox_emissive.png", "e9970da7010591b73070151fe5039a158413499e38300d14106e367472c03b5b"],
+  ["glTF/BoomBox_normal.png", "c9a7904e7f25246ac47f86c337cfd4ec8e103fff83e07d3af472e5c620ec6f27"],
+  ["glTF/BoomBox_occlusionRoughnessMetallic.png", "496704a4836ff364dc4441f41651edb25178498926c859933e33df42d6361412"],
+]
+
+[[model]]
+name = "BoomBoxWithAxes"
+credit = [
+  { what = "Everything", by = "Microsoft", owner = "Public", year = "2018", license = "CC0-1.0" },
+]
+read = ["glTF/BoomBoxWithAxes.gltf"]
+files = [
+  ["glTF/BoomBoxWithAxes.bin", "f1773d9b4ef536f55419f179ea3b65038e466b5e187b5199dad0a81ae8621b1c"],
+  ["glTF/BoomBoxWithAxes.gltf", "2f609d1a21a18979d21bee2a0c95602f113f22d4cf76ea256b269089ff46fc2f"],
+  ["glTF/BoomBoxWithAxes_baseColor.png", "099816a7afc5f6690494313ac8039806fd6d5b84179126a808b2678aaab3563a"],
+  ["glTF/BoomBoxWithAxes_baseColor1.png", "5e2b9763cdea7ad4dc1b5f146c58cf694840b42792302506119e3fd36eb997ed"],
+  ["glTF/BoomBoxWithAxes_emissive.png", "e9970da7010591b73070151fe5039a158413499e38300d14106e367472c03b5b"],
+  ["glTF/BoomBoxWithAxes_normal.png", "c9a7904e7f25246ac47f86c337cfd4ec8e103fff83e07d3af472e5c620ec6f27"],
+  ["glTF/BoomBoxWithAxes_roughnessMetallic.png", "87b1e1585fa7d2c68567c82207d2e9139d9454b5cf75b7de786ba7a69588d2ed"],
+]
+
+[[model]]
+name = "Box"
+credit = [
+  { what = "Everything", by = "Cesium", owner = "Cesium", year = "2017", license = "CC-BY-4.0" },
+]
+read = ["glTF/Box.gltf", "glTF-Embedded/Box.gltf"]
+files = [
+  ["glTF-Embedded/Box.gltf", "f98a369e29ffc754cc897f78d695754ac6812ba7ddcd23705dd8d4e258f5f13b"],
+  ["glTF/Box.gltf", "4a0d69eecfce0672a50b71dc218cbacec6c53fe2445040c235c6314b1b2c41b9"],
+  ["glTF/Box0.bin", "3266a8e39b9f425b3341cbe5eec7849f44310256bfa651e6b8b40c85ce0ccafb"],
+]
+
+[[model]]
+name = "BoxAnimated"
+credit = [
+  { what = "Everything", by = "Cesium", owner = "Cesium", year = "2017", license = "CC-BY-4.0" },
+]
+read = ["glTF/BoxAnimated.gltf", "glTF-Embedded/BoxAnimated.gltf"]
+files = [
+  ["glTF-Embedded/BoxAnimated.gltf", "08a2c1f4193a1a6a6474fe61c8f69cd32dbb07ca9dfced37f0c5dd6e42987b10"],
+  ["glTF/BoxAnimated.gltf", "bb97bd72afb27f46a63ae458c3f194e40f7e8a09aac1f5eb4cef3293c689ab0b"],
+  ["glTF/BoxAnimated0.bin", "e976ed06d0fbb5b4e92a33ef264e78894cf9c8cdb8c5836e43ef92f4d968def4"],
+]
+
+[[model]]
+name = "BoxInterleaved"
+credit = [
+  { what = "Everything", by = "Cesium", owner = "Cesium", year = "2017", license = "CC-BY-4.0" },
+]
+read = ["glTF/BoxInterleaved.gltf", "glTF-Embedded/BoxInterleaved.gltf"]
+files = [
+  ["glTF-Embedded/BoxInterleaved.gltf", "64921b71804a01f2c1252e0d0862f2ccabab57b4da4da61b9d650783db421b48"],
+  ["glTF/BoxInterleaved.bin", "e4e58932bd0772677b557b9aa06ba84ce0b41efdd853645c140ea69f0aece9ed"],
+  ["glTF/BoxInterleaved.gltf", "b69bec5fa3a8f0331743ae5591af14fe5ab41ebc657c7447cfbb996a8b4aa325"],
+]
+
+[[model]]
+name = "BoxVertexColors"
+credit = [
+  { what = "Everything", by = "Marco Hutter (https://github.com/javagl/)", owner = "Public", year = "2023", license = "CC0-1.0" },
+]
+read = ["glTF/BoxVertexColors.gltf", "glTF-Embedded/BoxVertexColors.gltf"]
+files = [
+  ["glTF-Embedded/BoxVertexColors.gltf", "245e793ceea921ef3117b7d0c44d9e5640dd81b626ab0b6ff870fc0c0b582511"],
+  ["glTF/BoxVertexColors.gltf", "53d15f2357d410d0cc9e798065709054474db25ba52274f012bb7fb96a2eaddf"],
+  ["glTF/buffer.bin", "b508427bea091cc29cbe68d8b08e75db27e33559f72104a37343c7e808e72d26"],
+]
+
+[[model]]
+name = "Cameras"
+credit = [
+  { what = "Everything", by = "Marco Hutter (https://github.com/javagl/)", owner = "Public", year = "2017", license = "CC0-1.0" },
+]
+read = ["glTF/Cameras.gltf", "glTF-Embedded/Cameras.gltf"]
+files = [
+  ["glTF-Embedded/Cameras.gltf", "155a7205235a111dd83ae61a66f82b48bec26dc5d70aa9f7982cdd68bddeaa29"],
+  ["glTF/Cameras.bin", "2d73fc484aab11784e8773862e69b28cb7e0d7d1aadac6032ceea7c490cfd15e"],
+  ["glTF/Cameras.gltf", "5ca6b0ebf70411edd8a11427adeff23b1a2211ea7145f0964a95ac6573df9abc"],
+]
+
+[[model]]
+name = "CarbonFibre"
+credit = [
+  { what = "Models and Textures", by = "Eric Chadwick", owner = "Wayfair", year = "2023", license = "CC-BY-4.0" },
+]
+read = ["glTF/CarbonFibre.gltf"]
+files = [
+  ["glTF/CarbonFibre.bin", "34a765c16e3e367676154f3d3da219b8b804724c8f41c0130167cc7ba1395454"],
+  ["glTF/CarbonFibre.gltf", "6c0d1a58a55e1e3c9e157e782951d0a33e2398368c954a10ff282a3c72cbf6c6"],
+  ["glTF/CarbonFibre_anisotropy.png", "48986bc2952708367dacebc9746cd0ddff55108d00887147aaea70014da12e14"],
+  ["glTF/CarbonFibre_normal.png", "8140d481a5d3180f2768014aeb76bc3219d247bf3be6d01cd38b19ad21039343"],
+  ["glTF/CarbonFibre_occlusion.png", "d72b60f40fa2758634faa8dac958d22a7f6156f2fa56308d2c21a2bb64f10d16"],
+]
+
+[[model]]
+name = "ChairDamaskPurplegold"
+credit = [
+  { what = "Models and Textures", by = "Eric Chadwick", owner = "Wayfair", year = "2021", license = "CC-BY-4.0" },
+]
+read = ["glTF/ChairDamaskPurplegold.gltf"]
+files = [
+  ["glTF/ChairDamaskPurplegold.bin", "aa249ef48e62456bd19a7f739050e1af298d548271778c7c89bf277088c2f71a"],
+  ["glTF/ChairDamaskPurplegold.gltf", "25e2e7125b0e258179fb0131cf049b21e15129100baab4de5416c8aec5d6b3cc"],
+  ["glTF/chair_damask_basecolor.jpg", "a950098aaac0f86bae73a104a42deaa083afa023bb7c9e510c61a406c8c52594"],
+  ["glTF/chair_damask_normal.jpg", "8c2aa11647349bc357a64c0705348018a43e5a28a0b38b3037ac0b6c1eed2a65"],
+  ["glTF/chair_damask_roughmetal.jpg", "d1525d1098930be141bf97527eaad08881c043641ebe1e43c091ebd443f40248"],
+  ["glTF/chair_label.jpg", "20b49f33f8fc2c15ccac83d54c5d08eb009dd5668acf78b3e02aa8dc3533e558"],
+  ["glTF/chair_metal_roughness255.jpg", "4080414c4130c5faab79cd55bd2f749a1f788fc07b27fc9a146e4d79c759eb7f"],
+  ["glTF/chair_occlusion.jpg", "348dce9735542af0f94108f268e249e7623ff13e34c30d759f2a484ba436d6d5"],
+  ["glTF/chair_wood_albedo.jpg", "6f985ac8ec698cab1ae7aeeb87d139b604d6169a516ca46593481ea25d0dcc10"],
+  ["glTF/chair_wood_normal.jpg", "78c7f4fa334223d0aa6dacb8d5044d9f63d84eb3d2e95881e578d53d4c3413ed"],
+  ["glTF/chair_wood_roughness0.jpg", "048ac9e59d05b196bee1bdadfdf6a77589ee327fb3070bb4d773a760a60d3d49"],
+]
+
+[[model]]
+name = "ClearCoatCarPaint"
+credit = [
+  { what = "Everything", by = "Eric Chadwick", owner = "Public", year = "2023", license = "CC0-1.0" },
+]
+read = ["glTF/ClearCoatCarPaint.gltf"]
+files = [
+  ["glTF/ClearCoatCarPaint.bin", "bc5009cd4d910631806b45645c4b8dec38d352919bea8a53858175a933a6b620"],
+  ["glTF/ClearCoatCarPaint.gltf", "3e7365cba16575216298cefa7cd4e535ab413fa69274ddb3815d28fe4e299bd6"],
+  ["glTF/ClearCoatCarPaint_Normal.png", "3f1bf8d127374684c89b0d1963ca57d36a8ea59de96bef752b62daebc6362eeb"],
+]
+
+[[model]]
+name = "ClearCoatTest"
+credit = [
+  { what = "Everything", by = "Ed Mackey", owner = "Analytical Graphics, Inc.", year = "2020", license = "CC-BY-4.0" },
+]
+read = ["glTF/ClearCoatTest.gltf"]
+files = [
+  ["glTF/ClearCoatLabels.png", "b8b006dd13229d51f25a7162e6fd249cd2255c97f3d0fac7f604c61de9ff45d8"],
+  ["glTF/ClearCoatTest.bin", "b08f3e07f8050fd117b4b3bb3fa0bb93fd7a3f8dbe509d48e330daf8b754c840"],
+  ["glTF/ClearCoatTest.gltf", "c171d3fcac0a9567e9e46c0312408755737bc6450968c0c5fc320cf08ea2bd01"],
+  ["glTF/PartialCoating.png", "c0af343c4d9c1e10498acd5d36ab1ca8ed20fe66628af3a69ec42a645555d405"],
+  ["glTF/PartialCoating_Alpha.png", "1f1623143d44a08978ddc9ec00a6fe33fb34fc292fc5c46b5ddb0c056c2c316a"],
+  ["glTF/PlasticWrap_normals.jpg", "1bd5ce83066aae7ee8af324ada1492dadad0eba9dac15eb629f2be78684a5ce0"],
+  ["glTF/RibsNormal.png", "2d8c08bcd0b260a17ad973c4ee1353c48a317302c153aa3b7bb356a6b3689ca3"],
+  ["glTF/RoughnessStripes.png", "4cfe60f6d25acdf6fa6396da652783582cad25eb73372f72af3d5ece5a5ea2a8"],
+]
+
+[[model]]
+name = "ClearcoatWicker"
+credit = [
+  { what = "Everything", by = "Eric Chadwick", owner = "Public", year = "2023", license = "CC0-1.0" },
+]
+read = ["glTF/ClearcoatWicker.gltf"]
+files = [
+  ["glTF/ClearcoatWicker.bin", "bc5009cd4d910631806b45645c4b8dec38d352919bea8a53858175a933a6b620"],
+  ["glTF/ClearcoatWicker.gltf", "02ad2b81bd1b42bb655667020a1dfa55bb83dfe04b3f69027e2036f8eee22986"],
+  ["glTF/clearcoat_normal.png", "4252735710013876c66b9f0c4715e44bd63efb5c49b3f96f42dffc0f84d1cbdc"],
+  ["glTF/wicker_basecolor.png", "e73c93a47216030b08df6301b209b1a7f462b67b9c41ed77441ea274003a5912"],
+  ["glTF/wicker_normal.png", "9132e59ee4d0e075642e4171f229353396b35ae80c1725fd297f2da35346f0dc"],
+  ["glTF/wicker_occlusion-rough-metal.png", "125aa18c43dfc2430082baea1c9ebc0e8f0e023a42ad2b97d28d96a5ec539034"],
+]
+
+[[model]]
+name = "CommercialRefrigerator"
+credit = [
+  { what = "Model and textures and all images in the README.md", by = "Eric Chadwick", owner = "Darmstadt Graphics Group GmbH", year = "2025", license = "CC-BY-4.0" },
+  { what = "This work is based on 'Commercial Fridge' (https://sketchfab.com/3d-models/commercial-fridge-2174e1e4f1f24f1a95aa110ee060f473) by Sean Thomas (https://sketchfab.com/foon.) licensed under CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/)", by = "Sean Thomas", owner = "Sean Thomas", year = "2025", license = "CC-BY-4.0" },
+]
+read = ["glTF/CommercialRefrigerator.gltf"]
+files = [
+  ["glTF/Case_Color.jpg", "55b774cb254b6b1e4c5c83ffb11043f668147cb01a968bff8a1bccddddbe526a"],
+  ["glTF/Case_ORM.jpg", "c9671cb9a1fb95d7b7b353413a3203a568087bac9e3f5faa4f8c8dfcea5adbec"],
+  ["glTF/ChampagneFoil_Normal.jpg", "58f89caaa43378423dcb59fe42a4112651d0b7bb626fdadfba81298c69e434b2"],
+  ["glTF/ChampagneLabel_Color.jpg", "1925737348cd459d8303921e6be9e9b16635aaf5fce8125e7db06117c71bd8eb"],
+  ["glTF/ChampagneLabel_RM.jpg", "b2793e05626878830de62fd3d4097f87ffab69803c7ab5f87213411eca70feab"],
+  ["glTF/CommercialRefrigerator.data.bin", "9d909393a8d83754d45cc6b8c7c9f7483f40c40a8cbe39b97987c7c57de51579"],
+  ["glTF/CommercialRefrigerator.gltf", "8d9c3c5931d0b81c475c3d6473f463a2bd1f55c83a01af09fe33e1266033c519"],
+  ["glTF/Glass_Normal.jpg", "d0b525df03fba9552ce834754e42d19fd0176cff1fb8a538326ed09d0710634f"],
+  ["glTF/Glass_RM.jpg", "f2f6b70ee8cd14b8ea8123c84610371ee989ef83aa455f3ee7f542939fa9b356"],
+  ["glTF/Interior_Color.jpg", "fef4afd88ed5d7181c0eb22efc931a2d69b227128696e4fea1829c0fb2501d55"],
+  ["glTF/Interior_Emissive.jpg", "e664d2b81300f6dba944fcf3f11bcf4867ff318ba0ab88d8745cd43dc7db81c0"],
+  ["glTF/Interior_ORM.jpg", "369e549907b9ab7e69e89f01dfe8af0c184e6bc5df88c7bdb10db6c651a0a264"],
+]
+
+[[model]]
+name = "Corset"
+credit = [
+  { what = "Everything", by = "Microsoft", owner = "UX3D", year = "2017", license = "CC0-1.0" },
+]
+read = ["glTF/Corset.gltf"]
+files = [
+  ["glTF/Corset.bin", "de7730fb4201466603410dc1a7128bc1339e945a945dbb852f6dc39f3c53ec22"],
+  ["glTF/Corset.gltf", "1aaa7fa54731ca833c3a0f919ba82c1af2a69cc7f8de36ba76bfb5038de8bd38"],
+  ["glTF/Corset_baseColor.png", "76a4c45762a26e3bc8a62ea72cf791bd376d310b7bb0856daecac2278c00e626"],
+  ["glTF/Corset_normal.png", "6b0e88239e7fb11e61cc84b010a0cf8144f20517388a3ab2baac5b352fc3fb48"],
+  ["glTF/Corset_occlusionRoughnessMetallic.png", "c3b41efc3a39fd2b3b9d6f0380057a826192632c4a099f4e3fa0452b8dfce0dc"],
+]
+
+[[model]]
+name = "Cube"
+credit = [
+  { what = "Everything", by = "Norbert Nopper", owner = "UX3D", year = "2017", license = "CC0-1.0" },
+]
+read = ["glTF/Cube.gltf"]
+files = [
+  ["glTF/Cube.bin", "ece1e675655d75762aaa7e920d93167442d3b9672324694716528ed4e018e4b3"],
+  ["glTF/Cube.gltf", "9580ff77ad6a1a601fb570aaad6148f8e4067244d2430337a43edbb4d627e85d"],
+  ["glTF/Cube_BaseColor.png", "0750d5a03c1bebc640571e309f66c6e88efbff2ef4c120619466a7014551bb9a"],
+]
+
+[[model]]
+name = "CubeVisibility"
+credit = [
+  { what = "Everything", by = "Aaron Franke", owner = "Khronos Group", year = "2025", license = "CC0-1.0" },
+]
+read = ["glTF/CubeVisibility.gltf"]
+files = [
+  ["glTF/CubeVisibility.gltf", "6b5f8600baae5f221fd366918c96ab89003fe11f701424b2096578b960e7f699"],
+  ["glTF/CubeVisibility0.bin", "8aa1968d17d5dfa1da04a7f93ebf3415922aa0dcf613cf551b4db67ccc43b52c"],
+]
+
+[[model]]
+name = "DiffuseTransmissionPlant"
+credit = [
+  { what = "Materials and animation", by = "Eric Chadwick", owner = "Darmstadt Graphics Group GmbH", year = "2024", license = "CC-BY-4.0" },
+  { what = "Original asset", by = "Rico Cilliers", owner = "Public domain", year = "2021", license = "CC0-1.0" },
+]
+read = ["glTF/DiffuseTransmissionPlant.gltf"]
+files = [
+  ["glTF/DiffuseTransmissionPlant.bin", "6957a4dbd0f155dcb0e352df38f8ab1cd2f3e056e6de3ad38e544fa6b928fe03"],
+  ["glTF/DiffuseTransmissionPlant.gltf", "486a1b129873cb0d58d226fe8da6fa68a2b5a735a798a86b3230efa92f608751"],
+  ["glTF/img0.png", "2663e6b59b46c60d9fed9b3f7759694b9d8999e13d691252c60d288e5a156a9f"],
+  ["glTF/img1.jpg", "d4babb1aa8683fc7135455007a1562f289e8cf40cda8f976ec8f483be555b05d"],
+  ["glTF/img2.jpg", "04dc0665a72259347467732e9291cccfe1eb8ff7369e15ee84ce9ff6f0aaf0df"],
+  ["glTF/img3.jpg", "867ee46176146763759edbbd7a3842f675f7ce610ee127be4313712f28d5b5ed"],
+  ["glTF/img4.jpg", "15ff79f30f375eea89036d06666c14da1e71eeb23ca9945c9e2b6813a8756453"],
+  ["glTF/img5.jpg", "3b23899ae156a4c4267b5dac7b4c52b46079077f28940d9a57b587082a3e4bdb"],
+  ["glTF/img6.jpg", "58aabdd82140b32cfac43e4cc74c497eb740375307ee366706c6eac3760b8e1c"],
+]
+
+[[model]]
+name = "DiffuseTransmissionTeacup"
+credit = [
+  { what = "Models and Textures", by = "Polyhaven.com, and Eric Chadwick", owner = "Public domain", year = "2023", license = "CC0-1.0" },
+]
+read = ["glTF/DiffuseTransmissionTeacup.gltf"]
+files = [
+  ["glTF/DiffuseTransmissionTeacup.bin", "eaad05ab8e951a97eefbbea0c18a9e0af9a30b9172c491461fde33f7c0e32460"],
+  ["glTF/DiffuseTransmissionTeacup.gltf", "d02f72a696ca7426baef4c2be356d9c5283645c16528b3504f8ee2c02887120a"],
+  ["glTF/teacup_basecolor.jpg", "a51a92cf1515fdeead62130a6c83b2955ae0cb60265690d553fcb2c330bf93f1"],
+  ["glTF/teacup_normal.png", "3bd6e6fb45ad0100b6625f1eb08acaf32de9f09aedb5b63f6ac3f8ec573b0516"],
+  ["glTF/teacup_ormt.png", "b659874811873a81135e8cbc374b7feb03fa057853d030a1c0f16a70ccd19d16"],
+  ["glTF/teasaucer_basecolor.jpg", "cd6c9f11753c15954e909982a4b4ce3b8343a0abb3f0b930fabad1aaa116aef7"],
+  ["glTF/teasaucer_normal.png", "081ef1996a42da8ba77b94f8db5b3b33e1685c8cee81ef051c22365ca7e496c8"],
+  ["glTF/teasaucer_ormt.png", "ec883929bfe80bf9f49cc446c10939db9d8629013a07c43056f39a568d43e3c6"],
+]
+
+[[model]]
+name = "DirectionalLight"
+credit = [
+  { what = "Everything", by = "Rickard Sahlin", owner = "Public", year = "2020", license = "CC0-1.0" },
+]
+read = ["glTF/DirectionalLight.gltf"]
+files = [
+  ["glTF/DirectionalLight.bin", "43aea71c4cbe518a9aa34e04ea2acd0b779c189213aee70cec3d80d1a8e72741"],
+  ["glTF/DirectionalLight.gltf", "71fbfe89e98201b70f5de027604d3745be41e900b8cb03ccfd446c3896c6b559"],
+]
+
+[[model]]
+name = "DispersionTest"
+credit = [
+  { what = "Everything", by = "Ed Mackey", owner = "AGI", year = "2023", license = "CC-BY-4.0" },
+]
+read = ["glTF/DispersionTest.gltf"]
+files = [
+  ["glTF/CheckerWithLines.png", "783aa609cd007c3507f87493822a4c5348fc77947c8f78f1e156f6343892df7e"],
+  ["glTF/DispersionTest.bin", "ea65bedd7bcf86d9cdef105cd52965351a332689508118563f349907e61103ca"],
+  ["glTF/DispersionTest.gltf", "92aa352b110a971808279647ce5608fd684d588dee3106ab1317ef01cef5b638"],
+  ["glTF/Dispersion_Labels2.png", "1c89c21c36655616a13c8f6e98b4fd8715c4034b8f7a3342ff2940835571d058"],
+]
+
+[[model]]
+name = "EmissiveStrengthTest"
+credit = [
+  { what = "Everything", by = "Ed Mackey", owner = "AGI", year = "2022", license = "CC-BY-4.0" },
+]
+read = ["glTF/EmissiveStrengthTest.gltf"]
+files = [
+  ["glTF/EmissiveStrengthTest.bin", "54ba759d776228b52a256bb7b739581ad3081ac77677ee905b4920e869ceccf5"],
+  ["glTF/EmissiveStrengthTest.gltf", "84264f4300d2618aa2be39e90448f1716df8f1946d0d172476773bc9a4a99f65"],
+  ["glTF/PlainGrid.png", "c67b0411f4f8d2c940c7e4583ce6c7607cc6c45779c88c3c16f2d2892fb9c411"],
+]
+
+[[model]]
+name = "FlightHelmet"
+credit = [
+  { what = "Conversion from Maya", by = "Gary Hsu", owner = "Public", year = "2018", license = "CC0-1.0" },
+]
+read = ["glTF/FlightHelmet.gltf"]
+files = [
+  ["glTF/FlightHelmet.bin", "9e623a27f837e1cc995d1380da5fd3becf4d29586fefba882fc0ba76b49f94bf"],
+  ["glTF/FlightHelmet.gltf", "c9c16c8b85749f62f38ec6069700e5388c6894d8e566f51a35cc270255402cd3"],
+  ["glTF/FlightHelmet_Materials_GlassPlasticMat_BaseColor.png", "0914544aabe161046f417274051e34ecc85163cfce6698581b3e1e18c96fe4f1"],
+  ["glTF/FlightHelmet_Materials_GlassPlasticMat_Normal.png", "c297f18f3b4259fc8b411cdc843a4a44b8cef3e3a53b21cec7b53574e5ef6872"],
+  ["glTF/FlightHelmet_Materials_GlassPlasticMat_OcclusionRoughMetal.png", "d4519704f15395c7138421a5814b478df549a2411bc6fa97dd6d02ba62dc6c54"],
+  ["glTF/FlightHelmet_Materials_LeatherPartsMat_BaseColor.png", "c9346ac6daa3ad34d0b36c1e7cf311ccbcc298710ea453cdf3b6ad40dc60013f"],
+  ["glTF/FlightHelmet_Materials_LeatherPartsMat_Normal.png", "7fb69b26f80c67df41e87d7344bde9d24dda0be77546b0a6acabc4040694872a"],
+  ["glTF/FlightHelmet_Materials_LeatherPartsMat_OcclusionRoughMetal.png", "b77e60f175e4632cd3d892bc9f0e748f522c9288a469585d5cb90270cd68910e"],
+  ["glTF/FlightHelmet_Materials_LensesMat_BaseColor.png", "b55f6561f8adabc907360443aab010f3effaf05074fdccea46d8c2d66247cf16"],
+  ["glTF/FlightHelmet_Materials_LensesMat_Normal.png", "430775894001933044c89070b1bfd4f9b8489f74780b1ab7079efb0afca95d8d"],
+  ["glTF/FlightHelmet_Materials_LensesMat_OcclusionRoughMetal.png", "35d81a71ab184f9b50f63ff8f3e0f90cfb6c99f9b2d9ed9d9887a902c16a458d"],
+  ["glTF/FlightHelmet_Materials_MetalPartsMat_BaseColor.png", "8e26add3ad1b2398d58638580bb1fe56f2fbae3572b4a682b6595a5a26fb1b40"],
+  ["glTF/FlightHelmet_Materials_MetalPartsMat_Normal.png", "a833fcc12718c02bcba97cbc9760d06c4a711ce7f36c23076e7cf6d4393a80e7"],
+  ["glTF/FlightHelmet_Materials_MetalPartsMat_OcclusionRoughMetal.png", "17f3e27b51011b8f98751dae25958e2b850fcf1467f1019bec812553e0e5eb1d"],
+  ["glTF/FlightHelmet_Materials_RubberWoodMat_BaseColor.png", "f751d643d1f220b300705d9ad57ed284a883eb7d3788469199b752f4381dcc37"],
+  ["glTF/FlightHelmet_Materials_RubberWoodMat_Normal.png", "bb70753c836c59db7e245e5fe2c9db8eee833d29d67e03da348f6adb1e95142a"],
+  ["glTF/FlightHelmet_Materials_RubberWoodMat_OcclusionRoughMetal.png", "2727d4638514f75fcbd29777bf03db6bd2f0f1ad926e2976cf2346aa22c0bd19"],
+]
+
+[[model]]
+name = "Fox"
+credit = [
+  { what = "Model", by = "PixelMannen", owner = "Public", year = "2014", license = "CC0-1.0" },
+  { what = "Rigging & Animation", by = "tomkranis", owner = "tomkranis", year = "2014", license = "CC-BY-4.0" },
+  { what = "Conversion to glTF", by = "@AsoboStudio and @scurest", owner = "@AsoboStudio and @scurest", year = "2017", license = "CC-BY-4.0" },
+]
+read = ["glTF/Fox.gltf"]
+files = [
+  ["glTF/Fox.bin", "c7d0d8de28a84d5b25623037f88e063e1502495a2ee6c55f182c61161ad12f80"],
+  ["glTF/Fox.gltf", "6ddcabf511c0257b87dedf6ac51f1bdb6f21e570eee5fa7c4fa6162d055cb002"],
+  ["glTF/Texture.png", "61c8b109ee7f8bf262791933380fafb1465f7b51cbe6472c2d21eff0b31f83a1"],
+]
+
+[[model]]
+name = "GlamVelvetSofa"
+credit = [
+  { what = "Everything", by = "Eric Chadwick", owner = "Wayfair, LLC", year = "2021", license = "CC-BY-4.0" },
+]
+read = ["glTF/GlamVelvetSofa.gltf"]
+files = [
+  ["glTF/GlamVelvetSofa.bin", "89ddbaa02fbc247729e296f6a60f8430d8d142b506771e2bafd3ec3c8228fd86"],
+  ["glTF/GlamVelvetSofa.gltf", "ee92d0fdabe20241b953c954c7a85e5b76a320d7c30db50ce64107ce809c4ca1"],
+  ["glTF/GlamVelvetSofa_normal.png", "a498a58575791eebad0eedb9b27a672ece39a3047423481f38c55b04b2d00af2"],
+  ["glTF/GlamVelvetSofa_occlusion.png", "b5b8d4a01869827bbb1dd43ced8116444e84f87902a1a7e822e9560980e6f8d5"],
+]
+
+[[model]]
+name = "GlassBrokenWindow"
+credit = [
+  { what = "Entire asset", by = "Eric Chadwick", owner = "Wayfair", year = "2023", license = "CC-BY-4.0" },
+]
+read = ["glTF/GlassBrokenWindow.gltf"]
+files = [
+  ["glTF/GlassBrokenWindow.bin", "68b0c31af10b3816f71b19ef8f81a9ffb5ca4f0a5448b7c6129deeace147c208"],
+  ["glTF/GlassBrokenWindow.gltf", "b3a01b168463bce2d2e7bd31ae27945027a81f19ec8b7eae52b7d7db865eb12c"],
+  ["glTF/WindowClasp_Occlusion.jpg", "f3069fe3bffccc53acda21afe762911d14c33f4c7eef09ebaa9f5102edbdbbd4"],
+  ["glTF/WindowFrame_Occlusion.jpg", "1de237f17c66bfa9b1ef37d684e1380d83cc549762c71f7c20d109afdd0f7d66"],
+  ["glTF/WindowGlass_ColorAlpha.png", "a7ac11cd2553de8e115f2c6df40889bd08b1b508a84139b0d623b2ec06fe99aa"],
+  ["glTF/WindowGlass_Normal.png", "862eca745f3fce1e8ae5ae57def16b6f2a545c15d0553d7a8903273fa27e8136"],
+  ["glTF/WindowGlass_OcclusionRoughMetal.jpg", "1d0f741258cccebcdd47bb98f22c40765b128bcdcb34043c9f11cc6d9f86c5f9"],
+]
+
+[[model]]
+name = "GlassVaseFlowers"
+credit = [
+  { what = "Glass vase", by = "Eric Chadwick", owner = "Public", year = "2023", license = "CC0-1.0" },
+  { what = "Flowers", by = "Rico Cilliers", owner = "Public", year = "2023", license = "CC0-1.0" },
+]
+read = ["glTF/GlassVaseFlowers.gltf"]
+files = [
+  ["glTF/GlassVaseFlowers.bin", "6b537f8bc17430d93319ec3e7ff3ef1cc1a13f4596757fbcb347476fd3362e32"],
+  ["glTF/GlassVaseFlowers.gltf", "200fbf7a5d0b26dc6ea9a87ed0d5404c9e10c3393436e311e126291ca68011d9"],
+  ["glTF/glass_vase_thickness_1k.png", "11fa54e235f7e2fcd2f4c8d303d2213126a2e8dbdb2a0a907420e4681ddbc422"],
+  ["glTF/shrub_sorrel_01_color_1k.png", "bbc0594ed1155d041cc90cf7bf5f2d1224052938aa4fdbb7ae3cc693cba8e63e"],
+  ["glTF/shrub_sorrel_01_normal_1k.jpg", "e1caf926a6e1ecef06bf97a6e03e0c2a40e554cc2f6999e5a98f3978ffd86fd5"],
+  ["glTF/shrub_sorrel_01_rough_1k.jpg", "840dc796c179fe5e902dbd02ff849beb2945a80f665c9df8e0e4c7121fdacea7"],
+]
+
+[[model]]
+name = "IORTestGrid"
+credit = [
+  { what = "Everything", by = "Eric Chadwick", owner = "Public", year = "2023", license = "CC0-1.0" },
+]
+read = ["glTF/IORTestGrid.gltf"]
+files = [
+  ["glTF/IORTestGrid.bin", "4c281eb95e22c88c158b4529e26de7b53a4e2e8e89b4009250cacfc394248025"],
+  ["glTF/IORTestGrid.gltf", "3b02fa47725d55f7ca1f056d259174b522cde8571979b1c01b8631c9e266c8c1"],
+  ["glTF/checker.png", "5ce6a35b4803157654513640ba75608aabd24475b695390773381e7f0242ec23"],
+]
+
+[[model]]
+name = "InterpolationTest"
+credit = [
+  { what = "Everything", by = "Khronos", owner = "Public", year = "2017", license = "CC0-1.0" },
+]
+read = ["glTF/InterpolationTest.gltf"]
+files = [
+  ["glTF/InterpolationTest.gltf", "4357b9e260f2e7ffb153255da37c20d6c20a03c76cbebf959a0a4f144a873028"],
+  ["glTF/InterpolationTest_data.bin", "f4ab866b1b34a0b0ae345a4ac37f2b13b49f6f4e4068ef345880bfcdcdd4d961"],
+  ["glTF/InterpolationTest_img0.png", "dc89eecc149440e13448baf1434b313b1c81ecd027f6f68f8ba20e32eefcc0b4"],
+]
+
+[[model]]
+name = "IridescenceAbalone"
+credit = [
+  { what = "Everything", by = "Abby Crawford", owner = "Abby Crawford", year = "2015", license = "CC-BY-4.0" },
+  { what = "Materials", by = "Eric Chadwick", owner = "Eric Chadwick", year = "2023", license = "CC-BY-4.0" },
+]
+read = ["glTF/IridescenceAbalone.gltf"]
+files = [
+  ["glTF/IridescenceAbalone.bin", "7033e3d37a0f92a7a7e6776255b1a8d0fdd13c967775aee595bb00cda942d754"],
+  ["glTF/IridescenceAbalone.gltf", "9771159d43c64bfd975d6875591d314d28de813c8625776ad34d1f2b2a690b00"],
+  ["glTF/IridescenceAbalone_BaseColor.jpg", "3d2c8ccbd4a5f35043e8f3d78c0aa31abae979b4dd319146597d7c102899e143"],
+  ["glTF/IridescenceAbalone_Iridescence.jpg", "97eb78ab7ec085cff58550e0780193f72f339fbc3d813f79cfeda8f2c6fd5dd3"],
+  ["glTF/IridescenceAbalone_NormalBump.png", "e3449eb3de1e899fcd7980d397f1a9171d6696b16705849ed9d1b4a5a1feabe3"],
+  ["glTF/IridescenceAbalone_ORM.jpg", "572a2cc7ef959750c2f284549473434db5fb7e2922d69b9015a9b056db518ae6"],
+]
+
+[[model]]
+name = "IridescenceDielectricSpheres"
+credit = [
+  { what = "Everything", by = "Khronos", owner = "Public", year = "2019", license = "CC0-1.0" },
+]
+read = ["glTF/IridescenceDielectricSpheres.gltf"]
+files = [
+  ["glTF/IridescenceDielectricSpheres.bin", "eeacab254dfd44b8e026a8ad9e865aa1b63711eb86fa7c36180a437845e97253"],
+  ["glTF/IridescenceDielectricSpheres.gltf", "fe156ca114515aa2606d35e3eea4940fcf9895559d474e14ec48dedf4e5a8575"],
+  ["glTF/textures/guides.png", "01cef8cce29485f2e12c422aca6330b2ec869068f8035c3f006210678afc3573"],
+]
+
+[[model]]
+name = "IridescenceLamp"
+credit = [
+  { what = "Everything", by = "Eric Chadwick", owner = "Wayfair, LLC", year = "2022", license = "CC-BY-4.0" },
+]
+read = ["glTF/IridescenceLamp.gltf"]
+files = [
+  ["glTF/IridescenceLamp.bin", "a09473d5e50ea95a1e4d4bf49781f585338ad300db9cdd4689ddb0e6a06b1c78"],
+  ["glTF/IridescenceLamp.gltf", "54cb508979d689169582983d6015c407b01b020e69302d150bcd5ba26ba7ce1f"],
+  ["glTF/IridescenceLamp_BaseColor.png", "3122f67d519d5d7686dc38c45d8b117d0a0e81534b4f91e247467b2a5d3257e7"],
+  ["glTF/IridescenceLamp_Iridescence.png", "e19f22e6163e818712824c307af8aec37ea1e5b88ab030d851d878628da222a2"],
+  ["glTF/IridescenceLamp_OcclusionRoughnessMetalness.png", "4ec4794ae7377bd9af14df614b28532da4be8943f28fd59a3cae6ff28bb59401"],
+]
+
+[[model]]
+name = "IridescenceMetallicSpheres"
+credit = [
+  { what = "Everything", by = "UX3D", owner = "UX3D", year = "2022", license = "CC0-1.0" },
+]
+read = ["glTF/IridescenceMetallicSpheres.gltf"]
+files = [
+  ["glTF/IridescenceMetallicSpheres.bin", "eeacab254dfd44b8e026a8ad9e865aa1b63711eb86fa7c36180a437845e97253"],
+  ["glTF/IridescenceMetallicSpheres.gltf", "8b43928584db4a27806fb9b806ebd22d5cb106b2262fc4ce3f4421419c0e60fe"],
+  ["glTF/textures/guides.png", "04be7e96eacef9981b3cdf67eeef390d080f601af86d86bef51993ee1bf738cc"],
+]
+
+[[model]]
+name = "IridescenceSuzanne"
+credit = [
+  { what = "Initial version", by = "Mathias Kanzler", owner = "UX3D", year = "2022", license = "CC0-1.0" },
+  { what = "Internal clean-up", by = "Pascal Schoen", owner = "Pascal Schoen", year = "2021", license = "CC0-1.0" },
+]
+read = ["glTF/IridescenceSuzanne.gltf"]
+files = [
+  ["glTF/IridescenceSuzanne.bin", "c95d04bce8ee05eb28ef4848b9f266a06969fb173f5893cd076aa488bc42b7ad"],
+  ["glTF/IridescenceSuzanne.gltf", "563bd85845396dede6fd35db93eea20fad4e11fd07cf15bf45419201afbe050e"],
+  ["glTF/noise.png", "ed92d3fe28072845a96cb23282c53e71304c322302fd10406f0d110aa19f29e3"],
+]
+
+[[model]]
+name = "IridescentDishWithOlives"
+credit = [
+  { what = "Everything", by = "Eric Chadwick", owner = "Wayfair, LLC", year = "2020", license = "CC-BY-4.0" },
+]
+read = ["glTF/IridescentDishWithOlives.gltf"]
+files = [
+  ["glTF/IridescentDishWithOlives.bin", "9e7c1110ecd32180378101beba430f827c96da74d4f4d9b79c0d17aa57b0dfca"],
+  ["glTF/IridescentDishWithOlives.gltf", "a32ef775a2b2100bdda47b8684cec35f3512e200c97787d9f4287b8be40b89cd"],
+  ["glTF/glasscover_irid.png", "7c58817cb2e0874592a9d8afc40f69e71f249b34687b1281a0d330d04b439b1a"],
+  ["glTF/glasscover_nrm.png", "eed7776fd7787b922552684f1ebf91b3dc6c484e3791622b272f8e3563c760e7"],
+  ["glTF/glasscover_orm.png", "db0dd18c68d273e6c4d5c7f6fdad06ecd7e7ee36c340f175cccc569ced5defa2"],
+  ["glTF/glasscover_thick.png", "dbd87d262530cfd3a20641900e3b51fc512dd4562d5ae638103cb8ce176428f8"],
+  ["glTF/glassdish_irid.png", "c8836f90ae6dff366ae7303855fc75f67df60afde02fbaa760eb1068f32145a8"],
+  ["glTF/goldleaf_col.png", "bbd86bc0daf3b4a5b1f09b2cbe32a21df372f15cfb63a329dcb95509a83bd06c"],
+  ["glTF/goldleaf_nrm.png", "512f1845e408c3e460f5feda958be7f8131de0c918cd251ca746fc27fde5ae14"],
+  ["glTF/goldleaf_orm.png", "6a03c5dc70b8eb082e297b22aa4da389083d15e10b73ff4cd0e11ac398b610ee"],
+  ["glTF/olives_col.png", "f7ca2045e69f8ef8a44eca76f41c98e72d00f9eeacd41ff936932d18cc8dc035"],
+  ["glTF/olives_nrm.png", "99f88fc6d4fc6d9051133942f9e3688d2f06c2cfe4dff6110c0330260dc19da5"],
+  ["glTF/olives_orm.png", "4e0d5ea7f68214dec6331241b4699550339df2e297e3dff5311c8d3707f0ae06"],
+]
+
+[[model]]
+name = "Lantern"
+credit = [
+  { what = "Initial version", by = "sbtron", owner = "Microsoft", year = "2017", license = "CC0-1.0" },
+  { what = "Draco compression", by = "Frank Galligan", owner = "Frank Galligan", year = "2018", license = "CC0-1.0" },
+]
+read = ["glTF/Lantern.gltf"]
+files = [
+  ["glTF/Lantern.bin", "ef0e2e89e4b14ff9035b43867a16dc3218569b29363ccb16b283b86f1dc50eb0"],
+  ["glTF/Lantern.gltf", "2106fea76c458caf43078c34ae7da7016cedd1f22e6f4badf94590be590f53d6"],
+  ["glTF/Lantern_baseColor.png", "a2d6aa660f0b9ce46b3863e955248454e73be96063218b799af9f750e0f7be71"],
+  ["glTF/Lantern_emissive.png", "eafa6390501d537f5bbcf92c64ad1c39d2493aef4508e9cc9d537771efe8bad7"],
+  ["glTF/Lantern_normal.png", "3318a4d3bef8be53c192d87b7401145493774126c54a22e50e1269f9476065fa"],
+  ["glTF/Lantern_roughnessMetallic.png", "01b8105756fd86f13e66602f85ee03e7e5daf22a8531f32bef8bbe678cf38cf6"],
+]
+
+[[model]]
+name = "LightVisibility"
+credit = [
+  { what = "Everything", by = "Aaron Franke", owner = "Khronos Group", year = "2025", license = "CC0-1.0" },
+]
+read = ["glTF/LightVisibility.gltf"]
+files = [
+  ["glTF/LightVisibility.gltf", "ab6006ea661fd150d03fc08ed686bfa91c55251941f283aff0c98c8b78bf5a3a"],
+  ["glTF/LightVisibility0.bin", "e51d9d98104bea595a3138c5794a048bcfc17a4f66f1b95cf89a38bcdff6f8f7"],
+]
+
+[[model]]
+name = "LightsPunctualLamp"
+credit = [
+  { what = "Everything", by = "DGG", owner = "DGG", year = "2021", license = "CC-BY-4.0" },
+]
+read = ["glTF/LightsPunctualLamp.gltf"]
+files = [
+  ["glTF/LightsPunctualLamp.data.bin", "817275cb2c1e2efa74432ef64b5f05313f8a28c1132a6d2a96fb6cb8f344fca9"],
+  ["glTF/LightsPunctualLamp.gltf", "282d05dfaf47e80b9bff502a45527d380a979cde9ecf3ffb2bc459342456423c"],
+  ["glTF/material0_basecolor.jpeg", "ab3fb0fefa6892b6c040f0399b7603e69a2703c42f85968bb053c96e666fecce"],
+  ["glTF/material0_emissive.jpeg", "d9b74e2dfb8999e3dff0b552b678347bec22bd5d936e1ce24d0545921774c0f8"],
+  ["glTF/material0_metallic_roughness.jpeg", "6078c0286d7e7f9e6c749c4e386cc61313b7740d1333af3f284cfe1de6c2df92"],
+  ["glTF/material0_normal.png", "3da4ac573bd4701a199906428dd01230786e99b0abfd044553985cd3d7e134dd"],
+  ["glTF/material1_basecolor.png", "cb2f264bd18cea43607016bf979d9e2051c46cd24cb48eed8812212b75825210"],
+  ["glTF/material1_normal.png", "9b831eecebcf3e71b4c4b2dfee99fe231e1d02661eeae2c61bdfdc693f1ec1f6"],
+  ["glTF/material2_transmission.jpeg", "bce8b14403e58446a8d1cd3fb8a881a51f211494f923241f8533919e5578e14b"],
+]
+
+[[model]]
+name = "MandarinOrange"
+credit = [
+  { what = "Initial creation", by = "zamdreamer", owner = "zamdreamer", year = "2015", license = "CC-BY-4.0" },
+  { what = "glTF PBR material", by = "Eric Chadwick", owner = "Wayfair", year = "2023", license = "CC-BY-4.0" },
+]
+read = ["glTF/MandarinOrange.gltf"]
+files = [
+  ["glTF/MandarinOrange.bin", "15bc58559ab4b60e6e1a94449940911e1c5ebc4c021004b7f4fac54323063cfd"],
+  ["glTF/MandarinOrange.gltf", "148a260776eb8258f1d90c1623bad1bdca17b1bec42da597536ef09e816c2091"],
+  ["glTF/MandarinOrange_Basecolor.jpg", "a652724500c853d1470cf2c37d97ea3741f2f1bd206322fe8e9a3b99f9cdaedd"],
+  ["glTF/MandarinOrange_DiffuseTransmission.png", "6ccaa5a695cf3916d66f7a13565fd0b4a672b2d99f11327b9e36451f5ca49842"],
+  ["glTF/MandarinOrange_Normal.png", "45fe254d98974f3dadc161100b9175c7f8f3377ab3881a5b9835503e1f0a1dd5"],
+  ["glTF/MandarinOrange_OcclusionRough.jpg", "08a87a3a66198992988ea98adf69c0d6d787b0b863b5a0f56921178f03152c34"],
+]
+
+[[model]]
+name = "MaterialsVariantsShoe"
+credit = [
+  { what = "Everthing", by = "Shopify", owner = "Shopify", year = "2021", license = "CC-BY-4.0" },
+]
+read = ["glTF/MaterialsVariantsShoe.gltf"]
+files = [
+  ["glTF/MaterialsVariantsShoe.bin", "76396a934f53ca9ef39fab20fe27178a5b00e726b710432089b924b6c3d87c4c"],
+  ["glTF/MaterialsVariantsShoe.gltf", "80f0a8feff5494ad1cfb978578502cc980fe75d8f585a5346033c3108d90906f"],
+  ["glTF/diffuseBeach.jpg", "05c724082f634683ebdd2c1ec278393134dcba09fe752254b97fb30628b6411c"],
+  ["glTF/diffuseMidnight.jpg", "eb6494b455690649f6fe4cf415f21cad4620293a3de8768c2b0c74d82201e46c"],
+  ["glTF/diffuseStreet.jpg", "78f31ec4a6d1728e69639f869c4d62bf2dfbc6d388a7e66728072e71a82056de"],
+  ["glTF/normal.jpg", "e17e89ed886d4eaa91b9e9bccc55332b3d1adea0971a3617bc9448eb7b80055f"],
+  ["glTF/occlusionRougnessMetalness.jpg", "6605285c31653f8d6a5932f0ca2e1aa75b2087e348521fc81fbd66e7f70125ec"],
+]
+
+[[model]]
+name = "MeshPrimitiveModes"
+credit = [
+  { what = "Everything", by = "Marco Hutter (https://github.com/javagl/)", owner = "Public", year = "2023", license = "CC0-1.0" },
+]
+read = ["glTF/MeshPrimitiveModes.gltf", "glTF-Embedded/MeshPrimitiveModes.gltf"]
+files = [
+  ["glTF-Embedded/MeshPrimitiveModes.gltf", "9c6dd4c66dd5f4f15c052224b5c1446947ada7f935c521137520dbebbc7f2312"],
+  ["glTF/MeshPrimitiveModes.gltf", "2a8b3209c25e2fca5105539136a05f42d170767f0eb16148cd3825758e5ee977"],
+  ["glTF/buffer.bin", "4369522e5929bed650242fea069c687aa2ea1230caa61c378610b2154c1048d7"],
+]
+
+[[model]]
+name = "MeshoptCubeTest"
+credit = [
+  { what = "Everything", by = "Arseny Kapoulkine", owner = "Public", year = "2025", license = "CC0-1.0" },
+]
+read = ["glTF/MeshoptCubeTest.gltf"]
+files = [
+  ["glTF/MeshoptCubeTest.bin", "6578c1d82c5cc2b228e9513e37f348ca89cdb24b5985aa0567efef8d3c014360"],
+  ["glTF/MeshoptCubeTest.gltf", "8721150e3409425acf83aa21986e55880360ab084c17e96409c25fac53477f72"],
+  ["glTF/MeshoptCubeTestFallback.bin", "8d3d779653780e85a75eda988110ab235ea85cd3d174361ffb318c6b657dee07"],
+  ["glTF/col0.png", "250410286de74c532ee877b51b039228742a2e4d7fd611dce29230e841ab75f7"],
+  ["glTF/col1.png", "10a6db3432385dceaacb15a66f94ce79c6c2460d9b1ef1f25c3399bd2d0ee521"],
+  ["glTF/col2.png", "28f15b21a88b213315e13cdcb7914007934e69f3ed8b8dc9495f469d865d57e7"],
+  ["glTF/col3.png", "d518c528b85d9c2c5915c5822b152ac8c162da1bc11a9581e5486d53ebaeb11a"],
+  ["glTF/col4.png", "8f5659a0451392c567217b432a6c83f65a6c22eb3a225e853daa45ec847abdb3"],
+  ["glTF/row0.png", "a26715d56e91e83b19e336174494bd3e39cfc3a5f1b6f1166951a9ec38bf6baa"],
+  ["glTF/row1.png", "8b005615419b1efb98d3cce2fd9529fc53bd34337a317aece8cd4a7558053ec4"],
+  ["glTF/row2.png", "b4e1d53d2a5492adc2d148b19b421733fb23edf1a0aded6fea1ec11c710f11b0"],
+  ["glTF/row3.png", "ae96accde34a0a35ffe63a2fa4f777eaeacf6d3157e6ef69ba5da285949d7f77"],
+  ["glTF/row4.png", "689cf0ae16c22125a4a1ad44e0431aed1a92a101def096161d133ec56906bca3"],
+]
+
+[[model]]
+name = "MetalRoughSpheres"
+credit = [
+  { what = "Everything", by = "Ed Mackey", owner = "Analytical Graphics, Inc.", year = "2017", license = "CC-BY-4.0" },
+]
+read = ["glTF/MetalRoughSpheres.gltf", "glTF-Embedded/MetalRoughSpheres.gltf"]
+files = [
+  ["glTF-Embedded/MetalRoughSpheres.gltf", "748e20d638978194ef773854266bcaa2e966af5cb9d4369e5120b7d43eaa1783"],
+  ["glTF/MetalRoughSpheres.gltf", "a24fd6fd24b2baef80a5d56b465a55635f7ec79039414e25c341d1402cc28048"],
+  ["glTF/MetalRoughSpheres0.bin", "f35a1caf37837b2987e24859d812a23e40ca37e1f741782e2a754961250e8c36"],
+  ["glTF/Spheres_BaseColor.png", "7327b8de2ce91d0ca4fdefcf28fdc58cb555e885a8e5f3b3cfab867c3f349efc"],
+  ["glTF/Spheres_MetalRough.png", "7b352787106705789df0e025a8ea2209074569cd87029369bc66080dfca78e5a"],
+]
+
+[[model]]
+name = "MetalRoughSpheresNoTextures"
+credit = [
+  { what = "Everything", by = "Krill Gavrilov", owner = "Public", year = "2019", license = "CC0-1.0" },
+  { what = "Everything", by = "CAD Model generated by Draw Harness script using Open CASCADE Technology", owner = "Public", year = "2019", license = "CC0-1.0" },
+]
+read = ["glTF/MetalRoughSpheresNoTextures.gltf"]
+files = [
+  ["glTF/MetalRoughSpheresNoTextures.bin", "1ce2d45aa5e99ec1a9d0018aa6cbd9cb3156f4fa9452c668525ddc63e9b31a66"],
+  ["glTF/MetalRoughSpheresNoTextures.gltf", "fc5d59f4dcd674ef3de98bbe8d3f8cad569394aa07481c803c4449f8834bcada"],
+]
+
+[[model]]
+name = "MorphPrimitivesTest"
+credit = [
+  { what = "Everything", by = "ft-lab", owner = "ft-lab", year = "2018", license = "CC-BY-4.0" },
+  { what = "DRACO compression", by = "Frank Galligan", owner = "Frank Galligan", year = "2020", license = "CC-BY-4.0" },
+]
+read = ["glTF/MorphPrimitivesTest.gltf"]
+files = [
+  ["glTF/MorphPrimitivesTest.bin", "59ec1d7ca5c8d7605b69aa57cee3da2994384831a290e5271ecd963002c31c76"],
+  ["glTF/MorphPrimitivesTest.gltf", "a51388b330a49586388e052dc66f74e95cdbc1efcdddea4248f65e200e1d335a"],
+  ["glTF/uv_texture.jpg", "d498c54b30f096b663b161f37ee64397253d6fa15ee4f8c03082c890f6065031"],
+]
+
+[[model]]
+name = "MorphStressTest"
+credit = [
+  { what = "Everything", by = "Ed Mackey", owner = "Analytical Graphics, Inc.", year = "2021", license = "CC-BY-4.0" },
+]
+read = ["glTF/MorphStressTest.gltf"]
+files = [
+  ["glTF/Base_AO.png", "e64d4f4b3d7b4f1a0fa3e37006a8fbab76b8980d72fd740060631c30d8d77681"],
+  ["glTF/ColorSwatches.png", "80ac40f4caa24872aef11a2990afcaaec7fe9e3113db148ecf63f0016639e9fb"],
+  ["glTF/MorphStressTest.bin", "684397e52a7f3941f369a88373633050462b6c27c1f1aff05f5bb32cf09cabe6"],
+  ["glTF/MorphStressTest.gltf", "e9ffb5c8d4d6b8b83bf0bbee26146addcd474a44294bcbaae8019e63767272cd"],
+  ["glTF/TinyGrid.png", "16af23fd3e1bc37c8989293a09ee456c4f19825db69a9266c267e8035937c834"],
+]
+
+[[model]]
+name = "MosquitoInAmber"
+credit = [
+  { what = "Model", by = "Loic Norgeot", owner = "Sketchfab", year = "2018", license = "CC-BY-4.0" },
+  { what = "Real-time refraction", by = "Sketchfab", owner = "Sketchfab", year = "2019", license = "CC-BY-4.0" },
+]
+read = ["glTF/MosquitoInAmber.gltf"]
+files = [
+  ["glTF/MosquitoInAmber.bin", "f14174921fd4ded526935fac13a0b0784d77b5a7a551c0e1e8fa386e52695d7e"],
+  ["glTF/MosquitoInAmber.gltf", "dc0ec6300ad0682d04a22f4509f93db530f3e391e22560e92e69119a05ad9c43"],
+  ["glTF/MosquitoInAmber0.jpg", "82fff449feeed3f6a70891db0f2ba5d35a4ded27893e988591e7cdf5c6881679"],
+  ["glTF/MosquitoInAmber1.png", "ed4e1f5012d880b9e1cbdddb0de051a9da359cf9b8fa536aef43498a227f7f9a"],
+  ["glTF/MosquitoInAmber2.png", "e42a95d2eedefbdd8ba58e1ca1ff18adf939c652a480ce517f4954c2f9aff186"],
+  ["glTF/MosquitoInAmber3.jpg", "8b5b85d81fb538a8baf2af209cbfb6f21b164ec4d2e19c1d86ca72184a66d9cc"],
+  ["glTF/MosquitoInAmber4.jpg", "a272636397a756db9e87a04773238b0d1e1554bfa200010b06ae1562555d44bf"],
+]
+
+[[model]]
+name = "MultipleScenes"
+credit = [
+  { what = "Everything", by = "Public", owner = "Public", year = "2017", license = "CC0-1.0" },
+]
+read = ["glTF/MultipleScenes.gltf", "glTF-Embedded/MultipleScenes.gltf"]
+files = [
+  ["glTF-Embedded/MultipleScenes.gltf", "4eed12d2b5663e6c187a143a6cfa5c85456b5b1f4552914c4dacc8d7608709ed"],
+  ["glTF/MultipleScenes.gltf", "ae2aac8c01c8e9acd588d699fa6fceebb8ba1b5c2b5cc4a9c7ed64c60f356348"],
+  ["glTF/MultipleScenes_square.bin", "2d73fc484aab11784e8773862e69b28cb7e0d7d1aadac6032ceea7c490cfd15e"],
+  ["glTF/MultipleScenes_triangle.bin", "898ed7f560dca9907a80c98be57fbbc0f3a092d2e3683b964ffcfa75c549ac62"],
+]
+
+[[model]]
+name = "NegativeScaleTest"
+credit = [
+  { what = "Everything", by = "Ed Mackey", owner = "Analytical Graphics, Inc.", year = "2023", license = "CC-BY-4.0" },
+]
+read = ["glTF/NegativeScaleTest.gltf"]
+files = [
+  ["glTF/CheckAndX.png", "19da9a7f987b9a64684500c1de49293c0922f1840f13ce5d38505b8b5fe1c001"],
+  ["glTF/NegativeScaleLabels2.png", "71a79de243ebdd640fb90dba1ba250632de1343537ae86f7e95379fe2da50725"],
+  ["glTF/NegativeScaleTest.bin", "671826651d22463a9d830dc1b9c0ff3d17b2812e06b43466861eac2a7c5211f1"],
+  ["glTF/NegativeScaleTest.gltf", "b534c320b19f7b9a3ddaf12db4fa1da3182ca8ddf9bc61aa7b0a5a5f3b100f18"],
+]
+
+[[model]]
+name = "NodePerformanceTest"
+credit = [
+  { what = "Everything", by = "Jon Aspeheim", owner = "Public", year = "2024", license = "CC0-1.0" },
+]
+read = ["glTF/NodePerformanceTest.gltf"]
+files = [
+  ["glTF/NodePerformanceTest.gltf", "341eb87c0edf875d7768535e4c9d7591ca7ac483f642cb836ad43d7f1596c080"],
+  ["glTF/NodePerformanceTest_data.bin", "c3d2baa82ea604baab73e65cab959f5e2ef28b92300d13273e46a161051cf7da"],
+  ["glTF/NodePerformanceTest_img00.png", "02ba0b9857a99d59f7ef4072fe107dc6f964ba1b7a8e58b00e8b87317e725b43"],
+  ["glTF/NodePerformanceTest_img01.png", "125529bf9094b66f9eef814231bdfe91919732316e9b9ada1171011a725d5fc9"],
+  ["glTF/NodePerformanceTest_img02.png", "a012d31fc3bf1382dd8d890c5a3fbdad97c8af52b8644d6278cea4b349e78e50"],
+  ["glTF/NodePerformanceTest_img03.png", "55097b9683b4951a2f51002d0c85dbf747ee80e86f50811de5e7e5fac6edbee1"],
+  ["glTF/NodePerformanceTest_img04.png", "503554ec371c4cd902764dfd6dc0ae92ec6effbc55be081e9b1eb5df7055cbae"],
+  ["glTF/NodePerformanceTest_img05.png", "a4a9def672e1c85cd58f78031b5c47dc92f3705fa9812c41c20f127a9369c226"],
+  ["glTF/NodePerformanceTest_img06.png", "888af48eefe032abcf986e90dc288039ee6a5db91652f9ec5e4e9c0949c5de02"],
+  ["glTF/NodePerformanceTest_img07.png", "abb53184177c28254c859100d1e7e1c36b1001e587c9efe875017cb081dc1d62"],
+  ["glTF/NodePerformanceTest_img08.png", "a9d791617184342968b151d0580737ef0522dec5defd62285f5307918deb168f"],
+  ["glTF/NodePerformanceTest_img09.png", "4d7d421f56dfef30f201359416b7ea30b0cc883598288c829707147925fa7e95"],
+  ["glTF/NodePerformanceTest_img10.png", "28b70bdba2f04e4f89dc1c867b592e23e6f89a2494ce41aa39389079e100165c"],
+  ["glTF/NodePerformanceTest_img11.png", "44c6df4cb49483f5c80d88133bbd8900ec3d204a03aa2ffdc5b173f84b5c2e1f"],
+  ["glTF/NodePerformanceTest_img12.png", "0fa93abafa16ff886fee6e4d4467b9275bfe2f2f0610e438fd1c06147ed962ee"],
+  ["glTF/NodePerformanceTest_img13.png", "71fc6fe86e00b372179719d3872af60a156a3c39c8b3bad8c368da026bb89b1e"],
+  ["glTF/NodePerformanceTest_img14.png", "a6929b5347d5813709c82b4fcd59e159564ae15f91cd8f368c5838786f20ae10"],
+  ["glTF/NodePerformanceTest_img15.png", "a9d016f0ffe221b86ac420eb456d1e667e1451fe180f0f7122818a1d66ef6104"],
+  ["glTF/NodePerformanceTest_img16.png", "42ad6bb4353a22cd04237bc1d9a6d4810b87f1338db2cde579ba0d7917dbaea5"],
+  ["glTF/NodePerformanceTest_img17.png", "552386da98128d0d9084a3fdbdf92ffc035912c855a32ec03d62b17d2f0e225e"],
+  ["glTF/NodePerformanceTest_img18.png", "05e766b098de713384ea015a4d690370fe773ecb5c57a27e32ebd65239403362"],
+  ["glTF/NodePerformanceTest_img19.png", "c2b600103391f7c4c54ad4dbecf606c0c80757d6fcdbb31829d19d5f3eb31128"],
+  ["glTF/NodePerformanceTest_img20.png", "1489a9ff421c78fca4d3aa29fdacd36a00ed7221006d0d8bbdc458a9e8f4e420"],
+  ["glTF/NodePerformanceTest_img21.png", "3d3b5be3080a792a9a6dd3ccf12ae7219e4653a34d0cbaf756c12ef23969d5c9"],
+  ["glTF/NodePerformanceTest_img22.png", "a4880f840d615407d32c14ffdc9a0414a9bfe58c5bdf56f98a7c033f9dbf790f"],
+  ["glTF/NodePerformanceTest_img23.png", "c4cf94845e89491130c2f7b63e9e48fbe4022985e1d1430b7f302cca472f2bbf"],
+  ["glTF/NodePerformanceTest_img24.png", "9128dd03876c635ed79504a1a5314e1fb315225ef56264c8f9ff4d83e9a32ff4"],
+  ["glTF/NodePerformanceTest_img25.png", "8cbb46b00080ec72487c623b9ed1a21f68372b04f42504d46a746e0d62fcf102"],
+  ["glTF/NodePerformanceTest_img26.png", "2de860bd206944a7f3de7ea4de7ab13bf19c32763c46b769e0d3e3b6e4fd45ab"],
+  ["glTF/NodePerformanceTest_img27.png", "877a18d0787189bf80f60ff91bd224b4f52e494320819ec619736c2074908686"],
+  ["glTF/NodePerformanceTest_img28.png", "23032945242ee60d35906ebedda7944e0418622cdbacb2b8961306c114bf3533"],
+  ["glTF/NodePerformanceTest_img29.png", "240015127c207bdf9c9f8ea38232059a7965a94eecb7e9b3b46e3390b9d96b9b"],
+  ["glTF/NodePerformanceTest_img30.png", "c990149cd858d08a5463e83d7cf1f46be21b9c3915dc2c7fdd443e56471d0a13"],
+  ["glTF/NodePerformanceTest_img31.png", "10fd96d8ff2f6a8a78654d832754be3fcb3749cc9afbad1cdfa1e35deafaebde"],
+  ["glTF/NodePerformanceTest_img32.png", "ebe00d52865229cf27253fd1bd824e5a2326c8826aab43f4b63b2d814dba87fe"],
+  ["glTF/NodePerformanceTest_img33.png", "fae8bfb7728d61a6c22fe895f8b73c016a0c4459517d6231206e7c261faf0d11"],
+  ["glTF/NodePerformanceTest_img34.png", "6e08d8ed60f41c571250d5a075cf071162ea17c2f806b3fcdafd13bc4a08a7ef"],
+  ["glTF/NodePerformanceTest_img35.png", "da6c42de6bfda0937d58c2d01d5fa4a18d710e3a4229ae198105016c82ccea91"],
+  ["glTF/NodePerformanceTest_img36.png", "f650fde891af4fd1f320e7792bbdc5183691feb4fef5654b88aa09f657665831"],
+  ["glTF/NodePerformanceTest_img37.png", "a4c6aa8b5266ee793ab5b25c9731ea8d1b13e235357c56d7a101a37bf6027eb3"],
+  ["glTF/NodePerformanceTest_img38.png", "40987a85d34a3be7e6517e28d2e14291786ebceba31c211e22a7280d61b9eca1"],
+  ["glTF/NodePerformanceTest_img39.png", "e95b29bb516f857fd2b304d8c56857f2a43ea6b3474963cb3f34672d8ed2eb13"],
+  ["glTF/NodePerformanceTest_img40.png", "a6f5f0c2abc92e8f7969907f55dce2d58810bbb67458da28c1893711420e073a"],
+  ["glTF/NodePerformanceTest_img41.png", "53f58e4a50bfbb553831af137707ad50df8389692665fc96af39ec9344d32d96"],
+  ["glTF/NodePerformanceTest_img42.png", "8a8945c4c9998e8917c4bf523f89116a859ffa40e3513d7fb0e1d9d806d779f5"],
+  ["glTF/NodePerformanceTest_img43.png", "ca0de9c1ec8f99c8ac1ec0fe2b5b5140c381ee09f7a8b7e8cdd1e35505ecf0fe"],
+  ["glTF/NodePerformanceTest_img44.png", "56a42ef2928e4410c4395be81f5a6d27b7a1956aabbe231a74c72cd723dee379"],
+  ["glTF/NodePerformanceTest_img45.png", "f85922ee39fa39c18f2e48cef1825930152ff3f31431d269fcdd8d790593a121"],
+  ["glTF/NodePerformanceTest_img46.png", "c0d1c9f1bacca616aab1085604ae204a87fc5d491377bd630f01808d476accc2"],
+  ["glTF/NodePerformanceTest_img47.png", "f008c7c6776032f24b417ce83dbb461fc5ad761424dc4f2cce0315abf3951592"],
+  ["glTF/NodePerformanceTest_img48.png", "0fc55d8f09e6b4ed8d4b30cccf3fa7072791ad4c55cb623aadd7fb269959e691"],
+  ["glTF/NodePerformanceTest_img49.png", "f506b1744592b7461cbf9ed7d361a36a8d985fb57c25b15c8b96316309ecb938"],
+  ["glTF/NodePerformanceTest_img50.png", "282e01d0f1f086a49e03027acf78ef9a8c9c28cee8ecb14c3c882a87b12a915c"],
+  ["glTF/NodePerformanceTest_img51.png", "9031e82bfec926051485f797d2279e97b45cf16cb86ece4a5c52af0361814d22"],
+  ["glTF/NodePerformanceTest_img52.png", "e91a29a730de17a235e793152ecfd7484c92f1703fcaf8b6597a6a8331bf1dde"],
+  ["glTF/NodePerformanceTest_img53.png", "c5c78e3d30f118cb161afbc3d36fb5b94485a170238ccd7360c3bbcadaad2a89"],
+  ["glTF/NodePerformanceTest_img54.png", "8ac0c2b5cdf9fc9669a1e5891f04bc7f5bd19ee091902b520f15058c94dc5dd7"],
+  ["glTF/NodePerformanceTest_img55.png", "33915b2c4c0140ff733de747c6807e49ad2652eb1af965cc0335a89227cfa428"],
+  ["glTF/NodePerformanceTest_img56.png", "ade64a5df8bbd05641560c2dbe7852363f5c51d5105edb8ca271939cab578f9c"],
+  ["glTF/NodePerformanceTest_img57.png", "ea0aabf6e923a9d54618be313922ec8d326fccdbeca35574da748ea3564bab6c"],
+  ["glTF/NodePerformanceTest_img58.png", "7f2c5580a91994fb28e20eb472da9c62d2867fc9535bd3ad522285dc85a779c0"],
+  ["glTF/NodePerformanceTest_img59.png", "3452415742e51a597a7a5d7b22e9c88b5eb0cc07864685037874f57080ba3ff3"],
+  ["glTF/NodePerformanceTest_img60.png", "a32caf1fb0548b7523b03b376b833e7324523aa97da54caa55f9a2866e655fa3"],
+  ["glTF/NodePerformanceTest_img61.png", "ac123428e1525359bbd785af135e4c2753799f943c608738684c6465348f4ffa"],
+  ["glTF/NodePerformanceTest_img62.png", "3be509c425b40b083d1a885bac459faf92b3bffe7953f52c7423923e22e4ba03"],
+  ["glTF/NodePerformanceTest_img63.png", "64a00c752bd6a6be229be7a05aec863c805362e18f536214893d2554647e16e0"],
+  ["glTF/NodePerformanceTest_img64.png", "59a35c9b46c0706a39919bf3fec5e987fff907c0eb3bdfa4ed778c3dd54898b3"],
+  ["glTF/NodePerformanceTest_img65.png", "1403d0f1566a187a58ab196944b37efc0c1ad0c3762e4ce2ea4de229df327b8b"],
+  ["glTF/NodePerformanceTest_img66.png", "5c5cb84cd679ae90a86ad5c098c7f3fe9402231779e853cf96099cf694cde5bb"],
+  ["glTF/NodePerformanceTest_img67.png", "e4a34578f8064480959d42490bc754fc21adb4a9537a8dc0b1843219db01b003"],
+  ["glTF/NodePerformanceTest_img68.png", "99ab35d37e681dff35bdc38ea2f1f47f23189eb0956b254a6e2ac2d5e4036279"],
+  ["glTF/NodePerformanceTest_img69.png", "615b927e3ca2f0e8b3df91c0ef097646b01377f583d8ba78fb507cbdd133a17e"],
+  ["glTF/NodePerformanceTest_img70.png", "7802692e6b0e41065da6cc2250e42422e4e0db899bc274fa4b653ef69340f4ec"],
+  ["glTF/NodePerformanceTest_img71.png", "0db2492489dd100c96289e3dd1bfaf599d2a0837720559a6ce670b0b4f42a6f7"],
+  ["glTF/NodePerformanceTest_img72.png", "878ab427e3b61457157cc978db3f2ccc9c1ccfd8b29e7496ac367700f781d6f3"],
+  ["glTF/NodePerformanceTest_img73.png", "69ac6069b5d438a978ab56135e40503ff99a31fd0cd9e96a511f8f1fac125a8a"],
+  ["glTF/NodePerformanceTest_img74.png", "5f9655eb42df0cb3c1acb33438e18c146f3313ce5272f5d18f03e5b0a9d36d96"],
+  ["glTF/NodePerformanceTest_img75.png", "b690b95aa7d40d3476d667f21f7879a02989fce3ad87d28ede07606c5562df14"],
+  ["glTF/NodePerformanceTest_img76.png", "59c23d04ffac035c34f252b5049be1703381b4c6de8da0ed12f79b185ab8a6eb"],
+  ["glTF/NodePerformanceTest_img77.png", "e3cdf424b7f049724696513b3c8836c58dde249ac4f6cd1aa117f900544ebb4d"],
+  ["glTF/NodePerformanceTest_img78.png", "ab6225c9ed2eaedc97ba9437ba737bd86dd1591449930288fcb6c3dac60e9209"],
+  ["glTF/NodePerformanceTest_img79.png", "2fc379d476ede43843443aa0393bf3ae34275bca50fcb74c6420c876e78745bc"],
+  ["glTF/NodePerformanceTest_img80.png", "774cdf5d1bf691f7c854f3e5b543b5c3f8ac38431780e6c84fcece67b4eb8bce"],
+  ["glTF/NodePerformanceTest_img81.png", "ea9d1da69dbf97dc1671d8aa19ac249aa3f2d8e4d37724ae3f556d94f1dd001d"],
+  ["glTF/NodePerformanceTest_img82.png", "057b35eb659d8f55293438f25943372f4998c5ffd7904ababae117ff6f051a6d"],
+  ["glTF/NodePerformanceTest_img83.png", "a8186b5f4cffc81372d5eab6ffdf8e18db6103956e72c58edb6bdeca9c181345"],
+  ["glTF/NodePerformanceTest_img84.png", "ff0975060fc93c00edf4003431a628b4783d712a5b8b36eecafc976b7ca9f77f"],
+  ["glTF/NodePerformanceTest_img85.png", "e6b192a5fb8de15e97883ec4abf2b49439499b2c8b1012a26dc575c7b467751c"],
+  ["glTF/NodePerformanceTest_img86.png", "64f519d536cb4bc1abe069c240df96736246dfbf68405102536f3c220a690be7"],
+  ["glTF/NodePerformanceTest_img87.png", "7b89bbba1fc39159e2ff86e9f65d590f17ff7dc023ffa76fbe3deac501cb09a9"],
+  ["glTF/NodePerformanceTest_img88.png", "d88fa4ea407b7bc90364def1cc158fb4eb3cd2d60ececa5c667a09d8952b9006"],
+  ["glTF/NodePerformanceTest_img89.png", "6b3052c15634aaa9fd3eff9655e1571319d0f3410f165b246f770b3f935f45c5"],
+  ["glTF/NodePerformanceTest_img90.png", "c370c67fbc658a80dc5c2a369fa31899d0b8ee8521cdc0a2848b381c499b86dd"],
+  ["glTF/NodePerformanceTest_img91.png", "703718dd65381f6a4b726956ea9b20b83b1d68b678bf394d19e09613d757a538"],
+  ["glTF/NodePerformanceTest_img92.png", "48fa52e3cf472d28660b3a23a899019a14d250fa745f734c851ed3d43c6820f3"],
+  ["glTF/NodePerformanceTest_img93.png", "e7f7e9ef8bee39521c27a5d653106666f63ca9997ea1773532470c728d7b0f11"],
+  ["glTF/NodePerformanceTest_img94.png", "d6b82d8dd43a505af1a566ba70321d4b8b0be167f00426cef382e2e1b22790f4"],
+  ["glTF/NodePerformanceTest_img95.png", "ba843e6fb794ab7778730da4560a2f5c8a8183f3f632f7ceed3c76b030368695"],
+  ["glTF/NodePerformanceTest_img96.png", "c5fbe126b87797dbe9ecbcbf329ae8791cabdf4018638acfb842fb73de45d4bb"],
+  ["glTF/NodePerformanceTest_img97.png", "59b2e252f919c18fccf1923e1e0e8d56270fc28e463fc1648a9a0ab7e8d018b3"],
+  ["glTF/NodePerformanceTest_img98.png", "3efe882f3bef0ed737d5137241173bc6605b3ba7d7dfa7976abc3fe46815bc92"],
+  ["glTF/NodePerformanceTest_img99.png", "1600f774ac562bd05ce997ece9ba707222aa10c0cf6802cfb969415bd0188d66"],
+]
+
+[[model]]
+name = "NodeVisibilityTest"
+credit = [
+  { what = "Everything", by = "Marco Hutter (https://github.com/javagl/)", owner = "Public", year = "2025", license = "CC0-1.0" },
+]
+read = ["glTF/NodeVisibilityTest.gltf"]
+files = [
+  ["glTF/NodeVisibilityTest.gltf", "74f9280aa4b87accb40debab2fb522dd49501ba721af9d50ead4a631b97b8776"],
+  ["glTF/buffer0.bin", "76b736ac3752edf2ff8424c3730b7227679274f232054baffdce0ce11ac1c25c"],
+  ["glTF/image0.png", "150fcba799a63d346dfd5ed23b57a885dfa8ecb709e96dd68658bbfbc095a6f2"],
+  ["glTF/image1.png", "7b76d8bb41aff3d3dffdcaa5dd57c1681d770220b7792f7487560c179ed8ef73"],
+  ["glTF/image2.png", "692fc73edb8b33e75e95c038c39cda5d1a6d739da243a67356fdfe7c774f9412"],
+  ["glTF/image3.png", "f2e753c230c428e7f4ff4799a279551e850330bf023e51a190379b47f0956fe9"],
+  ["glTF/image4.png", "a5e1d028731481fab5540c16c23fe8a7cb0b886c732ae2b0e57f90568161641e"],
+  ["glTF/image5.png", "ff673b904fe524d53e1e0783504bba75e0d527c9ecd3be8c49d5c60ed4b28347"],
+  ["glTF/image6.png", "ff673b904fe524d53e1e0783504bba75e0d527c9ecd3be8c49d5c60ed4b28347"],
+  ["glTF/image7.png", "a5e1d028731481fab5540c16c23fe8a7cb0b886c732ae2b0e57f90568161641e"],
+]
+
+[[model]]
+name = "NormalTangentMirrorTest"
+credit = [
+  { what = "Everything", by = "Ed Mackey", owner = "Analytical Graphics, Inc.", year = "2018", license = "CC-BY-4.0" },
+]
+read = ["glTF/NormalTangentMirrorTest.gltf"]
+files = [
+  ["glTF/NormalTangentMirrorTest.bin", "4cc94ba24a39bdf34f5db6c1b38a8423ff4bd33a5b2d6f52db7959c6021273b7"],
+  ["glTF/NormalTangentMirrorTest.gltf", "2da070d2036a51cf645c40a2ded94c1c72cc38de94039a321257610bfdd2e163"],
+  ["glTF/NormalTangentMirrorTest_BaseColor.png", "879c6296d80189e4d1a871d8cbf788e087d2f6b1a822647b449348dc1734934f"],
+  ["glTF/NormalTangentMirrorTest_Normal.png", "95b14c4a91309fc5834e30030dfb8898297b96754a05733d37e6c04f2e45a6fb"],
+  ["glTF/NormalTangentMirrorTest_OcclusionRoughnessMetallic.png", "4edb5c336d3d7b2c131d6aee925b967c2ae15ca8c011823bb17551c75d060ee8"],
+]
+
+[[model]]
+name = "NormalTangentTest"
+credit = [
+  { what = "Everything", by = "Ed Mackey", owner = "Analytical Graphics, Inc.", year = "2018", license = "CC0-1.0" },
+]
+read = ["glTF/NormalTangentTest.gltf"]
+files = [
+  ["glTF/NormalTangentTest.gltf", "ef2b152063304ebb0314646d3d1610cdc680e131d2cbfef10972dc6120d4dd18"],
+  ["glTF/NormalTangentTest0.bin", "2d0fc6d43cb11b61a746bc80218b5e9e6c60dcc40f86d4a3f4fdbf11909cd990"],
+  ["glTF/NormalTangentTest_BaseColor.png", "4182902c6dc833b48c0325568c2c5bd3e2d5fc04e27a8dc1917ced2818e1fac1"],
+  ["glTF/NormalTangentTest_Normal.png", "9cebea6c513ddfb1f5f5c761c08bca1468d2283a3cd9772bba3a57e484862ead"],
+  ["glTF/NormalTangentTest_OcclusionRoughnessMetallic.png", "3fff511720bea1fd8590ddb7b62090700e812e39ca71dd3200493093ad704399"],
+]
+
+[[model]]
+name = "OrientationTest"
+credit = [
+  { what = "Everything", by = "Khronos", owner = "Unknown", year = "2017", license = "CC-BY-4.0" },
+]
+read = ["glTF/OrientationTest.gltf", "glTF-Embedded/OrientationTest.gltf"]
+files = [
+  ["glTF-Embedded/OrientationTest.gltf", "72695f78c23196d02e9bb824b07fd9b8e67203482c70ebefc1bb15dea872003a"],
+  ["glTF/OrientationTest.bin", "cf7ec4fbad3bb386ccfd9dea15f35d8dbf1f7848d48ec4c315816b98b67fbd49"],
+  ["glTF/OrientationTest.gltf", "a3e358daf54b9535c221a5376dd3df91a881e306e65086419a8aa08122209f7b"],
+]
+
+[[model]]
+name = "PointLightIntensityTest"
+credit = [
+  { what = "Everything", by = "Ed Mackey", owner = "Public", year = "2025", license = "CC0-1.0" },
+]
+read = ["glTF/PointLightIntensityTest.gltf"]
+files = [
+  ["glTF/LampColorNames.png", "92433d3e05d124a8e37d89f4f0f4863a02654409210a31b35c82154b0ea0a3cd"],
+  ["glTF/PointLightIntensityTest.bin", "29c2e0d139c8fe4a190654179177166c5da1932a9378d19e8f7f74622e6b16d6"],
+  ["glTF/PointLightIntensityTest.gltf", "7913fe3e6829beba77f65ea749e40b3e95906bc2894afc443c22e3d91e263733"],
+]
+
+[[model]]
+name = "PrimitiveModeNormalsTest"
+credit = [
+  { what = "Everything", by = "Unknown", owner = "public", year = "2020", license = "CC0-1.0" },
+]
+read = ["glTF/PrimitiveModeNormalsTest.gltf"]
+files = [
+  ["glTF/Colors.bin", "20fd01539648e65f70bb9c1a31e1334ce0e4fb951436d818ebdf250ec3e74481"],
+  ["glTF/Labels.png", "6deb4b18af0594c4696b2afa2601ccba90b9a05d64322faf9ae608a6372edf15"],
+  ["glTF/Lines.bin", "98febe022a429d8be2c7f628b89a4a1338354ef186c7b10b2f58f53296f1f8f1"],
+  ["glTF/Plane.bin", "68eb0aaba58264604648e828ba7536b3c52333659445200f56d90b23b05a2f36"],
+  ["glTF/Points.bin", "e1c8835ce934b6b4a9d028130babf442dfe1ec2d39c7e795bcbd4bde363eb363"],
+  ["glTF/PrimitiveModeNormalsTest.gltf", "432c9445f45c31d71b729c20804f91c04a9c60da67cab76c8fb61c2c70c83631"],
+  ["glTF/Triangles.bin", "99addf8a578a4088a9fdcd67a360c57be9f064355b21f53ad7bf30fffb6fc607"],
+]
+
+[[model]]
+name = "RecursiveSkeletons"
+credit = [
+  { what = "Everything", by = "Cesium", owner = "Cesium", year = "2017", license = "CC-BY-4.0" },
+]
+read = ["glTF/RecursiveSkeletons.gltf"]
+files = [
+  ["glTF/RecursiveSkeletons.bin", "6523983aed9765e6b774c6e390f042c1bc2ca16e49e1e474dbbb899bc3473a34"],
+  ["glTF/RecursiveSkeletons.gltf", "9ebca751395f63359e7868d4a9b82ee1632c20680c5c05daa7f54a246eb9de85"],
+]
+
+[[model]]
+name = "RiggedFigure"
+credit = [
+  { what = "Everything", by = "Cesium", owner = "Cesium", year = "2017", license = "CC-BY-4.0" },
+]
+read = ["glTF/RiggedFigure.gltf", "glTF-Embedded/RiggedFigure.gltf"]
+files = [
+  ["glTF-Embedded/RiggedFigure.gltf", "354572cfef17b136b437ac9749da0fa316fd6e42ee7d62fe50a696b25f5047e9"],
+  ["glTF/RiggedFigure.gltf", "ca84ebbf6084d755ff7ac81b3b7c8bc388da68c8aa4b2cf236503b07d3858cc6"],
+  ["glTF/RiggedFigure0.bin", "28baa193dbc2f8bfad9cb8c13ae16191c592725ea3b2b22b7f05ab701618ce27"],
+]
+
+[[model]]
+name = "RiggedSimple"
+credit = [
+  { what = "Everything", by = "Cesium", owner = "Cesium", year = "2017", license = "CC-BY-4.0" },
+]
+read = ["glTF/RiggedSimple.gltf", "glTF-Embedded/RiggedSimple.gltf"]
+files = [
+  ["glTF-Embedded/RiggedSimple.gltf", "dad924deb693a8d00e566ccc495042183cbc8c927c56d976ae760077321bca39"],
+  ["glTF/RiggedSimple.gltf", "18cd3e4d50ecadc93f6b6a720a4ee0d5154443c2fa331bc0dd3bef7499c02eb0"],
+  ["glTF/RiggedSimple0.bin", "b18e39089acca03219a7a3aa4dd3f00eaedebf438bc3bd58fdcda855f64eafe6"],
+]
+
+[[model]]
+name = "ScatterAnemone"
+credit = [
+  { what = "Everything", by = "Eric Chadwick", owner = "Eric Chadwick", year = "2026", license = "CC-BY-4.0" },
+]
+read = ["glTF/ScatterAnemone.gltf"]
+files = [
+  ["glTF/Anemone_BaseColor.png", "465f40eba3f939f78557dd0e583d0cdd92ff2810308382d628c14567938c1d2c"],
+  ["glTF/Anemone_FishEmissive.png", "6e7bade08c2c1da01fbeaf69c20b250f04df031e0bdd0266b68f8a5464fb0958"],
+  ["glTF/Anemone_Normal.png", "b774fd19b932a1bfc478b863fef30f21ccbcae9783166b1f066c8b1b670e87af"],
+  ["glTF/Anemone_ORM.png", "2aa13be0d48315b87a8a8a7ef8cc9e4be19977c94e7c13706527bec3351a677c"],
+  ["glTF/Anemone_RockBaseColor.png", "60b2647b87c0400788604c897b4983abb6c6946fecdb759a101876a28869d36d"],
+  ["glTF/Anemone_RockNormal.png", "0e922c305d46cf45b269d261a94421805c957481196935fffd62b55b3677adf7"],
+  ["glTF/Anemone_RockORM.png", "d59855775c5fab9d37b23b54d26825af7112f0569e9bfd998f8d79ce14a96c35"],
+  ["glTF/Anemone_Thickness.png", "db57ddd42cc36aca62e0a421f134e5548f85e9932b74806ffa224b353492d37c"],
+  ["glTF/ScatterAnemone.bin", "b248b7858598324fe9aa070f2a8cfb7b600c569dedfc5e09add70fc3b6575e03"],
+  ["glTF/ScatterAnemone.gltf", "42a17b8b47e9b677f30df616bbb8199b77fc9d3cf9e31a55ffcec09eb0f42326"],
+]
+
+[[model]]
+name = "ScatterAnisotropy"
+credit = [
+  { what = "Model and textures and all images in the README.md", by = "Geometry and textures: Chris Rydalch; original specification and validation: André Mazzone; original scene, inspiration and consultation: Thomas Anagnostou; glTF conversion: Eric Chadwick", owner = "Public", year = "2026", license = "CC-BY-4.0" },
+]
+read = ["glTF/ScatterAnisotropy.gltf"]
+files = [
+  ["glTF/ScatterAnisotropy.gltf", "65f8ba2db42a09c391010983d6f7e00ccd9d200e8dadd3521da3ef55624d955a"],
+  ["glTF/ScatterAnisotropy_binary.bin", "b72b5b882a02bf28bb9643e60991d9bc1f015654a179b75f3a870d553124ce71"],
+  ["glTF/ScatterAnisotropy_images/ambient.png", "2c06e86176802bd747eb070245a8e9b848687d7493785c5a09d306025ecd3ab8"],
+  ["glTF/ScatterAnisotropy_images/sss_bars (Base Color).jpg", "ab7afb3136fdd5e7cfe0d5afa9a60a7729b2e84e460ff7d3b8647889bd0359a6"],
+  ["glTF/ScatterAnisotropy_images/thickness.png", "e06a6d7f49825803cbfc82fbae54d3763536ce298da572b7ee0cc57b3c36d015"],
+]
+
+[[model]]
+name = "ScatterColorAndDensity"
+credit = [
+  { what = "Model and textures and all images in the README.md", by = "Geometry and textures: Chris Rydalch; original specification and validation: André Mazzone; original scene, inspiration and consultation: Thomas Anagnostou; glTF conversion: Eric Chadwick", owner = "Public", year = "2026", license = "CC-BY-4.0" },
+]
+read = ["glTF/ScatterColorAndDensity.gltf"]
+files = [
+  ["glTF/ScatterColorAndDensity.gltf", "7e6b9edf621846e412d47c4aac1ace875da6a49f12b8676c191d89b0607dcb12"],
+  ["glTF/ScatterColorAndDensity_binary.bin", "bf97ffd94461f55160f6dbe561b32931fccbb5510649be1a4971be525fc30b04"],
+  ["glTF/ScatterColorAndDensity_images/sampler.png", "a5f079f14aaf787aada05540ba34ebdb7fdd4e25b62b183d6d849a30688d0cda"],
+  ["glTF/ScatterColorAndDensity_images/sampler_0.png", "f0c53321be0f36fb7172711d400b24fb223a5b6b8c1043d9ea2f8dabe362bea6"],
+  ["glTF/ScatterColorAndDensity_images/sss_bars (Base Color).jpg", "ab7afb3136fdd5e7cfe0d5afa9a60a7729b2e84e460ff7d3b8647889bd0359a6"],
+]
+
+[[model]]
+name = "ScatterPlant"
+credit = [
+  { what = "Materials and animation", by = "Eric Chadwick", owner = "Darmstadt Graphics Group GmbH", year = "2024", license = "CC-BY-4.0" },
+  { what = "Original asset", by = "Rico Cilliers", owner = "Public domain", year = "2021", license = "CC0-1.0" },
+]
+read = ["glTF/ScatterPlant.gltf"]
+files = [
+  ["glTF/ScatterPlant.bin", "7e4256c572d7766170a184a67017f5985fc71950fa0d4733e16b534949b2577b"],
+  ["glTF/ScatterPlant.gltf", "b203c787c707352564a3b44236c1693d52b0038b600ca02eedb7cf8aac6fb151"],
+  ["glTF/ScatterPlant_Dirt_BaseColor.jpg", "7cd0ab2051a033c3aa781508d31b376950dd5439edcdc77acf20fd35ff6983b8"],
+  ["glTF/ScatterPlant_Dirt_Normal.jpg", "73069d109d2c3e86e4fc4bc09e30e6afb5f705eb5125d2b2b29c61a3844d9638"],
+  ["glTF/ScatterPlant_Dirt_ORM.jpg", "728631e159b754c2f0e1347d9a068d5726b75b583da503d7a43f1afaaceb9834"],
+  ["glTF/ScatterPlant_Firefly_Emissive.jpg", "217b9b9ce624bab60b8ea648e15b31239d269612274c669c8fa547d7ced2f004"],
+  ["glTF/ScatterPlant_Plant_BaseColor.png", "88fc1c6b848e1b48d32ae3669f2e54e5b86fc4b238a4191684adeaf73a88f990"],
+  ["glTF/ScatterPlant_Plant_Normal.jpg", "8808c409fefdc65450063e5fff225cb21464c0b8da4305f06fcfce54b3dc5d31"],
+  ["glTF/ScatterPlant_Plant_Scatter.jpg", "41bf2dc7b2e39ed7419b9880440e544aea820efc79c4d6ed16e59dd35f950a14"],
+  ["glTF/ScatterPlant_Pot_BaseColor.jpg", "95c2e5a51f14d662a263e38b9c78183363652cb4b57ae3c45a1e0802094b4518"],
+]
+
+[[model]]
+name = "ScatterStrength"
+credit = [
+  { what = "Model and textures and all images in the README.md", by = "Geometry and textures: Chris Rydalch; original specification and validation: André Mazzone; original scene, inspiration and consultation: Thomas Anagnostou; glTF conversion: Eric Chadwick", owner = "Public", year = "2026", license = "CC-BY-4.0" },
+]
+read = ["glTF/ScatterStrength.gltf"]
+files = [
+  ["glTF/ScatterStrength.gltf", "d34e2f5e4c5e85b970624202c270345c2fac0ddeadbb75ec947e0d8b3b76ae32"],
+  ["glTF/ScatterStrength_binary.bin", "91768767b5a141b5c8044d355174d7ff4768a6a07170324788e36f96901da869"],
+  ["glTF/ScatterStrength_images/ambient.png", "529c08484d069d4da2d82e3c8e80c5965b470eb09dc342dbdc73af3bf2e6cd65"],
+  ["glTF/ScatterStrength_images/sss_bars (Base Color).jpg", "ab7afb3136fdd5e7cfe0d5afa9a60a7729b2e84e460ff7d3b8647889bd0359a6"],
+  ["glTF/ScatterStrength_images/texture26830_thickness.png", "3a390241b860152b969a1f3e074b639e745b94a9772bddabd89bb8325b15f97e"],
+  ["glTF/ScatterStrength_images/texture27274.png", "8239aa433c90755278a1406c28435dcfd2a427bdbc64c374d6e4711a716d4109"],
+  ["glTF/ScatterStrength_images/thickness.png", "a1fbcfc3f8589dd986d4e04d59cdf8c3b25f945e47358ac3a0c4c94f43adcb85"],
+]
+
+[[model]]
+name = "ScatterStrengthThin-Walled"
+credit = [
+  { what = "Model and textures and all images in the README.md", by = "Geometry and textures: Chris Rydalch; original specification and validation: André Mazzone; original scene, inspiration and consultation: Thomas Anagnostou; glTF conversion: Eric Chadwick", owner = "Public", year = "2026", license = "CC-BY-4.0" },
+]
+read = ["glTF/ScatterStrengthThin-Walled.gltf"]
+files = [
+  ["glTF/ScatterStrengthThin-Walled.gltf", "ea9f677d36beed009b73561ed2c25fbcfad71b97dcfd5d7b31c6366aa73d7033"],
+  ["glTF/ScatterStrengthThinWalled_binary.bin", "91768767b5a141b5c8044d355174d7ff4768a6a07170324788e36f96901da869"],
+  ["glTF/ScatterStrengthThinWalled_images/ambient.png", "2c06e86176802bd747eb070245a8e9b848687d7493785c5a09d306025ecd3ab8"],
+  ["glTF/ScatterStrengthThinWalled_images/sss_bars (Base Color).jpg", "ab7afb3136fdd5e7cfe0d5afa9a60a7729b2e84e460ff7d3b8647889bd0359a6"],
+  ["glTF/ScatterStrengthThinWalled_images/texture26830_thickness.png", "0a91d6163d15efef47082e38089423cd33af34d74b2505db448b67e34add380a"],
+  ["glTF/ScatterStrengthThinWalled_images/texture27274.png", "f63a62a76e30c989d165cb5b33a4e84b790d6a9b03b5aedda8b74eb314b43340"],
+  ["glTF/ScatterStrengthThinWalled_images/thickness.png", "e06a6d7f49825803cbfc82fbae54d3763536ce298da572b7ee0cc57b3c36d015"],
+]
+
+[[model]]
+name = "ScatteringSkull"
+credit = [
+  { what = "Everything", by = "Vladimir Petkovic", owner = "Public", year = "2025", license = "CC0-1.0" },
+]
+read = ["glTF/ScatteringSkull.gltf"]
+files = [
+  ["glTF/ScatteringSkull.gltf", "5ef7a8e4192da711e3cdd8f16b3f140c00bd6b7c3f2b0e1fbc5addf43aa4685c"],
+  ["glTF/ScatteringSkull_binary.bin", "3c929421b610ee902618078fb65376bbfdb1801cb1095ba9a5174e587b0adab5"],
+  ["glTF/ScatteringSkull_images/aoThickness.png", "e3ecec5022ab19cdeedcc9a5708baacf31ea2edc8e37690adfb07ff44fd6f6a8"],
+]
+
+[[model]]
+name = "SciFiHelmet"
+credit = [
+  { what = "Everything", by = "Michael Pavlovic", owner = "Public", year = "2017", license = "CC0-1.0" },
+  { what = "Conversion to glTF", by = "Norbert Nopper", owner = "Public", year = "2017", license = "CC0-1.0" },
+]
+read = ["glTF/SciFiHelmet.gltf"]
+files = [
+  ["glTF/SciFiHelmet.bin", "6a7af42896359f8e0d9ba65260cbb7b1a1d36aa787439d3775a48aba1f9a25ba"],
+  ["glTF/SciFiHelmet.gltf", "4b9e64c5337ddaba5b44821d76786bcad3b5b78f877cf034ec6163dc8baca35a"],
+  ["glTF/SciFiHelmet_AmbientOcclusion.png", "95823e77b0a6e45308b53be4fdf1b7a7b6ac085c190dc1c5ef47097d0e35eb2f"],
+  ["glTF/SciFiHelmet_BaseColor.png", "bda08dd029775ea0964d5721b779a639da091222eaa750233ba34e01e3eeace2"],
+  ["glTF/SciFiHelmet_MetallicRoughness.png", "f38f025af3201697679e2a04ba4cf01b4506e68ce4e0e0f09c268a7dfb80b2c3"],
+  ["glTF/SciFiHelmet_Normal.png", "437c034b60900b503bb41be3328011ab3b7602c8454f8eebcab98929ea25fe99"],
+]
+
+[[model]]
+name = "SheenChair"
+credit = [
+  { what = "Everything", by = "Eric Chadwick", owner = "Wayfair, LLC", year = "2020", license = "CC0-1.0" },
+]
+read = ["glTF/SheenChair.gltf"]
+files = [
+  ["glTF/SheenChair.bin", "bb80869cbb73e6dbacbbcdee8c430cdaa92a7447cce22abbf818b6c673cee427"],
+  ["glTF/SheenChair.gltf", "1dd2807082c8ed132b67f19b0e2897d1dc0a03682069b9fdb489aafdead2fb26"],
+  ["glTF/chair_fabric_albedo.png", "f70cffab27db1c53211d3882354adf25752096e17e4f02dced5fc48c4b042b28"],
+  ["glTF/chair_fabric_normal.png", "38d8f40054c43370aeb85ae286efcdaf34d15b58af3eb4ef71c579cf9cef34ad"],
+  ["glTF/chair_label.png", "23ee1533678d2460e993286ff81d40d3148386e5f512d85e0b4a3cd4b0d013e1"],
+  ["glTF/chair_occlusion.png", "0623123fbc212728589129fdacd5db5f36a162099a7ba8388e99a4948192e0be"],
+  ["glTF/chair_wood_albedo.png", "b090fa7da19eb6553c70dd7e355a198961740f81d834135b70f51f0589e0f133"],
+  ["glTF/chair_woodblack_roughnessmetallic.png", "ae9fdb308858ddec38803b23c57a425b557c8cc106df339adee30c6ea6334bbb"],
+  ["glTF/chair_woodbrown_roughnessmetallic.png", "ee96adac2b6da29ee778b9b61fa9e4ff74ad6a72d67d92754abe39d488c3911f"],
+]
+
+[[model]]
+name = "SheenCloth"
+credit = [
+  { what = "Everything", by = "Microsoft", owner = "Microsoft", year = "2020", license = "CC0-1.0" },
+]
+read = ["glTF/SheenCloth.gltf"]
+files = [
+  ["glTF/SheenCloth.bin", "4ed1f49797ce52b9f653b8650a31fa249fac99524303b0e153804365fb7e45b1"],
+  ["glTF/SheenCloth.gltf", "00a2cbc0d2ad4788dbfc00da3c51f252fd8e6003dbfda80b087a548fe3550f02"],
+  ["glTF/SheenCloth_AO.jpg", "5b40abcf27c3c8a3ccf16e4672da35a1b27680c4037c1b27f390398aaaa896ff"],
+  ["glTF/technicalFabricSmall_basecolor_256.png", "e945c0b2aa6e3987d8bb8af23aca58a3f75cce2992bb4803bec8cac6cde8474e"],
+  ["glTF/technicalFabricSmall_normal_256.png", "299b1ccf8957d451d7841672b1750b5cfcea65fee1c97eec6b086dc3fdeea838"],
+  ["glTF/technicalFabricSmall_orm_256.png", "41c04abdb9531d00a4ac832d41f02cd549c7be74886c4d492475cfb95d239a20"],
+  ["glTF/technicalFabricSmall_sheen_256.png", "479c3c65b1b9161701c5587cdfccf42a2de38d4d5365b6b904daf9ba8b7b9aab"],
+]
+
+[[model]]
+name = "SheenTestGrid"
+credit = [
+  { what = "Everything", by = "Eric Chadwick", owner = "Public", year = "2023", license = "CC0-1.0" },
+]
+read = ["glTF/SheenTestGrid.gltf"]
+files = [
+  ["glTF/SheenTestGrid.bin", "b52ed6d876d1fb6aaf1a17834b2b0851311966b38b412d3c9bdb303aa75c4601"],
+  ["glTF/SheenTestGrid.gltf", "2797d555b875633d85ea5b8dc6622dc63bd965356d0dc81adabec10f2d480ccf"],
+  ["glTF/checker.png", "5ce6a35b4803157654513640ba75608aabd24475b695390773381e7f0242ec23"],
+]
+
+[[model]]
+name = "SheenWoodLeatherSofa"
+credit = [
+  { what = "Improvements", by = "Eric Chadwick", owner = "Darmstadt Graphics Group GmbH", year = "2024", license = "CC-BY-4.0" },
+  { what = "Original asset", by = "Fran Calvente", owner = "Public domain", year = "2021", license = "CC0-1.0" },
+]
+read = ["glTF/SheenWoodLeatherSofa.gltf"]
+files = [
+  ["glTF/Brown_BaseColor.webp", "e9855a9b76665791d5621b3dc92ae1d6cfe11617bb7c7b65074669c68654f6c2"],
+  ["glTF/Brown_Normal.webp", "e125b18bb4659ef896042bf1f77b372332fd8f16bcba47171191dc2d3bbbb744"],
+  ["glTF/Cushions_Occlusion.webp", "a5f5ad45806f88c951d93e12fed07831ac3f75429276c739632b0341fcb6b5b7"],
+  ["glTF/Frame_BaseColor.webp", "776f5cdaf7fe59594736c078473f90c61c218a81a8bcd998b83bbec44a615df7"],
+  ["glTF/Frame_Normal.webp", "0f14705ad8ecde49c5b8dd08ec61e4dc6ec501471fd5e49f25d1b777cb29745d"],
+  ["glTF/Frame_ORM.webp", "79eee3ed267eea0a1a79cd7f2fcc3b3d9ba1ab0374e131dcda61181b021e307d"],
+  ["glTF/Fringe_BaseColor.webp", "bee5f5e46764f239e1cbd6b53f549e498066584d8af60e3a6a5e5d29d710b310"],
+  ["glTF/Fringe_Normal.webp", "2ea3999ff3776023342aeac9f4ad64e28e3aca4d86050f10fec39b852d291fe8"],
+  ["glTF/Fringe_Occlusion.webp", "11e92e42b48be5f9e6fc28e728a2fc116594556206c7c4c8d63ffb124dd670eb"],
+  ["glTF/Paisley_BaseColor.webp", "b1faf966c2382d01248dafe3638672189371c5f08b89a07bdd5e2b748c25ffa2"],
+  ["glTF/Paisley_Normal.webp", "044c24c24c8ad550010f72e808814d5a6e48b426bcde90ff99550b38aaf6b09b"],
+  ["glTF/SheenWoodLeatherSofa.bin", "785f3dff5c368fd5b58a1155299a0e32b535032900f943ee0b5932a6a17b6d22"],
+  ["glTF/SheenWoodLeatherSofa.gltf", "58e102e52ce2c66a20b028d518f74e665b7d47d435e0f15be2bdeb643d14b830"],
+  ["glTF/Striped_BaseColor.webp", "b6089cb31022255dbb1c47299c5f3d4e4b867b5a53fa97cda24cd3a9530a19e1"],
+  ["glTF/Striped_Normal.webp", "c676fe1c014520b17a50ee6946ca948eaf3df8d334b26a5260d32a7b69d96267"],
+]
+
+[[model]]
+name = "SimpleInstancing"
+credit = [
+  { what = "Everything", by = "Marco Hutter (https://github.com/javagl/)", owner = "Public", year = "2023", license = "CC0-1.0" },
+]
+read = ["glTF/SimpleInstancing.gltf"]
+files = [
+  ["glTF/SimpleInstancing.bin", "29d38705c2a619f30374e80413be61f2e855dd9ec59c499201000aa53715a73c"],
+  ["glTF/SimpleInstancing.gltf", "a01695630e6459c945826c7ff8dde74784de8279f60b9b62604980dc7486340e"],
+]
+
+[[model]]
+name = "SimpleMaterial"
+credit = [
+  { what = "Everything", by = "Marco Hutter (https://github.com/javagl/)", owner = "Public", year = "2017", license = "CC0-1.0" },
+]
+read = ["glTF/SimpleMaterial.gltf", "glTF-Embedded/SimpleMaterial.gltf"]
+files = [
+  ["glTF-Embedded/SimpleMaterial.gltf", "e24d5e84b1001bc4d1d99e6091a4de0648ed0407dff184b3e622ab6c543f4ffb"],
+  ["glTF/SimpleMaterial.bin", "898ed7f560dca9907a80c98be57fbbc0f3a092d2e3683b964ffcfa75c549ac62"],
+  ["glTF/SimpleMaterial.gltf", "04cc42f6cf30728a29bcc7aaf29df50ea70742f36961de35c76e413a3621592d"],
+]
+
+[[model]]
+name = "SimpleMeshes"
+credit = [
+  { what = "Everything", by = "Marco Hutter (https://github.com/javagl/)", owner = "Public", year = "2017", license = "CC0-1.0" },
+]
+read = ["glTF/SimpleMeshes.gltf", "glTF-Embedded/SimpleMeshes.gltf"]
+files = [
+  ["glTF-Embedded/SimpleMeshes.gltf", "021cef90f29927aa7881daeff6acc84465bfb715dd1c9e4ab6f051bbe4b35828"],
+  ["glTF/SimpleMeshes.bin", "63b006e58bdbc47206ea303ef2f630139e39a0c52a8454745ff6eb4f32df8365"],
+  ["glTF/SimpleMeshes.gltf", "9c750a9e6a9ed3ba782b99c733a8280e57e45299b37627c16e9270705aa58342"],
+]
+
+[[model]]
+name = "SimpleMorph"
+credit = [
+  { what = "Everything", by = "Marco Hutter (https://github.com/javagl/)", owner = "Public", year = "2017", license = "CC0-1.0" },
+]
+read = ["glTF/SimpleMorph.gltf", "glTF-Embedded/SimpleMorph.gltf"]
+files = [
+  ["glTF-Embedded/SimpleMorph.gltf", "0ff029b843d95d3f162a67c84e2d04c7fc76218e53a0cc8c85ca2323d5f82758"],
+  ["glTF/SimpleMorph.gltf", "99ec94e30b326077edb3958f5d2b68b4d8ad181529da86f5adf883065e68a2d2"],
+  ["glTF/SimpleMorph_animation.bin", "bba8e6c8579b04fca092057a83266582a2f22fbe390d16f0eb92b577c60f9776"],
+  ["glTF/SimpleMorph_geometry.bin", "44e308fa30e6864c143c44d43bcf0dd3a48c0e21b8abd33344cf4949166c12ea"],
+]
+
+[[model]]
+name = "SimpleSkin"
+credit = [
+  { what = "Everything", by = "Marco Hutter (https://github.com/javagl/)", owner = "Public", year = "2017", license = "CC0-1.0" },
+]
+read = ["glTF/SimpleSkin.gltf", "glTF-Embedded/SimpleSkin.gltf"]
+files = [
+  ["glTF-Embedded/SimpleSkin.gltf", "7d0c3f48d0510d101269cb4fdd3ee035eaada0e04809a0899e0b4cfe8c38e68f"],
+  ["glTF/SimpleSkin.gltf", "8d92e9888340eb98e82a65a1f8b037d9a1d9f09e5fd0b6ba6d40fd93700b3239"],
+  ["glTF/SimpleSkin_animation.bin", "ff21b1bc3d0abbe53f7665060ec6c22d873b6e85a7669171a2b6b8ae01c39347"],
+  ["glTF/SimpleSkin_geometry.bin", "35f0ca6bc07976c0aadc163d4737758989cfcc9870a99800004c4478fe698b63"],
+  ["glTF/SimpleSkin_inverseBindMatrices.bin", "5844ab221cd2ad367420a248f6387b46e5f8498604427730a37ee96b4d4ec599"],
+  ["glTF/SimpleSkin_skinningData.bin", "413bc8a8c0da673df767874e6f05f0b00c9261756a08586b9d555bd5535414b5"],
+]
+
+[[model]]
+name = "SimpleSparseAccessor"
+credit = [
+  { what = "Everything", by = "Marco Hutter (https://github.com/javagl/)", owner = "Public", year = "2017", license = "CC-BY-4.0" },
+]
+read = ["glTF/SimpleSparseAccessor.gltf", "glTF-Embedded/SimpleSparseAccessor.gltf"]
+files = [
+  ["glTF-Embedded/SimpleSparseAccessor.gltf", "895d36d90acbecad1f228047d008b854d5940261198bcc747c2833211eaf4987"],
+  ["glTF/SimpleSparseAccessor.bin", "8b01fde2d485b480626115ff804f972edb4ef87f23d2600054bcc859cee38f92"],
+  ["glTF/SimpleSparseAccessor.gltf", "852cea1ab8665caca6bee912422ed246feb42819c9905ba17a542937e058825a"],
+]
+
+[[model]]
+name = "SimpleTexture"
+credit = [
+  { what = "Everything", by = "Marco Hutter (https://github.com/javagl/)", owner = "Public", year = "2017", license = "CC0-1.0" },
+]
+read = ["glTF/SimpleTexture.gltf", "glTF-Embedded/SimpleTexture.gltf"]
+files = [
+  ["glTF-Embedded/SimpleTexture.gltf", "0a5626905c6b25cb080fe5edaa79eca98d44513b0ebdc7edcbb215149145474b"],
+  ["glTF/SimpleTexture.bin", "39cc33186c54859aa80bbbbea25c774b2e3df99763d3d7cb1c5b7c3f83e4b6b2"],
+  ["glTF/SimpleTexture.gltf", "eb3b2eed47c1f487f7256e96fd21c7978b2a7b8f448cea03cb16c13c2ec4a41d"],
+  ["glTF/testTexture.png", "f5ba45490d9a62c2d9112143ba49bff49e25567a51a3523d1c8f7b0ad63cf6f4"],
+]
+
+[[model]]
+name = "SpecGlossVsMetalRough"
+credit = [
+  { what = "Everything", by = "Microsoft", owner = "Microsoft", year = "2017", license = "CC-BY-4.0" },
+]
+read = ["glTF/SpecGlossVsMetalRough.gltf"]
+files = [
+  ["glTF/SpecGlossVsMetalRough.gltf", "d73f4d3be50316b82ac618ccca51ee7e6b69a0376799e7e65542eca0c3be9b76"],
+  ["glTF/SpecGlossVsMetalRough.png", "2ce2655d75cea277aed15d7af577251e031fe61c8970fd4a8128b1d5ad335f49"],
+  ["glTF/SpecGlossVsMetalRoughLabel.bin", "efb8bcf3bd1e27b036c7fcecf37eba930324425efdecd73f4bd4d2f108afc082"],
+  ["glTF/WaterBottle.bin", "e4921f2d0c0a03cf65286bd195f3688d4f99d7b6a58f25935e70d516d744156e"],
+  ["glTF/WaterBottle_baseColor.png", "2f52466a8465199c80ed9227e52aa0838129cf9613d2920f2b8650f82ae3f338"],
+  ["glTF/WaterBottle_diffuse.png", "87ab3c76c899503efd4959581b1074ca4f6ebc1e1d28ba48332efdcd584e445d"],
+  ["glTF/WaterBottle_emissive.png", "6b1ce6ce32f00e453abb0ad3ff08ca9c9f24445a538e448454d0c1c9791da2a5"],
+  ["glTF/WaterBottle_normal.png", "182846ddd3bd16032fbd8d43855c952c2d41e8556b489983529254fb2b38efea"],
+  ["glTF/WaterBottle_occlusion.png", "1206afad380f918eaede79e936bf3a41be7e56b4221c2f00fb91b54e0057db72"],
+  ["glTF/WaterBottle_roughnessMetallic.png", "41edaa301e4dd6e5719a79eedc3a3f5c7cbeb5047d3b45eaca55545f205256f4"],
+  ["glTF/WaterBottle_specularGlossiness.png", "d17d7640b62e0d265a16a435b29f816e4ca529f1c03f1d4a39cc9af5e49b0252"],
+]
+
+[[model]]
+name = "SpecularSilkPouf"
+credit = [
+  { what = "Everything", by = "Eric Chadwick", owner = "Copyright 2023 Wayfair, LLC", year = "2023", license = "CC-BY-4.0" },
+]
+read = ["glTF/SpecularSilkPouf.gltf"]
+files = [
+  ["glTF/SpecularSilkPouf.bin", "9672553b7189af65ba2a17390986f24eaf372df9b9155f6f003c6c7a713c7126"],
+  ["glTF/SpecularSilkPouf.gltf", "0c02b75be098b94fb940c5d149a8e0ff716c7f0202b51836dfb2c336a379e5ab"],
+  ["glTF/SpecularSilkPouf_normal.png", "c121660fc1893333f95f502601ccea23a7b4257ca2ee2a5971666d8d9039341f"],
+  ["glTF/SpecularSilkPouf_occlusion.png", "24aace874acf863c32969ce7c8d1a6ddd906a32018b6e5b7dff91f2e1220a33a"],
+]
+
+[[model]]
+name = "SpecularTest"
+credit = [
+  { what = "Everything", by = "Ed Mackey", owner = "Analytical Graphics, Inc.", year = "2021", license = "CC-BY-4.0" },
+]
+read = ["glTF/SpecularTest.gltf"]
+files = [
+  ["glTF/LeftLabels.png", "491def53d2f2fe82aa2d9babad922475661f54c416abc17bc0dbd52e4565de11"],
+  ["glTF/SpecularTest.bin", "c0f38c6c39c65f0d00213ff3cdd37328e9ce6bfaf12af563ff28d50d30659355"],
+  ["glTF/SpecularTest.gltf", "e9e582c705a2fdfa342c9e2c796bbb459e67c4f19518f754364f72ada8791a18"],
+  ["glTF/WhiteGrid.png", "237e82e386d84ab705a69d3b78d1f7c2854422c8c83bd2b824fc2cbd1a907353"],
+  ["glTF/YellowGrid.png", "b0b2c99b097f4a55ed587a58c32a254cc5ff76c0aa028825af0018c65ccdff85"],
+  ["glTF/specularTextureGrid.png", "3232a9a310f6057359bd03a863ea33576406b26df0f951d614e7fee424cf0ae9"],
+]
+
+[[model]]
+name = "StainedGlassLamp"
+credit = [
+  { what = "Everything", by = "Eric Chadwick", owner = "Wayfair", year = "2021", license = "CC-BY-4.0" },
+]
+read = ["glTF/StainedGlassLamp.gltf"]
+files = [
+  ["glTF/StainedGlassLamp.bin", "7873a6f30835589b3b6fc3b0d749b8fe80f1ea29f4f170fba6d8ac11083d9397"],
+  ["glTF/StainedGlassLamp.gltf", "333ca209284d02d40862e058f4e5b52c4a6ace75ac42debd69714b700e1a2938"],
+  ["glTF/StainedGlassLamp_base_basecolor.png", "a1dd9943830b09195b333411bcf1690f6330fa477e5afd40f5e0c06e74f4ae85"],
+  ["glTF/StainedGlassLamp_base_emissive.png", "0fab04b357696b5a85477f87b3bbf6f9c0bd6b5726e0b78a5adf32120b8990d3"],
+  ["glTF/StainedGlassLamp_base_normal.png", "5cc524fe2cb56446b38b50537b3a48b22a965b2f5630b238783d625ffad9a3ba"],
+  ["glTF/StainedGlassLamp_base_occlusion-rough-metal.png", "fc9c61af6a3908925f46758434e70f5e8086a02019eba4cf3a585950de4ee75b"],
+  ["glTF/StainedGlassLamp_bulbs_occlusion.png", "45a55bffc5c025c4c397fdd83ebf723b6bb22e53a4e1bda9ffb6aa27b17d13d7"],
+  ["glTF/StainedGlassLamp_glass_basecolor-alpha.png", "8b2ce87d7a7eda447f29595e2ccac3e27e097f845d8f8263ef09cd2574abc2a1"],
+  ["glTF/StainedGlassLamp_glass_emissive.png", "d467bf4675fcbf65b887dba4769711d764659253e005bf09c75402c5d7200ca4"],
+  ["glTF/StainedGlassLamp_glass_normal.png", "304fdcdbf9ab92bce5ac3c152b27a760be0f03ef9bb830b013ee096ca604eb57"],
+  ["glTF/StainedGlassLamp_glass_occlusion-rough-metal.png", "d565c51c13e8a18e644f998998ab2b15c735011a1cc4828e6da90cd2cbd2e941"],
+  ["glTF/StainedGlassLamp_glass_transmission-clearcoat.png", "070459d6eaadf5dcdf189358ecd3bb3f491c716ea4a3219a60b351289619c457"],
+  ["glTF/StainedGlassLamp_grill_basecolor-alpha.png", "34ebdd2045586dae22edce1f5947414785a93cb3c7ac3e475435a6b8f4b2a0dc"],
+  ["glTF/StainedGlassLamp_grill_emissive.png", "489c479d59a46d75160429faab6061dad8227f486bd3db2d866681be3207ab4e"],
+  ["glTF/StainedGlassLamp_grill_normal.png", "fd0d28aa717c5fe73d868eec86435f12758f0678621d5f0be24f1cd75d8f3173"],
+  ["glTF/StainedGlassLamp_grill_occlusion-rough-metal.png", "f98364ba920f42b4c4bfd7806344681d88eaadfe9459ffdc986159998aa4ada7"],
+  ["glTF/StainedGlassLamp_hardware_basecolor.png", "9ec70581d5101c84ede44ed49bed5a7a91651e9df4c0b84ca03df6b28db2f7f4"],
+  ["glTF/StainedGlassLamp_hardware_emissive.png", "edf2f87f088a60692c30fcf4e3e58e377dde34fbf7fed1995d94cd1fb83d9aea"],
+  ["glTF/StainedGlassLamp_hardware_normal.png", "27b9c1cc187a6b492e8598eac98443847c7f91397b5f2554df21a7955de64680"],
+  ["glTF/StainedGlassLamp_hardware_occlusion-rough-metal.png", "1675a23fbebd5bd49d41965cdb7e67d7341aec68fa25e89c5f93c2320e282d81"],
+  ["glTF/StainedGlassLamp_steel_occlusion.png", "f179328a54bda12e97860dbadb7abc4d1c55514ab364467fa8ca3bca94f41532"],
+]
+
+[[model]]
+name = "Suzanne"
+credit = [
+  { what = "Everything", by = "Norbert Nopper", owner = "UX3D", year = "2017", license = "CC0-1.0" },
+]
+read = ["glTF/Suzanne.gltf"]
+files = [
+  ["glTF/Suzanne.bin", "b85c2727aa41318e00673d8892f5879d46fb6e476e280f28ee1febd07602b6b8"],
+  ["glTF/Suzanne.gltf", "7e8ae013010aff530162ef2795cec74c2646019e224af17bcfb691664f0f0aec"],
+  ["glTF/Suzanne_BaseColor.png", "1c009f45e53b260ceecd383f2c356ed08b08e05acd4633bcc713213319b2092b"],
+  ["glTF/Suzanne_MetallicRoughness.png", "89539cb3e7c7b6c17da3700569b1037e137da860958201f491621e2b9735c6f2"],
+]
+
+[[model]]
+name = "TextureCoordinateTest"
+credit = [
+  { what = "Everything", by = "Ed Mackey", owner = "Analytical Graphics, Inc.", year = "2017", license = "CC0-1.0" },
+]
+read = ["glTF/TextureCoordinateTest.gltf", "glTF-Embedded/TextureCoordinateTest.gltf"]
+files = [
+  ["glTF-Embedded/TextureCoordinateTest.gltf", "34a6f3559308a79df53c225a2b4ef84f4d086843fc4257e0cd99598c4afb7d00"],
+  ["glTF/TextureCoordinateTemplate.png", "07728c817d1f3d0b86d1fcc4610ed5ae4cf5064cb7f245bb891e84fb95fe28c8"],
+  ["glTF/TextureCoordinateTest.bin", "428cf36c6431d3252568295ea9bd5301813c96bb9cdd0f141de7a40a5abc9858"],
+  ["glTF/TextureCoordinateTest.gltf", "424f373518a4451c612d952290dc3aa217de8f17008c4030e378da0d582ab1da"],
+]
+
+[[model]]
+name = "TextureEncodingTest"
+credit = [
+  { what = "Everything", by = "lexaknyazev", owner = "Public", year = "2017", license = "CC0-1.0" },
+]
+read = ["glTF/TextureEncodingTest.gltf"]
+files = [
+  ["glTF/0_136_0.png", "7310c0157395b5732c24711abbbc644ae273587de38077045470c9c7ea129bdb"],
+  ["glTF/0_136_0_gamma.png", "ec86d9a12c304702f5f6fc21a03d425bdf8608d8a70a8b0eca5f4ff5521afdff"],
+  ["glTF/0_136_0_icc.png", "c50df4c3a6c536e27bec21132dcafa2eb0b3c6a5570fe88e7f60aebaa296e8dd"],
+  ["glTF/0_136_255.png", "0fa99fc5d9a46991a583302bb176867463bc03f13d40ca72ca4ffdbf5f6aa3f9"],
+  ["glTF/0_136_255_gamma.png", "f581f51829831a1435e2b1c4e8e1e060c2c91a17fb0403c1c1ae98ebedd9fc5d"],
+  ["glTF/0_136_255_icc.png", "00681909c34b627cc7ef05da0112f0f384318813ce0726e148d3647a160f619e"],
+  ["glTF/Plane.bin", "68eb0aaba58264604648e828ba7536b3c52333659445200f56d90b23b05a2f36"],
+  ["glTF/SlotLabels.png", "4a4f3a1ecc2bf5085962db72f1b81d7523aa364484fe7049b3c196955cee9cf6"],
+  ["glTF/Sphere.bin", "92bfff23a1cff625d3c012b4a2db0cfb2c30c92775195ee261247fec602f26f4"],
+  ["glTF/TestLabels.png", "8d963c30e101bee83df3db342b80d2905b52b076220b2aed76ce9908a15500b6"],
+  ["glTF/TextureEncodingTest.gltf", "7985fb99097900fc8df7ef5e90d750e329db51ecd4174a2b01dc5d727489570c"],
+]
+
+[[model]]
+name = "TextureLinearInterpolationTest"
+credit = [
+  { what = "Everything", by = "lexaknyazev", owner = "Public", year = "2017", license = "CC0-1.0" },
+]
+read = ["glTF/TextureLinearInterpolationTest.gltf"]
+files = [
+  ["glTF/0_0_0-0_255_0.png", "b187aa937b175ec5149c05d01bd0ab4707d604d7487d4fa736eb5bef180db065"],
+  ["glTF/Plane.bin", "68eb0aaba58264604648e828ba7536b3c52333659445200f56d90b23b05a2f36"],
+  ["glTF/Sphere.bin", "facd4236ec7c5f3b17fa9afe610ce02afabc6d40fb58d07895c20aa550b22d02"],
+  ["glTF/TestLabels.png", "a8b570e2bfbe93d4bb8850942a3d0204aa8bc4b6ea3d1c9c2d2fbccfd70bb7a9"],
+  ["glTF/TextureLinearInterpolationTest.gltf", "017a093c27d291948c8fd59069c2162b434dffd57eb2d4d09d4bf779095b1fb5"],
+]
+
+[[model]]
+name = "TextureSettingsTest"
+credit = [
+  { what = "Everything", by = "Ed Mackey", owner = "Analytical Graphics, Inc.", year = "2017", license = "CC-BY-4.0" },
+]
+read = ["glTF/TextureSettingsTest.gltf", "glTF-Embedded/TextureSettingsTest.gltf"]
+files = [
+  ["glTF-Embedded/TextureSettingsTest.gltf", "5b4ae629021a29be74ec8997ff029ee55b809ed716f21112e79894852451f94a"],
+  ["glTF/CheckAndX.png", "19da9a7f987b9a64684500c1de49293c0922f1840f13ce5d38505b8b5fe1c001"],
+  ["glTF/CheckAndX_V.png", "4f8ea98d173360c29275e04cac8d1d05004b1605d818e6f143aca8f31e4f302d"],
+  ["glTF/TextureSettingsTest.gltf", "dd1f85b4638ffc72f1e09e19b101b7a05d94a0353facced8f59c16a2d9c09447"],
+  ["glTF/TextureSettingsTest0.bin", "1aa2e5e31ae08179eea355945b6fd5d84bd5ffd62a50b93a68c2368d9f345cbe"],
+  ["glTF/TextureTestLabels.png", "14b29323950f10cacfbc4160ea8982aaac6bdea21cf4ec5e8c1589917266415a"],
+]
+
+[[model]]
+name = "TextureTransformMultiTest"
+credit = [
+  { what = "Everything", by = "Ed Mackey", owner = "Analytical Graphics, Inc.", year = "2020", license = "CC-BY-4.0" },
+]
+read = ["glTF/TextureTransformMultiTest.gltf"]
+files = [
+  ["glTF/TTMT_Labels.png", "744109ace177c81063faf7540bdc9b029834076fe5058af5810159b97149873b"],
+  ["glTF/TestMap-1.png", "e0d3820efacf8a37628e24f838016ad792391dc4b597ba5d9cc6fb34d0b66412"],
+  ["glTF/TestMap.png", "29e88a0807288a7fe1fbad7b75eb920115f8850d3f28c53df9815ca83b9daa01"],
+  ["glTF/TestMap_Normal.png", "7ab4b4ec2270dac1d5bebd76986b8734ab42908678c2e87509f8408689313e5b"],
+  ["glTF/TextureTransformMultiTest.bin", "72a0dea23011275b1ee6891a2b2fc91925e3b0a83677b4ad278925db755a2575"],
+  ["glTF/TextureTransformMultiTest.gltf", "088276b7f005109c94d22e3938f49bab20aeca675adc8be335ee3f6909a25d5a"],
+]
+
+[[model]]
+name = "TextureTransformTest"
+credit = [
+  { what = "Everything", by = "Microsoft", owner = "Microsoft", year = "2018", license = "CC0-1.0" },
+]
+read = ["glTF/TextureTransformTest.gltf"]
+files = [
+  ["glTF/Arrow.png", "5df5b251fed0ac306cf859a30b59a4953d152483a4bed2b84e5bba1c667a1e64"],
+  ["glTF/Correct.png", "3a14b12635ebbcee3ea427fbdb4d20da73e4740ec7a51683d700a2d6b4b7861a"],
+  ["glTF/Error.png", "8d1032ef535a5c379bf78f9f565d3180ee3fc2d1cfef6892dee6e567728b619c"],
+  ["glTF/NotSupported.png", "1fbdeca7e5c105d677a39578e4bab82b89c8aa9f406ee681ede05635ea0f8c74"],
+  ["glTF/TextureTransformTest.bin", "d0cdd23f2fa0996a0db99d4932fb9912a51a34e27c8bf832d072dc856ee9a7af"],
+  ["glTF/TextureTransformTest.gltf", "c22c8c6c96c0ea4bcbb9b47ea245a093c5ef59acc5fd425effa4c00da4cdf164"],
+  ["glTF/UV.png", "ac37ff52fe06a4c8c35ad4e1e7e8da039dfa8afc9b629d40a44ca8b8cfe9d03d"],
+]
+
+[[model]]
+name = "ToyCar"
+credit = [
+  { what = "Initial car model", by = "Guido Odendahl", owner = "Public", year = "2020", license = "CC0-1.0" },
+  { what = "Extensions and scene composition", by = "Eric Chadwick", owner = "Public", year = "2020", license = "CC0-1.0" },
+]
+read = ["glTF/ToyCar.gltf"]
+files = [
+  ["glTF/Fabric_baseColor.png", "2d37e6edee4d5249c7076847cd47a732596c0385ce596d8a8d92746b4b902ef7"],
+  ["glTF/Fabric_normal.png", "24aee901f99facf761329b374b46a83d83060fecac88aa290e2cb92c2f6b90c2"],
+  ["glTF/Fabric_occlusion.png", "b9e421842b576be7cf98a8fb8103ebf371b1d3d13eb226379ec4b5d8b8db3fcd"],
+  ["glTF/ToyCar.bin", "2f264fe41cedb20914817b891a9f02438f2e5049e17f0983b13245f93aeb9ceb"],
+  ["glTF/ToyCar.gltf", "8e7341dfb0429663d0e93455757ea151cfd4fc5e4a7bc9e55d577bb5b498beb5"],
+  ["glTF/ToyCar_basecolor.png", "7d51b5df33344f00dbc248f9a6043a7eaa6864b9f7ece1fb90f884a425423ed7"],
+  ["glTF/ToyCar_clearcoat.png", "0dee4964f011c50bb1942cdc4f373f7e85277a3bbd75ae9f45261b763618f0ec"],
+  ["glTF/ToyCar_emissive.png", "f35fdda6764b6b6521296326143a654f6cae13c082fd6021e766677c422cf7e6"],
+  ["glTF/ToyCar_normal.png", "f3af8fd862a8a1ed13b6cf508d4edc3df6a484c43ed32bc5927a03b452515833"],
+  ["glTF/ToyCar_occlusion_roughness_metallic.png", "22911f36dc5e9a3b2acc6dfb8f7946f4c963b5296ab10e8dc6cce260140ce8a3"],
+]
+
+[[model]]
+name = "TrafficCone"
+credit = [
+  { what = "Original model and textures", by = "hinndia", owner = "hinndia", year = "2024", license = "CC-BY-4.0" },
+  { what = "Asphalt 02 textures", by = "Rob Tuytel", owner = "PolyHaven", year = "2020", license = "CC0-1.0" },
+]
+read = ["glTF/TrafficCone.gltf"]
+files = [
+  ["glTF/ConeBaseMat_baseColor.png", "60b5e141e8647ee7ad129a324e3fa7da6f64aa731ccb04fe2e7f53ff7aba0997"],
+  ["glTF/ConeBaseMat_metallicRoughness.png", "9ac221da6c77408c5da6b42b35cced80f0ab98be37fec52dd87d632b62afefb3"],
+  ["glTF/Cone_Retro.png", "47858fedcda585cab244e3e7c131f2d7b05a7d0e3ff7e7f80ffbc4f0d9bee4fd"],
+  ["glTF/TrafficCone.bin", "dec65cc3526b62ba7de0f8e8dbee7f14d7bc1b0225ac37cf1315ca7bd0ff8949"],
+  ["glTF/TrafficCone.gltf", "71b43c0d0723be64b099b614dee7bb45027920b8ce84359073428e9e6046d00b"],
+  ["glTF/asphalt_02_diff_1k.jpg", "1aa5ce99f58a625c71d48cfc3e68b65ca85ccb00f39e045c0a928608a0ea25ed"],
+  ["glTF/asphalt_02_rough_1k.jpg", "70ba3edc65525eb4dc366cf010ca7ae0bd34e0251ff0225c2dad627a873d0712"],
+]
+
+[[model]]
+name = "TransmissionOrderTest"
+credit = [
+  { what = "Everything but the cloth backdrop", by = "Ed Mackey", owner = "Public", year = "2025", license = "CC0-1.0" },
+  { what = "Cloth backdrop", by = "Adobe", owner = "Public", year = "2021", license = "CC0-1.0" },
+]
+read = ["glTF/TransmissionOrderTest.gltf"]
+files = [
+  ["glTF/BlendMaskOpaqueLabels.png", "bae2f9ad60d94665b83e37c6ef725c2613ea2f9a07c8b0036cb7d95ca6aab110"],
+  ["glTF/TransmissionOrderTest.bin", "3fbd400db7e66f519d12877d9a5c78accf92fec77b0332be82e9c61bd4cf8a8d"],
+  ["glTF/TransmissionOrderTest.gltf", "27708183486e5c7be387b7208e35bbb79422f1c9628b8775bfec437cfed312d6"],
+  ["glTF/alphaInACircle.png", "982ec33e05b1708edb35d7f87b45351eca156cc22c91e5f1f9af07892ebed504"],
+  ["glTF/checkerboard.png", "ee566e345e32b918faefa66ca81d2fbb8352640afa60a5b4109a87afe49c9983"],
+]
+
+[[model]]
+name = "TransmissionRoughnessTest"
+credit = [
+  { what = "Everything", by = "Ed Mackey", owner = "Analytical Graphics, Inc.", year = "2021", license = "CC-BY-4.0" },
+]
+read = ["glTF/TransmissionRoughnessTest.gltf"]
+files = [
+  ["glTF/GridWithDetails.png", "6994d6799c1bb3883456e32d290ebdbf4d06e69ceda0b8159a87047f4cc486d8"],
+  ["glTF/IOR_Labels.png", "21559e79c4345d385a0eb91aecafecadc5842bda24b94ae22e6251f34e3d3bb1"],
+  ["glTF/RoughnessGrid-1.png", "23ce73e3ddb30ccf2a6dbfef24494a0602e1f6ae014ff88cde0400897ce601af"],
+  ["glTF/RoughnessGrid.png", "1a09a25a3e888fc3ff0e12d3ad7add59b34a3405019e6c3a1c788a287dd854c8"],
+  ["glTF/SmoothVsRough.png", "a90c26700a8b213c576e7a55ada714d99589998c94fda8f95a016446ab2f7aa3"],
+  ["glTF/TransmissionRoughnessTest.bin", "2090e0f5c32c736424ea8795d0bbf70825bb2aeedc0716401b8701c9feb46c2e"],
+  ["glTF/TransmissionRoughnessTest.gltf", "6c944a996eff0f34c5f7f1145bbe7c52d358ffd1f3a94d579b261f7f78e6b7f2"],
+]
+
+[[model]]
+name = "TransmissionTest"
+credit = [
+  { what = "Everything", by = "Adobe", owner = "Public", year = "2020", license = "CC0-1.0" },
+]
+read = ["glTF/TransmissionTest.gltf"]
+files = [
+  ["glTF/TransmissionTest.gltf", "b0266b4c9146a24094ee7525fee80d347dd7937c066c0f05ce6d833a1a5d9340"],
+  ["glTF/TransmissionTest_binary.bin", "120cefc0ed6e55024afe34c149c7cf89487e03668ab0e5d6817ae9cf2dffdec0"],
+  ["glTF/TransmissionTest_images/texture10487.png", "5f3e289e961a387e5c755cd25e3ed73592ae82ec38b599decc8dbcf1113e72b0"],
+  ["glTF/TransmissionTest_images/texture14184.png", "2e4ba1dace3834db02ddb0ad927369ea0560904f57c39aee3e400a6ef6e5ab3d"],
+  ["glTF/TransmissionTest_images/texture15366.png", "1494e7411eaf91837663e23e9a44f0279242f35f671b613d46fd7665301729e8"],
+  ["glTF/TransmissionTest_images/texture175763.png", "b15545ef9cf719319975d352b9ae2e0af33139f5ea24fb6b023ec9634e318e02"],
+  ["glTF/TransmissionTest_images/texture177328.png", "10357c591036677dd8ac6a0461ea70459cfbfb54153cb41d54291c6df254efea"],
+  ["glTF/TransmissionTest_images/texture214190.png", "b7cb04b935e44ad18c202b36cf2b9027938e2279788fc7fc5b91017f435bd0e0"],
+  ["glTF/TransmissionTest_images/texture28577.png", "ee566e345e32b918faefa66ca81d2fbb8352640afa60a5b4109a87afe49c9983"],
+  ["glTF/TransmissionTest_images/texture4086.png", "f63a62a76e30c989d165cb5b33a4e84b790d6a9b03b5aedda8b74eb314b43340"],
+  ["glTF/TransmissionTest_images/texture6807.png", "8fe70625523452709cbf606b8dcae9462025766adec54b2b14323b48f99ad62e"],
+]
+
+[[model]]
+name = "TransmissionThinwallTestGrid"
+credit = [
+  { what = "Everything", by = "Eric Chadwick", owner = "Public", year = "2023", license = "CC0-1.0" },
+]
+read = ["glTF/TransmissionThinwallTestGrid.gltf"]
+files = [
+  ["glTF/TransmissionThinwallTestGrid.bin", "923fa069b2e85e47f005bcd49a480bdce7e167f60b9efc27893e32c9d425a5a8"],
+  ["glTF/TransmissionThinwallTestGrid.gltf", "8963f1948c4e5a055b40e3f7b72a4ba40ccf25311c95adbe5d987fc0c6dcc112"],
+  ["glTF/checker.png", "5ce6a35b4803157654513640ba75608aabd24475b695390773381e7f0242ec23"],
+]
+
+[[model]]
+name = "Triangle"
+credit = [
+  { what = "Everything", by = "Marco Hutter (https://github.com/javagl/)", owner = "Public", year = "2017", license = "CC0-1.0" },
+]
+read = ["glTF/Triangle.gltf", "glTF-Embedded/Triangle.gltf"]
+files = [
+  ["glTF-Embedded/Triangle.gltf", "6bf10f2d1e07643cbda968fc6941929d52d4dfd4250182c852103668997f706a"],
+  ["glTF/Triangle.bin", "898ed7f560dca9907a80c98be57fbbc0f3a092d2e3683b964ffcfa75c549ac62"],
+  ["glTF/Triangle.gltf", "6f4a8a1fbefbac2d0adde0800864279fd98c3f119077380e6840810ed62b6cfc"],
+]
+
+[[model]]
+name = "TriangleWithoutIndices"
+credit = [
+  { what = "Everything", by = "Marco Hutter (https://github.com/javagl/)", owner = "Public", year = "2017", license = "CC0-1.0" },
+]
+read = ["glTF/TriangleWithoutIndices.gltf", "glTF-Embedded/TriangleWithoutIndices.gltf"]
+files = [
+  ["glTF-Embedded/TriangleWithoutIndices.gltf", "ee329910d99e32017cc8462eb880a42496b3c2ea56692e7b7ee613af331d631d"],
+  ["glTF/TriangleWithoutIndices.bin", "d8b87038ed2ace74ed183166f6b0a541eab77f7184d50e65edc4bca5ccb5445a"],
+  ["glTF/TriangleWithoutIndices.gltf", "b273d61fdbde2b2cd3aeadaae524776a9703c8354d5dfb5fd0da636724c4a62c"],
+]
+
+[[model]]
+name = "TwoSidedPlane"
+credit = [
+  { what = "Everything", by = "Norbert Nopper", owner = "UX3D", year = "2017", license = "CC0-1.0" },
+]
+read = ["glTF/TwoSidedPlane.gltf"]
+files = [
+  ["glTF/TwoSidedPlane.bin", "b5773c232084d848db9087978e97ca1ea4ffc1e955bd39c5bfc523c3fa577bc9"],
+  ["glTF/TwoSidedPlane.gltf", "0aafbfd9713131f7e477739a98e643f16a61248aa06ed7212db34516c7309d12"],
+  ["glTF/TwoSidedPlane_BaseColor.png", "7587c655a189fc1078fb19e05703cf9e44000d5181f592d958be23600eff36bc"],
+  ["glTF/TwoSidedPlane_MetallicRoughness.png", "66b22936f67e0dfa53bca026f191a5cd2d1a585341d481b88104d0010dd4e3ae"],
+  ["glTF/TwoSidedPlane_Normal.png", "8cdd7cd63dbfb2834b72e2420cfa47f6f4c84039635ef9abe3d1a1cb58fa5e51"],
+]
+
+[[model]]
+name = "USDShaderBallForGltf"
+credit = [
+  { what = "Model and textures and all images in the README.md", by = "Geometry and textures: Chris Rydalch; original specification and validation: André Mazzone; original scene, inspiration and consultation: Thomas Anagnostou; glTF conversion: Eric Chadwick", owner = "Eric Chadwick", year = "2026", license = "CC-BY-4.0" },
+]
+read = ["glTF/USDShaderBallForGltf.gltf"]
+files = [
+  ["glTF/USDShaderBallForGltf.bin", "7f0b5fe6573a84a0ebaa0294da7e9fcbae8a89c62f930f007f76fd590da52048"],
+  ["glTF/USDShaderBallForGltf.gltf", "b3c1a119d878f7f741d6106fa134eb613079ee1052ce90d05251acc1891d27be"],
+  ["glTF/core_ao.png", "5224dc90babb4645d761843c84c37ea0091d34df8761dda65a23313eab31ba94"],
+  ["glTF/material_ao.png", "f4702c4917e6f8ffb46eb0feee6af8f6eb29aa4055f4444fb531c1605d9e1737"],
+  ["glTF/material_thick.png", "f94a3d97550985b119c8d0c129eeffeef5ba360e78092e5106f27d14c4703bbc"],
+  ["glTF/sss_bars.png", "c19c50b232abead514de4b60c365e2862702ce9873b99aae82ad2d59ebac6480"],
+]
+
+[[model]]
+name = "Unicode❤♻Test"
+credit = [
+  { what = "Everything", by = "Viktor Kovács", owner = "Public", year = "2017", license = "CC0-1.0" },
+]
+read = ["glTF/Unicode❤♻Test.gltf"]
+files = [
+  ["glTF/Unicode❤♻Binary.bin", "6b85548532b3d27f75b17a830ea4ca82ffea93e33fc3911561809ebe0f2af922"],
+  ["glTF/Unicode❤♻Test.gltf", "4b578d1e97bda3a356a9e722dbe0a9d3f9d033d79d35a54382055d5161ba3cf9"],
+  ["glTF/Unicode❤♻Texture.png", "790e56d92356d9cf607e19ef864e9028d16d8b0806b1579cf1ce335be73becf6"],
+]
+
+[[model]]
+name = "UnlitTest"
+credit = [
+  { what = "Everything", by = "Ed Mackey", owner = "Analytical Graphics, Inc.", year = "2019", license = "CC-BY-4.0" },
+]
+read = ["glTF/UnlitTest.gltf"]
+files = [
+  ["glTF/UnlitTest.bin", "a6a81ec57560242f29ee2c2a94f452a923b5548bf256b6529b0c07dea3f5c907"],
+  ["glTF/UnlitTest.gltf", "b611ca0892cb1a0118e92b72ff52b3afed3e4903c15378daa72c4c252a0334e1"],
+]
+
+[[model]]
+name = "VertexColorTest"
+credit = [
+  { what = "Everything", by = "Ed Mackey", owner = "Analytical Graphics, Inc.", year = "2018", license = "CC-BY-4.0" },
+]
+read = ["glTF/VertexColorTest.gltf", "glTF-Embedded/VertexColorTest.gltf"]
+files = [
+  ["glTF-Embedded/VertexColorTest.gltf", "464c104302bbd55fcdecd3c8eec882324acce4a36b448bdf16b135e63e0d49f1"],
+  ["glTF/VertexColorChecks.png", "51911f1787fa12bf373828804df0cf8f4279a8c1b5e0f6046f5f4b425ad5337a"],
+  ["glTF/VertexColorTest.bin", "6db785f1fb513441354b543619bc6fc72798b6f4295034a45a41480662f625a9"],
+  ["glTF/VertexColorTest.gltf", "cfa41dcbf220eee5cde1a83e5cedf6e5e962f8947e80f7d95ada589a829f78c4"],
+  ["glTF/VertexColorTestLabels.png", "f2446c642ff49c1a1377ca6a955dbe3e0f4d1bb01035739e7f122e8a9ff74852"],
+]
+
+[[model]]
+name = "WaterBottle"
+credit = [
+  { what = "Everything", by = "Microsoft", owner = "Public", year = "2017", license = "CC0-1.0" },
+]
+read = ["glTF/WaterBottle.gltf"]
+files = [
+  ["glTF/WaterBottle.bin", "e4921f2d0c0a03cf65286bd195f3688d4f99d7b6a58f25935e70d516d744156e"],
+  ["glTF/WaterBottle.gltf", "0596f4e61dc781439d254fdfb5e3462daf1762c18715e3e3ac13001aa8f3f547"],
+  ["glTF/WaterBottle_baseColor.png", "62d0ad9b4e2c75e9bc7d67644a50d697563000ffa586d2e185ea38f5000e0a63"],
+  ["glTF/WaterBottle_emissive.png", "e9b03ea395b0182917f876befda2d31639ce46058c832dd64e5ad02cde5bddb9"],
+  ["glTF/WaterBottle_normal.png", "284883ce27cc22351557616bad247ef88de4ad42c7a74b493205c92dbd23e536"],
+  ["glTF/WaterBottle_occlusionRoughnessMetallic.png", "10cc809d9762e8c671f1ae73618dd5fdd07792d2c6ec9c4691cdb991617c9369"],
+]
+
+[[model]]
+name = "XmpMetadataRoundedCube"
+credit = [
+  { what = "Everything", by = "Adam Morris", owner = "Adam Morris", year = "2021", license = "CC-BY-4.0" },
+]
+read = ["glTF/XmpMetadataRoundedCube.gltf"]
+files = [
+  ["glTF/MODEL_ROUNDED_CUBE_PART_1/indices.bin", "ba9e2b975536ac94902b37ae9730b60084f1ea3205618f960ab6a28aa266fd8e"],
+  ["glTF/MODEL_ROUNDED_CUBE_PART_1/normals.bin", "23e6d65f384aa610b3d4e8bd5a4a9bdc161591eb6b44e1ad12dfc991f042c921"],
+  ["glTF/MODEL_ROUNDED_CUBE_PART_1/positions.bin", "b32d884405c0314679195ed671b22d8c30772dfb0e433befc3794739e149ba2f"],
+  ["glTF/XmpMetadataRoundedCube.gltf", "9bf14dcb6e7ce608d991dc4783c9d03d5509d332bbe619348ece31445497376d"],
+]

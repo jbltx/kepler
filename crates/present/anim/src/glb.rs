@@ -1,18 +1,23 @@
-//! Reads a GLB file: the JSON of glTF 2.0 and its binary chunk.
+//! Reads glTF 2.0: a GLB file, or the JSON of a `.gltf` file with its buffers and pictures in other
+//! files or in `data:` URIs.
 
 use crate::{
     Channel, Clip, Image, Interpolation, Matrix, Model, Node, Part, Path, Skin, Textures, Trs,
 };
 use kepler_math::{Quat, Vec3};
 use serde::Deserialize;
-use std::{cell::RefCell, collections::BTreeMap, fmt};
+use std::{borrow::Cow, cell::RefCell, collections::BTreeMap, fmt};
 
 const MAGIC: u32 = 0x4654_6C67;
 const JSON: u32 = 0x4E4F_534A;
 const BIN: u32 = 0x004E_4942;
 const TRIANGLES: u32 = 4;
 
-/// Why a GLB file can't be read. The text says where.
+/// Gives the bytes of the file that a relative URI names, such as `textures/wood.png`: from the
+/// folder of the model, with `/` between folders and the `%` escapes already decoded.
+type Files<'a> = dyn FnMut(&str) -> Result<Vec<u8>, String> + 'a;
+
+/// Why a glTF file can't be read. The text says where.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Error(pub String);
 
@@ -31,6 +36,11 @@ fn error<T>(why: impl Into<String>) -> Result<T, Error> {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Root {
+    /// Optional to serde, so that its absence gets a clear message.
+    asset: Option<JAsset>,
+    /// Extensions that a reader must understand. This one understands none yet.
+    #[serde(default)]
+    extensions_required: Vec<String>,
     scene: Option<usize>,
     #[serde(default)]
     scenes: Vec<JScene>,
@@ -121,8 +131,10 @@ struct JView {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct JBuffer {
     uri: Option<String>,
+    byte_length: usize,
 }
 
 #[derive(Deserialize)]
@@ -158,6 +170,7 @@ struct JTexture {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct JImage {
+    uri: Option<String>,
     buffer_view: Option<usize>,
 }
 
@@ -181,19 +194,49 @@ struct JTarget {
 }
 
 #[derive(Deserialize)]
+struct JAsset {
+    version: String,
+}
+
+#[derive(Deserialize)]
 struct JSampler {
     input: usize,
     output: usize,
     interpolation: Option<String>,
 }
 
-pub fn read(bytes: &[u8]) -> Result<Model, Error> {
-    let (json, bin) = chunks(bytes)?;
-    let root: Root =
-        serde_json::from_slice(json).map_err(|e| Error(format!("the JSON of the GLB: {e}")))?;
+/// A GLB file, or else the JSON of a `.gltf` file. `files` gives the files that its URIs name.
+pub fn read(bytes: &[u8], files: &mut Files) -> Result<Model, Error> {
+    let (json, bin) = if is_glb(bytes) {
+        let (json, bin) = chunks(bytes)?;
+        (json, Some(bin))
+    } else {
+        (bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes), None)
+    };
+    let root: Root = serde_json::from_slice(json).map_err(|e| {
+        Error(match bin {
+            Some(_) => format!("the JSON of the GLB: {e}"),
+            None => format!("neither GLB nor the JSON of glTF: {e}"),
+        })
+    })?;
+    match &root.asset {
+        None => return error("no asset, so no glTF version".to_owned()),
+        // A later minor version must stay readable by a 2.0 reader.
+        Some(asset) if !asset.version.starts_with("2.") => {
+            return error(format!("glTF {}, not 2.x", asset.version));
+        }
+        Some(_) => {}
+    }
+    if let Some(extension) = root.extensions_required.first() {
+        return error(format!(
+            "needs the extension {extension}, which isn't supported"
+        ));
+    }
+    let buffers = buffers(&root, bin, files)?;
     let file = File {
         root: &root,
-        bin,
+        buffers,
+        files: RefCell::new(files),
         images: RefCell::new(BTreeMap::new()),
     };
     let nodes = file.nodes()?;
@@ -235,6 +278,10 @@ pub fn read(bytes: &[u8]) -> Result<Model, Error> {
     })
 }
 
+pub fn is_glb(bytes: &[u8]) -> bool {
+    u32_at(bytes, 0) == Some(MAGIC)
+}
+
 fn u32_at(bytes: &[u8], at: usize) -> Option<u32> {
     let word = bytes.get(at..at + 4)?;
     Some(u32::from_le_bytes(word.try_into().ok()?))
@@ -242,9 +289,6 @@ fn u32_at(bytes: &[u8], at: usize) -> Option<u32> {
 
 /// The JSON and, if there is one, the binary chunk.
 fn chunks(bytes: &[u8]) -> Result<(&[u8], &[u8]), Error> {
-    if u32_at(bytes, 0) != Some(MAGIC) {
-        return error("not a GLB file: glTF in JSON needs its buffers in the same file");
-    }
     if u32_at(bytes, 4) != Some(2) {
         return error("only glTF 2 is supported");
     }
@@ -270,6 +314,123 @@ fn chunks(bytes: &[u8]) -> Result<(&[u8], &[u8]), Error> {
         json.ok_or_else(|| Error("the GLB has no JSON".into()))?,
         bin,
     ))
+}
+
+/// The bytes of each buffer: the binary chunk of a GLB, a `data:` URI, or a file.
+fn buffers<'a>(
+    root: &Root,
+    bin: Option<&'a [u8]>,
+    files: &mut Files,
+) -> Result<Vec<Cow<'a, [u8]>>, Error> {
+    let mut buffers = Vec::with_capacity(root.buffers.len());
+    for (i, buffer) in root.buffers.iter().enumerate() {
+        let at = |what: &str| Error(format!("buffer {i}: {what}"));
+        let data = match (&buffer.uri, bin) {
+            (Some(uri), _) => Cow::Owned(fetch(uri, files).map_err(|e| at(&e))?),
+            (None, Some(bin)) if i == 0 => Cow::Borrowed(bin),
+            (None, _) => return Err(at("no URI, which only the first buffer of a GLB may lack")),
+        };
+        if data.len() < buffer.byte_length {
+            return Err(at(&format!(
+                "{} bytes, not {}",
+                data.len(),
+                buffer.byte_length
+            )));
+        }
+        // Views must stay inside the declared length, not the whole file.
+        let data = match data {
+            Cow::Borrowed(b) => Cow::Borrowed(&b[..buffer.byte_length]),
+            Cow::Owned(mut b) => {
+                b.truncate(buffer.byte_length);
+                Cow::Owned(b)
+            }
+        };
+        buffers.push(data);
+    }
+    Ok(buffers)
+}
+
+/// The bytes that a URI names: a `data:` URI in base 64, or a file beside the model.
+fn fetch(uri: &str, files: &mut Files) -> Result<Vec<u8>, String> {
+    if let Some(data) = uri.strip_prefix("data:") {
+        let Some((kind, text)) = data.split_once(',') else {
+            return Err("a data: URI without a comma".into());
+        };
+        if !kind.ends_with(";base64") {
+            return Err("only data: URIs in base 64 are supported".into());
+        }
+        return base64(text);
+    }
+    // A relative path may have a `:`, but only after a `/`, `?` or `#`. Before, it ends a scheme.
+    let scheme = uri
+        .split_once(':')
+        .is_some_and(|(s, _)| !s.is_empty() && !s.contains(['/', '?', '#']));
+    if scheme {
+        return Err(format!(
+            "only data: URIs and relative ones are supported, not {uri}"
+        ));
+    }
+    let path = percent_decoded(uri)?;
+    // After decoding, so that `%5C%5Cserver` or `C%3A%5C` can't name another place. A `:` could
+    // also name a drive or, on Windows, a stream of a file.
+    if path.starts_with(['/', '\\'])
+        || path.contains(':')
+        || path.split(['/', '\\']).any(|part| part == "..")
+    {
+        return Err(format!("{uri} is outside the folder of the model"));
+    }
+    files(&path).map_err(|e| format!("{path}: {e}"))
+}
+
+/// Base 64, standard or for URLs, with or without padding.
+fn base64(text: &str) -> Result<Vec<u8>, String> {
+    let text = text.trim_end_matches('=');
+    let mut bytes = Vec::with_capacity(text.len() / 4 * 3 + 2);
+    let (mut bits, mut count) = (0u32, 0);
+    for c in text.bytes() {
+        let value = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
+            _ => return Err("a data: URI that isn't base 64".into()),
+        };
+        bits = (bits << 6) | u32::from(value);
+        count += 6;
+        if count >= 8 {
+            count -= 8;
+            #[allow(clippy::cast_possible_truncation)] // The eight bits above `count`.
+            bytes.push((bits >> count) as u8);
+            bits &= (1 << count) - 1;
+        }
+    }
+    // One letter alone carries six bits, less than a byte.
+    if count >= 6 {
+        return Err("a data: URI that isn't base 64".into());
+    }
+    Ok(bytes)
+}
+
+/// A relative URI with its `%` escapes decoded.
+fn percent_decoded(uri: &str) -> Result<String, String> {
+    let bad = || format!("a URI with a bad escape: {uri}");
+    let mut bytes = Vec::with_capacity(uri.len());
+    let mut rest = uri.as_bytes();
+    while let Some((&c, tail)) = rest.split_first() {
+        rest = tail;
+        if c != b'%' {
+            bytes.push(c);
+            continue;
+        }
+        let digit = |at: usize| rest.get(at).and_then(|&b| char::from(b).to_digit(16));
+        let (Some(high), Some(low)) = (digit(0), digit(1)) else {
+            return Err(bad());
+        };
+        bytes.push(u8::try_from(high * 16 + low).expect("two hex digits"));
+        rest = &rest[2..];
+    }
+    String::from_utf8(bytes).map_err(|_| bad())
 }
 
 /// Each parent before its children. Refuses a node with two parents, and a loop.
@@ -319,14 +480,16 @@ fn shown(root: &Root) -> Result<Vec<bool>, Error> {
     Ok(shown)
 }
 
-struct File<'a> {
+struct File<'a, 'f> {
     root: &'a Root,
-    bin: &'a [u8],
+    buffers: Vec<Cow<'a, [u8]>>,
+    /// For pictures in files of their own.
+    files: RefCell<&'a mut Files<'f>>,
     /// Each picture decoded once, for all the parts that use it.
     images: RefCell<BTreeMap<usize, Image>>,
 }
 
-impl File<'_> {
+impl File<'_, '_> {
     fn nodes(&self) -> Result<Vec<Node>, Error> {
         let mut parent = vec![None; self.root.nodes.len()];
         for (i, node) in self.root.nodes.iter().enumerate() {
@@ -540,15 +703,20 @@ impl File<'_> {
         if let Some(decoded) = self.images.borrow().get(&image) {
             return Ok(Some(decoded.clone()));
         }
-        let view = self
+        let picture = self
             .root
             .images
             .get(image)
-            .ok_or_else(|| at(&format!("no picture {image}")))?
-            .buffer_view
-            .ok_or_else(|| at("only a picture in the binary chunk of the GLB is supported"))?;
-        let decoded = crate::image::decode(self.view(view)?)
-            .map_err(|e| Error(format!("picture {image}: {e}")))?;
+            .ok_or_else(|| at(&format!("no picture {image}")))?;
+        let in_picture = |e: String| Error(format!("picture {image}: {e}"));
+        let bytes = match (&picture.uri, picture.buffer_view) {
+            (Some(uri), None) => {
+                Cow::Owned(fetch(uri, &mut **self.files.borrow_mut()).map_err(in_picture)?)
+            }
+            (None, Some(view)) => Cow::Borrowed(self.view(view)?),
+            _ => return Err(in_picture("needs either a URI or a buffer view".into())),
+        };
+        let decoded = crate::image::decode(&bytes).map_err(|e| in_picture(e.0))?;
         self.images.borrow_mut().insert(image, decoded.clone());
         Ok(Some(decoded))
     }
@@ -561,14 +729,14 @@ impl File<'_> {
             .buffer_views
             .get(i)
             .ok_or_else(|| at("there is none"))?;
-        match self.root.buffers.get(view.buffer) {
-            Some(JBuffer { uri: None }) if view.buffer == 0 => {}
-            _ => return Err(at("only the binary chunk of the GLB can hold data")),
-        }
+        let buffer = self
+            .buffers
+            .get(view.buffer)
+            .ok_or_else(|| at(&format!("no buffer {}", view.buffer)))?;
         view.byte_offset
             .checked_add(view.byte_length)
-            .and_then(|end| self.bin.get(view.byte_offset..end))
-            .ok_or_else(|| at("it goes past the data"))
+            .and_then(|end| buffer.get(view.byte_offset..end))
+            .ok_or_else(|| at("it goes past its buffer"))
     }
 
     fn clip(&self, i: usize, a: &JAnimation) -> Result<Clip, Error> {
@@ -717,20 +885,8 @@ impl File<'_> {
             // All zeros, as glTF says.
             return Ok((vec![0.0; a.count * width], width));
         };
-        let view = self
-            .root
-            .buffer_views
-            .get(view)
-            .ok_or_else(|| at("no such buffer view"))?;
-        match self.root.buffers.get(view.buffer) {
-            Some(JBuffer { uri: None }) if view.buffer == 0 => {}
-            _ => return Err(at("only the binary chunk of the GLB can hold data")),
-        }
-        let data = view
-            .byte_offset
-            .checked_add(view.byte_length)
-            .and_then(|end| self.bin.get(view.byte_offset..end))
-            .ok_or_else(|| at("its buffer view goes past the data"))?;
+        let data = self.view(view)?;
+        let view = &self.root.buffer_views[view];
         // Matrices of small numbers have padding in each column, which no model here uses.
         if size < 4 && a.kind.starts_with("MAT") {
             return Err(at("matrices of small numbers are not supported"));
@@ -805,15 +961,21 @@ mod tests {
         assert_eq!([0.0, 1.0, 0.2, 2.0, -1.0].map(srgb), [0, 255, 124, 255, 0]);
     }
 
+    fn no_files(_: &str) -> Result<Vec<u8>, String> {
+        Err("no files here".into())
+    }
+
     #[test]
-    fn a_file_that_isnt_glb_is_refused() {
-        assert!(read(b"{}").unwrap_err().0.starts_with("not a GLB"));
+    fn a_cut_glb_is_refused() {
         let mut cut = MAGIC.to_le_bytes().to_vec();
         cut.extend(2u32.to_le_bytes());
         cut.extend(100u32.to_le_bytes());
         cut.extend(50u32.to_le_bytes());
         cut.extend(JSON.to_le_bytes());
-        assert_eq!(read(&cut).unwrap_err().0, "a chunk of the GLB is cut off");
+        assert_eq!(
+            read(&cut, &mut no_files).unwrap_err().0,
+            "a chunk of the GLB is cut off"
+        );
     }
 
     #[test]

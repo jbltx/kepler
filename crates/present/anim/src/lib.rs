@@ -1,6 +1,6 @@
 //! Skinned glTF models, their clips, and which clip a character plays.
 //!
-//! A [`Model`] comes from a GLB file. [`Model::pose`] samples a clip at a time, and
+//! A [`Model`] comes from a GLB or `.gltf` file. [`Model::pose`] samples a clip at a time, and
 //! [`Model::skin`] moves the vertices with the joints of that pose, on the CPU. [`Clips`] maps what
 //! a character does in the game, a [`Doing`], to a clip of its model by name, so that new models
 //! drop in without code.
@@ -148,7 +148,28 @@ impl Model {
     /// # Errors
     /// If `bytes` aren't a GLB file this crate can read, or it refers to things it doesn't have.
     pub fn from_glb(bytes: &[u8]) -> Result<Self, Error> {
-        glb::read(bytes)
+        if !glb::is_glb(bytes) {
+            return Err(Error(
+                "not a GLB file: glTF in JSON needs Model::from_gltf".into(),
+            ));
+        }
+        glb::read(bytes, &mut |_| {
+            Err("another file needs Model::from_gltf".into())
+        })
+    }
+
+    /// Reads a GLB file or the JSON of a `.gltf` file. `files` gives the bytes of each file that
+    /// one of its URIs names, relative to the model's folder, with `/` between folders and the `%`
+    /// escapes decoded: such as `Box0.bin` or `textures/wood.png`. A `data:` URI needs none.
+    ///
+    /// # Errors
+    /// If `bytes` aren't glTF 2.0 that this crate can read, it needs a feature that this crate
+    /// doesn't have, or `files` fails.
+    pub fn from_gltf(
+        bytes: &[u8],
+        mut files: impl FnMut(&str) -> Result<Vec<u8>, String>,
+    ) -> Result<Self, Error> {
+        glb::read(bytes, &mut files)
     }
 
     /// The clip with this name. See [`Clips`] for names that differ a little.
