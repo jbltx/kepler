@@ -187,11 +187,23 @@ fn a_point_of_the_room_reflects_at_the_pixel_where_the_probe_saw_it() {
 
 /// Points on the box's upper faces and just outside it, in the probe's fade, with the place where
 /// each looks: where the ray leaves the box.
-const EDGES: [(Vec3, Vec3, Vec3); 7] = [
+const EDGES: [(Vec3, Vec3, Vec3); 9] = [
     // On a face, along it: the ray leaves through another face.
     (Vec3::new(4.0, 1.0, 0.0), Vec3::Z, Vec3::new(4.0, 1.0, 3.0)),
     (Vec3::new(0.0, 3.0, 0.0), Vec3::X, Vec3::new(4.0, 3.0, 0.0)),
     (Vec3::new(1.0, 1.0, 3.0), Vec3::Y, Vec3::new(1.0, 3.0, 3.0)),
+    // On a face, nearly along it: leaving it at a grazing angle, the ray leaves there; going in,
+    // it leaves through another face.
+    (
+        Vec3::new(4.0, 1.0, 0.0),
+        Vec3::new(5e-7, 0.0, 1.0),
+        Vec3::new(4.0, 1.0, 0.0),
+    ),
+    (
+        Vec3::new(4.0, 1.0, 0.0),
+        Vec3::new(-5e-7, 0.0, 1.0),
+        Vec3::new(4.0, 1.0, 3.0),
+    ),
     // In the fade, beyond a face: from the nearest point of the box.
     (Vec3::new(4.2, 1.0, 0.0), Vec3::Z, Vec3::new(4.0, 1.0, 3.0)),
     (Vec3::new(4.2, 1.0, 0.0), Vec3::X, Vec3::new(4.0, 1.0, 0.0)),
@@ -221,6 +233,11 @@ fn a_ray_from_a_face_or_the_fade_leaves_where_it_meets_the_box() {
     assert_eq!(
         box_projected(Vec3::new(5.0, 1.0, 0.0), Vec3::ZERO, &ROOM),
         Vec3::new(4.0, 1.0, 0.0) - ROOM.at
+    );
+    // Nor does one so short that the way to the wall overflows.
+    assert_eq!(
+        box_projected(Vec3::new(0.0, 1.0, 0.0), Vec3::new(1e-39, 0.0, 0.0), &ROOM),
+        Vec3::new(0.0, 1.0, 0.0) - ROOM.at
     );
 }
 

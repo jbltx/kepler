@@ -39,12 +39,13 @@ fn scattered(f0: vec3f, ab: vec2f) -> array<vec3f, 2> {
 fn box_projected(p: vec3f, direction: vec3f, low: vec3f, high: vec3f, at: vec3f) -> vec3f {
     let q = clamp(p, low, high);
     // Along an axis that the ray doesn't go, it never leaves. Dividing by a stand-in would give
-    // 0 on the upper face of that axis.
-    let parallel = abs(direction) < vec3f(1e-6);
+    // 0 on the upper face of that axis. Only exact zero: a ray that leaves a face at a grazing
+    // angle still leaves through it.
+    let parallel = direction == vec3f(0.0);
     let d = select(direction, vec3f(1.0), parallel);
     let leaves = select(max((high - q) / d, (low - q) / d), vec3f(NEVER), parallel);
     let t = min(min(leaves.x, leaves.y), leaves.z);
-    return q + direction * select(t, 0.0, t == NEVER) - at;
+    return q + direction * select(t, 0.0, t >= NEVER) - at;
 }
 
 // Farther than any box.
