@@ -217,7 +217,8 @@ fn measure(hide_devices: bool) -> Result {
 
     let mut export = command(
         &tool("llvm-cov").display().to_string(),
-        &["export", "-summary-only"],
+        // Lines, not summaries: two crates that compile one file may cover different lines of it.
+        &["export", "-format=lcov"],
     );
     export.arg(format!("-instr-profile={}", data.display()));
     for binary in &binaries {
@@ -420,30 +421,44 @@ fn lexical(path: &str) -> PathBuf {
     clean
 }
 
-/// Line coverage in percent, per crate, from the JSON of `llvm-cov export --summary-only`. A file
-/// belongs to the crate with the longest folder around it: crates can hold other crates. A file
-/// that two crates compile, through `#[path]`, counts once, for the crate whose folder holds it.
+/// Line coverage in percent, per crate, from the LCOV of `llvm-cov export`. A file belongs to the
+/// crate with the longest folder around it: crates can hold other crates. A file that two crates
+/// compile, through `#[path]`, counts once, for the crate whose folder holds it.
 fn per_crate(report: &str, crates: &[Crate]) -> Result<Values> {
-    let value: Value = serde_json::from_str(report).map_err(|e| e.to_string())?;
-    let files = value["data"][0]["files"]
-        .as_array()
-        .ok_or("no files in the coverage report")?;
     let folders: Vec<(PathBuf, &Crate)> = crates.iter().map(|c| (lexical(&c.folder), c)).collect();
-    // One entry per real file. llvm-cov merges a file only under one spelling of its path, so
-    // keep the spelling whose tests reached the most lines.
-    let mut unique: BTreeMap<PathBuf, (u64, u64)> = BTreeMap::new();
-    for file in files {
-        let path = lexical(file["filename"].as_str().unwrap_or_default());
-        let summary = &file["summary"]["lines"];
-        let covered = summary["covered"].as_u64().unwrap_or(0);
-        let count = summary["count"].as_u64().unwrap_or(0);
-        let entry = unique.entry(path).or_default();
-        if (covered, count) > *entry {
-            *entry = (covered, count);
+    // One entry per real file. llvm-cov merges a file only under one spelling of its path, so a
+    // line counts as covered if the tests of any spelling reached it.
+    let mut reached: BTreeMap<PathBuf, BTreeMap<u64, bool>> = BTreeMap::new();
+    let mut file = None;
+    for line in report.lines() {
+        if let Some(name) = line.strip_prefix("SF:") {
+            file = Some(reached.entry(lexical(name)).or_default());
+        } else if let Some(data) = line.strip_prefix("DA:") {
+            let mut fields = data.split(',');
+            let number = |field: Option<&str>| {
+                field
+                    .and_then(|f| f.trim().parse::<u64>().ok())
+                    .ok_or_else(|| format!("bad line in the coverage report: {line}"))
+            };
+            let at = number(fields.next())?;
+            let hits = number(fields.next())?;
+            let lines = file
+                .as_mut()
+                .ok_or_else(|| format!("a line before any file in the coverage report: {line}"))?;
+            *lines.entry(at).or_default() |= hits > 0;
+        } else if line == "end_of_record" {
+            file = None;
         }
     }
+    if reached.is_empty() {
+        return Err("no files in the coverage report".into());
+    }
+    let unique = reached.into_iter().map(|(path, lines)| {
+        let covered = lines.values().filter(|&&hit| hit).count() as u64;
+        (path, (covered, lines.len() as u64))
+    });
     let mut lines: BTreeMap<&str, (u64, u64)> = BTreeMap::new();
-    for (path, (covered, count)) in &unique {
+    for (path, (covered, count)) in unique {
         let Some((folder, owner)) = folders
             .iter()
             .filter(|(folder, _)| path.starts_with(folder))
@@ -453,7 +468,7 @@ fn per_crate(report: &str, crates: &[Crate]) -> Result<Values> {
         };
         // Tests cover themselves. Only the code that they test counts. A build script runs only
         // while cargo builds, where coverage never sees it, even when a test includes it.
-        let inner = path.strip_prefix(folder).unwrap_or(path);
+        let inner = path.strip_prefix(folder).unwrap_or(&path);
         if ["tests", "benches", "examples", "build.rs"]
             .iter()
             .any(|d| inner.starts_with(d))
@@ -475,6 +490,62 @@ fn per_crate(report: &str, crates: &[Crate]) -> Result<Values> {
 mod tests {
     use super::*;
 
+    /// A file in LCOV whose first `covered` of `count` lines ran.
+    fn file(name: &str, covered: u64, count: u64) -> String {
+        lines(
+            name,
+            &(1..=count)
+                .map(|n| (n, u64::from(n <= covered)))
+                .collect::<Vec<_>>(),
+        )
+    }
+
+    /// A file in LCOV, with the hits of each line.
+    fn lines(name: &str, hits: &[(u64, u64)]) -> String {
+        let data: String = hits.iter().map(|(n, h)| format!("DA:{n},{h}\n")).collect();
+        format!("SF:{name}\n{data}LF:{}\nend_of_record\n", hits.len())
+    }
+
+    #[test]
+    fn a_file_that_two_crates_compile_joins_the_lines_that_each_covers() {
+        let crates = [
+            ("kepler-scenes", "/w/gates/scenes/"),
+            ("kepler-spatial", "/w/crates/sim/spatial/"),
+        ]
+        .map(|(name, folder)| Crate {
+            name: name.into(),
+            folder: folder.into(),
+            targets: vec![],
+        });
+        // Each crate's tests cover a different half of the file.
+        let report = [
+            lines(
+                "/w/gates/scenes/src/../../../crates/sim/spatial/src/shared.rs",
+                &[(1, 3), (2, 1), (3, 0), (4, 0)],
+            ),
+            lines(
+                "/w/crates/sim/spatial/src/shared.rs",
+                &[(1, 0), (2, 0), (3, 7), (4, 2)],
+            ),
+            file("/w/gates/scenes/src/lib.rs", 1, 1),
+        ]
+        .concat();
+        let now = per_crate(&report, &crates).unwrap();
+        let expected: Values = [
+            ("kepler-scenes".to_owned(), 100.0),
+            ("kepler-spatial".to_owned(), 100.0),
+        ]
+        .into();
+        assert_eq!(now, expected);
+    }
+
+    #[test]
+    fn a_broken_coverage_report_is_an_error() {
+        assert!(per_crate("", &[]).is_err());
+        assert!(per_crate("DA:1,1\n", &[]).is_err());
+        assert!(per_crate("SF:/w/a.rs\nDA:x,1\n", &[]).is_err());
+    }
+
     #[test]
     fn files_count_for_the_innermost_crate() {
         let crates = [
@@ -488,21 +559,16 @@ mod tests {
             folder: folder.into(),
             targets: vec![],
         });
-        let file = |name: &str, covered: u64, count: u64| {
-            serde_json::json!({
-                "filename": name,
-                "summary": { "lines": { "covered": covered, "count": count } }
-            })
-        };
-        let report = serde_json::json!({ "data": [{ "files": [
+        let report = [
             file("/w/sdk/src/lib.rs", 3, 4),
             file("/w/sdk/src/more.rs", 1, 4),
             file("/w/sdk/examples/combat/src/lib.rs", 1, 2),
             file("/w/sdk/tests/scripts.rs", 10, 10),
             file("/w/xtask/src/main.rs", 1, 2),
             file("/elsewhere/dep.rs", 0, 10),
-        ]}]});
-        let now = per_crate(&report.to_string(), &crates).unwrap();
+        ]
+        .concat();
+        let now = per_crate(&report, &crates).unwrap();
         let expected: Values = [("combat".to_owned(), 50.0), ("sdk".to_owned(), 50.0)].into();
         assert_eq!(now, expected);
     }
@@ -519,28 +585,35 @@ mod tests {
             folder: folder.into(),
             targets: vec![],
         });
-        let file = |name: &str, covered: u64, count: u64| {
-            serde_json::json!({
-                "filename": name,
-                "summary": { "lines": { "covered": covered, "count": count } }
-            })
-        };
-        let report = serde_json::json!({ "data": [{ "files": [
+        let report = [
             file("/w/gates/scenes/src/lib.rs", 9, 10),
             // Scenes compiles both examples with `#[path]`.
-            file("/w/gates/scenes/src/../../../crates/sim/spatial/examples/region_digest.rs", 0, 30),
-            file("/w/gates/scenes/src/../../../games/arena/examples/arena_digest.rs", 1, 20),
+            file(
+                "/w/gates/scenes/src/../../../crates/sim/spatial/examples/region_digest.rs",
+                0,
+                30,
+            ),
+            file(
+                "/w/gates/scenes/src/../../../games/arena/examples/arena_digest.rs",
+                1,
+                20,
+            ),
             file("/w/crates/sim/spatial/src/./grid.rs", 3, 4),
             // The same file, once through scenes and once in its own crate.
-            file("/w/gates/scenes/src/../../../crates/sim/spatial/src/shared.rs", 1, 4),
+            file(
+                "/w/gates/scenes/src/../../../crates/sim/spatial/src/shared.rs",
+                1,
+                4,
+            ),
             file("/w/crates/sim/spatial/src/shared.rs", 4, 4),
             file("/w/games/arena/src/lib.rs", 1, 2),
             // Arena's tests include its build script, whose `main` only cargo runs.
             file("/w/games/arena/tests/../build.rs", 5, 20),
             // A folder whose name only starts like a crate's.
             file("/w/games/arena-old/src/lib.rs", 0, 50),
-        ]}]});
-        let now = per_crate(&report.to_string(), &crates).unwrap();
+        ]
+        .concat();
+        let now = per_crate(&report, &crates).unwrap();
         let expected: Values = [
             ("kepler-arena".to_owned(), 50.0),
             ("kepler-scenes".to_owned(), 90.0),
