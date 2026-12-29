@@ -114,6 +114,45 @@ fn the_card_agrees_with_the_cpu() {
     }
 }
 
+/// A burst bigger than the capacity: the card drops as many as `measure` counts, and keeps the
+/// same particles in the same places as the CPU. The second burst finds only some places free,
+/// and its requests span workgroups that a card runs in any order.
+#[test]
+fn an_overflowing_burst_drops_as_on_the_cpu() {
+    let Some(gpu) = gpu() else { return };
+    let effect = Effect::parse(
+        &SPARKS
+            .replace("capacity = 300", "capacity = 1000")
+            .replace("rate = 400", "rate = 0")
+            .replace(
+                "bursts = [{ at = 0.0, count = 100 }]",
+                "bursts = [{ at = 0.0, count = 100 }, { at = 0.02, count = 5000 }]",
+            ),
+    )
+    .unwrap();
+    let report = kepler_vfx::measure(&effect).unwrap();
+    assert_eq!(report.dropped, 4100);
+    let mut particles = Particles::new(&gpu, &effect, Canvas::FORMAT);
+    let mut run = Run::new(&effect);
+    for _ in 0..3 {
+        run.step().unwrap();
+    }
+    particles.run_to(&gpu, 3.0 * STEP);
+    let (on_card, dropped) = particles.read(&gpu).unwrap();
+    assert_eq!(dropped, report.dropped);
+    assert_eq!(on_card.len(), run.particles().len());
+    for (slot, (card, cpu)) in on_card.iter().zip(run.particles()).enumerate() {
+        assert_eq!(card.alive, cpu.alive, "slot {slot}");
+        let off = (card.position() - cpu.position()).length();
+        let speed = (card.velocity() - cpu.velocity()).length();
+        assert!(
+            off < 1e-3 && speed < 1e-2,
+            "slot {slot}: {off} m, {speed} m/s"
+        );
+        assert!((card.life - cpu.life).abs() < 1e-4, "slot {slot}");
+    }
+}
+
 /// Particles add light to an empty picture, also when they are sorted.
 #[test]
 fn the_billboards_draw_where_the_particles_are() {
