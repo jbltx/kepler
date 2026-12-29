@@ -33,7 +33,13 @@ impl std::ops::Deref for Device {
 }
 
 fn device() -> Device {
-    match pollster::block_on(Gpu::new()) {
+    device_from(pollster::block_on(Gpu::new()))
+}
+
+/// Both answers get a test, so that line coverage is the same with a graphics card and without
+/// (#490).
+fn device_from(opened: Result<Gpu, crate::Error>) -> Device {
+    match opened {
         Ok(gpu) => Device { gpu, draws: true },
         Err(e) => {
             let _ = writeln!(
@@ -52,8 +58,17 @@ fn device() -> Device {
 macro_rules! check {
     ($device:expr, $holds:expr $(, $($message:tt)+)?) => {{
         let holds: bool = $holds;
-        assert!(holds || !$device.draws $(, $($message)+)?);
+        // Read before `||`, which would skip it where the pixels hold, and leave the line
+        // uncovered only on a machine that draws (#490).
+        let draws = $device.draws;
+        assert!(holds || !draws $(, $($message)+)?);
     }};
+}
+
+#[test]
+fn a_device_draws_unless_no_graphics_card_opened() {
+    assert!(device_from(Ok(Gpu::noop())).draws);
+    assert!(!device_from(Err(crate::Error::new("none here".into()))).draws);
 }
 
 type Image = Vec<[f32; 4]>;
