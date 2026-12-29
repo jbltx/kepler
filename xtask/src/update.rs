@@ -11,7 +11,8 @@
 //! Anything else is for a person or an agent, so it stops and names the files.
 //!
 //! A merge that git settles can still not build, such as a match arm that the other side made
-//! unreachable. So each merge must pass Clippy, as in CI, before anything is pushed.
+//! unreachable. So each merge must pass Clippy, as in CI, before anything is pushed. Its tests
+//! run too, with coverage measured as CI does: a drop would only make CI red after the push.
 //!
 //! A PR can need others that are still open: a stack. Then each branch gets the one below it, from
 //! the bottom up. All branches are pushed at once, or none. It never force-pushes, so if somebody
@@ -19,14 +20,14 @@
 
 use std::{
     path::{Path, PathBuf},
-    process::Stdio,
+    process::{Command, Stdio},
 };
 
 use serde_json::Value;
 
 use crate::{
     Result,
-    run::{bytes_in, command, output},
+    run::{bytes_in, command, output, show_command},
 };
 
 const MAIN: &str = "refs/remotes/origin/main";
@@ -104,11 +105,12 @@ pub fn run(target: &str) -> Result {
             println!("{branch}: has everything already");
         } else {
             println!(
-                "{branch}: {} -> {}, checking it with Clippy",
+                "{branch}: {} -> {}, checking it with Clippy and coverage",
                 &before[..10],
                 &after[..10]
             );
             clippy(&shop.folder, &shop.target, branch)?;
+            coverage(&shop.folder, &shop.target, branch)?;
             push.push(format!("{after}:refs/heads/{branch}"));
         }
         done.push((branch, after));
@@ -353,6 +355,10 @@ impl Shop {
     /// The squashed PR that `file` went on from, on the branch, if `commit` still has it as that
     /// PR's last head left it. Then the branch has all that `commit` has in it, and more.
     /// `held` must not be in the merge base yet.
+    ///
+    /// Several can fit, with the same content but another mode. The latest is the one whose head
+    /// holds all the others, and its mode is the one the branch went on from. Without such a
+    /// one it is a conflict: an earlier head could bring back a bit that the branch removed.
     fn went_on_from<'a>(
         &self,
         commit: &str,
@@ -365,14 +371,24 @@ impl Shop {
                 .ok()
         };
         let incoming = blob(commit);
+        let mut fit: Vec<&'a Squashed> = vec![];
         for pr in held {
             let parent = format!("{}^", pr.merged);
             let changed = self.git(&["diff", "--name-only", "-z", &parent, &pr.merged])?;
             if changed.split('\0').any(|name| name == file) && blob(&pr.head) == incoming {
-                return Ok(Some(pr));
+                fit.push(pr);
             }
         }
-        Ok(None)
+        let holds = |pr: &Squashed, other: &Squashed| {
+            other.head == pr.head
+                || self
+                    .git(&["merge-base", "--is-ancestor", &other.head, &pr.head])
+                    .is_ok()
+        };
+        Ok(fit
+            .iter()
+            .find(|pr| fit.iter().all(|other| holds(pr, other)))
+            .copied())
     }
 
     /// Settles a conflict with the side of the branch, which is checked out: the file, or none.
@@ -484,6 +500,23 @@ fn clippy(folder: &Path, target: &Path, branch: &str) -> Result {
     Err(format!(
         "{branch} fails Clippy after the merge, nothing was pushed:\n  {errors}"
     ))
+}
+
+/// Runs the merge's own `cargo xtask coverage --like-ci`, in the build folder of Clippy.
+fn coverage_command(folder: &Path, target: &Path) -> Command {
+    let mut cargo = command("cargo", &["xtask", "coverage", "--like-ci"]);
+    cargo
+        .current_dir(folder)
+        .env("CARGO_TARGET_DIR", target)
+        .stdin(Stdio::null());
+    cargo
+}
+
+/// Its tests pass, and line coverage holds, as CI measures it.
+fn coverage(folder: &Path, target: &Path, branch: &str) -> Result {
+    show_command(&mut coverage_command(folder, target)).map_err(|why| {
+        format!("{why}\n{branch} fails the tests or coverage after the merge, nothing was pushed")
+    })
 }
 
 /// The text of a manifest with conflicts, in git's style `diff3`, with the lines of both sides.
@@ -616,6 +649,22 @@ mod tests {
         }
     }
 
+    /// A merge that drops coverage would push a red CI run.
+    #[test]
+    fn measures_coverage_as_ci_does_in_the_merge() {
+        let cargo = coverage_command(Path::new("/w/update-1"), Path::new("/t"));
+        let args: Vec<_> = cargo.get_args().collect();
+        assert_eq!(args, ["xtask", "coverage", "--like-ci"]);
+        assert_eq!(cargo.get_current_dir(), Some(Path::new("/w/update-1")));
+        let target = cargo
+            .get_envs()
+            .find(|(name, _)| *name == "CARGO_TARGET_DIR");
+        assert_eq!(
+            target,
+            Some(("CARGO_TARGET_DIR".as_ref(), Some("/t".as_ref())))
+        );
+    }
+
     #[test]
     fn reads_dependencies() {
         let body = "Adds x.\n\nDepends on #12 and https://github.com/a/b/pull/7.\n- depends on #9\nSee #3.";
@@ -625,6 +674,8 @@ mod tests {
 
     /// A repository where PR #7 changed `a`, a branch went on from its last head, and #7 squashed.
     /// Returns it, with the branch checked out, and #7.
+    /// `name` must not start with `update-`: the tests in `tests/update.rs` use those folders, and
+    /// the gate runs both at once.
     fn after_a_squash(name: &str) -> (Shop, Squashed) {
         let folder = crate::run::target().unwrap().join("tmp").join(name);
         let _ = std::fs::remove_dir_all(&folder);
@@ -665,7 +716,7 @@ mod tests {
 
     #[test]
     fn keeps_the_side_of_a_branch_that_went_on_from_a_squashed_pr() {
-        let (shop, pr) = after_a_squash("update-squashed");
+        let (shop, pr) = after_a_squash("shop-squashed");
         shop.merge("main", "main", "branch", &[pr]).unwrap();
         let read = |file: &str| crate::run::read(shop.folder.join(file)).unwrap();
         assert_eq!(read("a"), "1\nTWO\n3\n");
@@ -676,7 +727,7 @@ mod tests {
 
     #[test]
     fn a_squashed_pr_settles_nothing_that_main_changed_since() {
-        let (shop, pr) = after_a_squash("update-changed-since");
+        let (shop, pr) = after_a_squash("shop-changed-since");
         shop.git(&["switch", "--quiet", "main"]).unwrap();
         std::fs::write(shop.folder.join("a"), "1\ndeux\n3\n").unwrap();
         shop.git(&["commit", "--quiet", "-am", "a"]).unwrap();
@@ -694,7 +745,7 @@ mod tests {
 
     #[test]
     fn a_squash_that_both_sides_have_settles_nothing() {
-        let (shop, pr) = after_a_squash("update-squash-in-base");
+        let (shop, pr) = after_a_squash("shop-squash-in-base");
         let git = |args: &[&str]| shop.git(args).unwrap();
         let write = |text: &str| std::fs::write(shop.folder.join("a"), text).unwrap();
         git(&["switch", "--quiet", "main"]);
@@ -755,6 +806,65 @@ mod tests {
         shop.merge("main", "main", "branch", &[pr]).unwrap();
         assert_eq!(mode(&shop), "100755");
         std::mem::forget(shop);
+    }
+
+    /// #7 squashed, then #8, which made `a` executable and nothing else. `from` is where #8's
+    /// branch starts. Returns #8 with its head checked out as `pr8`, back on `branch`.
+    fn squash_a_mode(shop: &Shop, from: &str) -> Squashed {
+        let git = |args: &[&str]| shop.git(args).unwrap();
+        git(&["branch", "pr8", from]);
+        if from != "pr" {
+            // The same content as #7, in a commit of its own.
+            git(&["switch", "--quiet", "pr8"]);
+            std::fs::write(shop.folder.join("a"), "1\ntwo\n3\n").unwrap();
+            git(&["commit", "--quiet", "-am", "a, again"]);
+        }
+        set_mode(shop, "pr8", "100755", "branch");
+        set_mode(shop, "main", "100755", "branch");
+        Squashed {
+            number: 8,
+            head: git(&["rev-parse", "pr8"]),
+            merged: git(&["rev-parse", "main"]),
+        }
+    }
+
+    #[test]
+    fn takes_the_latest_squash_whatever_the_order() {
+        let mode = |shop: &Shop| shop.git(&["ls-tree", "HEAD", "a"]).unwrap()[..6].to_owned();
+        for (name, first) in [("update-latest-first", 7), ("update-latest-last", 8)] {
+            let (shop, pr7) = after_a_squash(name);
+            // #8 went on from #7, the branch from #8, and then removed the bit again.
+            let pr8 = squash_a_mode(&shop, "pr");
+            shop.git(&["merge", "--quiet", "-m", "m", "pr8"]).unwrap();
+            set_mode(&shop, "branch", "100644", "branch");
+            let held = if first == 7 { [pr7, pr8] } else { [pr8, pr7] };
+            shop.merge("main", "main", "branch", &held).unwrap();
+            assert_eq!(mode(&shop), "100644", "#{first} first");
+            assert_eq!(
+                crate::run::read(shop.folder.join("a")).unwrap(),
+                "1\nTWO\n3\n"
+            );
+            assert_eq!(shop.git(&["status", "--porcelain"]).unwrap(), "");
+            std::mem::forget(shop);
+        }
+    }
+
+    #[test]
+    fn squashes_without_a_latest_are_a_conflict() {
+        for (name, first) in [("update-no-latest-first", 7), ("update-no-latest-last", 8)] {
+            let (shop, pr7) = after_a_squash(name);
+            // Neither head holds the other, and they differ in the mode.
+            let pr8 = squash_a_mode(&shop, "pr^");
+            let git = |args: &[&str]| shop.git(args).unwrap();
+            git(&["merge", "--quiet", "-s", "ours", "-m", "m", "pr8"]);
+            let held = if first == 7 { [pr7, pr8] } else { [pr8, pr7] };
+            let error = shop.merge("main", "main", "branch", &held).unwrap_err();
+            assert!(
+                error.contains("conflicts with main"),
+                "#{first} first: {error}"
+            );
+            std::mem::forget(shop);
+        }
     }
 
     #[test]

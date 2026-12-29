@@ -136,6 +136,18 @@ mod tests {
         assert!(ci.contains("cargo xtask gate --part ${{ matrix.part }}"));
     }
 
+    /// A list with a limit misses the old issues past it, and a red night would open a second one.
+    #[test]
+    fn red_night_reads_every_open_issue() {
+        let red = include_str!("../../.github/workflows/red-night.yml");
+        let list = red
+            .lines()
+            .find(|line| line.contains("state=open") || line.contains("--state open"))
+            .expect("red-night.yml lists the open issues");
+        assert!(list.contains("--paginate"), "{list}");
+        assert!(!red.contains("--limit"), "red-night.yml stops at a limit");
+    }
+
     #[test]
     fn an_unknown_part_is_refused() {
         assert_eq!(Part::parse("tests"), Ok(Part::Tests));

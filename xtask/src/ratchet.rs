@@ -22,6 +22,15 @@ const EMAIL: &str = "41898282+github-actions[bot]@users.noreply.github.com";
 
 /// Where CI gives what each part measured.
 const MEASURED: [&str; 2] = ["MEASURED", "MEASURED_BENCHES"];
+/// The checks that the PR needs, set by the job itself: a PR of its token starts no workflow.
+const STATUSES: [(&str, &str); 3] = [
+    ("gate", "only baselines, measured on these files"),
+    ("review", "only baselines, which only get stricter"),
+    (
+        crate::gate_review::CONTEXT,
+        "only baselines, which only get stricter",
+    ),
+];
 
 pub fn run() -> Result {
     let parts = MEASURED.map(|name| (name, std::env::var(name).unwrap_or_default()));
@@ -63,10 +72,7 @@ pub fn run() -> Result {
     let refspec = format!("+{commit}:refs/heads/{BRANCH}");
     output("git", &["push", "--quiet", "origin", &refspec])?;
     let repo = repo()?;
-    for (context, why) in [
-        ("gate", "only baselines, measured on these files"),
-        ("review", "only baselines, which only get stricter"),
-    ] {
+    for (context, why) in STATUSES {
         output(
             "gh",
             &[
@@ -191,7 +197,7 @@ fn after(subject: &str, commit: &str) -> String {
     }
 }
 
-fn repo() -> Result<String> {
+pub fn repo() -> Result<String> {
     match std::env::var("GITHUB_REPOSITORY") {
         Ok(repo) if !repo.is_empty() => Ok(repo),
         _ => output(
@@ -266,6 +272,12 @@ fn commit_files(base: &str, files: &[(PathBuf, String)], message: &str) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sets_the_check_that_loosening_yml_would() {
+        let contexts: Vec<&str> = STATUSES.iter().map(|(c, _)| *c).collect();
+        assert_eq!(contexts, ["gate", "review", "loosening"]);
+    }
 
     #[test]
     fn names_the_pr_that_merged() {

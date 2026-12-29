@@ -8,11 +8,13 @@ Kepler is a deterministic game engine. Read [docs/architecture.md](docs/architec
 cargo xtask gate                 # every PR gate, CI runs it for you
 cargo test -p kepler-ecs         # one crate, while you work
 cargo xtask rules                # the rules that need no build
+cargo xtask coverage --like-ci   # tests and coverage as CI measures them: no GPU, no sound card
 cargo xtask hash-compare         # state hashes: native, wasm32 and golden
 cargo xtask anim                 # how far the markers of each clip miss, such as sliding feet
 cargo xtask room                 # is there room for one more worker here?
 cargo xtask update 12            # merges main into the branch of PR 12, and of the PRs it needs
 cargo xtask tidy                 # removes the checkouts of agents whose PR is merged
+cargo xtask reviews --since 2026-12-29   # the review record of each merged PR, and the sums
 ```
 
 ## Rules for `crates/sim`
@@ -64,8 +66,17 @@ Write `major`, `minor` or `patch` there. `default` is the whole engine: all crat
 
 ## How a PR merges
 
-1. Before you push, run the quick checks: `cargo fmt --all --check`, `cargo xtask rules`, and Clippy and the tests of the crates you changed and of those that directly use them. CI runs the full `cargo xtask gate`. The check is named `gate`. Whoever pushed waits for it, and fixes it if it fails.
+1. Before you push, run the quick checks: `cargo fmt --all --check`, `cargo xtask rules`, Clippy of the crates you changed and of those that directly use them, and `cargo xtask coverage --like-ci`. The last runs all tests without a graphics card or a sound card, as on CI's machine, and fails if line coverage drops below `gates/baselines/`. `cargo xtask update` runs it too. CI runs the full `cargo xtask gate`. The check is named `gate`. Whoever pushed waits for it, and fixes it if it fails.
 2. A reviewer posts findings once, while CI runs. A P0 or P1 holds the PR back until a fixer has handled it. P2 and below don't: they go into a follow-up PR. Docs and small fixes need no review. There is no second round: the gates carry the weight, and they get stricter after each PR (see [#122](https://github.com/jbltx/kepler/issues/122)). A gate measured against `gates/baselines/` may not get worse.
+
+   **The review record** is one comment on the PR, from an account that can write to the repository. Its first line is exactly this, then nothing or a `.` and more:
+
+   ```
+   Review (gpt-6.3-astra, low): P0 0, P1 1, P2 2, P3 0
+   ```
+
+   The model, the effort (`minimal`, `low`, `medium`, `high`, `xhigh` or `max`) and the number of findings at each level, also when it is 0. Post one record per PR, also for a clean review: a script counts them. Without a review, the description needs a line `No review: <reason>`. That works for docs and tests, or for a `fix` without `!` that changes at most 20 other lines, none in `crates/sim/`, `gates/`, `.github/`, `xtask/`, `.cargo/`, `rust-toolchain.toml` or a `clippy.toml`. A PR with only docs, or one that a bot opened, needs neither. `cargo xtask rules` checks the record of the PR that `KEPLER_PR_NUMBER` names.
+
 3. The coordinator sets the commit status `review` on the last commit. A new commit needs a new one:
    `gh api repos/jbltx/kepler/statuses/<sha> -f state=success -f context=review`
 4. The coordinator turns on auto-merge: `gh pr merge --auto --squash`. GitHub merges the PR as soon as `gate` and `review` pass. Only the coordinator does this.

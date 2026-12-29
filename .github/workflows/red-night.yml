@@ -37,7 +37,11 @@ jobs:
             exit 1
           fi
           # The whole list, not a search: the search index can lag by minutes and match loosely.
-          gh issue list --state open --limit 500 --json number,title > open.json
+          # Every page, so that an old issue past the first few hundred is still found. The list
+          # holds PRs too.
+          gh api --paginate "repos/$GH_REPO/issues?state=open&per_page=100" \
+            --jq '.[] | select(.pull_request == null) | {number, title}' \
+            | jq -s . > open.json
           while IFS=$'\t' read -r -u 3 id name url; do
             title="nightly red: $name"
             steps=$(gh api "repos/$GH_REPO/actions/jobs/$id" \
