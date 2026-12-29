@@ -140,6 +140,12 @@ fn free_disk_at(folder: &Path) -> Result<u64> {
     free_disk(&String::from_utf8_lossy(&df.stdout))
 }
 
+/// Why one more agent doesn't fit on this machine, if it doesn't. It assumes that the agent builds
+/// where this checkout does.
+pub fn no_room() -> Result<Vec<String>> {
+    Ok(Machine::read(&run::build_folders(Path::new("."))?)?.problems())
+}
+
 /// Says whether one more worker fits on this machine. It assumes that the worker builds where this
 /// checkout does.
 pub fn room() -> Result {

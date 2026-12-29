@@ -1,0 +1,30 @@
+# The settings of `cargo xtask agents`, the dispatcher (decision 0009). It reads them when it
+# starts, and starts anew when `main` changes them.
+
+# The harness that runs agents in terminals. It must answer like `hc`: `ls --all --json`,
+# `run --bg --name ... --cwd ... --label k=v -- <program>`, `send`, `kill` and `rm`.
+harness = "hc"
+
+# The agent's program and its arguments. `{brief}` becomes the brief from `agents/briefs/`.
+# It builds in its checkout's `target/`, which `cargo xtask tidy` removes with the checkout.
+agent = [
+    "env",
+    "CARGO_INCREMENTAL=0",
+    "CARGO_BUILD_JOBS=6",
+    "claude",
+    "--model",
+    "opus",
+    "--permission-mode",
+    "auto",
+    "--allowedTools",
+    "Bash,Edit,Write,Read,Glob,Grep,WebFetch",
+    "--",
+    "{brief}",
+]
+
+# The most agents at once. `cargo xtask room` must also agree before each start.
+most = 4
+
+# Seconds between passes. Each pass starts at most one agent, so that the load it brings shows
+# before the next start.
+pass = 120

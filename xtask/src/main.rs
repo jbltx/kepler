@@ -1,5 +1,6 @@
 //! `cargo xtask <command>`. Run it without a command for the list.
 
+mod agents;
 mod anim;
 mod baselines;
 mod benches;
@@ -103,6 +104,10 @@ const USAGE: &str = "usage: cargo xtask <command>
   ratchet              after a merge, opens a PR with the baselines that got stricter, for CI
   main-green           sets the status `main-green` on every open PR: is the newest run on `main`
                        green, or is the PR's last commit a `fix-forward`? For CI
+  agents               the dispatcher of decision 0009: starts agents from the labels of issues and
+                       PRs, reports those that stopped, and tells them when `main` moves. Runs
+                       until `main` changes it. See agents/kepler-agents.service
+      --once           one pass
   pipeline sync        merges `main` into each open PR that is behind, or labels it `needs-merge`
   pipeline gate <run> <sha>
                        labels the PRs with this head `needs-fix` if the CI run failed `gate`
@@ -174,6 +179,8 @@ fn main() -> ExitCode {
         ["loosening", pr] => gate_review::run(pr, None),
         ["loosening", pr, sha] => gate_review::run(pr, Some(sha)),
         ["main-green"] => main_green::run(),
+        ["agents"] => agents::run(false),
+        ["agents", "--once"] => agents::run(true),
         ["pipeline", "sync"] => pipeline::sync(),
         ["pipeline", "gate", run, sha] => pipeline::gate(run, sha),
         ["pipeline", "review"] => pipeline::review(),

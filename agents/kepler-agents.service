@@ -1,0 +1,27 @@
+# The dispatcher of decision 0009, as a user service on the agents' machine:
+#
+#   cp agents/kepler-agents.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload && systemctl --user enable --now kepler-agents
+#   loginctl enable-linger "$USER"     # keeps it running without a login
+#   journalctl --user -u kepler-agents -f
+#
+# It runs in the main checkout, which it brings to `main` first. When `main` changes the
+# dispatcher, its settings or its briefs, the program ends and systemd starts the new one.
+[Unit]
+Description=Kepler agents dispatcher (cargo xtask agents)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/kepler
+Environment=PATH=%h/.local/bin:%h/.cargo/bin:/usr/local/bin:/usr/bin:/bin
+Environment=RUSTC_WRAPPER=%h/.local/bin/sccache
+# A checkout with local changes stays as it is: the old dispatcher still runs.
+ExecStartPre=-/usr/bin/git pull --ff-only --quiet origin main
+ExecStart=%h/.cargo/bin/cargo xtask agents
+Restart=always
+RestartSec=30
+
+[Install]
+WantedBy=default.target
