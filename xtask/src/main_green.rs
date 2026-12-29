@@ -2,7 +2,8 @@
 //!
 //! Two green PRs can still break `main` together, and a PR that merges on top of a red `main` hides
 //! the break (#437 on #435). The ruleset of `main` requires this status. The workflow
-//! `main-green.yml` runs this when a CI run on `main` starts or ends, and on each push to a PR.
+//! `main-green.yml` runs this when a CI run on `main` starts or ends, or by hand. Not on a push to a
+//! PR: GitHub blocks `pull_request_target` in public repositories (#550).
 //! A commit made with the job's token starts no run, such as a baselines PR's, so the newest run
 //! decides, not the newest commit.
 //!
@@ -341,5 +342,13 @@ mod tests {
         assert_eq!(name, Some("CI"));
         assert!(green.contains("workflows: [CI]"), "{green}");
         assert!(green.contains("cargo xtask main-green"), "{green}");
+    }
+
+    /// GitHub blocks `pull_request_target` in public repositories: each run failed to start
+    /// (#550).
+    #[test]
+    fn no_pull_request_target() {
+        let green = include_str!("../../.github/workflows/main-green.yml");
+        assert!(!green.contains("pull_request_target"), "{green}");
     }
 }

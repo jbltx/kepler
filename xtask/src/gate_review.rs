@@ -1,5 +1,5 @@
-//! The check `loosening` of a PR, apart from the gate. The workflow loosening.yml runs it on each
-//! push and on each status `gate-review`, so that setting the status turns the check green without
+//! The check `loosening` of a PR, apart from the gate. The workflow loosening.yml runs it when CI
+//! starts or ends for a PR and on each status `gate-review`, so that setting the status turns the check green without
 //! a new run of the gate.
 //!
 //! The status belongs to one commit. A merge of `main` makes a new one, so the check also takes a
@@ -430,40 +430,92 @@ mod tests {
         assert!(!moved(None, "b"));
     }
 
+    /// The folded text of a `key: >-` block in a workflow.
+    fn folded<'a>(yml: &'a str, key: &str) -> String {
+        let mut lines = yml.lines().skip_while(|l| l.trim() != format!("{key}: >-"));
+        let first = lines.next().expect(key);
+        let indent = first.len() - first.trim_start().len();
+        lines
+            .take_while(|l| l.len() - l.trim_start().len() > indent)
+            .flat_map(str::split_whitespace)
+            .collect::<Vec<&'a str>>()
+            .join(" ")
+    }
+
+    /// GitHub blocks `pull_request_target` in public repositories: each run failed to start
+    /// (#550). CI's runs start the check instead, with `main`'s code, as in main-green.yml.
+    #[test]
+    fn loosening_yml_follows_ci_runs_of_this_repository() {
+        let yml = include_str!("../../.github/workflows/loosening.yml");
+        assert!(!yml.contains("pull_request_target:"), "{yml}");
+        assert!(yml.contains("workflows: [CI]"), "{yml}");
+        // A rerun sends no `requested`, but ends with `completed`.
+        assert!(yml.contains("types: [requested, completed]"), "{yml}");
+        assert!(yml.contains("\n  status:\n"), "{yml}");
+        let guard = folded(yml, "if");
+        assert!(
+            guard.contains("github.event.workflow_run.event == 'pull_request'"),
+            "{guard}"
+        );
+        // A fork's PR can't get `gate-review`, and a fork could name a branch after one of ours.
+        assert!(
+            guard.contains(
+                "github.event.workflow_run.head_repository.full_name == github.repository"
+            ),
+            "{guard}"
+        );
+        assert!(
+            guard.contains("github.event.context == 'gate-review'"),
+            "{guard}"
+        );
+        // Never the PR's code: xtask comes from `main`.
+        assert!(
+            yml.contains("ref: ${{ github.event.repository.default_branch }}"),
+            "{yml}"
+        );
+        assert!(!yml.contains("head_branch"), "{yml}");
+    }
+
     /// Concurrency keyed by the head commit, at the workflow level as in main-green.yml (a job-level
-    /// group made every PR run fail to start). A status that isn't `gate-review` gets a group of
-    /// its own, so it can't cancel a run, and a PR run and a status run of one commit share one.
+    /// group made every PR run fail to start). A run that sets nothing gets a group of its own, by
+    /// the job's condition, so it can't cancel a run, and a CI run and a status run of one commit
+    /// share one.
     #[test]
     fn loosening_yml_serializes_runs_of_one_commit() {
         let yml = include_str!("../../.github/workflows/loosening.yml");
-        let (head, job) = yml.split_once("\njobs:\n").unwrap();
+        let (_, job) = yml.split_once("\njobs:\n").unwrap();
         assert!(
             !job.lines()
                 .any(|l| l.trim_start().starts_with("concurrency:")),
             "concurrency belongs to the workflow"
         );
-        let group: String = head
+        let sha = "github.event.workflow_run.head_sha || github.event.sha";
+        assert_eq!(
+            folded(yml, "group"),
+            format!(
+                "loosening-${{{{ ({}) && ({sha}) || github.run_id }}}}",
+                folded(yml, "if")
+            )
+        );
+        assert!(yml.contains("cancel-in-progress: true"), "{yml}");
+        // Every step names this run's commit: the PRs whose head it still is, the check that skips
+        // a PR that moved on, and the red status when the check fails.
+        let shas = yml
             .lines()
-            .skip_while(|l| *l != "concurrency:")
-            .take_while(|l| !l.trim_start().starts_with("cancel-in-progress"))
-            .collect();
+            .filter(|l| l.trim_start().starts_with("SHA:"))
+            .collect::<Vec<_>>();
+        assert_eq!(shas.len(), 3, "{shas:?}");
         assert!(
-            group.contains("github.event.pull_request.head.sha || github.event.sha"),
-            "{group}"
+            shas.iter()
+                .all(|l| l.trim() == format!("SHA: ${{{{ {sha} }}}}"))
         );
+        assert!(yml.contains(".head.sha == env.SHA"), "{yml}");
         assert!(
-            group.contains("github.event.context == 'gate-review'"),
-            "{group}"
+            yml.contains(r#"cargo xtask loosening "$n" "$SHA""#),
+            "{yml}"
         );
-        assert!(group.contains("github.run_id"), "{group}");
-        // An edit that keeps the base sets nothing, so it must not share the group and cancel.
-        assert!(group.contains("github.event.changes.base"), "{group}");
-        assert!(!group.contains(".number"), "{group}");
-        // The run passes its commit, so that it skips a PR that moved on.
-        assert!(yml.contains(r#"cargo xtask loosening "$n" "$SHA""#));
-        // A new base changes what the PR loosens.
-        assert!(yml.contains("types: [opened, synchronize, reopened, edited]"));
-        assert!(yml.contains("github.event.changes.base"));
+        assert!(yml.contains(r#"statuses/$SHA""#), "{yml}");
+        assert!(!yml.contains("pulls/$n"), "{yml}");
     }
 
     #[test]
