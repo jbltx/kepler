@@ -1,0 +1,24 @@
+[package]
+name = "kepler-client"
+description = "The client of M3: runs its own inputs ahead of the server, and corrects itself from the server's snapshots"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+kepler-ecs = { workspace = true }
+kepler-replay = { workspace = true }
+kepler-wire = { workspace = true }
+serde_json = { workspace = true }
+xxhash-rust = { version = "0.8", features = ["xxh3"] }
+
+[dev-dependencies]
+kepler-arena = { workspace = true }
+kepler-delta = { workspace = true }
+kepler-netsim = { workspace = true }
+kepler-server = { workspace = true }
