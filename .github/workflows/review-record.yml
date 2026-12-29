@@ -1,0 +1,80 @@
+name: Review record
+
+# The check `review-record` of a commit: does each open PR with this head have a valid review
+# record (see xtask/src/review.rs)? The record is posted while CI runs, so the gate of a push can't
+# check it. It runs when the coordinator sets the status `review`, and sets its own status: it
+# never takes back `review`. The status starts as `pending` and turns `success` only once every
+# check has passed, so a crash or a failed API call never leaves it green. Set `review` again
+# after a new record to run it again.
+#
+# `status` runs the workflow of `main`, with a token that can write. The job builds xtask from
+# `main` and only asks GitHub about the PR: it never runs the PR's code.
+on:
+  status:
+
+permissions: {}
+
+jobs:
+  record:
+    # A status that this job sets starts no workflow: its token's events start none.
+    if: github.event.context == 'review' && github.event.state == 'success'
+    concurrency:
+      group: review-record-${{ github.event.sha }}
+      cancel-in-progress: true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pull-requests: read
+      statuses: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      SHA: ${{ github.event.sha }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      # First, so that an older green status of this commit doesn't stand while the check runs.
+      - name: Pending
+        run: |
+          gh api "repos/$GH_REPO/statuses/$SHA" -f state=pending -f context=review-record \
+            -f description="checking the review record" -f target_url="$RUN_URL"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          # `rules` reads the last commit's change files against its parent.
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - name: Which PRs
+        id: prs
+        run: |
+          numbers=$(gh api "repos/$GH_REPO/commits/$SHA/pulls" \
+            --jq '[.[] | select(.state == "open" and .head.sha == env.SHA) | .number] | join(" ")')
+          if [ -z "$numbers" ]; then
+            echo "no open PR has the head $SHA"
+            exit 1
+          fi
+          echo "numbers=$numbers" >> "$GITHUB_OUTPUT"
+      # The token reads a commenter's permission, as `can_write` in xtask/src/review.rs asks.
+      - name: Records
+        id: records
+        run: |
+          red=""
+          for n in $NUMBERS; do
+            KEPLER_PR_NUMBER="$n" cargo xtask rules || red="$red #$n"
+          done
+          if [ -n "$red" ]; then
+            gh api "repos/$GH_REPO/statuses/$SHA" -f state=failure -f context=review-record \
+              -f description="no valid review record:$red" -f target_url="$RUN_URL"
+            exit 1
+          fi
+          gh api "repos/$GH_REPO/statuses/$SHA" -f state=success -f context=review-record \
+            -f description="each PR has a review record" -f target_url="$RUN_URL"
+        env:
+          NUMBERS: ${{ steps.prs.outputs.numbers }}
+      # A red status, not a pending one: pending would leave the PR waiting without a word. A
+      # failed `Records` has already set `failure`, with the PRs it names.
+      - if: failure() && steps.records.outcome != 'failure'
+        run: |
+          gh api "repos/$GH_REPO/statuses/$SHA" -f state=error -f context=review-record \
+            -f description="the check failed to run" -f target_url="$RUN_URL"
