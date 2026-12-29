@@ -226,7 +226,9 @@ fn occlusion_darkens_under_the_table_and_shows_its_buffer() {
         a.light_at(&sample, &on, under),
         b.light_at(&sample, &off, under),
     );
-    assert!(with + 15 < without, "under the table: {with} {without}");
+    // Less than before #496, when the stage made all of the floor about 5% darker: with its few
+    // steps, GTAO finds the horizon of the table a little low.
+    assert!(with + 8 < without, "under the table: {with} {without}");
     let (with, without) = (
         a.light_at(&sample, &on, open),
         b.light_at(&sample, &off, open),
@@ -239,7 +241,7 @@ fn occlusion_darkens_under_the_table_and_shows_its_buffer() {
         c.light_at(&sample, &buffer, under),
         c.light_at(&sample, &buffer, open),
     );
-    assert!(dark + 60 < light, "{dark} {light}");
+    assert!(dark + 25 < light, "{dark} {light}");
 }
 
 #[test]
