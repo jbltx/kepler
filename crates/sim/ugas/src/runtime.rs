@@ -26,6 +26,9 @@ struct Loaded {
     /// The world keeps the attempts of [`validation`](crate::validation). The content and the
     /// calls of the game decide it, the same in every world of the game, so no snapshot holds it.
     attempts: bool,
+    /// The world has [`prediction`](crate::prediction), so some owners may be held at their
+    /// baseline. It is decided as `attempts` is.
+    predicts: bool,
 }
 
 impl Part for Loaded {
@@ -250,6 +253,8 @@ pub(crate) struct Runtime<'w> {
     pub only: Option<Entity>,
     /// `None` if the world keeps no attempts: then none is pending.
     pub attempts: Option<RefMut<'w, Column<Attempts>>>,
+    /// Owners that a client holds at their baseline (UGAS §13.8.2): nothing of theirs is due.
+    pub held: Vec<Entity>,
     /// The attempt order (UGAS §8.6) of the activation that commits next, if it was pending.
     pub committing: Option<u64>,
 }
@@ -261,6 +266,16 @@ pub(crate) fn content(world: &World) -> Arc<Content> {
 /// Whether the world keeps the attempts of [`validation`](crate::validation).
 pub(crate) fn keeps_attempts(world: &World) -> bool {
     world.part::<Loaded>(CONTENT).attempts
+}
+
+/// Whether the world has [`prediction`](crate::prediction).
+pub(crate) fn predicts(world: &World) -> bool {
+    world.part::<Loaded>(CONTENT).predicts
+}
+
+/// Marks the world as one with [`prediction`](crate::prediction).
+pub(crate) fn mark_predicts(world: &World) {
+    world.part_mut::<Loaded>(CONTENT).predicts = true;
 }
 
 /// Makes the world keep attempts, once.
@@ -310,7 +325,22 @@ impl<'w> Runtime<'w> {
             only: None,
             attempts: keeps_attempts(world).then(|| world.write()),
             committing: None,
+            held: vec![],
         }
+    }
+
+    /// As [`Runtime::new`], with the owners that a client holds: see [`Runtime::held`].
+    fn holding(world: &'w World) -> Self {
+        let held = crate::prediction::held(world);
+        Self {
+            held,
+            ..Self::new(world)
+        }
+    }
+
+    /// Whether what is due on this entity runs now.
+    fn runs(&self, target: Entity) -> bool {
+        self.may_change(target) && !self.held.contains(&target)
     }
 
     /// Whether a call may change this entity now.
@@ -743,7 +773,7 @@ impl<'w> Runtime<'w> {
     pub fn run(&mut self, is_due: impl Fn(Time) -> bool) -> Result<(), Overflow> {
         let mut queue = Queue::new();
         let entities: Vec<Entity> = self.controllers.iter().map(|(entity, _)| entity).collect();
-        for entity in entities.into_iter().filter(|e| self.may_change(*e)) {
+        for entity in entities.into_iter().filter(|e| self.runs(*e)) {
             self.enqueue(entity, &is_due, &mut queue);
         }
         while let Some(((at, due, rank), target)) = queue.pop_first() {
@@ -756,7 +786,7 @@ impl<'w> Runtime<'w> {
                 };
                 self.clock.now = at;
                 for changed in self.wake(target, grant) {
-                    if self.may_change(changed) {
+                    if self.runs(changed) {
                         self.enqueue(changed, &is_due, &mut queue);
                     }
                 }
@@ -837,6 +867,7 @@ pub fn install(world: &mut World, content: Arc<Content>) {
             content,
             notes,
             attempts,
+            predicts: false,
         },
     );
     world.register::<Controller>();
@@ -1129,11 +1160,18 @@ pub fn remove(world: &mut World, target: Entity, handle: Handle) -> Result<bool,
 /// Moves the clock to `to` and processes everything due before that. What is due at `to` itself
 /// stays: calls made at an instant come first (UGAS §9.3 rule 4). Does nothing if `to` has passed.
 ///
+/// An owner that awaits an update of [`prediction`](crate::prediction) doesn't run: it shows its
+/// baseline, and what it has due moves with the clock (UGAS §13.8.2).
+///
 /// # Errors
 /// If an execution fails. What came before it has happened. The failed one stays due.
 pub fn advance(world: &mut World, to: Time) -> Result<(), Overflow> {
-    let mut runtime = Runtime::new(world);
+    let mut runtime = Runtime::holding(world);
     if to > runtime.clock.now {
+        let length = to.since(runtime.clock.now);
+        for owner in runtime.held.clone() {
+            runtime.on(owner).shift(length);
+        }
         runtime.run(|at| at < to)?;
         runtime.clock.now = to;
     }
@@ -1145,7 +1183,7 @@ pub fn advance(world: &mut World, to: Time) -> Result<(), Overflow> {
 /// # Errors
 /// As [`advance`].
 pub fn settle(world: &mut World) -> Result<(), Overflow> {
-    let mut runtime = Runtime::new(world);
+    let mut runtime = Runtime::holding(world);
     let now = runtime.clock.now;
     runtime.run(|at| at <= now)
 }
@@ -1190,6 +1228,13 @@ pub struct ActiveEffect {
     pub instigator: Option<Entity>,
     /// The ability that applied it, if one did.
     pub ability: Option<AbilityId>,
+    /// When it became active on this clock.
+    pub start: Time,
+    /// How much of its schedule had passed at `start`. Zero, unless a save document brought it.
+    pub age: Time,
+    /// The periodic executions it has done, without the one on application. The time since the last
+    /// one is `now - start + age - executions × period`.
+    pub executions: u64,
 }
 
 impl ActiveEffect {
@@ -1199,6 +1244,9 @@ impl ActiveEffect {
             effect: running.effect,
             level: running.level,
             end: running.end,
+            start: running.start,
+            age: running.age,
+            executions: running.executions,
             instigator: running.source.instigator,
             ability: running.source.ability,
         }

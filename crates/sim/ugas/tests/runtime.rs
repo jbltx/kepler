@@ -326,6 +326,9 @@ fn a_view_lists_attributes_and_active_effects() {
                 end: Some(at(2.0)),
                 instigator: Some(entity),
                 ability: None,
+                start: Time::ZERO,
+                age: Time::ZERO,
+                executions: 0,
             },
             ActiveEffect {
                 handle: last,
@@ -334,6 +337,9 @@ fn a_view_lists_attributes_and_active_effects() {
                 end: None,
                 instigator: Some(entity),
                 ability: None,
+                start: Time::ZERO,
+                age: Time::ZERO,
+                executions: 0,
             },
         ]
     );

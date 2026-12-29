@@ -25,7 +25,8 @@
 //! that step (§13.8.5), and an update names the client frame of its State, so the replay runs the
 //! later steps. The window of §13.8.2 runs from the oldest record: at `max_frames` steps or
 //! `max_millis` of local time the speculation is discarded, and the client predicts nothing until the
-//! next update it accepts.
+//! next update it accepts. Until then the owner shows the confirmed state as it was, and nothing of it
+//! runs: [`advance`](crate::advance) moves what it has due along with the clock.
 
 use crate::ability::NotActivated;
 use crate::content::{Content, Task};
@@ -179,13 +180,7 @@ impl State {
     fn moved(&self, at: Time) -> Self {
         let length = at.since(self.at);
         let mut controller = self.controller.clone();
-        for running in &mut controller.running {
-            running.start = running.start.after(length);
-            running.end = running.end.map(|end| end.after(length));
-        }
-        for activation in &mut controller.activations {
-            activation.due = activation.due.after(length);
-        }
+        controller.shift(length);
         Self {
             controller,
             at: self.at.after(length),
@@ -691,11 +686,12 @@ impl Runtime<'_> {
         Ok((kept, dropped))
     }
 
-    /// Back to the baseline, with no speculation, until a valid update comes.
+    /// Back to the baseline, with no speculation, until a valid update comes. Nothing of the time
+    /// since the baseline runs: the client can't simulate ahead of it (UGAS §13.8.2).
     fn discard(&mut self, owner: Entity, p: &mut Predictor) {
         if let Some(baseline) = p.baseline.take() {
-            // An overflow here leaves the execution due, and the next tick reports it.
-            let _ = self.rebuild(owner, &baseline, &[]);
+            let now = self.clock.now;
+            self.install(owner, &baseline.moved(now));
         }
         p.journal.clear();
         p.ready = false;
@@ -705,9 +701,20 @@ impl Runtime<'_> {
 /// Lets a world predict. A world that loads a snapshot of a predicting world needs it too.
 ///
 /// # Panics
-/// If it was added before.
+/// If it was added before, or the world has no UGAS.
 pub fn install(world: &mut World) {
     world.register::<Predictor>();
+    crate::runtime::mark_predicts(world);
+}
+
+/// The owners that await an update and show their baseline: nothing of theirs runs (UGAS §13.8.2).
+pub(crate) fn held(world: &World) -> Vec<Entity> {
+    if !crate::runtime::predicts(world) {
+        return vec![];
+    }
+    let predictors = world.read::<Predictor>();
+    let held = predictors.iter().filter(|(_, p)| !p.ready);
+    held.map(|(owner, _)| owner).collect()
 }
 
 /// Makes an entity's controller predict, for the owning client in a connection epoch. Its state now
