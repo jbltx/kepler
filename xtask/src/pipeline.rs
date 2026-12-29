@@ -284,13 +284,19 @@ pub fn has_comment(repo: &str, number: u64, mark: &str, gh: Gh) -> Result<bool> 
     Ok(false)
 }
 
+/// The first line of the comment that says why `label` is on a PR at `head`: one per head.
+pub fn mark(label: &str, head: &str) -> String {
+    format!("<!-- kepler-{label} {head} -->")
+}
+
 fn merge_comment(number: u64, head: &str, files: &[String]) -> String {
     let files: Vec<String> = files.iter().map(|file| format!("- `{file}`")).collect();
     format!(
-        "<!-- kepler-{NEEDS_MERGE} {head} -->\nThis PR conflicts with `main` at {head}, and \
+        "{}\nThis PR conflicts with `main` at {head}, and \
          `cargo xtask update {number}` can't settle it. Merge these files by hand:\n\n{}\n\n\
          Then push. `{NEEDS_MERGE}` goes once `main` merges in cleanly. The new head needs the \
          status `review` again.",
+        mark(NEEDS_MERGE, head),
         files.join("\n")
     )
 }
@@ -298,8 +304,9 @@ fn merge_comment(number: u64, head: &str, files: &[String]) -> String {
 fn fix_comment(sha: &str, parts: &[String], url: &str) -> String {
     let parts: Vec<String> = parts.iter().map(|part| format!("`{part}`")).collect();
     format!(
-        "<!-- kepler-{NEEDS_FIX} {sha} -->\n`gate` failed on {sha}, in {}: {url}\n\nRun a part \
+        "{}\n`gate` failed on {sha}, in {}: {url}\n\nRun a part \
          with `cargo xtask gate --part <part>`. `{NEEDS_FIX}` goes once `gate` passes.",
+        mark(NEEDS_FIX, sha),
         parts.join(", ")
     )
 }

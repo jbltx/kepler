@@ -9,8 +9,9 @@
 //!   fixer for `needs-fix`, or else a worker for the oldest `ready` issue.
 //!
 //! GitHub holds the state, so a restart starts nothing twice. What runs carries `in-progress` and a
-//! comment that names the agent. A fixer's comment names the head it started on, so a PR whose
-//! label stays until CI ends on the fixer's push doesn't get a second fixer.
+//! comment that names the agent. A fixer's comment names the head it started on. A fixer starts
+//! only on a head that `pipeline` marked with its label's comment, so a PR whose label stays until
+//! CI ends on the fixer's push doesn't get a second fixer.
 //!
 //! It never merges, and never sets `review` or `gate-review`.
 //!
@@ -19,6 +20,7 @@
 
 use std::{
     collections::BTreeSet,
+    mem,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -222,8 +224,12 @@ pub enum Next {
 /// What the dispatcher remembers between passes. Nothing of it must survive a restart.
 #[derive(Default)]
 pub struct Dispatcher {
-    /// Where `main` was at the last pass.
+    /// Where `main` was when the dispatcher last checked whether `main` changed it.
     main: Option<String>,
+    /// Where `main` was when the agents last heard of it.
+    told: Option<String>,
+    /// Busy agents that didn't hear of the last move of `main`: they hear of it at the next pass.
+    untold: BTreeSet<String>,
     /// Agents reported as stopped, with how: so that one that waits for a person isn't reported
     /// again each pass.
     reported: BTreeSet<(String, String)>,
@@ -245,22 +251,29 @@ impl Dispatcher {
             failed.push(format!("tidy: {why}"));
         }
         let main = host.main()?;
-        let moved = self.main.as_ref().filter(|old| **old != main).cloned();
-        self.main = Some(main.clone());
-        if let Some(old) = moved {
-            for agent in agents.iter().filter(|a| a.busy()) {
-                let text = format!(
-                    "main moved to {main}. Before your next push: git fetch origin && git merge \
-                     origin/main, and rerun the quick checks if anything came in. No need to reply."
-                );
-                if let Err(why) = host.tell(&agent.name, &text) {
-                    failed.push(format!("{}: {why}", agent.name));
-                }
-            }
-            if host.changed_self(&old, &main)? {
-                return Ok(Next::Restart);
+        let moved = self.told.as_ref().is_some_and(|told| *told != main);
+        self.told = Some(main.clone());
+        let mut tell = mem::take(&mut self.untold);
+        if moved {
+            tell.extend(agents.iter().filter(|a| a.busy()).map(|a| a.name.clone()));
+        }
+        for agent in agents.iter().filter(|a| a.busy() && tell.contains(&a.name)) {
+            let text = format!(
+                "main moved to {main}. Before your next push: git fetch origin && git merge \
+                 origin/main, and rerun the quick checks if anything came in. No need to reply."
+            );
+            if let Err(why) = host.tell(&agent.name, &text) {
+                self.untold.insert(agent.name.clone());
+                failed.push(format!("{}: {why}", agent.name));
             }
         }
+        // The checkpoint moves only once the check worked, so that a failed one is tried again.
+        if let Some(old) = self.main.clone().filter(|old| *old != main)
+            && host.changed_self(&old, &main)?
+        {
+            return Ok(Next::Restart);
+        }
+        self.main = Some(main);
         let running = agents.iter().filter(|a| a.busy()).count();
         if running < most {
             self.start_one(repo, &prs, &agents, host, gh)?;
@@ -341,7 +354,8 @@ impl Dispatcher {
             let Some(branch) = host.branch(&agent.name)? else {
                 return Ok(None);
             };
-            let pr = prs.iter().find(|pr| pr.branch == branch);
+            // A fork's branch may have the same name.
+            let pr = prs.iter().find(|pr| !pr.fork && pr.branch == branch);
             return Ok(pr.map(|pr| format!("opened #{}", pr.number)));
         }
         Ok(match prs.iter().find(|pr| pr.number == agent.number) {
@@ -371,18 +385,14 @@ impl Dispatcher {
         let brief = host.brief(agent.role)?;
         let brief = fill(&brief, repo, &agent, prs);
         let target = Target::of(&agent);
-        // First the marks, so that a crash after the start doesn't start it again.
-        let mark = start_mark(&agent);
-        let name = &agent.name;
-        let body = format!(
-            "{mark}\nAgent `{name}` ({}) works on this. On the agents' machine: `hc attach {name}`.",
-            agent.role.name()
-        );
-        post_once(repo, target, &body, gh)?;
+        // First the labels, so that a crash after the start doesn't start it again. The comment
+        // comes after the start: it keeps a fixer from starting again on the same head, which a
+        // start that failed must not do once somebody takes `blocked` away.
         label(repo, target, IN_PROGRESS, true, gh)?;
         if agent.role == Role::Worker {
             label(repo, target, READY, false, gh)?;
         }
+        let name = &agent.name;
         if let Err(why) = host.start(&agent, &refspec, &brief) {
             block(
                 repo,
@@ -394,6 +404,12 @@ impl Dispatcher {
             )?;
             return Err(why);
         }
+        let body = format!(
+            "{}\nAgent `{name}` ({}) works on this. On the agents' machine: `hc attach {name}`.",
+            start_mark(&agent),
+            agent.role.name()
+        );
+        post_once(repo, target, &body, gh)?;
         println!("started {name}");
         Ok(())
     }
@@ -427,9 +443,11 @@ fn next(repo: &str, prs: &[Pr], agents: &[Agent], gh: Gh) -> Result<Option<(Agen
                 head: pr.head.clone(),
                 state: State::Starting,
             };
-            // A fixer pushed, and CI hasn't ended on the push yet.
+            // A fixer started on this head already. Or the head isn't the one that failed: a
+            // fixer pushed, and CI hasn't ended on its push yet.
             if known.contains(agent.name.as_str())
                 || pipeline::has_comment(repo, pr.number, &start_mark(&agent), gh)?
+                || !pipeline::has_comment(repo, pr.number, &pipeline::mark(wanted, &pr.head), gh)?
             {
                 continue;
             }
@@ -674,7 +692,14 @@ impl Host for Real {
         output_in(&self.main, "git", &add)?;
         let args = start_args(&self.settings, agent, &checkout, brief);
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        self.harness(&args).map(drop)
+        self.harness(&args).map(drop).map_err(|why| {
+            // Without it, the start can be tried again once somebody takes `blocked` away.
+            let remove = ["worktree", "remove", "--force", &at];
+            match output_in(&self.main, "git", &remove) {
+                Ok(_) => why,
+                Err(also) => format!("{why}\nand its checkout stays: {also}"),
+            }
+        })
     }
 
     fn tell(&mut self, name: &str, text: &str) -> Result {
@@ -760,7 +785,9 @@ mod tests {
         no_room: Vec<String>,
         main: String,
         changed: bool,
+        fail_changed: bool,
         fail_start: bool,
+        fail_tell: Vec<String>,
         calls: Vec<String>,
     }
 
@@ -778,6 +805,9 @@ mod tests {
         }
         fn tell(&mut self, name: &str, text: &str) -> Result {
             self.calls.push(format!("tell {name} {text}"));
+            if self.fail_tell.iter().any(|n| n == name) {
+                return Err("gone".into());
+            }
             Ok(())
         }
         fn stop(&mut self, name: &str) -> Result {
@@ -796,6 +826,9 @@ mod tests {
         }
         fn changed_self(&mut self, from: &str, to: &str) -> Result<bool> {
             self.calls.push(format!("changed {from} {to}"));
+            if self.fail_changed {
+                return Err("git".into());
+            }
             Ok(self.changed)
         }
         fn brief(&mut self, role: Role) -> Result<String> {
@@ -849,6 +882,12 @@ mod tests {
             Ok(String::new())
         }
 
+        /// The comment that `pipeline` posts with `label` on a head.
+        fn mark(&mut self, number: u64, label: &str, head: &str) {
+            self.comments
+                .push((number, format!("{}\nwhy", pipeline::mark(label, head))));
+        }
+
         /// The calls that change something.
         fn changes(&self) -> Vec<&str> {
             self.calls
@@ -871,6 +910,9 @@ mod tests {
             pr(7, "ccccccccc", &[NEEDS_MERGE, IN_PROGRESS]),
         ]);
         let mut github = Github::new(prs, json!([issue(3, &[READY])]));
+        github.mark(5, NEEDS_FIX, "aaaaaaaaa");
+        github.mark(6, NEEDS_MERGE, "bbbbbbbbb");
+        github.mark(7, NEEDS_MERGE, "ccccccccc");
         let mut host = Fake::default();
         let mut dispatcher = Dispatcher::default();
         assert_eq!(
@@ -884,19 +926,21 @@ mod tests {
         assert_eq!(
             github.changes(),
             [
+                "pr edit 6 --repo o/r --add-label in-progress",
                 "api repos/o/r/issues/6/comments -f body=<!-- kepler-agent merge-fixer bbbbbbbbb \
                  -->\nAgent `m6-bbbbbbb` (merge-fixer) works on this. On the agents' machine: \
                  `hc attach m6-bbbbbbb`.",
-                "pr edit 6 --repo o/r --add-label in-progress",
             ]
         );
     }
 
     #[test]
     fn nothing_starts_twice() {
-        // The fixer of 5 pushed and ended. Until CI ends on its push, `needs-fix` stays.
+        // A fixer started on this head of 5 and ended without a push, then somebody took `blocked`
+        // away: a second fixer on the same head would do no better.
         let prs = json!([pr(5, "aaaaaaaaa", &[NEEDS_FIX])]);
         let mut github = Github::new(prs, json!([issue(3, &[READY, IN_PROGRESS]), issue(4, &[])]));
+        github.mark(5, NEEDS_FIX, "aaaaaaaaa");
         github
             .comments
             .push((5, "<!-- kepler-agent fixer aaaaaaaaa -->\nAgent".into()));
@@ -937,11 +981,44 @@ mod tests {
         pass(&mut dispatcher, &mut host, &mut github).unwrap();
         assert_eq!(host.calls, ["start w8 refs/heads/main worker #8  "]);
         assert_eq!(
-            github.changes()[1..],
+            github.changes()[..2],
             [
                 "issue edit 8 --repo o/r --add-label in-progress",
                 "issue edit 8 --repo o/r --remove-label ready",
             ]
+        );
+    }
+
+    #[test]
+    fn a_fixer_starts_only_on_a_head_that_failed() {
+        // The fixer of 5 started on `old`, pushed `new` and ended. `needs-fix` stays until CI ends
+        // on `new`, and only a red `gate` marks `new`.
+        let prs = json!([
+            pr(5, "new", &[NEEDS_FIX, IN_PROGRESS]),
+            pr(6, "six", &[NEEDS_MERGE])
+        ]);
+        let mut github = Github::new(prs, json!([]));
+        github.mark(5, NEEDS_FIX, "old");
+        github
+            .comments
+            .push((5, "<!-- kepler-agent fixer old -->\nAgent".into()));
+        let mut host = Fake {
+            agents: vec![agent("f5-old", Role::Fixer, 5, "old", State::Done)],
+            ..Fake::default()
+        };
+        let mut dispatcher = Dispatcher::default();
+        pass(&mut dispatcher, &mut host, &mut github).unwrap();
+        // The dispatcher took `in-progress` away and removed the agent.
+        host.agents.clear();
+        github.prs = json!([pr(5, "new", &[NEEDS_FIX]), pr(6, "six", &[NEEDS_MERGE])]);
+        pass(&mut dispatcher, &mut host, &mut github).unwrap();
+        assert_eq!(host.calls, ["stop f5-old", "tidy"]);
+
+        github.mark(5, NEEDS_FIX, "new");
+        pass(&mut dispatcher, &mut host, &mut github).unwrap();
+        assert_eq!(
+            host.calls[2..],
+            ["start f5-new refs/pull/5/head fixer #5 b5 new"]
         );
     }
 
@@ -956,16 +1033,38 @@ mod tests {
         assert_eq!(result, Err("no disk".into()));
         let changes = github.changes();
         assert!(
-            changes[3].ends_with("Agent `w8` couldn't start: no disk"),
+            changes[2].ends_with("Agent `w8` couldn't start: no disk"),
             "{changes:?}"
         );
         assert_eq!(
-            changes[4..],
+            changes[3..],
             [
                 "issue edit 8 --repo o/r --add-label blocked",
                 "issue edit 8 --repo o/r --remove-label in-progress",
             ]
         );
+    }
+
+    #[test]
+    fn a_fixer_that_failed_to_start_starts_once_unblocked() {
+        let mut github = Github::new(json!([pr(5, "aaa", &[NEEDS_FIX])]), json!([]));
+        github.mark(5, NEEDS_FIX, "aaa");
+        let mut host = Fake {
+            fail_start: true,
+            ..Fake::default()
+        };
+        let mut dispatcher = Dispatcher::default();
+        assert!(pass(&mut dispatcher, &mut host, &mut github).is_err());
+        // Somebody mended the machine and took `blocked` away.
+        host.fail_start = false;
+        pass(&mut dispatcher, &mut host, &mut github).unwrap();
+        let start = "start f5-aaa refs/pull/5/head fixer #5 b5 aaa";
+        assert_eq!(host.calls, [start, start]);
+        let marks = github
+            .comments
+            .iter()
+            .filter(|(_, body)| body.starts_with("<!-- kepler-agent fixer"));
+        assert_eq!(marks.count(), 1);
     }
 
     #[test]
@@ -1004,7 +1103,10 @@ mod tests {
 
     #[test]
     fn an_agent_that_got_nowhere_is_blocked_once() {
-        let prs = json!([pr(5, "old", &[NEEDS_FIX, IN_PROGRESS])]);
+        let mut fork = pr(13, "y", &[]);
+        fork["headRefName"] = "nothing-open".into();
+        fork["isCrossRepository"] = true.into();
+        let prs = json!([pr(5, "old", &[NEEDS_FIX, IN_PROGRESS]), fork]);
         let mut github = Github::new(prs, json!([]));
         let mut host = Fake {
             agents: vec![
@@ -1123,6 +1225,37 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_check_or_message_is_tried_again() {
+        let mut github = Github::new(json!([]), json!([]));
+        let mut host = Fake {
+            agents: vec![
+                agent("w4", Role::Worker, 4, "", State::Working),
+                agent("w5", Role::Worker, 5, "", State::Working),
+            ],
+            main: "one".into(),
+            fail_tell: vec!["w5".into()],
+            fail_changed: true,
+            ..Fake::default()
+        };
+        let mut dispatcher = Dispatcher::default();
+        pass(&mut dispatcher, &mut host, &mut github).unwrap();
+        host.main = "two".into();
+        assert!(pass(&mut dispatcher, &mut host, &mut github).is_err());
+        host.calls.clear();
+        host.fail_tell.clear();
+        host.fail_changed = false;
+        host.changed = true;
+        assert_eq!(
+            pass(&mut dispatcher, &mut host, &mut github),
+            Ok(Next::Restart)
+        );
+        // Only w5 hears again: w4 heard of `two` already.
+        assert_eq!(host.calls.len(), 2, "{:?}", host.calls);
+        assert!(host.calls[0].starts_with("tell w5 main moved to two."));
+        assert_eq!(host.calls[1], "changed one two");
+    }
+
+    #[test]
     fn reads_the_harness() {
         let list = json!({ "terminals": [
             { "name": "x", "state": "live", "status": "working", "labels": {} },
@@ -1219,6 +1352,40 @@ mod tests {
             Ok(json!([pr(5, "abc", &[])]).to_string())
         })
         .unwrap()
+    }
+
+    #[test]
+    fn a_start_that_fails_takes_its_checkout_away() {
+        let main = std::env::temp_dir().join(format!("kepler-agents-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&main);
+        std::fs::create_dir_all(&main).unwrap();
+        let git = |args: &[&str]| output_in(&main, "git", args).unwrap();
+        git(&["init", "--quiet", "--initial-branch", "main"]);
+        let commit = [
+            "-c",
+            "user.name=k",
+            "-c",
+            "user.email=k@k",
+            "commit",
+            "--quiet",
+        ];
+        git(&[&commit[..], &["--allow-empty", "-m", "one"]].concat());
+        git(&["remote", "add", "origin", "."]);
+        let settings = Settings {
+            harness: "false".into(),
+            ..Settings::parse(DISPATCHER).unwrap()
+        };
+        let mut real = Real {
+            settings,
+            main: main.clone(),
+        };
+        let worker = agent("w8", Role::Worker, 8, "", State::Starting);
+        assert!(real.start(&worker, "refs/heads/main", "b").is_err());
+        assert!(!real.checkout("w8").exists());
+        // So the next try finds the place free.
+        assert!(real.start(&worker, "refs/heads/main", "b").is_err());
+        assert!(!git(&["worktree", "list"]).contains("w8"));
+        std::fs::remove_dir_all(&main).unwrap();
     }
 
     #[test]
