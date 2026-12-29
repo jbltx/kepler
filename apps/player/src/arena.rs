@@ -283,7 +283,7 @@ impl ArenaShow {
             let model = &character.model;
             let (clip, seconds) = body.animator.time(model, &character.clips, tick, 0.0);
             body.ik
-                .update(model, clip, seconds, &figure::place(at, scale));
+                .update(model, clip, seconds, &figure::place(at, scale), &[]);
         }
     }
 
