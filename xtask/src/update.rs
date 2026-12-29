@@ -11,7 +11,8 @@
 //! Anything else is for a person or an agent, so it stops and names the files.
 //!
 //! A merge that git settles can still not build, such as a match arm that the other side made
-//! unreachable. So each merge must pass Clippy, as in CI, before anything is pushed.
+//! unreachable. So each merge must pass Clippy, as in CI, before anything is pushed. Its tests
+//! run too, with coverage measured as CI does: a drop would only make CI red after the push.
 //!
 //! A PR can need others that are still open: a stack. Then each branch gets the one below it, from
 //! the bottom up. All branches are pushed at once, or none. It never force-pushes, so if somebody
@@ -19,14 +20,14 @@
 
 use std::{
     path::{Path, PathBuf},
-    process::Stdio,
+    process::{Command, Stdio},
 };
 
 use serde_json::Value;
 
 use crate::{
     Result,
-    run::{bytes_in, command, output},
+    run::{bytes_in, command, output, show_command},
 };
 
 const MAIN: &str = "refs/remotes/origin/main";
@@ -104,11 +105,12 @@ pub fn run(target: &str) -> Result {
             println!("{branch}: has everything already");
         } else {
             println!(
-                "{branch}: {} -> {}, checking it with Clippy",
+                "{branch}: {} -> {}, checking it with Clippy and coverage",
                 &before[..10],
                 &after[..10]
             );
             clippy(&shop.folder, &shop.target, branch)?;
+            coverage(&shop.folder, &shop.target, branch)?;
             push.push(format!("{after}:refs/heads/{branch}"));
         }
         done.push((branch, after));
@@ -500,6 +502,23 @@ fn clippy(folder: &Path, target: &Path, branch: &str) -> Result {
     ))
 }
 
+/// Runs the merge's own `cargo xtask coverage --like-ci`, in the build folder of Clippy.
+fn coverage_command(folder: &Path, target: &Path) -> Command {
+    let mut cargo = command("cargo", &["xtask", "coverage", "--like-ci"]);
+    cargo
+        .current_dir(folder)
+        .env("CARGO_TARGET_DIR", target)
+        .stdin(Stdio::null());
+    cargo
+}
+
+/// Its tests pass, and line coverage holds, as CI measures it.
+fn coverage(folder: &Path, target: &Path, branch: &str) -> Result {
+    show_command(&mut coverage_command(folder, target)).map_err(|why| {
+        format!("{why}\n{branch} fails the tests or coverage after the merge, nothing was pushed")
+    })
+}
+
 /// The text of a manifest with conflicts, in git's style `diff3`, with the lines of both sides.
 /// Nothing if a side did more than add lines that stand on their own.
 fn both(text: &str) -> Option<String> {
@@ -630,6 +649,22 @@ mod tests {
         }
     }
 
+    /// A merge that drops coverage would push a red CI run.
+    #[test]
+    fn measures_coverage_as_ci_does_in_the_merge() {
+        let cargo = coverage_command(Path::new("/w/update-1"), Path::new("/t"));
+        let args: Vec<_> = cargo.get_args().collect();
+        assert_eq!(args, ["xtask", "coverage", "--like-ci"]);
+        assert_eq!(cargo.get_current_dir(), Some(Path::new("/w/update-1")));
+        let target = cargo
+            .get_envs()
+            .find(|(name, _)| *name == "CARGO_TARGET_DIR");
+        assert_eq!(
+            target,
+            Some(("CARGO_TARGET_DIR".as_ref(), Some("/t".as_ref())))
+        );
+    }
+
     #[test]
     fn reads_dependencies() {
         let body = "Adds x.\n\nDepends on #12 and https://github.com/a/b/pull/7.\n- depends on #9\nSee #3.";
@@ -639,6 +674,8 @@ mod tests {
 
     /// A repository where PR #7 changed `a`, a branch went on from its last head, and #7 squashed.
     /// Returns it, with the branch checked out, and #7.
+    /// `name` must not start with `update-`: the tests in `tests/update.rs` use those folders, and
+    /// the gate runs both at once.
     fn after_a_squash(name: &str) -> (Shop, Squashed) {
         let folder = crate::run::target().unwrap().join("tmp").join(name);
         let _ = std::fs::remove_dir_all(&folder);
@@ -679,7 +716,7 @@ mod tests {
 
     #[test]
     fn keeps_the_side_of_a_branch_that_went_on_from_a_squashed_pr() {
-        let (shop, pr) = after_a_squash("update-squashed");
+        let (shop, pr) = after_a_squash("shop-squashed");
         shop.merge("main", "main", "branch", &[pr]).unwrap();
         let read = |file: &str| crate::run::read(shop.folder.join(file)).unwrap();
         assert_eq!(read("a"), "1\nTWO\n3\n");
@@ -690,7 +727,7 @@ mod tests {
 
     #[test]
     fn a_squashed_pr_settles_nothing_that_main_changed_since() {
-        let (shop, pr) = after_a_squash("update-changed-since");
+        let (shop, pr) = after_a_squash("shop-changed-since");
         shop.git(&["switch", "--quiet", "main"]).unwrap();
         std::fs::write(shop.folder.join("a"), "1\ndeux\n3\n").unwrap();
         shop.git(&["commit", "--quiet", "-am", "a"]).unwrap();
@@ -708,7 +745,7 @@ mod tests {
 
     #[test]
     fn a_squash_that_both_sides_have_settles_nothing() {
-        let (shop, pr) = after_a_squash("update-squash-in-base");
+        let (shop, pr) = after_a_squash("shop-squash-in-base");
         let git = |args: &[&str]| shop.git(args).unwrap();
         let write = |text: &str| std::fs::write(shop.folder.join("a"), text).unwrap();
         git(&["switch", "--quiet", "main"]);

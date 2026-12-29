@@ -42,6 +42,9 @@ const USAGE: &str = "usage: cargo xtask <command>
                        review record of that PR
   reviews              the review record of each merged PR, and the sums, for a retrospective
       --since <day>    only PRs merged since then, such as 2026-12-29
+  coverage             runs the tests with coverage, against `gates/baselines/`
+      --like-ci        without a graphics card or a sound card, as CI measures it. Run it before
+                       a push
   benches              counts the instructions of the benchmarks of `crates/sim`, against `main`
   licenses             licenses and sources of all dependencies, known problems of new ones
   advisories           known problems of all dependencies, for the nightly run
@@ -89,6 +92,8 @@ fn main() -> ExitCode {
             gate::Part::parse(part).and_then(|part| machine::with_slot(|| gate::part(part)))
         }
         ["rules"] => rules::check(),
+        ["coverage"] => machine::with_slot(coverage::tests),
+        ["coverage", "--like-ci"] => machine::with_slot(coverage::tests_like_ci),
         ["reviews"] => review::count(None),
         ["reviews", "--since", day] => review::count(Some(day)),
         ["benches"] => machine::with_slot(benches::check),
