@@ -15,6 +15,7 @@ cargo xtask room                 # is there room for one more worker here?
 cargo xtask update 12            # merges main into the branch of PR 12, and of the PRs it needs
 cargo xtask tidy                 # removes the checkouts of agents whose PR is merged
 cargo xtask reviews --since 2026-12-29   # the review record of each merged PR, and the sums
+cargo xtask agents --once        # one pass of the dispatcher, which runs as a service
 ```
 
 ## Rules for `crates/sim`
@@ -114,6 +115,8 @@ GitHub holds the state of the work, as labels ([decision 0009](docs/decisions/00
 | `needs-fix` | PR | `gate` failed on the head. A comment names the parts | `pipeline.yml`, when CI ends |
 | `needs-merge` | PR | It conflicts with `main`, and `cargo xtask update` couldn't settle it. A comment names the files | `pipeline.yml`, after each push to `main` |
 | `blocked` | issue, PR | Needs a decision of the coordinator or the owner. A comment says which | anyone |
+
+**The dispatcher**, `cargo xtask agents`, runs as a service on the agents' machine (`agents/kepler-agents.service`). Each pass it starts at most one agent, if `cargo xtask room` agrees: a merge fixer for `needs-merge`, a CI fixer for `needs-fix`, then a worker for the oldest `ready` issue. It takes `ready` away and puts `in-progress` on what it started. When an agent stops, it says on the issue or PR what came of it, or labels it `blocked` and says why. It tells running agents when `main` moves. Its settings are `agents/dispatcher.toml`, and the briefs it hands agents are in `agents/briefs/`: change them by PR, like code. It never merges and never sets a status.
 
 A clean merge of `main` is pushed with the secret `KEPLER_BOT_TOKEN`, so that CI runs on the new head. Without that secret, `pipeline.yml` labels conflicts but pushes nothing.
 
