@@ -45,6 +45,7 @@ kepler-spatial = { path = "crates/sim/spatial" }
 kepler-ugas = { path = "crates/sim/ugas" }
 kepler-ui = { path = "crates/present/ui" }
 kepler-vfx = { path = "crates/present/vfx" }
+kepler-wire = { path = "crates/net/wire" }
 # Gives YAML as events, so that `kepler-content` decides what each scalar means.
 saphyr-parser = "=0.4.1"
 serde = { version = "1", default-features = false, features = ["derive", "std"] }

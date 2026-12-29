@@ -1,0 +1,385 @@
+//! The authoritative server of M3: it runs a game at a fixed tick on its clients' inputs, and sends
+//! each client its snapshot as a delta against the last one that client kept.
+//!
+//! Clients send inputs, never state. Each input names the tick it is for. The [`Host`] takes it if
+//! it fits the window around the tick that runs next, decodes into the game's own input type,
+//! which refuses anything outside the action set, and asks the game's [`Rules`] whether that player
+//! may send it. The game itself then checks it at its tick, as it checks any input: for an ability,
+//! that is UGAS's activation checks on the authority.
+//!
+//! Like `kepler-wire`, the host does no I/O and reads no clock: the caller passes a [`Transport`]
+//! and the time. Tests run it through `kepler-netsim`, a real server through the sockets of
+//! `kepler-wire`.
+//!
+//! ```text
+//! each tick, at its time:
+//!     host.receive(player, link, now)   for each connection: joins, inputs, acknowledgements
+//!     host.tick(now)                    the inputs due, one tick of the game, a new snapshot
+//!     host.send(player, link)           for each player: a delta against what it kept
+//! ```
+//!
+//! The run is recorded as a `kepler-replay` run, so the server's replay gives its hashes again.
+
+use kepler_delta::Encoder;
+use kepler_replay::{Game, Header, Recorder, Replay};
+use kepler_wire::{Event, Refusal, Server};
+use std::collections::BTreeMap;
+use std::fmt;
+
+pub use kepler_wire::{Player, Time, Transport};
+
+/// How the host runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Config {
+    /// The length of one tick, in microseconds.
+    pub tick_micros: u32,
+    /// The most players that may join at once.
+    pub most_players: usize,
+    /// How many ticks late an input may come. It then goes in at the next tick that runs, which the
+    /// client's prediction corrects. Later ones are refused.
+    pub late: u64,
+    /// How many ticks ahead of the next tick an input may come. Later ones are refused, so that a
+    /// client can't fill the server's memory.
+    pub early: u64,
+    /// The most inputs that one player may give one tick.
+    pub inputs_per_tick: usize,
+}
+
+impl Config {
+    /// 60 ticks a second, 8 players, inputs up to 10 ticks late and 2 seconds early, 8 per tick.
+    pub const DEFAULT: Config = Config {
+        tick_micros: 16_667,
+        most_players: 8,
+        late: 10,
+        early: 120,
+        inputs_per_tick: 8,
+    };
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// What a game allows each player beyond what its action set allows, such as driving only its own
+/// character.
+pub trait Rules<I> {
+    /// Whether `player` may send `input`.
+    fn allows(&self, player: Player, input: &I) -> bool;
+}
+
+/// Every player may send every input of the action set.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Anyone;
+
+impl<I> Rules<I> for Anyone {
+    fn allows(&self, _: Player, _: &I) -> bool {
+        true
+    }
+}
+
+impl<I, F: Fn(Player, &I) -> bool> Rules<I> for F {
+    fn allows(&self, player: Player, input: &I) -> bool {
+        self(player, input)
+    }
+}
+
+/// Why the host refused an input. Nothing changed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Refused {
+    /// The bytes aren't an input of this game's action set.
+    NotAnInput(String),
+    /// The game's [`Rules`] don't let this player send it.
+    NotAllowed,
+    /// For a tick more than [`Config::late`] ticks before the next one.
+    TooLate { tick: u64, next: u64 },
+    /// For a tick more than [`Config::early`] ticks after the next one.
+    TooEarly { tick: u64, next: u64 },
+    /// The player gave this tick [`Config::inputs_per_tick`] inputs already.
+    TooMany { tick: u64 },
+    /// The game refused it at its tick.
+    Game(String),
+}
+
+impl fmt::Display for Refused {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Refused::NotAnInput(why) => write!(f, "not an input of this game: {why}"),
+            Refused::NotAllowed => write!(f, "an input that this player may not send"),
+            Refused::TooLate { tick, next } => {
+                write!(f, "an input for tick {tick}, too late for tick {next}")
+            }
+            Refused::TooEarly { tick, next } => {
+                write!(f, "an input for tick {tick}, too early: the next is {next}")
+            }
+            Refused::TooMany { tick } => write!(f, "too many inputs for tick {tick}"),
+            Refused::Game(why) => write!(f, "the game refused it: {why}"),
+        }
+    }
+}
+
+/// What happened with a player, for the caller to log or act on, such as closing a connection
+/// that sends too much that is refused.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Note {
+    /// The player joined, and gets the whole snapshot first.
+    Joined,
+    /// The player was refused, and told why. Close its connection.
+    Refused(Refusal),
+    /// An input for `tick` goes in at tick `at`, later if it came late.
+    Queued { tick: u64, at: u64 },
+    /// An input was refused.
+    Input { tick: u64, refused: Refused },
+    /// Something for the game that the player sent reliably.
+    Reliable(Vec<u8>),
+    /// A message that the wire dropped, and why.
+    Dropped(kepler_wire::Error),
+}
+
+/// What went wrong. The host can't go on after [`Error::Game`].
+#[derive(Debug)]
+pub enum Error {
+    /// A connection or a message.
+    Wire(kepler_wire::Error),
+    /// The game's state can't be saved, or a system wrote a NaN.
+    Game(kepler_ecs::Error),
+    /// The game's snapshot isn't one that `kepler-delta` reads.
+    Delta(kepler_delta::Error),
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Error::Wire(e) => write!(f, "the wire: {e}"),
+            Error::Game(e) => write!(f, "the game: {e}"),
+            Error::Delta(e) => write!(f, "the snapshot: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+impl From<kepler_wire::Error> for Error {
+    fn from(e: kepler_wire::Error) -> Self {
+        Error::Wire(e)
+    }
+}
+
+impl From<kepler_ecs::Error> for Error {
+    fn from(e: kepler_ecs::Error) -> Self {
+        Error::Game(e)
+    }
+}
+
+impl From<kepler_delta::Error> for Error {
+    fn from(e: kepler_delta::Error) -> Self {
+        Error::Delta(e)
+    }
+}
+
+/// An input that waits for its tick.
+struct Queued<I> {
+    player: Player,
+    tick: u64,
+    input: I,
+}
+
+/// The server of one game.
+pub struct Host<G: Game, R = Anyone> {
+    config: Config,
+    rules: R,
+    wire: Server,
+    run: Recorder<G>,
+    encoder: Encoder,
+    /// By the tick they go in at, each in the order it came.
+    queued: BTreeMap<u64, Vec<Queued<G::Input>>>,
+}
+
+impl<G: Game> Host<G> {
+    /// A host whose players may send every input of the game's action set.
+    ///
+    /// # Errors
+    /// As [`Host::with_rules`].
+    pub fn new(game: G, header: Header, config: Config) -> Result<Self, Error> {
+        Self::with_rules(game, header, config, Anyone)
+    }
+}
+
+impl<G: Game, R: Rules<G::Input>> Host<G, R> {
+    /// A host that runs `game` from its state now, which must be that of the run's first tick.
+    ///
+    /// # Errors
+    /// If the game's state can't be saved, or isn't a snapshot of `kepler-ecs`.
+    pub fn with_rules(game: G, header: Header, config: Config, rules: R) -> Result<Self, Error> {
+        let encoder = Encoder::new(game.world().save()?)?;
+        let mut wire = Server::new(config.tick_micros, config.most_players);
+        wire.ticked(0, 0);
+        Ok(Host {
+            config,
+            rules,
+            wire,
+            run: Recorder::new(game, header, 0),
+            encoder,
+            queued: BTreeMap::new(),
+        })
+    }
+
+    /// A new connection, before its hello.
+    pub fn connect(&mut self) -> Player {
+        self.wire.connect()
+    }
+
+    /// Forgets a connection that closed, and the inputs of it that wait.
+    pub fn disconnect(&mut self, player: Player) {
+        self.wire.disconnect(player);
+        for inputs in self.queued.values_mut() {
+            inputs.retain(|queued| queued.player != player);
+        }
+        self.queued.retain(|_, inputs| !inputs.is_empty());
+    }
+
+    /// The players that joined.
+    pub fn players(&self) -> impl Iterator<Item = Player> + '_ {
+        self.wire.players()
+    }
+
+    /// The tick that inputs go to now: the next one that runs.
+    #[must_use]
+    pub fn next(&self) -> u64 {
+        self.run.tick()
+    }
+
+    #[must_use]
+    pub fn game(&self) -> &G {
+        self.run.game()
+    }
+
+    /// The newest snapshot that the player kept.
+    #[must_use]
+    pub fn acked(&self, player: Player) -> Option<u64> {
+        self.wire.acked(player)
+    }
+
+    /// Reads what arrived from a player: it joins, and its inputs wait for their ticks.
+    ///
+    /// # Errors
+    /// [`kepler_wire::Error::NoPlayer`] if the player isn't connected.
+    pub fn receive(
+        &mut self,
+        player: Player,
+        transport: &mut impl Transport,
+        now: Time,
+    ) -> Result<Vec<Note>, Error> {
+        let events = self.wire.receive(player, transport, now)?;
+        let notes = events
+            .into_iter()
+            .map(|event| match event {
+                Event::Joined => Note::Joined,
+                Event::Refused(refusal) => Note::Refused(refusal),
+                Event::Input(input) => {
+                    let tick = input.tick;
+                    match self.queue(player, tick, &input.bytes) {
+                        Ok(at) => Note::Queued { tick, at },
+                        Err(refused) => Note::Input { tick, refused },
+                    }
+                }
+                Event::Reliable(bytes) => Note::Reliable(bytes),
+                Event::Dropped(e) => Note::Dropped(e),
+            })
+            .collect();
+        Ok(notes)
+    }
+
+    /// Checks an input against the window, the action set and the rules, and keeps it for its tick.
+    fn queue(&mut self, player: Player, tick: u64, bytes: &[u8]) -> Result<u64, Refused> {
+        let next = self.next();
+        if tick.saturating_add(self.config.late) < next {
+            return Err(Refused::TooLate { tick, next });
+        }
+        if tick > next.saturating_add(self.config.early) {
+            return Err(Refused::TooEarly { tick, next });
+        }
+        let at = tick.max(next);
+        let input: G::Input =
+            serde_json::from_slice(bytes).map_err(|e| Refused::NotAnInput(e.to_string()))?;
+        if !self.rules.allows(player, &input) {
+            return Err(Refused::NotAllowed);
+        }
+        let waiting = self.queued.entry(at).or_default();
+        if waiting.iter().filter(|q| q.player == player).count() >= self.config.inputs_per_tick {
+            return Err(Refused::TooMany { tick });
+        }
+        waiting.push(Queued {
+            player,
+            tick,
+            input,
+        });
+        Ok(at)
+    }
+
+    /// Gives the game the inputs of the next tick, by player and then in the order they came, runs
+    /// the tick, and keeps its snapshot for the deltas. Returns the inputs that the game refused.
+    ///
+    /// # Errors
+    /// If a system wrote a NaN, or the state can't be saved. The host can't go on.
+    pub fn tick(&mut self, now: Time) -> Result<Vec<(Player, Note)>, Error> {
+        let next = self.next();
+        let mut inputs = self.queued.remove(&next).unwrap_or_default();
+        // A stable sort: each player's inputs stay in the order it made them.
+        inputs.sort_by_key(|queued| queued.player);
+        let mut refused = vec![];
+        for Queued {
+            player,
+            tick,
+            input,
+        } in inputs
+        {
+            if let Err(e) = self.run.input(input) {
+                let refused_input = Refused::Game(e.to_string());
+                refused.push((
+                    player,
+                    Note::Input {
+                        tick,
+                        refused: refused_input,
+                    },
+                ));
+            }
+        }
+        self.run.advance(1)?;
+        self.encoder.push(self.run.game().world().save()?)?;
+        self.wire.ticked(self.next(), now);
+        Ok(refused)
+    }
+
+    /// Sends a player the newest snapshot, as a delta against the newest one it kept, or whole if
+    /// it kept none that the host still has, such as a player that just joined.
+    ///
+    /// # Errors
+    /// [`kepler_wire::Error::NotJoined`] before it joined, or if the transport refuses.
+    pub fn send(&self, player: Player, transport: &mut impl Transport) -> Result<(), Error> {
+        Ok(self.wire.send_snapshot(player, transport, &self.encoder)?)
+    }
+
+    /// Sends a player something for the game that must arrive.
+    ///
+    /// # Errors
+    /// As [`Host::send`].
+    pub fn send_reliable(
+        &self,
+        player: Player,
+        transport: &mut impl Transport,
+        bytes: Vec<u8>,
+    ) -> Result<(), Error> {
+        Ok(self.wire.send_reliable(player, transport, bytes)?)
+    }
+
+    /// Ends the run: its replay, with the inputs the game took at the tick it took them, and the
+    /// game.
+    ///
+    /// # Errors
+    /// If the state can't be saved.
+    pub fn finish(self) -> Result<(Replay<G::Input>, G), Error> {
+        Ok(self.run.finish()?)
+    }
+}
