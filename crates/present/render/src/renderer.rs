@@ -479,7 +479,7 @@ impl Renderer {
     }
 
     /// Lights each frame from now on with `probes` too: at most [`PROBES`], the first ones, and
-    /// none with a number that isn't one. Where boxes overlap, the probes blend. A probe that
+    /// none with a value that isn't a number. Where boxes overlap, the probes blend. A probe that
     /// is new or changed is captured at the next draw, from what that draw shows but its signs,
     /// lit by the sun, the lamps and the environment. It is the same for each view.
     pub fn set_probes(&mut self, probes: &[Probe]) {
