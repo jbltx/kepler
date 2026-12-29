@@ -2,7 +2,8 @@
 //! files or in `data:` URIs.
 
 use crate::{
-    Channel, Clip, Image, Interpolation, Matrix, Model, Node, Part, Path, Skin, Textures, Trs,
+    Alpha, Camera, Channel, Clip, Filter, Image, Interpolation, Light, LightKind, Map, Matrix,
+    Mode, Model, Morph, Node, Part, Path, Projection, Sampler, Skin, Target, Textures, Trs, Wrap,
 };
 use kepler_math::{Quat, Vec3};
 use serde::Deserialize;
@@ -12,6 +13,8 @@ const MAGIC: u32 = 0x4654_6C67;
 const JSON: u32 = 0x4E4F_534A;
 const BIN: u32 = 0x004E_4942;
 const TRIANGLES: u32 = 4;
+/// The extensions that a file may require.
+const SUPPORTED: [&str; 2] = ["KHR_lights_punctual", "KHR_texture_transform"];
 
 /// Gives the bytes of the file that a relative URI names, such as `textures/wood.png`: from the
 /// folder of the model, with `/` between folders and the `%` escapes already decoded.
@@ -38,9 +41,15 @@ fn error<T>(why: impl Into<String>) -> Result<T, Error> {
 struct Root {
     /// Optional to serde, so that its absence gets a clear message.
     asset: Option<JAsset>,
-    /// Extensions that a reader must understand. This one understands none yet.
+    /// Extensions that a reader must understand. This one understands those of [`SUPPORTED`].
     #[serde(default)]
     extensions_required: Vec<String>,
+    #[serde(default)]
+    extensions: JRootExtensions,
+    #[serde(default)]
+    cameras: Vec<JCamera>,
+    #[serde(default)]
+    samplers: Vec<JTextureSampler>,
     scene: Option<usize>,
     #[serde(default)]
     scenes: Vec<JScene>,
@@ -66,6 +75,70 @@ struct Root {
     images: Vec<JImage>,
 }
 
+#[derive(Default, Deserialize)]
+struct JRootExtensions {
+    #[serde(rename = "KHR_lights_punctual")]
+    lights: Option<JLights>,
+}
+
+#[derive(Deserialize)]
+struct JLights {
+    #[serde(default)]
+    lights: Vec<JLight>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct JLight {
+    #[serde(rename = "type")]
+    kind: String,
+    color: Option<[f32; 3]>,
+    intensity: Option<f32>,
+    range: Option<f32>,
+    spot: Option<JSpot>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct JSpot {
+    inner_cone_angle: Option<f32>,
+    outer_cone_angle: Option<f32>,
+}
+
+#[derive(Deserialize)]
+struct JCamera {
+    #[serde(rename = "type")]
+    kind: String,
+    perspective: Option<JPerspective>,
+    orthographic: Option<JOrthographic>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct JPerspective {
+    aspect_ratio: Option<f32>,
+    yfov: f32,
+    zfar: Option<f32>,
+    znear: f32,
+}
+
+#[derive(Deserialize)]
+struct JOrthographic {
+    xmag: f32,
+    ymag: f32,
+    zfar: f32,
+    znear: f32,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct JTextureSampler {
+    mag_filter: Option<u32>,
+    min_filter: Option<u32>,
+    wrap_s: Option<u32>,
+    wrap_t: Option<u32>,
+}
+
 #[derive(Deserialize)]
 struct JScene {
     #[serde(default)]
@@ -83,11 +156,27 @@ struct JNode {
     rotation: Option<[f32; 4]>,
     scale: Option<[f32; 3]>,
     matrix: Option<[f32; 16]>,
+    camera: Option<usize>,
+    weights: Option<Vec<f32>>,
+    #[serde(default)]
+    extensions: JNodeExtensions,
+}
+
+#[derive(Default, Deserialize)]
+struct JNodeExtensions {
+    #[serde(rename = "KHR_lights_punctual")]
+    light: Option<JLightRef>,
+}
+
+#[derive(Deserialize)]
+struct JLightRef {
+    light: usize,
 }
 
 #[derive(Deserialize)]
 struct JMesh {
     primitives: Vec<JPrimitive>,
+    weights: Option<Vec<f32>>,
 }
 
 #[derive(Deserialize)]
@@ -96,6 +185,8 @@ struct JPrimitive {
     indices: Option<usize>,
     material: Option<usize>,
     mode: Option<u32>,
+    #[serde(default)]
+    targets: Vec<BTreeMap<String, usize>>,
 }
 
 #[derive(Deserialize)]
@@ -117,7 +208,31 @@ struct JAccessor {
     count: usize,
     #[serde(rename = "type")]
     kind: String,
-    sparse: Option<serde_json::Value>,
+    sparse: Option<JSparse>,
+}
+
+#[derive(Deserialize)]
+struct JSparse {
+    count: usize,
+    indices: JSparseIndices,
+    values: JSparseValues,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct JSparseIndices {
+    buffer_view: usize,
+    #[serde(default)]
+    byte_offset: usize,
+    component_type: u32,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct JSparseValues {
+    buffer_view: usize,
+    #[serde(default)]
+    byte_offset: usize,
 }
 
 #[derive(Deserialize)]
@@ -142,6 +257,13 @@ struct JBuffer {
 struct JMaterial {
     pbr_metallic_roughness: Option<JPbr>,
     normal_texture: Option<JTextureRef>,
+    occlusion_texture: Option<JTextureRef>,
+    emissive_texture: Option<JTextureRef>,
+    emissive_factor: Option<[f32; 3]>,
+    alpha_mode: Option<String>,
+    alpha_cutoff: Option<f32>,
+    #[serde(default)]
+    double_sided: bool,
 }
 
 #[derive(Deserialize)]
@@ -160,11 +282,33 @@ struct JTextureRef {
     index: usize,
     #[serde(default)]
     tex_coord: usize,
+    /// Of a normal texture.
+    scale: Option<f32>,
+    /// Of an occlusion texture.
+    strength: Option<f32>,
+    #[serde(default)]
+    extensions: JTextureRefExtensions,
+}
+
+#[derive(Default, Deserialize)]
+struct JTextureRefExtensions {
+    #[serde(rename = "KHR_texture_transform")]
+    transform: Option<JTransform>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct JTransform {
+    offset: Option<[f32; 2]>,
+    rotation: Option<f32>,
+    scale: Option<[f32; 2]>,
+    tex_coord: Option<usize>,
 }
 
 #[derive(Deserialize)]
 struct JTexture {
     source: Option<usize>,
+    sampler: Option<usize>,
 }
 
 #[derive(Deserialize)]
@@ -227,7 +371,11 @@ pub fn read(bytes: &[u8], files: &mut Files) -> Result<Model, Error> {
         }
         Some(_) => {}
     }
-    if let Some(extension) = root.extensions_required.first() {
+    if let Some(extension) = root
+        .extensions_required
+        .iter()
+        .find(|e| !SUPPORTED.contains(&e.as_str()))
+    {
         return error(format!(
             "needs the extension {extension}, which isn't supported"
         ));
@@ -249,25 +397,29 @@ pub fn read(bytes: &[u8], files: &mut Files) -> Result<Model, Error> {
         .collect::<Result<_, _>>()?;
     let shown = shown(&root)?;
     let mut parts = vec![];
+    let (mut cameras, mut lights) = (vec![], vec![]);
     for (node, n) in root.nodes.iter().enumerate() {
         if !shown[node] {
             continue;
         }
         if let Some(mesh) = n.mesh {
-            let mesh = root
-                .meshes
-                .get(mesh)
-                .ok_or_else(|| Error(format!("node {node}: no mesh {mesh}")))?;
+            let mesh = &root.meshes[mesh];
             for primitive in &mesh.primitives {
                 parts.push(file.part(node, n.skin, primitive)?);
             }
+        }
+        if let Some(camera) = n.camera {
+            cameras.push(camera_of(&root, node, camera)?);
+        }
+        if let Some(light) = &n.extensions.light {
+            lights.push(light_of(&root, node, light.light)?);
         }
     }
     let clips = root
         .animations
         .iter()
         .enumerate()
-        .map(|(i, a)| file.clip(i, a))
+        .map(|(i, a)| file.clip(i, a, &nodes))
         .collect::<Result<_, _>>()?;
     Ok(Model {
         nodes,
@@ -275,6 +427,88 @@ pub fn read(bytes: &[u8], files: &mut Files) -> Result<Model, Error> {
         skins,
         parts,
         clips,
+        cameras,
+        lights,
+    })
+}
+
+fn camera_of(root: &Root, node: usize, i: usize) -> Result<Camera, Error> {
+    let at = |what: &str| Error(format!("node {node}: camera {i}: {what}"));
+    let camera = root.cameras.get(i).ok_or_else(|| at("there is none"))?;
+    let projection = match (
+        camera.kind.as_str(),
+        &camera.perspective,
+        &camera.orthographic,
+    ) {
+        ("perspective", Some(p), _) => {
+            let far_enough = p.zfar.is_none_or(|far| far > p.znear);
+            let aspect = p.aspect_ratio.is_none_or(|a| a > 0.0);
+            if !(p.yfov > 0.0 && p.yfov < std::f32::consts::PI && p.znear > 0.0)
+                || !far_enough
+                || !aspect
+            {
+                return Err(at(
+                    "a field of view, an aspect or a near and far that can't be",
+                ));
+            }
+            Projection::Perspective {
+                y_fov: p.yfov,
+                aspect: p.aspect_ratio,
+                near: p.znear,
+                far: p.zfar,
+            }
+        }
+        ("orthographic", _, Some(o)) => {
+            if o.xmag == 0.0 || o.ymag == 0.0 || o.znear < 0.0 || o.zfar <= o.znear {
+                return Err(at("a size or a near and far that can't be"));
+            }
+            Projection::Orthographic {
+                x_mag: o.xmag,
+                y_mag: o.ymag,
+                near: o.znear,
+                far: o.zfar,
+            }
+        }
+        (kind, _, _) => return Err(at(&format!("no {kind} projection"))),
+    };
+    Ok(Camera { node, projection })
+}
+
+fn light_of(root: &Root, node: usize, i: usize) -> Result<Light, Error> {
+    let at = |what: &str| Error(format!("node {node}: light {i}: {what}"));
+    let light = root
+        .extensions
+        .lights
+        .as_ref()
+        .and_then(|l| l.lights.get(i))
+        .ok_or_else(|| at("there is none"))?;
+    let kind = match light.kind.as_str() {
+        "directional" => LightKind::Directional,
+        "point" => LightKind::Point,
+        "spot" => {
+            let spot = light.spot.as_ref();
+            let inner = spot.and_then(|s| s.inner_cone_angle).unwrap_or(0.0);
+            let outer = spot
+                .and_then(|s| s.outer_cone_angle)
+                .unwrap_or(std::f32::consts::FRAC_PI_4);
+            if !(inner >= 0.0 && inner < outer && outer <= std::f32::consts::FRAC_PI_2) {
+                return Err(at("cone angles that can't be"));
+            }
+            LightKind::Spot { inner, outer }
+        }
+        other => return Err(at(&format!("no {other} light"))),
+    };
+    let intensity = light.intensity.unwrap_or(1.0);
+    let range = light.range.filter(|_| kind != LightKind::Directional);
+    if intensity < 0.0 || range.is_some_and(|r| r <= 0.0) {
+        return Err(at("an intensity or a range that can't be"));
+    }
+    Ok(Light {
+        node,
+        kind,
+        color: light.color.unwrap_or([1.0; 3]),
+        intensity,
+        range,
     })
 }
 
@@ -510,9 +744,11 @@ impl File<'_, '_> {
                 let [sx, sy, sz] = n.scale.unwrap_or([1.0; 3]);
                 let numbers = [x, y, z, qx, qy, qz, qw, sx, sy, sz];
                 let matrix = n.matrix.map(Matrix);
+                let weights = self.weights(i, n)?;
                 if !numbers
                     .iter()
                     .chain(matrix.iter().flat_map(|m| &m.0))
+                    .chain(&weights)
                     .all(|v| v.is_finite())
                 {
                     return error(format!("node {i}: a number that isn't finite"));
@@ -532,9 +768,37 @@ impl File<'_, '_> {
                         scale: Vec3::new(sx, sy, sz),
                     },
                     matrix,
+                    weights,
                 })
             })
             .collect()
+    }
+
+    /// The weights of the morph targets of node `i`'s mesh without a clip: the node's own, or else
+    /// the mesh's, or else none of each target. Checks that the node has its mesh, and that each
+    /// primitive of it has as many targets.
+    fn weights(&self, i: usize, n: &JNode) -> Result<Vec<f32>, Error> {
+        let Some(mesh) = n.mesh else {
+            return Ok(vec![]);
+        };
+        let at = |what: &str| Error(format!("node {i}: {what}"));
+        let mesh = self
+            .root
+            .meshes
+            .get(mesh)
+            .ok_or_else(|| at(&format!("no mesh {mesh}")))?;
+        let targets = mesh.primitives.first().map_or(0, |p| p.targets.len());
+        if mesh.primitives.iter().any(|p| p.targets.len() != targets) {
+            return Err(at("primitives with different numbers of morph targets"));
+        }
+        let weights = match (&n.weights, &mesh.weights) {
+            (Some(w), _) | (None, Some(w)) => w.clone(),
+            (None, None) => vec![0.0; targets],
+        };
+        if weights.len() != targets {
+            return Err(at("not one weight for each morph target"));
+        }
+        Ok(weights)
     }
 
     fn skin(&self, i: usize, skin: &JSkin) -> Result<Skin, Error> {
@@ -564,9 +828,6 @@ impl File<'_, '_> {
 
     fn part(&self, node: usize, skin: Option<usize>, p: &JPrimitive) -> Result<Part, Error> {
         let at = |what: &str| format!("node {node}: {what}");
-        if p.mode.unwrap_or(TRIANGLES) != TRIANGLES {
-            return error(at("only triangles are supported"));
-        }
         let attribute = |name: &str| p.attributes.get(name).copied();
         let Some(positions) = attribute("POSITION") else {
             return error(at("no POSITION"));
@@ -579,9 +840,11 @@ impl File<'_, '_> {
                 (0..u32::try_from(count).map_err(|_| Error(at("too many vertices")))?).collect()
             }
         };
-        if !indices.len().is_multiple_of(3) || indices.iter().any(|&i| i as usize >= count) {
-            return error(at("indices that make no triangles"));
+        if indices.iter().any(|&i| i as usize >= count) {
+            return error(at("an index past the last vertex"));
         }
+        let (mode, indices) =
+            lists(p.mode.unwrap_or(TRIANGLES), indices).map_err(|e| Error(at(&e)))?;
         let normals = match attribute("NORMAL") {
             Some(accessor) => Some(self.vectors(accessor)?),
             None => None,
@@ -643,30 +906,136 @@ impl File<'_, '_> {
             normal: self.texture(material.and_then(|m| m.normal_texture.as_ref()))?,
             metallic_roughness: self
                 .texture(pbr.and_then(|pbr| pbr.metallic_roughness_texture.as_ref()))?,
+            occlusion: self.texture(material.and_then(|m| m.occlusion_texture.as_ref()))?,
+            emissive: self.texture(material.and_then(|m| m.emissive_texture.as_ref()))?,
         };
-        let uvs: Vec<[f32; 2]> = match attribute("TEXCOORD_0") {
+        let maps = [
+            &textures.base_color,
+            &textures.normal,
+            &textures.metallic_roughness,
+            &textures.occlusion,
+            &textures.emissive,
+        ];
+        let uvs = |set: u8| -> Result<Vec<[f32; 2]>, Error> {
+            let name = format!("TEXCOORD_{set}");
+            match attribute(&name) {
+                Some(accessor) => {
+                    let (values, width) = self.floats(accessor)?;
+                    if width != 2 || values.len() != 2 * count {
+                        return error(at(&format!("not one {name} for each POSITION")));
+                    }
+                    Ok(values.as_chunks::<2>().0.to_vec())
+                }
+                None if maps
+                    .iter()
+                    .any(|m| m.as_ref().is_some_and(|m| m.set == set)) =>
+                {
+                    error(at(&format!("a texture needs {name}")))
+                }
+                None => Ok(vec![]),
+            }
+        };
+        let (uvs, uvs1) = (uvs(0)?, uvs(1)?);
+        let colors: Vec<[f32; 4]> = match attribute("COLOR_0") {
             Some(accessor) => {
                 let (values, width) = self.floats(accessor)?;
-                if width != 2 || values.len() != 2 * count {
-                    return error(at("not one TEXCOORD_0 for each POSITION"));
+                if !matches!(width, 3 | 4) || values.len() != width * count {
+                    return error(at("not one COLOR_0 for each POSITION"));
                 }
-                values.as_chunks::<2>().0.to_vec()
+                values
+                    .chunks_exact(width)
+                    .map(|c| [c[0], c[1], c[2], c.get(3).copied().unwrap_or(1.0)])
+                    .collect()
             }
-            None if textures == Textures::default() => vec![],
-            None => return error(at("a texture needs TEXCOORD_0")),
+            None => vec![],
         };
-        let (positions, normals, joints, weights, uvs, indices) = match normals {
-            Some(normals) => (positions, normals, joints, weights, uvs, indices),
-            // glTF asks for flat normals, so each triangle gets its own three vertices.
-            None => (
-                unweld(&positions, &indices),
-                flat_normals(&positions, &indices),
-                unweld(&joints, &indices),
-                unweld(&weights, &indices),
-                unweld(&uvs, &indices),
-                (0..u32::try_from(indices.len()).map_err(|_| Error(at("too many vertices")))?)
-                    .collect(),
-            ),
+        let mut targets = vec![];
+        for (t, target) in p.targets.iter().enumerate() {
+            let read = |name: &str| -> Result<Vec<Vec3>, Error> {
+                let Some(accessor) = target.get(name) else {
+                    return Ok(vec![]);
+                };
+                let values = self.vectors(*accessor)?;
+                if values.len() != count {
+                    return error(at(&format!(
+                        "morph target {t}: not one {name} for each vertex"
+                    )));
+                }
+                Ok(values)
+            };
+            let positions = read("POSITION")?;
+            targets.push(Target {
+                positions: if positions.is_empty() {
+                    vec![Vec3::ZERO; count]
+                } else {
+                    positions
+                },
+                normals: read("NORMAL")?,
+            });
+        }
+        let (positions, normals, joints, weights, uvs, uvs1, colors, targets, indices) =
+            match normals {
+                Some(normals) => (
+                    positions, normals, joints, weights, uvs, uvs1, colors, targets, indices,
+                ),
+                // glTF asks for flat normals, so each triangle gets its own three vertices.
+                None if mode == Mode::Triangles => {
+                    let flat = flat_normals(&positions, &indices);
+                    let targets = targets
+                        .iter()
+                        .map(|t| {
+                            // A target moves the corners, which turns the faces.
+                            let moved: Vec<Vec3> = positions
+                                .iter()
+                                .zip(&t.positions)
+                                .map(|(&p, &d)| p + d)
+                                .collect();
+                            let turned = flat_normals(&moved, &indices);
+                            Target {
+                                positions: unweld(&t.positions, &indices),
+                                normals: turned.iter().zip(&flat).map(|(&a, &b)| a - b).collect(),
+                            }
+                        })
+                        .collect();
+                    (
+                        unweld(&positions, &indices),
+                        flat,
+                        unweld(&joints, &indices),
+                        unweld(&weights, &indices),
+                        unweld(&uvs, &indices),
+                        unweld(&uvs1, &indices),
+                        unweld(&colors, &indices),
+                        targets,
+                        (0..u32::try_from(indices.len())
+                            .map_err(|_| Error(at("too many vertices")))?)
+                            .collect(),
+                    )
+                }
+                // Lines and points without normals aren't lit.
+                None => (
+                    positions,
+                    vec![Vec3::ZERO; count],
+                    joints,
+                    weights,
+                    uvs,
+                    uvs1,
+                    colors,
+                    targets,
+                    indices,
+                ),
+            };
+        let alpha = match material.and_then(|m| m.alpha_mode.as_deref()) {
+            None | Some("OPAQUE") => Alpha::Opaque,
+            Some("MASK") => {
+                let cutoff = material.and_then(|m| m.alpha_cutoff).unwrap_or(0.5);
+                // JSON has no NaN.
+                if cutoff < 0.0 {
+                    return error(at("an alpha cutoff below zero"));
+                }
+                Alpha::Mask { cutoff }
+            }
+            Some("BLEND") => Alpha::Blend,
+            Some(other) => return error(at(&format!("no alpha mode {other}"))),
         };
         Ok(Part {
             node,
@@ -676,32 +1045,81 @@ impl File<'_, '_> {
             joints,
             weights,
             indices: indices.into(),
+            mode,
             color: [factor[0], factor[1], factor[2]].map(srgb),
+            opacity: factor[3],
+            alpha,
+            double_sided: material.is_some_and(|m| m.double_sided),
+            emissive: material.and_then(|m| m.emissive_factor).unwrap_or([0.0; 3]),
             roughness: pbr.and_then(|pbr| pbr.roughness_factor).unwrap_or(1.0),
             metalness: pbr.and_then(|pbr| pbr.metallic_factor).unwrap_or(1.0),
             uvs: uvs.into(),
+            uvs1: uvs1.into(),
+            colors: colors.into(),
             textures,
+            targets,
         })
     }
 
-    /// The picture of a texture of a material, decoded.
-    fn texture(&self, texture: Option<&JTextureRef>) -> Result<Option<Image>, Error> {
+    /// A texture of a material: its picture, decoded, and how to read it.
+    fn texture(&self, texture: Option<&JTextureRef>) -> Result<Option<Map>, Error> {
         let Some(texture) = texture else {
             return Ok(None);
         };
         let at = |what: &str| Error(format!("texture {}: {what}", texture.index));
-        if texture.tex_coord != 0 {
-            return Err(at("only TEXCOORD_0 is supported"));
-        }
-        let image = self
+        let transform = texture.extensions.transform.as_ref();
+        let set = transform
+            .and_then(|t| t.tex_coord)
+            .unwrap_or(texture.tex_coord);
+        let set = match set {
+            0 => 0,
+            1 => 1,
+            _ => return Err(at("only TEXCOORD_0 and TEXCOORD_1 are supported")),
+        };
+        let found = self
             .root
             .textures
             .get(texture.index)
-            .ok_or_else(|| at("no such texture"))?
-            .source
-            .ok_or_else(|| at("no picture"))?;
+            .ok_or_else(|| at("no such texture"))?;
+        let image = found.source.ok_or_else(|| at("no picture"))?;
+        let sampler = match found.sampler {
+            None => Sampler::default(),
+            Some(i) => sampler(
+                self.root
+                    .samplers
+                    .get(i)
+                    .ok_or_else(|| at(&format!("no sampler {i}")))?,
+            )
+            .map_err(|e| at(&format!("sampler {i}: {e}")))?,
+        };
+        let transform = match transform {
+            None => Map::IDENTITY,
+            Some(t) => {
+                let [x, y] = t.offset.unwrap_or([0.0; 2]);
+                let [sx, sy] = t.scale.unwrap_or([1.0; 2]);
+                let (sin, cos) = kepler_math::f32::sin_cos(t.rotation.unwrap_or(0.0));
+                // Offset, then rotation, then scale, as `KHR_texture_transform` multiplies them.
+                [cos * sx, sin * sy, x, -sin * sx, cos * sy, y]
+            }
+        };
+        let strength = texture.scale.or(texture.strength).unwrap_or(1.0);
+        if !transform.iter().chain([&strength]).all(|v| v.is_finite()) {
+            return Err(at("a number that isn't finite"));
+        }
+        let image = self.image(image, &at)?;
+        Ok(Some(Map {
+            image,
+            set,
+            sampler,
+            transform,
+            strength,
+        }))
+    }
+
+    /// Picture `image`, decoded once for all the textures that use it.
+    fn image(&self, image: usize, at: &dyn Fn(&str) -> Error) -> Result<Image, Error> {
         if let Some(decoded) = self.images.borrow().get(&image) {
-            return Ok(Some(decoded.clone()));
+            return Ok(decoded.clone());
         }
         let picture = self
             .root
@@ -718,7 +1136,7 @@ impl File<'_, '_> {
         };
         let decoded = crate::image::decode(&bytes).map_err(|e| in_picture(e.0))?;
         self.images.borrow_mut().insert(image, decoded.clone());
-        Ok(Some(decoded))
+        Ok(decoded)
     }
 
     /// The bytes of a buffer view.
@@ -739,23 +1157,25 @@ impl File<'_, '_> {
             .ok_or_else(|| at("it goes past its buffer"))
     }
 
-    fn clip(&self, i: usize, a: &JAnimation) -> Result<Clip, Error> {
+    fn clip(&self, i: usize, a: &JAnimation, nodes: &[Node]) -> Result<Clip, Error> {
         let name = a.name.clone().unwrap_or_else(|| format!("clip {i}"));
         let at = |what: &str| format!("clip {name}: {what}");
         let mut channels = vec![];
+        let mut morphs = vec![];
         let mut seconds: f32 = 0.0;
         for c in &a.channels {
             let path = match c.target.path.as_str() {
-                "translation" => Path::Translation,
-                "rotation" => Path::Rotation,
-                "scale" => Path::Scale,
-                // Morph targets don't move joints.
+                "translation" => Some(Path::Translation),
+                "rotation" => Some(Path::Rotation),
+                "scale" => Some(Path::Scale),
+                "weights" => None,
+                // Such as the `pointer` of an extension that isn't required.
                 _ => continue,
             };
             let Some(node) = c.target.node.filter(|&n| n < self.root.nodes.len()) else {
                 return error(at("a channel without a node"));
             };
-            if self.root.nodes[node].matrix.is_some() {
+            if path.is_some() && self.root.nodes[node].matrix.is_some() {
                 return error(at("a channel moves a node that has a matrix"));
             }
             let Some(sampler) = a.samplers.get(c.sampler) else {
@@ -772,12 +1192,29 @@ impl File<'_, '_> {
                 return error(at("times that don't rise"));
             }
             let (values, width) = self.floats(sampler.output)?;
-            let want = if path == Path::Rotation { 4 } else { 3 };
             let per_time = if interpolation == Interpolation::CubicSpline {
                 3
             } else {
                 1
             };
+            seconds = seconds.max(*times.last().expect("not empty"));
+            let Some(path) = path else {
+                let targets = nodes[node].weights.len();
+                if targets == 0 {
+                    return error(at("a channel of weights for a node without morph targets"));
+                }
+                if width != 1 || values.len() != times.len() * per_time * targets {
+                    return error(at("not one weight for each morph target and time"));
+                }
+                morphs.push(Morph {
+                    node,
+                    interpolation,
+                    times,
+                    values,
+                });
+                continue;
+            };
+            let want = if path == Path::Rotation { 4 } else { 3 };
             if width != want || values.len() != times.len() * per_time * want {
                 return error(at("not one value for each time"));
             }
@@ -785,7 +1222,6 @@ impl File<'_, '_> {
                 .chunks_exact(want)
                 .map(|v| [v[0], v[1], v[2], v.get(3).copied().unwrap_or(0.0)])
                 .collect();
-            seconds = seconds.max(*times.last().expect("not empty"));
             channels.push(Channel {
                 node,
                 path,
@@ -799,6 +1235,7 @@ impl File<'_, '_> {
             seconds,
             channels,
             markers: vec![],
+            morphs,
         })
     }
 
@@ -859,13 +1296,11 @@ impl File<'_, '_> {
             .ok_or_else(|| Error(format!("no accessor {i}")))
     }
 
-    /// Every number of an accessor, exactly.
+    /// Every number of an accessor, exactly: those of its view, or zeros, and then those that it
+    /// replaces sparsely.
     fn raw(&self, i: usize) -> Result<(Vec<f64>, usize), Error> {
         let a = self.accessor(i)?;
         let at = |what: &str| Error(format!("accessor {i}: {what}"));
-        if a.sparse.is_some() {
-            return Err(at("sparse accessors are not supported"));
-        }
         let width = match a.kind.as_str() {
             "SCALAR" => 1,
             "VEC2" => 2,
@@ -875,46 +1310,176 @@ impl File<'_, '_> {
             "MAT4" => 16,
             other => return Err(at(&format!("no type {other}"))),
         };
-        let size = match a.component_type {
-            5120 | 5121 => 1,
-            5122 | 5123 => 2,
-            5125 | 5126 => 4,
-            other => return Err(at(&format!("no component type {other}"))),
-        };
-        let Some(view) = a.buffer_view else {
-            // All zeros, as glTF says.
-            return Ok((vec![0.0; a.count * width], width));
-        };
-        let data = self.view(view)?;
-        let view = &self.root.buffer_views[view];
+        let size = size(a.component_type)
+            .ok_or_else(|| at(&format!("no component type {}", a.component_type)))?;
         // Matrices of small numbers have padding in each column, which no model here uses.
         if size < 4 && a.kind.starts_with("MAT") {
             return Err(at("matrices of small numbers are not supported"));
         }
-        let element = width * size;
-        let stride = view.byte_stride.unwrap_or(element);
-        if stride < element {
-            return Err(at("a stride shorter than an element"));
-        }
-        let mut values = Vec::with_capacity(a.count * width);
-        for e in 0..a.count {
-            let start = a.byte_offset + e * stride;
-            let bytes = data
-                .get(start..start + element)
-                .ok_or_else(|| at("it goes past its buffer view"))?;
-            for c in bytes.chunks_exact(size) {
-                values.push(match (a.component_type, c) {
-                    (5120, [b]) => f64::from(i8::from_le_bytes([*b])),
-                    (5121, [b]) => f64::from(*b),
-                    (5122, [a, b]) => f64::from(i16::from_le_bytes([*a, *b])),
-                    (5123, [a, b]) => f64::from(u16::from_le_bytes([*a, *b])),
-                    (5125, w) => f64::from(u32::from_le_bytes(w.try_into().expect("4 bytes"))),
-                    (_, w) => f64::from(f32::from_le_bytes(w.try_into().expect("4 bytes"))),
-                });
+        let mut values = match a.buffer_view {
+            Some(view) => {
+                let data = self.view(view)?;
+                let stride = self.root.buffer_views[view].byte_stride;
+                run(
+                    data,
+                    a.byte_offset,
+                    a.count,
+                    width,
+                    a.component_type,
+                    stride,
+                )
+                .map_err(|e| at(&e))?
+            }
+            // All zeros, as glTF says.
+            None => vec![0.0; a.count * width],
+        };
+        if let Some(sparse) = &a.sparse {
+            let (indices, kind) = (&sparse.indices, sparse.indices.component_type);
+            if !matches!(kind, 5121 | 5123 | 5125) {
+                return Err(at("sparse indices that aren't unsigned whole numbers"));
+            }
+            let data = self.view(indices.buffer_view)?;
+            let indices = run(data, indices.byte_offset, sparse.count, 1, kind, None)
+                .map_err(|e| at(&format!("sparse indices: {e}")))?;
+            let data = self.view(sparse.values.buffer_view)?;
+            let replaced = run(
+                data,
+                sparse.values.byte_offset,
+                sparse.count,
+                width,
+                a.component_type,
+                None,
+            )
+            .map_err(|e| at(&format!("sparse values: {e}")))?;
+            if indices.windows(2).any(|w| w[0] >= w[1]) {
+                return Err(at("sparse indices that don't rise"));
+            }
+            for (&index, value) in indices.iter().zip(replaced.chunks_exact(width)) {
+                // Whole numbers below 2^32, exactly.
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                let index = index as usize;
+                let Some(element) = values.get_mut(index * width..(index + 1) * width) else {
+                    return Err(at("a sparse index past the last element"));
+                };
+                element.copy_from_slice(value);
             }
         }
         Ok((values, width))
     }
+}
+
+/// `count` elements of `width` numbers of type `kind`, from `offset` in the bytes of a buffer view,
+/// `stride` bytes apart or next to each other.
+fn run(
+    data: &[u8],
+    offset: usize,
+    count: usize,
+    width: usize,
+    kind: u32,
+    stride: Option<usize>,
+) -> Result<Vec<f64>, String> {
+    let size = size(kind).ok_or_else(|| format!("no component type {kind}"))?;
+    let element = width * size;
+    let stride = stride.unwrap_or(element);
+    if stride < element {
+        return Err("a stride shorter than an element".into());
+    }
+    let mut values = Vec::with_capacity(count * width);
+    for e in 0..count {
+        let start = offset + e * stride;
+        let bytes = data
+            .get(start..start + element)
+            .ok_or("it goes past its buffer view")?;
+        for c in bytes.chunks_exact(size) {
+            values.push(match (kind, c) {
+                (5120, [b]) => f64::from(i8::from_le_bytes([*b])),
+                (5121, [b]) => f64::from(*b),
+                (5122, [a, b]) => f64::from(i16::from_le_bytes([*a, *b])),
+                (5123, [a, b]) => f64::from(u16::from_le_bytes([*a, *b])),
+                (5125, w) => f64::from(u32::from_le_bytes(w.try_into().expect("4 bytes"))),
+                (_, w) => f64::from(f32::from_le_bytes(w.try_into().expect("4 bytes"))),
+            });
+        }
+    }
+    Ok(values)
+}
+
+/// The bytes of one number of a glTF component type.
+fn size(kind: u32) -> Option<usize> {
+    match kind {
+        5120 | 5121 => Some(1),
+        5122 | 5123 => Some(2),
+        5125 | 5126 => Some(4),
+        _ => None,
+    }
+}
+
+/// The indices of a glTF primitive `mode` as a list of triangles, lines or points.
+fn lists(mode: u32, indices: Vec<u32>) -> Result<(Mode, Vec<u32>), String> {
+    let n = indices.len();
+    let ends = |pairs: usize| -> Vec<u32> {
+        (0..pairs)
+            .flat_map(|i| [indices[i], indices[(i + 1) % n]])
+            .collect()
+    };
+    Ok(match mode {
+        0 => (Mode::Points, indices),
+        1 if n.is_multiple_of(2) => (Mode::Lines, indices),
+        1 => return Err("indices that make no lines".into()),
+        // A loop of one vertex is a point, which makes no line.
+        2 if n >= 2 => (Mode::Lines, ends(n)),
+        3 => (Mode::Lines, ends(n.saturating_sub(1))),
+        2 => (Mode::Lines, vec![]),
+        TRIANGLES if n.is_multiple_of(3) => (Mode::Triangles, indices),
+        TRIANGLES => return Err("indices that make no triangles".into()),
+        // Every other triangle of a strip turns the other way, so two of its corners swap.
+        5 => (
+            Mode::Triangles,
+            (0..n.saturating_sub(2))
+                .flat_map(|i| {
+                    let odd = i % 2;
+                    [indices[i], indices[i + 1 + odd], indices[i + 2 - odd]]
+                })
+                .collect(),
+        ),
+        6 => (
+            Mode::Triangles,
+            (0..n.saturating_sub(2))
+                .flat_map(|i| [indices[i + 1], indices[i + 2], indices[0]])
+                .collect(),
+        ),
+        other => return Err(format!("no primitive mode {other}")),
+    })
+}
+
+/// A glTF sampler. Filters that it leaves out are smooth.
+fn sampler(s: &JTextureSampler) -> Result<Sampler, String> {
+    let wrap = |w: Option<u32>| match w {
+        None | Some(10497) => Ok(Wrap::Repeat),
+        Some(33648) => Ok(Wrap::Mirror),
+        Some(33071) => Ok(Wrap::Clamp),
+        Some(other) => Err(format!("no wrap mode {other}")),
+    };
+    let magnify = match s.mag_filter {
+        None | Some(9729) => Filter::Linear,
+        Some(9728) => Filter::Nearest,
+        Some(other) => return Err(format!("no magnification filter {other}")),
+    };
+    let (minify, mipmaps) = match s.min_filter {
+        None | Some(9987) => (Filter::Linear, Some(Filter::Linear)),
+        Some(9728) => (Filter::Nearest, None),
+        Some(9729) => (Filter::Linear, None),
+        Some(9984) => (Filter::Nearest, Some(Filter::Nearest)),
+        Some(9985) => (Filter::Linear, Some(Filter::Nearest)),
+        Some(9986) => (Filter::Nearest, Some(Filter::Linear)),
+        Some(other) => return Err(format!("no minification filter {other}")),
+    };
+    Ok(Sampler {
+        wrap: [wrap(s.wrap_s)?, wrap(s.wrap_t)?],
+        magnify,
+        minify,
+        mipmaps,
+    })
 }
 
 /// The vertex of each index, in their order. Empty stays empty.
@@ -989,6 +1554,9 @@ mod tests {
             rotation: None,
             scale: None,
             matrix: None,
+            camera: None,
+            weights: None,
+            extensions: JNodeExtensions::default(),
         };
         assert_eq!(order(&[node(vec![1]), node(vec![])]).unwrap(), [0, 1]);
         assert!(order(&[node(vec![1]), node(vec![0])]).is_err());

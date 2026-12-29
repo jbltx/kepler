@@ -243,10 +243,7 @@ fn a_figure_is_drawn_where_its_transform_puts_it() {
         indices: vec![0, 1, 2, 0, 2, 3].into(),
         color: [30, 30, 220],
         uvs: [].into(),
-        base_color: None,
-        normal: None,
-        material: Material::PLAIN,
-        surface: None,
+        ..Figure::default()
     };
     let picture = Picture::with_figures(&gpu, &[floor()], &[], std::slice::from_ref(&square));
     let [r, _, b] = picture.at(1.0, 0.0);
@@ -282,10 +279,7 @@ fn tile(x: f32, uv: impl Fn(f32, f32) -> [f32; 2]) -> Figure {
         indices: vec![0, 1, 2, 0, 2, 3].into(),
         color: [255, 255, 255],
         uvs: corners.map(|[x, z]| uv(x, z)).to_vec().into(),
-        base_color: None,
-        normal: None,
-        material: Material::PLAIN,
-        surface: None,
+        ..Figure::default()
     }
 }
 
@@ -740,4 +734,330 @@ fn the_shine_of_smooth_metal_under_a_close_lamp_stays_a_finite_number() {
     let broken = pixels().filter(|p| p[0] != 255).count();
     let brightest = pixels().map(|p| p[1]).max().unwrap_or(0);
     assert!(broken == 0 && brightest == 255, "{broken} {brightest}");
+}
+
+/// Red on the left half, blue on the right, opaque. Two pixels each, so that a smooth sampler
+/// mixes them only near the middle and the edge.
+fn red_blue() -> Texture {
+    let (red, blue) = ([255, 0, 0, 255], [0, 0, 255, 255]);
+    texture(&[red, red, blue, blue], 4)
+}
+
+/// U from 0 on the left of a [`tile`] to 1 on its right.
+fn across(x: f32, z: f32) -> [f32; 2] {
+    [(x + 1.0) / 2.0, (z + 1.0) / 2.0]
+}
+
+fn reddish([r, g, b]: [i32; 3]) -> bool {
+    r > g + 60 && r > b + 60
+}
+
+fn bluish([r, g, b]: [i32; 3]) -> bool {
+    b > r + 60 && b > g + 30
+}
+
+#[test]
+fn the_color_of_each_vertex_multiplies_the_figure_s() {
+    let Some(gpu) = gpu() else { return };
+    let red = Figure {
+        colors: vec![[1.0, 0.0, 0.0, 1.0]; 4].into(),
+        ..tile(0.0, across)
+    };
+    let picture = Picture::with_figures(&gpu, &[], &[], &[red]);
+    assert!(reddish(picture.at(0.0, 0.0)), "{:?}", picture.at(0.0, 0.0));
+}
+
+#[test]
+fn a_figure_gives_light_of_its_own() {
+    let Some(gpu) = gpu() else { return };
+    let black = Figure {
+        color: [0; 3],
+        ..tile(-2.0, across)
+    };
+    let glowing = Figure {
+        emissive: [1.0, 0.0, 0.0],
+        ..black.clone()
+    };
+    let without = Picture::with_figures(&gpu, &[], &[], std::slice::from_ref(&black));
+    assert!(
+        without.light(-2.0, 0.0) < 200,
+        "{:?}",
+        without.at(-2.0, 0.0)
+    );
+    // The picture of its light multiplies it: only the blue half glows, and only in blue.
+    let pictured = Figure {
+        emissive: [1.0; 3],
+        emissive_map: Some(red_blue()),
+        ..tile(2.0, across)
+    };
+    let pictured = Figure {
+        color: [0; 3],
+        ..pictured
+    };
+    let picture = Picture::with_figures(&gpu, &[], &[], &[glowing, pictured]);
+    assert!(
+        reddish(picture.at(-2.0, 0.0)),
+        "{:?}",
+        picture.at(-2.0, 0.0)
+    );
+    assert!(reddish(picture.at(1.3, 0.0)), "{:?}", picture.at(1.3, 0.0));
+    assert!(bluish(picture.at(2.7, 0.0)), "{:?}", picture.at(2.7, 0.0));
+}
+
+#[test]
+fn a_mask_cuts_out_what_is_below_its_cutoff_and_a_blend_shows_what_is_behind() {
+    let Some(gpu) = gpu() else { return };
+    // Clear on the left half, opaque on the right.
+    let (clear, opaque) = ([255, 255, 255, 0], [255; 4]);
+    let half = texture(&[clear, clear, opaque, opaque], 4);
+    let blue = |x, alpha| Figure {
+        color: [20, 20, 230],
+        base_color: Some(half.clone()),
+        alpha,
+        ..tile(x, across)
+    };
+    let red_floor = thing(
+        Shape::Box {
+            half: Vec3::new(4.0, 0.5, 4.0),
+        },
+        Vec3::Y * -0.5,
+        [230, 20, 20],
+    );
+    let figures = [
+        blue(-2.5, kepler_render::Alpha::Opaque),
+        blue(0.0, kepler_render::Alpha::Mask { cutoff: 0.5 }),
+        Figure {
+            opacity: 0.5,
+            ..blue(2.5, kepler_render::Alpha::Blend)
+        },
+    ];
+    let picture = Picture::with_figures(&gpu, &[red_floor], &[], &figures);
+    // Opaque: alpha doesn't show.
+    assert!(bluish(picture.at(-3.2, 0.0)), "{:?}", picture.at(-3.2, 0.0));
+    // A mask: the floor on the left, the figure on the right.
+    assert!(
+        reddish(picture.at(-0.6, 0.0)),
+        "{:?}",
+        picture.at(-0.6, 0.0)
+    );
+    assert!(bluish(picture.at(0.6, 0.0)), "{:?}", picture.at(0.6, 0.0));
+    // A blend: the floor on the left, and half of each on the right.
+    assert!(reddish(picture.at(1.9, 0.0)), "{:?}", picture.at(1.9, 0.0));
+    let [r, _, b] = picture.at(3.1, 0.0);
+    assert!(r > 60 && b > 60, "{:?}", picture.at(3.1, 0.0));
+}
+
+#[test]
+fn the_back_of_a_figure_shows_only_if_it_has_two_sides_and_then_is_lit_as_its_front() {
+    let Some(gpu) = gpu() else { return };
+    // Facing down, so that the eye above sees its back.
+    let down = |x| Figure {
+        color: [230, 230, 20],
+        normals: vec![-Vec3::Y; 4],
+        indices: vec![0, 2, 1, 0, 3, 2].into(),
+        ..tile(x, across)
+    };
+    let both = Figure {
+        double_sided: true,
+        ..down(1.5)
+    };
+    let up = Figure {
+        color: [230, 230, 20],
+        ..tile(-1.5, across)
+    };
+    let picture = Picture::with_figures(&gpu, &[floor()], &[], &[down(-1.5), both]);
+    // The same place facing up.
+    let up = Figure {
+        at: Transform {
+            position: Vec3::new(1.5, 0.5, 0.0),
+            ..up.at
+        },
+        ..up
+    };
+    let facing = Picture::with_figures(&gpu, &[floor()], &[], &[up]);
+    let empty = Picture::with_figures(&gpu, &[floor()], &[], &[]);
+    let near = |a: [i32; 3], b: [i32; 3]| (0..3).all(|i| (a[i] - b[i]).abs() <= 4);
+    // Its shadow falls on the floor, but the floor isn't yellow where it is.
+    let [r, _, b] = picture.at(-1.5, 0.0);
+    assert!(b + 40 > r, "one side: {:?}", picture.at(-1.5, 0.0));
+    assert!(
+        near(picture.at(1.5, 0.0), facing.at(1.5, 0.0)),
+        "{:?} {:?}",
+        picture.at(1.5, 0.0),
+        facing.at(1.5, 0.0)
+    );
+    assert!(!near(picture.at(1.5, 0.0), empty.at(1.5, 0.0)));
+}
+
+#[test]
+fn a_picture_is_read_with_its_transform_its_uv_set_and_its_sampler() {
+    use kepler_render::{Filter, Sampling, Samplings, Wrap};
+    let Some(gpu) = gpu() else { return };
+    let read = |x, sampling: Sampling| Figure {
+        base_color: Some(red_blue()),
+        uvs1: vec![[0.75, 0.5]; 4].into(),
+        sampling: Samplings {
+            base_color: sampling,
+            ..Samplings::default()
+        },
+        ..tile(x, across)
+    };
+    // Moved half a picture: blue on the left, red on the right.
+    let moved = read(
+        -3.0,
+        Sampling {
+            transform: [1.0, 0.0, 0.5, 0.0, 1.0, 0.0],
+            ..Sampling::default()
+        },
+    );
+    // The second UVs are on the blue half everywhere.
+    let second = read(
+        -0.5,
+        Sampling {
+            set: 1,
+            ..Sampling::default()
+        },
+    );
+    // From -1 to 2 across: beyond the picture on the right it is its blue edge, not red again.
+    let wide = |x, wrap| Figure {
+        uvs: [[-1.0, 0.5], [-1.0, 0.5], [2.0, 0.5], [2.0, 0.5]].into(),
+        ..read(
+            x,
+            Sampling {
+                wrap: [wrap; 2],
+                ..Sampling::default()
+            },
+        )
+    };
+    let picture = Picture::with_figures(&gpu, &[], &[], &[moved, second, wide(2.0, Wrap::Clamp)]);
+    assert!(bluish(picture.at(-3.6, 0.0)), "{:?}", picture.at(-3.6, 0.0));
+    assert!(
+        reddish(picture.at(-2.4, 0.0)),
+        "{:?}",
+        picture.at(-2.4, 0.0)
+    );
+    assert!(bluish(picture.at(-1.2, 0.0)), "{:?}", picture.at(-1.2, 0.0));
+    // U is 1.4 there, as the tile is nearer the eye than the ground: the edge when clamped, and
+    // red when repeated.
+    assert!(bluish(picture.at(2.75, 0.0)), "{:?}", picture.at(2.75, 0.0));
+    let repeated = Picture::with_figures(&gpu, &[], &[], &[wide(2.0, Wrap::Repeat)]);
+    assert!(
+        reddish(repeated.at(2.75, 0.0)),
+        "{:?}",
+        repeated.at(2.75, 0.0)
+    );
+    // Near the middle, a smooth sampler mixes the two halves and the nearest pixel doesn't.
+    let middle = |magnify| Figure {
+        uvs: vec![[0.45, 0.5]; 4].into(),
+        ..read(
+            0.0,
+            Sampling {
+                magnify,
+                ..Sampling::default()
+            },
+        )
+    };
+    let smooth = Picture::with_figures(&gpu, &[], &[], &[middle(Filter::Linear)]);
+    let sharp = Picture::with_figures(&gpu, &[], &[], &[middle(Filter::Nearest)]);
+    let [r, _, b] = smooth.at(0.0, 0.0);
+    assert!(r > 60 && b > 60, "{:?}", smooth.at(0.0, 0.0));
+    assert!(reddish(sharp.at(0.0, 0.0)), "{:?}", sharp.at(0.0, 0.0));
+}
+
+#[test]
+fn occlusion_hides_the_light_from_all_around_as_much_as_its_strength() {
+    use kepler_render::{Sampling, Samplings};
+    let Some(gpu) = gpu() else { return };
+    // Lit only by the light around: the sun is below the ground.
+    let view = View {
+        to_sun: -Vec3::Y,
+        ..VIEW
+    };
+    let occluded = |x, strength| Figure {
+        occlusion: Some(texture(&[[0, 0, 0, 255]], 1)),
+        sampling: Samplings {
+            occlusion: Sampling {
+                strength,
+                ..Sampling::default()
+            },
+            ..Samplings::default()
+        },
+        ..tile(x, across)
+    };
+    let figures = [occluded(-2.5, 1.0), occluded(0.0, 0.5), tile(2.5, across)];
+    let canvas = Canvas::new(&gpu, [SIZE, SIZE]);
+    let mut renderer = Renderer::new(&gpu, Canvas::FORMAT);
+    renderer.draw_with_figures(&gpu, &canvas.frame(), &view, &[], &[], &figures);
+    let picture = Picture(canvas.read(&gpu).unwrap());
+    let (none, half, all) = (
+        picture.light(-2.5, 0.0),
+        picture.light(0.0, 0.0),
+        picture.light(2.5, 0.0),
+    );
+    assert!(
+        none < 20 && none < half && half + 20 < all,
+        "{none} {half} {all}"
+    );
+}
+
+#[test]
+fn lines_and_points_without_normals_show_their_color_unlit() {
+    use kepler_render::Topology;
+    let Some(gpu) = gpu() else { return };
+    // A line or a point every centimetre over a square metre: closer than the pixels.
+    let grid: Vec<Vec3> = (0..100)
+        .flat_map(|i| {
+            #[allow(clippy::cast_precision_loss)]
+            let z = i as f32 / 100.0 - 0.5;
+            [Vec3::new(-0.5, 0.0, z), Vec3::new(0.5, 0.0, z)]
+        })
+        .collect();
+    let count = u32::try_from(grid.len()).unwrap();
+    let lines = Figure {
+        at: Transform {
+            position: Vec3::new(-1.5, 0.5, 0.0),
+            rotation: Quat::IDENTITY,
+        },
+        normals: vec![Vec3::ZERO; grid.len()],
+        positions: grid,
+        indices: (0..count).collect(),
+        topology: Topology::Lines,
+        color: [200, 30, 30],
+        ..Figure::default()
+    };
+    let points: Vec<Vec3> = (0..100 * 100)
+        .map(|i| {
+            #[allow(clippy::cast_precision_loss)]
+            let (x, z) = (
+                (i % 100) as f32 / 100.0 - 0.5,
+                (i / 100) as f32 / 100.0 - 0.5,
+            );
+            Vec3::new(x, 0.0, z)
+        })
+        .collect();
+    let points = Figure {
+        at: Transform {
+            position: Vec3::new(1.5, 0.5, 0.0),
+            rotation: Quat::IDENTITY,
+        },
+        normals: vec![Vec3::ZERO; points.len()],
+        indices: (0..u32::try_from(points.len()).unwrap()).collect(),
+        positions: points,
+        topology: Topology::Points,
+        color: [30, 30, 200],
+        ..Figure::default()
+    };
+    let picture = Picture::with_figures(&gpu, &[], &[], &[lines, points]);
+    // Unlit: the color as it is, neither shaded nor lit by the sun.
+    let near = |got: [i32; 3], want: [i32; 3]| (0..3).all(|i| (got[i] - want[i]).abs() <= 25);
+    assert!(
+        near(picture.at(-1.5, 0.0), [200, 30, 30]),
+        "{:?}",
+        picture.at(-1.5, 0.0)
+    );
+    assert!(
+        near(picture.at(1.5, 0.0), [30, 30, 200]),
+        "{:?}",
+        picture.at(1.5, 0.0)
+    );
 }

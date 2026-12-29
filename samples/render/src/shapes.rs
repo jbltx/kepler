@@ -71,7 +71,7 @@ impl Sphere {
             base_color,
             normal,
             material: kepler_render::Material::PLAIN,
-            surface: None,
+            ..Figure::default()
         }
     }
 }

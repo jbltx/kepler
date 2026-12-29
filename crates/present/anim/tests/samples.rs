@@ -3,7 +3,7 @@
 //! should give, one line for each model file. A change of what the loader can read changes lines
 //! there: `cargo xtask gltf-samples --write` writes them anew, for the PR to show.
 
-use kepler_anim::Model;
+use kepler_anim::{Map, Mode, Model, Projection};
 use std::{fmt::Write, path::Path};
 
 /// FNV-1a, 64 bits: enough to see that a change touched what was read.
@@ -48,6 +48,7 @@ fn hash(model: &Model) -> u64 {
             r.scale.z,
         ]);
         h.floats(node.matrix.iter().flat_map(|m| &m.0));
+        h.floats(&node.weights);
     }
     for skin in &model.skins {
         h.count(skin.joints.len());
@@ -66,19 +67,29 @@ fn hash(model: &Model) -> u64 {
             .for_each(|&j| h.count(j.into()));
         h.floats(part.weights.iter().flatten());
         part.indices.iter().for_each(|&i| h.count(i as usize));
+        h.bytes(format!("{:?} {:?} {}", part.mode, part.alpha, part.double_sided).as_bytes());
         h.bytes(&part.color);
-        h.floats(&[part.roughness, part.metalness]);
+        h.floats(&[part.opacity, part.roughness, part.metalness]);
+        h.floats(&part.emissive);
         h.floats(part.uvs.iter().flatten());
-        let t = &part.textures;
-        for image in [&t.base_color, &t.normal, &t.metallic_roughness] {
-            match image {
+        h.floats(part.uvs1.iter().flatten());
+        h.floats(part.colors.iter().flatten());
+        for map in maps(part) {
+            match map {
                 None => h.count(0),
-                Some(image) => {
-                    h.count(image.width as usize);
-                    h.count(image.height as usize);
-                    h.bytes(&image.rgba);
+                Some(map) => {
+                    h.count(map.image.width as usize);
+                    h.count(map.image.height as usize);
+                    h.bytes(&map.image.rgba);
+                    h.bytes(format!("{} {:?}", map.set, map.sampler).as_bytes());
+                    h.floats(&map.transform);
+                    h.floats(&[map.strength]);
                 }
             }
+        }
+        for target in &part.targets {
+            h.floats(target.positions.iter().flat_map(|v| [&v.x, &v.y, &v.z]));
+            h.floats(target.normals.iter().flat_map(|v| [&v.x, &v.y, &v.z]));
         }
     }
     for clip in &model.clips {
@@ -89,8 +100,48 @@ fn hash(model: &Model) -> u64 {
             h.floats(&channel.times);
             h.floats(channel.values.iter().flatten());
         }
+        for morph in &clip.morphs {
+            h.count(morph.node);
+            h.bytes(format!("{:?}", morph.interpolation).as_bytes());
+            h.floats(&morph.times);
+            h.floats(&morph.values);
+        }
+    }
+    for camera in &model.cameras {
+        h.count(camera.node);
+        match camera.projection {
+            Projection::Perspective {
+                y_fov,
+                aspect,
+                near,
+                far,
+            } => h.floats(&[y_fov, aspect.unwrap_or(0.0), near, far.unwrap_or(0.0)]),
+            Projection::Orthographic {
+                x_mag,
+                y_mag,
+                near,
+                far,
+            } => h.floats(&[x_mag, y_mag, near, far]),
+        }
+    }
+    for light in &model.lights {
+        h.count(light.node);
+        h.bytes(format!("{:?}", light.kind).as_bytes());
+        h.floats(&light.color);
+        h.floats(&[light.intensity, light.range.unwrap_or(0.0)]);
     }
     h.0
+}
+
+fn maps(part: &kepler_anim::Part) -> [&Option<Map>; 5] {
+    let t = &part.textures;
+    [
+        &t.base_color,
+        &t.normal,
+        &t.metallic_roughness,
+        &t.occlusion,
+        &t.emissive,
+    ]
 }
 
 /// One line: the counts, bounds and hash of a model, or why it was refused.
@@ -106,17 +157,19 @@ fn line(folder: &Path, entry: &str) -> String {
         Err(e) => return format!("{entry}: refused: {e}"),
     };
     let vertices: usize = model.parts.iter().map(|p| p.positions.len()).sum();
-    let triangles: usize = model.parts.iter().map(|p| p.indices.len() / 3).sum();
+    let drawn = |mode: Mode, corners: usize| -> usize {
+        model
+            .parts
+            .iter()
+            .filter(|p| p.mode == mode)
+            .map(|p| p.indices.len() / corners)
+            .sum()
+    };
+    let triangles = drawn(Mode::Triangles, 3);
     let pictures: usize = model
         .parts
         .iter()
-        .map(|p| {
-            let t = &p.textures;
-            [&t.base_color, &t.normal, &t.metallic_roughness]
-                .iter()
-                .filter(|i| i.is_some())
-                .count()
-        })
+        .map(|p| maps(p).iter().filter(|i| i.is_some()).count())
         .sum();
     let mut out = format!(
         "{entry}: nodes {}, skins {}, parts {}, vertices {vertices}, triangles {triangles}, \
@@ -126,6 +179,19 @@ fn line(folder: &Path, entry: &str) -> String {
         model.parts.len(),
         model.clips.len(),
     );
+    // Only where there are, so that the lines of other models stay short.
+    let targets: usize = model.parts.iter().map(|p| p.targets.len()).sum();
+    for (what, n) in [
+        ("lines", drawn(Mode::Lines, 2)),
+        ("points", drawn(Mode::Points, 1)),
+        ("morph targets", targets),
+        ("cameras", model.cameras.len()),
+        ("lights", model.lights.len()),
+    ] {
+        if n > 0 {
+            let _ = write!(out, ", {what} {n}");
+        }
+    }
     if let Some((low, high)) = model.bounds() {
         let _ = write!(
             out,

@@ -11,6 +11,10 @@ pub(crate) struct Vertex {
     pub end: f32,
     /// Where it is on the pictures of a [`Figure`](crate::Figure).
     pub uv: [f32; 2],
+    /// The same for its pictures that read the second UVs.
+    pub uv1: [f32; 2],
+    /// Linear, times the color of its thing or figure.
+    pub color: [f32; 4],
 }
 
 pub(crate) struct Mesh {
@@ -36,6 +40,8 @@ pub(crate) fn cube() -> Mesh {
                     normal,
                     end: 0.0,
                     uv: [0.0; 2],
+                    uv1: [0.0; 2],
+                    color: [1.0; 4],
                 });
             }
             indices.extend([0, 1, 2, 0, 2, 3].map(|i| first + i));
@@ -60,6 +66,8 @@ pub(crate) fn capsule() -> Mesh {
                     normal: position,
                     end,
                     uv: [0.0; 2],
+                    uv1: [0.0; 2],
+                    color: [1.0; 4],
                 });
             }
         }
