@@ -2759,14 +2759,32 @@ mod tests {
     /// each picture with culling on the card is the one without, to the last bit.
     #[test]
     fn culling_on_the_card_never_hides_what_shows() {
-        let gpu = match pollster::block_on(Gpu::new()) {
-            Ok(gpu) => gpu,
+        let (gpu, draws) = match pollster::block_on(Gpu::new()) {
+            Ok(gpu) => (gpu, true),
             Err(e) => {
                 use std::io::Write;
                 let _ = writeln!(std::io::stderr(), "SKIPPED the pixels of culling: {e}");
-                return;
+                (Gpu::noop(), false)
             }
         };
+        culling_draws_as_without(&gpu, draws);
+    }
+
+    /// A card without `first_instance` in indirect draws, as a browser: each batch is a draw.
+    #[test]
+    fn culling_without_first_instance_draws_each_batch_alone() {
+        let gpu = Gpu::noop_without_timestamps();
+        assert!(
+            !gpu.device
+                .features()
+                .contains(wgpu::Features::INDIRECT_FIRST_INSTANCE)
+        );
+        culling_draws_as_without(&gpu, false);
+    }
+
+    /// The scene of [`culling_on_the_card_never_hides_what_shows`]. Without `draws`, the device
+    /// draws nothing: wgpu still checks each call.
+    fn culling_draws_as_without(gpu: &Gpu, draws: bool) {
         let mut figures = vec![square(Vec3::new(-4.0, -2.0, 6.0), 8.0, [90, 90, 100])];
         for i in 0..400_u16 {
             let (column, row) = (f32::from(i % 20), f32::from(i / 20));
@@ -2784,9 +2802,9 @@ mod tests {
         glass.alpha = Alpha::Blend;
         glass.opacity = 0.5;
         figures.push(glass);
-        let canvas = crate::Canvas::new(&gpu, [160, 96]);
+        let canvas = crate::Canvas::new(gpu, [160, 96]);
         let renderer = |occlusion: bool| {
-            let mut renderer = Renderer::new(&gpu, crate::Canvas::FORMAT);
+            let mut renderer = Renderer::new(gpu, crate::Canvas::FORMAT);
             renderer.occlusion = occlusion;
             renderer
         };
@@ -2805,10 +2823,14 @@ mod tests {
                 ..VIEW
             };
             let picture = |renderer: &mut Renderer| {
-                renderer.draw_with_figures(&gpu, &canvas.frame(), &view, &[], &[], &figures);
-                canvas.read(&gpu).unwrap()
+                renderer.draw_with_figures(gpu, &canvas.frame(), &view, &[], &[], &figures);
+                canvas.read(gpu).unwrap()
             };
             let (expected, got) = (picture(&mut all), picture(&mut culled));
+            let [early, late] = culled.culler.drawn(gpu);
+            if !draws {
+                continue;
+            }
             let wrong = expected
                 .chunks(4)
                 .zip(got.chunks(4))
@@ -2819,10 +2841,11 @@ mod tests {
                 "culling changed pixels, seen from {eye:?}"
             );
             assert!(got.chunks(4).any(|p| p[1] > 200), "the crowd shows");
-            let [early, late] = culled.culler.drawn(&gpu);
             hidden = hidden.max(figures.len() - 1 - (early + late) as usize);
         }
-        assert!(hidden > 100, "the wall hides most of the crowd: {hidden}");
+        if draws {
+            assert!(hidden > 100, "the wall hides most of the crowd: {hidden}");
+        }
     }
 
     /// wgpu checks each call, also on a device that draws nothing, such as on CI.
