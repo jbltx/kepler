@@ -1071,6 +1071,27 @@ fn an_idle_step_opens_the_window_where_it_began() {
 }
 
 #[test]
+fn a_first_idle_step_that_reaches_a_limit_closes_the_window() {
+    let content = content();
+    let mut client = Side::client(&content, Limits::default());
+    assert!(!client.step(249));
+    assert!(client.status().ready);
+
+    let mut client = Side::client(&content, Limits::default());
+    // The step would run 250 ms after it began.
+    assert!(client.step(250));
+    assert_expired(&mut client, &[]);
+
+    let limits = Limits {
+        max_frames: 1,
+        ..Limits::default()
+    };
+    let mut client = Side::client(&content, limits);
+    assert!(client.step(0));
+    assert_expired(&mut client, &[]);
+}
+
+#[test]
 fn the_clock_alone_checks_the_window_at_the_frame_the_client_is_at() {
     let content = content();
     let limits = Limits {
@@ -1219,6 +1240,7 @@ fn an_update_without_its_history_shows_its_state_until_the_next() {
     server.apply("Regen");
 
     let mut message = update(1, 1, &[(1, false)], &server);
+    message.checkpoint = 2;
     message.complete_history = false;
     assert_eq!(client.update(&message), Ok(Reconciled::Resynchronized));
     assert_eq!(client.state(), server.state());
@@ -1234,21 +1256,83 @@ fn an_update_without_its_history_shows_its_state_until_the_next() {
 }
 
 #[test]
-fn an_update_without_its_history_can_overflow_too() {
+fn an_update_without_its_history_runs_nothing_of_the_interval() {
     let content = content();
-    let mut client = Side::client(&content, Limits::default());
+    let mut client = Side::client(&content, long());
     let mut server = Side::new(&content);
     client.predict("Heavy");
+    // Applied at 0: it executes at 0.1 s, 0.2 s, and so on.
+    server.apply("Trickle");
+    let mut message = update(1, 0, &[], &server);
+    message.complete_history = false;
+    client.steps(18, 1);
+
+    // 0.3 s later, the State is shown as it was, and its period runs from now.
+    assert_eq!(client.update(&message), Ok(Reconciled::Resynchronized));
+    assert_eq!(client.mana(), 100.0);
+    assert_eq!(client.tags("Cooldown.Heavy"), 0);
+    // What is due at the end of a tick runs in the next one.
+    client.ticks(6);
+    assert_eq!(client.mana(), 100.0);
+    client.ticks(1);
+    assert_eq!(client.mana(), 101.0);
+
+    // So nothing that was due in the interval can overflow either.
+    let mut client = Side::client(&content, Limits::default());
+    let mut server = Side::new(&content);
     server.apply("Surge");
     let mut message = update(1, 0, &[], &server);
     message.complete_history = false;
     client.ticks(18);
-    let result = client.update(&message);
-    assert!(
-        matches!(result, Err(InvalidUpdate::Overflow(_))),
-        "{result:?}"
-    );
+    assert_eq!(client.update(&message), Ok(Reconciled::Resynchronized));
+    assert_eq!(client.mana(), 100.0);
     assert!(!client.status().ready);
+}
+
+/// A window that 18 steps don't close.
+fn long() -> Limits {
+    Limits {
+        max_frames: 64,
+        ..Limits::default()
+    }
+}
+
+#[test]
+fn the_state_is_installed_at_the_time_of_its_checkpoint_frame() {
+    let content = content();
+    let mut server = Side::new(&content);
+    // Applied at 0: it executes at 0.1 s, 0.2 s, and so on.
+    server.apply("Trickle");
+    // The client steps once a tick, to 0.3 s. Its frame 6 ends at 0.1 s.
+    let mana = |checkpoint: u64| {
+        let mut client = Side::client(&content, long());
+        client.steps(18, 1);
+        let mut message = update(1, 0, &[], &server);
+        message.checkpoint = checkpoint;
+        let result = client.update(&message);
+        let steps = (checkpoint + 1..=18).collect::<Vec<_>>();
+        let replayed = Reconciled::Applied {
+            replayed: vec![],
+            dropped: vec![],
+            steps: if checkpoint == 18 { vec![] } else { steps },
+        };
+        assert_eq!(result, Ok(replayed), "checkpoint {checkpoint}");
+        client.mana()
+    };
+    // Each step after the checkpoint runs again, and only those.
+    assert_eq!(mana(0), 102.0);
+    assert_eq!(mana(6), 101.0);
+    assert_eq!(mana(18), 100.0);
+
+    // A State later than its checkpoint frame is ahead of the client.
+    let mut client = Side::client(&content, long());
+    client.predict("Bolt");
+    client.steps(18, 1);
+    server.ticks(12);
+    let mut message = update(1, 0, &[], &server);
+    message.checkpoint = 6;
+    assert_eq!(client.update(&message), Err(InvalidUpdate::CheckpointAhead));
+    assert_eq!(client.mana(), 100.0);
 }
 
 #[test]
