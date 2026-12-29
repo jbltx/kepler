@@ -245,6 +245,25 @@ fn a_cone_holds_a_target_exactly_on_its_edge() {
     );
 }
 
+/// 12, 5 and 13 make a right triangle. Divided by 13, the squares sum to just above 1.
+#[test]
+fn a_target_exactly_at_the_range_is_within() {
+    let mut w = world();
+    let me = add(&mut w, "Red", Some([0.0; 3]));
+    let edge = add(&mut w, "Blue", Some([12.0, 5.0, 0.0]));
+    assert_eq!(sphere(&w, me, 13.0, &any()), [me, edge]);
+    let cone = overlap_cone(&w, me, [0.0; 3], [1.0, 0.0, 0.0], 13.0, 90.0, &any()).unwrap();
+    assert_eq!(cone, [me, edge]);
+
+    // The same in the smallest numbers, which have fewer bits.
+    let tiny = f64::from_bits(1);
+    let mut w = world();
+    let me = add(&mut w, "Red", Some([0.0; 3]));
+    let edge = add(&mut w, "Blue", Some([12.0 * tiny, 5.0 * tiny, 0.0]));
+    let _out = add(&mut w, "Blue", Some([12.0 * tiny, 6.0 * tiny, 0.0]));
+    assert_eq!(sphere(&w, me, 13.0 * tiny, &any()), [me, edge]);
+}
+
 /// Squares of these numbers would overflow to infinity, or underflow to 0.
 #[test]
 fn queries_take_the_largest_and_smallest_numbers() {
