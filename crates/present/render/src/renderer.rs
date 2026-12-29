@@ -479,13 +479,15 @@ impl Renderer {
     }
 
     /// Lights each frame from now on with `probes` too: at most [`PROBES`], the first ones, and
-    /// none with a corner that isn't a number. Where boxes overlap, the probes blend. A probe that
+    /// none with a number that isn't one. Where boxes overlap, the probes blend. A probe that
     /// is new or changed is captured at the next draw, from what that draw shows but its signs,
     /// lit by the sun, the lamps and the environment. It is the same for each view.
     pub fn set_probes(&mut self, probes: &[Probe]) {
         let probes: Vec<Probe> = probes
             .iter()
-            .filter(|p| p.at.is_finite() && p.low.is_finite() && p.high.is_finite())
+            .filter(|p| {
+                p.at.is_finite() && p.low.is_finite() && p.high.is_finite() && p.fade.is_finite()
+            })
             .take(PROBES)
             .copied()
             .collect();
@@ -1623,7 +1625,11 @@ mod tests {
             at: Vec3::new(f32::NAN, 0.0, 0.0),
             ..a
         };
-        renderer.set_probes(&[broken, b]);
+        let unfaded = Probe {
+            fade: f32::NAN,
+            ..a
+        };
+        renderer.set_probes(&[broken, b, unfaded]);
         assert_eq!(renderer.probes, [b]);
         let g = globals(&VIEW, [1, 1], &[], &renderer.probes);
         assert_eq!(g.probe_count, 1);
