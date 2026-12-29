@@ -33,9 +33,10 @@ use crate::content::{Content, Task};
 use crate::controller::{Controller, GrantHandle};
 use crate::runtime::{Overflow, Runtime};
 use crate::{TagId, Time};
-use kepler_ecs::{Component, Entity, World};
+use kepler_ecs::{Column, Component, Entity, World};
 use kepler_math::Pcg32;
 use serde::{Deserialize, Serialize};
+use std::cell::Ref;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
@@ -338,7 +339,7 @@ impl Record {
 
 /// The prediction state of an owning client. It is state, so a snapshot of the client has it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-struct Predictor {
+pub(crate) struct Predictor {
     epoch: u64,
     limits: Limits,
     last_base: u32,
@@ -707,12 +708,18 @@ pub fn install(world: &mut World) {
     crate::runtime::mark_predicts(world);
 }
 
-/// The owners that await an update and show their baseline: nothing of theirs runs (UGAS §13.8.2).
-pub(crate) fn held(world: &World) -> Vec<Entity> {
-    if !crate::runtime::predicts(world) {
-        return vec![];
-    }
-    let predictors = world.read::<Predictor>();
+/// The predictors of a world, if it has [`install`]ed prediction.
+pub(crate) fn predictors(world: &World) -> Option<Ref<'_, Column<Predictor>>> {
+    crate::runtime::predicts(world).then(|| world.read())
+}
+
+/// Whether an owner awaits an update and shows its baseline: nothing of it runs (UGAS §13.8.2).
+pub(crate) fn is_held(predictors: &Column<Predictor>, owner: Entity) -> bool {
+    predictors.get(owner).is_some_and(|p| !p.ready)
+}
+
+/// The owners that [`is_held`] names.
+pub(crate) fn held(predictors: &Column<Predictor>) -> Vec<Entity> {
     let held = predictors.iter().filter(|(_, p)| !p.ready);
     held.map(|(owner, _)| owner).collect()
 }

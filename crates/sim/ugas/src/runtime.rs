@@ -3,6 +3,7 @@ use crate::content::{
     AbilityGrant, Content, Duration, ExecutionPolicy, Operation, OverflowPolicy, Task,
 };
 use crate::controller::{Controller, Grant, GrantHandle, Handle, Running, Source, Waiting};
+use crate::prediction::{Predictor, held, is_held};
 use crate::trace::{AppliedBy, Clamp, Noted, Notes};
 use crate::validation::Attempts;
 use crate::{AbilityId, AttributeId, ControllerId, EffectId, InputId, TagId, TeamId, Time};
@@ -253,8 +254,9 @@ pub(crate) struct Runtime<'w> {
     pub only: Option<Entity>,
     /// `None` if the world keeps no attempts: then none is pending.
     pub attempts: Option<RefMut<'w, Column<Attempts>>>,
-    /// Owners that a client holds at their baseline (UGAS §13.8.2): nothing of theirs is due.
-    pub held: Vec<Entity>,
+    /// In [`advance`] and [`settle`] of a world with [`prediction`](crate::prediction): an owner
+    /// that a client holds at its baseline doesn't change (UGAS §13.8.2).
+    pub predictors: Option<Ref<'w, Column<Predictor>>>,
     /// The attempt order (UGAS §8.6) of the activation that commits next, if it was pending.
     pub committing: Option<u64>,
 }
@@ -325,15 +327,14 @@ impl<'w> Runtime<'w> {
             only: None,
             attempts: keeps_attempts(world).then(|| world.write()),
             committing: None,
-            held: vec![],
+            predictors: None,
         }
     }
 
-    /// As [`Runtime::new`], with the owners that a client holds: see [`Runtime::held`].
+    /// As [`Runtime::new`], with the owners that a client holds: see [`Runtime::predictors`].
     fn holding(world: &'w World) -> Self {
-        let held = crate::prediction::held(world);
         Self {
-            held,
+            predictors: crate::prediction::predictors(world),
             ..Self::new(world)
         }
     }
@@ -341,7 +342,8 @@ impl<'w> Runtime<'w> {
     /// Whether a call may change this entity now, and what is due on it runs. A held owner shows its
     /// baseline, so not even another entity's ability changes it.
     pub fn may_change(&self, target: Entity) -> bool {
-        self.only.is_none_or(|only| only == target) && !self.held.contains(&target)
+        self.only.is_none_or(|only| only == target)
+            && !self.predictors.as_ref().is_some_and(|p| is_held(p, target))
     }
 
     /// The controller of an entity that is known to have one.
@@ -1173,7 +1175,8 @@ pub fn advance(world: &mut World, to: Time) -> Result<(), Overflow> {
     }
     // Only by the time that passed: after a failure, a retry moves the clock on from where it stopped.
     let length = runtime.clock.now.since(start);
-    for owner in runtime.held.clone() {
+    let held = runtime.predictors.as_ref().map(|p| held(p));
+    for owner in held.into_iter().flatten() {
         runtime.on(owner).shift(length);
     }
     result
