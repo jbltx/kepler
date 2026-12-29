@@ -1,6 +1,6 @@
 # 5. Snapshot deltas: XOR per part, then deflate
 
-Date: 2026-12-29. Status: proposed.
+Date: 2026-12-29. Status: accepted by the coordinator.
 
 ## Question
 
