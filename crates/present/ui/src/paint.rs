@@ -142,14 +142,16 @@ impl Painter {
         order.sort_by(|a, b| b.1.depth.total_cmp(&a.1.depth));
         let mut boxes = vec![];
         let mut texts = vec![];
-        for (layer, (tag, placed)) in (0_u16..).zip(&order) {
+        for (layer, (tag, placed)) in order.iter().enumerate() {
             let Some((tree, root)) = self.lay_out_tag(tag, scale) else {
                 continue;
             };
             let (mut quads, first_text) = (vec![], texts.len());
             let origin = [placed.rect[0], placed.rect[1]];
             walk(&tree, root, &tag.shown, origin, &mut quads, &mut texts);
-            let layer = f32::from(layer);
+            // Past 2^24 tags, neighbours share a layer. A u16 would wrap or panic at 2^16.
+            #[allow(clippy::cast_precision_loss)]
+            let layer = layer as f32;
             let fade = |alpha: u8| {
                 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // 0 to 255.
                 let faded = (f32::from(alpha) * placed.opacity).round() as u8;
@@ -823,6 +825,30 @@ mod tests {
             assert!((back[2] - back[0] - 60.0).abs() < 1e-3);
             assert!((full[2] - full[0] - 15.0).abs() < 1e-3);
             assert_eq!(full[0], back[0]);
+        }
+
+        #[test]
+        fn more_tags_than_a_u16_counts_are_drawn_in_order() {
+            let square = |color| Tag {
+                shown: Shown {
+                    width: Some(2.0),
+                    height: Some(2.0),
+                    grow: 0.0,
+                    padding: 0.0,
+                    background: Some(Color(color)),
+                    content: ShownContent::Bar {
+                        share: 1.0,
+                        color: Color(color),
+                    },
+                },
+                ..bubble(Vec3::ZERO, "", [0; 4])
+            };
+            let mut tags = vec![square([0, 0, 0, 255]); usize::from(u16::MAX) + 1];
+            tags.push(square([255; 4]));
+            let quads = paint(&mut Painter::new(), &tags);
+            // A background and a bar each.
+            assert_eq!(quads.len(), 2 * tags.len());
+            assert_eq!(quads.last().unwrap().color, [255; 4]);
         }
     }
 }
