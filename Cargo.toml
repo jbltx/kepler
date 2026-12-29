@@ -42,7 +42,6 @@ kepler-replay = { path = "crates/sim/replay" }
 kepler-script = { path = "crates/sim/script" }
 kepler-server = { path = "crates/net/server" }
 kepler-sdk = { path = "sdk" }
-kepler-server = { path = "crates/net/server" }
 kepler-spatial = { path = "crates/sim/spatial" }
 kepler-ugas = { path = "crates/sim/ugas" }
 kepler-ui = { path = "crates/present/ui" }
