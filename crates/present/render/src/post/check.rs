@@ -1,7 +1,9 @@
 //! Checks a [`Passes`] once, without a graphics card, and plans which texture each pass reads and
 //! writes.
 
-use super::{DEPTH, Format, INPUTS, Kind, LIBRARY, NORMALS, PRELUDE, Pass, Passes, Size, Which};
+use super::{
+    DEPTH, Format, INPUTS, Kind, LIBRARY, NORMALS, PRELUDE, Pass, Passes, SURFACE, Size, Which,
+};
 use crate::Error;
 use std::sync::Arc;
 
@@ -205,7 +207,8 @@ pub(crate) fn plan(passes: &Passes) -> Result<Plan, Error> {
         let writes = index(&pass.writes)
             .ok_or_else(|| err(format!("writes `{}`, which isn't a target", pass.writes)))?;
         let out = &targets[writes];
-        if pass.writes == DEPTH || pass.writes == NORMALS || out.contents.is_some() {
+        let scene = [DEPTH, NORMALS, SURFACE].contains(&pass.writes.as_str());
+        if scene || out.contents.is_some() {
             return Err(err(format!("can't write `{}`", pass.writes)));
         }
         if pass.level >= out.levels {

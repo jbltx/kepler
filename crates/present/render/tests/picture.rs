@@ -1,8 +1,11 @@
 //! Draws real pictures. A machine without a graphics card skips these, and says so.
 
 use kepler_math::{Quat, Transform, Vec3};
-use kepler_render::post::{COLOR, NORMALS, Pass, Passes, Stages};
-use kepler_render::{Canvas, Figure, Gpu, Overlay, Quad, Renderer, Shape, Texture, Thing, View};
+use kepler_render::post::{COLOR, NORMALS, Pass, Passes, SURFACE, Stages};
+use kepler_render::{
+    Beam, Canvas, Figure, Gpu, Light, Material, Overlay, Quad, Renderer, Shape, Texture, Thing,
+    View,
+};
 use std::io::Write;
 
 const SIZE: u32 = 200;
@@ -69,6 +72,7 @@ fn thing(shape: Shape, position: Vec3, color: [u8; 3]) -> Thing {
         },
         color,
         squares: false,
+        material: Material::PLAIN,
         glow: 0.0,
     }
 }
@@ -241,6 +245,8 @@ fn a_figure_is_drawn_where_its_transform_puts_it() {
         uvs: [].into(),
         base_color: None,
         normal: None,
+        material: Material::PLAIN,
+        surface: None,
     };
     let picture = Picture::with_figures(&gpu, &[floor()], &[], std::slice::from_ref(&square));
     let [r, _, b] = picture.at(1.0, 0.0);
@@ -278,6 +284,8 @@ fn tile(x: f32, uv: impl Fn(f32, f32) -> [f32; 2]) -> Figure {
         uvs: corners.map(|[x, z]| uv(x, z)).to_vec().into(),
         base_color: None,
         normal: None,
+        material: Material::PLAIN,
+        surface: None,
     }
 }
 
@@ -481,7 +489,12 @@ fn a_glowing_sign_changes_nothing_without_post_effects_and_blooms_with_them() {
         let canvas = Canvas::new(&gpu, [SIZE, SIZE]);
         let mut renderer = Renderer::new(&gpu, Canvas::FORMAT);
         renderer.set_post(&gpu, passes).unwrap();
-        renderer.draw_with_signs(&gpu, &canvas.frame(), &VIEW, &[floor()], &[fire(glow)]);
+        // A darker floor than usual, so that the light that bloom adds isn't cut at 1.
+        let ground = Thing {
+            color: [120; 3],
+            ..floor()
+        };
+        renderer.draw_with_signs(&gpu, &canvas.frame(), &VIEW, &[ground], &[fire(glow)]);
         Picture(canvas.read(&gpu).unwrap())
     };
     assert_eq!(largest_step(&draw(0.0, None), &draw(2.0, None)), 0);
@@ -494,4 +507,142 @@ fn a_glowing_sign_changes_nothing_without_post_effects_and_blooms_with_them() {
     assert!(after > before + 10, "{before} {after}");
     // Far away, nothing.
     assert!((plain.light(3.0, 3.0) - glowing.light(3.0, 3.0)).abs() <= 2);
+}
+
+/// Draws with lamps and post passes too.
+fn lit(
+    gpu: &Gpu,
+    things: &[Thing],
+    figures: &[Figure],
+    lights: &[Light],
+    passes: Option<&Passes>,
+) -> Picture {
+    let canvas = Canvas::new(gpu, [SIZE, SIZE]);
+    let mut renderer = Renderer::new(gpu, Canvas::FORMAT);
+    renderer.set_post(gpu, passes).unwrap();
+    renderer.set_lights(lights);
+    renderer.draw_with_figures(gpu, &canvas.frame(), &VIEW, things, &[], figures);
+    Picture(canvas.read(gpu).unwrap())
+}
+
+#[test]
+fn a_lamp_lights_what_is_near_and_a_cone_only_what_is_inside() {
+    let Some(gpu) = gpu() else { return };
+    let ground = Thing {
+        color: [120; 3],
+        ..floor()
+    };
+    let bulb = Light {
+        at: Vec3::new(-2.0, 0.5, 0.0),
+        color: [255, 40, 40],
+        strength: 0.5,
+        reach: 2.0,
+        beam: Beam::Around,
+    };
+    let spot = Light {
+        at: Vec3::new(2.0, 1.0, 0.0),
+        color: [40, 40, 255],
+        strength: 1.0,
+        reach: 3.0,
+        beam: Beam::Cone {
+            toward: -Vec3::Y,
+            inner: 0.2,
+            outer: 0.3,
+        },
+    };
+    let dark = lit(&gpu, &[ground], &[], &[], None);
+    let both = lit(&gpu, &[ground], &[], &[bulb, spot], None);
+    let more = |x, z| {
+        let (a, b) = (dark.at(x, z), both.at(x, z));
+        [0, 1, 2].map(|i| b[i] - a[i])
+    };
+    // Under the bulb red, under the spot blue.
+    let [r, _, b] = more(-2.0, 0.0);
+    assert!(r > 40 && r > b + 30, "{:?}", more(-2.0, 0.0));
+    let [r, _, b] = more(2.0, 0.0);
+    assert!(b > 40 && b > r + 30, "{:?}", more(2.0, 0.0));
+    // Beyond the reach of the bulb, and outside the cone, though nearer to the spot than the
+    // bulb's light was.
+    assert_eq!(more(-2.0, 2.2), [0; 3]);
+    assert_eq!(more(2.0, 0.6), [0; 3]);
+    // Nearer is brighter.
+    assert!(more(-2.0, 0.0)[0] > more(-2.0, 1.0)[0]);
+}
+
+#[test]
+fn a_smooth_metal_has_a_small_bright_shine_and_a_rough_one_a_wide_dim_one() {
+    let Some(gpu) = gpu() else { return };
+    let ball = |material| Thing {
+        material,
+        ..thing(
+            Shape::Sphere { radius: 0.5 },
+            Vec3::Y * 1.5,
+            [230, 230, 230],
+        )
+    };
+    let smooth = Picture::draw(&gpu, &[ball(Material::metal(0.1)), floor()]);
+    let rough = Picture::draw(&gpu, &[ball(Material::metal(0.9)), floor()]);
+    // Where the ball faces half way between the sun and the eye, and a bit beside.
+    let (shine, beside) = ((0.25, 0.0), (0.25, 0.3));
+    let light = |p: &Picture, (x, z): (f32, f32)| p.light(x, z);
+    assert!(light(&smooth, shine) > 740, "{}", light(&smooth, shine));
+    assert!(
+        light(&rough, shine) < light(&smooth, shine) - 100,
+        "{} {}",
+        light(&rough, shine),
+        light(&smooth, shine)
+    );
+    // The smooth one falls off fast, the rough one keeps much of its light.
+    let fall = |p: &Picture| light(p, shine) - light(p, beside);
+    assert!(
+        fall(&smooth) > 2 * fall(&rough),
+        "{} {}",
+        fall(&smooth),
+        fall(&rough)
+    );
+}
+
+/// Shows the roughness of each surface in red and its metalness in green.
+const SHOW_SURFACE: &str = "
+@fragment
+fn show(in: Varying) -> @location(0) vec4f {
+    let s = nearest(s, in.uv, vec2i(0));
+    return vec4f(s.r, s.g, s.a, 1.0);
+}
+";
+
+#[test]
+fn stages_get_the_roughness_and_metalness_of_each_surface_with_its_picture() {
+    let Some(gpu) = gpu() else { return };
+    let mut passes = Passes::default();
+    passes.pass(Pass::new("show", SHOW_SURFACE, "show", COLOR).read("s", SURFACE));
+    let ball = Thing {
+        material: Material::metal(0.2),
+        ..thing(Shape::Sphere { radius: 0.5 }, Vec3::Y * 1.5, [220, 30, 30])
+    };
+    // Roughness a quarter and metalness a half, times those of the figure.
+    let figure = Figure {
+        material: Material {
+            roughness: 1.0,
+            metalness: 0.8,
+        },
+        surface: Some(texture(&[[0, 64, 128, 255]], 1)),
+        ..tile(-2.5, |_, _| [0.5, 0.5])
+    };
+    let picture = lit(&gpu, &[ball, floor()], &[figure], &[], Some(&passes));
+    let srgb = |linear: f32| (1.055 * linear.powf(1.0 / 2.4) - 0.055) * 255.0;
+    #[allow(clippy::cast_possible_truncation)]
+    let near = |got: [i32; 3], want: [f32; 3]| {
+        let want = want.map(|w| if w <= 0.0 { 0 } else { srgb(w).round() as i32 });
+        (0..3).all(|i| (got[i] - want[i]).abs() <= 3)
+    };
+    let check = |x, z, want| {
+        let got = picture.at(x, z);
+        assert!(near(got, want), "at {x} {z}: {got:?}, not {want:?}");
+    };
+    check(2.0, 2.0, [0.5, 0.0, 1.0]);
+    check(0.0, 0.0, [0.2, 1.0, 1.0]);
+    check(-2.5, 0.0, [64.0 / 255.0, 0.8 * 128.0 / 255.0, 1.0]);
+    // The sky has no surface.
+    check(0.0, 5.0, [0.0; 3]);
 }

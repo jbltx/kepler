@@ -1,5 +1,5 @@
-//! Draws a list of [`Thing`]s and [`Figure`]s, lit by one sun with shadows, as a [`View`] sees
-//! them.
+//! Draws a list of [`Thing`]s and [`Figure`]s, lit by one sun with shadows and a few [`Light`]s,
+//! as a [`View`] sees them. Each surface has a [`Material`], lit by the GGX model of [`brdf`].
 //!
 //! It knows nothing about the simulation: it takes values and gives nothing back, so drawing can't
 //! change state. [`Gpu`] is the graphics card, [`Screen`] a window to draw to and [`Canvas`] a
@@ -7,6 +7,7 @@
 //! [`Thing::blocks`] says whether a thing stands between two points, such as the eye and a label.
 
 mod access;
+pub mod brdf;
 mod gpu;
 mod hit;
 mod mesh;
@@ -18,7 +19,7 @@ mod view;
 
 pub use gpu::{Canvas, Error, Frame, Gpu, Screen};
 pub use overlay::{Overlay, Quad};
-pub use renderer::Renderer;
+pub use renderer::{LIGHTS, Renderer};
 pub use view::View;
 
 use kepler_math::{Transform, Vec3};
@@ -51,6 +52,91 @@ pub struct Thing {
     /// Light of its own: its colour times this is added, so that bloom spreads it, such as for
     /// fire. Only with post effects: the picture without them stays as it was.
     pub glow: f32,
+    pub material: Material,
+}
+
+/// How a surface gives back light, as the metallic-roughness model of glTF has it. Other inputs of
+/// the model, such as a clear coat, would go here too.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Material {
+    /// From 0, a mirror, to 1, chalk. As glTF has it: the square of this is the `alpha` of GGX.
+    pub roughness: f32,
+    /// From 0, such as plastic, stone or skin, to 1, a metal. A metal takes its color from the
+    /// surface's colour and has no diffuse light.
+    pub metalness: f32,
+}
+
+impl Material {
+    /// A plastic with a soft shine, which things and figures have unless they say otherwise.
+    pub const PLAIN: Self = Self {
+        roughness: 0.5,
+        metalness: 0.0,
+    };
+
+    /// A metal of `roughness`.
+    #[must_use]
+    pub const fn metal(roughness: f32) -> Self {
+        Self {
+            roughness,
+            metalness: 1.0,
+        }
+    }
+
+    /// A surface that isn't metal, of `roughness`.
+    #[must_use]
+    pub const fn dielectric(roughness: f32) -> Self {
+        Self {
+            roughness,
+            metalness: 0.0,
+        }
+    }
+
+    /// Both between 0 and 1. Something that isn't a number becomes 0.
+    #[must_use]
+    pub fn clamped(self) -> Self {
+        // `clamp` would keep a NaN.
+        let unit = |x: f32| if x > 0.0 { x.min(1.0) } else { 0.0 };
+        Self {
+            roughness: unit(self.roughness),
+            metalness: unit(self.metalness),
+        }
+    }
+}
+
+impl Default for Material {
+    fn default() -> Self {
+        Self::PLAIN
+    }
+}
+
+/// A lamp: light from a point, all around or in a cone. It casts no shadows. See
+/// [`Renderer::set_lights`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Light {
+    pub at: Vec3,
+    /// sRGB, as in a picture editor.
+    pub color: [u8; 3],
+    /// With 1, a white light lights a surface one metre away that faces it as much as a white sun
+    /// would. It falls with the square of the distance.
+    pub strength: f32,
+    /// In metres. The light fades smoothly to nothing there, so that a lamp lights only what is
+    /// near.
+    pub reach: f32,
+    pub beam: Beam,
+}
+
+/// Where a [`Light`] shines.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Beam {
+    /// All around, as a bulb.
+    Around,
+    /// In a cone, as a spot or a torch. Angles are from the middle of the cone to its edge, in
+    /// radians: full light inside `inner`, none beyond `outer`, a smooth change between.
+    Cone {
+        toward: Vec3,
+        inner: f32,
+        outer: f32,
+    },
 }
 
 /// A mesh of its own, such as a posed character. It is lit and casts shadows as a [`Thing`] does.
@@ -72,6 +158,10 @@ pub struct Figure {
     pub base_color: Option<Texture>,
     /// Normals in the space of the surface: X along U, Y against V, as glTF has them.
     pub normal: Option<Texture>,
+    /// For the whole figure. [`Figure::surface`] multiplies it.
+    pub material: Material,
+    /// The metallic-roughness picture of glTF: roughness in green and metalness in blue, linear.
+    pub surface: Option<Texture>,
 }
 
 /// A picture of four bytes for each pixel, red, green, blue and alpha, row by row from the top. The

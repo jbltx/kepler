@@ -5,7 +5,7 @@ Small scenes that each show one feature of the renderer. Each runs in a window, 
 
 | Sample | Shows |
 |---|---|
-| `materials` | Spheres from dark to light, with colour pictures, normal maps and both. Roughness and metalness wait for #447. |
+| `materials` | Spheres from dark to light, with pictures of colour, roughness and metalness, normal maps and both. Behind them a grid from rough to smooth and from dielectric to metal, and two lamps. |
 | `occlusion` | GTAO in a room with corners, pillars, stairs and a table, and the occlusion buffer alone. |
 | `bloom` | A street at night: exposure, bloom, and ACES against light cut at 1. |
 | `antialiasing` | Wires, a fence and black and white tiles, FXAA and a zoomed inset. An MSAA switch waits for #448. |
@@ -29,7 +29,8 @@ turn the dials, the arrows move the line, H hides the panel, and dragging turns 
 ## Gates
 
 - `tests/picture.rs` draws the key frame of each sample and checks what it shows: rows that change
-  with their pictures, darker corners with GTAO, light around a lamp with bloom, fewer steps with
+  with their pictures, a small bright shine on smooth spheres and a wide dim one on rough ones, light
+  under a lamp, darker corners with GTAO, light around a lamp with bloom, fewer steps with
   FXAA, lines and dark corners from the stages of `stages/`, two views that differ, and the split
   screen.
 - `--bench` and `run.mjs bench` fail if a stage takes longer than the `budget` of its `stage.toml`,

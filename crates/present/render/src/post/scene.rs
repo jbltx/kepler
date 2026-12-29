@@ -1,15 +1,16 @@
 //! What the renderer needs for post effects: the scene's layers with several samples, the chain
 //! that runs on what they resolve to, and the pass that puts its result on the frame.
 
-use super::{COLOR, Camera, Chain, DEPTH, NORMALS, Passes};
+use super::{COLOR, Camera, Chain, DEPTH, NORMALS, Passes, SURFACE};
 use crate::{Error, Frame, Gpu};
 use wgpu::{TextureFormat, TextureUsages};
 
-/// What the scene draws into: light, normals and depth, with several samples.
+/// What the scene draws into: light, normals, the surface and depth, with several samples.
 pub(crate) struct Layers {
     size: [u32; 2],
     pub color: wgpu::TextureView,
     pub normals: wgpu::TextureView,
+    pub surface: wgpu::TextureView,
     pub depth: wgpu::TextureView,
     depth_group: wgpu::BindGroup,
 }
@@ -114,6 +115,7 @@ impl Scene {
                 size,
                 color: layer(hdr, TextureUsages::empty()),
                 normals: layer(hdr, TextureUsages::empty()),
+                surface: layer(hdr, TextureUsages::empty()),
                 depth,
                 depth_group,
             });
@@ -121,9 +123,10 @@ impl Scene {
         self.layers.as_ref().expect("made above")
     }
 
-    /// Where the layers resolve to: the chain's light and normals.
-    pub fn resolved(&self) -> [wgpu::TextureView; 2] {
-        [COLOR, NORMALS].map(|name| self.chain.input(0, name).create_view(&Default::default()))
+    /// Where the layers resolve to: the chain's light, normals and surface.
+    pub fn resolved(&self) -> [wgpu::TextureView; 3] {
+        [COLOR, NORMALS, SURFACE]
+            .map(|name| self.chain.input(0, name).create_view(&Default::default()))
     }
 
     /// After the scene: its depth to the chain, the chain's passes, and the result to `frame`.
