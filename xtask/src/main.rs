@@ -8,6 +8,7 @@ mod coverage;
 mod deny;
 mod fuzz;
 mod gate;
+mod gate_review;
 mod hashes;
 mod leftovers;
 mod loosening;
@@ -66,6 +67,8 @@ const USAGE: &str = "usage: cargo xtask <command>
   anim                 how far each marker of each clip of arena's characters misses, such as a
                        planted foot that slides
       --model <file>   of this GLB file instead
+  loosening <pr>       sets the status `loosening` of a PR: does a gate get looser without
+                       `gate-review`? For CI, see .github/workflows/loosening.yml
   ratchet              after a merge, opens a PR with the baselines that got stricter, for CI";
 
 fn main() -> ExitCode {
@@ -109,6 +112,7 @@ fn main() -> ExitCode {
         ["tools"] => tools::wasi_sdk().map(|path| println!("{}", path.display())),
         ["tools", "--mutants"] => tools::wasi_sdk().and(mutants::program()).map(|_| ()),
         ["ratchet"] => ratchet::run(),
+        ["loosening", pr] => gate_review::run(pr),
         ["anim"] => anim::run(None, None),
         ["anim", "--model", model] => anim::run(Some(model), here.as_deref()),
         _ => Err(USAGE.into()),
