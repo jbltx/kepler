@@ -33,23 +33,25 @@ pub const NEEDS_REVIEW: &str = "needs-review";
 const PUSH: &str = "KEPLER_PUSH";
 
 /// What `gh` reads of each open PR.
-const FIELDS: &str = "number,headRefOid,baseRefName,isCrossRepository,labels";
+const FIELDS: &str = "number,headRefOid,headRefName,baseRefName,isCrossRepository,labels";
 
 /// Runs `gh` with these arguments and gives what it printed. Tests put a fake in its place.
-type Gh<'a> = &'a mut dyn FnMut(&[&str]) -> Result<String>;
+pub type Gh<'a> = &'a mut dyn FnMut(&[&str]) -> Result<String>;
 
-fn gh(args: &[&str]) -> Result<String> {
+pub fn gh(args: &[&str]) -> Result<String> {
     output("gh", args)
 }
 
 /// An open PR, as `gh pr list --json` with `FIELDS` gives it.
 #[derive(Debug, PartialEq)]
-struct Pr {
-    number: u64,
-    head: String,
-    base: String,
-    fork: bool,
-    labels: Vec<String>,
+pub struct Pr {
+    pub number: u64,
+    pub head: String,
+    /// The name of the head's branch.
+    pub branch: String,
+    pub base: String,
+    pub fork: bool,
+    pub labels: Vec<String>,
 }
 
 pub fn sync() -> Result {
@@ -203,7 +205,7 @@ fn verdict(jobs: &str) -> Result<Gate> {
     })
 }
 
-fn open(repo: &str, gh: Gh) -> Result<Vec<Pr>> {
+pub fn open(repo: &str, gh: Gh) -> Result<Vec<Pr>> {
     let args = [
         "pr", "list", "--repo", repo, "--state", "open", "--limit", "1000", "--json", FIELDS,
     ];
@@ -226,6 +228,7 @@ fn list(json: &str) -> Result<Vec<Pr>> {
                     .as_u64()
                     .ok_or_else(|| format!("a PR without a number: {pr}"))?,
                 head: text(pr, "headRefOid")?,
+                branch: text(pr, "headRefName")?,
                 base: text(pr, "baseRefName")?,
                 fork: pr["isCrossRepository"] == true,
                 labels: pr["labels"]
@@ -256,6 +259,15 @@ fn set_label(repo: &str, pr: &Pr, label: &str, on: bool, gh: Gh) -> Result {
 /// comment per head and label.
 fn comment_once(repo: &str, number: u64, body: &str, gh: Gh) -> Result {
     let mark = body.lines().next().unwrap_or_default();
+    if has_comment(repo, number, mark, gh)? {
+        return Ok(());
+    }
+    let number = number.to_string();
+    gh(&["pr", "comment", &number, "--repo", repo, "--body", body]).map(drop)
+}
+
+/// Whether a comment on the issue or PR starts with the line `mark`.
+pub fn has_comment(repo: &str, number: u64, mark: &str, gh: Gh) -> Result<bool> {
     let bodies = gh(&[
         "api",
         "--paginate",
@@ -266,20 +278,25 @@ fn comment_once(repo: &str, number: u64, body: &str, gh: Gh) -> Result {
     for line in bodies.lines().filter(|line| !line.trim().is_empty()) {
         let old: String = serde_json::from_str(line).map_err(|e| format!("a comment: {e}"))?;
         if old.lines().next() == Some(mark) {
-            return Ok(());
+            return Ok(true);
         }
     }
-    let number = number.to_string();
-    gh(&["pr", "comment", &number, "--repo", repo, "--body", body]).map(drop)
+    Ok(false)
+}
+
+/// The first line of the comment that says why `label` is on a PR at `head`: one per head.
+pub fn mark(label: &str, head: &str) -> String {
+    format!("<!-- kepler-{label} {head} -->")
 }
 
 fn merge_comment(number: u64, head: &str, files: &[String]) -> String {
     let files: Vec<String> = files.iter().map(|file| format!("- `{file}`")).collect();
     format!(
-        "<!-- kepler-{NEEDS_MERGE} {head} -->\nThis PR conflicts with `main` at {head}, and \
+        "{}\nThis PR conflicts with `main` at {head}, and \
          `cargo xtask update {number}` can't settle it. Merge these files by hand:\n\n{}\n\n\
          Then push. `{NEEDS_MERGE}` goes once `main` merges in cleanly. The new head needs the \
          status `review` again.",
+        mark(NEEDS_MERGE, head),
         files.join("\n")
     )
 }
@@ -287,8 +304,9 @@ fn merge_comment(number: u64, head: &str, files: &[String]) -> String {
 fn fix_comment(sha: &str, parts: &[String], url: &str) -> String {
     let parts: Vec<String> = parts.iter().map(|part| format!("`{part}`")).collect();
     format!(
-        "<!-- kepler-{NEEDS_FIX} {sha} -->\n`gate` failed on {sha}, in {}: {url}\n\nRun a part \
+        "{}\n`gate` failed on {sha}, in {}: {url}\n\nRun a part \
          with `cargo xtask gate --part <part>`. `{NEEDS_FIX}` goes once `gate` passes.",
+        mark(NEEDS_FIX, sha),
         parts.join(", ")
     )
 }
@@ -305,6 +323,7 @@ mod tests {
         json!({
             "number": number,
             "headRefOid": format!("h{number}"),
+            "headRefName": format!("b{number}"),
             "baseRefName": "main",
             "isCrossRepository": false,
             "labels": labels.iter().map(|name| json!({ "name": name })).collect::<Vec<_>>(),
@@ -348,7 +367,13 @@ mod tests {
     fn reads_the_list() {
         let json = json!([
             pr(1, &["needs-fix", "ready"]),
-            { "number": 2, "headRefOid": "b", "baseRefName": "x", "isCrossRepository": true },
+            {
+                "number": 2,
+                "headRefOid": "b",
+                "headRefName": "c",
+                "baseRefName": "x",
+                "isCrossRepository": true,
+            },
         ]);
         assert_eq!(
             list(&json.to_string()).unwrap(),
@@ -356,6 +381,7 @@ mod tests {
                 Pr {
                     number: 1,
                     head: "h1".into(),
+                    branch: "b1".into(),
                     base: "main".into(),
                     fork: false,
                     labels: vec!["needs-fix".into(), "ready".into()],
@@ -363,6 +389,7 @@ mod tests {
                 Pr {
                     number: 2,
                     head: "b".into(),
+                    branch: "c".into(),
                     base: "x".into(),
                     fork: true,
                     labels: vec![],
@@ -372,6 +399,7 @@ mod tests {
         assert!(list(r#"[{"headRefOid": "a", "baseRefName": "main"}]"#).is_err());
         assert!(list(r#"[{"number": 1, "baseRefName": "main"}]"#).is_err());
         assert!(list(r#"[{"number": 1, "headRefOid": "a"}]"#).is_err());
+        assert!(list(r#"[{"number": 1, "headRefOid": "a", "baseRefName": "main"}]"#).is_err());
         assert!(list("{}").is_err());
         assert!(list("not json").is_err());
     }
@@ -458,8 +486,20 @@ mod tests {
             pr(1, &[]),
             pr(2, &[NEEDS_MERGE]),
             pr(3, &[NEEDS_MERGE]),
-            { "number": 4, "headRefOid": "h4", "baseRefName": "b1", "isCrossRepository": false },
-            { "number": 5, "headRefOid": "h5", "baseRefName": "main", "isCrossRepository": true },
+            {
+                "number": 4,
+                "headRefOid": "h4",
+                "headRefName": "b4",
+                "baseRefName": "b1",
+                "isCrossRepository": false,
+            },
+            {
+                "number": 5,
+                "headRefOid": "h5",
+                "headRefName": "b5",
+                "baseRefName": "main",
+                "isCrossRepository": true,
+            },
             pr(6, &[]),
             pr(7, &[]),
         ]);
