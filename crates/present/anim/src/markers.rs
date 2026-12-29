@@ -223,7 +223,9 @@ impl Model {
     ) -> Result<(), Error> {
         for &[from, to] in entry.windows.iter().flatten() {
             let window = |why| Error(format!("markers: {}: [{from}, {to}] {why}", entry.name));
-            if !(from >= 0.0 && to <= length) {
+            // Both ends: a window across the seam has `from > to`, so neither bounds the other.
+            let inside = |t: f32| (0.0..=length).contains(&t);
+            if !(inside(from) && inside(to)) {
                 return Err(window(format!("isn't in the clip of {length} s")));
             }
             if from > to && !loops {
@@ -898,6 +900,15 @@ mod tests {
             .find(|m| m.name == "a")
             .unwrap();
         assert_eq!(a.windows, [[1.8, 0.2]]);
+        // Across the seam, each end must still be in the clip.
+        for (window, text) in [("[9.0, 0.2]", "[9, 0.2]"), ("[1.8, -0.2]", "[1.8, -0.2]")] {
+            let out = sidecar.replace("[1.8, 0.2]", window);
+            let length = walk.clips[0].seconds;
+            assert_eq!(
+                walk.mark(0, Some(&out)).unwrap_err().to_string(),
+                format!("markers: a: {text} isn't in the clip of {length} s")
+            );
+        }
         let mut cast = walker();
         cast.clips[0].name = "cast".into();
         assert_eq!(

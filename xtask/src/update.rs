@@ -353,6 +353,10 @@ impl Shop {
     /// The squashed PR that `file` went on from, on the branch, if `commit` still has it as that
     /// PR's last head left it. Then the branch has all that `commit` has in it, and more.
     /// `held` must not be in the merge base yet.
+    ///
+    /// Several can fit, with the same content but another mode. The latest is the one whose head
+    /// holds all the others, and its mode is the one the branch went on from. Without such a
+    /// one it is a conflict: an earlier head could bring back a bit that the branch removed.
     fn went_on_from<'a>(
         &self,
         commit: &str,
@@ -365,14 +369,24 @@ impl Shop {
                 .ok()
         };
         let incoming = blob(commit);
+        let mut fit: Vec<&'a Squashed> = vec![];
         for pr in held {
             let parent = format!("{}^", pr.merged);
             let changed = self.git(&["diff", "--name-only", "-z", &parent, &pr.merged])?;
             if changed.split('\0').any(|name| name == file) && blob(&pr.head) == incoming {
-                return Ok(Some(pr));
+                fit.push(pr);
             }
         }
-        Ok(None)
+        let holds = |pr: &Squashed, other: &Squashed| {
+            other.head == pr.head
+                || self
+                    .git(&["merge-base", "--is-ancestor", &other.head, &pr.head])
+                    .is_ok()
+        };
+        Ok(fit
+            .iter()
+            .find(|pr| fit.iter().all(|other| holds(pr, other)))
+            .copied())
     }
 
     /// Settles a conflict with the side of the branch, which is checked out: the file, or none.
@@ -755,6 +769,65 @@ mod tests {
         shop.merge("main", "main", "branch", &[pr]).unwrap();
         assert_eq!(mode(&shop), "100755");
         std::mem::forget(shop);
+    }
+
+    /// #7 squashed, then #8, which made `a` executable and nothing else. `from` is where #8's
+    /// branch starts. Returns #8 with its head checked out as `pr8`, back on `branch`.
+    fn squash_a_mode(shop: &Shop, from: &str) -> Squashed {
+        let git = |args: &[&str]| shop.git(args).unwrap();
+        git(&["branch", "pr8", from]);
+        if from != "pr" {
+            // The same content as #7, in a commit of its own.
+            git(&["switch", "--quiet", "pr8"]);
+            std::fs::write(shop.folder.join("a"), "1\ntwo\n3\n").unwrap();
+            git(&["commit", "--quiet", "-am", "a, again"]);
+        }
+        set_mode(shop, "pr8", "100755", "branch");
+        set_mode(shop, "main", "100755", "branch");
+        Squashed {
+            number: 8,
+            head: git(&["rev-parse", "pr8"]),
+            merged: git(&["rev-parse", "main"]),
+        }
+    }
+
+    #[test]
+    fn takes_the_latest_squash_whatever_the_order() {
+        let mode = |shop: &Shop| shop.git(&["ls-tree", "HEAD", "a"]).unwrap()[..6].to_owned();
+        for (name, first) in [("update-latest-first", 7), ("update-latest-last", 8)] {
+            let (shop, pr7) = after_a_squash(name);
+            // #8 went on from #7, the branch from #8, and then removed the bit again.
+            let pr8 = squash_a_mode(&shop, "pr");
+            shop.git(&["merge", "--quiet", "-m", "m", "pr8"]).unwrap();
+            set_mode(&shop, "branch", "100644", "branch");
+            let held = if first == 7 { [pr7, pr8] } else { [pr8, pr7] };
+            shop.merge("main", "main", "branch", &held).unwrap();
+            assert_eq!(mode(&shop), "100644", "#{first} first");
+            assert_eq!(
+                crate::run::read(shop.folder.join("a")).unwrap(),
+                "1\nTWO\n3\n"
+            );
+            assert_eq!(shop.git(&["status", "--porcelain"]).unwrap(), "");
+            std::mem::forget(shop);
+        }
+    }
+
+    #[test]
+    fn squashes_without_a_latest_are_a_conflict() {
+        for (name, first) in [("update-no-latest-first", 7), ("update-no-latest-last", 8)] {
+            let (shop, pr7) = after_a_squash(name);
+            // Neither head holds the other, and they differ in the mode.
+            let pr8 = squash_a_mode(&shop, "pr^");
+            let git = |args: &[&str]| shop.git(args).unwrap();
+            git(&["merge", "--quiet", "-s", "ours", "-m", "m", "pr8"]);
+            let held = if first == 7 { [pr7, pr8] } else { [pr8, pr7] };
+            let error = shop.merge("main", "main", "branch", &held).unwrap_err();
+            assert!(
+                error.contains("conflicts with main"),
+                "#{first} first: {error}"
+            );
+            std::mem::forget(shop);
+        }
     }
 
     #[test]
