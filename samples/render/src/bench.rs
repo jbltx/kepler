@@ -42,26 +42,21 @@ impl Default for Plan {
 
 /// Milliseconds that the threads of this program ran, on Linux. A software rasterizer draws on the
 /// processor, so this measures its work, and other programs on a busy machine change it much less
-/// than the time that passes: they take turns on the cores, not work from us.
+/// than the time that passes: they take turns on the cores, not work from us. The clock of the
+/// process keeps the time of a thread that has ended, so it never goes back.
 ///
 /// # Errors
-/// Elsewhere, or if Linux doesn't say.
+/// Elsewhere.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn cpu_ms() -> crate::Result<f64> {
-    let tasks = std::fs::read_dir("/proc/self/task")
-        .map_err(|e| format!("the processor time needs Linux: /proc/self/task: {e}"))?;
-    let mut ns = 0u64;
-    for task in tasks.flatten() {
-        // A thread that just ended has no file any more, and its time is gone either way.
-        let Ok(text) = std::fs::read_to_string(task.path().join("schedstat")) else {
-            continue;
-        };
-        let first = text.split_whitespace().next().unwrap_or_default();
-        ns += first
-            .parse::<u64>()
-            .map_err(|e| format!("schedstat `{text}`: {e}"))?;
+    #[cfg(target_os = "linux")]
+    {
+        let t = rustix::time::clock_gettime(rustix::time::ClockId::ProcessCPUTime);
+        #[expect(clippy::cast_precision_loss, reason = "milliseconds, not exact")]
+        Ok(t.tv_sec as f64 * 1e3 + t.tv_nsec as f64 / 1e6)
     }
-    Ok(ns as f64 / 1e6)
+    #[cfg(not(target_os = "linux"))]
+    Err("the processor time needs Linux".into())
 }
 
 /// What a frame draws in one measurement.
@@ -400,6 +395,28 @@ mod tests {
             x = std::hint::black_box(x.wrapping_mul(31).wrapping_add(7));
         }
         assert!(cpu_ms().unwrap() - before >= 5.0);
+    }
+
+    /// A thread that ends between two readings still counts: the renderer's threads come and go.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_processor_time_keeps_a_thread_that_ended() {
+        use rustix::time::{ClockId, clock_gettime};
+        let before = cpu_ms().unwrap();
+        std::thread::spawn(|| {
+            let ms = || {
+                let t = clock_gettime(ClockId::ThreadCPUTime);
+                t.tv_sec as f64 * 1e3 + t.tv_nsec as f64 / 1e6
+            };
+            let mut x = 0u64;
+            while ms() < 20.0 {
+                x = std::hint::black_box(x.wrapping_mul(31).wrapping_add(7));
+            }
+        })
+        .join()
+        .unwrap();
+        // This thread waited, so nearly all of it is the other's.
+        assert!(cpu_ms().unwrap() - before >= 20.0);
     }
 
     /// Draws each case once, on a device that draws nothing. wgpu still checks each call, and the
