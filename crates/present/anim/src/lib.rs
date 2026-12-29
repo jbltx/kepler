@@ -32,7 +32,8 @@ use std::sync::Arc;
 /// clip for each [`Doing`]. `tests/fixture.rs` makes it.
 pub const TEST_FIGURE: &[u8] = include_bytes!("../fixtures/two-bones.glb");
 
-/// What a GLB file holds that a picture needs: nodes, skins, triangles, pictures and clips.
+/// What a glTF file holds that a picture needs: nodes, skins, meshes, pictures, clips, cameras and
+/// lights.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Model {
     pub nodes: Vec<Node>,
@@ -41,6 +42,11 @@ pub struct Model {
     pub skins: Vec<Skin>,
     pub parts: Vec<Part>,
     pub clips: Vec<Clip>,
+    /// The cameras of the nodes that the scene shows. Each looks along -Z of its node, Y up.
+    pub cameras: Vec<Camera>,
+    /// The lights of `KHR_lights_punctual` on the nodes that the scene shows. Each shines along -Z
+    /// of its node.
+    pub lights: Vec<Light>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -51,6 +57,8 @@ pub struct Node {
     pub rest: Trs,
     /// A node that glTF places with a matrix. Clips can't move it.
     pub matrix: Option<Matrix>,
+    /// How much of each morph target of its mesh it shows without a clip. Empty without targets.
+    pub weights: Vec<f32>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -61,7 +69,7 @@ pub struct Skin {
     pub inverse_bind: Vec<Matrix>,
 }
 
-/// One glTF primitive: triangles with one material.
+/// One glTF primitive: triangles, lines or points with one material.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Part {
     /// The node of its mesh. A skinned part ignores where that node is, as glTF says.
@@ -72,30 +80,190 @@ pub struct Part {
     /// Four joints of the skin and their weights for each vertex. Empty without a skin.
     pub joints: Vec<[u16; 4]>,
     pub weights: Vec<[f32; 4]>,
-    /// Three for each triangle, counterclockwise.
+    /// Three for each triangle, counterclockwise, two for each line, or one for each point: see
+    /// [`Part::mode`].
     pub indices: Arc<[u32]>,
+    pub mode: Mode,
     /// sRGB, from the material's base color factor.
     pub color: [u8; 3],
+    /// The alpha of the base color factor: 1 is opaque. See [`Part::alpha`].
+    pub opacity: f32,
+    /// How [`Part::opacity`], the alpha of the pictures and of [`Part::colors`] show.
+    pub alpha: Alpha,
+    /// Whether its back faces show too, lit as their front. Only for triangles.
+    pub double_sided: bool,
+    /// Light of its own, linear, from the material's emissive factor. It multiplies
+    /// [`Textures::emissive`].
+    pub emissive: [f32; 3],
     /// From the material's roughness factor: 0 a mirror, 1 chalk. 1 without one, as glTF says.
     pub roughness: f32,
     /// From the material's metallic factor: 0 not metal, 1 metal. 1 without one, as glTF says.
     pub metalness: f32,
     /// Where each vertex is on the pictures of its material, from `TEXCOORD_0`. Empty without one.
     pub uvs: Arc<[[f32; 2]]>,
-    /// The material's pictures. Each needs [`Part::uvs`].
+    /// The same from `TEXCOORD_1`, for the pictures whose [`Map::set`] is 1. Empty without one.
+    pub uvs1: Arc<[[f32; 2]]>,
+    /// The color of each vertex from `COLOR_0`, linear red, green, blue and alpha. It multiplies
+    /// the base color. Empty without one.
+    pub colors: Arc<[[f32; 4]]>,
+    /// The material's pictures. Each needs the UVs of its [`Map::set`].
     pub textures: Textures,
+    /// Morph targets: what each adds to the vertices, times its weight in a [`Pose`].
+    pub targets: Vec<Target>,
+}
+
+/// What a morph target adds to each vertex of its [`Part`].
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Target {
+    /// One for each vertex.
+    pub positions: Vec<Vec3>,
+    /// One for each vertex, or empty if the target leaves the normals alone.
+    pub normals: Vec<Vec3>,
+}
+
+/// What a [`Part`]'s indices draw. glTF's strips, fans and loops come as lists.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Mode {
+    #[default]
+    Triangles,
+    Lines,
+    Points,
+}
+
+/// How the alpha of a [`Part`] shows, as glTF's `alphaMode` says.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Alpha {
+    /// Alpha doesn't show.
+    #[default]
+    Opaque,
+    /// Where alpha is below the cutoff there is nothing, elsewhere it is opaque.
+    Mask { cutoff: f32 },
+    /// What is behind shows through, as much as alpha is below 1.
+    Blend,
 }
 
 /// The pictures of a material that a picture of the game draws.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Textures {
     /// sRGB, times [`Part::color`].
-    pub base_color: Option<Image>,
-    /// A normal in the space of the surface: X along U, Y against V, as glTF says.
-    pub normal: Option<Image>,
+    pub base_color: Option<Map>,
+    /// A normal in the space of the surface: X along U, Y against V, as glTF says. Its
+    /// [`Map::strength`] scales X and Y.
+    pub normal: Option<Map>,
     /// Linear: roughness in green and metalness in blue, times [`Part::roughness`] and
     /// [`Part::metalness`].
-    pub metallic_roughness: Option<Image>,
+    pub metallic_roughness: Option<Map>,
+    /// Linear: in red, how much of the light from all around reaches the surface. Its
+    /// [`Map::strength`] says how much of that shows.
+    pub occlusion: Option<Map>,
+    /// sRGB, times [`Part::emissive`].
+    pub emissive: Option<Map>,
+}
+
+/// A picture of a material, and how to read it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Map {
+    pub image: Image,
+    /// 0 for [`Part::uvs`], 1 for [`Part::uvs1`].
+    pub set: u8,
+    pub sampler: Sampler,
+    /// From `KHR_texture_transform`: `[a, b, c, d, e, f]` gives the point `(a u + b v + c,
+    /// d u + e v + f)` of the picture for UVs `(u, v)`. [`Map::IDENTITY`] without one.
+    pub transform: [f32; 6],
+    /// The `scale` of a normal picture or the `strength` of an occlusion picture. 1 for others.
+    pub strength: f32,
+}
+
+impl Map {
+    pub const IDENTITY: [f32; 6] = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+}
+
+/// How a picture is read between and beyond its pixels, as a glTF sampler says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Sampler {
+    /// Along U, then V.
+    pub wrap: [Wrap; 2],
+    /// Where a pixel of the picture covers more than one of the screen.
+    pub magnify: Filter,
+    /// Where it covers less.
+    pub minify: Filter,
+    /// Between the smaller copies of the picture, or `None` to read only the picture itself.
+    pub mipmaps: Option<Filter>,
+}
+
+impl Default for Sampler {
+    /// What glTF leaves to the reader: smooth, with smaller copies, repeated.
+    fn default() -> Self {
+        Self {
+            wrap: [Wrap::Repeat; 2],
+            magnify: Filter::Linear,
+            minify: Filter::Linear,
+            mipmaps: Some(Filter::Linear),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Wrap {
+    Repeat,
+    Mirror,
+    Clamp,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Filter {
+    Nearest,
+    Linear,
+}
+
+/// A glTF camera on a node.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Camera {
+    pub node: usize,
+    pub projection: Projection,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Projection {
+    /// `y_fov` in radians, from the bottom to the top. Without `aspect`, that of the picture.
+    /// Without `far`, it sees without end.
+    Perspective {
+        y_fov: f32,
+        aspect: Option<f32>,
+        near: f32,
+        far: Option<f32>,
+    },
+    /// Half the width and half the height that it sees.
+    Orthographic {
+        x_mag: f32,
+        y_mag: f32,
+        near: f32,
+        far: f32,
+    },
+}
+
+/// A light of `KHR_lights_punctual` on a node.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Light {
+    pub node: usize,
+    pub kind: LightKind,
+    /// Linear.
+    pub color: [f32; 3],
+    /// Candela for a point or a spot, lux for a directional light.
+    pub intensity: f32,
+    /// Where it ends, in the units of the model. `None` reaches without end.
+    pub range: Option<f32>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum LightKind {
+    /// From far away, as the sun.
+    Directional,
+    /// All around, as a bulb.
+    Point,
+    /// In a cone. Angles from the middle to the edge, in radians: full light inside `inner`, none
+    /// beyond `outer`.
+    Spot { inner: f32, outer: f32 },
 }
 
 /// A decoded picture: four bytes for each pixel, red, green, blue and alpha, row by row from the
@@ -116,6 +284,20 @@ pub struct Clip {
     pub channels: Vec<Channel>,
     /// What it promises about points on its bones. [`Model::mark`] gives them.
     pub markers: Vec<Marker>,
+    /// How it changes the weights of the morph targets of nodes.
+    pub morphs: Vec<Morph>,
+}
+
+/// A channel of a clip that sets the weights of the morph targets of a node.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Morph {
+    pub node: usize,
+    pub interpolation: Interpolation,
+    /// Seconds, rising.
+    pub times: Vec<f32>,
+    /// The weight of each target at each time, target after target. With
+    /// [`Interpolation::CubicSpline`] three sets for each time: in-tangents, values, out-tangents.
+    pub values: Vec<f32>,
 }
 
 #[derive(Clone, Debug, PartialEq)]

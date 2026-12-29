@@ -1,4 +1,4 @@
-use crate::{Channel, Interpolation, Matrix, Model, Path, Textures};
+use crate::{Alpha, Channel, Interpolation, Matrix, Mode, Model, Morph, Part, Path, Textures};
 use kepler_math::{Quat, Vec3};
 use std::sync::Arc;
 
@@ -21,18 +21,28 @@ impl Trs {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Pose {
     pub locals: Vec<Trs>,
+    /// The weight of each morph target of each node's mesh, as [`Node::weights`](crate::Node).
+    pub weights: Vec<Vec<f32>>,
 }
 
-/// A part of a model with its vertices where the joints put them, in the model's space.
+/// A part of a model with its vertices where the morph targets and the joints put them, in the
+/// model's space. The rest is as its [`Part`] has it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Skinned {
     pub positions: Vec<Vec3>,
     pub normals: Vec<Vec3>,
     pub indices: Arc<[u32]>,
+    pub mode: Mode,
     pub color: [u8; 3],
+    pub opacity: f32,
+    pub alpha: Alpha,
+    pub double_sided: bool,
+    pub emissive: [f32; 3],
     pub roughness: f32,
     pub metalness: f32,
     pub uvs: Arc<[[f32; 2]]>,
+    pub uvs1: Arc<[[f32; 2]]>,
+    pub colors: Arc<[[f32; 4]]>,
     pub textures: Textures,
 }
 
@@ -42,6 +52,7 @@ impl Model {
     pub fn rest(&self) -> Pose {
         Pose {
             locals: self.nodes.iter().map(|n| n.rest).collect(),
+            weights: self.nodes.iter().map(|n| n.weights.clone()).collect(),
         }
     }
 
@@ -51,11 +62,13 @@ impl Model {
     #[must_use]
     pub fn pose(&self, clip: Option<usize>, seconds: f32) -> Pose {
         let mut pose = self.rest();
-        for channel in clip
-            .and_then(|c| self.clips.get(c))
-            .into_iter()
-            .flat_map(|c| &c.channels)
-        {
+        let clip = clip.and_then(|c| self.clips.get(c));
+        for morph in clip.into_iter().flat_map(|c| &c.morphs) {
+            let weights = &mut pose.weights[morph.node];
+            let values = sample_morph(morph, weights.len(), seconds);
+            weights.copy_from_slice(&values);
+        }
+        for channel in clip.into_iter().flat_map(|c| &c.channels) {
             let v = sample(channel, seconds);
             let local = &mut pose.locals[channel.node];
             match channel.path {
@@ -109,9 +122,14 @@ impl Model {
         self.parts
             .iter()
             .map(|part| {
+                let morphed = morphed(part, pose.weights.get(part.node).map_or(&[], Vec::as_slice));
+                let (base_positions, base_normals) = match &morphed {
+                    Some((p, n)) => (p.as_slice(), n.as_slice()),
+                    None => (part.positions.as_slice(), part.normals.as_slice()),
+                };
                 let mut positions = Vec::with_capacity(part.positions.len());
                 let mut normals = Vec::with_capacity(part.normals.len());
-                for (v, (&p, &n)) in part.positions.iter().zip(&part.normals).enumerate() {
+                for (v, (&p, &n)) in base_positions.iter().zip(base_normals).enumerate() {
                     let m = match part.skin {
                         Some(skin) => {
                             let (js, ws) = (part.joints[v], part.weights[v]);
@@ -128,14 +146,91 @@ impl Model {
                     positions,
                     normals,
                     indices: part.indices.clone(),
+                    mode: part.mode,
                     color: part.color,
+                    opacity: part.opacity,
+                    alpha: part.alpha,
+                    double_sided: part.double_sided,
+                    emissive: part.emissive,
                     roughness: part.roughness,
                     metalness: part.metalness,
                     uvs: part.uvs.clone(),
+                    uvs1: part.uvs1.clone(),
+                    colors: part.colors.clone(),
                     textures: part.textures.clone(),
                 }
             })
             .collect()
+    }
+}
+
+/// The positions and normals of a part with its morph targets added by `weights`, or `None` if
+/// none of them adds anything. A normal stays as it is where adding makes it nothing.
+fn morphed(part: &Part, weights: &[f32]) -> Option<(Vec<Vec3>, Vec<Vec3>)> {
+    let used: Vec<_> = part
+        .targets
+        .iter()
+        .zip(weights)
+        .filter(|(_, w)| **w != 0.0)
+        .collect();
+    if used.is_empty() {
+        return None;
+    }
+    let mut positions = part.positions.clone();
+    let mut normals = part.normals.clone();
+    for (target, &w) in used {
+        for (p, d) in positions.iter_mut().zip(&target.positions) {
+            *p += *d * w;
+        }
+        for (n, d) in normals.iter_mut().zip(&target.normals) {
+            *n += *d * w;
+        }
+    }
+    for (n, &rest) in normals.iter_mut().zip(&part.normals) {
+        *n = n.normalized().unwrap_or(rest);
+    }
+    Some((positions, normals))
+}
+
+/// The weights of `count` targets that a morph channel gives at `t`, as [`sample`] does.
+pub(crate) fn sample_morph(morph: &Morph, count: usize, t: f32) -> Vec<f32> {
+    let times = &morph.times;
+    let cubic = morph.interpolation == Interpolation::CubicSpline;
+    let set = |k: usize, which: usize| {
+        let start = if cubic {
+            (3 * k + which) * count
+        } else {
+            k * count
+        };
+        &morph.values[start..start + count]
+    };
+    let value = |k: usize| set(k, 1);
+    let next = times.partition_point(|&time| time <= t);
+    if next == 0 {
+        return value(0).to_vec();
+    }
+    if next == times.len() {
+        return value(times.len() - 1).to_vec();
+    }
+    let k = next - 1;
+    let span = times[next] - times[k];
+    let s = (t - times[k]) / span;
+    let (a, b) = (value(k), value(next));
+    match morph.interpolation {
+        Interpolation::Step => a.to_vec(),
+        Interpolation::Linear => (0..count).map(|i| a[i] + (b[i] - a[i]) * s).collect(),
+        Interpolation::CubicSpline => {
+            let (s2, s3) = (s * s, s * s * s);
+            let (out_tangent, in_tangent) = (set(k, 2), set(next, 0));
+            (0..count)
+                .map(|i| {
+                    (2.0 * s3 - 3.0 * s2 + 1.0) * a[i]
+                        + span * (s3 - 2.0 * s2 + s) * out_tangent[i]
+                        + (-2.0 * s3 + 3.0 * s2) * b[i]
+                        + span * (s3 - s2) * in_tangent[i]
+                })
+                .collect()
+        }
     }
 }
 

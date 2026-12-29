@@ -646,6 +646,7 @@ mod tests {
             parent,
             rest,
             matrix: None,
+            weights: vec![],
         };
         let step = Channel {
             node: 1,
@@ -671,18 +672,29 @@ mod tests {
                 joints: vec![],
                 weights: vec![],
                 indices: Arc::from([0, 1, 2]),
+                mode: crate::Mode::Triangles,
                 color: [0; 3],
+                opacity: 1.0,
+                alpha: crate::Alpha::Opaque,
+                double_sided: false,
+                emissive: [0.0; 3],
                 roughness: 1.0,
                 metalness: 1.0,
                 uvs: Arc::from([]),
+                uvs1: Arc::from([]),
+                colors: Arc::from([]),
                 textures: Textures::default(),
+                targets: vec![],
             }],
             clips: vec![Clip {
                 name: "walk".into(),
                 seconds: 2.0,
                 channels: vec![step],
                 markers: vec![],
+                morphs: vec![],
             }],
+            cameras: vec![],
+            lights: vec![],
         }
     }
 

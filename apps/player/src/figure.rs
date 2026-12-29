@@ -1,9 +1,11 @@
 //! Characters as skinned models: the clip follows what each does in the game. Only the picture
 //! knows a pose, so no model can change a state hash.
 
-use kepler_anim::{Animator, Clips, Doing, Ik, Image, Matrix, Model, Path, Pose, TEST_FIGURE};
+use kepler_anim::{
+    Animator, Clips, Doing, Ik, Image, Map, Matrix, Mode, Model, Path, Pose, Skinned, TEST_FIGURE,
+};
 use kepler_math::{Transform, Vec3};
-use kepler_render::{Figure, Texture};
+use kepler_render::{Figure, Filter, Sampling, Samplings, Texture, Topology, Wrap};
 use std::sync::Arc;
 
 /// A model and the clip of each [`Doing`], loaded once.
@@ -356,23 +358,79 @@ impl Posed {
         c.model
             .skin(&pose)
             .into_iter()
-            .map(|s| Figure {
-                at,
-                scale: self.scale,
-                positions: s.positions,
-                normals: s.normals,
-                indices: s.indices,
-                color: s.color,
-                uvs: s.uvs,
-                base_color: s.textures.base_color.map(texture),
-                normal: s.textures.normal.map(texture),
-                material: kepler_render::Material {
-                    roughness: s.roughness,
-                    metalness: s.metalness,
-                },
-                surface: s.textures.metallic_roughness.map(texture),
-            })
+            .map(|s| figure(at, self.scale, s))
             .collect()
+    }
+}
+
+/// A part of a model, posed, as the renderer draws it.
+fn figure(at: Transform, scale: f32, s: Skinned) -> Figure {
+    let t = s.textures;
+    let sampling = |map: &Option<Map>| map.as_ref().map_or_else(Sampling::default, sampling);
+    let sampling = Samplings {
+        base_color: sampling(&t.base_color),
+        normal: sampling(&t.normal),
+        surface: sampling(&t.metallic_roughness),
+        occlusion: sampling(&t.occlusion),
+        emissive: sampling(&t.emissive),
+    };
+    let picture = |map: Option<Map>| map.map(|m| texture(m.image));
+    Figure {
+        at,
+        scale,
+        positions: s.positions,
+        normals: s.normals,
+        indices: s.indices,
+        topology: match s.mode {
+            Mode::Triangles => Topology::Triangles,
+            Mode::Lines => Topology::Lines,
+            Mode::Points => Topology::Points,
+        },
+        color: s.color,
+        uvs: s.uvs,
+        base_color: picture(t.base_color),
+        normal: picture(t.normal),
+        material: kepler_render::Material {
+            roughness: s.roughness,
+            metalness: s.metalness,
+        },
+        surface: picture(t.metallic_roughness),
+        occlusion: picture(t.occlusion),
+        emissive: s.emissive,
+        emissive_map: picture(t.emissive),
+        uvs1: s.uvs1,
+        colors: s.colors,
+        opacity: s.opacity,
+        alpha: match s.alpha {
+            kepler_anim::Alpha::Opaque => kepler_render::Alpha::Opaque,
+            kepler_anim::Alpha::Mask { cutoff } => kepler_render::Alpha::Mask { cutoff },
+            kepler_anim::Alpha::Blend => kepler_render::Alpha::Blend,
+        },
+        double_sided: s.double_sided,
+        sampling,
+    }
+}
+
+/// How the renderer reads a picture of a model.
+fn sampling(map: &Map) -> Sampling {
+    let wrap = |w: kepler_anim::Wrap| match w {
+        kepler_anim::Wrap::Repeat => Wrap::Repeat,
+        kepler_anim::Wrap::Mirror => Wrap::Mirror,
+        kepler_anim::Wrap::Clamp => Wrap::Clamp,
+    };
+    let filter = |f: kepler_anim::Filter| match f {
+        kepler_anim::Filter::Nearest => Filter::Nearest,
+        kepler_anim::Filter::Linear => Filter::Linear,
+    };
+    let s = map.sampler;
+    Sampling {
+        set: map.set,
+        transform: map.transform,
+        wrap: s.wrap.map(wrap),
+        magnify: filter(s.magnify),
+        minify: filter(s.minify),
+        mipmaps: s.mipmaps.map(filter),
+        strength: map.strength,
     }
 }
 
@@ -488,12 +546,112 @@ mod tests {
         assert_eq!((characters.hero.size, characters.goblin.size), (1.0, 0.6));
     }
 
+    /// Every material input of glTF that the model reads reaches the renderer.
+    #[test]
+    fn a_figure_carries_each_input_of_its_part() {
+        use kepler_anim::{Alpha, Sampler, Textures};
+        let image = Image {
+            width: 1,
+            height: 1,
+            rgba: vec![1, 2, 3, 4].into(),
+        };
+        let map = |set| Map {
+            image: image.clone(),
+            set,
+            sampler: Sampler {
+                wrap: [kepler_anim::Wrap::Clamp, kepler_anim::Wrap::Mirror],
+                magnify: kepler_anim::Filter::Nearest,
+                minify: kepler_anim::Filter::Linear,
+                mipmaps: None,
+            },
+            transform: [1.0, 2.0, 3.0, 4.0, 5.0, 6.0],
+            strength: 0.5,
+        };
+        let skinned = |mode, alpha| Skinned {
+            positions: vec![Vec3::X],
+            normals: vec![Vec3::Y],
+            indices: vec![0].into(),
+            mode,
+            color: [1, 2, 3],
+            opacity: 0.25,
+            alpha,
+            double_sided: true,
+            emissive: [0.5, 0.25, 0.0],
+            roughness: 0.3,
+            metalness: 0.7,
+            uvs: vec![[0.1, 0.2]].into(),
+            uvs1: vec![[0.3, 0.4]].into(),
+            colors: vec![[0.5; 4]].into(),
+            textures: Textures {
+                base_color: Some(map(0)),
+                normal: None,
+                metallic_roughness: None,
+                occlusion: Some(map(1)),
+                emissive: Some(map(0)),
+            },
+        };
+        let f = figure(
+            Transform::default(),
+            2.0,
+            skinned(Mode::Lines, Alpha::Mask { cutoff: 0.4 }),
+        );
+        assert_eq!(f.topology, Topology::Lines);
+        assert_eq!(f.alpha, kepler_render::Alpha::Mask { cutoff: 0.4 });
+        assert_eq!(
+            (f.opacity, f.double_sided, f.emissive),
+            (0.25, true, [0.5, 0.25, 0.0])
+        );
+        assert_eq!((&*f.uvs1, &*f.colors), (&[[0.3, 0.4]][..], &[[0.5; 4]][..]));
+        assert_eq!(f.occlusion, Some(texture(image.clone())));
+        assert_eq!(f.emissive_map, Some(texture(image.clone())));
+        assert_eq!(f.normal, None);
+        let read = Sampling {
+            set: 1,
+            transform: [1.0, 2.0, 3.0, 4.0, 5.0, 6.0],
+            wrap: [Wrap::Clamp, Wrap::Mirror],
+            magnify: Filter::Nearest,
+            minify: Filter::Linear,
+            mipmaps: None,
+            strength: 0.5,
+        };
+        assert_eq!(f.sampling.occlusion, read);
+        assert_eq!(f.sampling.base_color, Sampling { set: 0, ..read });
+        assert_eq!(f.sampling.normal, Sampling::default());
+        for (mode, topology) in [
+            (Mode::Triangles, Topology::Triangles),
+            (Mode::Points, Topology::Points),
+        ] {
+            let f = figure(Transform::default(), 1.0, skinned(mode, Alpha::Blend));
+            assert_eq!(
+                (f.topology, f.alpha),
+                (topology, kepler_render::Alpha::Blend)
+            );
+        }
+        let f = figure(
+            Transform::default(),
+            1.0,
+            skinned(Mode::Points, Alpha::Opaque),
+        );
+        assert_eq!(f.alpha, kepler_render::Alpha::Opaque);
+        // Linear, and smaller copies read the nearest.
+        let mut smooth = map(0);
+        smooth.sampler = Sampler::default();
+        smooth.sampler.wrap = [kepler_anim::Wrap::Repeat; 2];
+        smooth.sampler.mipmaps = Some(kepler_anim::Filter::Nearest);
+        assert_eq!(sampling(&smooth).mipmaps, Some(Filter::Nearest));
+        assert_eq!(sampling(&smooth).wrap, [Wrap::Repeat; 2]);
+    }
+
     /// glTF's metallic-roughness picture and factors reach the renderer.
     #[test]
     fn arenas_figures_carry_their_metallic_roughness() {
         let hero = Characters::arena().hero;
         let part = &hero.model.parts[0];
-        let picture = part.textures.metallic_roughness.clone().map(texture);
+        let picture = part
+            .textures
+            .metallic_roughness
+            .clone()
+            .map(|m| texture(m.image));
         assert!(picture.is_some());
         let posed = Posed {
             character: hero.clone(),

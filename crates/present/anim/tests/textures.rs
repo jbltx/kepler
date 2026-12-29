@@ -97,7 +97,7 @@ fn a_png_base_color_is_read_pixel_for_pixel() {
     let model = Model::from_glb(&glb(|_| {})).unwrap();
     let part = &model.parts[0];
     assert_eq!(&*part.uvs, [[0.0, 1.0], [1.0, 1.0], [0.0, 0.0]]);
-    let color = part.textures.base_color.as_ref().unwrap();
+    let color = &part.textures.base_color.as_ref().unwrap().image;
     assert_eq!((color.width, color.height), (2, 1));
     assert_eq!(&*color.rgba, [0, 255, 0, 255, 255, 255, 255, 128]);
 }
@@ -105,7 +105,7 @@ fn a_png_base_color_is_read_pixel_for_pixel() {
 #[test]
 fn a_jpeg_normal_map_is_read_with_its_colors() {
     let model = Model::from_glb(&glb(|_| {})).unwrap();
-    let normal = model.parts[0].textures.normal.as_ref().unwrap();
+    let normal = &model.parts[0].textures.normal.as_ref().unwrap().image;
     assert_eq!((normal.width, normal.height), (16, 16));
     assert_eq!(normal.rgba.len(), 16 * 16 * 4);
     let pixel = |x: usize, y: usize| {
@@ -123,7 +123,7 @@ fn the_metallic_roughness_picture_and_factors_are_read() {
     let model = Model::from_glb(&glb(|_| {})).unwrap();
     let part = &model.parts[0];
     assert_eq!((part.roughness, part.metalness), (0.25, 0.75));
-    let picture = part.textures.metallic_roughness.as_ref().unwrap();
+    let picture = &part.textures.metallic_roughness.as_ref().unwrap().image;
     assert_eq!(&*picture.rgba, [0, 255, 0, 255, 255, 255, 255, 128]);
 }
 
@@ -142,7 +142,7 @@ fn without_factors_a_part_is_rough_metal_as_gltf_says() {
 #[test]
 fn parts_that_share_a_picture_share_its_bytes() {
     let model = Model::from_glb(&glb(|_| {})).unwrap();
-    let [a, b] = [0, 1].map(|i| model.parts[i].textures.base_color.clone().unwrap());
+    let [a, b] = [0, 1].map(|i| model.parts[i].textures.base_color.clone().unwrap().image);
     assert!(std::sync::Arc::ptr_eq(&a.rgba, &b.rgba));
 }
 
@@ -167,7 +167,11 @@ fn broken_pictures_are_refused_with_a_reason() {
     );
     assert_eq!(
         broken(|j| j["materials"][0]["normalTexture"]["texCoord"] = json!(1)),
-        "texture 1: only TEXCOORD_0 is supported"
+        "node 0: a texture needs TEXCOORD_1"
+    );
+    assert_eq!(
+        broken(|j| j["materials"][0]["normalTexture"]["texCoord"] = json!(2)),
+        "texture 1: only TEXCOORD_0 and TEXCOORD_1 are supported"
     );
     assert_eq!(
         broken(|j| {
