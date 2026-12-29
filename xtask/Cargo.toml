@@ -11,6 +11,9 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+# Gzip for the docs bundle.
+crc32fast = "1.5"
+miniz_oxide = { workspace = true }
 proc-macro2 = { version = "1.0.109", features = ["span-locations"] }
 serde_json = { workspace = true }
 sha2 = "0.10"

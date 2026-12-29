@@ -21,11 +21,11 @@ Clustered forward: lights are binned into a 3D grid of clusters, and the forward
 
 | Feature | Where |
 |---|---|
-| Post chain with primitives, any number of views | [post-effects.md](post-effects.md) |
-| GTAO, bloom, ACES tone mapping, FXAA | [post-effects.md](post-effects.md) |
-| Clustered forward: any number of point, spot and parallel lights, colour temperature | [lights.md](lights.md) |
-| Shadows for each light type in one atlas with a budget per frame: cascades, cubes, spots, cookies | [lights.md](lights.md#shadows) |
-| Image-based lighting and reflection probes | [image-based-lighting.md](image-based-lighting.md) |
+| Post chain with primitives, any number of views | [post-effects.md](../guide/render/post-effects.md) |
+| GTAO, bloom, ACES tone mapping, FXAA | [post-effects.md](../guide/render/post-effects.md) |
+| Clustered forward: any number of point, spot and parallel lights, colour temperature | [lights.md](../guide/render/lights.md) |
+| Shadows for each light type in one atlas with a budget per frame: cascades, cubes, spots, cookies | [lights.md](../guide/render/lights.md#shadows) |
+| Image-based lighting and reflection probes | [image-based-lighting.md](../guide/render/image-based-lighting.md) |
 | Render samples with split screens and benches | `samples/render` |
 
 ## Planned, in order
