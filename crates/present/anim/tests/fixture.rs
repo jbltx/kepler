@@ -446,8 +446,8 @@ fn broken_files_are_refused_with_a_reason() {
         "node 2 has two parents"
     );
     assert_eq!(
-        broken(|j| j["meshes"][0]["primitives"][0]["mode"] = json!(1)),
-        "node 0: only triangles are supported"
+        broken(|j| j["meshes"][0]["primitives"][0]["mode"] = json!(9)),
+        "node 0: no primitive mode 9"
     );
     assert_eq!(
         broken(|j| j["animations"][0]["samplers"][0]["interpolation"] = json!("SMOOTH")),

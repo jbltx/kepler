@@ -1901,11 +1901,8 @@ fn culling_the_casters_changes_no_pixel() {
         normals: vec![Vec3::Z; 3],
         indices: vec![0, 1, 2].into(),
         color: [200; 3],
-        uvs: vec![].into(),
-        base_color: None,
-        normal: None,
         material: Material::PLAIN,
-        surface: None,
+        ..crate::Figure::default()
     };
     let far_figure = crate::Figure {
         at: Transform {

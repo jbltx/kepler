@@ -44,12 +44,41 @@ struct Globals {
 // The pictures that spots shine through, see `Renderer::set_cookies`.
 @group(1) @binding(5) var cookies: texture_2d_array<f32>;
 @group(1) @binding(6) var cookie_sampler: sampler;
-// The pictures of a figure. Things get white and a normal straight out.
+// The pictures of a figure, each with its sampler. Things get white and a normal straight out.
 @group(2) @binding(0) var base_color: texture_2d<f32>;
 @group(2) @binding(1) var normal_map: texture_2d<f32>;
 @group(2) @binding(2) var picture_sampler: sampler;
 // Roughness in green and metalness in blue, as glTF has them. White for things.
 @group(2) @binding(3) var surface_map: texture_2d<f32>;
+// In red, how much light from all around reaches the surface.
+@group(2) @binding(4) var occlusion_map: texture_2d<f32>;
+// The colors of its own light, which `look.emissive` multiplies.
+@group(2) @binding(5) var emissive_map: texture_2d<f32>;
+@group(2) @binding(6) var<uniform> look: Look;
+@group(2) @binding(7) var normal_sampler: sampler;
+@group(2) @binding(8) var surface_sampler: sampler;
+@group(2) @binding(9) var occlusion_sampler: sampler;
+@group(2) @binding(10) var emissive_sampler: sampler;
+
+// How a picture is read: `uv` is `a, b, c, set` and `more` is `d, e, f, strength`, so that the
+// point of the picture is `(a u + b v + c, d u + e v + f)` of UV set `set`.
+struct MapLook {
+    uv: vec4f,
+    more: vec4f,
+}
+
+// The rest of the material of a figure: see `texture::Look`. The maps are base color, normal,
+// surface, occlusion and emissive.
+struct Look {
+    maps: array<MapLook, 5>,
+    emissive: vec3f,
+    opacity: f32,
+    // Below this alpha there is nothing.
+    cutoff: f32,
+    // 1 where alpha blends.
+    blend: f32,
+    pad: vec2f,
+}
 // The light around, prefiltered: a level for each roughness, from the mirror to 1. The sky first,
 // then the probes.
 @group(3) @binding(0) var environment: texture_cube_array<f32>;
@@ -63,6 +92,9 @@ struct Input {
     @location(1) normal: vec3f,
     @location(2) end: f32,
     @location(8) uv: vec2f,
+    @location(11) uv1: vec2f,
+    // Linear, times `color`.
+    @location(12) vertex_color: vec4f,
     // One per thing.
     @location(3) center: vec3f,
     @location(4) half: f32,
@@ -85,6 +117,8 @@ struct Point {
     @location(4) uv: vec2f,
     @location(5) @interpolate(flat) glow: f32,
     @location(6) @interpolate(flat) material: vec2f,
+    @location(7) uv1: vec2f,
+    @location(8) vertex_color: vec4f,
 }
 
 fn rotate(q: vec4f, v: vec3f) -> vec3f {
@@ -112,6 +146,8 @@ fn vertex(in: Input) -> Point {
     out.position = globals.picture_from_world * vec4f(out.world, 1.0);
     out.color = vec4f(pow(in.color.rgb, vec3f(2.2)), in.color.a);
     out.uv = in.uv;
+    out.uv1 = in.uv1;
+    out.vertex_color = in.vertex_color;
     out.glow = in.glow;
     out.material = in.material;
     return out;
@@ -120,8 +156,9 @@ fn vertex(in: Input) -> Point {
 // The normal of the normal map, in a frame made from how the position and the picture change
 // between pixels, so that a mesh needs no tangents.
 // See http://www.thetenthplanet.de/archives/1180
-fn mapped(normal: vec3f, world: vec3f, uv: vec2f) -> vec3f {
-    let map = textureSample(normal_map, picture_sampler, uv).xyz * 2.0 - 1.0;
+fn mapped(normal: vec3f, world: vec3f, uv: vec2f, strength: f32) -> vec3f {
+    let read = textureSample(normal_map, normal_sampler, uv).xyz * 2.0 - 1.0;
+    let map = vec3f(read.xy * strength, read.z);
     let dp1 = dpdx(world);
     let dp2 = dpdy(world);
     let duv1 = dpdx(uv);
@@ -239,16 +276,42 @@ fn light_around(world: vec3f, normal: vec3f, mirror: vec3f, roughness: f32) -> A
     return Around(specular, diffuse);
 }
 
-fn lighting(in: Point) -> Shaded {
+// The UVs of picture `i` of the look at this point.
+fn map_uv(i: u32, in: Point) -> vec2f {
+    let m = look.maps[i];
+    let uv = vec3f(select(in.uv, in.uv1, m.uv.w > 0.5), 1.0);
+    return vec2f(dot(m.uv.xyz, uv), dot(m.more.xyz, uv));
+}
+
+// A surface without a normal, such as a line or a point, isn't lit. The back of a triangle that
+// shows both sides faces the other way.
+fn lighting(in: Point, front: bool) -> Shaded {
+    let length2 = dot(in.normal, in.normal);
+    let lit_at_all = length2 > 1e-12;
+    let facing = in.normal * inverseSqrt(max(length2, 1e-24)) * select(-1.0, 1.0, front);
     // Outside of the conditions, because these compare neighbouring pixels.
-    let normal = mapped(normalize(in.normal), in.world, in.uv);
-    let picture = textureSample(base_color, picture_sampler, in.uv).rgb;
-    let map = textureSample(surface_map, picture_sampler, in.uv);
+    let normal = mapped(facing, in.world, map_uv(1u, in), look.maps[1].more.w);
+    let picture = textureSample(base_color, picture_sampler, map_uv(0u, in));
+    let map = textureSample(surface_map, surface_sampler, map_uv(2u, in));
+    let occlusion = textureSample(occlusion_map, occlusion_sampler, map_uv(3u, in)).r;
+    let own = look.emissive * textureSample(emissive_map, emissive_sampler, map_uv(4u, in)).rgb;
     let shade = 1.0 + 0.16 * squares(in.local);
     let to_eye = normalize(globals.eye - in.world);
-    let color = in.color.rgb * picture * select(1.0, shade, in.color.a > 0.75);
+    let color = in.color.rgb * picture.rgb * in.vertex_color.rgb
+        * select(1.0, shade, in.color.a > 0.75);
     if in.color.a > 0.25 && in.color.a < 0.75 {
         return Shaded(vec4f(in.color.rgb, 1.0), normal, vec4f(1.0, 0.0, 0.0, 1.0));
+    }
+    let alpha = look.opacity * picture.a * in.vertex_color.a;
+    if alpha < look.cutoff {
+        discard;
+    }
+    let shown = select(1.0, alpha, look.blend > 0.5);
+    let away = distance(globals.eye, in.world) / globals.sight;
+    let clear = exp(-3.0 * away * away * away);
+    if !lit_at_all {
+        let flat = mix(globals.sky, color + own, clear);
+        return Shaded(vec4f(flat, shown), normal, vec4f(1.0, 0.0, 0.0, 1.0));
     }
     let material = clamp(in.material * map.gb, vec2f(0.0), vec2f(1.0));
     let s = Surface(normal, color, material.x, material.y);
@@ -274,19 +337,20 @@ fn lighting(in: Point) -> Shaded {
             lit += lamp_light(s, eye, lights[i], in.world, normal);
         }
     }
-    // The light around, from the probes and the sky.
+    // The light around, from the probes and the sky, less where the surface hides it.
     let nv = eye.nv;
     let around = light_around(in.world, normal, reflect(-to_eye, normal), s.roughness);
-    lit += around_light(s, nv, around.specular, around.irradiance);
+    let reaches = 1.0 + look.maps[3].more.w * (occlusion - 1.0);
+    lit += around_light(s, nv, around.specular, around.irradiance) * reaches;
+    lit += own;
 
-    let away = distance(globals.eye, in.world) / globals.sight;
-    let hazy = mix(globals.sky, lit, exp(-3.0 * away * away * away));
-    return Shaded(vec4f(hazy, 1.0), normal, vec4f(s.roughness, s.metalness, 0.0, 1.0));
+    let hazy = mix(globals.sky, lit, clear);
+    return Shaded(vec4f(hazy, shown), normal, vec4f(s.roughness, s.metalness, 0.0, 1.0));
 }
 
 @fragment
-fn fragment(in: Point) -> @location(0) vec4f {
-    return lighting(in).color;
+fn fragment(in: Point, @builtin(front_facing) front: bool) -> @location(0) vec4f {
+    return lighting(in, front).color;
 }
 
 // For post effects: light that isn't limited to 1, the normal of each surface, and its roughness
@@ -303,8 +367,8 @@ struct Layers {
 const BRIGHTEST = 32768.0;
 
 @fragment
-fn fragment_layers(in: Point) -> Layers {
-    let shaded = lighting(in);
+fn fragment_layers(in: Point, @builtin(front_facing) front: bool) -> Layers {
+    let shaded = lighting(in, front);
     let glow = in.color.rgb * in.glow;
     let color = min(shaded.color.rgb + glow, vec3f(BRIGHTEST));
     return Layers(vec4f(color, shaded.color.a), vec4f(shaded.normal, 1.0), shaded.surface);

@@ -1,7 +1,7 @@
 //! Clips from other files: a tool that makes animations often writes each clip to a file of its
 //! own, with only the skeleton.
 
-use crate::{Channel, Clip, Error, Interpolation, Model, Path, pose::sample};
+use crate::{Channel, Clip, Error, Interpolation, Model, Morph, Path, pose::sample};
 use std::collections::BTreeMap;
 
 impl Model {
@@ -35,7 +35,22 @@ impl Model {
                 })
             })
             .collect();
-        if channels.is_empty() {
+        // Only onto a node with as many morph targets.
+        let morphs: Vec<Morph> = source
+            .morphs
+            .iter()
+            .filter_map(|morph| {
+                let name = from.nodes[morph.node].name.as_deref()?;
+                let node = *by_name.get(name)?;
+                (self.nodes[node].weights.len() == from.nodes[morph.node].weights.len()).then(
+                    || Morph {
+                        node,
+                        ..morph.clone()
+                    },
+                )
+            })
+            .collect();
+        if channels.is_empty() && morphs.is_empty() {
             return Err(Error(format!(
                 "clip {}: none of its nodes is in the model",
                 source.name
@@ -43,13 +58,16 @@ impl Model {
         }
         let seconds = channels
             .iter()
-            .filter_map(|c| c.times.last())
+            .map(|c| &c.times)
+            .chain(morphs.iter().map(|m| &m.times))
+            .filter_map(|times| times.last())
             .fold(0.0, |a: f32, &b| a.max(b));
         self.clips.push(Clip {
             name: name.to_owned(),
             seconds,
             channels,
             markers: vec![],
+            morphs,
         });
         Ok(self.clips.len() - 1)
     }

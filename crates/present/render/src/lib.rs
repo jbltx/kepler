@@ -33,7 +33,7 @@ pub use renderer::Renderer;
 pub use shadow::ShadowBudget;
 pub use view::View;
 
-use kepler_math::{Transform, Vec3};
+use kepler_math::{Quat, Transform, Vec3};
 use std::sync::Arc;
 
 /// Centred on its thing. Lengths are in metres.
@@ -205,17 +205,22 @@ impl Beam {
     }
 }
 
-/// A mesh of its own, such as a posed character. It is lit and casts shadows as a [`Thing`] does.
+/// A mesh of its own, such as a posed character. It is lit and casts shadows as a [`Thing`] does,
+/// with the material inputs of glTF. [`Figure::default`] is an empty one, at the origin, white and
+/// opaque.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Figure {
     pub at: Transform,
     /// The same on each axis.
     pub scale: f32,
-    /// In its own space. One normal for each position.
+    /// In its own space. One normal for each position. A normal of length zero, as lines and
+    /// points without normals have, is unlit: it shows its color as it is.
     pub positions: Vec<Vec3>,
     pub normals: Vec<Vec3>,
-    /// Three for each triangle, counterclockwise from the front.
+    /// Three for each triangle, counterclockwise from the front, two for each line, or one for each
+    /// point: see [`Figure::topology`].
     pub indices: Arc<[u32]>,
+    pub topology: Topology,
     /// sRGB, as in a picture editor. It multiplies [`Figure::base_color`].
     pub color: [u8; 3],
     /// Where each vertex is on its pictures. Empty without pictures.
@@ -228,6 +233,142 @@ pub struct Figure {
     pub material: Material,
     /// The metallic-roughness picture of glTF: roughness in green and metalness in blue, linear.
     pub surface: Option<Texture>,
+    /// How much of the light from all around reaches the surface, in red, linear.
+    pub occlusion: Option<Texture>,
+    /// Light of its own, linear. It multiplies [`Figure::emissive_map`].
+    pub emissive: [f32; 3],
+    /// The colors of its own light, sRGB.
+    pub emissive_map: Option<Texture>,
+    /// Where each vertex is on the pictures whose [`Sampling::set`] is 1. Empty without.
+    pub uvs1: Arc<[[f32; 2]]>,
+    /// The color of each vertex, linear red, green, blue and alpha, which multiplies
+    /// [`Figure::color`]. Empty for white.
+    pub colors: Arc<[[f32; 4]]>,
+    /// The alpha of [`Figure::color`]. See [`Figure::alpha`].
+    pub opacity: f32,
+    /// How the alpha of the color, its pictures and vertices shows.
+    pub alpha: Alpha,
+    /// Whether the back of its triangles shows too, lit as the front.
+    pub double_sided: bool,
+    /// How each of its pictures is read.
+    pub sampling: Samplings,
+}
+
+impl Default for Figure {
+    fn default() -> Self {
+        Self {
+            at: Transform {
+                position: Vec3::ZERO,
+                rotation: Quat::IDENTITY,
+            },
+            scale: 1.0,
+            positions: vec![],
+            normals: vec![],
+            indices: Arc::from([]),
+            topology: Topology::Triangles,
+            color: [255; 3],
+            uvs: Arc::from([]),
+            base_color: None,
+            normal: None,
+            material: Material::PLAIN,
+            surface: None,
+            occlusion: None,
+            emissive: [0.0; 3],
+            emissive_map: None,
+            uvs1: Arc::from([]),
+            colors: Arc::from([]),
+            opacity: 1.0,
+            alpha: Alpha::Opaque,
+            double_sided: false,
+            sampling: Samplings::default(),
+        }
+    }
+}
+
+/// What the indices of a [`Figure`] draw. Lines and points are one pixel wide and cast no shadows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Topology {
+    #[default]
+    Triangles,
+    Lines,
+    Points,
+}
+
+/// How the alpha of a [`Figure`] shows, as glTF's `alphaMode` says.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Alpha {
+    /// It doesn't.
+    #[default]
+    Opaque,
+    /// Nothing where alpha is below `cutoff`, opaque elsewhere.
+    Mask { cutoff: f32 },
+    /// What is behind shows through. Such figures are drawn after the others, the farthest
+    /// first, and don't hide what is drawn after them.
+    Blend,
+}
+
+/// How each picture of a [`Figure`] is read.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Samplings {
+    pub base_color: Sampling,
+    /// Its [`Sampling::strength`] scales the normals of the picture across the surface.
+    pub normal: Sampling,
+    pub surface: Sampling,
+    /// Its [`Sampling::strength`] says how much of the occlusion shows.
+    pub occlusion: Sampling,
+    pub emissive: Sampling,
+}
+
+/// How a picture is read: which UVs, how they are moved, and how pixels are mixed and repeated.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Sampling {
+    /// 0 for [`Figure::uvs`], 1 for [`Figure::uvs1`].
+    pub set: u8,
+    /// `[a, b, c, d, e, f]` reads the point `(a u + b v + c, d u + e v + f)` of the picture for
+    /// UVs `(u, v)`.
+    pub transform: [f32; 6],
+    /// Along U, then V.
+    pub wrap: [Wrap; 2],
+    /// Where a pixel of the picture covers more than one of the screen.
+    pub magnify: Filter,
+    /// Where it covers less.
+    pub minify: Filter,
+    /// Between the smaller copies of the picture, or `None` to read only the picture itself.
+    pub mipmaps: Option<Filter>,
+    /// See [`Samplings`]. 1 for the others.
+    pub strength: f32,
+}
+
+impl Default for Sampling {
+    /// The UVs as they are, smooth, repeated.
+    fn default() -> Self {
+        Self {
+            set: 0,
+            transform: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+            wrap: [Wrap::Repeat; 2],
+            magnify: Filter::Linear,
+            minify: Filter::Linear,
+            mipmaps: Some(Filter::Linear),
+            strength: 1.0,
+        }
+    }
+}
+
+/// What a picture shows beyond its edges.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Wrap {
+    Repeat,
+    /// Repeated, every other one mirrored.
+    Mirror,
+    /// The pixels of its edge.
+    Clamp,
+}
+
+/// How a picture is read between pixels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Filter {
+    Nearest,
+    Linear,
 }
 
 impl Figure {

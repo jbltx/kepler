@@ -1877,6 +1877,7 @@ dependencies = [
  "lexopt",
  "png",
  "pollster",
+ "rustix 1.1.7",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
