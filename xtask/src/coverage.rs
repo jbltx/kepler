@@ -147,7 +147,7 @@ fn measure(hide_devices: bool) -> Result {
         return Err("no llvm-cov: rustup component add llvm-tools".into());
     }
     let folder = target()?.join("llvm-cov-target");
-    remove_profiles(&folder)?;
+    let profiles = Profiles::new(&folder, std::process::id())?;
     let this = std::env::current_exe().map_err(|e| e.to_string())?;
     let crates = crates()?;
     let ours: Vec<&str> = crates
@@ -161,7 +161,10 @@ fn measure(hide_devices: bool) -> Result {
             .env("RUSTC_WRAPPER", &this)
             .env(WRAP, ours.join(","))
             .env(HOST, &host)
-            .env("LLVM_PROFILE_FILE", folder.join("kepler-%p-%10m.profraw"));
+            .env(
+                "LLVM_PROFILE_FILE",
+                profiles.folder.join("kepler-%p-%10m.profraw"),
+            );
         if hide_devices {
             like_ci(&mut command);
         }
@@ -198,9 +201,9 @@ fn measure(hide_devices: bool) -> Result {
         "--doc",
     ]))?;
 
-    let profiles = folder.join("profiles.txt");
-    let data = folder.join("kepler.profdata");
-    let list: Vec<String> = profile_files(&folder)?;
+    let list = profiles.files()?;
+    let data = profiles.folder.join("kepler.profdata");
+    let profiles = profiles.folder.join("profiles.txt");
     std::fs::write(&profiles, list.join("\n")).map_err(|e| e.to_string())?;
     let mut merge = command(
         &tool("llvm-profdata").display().to_string(),
@@ -237,30 +240,49 @@ fn measure(hide_devices: bool) -> Result {
     GATE.check(&now)
 }
 
-fn profile_files(folder: &Path) -> Result<Vec<String>> {
-    let entries = std::fs::read_dir(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
-    let list: Vec<String> = entries
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|e| e == "profraw"))
-        .map(|p| p.display().to_string())
-        .collect();
-    if list.is_empty() {
-        return Err("the tests left no coverage profiles".into());
-    }
-    Ok(list)
+/// The coverage profiles of one run. Runs that share a build folder, such as two
+/// `cargo xtask update` at once, would otherwise delete or mix each other's.
+struct Profiles {
+    folder: PathBuf,
 }
 
-fn remove_profiles(folder: &Path) -> Result {
-    let Ok(entries) = std::fs::read_dir(folder) else {
-        return Ok(());
-    };
-    for path in entries.flatten().map(|e| e.path()) {
-        if path.extension().is_some_and(|e| e == "profraw") {
-            std::fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+impl Profiles {
+    fn new(build: &Path, run: u32) -> Result<Self> {
+        let folder = build.join(format!("profiles-{run}"));
+        // Left by a stopped run whose process had the same id.
+        match std::fs::remove_dir_all(&folder) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                return Err(format!("{}: {e}", folder.display()));
+            }
+            _ => {}
         }
+        std::fs::create_dir_all(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+        Ok(Self { folder })
     }
-    Ok(())
+
+    fn files(&self) -> Result<Vec<String>> {
+        let folder = &self.folder;
+        let entries =
+            std::fs::read_dir(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+        let mut list: Vec<String> = entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|e| e == "profraw"))
+            .map(|p| p.display().to_string())
+            .collect();
+        if list.is_empty() {
+            return Err("the tests left no coverage profiles".into());
+        }
+        list.sort();
+        Ok(list)
+    }
+}
+
+impl Drop for Profiles {
+    fn drop(&mut self) {
+        // Each run leaves gigabytes of them.
+        let _ = std::fs::remove_dir_all(&self.folder);
+    }
 }
 
 /// The executables of a `cargo test --no-run`. A failed build lists only some of them, and its
@@ -592,6 +614,33 @@ mod tests {
             "{seen}"
         );
         assert_eq!((alsa, ci, added), ("/dev/null", "true", "unset"));
+    }
+
+    /// Two updates at once share a build folder. Neither deletes or counts the other's profiles.
+    #[test]
+    fn runs_that_share_a_build_folder_keep_their_own_profiles() {
+        let build = crate::run::target()
+            .unwrap()
+            .join("tmp")
+            .join("coverage-profiles");
+        let _ = std::fs::remove_dir_all(&build);
+        let first = Profiles::new(&build, 1).unwrap();
+        let mine = first.folder.join("kepler-1.profraw");
+        std::fs::write(&mine, "").unwrap();
+        let second = Profiles::new(&build, 2).unwrap();
+        assert!(
+            mine.exists(),
+            "the second run deleted the first one's profile"
+        );
+        assert!(second.files().is_err(), "{:?}", second.files());
+        let theirs = second.folder.join("kepler-2.profraw");
+        std::fs::write(&theirs, "").unwrap();
+        assert_eq!(first.files().unwrap(), [mine.display().to_string()]);
+        drop(second);
+        assert!(!theirs.exists());
+        assert_eq!(first.files().unwrap(), [mine.display().to_string()]);
+        drop(first);
+        std::fs::remove_dir_all(&build).unwrap();
     }
 
     #[cfg(unix)]
