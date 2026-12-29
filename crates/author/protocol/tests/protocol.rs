@@ -1561,9 +1561,26 @@ fn a_look_and_a_block_read_from_json() {
         Asked::ReadBlock
     );
     // A registry is a folder inside the project.
-    for bad in ["..", "../registry", "/srv/registry", ""] {
+    let bad = [
+        "..",
+        "../registry",
+        "/srv/registry",
+        "",
+        // A folder has no pointer, and `.kepler` belongs to the hub in any case.
+        "registry#/child",
+        "registry#",
+        ".kepler",
+        ".kepler/registry",
+        ".KEPLER/registry",
+        ".Kepler",
+    ];
+    for bad in bad {
         let block = json!({ "type": "readBlock", "registry": bad, "name": "lava" });
         assert!(from_value::<Request>(block).is_err(), "{bad}");
+    }
+    for good in ["kepler", "a/.kepler", ".keplers", "shared/registry"] {
+        let block = json!({ "type": "readBlock", "registry": good, "name": "lava" });
+        assert!(from_value::<Request>(block).is_ok(), "{good}");
     }
     let blank = json!({ "type": "look", "question": { "type": "audit", "what": " " } });
     assert!(from_value::<Request>(blank).is_err());

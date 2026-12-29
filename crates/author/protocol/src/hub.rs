@@ -234,6 +234,7 @@ pub enum Request {
     /// As for `kepler block`, the blocks are in the registry's folder `blocks` if it has one. The
     /// answer is [`Reply::Block`]. The registry has no `#` and isn't in `.kepler`.
     ReadBlock {
+        #[serde(deserialize_with = "registry")]
         registry: Path,
         name: String,
     },
@@ -264,6 +265,21 @@ pub enum Request {
         #[serde(deserialize_with = "json")]
         action: Value,
     },
+}
+
+/// The registry of a [`Request::ReadBlock`]: a folder, so no `#`, and not in `.kepler`, which
+/// belongs to the hub in any case.
+fn registry<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Path, D::Error> {
+    use serde::de::Error;
+    let path = Path::deserialize(deserializer)?;
+    if !path.pointer().is_empty() {
+        return Err(D::Error::custom("a registry is a folder, without `#`"));
+    }
+    let first = path.doc().split('/').next().unwrap_or_default();
+    if first.eq_ignore_ascii_case(".kepler") {
+        return Err(D::Error::custom("a registry isn't in `.kepler`"));
+    }
+    Ok(path)
 }
 
 /// A tool of `kepler mcp`, as an agent calls it.
