@@ -1784,10 +1784,30 @@ fn the_authority_serves_only_a_whole_group_in_sub_order() {
     for node in &mut zero {
         node.key.base = 0;
     }
-    for (n, nodes) in [vec![], swapped, mixed, orphan, rootless, zero]
-        .iter()
-        .enumerate()
-    {
+    // Bases restart in each epoch: the same Base of another epoch is another request.
+    let mut epochs = group.clone();
+    epochs[1].key.epoch += 1;
+    // Its last node would have Sub 65535, which is `NONE`.
+    let oversized: Vec<Request> = (0..=usize::from(NONE))
+        .map(|sub| {
+            let mut node = group[usize::from(sub != 0)];
+            node.key.sub = u16::try_from(sub).unwrap_or(NONE);
+            node.key.parent_sub = if sub == 0 { NONE } else { 0 };
+            node
+        })
+        .collect();
+    let largest = oversized[..usize::from(NONE)].to_vec();
+    let cases = [
+        vec![],
+        swapped,
+        mixed,
+        orphan,
+        rootless,
+        zero,
+        epochs,
+        oversized,
+    ];
+    for (n, nodes) in cases.iter().enumerate() {
         assert_eq!(
             server.serve_group(nodes),
             Err(Unserved::InvalidKey),
@@ -1797,4 +1817,5 @@ fn the_authority_serves_only_a_whole_group_in_sub_order() {
     assert_eq!(server.mana(), 100.0);
     // `serve` takes a root alone.
     assert_eq!(server.serve(&group[1]), Err(Unserved::InvalidKey));
+    assert_eq!(server.serve_group(&largest).map(|r| r.len()), Ok(65535));
 }

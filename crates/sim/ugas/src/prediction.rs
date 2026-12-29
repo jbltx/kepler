@@ -1096,24 +1096,28 @@ pub fn serve(
 /// whether it is `Ok`.
 ///
 /// # Errors
-/// [`Unserved::InvalidKey`] if the nodes aren't one group: the Subs of one Base from 0 up, in order,
-/// with a root and each parent before its node. Nothing is activated then.
+/// [`Unserved::InvalidKey`] if the nodes aren't one group: the Subs of one Base and epoch from 0 up,
+/// in order, at most [`NONE`] of them, with a root and each parent before its node. Nothing is
+/// activated then.
 pub fn serve_group(
     world: &mut World,
     owner: Entity,
     nodes: &[Request],
     seed: u64,
 ) -> Result<Vec<Result<(), Unserved>>, Unserved> {
-    let base = nodes.first().map(|n| n.key.base);
+    let root = nodes.first().map(|n| (n.key.epoch, n.key.base));
     let shaped = nodes.iter().enumerate().all(|(sub, node)| {
         let key = node.key;
         let parent = match sub {
             0 => key.parent_sub == NONE,
             _ => usize::from(key.parent_sub) < sub,
         };
-        Some(key.base) == base && key.base != 0 && usize::from(key.sub) == sub && parent
+        // Bases restart in each epoch, so a Base alone doesn't name one request.
+        let same = Some((key.epoch, key.base)) == root;
+        same && key.base != 0 && usize::from(key.sub) == sub && parent
     });
-    if !shaped || base.is_none() {
+    // Sub 65535 is `NONE`, as in `predict_group`: the last node of a longer group would have it.
+    if !shaped || root.is_none() || nodes.len() > usize::from(NONE) {
         return Err(Unserved::InvalidKey);
     }
     let mut results: Vec<Result<(), Unserved>> = Vec::with_capacity(nodes.len());
