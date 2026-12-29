@@ -178,7 +178,7 @@ mod tests {
             let mut follow = follow();
             let mut left = to.length();
             for _ in 0..frames {
-                follow.follow(to, Duration::from_millis(200) / frames.into());
+                follow.follow(to, Duration::from_millis(200) / u32::from(frames));
                 let now = (follow.target - to).length();
                 assert!(now < left, "nearer with each frame");
                 left = now;

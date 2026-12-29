@@ -7,11 +7,9 @@ use crate::{
     figure::Characters,
     follow::Follow,
     hud::{self, Hud},
-    keys,
-    live::Link,
-    look,
+    keys, look,
     orbit::Orbit,
-    player::Player,
+    player::{Owner, Player},
     remap::Remaps,
     scene::Pile,
     show::{Controls, Show},
@@ -78,28 +76,36 @@ pub fn play(
     characters: Option<Characters>,
     replay: Option<PathBuf>,
     post: bool,
+    server: Option<Box<dyn crate::join::Server<Input>>>,
 ) -> Result {
     let attributes = Window::default_attributes()
         .with_title("Kepler")
         .with_inner_size(winit::dpi::LogicalSize::new(1280, 800));
-    start(bodies, characters, replay, attributes, None, post)
+    start(
+        bodies,
+        characters,
+        replay,
+        attributes,
+        server.map(Owner::Server),
+        post,
+    )
 }
 
-/// Plays in a canvas. It returns at once, and the browser calls us from then on. With a `link`, it
-/// shows the run of arena that a host owns. Without post effects if `post` is false.
+/// Plays in a canvas. It returns at once, and the browser calls us from then on. With an `owner`,
+/// it shows the run of arena that a host or a server owns. Without post effects if `post` is false.
 #[cfg(target_arch = "wasm32")]
 pub fn play(
     bodies: Option<u16>,
     characters: Option<Characters>,
     canvas: web_sys::HtmlCanvasElement,
-    link: Option<Box<dyn Link<Input>>>,
+    owner: Option<Owner<Input>>,
     post: bool,
 ) -> Result {
     let attributes = Window::default_attributes()
         .with_canvas(Some(canvas))
         // Or no key of the browser works, such as the one that loads the page again.
         .with_prevent_default(false);
-    start(bodies, characters, None, attributes, link, post)
+    start(bodies, characters, None, attributes, owner, post)
 }
 
 fn start(
@@ -107,7 +113,7 @@ fn start(
     characters: Option<Characters>,
     replay: Option<PathBuf>,
     attributes: WindowAttributes,
-    link: Option<Box<dyn Link<Input>>>,
+    owner: Option<Owner<Input>>,
     post: bool,
 ) -> Result {
     if let Some(bodies) = bodies {
@@ -124,10 +130,7 @@ fn start(
     // The keys that the player changed in an earlier run.
     let follow = Follow::with_remaps(&setup, Remaps::kept(&setup));
     let show = ArenaShow::new(setup).with_characters(characters);
-    let player = match link {
-        Some(link) => Player::live(show, link),
-        None => Player::new(show),
-    };
+    let player = Player::owned(show, owner);
     open(player, follow, replay, (attributes, post), screens)
 }
 

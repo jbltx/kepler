@@ -462,7 +462,7 @@ fn size_for(near: f32, most: u32) -> u32 {
 }
 
 /// Whether the view may see some of a sphere.
-fn seen(view: &View, aspect: f32, at: Vec3, reach: f32) -> bool {
+pub(crate) fn seen(view: &View, aspect: f32, at: Vec3, reach: f32) -> bool {
     let ((right, up, back), [w, h]) = view.frame(aspect);
     let p = at - view.eye;
     let (x, y, depth) = (p.dot(right), p.dot(up), -p.dot(back));
@@ -673,6 +673,11 @@ pub(crate) struct Atlas {
 }
 
 impl Atlas {
+    /// Bytes of its pages.
+    pub fn bytes(&self) -> u64 {
+        crate::stats::bytes(self.pages.texture())
+    }
+
     pub fn new(gpu: &crate::Gpu, budget: ShadowBudget) -> Self {
         let device = &gpu.device;
         let budget = budget.clamped();

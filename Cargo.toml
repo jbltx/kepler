@@ -40,6 +40,7 @@ kepler-protocol = { path = "crates/author/protocol" }
 kepler-render = { path = "crates/present/render" }
 kepler-replay = { path = "crates/sim/replay" }
 kepler-script = { path = "crates/sim/script" }
+kepler-server = { path = "crates/net/server" }
 kepler-sdk = { path = "sdk" }
 kepler-server = { path = "crates/net/server" }
 kepler-spatial = { path = "crates/sim/spatial" }
@@ -124,3 +125,11 @@ debug = false
 
 [profile.release]
 debug = false
+
+# The player in a browser, see `apps/player/web/run.mjs`. The page is downloaded, so it is built for
+# size: 0.5 MB less gzipped than `release`, for a few percent more time in the simulation.
+[profile.web]
+inherits = "release"
+lto = "fat"
+codegen-units = 1
+opt-level = "s"

@@ -19,6 +19,7 @@ mod machine;
 mod main_green;
 mod miri;
 mod mutants;
+mod pipeline;
 mod planted;
 mod ratchet;
 mod review;
@@ -99,7 +100,12 @@ const USAGE: &str = "usage: cargo xtask <command>
                        .github/workflows/loosening.yml
   ratchet              after a merge, opens a PR with the baselines that got stricter, for CI
   main-green           sets the status `main-green` on every open PR: is the newest run on `main`
-                       green, or is the PR's last commit a `fix-forward`? For CI";
+                       green, or is the PR's last commit a `fix-forward`? For CI
+  pipeline sync        merges `main` into each open PR that is behind, or labels it `needs-merge`
+  pipeline gate <run> <sha>
+                       labels the PRs with this head `needs-fix` if the CI run failed `gate`
+  pipeline review      labels each open PR without a review record `needs-review`. For CI, see
+                       .github/workflows/pipeline.yml";
 
 fn main() -> ExitCode {
     if let Some(code) = coverage::wrap_rustc() {
@@ -165,6 +171,9 @@ fn main() -> ExitCode {
         ["loosening", pr] => gate_review::run(pr, None),
         ["loosening", pr, sha] => gate_review::run(pr, Some(sha)),
         ["main-green"] => main_green::run(),
+        ["pipeline", "sync"] => pipeline::sync(),
+        ["pipeline", "gate", run, sha] => pipeline::gate(run, sha),
+        ["pipeline", "review"] => pipeline::review(),
         ["anim"] => anim::run(None, None),
         ["anim", "--model", model] => anim::run(Some(model), here.as_deref()),
         _ => Err(USAGE.into()),

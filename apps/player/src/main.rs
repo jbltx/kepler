@@ -14,6 +14,7 @@ mod file;
 mod follow;
 mod hashes;
 mod hud;
+mod join;
 mod keys;
 mod live;
 mod look;
