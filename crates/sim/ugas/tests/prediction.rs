@@ -72,6 +72,14 @@ impl Calculation for Drain {
     }
 }
 
+fn to_target(effect: &str) -> Task {
+    Task::ApplyEffectToTarget {
+        effect: EffectId::of(effect),
+        max_range: None,
+        affiliation: None,
+    }
+}
+
 fn content() -> Arc<Content> {
     let effects = vec![
         instant("BoltCost", -10.0),
@@ -134,6 +142,19 @@ fn content() -> Arc<Content> {
             }],
         ),
         ability("Pray", "Tribute", None, vec![]),
+        ability(
+            "Volley",
+            "BoltCost",
+            None,
+            vec![
+                wait(0.2),
+                to_target("Regen"),
+                to_target("Regen"),
+                to_target("Drain"),
+                wait(0.2),
+                Task::ApplyEffectToOwner(EffectId::of("Drain")),
+            ],
+        ),
         ability(
             "Lob",
             "BoltCost",
@@ -869,4 +890,30 @@ fn errors_say_what_the_model_of_ugas_says() {
             "the ability runs already",
         ]
     );
+}
+
+/// A skipped hit on another entity draws a seed only if its effect has calculations, as the real
+/// one would: the owner's later draws stay those of the server.
+#[test]
+fn a_replay_draws_the_seeds_of_the_hits_it_skips() {
+    let content = content();
+    let mut client = Side::client(&content, Limits::default());
+    let mut server = Side::new(&content);
+    let goblin = [&mut client, &mut server].map(|side| {
+        let goblin = side.world.spawn();
+        kepler_ugas::add_controller(&mut side.world, goblin, ControllerId::of("Hero"), 2).unwrap();
+        goblin
+    })[0];
+    let volley = server.grant("Volley");
+    kepler_ugas::activate(&mut server.world, server.hero, volley, Some(goblin)).unwrap();
+    let state = update(1, 0, &[], &server);
+    client.ticks(18);
+    client.update(&state).unwrap();
+    server.ticks(18);
+    assert_eq!(gameplay(&client.state()), gameplay(&server.state()));
+    client.ticks(12);
+    server.ticks(12);
+    assert!(!view(&server.world, server.hero).unwrap().is_active(volley));
+    assert_eq!(client.mana(), server.mana());
+    assert_eq!(gameplay(&client.state()), gameplay(&server.state()));
 }
