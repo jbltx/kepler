@@ -189,7 +189,10 @@ fn lamp(l: Lamp, world: vec3f) -> Lit {
     // more, so that light stays finite.
     let near = d2 / max(l.reach * l.reach, 1e-8);
     let fade = clamp(1.0 - near * near, 0.0, 1.0);
-    let cone = clamp(dot(l.toward, -to_light) * l.scale + l.offset, 0.0, 1.0);
+    // The squared chord from the axis, not a cosine: near the axis a cosine is 1 in f32, and a
+    // narrow cone along a diagonal would give its axis no light.
+    let off = l.toward + to_light;
+    let cone = clamp(l.offset - dot(off, off) * l.scale, 0.0, 1.0);
     return Lit(l.color * (fade * fade * cone * cone / max(d2, 1e-4)), to_light);
 }
 

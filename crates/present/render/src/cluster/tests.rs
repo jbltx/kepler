@@ -88,8 +88,7 @@ fn reaches(l: &Lamp, p: Vec3) -> bool {
         return false;
     }
     let to_light = way * (1.0 / d2.sqrt());
-    let toward = Vec3::new(l.toward[0], l.toward[1], l.toward[2]);
-    toward.dot(-to_light) * l.scale + l.offset > 0.0
+    l.cone(-to_light) > 0.0
 }
 
 #[test]
