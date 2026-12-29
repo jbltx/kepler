@@ -14,7 +14,14 @@
 //! another entity, one whose cost, cooldown or effects grant abilities, apply effects on expiry
 //! or are marked `Gameplay.Effect.AuthoritativeOnly`, and one that awaits the authority's validation
 //! and isn't marked `predicted` (UGAS §8.8.4). [`serve`] activates no ability that awaits validation:
-//! the authority holds it pending with [`validation`](crate::validation). A request always has one node, Sub 0.
+//! the authority holds it pending with [`validation`](crate::validation).
+//!
+//! A request is a group of nodes (UGAS §13.8.1): a root, Sub 0, and the activations that depend on
+//! it in the same frame, Sub 1, 2, … in order, each naming the Sub of its parent. They share the Base
+//! and the Seed, and each draws from the stream of its own Sub. A node whose check fails, or whose
+//! parent didn't apply, isn't predicted, nor are its descendants; it stays in the request all the
+//! same, and its outcome is the authority's. A group has at most [`NONE`] nodes: Sub [`NONE`] names
+//! no node and no stream.
 //!
 //! An installed State and a replay rank their waits and instances after all that the client's world
 //! has ranked, in the authority's order, so their ranks can differ from the authority's. Ranks only order events at one instant, and the
@@ -62,7 +69,7 @@ pub struct PredictionKey {
     pub seed: Option<u64>,
 }
 
-/// What a client sends to the authority for one input (UGAS §13.4).
+/// What a client sends to the authority for one node of an input (UGAS §13.4).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Request {
     pub key: PredictionKey,
@@ -70,7 +77,16 @@ pub struct Request {
     pub target: Option<Entity>,
 }
 
-/// Why a request went to the authority without a prediction. It is sent all the same.
+/// One activation of an input, for [`predict_group`]. Its Sub is its place in the group.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Node {
+    pub grant: GrantHandle,
+    pub target: Option<Entity>,
+    /// The Sub of the node it depends on, lower than its own. [`NONE`] for the root.
+    pub parent_sub: u16,
+}
+
+/// Why a node went to the authority without a prediction. It is sent all the same.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Declined {
     /// The client awaits a fresh State, after an invalid update.
@@ -83,12 +99,14 @@ pub enum Declined {
     Unsupported,
     /// A check of UGAS §8.3 failed on the client, or the cost or the cooldown couldn't be applied.
     Ineligible(NotActivated),
+    /// The node's parent wasn't predicted, so neither is the node.
+    ParentIneligible,
 }
 
-/// A request that [`predict`] made.
+/// A node of a request that [`predict`] or [`predict_group`] made.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Submission {
-    /// Send it once. [`request`] gives it again to retransmit.
+    /// Send it once. [`group`] gives the request again to retransmit.
     pub request: Request,
     /// `Ok` if the client applied it speculatively.
     pub predicted: Result<(), Declined>,
@@ -103,6 +121,10 @@ pub enum Refused {
     Backpressure,
     /// The epoch has used every Base. Renew it.
     BaseExhausted,
+    /// The group has no node, or more than [`NONE`].
+    InvalidSubAllocation,
+    /// The root names a parent, or a dependent names none or one that isn't before it.
+    InvalidParent,
 }
 
 impl fmt::Display for Refused {
@@ -111,17 +133,21 @@ impl fmt::Display for Refused {
             Self::NotConnected => "the entity doesn't predict",
             Self::Backpressure => "request budget exhausted",
             Self::BaseExhausted => "invalid or exhausted Base",
+            Self::InvalidSubAllocation => "invalid Sub allocation",
+            Self::InvalidParent => "invalid parent",
         })
     }
 }
 
 impl std::error::Error for Refused {}
 
-/// Why [`serve`] activated nothing. The request is rejected.
+/// Why [`serve`] or [`serve_group`] activated nothing. The node is rejected.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Unserved {
-    /// The key names no root of a Base.
+    /// The key names no root of a Base, or the group is malformed.
     InvalidKey,
+    /// The node's parent was rejected (UGAS §13.8.4).
+    ParentRejected,
     NotActivated(NotActivated),
 }
 
@@ -129,6 +155,7 @@ impl fmt::Display for Unserved {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::InvalidKey => f.write_str("invalid prediction key"),
+            Self::ParentRejected => f.write_str("the parent was rejected"),
             Self::NotActivated(why) => why.fmt(f),
         }
     }
@@ -145,7 +172,7 @@ pub struct Limits {
     pub max_millis: u64,
     /// `MaxPredictionFrames`: the window closes at the step this many steps after it opened.
     pub max_frames: u32,
-    /// The nodes that one frame may predict. A request that doesn't fit goes to the authority whole.
+    /// The nodes that one frame may predict. A group that doesn't fit goes to the authority whole.
     pub max_actions: u32,
 }
 
@@ -223,12 +250,12 @@ pub struct Update {
 pub enum Reconciled {
     /// Another epoch, or a revision that isn't newer: nothing changed.
     Ignored,
-    /// The State is installed. `replayed` lists the Bases predicted again on top of it, `dropped`
-    /// those that failed a check of UGAS §8.3 there and left the journal, and `steps` the frames
-    /// whose steps ran again.
+    /// The State is installed. `replayed` lists the Bases with a node predicted again on top of
+    /// it, `dropped` the Base and Sub of each node that failed a check of UGAS §8.3 there, or whose
+    /// parent did, and left the journal, and `steps` the frames whose steps ran again.
     Applied {
         replayed: Vec<u32>,
-        dropped: Vec<u32>,
+        dropped: Vec<(u32, u16)>,
         steps: Vec<u64>,
     },
     /// The update had no complete history: its State is installed now, with nothing of the interval
@@ -243,7 +270,10 @@ pub enum InvalidUpdate {
     DecreasingWatermark,
     WatermarkExceedsAllocated,
     UnknownOrDuplicateGroup,
+    /// A group outcome without one entry per node.
     PartialGroup,
+    /// A group outcome that accepts a node whose parent it rejects (UGAS §13.8.4).
+    AcceptedDescendantOfRejectedParent,
     TerminalOutcomeChanged,
     WatermarkCrossedPending,
     UnknownRequest,
@@ -261,6 +291,7 @@ impl fmt::Display for InvalidUpdate {
             Self::WatermarkExceedsAllocated => "resolution watermark exceeds allocated inputs",
             Self::UnknownOrDuplicateGroup => "unknown or duplicate outcome group",
             Self::PartialGroup => "partial group outcome",
+            Self::AcceptedDescendantOfRejectedParent => "accepted descendant of rejected parent",
             Self::TerminalOutcomeChanged => "terminal outcome changed",
             Self::WatermarkCrossedPending => "watermark crossed pending input",
             Self::UnknownRequest => "unknown request",
@@ -294,9 +325,16 @@ pub struct Status {
 /// A request until the watermark passes it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct Held {
-    request: Request,
+    /// Every node, in Sub order, whether the client predicted it or not.
+    nodes: Vec<Request>,
     /// One per node, once the Base is terminal.
     outcome: Option<Vec<bool>>,
+}
+
+impl Held {
+    fn base(&self) -> u32 {
+        self.nodes[0].key.base
+    }
 }
 
 /// A prediction that a replay runs again.
@@ -306,7 +344,14 @@ struct Entry {
     at: Time,
     /// Its local time, in milliseconds.
     local: u64,
-    request: Request,
+    /// The nodes that still apply, in Sub order: never empty, and never one without its parent.
+    nodes: Vec<Request>,
+}
+
+impl Entry {
+    fn base(&self) -> u32 {
+        self.nodes[0].key.base
+    }
 }
 
 /// One frame of the journal (UGAS §13.8.5): its step, then the requests predicted after it.
@@ -366,7 +411,7 @@ impl Component for Predictor {
 
 impl Predictor {
     fn held(&self, base: u32) -> Option<&Held> {
-        self.requests.iter().find(|h| h.request.key.base == base)
+        self.requests.iter().find(|h| h.base() == base)
     }
 
     fn entries(&self) -> impl Iterator<Item = &Entry> {
@@ -414,8 +459,15 @@ impl Predictor {
             let Some(held) = self.held(base) else {
                 continue;
             };
-            if group.accepted.len() != 1 {
+            if group.accepted.len() != held.nodes.len() {
                 return Err(InvalidUpdate::PartialGroup);
+            }
+            let rejected_parent = held.nodes.iter().zip(&group.accepted).any(|(node, ok)| {
+                let parent = group.accepted.get(usize::from(node.key.parent_sub));
+                *ok && parent == Some(&false)
+            });
+            if rejected_parent {
+                return Err(InvalidUpdate::AcceptedDescendantOfRejectedParent);
             }
             if held
                 .outcome
@@ -453,18 +505,14 @@ impl Predictor {
     fn accept(&mut self, update: &Update) {
         for group in &update.outcomes {
             let base = group.base;
-            if let Some(held) = self
-                .requests
-                .iter_mut()
-                .find(|h| h.request.key.base == base)
-            {
+            if let Some(held) = self.requests.iter_mut().find(|h| h.base() == base) {
                 held.outcome = Some(group.accepted.clone());
             }
         }
         self.revision = update.revision;
         self.watermark = update.resolved_through;
         let watermark = self.watermark;
-        self.requests.retain(|h| h.request.key.base > watermark);
+        self.requests.retain(|h| h.base() > watermark);
     }
 }
 
@@ -501,6 +549,10 @@ fn is_supported(content: &Content, grant: crate::AbilityId) -> bool {
     })
 }
 
+/// What a replay did: the Bases with a node that applied, and the Base and Sub of each node that
+/// didn't.
+type Replayed = (Vec<u32>, Vec<(u32, u16)>);
+
 impl Runtime<'_> {
     /// Gives the waits and instances of a controller from another world new ranks, after all that
     /// this world has ranked, in the same order. Its own ranks could be those of another entity here,
@@ -525,43 +577,66 @@ impl Runtime<'_> {
         key.seed.map(|seed| Pcg32::new(seed, key.sub))
     }
 
-    /// Applies one request speculatively.
+    /// Applies the nodes of one request speculatively, in Sub order. Gives what became of each.
     fn predict(
         &mut self,
         owner: Entity,
         p: &mut Predictor,
-        request: Request,
-    ) -> Result<(), Declined> {
+        nodes: &[Request],
+    ) -> Vec<Result<(), Declined>> {
+        let whole = |why| vec![Err(why); nodes.len()];
         if !p.ready {
-            return Err(Declined::NotReady);
+            return whole(Declined::NotReady);
         }
-        let stream = Self::stream_of(request.key).ok_or(Declined::NoSeed)?;
-        if p.actions >= p.limits.max_actions {
-            return Err(Declined::ActionBound);
+        if nodes[0].key.seed.is_none() {
+            return whole(Declined::NoSeed);
         }
+        if u64::from(p.actions) + nodes.len() as u64 > u64::from(p.limits.max_actions) {
+            return whole(Declined::ActionBound);
+        }
+        let content = self.content.clone();
         let gc = self.on(owner);
-        let ability = gc.grants.iter().find(|g| g.handle == request.grant);
-        let ability = ability
-            .ok_or(Declined::Ineligible(NotActivated::NotGranted))?
-            .ability;
-        if !is_supported(&self.content.clone(), ability) {
-            return Err(Declined::Unsupported);
+        let granted = |n: &Request| gc.grants.iter().find(|g| g.handle == n.grant);
+        if nodes
+            .iter()
+            .filter_map(granted)
+            .any(|g| !is_supported(&content, g.ability))
+        {
+            return whole(Declined::Unsupported);
         }
         let now = self.clock.now;
         let before = p.journal.is_empty().then(|| State {
             controller: self.on(owner).clone(),
             at: now,
         });
-        self.activate_with(owner, request.grant, request.target, Some(stream))
-            .map_err(Declined::Ineligible)?;
+        let mut results: Vec<Result<(), Declined>> = Vec::with_capacity(nodes.len());
+        for node in nodes {
+            let parent = results.get(usize::from(node.key.parent_sub));
+            results.push(if parent.is_some_and(Result::is_err) {
+                Err(Declined::ParentIneligible)
+            } else {
+                let stream = Self::stream_of(node.key);
+                self.activate_with(owner, node.grant, node.target, stream)
+                    .map_err(Declined::Ineligible)
+            });
+        }
+        let applied: Vec<Request> = nodes
+            .iter()
+            .zip(&results)
+            .filter(|(_, r)| r.is_ok())
+            .map(|(n, _)| *n)
+            .collect();
+        if applied.is_empty() {
+            return results;
+        }
         if before.is_some() {
             p.baseline = before;
         }
-        p.actions += 1;
+        p.actions += applied.len() as u32;
         let entry = Entry {
             at: now,
             local: p.local,
-            request,
+            nodes: applied,
         };
         match p.journal.last_mut() {
             Some(record) if record.frame == p.frame => record.requests.push(entry),
@@ -571,7 +646,7 @@ impl Runtime<'_> {
                 requests: vec![entry],
             }),
         }
-        Ok(())
+        results
     }
 
     /// Before a step: checks the window at the frame the step makes, and records the step.
@@ -633,7 +708,7 @@ impl Runtime<'_> {
         owner: Entity,
         from: &State,
         records: &[Record],
-    ) -> Result<(Vec<u32>, Vec<u32>), Overflow> {
+    ) -> Result<Replayed, Overflow> {
         let now = self.clock.now;
         let effects = self.events.effects.len();
         let abilities = self.events.abilities.len();
@@ -659,7 +734,7 @@ impl Runtime<'_> {
         owner: Entity,
         records: &[Record],
         now: Time,
-    ) -> Result<(Vec<u32>, Vec<u32>), Overflow> {
+    ) -> Result<Replayed, Overflow> {
         let (mut kept, mut dropped) = (vec![], vec![]);
         for (n, record) in records.iter().enumerate() {
             if record.step.is_some() {
@@ -675,11 +750,24 @@ impl Runtime<'_> {
                 let at = entry.at.max(self.clock.now);
                 self.run(|due| due < at)?;
                 self.clock.now = at;
-                let request = entry.request;
-                let stream = Self::stream_of(request.key);
-                match self.activate_with(owner, request.grant, request.target, stream) {
-                    Ok(()) => kept.push(request.key.base),
-                    Err(_) => dropped.push(request.key.base),
+                // The Subs that applied: a node applies only after its parent.
+                let mut applied = vec![];
+                for node in &entry.nodes {
+                    let key = node.key;
+                    let parent = key.parent_sub == NONE || applied.contains(&key.parent_sub);
+                    let stream = Self::stream_of(key);
+                    if parent
+                        && self
+                            .activate_with(owner, node.grant, node.target, stream)
+                            .is_ok()
+                    {
+                        applied.push(key.sub);
+                    } else {
+                        dropped.push((key.base, key.sub));
+                    }
+                }
+                if !applied.is_empty() {
+                    kept.push(entry.base());
                 }
             }
         }
@@ -767,31 +855,74 @@ pub fn predict(
     target: Option<Entity>,
     seed: Option<u64>,
 ) -> Result<Submission, Refused> {
+    let root = Node {
+        grant,
+        target,
+        parent_sub: NONE,
+    };
+    let group = predict_group(world, owner, &[root], seed)?;
+    Ok(group[0])
+}
+
+/// As [`predict`], for an input of several activations: a root and its same-frame dependents, in
+/// Sub order (UGAS §13.8.1). Each node is checked when its turn comes, after its parent applied:
+/// one that fails isn't predicted, nor are its descendants, and the others are. A group that doesn't
+/// fit in what the frame may still predict goes to the authority whole. Every node is in the request
+/// either way. Gives one submission per node, in Sub order.
+///
+/// # Errors
+/// If there is no request to send, as with [`predict`], or the group is malformed. Nothing has
+/// changed then, and no Base is used.
+///
+/// # Panics
+/// As [`connect`].
+pub fn predict_group(
+    world: &mut World,
+    owner: Entity,
+    nodes: &[Node],
+    seed: Option<u64>,
+) -> Result<Vec<Submission>, Refused> {
     let mut predictors = world.write::<Predictor>();
     let mut runtime = Runtime::new(world);
     let p = predictors
         .get_mut(owner)
         .filter(|_| runtime.controllers.contains(owner));
     let p = p.ok_or(Refused::NotConnected)?;
+    if nodes.is_empty() || nodes.len() > usize::from(NONE) {
+        return Err(Refused::InvalidSubAllocation);
+    }
+    let parents = nodes.iter().enumerate().all(|(sub, node)| match sub {
+        0 => node.parent_sub == NONE,
+        _ => usize::from(node.parent_sub) < sub,
+    });
+    if !parents {
+        return Err(Refused::InvalidParent);
+    }
     if p.requests.len() >= p.limits.max_requests as usize {
         return Err(Refused::Backpressure);
     }
     let base = p.last_base.checked_add(1).ok_or(Refused::BaseExhausted)?;
     p.last_base = base;
-    let key = PredictionKey {
-        epoch: p.epoch,
-        base,
-        sub: 0,
-        parent_sub: NONE,
-        seed,
-    };
-    let request = Request { key, grant, target };
+    let requests = (0..).zip(nodes).map(|(sub, node)| Request {
+        key: PredictionKey {
+            epoch: p.epoch,
+            base,
+            sub,
+            parent_sub: node.parent_sub,
+            seed,
+        },
+        grant: node.grant,
+        target: node.target,
+    });
+    let requests: Vec<Request> = requests.collect();
     p.requests.push(Held {
-        request,
+        nodes: requests.clone(),
         outcome: None,
     });
-    let predicted = runtime.predict(owner, p, request);
-    Ok(Submission { request, predicted })
+    let predicted = runtime.predict(owner, p, &requests);
+    let submissions = requests.into_iter().zip(predicted);
+    let submissions = submissions.map(|(request, predicted)| Submission { request, predicted });
+    Ok(submissions.collect())
 }
 
 /// Reconciles the client with an authoritative update (UGAS §13.5): installs its State at the
@@ -844,9 +975,7 @@ pub fn update(
     for record in journal {
         let step = record.step.filter(|_| record.frame > update.checkpoint);
         let requests = record.requests.into_iter();
-        let requests: Vec<Entry> = requests
-            .filter(|e| !incorporated(e.request.key.base))
-            .collect();
+        let requests: Vec<Entry> = requests.filter(|e| !incorporated(e.base())).collect();
         records.push(Record {
             frame: record.frame,
             step,
@@ -856,10 +985,14 @@ pub fn update(
     p.ready = true;
     match runtime.rebuild(owner, &state, &records) {
         Ok((replayed, dropped)) => {
+            for entry in records.iter_mut().flat_map(|r| &mut r.requests) {
+                let base = entry.base();
+                entry
+                    .nodes
+                    .retain(|n| !dropped.contains(&(base, n.key.sub)));
+            }
             for record in &mut records {
-                record
-                    .requests
-                    .retain(|e| !dropped.contains(&e.request.key.base));
+                record.requests.retain(|e| !e.nodes.is_empty());
             }
             records.retain(|r| r.step.is_some() || !r.requests.is_empty());
             let steps = records.iter().filter(|r| r.step.is_some());
@@ -905,11 +1038,19 @@ pub fn elapse(world: &mut World, owner: Entity, local: u64) -> bool {
         .is_some_and(|p| runtime.elapse(owner, p, local))
 }
 
-/// The request of a Base, to send it again. `None` once the watermark has passed it.
+/// The root of the request of a Base. `None` once the watermark has passed it.
 #[must_use]
 pub fn request(world: &World, owner: Entity, base: u32) -> Option<Request> {
     let predictors = world.read::<Predictor>();
-    predictors.get(owner)?.held(base).map(|h| h.request)
+    predictors.get(owner)?.held(base).map(|h| h.nodes[0])
+}
+
+/// Every node of the request of a Base, in Sub order, to send it again. `None` once the watermark
+/// has passed it.
+#[must_use]
+pub fn group(world: &World, owner: Entity, base: u32) -> Option<Vec<Request>> {
+    let predictors = world.read::<Predictor>();
+    predictors.get(owner)?.held(base).map(|h| h.nodes.clone())
 }
 
 /// How the prediction of an entity stands. `None` if it doesn't predict.
@@ -923,8 +1064,8 @@ pub fn status(world: &World, owner: Entity) -> Option<Status> {
         ready: p.ready,
         revision: p.revision,
         watermark: p.watermark,
-        pending: pending.map(|h| h.request.key.base).collect(),
-        journal: p.entries().map(|e| e.request.key.base).collect(),
+        pending: pending.map(Held::base).collect(),
+        journal: p.entries().map(Entry::base).collect(),
         records: p.journal.len(),
         frame: p.frame,
     })
@@ -932,7 +1073,7 @@ pub fn status(world: &World, owner: Entity) -> Option<Status> {
 
 /// The authority's side of a request (UGAS §13.4): activates the grant it names, with the activation
 /// stream of the seed the authority assigned to its Base and of its Sub. Whether the result is
-/// accepted is the outcome of the request.
+/// accepted is the outcome of the request. It serves a root alone: [`serve_group`] serves the rest.
 ///
 /// # Errors
 /// As [`activate`](crate::activate).
@@ -943,11 +1084,57 @@ pub fn serve(
     seed: u64,
 ) -> Result<(), Unserved> {
     let key = request.key;
-    // The client's key is not trusted: this runtime serves roots only, and Sub 65535 names no stream.
+    // The client's key is not trusted: Sub 65535 names no stream.
     if key.sub != 0 || key.parent_sub != NONE || key.base == 0 {
         return Err(Unserved::InvalidKey);
     }
-    let stream = Pcg32::new(seed, key.sub);
+    serve_node(world, owner, request, seed)
+}
+
+/// As [`serve`], for every node of a request, in Sub order (UGAS §13.8.4): a node whose parent was
+/// rejected is rejected too, and activates nothing. The outcome of the group has one entry per node:
+/// whether it is `Ok`.
+///
+/// # Errors
+/// [`Unserved::InvalidKey`] if the nodes aren't one group: the Subs of one Base from 0 up, in order,
+/// with a root and each parent before its node. Nothing is activated then.
+pub fn serve_group(
+    world: &mut World,
+    owner: Entity,
+    nodes: &[Request],
+    seed: u64,
+) -> Result<Vec<Result<(), Unserved>>, Unserved> {
+    let base = nodes.first().map(|n| n.key.base);
+    let shaped = nodes.iter().enumerate().all(|(sub, node)| {
+        let key = node.key;
+        let parent = match sub {
+            0 => key.parent_sub == NONE,
+            _ => usize::from(key.parent_sub) < sub,
+        };
+        Some(key.base) == base && key.base != 0 && usize::from(key.sub) == sub && parent
+    });
+    if !shaped || base.is_none() {
+        return Err(Unserved::InvalidKey);
+    }
+    let mut results: Vec<Result<(), Unserved>> = Vec::with_capacity(nodes.len());
+    for node in nodes {
+        let parent = results.get(usize::from(node.key.parent_sub));
+        results.push(if parent.is_some_and(Result::is_err) {
+            Err(Unserved::ParentRejected)
+        } else {
+            serve_node(world, owner, node, seed)
+        });
+    }
+    Ok(results)
+}
+
+fn serve_node(
+    world: &mut World,
+    owner: Entity,
+    request: &Request,
+    seed: u64,
+) -> Result<(), Unserved> {
+    let stream = Pcg32::new(seed, request.key.sub);
     let mut runtime = Runtime::new(world);
     // The authority holds it pending: see `validation`.
     if runtime.awaits_validation(owner, request.grant) {
