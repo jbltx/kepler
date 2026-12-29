@@ -365,6 +365,30 @@ fn bloom_spreads_the_light_of_a_lamp() {
 }
 
 #[test]
+fn sparks_light_the_air_above_the_grinder_only() {
+    let Some(gpu) = gpu() else { return };
+    let sample = samples::find("particles").unwrap();
+    let on = with(&sample, &[]);
+    let off = with(&sample, &[("sparks", false)]);
+    let (a, b) = (
+        Shot::new(&gpu, &sample, &on),
+        Shot::new(&gpu, &sample, &off),
+    );
+    let above = Vec3::new(0.0, 0.5, 0.0);
+    let (with, without) = (
+        a.light_at(&sample, &on, above),
+        b.light_at(&sample, &off, above),
+    );
+    assert!(with > without + 60, "above the grinder: {with} {without}");
+    let away = Vec3::new(2.0, 0.0, 2.0);
+    let (with, without) = (
+        a.light_at(&sample, &on, away),
+        b.light_at(&sample, &off, away),
+    );
+    assert_eq!(with, without, "far from the sparks");
+}
+
+#[test]
 fn fxaa_smooths_the_edges_and_the_inset_shows_big_pixels() {
     let Some(gpu) = gpu() else { return };
     let sample = samples::find("antialiasing").unwrap();
@@ -459,4 +483,42 @@ fn two_views_see_the_room_from_two_places() {
         .filter(|&y| a.pixel(w / 4, y) != a.pixel(w / 4 + w / 2, y))
         .count();
     assert!(differ > 0, "the eyes are apart");
+}
+
+/// Each area light of `lighting` lights the floor where it shines, and the panel, lit on its
+/// front, leaves the floor behind it dark but for the bloom of what is in front.
+#[test]
+fn lighting_area_lights_light_the_square_where_they_face() {
+    let Some(gpu) = gpu() else { return };
+    let sample = samples::find("lighting").unwrap();
+    let alone = [("lamps", false), ("spots", false), ("moon", false)];
+    let on = with(&sample, &alone);
+    let off = with(&sample, &[alone.as_slice(), &[("areas", false)]].concat());
+    let (lit, dark) = (
+        Shot::new(&gpu, &sample, &on),
+        Shot::new(&gpu, &sample, &off),
+    );
+    // In front of the panel, under the disc and beside the tube.
+    let mut gains = vec![];
+    for p in [
+        Vec3::new(1.5, 0.0, -11.0),
+        Vec3::new(-5.0, 0.0, -2.0),
+        Vec3::new(5.0, 0.0, -4.5),
+    ] {
+        let (with, without) = (
+            lit.light_at(&sample, &on, p),
+            dark.light_at(&sample, &off, p),
+        );
+        assert!(with > without + 60, "{p:?}: {with} against {without}");
+        gains.push(with - without);
+    }
+    let behind = Vec3::new(0.0, 0.0, -14.8);
+    let (with, without) = (
+        lit.light_at(&sample, &on, behind),
+        dark.light_at(&sample, &off, behind),
+    );
+    assert!(
+        (with - without) * 4 < gains[0],
+        "{with} against {without}, and {gains:?} in front"
+    );
 }

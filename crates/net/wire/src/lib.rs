@@ -9,7 +9,8 @@
 //!
 //! [`Server`] and [`Client`] do no I/O and read no clock. Each call takes the connection, a
 //! [`Transport`], and the time in microseconds. The network simulator of `kepler-netsim`
-//! implements the trait, so tests run without sockets, and a real transport implements it too.
+//! implements the trait, so tests run without sockets. So do the real ones: [`socket`] natively,
+//! through wtransport, and `browser` in wasm32, through the browser's own `WebTransport`.
 //!
 //! ```text
 //! client                                   server
@@ -22,10 +23,15 @@
 //! client.keep(link, rebuilt)      ──►      the next delta is against it
 //! ```
 
+#[cfg(target_arch = "wasm32")]
+pub mod browser;
 mod client;
 mod clock;
+mod frame;
 mod message;
 mod server;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod socket;
 
 use std::fmt;
 

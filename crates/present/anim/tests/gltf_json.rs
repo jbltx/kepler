@@ -101,7 +101,7 @@ fn buffers_and_pictures_come_from_files_and_data_uris() {
     let part = &model.parts[0];
     assert_eq!(part.positions[1..3], [Vec3::X * 2.0, Vec3::Y * 3.0]);
     assert_eq!(&*part.uvs, [[0.0, 1.0], [1.0, 1.0], [0.0, 0.0]]);
-    let picture = part.textures.base_color.as_ref().unwrap();
+    let picture = &part.textures.base_color.as_ref().unwrap().image;
     assert_eq!((picture.width, picture.height), (1, 1));
     assert_eq!(&*picture.rgba, [0, 255, 0, 255]);
 }
@@ -115,7 +115,7 @@ fn a_picture_may_be_a_data_uri_and_the_json_may_start_with_a_bom() {
     let (model, asked) = read(&json, &files);
     assert_eq!(asked, ["tri.bin"]);
     let model = model.unwrap();
-    let picture = model.parts[0].textures.base_color.as_ref().unwrap();
+    let picture = &model.parts[0].textures.base_color.as_ref().unwrap().image;
     assert_eq!(&*picture.rgba, [0, 255, 0, 255]);
 }
 
@@ -179,7 +179,7 @@ fn base64_of_every_length_is_read() {
         // 0xFB and 0xFF aren't vertices: the bytes were read as they are.
         assert_eq!(
             read(&json, &files).0.unwrap_err(),
-            "node 0: indices that make no triangles"
+            "node 0: an index past the last vertex"
         );
     }
 }

@@ -11,6 +11,7 @@
 //! [`Stats`] say what a frame cost, such as for an overlay.
 
 mod access;
+pub mod area;
 pub mod brdf;
 pub mod cluster;
 mod gpu;
@@ -35,7 +36,7 @@ pub use shadow::ShadowBudget;
 pub use stats::{Stats, Times};
 pub use view::View;
 
-use kepler_math::{Transform, Vec3};
+use kepler_math::{Quat, Transform, Vec3};
 use std::sync::Arc;
 
 /// Centred on its thing. Lengths are in metres.
@@ -66,6 +67,19 @@ pub struct Thing {
     /// fire. Only with post effects: the picture without them stays as it was.
     pub glow: f32,
     pub material: Material,
+}
+
+impl Thing {
+    /// The middle and radius of a sphere around it.
+    #[must_use]
+    pub fn bounds(&self) -> (Vec3, f32) {
+        let radius = match self.shape {
+            Shape::Box { half } => half.length(),
+            Shape::Sphere { radius } => radius,
+            Shape::Capsule { half, radius } => half + radius,
+        };
+        (self.at.position, radius * turned(self.at.rotation))
+    }
 }
 
 /// How a surface gives back light, as the metallic-roughness model of glTF has it. Other inputs of
@@ -126,20 +140,22 @@ impl Default for Material {
 /// when asked and the frame's budget has room, see [`shadow`]. See [`Renderer::set_lights`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Light {
-    /// Doesn't matter for a [`Beam::Parallel`] light.
+    /// The middle of an area light. Doesn't matter for a [`Beam::Parallel`] light.
     pub at: Vec3,
     /// sRGB, as in a picture editor. [`temperature`] gives that of a black body, such as a bulb.
     pub color: [u8; 3],
     /// With 1, a white light lights a surface one metre away that faces it as much as a white sun
-    /// would. It falls with the square of the distance.
+    /// would. It falls with the square of the distance. An area light gives out as much light
+    /// in all as a bulb of the same strength, see [`area`].
     pub strength: f32,
     /// In metres. The light fades smoothly to nothing there, so that a lamp lights only what is
-    /// near, and only the clusters it reaches read it. Doesn't matter for a [`Beam::Parallel`]
-    /// light.
+    /// near, and only the clusters it reaches read it. From the middle of an area light. Doesn't
+    /// matter for a [`Beam::Parallel`] light.
     pub reach: f32,
     pub beam: Beam,
     /// Whether things cast its shadows: cascades for a parallel light, a cube for a bulb, one map
-    /// for a spot, or a cube for a spot wider than [`shadow::WIDEST_SPOT`]. The frame's
+    /// for a spot, or a cube for a spot wider than [`shadow::WIDEST_SPOT`] and for an area light,
+    /// whose shadows soften with its size. The frame's
     /// [`ShadowBudget`] decides which lights get them.
     pub shadows: bool,
     /// For a spot up to [`shadow::WIDEST_SPOT`]: the picture of [`Renderer::set_cookies`] that
@@ -163,19 +179,51 @@ pub enum Beam {
     /// strength of 1, a white one lights as much as a white sun. Every pixel reads every parallel
     /// light.
     Parallel { toward: Vec3 },
+    /// From a lit rectangle around [`Light::at`], as a window or a screen: `size` metres wide
+    /// along `across` and high across both, lit on the side that faces `toward`. See [`area`].
+    Rectangle {
+        toward: Vec3,
+        across: Vec3,
+        size: [f32; 2],
+    },
+    /// From a lit disc around [`Light::at`], lit on the side that faces `toward`. See [`area`].
+    Disc { toward: Vec3, radius: f32 },
+    /// From a lit tube around [`Light::at`], as a fluorescent tube: `length` metres along
+    /// `along`, lit all around. See [`area`].
+    Tube {
+        along: Vec3,
+        length: f32,
+        radius: f32,
+    },
 }
 
-/// A mesh of its own, such as a posed character. It is lit and casts shadows as a [`Thing`] does.
+impl Beam {
+    /// Whether it shines from a surface, not from a point: a rectangle, a disc or a tube.
+    #[must_use]
+    pub fn is_area(&self) -> bool {
+        matches!(
+            self,
+            Self::Rectangle { .. } | Self::Disc { .. } | Self::Tube { .. }
+        )
+    }
+}
+
+/// A mesh of its own, such as a posed character. It is lit and casts shadows as a [`Thing`] does,
+/// with the material inputs of glTF. [`Figure::default`] is an empty one, at the origin, white and
+/// opaque.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Figure {
     pub at: Transform,
     /// The same on each axis.
     pub scale: f32,
-    /// In its own space. One normal for each position.
+    /// In its own space. One normal for each position. A normal of length zero, as lines and
+    /// points without normals have, is unlit: it shows its color as it is.
     pub positions: Vec<Vec3>,
     pub normals: Vec<Vec3>,
-    /// Three for each triangle, counterclockwise from the front.
+    /// Three for each triangle, counterclockwise from the front, two for each line, or one for each
+    /// point: see [`Figure::topology`].
     pub indices: Arc<[u32]>,
+    pub topology: Topology,
     /// sRGB, as in a picture editor. It multiplies [`Figure::base_color`].
     pub color: [u8; 3],
     /// Where each vertex is on its pictures. Empty without pictures.
@@ -188,6 +236,175 @@ pub struct Figure {
     pub material: Material,
     /// The metallic-roughness picture of glTF: roughness in green and metalness in blue, linear.
     pub surface: Option<Texture>,
+    /// How much of the light from all around reaches the surface, in red, linear.
+    pub occlusion: Option<Texture>,
+    /// Light of its own, linear. It multiplies [`Figure::emissive_map`].
+    pub emissive: [f32; 3],
+    /// The colors of its own light, sRGB.
+    pub emissive_map: Option<Texture>,
+    /// Where each vertex is on the pictures whose [`Sampling::set`] is 1. Empty without.
+    pub uvs1: Arc<[[f32; 2]]>,
+    /// The color of each vertex, linear red, green, blue and alpha, which multiplies
+    /// [`Figure::color`]. Empty for white.
+    pub colors: Arc<[[f32; 4]]>,
+    /// The alpha of [`Figure::color`]. See [`Figure::alpha`].
+    pub opacity: f32,
+    /// How the alpha of the color, its pictures and vertices shows.
+    pub alpha: Alpha,
+    /// Whether the back of its triangles shows too, lit as the front.
+    pub double_sided: bool,
+    /// How each of its pictures is read.
+    pub sampling: Samplings,
+}
+
+impl Default for Figure {
+    fn default() -> Self {
+        Self {
+            at: Transform {
+                position: Vec3::ZERO,
+                rotation: Quat::IDENTITY,
+            },
+            scale: 1.0,
+            positions: vec![],
+            normals: vec![],
+            indices: Arc::from([]),
+            topology: Topology::Triangles,
+            color: [255; 3],
+            uvs: Arc::from([]),
+            base_color: None,
+            normal: None,
+            material: Material::PLAIN,
+            surface: None,
+            occlusion: None,
+            emissive: [0.0; 3],
+            emissive_map: None,
+            uvs1: Arc::from([]),
+            colors: Arc::from([]),
+            opacity: 1.0,
+            alpha: Alpha::Opaque,
+            double_sided: false,
+            sampling: Samplings::default(),
+        }
+    }
+}
+
+/// What the indices of a [`Figure`] draw. Lines and points are one pixel wide and cast no shadows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Topology {
+    #[default]
+    Triangles,
+    Lines,
+    Points,
+}
+
+/// How the alpha of a [`Figure`] shows, as glTF's `alphaMode` says.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Alpha {
+    /// It doesn't.
+    #[default]
+    Opaque,
+    /// Nothing where alpha is below `cutoff`, opaque elsewhere.
+    Mask { cutoff: f32 },
+    /// What is behind shows through. Such figures are drawn after the others, the farthest
+    /// first, and don't hide what is drawn after them.
+    Blend,
+}
+
+/// How each picture of a [`Figure`] is read.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Samplings {
+    pub base_color: Sampling,
+    /// Its [`Sampling::strength`] scales the normals of the picture across the surface.
+    pub normal: Sampling,
+    pub surface: Sampling,
+    /// Its [`Sampling::strength`] says how much of the occlusion shows.
+    pub occlusion: Sampling,
+    pub emissive: Sampling,
+}
+
+/// How a picture is read: which UVs, how they are moved, and how pixels are mixed and repeated.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Sampling {
+    /// 0 for [`Figure::uvs`], 1 for [`Figure::uvs1`].
+    pub set: u8,
+    /// `[a, b, c, d, e, f]` reads the point `(a u + b v + c, d u + e v + f)` of the picture for
+    /// UVs `(u, v)`.
+    pub transform: [f32; 6],
+    /// Along U, then V.
+    pub wrap: [Wrap; 2],
+    /// Where a pixel of the picture covers more than one of the screen.
+    pub magnify: Filter,
+    /// Where it covers less.
+    pub minify: Filter,
+    /// Between the smaller copies of the picture, or `None` to read only the picture itself.
+    pub mipmaps: Option<Filter>,
+    /// See [`Samplings`]. 1 for the others.
+    pub strength: f32,
+}
+
+impl Default for Sampling {
+    /// The UVs as they are, smooth, repeated.
+    fn default() -> Self {
+        Self {
+            set: 0,
+            transform: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+            wrap: [Wrap::Repeat; 2],
+            magnify: Filter::Linear,
+            minify: Filter::Linear,
+            mipmaps: Some(Filter::Linear),
+            strength: 1.0,
+        }
+    }
+}
+
+/// What a picture shows beyond its edges.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Wrap {
+    Repeat,
+    /// Repeated, every other one mirrored.
+    Mirror,
+    /// The pixels of its edge.
+    Clamp,
+}
+
+/// How a picture is read between pixels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Filter {
+    Nearest,
+    Linear,
+}
+
+impl Figure {
+    /// The middle and radius of a sphere around it, as it stands.
+    #[must_use]
+    pub fn bounds(&self) -> (Vec3, f32) {
+        let Some(&first) = self.positions.first() else {
+            return (self.at.position, 0.0);
+        };
+        let (low, high) = self.positions.iter().fold((first, first), |(l, h), p| {
+            (
+                Vec3::new(l.x.min(p.x), l.y.min(p.y), l.z.min(p.z)),
+                Vec3::new(h.x.max(p.x), h.y.max(p.y), h.z.max(p.z)),
+            )
+        });
+        let middle = (low + high) * 0.5;
+        let radius = self
+            .positions
+            .iter()
+            .map(|&p| (p - middle).length())
+            .fold(0.0, f32::max);
+        let scale = self.scale.abs() * turned(self.at.rotation);
+        (
+            self.at.position + self.at.rotation.rotate(middle * self.scale),
+            radius * scale,
+        )
+    }
+}
+
+/// How much longer a turn by `q` makes a vector, as the shader turns it: 1 for a quaternion of
+/// length one, and at most its squared length.
+fn turned(q: kepler_math::Quat) -> f32 {
+    (q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w).max(1.0)
 }
 
 /// A picture of four bytes for each pixel, red, green, blue and alpha, row by row from the top. The

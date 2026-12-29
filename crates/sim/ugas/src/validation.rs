@@ -110,6 +110,9 @@ struct Pending {
     /// On the host's monotonic clock, in milliseconds.
     deadline: f64,
     order: u64,
+    /// When it entered `PendingConfirmation`, among the attempts of every entity: equal deadlines
+    /// expire in this order (UGAS §8.8.1). A rank of the world's clock, so it never repeats.
+    entered: u64,
     /// See [`Request::seed`].
     seed: Option<u64>,
 }
@@ -401,6 +404,7 @@ pub fn start(
     let ability = grant.expect("checked above").ability;
     let validation = content.granted(ability).async_validation.as_ref();
     let timeout = validation.and_then(|v| v.timeout_ms);
+    runtime.clock.last_rank += 1;
     let pending = Pending {
         id: request.id,
         grant: request.grant,
@@ -409,6 +413,7 @@ pub fn start(
         // Exact: a deadline that a monotonic clock can reach is far below 2^53.
         deadline: now as f64 + timeout.unwrap_or(DEFAULT_TIMEOUT_MS),
         order,
+        entered: runtime.clock.last_rank,
         seed: request.seed,
     };
     runtime.emit_attempt(owner, &pending, AbilityEventKind::Pending(request.id));
@@ -475,29 +480,31 @@ pub fn cancel(world: &mut World, owner: Entity, id: AttemptId) -> bool {
     attempts.order_of(grant) == order && runtime.cancel(owner, grant)
 }
 
-/// Rejects every pending attempt of the entity whose deadline is at `now` or before, in deadline
-/// order and, for equal deadlines, in attempt order (UGAS §8.8.1). Returns them in that order.
+/// Rejects every pending attempt whose deadline is at `now` or before, of every entity, and returns
+/// them with their owners in the order it rejects them: by deadline and, for equal deadlines, in the
+/// order they entered `PendingConfirmation`. That is one order for the whole world: which entity
+/// owns an attempt, and when its controller was made, play no part (UGAS §8.8.1, as §9.3 rule 4).
 ///
 /// # Panics
 /// If the world keeps no attempts: see [`install`].
-pub fn expire(world: &mut World, owner: Entity, now: u64) -> Vec<AttemptId> {
+pub fn expire(world: &mut World, now: u64) -> Vec<(Entity, AttemptId)> {
     assert!(keeps_attempts(world), "the world keeps no attempts");
     let mut runtime = Runtime::new(world);
-    let Some(attempts) = runtime.attempts_of(owner) else {
-        return vec![];
-    };
-    let mut due: Vec<(f64, u64, AttemptId)> = attempts
-        .pending
+    let column = runtime.attempts.as_ref().expect("checked above");
+    let mut due: Vec<(f64, u64, Entity, AttemptId)> = column
         .iter()
-        .filter(|p| p.deadline <= now as f64)
-        .map(|p| (p.deadline, p.order, p.id))
+        .flat_map(|(owner, attempts)| {
+            let due = attempts.pending.iter().filter(|p| p.deadline <= now as f64);
+            due.map(move |p| (p.deadline, p.entered, owner, p.id))
+        })
         .collect();
     due.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-    let ids: Vec<AttemptId> = due.into_iter().map(|(.., id)| id).collect();
-    for id in &ids {
-        runtime.retire(owner, *id, Outcome::Rejected);
+    let due: Vec<(Entity, AttemptId)> =
+        due.into_iter().map(|(.., owner, id)| (owner, id)).collect();
+    for (owner, id) in &due {
+        runtime.retire(*owner, *id, Outcome::Rejected);
     }
-    ids
+    due
 }
 
 /// Ends every attempt of an entity in attempt order, before the game removes its controller or the

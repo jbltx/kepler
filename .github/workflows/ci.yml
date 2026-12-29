@@ -27,8 +27,9 @@ jobs:
       # A part that fails on `main` must not keep the other one from writing its cache.
       fail-fast: ${{ github.event_name == 'pull_request' }}
       matrix:
-        # On `main`, the change is already in: there is nothing to mutate.
-        part: ${{ fromJSON(github.event_name == 'pull_request' && '["checks", "tests", "fuzz", "benches", "mutants"]' || '["checks", "tests", "fuzz", "benches"]') }}
+        # On `main`, the change is already in: there is nothing to mutate, and no `main` to time
+        # it against.
+        part: ${{ fromJSON(github.event_name == 'pull_request' && '["checks", "tests", "fuzz", "benches", "frames", "mutants"]' || '["checks", "tests", "fuzz", "benches"]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     permissions:
@@ -51,10 +52,16 @@ jobs:
       - uses: ./.github/actions/setup
         id: setup
         with:
-          # The mutants start from the same builds as the checks.
-          cache: ${{ matrix.part != 'mutants' && matrix.part || steps.sim.outputs.changed && 'checks' || '' }}
+          # The mutants start from the same builds as the checks. The frames have no cache: only
+          # `main` writes one, and it doesn't run them.
+          cache: ${{ !contains(fromJSON('["mutants", "frames"]'), matrix.part) && matrix.part || matrix.part == 'mutants' && steps.sim.outputs.changed && 'checks' || '' }}
           # `main` builds a new cache from nothing, or old dependencies would pile up in it.
           older: ${{ github.event_name == 'pull_request' }}
+      # Mesa's Vulkan for the CPU, lavapipe: the machine has no graphics card. See
+      # docs/decisions/0008-frame-budgets.md.
+      - name: Install lavapipe
+        if: matrix.part == 'frames'
+        run: sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends mesa-vulkan-drivers libvulkan1 >/dev/null
       # A looser gate doesn't fail the gate: the check `loosening` reads `gate-review` whenever it
       # comes. See .github/workflows/loosening.yml.
       # The fuzzing starts from what the nightly run found. Only that run writes this cache.

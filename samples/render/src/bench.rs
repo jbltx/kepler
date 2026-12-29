@@ -2,7 +2,8 @@
 //! alone, and all its stages that are on at the start, against the budget of each stage and of a
 //! frame.
 //! `kepler-render-samples --bench` measures natively, `node samples/render/web/run.mjs bench` in a
-//! browser.
+//! browser. With `--raw` it prints only the times, which `cargo xtask frames` compares with `main`'s
+//! on a software rasterizer: see docs/decisions/0008-frame-budgets.md.
 
 use crate::{Drawer, Kind, Sample, State, samples};
 use kepler_render::{Canvas, Gpu};
@@ -17,6 +18,46 @@ pub const FRAMES: u32 = 30;
 pub const TRIES: u32 = 5;
 /// Seconds of drawing before measuring.
 pub const WARM_UP: f64 = 1.0;
+
+/// How a measurement runs. The default is what the budgets hold for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Plan {
+    pub size: [u32; 2],
+    pub frames: u32,
+    pub tries: u32,
+    /// Counts the processor time of all the program's threads instead of the time that passes.
+    pub cpu: bool,
+}
+
+impl Default for Plan {
+    fn default() -> Self {
+        Self {
+            size: SIZE,
+            frames: FRAMES,
+            tries: TRIES,
+            cpu: false,
+        }
+    }
+}
+
+/// Milliseconds that the threads of this program ran, on Linux. A software rasterizer draws on the
+/// processor, so this measures its work, and other programs on a busy machine change it much less
+/// than the time that passes: they take turns on the cores, not work from us. The clock of the
+/// process keeps the time of a thread that has ended, so it never goes back.
+///
+/// # Errors
+/// Elsewhere.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn cpu_ms() -> crate::Result<f64> {
+    #[cfg(target_os = "linux")]
+    {
+        let t = rustix::time::clock_gettime(rustix::time::ClockId::ProcessCPUTime);
+        #[expect(clippy::cast_precision_loss, reason = "milliseconds, not exact")]
+        Ok(t.tv_sec as f64 * 1e3 + t.tv_nsec as f64 / 1e6)
+    }
+    #[cfg(not(target_os = "linux"))]
+    Err("the processor time needs Linux".into())
+}
 
 /// What a frame draws in one measurement.
 pub struct Case {
@@ -97,9 +138,9 @@ pub struct Bench {
 
 impl Bench {
     #[must_use]
-    pub fn new(gpu: &Gpu) -> Self {
+    pub fn new(gpu: &Gpu, size: [u32; 2]) -> Self {
         Self {
-            canvas: Canvas::new(gpu, SIZE),
+            canvas: Canvas::new(gpu, size),
             drawer: Drawer::new(gpu, Canvas::FORMAT),
             sample: 0,
             state: None,
@@ -170,39 +211,75 @@ pub fn verdict(cases: &[Case], times: &[f64], gpu: &str) -> (String, bool) {
     (table, fits)
 }
 
-/// Measures every case natively and gives the table and whether all fit.
+/// Only the milliseconds of each case, for a program: a first line from `#` that names the graphics
+/// card and the size, then a line per case with its name, a tab and its time. No budget counts,
+/// since a software rasterizer or another size has its own times.
+#[must_use]
+pub fn raw(cases: &[Case], times: &[f64], gpu: &str, size: [u32; 2]) -> String {
+    let mut text = format!("# {gpu}, {} x {}\n", size[0], size[1]);
+    for (case, time) in cases.iter().zip(times) {
+        let _ = writeln!(text, "{}\t{time:.4}", case.name);
+    }
+    text
+}
+
+/// What [`measure`] found.
+pub struct Measured {
+    pub cases: Vec<Case>,
+    /// Milliseconds of each case, the fastest try.
+    pub times: Vec<f64>,
+    pub gpu: String,
+}
+
+/// Measures every case natively.
 ///
 /// # Errors
 /// If there is no graphics card, or a case doesn't draw.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn measure(only: Option<&str>) -> crate::Result<(String, bool)> {
-    use web_time::Instant;
+pub fn measure(only: Option<&str>, plan: Plan) -> crate::Result<Measured> {
     let gpu = pollster::block_on(Gpu::new())?;
+    measure_on(&gpu, only, plan)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn measure_on(gpu: &Gpu, only: Option<&str>, plan: Plan) -> crate::Result<Measured> {
+    use web_time::Instant;
+    let start = Instant::now();
+    let now = || -> crate::Result<f64> {
+        if plan.cpu {
+            cpu_ms()
+        } else {
+            Ok(start.elapsed().as_secs_f64() * 1000.0)
+        }
+    };
     let (samples, cases) = cases(only)?;
-    let mut bench = Bench::new(&gpu);
+    let mut bench = Bench::new(gpu, plan.size);
     let mut times = vec![f64::MAX; cases.len()];
-    let warm = Instant::now();
-    while warm.elapsed().as_secs_f64() < WARM_UP {
-        bench.draw(&gpu, &samples);
+    while start.elapsed().as_secs_f64() < WARM_UP {
+        bench.draw(gpu, &samples);
         gpu.wait()?;
     }
-    for _ in 0..TRIES {
+    for _ in 0..plan.tries {
         for (case, best) in cases.iter().zip(&mut times) {
-            bench.set(&gpu, &samples, case)?;
+            bench.set(gpu, &samples, case)?;
             for _ in 0..3 {
-                bench.draw(&gpu, &samples);
+                bench.draw(gpu, &samples);
             }
             gpu.wait()?;
-            let start = Instant::now();
-            for _ in 0..FRAMES {
-                bench.draw(&gpu, &samples);
+            let before = now()?;
+            for _ in 0..plan.frames {
+                bench.draw(gpu, &samples);
             }
             gpu.wait()?;
-            let each = start.elapsed().as_secs_f64() * 1000.0 / f64::from(FRAMES);
+            let each = (now()? - before) / f64::from(plan.frames);
             *best = best.min(each);
         }
     }
-    Ok(verdict(&cases, &times, &gpu.name()))
+    Ok(Measured {
+        cases,
+        times,
+        gpu: gpu.name(),
+    })
 }
 
 #[cfg(test)]
@@ -278,13 +355,77 @@ mod tests {
         assert!(!verdict(&cases, &slow_frame, "test").1);
     }
 
+    #[test]
+    fn raw_has_the_card_then_a_line_per_case() {
+        let (_, cases) = cases(Some("occlusion")).unwrap();
+        let times: Vec<f64> = (0..cases.len()).map(|i| i as f64 + 0.5).collect();
+        let text = raw(&cases, &times, "llvmpipe", [640, 360]);
+        let mut lines = text.lines();
+        assert_eq!(lines.next(), Some("# llvmpipe, 640 x 360"));
+        assert_eq!(lines.next(), Some("occlusion/scene\t0.5000"));
+        assert_eq!(lines.count(), cases.len() - 1);
+    }
+
+    /// Measures on a device that draws nothing: one time per case, as many tries as the plan says.
+    #[test]
+    fn measure_gives_a_time_per_case() {
+        let gpu = Gpu::noop();
+        for cpu in [false, true] {
+            let plan = Plan {
+                size: [64, 36],
+                frames: 1,
+                tries: 1,
+                cpu,
+            };
+            let m = measure_on(&gpu, Some("bloom"), plan).unwrap();
+            assert_eq!(m.times.len(), m.cases.len());
+            assert!(m.times.iter().all(|t| t.is_finite() && *t >= 0.0));
+            assert!(measure_on(&gpu, Some("nothing"), plan).is_err());
+        }
+    }
+
+    /// Linux counts the time of each thread, also of one that waits for no one.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_processor_time_grows_with_work() {
+        let (before, start) = (cpu_ms().unwrap(), web_time::Instant::now());
+        let mut x = 0u64;
+        // A busy machine gives this thread less than all the time that passes, but not nothing.
+        while cpu_ms().unwrap() - before < 5.0 && start.elapsed().as_secs() < 30 {
+            x = std::hint::black_box(x.wrapping_mul(31).wrapping_add(7));
+        }
+        assert!(cpu_ms().unwrap() - before >= 5.0);
+    }
+
+    /// A thread that ends between two readings still counts: the renderer's threads come and go.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_processor_time_keeps_a_thread_that_ended() {
+        use rustix::time::{ClockId, clock_gettime};
+        let before = cpu_ms().unwrap();
+        std::thread::spawn(|| {
+            let ms = || {
+                let t = clock_gettime(ClockId::ThreadCPUTime);
+                t.tv_sec as f64 * 1e3 + t.tv_nsec as f64 / 1e6
+            };
+            let mut x = 0u64;
+            while ms() < 20.0 {
+                x = std::hint::black_box(x.wrapping_mul(31).wrapping_add(7));
+            }
+        })
+        .join()
+        .unwrap();
+        // This thread waited, so nearly all of it is the other's.
+        assert!(cpu_ms().unwrap() - before >= 20.0);
+    }
+
     /// Draws each case once, on a device that draws nothing. wgpu still checks each call, and the
     /// chain checks each shader.
     #[test]
     fn every_case_draws() {
         let gpu = Gpu::noop();
         let (samples, cases) = cases(None).unwrap();
-        let mut bench = Bench::new(&gpu);
+        let mut bench = Bench::new(&gpu, [64, 36]);
         for case in &cases {
             bench.set(&gpu, &samples, case).unwrap();
             bench.draw(&gpu, &samples);

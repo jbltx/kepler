@@ -17,8 +17,12 @@ allow = [
 ]
 # Or a PR that drops the last crate with one would need the label too.
 unused-allowed-license = "allow"
-# Fonts, in the binary of the editor.
-exceptions = [{ crate = "epaint_default_fonts", allow = ["OFL-1.1", "Ubuntu-font-1.0"] }]
+exceptions = [
+    # Fonts, in the binary of the editor.
+    { crate = "epaint_default_fonts", allow = ["OFL-1.1", "Ubuntu-font-1.0"] },
+    # wtransport needs it. The owner allows BSD-2-Clause for this crate only: see #624.
+    { crate = "octets", allow = ["BSD-2-Clause"] },
+]
 
 [sources]
 # Only crates.io, which never changes a version that is out.

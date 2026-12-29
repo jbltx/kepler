@@ -1,6 +1,7 @@
-// Shadows from the atlas, and cookies. `shadow.rs` writes the constants before this: `ATLAS`,
-// `CASCADES`, `NO_VIEW` and `CUBE`. `shader.wgsl` has the bindings: `atlas`, `shadow_sampler`,
-// `shadow_views`, `cookies` and `cookie_sampler`.
+// Shadows from the atlas, and cookies. `area::shader` has `AREA_LIGHTS` and `soft_at`.
+// `shadow.rs` writes the constants before this: `ATLAS`, `CASCADES`, `NO_VIEW` and `CUBE`.
+// `shader.wgsl` has the bindings: `atlas`, `shadow_sampler`, `shadow_views`, `cookies` and
+// `cookie_sampler`.
 
 // A view of the shadows. See `ShadowView` in shadow.rs.
 struct ShadowView {
@@ -104,7 +105,13 @@ fn lamp_through(l: Lamp, world: vec3f, normal: vec3f, to_light: vec3f) -> vec3f 
         let away = world - l.at;
         let w = max(max(abs(away.x), abs(away.y)), abs(away.z));
         let start = lifted(world, normal, to_light, shadow_views[first].texel * w);
-        let light = shadow_at(shadow_views[first + face_toward(start - l.at)], start);
+        let v = shadow_views[first + face_toward(start - l.at)];
+        var light = 0.0;
+        if AREA_LIGHTS && l.shape != 0u {
+            light = soft_at(v, l, start, normal);
+        } else {
+            light = shadow_at(v, start);
+        }
         return vec3f(select(1.0, light, light >= 0.0));
     }
     let v = shadow_views[first];

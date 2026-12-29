@@ -616,7 +616,7 @@ fn the_shader_finds_the_parts_of_a_view() {
     use std::mem::offset_of;
     let source = format!(
         "{}{}\n{}",
-        crate::cluster::wgsl(),
+        before_shadows(),
         "@group(0) @binding(0) var<uniform> globals: Globals; struct Globals { grid: Grid }
 @group(0) @binding(1) var atlas: texture_depth_2d_array;
 @group(0) @binding(2) var shadow_sampler: sampler_comparison;
@@ -650,6 +650,15 @@ fn the_shader_finds_the_parts_of_a_view() {
     ];
     assert_eq!(found, expected);
     assert_eq!(*span as usize, size_of::<ShadowView>());
+}
+
+/// What `shadow.wgsl` needs before it: the BRDF, whose tables it doesn't read, the lamps and the
+/// area lights.
+fn before_shadows() -> String {
+    crate::brdf::wgsl(1, 0)
+        + include_str!("../brdf.wgsl")
+        + &crate::cluster::wgsl()
+        + &crate::area::shader(true)
 }
 
 // What follows draws, on a graphics card if there is one. Without, it checks only the calls.
@@ -1073,6 +1082,280 @@ fn a_wide_spot_casts_through_a_cube() {
     lamp_score(&gpu, draws, "wide spot", spot);
 }
 
+/// Points over area light `l`, as `n` × `n`, each with its normal there.
+fn over_light(l: &Lamp, n: u16) -> Vec<(Vec3, Vec3)> {
+    let v3 = |a: [f32; 3]| Vec3::new(a[0], a[1], a[2]);
+    let (at, toward, across, up) = (v3(l.at), v3(l.toward), v3(l.across), v3(l.up));
+    let mut out = vec![];
+    for i in 0..n {
+        for j in 0..n {
+            let (u, w) = (
+                (f32::from(i) + 0.5) / f32::from(n),
+                (f32::from(j) + 0.5) / f32::from(n),
+            );
+            let a = w * std::f32::consts::TAU;
+            out.push(match l.shape {
+                crate::area::RECTANGLE => {
+                    (at + across * (2.0 * u - 1.0) + up * (2.0 * w - 1.0), toward)
+                }
+                crate::area::DISC => (at + (across * a.cos() + up * a.sin()) * u.sqrt(), toward),
+                _ => {
+                    let (e1, e2, _) = crate::view::axes(across);
+                    let normal = e1 * a.cos() + e2 * a.sin();
+                    (at + across * (2.0 * u - 1.0) + normal * l.radius, normal)
+                }
+            });
+        }
+    }
+    out
+}
+
+/// How a soft shadow came out on the floor, against the share of the light that rays from each
+/// point see.
+#[derive(Debug, Default)]
+struct Soft {
+    counted: usize,
+    error: f64,
+    /// Where the light is partly hidden, and how far the picture is from it there.
+    penumbra: usize,
+    penumbra_error: f64,
+    /// Of those, how many came out between light and shadow, not one or the other.
+    between: usize,
+    lit: usize,
+    acne: usize,
+    shadowed: usize,
+    leaks: usize,
+}
+
+/// The share of the light of `points` that reaches `p` on the floor past `casters`, each point
+/// weighed by the light it gives there. None if none gives any.
+fn seen_share(points: &[(Vec3, Vec3)], p: Vec3, casters: &[Thing]) -> Option<f64> {
+    let (mut seen, mut all) = (0.0f64, 0.0f64);
+    for &(q, normal) in points {
+        let way = q - p;
+        let d2 = way.length_squared();
+        let to_light = way / d2.sqrt();
+        let weight = to_light.y.max(0.0) * (-to_light).dot(normal).max(0.0) / d2;
+        all += f64::from(weight);
+        if weight > 0.0 && !casters.iter().any(|c| c.blocks(p, q)) {
+            seen += f64::from(weight);
+        }
+    }
+    (all > 0.0).then(|| seen / all)
+}
+
+/// Scores the floor lit by area light `light` against rays from each pixel's point to many
+/// points of the light, weighed by how much light each gives the floor.
+fn soft_tally(view: &View, pictures: &Pictures, light: &Light) -> Soft {
+    let casters = stage().1;
+    let l = Lamp::new(light);
+    let points = over_light(&l, 12);
+    let mut score = Soft::default();
+    for i in 0..pictures.shadowed.len() {
+        let Some(p) = on_floor(view, i, &casters) else {
+            continue;
+        };
+        let (open, none) = (pictures.open[i][1], pictures.none[i][1]);
+        let given = open - none;
+        if given < 0.05 || open > 0.95 {
+            continue;
+        }
+        let Some(truth) = seen_share(&points, p, &casters) else {
+            continue;
+        };
+        let got = f64::from((pictures.shadowed[i][1] - none) / given);
+        score.counted += 1;
+        score.error += (got - truth).abs();
+        if truth > 0.05 && truth < 0.95 {
+            score.penumbra += 1;
+            score.penumbra_error += (got - truth).abs();
+            score.between += usize::from(got > 0.1 && got < 0.9);
+        } else if truth >= 0.99 {
+            score.lit += 1;
+            score.acne += usize::from(got < 0.5);
+        } else if truth <= 0.01 {
+            score.shadowed += 1;
+            score.leaks += usize::from(got > 0.5);
+        }
+    }
+    score
+}
+
+fn soft_score(gpu: &Gpu, draws: bool, name: &str, light: Light) -> Option<Soft> {
+    let view = View {
+        to_sun: -Vec3::Y,
+        ..VIEW
+    };
+    let without = Light {
+        shadows: false,
+        ..light
+    };
+    let pictures = pictures(gpu, &view, &[light], &[without], (&view, &[]));
+    if !draws {
+        return None;
+    }
+    let score = soft_tally(&view, &pictures, &light);
+    #[allow(clippy::cast_precision_loss)] // Small numbers.
+    {
+        use std::io::Write;
+        let _ = writeln!(
+            std::io::stderr(),
+            "{name}: {} pixels, mean error {:.3}; penumbra {} pixels, mean error {:.3}, {:.1}% \
+             between; acne {} of {}, leaks {} of {}",
+            score.counted,
+            score.error / score.counted.max(1) as f64,
+            score.penumbra,
+            score.penumbra_error / score.penumbra.max(1) as f64,
+            100.0 * score.between as f64 / score.penumbra.max(1) as f64,
+            score.acne,
+            score.lit,
+            score.leaks,
+            score.shadowed,
+        );
+    }
+    Some(score)
+}
+
+fn area(beam: Beam) -> Light {
+    Light {
+        strength: 10.0,
+        reach: 14.0,
+        ..light(Vec3::new(0.4, 3.6, 0.3), beam)
+    }
+}
+
+/// The numbers of a soft shadow: near the rays in the half shadow, and mostly between light and
+/// shadow there, with no acne or leaks.
+fn soft_holds(name: &str, score: &Soft, penumbra: f64) {
+    #[allow(clippy::cast_precision_loss)] // Small numbers.
+    let share = |a: usize, b: usize| a as f64 / b.max(1) as f64;
+    #[allow(clippy::cast_precision_loss)] // Small numbers.
+    let mean = |sum: f64, n: usize| sum / n.max(1) as f64;
+    assert!(
+        score.penumbra > 2000 && score.lit > 5000 && score.shadowed > 500,
+        "{name}: {score:?}"
+    );
+    assert!(mean(score.error, score.counted) < 0.05, "{name}: {score:?}");
+    assert!(
+        mean(score.penumbra_error, score.penumbra) < penumbra,
+        "{name}: {score:?}"
+    );
+    assert!(
+        share(score.between, score.penumbra) > 0.6,
+        "{name}: {score:?}"
+    );
+    assert!(share(score.acne, score.lit) < 0.002, "{name}: {score:?}");
+    assert!(
+        share(score.leaks, score.shadowed) < 0.01,
+        "{name}: {score:?}"
+    );
+}
+
+#[test]
+fn area_lights_cast_soft_shadows_as_rays_see_them() {
+    let (gpu, draws) = gpu();
+    for (name, beam, penumbra) in [
+        (
+            "rectangle",
+            Beam::Rectangle {
+                toward: -Vec3::Y,
+                across: Vec3::new(1.0, 0.0, 0.3),
+                size: [1.6, 1.0],
+            },
+            0.12,
+        ),
+        (
+            "disc",
+            Beam::Disc {
+                toward: Vec3::new(0.1, -1.0, 0.0),
+                radius: 0.6,
+            },
+            0.12,
+        ),
+        (
+            "tube",
+            Beam::Tube {
+                along: Vec3::new(1.0, 0.0, 0.2),
+                length: 1.6,
+                radius: 0.04,
+            },
+            0.15,
+        ),
+    ] {
+        if let Some(score) = soft_score(&gpu, draws, name, area(beam)) {
+            soft_holds(name, &score, penumbra);
+        }
+    }
+}
+
+/// The measure of soft shadows itself, also on CI: pictures made from the rays score no error,
+/// and hard or turned ones are counted.
+#[test]
+fn the_soft_measure_scores_the_rays_and_counts_what_is_wrong() {
+    let view = View {
+        to_sun: -Vec3::Y,
+        ..VIEW
+    };
+    let light = area(Beam::Rectangle {
+        toward: -Vec3::Y,
+        across: Vec3::new(1.0, 0.0, 0.3),
+        size: [1.6, 1.0],
+    });
+    let casters = stage().1;
+    let points = over_light(&Lamp::new(&light), 12);
+    let pixels = (SIZE[0] * SIZE[1]) as usize;
+    let truth: Vec<Option<f64>> = (0..pixels)
+        .map(|i| on_floor(&view, i, &casters).and_then(|p| seen_share(&points, p, &casters)))
+        .collect();
+    #[allow(clippy::cast_possible_truncation)]
+    let made = |light: &dyn Fn(f64) -> f64| Pictures {
+        shadowed: truth
+            .iter()
+            .map(|t| [0.0, t.map_or(0.0, |t| 0.5 * light(t) as f32), 0.0])
+            .collect(),
+        open: vec![[0.0, 0.5, 0.0]; pixels],
+        none: vec![[0.0; 3]; pixels],
+    };
+    let right = soft_tally(&view, &made(&|t| t), &light);
+    assert!(
+        right.penumbra > 2000 && right.lit > 5000 && right.shadowed > 500,
+        "{right:?}"
+    );
+    assert!(
+        right.error < 1e-3 && right.penumbra_error < 1e-3,
+        "{right:?}"
+    );
+    assert_eq!((right.acne, right.leaks), (0, 0));
+    let hard = soft_tally(&view, &made(&|t| t.round()), &light);
+    #[allow(clippy::cast_precision_loss)]
+    let mean = hard.penumbra_error / hard.penumbra as f64;
+    assert!(mean > 0.15 && hard.between == 0, "{hard:?}");
+    let turned = soft_tally(&view, &made(&|t| 1.0 - t), &light);
+    assert_eq!((turned.acne, turned.leaks), (right.lit, right.shadowed));
+}
+
+/// A light ten centimetres across casts a sharp shadow: a twelfth of the half shadow of one
+/// that is 1.6 m by 1 m.
+#[test]
+fn a_small_area_light_casts_a_sharp_shadow() {
+    let (gpu, draws) = gpu();
+    let small = area(Beam::Rectangle {
+        toward: -Vec3::Y,
+        across: Vec3::X,
+        size: [0.1, 0.1],
+    });
+    if let Some(score) = soft_score(&gpu, draws, "small rectangle", small) {
+        #[allow(clippy::cast_precision_loss)] // Small numbers.
+        let (error, leaks) = (
+            score.error / score.counted as f64,
+            score.leaks as f64 / score.shadowed as f64,
+        );
+        assert!(score.penumbra < 600 && error < 0.01, "{score:?}");
+        assert!(score.shadowed > 3000 && leaks < 0.01, "{score:?}");
+        assert_eq!(score.acne, 0, "{score:?}");
+    }
+}
+
 /// `lamp_through` of shadow.wgsl on the graphics card, for a bulb at [`SEAM_BULB`] whose atlas
 /// is all shadow: inside a face, no light passes. A point that leaves the face it looks up gets
 /// the light of a tile that knows nothing: all of it.
@@ -1089,7 +1372,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {{
         return;
     }}
     let at = vec3f({:?}, {:?}, {:?});
-    let bulb = Lamp(at, 8.0, vec3f(1.0), 0.0, vec3f(0.0, 1.0, 0.0), 1.0, -1.0, 0.0, CUBE, NO_VIEW);
+    let bulb = Lamp(at, 8.0, vec3f(1.0), 0.0, vec3f(0.0, 1.0, 0.0), 1.0, -1.0, 0.0, CUBE, NO_VIEW, vec3f(0.0), 0u, vec3f(0.0), 0.0);
     let world = cases[2u * i].xyz;
     let normal = cases[2u * i + 1u].xyz;
     results[i] = lamp_through(bulb, world, normal, normalize(at - world)).x;
@@ -1098,7 +1381,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {{
     );
     let source = format!(
         "{}{}\n{}\n{main}",
-        crate::cluster::wgsl(),
+        before_shadows(),
         "@group(0) @binding(0) var<uniform> globals: Globals; struct Globals { grid: Grid }
 @group(0) @binding(1) var atlas: texture_depth_2d_array;
 @group(0) @binding(2) var shadow_sampler: sampler_comparison;
@@ -1426,5 +1709,241 @@ fn the_calls_to_wgpu_are_valid_with_every_kind_of_shadow() {
         renderer.set_shadow_budget(&gpu, budget);
         assert_eq!(renderer.shadow_budget(), budget.clamped());
         renderer.draw(&gpu, &canvas.frame(), &VIEW, &things);
+    }
+}
+
+/// The corners of a box, the ends of the axes of a ball or a capsule: points of the thing's
+/// surface.
+fn points_of(t: &Thing) -> Vec<Vec3> {
+    let local: Vec<Vec3> = match t.shape {
+        Shape::Box { half } => (0..8)
+            .map(|k| {
+                let s = |bit: i32| if k & bit == 0 { -1.0 } else { 1.0 };
+                Vec3::new(half.x * s(1), half.y * s(2), half.z * s(4))
+            })
+            .collect(),
+        Shape::Sphere { radius } => [Vec3::X, -Vec3::X, Vec3::Y, -Vec3::Y, Vec3::Z, -Vec3::Z]
+            .map(|a| a * radius)
+            .to_vec(),
+        Shape::Capsule { half, radius } => [Vec3::X, -Vec3::X, Vec3::Z, -Vec3::Z]
+            .map(|a| a * radius)
+            .into_iter()
+            .chain([Vec3::Y * (half + radius), -Vec3::Y * (half + radius)])
+            .collect(),
+    };
+    local.into_iter().map(|p| t.at.apply(p)).collect()
+}
+
+/// Things of every shape scattered over the view, some far beyond it.
+fn scattered_things(count: usize, random: &mut Random) -> Vec<Thing> {
+    (0..count)
+        .map(|i| {
+            let at = Vec3::new(
+                random.between(-40.0, 40.0),
+                random.between(-2.0, 10.0),
+                random.between(-50.0, 30.0),
+            );
+            let size = random.between(0.1, 1.5);
+            let shape = match i % 3 {
+                0 => Shape::Box {
+                    half: Vec3::new(size, size * 0.5, size * 1.5),
+                },
+                1 => Shape::Sphere { radius: size },
+                _ => Shape::Capsule {
+                    half: size,
+                    radius: size * 0.4,
+                },
+            };
+            thing(shape, at, random.between(0.0, 6.0))
+        })
+        .collect()
+}
+
+/// What a view of the shadows draws: never a thing that it can't see, always one that it can.
+#[test]
+fn a_view_of_the_shadows_draws_only_what_may_cast_into_it() {
+    let spot = Light {
+        reach: 6.0,
+        ..light(Vec3::new(0.0, 5.0, 0.0), SPOT)
+    };
+    let things = [
+        // Below the spot, in its cone.
+        thing(Shape::Sphere { radius: 0.5 }, Vec3::new(0.0, 1.0, 0.0), 0.0),
+        // Beside it, out of the cone.
+        thing(Shape::Sphere { radius: 0.5 }, Vec3::new(6.0, 1.0, 0.0), 0.0),
+        // Above it, behind the light.
+        thing(Shape::Sphere { radius: 0.5 }, Vec3::new(0.0, 7.0, 0.0), 0.0),
+        // Beyond its reach.
+        thing(
+            Shape::Sphere { radius: 0.5 },
+            Vec3::new(0.0, -3.0, 0.0),
+            0.0,
+        ),
+        // A long box from beside the cone into it.
+        thing(
+            Shape::Box {
+                half: Vec3::new(5.0, 0.2, 0.2),
+            },
+            Vec3::new(5.0, 1.0, 0.0),
+            0.0,
+        ),
+    ];
+    let view = View {
+        to_sun: -Vec3::Y,
+        ..VIEW
+    };
+    let plan = Plan::new(&view, 1.5, &[spot], ShadowBudget::default());
+    assert_eq!(plan.drawn_into(&things), [vec![0, 4]]);
+
+    // Many lights of every kind, many things: what the view can see is always drawn.
+    let mut random = Random(11);
+    let lights = scattered(60, &mut random);
+    let things = scattered_things(400, &mut random);
+    let plan = Plan::new(&VIEW, 1.5, &lights, ShadowBudget::default());
+    let drawn = plan.drawn_into(&things);
+    let mut pairs = 0;
+    for (slot, list) in drawn.iter().enumerate() {
+        let m = &plan.views[plan.drawn[slot].0].from_world;
+        for (i, t) in things.iter().enumerate() {
+            let inside = points_of(t).into_iter().any(|p| {
+                let ([x, y, z], w) = project(m, p);
+                w > 0.0 && x.abs() <= 1.0 && y.abs() <= 1.0 && (0.0..=1.0).contains(&z)
+            });
+            assert!(!inside || list.contains(&i), "view {slot} sees thing {i}");
+        }
+        pairs += list.len();
+    }
+    let all = drawn.len() * things.len();
+    use std::io::Write;
+    let _ = writeln!(
+        std::io::stderr(),
+        "{} views draw {pairs} of {all} things in all",
+        drawn.len()
+    );
+    assert!(drawn.len() == 40 && pairs * 4 < all, "{pairs} of {all}");
+}
+
+/// A frame draws with the code of area lights only while it has one, and that code changes no
+/// pixel where no area light reaches.
+#[test]
+fn only_a_frame_with_area_lights_draws_with_their_code() {
+    let (gpu, draws) = gpu();
+    let (floor, mut things) = stage();
+    things.push(floor);
+    let bulb = Light {
+        strength: 6.0,
+        reach: 12.0,
+        ..light(Vec3::new(0.4, 3.6, 0.3), Beam::Around)
+    };
+    // Far from what the view sees, so that it lights nothing there.
+    let far = Light {
+        at: Vec3::new(0.0, 3.0, -300.0),
+        reach: 2.0,
+        shadows: false,
+        ..area(Beam::Disc {
+            toward: -Vec3::Y,
+            radius: 0.5,
+        })
+    };
+    let canvas = Canvas::new(&gpu, SIZE);
+    let mut renderer = Renderer::new(&gpu, Canvas::FORMAT);
+    let mut picture = |lights: &[Light]| {
+        renderer.set_lights(lights);
+        renderer.draw(&gpu, &canvas.frame(), &VIEW, &things);
+        (renderer.has_areas, canvas.read(&gpu).unwrap())
+    };
+    let (areas, plain) = picture(&[bulb]);
+    assert!(!areas);
+    let (areas, with) = picture(&[bulb, far]);
+    assert!(areas);
+    let (areas, again) = picture(&[bulb]);
+    assert!(!areas);
+    if draws {
+        assert!(plain == again);
+        let most = plain
+            .iter()
+            .zip(&with)
+            .map(|(a, b)| a.abs_diff(*b))
+            .max()
+            .unwrap();
+        assert!(most <= 1, "{most}");
+        assert!(plain.iter().any(|&b| b > 40), "the bulb lights the stage");
+    }
+}
+
+/// Culling the things of each view of the shadows changes no pixel, with lights of every kind,
+/// figures among the things, and things outside every view.
+#[test]
+fn culling_the_casters_changes_no_pixel() {
+    let (gpu, draws) = gpu();
+    let mut random = Random(12);
+    let mut lights: Vec<Light> = scattered(40, &mut random)
+        .into_iter()
+        .map(|l| Light {
+            at: Vec3::new(l.at.x * 0.2, 2.0 + l.at.y * 0.3, l.at.z * 0.2),
+            ..l
+        })
+        .collect();
+    lights.push(area(Beam::Rectangle {
+        toward: -Vec3::Y,
+        across: Vec3::X,
+        size: [1.0, 0.6],
+    }));
+    let mut things = staged();
+    things.extend(scattered_things(150, &mut random));
+    let figure = crate::Figure {
+        at: Transform {
+            position: Vec3::new(-1.0, 0.8, 2.0),
+            rotation: Quat::from_axis_angle(Vec3::Y, 0.4),
+        },
+        scale: 0.8,
+        positions: vec![Vec3::ZERO, Vec3::X, Vec3::Y],
+        normals: vec![Vec3::Z; 3],
+        indices: vec![0, 1, 2].into(),
+        color: [200; 3],
+        material: Material::PLAIN,
+        ..crate::Figure::default()
+    };
+    let far_figure = crate::Figure {
+        at: Transform {
+            position: Vec3::new(400.0, 0.0, 0.0),
+            rotation: Quat::IDENTITY,
+        },
+        ..figure.clone()
+    };
+    let picture = |culled: bool| {
+        let canvas = Canvas::new(&gpu, SIZE);
+        let mut renderer = Renderer::new(&gpu, Canvas::FORMAT);
+        renderer.casters_culled = culled;
+        renderer.set_lights(&lights);
+        renderer.draw_with_figures(
+            &gpu,
+            &canvas.frame(),
+            &VIEW,
+            &things,
+            &[],
+            &[figure.clone(), far_figure.clone()],
+        );
+        canvas.read(&gpu).unwrap()
+    };
+    let (culled, all) = (picture(true), picture(false));
+    if draws {
+        assert!(culled == all, "culling the casters changed the picture");
+        // And the shadows show.
+        let open = {
+            let canvas = Canvas::new(&gpu, SIZE);
+            let mut renderer = Renderer::new(&gpu, Canvas::FORMAT);
+            let open: Vec<Light> = lights
+                .iter()
+                .map(|l| Light {
+                    shadows: false,
+                    ..*l
+                })
+                .collect();
+            renderer.set_lights(&open);
+            renderer.draw(&gpu, &canvas.frame(), &VIEW, &things);
+            canvas.read(&gpu).unwrap()
+        };
+        assert!(open != all);
     }
 }

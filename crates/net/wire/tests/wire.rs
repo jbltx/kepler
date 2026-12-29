@@ -104,6 +104,7 @@ fn a_client_joins_and_learns_the_servers_clock() {
     assert_eq!(events, [Event::Joined]);
     let welcome = *client.welcome().unwrap();
     assert!(matches!(client_events[..], [ClientEvent::Welcome(w)] if w == welcome));
+    assert_eq!(client.refusal(), None);
     assert_eq!(welcome.player, player);
     assert_eq!(welcome.tick, 300);
     assert_eq!(welcome.tick_micros, TICK);
@@ -729,6 +730,34 @@ fn a_reliable_message_that_overtakes_the_welcome_follows_it() {
             ClientEvent::Reliable(a),
             ClientEvent::Reliable(b),
         ] if a == b"first" && b == b"second"
+    ));
+}
+
+/// A snapshot is a datagram and the welcome goes on the ordered stream, so the first snapshot may
+/// arrive first. It is dropped without a word, and the next one counts.
+#[test]
+fn a_snapshot_that_overtakes_the_welcome_is_dropped_quietly() {
+    let mut link = Scripted::default();
+    let mut client = Client::new();
+    client.join(&mut link, 0).unwrap();
+    let mut encoder = Encoder::new(snapshot(0)).unwrap();
+    let early = Message::Snapshot {
+        inputs: 0,
+        delta: encoder.encode(None),
+    };
+    link.put(Channel::Datagram, &early);
+    assert!(client.receive(&mut link, 10).is_empty());
+    encoder.push(snapshot(1)).unwrap();
+    link.put(Channel::Ordered, &welcome_to(0));
+    let next = Message::Snapshot {
+        inputs: 0,
+        delta: encoder.encode(None),
+    };
+    link.put(Channel::Datagram, &next);
+    let events = client.receive(&mut link, 20);
+    assert!(matches!(
+        &events[..],
+        [ClientEvent::Welcome(_), ClientEvent::Snapshot(rebuilt)] if rebuilt.tick() == 1
     ));
 }
 

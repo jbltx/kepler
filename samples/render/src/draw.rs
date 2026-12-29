@@ -1,10 +1,11 @@
 use crate::compose::Compose;
 use crate::panel::{self, Panel};
 use crate::readout::Readout;
-use crate::{Sample, State, look, samples};
+use crate::{Play, Sample, State, look, samples};
 use kepler_math::Vec3;
 use kepler_render::post::Passes;
 use kepler_render::{Canvas, Frame, Gpu, Renderer, Stats, View};
+use kepler_vfx::Particles;
 use wgpu::TextureFormat;
 
 /// Draws frames of a sample: its scene through its post passes, one renderer for each view, and
@@ -24,6 +25,8 @@ pub struct Drawer {
     readout: Option<Readout>,
     /// The renderers of the last frame.
     used: usize,
+    /// One for each effect of the scene, for frames of this format.
+    particles: Vec<(TextureFormat, Particles)>,
 }
 
 impl Drawer {
@@ -41,6 +44,7 @@ impl Drawer {
             error: None,
             readout: None,
             used: 0,
+            particles: vec![],
         }
     }
 
@@ -166,6 +170,7 @@ impl Drawer {
             let bare = compare && i == 0;
             renderer.set_probes(if bare { &[] } else { &scene.probes });
         }
+        self.play(gpu, &scene.effects, format);
         if count == 1 {
             let view = state.turned(scene.views[0]);
             self.renderers[0].draw_with_figures(
@@ -176,6 +181,7 @@ impl Drawer {
                 &[],
                 &scene.figures,
             );
+            self.draw_effects(gpu, frame, &view);
         } else {
             let [width, height] = frame.size();
             let columns = if compare { 1 } else { count as u32 };
@@ -198,6 +204,9 @@ impl Drawer {
                     &[],
                     &scene.figures,
                 );
+                for (_, particles) in &self.particles {
+                    particles.draw(gpu, &canvas.frame(), &view);
+                }
             }
             let compose = self
                 .compose
@@ -212,6 +221,34 @@ impl Drawer {
         if let Some(scale) = panel {
             let lines = panel::lines(sample, state, self.error.as_deref());
             self.panel.draw(gpu, frame, &lines, scale);
+        }
+    }
+}
+
+impl Drawer {
+    /// Brings each effect to its time, with particles made for frames of `format`.
+    fn play(&mut self, gpu: &Gpu, plays: &[Play], format: TextureFormat) {
+        self.particles.truncate(plays.len());
+        for (i, play) in plays.iter().enumerate() {
+            let fits = self
+                .particles
+                .get(i)
+                .is_some_and(|(f, p)| *f == format && p.effect() == &*play.effect);
+            if !fits {
+                let made = (format, Particles::new(gpu, &play.effect, format));
+                if i < self.particles.len() {
+                    self.particles[i] = made;
+                } else {
+                    self.particles.push(made);
+                }
+            }
+            self.particles[i].1.run_to(gpu, play.time);
+        }
+    }
+
+    fn draw_effects(&self, gpu: &Gpu, frame: &Frame, view: &View) {
+        for (_, particles) in &self.particles {
+            particles.draw(gpu, frame, view);
         }
     }
 }
@@ -275,8 +312,16 @@ mod tests {
         drawer.draw(&gpu, &canvas.frame(), &sample, &state, 0.0, None);
         let one = drawer.renderers[0].stats().clone();
         assert!(one.draw_calls > 0 && one.times == kepler_render::Times::Off);
+        // The views stand apart, so their shadows may draw different casters.
+        let other = drawer.renderers[1].stats();
         let both = drawer.stats();
-        assert_eq!(both.draw_calls, 2 * one.draw_calls);
+        assert_eq!(
+            (both.draw_calls, both.triangles),
+            (
+                one.draw_calls + other.draw_calls,
+                one.triangles + other.triangles
+            )
+        );
         drawer.set_measured(&gpu, true);
         assert!(drawer.is_measured());
         for i in 0..3 {

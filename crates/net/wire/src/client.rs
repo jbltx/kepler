@@ -200,8 +200,8 @@ impl Client {
     }
 
     /// Reads what arrived from the server. Snapshots that are no newer than the newest kept are
-    /// dropped without a word: they came late or twice. Reliable messages that come before the
-    /// welcome follow it.
+    /// dropped without a word: they came late or twice. So are snapshots that come before the
+    /// welcome. Reliable messages that come before the welcome follow it.
     pub fn receive(&mut self, transport: &mut impl Transport, now: Time) -> Vec<ClientEvent> {
         let mut events = vec![];
         while let Some(received) = transport.receive() {
@@ -229,6 +229,9 @@ impl Client {
                     self.early.clear();
                     events.push(ClientEvent::Refused(refusal));
                 }
+                // A datagram that overtook the welcome, as it may on a real network. The server
+                // sends a newer one.
+                (State::Joining, Message::Snapshot { .. }) => {}
                 (State::Joining, Message::Reliable(bytes)) => {
                     if self.early.len() < MOST_EARLY {
                         self.early.push(bytes);

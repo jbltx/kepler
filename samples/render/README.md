@@ -6,11 +6,12 @@ Small scenes that each show one feature of the renderer. Each runs in a window, 
 | Sample | Shows |
 |---|---|
 | `materials` | Spheres from dark to light, with pictures of colour, roughness and metalness, normal maps and both. Behind them a grid from rough to smooth and from dielectric to metal, and two lamps. They stand in a room open to the sky, which a reflection probe captures. A switch splits the screen: without the probe on the left. |
-| `lighting` | A square at night under 256 lamps of every colour temperature, spots from above and the moon as a parallel light. Each pixel reads only the lamps of its cluster. A switch for the shadows of each kind: cascades for the moon, a view for each spot, cubes for the nearest lamps. The spots shine through a window, a cookie. |
+| `lighting` | A square at night under 256 lamps of every colour temperature, spots from above, the moon as a parallel light, and area lights: a lit panel, a disc and a tube. Each pixel reads only the lamps of its cluster. Shadows of each kind: cascades for the moon, a view for each spot, soft shadows from a cube for each area light, cubes for the nearest lamps. The spots shine through a window, a cookie. |
 | `occlusion` | GTAO in a room with corners, pillars, stairs and a table, and the occlusion buffer alone. |
 | `bloom` | A street at night: exposure, bloom, and ACES against light cut at 1. |
 | `antialiasing` | Wires, a fence and black and white tiles, FXAA and a zoomed inset. An MSAA switch waits for #448. |
 | `custom` | Outlines and a vignette from `stages/`: a `stage.toml` and WGSL each, as a block brings them. |
+| `particles` | Sparks from the effect document `effects/sparks.toml`: simulated in compute, drawn as billboards. A switch turns them off. |
 | `presets` | Waits for quality presets, #423. |
 | `multiview` | Two cameras through the same stages, as a stereo pair or far apart. One chain for both waits for #449. |
 
@@ -20,6 +21,8 @@ cargo run --release -p kepler-render-samples bloom               # in a window
 cargo run --release -p kepler-render-samples bloom --picture bloom.png
 cargo run --release -p kepler-render-samples bloom --picture bloom.png --stats   # with the stats
 cargo run --release -p kepler-render-samples -- --bench          # frame budgets at 1920 x 1080
+cargo run --release -p kepler-render-samples -- --bench --raw --cpu --size 640x360
+                                                                 # only the times, for a program
 node samples/render/web/run.mjs                                  # the page of all samples
 node samples/render/web/run.mjs bench                            # the budgets in headless Chrome
 ```
@@ -43,11 +46,19 @@ from the renderer's `Stats`, which a game can show too: `Renderer::set_measured`
   under a lamp, the room in smooth metal on the side of the split with the probe, darker corners with GTAO, light around a lamp with bloom, fewer steps with
   FXAA, lines and dark corners from the stages of `stages/`, two views that differ, and the split
   screen.
+- The unit tests of `particles` run `effects/sparks.toml` from its seed and check every target it
+  declares. `tests/picture.rs` checks that the sparks light the air above the grinder and nothing far
+  from it.
 - `--bench` and `run.mjs bench` fail if a stage takes longer than the `budget` of its `stage.toml`,
-  or a frame longer than 8 ms.
+  or a frame longer than 8 ms. That holds on a graphics card, which CI doesn't have.
+- `cargo xtask frames`, the part `frames` of the gate, builds the PR and `main` and times both with
+  `--bench --raw --cpu` on Mesa's lavapipe. It fails if all cases take 1.1 times as long as on
+  `main` on average, or one case 1.5 times. A PR that makes a case slower on purpose adds a line to
+  `slower.txt`. See [the decision](../../docs/decisions/0008-frame-budgets.md).
 - The unit tests of `lighting` check that no cluster is over its budget of lamps, so its bench
-  measures 256 lamps that all light, and that the moon, every spot and the nearest lamps fill the
-  budget of shadows.
+  measures 256 lamps that all light, and that the moon, every spot, every area light and the
+  nearest lamps fill the budget of shadows. A picture test checks that each area light lights the
+  square where it faces, and not behind the panel.
 - The unit tests of `readout` check the frame rate, the graph and each line of the stats, and those
   of `kepler-render` that the counts match a known scene and that a card without timestamps is
   refused cleanly.

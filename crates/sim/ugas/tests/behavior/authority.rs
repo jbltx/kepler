@@ -204,7 +204,7 @@ impl Authority {
         let millis = whole(&json!(millis)).ok_or_else(|| unsupported("a fraction of a ms"))?;
         self.now += millis;
         if arg(args, "fire_timers").and_then(Value::as_bool) != Some(false) {
-            validation::expire(&mut self.world, self.gc, self.now);
+            validation::expire(&mut self.world, self.now);
         }
         Ok(())
     }

@@ -28,6 +28,13 @@ impl Frame {
         })
     }
 
+    /// The view to draw into, with the conversion to sRGB if the format has it, for a program that
+    /// draws over the picture, such as particles.
+    #[must_use]
+    pub fn view(&self) -> &wgpu::TextureView {
+        &self.view
+    }
+
     /// Width and height in pixels.
     #[must_use]
     pub fn size(&self) -> [u32; 2] {
