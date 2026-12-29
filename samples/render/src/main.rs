@@ -37,6 +37,13 @@ Shows one feature of the renderer per sample.
     kepler-render-samples [<sample>] --bench
                                             measures a frame of each, or of one, at 1920 x 1080,
                                             and fails if a stage or a frame is over its budget
+        --raw                               prints only the milliseconds of each case, and judges
+                                            no budget, for `cargo xtask frames`
+        --size 640x360                      at this size instead, only with --raw
+        --frames <n> --tries <n>            frames in a row per try, and tries per case: the
+                                            fastest try counts. 30 and 5 by default
+        --cpu                               counts the processor time of all threads, for a
+                                            software rasterizer, on Linux. Only with --raw
 
 In the window: 1 to 9 switch, Tab splits the screen, [ ] and ; ' turn the dials, H hides the
 panel, drag turns the camera. In a browser: samples/render/web/run.mjs.
@@ -46,26 +53,43 @@ panel, drag turns the camera. In a browser: samples/render/web/run.mjs.
         List,
         Show(String),
         Picture(String, PathBuf, [u32; 2]),
-        Bench(Option<String>),
+        Bench(Option<String>, bench::Plan, bool),
     }
 
     fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Option<Command>> {
         use lexopt::prelude::*;
         let mut parser = lexopt::Parser::from_args(args);
-        let (mut name, mut picture, mut size, mut bench) = (None, None, [1280, 720], false);
+        let (mut name, mut picture, mut size, mut bench) = (None, None, None, false);
+        let (mut plan, mut raw) = (bench::Plan::default(), false);
         while let Some(arg) = parser.next()? {
             match arg {
                 Value(value) if name.is_none() => name = Some(value.string()?),
                 Long("picture") => picture = Some(PathBuf::from(parser.value()?)),
-                Long("size") => size = size_of(&parser.value()?.string()?)?,
+                Long("size") => size = Some(size_of(&parser.value()?.string()?)?),
                 Long("bench") => bench = true,
+                Long("raw") => raw = true,
+                Long("cpu") => plan.cpu = true,
+                Long("frames") => plan.frames = count(&parser.value()?.string()?)?,
+                Long("tries") => plan.tries = count(&parser.value()?.string()?)?,
                 Short('h') | Long("help") => return Ok(None),
                 _ => return Err(arg.unexpected().into()),
             }
         }
+        if !bench && (raw || plan != bench::Plan::default()) {
+            return Err("--raw, --frames, --tries and --cpu need --bench".into());
+        }
+        if bench && (size.is_some() || plan.cpu) && !raw {
+            // The budgets hold for the time on a graphics card, at one size.
+            return Err("--bench --size and --bench --cpu need --raw".into());
+        }
         Ok(Some(match (name, picture, bench) {
-            (name, None, true) => Command::Bench(name),
-            (Some(name), Some(path), false) => Command::Picture(name, path, size),
+            (name, None, true) => {
+                plan.size = size.unwrap_or(bench::SIZE);
+                Command::Bench(name, plan, raw)
+            }
+            (Some(name), Some(path), false) => {
+                Command::Picture(name, path, size.unwrap_or([1280, 720]))
+            }
             (None, Some(_), _) => return Err("--picture needs a sample".into()),
             (Some(_), Some(_), true) => return Err("either --picture or --bench".into()),
             (Some(name), None, false) => Command::Show(name),
@@ -78,6 +102,11 @@ panel, drag turns the camera. In a browser: samples/render/web/run.mjs.
         let (w, h) = text.split_once('x').ok_or_else(wrong)?;
         let [w, h] = [w, h].map(|n| n.parse::<u32>().ok().filter(|n| (16..=8192).contains(n)));
         Ok([w.ok_or_else(wrong)?, h.ok_or_else(wrong)?])
+    }
+
+    fn count(text: &str) -> Result<u32> {
+        let n = text.parse::<u32>().ok().filter(|n| (1..=1000).contains(n));
+        Ok(n.ok_or_else(|| format!("wants a number from 1 to 1000, not `{text}`"))?)
     }
 
     pub fn run(args: impl IntoIterator<Item = OsString>) -> Result<ExitCode> {
@@ -93,8 +122,13 @@ panel, drag turns the camera. In a browser: samples/render/web/run.mjs.
             }
             Command::Show(name) => window::show(samples::find(&name)?)?,
             Command::Picture(name, path, size) => picture(&name, &path, size)?,
-            Command::Bench(name) => {
-                let (table, fits) = bench::measure(name.as_deref())?;
+            Command::Bench(name, plan, true) => {
+                let m = bench::measure(name.as_deref(), plan)?;
+                print!("{}", bench::raw(&m.cases, &m.times, &m.gpu, plan.size));
+            }
+            Command::Bench(name, plan, false) => {
+                let m = bench::measure(name.as_deref(), plan)?;
+                let (table, fits) = bench::verdict(&m.cases, &m.times, &m.gpu);
                 print!("{table}");
                 if !fits {
                     eprintln!("a frame or a stage takes longer than its budget");
@@ -154,12 +188,33 @@ panel, drag turns the camera. In a browser: samples/render/web/run.mjs.
             );
             assert!(matches!(
                 parse(args("--bench")).unwrap(),
-                Some(Command::Bench(None))
+                Some(Command::Bench(None, plan, false)) if plan == bench::Plan::default()
             ));
             assert!(matches!(
                 parse(args("bloom --bench")).unwrap(),
-                Some(Command::Bench(Some(n))) if n == "bloom"
+                Some(Command::Bench(Some(n), _, false)) if n == "bloom"
             ));
+            let Some(Command::Bench(None, plan, true)) = parse(args(
+                "--bench --raw --size 640x360 --frames 4 --tries 2 --cpu",
+            ))
+            .unwrap() else {
+                panic!("a raw bench");
+            };
+            assert_eq!(
+                plan,
+                bench::Plan {
+                    size: [640, 360],
+                    frames: 4,
+                    tries: 2,
+                    cpu: true,
+                }
+            );
+            assert!(parse(args("--bench --size 640x360")).is_err());
+            assert!(parse(args("--bench --cpu")).is_err());
+            assert!(parse(args("--raw")).is_err());
+            assert!(parse(args("bloom --frames 3")).is_err());
+            assert!(parse(args("--bench --frames 0")).is_err());
+            assert!(parse(args("--bench --tries many")).is_err());
             let Some(Command::Picture(n, path, size)) =
                 parse(args("bloom --picture a.png --size 640x360")).unwrap()
             else {

@@ -45,7 +45,7 @@ async fn measured(name: Option<&str>) -> kepler_render_samples::Result<(String, 
     use web_time::Instant;
     let gpu = kepler_render::Gpu::new().await?;
     let (samples, cases) = bench::cases(name)?;
-    let mut drawn = bench::Bench::new(&gpu);
+    let mut drawn = bench::Bench::new(&gpu, bench::SIZE);
     let mut times = vec![f64::MAX; cases.len()];
     let warm = Instant::now();
     while warm.elapsed().as_secs_f64() < bench::WARM_UP {
