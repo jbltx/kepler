@@ -5,7 +5,8 @@
 //     node apps/player/web/run.mjs check     compares its state with the native player, plays its
 //                                            replay natively, and a native replay as wasm, and
 //                                            compares a skinned model and where a speech bubble
-//                                            is, without a GPU
+//                                            is, without a GPU. And fails if the gzipped page is
+//                                            over its budget
 //     node apps/player/web/run.mjs bench     measures a frame of arena with each post effect in
 //                                            headless Chrome, and fails if one is over its budget.
 //                                            CHROME names the browser, if it isn't in its usual place
@@ -15,9 +16,13 @@ import { createServer } from "node:http";
 import { homedir, tmpdir } from "node:os";
 import { extname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { constants, gzipSync } from "node:zlib";
 
 const PORT = 8114;
 const TICKS = 600;
+// The gzipped page, in bytes: 10.84 MB in December 2026. The whole font of the screens would break
+// it, see `crates/present/ui/fonts/subset.py`. A bigger page needs a reason, and a new budget.
+const PAGE_BUDGET = 10_950_000;
 const BODIES = 300;
 const TYPES = {
     ".html": "text/html",
@@ -126,7 +131,17 @@ const compareBubble = (bubble) => {
     console.log(`the bubble: ${TICKS} ticks as wasm are where native puts it, ${worst.toFixed(3)} pixels from its goblin at most`);
 };
 
+// What a browser downloads, gzipped as a server would send it.
+const weigh = () => {
+    const files = ["index.html", "kepler-player.js", "kepler-player_bg.wasm"];
+    const level = { level: constants.Z_BEST_COMPRESSION };
+    const bytes = files.reduce((sum, name) => sum + gzipSync(readFileSync(join(out, name)), level).length, 0);
+    if (bytes > PAGE_BUDGET) fail(`the gzipped page is ${bytes} bytes, over its budget of ${PAGE_BUDGET}`);
+    console.log(`the gzipped page: ${bytes} bytes, ${PAGE_BUDGET - bytes} under its budget`);
+};
+
 const check = async () => {
+    weigh();
     const { initSync, hashes, replay, check, figure, bubble } = await import(pathToFileURL(join(out, "kepler-player.js")));
     initSync({ module: readFileSync(join(out, "kepler-player_bg.wasm")) });
     compare(hashes, "arena");
