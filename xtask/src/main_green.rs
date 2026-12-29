@@ -2,8 +2,9 @@
 //!
 //! Two green PRs can still break `main` together, and a PR that merges on top of a red `main` hides
 //! the break (#437 on #435). The ruleset of `main` requires this status. The workflow
-//! `main-green.yml` runs this when a CI run on `main` starts or ends, or by hand. Not on a push to a
-//! PR: GitHub blocks `pull_request_target` in public repositories (#550).
+//! `main-green.yml` runs this when a CI run on `main` starts or ends, when a PR's CI run starts, so
+//! that its new head gets the status, and by hand. Not from `pull_request_target`: GitHub blocks it
+//! in public repositories (#550).
 //! A commit made with the job's token starts no run, such as a baselines PR's, so the newest run
 //! decides, not the newest commit.
 //!
@@ -350,5 +351,26 @@ mod tests {
     fn no_pull_request_target() {
         let green = include_str!("../../.github/workflows/main-green.yml");
         assert!(!green.contains("pull_request_target"), "{green}");
+    }
+
+    /// A PR's new head needs the status at once, not at the next CI run on `main`. Each new head
+    /// starts a CI run, which sends `requested`.
+    #[test]
+    fn a_new_pr_head_gets_the_status() {
+        let green = include_str!("../../.github/workflows/main-green.yml");
+        assert!(!green.contains("branches: [main]"), "{green}");
+        let guard = folded(green, "if");
+        assert!(
+            guard.contains(
+                "(github.event.workflow_run.event == 'pull_request' && \
+                 github.event.action == 'requested')"
+            ),
+            "{guard}"
+        );
+        // Without the filter on the branch, the guard keeps a push to a fork's `main` out.
+        assert!(
+            guard.contains("github.event.workflow_run.head_branch == 'main'"),
+            "{guard}"
+        );
     }
 }

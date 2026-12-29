@@ -1,17 +1,17 @@
 name: Loosening
 
 # The status `loosening` of a PR: does a gate get looser without `gate-review`? It runs when CI
-# starts or ends for a PR of this repository, and on each status `gate-review`, so that the status
-# turns it green without a new run of the gate. See xtask/src/gate_review.rs.
+# starts or ends for a PR, when the PR gets a new base (base.yml), and on each status
+# `gate-review`, so that the status turns it green without a new run of the gate. See
+# xtask/src/gate_review.rs.
 #
 # `workflow_run` and `status` run the workflow of `main`, with a token that can write. GitHub
 # blocks `pull_request_target` in public repositories (#550). The job builds xtask from `main` and
-# only reads the PR's commits with git: it never runs their code.
-#
-# A new base changes what the PR loosens, but starts no CI run: rerun CI, and its end runs this.
+# only reads the PR's commits with git: it never runs their code. So it checks a fork's PR too,
+# which can't get `gate-review`.
 on:
   workflow_run:
-    workflows: [CI]
+    workflows: [CI, Base]
     # A rerun sends no `requested`, but it ends with `completed`.
     types: [requested, completed]
   status:
@@ -20,26 +20,26 @@ permissions:
   contents: read
 
 # As in main-green.yml. A run that sets nothing (a status other than `gate-review`, a CI run on
-# `main` or for a fork) gets a group of its own, by the same condition as the job's `if`, so it
-# can't cancel one that does. The others share a group per head commit, so the newest run of a
-# commit has the last word.
+# `main`, a run of base.yml that didn't end green) gets a group of its own, by the same condition
+# as the job's `if`, so it can't cancel one that does. The others share a group per head commit,
+# so the newest run of a commit has the last word.
 concurrency:
   group: >-
     loosening-${{ ((github.event_name == 'workflow_run'
     && github.event.workflow_run.event == 'pull_request'
-    && github.event.workflow_run.head_repository.full_name == github.repository)
+    && (github.event.workflow_run.name == 'CI' || github.event.workflow_run.conclusion == 'success'))
     || github.event.context == 'gate-review')
     && (github.event.workflow_run.head_sha || github.event.sha) || github.run_id }}
   cancel-in-progress: true
 
 jobs:
   loosening:
-    # A status that this job or another job sets with its token starts no workflow. A fork's PR
-    # can't get `gate-review`, and its CI run names no PR.
+    # A status that this job or another job sets with its token starts no workflow. A run of
+    # base.yml counts only once it ended green: an edit that keeps the base skips its job.
     if: >-
       (github.event_name == 'workflow_run'
         && github.event.workflow_run.event == 'pull_request'
-        && github.event.workflow_run.head_repository.full_name == github.repository)
+        && (github.event.workflow_run.name == 'CI' || github.event.workflow_run.conclusion == 'success'))
       || github.event.context == 'gate-review'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -55,12 +55,13 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - uses: ./.github/actions/setup
-      # The open PRs whose head is still this commit: a run for an older head sets nothing.
+      # The open PRs whose head is still this commit: a run for an older head sets nothing. The
+      # list of open PRs, not the PRs of the commit, which may miss a fork's.
       - name: Which PRs
         id: prs
         run: |
-          numbers=$(gh api "repos/$GITHUB_REPOSITORY/commits/$SHA/pulls" \
-            --jq '[.[] | select(.state == "open" and .head.sha == env.SHA) | .number] | join(" ")')
+          numbers=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls?state=open&per_page=100" \
+            --jq '.[] | select(.head.sha == env.SHA) | .number' | tr '\n' ' ')
           echo "numbers=$numbers" >> "$GITHUB_OUTPUT"
         env:
           GH_TOKEN: ${{ github.token }}
