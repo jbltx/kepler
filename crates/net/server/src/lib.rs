@@ -213,8 +213,7 @@ impl<G: Game, R: Rules<G::Input>> Host<G, R> {
     /// If the game's state can't be saved, or isn't a snapshot of `kepler-ecs`.
     pub fn with_rules(game: G, header: Header, config: Config, rules: R) -> Result<Self, Error> {
         let encoder = Encoder::new(game.world().save()?)?;
-        let mut wire = Server::new(config.tick_micros, config.most_players);
-        wire.ticked(0, 0);
+        let wire = Server::new(config.tick_micros, config.most_players);
         Ok(Host {
             config,
             rules,
@@ -271,6 +270,11 @@ impl<G: Game, R: Rules<G::Input>> Host<G, R> {
         transport: &mut impl Transport,
         now: Time,
     ) -> Result<Vec<Note>, Error> {
+        if self.next() == 0 {
+            // Until the first tick runs, tick zero is now on the caller's clock. A welcome that
+            // paired tick zero with time 0 would make a client count the clock's origin as ticks.
+            self.wire.ticked(0, now);
+        }
         let events = self.wire.receive(player, transport, now)?;
         let notes = events
             .into_iter()
