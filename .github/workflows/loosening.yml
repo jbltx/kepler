@@ -8,19 +8,25 @@ name: Loosening
 # job builds xtask from `main` and only reads the PR's commits with git: it never runs their code.
 on:
   pull_request_target:
-    types: [opened, synchronize, reopened]
+    # `edited` for a new base, which changes what the PR loosens.
+    types: [opened, synchronize, reopened, edited]
   status:
 
 permissions: {}
 
-concurrency:
-  group: loosening-${{ github.event.pull_request.number || github.event.sha }}
-  cancel-in-progress: true
-
 jobs:
   loosening:
     # A status that this job or another job sets with its token starts no workflow.
-    if: github.event_name == 'pull_request_target' || github.event.context == 'gate-review'
+    if: >-
+      (github.event_name == 'pull_request_target'
+        && (github.event.action != 'edited' || github.event.changes.base))
+      || github.event.context == 'gate-review'
+    # In the job, not the workflow: a skipped job, such as for the status `review`, must not
+    # cancel a running one. By the head commit, for both events, so that the newest run of a
+    # commit has the last word. A run for an older head sets nothing: see `cargo xtask loosening`.
+    concurrency:
+      group: loosening-${{ github.event.pull_request.head.sha || github.event.sha }}
+      cancel-in-progress: true
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -51,10 +57,11 @@ jobs:
           NUMBER: ${{ github.event.pull_request.number }}
           SHA: ${{ github.event.sha }}
       - if: steps.prs.outputs.numbers != ''
-        run: for n in $NUMBERS; do cargo xtask loosening "$n"; done
+        run: for n in $NUMBERS; do cargo xtask loosening "$n" "$SHA"; done
         env:
           GH_TOKEN: ${{ github.token }}
           NUMBERS: ${{ steps.prs.outputs.numbers }}
+          SHA: ${{ github.event.pull_request.head.sha || github.event.sha }}
       # A red status, not none: none would leave the PR waiting without a word.
       - if: failure() && steps.prs.outputs.numbers != ''
         run: |

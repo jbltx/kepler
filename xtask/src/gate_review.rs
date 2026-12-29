@@ -70,11 +70,22 @@ impl Verdict {
     }
 }
 
+/// What the newest `gate-review` of a commit says.
+#[derive(Debug, PartialEq, Eq)]
+enum Review {
+    /// None, or one that doesn't decide: pending, or a success from somebody who doesn't count.
+    Missing,
+    Accepted {
+        by: String,
+    },
+    /// A failure or an error. It holds for the commit: an older acceptance no longer carries.
+    Rejected,
+}
+
 /// What the check reads of the PR.
 trait Pr {
     fn loosening(&self, commit: &str) -> Result<Loosening>;
-    /// Who accepted a looser gate on this commit, if the newest `gate-review` does so.
-    fn reviewer(&self, commit: &str) -> Result<Option<String>>;
+    fn review(&self, commit: &str) -> Result<Review>;
 }
 
 /// The verdict on `head`. `earlier` are the PR's other commits, oldest first.
@@ -86,11 +97,13 @@ fn judge(pr: &impl Pr, head: &str, earlier: &[String], fork: bool) -> Result<Ver
     if fork {
         return Ok(Verdict::Looser { found: now.found });
     }
-    if let Some(by) = pr.reviewer(head)? {
-        return Ok(Verdict::Reviewed { by });
+    match pr.review(head)? {
+        Review::Accepted { by } => return Ok(Verdict::Reviewed { by }),
+        Review::Rejected => return Ok(Verdict::Looser { found: now.found }),
+        Review::Missing => {}
     }
     for commit in earlier.iter().rev().filter(|c| *c != head) {
-        let Some(by) = pr.reviewer(commit)? else {
+        let Review::Accepted { by } = pr.review(commit)? else {
             continue;
         };
         if pr.loosening(commit)? == now {
@@ -103,14 +116,21 @@ fn judge(pr: &impl Pr, head: &str, earlier: &[String], fork: bool) -> Result<Ver
     Ok(Verdict::Looser { found: now.found })
 }
 
-/// Who set the newest `gate-review` among these statuses, newest first, if it accepts.
-fn accepted(statuses: &Value) -> Option<String> {
-    let newest = statuses
-        .as_array()?
-        .iter()
-        .find(|s| s["context"] == REVIEW)?;
-    let by = newest["creator"]["login"].as_str()?;
-    (newest["state"] == "success" && REVIEWERS.contains(&by)).then(|| by.to_owned())
+/// What the newest `gate-review` among these statuses, newest first, says.
+fn review_of(statuses: &Value) -> Review {
+    let Some(newest) = statuses
+        .as_array()
+        .and_then(|all| all.iter().find(|s| s["context"] == REVIEW))
+    else {
+        return Review::Missing;
+    };
+    let by = newest["creator"]["login"].as_str().unwrap_or_default();
+    match newest["state"].as_str() {
+        Some("success") if REVIEWERS.contains(&by) => Review::Accepted { by: by.to_owned() },
+        // From anybody who may set a status: a "no" is safe to take from more people than a "yes".
+        Some("failure" | "error") => Review::Rejected,
+        _ => Review::Missing,
+    }
 }
 
 /// The lines that a diff of git removes and adds, with the files they are in.
@@ -161,17 +181,23 @@ impl Pr for GitHub<'_> {
         loosening_at(Path::new("."), BASE_REF, commit)
     }
 
-    fn reviewer(&self, commit: &str) -> Result<Option<String>> {
+    fn review(&self, commit: &str) -> Result<Review> {
         let path = format!("repos/{}/commits/{commit}/statuses?per_page=100", self.repo);
         let text = output("gh", &["api", &path])?;
         let statuses: Value = serde_json::from_str(&text).map_err(|e| format!("{path}: {e}"))?;
-        Ok(accepted(&statuses))
+        Ok(review_of(&statuses))
     }
 }
 
-/// Checks PR `number` and sets the status `loosening` on its last commit. Outside CI, it only says
-/// what it would set.
-pub fn run(number: &str) -> Result {
+/// Whether the run for the commit `event` is the one that checks the PR's `head`. Runs share a
+/// concurrency group by commit, so a run for an older head must not write over the newest one.
+fn moved(event: Option<&str>, head: &str) -> bool {
+    event.is_some_and(|sha| sha != head)
+}
+
+/// Checks PR `number` and sets the status `loosening` on its last commit, if that is still `sha`
+/// when given. Outside CI, it only says what it would set.
+pub fn run(number: &str, sha: Option<&str>) -> Result {
     let number: u64 = number
         .parse()
         .map_err(|e| format!("not a PR number: {number}: {e}"))?;
@@ -180,6 +206,13 @@ pub fn run(number: &str) -> Result {
     let pr: Value = serde_json::from_str(&output("gh", &["api", &path])?)
         .map_err(|e| format!("{path}: {e}"))?;
     let head = pr["head"]["sha"].as_str().ok_or("a PR without a head")?;
+    if moved(sha, head) {
+        println!(
+            "#{number} moved from {} to {head}: the run for {head} checks it",
+            sha.unwrap_or_default()
+        );
+        return Ok(());
+    }
     let base = pr["base"]["ref"].as_str().ok_or("a PR without a base")?;
     // A deleted fork has no repository: a fork all the same.
     let fork = pr["head"]["repo"]["full_name"].as_str() != Some(repo.as_str());
@@ -247,7 +280,7 @@ pub fn run(number: &str) -> Result {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, BTreeSet};
 
     use serde_json::json;
 
@@ -258,6 +291,7 @@ mod tests {
     struct Fake {
         loosening: BTreeMap<&'static str, Vec<&'static str>>,
         reviewer: BTreeMap<&'static str, &'static str>,
+        rejected: BTreeSet<&'static str>,
     }
 
     impl Pr for Fake {
@@ -269,8 +303,16 @@ mod tests {
             })
         }
 
-        fn reviewer(&self, commit: &str) -> Result<Option<String>> {
-            Ok(self.reviewer.get(commit).map(|by| (*by).to_owned()))
+        fn review(&self, commit: &str) -> Result<Review> {
+            if self.rejected.contains(commit) {
+                return Ok(Review::Rejected);
+            }
+            Ok(self
+                .reviewer
+                .get(commit)
+                .map_or(Review::Missing, |by| Review::Accepted {
+                    by: (*by).to_owned(),
+                }))
         }
     }
 
@@ -339,6 +381,26 @@ mod tests {
     }
 
     #[test]
+    fn a_rejection_on_the_head_beats_an_earlier_acceptance() {
+        let mut fake = Fake::default();
+        fake.loosening.insert("a", vec!["+golden 2"]);
+        fake.loosening.insert("merge", vec!["+golden 2"]);
+        fake.reviewer.insert("a", "jbltx");
+        fake.rejected.insert("merge");
+        let all = commits(&["a", "merge"]);
+        let verdict = judge(&fake, "merge", &all, false).unwrap();
+        assert_eq!(verdict.state(), "failure");
+        // A rejected earlier commit carries nothing over either.
+        fake.rejected.remove("merge");
+        fake.reviewer.remove("a");
+        fake.rejected.insert("a");
+        assert_eq!(
+            judge(&fake, "merge", &all, false).unwrap().state(),
+            "failure"
+        );
+    }
+
+    #[test]
     fn only_the_newest_gate_review_of_the_owner_or_the_bot_counts() {
         let status = |context: &str, state: &str, by: &str| json!({"context": context, "state": state, "creator": {"login": by}});
         let accepts = json!([
@@ -346,15 +408,52 @@ mod tests {
             status(REVIEW, "success", "jbltx"),
             status(REVIEW, "failure", "jbltx"),
         ]);
-        assert_eq!(accepted(&accepts), Some("jbltx".into()));
+        assert_eq!(review_of(&accepts), Review::Accepted { by: "jbltx".into() });
         let withdrawn = json!([
             status(REVIEW, "failure", "jbltx"),
             status(REVIEW, "success", "jbltx"),
         ]);
-        assert_eq!(accepted(&withdrawn), None);
+        assert_eq!(review_of(&withdrawn), Review::Rejected);
+        let error = json!([status(REVIEW, "error", "someone")]);
+        assert_eq!(review_of(&error), Review::Rejected);
         let stranger = json!([status(REVIEW, "success", "someone")]);
-        assert_eq!(accepted(&stranger), None);
-        assert_eq!(accepted(&json!([])), None);
+        assert_eq!(review_of(&stranger), Review::Missing);
+        let pending = json!([status(REVIEW, "pending", "jbltx")]);
+        assert_eq!(review_of(&pending), Review::Missing);
+        assert_eq!(review_of(&json!([])), Review::Missing);
+    }
+
+    #[test]
+    fn a_run_for_an_older_head_sets_nothing() {
+        assert!(moved(Some("a"), "b"));
+        assert!(!moved(Some("b"), "b"));
+        assert!(!moved(None, "b"));
+    }
+
+    /// Concurrency keyed by the head commit, in the job: a status that isn't `gate-review` must not
+    /// cancel a run, and a PR run and a status run of one commit must not race.
+    #[test]
+    fn loosening_yml_serializes_runs_of_one_commit() {
+        let yml = include_str!("../../.github/workflows/loosening.yml");
+        assert!(
+            !yml.lines().any(|l| l.starts_with("concurrency:")),
+            "concurrency belongs to the filtered job"
+        );
+        let (_, job) = yml.split_once("\njobs:\n").unwrap();
+        let group = job
+            .lines()
+            .find(|l| l.trim_start().starts_with("group:"))
+            .expect("the job has a concurrency group");
+        assert!(
+            group.contains("github.event.pull_request.head.sha || github.event.sha"),
+            "{group}"
+        );
+        assert!(!group.contains(".number"), "{group}");
+        // The run passes its commit, so that it skips a PR that moved on.
+        assert!(yml.contains(r#"cargo xtask loosening "$n" "$SHA""#));
+        // A new base changes what the PR loosens.
+        assert!(yml.contains("types: [opened, synchronize, reopened, edited]"));
+        assert!(yml.contains("github.event.changes.base"));
     }
 
     #[test]
