@@ -32,6 +32,7 @@ winit = { workspace = true }
 
 [dev-dependencies]
 kepler-render = { workspace = true, features = ["noop"] }
+kepler-netsim = { workspace = true }
 kepler-server = { workspace = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]

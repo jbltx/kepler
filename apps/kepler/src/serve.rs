@@ -51,8 +51,13 @@ join, such as `kepler-player --join <url> --cert-hash <hash>`, or the web player
 const SEED: u64 = crate::live::SEED;
 const PORT: u16 = 4433;
 const MOST_PLAYERS: usize = 64;
-/// If the server falls this far behind, it gives up on the ticks it missed instead of rushing them.
-const BREAK: Duration = Duration::from_millis(500);
+/// The most ticks the server runs at once to catch up. If it fell further behind, it gives up the
+/// ticks it missed instead of rushing them: a burst of ticks reaches the clients as a jump.
+const CATCH_UP: u32 = 3;
+/// What the server sends reliably to a player that watches, and to one that drives again. The
+/// player's `join.rs` reads it: a player that watches sends no inputs.
+const WATCH: &[u8] = b"watch";
+const DRIVE: &[u8] = b"drive";
 
 #[derive(Debug, PartialEq)]
 struct Options {
@@ -149,6 +154,41 @@ struct Seat {
     connection: Connection,
 }
 
+/// When each tick is due: one each `tick` from `origin`, unless the server fell behind.
+struct Pace {
+    origin: Instant,
+    tick: Duration,
+    /// The ticks that ran.
+    done: u64,
+}
+
+impl Pace {
+    fn new(origin: Instant, tick: Duration) -> Self {
+        Pace {
+            origin,
+            tick,
+            done: 0,
+        }
+    }
+
+    /// When the next tick should run.
+    fn due(&self) -> Instant {
+        self.origin + self.tick * u32::try_from(self.done + 1).unwrap_or(u32::MAX)
+    }
+
+    /// The next tick runs `now`. If that is more than [`CATCH_UP`] ticks late, the ticks it missed
+    /// are given up, so that it doesn't rush them, and this says how late it was.
+    fn ran(&mut self, now: Instant) -> Option<Duration> {
+        let late = now.saturating_duration_since(self.due());
+        self.done += 1;
+        if late > self.tick * CATCH_UP {
+            self.origin += late;
+            return Some(late);
+        }
+        None
+    }
+}
+
 fn serve(options: &Options) -> Result<u8, Failure> {
     let failed = |why: String| Failure(crate::play::FAILED, why);
     if let Some(out) = &options.out {
@@ -204,11 +244,10 @@ fn serve(options: &Options) -> Result<u8, Failure> {
 
     let tick = Duration::from_micros(config.tick_micros.into());
     let start = Instant::now();
-    let mut origin = start;
+    let mut pace = Pace::new(start, tick);
     let mut seats: Vec<Seat> = vec![];
-    let mut done: u64 = 0;
-    while options.ticks.is_none_or(|ticks| done < ticks) && !stop.load(SeqCst) {
-        let due = origin + tick * u32::try_from(done + 1).unwrap_or(u32::MAX);
+    while options.ticks.is_none_or(|ticks| pace.done < ticks) && !stop.load(SeqCst) {
+        let due = pace.due();
         // Takes new players while it waits for the tick.
         loop {
             let left = due.saturating_duration_since(Instant::now());
@@ -221,9 +260,12 @@ fn serve(options: &Options) -> Result<u8, Failure> {
                 None => {}
             }
         }
-        let late = Instant::now().saturating_duration_since(due);
-        if late > BREAK {
-            origin += late;
+        if let Some(stalled) = pace.ran(Instant::now()) {
+            eprintln!(
+                "the server stalled for {} ms at tick {}, and skips the ticks it missed",
+                stalled.as_millis(),
+                host.next()
+            );
         }
         let now = micros(start.elapsed());
         receive(&mut host, &mut seats, &driver, now)?;
@@ -239,7 +281,6 @@ fn serve(options: &Options) -> Result<u8, Failure> {
                 eprintln!("{}: {e}", seat.player);
             }
         }
-        done += 1;
     }
     drop(seats);
     let (replay, arena) = host.finish().map_err(|e| failed(e.to_string()))?;
@@ -278,7 +319,17 @@ fn receive<R: Rules<Input>>(
                     if drives {
                         driver.0.set(Some(seat.player));
                     }
-                    let does = if drives { "drives the hero" } else { "watches" };
+                    let does = if drives {
+                        "drives the hero"
+                    } else {
+                        // So that it sends no inputs the rules refuse.
+                        if let Err(e) =
+                            host.send_reliable(seat.player, &mut seat.connection, WATCH.to_vec())
+                        {
+                            eprintln!("{}: {e}", seat.player);
+                        }
+                        "watches"
+                    };
                     println!(
                         "{} joined from {}, and {does}",
                         seat.player,
@@ -306,6 +357,11 @@ fn receive<R: Rules<Input>>(
             driver.0.set(host.players().min());
             if let Some(next) = driver.0.get() {
                 println!("{next} drives the hero now");
+                if let Some(seat) = seats.iter_mut().find(|seat| seat.player == next)
+                    && let Err(e) = host.send_reliable(next, &mut seat.connection, DRIVE.to_vec())
+                {
+                    eprintln!("{next}: {e}");
+                }
             }
         }
     }
@@ -421,6 +477,23 @@ mod tests {
         assert!(documents(None).is_ok());
         let arena = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../games/arena");
         assert!(documents(Some(&arena)).is_ok());
+    }
+
+    #[test]
+    fn a_late_server_catches_up_a_few_ticks_and_gives_up_the_rest() {
+        let tick = Duration::from_millis(10);
+        let start = Instant::now();
+        let mut pace = Pace::new(start, tick);
+        assert_eq!(pace.due(), start + tick);
+        assert_eq!(pace.ran(start + tick), None);
+        // 25 ms late: it runs the next ticks at once until it is on time.
+        assert_eq!(pace.ran(start + tick * 2 + tick * 5 / 2), None);
+        assert_eq!(pace.due(), start + tick * 3);
+        // 200 ms late: it would run 20 ticks at once, so it starts again from now.
+        let now = start + tick * 23;
+        assert_eq!(pace.ran(now), Some(tick * 20));
+        assert_eq!(pace.due(), now + tick);
+        assert_eq!(pace.done, 3);
     }
 
     #[test]
