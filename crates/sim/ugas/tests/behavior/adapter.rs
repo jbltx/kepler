@@ -1,0 +1,591 @@
+//! An owning client of model `prediction`, over `kepler_ugas::prediction`.
+//!
+//! A node of the model is an ability of its own: its cost is an instant effect on Mana, its cooldown
+//! grants `Cooldown.L<n>`, and its one task applies an effect that grants `Owned.L<n>`, where `L<n>`
+//! stands for the node's `Base:Sub` label. A server effect of an update is an effect that grants
+//! `Server.L<n>`. The State of an update comes from a world of the same content, where the authority
+//! applies what the update lists, in its order.
+
+use kepler_ecs::{Entity, World};
+use kepler_ugas::content::{
+    AbilityDef, AbilityGrant, AttributeDef, AttributeSet, Content, ControllerDef, Definitions,
+    Duration, EffectDef, Magnitude, Modifier, Operation, Tag, Task,
+};
+use kepler_ugas::prediction::{self, Declined, GroupOutcome, Limits, Reconciled, Update};
+use kepler_ugas::{AbilityId, AttributeId, ControllerId, EffectId, EffectSpec, TagId, Time, view};
+use serde_json::{Map, Value, json};
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use crate::compare::same;
+
+/// Why a step failed: an error of the model, or something this runtime can't do yet.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Failure {
+    Error(String),
+    Unsupported(String),
+}
+
+fn error(why: impl ToString) -> Failure {
+    Failure::Error(why.to_string())
+}
+
+fn unsupported(why: impl ToString) -> Failure {
+    Failure::Unsupported(why.to_string())
+}
+
+/// A whole number that a fixture may spell `5`, `5.0` or `5e0`.
+fn whole(value: &Value) -> Option<u64> {
+    let number = value.as_f64()?;
+    (number >= 0.0 && number.fract() == 0.0 && number <= 9_007_199_254_740_992.0)
+        .then_some(number as u64)
+}
+
+fn arg<'a>(args: &'a Value, name: &str) -> Option<&'a Value> {
+    args.get(name).filter(|v| !v.is_null())
+}
+
+fn flag(args: &Value, name: &str) -> bool {
+    arg(args, name).and_then(Value::as_bool).unwrap_or(false)
+}
+
+fn label(node: &Value, base: &Value) -> Result<String, Failure> {
+    let base = whole(base).ok_or_else(|| unsupported("a Base that isn't a whole number"))?;
+    let sub = node.get("sub").and_then(whole);
+    let sub = sub.ok_or_else(|| unsupported("a Sub that isn't a whole number"))?;
+    Ok(format!("{base}:{sub}"))
+}
+
+/// The seed of §13.4: unsigned decimal text up to 2^64−1. Anything else is no seed.
+fn seed(args: &Value) -> Option<u64> {
+    let text = arg(args, "seed").map_or(Some("42"), Value::as_str)?;
+    let digits = !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+    digits.then(|| text.parse().ok()).flatten()
+}
+
+/// What makes two submits one request (README, Request identity): the payload with its defaults.
+fn payload(args: &Value) -> Value {
+    let nodes = arg(args, "nodes").and_then(Value::as_array);
+    let nodes: Vec<Value> = nodes
+        .into_iter()
+        .flatten()
+        .map(|node| {
+            json!({
+                "sub": node.get("sub"),
+                "parent": node.get("parent"),
+                "cost": node.get("cost"),
+                "target": node.get("target"),
+                "authority_only": flag(node, "authority_only"),
+                "blocked_by": arg(node, "blocked_by").cloned().unwrap_or(json!([])),
+                "draws": arg(node, "draws").cloned().unwrap_or(json!(0)),
+            })
+        })
+        .collect();
+    json!({
+        "nodes": nodes,
+        "predictable": arg(args, "predictable").cloned().unwrap_or(json!(true)),
+        "local_failure": flag(args, "local_failure"),
+        "late_nonpredictable": flag(args, "late_nonpredictable"),
+        "seed": arg(args, "seed").cloned().unwrap_or(json!("42")),
+    })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    Cooldown,
+    Owned,
+    Server,
+}
+
+/// The content of one fixture, and what its names mean.
+struct Names {
+    content: Arc<Content>,
+    /// `Base:Sub` labels, and the server effect names, by number.
+    labels: Vec<String>,
+    /// The ability of each node payload.
+    abilities: Vec<(String, AbilityId)>,
+    /// The effect that sets Mana to each value of an update.
+    mana: Vec<(f64, EffectId)>,
+}
+
+fn effect_name(kind: Kind, n: usize) -> String {
+    format!("{kind:?}{n}")
+}
+
+fn tag_name(kind: Kind, n: usize) -> String {
+    format!("{kind:?}.L{n}")
+}
+
+/// The key of a node's ability: its label and what its check reads.
+fn node_key(label: &str, node: &Value) -> String {
+    let cost = node.get("cost").and_then(Value::as_f64).unwrap_or(0.0);
+    let blocked = arg(node, "blocked_by").cloned().unwrap_or(json!([]));
+    format!("{label}|{cost}|{blocked}")
+}
+
+impl Names {
+    fn number(&self, label: &str) -> Option<usize> {
+        self.labels.iter().position(|l| l == label)
+    }
+
+    fn new(fixture: &Value, initial_mana: f64) -> Result<Self, Failure> {
+        let mut labels: Vec<String> = vec![];
+        let mut keys: Vec<(String, f64, Vec<String>)> = vec![];
+        let mut mana: Vec<f64> = vec![];
+        let add = |labels: &mut Vec<String>, label: &str| {
+            if !labels.iter().any(|l| l == label) {
+                labels.push(label.to_owned());
+            }
+        };
+        let steps = fixture["steps"].as_array().into_iter().flatten();
+        for step in steps {
+            let args = &step["args"];
+            match step["op"].as_str() {
+                Some("submit") => {
+                    for node in arg(args, "nodes")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                    {
+                        let label = label(node, &args["base"])?;
+                        add(&mut labels, &label);
+                        let blocked: Vec<String> = arg(node, "blocked_by")
+                            .and_then(Value::as_array)
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|l| l.as_str().map(str::to_owned))
+                            .collect();
+                        for b in &blocked {
+                            add(&mut labels, b);
+                        }
+                        let key = node_key(&label, node);
+                        if !keys.iter().any(|(k, ..)| *k == key) {
+                            let cost = node.get("cost").and_then(Value::as_f64).unwrap_or(0.0);
+                            keys.push((key, cost, blocked));
+                        }
+                    }
+                }
+                Some("update") => {
+                    let state = &args["state"];
+                    for field in ["cooldowns", "tags", "effects"] {
+                        let names = state[field].as_array().into_iter().flatten();
+                        for name in names.filter_map(Value::as_str) {
+                            add(&mut labels, name);
+                        }
+                    }
+                    if let Some(value) = state["mana"].as_f64()
+                        && !mana.contains(&value)
+                    {
+                        mana.push(value);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut effects = vec![];
+        for n in 0..labels.len() {
+            for kind in [Kind::Cooldown, Kind::Owned, Kind::Server] {
+                effects.push(EffectDef {
+                    name: effect_name(kind, n),
+                    duration: Duration::Infinite,
+                    granted_tags: vec![Tag::new(&tag_name(kind, n))],
+                    ..EffectDef::default()
+                });
+            }
+        }
+        let to_mana = |operation, magnitude| Modifier {
+            attribute: AttributeId::of("Mana"),
+            operation,
+            magnitude: Magnitude::Value(magnitude),
+            channel: None,
+        };
+        for (n, value) in mana.iter().enumerate() {
+            effects.push(EffectDef {
+                name: format!("Mana{n}"),
+                modifiers: vec![to_mana(Operation::Override, *value)],
+                ..EffectDef::default()
+            });
+        }
+        let mut abilities = vec![];
+        let mut named = vec![];
+        for (n, (key, cost, blocked)) in keys.iter().enumerate() {
+            let label = key.split('|').next().unwrap_or_default();
+            let own = labels.iter().position(|l| l == label).unwrap_or_default();
+            effects.push(EffectDef {
+                name: format!("Cost{n}"),
+                modifiers: vec![to_mana(Operation::Add, -cost)],
+                ..EffectDef::default()
+            });
+            let mut blocked_tags = vec![];
+            for b in blocked {
+                let b = labels.iter().position(|l| l == b).unwrap_or_default();
+                for kind in [Kind::Cooldown, Kind::Owned, Kind::Server] {
+                    blocked_tags.push(TagId::of(&tag_name(kind, b)));
+                }
+            }
+            let name = format!("Node{n}");
+            abilities.push(AbilityDef {
+                name: name.clone(),
+                blocked_tags,
+                cost: Some(EffectId::of(&format!("Cost{n}"))),
+                cooldown: Some(EffectId::of(&effect_name(Kind::Cooldown, own))),
+                tasks: vec![Task::ApplyEffectToOwner(EffectId::of(&effect_name(
+                    Kind::Owned,
+                    own,
+                )))],
+                ..AbilityDef::default()
+            });
+            named.push((key.clone(), AbilityId::of(&name)));
+        }
+        let client = ControllerDef {
+            name: "Client".into(),
+            attribute_sets: vec![AttributeSet {
+                name: "Pool".into(),
+                attributes: vec![AttributeDef {
+                    name: "Mana".into(),
+                    base: initial_mana,
+                    min: None,
+                    max: None,
+                }],
+            }],
+            abilities: named.iter().map(|(_, id)| AbilityGrant::new(*id)).collect(),
+            ..ControllerDef::default()
+        };
+        let definitions = Definitions {
+            effects,
+            abilities,
+            controllers: vec![client],
+            ..Definitions::default()
+        };
+        let content = Content::new(definitions).map_err(|e| unsupported(format!("{e:?}")))?;
+        let mana = mana
+            .iter()
+            .enumerate()
+            .map(|(n, v)| (*v, EffectId::of(&format!("Mana{n}"))))
+            .collect();
+        Ok(Self {
+            content: Arc::new(content),
+            labels,
+            abilities: named,
+            mana,
+        })
+    }
+
+    /// One world with the owning GC.
+    fn world(&self) -> (World, Entity) {
+        let mut world = World::new();
+        kepler_ugas::install(&mut world, self.content.clone());
+        prediction::install(&mut world);
+        let gc = world.spawn();
+        let added = kepler_ugas::add_controller(&mut world, gc, ControllerId::of("Client"), 1);
+        added.expect("the content has the controller");
+        (world, gc)
+    }
+
+    fn kind_of(&self, effect: EffectId) -> Option<(Kind, &str)> {
+        (0..self.labels.len()).find_map(|n| {
+            [Kind::Cooldown, Kind::Owned, Kind::Server]
+                .into_iter()
+                .find(|kind| EffectId::of(&effect_name(*kind, n)) == effect)
+                .map(|kind| (kind, &self.labels[n][..]))
+        })
+    }
+}
+
+/// The owning client of one GC, as the model's README defines it.
+pub struct Client {
+    names: Names,
+    world: World,
+    gc: Entity,
+    owner: String,
+    epoch: u64,
+    last_base: u32,
+    /// The payload of each Base sent in this epoch.
+    sent: BTreeMap<u32, Value>,
+    /// Local monotonic time, in milliseconds.
+    millis: u64,
+    /// The time at the end of each frame, from frame 0.
+    frames: Vec<Time>,
+    trace: Vec<String>,
+}
+
+fn time(millis: u64) -> Time {
+    Time::from_seconds(millis as f64 / 1000.0).expect("a time is finite")
+}
+
+impl Client {
+    pub fn new(fixture: &Value) -> Result<Self, Failure> {
+        let initial = &fixture["initial"];
+        let setting = |name: &str| arg(initial, name);
+        if setting("period_ms").and_then(Value::as_f64).unwrap_or(0.0) != 0.0 {
+            return Err(unsupported("a periodic effect"));
+        }
+        let mana = setting("mana").and_then(Value::as_f64).unwrap_or(100.0);
+        let names = Names::new(fixture, mana)?;
+        let (mut world, gc) = names.world();
+        let epoch = setting("epoch").and_then(whole).unwrap_or(1);
+        let max_requests = setting("max_requests").and_then(whole).unwrap_or(64);
+        let limits = Limits {
+            max_requests: u32::try_from(max_requests).map_err(unsupported)?,
+        };
+        assert!(prediction::connect(&mut world, gc, epoch, limits));
+        let owner = setting("owner").and_then(Value::as_str).unwrap_or("player");
+        Ok(Self {
+            names,
+            world,
+            gc,
+            owner: owner.to_owned(),
+            epoch,
+            last_base: 0,
+            sent: BTreeMap::new(),
+            millis: 0,
+            frames: vec![Time::ZERO],
+            trace: vec![],
+        })
+    }
+
+    pub fn step(&mut self, op: &str, args: &Value) -> Result<(), Failure> {
+        match op {
+            "submit" => self.submit(args),
+            "advance" => self.advance(args),
+            "update" => self.update(args),
+            "receipt" => self.receipt(args),
+            "observe" => Ok(()),
+            other => Err(unsupported(format!("the operation `{other}`"))),
+        }
+    }
+
+    fn submit(&mut self, args: &Value) -> Result<(), Failure> {
+        let base = arg(args, "base").and_then(whole);
+        let base = base.and_then(|b| u32::try_from(b).ok());
+        let status = prediction::status(&self.world, self.gc).expect("the GC predicts");
+        // Retired: the authority has answered it already.
+        if base.is_some_and(|b| b <= status.watermark) {
+            return Ok(());
+        }
+        let payload = payload(args);
+        if let Some(known) = base.and_then(|b| self.sent.get(&b)) {
+            return if same(known, &payload) {
+                Ok(())
+            } else {
+                Err(error("request identity reused with different payload"))
+            };
+        }
+        if base != self.last_base.checked_add(1) {
+            return Err(error("invalid or exhausted Base"));
+        }
+        let base = base.expect("checked above");
+        let nodes = arg(args, "nodes").and_then(Value::as_array);
+        let [node] = nodes.map(Vec::as_slice).unwrap_or_default() else {
+            return Err(unsupported("a request of more than one node"));
+        };
+        if whole(&node["sub"]) != Some(0) || !node["parent"].is_null() {
+            return Err(unsupported("a request without a root"));
+        }
+        for unknown in ["local_failure", "late_nonpredictable"] {
+            if flag(args, unknown) {
+                return Err(unsupported(format!("`{unknown}`")));
+            }
+        }
+        if arg(node, "target").is_some() {
+            return Err(unsupported("an overlay on another GC"));
+        }
+        if arg(node, "draws").and_then(Value::as_f64).unwrap_or(0.0) != 0.0 {
+            return Err(unsupported("draws"));
+        }
+        let label = format!("{base}:0");
+        let key = node_key(&label, node);
+        let ability = self.names.abilities.iter().find(|(k, _)| *k == key);
+        let ability = ability.expect("every node has an ability").1;
+        let grant = {
+            let gc = view(&self.world, self.gc).expect("the GC exists");
+            let grant = gc.grants().iter().find(|g| g.ability == ability);
+            grant.expect("the controller has every ability").handle
+        };
+        let predictable = arg(args, "predictable").and_then(Value::as_bool) != Some(false);
+        let seed = seed(args).filter(|_| predictable);
+        let submission =
+            prediction::predict(&mut self.world, self.gc, grant, None, seed).map_err(error)?;
+        assert_eq!(submission.request.key.base, base);
+        self.last_base = base;
+        self.sent.insert(base, payload);
+        self.trace.push(match submission.predicted {
+            Ok(()) => format!("predict:{base}"),
+            Err(Declined::Ineligible(_)) => format!("ineligible:{base}:0"),
+            Err(Declined::NotReady | Declined::NoSeed | Declined::Unsupported) => {
+                format!("authority:{base}")
+            }
+        });
+        self.trace.push(format!("send:{base}"));
+        Ok(())
+    }
+
+    /// The server has the request. It resolves nothing, but the client must know the Base.
+    fn receipt(&self, args: &Value) -> Result<(), Failure> {
+        let base = arg(args, "base").and_then(whole);
+        let base = base.and_then(|b| u32::try_from(b).ok());
+        let request = base.and_then(|b| prediction::request(&self.world, self.gc, b));
+        request.map(|_| ()).ok_or_else(|| error("unknown request"))
+    }
+
+    fn advance(&mut self, args: &Value) -> Result<(), Failure> {
+        let millis = arg(args, "milliseconds")
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0);
+        if millis < 0.0 {
+            return Err(error("time cannot move backwards"));
+        }
+        let millis = whole(&json!(millis)).ok_or_else(|| unsupported("a fraction of a ms"))?;
+        let frames = arg(args, "frames").map_or(Some(1), whole);
+        let frames = frames.ok_or_else(|| unsupported("a fraction of a frame"))?;
+        let simulated = arg(args, "simulation_ms").and_then(Value::as_f64);
+        if frames == 0 {
+            if simulated.is_some_and(|s| s != 0.0) {
+                return Err(error("simulation time requires frame progress"));
+            }
+            return Err(unsupported("a clock that moves without a step"));
+        }
+        if simulated.is_some_and(|s| s != millis as f64) {
+            return Err(unsupported("simulation time that differs from the clock"));
+        }
+        let start = self.millis;
+        for i in 1..=frames {
+            let end = time(start + millis * i / frames);
+            kepler_ugas::advance(&mut self.world, end).map_err(error)?;
+            self.frames.push(end);
+        }
+        self.millis = start + millis;
+        Ok(())
+    }
+
+    /// The authority's State: the GC with what the update lists, at the checkpoint.
+    fn state(&self, state: &Value, at: Time) -> Result<prediction::State, Failure> {
+        let (mut world, gc) = self.names.world();
+        kepler_ugas::advance(&mut world, at).map_err(error)?;
+        let mut apply = |effect: EffectId| {
+            let applied = kepler_ugas::apply(&mut world, gc, EffectSpec::new(effect));
+            applied
+                .map(|_| ())
+                .map_err(|e| unsupported(format!("{e:?}")))
+        };
+        if let Some(mana) = state["mana"].as_f64() {
+            let set = self.names.mana.iter().find(|(v, _)| *v == mana);
+            apply(set.expect("every Mana has an effect").1)?;
+        }
+        for (field, kind) in [
+            ("cooldowns", Kind::Cooldown),
+            ("tags", Kind::Owned),
+            ("effects", Kind::Server),
+        ] {
+            for name in state[field].as_array().into_iter().flatten() {
+                let n = name.as_str().and_then(|name| self.names.number(name));
+                let n = n.ok_or_else(|| unsupported(format!("the {field} entry {name}")))?;
+                apply(EffectId::of(&effect_name(kind, n)))?;
+            }
+        }
+        if state.get("period").is_some() {
+            return Err(unsupported("a periodic effect"));
+        }
+        Ok(prediction::capture(&world, gc).expect("the GC exists"))
+    }
+
+    fn update(&mut self, args: &Value) -> Result<(), Failure> {
+        let epoch = arg(args, "epoch").map_or(Some(self.epoch), whole);
+        let owner = arg(args, "owner").map_or(Some(&self.owner[..]), Value::as_str);
+        // Addressed to another client: the transport drops it.
+        if epoch != Some(self.epoch) || owner != Some(&self.owner[..]) {
+            return Ok(());
+        }
+        if arg(args, "complete_history").and_then(Value::as_bool) == Some(false) {
+            return Err(unsupported("a missing replay suffix"));
+        }
+        let checkpoint = arg(args, "checkpoint_frame").map_or(Some(0), whole);
+        let at = checkpoint.and_then(|f| self.frames.get(usize::try_from(f).ok()?).copied());
+        let at = at.ok_or_else(|| unsupported("a checkpoint frame that hasn't run"))?;
+        let number = |value: &Value| whole(value).and_then(|n| u32::try_from(n).ok());
+        let numbers = |value: Option<&Value>| -> Result<Vec<u32>, Failure> {
+            let values = value.and_then(Value::as_array).into_iter().flatten();
+            let numbers = values.map(|v| number(v).ok_or_else(|| unsupported("a Base")));
+            numbers.collect()
+        };
+        let mut outcomes = vec![];
+        for group in arg(args, "outcomes")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let base = number(&group["base"]).ok_or_else(|| unsupported("a Base"))?;
+            let accepted = group["accepted"].as_array().into_iter().flatten();
+            let accepted = accepted.map(|a| a.as_bool().ok_or_else(|| unsupported("an outcome")));
+            let accepted = accepted.collect::<Result<_, _>>()?;
+            outcomes.push(GroupOutcome { base, accepted });
+        }
+        let revision = arg(args, "revision").and_then(whole);
+        let update = Update {
+            epoch: self.epoch,
+            revision: revision.ok_or_else(|| unsupported("a revision"))?,
+            resolved_through: arg(args, "resolved_through")
+                .map_or(Some(0), number)
+                .unwrap_or(0),
+            outcomes,
+            included: numbers(arg(args, "included"))?,
+            state: self.state(&args["state"], at)?,
+        };
+        let journal = prediction::status(&self.world, self.gc)
+            .expect("the GC predicts")
+            .journal;
+        match prediction::update(&mut self.world, self.gc, &update) {
+            Ok(Reconciled::Ignored) => Ok(()),
+            Ok(Reconciled::Applied { replayed, dropped }) => {
+                for base in journal {
+                    if replayed.contains(&base) {
+                        self.trace.push(format!("replay:{base}"));
+                    } else if dropped.contains(&base) {
+                        self.trace.push(format!("ineligible:{base}:0"));
+                    }
+                }
+                self.trace.push(format!("update:{}", update.revision));
+                Ok(())
+            }
+            Err(why) => {
+                self.trace.push("resync".into());
+                Err(error(why))
+            }
+        }
+    }
+
+    /// The observation after a step. It lacks what this runtime doesn't have: overlays, the
+    /// records of the journal and rolls.
+    pub fn observe(&self) -> Value {
+        let view = view(&self.world, self.gc).expect("the GC exists");
+        let mut lists: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+        for effect in view.effects() {
+            if let Some((kind, label)) = self.names.kind_of(effect.effect) {
+                let field = match kind {
+                    Kind::Cooldown => "cooldowns",
+                    Kind::Owned => "tags",
+                    Kind::Server => "effects",
+                };
+                lists.entry(field).or_default().push(label);
+            }
+        }
+        let mut state = Map::new();
+        let mana = view.current(AttributeId::of("Mana"));
+        state.insert("mana".into(), json!(mana));
+        for field in ["cooldowns", "tags", "effects"] {
+            let list = lists.remove(field).unwrap_or_default();
+            state.insert(field.into(), json!(list));
+        }
+        let status = prediction::status(&self.world, self.gc).expect("the GC predicts");
+        json!({
+            "state": state,
+            "pending": status.pending,
+            "journal": status.journal,
+            "ready": status.ready,
+            "revision": status.revision,
+            "watermark": status.watermark,
+            "epoch": status.epoch,
+            "trace": self.trace,
+        })
+    }
+}
