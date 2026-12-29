@@ -100,16 +100,45 @@ pub fn lines(tokens: TokenStream) -> Vec<usize> {
     found
 }
 
-/// Why a file can't have this check, if it can't.
-fn misplaced(file: &str, check: Check) -> Option<String> {
+/// The closest of the crate folders that holds the file, and the file's path inside it.
+fn crate_of<'a>(file: &'a Path, crates: &'a [PathBuf]) -> Option<(&'a Path, &'a Path)> {
+    let folder = crates
+        .iter()
+        .filter(|folder| file.starts_with(folder) && file != folder.as_path())
+        .max_by_key(|folder| folder.components().count())?;
+    Some((folder, file.strip_prefix(folder).ok()?))
+}
+
+/// Why a file can't have this check, if it can't. `crates` are the folders with a `Cargo.toml`.
+fn misplaced(file: &str, check: Check, crates: &[PathBuf]) -> Option<String> {
     let path = Path::new(file);
+    let inside = crate_of(path, crates);
     match check {
-        // It runs the crate of the file, wherever that is: see `crates`.
-        Check::Miri | Check::Wasm32 => None,
+        Check::Wasm32 => None,
+        // `--lib`: not the tests, examples, benchmarks or programs of the crate.
+        Check::Miri => {
+            let in_lib = inside.is_some_and(|(_, file)| {
+                file.starts_with("src")
+                    && !file.starts_with("src/bin")
+                    && file != Path::new("src/main.rs")
+            });
+            (!in_lib).then(|| {
+                "miri runs only the unit tests of a library, the files in its `src`".into()
+            })
+        }
+        // `--lib --tests` of each folder, not of a crate inside it, nor its examples or benchmarks.
         Check::Sanitizers => {
             let all = crate::sanitizers::CRATES;
-            let tested = all.iter().any(|folder| path.starts_with(folder));
-            (!tested).then(|| format!("the sanitizers test only {}", all.join(", ")))
+            let tested = inside.is_some_and(|(folder, file)| {
+                all.iter().any(|tested| folder == Path::new(tested))
+                    && (file.starts_with("src") || file.starts_with("tests"))
+            });
+            (!tested).then(|| {
+                format!(
+                    "the sanitizers test only `src` and `tests` of {}",
+                    all.join(", ")
+                )
+            })
         }
         // Code that a game runs needs a gate that runs it too.
         Check::Review => {
@@ -144,8 +173,14 @@ pub fn crates(list: &List, check: Check, root: &Path) -> Vec<String> {
 }
 
 /// Compares the sources with the list. A file with fewer than its number only gets a note, so that
-/// taking `unsafe` out doesn't wait for a change in `gates/`.
-pub fn check(list: &List, all: &[(PathBuf, String)], problems: &mut Vec<String>) -> Result {
+/// taking `unsafe` out doesn't wait for a change in `gates/`. `crates` are the folders with a
+/// `Cargo.toml`.
+pub fn check(
+    list: &List,
+    all: &[(PathBuf, String)],
+    crates: &[PathBuf],
+    problems: &mut Vec<String>,
+) -> Result {
     let mut left = list.clone();
     for (file, text) in all {
         let key = file.display().to_string();
@@ -177,7 +212,7 @@ pub fn check(list: &List, all: &[(PathBuf, String)], problems: &mut Vec<String>)
         } else if found.len() < allowed.most {
             println!("{LIST}: {key} needs only {}", found.len());
         }
-        if let Some(why) = misplaced(&key, allowed.check) {
+        if let Some(why) = misplaced(&key, allowed.check, crates) {
             let check = allowed.check.name();
             problems.push(format!("{LIST}: {key} can't be for {check}: {why}"));
         }
@@ -252,8 +287,19 @@ mod tests {
             .iter()
             .map(|(file, text)| (PathBuf::from(file), (*text).to_owned()))
             .collect();
+        // The folders of crates, as `rules` finds them, with crates inside crates.
+        let crates = [
+            "",
+            "a",
+            "x",
+            "xtask",
+            "sdk",
+            "sdk/tests/engine",
+            "crates/sim/physics",
+        ];
+        let crates: Vec<PathBuf> = crates.iter().map(PathBuf::from).collect();
         let mut problems = vec![];
-        check(&list(list_text), &all, &mut problems).unwrap();
+        check(&list(list_text), &all, &crates, &mut problems).unwrap();
         problems
     }
 
@@ -291,10 +337,13 @@ mod tests {
 
     #[test]
     fn each_check_has_its_places() {
-        let sanitized = format!("{}/src/a.rs", crate::sanitizers::CRATES[0]);
+        assert!(crate::sanitizers::CRATES.contains(&"sdk"));
         for (file, check) in [
-            (sanitized.as_str(), "sanitizers"),
+            ("sdk/src/a.rs", "sanitizers"),
+            ("sdk/tests/a.rs", "sanitizers"),
             ("x/src/a.rs", "miri"),
+            ("x/src/a/b.rs", "miri"),
+            ("sdk/tests/engine/src/lib.rs", "miri"),
             ("x/src/a.rs", "wasm32"),
             ("x/tests/a.rs", "review"),
             ("xtask/src/a.rs", "review"),
@@ -307,6 +356,29 @@ mod tests {
         }
         for (file, check, why) in [
             ("x/src/a.rs", "sanitizers", "the sanitizers test only"),
+            // A crate inside a tested one has its own tests, which the sanitizers don't run.
+            (
+                "sdk/tests/engine/src/lib.rs",
+                "sanitizers",
+                "the sanitizers test only",
+            ),
+            (
+                "sdk/examples/a.rs",
+                "sanitizers",
+                "the sanitizers test only",
+            ),
+            ("sdk/benches/a.rs", "sanitizers", "the sanitizers test only"),
+            // Miri runs `--lib`, and nothing else of a crate.
+            ("x/tests/a.rs", "miri", "miri runs only the unit tests"),
+            ("x/examples/a.rs", "miri", "miri runs only the unit tests"),
+            ("x/benches/a.rs", "miri", "miri runs only the unit tests"),
+            ("x/src/main.rs", "miri", "miri runs only the unit tests"),
+            ("x/src/bin/a.rs", "miri", "miri runs only the unit tests"),
+            (
+                "sdk/tests/engine/tests/a.rs",
+                "miri",
+                "miri runs only the unit tests",
+            ),
             ("x/src/a.rs", "review", "only tests, `xtask` and `gates`"),
             (
                 "x/src/tests.rs",

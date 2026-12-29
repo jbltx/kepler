@@ -19,11 +19,13 @@ use std::{
     },
 };
 
+use proc_macro2::{TokenStream, TokenTree};
 use serde_json::Value;
 
 use crate::{
     Result,
     baselines::{Better, Gate, Tolerance, Values},
+    rules::name,
     run::{command, read, target},
     tools,
 };
@@ -61,6 +63,7 @@ pub fn check() -> Result {
     if benches.is_empty() {
         return Err(format!("no `bench_*` functions in {SIM}*/benches"));
     }
+    unique(&benches)?;
     let folder = target()?.join("benches");
     std::fs::create_dir_all(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
     let now = measure(&valgrind, &benches, &folder)?;
@@ -115,7 +118,8 @@ fn build() -> Result<Vec<Bench>> {
         };
         if let Some(program) = Program::of(&message) {
             let source = read(&program.source)?;
-            all.extend(program.benches(&source));
+            let benches = program.benches(&source);
+            all.extend(benches.map_err(|e| format!("{}: {e}", program.source.display()))?);
         }
     }
     Ok(all)
@@ -161,29 +165,53 @@ impl Program {
         })
     }
 
-    fn benches(&self, source: &str) -> Vec<Bench> {
-        functions(source)
-            .into_iter()
-            .map(|name| Bench {
-                key: format!("{}/{name}", self.package),
-                program: self.program.clone(),
-                folder: self.folder.clone(),
-                function: format!("{}::bench_{name}", self.name),
-            })
-            .collect()
+    fn benches(&self, source: &str) -> Result<Vec<Bench>> {
+        let benches = functions(source)?.into_iter().map(|name| Bench {
+            key: format!("{}/{name}", self.package),
+            program: self.program.clone(),
+            folder: self.folder.clone(),
+            function: format!("{}::bench_{name}", self.name),
+        });
+        Ok(benches.collect())
     }
 }
 
-/// The names after `fn bench_` in a source file, in their order.
-fn functions(source: &str) -> Vec<&str> {
-    source
-        .split("fn bench_")
-        .skip(1)
-        .filter_map(|rest| {
-            let end = rest.find(|c: char| !c.is_ascii_alphanumeric() && c != '_')?;
-            Some(&rest[..end]).filter(|name| !name.is_empty())
-        })
-        .collect()
+/// The names after `fn bench_` of the functions at the top of a source file, in their order. Not
+/// in comments, strings or modules: callgrind names those otherwise, and `main` doesn't call them.
+fn functions(source: &str) -> Result<Vec<String>> {
+    let tokens: TokenStream = source.parse().map_err(|e| format!("not Rust: {e}"))?;
+    let mut found = vec![];
+    let mut after_fn = false;
+    for token in tokens {
+        let TokenTree::Ident(word) = token else {
+            after_fn = false;
+            continue;
+        };
+        let word = name(&word);
+        if after_fn
+            && let Some(bench) = word.strip_prefix("bench_")
+            && !bench.is_empty()
+        {
+            found.push(bench.to_owned());
+        }
+        after_fn = word == "fn";
+    }
+    Ok(found)
+}
+
+/// Refuses two benchmarks with one key, such as two programs of a crate with the same function:
+/// they would write to one count, and to one file of callgrind.
+fn unique(benches: &[Bench]) -> Result {
+    let mut seen = std::collections::BTreeMap::new();
+    for bench in benches {
+        if let Some(first) = seen.insert(&bench.key, &bench.program) {
+            return Err(format!(
+                "two benchmarks are `{}`, in {first} and {}. Rename one",
+                bench.key, bench.program
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Counts each benchmark, a few at once.
@@ -253,8 +281,17 @@ mod tests {
     #[test]
     fn finds_each_bench_function() {
         let source = "fn main() {}\n#[inline(never)]\nfn bench_iterate(w: &World) {}\n\
-                      fn bench_apply_effect() {}\nfn benchmark() {}\nfn bench_(";
-        assert_eq!(functions(source), ["iterate", "apply_effect"]);
+                      pub fn\n  bench_apply_effect() {}\nfn benchmark() {}\nfn bench_() {}\n\
+                      fn r#bench_raw() {}";
+        assert_eq!(
+            functions(source).unwrap(),
+            ["iterate", "apply_effect", "raw"]
+        );
+        // Words that only look like one, and functions that aren't at the top.
+        let source = "// fn bench_old() {}\n/* fn bench_gone() */\nconst A: &str = \"fn bench_s\";\n\
+                      mod m { fn bench_inner() {} }\nfn main() { fn bench_local() {} }";
+        assert!(functions(source).unwrap().is_empty());
+        assert!(functions("fn bench_a( {").is_err());
         let program = Program {
             package: "kepler-ecs".into(),
             name: "ecs".into(),
@@ -263,13 +300,33 @@ mod tests {
             folder: "crates/sim/ecs".into(),
         };
         assert_eq!(
-            program.benches("fn bench_iterate()"),
+            program.benches("fn bench_iterate() {}").unwrap(),
             [Bench {
                 key: "kepler-ecs/iterate".into(),
                 program: "/t/ecs-123".into(),
                 folder: "crates/sim/ecs".into(),
                 function: "ecs::bench_iterate".into(),
             }]
+        );
+    }
+
+    #[test]
+    fn two_benchmarks_with_one_key_fail() {
+        let bench = |key: &str, program: &str| Bench {
+            key: key.into(),
+            program: program.into(),
+            folder: "crates/sim/ecs".into(),
+            function: "x::bench_a".into(),
+        };
+        let a = bench("kepler-ecs/a", "/t/one-1");
+        let b = bench("kepler-ecs/b", "/t/one-1");
+        assert!(unique(&[a, b]).is_ok());
+        let a = bench("kepler-ecs/a", "/t/one-1");
+        let again = bench("kepler-ecs/a", "/t/two-2");
+        let said = unique(&[a, again]).unwrap_err();
+        assert!(
+            said.contains("`kepler-ecs/a`, in /t/one-1 and /t/two-2"),
+            "{said}"
         );
     }
 
