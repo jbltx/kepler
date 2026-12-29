@@ -3,7 +3,8 @@
 use std::time::Instant;
 
 use crate::{
-    Result, benches, coverage, deny, fuzz, hashes, mutants, rules, run::show, timings, web,
+    Result, benches, coverage, deny, fuzz, gltf_samples, hashes, mutants, rules, run::show,
+    timings, web,
 };
 
 /// CI runs each part on a machine of its own, at the same time: see the matrix in
@@ -68,7 +69,7 @@ pub fn part(part: Part) -> Result {
 }
 
 fn run(wanted: impl Fn(Part) -> bool, only: Option<Part>) -> Result {
-    let steps: [Step; 13] = [
+    let steps: [Step; 14] = [
         (Part::Checks, "format", &cargo("fmt --all --check")),
         (Part::Checks, "rules", &rules::check),
         (Part::Checks, "licenses", &deny::check),
@@ -94,6 +95,8 @@ fn run(wanted: impl Fn(Part) -> bool, only: Option<Part>) -> Result {
         (Part::Checks, "state hashes", &|| {
             hashes::compare(hashes::Options::default())
         }),
+        // Fetched once into `target/`, which CI keeps in a cache of its own.
+        (Part::Checks, "glTF sample models", &gltf_samples::check),
         // Both after the state hashes, which build Jolt for wasm32.
         (Part::Checks, "web lints", &web::lints),
         (Part::Checks, "web page", &web::check),
