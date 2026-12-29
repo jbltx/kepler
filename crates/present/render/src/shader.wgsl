@@ -168,13 +168,20 @@ struct Lit {
 
 fn lamp(l: Lamp, world: vec3f) -> Lit {
     let way = l.at - world;
-    let d2 = max(dot(way, way), 1e-4);
+    let d2 = dot(way, way);
+    // A point at the lamp has no way to it, so the lamp gives it nothing.
+    if d2 < 1e-12 {
+        return Lit(vec3f(0.0), vec3f(0.0, 1.0, 0.0));
+    }
+    // The real distance, also near the lamp: a shorter way would put the axis of a narrow cone
+    // outside of it.
     let to_light = way * inverseSqrt(d2);
-    // Less with the square of the distance, and smoothly to nothing at its reach.
+    // Less with the square of the distance, and smoothly to nothing at its reach. Within 1 cm no
+    // more, so that light stays finite.
     let near = d2 / max(l.reach * l.reach, 1e-8);
     let fade = clamp(1.0 - near * near, 0.0, 1.0);
     let cone = clamp(dot(l.toward, -to_light) * l.scale + l.offset, 0.0, 1.0);
-    return Lit(l.color * (fade * fade * cone * cone / d2), to_light);
+    return Lit(l.color * (fade * fade * cone * cone / max(d2, 1e-4)), to_light);
 }
 
 // The light that comes from a direction until #500 brings probes: the sky above and the ground
@@ -236,9 +243,15 @@ struct Layers {
     @location(2) surface: vec4f,
 }
 
+// The most light that post effects get. The shine of a smooth metal can pass the largest 16-bit
+// number, 65504, which would be written as infinity, and tone mapping makes NaN of that. Half of it
+// leaves room for a pass that adds as much again. Bloom adds five levels, so it caps them itself.
+const BRIGHTEST = 32768.0;
+
 @fragment
 fn fragment_layers(in: Point) -> Layers {
     let shaded = lighting(in);
     let glow = in.color.rgb * in.glow;
-    return Layers(shaded.color + vec4f(glow, 0.0), vec4f(shaded.normal, 1.0), shaded.surface);
+    let color = min(shaded.color.rgb + glow, vec3f(BRIGHTEST));
+    return Layers(vec4f(color, shaded.color.a), vec4f(shaded.normal, 1.0), shaded.surface);
 }
