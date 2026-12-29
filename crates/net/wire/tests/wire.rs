@@ -732,6 +732,34 @@ fn a_reliable_message_that_overtakes_the_welcome_follows_it() {
     ));
 }
 
+/// A snapshot is a datagram and the welcome goes on the ordered stream, so the first snapshot may
+/// arrive first. It is dropped without a word, and the next one counts.
+#[test]
+fn a_snapshot_that_overtakes_the_welcome_is_dropped_quietly() {
+    let mut link = Scripted::default();
+    let mut client = Client::new();
+    client.join(&mut link, 0).unwrap();
+    let mut encoder = Encoder::new(snapshot(0)).unwrap();
+    let early = Message::Snapshot {
+        inputs: 0,
+        delta: encoder.encode(None),
+    };
+    link.put(Channel::Datagram, &early);
+    assert!(client.receive(&mut link, 10).is_empty());
+    encoder.push(snapshot(1)).unwrap();
+    link.put(Channel::Ordered, &welcome_to(0));
+    let next = Message::Snapshot {
+        inputs: 0,
+        delta: encoder.encode(None),
+    };
+    link.put(Channel::Datagram, &next);
+    let events = client.receive(&mut link, 20);
+    assert!(matches!(
+        &events[..],
+        [ClientEvent::Welcome(_), ClientEvent::Snapshot(rebuilt)] if rebuilt.tick() == 1
+    ));
+}
+
 #[test]
 fn the_client_holds_a_bounded_number_of_early_messages() {
     let mut link = Scripted::default();

@@ -1,0 +1,418 @@
+//! The wire over real sockets on this machine: WebTransport through wtransport, between one server
+//! and two native clients.
+//!
+//! Nothing here sleeps: each test waits for what it needs to arrive, up to a deadline that only a
+//! broken connection reaches.
+
+#![cfg(not(target_arch = "wasm32"))]
+
+use kepler_arena::{Arena, DOCUMENTS, Input as Action, Setup};
+use kepler_delta::Encoder;
+use kepler_replay::Game;
+use kepler_wire::socket::{Connection, Listener, connect};
+use kepler_wire::{
+    Channel, Client, ClientEvent, Event, Player, SendError, Server, Time, Transport,
+};
+use std::collections::BTreeMap;
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+#[allow(dead_code)]
+#[path = "../../../../games/arena/examples/arena_digest.rs"]
+mod arena_digest;
+use arena_digest::{ROUND_WON, Step, run, steps};
+
+/// 60 ticks a second.
+const TICK: u32 = 16_667;
+/// Only a broken connection takes this long.
+const DEADLINE: Duration = Duration::from_secs(60);
+/// How long one look for something to arrive takes at most.
+const LOOK: Duration = Duration::from_millis(20);
+
+fn listen() -> (Listener, String) {
+    let address: SocketAddr = "127.0.0.1:0".parse().unwrap();
+    let listener = Listener::bind(address).expect("a port on this machine");
+    let port = listener.local_addr().unwrap().port();
+    (listener, format!("https://127.0.0.1:{port}"))
+}
+
+/// A connection from a native client, and the server's end of it.
+fn pair(listener: &mut Listener, url: &str) -> (Connection, Connection) {
+    let client = connect(url, listener.certificate_hash()).expect("the server");
+    let server = listener.wait_accept(DEADLINE).expect("the client");
+    (client, server)
+}
+
+/// Runs `step` until it says it's done.
+fn until(what: &str, mut step: impl FnMut() -> bool) {
+    let start = Instant::now();
+    while !step() {
+        assert!(start.elapsed() < DEADLINE, "still waiting for {what}");
+    }
+}
+
+/// Microseconds since the test started, the time both sides pass.
+fn clock() -> impl Fn() -> Time {
+    let start = Instant::now();
+    move || u64::try_from(start.elapsed().as_micros()).unwrap()
+}
+
+struct Seat {
+    link: Connection,
+    server_link: Connection,
+    player: Player,
+    client: Client,
+    arena: Arena,
+    loaded: usize,
+    mismatches: usize,
+}
+
+impl Seat {
+    /// Reads what arrived for the client: loads each snapshot, checks its hash, and keeps it.
+    fn frame(&mut self, now: Time, hashes: &BTreeMap<u64, u64>) -> Vec<Vec<u8>> {
+        let mut reliable = vec![];
+        for event in self.client.receive(&mut self.link, now) {
+            match event {
+                ClientEvent::Snapshot(rebuilt) => {
+                    self.arena
+                        .world_mut()
+                        .load(rebuilt.snapshot())
+                        .expect("the server's bytes");
+                    let hash = self.arena.world().hash().unwrap();
+                    if hashes.get(&rebuilt.tick()) != Some(&hash) {
+                        self.mismatches += 1;
+                    }
+                    self.loaded += 1;
+                    self.client.keep(&mut self.link, rebuilt).unwrap();
+                }
+                ClientEvent::Reliable(bytes) => reliable.push(bytes),
+                ClientEvent::Welcome(_) => {}
+                ClientEvent::Refused(refusal) => panic!("refused: {refusal:?}"),
+                ClientEvent::Dropped(e) => panic!("{e}"),
+            }
+        }
+        reliable
+    }
+}
+
+/// The round's inputs, by the number of ticks that ran before them.
+fn script(setup: &Setup) -> BTreeMap<u64, Vec<Action>> {
+    let mut script: BTreeMap<u64, Vec<Action>> = BTreeMap::new();
+    let mut tick = 0;
+    for step in steps(setup, ROUND_WON).unwrap() {
+        match step {
+            Step::Inputs(inputs) => script.entry(tick).or_default().extend(inputs),
+            Step::Ticks(ticks) => tick += ticks,
+            Step::Observe(_) => {}
+        }
+    }
+    script
+}
+
+/// One client plays arena's won round and the other watches. The player sends all of the round's
+/// inputs first, so that the server plays them at their ticks whatever the network does. Then
+/// every snapshot that reaches a client must give the server's state hash.
+#[test]
+fn the_round_reaches_two_clients_over_real_sockets_with_the_servers_hashes() {
+    let setup = Arc::new(Setup::from_texts(&DOCUMENTS).unwrap());
+    let mut alone = vec![];
+    run(&setup, ROUND_WON, |label, arena| {
+        if label.is_none() {
+            alone.push(arena.world().hash().unwrap());
+        }
+    });
+    let mut script = script(&setup);
+    script.retain(|_, actions| !actions.is_empty());
+    let inputs = script.values().map(Vec::len).sum::<usize>();
+    assert!(inputs > 3, "a round with inputs");
+
+    let now = clock();
+    let (mut listener, url) = listen();
+    let mut server = Server::new(TICK, 8);
+    let mut seats: Vec<Seat> = (0..2)
+        .map(|_| {
+            let (mut link, server_link) = pair(&mut listener, &url);
+            let mut client = Client::new();
+            client.join(&mut link, now()).unwrap();
+            Seat {
+                link,
+                server_link,
+                player: server.connect(),
+                client,
+                arena: Arena::new(&setup, 7),
+                loaded: 0,
+                mismatches: 0,
+            }
+        })
+        .collect();
+    assert!(seats[0].link.remote_address().port() > 0);
+
+    // Joining, on the ordered stream.
+    let mut joined = 0;
+    until("both hellos", || {
+        for seat in &mut seats {
+            seat.server_link.wait(LOOK);
+            for event in server
+                .receive(seat.player, &mut seat.server_link, now())
+                .unwrap()
+            {
+                assert_eq!(event, Event::Joined);
+                joined += 1;
+            }
+        }
+        joined == 2
+    });
+    until("both welcomes", || {
+        for seat in &mut seats {
+            seat.link.wait(LOOK);
+            seat.frame(now(), &BTreeMap::new());
+        }
+        seats.iter().all(|seat| seat.client.welcome().is_some())
+    });
+
+    // The player's inputs, as datagrams, each sent again until the server acknowledges it.
+    for (tick, actions) in &script {
+        for action in actions {
+            let bytes = serde_json::to_vec(action).unwrap();
+            seats[0].client.input(*tick, bytes).unwrap();
+        }
+    }
+    let mut received: BTreeMap<u64, Vec<Action>> = BTreeMap::new();
+    let mut count = 0;
+    let player = &mut seats[0];
+    until("the round's inputs", || {
+        player.client.send(&mut player.link, now()).unwrap();
+        player.server_link.wait(LOOK);
+        for event in server
+            .receive(player.player, &mut player.server_link, now())
+            .unwrap()
+        {
+            let Event::Input(input) = event else {
+                panic!("{event:?}");
+            };
+            let action = serde_json::from_slice(&input.bytes).unwrap();
+            received.entry(input.tick).or_default().push(action);
+            count += 1;
+        }
+        count == inputs
+    });
+    assert_eq!(received, script, "each input once, at its tick");
+
+    // The round, a snapshot to each client after each tick.
+    let mut arena = Arena::new(&setup, 7);
+    let mut encoder: Option<Encoder> = None;
+    let mut hashes = BTreeMap::new();
+    let mut played = vec![];
+    for step in 0..alone.len() as u64 {
+        for action in received.remove(&step).unwrap_or_default() {
+            arena.input(&action).unwrap();
+        }
+        arena.tick().unwrap();
+        played.push(arena.world().hash().unwrap());
+        let snapshot = arena.world().save().unwrap();
+        match &mut encoder {
+            Some(encoder) => {
+                encoder.push(snapshot).unwrap();
+            }
+            None => encoder = Some(Encoder::new(snapshot).unwrap()),
+        }
+        hashes.insert(arena.world().tick(), arena.world().hash().unwrap());
+        server.ticked(step, now());
+        let encoder = encoder.as_ref().unwrap();
+        for seat in &mut seats {
+            // The acknowledgements, so that deltas get small.
+            let events = server.receive(seat.player, &mut seat.server_link, now());
+            assert_eq!(events.unwrap(), []);
+            server
+                .send_snapshot(seat.player, &mut seat.server_link, encoder)
+                .unwrap();
+        }
+        for seat in &mut seats {
+            seat.link.wait(LOOK);
+            seat.frame(now(), &hashes);
+        }
+    }
+    assert_eq!(played, alone, "the server plays the round as it does alone");
+
+    // The last snapshot reaches both, however many datagrams were lost.
+    let last = arena.world().tick();
+    let encoder = encoder.unwrap();
+    until("the last snapshot", || {
+        for seat in &mut seats {
+            if seat.client.newest() == Some(last) {
+                continue;
+            }
+            server
+                .receive(seat.player, &mut seat.server_link, now())
+                .unwrap();
+            server
+                .send_snapshot(seat.player, &mut seat.server_link, &encoder)
+                .unwrap();
+            seat.link.wait(LOOK);
+            seat.frame(now(), &hashes);
+        }
+        seats.iter().all(|seat| seat.client.newest() == Some(last))
+    });
+    for seat in &seats {
+        assert_eq!(seat.mismatches, 0);
+        assert!(seat.loaded > alone.len() / 2, "{}", seat.loaded);
+    }
+    assert_eq!(
+        seats[0].client.pending(),
+        0,
+        "the server acknowledged every input"
+    );
+
+    // Reliable messages, each on a stream of its own, both ways.
+    let watcher = &mut seats[1];
+    server
+        .send_reliable(watcher.player, &mut watcher.server_link, b"gg".to_vec())
+        .unwrap();
+    watcher
+        .client
+        .send_reliable(&mut watcher.link, b"well played".to_vec())
+        .unwrap();
+    let mut to_client = vec![];
+    let mut to_server = vec![];
+    until("the reliable messages", || {
+        watcher.link.wait(LOOK);
+        to_client.extend(watcher.frame(now(), &hashes));
+        watcher.server_link.wait(LOOK);
+        let events = server.receive(watcher.player, &mut watcher.server_link, now());
+        to_server.extend(events.unwrap());
+        !to_client.is_empty() && !to_server.is_empty()
+    });
+    assert_eq!(to_client, [b"gg".to_vec()]);
+    assert_eq!(to_server, [Event::Reliable(b"well played".to_vec())]);
+}
+
+#[test]
+fn each_channel_carries_its_bytes() {
+    let (mut listener, url) = listen();
+    assert!(listener.accept().is_none(), "nobody connected yet");
+    let (mut client, mut server) = pair(&mut listener, &url);
+    assert!(client.max_datagram() >= 1_000, "{}", client.max_datagram());
+
+    // The client speaks first on the ordered stream, which opens it for the server.
+    let ordered: Vec<Vec<u8>> = (0..50u8).map(|i| vec![i; usize::from(i) * 100]).collect();
+    for bytes in &ordered {
+        client.send(Channel::Ordered, bytes.clone()).unwrap();
+    }
+    let big = vec![9; 100_000];
+    client.send(Channel::Message, big.clone()).unwrap();
+    let mut arrived = vec![];
+    until("the client's messages", || {
+        server.wait(LOOK);
+        arrived.extend(std::iter::from_fn(|| server.receive()));
+        arrived.len() == ordered.len() + 1
+    });
+    let (in_order, messages): (Vec<_>, Vec<_>) = arrived
+        .into_iter()
+        .partition(|received| received.channel == Channel::Ordered);
+    let in_order: Vec<Vec<u8>> = in_order.into_iter().map(|r| r.bytes).collect();
+    assert_eq!(in_order, ordered);
+    assert_eq!(messages[0].channel, Channel::Message);
+    assert_eq!(messages[0].bytes, big);
+
+    server.send(Channel::Ordered, b"back".to_vec()).unwrap();
+    let mut back = None;
+    until("the server's answer", || {
+        client.wait(LOOK);
+        back = client.receive();
+        back.is_some()
+    });
+    let back = back.unwrap();
+    assert_eq!(
+        (back.channel, back.bytes),
+        (Channel::Ordered, b"back".to_vec())
+    );
+
+    // Datagrams may be lost, so the client sends until one arrives.
+    until("a datagram", || {
+        client.send(Channel::Datagram, b"ping".to_vec()).unwrap();
+        server.wait(LOOK) && server.receive().is_some_and(|r| r.bytes == b"ping")
+    });
+}
+
+/// What the other side would drop: a datagram larger than the path takes, a message from a client
+/// over 64 KiB, from a server over 16 MiB.
+#[test]
+fn what_doesnt_fit_is_refused() {
+    let (mut listener, url) = listen();
+    let (mut client, mut server) = pair(&mut listener, &url);
+    let max = client.max_datagram();
+    assert_eq!(
+        client.send(Channel::Datagram, vec![0; max + 1]),
+        Err(SendError::TooLarge { len: max + 1, max })
+    );
+    for (link, max) in [(&mut client, 1 << 16), (&mut server, 1 << 24)] {
+        for channel in [Channel::Message, Channel::Ordered] {
+            assert_eq!(link.send(channel, vec![0; max]), Ok(()));
+            assert_eq!(
+                link.send(channel, vec![0; max + 1]),
+                Err(SendError::TooLarge { len: max + 1, max })
+            );
+        }
+    }
+    // The largest ones arrive, both ways.
+    let mut sizes = vec![];
+    until("the client's largest messages", || {
+        server.wait(LOOK);
+        sizes.extend(std::iter::from_fn(|| server.receive()).map(|r| r.bytes.len()));
+        sizes.len() == 2
+    });
+    assert_eq!(sizes, [1 << 16, 1 << 16]);
+    let mut sizes = vec![];
+    until("the server's largest messages", || {
+        client.wait(LOOK);
+        sizes.extend(std::iter::from_fn(|| client.receive()).map(|r| r.bytes.len()));
+        sizes.len() == 2
+    });
+    assert_eq!(sizes, [1 << 24, 1 << 24]);
+}
+
+#[test]
+fn another_certificate_is_refused() {
+    let (listener, url) = listen();
+    let mut wrong = listener.certificate_hash();
+    wrong[0] ^= 1;
+    assert!(connect(&url, wrong).is_err());
+}
+
+#[test]
+fn the_server_sees_a_client_leave() {
+    let (mut listener, url) = listen();
+    let (client, mut server) = pair(&mut listener, &url);
+    assert!(!server.is_closed());
+    drop(client);
+    until("the close", || {
+        server.wait(LOOK);
+        server.is_closed()
+    });
+    // Each task that reads ended with the connection, or soon will: nothing more arrives.
+    assert!(!server.wait(LOOK));
+    assert_eq!(server.receive(), None);
+    // As a lost datagram: the game learns it from `is_closed`.
+    for channel in [Channel::Datagram, Channel::Message, Channel::Ordered] {
+        assert_eq!(server.send(channel, b"late".to_vec()), Ok(()));
+    }
+}
+
+#[test]
+fn a_connection_outlives_its_listener() {
+    let (mut listener, url) = listen();
+    let (mut client, mut server) = pair(&mut listener, &url);
+    drop(listener);
+    client
+        .send(Channel::Ordered, b"still here".to_vec())
+        .unwrap();
+    let mut arrived = None;
+    until("the message", || {
+        server.wait(LOOK);
+        arrived = server.receive();
+        arrived.is_some() || server.is_closed()
+    });
+    assert_eq!(arrived.map(|r| r.bytes), Some(b"still here".to_vec()));
+    assert!(!client.is_closed());
+}

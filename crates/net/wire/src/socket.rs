@@ -1,0 +1,407 @@
+//! Real sockets for native programs: WebTransport through wtransport, as
+//! [decision 6](../../../docs/decisions/0006-transport.md) says.
+//!
+//! A server binds a [`Listener`] and takes each [`Connection`] from it. A native client calls
+//! [`connect`]. A connection is a [`Transport`], so [`Server`](crate::Server) and
+//! [`Client`](crate::Client) use it as they use the simulator:
+//!
+//! - [`Channel::Datagram`] is a WebTransport datagram.
+//! - [`Channel::Message`] is a unidirectional stream of its own, which ends with the message.
+//! - [`Channel::Ordered`] is the one bidirectional stream, which the client opens. Each message
+//!   on it goes after its length.
+//!
+//! A message on a stream may have up to 16 MiB from a server, 64 KiB from a client.
+//!
+//! tokio runs on threads of its own. No call blocks, except [`connect`], the `wait` ones, which
+//! say how long, and dropping a client's connection, which waits up to 250 ms for the close to go.
+//! Don't drop one inside an async runtime.
+
+use crate::frame::{FROM_CLIENT, FROM_SERVER, Frames, Whole, frame};
+use crate::{Channel, Received, SendError, Transport};
+use std::fmt::Display;
+use std::io;
+use std::net::SocketAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
+use std::time::Duration;
+use tokio::runtime::Runtime;
+use tokio::sync::mpsc as queue;
+use tokio::task::JoinHandle;
+use wtransport::endpoint::endpoint_side;
+use wtransport::tls::Sha256Digest;
+use wtransport::{ClientConfig, Endpoint, Identity, RecvStream, SendStream, ServerConfig, VarInt};
+
+/// How long a connection lives without a word from the other side.
+const IDLE: Duration = Duration::from_secs(10);
+/// How often each side shows it is still there, well within [`IDLE`].
+const KEEP_ALIVE: Duration = Duration::from_secs(2);
+/// How long [`connect`] waits for the server.
+const CONNECT: Duration = Duration::from_secs(10);
+/// How long a client's drop waits for its close to go.
+const CLOSING: Duration = Duration::from_millis(250);
+/// How much of a stream one read takes.
+const PIECE: usize = 16 * 1024;
+
+fn other(e: impl Display) -> io::Error {
+    io::Error::other(e.to_string())
+}
+
+fn runtime() -> io::Result<Arc<Runtime>> {
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .thread_name("kepler-wire")
+        .enable_all()
+        .build()
+        .map(Arc::new)
+}
+
+/// A server's endpoint, which takes connections.
+pub struct Listener {
+    runtime: Arc<Runtime>,
+    endpoint: Arc<Endpoint<endpoint_side::Server>>,
+    hash: [u8; 32],
+    accepted: mpsc::Receiver<wtransport::Connection>,
+    accepting: JoinHandle<()>,
+}
+
+impl Listener {
+    /// Listens on `address`, with a self-signed certificate made now and valid 14 days, the most a
+    /// browser accepts. Clients check it by its [`certificate_hash`](Self::certificate_hash).
+    ///
+    /// # Errors
+    /// If the address can't be bound, or the runtime can't start.
+    pub fn bind(address: SocketAddr) -> io::Result<Listener> {
+        let runtime = runtime()?;
+        let identity = Identity::self_signed(["localhost"]).map_err(other)?;
+        let certificate = &identity.certificate_chain().as_slice()[0];
+        let hash = *certificate.hash().as_ref();
+        let config = ServerConfig::builder()
+            .with_bind_address(address)
+            .with_identity(identity)
+            .keep_alive_interval(Some(KEEP_ALIVE))
+            .max_idle_timeout(Some(IDLE))
+            .map_err(other)?
+            .build();
+        let endpoint = {
+            let _inside = runtime.enter();
+            Arc::new(Endpoint::server(config)?)
+        };
+        let (accept, accepted) = mpsc::channel();
+        let listening = Arc::clone(&endpoint);
+        let accepting = runtime.spawn(async move {
+            loop {
+                let incoming = listening.accept().await;
+                let accept = accept.clone();
+                // A slow handshake doesn't hold back the next.
+                tokio::spawn(async move {
+                    let Ok(request) = incoming.await else { return };
+                    if let Ok(connection) = request.accept().await {
+                        let _ = accept.send(connection);
+                    }
+                });
+            }
+        });
+        Ok(Listener {
+            runtime,
+            endpoint,
+            hash,
+            accepted,
+            accepting,
+        })
+    }
+
+    /// The SHA-256 of the certificate, which each client needs to connect.
+    #[must_use]
+    pub fn certificate_hash(&self) -> [u8; 32] {
+        self.hash
+    }
+
+    /// The address it listens on, with the port the system chose for port 0.
+    ///
+    /// # Errors
+    /// If the system can't say.
+    pub fn local_addr(&self) -> io::Result<SocketAddr> {
+        self.endpoint.local_addr()
+    }
+
+    /// A client that connected since the last call, if any.
+    pub fn accept(&mut self) -> Option<Connection> {
+        let connection = self.accepted.try_recv().ok()?;
+        Some(Connection::start(&self.runtime, connection, None, false))
+    }
+
+    /// Waits up to `timeout` for a client to connect.
+    pub fn wait_accept(&mut self, timeout: Duration) -> Option<Connection> {
+        let connection = self.accepted.recv_timeout(timeout).ok()?;
+        Some(Connection::start(&self.runtime, connection, None, false))
+    }
+}
+
+impl Drop for Listener {
+    /// Takes no more connections. Those it gave keep going. Closing the endpoint would close them,
+    /// and wtransport panics in an `accept` of a closed endpoint.
+    fn drop(&mut self) {
+        self.accepting.abort();
+    }
+}
+
+/// Connects a native client to a server at `url`, such as `https://localhost:4433`, whose
+/// certificate has the SHA-256 `certificate_hash`. Waits up to 10 s.
+///
+/// # Errors
+/// If the server can't be reached, or its certificate has another hash.
+pub fn connect(url: &str, certificate_hash: [u8; 32]) -> io::Result<Connection> {
+    let runtime = runtime()?;
+    let config = ClientConfig::builder()
+        .with_bind_default()
+        .with_server_certificate_hashes([Sha256Digest::new(certificate_hash)])
+        .keep_alive_interval(Some(KEEP_ALIVE))
+        .max_idle_timeout(Some(IDLE))
+        .map_err(other)?
+        .build();
+    let (endpoint, connection) = runtime.block_on(async {
+        let endpoint = Endpoint::client(config)?;
+        let connection = tokio::time::timeout(CONNECT, endpoint.connect(url))
+            .await
+            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "no answer from the server"))?
+            .map_err(other)?;
+        io::Result::Ok((endpoint, connection))
+    })?;
+    Ok(Connection::start(
+        &runtime,
+        connection,
+        Some(endpoint),
+        true,
+    ))
+}
+
+/// One end of a connection over real sockets. Dropping it closes the connection.
+pub struct Connection {
+    connection: wtransport::Connection,
+    incoming: mpsc::Receiver<Received>,
+    /// What [`wait`](Connection::wait) saw arrive.
+    next: Option<Received>,
+    ordered: queue::UnboundedSender<Vec<u8>>,
+    closed: Arc<AtomicBool>,
+    /// The most bytes of a message the other side reads.
+    most_out: usize,
+    /// A client's own endpoint, which a server's connections share.
+    endpoint: Option<Endpoint<endpoint_side::Client>>,
+    // Last, so that the runtime stops after the connection closed.
+    runtime: Arc<Runtime>,
+}
+
+impl Connection {
+    fn start(
+        runtime: &Arc<Runtime>,
+        connection: wtransport::Connection,
+        endpoint: Option<Endpoint<endpoint_side::Client>>,
+        client: bool,
+    ) -> Connection {
+        // What each side may send is what the other reads.
+        let (most_in, most_out) = if client {
+            (FROM_SERVER, FROM_CLIENT)
+        } else {
+            (FROM_CLIENT, FROM_SERVER)
+        };
+        let (arrive, incoming) = mpsc::channel();
+        let (ordered, to_send) = queue::unbounded_channel();
+
+        let datagrams = connection.clone();
+        let to_game = arrive.clone();
+        runtime.spawn(async move {
+            while let Ok(datagram) = datagrams.receive_datagram().await {
+                let bytes = datagram.payload().to_vec();
+                let received = Received {
+                    channel: Channel::Datagram,
+                    bytes,
+                };
+                if to_game.send(received).is_err() {
+                    break;
+                }
+            }
+        });
+
+        let streams = connection.clone();
+        let to_game = arrive.clone();
+        runtime.spawn(async move {
+            while let Ok(stream) = streams.accept_uni().await {
+                let to_game = to_game.clone();
+                // Each on its own, so that a loss delays only its message.
+                tokio::spawn(async move {
+                    if let Some(bytes) = read_whole(stream, most_in).await {
+                        let received = Received {
+                            channel: Channel::Message,
+                            bytes,
+                        };
+                        let _ = to_game.send(received);
+                    }
+                });
+            }
+        });
+
+        let closed = Arc::new(AtomicBool::new(false));
+        let watched = connection.clone();
+        let closing = Arc::clone(&closed);
+        runtime.spawn(async move {
+            watched.closed().await;
+            closing.store(true, Ordering::Release);
+        });
+
+        let stream = connection.clone();
+        runtime.spawn(async move {
+            let opened = if client {
+                match stream.open_bi().await {
+                    Ok(opening) => opening.await.ok(),
+                    Err(_) => None,
+                }
+            } else {
+                stream.accept_bi().await.ok()
+            };
+            let Some((send, receive)) = opened else {
+                return;
+            };
+            tokio::spawn(read_ordered(receive, arrive, most_in));
+            write_ordered(send, to_send).await;
+        });
+
+        Connection {
+            connection,
+            incoming,
+            next: None,
+            ordered,
+            closed,
+            most_out,
+            endpoint,
+            runtime: Arc::clone(runtime),
+        }
+    }
+
+    /// Waits up to `timeout` for something to arrive, which [`receive`](Transport::receive) then
+    /// gives. False if nothing came, or the connection closed.
+    pub fn wait(&mut self, timeout: Duration) -> bool {
+        if self.next.is_none() {
+            self.next = self.incoming.recv_timeout(timeout).ok();
+        }
+        self.next.is_some()
+    }
+
+    /// Whether the connection closed, from either side or because the other went quiet.
+    #[must_use]
+    pub fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::Acquire)
+    }
+
+    /// The other side's address.
+    #[must_use]
+    pub fn remote_address(&self) -> SocketAddr {
+        self.connection.remote_address()
+    }
+}
+
+impl Drop for Connection {
+    fn drop(&mut self) {
+        self.connection.close(VarInt::from_u32(0), b"");
+        // A client's runtime stops with it: first let the close reach the server, which would
+        // otherwise wait for the idle timeout.
+        if let Some(endpoint) = &self.endpoint {
+            let idle = async { tokio::time::timeout(CLOSING, endpoint.wait_idle()).await };
+            let _ = self.runtime.block_on(idle);
+        }
+    }
+}
+
+impl Transport for Connection {
+    /// What the connection takes now, which grows as QUIC learns the path. 0 if the other side
+    /// takes no datagrams, so that everything goes on streams.
+    fn max_datagram(&self) -> usize {
+        self.connection.max_datagram_size().unwrap_or(0)
+    }
+
+    /// Once the connection closed, sending drops the bytes as a lost datagram would be dropped:
+    /// [`is_closed`](Connection::is_closed) says so.
+    fn send(&mut self, channel: Channel, bytes: Vec<u8>) -> Result<(), SendError> {
+        let max = match channel {
+            Channel::Datagram => self.max_datagram(),
+            Channel::Message | Channel::Ordered => self.most_out,
+        };
+        if bytes.len() > max {
+            return Err(SendError::TooLarge {
+                len: bytes.len(),
+                max,
+            });
+        }
+        match channel {
+            Channel::Datagram => {
+                let _ = self.connection.send_datagram(bytes);
+            }
+            Channel::Message => {
+                let connection = self.connection.clone();
+                self.runtime.spawn(async move {
+                    let Ok(opening) = connection.open_uni().await else {
+                        return;
+                    };
+                    let Ok(mut stream) = opening.await else {
+                        return;
+                    };
+                    if stream.write_all(&bytes).await.is_ok() {
+                        let _ = stream.finish().await;
+                    }
+                });
+            }
+            Channel::Ordered => {
+                let _ = self.ordered.send(bytes);
+            }
+        }
+        Ok(())
+    }
+
+    fn receive(&mut self) -> Option<Received> {
+        self.next.take().or_else(|| self.incoming.try_recv().ok())
+    }
+}
+
+/// A message on a stream of its own, or nothing if it is too large or the stream broke.
+async fn read_whole(mut stream: RecvStream, most: usize) -> Option<Vec<u8>> {
+    let mut whole = Whole::new(most);
+    let mut piece = vec![0; PIECE];
+    loop {
+        match stream.read(&mut piece).await {
+            Ok(Some(n)) => {
+                if !whole.push(&piece[..n]) {
+                    stream.stop(VarInt::from_u32(0));
+                    return None;
+                }
+            }
+            Ok(None) => return Some(whole.into_bytes()),
+            Err(_) => return None,
+        }
+    }
+}
+
+async fn read_ordered(mut stream: RecvStream, to_game: mpsc::Sender<Received>, most: usize) {
+    let mut frames = Frames::new(most);
+    let mut piece = vec![0; PIECE];
+    while let Ok(Some(n)) = stream.read(&mut piece).await {
+        let Ok(messages) = frames.push(&piece[..n]) else {
+            return;
+        };
+        for bytes in messages {
+            let received = Received {
+                channel: Channel::Ordered,
+                bytes,
+            };
+            if to_game.send(received).is_err() {
+                return;
+            }
+        }
+    }
+}
+
+async fn write_ordered(mut stream: SendStream, mut to_send: queue::UnboundedReceiver<Vec<u8>>) {
+    while let Some(bytes) = to_send.recv().await {
+        if stream.write_all(&frame(&bytes)).await.is_err() {
+            return;
+        }
+    }
+}
