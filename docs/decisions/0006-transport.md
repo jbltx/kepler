@@ -1,4 +1,4 @@
-# 5. WebTransport for client and server
+# 6. WebTransport for client and server
 
 Date: 2026-12-29. Status: proposed.
 
