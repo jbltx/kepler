@@ -118,17 +118,16 @@ fn saved_replay() -> &'static [u8] {
     SAVED.get_or_init(|| recorded().0.to_bytes().expect("a replay"))
 }
 
-/// Restores a world from a snapshot. It only takes the bytes that a save of that state writes.
-///
-/// It doesn't tick the world afterwards yet: until #412 is fixed, a state can hold times far behind
-/// the UGAS clock, and the next tick catches up on each period in between. Fix that, then tick here.
+/// Restores a world from a snapshot. It only takes the bytes that a save of that state writes, and
+/// what it takes ticks without a panic and in bounded time.
 pub fn snapshot(data: &[u8]) {
     let bytes = framed(data, saved_world());
     let mut game = fresh();
     if game.world_mut().load(&bytes).is_err() {
         return;
     }
-    // Callers must ask this after a load: UGAS panics on an effect that the content lacks.
+    // Callers must ask this after a load: UGAS panics on an effect that the content lacks, and a
+    // tick catches up on all that is due before its clock.
     if game.check().is_err() {
         return;
     }
@@ -140,6 +139,10 @@ pub fn snapshot(data: &[u8]) {
     game.world()
         .hash()
         .expect("a world that saves can be hashed");
+    // A tick may still fail, with a Base Value that isn't finite.
+    for _ in 0..3 {
+        let _ = game.tick();
+    }
 }
 
 /// Reads a replay file. What it takes comes out the same, and plays without a panic.

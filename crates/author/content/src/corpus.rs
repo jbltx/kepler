@@ -116,7 +116,7 @@ fn invalid() {
     let expected = expected.as_map().unwrap();
     let names: BTreeSet<String> = expected.iter().map(|(name, _)| name.into()).collect();
     assert_eq!(names, files("conformance/invalid"));
-    assert_eq!(names.len(), 135);
+    assert_eq!(names.len(), 136);
 
     let mut wrong = Vec::new();
     for (name, why) in expected.iter() {

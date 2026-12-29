@@ -191,7 +191,8 @@ impl Player {
             let save = self.world.save().map_err(|e| e.to_string())?;
             self.world = new_world(&self.content);
             self.world.load(&save).map_err(|e| e.to_string())?;
-            kepler_ugas::check(&self.world).map_err(|e| e.to_string())?;
+            // The clock also moves between ticks here: no count of ticks to expect it at.
+            kepler_ugas::check(&self.world, None).map_err(|e| e.to_string())?;
         }
         Ok(())
     }
@@ -618,6 +619,7 @@ fn outcome<T>(success: &str, result: &Result<T, Refused>) -> Value {
             Reason::ContentMismatch => "content-mismatch",
             Reason::ValueMismatch => "value-mismatch",
             Reason::NotSupported => "not supported",
+            Reason::ClockMismatch => "clock-mismatch",
             Reason::InvalidTime => return json!({ "outcome": "refused" }),
         },
     };
