@@ -83,12 +83,13 @@ Write `major`, `minor` or `patch` there. `default` is the whole engine: all crat
 
 In a stack, the coordinator sets `review` on a PR only once the PR below it has merged.
 
-`main` doesn't need a branch to be up to date, so two green PRs can still break it together. CI runs on `main` after each merge. If `main` goes red, the coordinator fixes it forward first, before anything else merges.
+`main` doesn't need a branch to be up to date, so two green PRs can still break it together. CI runs on `main` after each merge, and is never cancelled there. The check `main-green` fails on every open PR while the newest run on `main` is red or still running. If `main` goes red, the coordinator fixes it forward first: the fixing PR gets the status `fix-forward` on its last commit, which lets its `main-green` pass:
+   `gh api repos/jbltx/kepler/statuses/<sha> -f state=success -f context=fix-forward && gh workflow run main-green.yml`
 
 After a merge, CI on `main` opens a `chore(baselines): stricter after #…` PR with the numbers that got better. It sets `gate` and `review` itself and merges by itself.
 
-**A looser gate** fails CI, for example a new exception, an equivalent mutant, a higher budget or a new golden file. A reviewer who didn't write the PR judges only whether the gate gets weaker for a good reason. If so, the coordinator sets the status `gate-review` on the last commit, then runs the gate again, because a status doesn't start CI:
-   `gh api repos/jbltx/kepler/statuses/<sha> -f state=success -f context=gate-review && gh run rerun <run-id> --failed`
+**A looser gate** fails CI, for example a new exception, an equivalent mutant, a higher budget or a new golden file. A reviewer who didn't write the PR judges only whether the gate gets weaker for a good reason. If so, the coordinator sets the status `gate-review` on the last commit. The check `loosening` runs on that status and turns green, with no rerun of the gate:
+   `gh api repos/jbltx/kepler/statuses/<sha> -f state=success -f context=gate-review`
 CI counts it only from the owner or this repo's bot, and never for a fork.
 
 **A PR that conflicts with `main`** gets no CI. Run `cargo xtask update <number or branch>`. It merges `main`, makes `Cargo.lock` again and keeps the lines that both sides added to the root `Cargo.toml`. If anything else conflicts, it names the files and pushes nothing: merge those by hand. For a stack, name the top PR. Its branches are updated from the bottom up.
