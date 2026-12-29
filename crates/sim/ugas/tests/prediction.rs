@@ -553,11 +553,14 @@ fn an_update_from_another_epoch_or_an_old_revision_is_ignored() {
     assert_eq!(client.mana(), 0.0);
 }
 
+/// Makes a valid update invalid.
+type Spoil = fn(&mut Update);
+
 #[test]
 fn an_invalid_update_discards_the_speculation_until_a_valid_one_comes() {
     let content = content();
     let server = Side::new(&content);
-    let cases: [(fn(&mut Update), InvalidUpdate); 8] = [
+    let cases: [(Spoil, InvalidUpdate); 8] = [
         (
             |u| u.resolved_through = 3,
             InvalidUpdate::WatermarkExceedsAllocated,
