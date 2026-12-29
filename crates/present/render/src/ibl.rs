@@ -516,9 +516,10 @@ pub fn box_projected(p: Vec3, direction: Vec3, probe: &Probe) -> Vec3 {
         p.y.clamp(probe.low.y, probe.high.y),
         p.z.clamp(probe.low.z, probe.high.z),
     );
-    // Along an axis that the ray doesn't go, it never leaves.
+    // Along an axis that the ray doesn't go, it never leaves. Only exact zero: a ray that leaves
+    // a face at a grazing angle still leaves through it.
     let leaves = |q: f32, d: f32, low: f32, high: f32| {
-        if d.abs() < 1e-6 {
+        if d == 0.0 {
             NEVER
         } else {
             ((high - q) / d).max((low - q) / d)
@@ -527,7 +528,8 @@ pub fn box_projected(p: Vec3, direction: Vec3, probe: &Probe) -> Vec3 {
     let t = leaves(q.x, direction.x, probe.low.x, probe.high.x)
         .min(leaves(q.y, direction.y, probe.low.y, probe.high.y))
         .min(leaves(q.z, direction.z, probe.low.z, probe.high.z));
-    let t = if t == NEVER { 0.0 } else { t };
+    // A tiny direction can overflow to infinity: it goes nowhere.
+    let t = if t >= NEVER { 0.0 } else { t };
     q + direction * t - probe.at
 }
 
