@@ -3,9 +3,10 @@ use crate::ibl::{Cube, Filter, IRRADIANCE_SIZE, LEVELS, PROBE_SIZE, PROBES, Prob
 use crate::light::lamps;
 use crate::mesh::{Mesh, Vertex, capsule, cube};
 use crate::post::{Camera, Passes, scene::Scene};
+use crate::shadow::{Atlas, CASTER_STRIDE, Plan, ShadowBudget};
 use crate::texture::{Pictures, Textures};
 use crate::view::{Matrix, face_matrix};
-use crate::{Error, Figure, Frame, Gpu, Light, Material, Probe, Shape, Thing, View};
+use crate::{Error, Figure, Frame, Gpu, Light, Material, Probe, Shape, Texture, Thing, View};
 use bytemuck::{Pod, Zeroable};
 use kepler_math::Vec3;
 use std::ops::Range;
@@ -17,20 +18,21 @@ const DEPTH: TextureFormat = TextureFormat::Depth32Float;
 const HDR: TextureFormat = TextureFormat::Rgba16Float;
 /// Smooth edges. Every graphics card can do 4.
 const SAMPLES: u32 = 4;
-const SHADOW_MAP: u16 = 2048;
 /// Linear light.
 const SKY: [f32; 3] = [0.50, 0.63, 0.78];
 /// The light of the sun on a surface that faces it, over π: what a white matt surface gives back.
 const SUN: [f32; 3] = [1.15, 1.08, 0.96];
 
-/// The shader, the BRDF that it calls and the BRDF's table, the light around and the clusters.
+/// The shader, the BRDF that it calls and the BRDF's table, the light around, the clusters and
+/// the shadows.
 fn shader() -> String {
     format!(
-        "const PROBES: u32 = {PROBES}u;\nconst LEVELS: u32 = {LEVELS}u;\n{}{}{}{}{}",
+        "const PROBES: u32 = {PROBES}u;\nconst LEVELS: u32 = {LEVELS}u;\n{}{}{}{}{}{}",
         crate::brdf::wgsl(3, 3),
         include_str!("brdf.wgsl"),
         include_str!("ibl.wgsl"),
         crate::cluster::wgsl(),
+        crate::shadow::wgsl(),
         include_str!("shader.wgsl")
     )
 }
@@ -51,11 +53,11 @@ const PLAIN: u8 = 0;
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct Globals {
     picture_from_world: Matrix,
-    sun_from_world: Matrix,
     eye: [f32; 3],
     sight: f32,
     to_sun: [f32; 3],
-    shadow_pixel: f32,
+    /// The first of the sun's cascades, or [`NONE`](crate::shadow::NONE).
+    sun_shadow: u32,
     sky: [f32; 3],
     /// How many of `probes` there are.
     probe_count: u32,
@@ -214,9 +216,16 @@ pub struct Renderer {
     /// [`GLOBALS`] of them, [`GLOBALS_STRIDE`] apart.
     globals: wgpu::Buffer,
     globals_group: wgpu::BindGroup,
-    shadow_map: wgpu::TextureView,
-    /// The shadow map, the lamps and their clusters.
+    atlas: Atlas,
+    /// The atlas, the lamps, their clusters, the views of the shadows and the cookies.
+    shadow_layout: wgpu::BindGroupLayout,
     shadow_group: wgpu::BindGroup,
+    shadow_sampler: wgpu::Sampler,
+    cookie_sampler: wgpu::Sampler,
+    /// The shadows of the last frame or capture, which its passes draw.
+    plan: Option<Plan>,
+    /// The pictures of the cookies on the graphics card.
+    cookies: Vec<Texture>,
     binner: Binner,
     /// Whether a pixel reads only the lamps of its cluster, or all of them, to compare.
     pub(crate) culled: bool,
@@ -285,9 +294,6 @@ impl Renderer {
                 }),
             )],
         );
-        let side = u32::from(SHADOW_MAP);
-        let usage = TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING;
-        let shadow_map = layer(device, [side; 2], DEPTH, 1, usage);
         let shadow_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("shadow"),
             mag_filter: wgpu::FilterMode::Linear,
@@ -295,42 +301,16 @@ impl Renderer {
             compare: Some(wgpu::CompareFunction::LessEqual),
             ..Default::default()
         });
+        let cookie_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("cookie"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
         let binner = Binner::new(gpu);
-        let storage = wgpu::BindingType::Buffer {
-            ty: wgpu::BufferBindingType::Storage { read_only: true },
-            has_dynamic_offset: false,
-            min_binding_size: None,
-        };
-        let (shadow_layout, shadow_group) = group(
-            device,
-            &[
-                (
-                    ShaderStages::VERTEX_FRAGMENT,
-                    wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Depth,
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    wgpu::BindingResource::TextureView(&shadow_map),
-                ),
-                (
-                    ShaderStages::VERTEX_FRAGMENT,
-                    wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
-                    wgpu::BindingResource::Sampler(&shadow_sampler),
-                ),
-                // Only the fragment stage: some devices have no storage in the vertex stage.
-                (
-                    ShaderStages::FRAGMENT,
-                    storage,
-                    binner.lights.as_entire_binding(),
-                ),
-                (
-                    ShaderStages::FRAGMENT,
-                    storage,
-                    binner.clusters.as_entire_binding(),
-                ),
-            ],
-        );
+        let atlas = Atlas::new(gpu, ShadowBudget::default());
+        let (shadow_layout, shadow_group) =
+            shadow_group(device, &atlas, &binner, &shadow_sampler, &cookie_sampler);
         let cubes = 1 + PROBES as u32;
         let environment = Cube::new(gpu, PROBE_SIZE, LEVELS, cubes);
         let irradiance = Cube::new(gpu, IRRADIANCE_SIZE, 1, cubes);
@@ -393,12 +373,25 @@ impl Renderer {
             picture: picture(&[format], SAMPLES, false),
             picture_layers: picture(&[HDR, HDR, HDR], SAMPLES, false),
             capture: picture(&[crate::ibl::FORMAT], 1, true),
-            // It draws the shadow map, so it can't read it.
-            shadow: pipeline(device, &shader, "shadow", &all[..1], &[], 1, false),
+            // It draws the atlas, so it can't read it.
+            shadow: pipeline(
+                device,
+                &shader,
+                "shadow",
+                &[Some(&atlas.caster_layout)],
+                &[],
+                1,
+                false,
+            ),
             globals,
             globals_group,
-            shadow_map,
+            atlas,
+            shadow_layout,
             shadow_group,
+            shadow_sampler,
+            cookie_sampler,
+            plan: None,
+            cookies: vec![],
             binner,
             culled: true,
             cube: Model::new(gpu, &cube()),
@@ -429,6 +422,39 @@ impl Renderer {
     /// each view.
     pub fn set_lights(&mut self, lights: &[Light]) {
         self.lights = lights.to_vec();
+    }
+
+    /// What each frame from now on may spend on shadows. See [`shadow`](crate::shadow).
+    pub fn set_shadow_budget(&mut self, gpu: &Gpu, budget: ShadowBudget) {
+        if self.atlas.set_budget(gpu, budget) {
+            let (layout, group) = shadow_group(
+                &gpu.device,
+                &self.atlas,
+                &self.binner,
+                &self.shadow_sampler,
+                &self.cookie_sampler,
+            );
+            (self.shadow_layout, self.shadow_group) = (layout, group);
+        }
+    }
+
+    /// What each frame may spend on shadows.
+    #[must_use]
+    pub fn shadow_budget(&self) -> ShadowBudget {
+        self.atlas.budget
+    }
+
+    /// The pictures that spots shine through, at most [`COOKIES`](crate::shadow::COOKIES): a
+    /// [`Light::cookie`] picks one by its index. Each is scaled to
+    /// [`COOKIE_SIZE`](crate::shadow::COOKIE_SIZE) on a side, and stretched over the square
+    /// around the spot's cone, its top toward the spot's up. sRGB, as in a picture editor.
+    /// Sends them only when they change.
+    pub fn set_cookies(&mut self, gpu: &Gpu, pictures: &[Texture]) {
+        let pictures = &pictures[..pictures.len().min(crate::shadow::COOKIES)];
+        if self.cookies != pictures {
+            self.atlas.set_cookies(gpu, pictures);
+            self.cookies = pictures.to_vec();
+        }
     }
 
     /// The light from all around that the probes don't give: the first cube of `cube`, which
@@ -500,7 +526,8 @@ impl Renderer {
         let at = view.eye;
         let drawn = self.prepare(gpu, things, &[], figures);
         let grid = self.write_lamps(gpu, view, 1.0, false);
-        let globals = globals(view, [1, 1], grid, &[]);
+        let sun = self.plan.as_ref().map_or(crate::shadow::NONE, |p| p.sun);
+        let globals = globals(view, [1, 1], grid, sun, &[]);
         self.write_globals(gpu, 0, &globals);
         self.write_faces(gpu, 1, &globals, at);
         self.capture_depth(gpu, cube.size());
@@ -593,10 +620,15 @@ impl Renderer {
         }
     }
 
-    /// Sends the lamps of a frame seen by `view`, and gives their grid.
-    fn write_lamps(&self, gpu: &Gpu, view: &View, aspect: f32, culled: bool) -> Grid {
-        let (lamps, first) = lamps(&self.lights, view.eye);
+    /// Sends the lamps of a frame seen by `view` and their shadows, and gives their grid.
+    fn write_lamps(&mut self, gpu: &Gpu, view: &View, aspect: f32, culled: bool) -> Grid {
+        let (given, first) = crate::light::chosen(&self.lights, view.eye);
+        let plan = Plan::of(view, aspect, &self.lights, &given, first, self.atlas.budget);
+        let mut lamps = lamps(&self.lights, view.eye).0;
+        plan.apply(&mut lamps);
         self.binner.write(gpu, &lamps);
+        self.atlas.write(gpu, &plan);
+        self.plan = Some(plan);
         Grid::new(view, aspect, first, lamps.len(), culled)
     }
 
@@ -635,16 +667,41 @@ impl Renderer {
         }
     }
 
+    /// Draws each view of the plan into its tile of the atlas: a pass for each page it uses.
     fn shadows(&self, encoder: &mut wgpu::CommandEncoder, drawn: &Drawn) {
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("shadow"),
-            depth_stencil_attachment: Some(cleared(&self.shadow_map, wgpu::StoreOp::Store)),
-            ..Default::default()
-        });
-        pass.set_pipeline(&self.shadow);
-        pass.set_bind_group(0, &self.globals_group, &[0]);
-        self.models(&mut pass, &drawn.things, None);
-        self.figures(&mut pass, &drawn.figures, false);
+        let Some(plan) = &self.plan else { return };
+        for (page, layer) in (0..).zip(&self.atlas.layers) {
+            let tiles: Vec<(usize, crate::shadow::Tile)> = (0..)
+                .zip(&plan.drawn)
+                .filter(|(_, (_, t))| t.page == page)
+                .map(|(slot, &(_, t))| (slot, t))
+                .collect();
+            if tiles.is_empty() {
+                continue;
+            }
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("shadow"),
+                depth_stencil_attachment: Some(cleared(layer, wgpu::StoreOp::Store)),
+                ..Default::default()
+            });
+            pass.set_pipeline(&self.shadow);
+            for (slot, t) in tiles {
+                #[allow(clippy::cast_precision_loss)] // Within the atlas.
+                pass.set_viewport(
+                    t.x as f32,
+                    t.y as f32,
+                    t.size as f32,
+                    t.size as f32,
+                    0.0,
+                    1.0,
+                );
+                pass.set_scissor_rect(t.x, t.y, t.size, t.size);
+                let offset = u32::try_from(slot as u64 * CASTER_STRIDE).expect("at most 64 KiB");
+                pass.set_bind_group(0, &self.atlas.caster_group, &[offset]);
+                self.models(&mut pass, &drawn.things, None);
+                self.figures(&mut pass, &drawn.figures, false);
+            }
+        }
     }
 
     /// The sky, then the scene over it, into each face of cube `index` of `cube`, with the
@@ -703,7 +760,8 @@ impl Renderer {
         if self.post.as_ref().is_some_and(|post| post.chain.jitters()) {
             grid = grid.jittered(frame.size);
         }
-        let mut globals = globals(view, frame.size, grid, &self.probes);
+        let sun = self.plan.as_ref().map_or(crate::shadow::NONE, |p| p.sun);
+        let mut globals = globals(view, frame.size, grid, sun, &self.probes);
         let camera = Camera::of(view, aspect);
         if let Some(post) = &mut self.post {
             post.chain.prepare(gpu, frame.size, 1);
@@ -869,7 +927,13 @@ fn parts(instances: &mut Vec<Instance>, all: &[Thing], is_sign: bool) -> [Part; 
 }
 
 #[allow(clippy::cast_precision_loss)] // A picture is never 2^24 pixels wide.
-fn globals(view: &View, [width, height]: [u32; 2], grid: Grid, probes: &[Probe]) -> Globals {
+fn globals(
+    view: &View,
+    [width, height]: [u32; 2],
+    grid: Grid,
+    sun_shadow: u32,
+    probes: &[Probe],
+) -> Globals {
     let sun = view.to_sun.normalized().unwrap_or(Vec3::Y);
     let mut boxes = [ProbeBox::default(); PROBES];
     for (b, p) in boxes.iter_mut().zip(probes) {
@@ -877,11 +941,10 @@ fn globals(view: &View, [width, height]: [u32; 2], grid: Grid, probes: &[Probe])
     }
     Globals {
         picture_from_world: view.matrix(width as f32 / height as f32),
-        sun_from_world: view.sun_matrix(),
         eye: [view.eye.x, view.eye.y, view.eye.z],
         sight: view.sight,
         to_sun: [sun.x, sun.y, sun.z],
-        shadow_pixel: 2.0 * view.shadows / f32::from(SHADOW_MAP),
+        sun_shadow,
         sky: SKY,
         probe_count: u32::try_from(probes.len().min(PROBES)).expect("a few"),
         sun: SUN,
@@ -889,6 +952,72 @@ fn globals(view: &View, [width, height]: [u32; 2], grid: Grid, probes: &[Probe])
         grid,
         probes: boxes,
     }
+}
+
+/// The group of the shadows and the lamps: the atlas, its sampler, the lamps, their clusters, the
+/// views of the shadows, the cookies and their sampler.
+fn shadow_group(
+    device: &wgpu::Device,
+    atlas: &Atlas,
+    binner: &Binner,
+    shadow_sampler: &wgpu::Sampler,
+    cookie_sampler: &wgpu::Sampler,
+) -> (wgpu::BindGroupLayout, wgpu::BindGroup) {
+    let storage = wgpu::BindingType::Buffer {
+        ty: wgpu::BufferBindingType::Storage { read_only: true },
+        has_dynamic_offset: false,
+        min_binding_size: None,
+    };
+    group(
+        device,
+        &[
+            (
+                ShaderStages::FRAGMENT,
+                wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Depth,
+                    view_dimension: wgpu::TextureViewDimension::D2Array,
+                    multisampled: false,
+                },
+                wgpu::BindingResource::TextureView(&atlas.pages),
+            ),
+            (
+                ShaderStages::FRAGMENT,
+                wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
+                wgpu::BindingResource::Sampler(shadow_sampler),
+            ),
+            // Only the fragment stage: some devices have no storage in the vertex stage. With the
+            // BRDF's tables these are the four that every device allows in a stage.
+            (
+                ShaderStages::FRAGMENT,
+                storage,
+                binner.lights.as_entire_binding(),
+            ),
+            (
+                ShaderStages::FRAGMENT,
+                storage,
+                binner.clusters.as_entire_binding(),
+            ),
+            (
+                ShaderStages::FRAGMENT,
+                storage,
+                atlas.views.as_entire_binding(),
+            ),
+            (
+                ShaderStages::FRAGMENT,
+                wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2Array,
+                    multisampled: false,
+                },
+                wgpu::BindingResource::TextureView(&atlas.cookie_view),
+            ),
+            (
+                ShaderStages::FRAGMENT,
+                wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                wgpu::BindingResource::Sampler(cookie_sampler),
+            ),
+        ],
+    )
 }
 
 fn instance_buffer(device: &wgpu::Device, count: usize) -> wgpu::Buffer {
@@ -1025,7 +1154,9 @@ fn pipeline(
             buffers: &VERTEX_BUFFERS.map(Some),
         },
         primitive: wgpu::PrimitiveState {
-            cull_mode: Some(wgpu::Face::Back),
+            // Shadows come from both sides: a face of a cube is a mirrored picture, and a thin
+            // thing seen from its back still casts.
+            cull_mode: (!colors.is_empty()).then_some(wgpu::Face::Back),
             front_face: if mirrored {
                 wgpu::FrontFace::Cw
             } else {
@@ -1177,7 +1308,7 @@ mod tests {
     }
 
     #[test]
-    fn the_shader_gets_a_sun_of_length_one_and_the_size_of_a_shadow_pixel() {
+    fn the_shader_gets_a_sun_of_length_one_and_its_cascades() {
         let view = View {
             eye: Vec3::new(1.0, 2.0, 3.0),
             target: Vec3::ZERO,
@@ -1186,19 +1317,18 @@ mod tests {
             shadows: 1024.0,
             sight: 70.0,
         };
-        let globals = globals(&view, [400, 200], Grid::default(), &[]);
+        let globals = globals(&view, [400, 200], Grid::default(), 4, &[]);
         assert_eq!(globals.picture_from_world, view.matrix(2.0));
         assert_eq!(globals.to_sun, [0.0, 0.0, 1.0]);
         assert_eq!((globals.eye, globals.sight), ([1.0, 2.0, 3.0], 70.0));
-        // 2048 m on 2048 pixels.
-        assert_eq!(globals.shadow_pixel, 1.0);
+        assert_eq!(globals.sun_shadow, 4);
         // A view without a sun has it straight above.
         let dark = View {
             to_sun: Vec3::ZERO,
             ..view
         };
         assert_eq!(
-            super::globals(&dark, [1, 1], Grid::default(), &[]).to_sun,
+            super::globals(&dark, [1, 1], Grid::default(), 0, &[]).to_sun,
             [0.0, 1.0, 0.0]
         );
     }
@@ -1244,11 +1374,10 @@ mod tests {
                 "picture_from_world",
                 offset_of!(Globals, picture_from_world),
             ),
-            ("sun_from_world", offset_of!(Globals, sun_from_world)),
             ("eye", offset_of!(Globals, eye)),
             ("sight", offset_of!(Globals, sight)),
             ("to_sun", offset_of!(Globals, to_sun)),
-            ("shadow_pixel", offset_of!(Globals, shadow_pixel)),
+            ("sun_shadow", offset_of!(Globals, sun_shadow)),
             ("sky", offset_of!(Globals, sky)),
             ("probe_count", offset_of!(Globals, probe_count)),
             ("sun", offset_of!(Globals, sun)),
@@ -1285,7 +1414,8 @@ mod tests {
             ("offset", offset_of!(Lamp, offset)),
             ("cos_outer", offset_of!(Lamp, cos_outer)),
             ("sin_outer", offset_of!(Lamp, sin_outer)),
-            ("pad", offset_of!(Lamp, pad)),
+            ("shadow", offset_of!(Lamp, shadow)),
+            ("cookie", offset_of!(Lamp, cookie)),
         ];
         assert_eq!(found, expected);
         assert_eq!(span as usize, size_of::<Lamp>());
@@ -1460,6 +1590,8 @@ mod tests {
                         outer: 0.6,
                     }
                 },
+                shadows: false,
+                cookie: None,
             })
             .collect();
         renderer.set_lights(&lights);
@@ -1580,7 +1712,7 @@ mod tests {
         };
         renderer.set_probes(&[broken, b, unfaded]);
         assert_eq!(renderer.probes, [b]);
-        let g = globals(&VIEW, [1, 1], Grid::default(), &renderer.probes);
+        let g = globals(&VIEW, [1, 1], Grid::default(), 0, &renderer.probes);
         assert_eq!(g.probe_count, 1);
         assert_eq!(g.probes[0], ProbeBox::new(&b));
         assert_eq!(g.probes[1], ProbeBox::default());

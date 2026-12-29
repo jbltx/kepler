@@ -6,7 +6,7 @@ Small scenes that each show one feature of the renderer. Each runs in a window, 
 | Sample | Shows |
 |---|---|
 | `materials` | Spheres from dark to light, with pictures of colour, roughness and metalness, normal maps and both. Behind them a grid from rough to smooth and from dielectric to metal, and two lamps. They stand in a room open to the sky, which a reflection probe captures. A switch splits the screen: without the probe on the left. |
-| `lighting` | A square at night under 256 lamps of every colour temperature, spots from above and the moon as a parallel light. Each pixel reads only the lamps of its cluster. |
+| `lighting` | A square at night under 256 lamps of every colour temperature, spots from above and the moon as a parallel light. Each pixel reads only the lamps of its cluster. A switch for the shadows of each kind: cascades for the moon, a view for each spot, cubes for the nearest lamps. The spots shine through a window, a cookie. |
 | `occlusion` | GTAO in a room with corners, pillars, stairs and a table, and the occlusion buffer alone. |
 | `bloom` | A street at night: exposure, bloom, and ACES against light cut at 1. |
 | `antialiasing` | Wires, a fence and black and white tiles, FXAA and a zoomed inset. An MSAA switch waits for #448. |
@@ -37,7 +37,8 @@ turn the dials, the arrows move the line, H hides the panel, and dragging turns 
 - `--bench` and `run.mjs bench` fail if a stage takes longer than the `budget` of its `stage.toml`,
   or a frame longer than 8 ms.
 - The unit tests of `lighting` check that no cluster is over its budget of lamps, so its bench
-  measures 256 lamps that all light.
+  measures 256 lamps that all light, and that the moon, every spot and the nearest lamps fill the
+  budget of shadows.
 - The unit tests draw every switch and every split of every sample on a device that draws nothing,
   so a wrong shader fails without a graphics card too.
 

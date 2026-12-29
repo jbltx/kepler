@@ -1,5 +1,6 @@
-//! Draws a list of [`Thing`]s and [`Figure`]s, lit by one sun with shadows and many [`Light`]s,
-//! as a [`View`] sees them. Lamps are culled in clusters, see [`cluster`]. Each surface has a
+//! Draws a list of [`Thing`]s and [`Figure`]s, lit by one sun and many [`Light`]s, as a [`View`]
+//! sees them. Lamps are culled in clusters, see [`cluster`], and shadows share an atlas, see
+//! [`shadow`]. Each surface has a
 //! [`Material`], lit by the GGX model of [`brdf`].
 //!
 //! It knows nothing about the simulation: it takes values and gives nothing back, so drawing can't
@@ -19,6 +20,7 @@ mod mesh;
 mod overlay;
 pub mod post;
 mod renderer;
+pub mod shadow;
 mod texture;
 mod view;
 
@@ -27,6 +29,7 @@ pub use ibl::Probe;
 pub use light::{LIGHTS, temperature};
 pub use overlay::{Overlay, Quad};
 pub use renderer::Renderer;
+pub use shadow::ShadowBudget;
 pub use view::View;
 
 use kepler_math::{Transform, Vec3};
@@ -116,8 +119,8 @@ impl Default for Material {
     }
 }
 
-/// A light: from a point all around or in a cone, or from far away as the sun. It casts no
-/// shadows. See [`Renderer::set_lights`].
+/// A light: from a point all around or in a cone, or from far away as the sun. It casts shadows
+/// when asked and the frame's budget has room, see [`shadow`]. See [`Renderer::set_lights`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Light {
     /// Doesn't matter for a [`Beam::Parallel`] light.
@@ -132,6 +135,13 @@ pub struct Light {
     /// light.
     pub reach: f32,
     pub beam: Beam,
+    /// Whether things cast its shadows: cascades for a parallel light, a cube for a bulb, one map
+    /// for a spot, or a cube for a spot wider than [`shadow::WIDEST_SPOT`]. The frame's
+    /// [`ShadowBudget`] decides which lights get them.
+    pub shadows: bool,
+    /// For a spot up to [`shadow::WIDEST_SPOT`]: the picture of [`Renderer::set_cookies`] that
+    /// its light shines through, as through a window or leaves. Others leave it out.
+    pub cookie: Option<u16>,
 }
 
 /// Where a [`Light`] shines.

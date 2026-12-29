@@ -15,7 +15,10 @@ struct Lamp {
     offset: f32,
     cos_outer: f32,
     sin_outer: f32,
-    pad: vec2f,
+    // The first of its views in the atlas, with `CUBE` for six, or `NO_VIEW`. See shadow.wgsl.
+    shadow: u32,
+    // The layer of its cookie, or `NO_VIEW`.
+    cookie: u32,
 }
 
 // How a view is cut. See `Grid` in cluster.rs.

@@ -111,6 +111,7 @@ impl Drawer {
         }
         for (i, renderer) in self.renderers[..count].iter_mut().enumerate() {
             renderer.set_lights(&scene.lights);
+            renderer.set_cookies(gpu, &scene.cookies);
             let bare = compare && i == 0;
             renderer.set_probes(if bare { &[] } else { &scene.probes });
         }
