@@ -1,9 +1,11 @@
+use crate::cluster::{Binner, Grid};
 use crate::ibl::{Cube, Filter, IRRADIANCE_SIZE, LEVELS, PROBE_SIZE, PROBES, ProbeBox};
+use crate::light::lamps;
 use crate::mesh::{Mesh, Vertex, capsule, cube};
 use crate::post::{Camera, Passes, scene::Scene};
 use crate::texture::{Pictures, Textures};
 use crate::view::{Matrix, face_matrix};
-use crate::{Beam, Error, Figure, Frame, Gpu, Light, Material, Probe, Shape, Thing, View};
+use crate::{Error, Figure, Frame, Gpu, Light, Material, Probe, Shape, Thing, View};
 use bytemuck::{Pod, Zeroable};
 use kepler_math::Vec3;
 use std::ops::Range;
@@ -20,16 +22,15 @@ const SHADOW_MAP: u16 = 2048;
 const SKY: [f32; 3] = [0.50, 0.63, 0.78];
 /// The light of the sun on a surface that faces it, over π: what a white matt surface gives back.
 const SUN: [f32; 3] = [1.15, 1.08, 0.96];
-/// The most [`Light`]s that a frame has. See [`Renderer::set_lights`].
-pub const LIGHTS: usize = 8;
 
-/// The shader, the BRDF that it calls and the BRDF's table, and the light around.
+/// The shader, the BRDF that it calls and the BRDF's table, the light around and the clusters.
 fn shader() -> String {
     format!(
-        "const PROBES: u32 = {PROBES}u;\nconst LEVELS: u32 = {LEVELS}u;\n{}{}{}{}",
+        "const PROBES: u32 = {PROBES}u;\nconst LEVELS: u32 = {LEVELS}u;\n{}{}{}{}{}",
         crate::brdf::wgsl(),
         include_str!("brdf.wgsl"),
         include_str!("ibl.wgsl"),
+        crate::cluster::wgsl(),
         include_str!("shader.wgsl")
     )
 }
@@ -56,80 +57,13 @@ struct Globals {
     to_sun: [f32; 3],
     shadow_pixel: f32,
     sky: [f32; 3],
-    /// How many of `lights` there are.
-    lamps: u32,
-    sun: [f32; 3],
     /// How many of `probes` there are.
     probe_count: u32,
-    lights: [Lamp; LIGHTS],
+    sun: [f32; 3],
+    pad: u32,
+    /// The lamps of the frame and its clusters.
+    grid: Grid,
     probes: [ProbeBox; PROBES],
-}
-
-/// A [`Light`] for the shader.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
-struct Lamp {
-    at: [f32; 3],
-    reach: f32,
-    /// Linear, times the strength and π, as [`SUN`] is.
-    color: [f32; 3],
-    /// The cone: `dot(toward, -to_light) * scale + offset`, between 0 and 1, then squared, as
-    /// glTF's KHR_lights_punctual has it. With 0 and 1 it lights all around.
-    scale: f32,
-    toward: [f32; 3],
-    offset: f32,
-}
-
-impl Lamp {
-    fn new(light: &Light) -> Self {
-        let (toward, scale, offset) = match light.beam {
-            Beam::Around => (Vec3::Y, 0.0, 1.0),
-            Beam::Cone {
-                toward,
-                inner,
-                outer,
-            } => {
-                let outer = outer.clamp(0.0, std::f32::consts::PI);
-                let (inner, outer) = (inner.clamp(0.0, outer).cos(), outer.cos());
-                // Narrow cones keep their real width: their cosines differ by less than 1e-4.
-                // Only a cone of no width, at the resolution of f32 near 1, gets a hard edge.
-                let scale = 1.0 / (inner - outer).max(f32::EPSILON);
-                (
-                    toward.normalized().unwrap_or(-Vec3::Y),
-                    scale,
-                    -outer * scale,
-                )
-            }
-        };
-        let strength = light.strength.max(0.0) * std::f32::consts::PI;
-        Self {
-            at: [light.at.x, light.at.y, light.at.z],
-            reach: light.reach.max(0.0),
-            color: light.color.map(|c| linear(c) * strength),
-            scale,
-            toward: [toward.x, toward.y, toward.z],
-            offset,
-        }
-    }
-}
-
-/// From sRGB, as the shader turns colours into light.
-fn linear(c: u8) -> f32 {
-    (f32::from(c) / 255.0).powf(2.2)
-}
-
-/// The lamps of a frame: at most [`LIGHTS`], those nearest to `eye`, which light what one sees
-/// best. Those that give no light are left out. A tie keeps the order given.
-fn lamps(lights: &[Light], eye: Vec3) -> Vec<Lamp> {
-    let mut lit: Vec<&Light> = lights
-        .iter()
-        .filter(|l| l.strength > 0.0 && l.reach > 0.0 && l.color != [0; 3] && l.at.is_finite())
-        .collect();
-    lit.sort_by(|a, b| {
-        let far = |l: &Light| (l.at - eye).length_squared();
-        far(a).total_cmp(&far(b))
-    });
-    lit.into_iter().take(LIGHTS).map(Lamp::new).collect()
 }
 
 /// A [`Thing`] for the shader.
@@ -281,7 +215,11 @@ pub struct Renderer {
     globals: wgpu::Buffer,
     globals_group: wgpu::BindGroup,
     shadow_map: wgpu::TextureView,
+    /// The shadow map, the lamps and their clusters.
     shadow_group: wgpu::BindGroup,
+    binner: Binner,
+    /// Whether a pixel reads only the lamps of its cluster, or all of them, to compare.
+    pub(crate) culled: bool,
     cube: Model,
     capsule: Model,
     instances: wgpu::Buffer,
@@ -334,6 +272,7 @@ impl Renderer {
         let (globals_layout, globals_group) = group(
             device,
             &[(
+                ShaderStages::VERTEX_FRAGMENT,
                 wgpu::BindingType::Buffer {
                     ty: wgpu::BufferBindingType::Uniform,
                     has_dynamic_offset: true,
@@ -356,10 +295,17 @@ impl Renderer {
             compare: Some(wgpu::CompareFunction::LessEqual),
             ..Default::default()
         });
+        let binner = Binner::new(gpu);
+        let storage = wgpu::BindingType::Buffer {
+            ty: wgpu::BufferBindingType::Storage { read_only: true },
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        };
         let (shadow_layout, shadow_group) = group(
             device,
             &[
                 (
+                    ShaderStages::VERTEX_FRAGMENT,
                     wgpu::BindingType::Texture {
                         sample_type: wgpu::TextureSampleType::Depth,
                         view_dimension: wgpu::TextureViewDimension::D2,
@@ -368,8 +314,20 @@ impl Renderer {
                     wgpu::BindingResource::TextureView(&shadow_map),
                 ),
                 (
+                    ShaderStages::VERTEX_FRAGMENT,
                     wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
                     wgpu::BindingResource::Sampler(&shadow_sampler),
+                ),
+                // Only the fragment stage: some devices have no storage in the vertex stage.
+                (
+                    ShaderStages::FRAGMENT,
+                    storage,
+                    binner.lights.as_entire_binding(),
+                ),
+                (
+                    ShaderStages::FRAGMENT,
+                    storage,
+                    binner.clusters.as_entire_binding(),
                 ),
             ],
         );
@@ -393,14 +351,17 @@ impl Renderer {
             device,
             &[
                 (
+                    ShaderStages::VERTEX_FRAGMENT,
                     cube_array,
                     wgpu::BindingResource::TextureView(&environment_view),
                 ),
                 (
+                    ShaderStages::VERTEX_FRAGMENT,
                     cube_array,
                     wgpu::BindingResource::TextureView(&irradiance_view),
                 ),
                 (
+                    ShaderStages::VERTEX_FRAGMENT,
                     wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     wgpu::BindingResource::Sampler(&smooth),
                 ),
@@ -431,6 +392,8 @@ impl Renderer {
             globals_group,
             shadow_map,
             shadow_group,
+            binner,
+            culled: true,
             cube: Model::new(gpu, &cube()),
             capsule: Model::new(gpu, &capsule()),
             instances: instance_buffer(device, 1024),
@@ -453,8 +416,10 @@ impl Renderer {
         renderer
     }
 
-    /// Lights each frame from now on with `lights`, besides the sun: at most [`LIGHTS`], those
-    /// nearest to the eye. They are the same for each view.
+    /// Lights each frame from now on with `lights`, besides the sun: every parallel light, and
+    /// lamps up to [`LIGHTS`](crate::LIGHTS) in all, those nearest to the eye. A pixel reads only
+    /// the lamps that reach its cluster, see [`cluster`](crate::cluster). They are the same for
+    /// each view.
     pub fn set_lights(&mut self, lights: &[Light]) {
         self.lights = lights.to_vec();
     }
@@ -527,7 +492,8 @@ impl Renderer {
     ) {
         let at = view.eye;
         let drawn = self.prepare(gpu, things, &[], figures);
-        let globals = globals(view, [1, 1], &self.lights, &[]);
+        let grid = self.write_lamps(gpu, view, 1.0, false);
+        let globals = globals(view, [1, 1], grid, &[]);
         self.write_globals(gpu, 0, &globals);
         self.write_faces(gpu, 1, &globals, at);
         self.capture_depth(gpu, cube.size());
@@ -620,6 +586,13 @@ impl Renderer {
         }
     }
 
+    /// Sends the lamps of a frame seen by `view`, and gives their grid.
+    fn write_lamps(&self, gpu: &Gpu, view: &View, aspect: f32, culled: bool) -> Grid {
+        let (lamps, first) = lamps(&self.lights, view.eye);
+        self.binner.write(gpu, &lamps);
+        Grid::new(view, aspect, first, lamps.len(), culled)
+    }
+
     fn write_globals(&self, gpu: &Gpu, slot: usize, globals: &Globals) {
         gpu.queue.write_buffer(
             &self.globals,
@@ -629,13 +602,18 @@ impl Renderer {
     }
 
     /// The globals of the six faces of a cube seen from `at`, from `slot` on. They see the
-    /// environment alone, as the probes may be what they capture.
+    /// environment alone, as the probes may be what they capture, and every lamp, as the
+    /// clusters are those of the frame.
     fn write_faces(&self, gpu: &Gpu, slot: usize, frame: &Globals, at: Vec3) {
         for face in 0..6 {
             let globals = Globals {
                 picture_from_world: face_matrix(at, face),
                 eye: [at.x, at.y, at.z],
                 probe_count: 0,
+                grid: Grid {
+                    culled: 0,
+                    ..frame.grid
+                },
                 ..*frame
             };
             self.write_globals(gpu, slot + face, &globals);
@@ -712,9 +690,11 @@ impl Renderer {
         figures: &[Figure],
     ) {
         let drawn = self.prepare(gpu, things, signs, figures);
-        let mut globals = globals(view, frame.size, &self.lights, &self.probes);
         #[allow(clippy::cast_precision_loss)] // A picture is never 2^24 pixels wide.
-        let camera = Camera::of(view, frame.size[0] as f32 / frame.size[1] as f32);
+        let aspect = frame.size[0] as f32 / frame.size[1] as f32;
+        let grid = self.write_lamps(gpu, view, aspect, self.culled);
+        let mut globals = globals(view, frame.size, grid, &self.probes);
+        let camera = Camera::of(view, aspect);
         if let Some(post) = &mut self.post {
             post.chain.prepare(gpu, frame.size, 1);
             globals.picture_from_world = camera.jittered(post.chain.jitter(0), frame.size);
@@ -736,6 +716,9 @@ impl Renderer {
             self.layers = Some((frame.size, layer(self.format), layer(DEPTH)));
         }
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        if self.culled {
+            self.binner.bin(gpu, &mut encoder, &grid);
+        }
         self.shadows(&mut encoder, &drawn);
         for &i in &stale {
             let cube = u32::try_from(i + 1).expect("a few");
@@ -876,11 +859,8 @@ fn parts(instances: &mut Vec<Instance>, all: &[Thing], is_sign: bool) -> [Part; 
 }
 
 #[allow(clippy::cast_precision_loss)] // A picture is never 2^24 pixels wide.
-fn globals(view: &View, [width, height]: [u32; 2], lights: &[Light], probes: &[Probe]) -> Globals {
+fn globals(view: &View, [width, height]: [u32; 2], grid: Grid, probes: &[Probe]) -> Globals {
     let sun = view.to_sun.normalized().unwrap_or(Vec3::Y);
-    let lamps = self::lamps(lights, view.eye);
-    let mut lights = [Lamp::default(); LIGHTS];
-    lights[..lamps.len()].copy_from_slice(&lamps);
     let mut boxes = [ProbeBox::default(); PROBES];
     for (b, p) in boxes.iter_mut().zip(probes) {
         *b = ProbeBox::new(p);
@@ -893,10 +873,10 @@ fn globals(view: &View, [width, height]: [u32; 2], lights: &[Light], probes: &[P
         to_sun: [sun.x, sun.y, sun.z],
         shadow_pixel: 2.0 * view.shadows / f32::from(SHADOW_MAP),
         sky: SKY,
-        lamps: u32::try_from(lamps.len()).expect("a few"),
-        sun: SUN,
         probe_count: u32::try_from(probes.len().min(PROBES)).expect("a few"),
-        lights,
+        sun: SUN,
+        pad: 0,
+        grid,
         probes: boxes,
     }
 }
@@ -952,16 +932,18 @@ fn cleared(
 /// What a shader reads, numbered from zero.
 fn group(
     device: &wgpu::Device,
-    parts: &[(wgpu::BindingType, wgpu::BindingResource<'_>)],
+    parts: &[(ShaderStages, wgpu::BindingType, wgpu::BindingResource<'_>)],
 ) -> (wgpu::BindGroupLayout, wgpu::BindGroup) {
     let layout: Vec<_> = (0..)
         .zip(parts)
-        .map(|(binding, (ty, _))| wgpu::BindGroupLayoutEntry {
-            binding,
-            visibility: ShaderStages::VERTEX_FRAGMENT,
-            ty: *ty,
-            count: None,
-        })
+        .map(
+            |(binding, (visibility, ty, _))| wgpu::BindGroupLayoutEntry {
+                binding,
+                visibility: *visibility,
+                ty: *ty,
+                count: None,
+            },
+        )
         .collect();
     let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: None,
@@ -969,7 +951,7 @@ fn group(
     });
     let entries: Vec<_> = (0..)
         .zip(parts)
-        .map(|(binding, (_, resource))| wgpu::BindGroupEntry {
+        .map(|(binding, (_, _, resource))| wgpu::BindGroupEntry {
             binding,
             resource: resource.clone(),
         })
@@ -1066,7 +1048,9 @@ fn pipeline(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Beam;
     use crate::ibl::Cube;
+    use crate::light::Lamp;
     use kepler_math::{Quat, Transform, Vec3};
     use std::mem::offset_of;
     use wgpu::naga;
@@ -1192,7 +1176,7 @@ mod tests {
             shadows: 1024.0,
             sight: 70.0,
         };
-        let globals = globals(&view, [400, 200], &[], &[]);
+        let globals = globals(&view, [400, 200], Grid::default(), &[]);
         assert_eq!(globals.picture_from_world, view.matrix(2.0));
         assert_eq!(globals.to_sun, [0.0, 0.0, 1.0]);
         assert_eq!((globals.eye, globals.sight), ([1.0, 2.0, 3.0], 70.0));
@@ -1204,7 +1188,7 @@ mod tests {
             ..view
         };
         assert_eq!(
-            super::globals(&dark, [1, 1], &[], &[]).to_sun,
+            super::globals(&dark, [1, 1], Grid::default(), &[]).to_sun,
             [0.0, 1.0, 0.0]
         );
     }
@@ -1238,10 +1222,10 @@ mod tests {
             ("to_sun", offset_of!(Globals, to_sun)),
             ("shadow_pixel", offset_of!(Globals, shadow_pixel)),
             ("sky", offset_of!(Globals, sky)),
-            ("lamps", offset_of!(Globals, lamps)),
-            ("sun", offset_of!(Globals, sun)),
             ("probe_count", offset_of!(Globals, probe_count)),
-            ("lights", offset_of!(Globals, lights)),
+            ("sun", offset_of!(Globals, sun)),
+            ("pad", offset_of!(Globals, pad)),
+            ("grid", offset_of!(Globals, grid)),
             ("probes", offset_of!(Globals, probes)),
         ];
         assert_eq!(found, expected);
@@ -1271,17 +1255,30 @@ mod tests {
             ("scale", offset_of!(Lamp, scale)),
             ("toward", offset_of!(Lamp, toward)),
             ("offset", offset_of!(Lamp, offset)),
+            ("cos_outer", offset_of!(Lamp, cos_outer)),
+            ("sin_outer", offset_of!(Lamp, sin_outer)),
+            ("pad", offset_of!(Lamp, pad)),
         ];
         assert_eq!(found, expected);
         assert_eq!(span as usize, size_of::<Lamp>());
-        // As many as the shader has room for.
-        let lights = members.iter().find(|m| m.name.as_deref() == Some("lights"));
-        let room = &module.types[lights.unwrap().ty].inner;
-        let size = naga::ArraySize::Constant((LIGHTS as u32).try_into().unwrap());
-        assert!(
-            matches!(room, naga::TypeInner::Array { size: s, .. } if *s == size),
-            "{room:?}"
-        );
+        let (grid, span) = self::members(&module, "Grid");
+        let found: Vec<_> = grid
+            .iter()
+            .map(|m| (m.name.as_deref().unwrap(), m.offset as usize))
+            .collect();
+        let pad = offset_of!(Grid, pad);
+        let expected = [
+            ("eye_from_world", offset_of!(Grid, eye_from_world)),
+            ("half", offset_of!(Grid, half)),
+            ("first", offset_of!(Grid, first)),
+            ("count", offset_of!(Grid, count)),
+            ("culled", offset_of!(Grid, culled)),
+            ("pad0", pad),
+            ("pad1", pad + 4),
+            ("pad2", pad + 8),
+        ];
+        assert_eq!(found, expected);
+        assert_eq!(span as usize, size_of::<Grid>());
         let probes = members.iter().find(|m| m.name.as_deref() == Some("probes"));
         let room = &module.types[probes.unwrap().ty].inner;
         let size = naga::ArraySize::Constant((PROBES as u32).try_into().unwrap());
@@ -1289,106 +1286,6 @@ mod tests {
             matches!(room, naga::TypeInner::Array { size: s, .. } if *s == size),
             "{room:?}"
         );
-    }
-
-    fn lamp(x: f32, strength: f32) -> Light {
-        Light {
-            at: Vec3::X * x,
-            color: [255, 255, 255],
-            strength,
-            reach: 5.0,
-            beam: Beam::Around,
-        }
-    }
-
-    #[test]
-    fn a_frame_has_the_lamps_nearest_to_the_eye_and_none_that_give_no_light() {
-        let mut lights: Vec<Light> = (0..12u8).map(|i| lamp(f32::from(i) - 1.5, 1.0)).collect();
-        lights.push(lamp(0.0, 0.0));
-        lights.push(Light {
-            reach: 0.0,
-            ..lamp(0.0, 1.0)
-        });
-        lights.push(Light {
-            color: [0; 3],
-            ..lamp(0.0, 1.0)
-        });
-        lights.push(lamp(f32::NAN, 1.0));
-        let chosen = lamps(&lights, Vec3::ZERO);
-        let xs: Vec<f32> = chosen.iter().map(|l| l.at[0]).collect();
-        // At the same distance, the order given.
-        assert_eq!(xs, [-0.5, 0.5, -1.5, 1.5, 2.5, 3.5, 4.5, 5.5]);
-        let globals = globals(&VIEW, [1, 1], &lights, &[]);
-        assert_eq!(globals.lamps, 8);
-        assert_eq!(globals.lights[..], chosen[..]);
-        let few = super::globals(&VIEW, [1, 1], &lights[..2], &[]);
-        assert_eq!(few.lamps, 2);
-        assert_eq!(few.lights[2..], [Lamp::default(); LIGHTS - 2]);
-    }
-
-    #[test]
-    fn a_lamp_is_linear_light_and_its_cone_is_full_inside_and_dark_outside() {
-        let bulb = Lamp::new(&Light {
-            color: [255, 0, 128],
-            strength: 2.0,
-            ..lamp(1.0, 1.0)
-        });
-        let pi = std::f32::consts::PI;
-        assert_eq!(bulb.color[..2], [2.0 * pi, 0.0]);
-        assert!((bulb.color[2] - 2.0 * pi * linear(128)).abs() < 1e-6);
-        assert!((linear(128) - 0.2195).abs() < 1e-3, "{}", linear(128));
-        // All around: the cone gives 1 everywhere.
-        assert_eq!((bulb.scale, bulb.offset), (0.0, 1.0));
-        let spot = Lamp::new(&Light {
-            beam: Beam::Cone {
-                toward: Vec3::new(0.0, -2.0, 0.0),
-                inner: 0.2,
-                outer: 0.5,
-            },
-            ..lamp(1.0, 1.0)
-        });
-        assert_eq!(spot.toward, [0.0, -1.0, 0.0]);
-        // As the shader computes it, at an angle from the middle of the cone.
-        let cone = |angle: f32| (angle.cos() * spot.scale + spot.offset).clamp(0.0, 1.0);
-        assert_eq!(cone(0.0), 1.0);
-        assert!(cone(0.19) >= 1.0 - 1e-5);
-        assert!(cone(0.35) > 0.1 && cone(0.35) < 0.9, "{}", cone(0.35));
-        assert!(cone(0.51) <= 1e-5);
-        // An inner angle beyond the outer one, and no way: a hard edge, down.
-        let odd = Lamp::new(&Light {
-            beam: Beam::Cone {
-                toward: Vec3::ZERO,
-                inner: 1.0,
-                outer: 0.5,
-            },
-            strength: -1.0,
-            ..lamp(1.0, 1.0)
-        });
-        assert_eq!(odd.toward, [0.0, -1.0, 0.0]);
-        assert_eq!(odd.color, [0.0; 3]);
-        assert!(odd.scale.is_finite() && odd.offset.is_finite());
-    }
-
-    #[test]
-    fn a_narrow_cone_is_full_on_its_axis_and_one_of_no_width_has_a_hard_edge() {
-        let spot = |inner: f32, outer: f32| {
-            let l = Lamp::new(&Light {
-                beam: Beam::Cone {
-                    toward: -Vec3::Y,
-                    inner,
-                    outer,
-                },
-                ..lamp(1.0, 1.0)
-            });
-            move |angle: f32| (angle.cos() * l.scale + l.offset).clamp(0.0, 1.0)
-        };
-        let narrow = spot(0.005, 0.01);
-        assert_eq!(narrow(0.0), 1.0);
-        assert!(narrow(0.004) > 0.99, "{}", narrow(0.004));
-        assert!(narrow(0.0075) > 0.1 && narrow(0.0075) < 0.9);
-        assert_eq!(narrow(0.011), 0.0);
-        let hard = spot(0.1, 0.1);
-        assert_eq!((hard(0.0), hard(0.09), hard(0.11)), (1.0, 1.0, 0.0));
     }
 
     #[test]
@@ -1519,14 +1416,16 @@ mod tests {
             ..figure(3)
         };
         let figures = [figure(30_000), figure(0), textured.clone(), textured];
-        // More lamps than a frame has, of both kinds.
+        // Lamps of every kind.
         let lights: Vec<Light> = (0..10u8)
             .map(|i| Light {
                 at: Vec3::new(f32::from(i), 1.0, 0.0),
                 color: [255, 200, 100],
                 strength: 1.0,
                 reach: 4.0,
-                beam: if i % 2 == 0 {
+                beam: if i == 9 {
+                    Beam::Parallel { toward: -Vec3::Y }
+                } else if i % 2 == 0 {
                     Beam::Around
                 } else {
                     Beam::Cone {
@@ -1655,7 +1554,7 @@ mod tests {
         };
         renderer.set_probes(&[broken, b, unfaded]);
         assert_eq!(renderer.probes, [b]);
-        let g = globals(&VIEW, [1, 1], &[], &renderer.probes);
+        let g = globals(&VIEW, [1, 1], Grid::default(), &renderer.probes);
         assert_eq!(g.probe_count, 1);
         assert_eq!(g.probes[0], ProbeBox::new(&b));
         assert_eq!(g.probes[1], ProbeBox::default());

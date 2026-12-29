@@ -54,6 +54,18 @@ impl View {
         (axes(self.eye - self.target), [aspect / zoom, 1.0 / zoom])
     }
 
+    /// From the world to the eye's own space, in metres: x to the right, y up and z back, so that
+    /// what one sees has a negative z.
+    pub(crate) fn eye_matrix(&self) -> Matrix {
+        let (right, up, back) = axes(self.eye - self.target);
+        rows([
+            row(right, self.eye, 1.0, 0.0),
+            row(up, self.eye, 1.0, 0.0),
+            row(back, self.eye, 1.0, 0.0),
+            [0.0, 0.0, 0.0, 1.0],
+        ])
+    }
+
     /// From the world to the shadow map. The sun is so far away that its rays are parallel.
     pub(crate) fn sun_matrix(&self) -> Matrix {
         let (right, up, back) = axes(self.to_sun);
@@ -167,6 +179,26 @@ mod tests {
                 assert!((px - x).abs() < 1e-4 && (py - y).abs() < 1e-4, "{px} {py}");
             }
         }
+    }
+
+    /// The eye's space is the picture's before the projection: what lands on the right edge is
+    /// as far to the right as it is deep, times the half width at one metre.
+    #[test]
+    fn the_eye_matrix_has_the_axes_of_the_picture() {
+        let view = View {
+            eye: Vec3::new(3.0, 5.0, 8.0),
+            ..VIEW
+        };
+        let m = view.eye_matrix();
+        for aspect in [0.5, 2.0] {
+            let (_, [width, height]) = view.frame(aspect);
+            let there = view.eye + view.ray(aspect, 1.0, -1.0) * 7.0;
+            let [x, y, z] = project(m, there);
+            assert!(z < 0.0, "ahead is negative");
+            assert!((x / -z - width).abs() < 1e-4, "{x} {z} {width}");
+            assert!((y / -z + height).abs() < 1e-4, "{y} {z} {height}");
+        }
+        assert!(close(project(m, view.eye), [0.0; 3]));
     }
 
     /// Each face shows the quarter of the world ahead of it, and its corners meet those of its

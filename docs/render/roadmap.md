@@ -24,6 +24,7 @@ Clustered forward: lights are binned into a 3D grid of clusters, and the forward
 | Post chain with primitives, any number of views | [post-effects.md](post-effects.md) |
 | GTAO, bloom, ACES tone mapping, FXAA | [post-effects.md](post-effects.md) |
 | One sun with a shadow map | `crates/present/render` |
+| Clustered forward: any number of point, spot and parallel lights, colour temperature | [lights.md](lights.md) |
 | Image-based lighting and reflection probes | [image-based-lighting.md](image-based-lighting.md) |
 | Render samples with split screens and benches | `samples/render` |
 
