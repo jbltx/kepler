@@ -33,11 +33,6 @@ const PENDING: &[&str] = &[
     "N6-cross-gc-overlay",
     "N6-overlay-retirement",
     "N6-overlays-in-numeric-order",
-    // A local cancel.
-    "N6-cancel-wins",
-    // A missing replay suffix, and a new epoch.
-    "N5-late-duplicate-and-reconnect",
-    "N5-reconnect-keeps-owner",
     // A prediction that fails after it started, and is unwound.
     "N9-local-failure-receipt",
     "R4-late-nonpredictable",
