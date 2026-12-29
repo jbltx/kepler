@@ -116,6 +116,9 @@ pub struct Remote<T> {
     ticks: Option<Ticks>,
     /// Whether the server said that this player watches.
     watches: bool,
+    /// The tick of the last input. The next never goes earlier, though the estimate may drop:
+    /// a release that the server ran before its press would leave the key held.
+    last_tick: u64,
 }
 
 impl<T: Closes> Remote<T> {
@@ -133,6 +136,7 @@ impl<T: Closes> Remote<T> {
             over: None,
             ticks: None,
             watches: false,
+            last_tick: 0,
         })
     }
 
@@ -165,7 +169,9 @@ impl<T: Closes> Remote<T> {
             .ticks
             .as_ref()
             .and_then(|ticks| ticks.input_tick(now, clock.round_trip()))
-            .unwrap_or_else(|| clock.server_tick(now) + LEAD);
+            .unwrap_or_else(|| clock.server_tick(now) + LEAD)
+            .max(self.last_tick);
+        self.last_tick = tick;
         for input in inputs {
             let bytes = serde_json::to_vec(input).expect("inputs are JSON");
             if let Err(e) = self.client.input(tick, bytes) {
@@ -489,6 +495,53 @@ mod tests {
         // of the round trip of 50 ms and its jitter.
         let steady = &leads[leads.len() - 5..];
         assert!(steady.iter().all(|lead| *lead <= 8), "{steady:?}");
+    }
+
+    /// A late snapshot widens the spread of the arrivals, so the lead drops once it leaves the
+    /// window. A release sent just after that still goes no earlier than its press.
+    #[test]
+    fn an_input_never_goes_before_the_one_sent_before() {
+        let network = Rc::new(RefCell::new(Network::symmetric(699, Impairments::NONE)));
+        let mut theirs = Sim(network.clone(), Side::A);
+        let header = Header {
+            build: 0,
+            content: 0,
+            scripts: 0,
+            seed: 0,
+        };
+        let mut host = Host::new(Scene::new(3), header, Config::DEFAULT).unwrap();
+        let player = host.connect();
+        let mut remote = Remote::join(Sim(network.clone(), Side::B)).unwrap();
+        let late_at = 3 * SECOND;
+        let press_at = late_at + WINDOW - 1000;
+        let release_at = late_at + WINDOW + 2000;
+        let (mut queued, mut due) = (vec![], 0);
+        for t in (0..release_at + 20 * TICK).step_by(1000) {
+            network.borrow_mut().advance_to(t);
+            if t >= due {
+                due += TICK;
+                for note in host.receive(player, &mut theirs, t).unwrap() {
+                    if let Note::Queued { tick, .. } = note {
+                        queued.push(tick);
+                    }
+                }
+                host.tick(t).unwrap();
+                if host.players().next().is_some() {
+                    host.send(player, &mut theirs).unwrap();
+                }
+            }
+            remote.newest_at(t);
+            if t == late_at {
+                // A snapshot that came 10 ticks late.
+                let newest = remote.client.newest().expect("snapshots came");
+                remote.ticks.as_mut().unwrap().heard(newest - 10, t);
+            }
+            if t == press_at || t == release_at {
+                remote.send_at(&[ball()], t);
+            }
+        }
+        assert_eq!(queued.len(), 2, "{queued:?}");
+        assert!(queued[1] >= queued[0], "the release went first: {queued:?}");
     }
 
     /// A host of a pile on a free port of localhost, which the test ticks by hand.
