@@ -322,8 +322,9 @@ impl Shop {
         for file in files {
             match self.went_on_from(commit, file, &held)? {
                 Some(pr) => {
-                    self.take_branch_side(file)?;
-                    println!("{branch}: keeps its side of {file}, which went on from #{pr}");
+                    self.take_branch_side(commit, file, &pr.head)?;
+                    let number = pr.number;
+                    println!("{branch}: keeps its side of {file}, which went on from #{number}");
                 }
                 None => left.push(file),
             }
@@ -352,7 +353,12 @@ impl Shop {
     /// The squashed PR that `file` went on from, on the branch, if `commit` still has it as that
     /// PR's last head left it. Then the branch has all that `commit` has in it, and more.
     /// `held` must not be in the merge base yet.
-    fn went_on_from(&self, commit: &str, file: &str, held: &[&Squashed]) -> Result<Option<u64>> {
+    fn went_on_from<'a>(
+        &self,
+        commit: &str,
+        file: &str,
+        held: &[&'a Squashed],
+    ) -> Result<Option<&'a Squashed>> {
         // Nothing if there is no such file.
         let blob = |at: &str| {
             self.git(&["rev-parse", "--verify", "--quiet", &format!("{at}:{file}")])
@@ -363,23 +369,41 @@ impl Shop {
             let parent = format!("{}^", pr.merged);
             let changed = self.git(&["diff", "--name-only", "-z", &parent, &pr.merged])?;
             if changed.split('\0').any(|name| name == file) && blob(&pr.head) == incoming {
-                return Ok(Some(pr.number));
+                return Ok(Some(pr));
             }
         }
         Ok(None)
     }
 
     /// Settles a conflict with the side of the branch, which is checked out: the file, or none.
-    fn take_branch_side(&self, file: &str) -> Result {
-        if self
-            .git(&["cat-file", "-e", &format!("HEAD:{file}")])
-            .is_ok()
-        {
-            self.git(&["checkout", "HEAD", "--", file])?;
-        } else {
+    /// `head` is the last head of the squashed PR that the branch went on from. The content is the
+    /// branch's, but a mode that `commit` changed since `head` stays: `main` can have made the
+    /// file executable after the squash.
+    fn take_branch_side(&self, commit: &str, file: &str, head: &str) -> Result {
+        let Some(ours) = self.mode("HEAD", file)? else {
             self.git(&["rm", "--quiet", "--force", "--", file])?;
+            return Ok(());
+        };
+        self.git(&["checkout", "HEAD", "--", file])?;
+        // Git puts a link or a submodule that takes the place of a file under a path of its own,
+        // so here only the executable bit can differ.
+        let theirs = self.mode(commit, file)?;
+        if theirs != self.mode(head, file)?
+            && let Some(theirs) = theirs
+            && theirs != ours
+        {
+            let flag = if theirs == "100755" { "+x" } else { "-x" };
+            self.git(&["update-index", &format!("--chmod={flag}"), "--", file])?;
+            // So that the file on disk has the mode too.
+            self.git(&["checkout-index", "--force", "--", file])?;
         }
         Ok(())
+    }
+
+    /// The mode of `file` at `commit`, such as `100755`, or nothing if there is no such file.
+    fn mode(&self, commit: &str, file: &str) -> Result<Option<String>> {
+        let entry = self.git(&["ls-tree", "-z", commit, "--", file])?;
+        Ok(entry.split_once(' ').map(|(mode, _)| mode.to_owned()))
     }
 
     /// Settles the root's manifest if both sides only added lines. Returns whether it could.
@@ -610,12 +634,13 @@ mod tests {
             target: folder.clone(),
         };
         let git = |args: &[&str]| shop.git(args).unwrap();
-        let commit = |file: &str, text: &str| {
+        let commit_as = |file: &str, text: &str, message: &str| {
             std::fs::write(folder.join(file), text).unwrap();
             git(&["add", file]);
-            git(&["commit", "--quiet", "-m", file]);
+            git(&["commit", "--quiet", "-m", message]);
             git(&["rev-parse", "HEAD"])
         };
+        let commit = |file: &str, text: &str| commit_as(file, text, file);
         git(&["init", "--quiet", "-b", "main"]);
         git(&["config", "user.name", "a"]);
         git(&["config", "user.email", "a@example.com"]);
@@ -626,7 +651,8 @@ mod tests {
         git(&["switch", "--quiet", "-c", "branch"]);
         commit("a", "1\nTWO\n3\n");
         git(&["switch", "--quiet", "main"]);
-        let merged = commit("a", "1\ntwo\n3\n");
+        // Its own message, or in the same second it would be the same commit as `head`.
+        let merged = commit_as("a", "1\ntwo\n3\n", "a (#7)");
         commit("b", "one\n");
         git(&["switch", "--quiet", "branch"]);
         let pr = Squashed {
@@ -681,6 +707,61 @@ mod tests {
         write("1\ntwo\n3\n");
         git(&["commit", "--quiet", "-am", "a"]);
         git(&["switch", "--quiet", "branch"]);
+        let error = shop.merge("main", "main", "branch", &[pr]).unwrap_err();
+        assert!(error.contains("conflicts with main"), "{error}");
+        std::mem::forget(shop);
+    }
+
+    /// Commits `a` on `branch` with `mode`, its content unchanged, and checks out `back`.
+    fn set_mode(shop: &Shop, branch: &str, mode: &str, back: &str) {
+        let git = |args: &[&str]| shop.git(args).unwrap();
+        git(&["switch", "--quiet", branch]);
+        let blob = git(&["rev-parse", "HEAD:a"]);
+        git(&["update-index", "--cacheinfo", &format!("{mode},{blob},a")]);
+        git(&["commit", "--quiet", "-m", mode]);
+        git(&["reset", "--hard", "--quiet"]);
+        git(&["switch", "--quiet", back]);
+    }
+
+    #[test]
+    fn keeps_the_mode_that_changed_since_the_squash() {
+        let mode = |shop: &Shop| shop.git(&["ls-tree", "HEAD", "a"]).unwrap()[..6].to_owned();
+        // Main made it executable after the squash.
+        let (shop, pr) = after_a_squash("update-mode-of-main");
+        set_mode(&shop, "main", "100755", "branch");
+        shop.merge("main", "main", "branch", std::slice::from_ref(&pr))
+            .unwrap();
+        assert_eq!(mode(&shop), "100755");
+        assert_eq!(
+            crate::run::read(shop.folder.join("a")).unwrap(),
+            "1\nTWO\n3\n"
+        );
+        assert_eq!(shop.git(&["status", "--porcelain"]).unwrap(), "");
+        std::mem::forget(shop);
+        // And back: the PR's last head had it executable, main no longer.
+        let (shop, pr) = after_a_squash("update-mode-of-main-back");
+        shop.git(&["branch", "pr-x", "pr"]).unwrap();
+        set_mode(&shop, "pr-x", "100755", "branch");
+        set_mode(&shop, "branch", "100755", "branch");
+        let head = shop.git(&["rev-parse", "pr-x"]).unwrap();
+        let pr = Squashed { head, ..pr };
+        shop.merge("main", "main", "branch", &[pr]).unwrap();
+        assert_eq!(mode(&shop), "100644");
+        assert_eq!(shop.git(&["status", "--porcelain"]).unwrap(), "");
+        std::mem::forget(shop);
+        // The branch made it executable, main kept it.
+        let (shop, pr) = after_a_squash("update-mode-of-branch");
+        set_mode(&shop, "branch", "100755", "branch");
+        shop.merge("main", "main", "branch", &[pr]).unwrap();
+        assert_eq!(mode(&shop), "100755");
+        std::mem::forget(shop);
+    }
+
+    #[test]
+    fn a_link_that_takes_the_place_of_a_file_is_a_conflict() {
+        // Git gives the file a path of its own, which no squashed PR changed.
+        let (shop, pr) = after_a_squash("update-mode-link");
+        set_mode(&shop, "main", "120000", "branch");
         let error = shop.merge("main", "main", "branch", &[pr]).unwrap_err();
         assert!(error.contains("conflicts with main"), "{error}");
         std::mem::forget(shop);
