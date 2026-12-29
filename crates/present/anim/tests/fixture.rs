@@ -455,7 +455,7 @@ fn broken_files_are_refused_with_a_reason() {
     );
     assert_eq!(
         broken(|j| j["buffers"][0]["uri"] = json!("data.bin")),
-        "accessor 5: only the binary chunk of the GLB can hold data"
+        "buffer 0: data.bin: another file needs Model::from_gltf"
     );
     assert!(broken(|j| j["accessors"][0]["count"] = json!(1000)).contains("goes past"));
 }

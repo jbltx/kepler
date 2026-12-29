@@ -1,3 +1,9 @@
+---
+title: Lights and shadows
+order: 3
+section: render
+---
+
 # Lights
 
 `Renderer::set_lights` takes any number of `Light`s besides the sun of the `View`. A `Beam` says how each shines:

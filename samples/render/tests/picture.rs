@@ -365,6 +365,30 @@ fn bloom_spreads_the_light_of_a_lamp() {
 }
 
 #[test]
+fn sparks_light_the_air_above_the_grinder_only() {
+    let Some(gpu) = gpu() else { return };
+    let sample = samples::find("particles").unwrap();
+    let on = with(&sample, &[]);
+    let off = with(&sample, &[("sparks", false)]);
+    let (a, b) = (
+        Shot::new(&gpu, &sample, &on),
+        Shot::new(&gpu, &sample, &off),
+    );
+    let above = Vec3::new(0.0, 0.5, 0.0);
+    let (with, without) = (
+        a.light_at(&sample, &on, above),
+        b.light_at(&sample, &off, above),
+    );
+    assert!(with > without + 60, "above the grinder: {with} {without}");
+    let away = Vec3::new(2.0, 0.0, 2.0);
+    let (with, without) = (
+        a.light_at(&sample, &on, away),
+        b.light_at(&sample, &off, away),
+    );
+    assert_eq!(with, without, "far from the sparks");
+}
+
+#[test]
 fn fxaa_smooths_the_edges_and_the_inset_shows_big_pixels() {
     let Some(gpu) = gpu() else { return };
     let sample = samples::find("antialiasing").unwrap();

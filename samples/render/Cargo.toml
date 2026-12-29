@@ -14,6 +14,7 @@ workspace = true
 kepler-math = { workspace = true }
 kepler-render = { workspace = true }
 kepler-ui = { workspace = true }
+kepler-vfx = { workspace = true }
 web-time = { workspace = true }
 wgpu = { workspace = true }
 winit = { workspace = true }

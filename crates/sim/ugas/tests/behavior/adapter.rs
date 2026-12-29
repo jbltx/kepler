@@ -5,13 +5,19 @@
 //! stands for the node's `Base:Sub` label. A server effect of an update is an effect that grants
 //! `Server.L<n>`. The State of an update comes from a world of the same content, where the authority
 //! applies what the update lists, in its order.
+//!
+//! The periodic effect of `period_ms` is `Tick`, an infinite effect that adds `tick_mana` to Mana at
+//! each execution. The client has it from time 0. A frame ends with what is due at its end done, so
+//! a tick at the end of a frame is in the observation after it.
 
 use kepler_ecs::{Entity, World};
 use kepler_ugas::content::{
     AbilityDef, AbilityGrant, AttributeDef, AttributeSet, Content, ControllerDef, Definitions,
-    Duration, EffectDef, Magnitude, Modifier, Operation, Tag, Task,
+    Duration, EffectDef, Magnitude, Modifier, Operation, Period, Tag, Task,
 };
-use kepler_ugas::prediction::{self, Declined, GroupOutcome, Limits, Reconciled, Update};
+use kepler_ugas::prediction::{
+    self, Declined, GroupOutcome, Limits, Node, Reconciled, Submission, Update,
+};
 use kepler_ugas::{AbilityId, AttributeId, ControllerId, EffectId, EffectSpec, TagId, Time, view};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
@@ -106,6 +112,18 @@ struct Names {
     abilities: Vec<(String, AbilityId)>,
     /// The effect that sets Mana to each value of an update.
     mana: Vec<(f64, EffectId)>,
+    /// The period of `Tick`, in milliseconds, if the fixture has one.
+    period: Option<f64>,
+}
+
+/// The periodic effect.
+const TICK: &str = "Tick";
+
+/// The periodic effect of a fixture: its period and what it adds to Mana, if it has one.
+#[derive(Clone, Copy)]
+struct Ticking {
+    millis: f64,
+    mana: f64,
 }
 
 fn effect_name(kind: Kind, n: usize) -> String {
@@ -128,7 +146,7 @@ impl Names {
         self.labels.iter().position(|l| l == label)
     }
 
-    fn new(fixture: &Value, initial_mana: f64) -> Result<Self, Failure> {
+    fn new(fixture: &Value, initial_mana: f64, ticking: Option<Ticking>) -> Result<Self, Failure> {
         let mut labels: Vec<String> = vec![];
         let mut keys: Vec<(String, f64, Vec<String>)> = vec![];
         let mut mana: Vec<f64> = vec![];
@@ -206,6 +224,18 @@ impl Names {
                 ..EffectDef::default()
             });
         }
+        if let Some(ticking) = ticking {
+            effects.push(EffectDef {
+                name: TICK.into(),
+                duration: Duration::Infinite,
+                period: Some(Period {
+                    seconds: ticking.millis / 1000.0,
+                    execute_on_application: false,
+                }),
+                modifiers: vec![to_mana(Operation::Add, ticking.mana)],
+                ..EffectDef::default()
+            });
+        }
         let mut abilities = vec![];
         let mut named = vec![];
         for (n, (key, cost, blocked)) in keys.iter().enumerate() {
@@ -268,6 +298,7 @@ impl Names {
             labels,
             abilities: named,
             mana,
+            period: ticking.map(|t| t.millis),
         })
     }
 
@@ -306,8 +337,8 @@ pub struct Client {
     millis: u64,
     /// Simulation time, in milliseconds.
     simulated: u64,
-    /// The time at the end of each frame, from frame 0.
-    frames: Vec<Time>,
+    /// The simulation time at the end of each frame, from frame 0, in milliseconds.
+    frames: Vec<u64>,
     /// The frame of each Base sent in this epoch.
     sent_in: BTreeMap<u32, usize>,
     trace: Vec<String>,
@@ -317,16 +348,31 @@ fn time(millis: u64) -> Time {
     Time::from_seconds(millis as f64 / 1000.0).expect("a time is finite")
 }
 
+/// What is due at the end of a frame runs before the frame ends.
+fn settle(world: &mut World) -> Result<(), Failure> {
+    kepler_ugas::settle(world).map_err(error)
+}
+
 impl Client {
     pub fn new(fixture: &Value) -> Result<Self, Failure> {
         let initial = &fixture["initial"];
         let setting = |name: &str| arg(initial, name);
-        if setting("period_ms").and_then(Value::as_f64).unwrap_or(0.0) != 0.0 {
-            return Err(unsupported("a periodic effect"));
+        if setting("tick_draws").and_then(Value::as_f64).unwrap_or(0.0) != 0.0 {
+            return Err(unsupported("draws of a periodic effect"));
         }
+        let period = setting("period_ms").and_then(Value::as_f64).unwrap_or(0.0);
+        let ticking = (period != 0.0).then(|| Ticking {
+            millis: period,
+            mana: setting("tick_mana").and_then(Value::as_f64).unwrap_or(0.0),
+        });
         let mana = setting("mana").and_then(Value::as_f64).unwrap_or(100.0);
-        let names = Names::new(fixture, mana)?;
+        let names = Names::new(fixture, mana, ticking)?;
         let (mut world, gc) = names.world();
+        if ticking.is_some() {
+            let tick = EffectSpec::new(EffectId::of(TICK));
+            let applied = kepler_ugas::apply(&mut world, gc, tick);
+            applied.map_err(|e| unsupported(format!("{e:?}")))?;
+        }
         let epoch = setting("epoch").and_then(whole).unwrap_or(1);
         let limit = |name: &str, default: u64| setting(name).and_then(whole).unwrap_or(default);
         let small =
@@ -349,7 +395,7 @@ impl Client {
             sent: BTreeMap::new(),
             millis: 0,
             simulated: 0,
-            frames: vec![Time::ZERO],
+            frames: vec![0],
             sent_in: BTreeMap::new(),
             trace: vec![],
         })
@@ -387,50 +433,85 @@ impl Client {
         }
         let base = base.expect("checked above");
         let nodes = arg(args, "nodes").and_then(Value::as_array);
-        let [node] = nodes.map(Vec::as_slice).unwrap_or_default() else {
-            return Err(unsupported("a request of more than one node"));
-        };
-        if whole(&node["sub"]) != Some(0) || !node["parent"].is_null() {
-            return Err(unsupported("a request without a root"));
+        let nodes = nodes.map(Vec::as_slice).unwrap_or_default();
+        // The runtime counts Subs by place: the fixture must count them the same way.
+        let subs = nodes.iter().map(|n| n.get("sub").and_then(whole));
+        if !subs.eq((0..nodes.len() as u64).map(Some)) {
+            return Err(error("invalid Sub allocation"));
         }
         for unknown in ["local_failure", "late_nonpredictable"] {
             if flag(args, unknown) {
                 return Err(unsupported(format!("`{unknown}`")));
             }
         }
-        if arg(node, "target").is_some() {
-            return Err(unsupported("an overlay on another GC"));
-        }
-        if arg(node, "draws").and_then(Value::as_f64).unwrap_or(0.0) != 0.0 {
-            return Err(unsupported("draws"));
-        }
-        let label = format!("{base}:0");
-        let key = node_key(&label, node);
-        let ability = self.names.abilities.iter().find(|(k, _)| *k == key);
-        let ability = ability.expect("every node has an ability").1;
-        let grant = {
+        let mut group = vec![];
+        for (sub, node) in nodes.iter().enumerate() {
+            if arg(node, "target").is_some() {
+                return Err(unsupported("an overlay on another GC"));
+            }
+            if arg(node, "draws").and_then(Value::as_f64).unwrap_or(0.0) != 0.0 {
+                return Err(unsupported("draws"));
+            }
+            let parent_sub = match arg(node, "parent") {
+                None => prediction::NONE,
+                // Out of range, it is a parent no node has: the runtime refuses it.
+                Some(parent) => {
+                    let parent = whole(parent);
+                    let parent = parent.ok_or_else(|| unsupported("a parent that isn't whole"))?;
+                    let parent = u16::try_from(parent).ok();
+                    parent
+                        .filter(|p| *p != prediction::NONE)
+                        .unwrap_or(prediction::NONE - 1)
+                }
+            };
+            let label = format!("{base}:{sub}");
+            let key = node_key(&label, node);
+            let ability = self.names.abilities.iter().find(|(k, _)| *k == key);
+            let ability = ability.expect("every node has an ability").1;
             let gc = view(&self.world, self.gc).expect("the GC exists");
             let grant = gc.grants().iter().find(|g| g.ability == ability);
-            grant.expect("the controller has every ability").handle
-        };
+            let grant = grant.expect("the controller has every ability").handle;
+            group.push(Node {
+                grant,
+                target: None,
+                parent_sub,
+            });
+        }
         let predictable = arg(args, "predictable").and_then(Value::as_bool) != Some(false);
         let seed = seed(args).filter(|_| predictable);
-        let submission =
-            prediction::predict(&mut self.world, self.gc, grant, None, seed).map_err(error)?;
-        assert_eq!(submission.request.key.base, base);
+        let submissions =
+            prediction::predict_group(&mut self.world, self.gc, &group, seed).map_err(error)?;
+        assert_eq!(submissions[0].request.key.base, base);
         self.last_base = base;
         self.sent.insert(base, payload);
         self.sent_in.insert(base, self.frames.len() - 1);
-        self.trace.push(match submission.predicted {
-            Ok(()) => format!("predict:{base}"),
-            Err(Declined::Ineligible(_)) => format!("ineligible:{base}:0"),
-            Err(
-                Declined::NotReady
-                | Declined::NoSeed
-                | Declined::ActionBound
-                | Declined::Unsupported,
-            ) => format!("authority:{base}"),
-        });
+        let mut predicted = false;
+        for submission in &submissions {
+            match submission.predicted {
+                Ok(()) => predicted = true,
+                Err(Declined::Ineligible(_) | Declined::ParentIneligible) => {
+                    let sub = submission.request.key.sub;
+                    self.trace.push(format!("ineligible:{base}:{sub}"));
+                }
+                Err(
+                    Declined::NotReady
+                    | Declined::NoSeed
+                    | Declined::ActionBound
+                    | Declined::Unsupported,
+                ) => {}
+            }
+        }
+        let ineligible = |s: &Submission| {
+            matches!(
+                s.predicted,
+                Err(Declined::Ineligible(_) | Declined::ParentIneligible)
+            )
+        };
+        if predicted {
+            self.trace.push(format!("predict:{base}"));
+        } else if !submissions.iter().all(ineligible) {
+            self.trace.push(format!("authority:{base}"));
+        }
         self.trace.push(format!("send:{base}"));
         Ok(())
     }
@@ -470,8 +551,9 @@ impl Client {
             if prediction::step(&mut self.world, self.gc, start + millis * i / frames) {
                 self.trace.push("expired".into());
             }
-            let end = time(from + simulated * i / frames);
-            kepler_ugas::advance(&mut self.world, end).map_err(error)?;
+            let end = from + simulated * i / frames;
+            kepler_ugas::advance(&mut self.world, time(end)).map_err(error)?;
+            settle(&mut self.world)?;
             self.frames.push(end);
         }
         self.millis = start + millis;
@@ -479,10 +561,28 @@ impl Client {
         Ok(())
     }
 
-    /// The authority's State: the GC with what the update lists, at the checkpoint.
-    fn state(&self, state: &Value, at: Time) -> Result<prediction::State, Failure> {
+    /// The authority's State: the GC with what the update lists, at the checkpoint, `at`
+    /// milliseconds. Its `Tick` began as long before as its count and elapsed time say.
+    fn state(&self, state: &Value, at: u64) -> Result<prediction::State, Failure> {
         let (mut world, gc) = self.names.world();
-        kepler_ugas::advance(&mut world, at).map_err(error)?;
+        if let Some(period) = state.get("period") {
+            let millis = self.names.period.ok_or_else(|| unsupported("a period"))?;
+            if period.get("stream").is_some() {
+                return Err(unsupported("the stream of a periodic effect"));
+            }
+            let count = whole(&period["count"]).ok_or_else(|| unsupported("a count"))?;
+            let elapsed = period["elapsed"].as_f64();
+            let elapsed = elapsed.ok_or_else(|| unsupported("an elapsed time"))?;
+            let began = at as f64 - (count as f64 * millis + elapsed);
+            let began = Time::from_seconds(began / 1000.0);
+            let began = began.ok_or_else(|| unsupported("a Tick from before time 0"))?;
+            kepler_ugas::advance(&mut world, began).map_err(error)?;
+            let tick = EffectSpec::new(EffectId::of(TICK));
+            let applied = kepler_ugas::apply(&mut world, gc, tick);
+            applied.map_err(|e| unsupported(format!("{e:?}")))?;
+        }
+        kepler_ugas::advance(&mut world, time(at)).map_err(error)?;
+        settle(&mut world)?;
         let mut apply = |effect: EffectId| {
             let applied = kepler_ugas::apply(&mut world, gc, EffectSpec::new(effect));
             applied
@@ -503,9 +603,6 @@ impl Client {
                 let n = n.ok_or_else(|| unsupported(format!("the {field} entry {name}")))?;
                 apply(EffectId::of(&effect_name(kind, n)))?;
             }
-        }
-        if state.get("period").is_some() {
-            return Err(unsupported("a periodic effect"));
         }
         Ok(prediction::capture(&world, gc).expect("the GC exists"))
     }
@@ -557,7 +654,11 @@ impl Client {
         let journal = prediction::status(&self.world, self.gc)
             .expect("the GC predicts")
             .journal;
-        match prediction::update(&mut self.world, self.gc, &update) {
+        let reconciled = prediction::update(&mut self.world, self.gc, &update);
+        if reconciled.is_ok() {
+            settle(&mut self.world)?;
+        }
+        match reconciled {
             Ok(Reconciled::Ignored) => Ok(()),
             Ok(Reconciled::Resynchronized) => {
                 self.trace.push("resync".into());
@@ -576,10 +677,12 @@ impl Client {
                 }
                 for base in journal {
                     let frame = self.sent_in[&base];
+                    let gone = dropped.iter().filter(|(b, _)| *b == base);
+                    for (_, sub) in gone {
+                        events.push((frame, true, format!("ineligible:{base}:{sub}")));
+                    }
                     if replayed.contains(&base) {
                         events.push((frame, true, format!("replay:{base}")));
-                    } else if dropped.contains(&base) {
-                        events.push((frame, true, format!("ineligible:{base}:0")));
                     }
                 }
                 // Stable: the requests of a frame keep the journal's order.
@@ -596,8 +699,7 @@ impl Client {
         }
     }
 
-    /// The observation after a step. It lacks what this runtime doesn't have: overlays, the
-    /// records of the journal and rolls.
+    /// The observation after a step. It lacks what this runtime doesn't have: rolls.
     pub fn observe(&self) -> Value {
         let view = view(&self.world, self.gc).expect("the GC exists");
         let mut lists: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
@@ -618,9 +720,20 @@ impl Client {
             let list = lists.remove(field).unwrap_or_default();
             state.insert(field.into(), json!(list));
         }
+        if let Some(millis) = self.names.period {
+            let tick = view.effects().find(|e| e.effect == EffectId::of(TICK));
+            let tick = tick.expect("the GC keeps its Tick");
+            let now = time(self.simulated).seconds();
+            let ran = now - tick.start.seconds() + tick.age.seconds();
+            let elapsed = ran * 1000.0 - tick.executions as f64 * millis;
+            let period = json!({"elapsed": elapsed, "count": tick.executions});
+            state.insert("period".into(), period);
+        }
         let status = prediction::status(&self.world, self.gc).expect("the GC predicts");
         json!({
             "state": state,
+            // A node with a target is refused, so no overlay is ever made.
+            "overlays": [],
             "pending": status.pending,
             "journal": status.journal,
             "history_frames": status.records,

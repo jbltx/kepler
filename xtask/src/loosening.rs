@@ -28,10 +28,11 @@ const BUDGETS: &str = "gates/budgets.json";
 const BASELINES: &str = "gates/baselines";
 const GOLDEN: &str = "gates/golden";
 /// Each line lets one place break a rule.
-const LISTS: [&str; 3] = [
+const LISTS: [&str; 4] = [
     "gates/rules/exceptions.txt",
     "crates/sim/equivalent-mutants.txt",
     crate::sanitizers::LEAKS,
+    crate::frames::SLOWER,
 ];
 /// The other gates in TOML. `rules` refuses a `clippy.toml` anywhere else.
 const TOMLS: [&str; 3] = [
@@ -275,7 +276,7 @@ fn worse(before: &Json, now: &Json, better: Option<Better>) -> impl Iterator<Ite
 }
 
 /// The lines that are new, by what they allow: a new reason for the same place is fine.
-fn new_lines(before: &str, now: &str) -> Vec<String> {
+pub fn new_lines(before: &str, now: &str) -> Vec<String> {
     let count = |text: &str| {
         let mut all = BTreeMap::<String, usize>::new();
         let lines = text

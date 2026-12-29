@@ -1873,6 +1873,7 @@ dependencies = [
  "kepler-math",
  "kepler-render",
  "kepler-ui",
+ "kepler-vfx",
  "lexopt",
  "png",
  "pollster",
@@ -1985,6 +1986,30 @@ dependencies = [
  "pollster",
  "serde_json",
  "taffy",
+]
+
+[[package]]
+name = "kepler-vfx"
+version = "0.0.0"
+dependencies = [
+ "bytemuck",
+ "kepler-math",
+ "kepler-render",
+ "pollster",
+ "toml",
+ "wgpu",
+]
+
+[[package]]
+name = "kepler-wire"
+version = "0.0.0"
+dependencies = [
+ "kepler-arena",
+ "kepler-delta",
+ "kepler-ecs",
+ "kepler-netsim",
+ "kepler-replay",
+ "serde_json",
 ]
 
 [[package]]
@@ -4705,6 +4730,8 @@ checksum = "b9cc00251562a284751c9973bace760d86c0276c471b4be569fe6b068ee97a56"
 name = "xtask"
 version = "0.0.0"
 dependencies = [
+ "crc32fast",
+ "miniz_oxide 0.8.9",
  "proc-macro2",
  "serde_json",
  "sha2",

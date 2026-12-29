@@ -3,6 +3,7 @@ use crate::content::{
     AbilityGrant, Content, Duration, ExecutionPolicy, Operation, OverflowPolicy, Task,
 };
 use crate::controller::{Controller, Grant, GrantHandle, Handle, Running, Source, Waiting};
+use crate::prediction::{Predictor, held, is_held};
 use crate::trace::{AppliedBy, Clamp, Noted, Notes};
 use crate::validation::Attempts;
 use crate::{AbilityId, AttributeId, ControllerId, EffectId, InputId, TagId, TeamId, Time};
@@ -26,6 +27,9 @@ struct Loaded {
     /// The world keeps the attempts of [`validation`](crate::validation). The content and the
     /// calls of the game decide it, the same in every world of the game, so no snapshot holds it.
     attempts: bool,
+    /// The world has [`prediction`](crate::prediction), so some owners may be held at their
+    /// baseline. It is decided as `attempts` is.
+    predicts: bool,
 }
 
 impl Part for Loaded {
@@ -250,6 +254,9 @@ pub(crate) struct Runtime<'w> {
     pub only: Option<Entity>,
     /// `None` if the world keeps no attempts: then none is pending.
     pub attempts: Option<RefMut<'w, Column<Attempts>>>,
+    /// In [`advance`] and [`settle`] of a world with [`prediction`](crate::prediction): an owner
+    /// that a client holds at its baseline doesn't change (UGAS §13.8.2).
+    pub predictors: Option<Ref<'w, Column<Predictor>>>,
     /// The attempt order (UGAS §8.6) of the activation that commits next, if it was pending.
     pub committing: Option<u64>,
 }
@@ -261,6 +268,16 @@ pub(crate) fn content(world: &World) -> Arc<Content> {
 /// Whether the world keeps the attempts of [`validation`](crate::validation).
 pub(crate) fn keeps_attempts(world: &World) -> bool {
     world.part::<Loaded>(CONTENT).attempts
+}
+
+/// Whether the world has [`prediction`](crate::prediction).
+pub(crate) fn predicts(world: &World) -> bool {
+    world.part::<Loaded>(CONTENT).predicts
+}
+
+/// Marks the world as one with [`prediction`](crate::prediction).
+pub(crate) fn mark_predicts(world: &World) {
+    world.part_mut::<Loaded>(CONTENT).predicts = true;
 }
 
 /// Makes the world keep attempts, once.
@@ -300,22 +317,37 @@ enum Due {
 
 impl<'w> Runtime<'w> {
     pub fn new(world: &'w World) -> Self {
+        // One lookup of the part, not three: each call that changes UGAS pays for it.
+        let loaded = world.part::<Loaded>(CONTENT);
+        let content = loaded.content.clone();
+        let keeps_attempts = loaded.attempts;
         Self {
-            content: content(world),
+            content,
             clock: world.resource_mut(),
             events: world.resource_mut(),
             controllers: world.write(),
             anchors: world.read(),
-            notes: notes(world),
+            notes: Ref::map(loaded, |loaded| &loaded.notes),
             only: None,
-            attempts: keeps_attempts(world).then(|| world.write()),
+            attempts: keeps_attempts.then(|| world.write()),
             committing: None,
+            predictors: None,
         }
     }
 
-    /// Whether a call may change this entity now.
+    /// As [`Runtime::new`], with the owners that a client holds: see [`Runtime::predictors`].
+    fn holding(world: &'w World) -> Self {
+        Self {
+            predictors: crate::prediction::predictors(world),
+            ..Self::new(world)
+        }
+    }
+
+    /// Whether a call may change this entity now, and what is due on it runs. A held owner shows its
+    /// baseline, so not even another entity's ability changes it.
     pub fn may_change(&self, target: Entity) -> bool {
         self.only.is_none_or(|only| only == target)
+            && !self.predictors.as_ref().is_some_and(|p| is_held(p, target))
     }
 
     /// The controller of an entity that is known to have one.
@@ -837,6 +869,7 @@ pub fn install(world: &mut World, content: Arc<Content>) {
             content,
             notes,
             attempts,
+            predicts: false,
         },
     );
     world.register::<Controller>();
@@ -1129,15 +1162,28 @@ pub fn remove(world: &mut World, target: Entity, handle: Handle) -> Result<bool,
 /// Moves the clock to `to` and processes everything due before that. What is due at `to` itself
 /// stays: calls made at an instant come first (UGAS §9.3 rule 4). Does nothing if `to` has passed.
 ///
+/// An owner that awaits an update of [`prediction`](crate::prediction) doesn't run: it shows its
+/// baseline, and what it has due moves with the clock (UGAS §13.8.2).
+///
 /// # Errors
 /// If an execution fails. What came before it has happened. The failed one stays due.
 pub fn advance(world: &mut World, to: Time) -> Result<(), Overflow> {
-    let mut runtime = Runtime::new(world);
-    if to > runtime.clock.now {
-        runtime.run(|at| at < to)?;
+    let mut runtime = Runtime::holding(world);
+    let start = runtime.clock.now;
+    if to <= start {
+        return Ok(());
+    }
+    let result = runtime.run(|at| at < to);
+    if result.is_ok() {
         runtime.clock.now = to;
     }
-    Ok(())
+    // Only by the time that passed: after a failure, a retry moves the clock on from where it stopped.
+    let length = runtime.clock.now.since(start);
+    let held = runtime.predictors.as_ref().map(|p| held(p));
+    for owner in held.into_iter().flatten() {
+        runtime.on(owner).shift(length);
+    }
+    result
 }
 
 /// Processes what is due at the current instant too. Afterwards, no more calls should be made at it.
@@ -1145,7 +1191,7 @@ pub fn advance(world: &mut World, to: Time) -> Result<(), Overflow> {
 /// # Errors
 /// As [`advance`].
 pub fn settle(world: &mut World) -> Result<(), Overflow> {
-    let mut runtime = Runtime::new(world);
+    let mut runtime = Runtime::holding(world);
     let now = runtime.clock.now;
     runtime.run(|at| at <= now)
 }
@@ -1190,6 +1236,13 @@ pub struct ActiveEffect {
     pub instigator: Option<Entity>,
     /// The ability that applied it, if one did.
     pub ability: Option<AbilityId>,
+    /// When it became active on this clock.
+    pub start: Time,
+    /// How much of its schedule had passed at `start`. Zero, unless a save document brought it.
+    pub age: Time,
+    /// The periodic executions it has done, without the one on application. The time since the last
+    /// one is `now - start + age - executions × period`.
+    pub executions: u64,
 }
 
 impl ActiveEffect {
@@ -1199,6 +1252,9 @@ impl ActiveEffect {
             effect: running.effect,
             level: running.level,
             end: running.end,
+            start: running.start,
+            age: running.age,
+            executions: running.executions,
             instigator: running.source.instigator,
             ability: running.source.ability,
         }

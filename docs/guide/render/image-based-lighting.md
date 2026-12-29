@@ -1,3 +1,9 @@
+---
+title: Image-based lighting
+order: 4
+section: render
+---
+
 # Image-based lighting and reflection probes
 
 Light from all around comes from cubes of light: the sky, made in code, and reflection probes, which capture the scene from a point. They are built from small parts in `kepler_render::ibl`, as post effects are built from passes, so a block can combine them in its own way.
@@ -40,6 +46,6 @@ The prefilter samples 256 directions for each texel, and the irradiance 1024, fr
 | Box projection | The floor of a room reflects a point of the back wall at the pixel where the capture drew it, which the mirrored direction alone misses (`ibl.rs`). In a picture, a mirror floor shows a red square of the wall where its mirror image lies, and not without the probe, nor with a box too large to say where the walls are |
 | Faces | A capture draws a point where a lookup in its direction reads it, on every face |
 | The shader gives the same numbers | A compute pass runs `ibl.wgsl` on 90 cases and gives what `ibl.rs` gives within 1e-3 |
-| Frame budget | The `materials` bench, with the probe of its room, see [the samples](../../samples/render/README.md) |
+| Frame budget | The `materials` bench, with the probe of its room, see [the samples](https://github.com/jbltx/kepler/blob/main/samples/render/README.md) |
 
 A machine without a graphics card checks only the calls of the tests that draw.

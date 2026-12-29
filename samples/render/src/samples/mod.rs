@@ -7,6 +7,7 @@ pub mod lighting;
 pub mod materials;
 pub mod multiview;
 pub mod occlusion;
+pub mod particles;
 pub mod presets;
 
 use crate::Sample;
@@ -23,6 +24,7 @@ pub fn all() -> Vec<Sample> {
         bloom::sample(),
         antialiasing::sample(),
         custom::sample(),
+        particles::sample(),
         presets::sample(),
         multiview::sample(),
     ]
@@ -129,7 +131,8 @@ mod tests {
                     && a.views == b.views
                     && a.lights == b.lights
                     && a.probes == b.probes
-                    && a.compare_probes == b.compare_probes;
+                    && a.compare_probes == b.compare_probes
+                    && a.effects == b.effects;
                 assert!(!same, "{}: `{}` changes nothing", s.name, t.id);
             }
         }

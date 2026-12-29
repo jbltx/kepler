@@ -27,8 +27,9 @@ jobs:
       # A part that fails on `main` must not keep the other one from writing its cache.
       fail-fast: ${{ github.event_name == 'pull_request' }}
       matrix:
-        # On `main`, the change is already in: there is nothing to mutate.
-        part: ${{ fromJSON(github.event_name == 'pull_request' && '["checks", "tests", "fuzz", "benches", "mutants"]' || '["checks", "tests", "fuzz", "benches"]') }}
+        # On `main`, the change is already in: there is nothing to mutate, and no `main` to time
+        # it against.
+        part: ${{ fromJSON(github.event_name == 'pull_request' && '["checks", "tests", "fuzz", "benches", "frames", "mutants"]' || '["checks", "tests", "fuzz", "benches"]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     permissions:
@@ -51,10 +52,16 @@ jobs:
       - uses: ./.github/actions/setup
         id: setup
         with:
-          # The mutants start from the same builds as the checks.
-          cache: ${{ matrix.part != 'mutants' && matrix.part || steps.sim.outputs.changed && 'checks' || '' }}
+          # The mutants start from the same builds as the checks. The frames have no cache: only
+          # `main` writes one, and it doesn't run them.
+          cache: ${{ !contains(fromJSON('["mutants", "frames"]'), matrix.part) && matrix.part || matrix.part == 'mutants' && steps.sim.outputs.changed && 'checks' || '' }}
           # `main` builds a new cache from nothing, or old dependencies would pile up in it.
           older: ${{ github.event_name == 'pull_request' }}
+      # Mesa's Vulkan for the CPU, lavapipe: the machine has no graphics card. See
+      # docs/decisions/0008-frame-budgets.md.
+      - name: Install lavapipe
+        if: matrix.part == 'frames'
+        run: sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends mesa-vulkan-drivers libvulkan1 >/dev/null
       # A looser gate doesn't fail the gate: the check `loosening` reads `gate-review` whenever it
       # comes. See .github/workflows/loosening.yml.
       # The fuzzing starts from what the nightly run found. Only that run writes this cache.
@@ -64,6 +71,14 @@ jobs:
           path: target/fuzz/work/corpus
           key: fuzz-corpus-${{ github.run_id }}
           restore-keys: fuzz-corpus-
+      # The Khronos glTF sample models that the part `checks` reads: see xtask/src/gltf_samples.rs.
+      # They are never committed. A new manifest fetches them again.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: gltf-samples
+        if: matrix.part == 'checks'
+        with:
+          path: target/gltf-samples
+          key: gltf-samples-${{ hashFiles('crates/present/anim/samples.toml') }}
       - run: cargo xtask gate --part ${{ matrix.part }}
         env:
           KEPLER_DIFF_BASE: HEAD^1
@@ -71,6 +86,11 @@ jobs:
           KEPLER_PR_TITLE: ${{ github.event.pull_request.title }}
           # Its `Depends on #12` lines: a stacked PR needs a change file that those don't have.
           KEPLER_PR_BODY: ${{ github.event.pull_request.body }}
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: ${{ !cancelled() && matrix.part == 'checks' && github.event_name != 'pull_request' && steps.gltf-samples.outputs.cache-hit != 'true' && hashFiles('target/gltf-samples/*/read.txt') != '' }}
+        with:
+          path: target/gltf-samples
+          key: gltf-samples-${{ hashFiles('crates/present/anim/samples.toml') }}
       # What the fuzzing found, to see it again: `cargo xtask fuzz --run <target> <file>`.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure() && matrix.part == 'fuzz'
@@ -121,7 +141,7 @@ jobs:
       - name: Drop our own crates, which change with every commit
         if: ${{ !cancelled() && github.event_name != 'pull_request' && steps.setup.outputs.hit != 'true' }}
         run: |
-          rm -rf target/hash-compare target/tmp target/baselines target/benches target/llvm-cov-target/*.prof*
+          rm -rf target/gltf-samples target/hash-compare target/tmp target/baselines target/benches target/llvm-cov-target/*.prof*
           # `cargo clean --target-dir` refuses a folder without cargo's CACHEDIR.TAG, and folders that
           # come from the cache or another tool may lack it. The signature is the standard one.
           for dir in target target/llvm-cov-target target/fuzz; do
