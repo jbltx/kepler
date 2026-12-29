@@ -39,8 +39,10 @@ const ROUNDS: usize = 3;
 const PACKAGE: &str = "kepler-render-samples";
 /// Each line lets a case get slower in the PR that adds it.
 pub const SLOWER: &str = "samples/render/slower.txt";
-/// What else changes what the samples draw, besides the crates they are built from.
-const ALSO: [&str; 5] = [
+/// What else changes what the samples draw, besides the crates they are built from. The root
+/// `Cargo.toml` belongs to no crate, but its profiles, such as `opt-level`, change every sample.
+const ALSO: [&str; 6] = [
+    "Cargo.toml",
     "Cargo.lock",
     "rust-toolchain.toml",
     ".cargo/",
@@ -527,6 +529,8 @@ mod tests {
         );
         assert!(paths.iter().any(|p| p == "samples/render/"), "{paths:?}");
         assert!(!paths.iter().any(|p| p == "crates/sim/ecs/"), "{paths:?}");
+        // The profiles of the release build.
+        assert!(paths.iter().any(|p| p == "Cargo.toml"), "{paths:?}");
     }
 
     #[test]
