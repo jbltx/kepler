@@ -234,9 +234,9 @@ impl Model {
     }
 
     /// Turns `upper` and `lower` in `pose` so that the point `marker` comes to `goal`, in the
-    /// model's space, or as near as the limb reaches. The middle joint goes to the side that
-    /// [`side`] picks from the clip's bend and `hint`. Gives that side, or `None` if the limb
-    /// doesn't move.
+    /// model's space, or as near as the limb reaches. The middle joint goes to a side of the
+    /// goal's line from the clip's bend and `hint`: see the module's notes. Gives that side, or
+    /// `None` if the limb doesn't move.
     pub fn two_bone(
         &self,
         pose: &mut Pose,
