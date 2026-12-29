@@ -477,6 +477,11 @@ impl Chain {
         }
     }
 
+    /// Whether the camera moves inside a pixel each frame, see [`Passes::jitter`].
+    pub(crate) fn jitters(&self) -> bool {
+        self.jitter
+    }
+
     /// Where the camera of a view is inside a pixel this frame, in pixels. Move its picture by
     /// as much, see [`Camera::jittered`]. Zero without [`Passes::jitter`].
     #[must_use]

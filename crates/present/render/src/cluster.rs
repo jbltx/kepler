@@ -83,7 +83,9 @@ pub(crate) struct Grid {
     pub count: u32,
     /// 0 when every pixel reads every lamp, such as for the faces of a cube.
     pub culled: u32,
-    pub pad: [u32; 3],
+    pub pad: u32,
+    /// How far the outer clusters reach past the sides of the picture, at a depth of one metre.
+    pub edge: [f32; 2],
 }
 
 impl Grid {
@@ -95,7 +97,24 @@ impl Grid {
             first: small(first),
             count: small(count),
             culled: u32::from(culled),
-            pad: [0; 3],
+            pad: 0,
+            edge: [0.0; 2],
+        }
+    }
+
+    /// The grid of a picture of `size` pixels whose camera moves inside a pixel each frame. A
+    /// pixel at a side can then show a point half a pixel outside the picture, which
+    /// [`cluster_of`](Self::cluster_of) puts into the outer cluster, so that one reaches as far.
+    #[must_use]
+    #[allow(clippy::cast_precision_loss)] // A picture is never 2^24 pixels wide.
+    pub fn jittered(self, [width, height]: [u32; 2]) -> Self {
+        // A pixel is `2 * half / width` wide at one metre, and the jitter moves it at most half.
+        Self {
+            edge: [
+                self.half[0] / width.max(1) as f32,
+                self.half[1] / height.max(1) as f32,
+            ],
+            ..self
         }
     }
 
@@ -136,12 +155,14 @@ impl Grid {
         let near = NEAR * (z as f32 / slice_scale()).exp();
         let far = NEAR * ((z + 1) as f32 / slice_scale()).exp();
         let edge = |i: u32, tiles: u32, half: f32| (i as f32 / tiles as f32 * 2.0 - 1.0) * half;
-        let span = |i: u32, tiles: u32, half: f32| {
+        let span = |i: u32, tiles: u32, half: f32, outer: f32| {
             let (low, high) = (edge(i, tiles, half), edge(i + 1, tiles, half));
-            ((low * near).min(low * far), (high * near).max(high * far))
+            let (low, high) = ((low * near).min(low * far), (high * near).max(high * far));
+            let grow = |side: bool| if side { outer * far } else { 0.0 };
+            (low - grow(i == 0), high + grow(i == tiles - 1))
         };
-        let (x0, x1) = span(x, TILES[0], self.half[0]);
-        let (y0, y1) = span(y, TILES[1], self.half[1]);
+        let (x0, x1) = span(x, TILES[0], self.half[0], self.edge[0]);
+        let (y0, y1) = span(y, TILES[1], self.half[1], self.edge[1]);
         let margin = Vec3::new(1.0, 1.0, 1.0) * (MARGIN * far);
         (
             Vec3::new(x0, y0, -far) - margin,
@@ -187,9 +208,22 @@ impl Clusters {
     /// [`Renderer::set_lights`](crate::Renderer::set_lights) takes them.
     #[must_use]
     pub fn new(view: &View, aspect: f32, lights: &[Light]) -> Self {
+        Self::listed(view, aspect, lights, |grid| grid)
+    }
+
+    /// As [`new`](Self::new), for a picture of `size` pixels whose camera moves inside a pixel
+    /// each frame, as with [`Passes::jitter`](crate::post::Passes::jitter).
+    #[must_use]
+    #[allow(clippy::cast_precision_loss)] // A picture is never 2^24 pixels wide.
+    pub fn jittered(view: &View, size: [u32; 2], lights: &[Light]) -> Self {
+        let aspect = size[0] as f32 / size[1].max(1) as f32;
+        Self::listed(view, aspect, lights, |grid| grid.jittered(size))
+    }
+
+    fn listed(view: &View, aspect: f32, lights: &[Light], grid: impl Fn(Grid) -> Grid) -> Self {
         let (given, first) = chosen(lights, view.eye);
         let lamps: Vec<Lamp> = given.iter().map(|&i| Lamp::new(&lights[i])).collect();
-        let grid = Grid::new(view, aspect, first, lamps.len(), true);
+        let grid = grid(Grid::new(view, aspect, first, lamps.len(), true));
         let mut lists = Vec::with_capacity(CLUSTERS as usize);
         let mut reach = Vec::with_capacity(CLUSTERS as usize);
         for c in 0..CLUSTERS {
