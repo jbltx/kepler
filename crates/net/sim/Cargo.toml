@@ -1,0 +1,11 @@
+[package]
+name = "kepler-netsim"
+description = "A seeded network between two endpoints: delay, jitter, loss, reordering and duplicates, for datagrams and reliable streams"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
