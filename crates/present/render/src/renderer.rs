@@ -1854,9 +1854,9 @@ mod tests {
                 .map(|d| d.instances.clone())
                 .collect::<Vec<_>>()
         };
-        assert_eq!(cast(figures.len()), [0..3]);
+        assert_eq!(cast(figures.len()), vec![0..3]);
         assert_eq!(cast(1), [0..1, 1..3]);
-        assert_eq!(cast(0), [0..3]);
+        assert_eq!(cast(0), vec![0..3]);
         // The bounds follow the instances.
         Figures::new(
             &figures,
