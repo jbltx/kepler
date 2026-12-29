@@ -12,6 +12,12 @@
 //!
 //! A message on a stream may have up to 16 MiB from a server, 64 KiB from a client.
 //!
+//! What arrived waits for [`receive`](Transport::receive) in a queue of at most 1 MiB on a server
+//! and 64 MiB on a client, which counts each message that is still arriving as one of the largest.
+//! Once it is full, the streams wait: QUIC then holds the other side back. A datagram that doesn't
+//! fit is dropped, as the network may drop one. If the ordered stream breaks or brings a message
+//! that is too large, the connection closes.
+//!
 //! tokio runs on threads of its own. No call blocks, except [`connect`], the `wait` ones, which
 //! say how long, and dropping a client's connection, which waits up to 250 ms for the close to go.
 //! Don't drop one inside an async runtime.
@@ -25,6 +31,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 use tokio::runtime::Runtime;
+use tokio::sync::Semaphore;
 use tokio::sync::mpsc as queue;
 use tokio::task::JoinHandle;
 use wtransport::endpoint::endpoint_side;
@@ -41,6 +48,17 @@ const CONNECT: Duration = Duration::from_secs(10);
 const CLOSING: Duration = Duration::from_millis(250);
 /// How much of a stream one read takes.
 const PIECE: usize = 16 * 1024;
+/// The most bytes a server's end of a connection holds for the game: 16 of the largest messages
+/// from a client, many frames of inputs.
+const QUEUED_ON_SERVER: usize = 1 << 20;
+/// The most bytes a client's end holds for the game: 4 of the largest messages from a server.
+const QUEUED_ON_CLIENT: usize = 4 * FROM_SERVER;
+// Each stream must be able to bring its largest message alone, or it would wait forever. The
+// ordered stream holds a length and a piece more.
+const _: () = assert!(QUEUED_ON_SERVER >= FROM_CLIENT + 4 + PIECE);
+const _: () = assert!(QUEUED_ON_CLIENT >= FROM_SERVER + 4 + PIECE);
+/// Why a connection closes when its ordered stream broke.
+const BROKEN: u32 = 1;
 
 fn other(e: impl Display) -> io::Error {
     io::Error::other(e.to_string())
@@ -182,6 +200,11 @@ pub struct Connection {
     /// What [`wait`](Connection::wait) saw arrive.
     next: Option<Received>,
     ordered: queue::UnboundedSender<Vec<u8>>,
+    /// Room in the queue for the game, in bytes. A reader takes it before a message goes in,
+    /// [`receive`](Transport::receive) gives it back.
+    room: Arc<Semaphore>,
+    /// The most bytes the queue holds.
+    most_queued: usize,
     closed: Arc<AtomicBool>,
     /// The most bytes of a message the other side reads.
     most_out: usize,
@@ -199,18 +222,24 @@ impl Connection {
         client: bool,
     ) -> Connection {
         // What each side may send is what the other reads.
-        let (most_in, most_out) = if client {
-            (FROM_SERVER, FROM_CLIENT)
+        let (most_in, most_out, most_queued) = if client {
+            (FROM_SERVER, FROM_CLIENT, QUEUED_ON_CLIENT)
         } else {
-            (FROM_CLIENT, FROM_SERVER)
+            (FROM_CLIENT, FROM_SERVER, QUEUED_ON_SERVER)
         };
+        let room = Arc::new(Semaphore::new(most_queued));
         let (arrive, incoming) = mpsc::channel();
         let (ordered, to_send) = queue::unbounded_channel();
 
         let datagrams = connection.clone();
         let to_game = arrive.clone();
+        let datagram_room = Arc::clone(&room);
         runtime.spawn(async move {
             while let Ok(datagram) = datagrams.receive_datagram().await {
+                // A full queue drops it, as a lost one.
+                let Some(()) = take_now(&datagram_room, datagram.payload().len()) else {
+                    continue;
+                };
                 let bytes = datagram.payload().to_vec();
                 let received = Received {
                     channel: Channel::Datagram,
@@ -224,12 +253,19 @@ impl Connection {
 
         let streams = connection.clone();
         let to_game = arrive.clone();
+        let stream_room = Arc::clone(&room);
         runtime.spawn(async move {
             while let Ok(stream) = streams.accept_uni().await {
                 let to_game = to_game.clone();
-                // Each on its own, so that a loss delays only its message.
+                let room = Arc::clone(&stream_room);
+                // Each on its own, so that a loss delays only the messages that wait for room.
                 tokio::spawn(async move {
-                    if let Some(bytes) = read_whole(stream, most_in).await {
+                    // Room for the largest message, taken before reading: the stream then
+                    // always finishes, and the bytes it holds are counted.
+                    take(&room, most_in).await;
+                    let whole = read_whole(stream, most_in).await;
+                    room.add_permits(most_in - whole.as_ref().map_or(0, Vec::len));
+                    if let Some(bytes) = whole {
                         let received = Received {
                             channel: Channel::Message,
                             bytes,
@@ -249,6 +285,7 @@ impl Connection {
         });
 
         let stream = connection.clone();
+        let ordered_room = Arc::clone(&room);
         runtime.spawn(async move {
             let opened = if client {
                 match stream.open_bi().await {
@@ -261,7 +298,16 @@ impl Connection {
             let Some((send, receive)) = opened else {
                 return;
             };
-            tokio::spawn(read_ordered(receive, arrive, most_in));
+            let breaks = stream.clone();
+            tokio::spawn(async move {
+                if read_ordered(receive, arrive, most_in, &ordered_room)
+                    .await
+                    .is_err()
+                {
+                    // Nothing after it can be read, and the other side would wait for it.
+                    breaks.close(VarInt::from_u32(BROKEN), b"the ordered stream broke");
+                }
+            });
             write_ordered(send, to_send).await;
         });
 
@@ -270,6 +316,8 @@ impl Connection {
             incoming,
             next: None,
             ordered,
+            room,
+            most_queued,
             closed,
             most_out,
             endpoint,
@@ -284,6 +332,13 @@ impl Connection {
             self.next = self.incoming.recv_timeout(timeout).ok();
         }
         self.next.is_some()
+    }
+
+    /// The bytes that wait for [`receive`](Transport::receive), with the room taken by messages
+    /// still arriving. At most 1 MiB on a server's end and 64 MiB on a client's.
+    #[must_use]
+    pub fn queued(&self) -> usize {
+        self.most_queued - self.room.available_permits()
     }
 
     /// Whether the connection closed, from either side or because the other went quiet.
@@ -357,7 +412,9 @@ impl Transport for Connection {
     }
 
     fn receive(&mut self) -> Option<Received> {
-        self.next.take().or_else(|| self.incoming.try_recv().ok())
+        let received = self.next.take().or_else(|| self.incoming.try_recv().ok())?;
+        self.room.add_permits(received.bytes.len());
+        Some(received)
     }
 }
 
@@ -379,20 +436,55 @@ async fn read_whole(mut stream: RecvStream, most: usize) -> Option<Vec<u8>> {
     }
 }
 
-async fn read_ordered(mut stream: RecvStream, to_game: mpsc::Sender<Received>, most: usize) {
+/// Takes `bytes` of room in the queue, and keeps them until the game takes the message.
+async fn take(room: &Semaphore, bytes: usize) {
+    let bytes = u32::try_from(bytes).expect("at most the queue's room");
+    if let Ok(permit) = room.acquire_many(bytes).await {
+        permit.forget();
+    }
+}
+
+/// [`take`] if there is room now.
+fn take_now(room: &Semaphore, bytes: usize) -> Option<()> {
+    let permit = room.try_acquire_many(u32::try_from(bytes).ok()?).ok()?;
+    permit.forget();
+    Some(())
+}
+
+/// The broken ordered stream: reset, or a message too large.
+struct Broken;
+
+/// Reads the ordered stream until it ends, and says if it broke.
+async fn read_ordered(
+    mut stream: RecvStream,
+    to_game: mpsc::Sender<Received>,
+    most: usize,
+    room: &Semaphore,
+) -> Result<(), Broken> {
     let mut frames = Frames::new(most);
     let mut piece = vec![0; PIECE];
-    while let Ok(Some(n)) = stream.read(&mut piece).await {
-        let Ok(messages) = frames.push(&piece[..n]) else {
-            return;
+    loop {
+        take(room, PIECE).await;
+        let n = match stream.read(&mut piece).await {
+            Ok(Some(n)) => n,
+            Ok(None) => {
+                room.add_permits(PIECE);
+                return Ok(());
+            }
+            Err(_) => return Err(Broken),
         };
+        room.add_permits(PIECE - n);
+        let messages = frames.push(&piece[..n]).map_err(|_| Broken)?;
+        // The messages keep the room of their bytes, and give back that of their lengths. A
+        // message not yet whole keeps the room of what arrived of it.
+        room.add_permits(4 * messages.len());
         for bytes in messages {
             let received = Received {
                 channel: Channel::Ordered,
                 bytes,
             };
             if to_game.send(received).is_err() {
-                return;
+                return Ok(());
             }
         }
     }

@@ -87,6 +87,15 @@ pub async fn connect(url: &str, certificate_hash: [u8; 32]) -> Result<Connection
     Reflect::set(&options, &"serverCertificateHashes".into(), &hashes)?;
 
     let transport = WebTransport::new(url, &options)?;
+    // A failed handshake rejects `closed` too: handle it before `ready` can return the error, or
+    // the browser reports an unhandled rejection.
+    let inbox = Shared::default();
+    let closing = inbox.clone();
+    let closed = transport.closed();
+    spawn_local(async move {
+        let _ = JsFuture::from(closed).await;
+        closing.borrow_mut().closed = true;
+    });
     JsFuture::from(transport.ready()).await?;
     let ordered: BidirectionalStream = JsFuture::from(transport.create_bidirectional_stream())
         .await?
@@ -97,19 +106,12 @@ pub async fn connect(url: &str, certificate_hash: [u8; 32]) -> Result<Connection
         .as_f64()
         .map_or(FALLBACK_DATAGRAM, |n| n as usize);
 
-    let inbox = Shared::default();
     spawn_ended(read_datagrams(datagrams.readable(), inbox.clone()));
     spawn_ended(read_ordered(ordered.readable(), inbox.clone()));
     spawn_ended(read_messages(
         transport.incoming_unidirectional_streams(),
         inbox.clone(),
     ));
-    let closing = inbox.clone();
-    let closed = transport.closed();
-    spawn_local(async move {
-        let _ = JsFuture::from(closed).await;
-        closing.borrow_mut().closed = true;
-    });
 
     Ok(Connection {
         datagrams: datagrams.writable().get_writer()?,

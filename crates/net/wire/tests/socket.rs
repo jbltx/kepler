@@ -416,3 +416,83 @@ fn a_connection_outlives_its_listener() {
     assert_eq!(arrived.map(|r| r.bytes), Some(b"still here".to_vec()));
     assert!(!client.is_closed());
 }
+
+/// A server holds at most 1 MiB for its game. A client that sends more waits, and nothing is lost.
+#[test]
+fn a_client_that_sends_more_than_the_server_reads_waits() {
+    const MOST: usize = 1 << 20;
+    const EACH: usize = 60_000;
+    const COUNT: usize = 40;
+    let (mut listener, url) = listen();
+    let (mut client, mut server) = pair(&mut listener, &url);
+    // Each message is a number and its fill, so that each can be found again.
+    let message = |i: usize| {
+        let mut bytes = vec![u8::try_from(i).unwrap(); EACH];
+        bytes[..8].copy_from_slice(&(i as u64).to_le_bytes());
+        bytes
+    };
+    // About 4.6 MiB, while the server's game takes nothing.
+    for i in 0..COUNT {
+        client.send(Channel::Message, message(i)).unwrap();
+        client.send(Channel::Ordered, message(COUNT + i)).unwrap();
+    }
+    until("a full queue", || {
+        assert!(server.queued() <= MOST, "{} bytes queued", server.queued());
+        server.queued() >= MOST - 2 * EACH
+    });
+    let mut ordered = vec![];
+    let mut messages = vec![];
+    until("every message", || {
+        server.wait(LOOK);
+        while let Some(received) = server.receive() {
+            assert!(server.queued() <= MOST, "{} bytes queued", server.queued());
+            let i = u64::from_le_bytes(received.bytes[..8].try_into().unwrap());
+            let i = usize::try_from(i).unwrap();
+            assert_eq!(received.bytes, message(i));
+            match received.channel {
+                Channel::Ordered => ordered.push(i),
+                _ => messages.push(i),
+            }
+        }
+        ordered.len() + messages.len() == 2 * COUNT
+    });
+    assert_eq!(ordered, (COUNT..2 * COUNT).collect::<Vec<_>>());
+    messages.sort_unstable();
+    assert_eq!(messages, (0..COUNT).collect::<Vec<_>>());
+    // The ordered stream keeps room for its next read.
+    assert!(
+        server.queued() <= 16 * 1024,
+        "{} bytes queued",
+        server.queued()
+    );
+}
+
+/// A client that isn't ours writes a length over 64 KiB on the ordered stream. Nothing after it can
+/// be read, so the server closes the connection, which its game sees.
+#[test]
+fn a_broken_ordered_stream_closes_the_connection() {
+    let (mut listener, url) = listen();
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let hash = wtransport::tls::Sha256Digest::new(listener.certificate_hash());
+    let config = wtransport::ClientConfig::builder()
+        .with_bind_default()
+        .with_server_certificate_hashes([hash])
+        .build();
+    let (_endpoint, _raw, _stream) = runtime.block_on(async {
+        let endpoint = wtransport::Endpoint::client(config).unwrap();
+        let raw = endpoint.connect(&url).await.unwrap();
+        let (mut send, receive) = raw.open_bi().await.unwrap().await.unwrap();
+        send.write_all(&(1u32 << 17).to_le_bytes()).await.unwrap();
+        (endpoint, raw, (send, receive))
+    });
+    let mut server = listener.wait_accept(DEADLINE).expect("the client");
+    until("the close", || {
+        server.wait(LOOK);
+        server.is_closed()
+    });
+    assert_eq!(server.receive(), None);
+}
