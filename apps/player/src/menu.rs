@@ -185,6 +185,7 @@ impl Menu {
 
     fn listened(&mut self, slot: &Slot, state: Listen) {
         let action = self.controls.action(&slot.action).display_name;
+        let mut rebound = false;
         self.said = match state {
             Listen::Waiting => return,
             Listen::Cancelled => "nothing changed".to_owned(),
@@ -198,7 +199,7 @@ impl Menu {
                             let other = self.controls.action(&conflict.action).display_name;
                             said += &format!(", and {other} has {label} too");
                         }
-                        self.keep();
+                        rebound = true;
                         said
                     }
                     Err(why) => format!("{action} keeps its key: {why}"),
@@ -206,6 +207,10 @@ impl Menu {
             }
         };
         self.capture = None;
+        // After `said`, so that a failed write is what the player reads.
+        if rebound {
+            self.keep();
+        }
     }
 
     fn keep(&mut self) {
@@ -329,6 +334,19 @@ mod tests {
         assert_eq!(menu.lines()[5], "> Reload: [-]");
         assert_eq!(menu.lines().last().unwrap(), "Reload has no key there now");
         assert_eq!(menu.controls().conflicts("OnFoot", "Jump"), []);
+    }
+
+    #[test]
+    fn a_rebind_that_cant_be_kept_says_so() {
+        let folder = folder("full");
+        let mut menu = Menu::kept_in(Store::in_folder(&folder, GAME, 0).limit(1));
+        for key in ["Key.DownArrow", "Key.DownArrow", "Key.Enter"] {
+            press(&mut menu, key);
+        }
+        press(&mut menu, "Mouse.MiddleButton");
+        assert_eq!(menu.lines()[3], "> Fire Weapon: [Middle Click]");
+        let said = menu.lines().last().unwrap().clone();
+        assert!(said.contains("over the limit of 1"), "{said}");
     }
 
     /// The keys of a short fight with the documents' keys, by tick.
