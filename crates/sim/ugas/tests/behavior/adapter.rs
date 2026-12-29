@@ -1,10 +1,11 @@
 //! An owning client of model `prediction`, over `kepler_ugas::prediction`.
 //!
 //! A node of the model is an ability of its own: its cost is an instant effect on Mana, its cooldown
-//! grants `Cooldown.L<n>`, and its one task applies an effect that grants `Owned.L<n>`, where `L<n>`
-//! stands for the node's `Base:Sub` label. A server effect of an update is an effect that grants
-//! `Server.L<n>`. The State of an update comes from a world of the same content, where the authority
-//! applies what the update lists, in its order.
+//! grants `Cooldown.L<n>`, and it owns `Owned.L<n>` while it runs, which is until it is cancelled,
+//! where `L<n>` stands for the node's `Base:Sub` label. A server effect of an update is an effect that
+//! grants `Server.L<n>`. The State of an update comes from a world of the same content, where the
+//! authority applies what the update lists, in its order: a tag there is an effect that grants
+//! `Owned.L<n>`, so it comes before the tags of the speculation.
 //!
 //! The periodic effect of `period_ms` is `Tick`, an infinite effect that adds `tick_mana` to Mana at
 //! each execution. The client has it from time 0. A frame ends with what is due at its end done, so
@@ -118,6 +119,9 @@ struct Names {
 
 /// The periodic effect.
 const TICK: &str = "Tick";
+
+/// How long a node's activation waits, in seconds: longer than any fixture.
+const RUNS: f64 = 1e9;
 
 /// The periodic effect of a fixture: its period and what it adds to Mana, if it has one.
 #[derive(Clone, Copy)]
@@ -259,10 +263,9 @@ impl Names {
                 blocked_tags,
                 cost: Some(EffectId::of(&format!("Cost{n}"))),
                 cooldown: Some(EffectId::of(&effect_name(Kind::Cooldown, own))),
-                tasks: vec![Task::ApplyEffectToOwner(EffectId::of(&effect_name(
-                    Kind::Owned,
-                    own,
-                )))],
+                owned_tags: vec![Tag::new(&tag_name(Kind::Owned, own))],
+                // It runs until a cancel: the model's activations don't end.
+                tasks: vec![Task::WaitDelay(RUNS)],
                 ..AbilityDef::default()
             });
             named.push((key.clone(), AbilityId::of(&name)));
@@ -407,6 +410,8 @@ impl Client {
             "advance" => self.advance(args),
             "update" => self.update(args),
             "receipt" => self.receipt(args),
+            "cancel" => self.cancel(args),
+            "reconnect" => self.reconnect(args),
             "observe" => Ok(()),
             other => Err(unsupported(format!("the operation `{other}`"))),
         }
@@ -522,6 +527,32 @@ impl Client {
         let base = base.and_then(|b| u32::try_from(b).ok());
         let request = base.and_then(|b| prediction::request(&self.world, self.gc, b));
         request.map(|_| ()).ok_or_else(|| error("unknown request"))
+    }
+
+    fn cancel(&mut self, args: &Value) -> Result<(), Failure> {
+        let base = arg(args, "base").and_then(whole);
+        let base = base.and_then(|b| u32::try_from(b).ok());
+        if let Some(base) = base
+            && prediction::cancel(&mut self.world, self.gc, base)
+        {
+            self.trace.push(format!("cancel:{base}"));
+        }
+        Ok(())
+    }
+
+    fn reconnect(&mut self, args: &Value) -> Result<(), Failure> {
+        let epoch = arg(args, "epoch").and_then(whole);
+        let epoch = epoch.ok_or_else(|| unsupported("an epoch that isn't whole"))?;
+        prediction::reconnect(&mut self.world, self.gc, epoch).map_err(error)?;
+        if let Some(owner) = arg(args, "owner").and_then(Value::as_str) {
+            owner.clone_into(&mut self.owner);
+        }
+        self.epoch = epoch;
+        self.last_base = 0;
+        self.sent.clear();
+        self.sent_in.clear();
+        self.trace.push("reconnect".into());
+        Ok(())
     }
 
     fn advance(&mut self, args: &Value) -> Result<(), Failure> {
@@ -713,6 +744,17 @@ impl Client {
                 };
                 lists.entry(field).or_default().push(label);
             }
+        }
+        // The State's tags first, then those of the activations that run: the speculation's.
+        for grant in view.active() {
+            let ability = view.grants().iter().find(|g| g.handle == grant);
+            let ability = ability.expect("a running grant").ability;
+            let key = self.names.abilities.iter().find(|(_, a)| *a == ability);
+            let label = key.and_then(|(k, _)| k.split('|').next());
+            lists
+                .entry("tags")
+                .or_default()
+                .push(label.expect("a node's ability"));
         }
         let mut state = Map::new();
         let mana = view.current(AttributeId::of("Mana"));
