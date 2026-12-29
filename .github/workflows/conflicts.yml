@@ -3,13 +3,16 @@ name: Conflicts
 # Open PRs with auto-merge on that conflict with `main` get the status `conflict` (pending) and one
 # comment per head: run `cargo xtask update <n>`. GitHub runs no CI on them and never merges them,
 # yet they look done. Auto-merge stays on: the review still holds. See xtask/src/conflicts.rs.
-# A merge into `main` is what makes a PR conflict. The schedule catches PRs that GitHub hadn't
-# worked out yet, and a push made with a token that starts no workflow.
+# A merge into `main` is what makes a PR conflict. GitHub often hasn't worked out `mergeable` yet
+# at the push, so the check runs again when `main`'s CI ends, by which time it has. No schedule:
+# GitHub runs those late, skips them under load and turns them off in a quiet public repo.
 on:
   push:
     branches: [main]
-  schedule:
-    - cron: "23 * * * *"
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
   workflow_dispatch:
 
 permissions:

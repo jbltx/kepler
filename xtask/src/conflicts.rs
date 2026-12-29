@@ -3,7 +3,7 @@
 //! The coordinator turns on auto-merge once a PR has `review`. A later merge into `main` can make
 //! the PR conflict. GitHub then runs no CI on it and never merges it, yet auto-merge stays on and
 //! the PR looks done (#649, #637, #672). The workflow `conflicts.yml` runs this after each push to
-//! `main` and on a schedule. For each such PR it:
+//! `main`, and again when `main`'s CI ends. For each such PR it:
 //! - keeps auto-merge on: the review still holds, only the branch is behind;
 //! - sets the status `conflict` to pending on the head, so it shows in the PR's checks;
 //! - posts one comment per head commit that says to run `cargo xtask update <n>`.
@@ -346,9 +346,11 @@ mod tests {
     }
 
     #[test]
-    fn the_workflow_runs_after_main_moves_and_on_a_schedule() {
+    fn the_workflow_runs_after_main_moves_and_after_its_ci() {
         assert!(WORKFLOW.contains("branches: [main]"), "{WORKFLOW}");
-        assert!(WORKFLOW.contains("schedule:"), "{WORKFLOW}");
+        // No schedule: GitHub delays and skips those. CI on main ending gives a settled `mergeable`.
+        assert!(!WORKFLOW.contains("schedule:"), "{WORKFLOW}");
+        assert!(WORKFLOW.contains("workflow_run:"), "{WORKFLOW}");
         assert!(
             WORKFLOW.contains("- run: cargo xtask conflicts\n"),
             "{WORKFLOW}"
