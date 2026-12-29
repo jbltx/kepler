@@ -1,0 +1,228 @@
+//! `kepler serve-game` on a free port of localhost, with native clients over real sockets. No test
+//! here opens an address outside this machine.
+#![cfg(unix)]
+
+mod support;
+
+use std::{
+    io::{BufRead, BufReader},
+    process::{Child, Command, Stdio},
+    sync::{Arc, mpsc},
+    thread,
+    time::{Duration, Instant},
+};
+
+use kepler_arena::{Arena, DOCUMENTS, Input, Setup};
+use kepler_replay::{Game, Replay};
+use kepler_wire::{
+    Client, ClientEvent,
+    socket::{self, Connection},
+};
+
+const WAIT: Duration = Duration::from_secs(30);
+
+/// The server, and the lines it prints.
+struct Server {
+    child: Child,
+    lines: mpsc::Receiver<String>,
+}
+
+impl Server {
+    fn start(args: &[&str]) -> Self {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_kepler"))
+            .arg("serve-game")
+            .args(args)
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let stdout = BufReader::new(child.stdout.take().unwrap());
+        let (to, lines) = mpsc::channel();
+        thread::spawn(move || {
+            for line in stdout.lines() {
+                if to.send(line.unwrap()).is_err() {
+                    return;
+                }
+            }
+        });
+        Server { child, lines }
+    }
+
+    /// The next line that has `part`, with what came before it.
+    fn line_with(&self, part: &str) -> String {
+        loop {
+            let line = self.lines.recv_timeout(WAIT).unwrap();
+            if line.contains(part) {
+                return line;
+            }
+        }
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// A native client, and the arena it loads each snapshot into.
+struct Player {
+    connection: Connection,
+    client: Client,
+    arena: Arena,
+    start: Instant,
+    /// The hash of each snapshot that it loaded, by tick.
+    loaded: Vec<(u64, u64)>,
+}
+
+impl Player {
+    fn join(url: &str, hash: [u8; 32], setup: &Arc<Setup>) -> Self {
+        let mut connection = socket::connect(url, hash).unwrap();
+        let mut client = Client::new();
+        client.join(&mut connection, 0).unwrap();
+        Player {
+            connection,
+            client,
+            arena: Arena::new(setup, 7),
+            start: Instant::now(),
+            loaded: vec![],
+        }
+    }
+
+    fn now(&self) -> u64 {
+        u64::try_from(self.start.elapsed().as_micros()).unwrap()
+    }
+
+    /// Takes in what came, until `snapshots` more were loaded.
+    fn follow(&mut self, snapshots: usize) {
+        let until = self.loaded.len() + snapshots;
+        let end = Instant::now() + WAIT;
+        while self.loaded.len() < until {
+            assert!(Instant::now() < end, "no snapshot from the server");
+            self.connection.wait(Duration::from_millis(100));
+            let now = self.now();
+            for event in self.client.receive(&mut self.connection, now) {
+                match event {
+                    ClientEvent::Snapshot(rebuilt) => {
+                        let world = self.arena.world_mut();
+                        world.load(rebuilt.snapshot()).unwrap();
+                        let hash = world.hash().unwrap();
+                        self.loaded.push((world.tick(), hash));
+                        self.client.keep(&mut self.connection, rebuilt).unwrap();
+                    }
+                    ClientEvent::Welcome(_) => {}
+                    ClientEvent::Refused(why) => panic!("refused: {why:?}"),
+                    ClientEvent::Reliable(_) | ClientEvent::Dropped(_) => {}
+                }
+            }
+            if self.client.welcome().is_some() {
+                self.client.send(&mut self.connection, now).unwrap();
+            }
+        }
+    }
+
+    /// An input for the server's next tick or so.
+    fn input(&mut self, input: &Input) {
+        let now = self.now();
+        let tick = self.client.clock().unwrap().server_tick(now) + 2;
+        let bytes = serde_json::to_vec(input).unwrap();
+        self.client.input(tick, bytes).unwrap();
+        self.client.send(&mut self.connection, now).unwrap();
+    }
+}
+
+fn parse_hash(hex: &str) -> [u8; 32] {
+    let bytes: Vec<u8> = (0..hex.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+        .collect();
+    bytes.try_into().unwrap()
+}
+
+#[test]
+fn two_players_join_one_drives_and_ctrl_c_writes_the_replay() {
+    let folder = support::Project::arena();
+    let out = folder.root.join("run.replay");
+    let arena = folder.root.to_str().unwrap();
+    let server = Server::start(&[arena, "--port", "0", "--out", out.to_str().unwrap()]);
+    let first = server.line_with("arena runs on");
+    let url = first.split_whitespace().nth(3).unwrap().trim_end_matches(',');
+    assert!(url.starts_with("https://127.0.0.1:"), "{first}");
+    assert!(first.ends_with("60 ticks a second, for at most 8 players"));
+    let said = server.line_with("SHA-256");
+    let hash = parse_hash(said.rsplit(' ').next().unwrap());
+    server.line_with(&format!("--join {url} --cert-hash"));
+
+    let setup = Arc::new(Setup::from_texts(&DOCUMENTS).unwrap());
+    let mut driver = Player::join(url, hash, &setup);
+    driver.follow(3);
+    assert!(server.line_with("joined from 127.0.0.1").ends_with("drives the hero"));
+    let mut watcher = Player::join(url, hash, &setup);
+    watcher.follow(3);
+    assert!(server.line_with("joined from 127.0.0.1").ends_with("watches"));
+
+    // Only the driver's walk reaches the game.
+    let walk = Input::Move([0.0, 1.0]);
+    driver.input(&walk);
+    watcher.input(&Input::Move([1.0, 0.0]));
+    driver.follow(30);
+    watcher.follow(30);
+
+    // The watcher drives once the driver left.
+    drop(driver);
+    assert_eq!(server.line_with("left"), "player 0 left");
+    assert_eq!(server.line_with("drives"), "player 1 drives the hero now");
+
+    support::signal(&server.child, "-INT");
+    let stopped = server.line_with("stopped after");
+    let mut server = server;
+    assert!(server.child.wait().unwrap().success(), "{stopped}");
+
+    let replay: Replay<Input> = Replay::from_bytes(&std::fs::read(&out).unwrap()).unwrap();
+    let inputs: Vec<&Input> = replay.inputs.iter().map(|timed| &timed.input).collect();
+    assert_eq!(inputs, [&walk]);
+    let end = replay.hash_at(replay.ticks()).unwrap();
+    assert!(stopped.ends_with(&format!("{end:016x}")), "{stopped}");
+    // Each snapshot that the watcher loaded is the server's state at its tick.
+    assert!(watcher.loaded.len() >= 33);
+    // Each snapshot that the watcher loaded is the server's state at its tick. The replay's hash
+    // of a tick comes after that tick's inputs, so run it again here.
+    let mut again = Arena::new(&setup, 7);
+    let mut states = vec![(0, again.world().hash().unwrap())];
+    for _ in 0..replay.ticks() {
+        let tick = again.world().tick();
+        for timed in replay.inputs.iter().filter(|timed| timed.tick == tick) {
+            again.input(&timed.input).unwrap();
+        }
+        again.tick().unwrap();
+        states.push((again.world().tick(), again.world().hash().unwrap()));
+    }
+    assert!(watcher.loaded.len() >= 33);
+    for loaded in &watcher.loaded {
+        assert!(states.contains(loaded), "tick {}", loaded.0);
+    }
+    assert_eq!(states.last().unwrap().1, end);
+    kepler_replay::play(&replay, Arena::new(&setup, 7), || Arena::new(&setup, 7)).unwrap();
+}
+
+#[test]
+fn a_busy_port_and_a_folder_that_isnt_a_game_say_so() {
+    let server = Server::start(&["--port", "0", "--players", "1"]);
+    let first = server.line_with("arena runs on");
+    let port = first.rsplit(':').next().unwrap().split(',').next().unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_kepler"))
+        .args(["serve-game", "--port", port, "--ticks", "1"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(said.starts_with(&format!("can't listen on 127.0.0.1:{port}")), "{said}");
+
+    let output = Command::new(env!("CARGO_BIN_EXE_kepler"))
+        .args(["serve-game", "/nowhere/at/all"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(said.contains("isn't a game folder of arena"), "{said}");
+}

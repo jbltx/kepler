@@ -40,6 +40,7 @@ kepler-protocol = { path = "crates/author/protocol" }
 kepler-render = { path = "crates/present/render" }
 kepler-replay = { path = "crates/sim/replay" }
 kepler-script = { path = "crates/sim/script" }
+kepler-server = { path = "crates/net/server" }
 kepler-sdk = { path = "sdk" }
 kepler-spatial = { path = "crates/sim/spatial" }
 kepler-ugas = { path = "crates/sim/ugas" }
