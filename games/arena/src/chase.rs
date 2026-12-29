@@ -13,9 +13,15 @@ use crate::game::Rules;
 use crate::minds::{Minds, Order};
 use crate::perception::{Aware, Facing};
 use kepler_ecs::{Entity, Resource, World};
+use kepler_physics::TICK;
 use kepler_ugas::{Anchor, TagId, activate_by_name};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+
+const DEAD: &str = "State.Dead";
+
+/// How far inside `Reach` a chaser stops, in metres.
+const INSIDE: f64 = 0.01;
 
 /// How fast each one walks by itself in this tick, along X and Z, in m/s. Who stands has none.
 #[derive(Default, Serialize, Deserialize)]
@@ -37,6 +43,10 @@ pub(crate) fn target(world: &World, observer: Entity) -> Option<(Entity, [f64; 3
         else {
             continue;
         };
+        // It may have died since the observer last looked.
+        if view.all_tag_count(TagId::of(DEAD)) > 0 {
+            continue;
+        }
         let way = [0, 1, 2].map(|i| anchor.position[i] - from[i]);
         let distance = way.iter().map(|v| v * v).sum::<f64>();
         let born = view.born();
@@ -50,9 +60,13 @@ pub(crate) fn target(world: &World, observer: Entity) -> Option<(Entity, [f64; 3
     nearest.map(|(.., target, way)| (target, way))
 }
 
-/// The way from `observer` to `target`, if that one stands somewhere. Who is down has no
+/// The way from `observer` to `target`, if that one stands somewhere and lives. Who is down has no
 /// [`Anchor`].
 fn way_to(world: &World, observer: Entity, target: Entity) -> Option<(Entity, [f64; 3])> {
+    let view = kepler_ugas::view(world, target)?;
+    if view.all_tag_count(TagId::of(DEAD)) > 0 {
+        return None;
+    }
     let anchors = world.read::<Anchor>();
     let (from, to) = (
         anchors.get(observer)?.position,
@@ -64,7 +78,7 @@ fn way_to(world: &World, observer: Entity, target: Entity) -> Option<(Entity, [f
 /// Finds each one's stride and turns it to whom it chases.
 pub(crate) fn update(world: &mut World) {
     let rules = Rules::of(world);
-    let dead = TagId::of("State.Dead");
+    let dead = TagId::of(DEAD);
     let tick = world.tick();
     // Only decisions that hold and words that show stay in the state.
     world
@@ -105,6 +119,10 @@ pub(crate) fn update(world: &mut World) {
         }
         world.insert(chaser, Facing([x, 0.0, z]));
         if along > behavior.reach {
+            // No further than `Reach` in this tick, and a little inside it, so that the rounding
+            // of the physics doesn't keep it just outside.
+            let left = (along - behavior.reach + INSIDE) / f64::from(TICK);
+            let speed = kepler_math::f64::min(speed, left);
             #[expect(clippy::cast_possible_truncation, reason = "`Setup` caps the speed")]
             let stride = [x, z].map(|v| (v / along * speed) as f32);
             strides.insert(chaser, stride);

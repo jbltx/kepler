@@ -79,7 +79,7 @@ pub fn overlap_sphere(
 ) -> Result<Vec<Entity>, QueryError> {
     check_point(center)?;
     check_range(radius)?;
-    let within = |p: [f64; 3]| length_squared(minus(p, center)) <= radius * radius;
+    let within = |p: [f64; 3]| is_within(minus(p, center), radius);
     Ok(filter.select(world, observer, within))
 }
 
@@ -109,20 +109,27 @@ pub fn overlap_cone(
         return Err(QueryError::Invalid("a half angle is from 0 to 180 degrees"));
     }
     // Scaled, so that its square stays finite.
-    let largest = direction
-        .iter()
-        .fold(0.0, |a, b| kepler_math::f64::max(a, b.abs()));
-    if largest == 0.0 {
+    let length = largest(direction);
+    if length == 0.0 {
         return Err(QueryError::Invalid("the direction has no length"));
     }
-    let direction = direction.map(|v| v / largest);
+    let direction = direction.map(|v| v / length);
     let along = length_squared(direction);
     let cos = kepler_math::f64::cos(half_angle_deg.to_radians());
     let within = |p: [f64; 3]| {
         let to = minus(p, apex);
-        let squared = length_squared(to);
-        squared <= range * range
-            && dot(to, direction) >= cos * kepler_math::f64::sqrt(squared * along)
+        if !is_within(to, range) {
+            return false;
+        }
+        // Scaled like the direction, so that a tiny way doesn't round to the apex.
+        let size = largest(to);
+        if size == 0.0 {
+            return true;
+        }
+        let to = to.map(|v| v / size);
+        // The cosine rounds, so a target exactly on the edge, such as at 90 degrees, would be out.
+        let norm = kepler_math::f64::sqrt(length_squared(to) * along);
+        dot(to, direction) >= (cos - EDGE) * norm
     };
     Ok(filter.select(world, observer, within))
 }
@@ -165,6 +172,26 @@ fn check_range(range: f64) -> Result<(), QueryError> {
     } else {
         Ok(())
     }
+}
+
+/// How far a cosine may be off: a few roundings, in the cosine, the dot product and the root.
+const EDGE: f64 = 8.0 * f64::EPSILON;
+
+/// Whether a way is at most `range` long. Scaled by the larger of the two, so that no square
+/// overflows or underflows.
+fn is_within(way: [f64; 3], range: f64) -> bool {
+    // A way that overflowed is longer than any finite range. Its infinity becomes NaN below, and
+    // NaN is never within.
+    let scale = kepler_math::f64::max(largest(way), range);
+    if scale == 0.0 {
+        return true;
+    }
+    let range = range / scale;
+    length_squared(way.map(|v| v / scale)) <= range * range
+}
+
+fn largest(a: [f64; 3]) -> f64 {
+    a.iter().fold(0.0, |a, b| kepler_math::f64::max(a, b.abs()))
 }
 
 fn minus(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
