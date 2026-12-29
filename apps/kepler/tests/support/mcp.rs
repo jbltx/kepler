@@ -26,6 +26,8 @@ pub struct Client {
     pub ears: Arc<Mutex<()>>,
     /// Closes when the program is gone.
     ended: Receiver<()>,
+    /// Closes when the client no longer reads the program's output.
+    reading: Receiver<()>,
     pub ids: u64,
     pub modern: bool,
 }
@@ -77,7 +79,10 @@ impl Client {
         let (lines, from) = channel();
         let ears = Arc::new(Mutex::new(()));
         let hears = Arc::clone(&ears);
+        let (still, reading) = channel::<()>();
         thread::spawn(move || {
+            // Declared before the output, so it closes after the output is closed.
+            let _still = still;
             for line in out.lines().map_while(Result::ok) {
                 drop(hears.lock());
                 // Nothing but the protocol comes here.
@@ -101,6 +106,7 @@ impl Client {
             from,
             ears,
             ended,
+            reading,
             ids: 0,
             modern: true,
         }
@@ -182,6 +188,22 @@ impl Client {
         let note =
             json!({ "jsonrpc": "2.0", "method": "notifications/cancelled", "params": params });
         self.write(note.to_string().as_bytes());
+    }
+
+    /// Closes its end of the program's output, as a client that is gone does. The program learns it
+    /// at its next write, so one more answer must come after this, or it waits for input forever.
+    pub fn stops_reading(&mut self) {
+        let (_, nobody) = channel();
+        drop(std::mem::replace(&mut self.from, nobody));
+        // The client notices only when an answer comes. Answers that the program writes before then
+        // still fit in the pipe, so the program can't notice.
+        self.send("tools/list", json!({}));
+        let stopped = self.reading.recv_timeout(LONG);
+        assert_eq!(
+            stopped,
+            Err(RecvTimeoutError::Disconnected),
+            "it still reads"
+        );
     }
 
     pub fn ends(&mut self) {

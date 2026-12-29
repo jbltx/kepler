@@ -5,7 +5,7 @@ mod support;
 use std::{
     fs,
     io::Write,
-    sync::{Arc, mpsc::channel},
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -408,10 +408,8 @@ fn the_session_ends_with_the_process() {
 
     // Nothing is in the way of the next one.
     twin.ok("start", json!({ "goal": "my turn" }));
-    // Nobody reads its answers any more.
-    let (_, nobody) = channel();
-    drop(std::mem::replace(&mut twin.from, nobody));
-    twin.start_call("brief", json!({}));
+    // Nobody reads its answers any more, and its input stays open.
+    twin.stops_reading();
     twin.start_call("brief", json!({}));
     twin.ends();
     assert_eq!(sessions(&project, "ada"), (2, 2));
