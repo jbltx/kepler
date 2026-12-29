@@ -122,6 +122,13 @@ jobs:
         if: ${{ !cancelled() && github.event_name != 'pull_request' && steps.setup.outputs.hit != 'true' }}
         run: |
           rm -rf target/hash-compare target/tmp target/baselines target/benches target/llvm-cov-target/*.prof*
+          # `cargo clean --target-dir` refuses a folder without cargo's CACHEDIR.TAG, and folders that
+          # come from the cache or another tool may lack it. The signature is the standard one.
+          for dir in target target/llvm-cov-target target/fuzz; do
+            if [ -d "$dir" ] && [ ! -f "$dir/CACHEDIR.TAG" ]; then
+              printf 'Signature: 8a477f597d28d172789f06886806bc55\n' > "$dir/CACHEDIR.TAG"
+            fi
+          done
           cargo clean --workspace
           cargo clean --workspace --target-dir target/llvm-cov-target
           cargo clean --workspace --target wasm32-unknown-unknown
