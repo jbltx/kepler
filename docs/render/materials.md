@@ -10,7 +10,7 @@ The sun lights each frame, and up to `LIGHTS` (8) lamps besides it: `Renderer::s
 
 - **Shine.** GGX microfacets, the height-correlated Smith term, Schlick's Fresnel. Reflectance straight on is 0.04 for a dielectric and the colour for a metal. Roughness is at least 0.045.
 - **Diffuse.** Lambert, times what the shine leaves on the way in and on the way out: `(1 - E(n·v)) (1 - E(n·l)) / (1 - E_avg)`, where `E` is the shine of a dielectric in a white furnace (Kelemen and Szirmay-Kalos, 2001). glTF's `1 - F(v·h)` makes up to 21% more light than comes in, at flat angles on smooth surfaces. This keeps energy and reciprocity. A metal has no diffuse light.
-- **Light from all around.** The sky above and the ground below: sharp for a mirror, blurred for a rough surface. The split-sum table (`brdf::SPLIT_SUM`, 16 × 16) weighs its reflection. #500 replaces the sky and ground with probes.
+- **Light from all around.** The sky made in code and reflection probes, prefiltered for each roughness. The split-sum table (`brdf::SPLIT_SUM`, 16 × 16) weighs its reflection, and what one bounce of the shine loses comes back as diffuse light. See [image-based-lighting.md](image-based-lighting.md).
 
 ## The numbers
 
@@ -27,8 +27,8 @@ The tests of `brdf.rs` measure the model, not pictures of it:
 | The split-sum table | Is the integral within 2e-3. Two ways of integrating, by GGX's distribution and by plain steps, agree |
 | The shader gives the same numbers | A compute pass runs `brdf.wgsl` on 360 cases. It gives what `brdf.rs` gives within 1e-3 (1e-2 on the peak of a mirror, which is hundreds high). A machine without a graphics card checks only the calls |
 
-## For post effects and probes
+## For post effects and other shaders
 
 Post passes read `surface`: roughness in red, metalness in green, 1 in alpha, 0 for the sky. Screen-space reflections need it.
 
-`brdf.wgsl` stands alone but for the tables, which `brdf::wgsl()` writes before it. A shader that filters an environment, or one that captures a probe, takes both. `brdf::directional_albedo` gives the split-sum table at any place, for a finer table.
+`brdf.wgsl` stands alone but for the tables, which `brdf::wgsl()` writes before it. The shader that filters cubes takes both. `split_sum` reads the table between its places, and `brdf::directional_albedo` gives it at any place, for a finer table.

@@ -81,6 +81,7 @@ fn scene(_: &State, _: f32) -> Scene {
         things: room(),
         figures: vec![],
         lights: vec![],
+        ..Scene::default()
     }
 }
 

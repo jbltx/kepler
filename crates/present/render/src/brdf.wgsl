@@ -95,9 +95,15 @@ fn diffuse(roughness: f32, nv: f32, nl: f32) -> f32 {
 }
 
 // How much of the light around a surface its shine gives back, on average over the lobe, from
-// the split-sum table: f0 times what it scales plus what it adds. `split_sum_table` comes before
-// this file, see `brdf::wgsl` in Rust: rows of roughness, columns of n·v, from 0 to 1.
+// the split-sum table: f0 times what it scales plus what it adds.
 fn shine_around(f0: vec3f, roughness: f32, nv: f32) -> vec3f {
+    let ab = split_sum(roughness, nv);
+    return f0 * ab.x + ab.y;
+}
+
+// The split-sum table between its places: what reflectance scales and what it adds. `split_sum_table`
+// comes before this file, see `brdf::wgsl` in Rust: rows of roughness, columns of n·v, from 0 to 1.
+fn split_sum(roughness: f32, nv: f32) -> vec2f {
     let last = f32(SPLIT_SUM_SIDE - 1u);
     let at = clamp(vec2f(roughness, nv), vec2f(0.0), vec2f(1.0)) * last;
     let low = min(floor(at), vec2f(last - 1.0));
@@ -107,6 +113,5 @@ fn shine_around(f0: vec3f, roughness: f32, nv: f32) -> vec3f {
     let top = mix(split_sum_table[row + column], split_sum_table[row + column + 1u], t.y);
     let below = row + SPLIT_SUM_SIDE;
     let bottom = mix(split_sum_table[below + column], split_sum_table[below + column + 1u], t.y);
-    let ab = mix(top, bottom, t.x);
-    return f0 * ab.x + ab.y;
+    return mix(top, bottom, t.x);
 }

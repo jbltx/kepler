@@ -7,10 +7,12 @@ use kepler_render::{Canvas, Frame, Gpu, Renderer, View};
 use wgpu::TextureFormat;
 
 /// Draws frames of a sample: its scene through its post passes, one renderer for each view, and
-/// the panel over it.
+/// the panel over it. To compare probes, two renderers draw the same view, one without them.
 pub struct Drawer {
     format: TextureFormat,
     renderers: Vec<Renderer>,
+    /// That of the renderers: the frame's for one, a canvas's for several.
+    renderer_format: TextureFormat,
     /// One for each view when there are several.
     canvases: Vec<Canvas>,
     compose: Option<Compose>,
@@ -26,6 +28,7 @@ impl Drawer {
         Self {
             format,
             renderers: vec![],
+            renderer_format: format,
             canvases: vec![],
             compose: None,
             panel: Panel::new(gpu, format),
@@ -88,18 +91,28 @@ impl Drawer {
         if scene.views.is_empty() {
             scene.views.push(default_view());
         }
+        let compare = scene.compare_probes && scene.views.len() == 1;
+        if compare {
+            scene.views.push(scene.views[0]);
+        }
         let count = scene.views.len();
+        let format = if count == 1 {
+            self.format
+        } else {
+            Canvas::FORMAT
+        };
+        if format != self.renderer_format {
+            self.renderers.clear();
+            self.renderer_format = format;
+        }
         while self.renderers.len() < count {
-            let format = if count == 1 {
-                self.format
-            } else {
-                Canvas::FORMAT
-            };
             let renderer = Renderer::new(gpu, format);
             self.add(gpu, renderer);
         }
-        for renderer in &mut self.renderers[..count] {
+        for (i, renderer) in self.renderers[..count].iter_mut().enumerate() {
             renderer.set_lights(&scene.lights);
+            let bare = compare && i == 0;
+            renderer.set_probes(if bare { &[] } else { &scene.probes });
         }
         if count == 1 {
             let view = state.turned(scene.views[0]);
@@ -113,7 +126,8 @@ impl Drawer {
             );
         } else {
             let [width, height] = frame.size();
-            let size = [(width / count as u32).max(1), height.max(1)];
+            let columns = if compare { 1 } else { count as u32 };
+            let size = [(width / columns).max(1), height.max(1)];
             if self.canvases.len() != count || self.canvases[0].frame().size() != size {
                 self.canvases = (0..count).map(|_| Canvas::new(gpu, size)).collect();
             }
@@ -136,7 +150,12 @@ impl Drawer {
             let compose = self
                 .compose
                 .get_or_insert_with(|| Compose::new(gpu, self.format));
-            compose.draw(gpu, frame, &self.canvases);
+            if compare {
+                let [left, right] = [&self.canvases[0], &self.canvases[1]];
+                compose.split(gpu, frame, left, right, state.split_at);
+            } else {
+                compose.draw(gpu, frame, &self.canvases);
+            }
         }
         if let Some(scale) = panel {
             let lines = panel::lines(sample, state, self.error.as_deref());
@@ -188,6 +207,25 @@ mod tests {
         let wide = Canvas::new(&gpu, [400, 100]);
         drawer.draw(&gpu, &wide.frame(), &sample, &state, 0.0, None);
         assert_eq!(drawer.canvases[1].frame().size(), [200, 100]);
+    }
+
+    /// The split of probes draws the view twice, each as large as the frame.
+    #[test]
+    fn comparing_probes_draws_the_view_twice_and_one_without_them() {
+        let gpu = Gpu::noop();
+        let canvas = Canvas::new(&gpu, [96, 64]);
+        let sample = materials::sample();
+        let mut state = State::new(&sample);
+        state.on.insert("compare_probes", true);
+        let mut drawer = Drawer::new(&gpu, Canvas::FORMAT);
+        drawer.set(&gpu, &sample, &state);
+        drawer.draw(&gpu, &canvas.frame(), &sample, &state, 0.0, Some(1.0));
+        assert_eq!((drawer.renderers.len(), drawer.canvases.len()), (2, 2));
+        assert_eq!(drawer.canvases[1].frame().size(), [96, 64]);
+        assert!(drawer.has_post());
+        state.on.insert("compare_probes", false);
+        drawer.draw(&gpu, &canvas.frame(), &sample, &state, 0.0, None);
+        assert_eq!(drawer.renderers.len(), 2, "kept, as they draw canvases too");
     }
 
     #[test]

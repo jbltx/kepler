@@ -5,11 +5,13 @@
 //! change state. [`Gpu`] is the graphics card, [`Screen`] a window to draw to and [`Canvas`] a
 //! picture in memory. [`Overlay`] draws flat quads and glyphs over it, for the screens of a game.
 //! [`Thing::blocks`] says whether a thing stands between two points, such as the eye and a label.
+//! Light from all around comes from a sky made in code and from reflection probes, see [`ibl`].
 
 mod access;
 pub mod brdf;
 mod gpu;
 mod hit;
+pub mod ibl;
 mod mesh;
 mod overlay;
 pub mod post;
@@ -18,6 +20,7 @@ mod texture;
 mod view;
 
 pub use gpu::{Canvas, Error, Frame, Gpu, Screen};
+pub use ibl::Probe;
 pub use overlay::{Overlay, Quad};
 pub use renderer::{LIGHTS, Renderer};
 pub use view::View;

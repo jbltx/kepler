@@ -1,8 +1,9 @@
+use crate::ibl::{Cube, Filter, IRRADIANCE_SIZE, LEVELS, PROBE_SIZE, PROBES, ProbeBox};
 use crate::mesh::{Mesh, Vertex, capsule, cube};
 use crate::post::{Camera, Passes, scene::Scene};
 use crate::texture::{Pictures, Textures};
-use crate::view::Matrix;
-use crate::{Beam, Error, Figure, Frame, Gpu, Light, Material, Shape, Thing, View};
+use crate::view::{Matrix, face_matrix};
+use crate::{Beam, Error, Figure, Frame, Gpu, Light, Material, Probe, Shape, Thing, View};
 use bytemuck::{Pod, Zeroable};
 use kepler_math::Vec3;
 use std::ops::Range;
@@ -22,10 +23,22 @@ const SUN: [f32; 3] = [1.15, 1.08, 0.96];
 /// The most [`Light`]s that a frame has. See [`Renderer::set_lights`].
 pub const LIGHTS: usize = 8;
 
-/// The shader, the BRDF that it calls and the BRDF's table.
+/// The shader, the BRDF that it calls and the BRDF's table, and the light around.
 fn shader() -> String {
-    crate::brdf::wgsl() + include_str!("brdf.wgsl") + include_str!("shader.wgsl")
+    format!(
+        "const PROBES: u32 = {PROBES}u;\nconst LEVELS: u32 = {LEVELS}u;\n{}{}{}{}",
+        crate::brdf::wgsl(),
+        include_str!("brdf.wgsl"),
+        include_str!("ibl.wgsl"),
+        include_str!("shader.wgsl")
+    )
 }
+
+/// The globals of a frame, then those of each face of each probe it captures: a pass picks its
+/// own with an offset.
+const GLOBALS: usize = 1 + 6 * PROBES;
+/// Apart by as much as every graphics card allows for an offset.
+const GLOBALS_STRIDE: u64 = (size_of::<Globals>() as u64).next_multiple_of(256);
 
 /// How to paint a [`Thing`], for the last part of its color. The shader compares with 0.75 and 0.25.
 const SQUARES: u8 = 255;
@@ -46,8 +59,10 @@ struct Globals {
     /// How many of `lights` there are.
     lamps: u32,
     sun: [f32; 3],
-    padding: f32,
+    /// How many of `probes` there are.
+    probe_count: u32,
     lights: [Lamp; LIGHTS],
+    probes: [ProbeBox; PROBES],
 }
 
 /// A [`Light`] for the shader.
@@ -257,7 +272,10 @@ pub struct Renderer {
     /// The same into the layers of post effects: light beyond 1, normals, roughness and
     /// metalness.
     picture_layers: wgpu::RenderPipeline,
+    /// The same into a face of a cube: light beyond 1, one sample, mirrored.
+    capture: wgpu::RenderPipeline,
     shadow: wgpu::RenderPipeline,
+    /// [`GLOBALS`] of them, [`GLOBALS_STRIDE`] apart.
     globals: wgpu::Buffer,
     globals_group: wgpu::BindGroup,
     shadow_map: wgpu::TextureView,
@@ -275,6 +293,27 @@ pub struct Renderer {
     /// Post effects, when there are.
     post: Option<Scene>,
     lights: Vec<Light>,
+    filter: Filter,
+    /// The light around, prefiltered by roughness: the environment's cube, then each probe's.
+    environment: Cube,
+    /// What a white matt surface gives back of each of them.
+    irradiance: Cube,
+    environment_group: wgpu::BindGroup,
+    /// Where a probe is captured, before it is filtered into `environment`.
+    scratch: Cube,
+    /// Depth for capturing cubes of this size.
+    capture_depth: Option<(u32, wgpu::TextureView)>,
+    probes: Vec<Probe>,
+    /// Whether each probe waits to be captured.
+    stale: Vec<bool>,
+}
+
+/// What a frame draws, on the graphics card.
+struct Drawn {
+    things: [Part; 2],
+    signs: [Part; 2],
+    figures: Figures,
+    plain: Pictures,
 }
 
 impl Renderer {
@@ -283,9 +322,10 @@ impl Renderer {
     #[must_use]
     pub fn new(gpu: &Gpu, format: TextureFormat) -> Self {
         let device = &gpu.device;
+        let one = wgpu::BufferSize::new(size_of::<Globals>() as u64);
         let globals = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("globals"),
-            size: size_of::<Globals>() as u64,
+            size: GLOBALS_STRIDE * GLOBALS as u64,
             usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -294,10 +334,14 @@ impl Renderer {
             &[(
                 wgpu::BindingType::Buffer {
                     ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
+                    has_dynamic_offset: true,
+                    min_binding_size: one,
                 },
-                globals.as_entire_binding(),
+                wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                    buffer: &globals,
+                    offset: 0,
+                    size: one,
+                }),
             )],
         );
         let side = u32::from(SHADOW_MAP);
@@ -327,6 +371,39 @@ impl Renderer {
                 ),
             ],
         );
+        let cubes = 1 + PROBES as u32;
+        let environment = Cube::new(gpu, PROBE_SIZE, LEVELS, cubes);
+        let irradiance = Cube::new(gpu, IRRADIANCE_SIZE, 1, cubes);
+        let smooth = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("environment"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            ..Default::default()
+        });
+        let cube_array = wgpu::BindingType::Texture {
+            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+            view_dimension: wgpu::TextureViewDimension::CubeArray,
+            multisampled: false,
+        };
+        let (environment_view, irradiance_view) = (environment.view(), irradiance.view());
+        let (environment_layout, environment_group) = group(
+            device,
+            &[
+                (
+                    cube_array,
+                    wgpu::BindingResource::TextureView(&environment_view),
+                ),
+                (
+                    cube_array,
+                    wgpu::BindingResource::TextureView(&irradiance_view),
+                ),
+                (
+                    wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    wgpu::BindingResource::Sampler(&smooth),
+                ),
+            ],
+        );
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("shader.wgsl"),
             source: wgpu::ShaderSource::Wgsl(shader().into()),
@@ -336,13 +413,18 @@ impl Renderer {
             Some(&globals_layout),
             Some(&shadow_layout),
             Some(&textures.layout),
+            Some(&environment_layout),
         ];
-        Self {
+        let picture = |colors: &[TextureFormat], samples, mirrored| {
+            pipeline(device, &shader, "vertex", &all, colors, samples, mirrored)
+        };
+        let mut renderer = Self {
             format,
-            picture: pipeline(device, &shader, "vertex", &all, &[format]),
-            picture_layers: pipeline(device, &shader, "vertex", &all, &[HDR, HDR, HDR]),
+            picture: picture(&[format], SAMPLES, false),
+            picture_layers: picture(&[HDR, HDR, HDR], SAMPLES, false),
+            capture: picture(&[crate::ibl::FORMAT], 1, true),
             // It draws the shadow map, so it can't read it.
-            shadow: pipeline(device, &shader, "shadow", &all[..1], &[]),
+            shadow: pipeline(device, &shader, "shadow", &all[..1], &[], 1, false),
             globals,
             globals_group,
             shadow_map,
@@ -356,13 +438,97 @@ impl Renderer {
             layers: None,
             post: None,
             lights: vec![],
-        }
+            filter: Filter::new(gpu),
+            environment,
+            irradiance,
+            environment_group,
+            scratch: Cube::new(gpu, PROBE_SIZE, LEVELS, 1),
+            capture_depth: None,
+            probes: vec![],
+            stale: vec![],
+        };
+        renderer.set_environment(gpu, None);
+        renderer
     }
 
     /// Lights each frame from now on with `lights`, besides the sun: at most [`LIGHTS`], those
     /// nearest to the eye. They are the same for each view.
     pub fn set_lights(&mut self, lights: &[Light]) {
         self.lights = lights.to_vec();
+    }
+
+    /// The light from all around that the probes don't give: the first cube of `cube`, which
+    /// this fills the smaller levels of, or the sky made in code with `None`. Probes are captured
+    /// again at the next draw, as they reflect it.
+    pub fn set_environment(&mut self, gpu: &Gpu, cube: Option<&Cube>) {
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        let source = match cube {
+            Some(cube) => cube,
+            None => {
+                self.filter.sky(&mut encoder, &self.scratch, 0);
+                &self.scratch
+            }
+        };
+        self.filter.downsample(gpu, &mut encoder, source);
+        self.filter
+            .specular(gpu, &mut encoder, source, &self.environment, 0);
+        self.filter
+            .irradiance(gpu, &mut encoder, source, &self.irradiance, 0);
+        gpu.queue.submit([encoder.finish()]);
+        self.capture_probes();
+    }
+
+    /// Lights each frame from now on with `probes` too: at most [`PROBES`], the first ones, and
+    /// none with a corner that isn't a number. Where boxes overlap, the probes blend. A probe that
+    /// is new or changed is captured at the next draw, from what that draw shows but its signs,
+    /// lit by the sun, the lamps and the environment. It is the same for each view.
+    pub fn set_probes(&mut self, probes: &[Probe]) {
+        let probes: Vec<Probe> = probes
+            .iter()
+            .filter(|p| p.at.is_finite() && p.low.is_finite() && p.high.is_finite())
+            .take(PROBES)
+            .copied()
+            .collect();
+        self.stale = (0..probes.len())
+            .map(|i| self.stale.get(i).copied().unwrap_or(true) || self.probes.get(i) != probes.get(i))
+            .collect();
+        self.probes = probes;
+    }
+
+    /// Captures every probe again at the next draw, such as when what it reflects moved.
+    pub fn capture_probes(&mut self) {
+        self.stale.fill(true);
+    }
+
+    /// Whether a probe waits to be captured at the next draw.
+    #[must_use]
+    pub fn has_stale_probes(&self) -> bool {
+        self.stale.contains(&true)
+    }
+
+    /// Draws `things` and `figures` into each face of the first level of cube `index` of `cube`,
+    /// as seen from `at`, over the sky made in code: light beyond 1, as a probe captures it. The
+    /// sun, its shadows and the lamps are those of `view`, and the light around is that of the
+    /// environment alone.
+    pub fn capture(
+        &mut self,
+        gpu: &Gpu,
+        cube: &Cube,
+        index: u32,
+        at: Vec3,
+        view: &View,
+        things: &[Thing],
+        figures: &[Figure],
+    ) {
+        let drawn = self.prepare(gpu, things, &[], figures);
+        let globals = globals(view, [1, 1], &self.lights, &[]);
+        self.write_globals(gpu, 0, &globals);
+        self.write_faces(gpu, 1, &globals, at);
+        self.capture_depth(gpu, cube.size());
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        self.shadows(&mut encoder, &drawn);
+        self.record_capture(&mut encoder, &drawn, cube, index, 1);
+        gpu.queue.submit([encoder.finish()]);
     }
 
     /// Runs `passes` on each frame after the scene, or none with `None`: the switch for post
@@ -403,16 +569,14 @@ impl Renderer {
         self.draw_with_figures(gpu, frame, view, things, signs, &[]);
     }
 
-    /// Also draws `figures`, such as posed characters.
-    pub fn draw_with_figures(
+    /// Sends what a frame draws to the graphics card.
+    fn prepare(
         &mut self,
         gpu: &Gpu,
-        frame: &Frame,
-        view: &View,
         things: &[Thing],
         signs: &[Thing],
         figures: &[Figure],
-    ) {
+    ) -> Drawn {
         let mut instances = Vec::with_capacity(things.len() + signs.len() + figures.len());
         let things = parts(&mut instances, things, false);
         let signs = parts(&mut instances, signs, true);
@@ -442,15 +606,121 @@ impl Renderer {
             bytemuck::cast_slice(&figures.indices),
             BufferUsages::INDEX,
         );
-        let mut globals = globals(view, frame.size, &self.lights);
+        Drawn {
+            things,
+            signs,
+            figures,
+            plain,
+        }
+    }
+
+    fn write_globals(&self, gpu: &Gpu, slot: usize, globals: &Globals) {
+        gpu.queue.write_buffer(
+            &self.globals,
+            slot as u64 * GLOBALS_STRIDE,
+            bytemuck::bytes_of(globals),
+        );
+    }
+
+    /// The globals of the six faces of a cube seen from `at`, from `slot` on. They see the
+    /// environment alone, as the probes may be what they capture.
+    fn write_faces(&self, gpu: &Gpu, slot: usize, frame: &Globals, at: Vec3) {
+        for face in 0..6 {
+            let globals = Globals {
+                picture_from_world: face_matrix(at, face),
+                eye: [at.x, at.y, at.z],
+                probe_count: 0,
+                ..*frame
+            };
+            self.write_globals(gpu, slot + face, &globals);
+        }
+    }
+
+    fn capture_depth(&mut self, gpu: &Gpu, size: u32) {
+        if self.capture_depth.as_ref().is_none_or(|d| d.0 != size) {
+            let usage = TextureUsages::RENDER_ATTACHMENT;
+            let depth = layer(&gpu.device, [size; 2], DEPTH, 1, usage);
+            self.capture_depth = Some((size, depth));
+        }
+    }
+
+    fn shadows(&self, encoder: &mut wgpu::CommandEncoder, drawn: &Drawn) {
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("shadow"),
+            depth_stencil_attachment: Some(cleared(&self.shadow_map, wgpu::StoreOp::Store)),
+            ..Default::default()
+        });
+        pass.set_pipeline(&self.shadow);
+        pass.set_bind_group(0, &self.globals_group, &[0]);
+        self.models(&mut pass, &drawn.things, None);
+        self.figures(&mut pass, &drawn.figures, false);
+    }
+
+    /// The sky, then the scene over it, into each face of cube `index` of `cube`, with the
+    /// globals of six slots from `slot`. Needs [`Renderer::capture_depth`] of its size.
+    fn record_capture(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        drawn: &Drawn,
+        cube: &Cube,
+        index: u32,
+        slot: usize,
+    ) {
+        self.filter.sky(encoder, cube, index);
+        let (_, depth) = self.capture_depth.as_ref().expect("made before");
+        for face in 0..6 {
+            let view = cube.face(index, face, 0);
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("capture"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(cleared(depth, wgpu::StoreOp::Discard)),
+                ..Default::default()
+            });
+            pass.set_pipeline(&self.capture);
+            let offset = u32::try_from((slot + face as usize) as u64 * GLOBALS_STRIDE)
+                .expect("a few kilobytes");
+            pass.set_bind_group(0, &self.globals_group, &[offset]);
+            pass.set_bind_group(1, &self.shadow_group, &[]);
+            pass.set_bind_group(3, &self.environment_group, &[]);
+            self.models(&mut pass, &drawn.things, Some(drawn.plain));
+            self.figures(&mut pass, &drawn.figures, true);
+        }
+    }
+
+    /// Also draws `figures`, such as posed characters.
+    pub fn draw_with_figures(
+        &mut self,
+        gpu: &Gpu,
+        frame: &Frame,
+        view: &View,
+        things: &[Thing],
+        signs: &[Thing],
+        figures: &[Figure],
+    ) {
+        let drawn = self.prepare(gpu, things, signs, figures);
+        let mut globals = globals(view, frame.size, &self.lights, &self.probes);
         #[allow(clippy::cast_precision_loss)] // A picture is never 2^24 pixels wide.
         let camera = Camera::of(view, frame.size[0] as f32 / frame.size[1] as f32);
         if let Some(post) = &mut self.post {
             post.chain.prepare(gpu, frame.size, 1);
             globals.picture_from_world = camera.jittered(post.chain.jitter(0), frame.size);
         }
-        gpu.queue
-            .write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
+        self.write_globals(gpu, 0, &globals);
+        let stale: Vec<usize> = (0..self.probes.len()).filter(|&i| self.stale[i]).collect();
+        for &i in &stale {
+            self.write_faces(gpu, 1 + 6 * i, &globals, self.probes[i].at);
+        }
+        if !stale.is_empty() {
+            self.capture_depth(gpu, PROBE_SIZE);
+        }
 
         if self.post.is_none() && self.layers.as_ref().is_none_or(|l| l.0 != frame.size) {
             let layer = |format| {
@@ -460,17 +730,17 @@ impl Renderer {
             self.layers = Some((frame.size, layer(self.format), layer(DEPTH)));
         }
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
-        {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("shadow"),
-                depth_stencil_attachment: Some(cleared(&self.shadow_map, wgpu::StoreOp::Store)),
-                ..Default::default()
-            });
-            pass.set_pipeline(&self.shadow);
-            pass.set_bind_group(0, &self.globals_group, &[]);
-            self.models(&mut pass, &things, None);
-            self.figures(&mut pass, &figures, false);
+        self.shadows(&mut encoder, &drawn);
+        for &i in &stale {
+            let cube = u32::try_from(i + 1).expect("a few");
+            self.record_capture(&mut encoder, &drawn, &self.scratch, 0, 1 + 6 * i);
+            self.filter.downsample(gpu, &mut encoder, &self.scratch);
+            self.filter
+                .specular(gpu, &mut encoder, &self.scratch, &self.environment, cube);
+            self.filter
+                .irradiance(gpu, &mut encoder, &self.scratch, &self.irradiance, cube);
         }
+        self.stale.fill(false);
         {
             let [r, g, b] = SKY.map(f64::from);
             let sky = wgpu::Color { r, g, b, a: 1.0 };
@@ -516,11 +786,12 @@ impl Renderer {
                 ..Default::default()
             });
             pass.set_pipeline(picture);
-            pass.set_bind_group(0, &self.globals_group, &[]);
+            pass.set_bind_group(0, &self.globals_group, &[0]);
             pass.set_bind_group(1, &self.shadow_group, &[]);
-            self.models(&mut pass, &things, Some(plain));
-            self.figures(&mut pass, &figures, true);
-            self.models(&mut pass, &signs, Some(plain));
+            pass.set_bind_group(3, &self.environment_group, &[]);
+            self.models(&mut pass, &drawn.things, Some(drawn.plain));
+            self.figures(&mut pass, &drawn.figures, true);
+            self.models(&mut pass, &drawn.signs, Some(drawn.plain));
         }
         if let Some(post) = &mut self.post {
             post.finish(gpu, &mut encoder, &camera, frame);
@@ -599,11 +870,15 @@ fn parts(instances: &mut Vec<Instance>, all: &[Thing], is_sign: bool) -> [Part; 
 }
 
 #[allow(clippy::cast_precision_loss)] // A picture is never 2^24 pixels wide.
-fn globals(view: &View, [width, height]: [u32; 2], lights: &[Light]) -> Globals {
+fn globals(view: &View, [width, height]: [u32; 2], lights: &[Light], probes: &[Probe]) -> Globals {
     let sun = view.to_sun.normalized().unwrap_or(Vec3::Y);
     let lamps = self::lamps(lights, view.eye);
     let mut lights = [Lamp::default(); LIGHTS];
     lights[..lamps.len()].copy_from_slice(&lamps);
+    let mut boxes = [ProbeBox::default(); PROBES];
+    for (b, p) in boxes.iter_mut().zip(probes) {
+        *b = ProbeBox::new(p);
+    }
     Globals {
         picture_from_world: view.matrix(width as f32 / height as f32),
         sun_from_world: view.sun_matrix(),
@@ -614,8 +889,9 @@ fn globals(view: &View, [width, height]: [u32; 2], lights: &[Light]) -> Globals 
         sky: SKY,
         lamps: u32::try_from(lamps.len()).expect("a few"),
         sun: SUN,
-        padding: 0.0,
+        probe_count: u32::try_from(probes.len().min(PROBES)).expect("a few"),
         lights,
+        probes: boxes,
     }
 }
 
@@ -720,13 +996,15 @@ const VERTEX_BUFFERS: [wgpu::VertexBufferLayout<'static>; 2] = [
 ];
 
 /// Without `colors` it only writes depth, for the shadow map. With three, light, normals and the
-/// surface.
+/// surface. A `mirrored` picture, such as a face of a cube, has its triangles turn the other way.
 fn pipeline(
     device: &wgpu::Device,
     shader: &wgpu::ShaderModule,
     vertex: &str,
     groups: &[Option<&wgpu::BindGroupLayout>],
     colors: &[TextureFormat],
+    samples: u32,
+    mirrored: bool,
 ) -> wgpu::RenderPipeline {
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some(vertex),
@@ -750,6 +1028,11 @@ fn pipeline(
         },
         primitive: wgpu::PrimitiveState {
             cull_mode: Some(wgpu::Face::Back),
+            front_face: if mirrored {
+                wgpu::FrontFace::Cw
+            } else {
+                wgpu::FrontFace::Ccw
+            },
             ..Default::default()
         },
         depth_stencil: Some(wgpu::DepthStencilState {
@@ -760,7 +1043,7 @@ fn pipeline(
             bias: Default::default(),
         }),
         multisample: wgpu::MultisampleState {
-            count: if colors.is_empty() { 1 } else { SAMPLES },
+            count: samples,
             ..Default::default()
         },
         fragment: (!colors.is_empty()).then(|| wgpu::FragmentState {
@@ -778,6 +1061,7 @@ fn pipeline(
 mod tests {
     use super::*;
     use kepler_math::{Quat, Transform, Vec3};
+    use crate::ibl::Cube;
     use std::mem::offset_of;
     use wgpu::naga;
 
@@ -902,7 +1186,7 @@ mod tests {
             shadows: 1024.0,
             sight: 70.0,
         };
-        let globals = globals(&view, [400, 200], &[]);
+        let globals = globals(&view, [400, 200], &[], &[]);
         assert_eq!(globals.picture_from_world, view.matrix(2.0));
         assert_eq!(globals.to_sun, [0.0, 0.0, 1.0]);
         assert_eq!((globals.eye, globals.sight), ([1.0, 2.0, 3.0], 70.0));
@@ -913,7 +1197,7 @@ mod tests {
             to_sun: Vec3::ZERO,
             ..view
         };
-        assert_eq!(super::globals(&dark, [1, 1], &[]).to_sun, [0.0, 1.0, 0.0]);
+        assert_eq!(super::globals(&dark, [1, 1], &[], &[]).to_sun, [0.0, 1.0, 0.0]);
     }
 
     /// The members of a struct in the shader.
@@ -947,10 +1231,25 @@ mod tests {
             ("sky", offset_of!(Globals, sky)),
             ("lamps", offset_of!(Globals, lamps)),
             ("sun", offset_of!(Globals, sun)),
+            ("probe_count", offset_of!(Globals, probe_count)),
             ("lights", offset_of!(Globals, lights)),
+            ("probes", offset_of!(Globals, probes)),
         ];
         assert_eq!(found, expected);
         assert_eq!(span as usize, size_of::<Globals>());
+        let (probe, span) = self::members(&module, "ProbeBox");
+        let found: Vec<_> = probe
+            .iter()
+            .map(|m| (m.name.as_deref().unwrap(), m.offset as usize))
+            .collect();
+        let expected = [
+            ("low", offset_of!(ProbeBox, low)),
+            ("fade", offset_of!(ProbeBox, fade)),
+            ("high", offset_of!(ProbeBox, high)),
+            ("at", offset_of!(ProbeBox, at)),
+        ];
+        assert_eq!(found, expected);
+        assert_eq!(span as usize, size_of::<ProbeBox>());
         let (lamp, span) = self::members(&module, "Lamp");
         let found: Vec<_> = lamp
             .iter()
@@ -970,6 +1269,13 @@ mod tests {
         let lights = members.iter().find(|m| m.name.as_deref() == Some("lights"));
         let room = &module.types[lights.unwrap().ty].inner;
         let size = naga::ArraySize::Constant((LIGHTS as u32).try_into().unwrap());
+        assert!(
+            matches!(room, naga::TypeInner::Array { size: s, .. } if *s == size),
+            "{room:?}"
+        );
+        let probes = members.iter().find(|m| m.name.as_deref() == Some("probes"));
+        let room = &module.types[probes.unwrap().ty].inner;
+        let size = naga::ArraySize::Constant((PROBES as u32).try_into().unwrap());
         assert!(
             matches!(room, naga::TypeInner::Array { size: s, .. } if *s == size),
             "{room:?}"
@@ -1003,10 +1309,10 @@ mod tests {
         let xs: Vec<f32> = chosen.iter().map(|l| l.at[0]).collect();
         // At the same distance, the order given.
         assert_eq!(xs, [-0.5, 0.5, -1.5, 1.5, 2.5, 3.5, 4.5, 5.5]);
-        let globals = globals(&VIEW, [1, 1], &lights);
+        let globals = globals(&VIEW, [1, 1], &lights, &[]);
         assert_eq!(globals.lamps, 8);
         assert_eq!(globals.lights[..], chosen[..]);
-        let few = super::globals(&VIEW, [1, 1], &lights[..2]);
+        let few = super::globals(&VIEW, [1, 1], &lights[..2], &[]);
         assert_eq!(few.lamps, 2);
         assert_eq!(few.lights[2..], [Lamp::default(); LIGHTS - 2]);
     }
@@ -1255,11 +1561,74 @@ mod tests {
         renderer.draw(&gpu, &canvas.frame(), &view, &things);
     }
 
-    /// Also on a machine without a graphics card, where nothing else reads the shader.
+    /// Probes, a capture into a cube of any size and an environment of one's own, also on CI.
+    #[test]
+    fn the_calls_to_wgpu_are_valid_with_probes() {
+        let gpu = Gpu::noop();
+        let mut renderer = Renderer::new(&gpu, crate::Canvas::FORMAT);
+        let canvas = crate::Canvas::new(&gpu, [32, 32]);
+        let things = [thing(BOX, 0.0, true), thing(BALL, 1.0, false)];
+        let room = Probe::room(Vec3::new(-2.0, 0.0, -2.0), Vec3::new(2.0, 3.0, 2.0), 0.5);
+        // More than a frame has.
+        renderer.set_probes(&[room; PROBES + 2]);
+        assert_eq!(renderer.probes.len(), PROBES);
+        renderer.draw_with_signs(&gpu, &canvas.frame(), &VIEW, &things, &things[..1]);
+        assert!(!renderer.has_stale_probes());
+        // Odd sizes, and a cube of several.
+        let cube = Cube::new(&gpu, 24, 3, 2);
+        renderer.capture(&gpu, &cube, 1, Vec3::Y, &VIEW, &things, &[]);
+        let small = Cube::new(&gpu, 8, 9, 1);
+        assert_eq!(small.levels(), 4);
+        small.paint(&gpu, 0, |d| [d.x.abs(), d.y.abs(), 1.0]);
+        renderer.capture(&gpu, &small, 0, Vec3::Y, &VIEW, &things, &[]);
+        renderer.set_environment(&gpu, Some(&cube));
+        assert!(renderer.has_stale_probes(), "they reflect the environment");
+        renderer.draw(&gpu, &canvas.frame(), &VIEW, &things);
+        renderer.set_environment(&gpu, None);
+        renderer.set_probes(&[]);
+        renderer.draw(&gpu, &canvas.frame(), &VIEW, &things);
+        assert!(!renderer.has_stale_probes());
+    }
+
+    /// A probe is captured when it is new or changed, or when asked, not each frame.
+    #[test]
+    fn a_probe_is_captured_again_only_when_it_changes_or_when_asked() {
+        let gpu = Gpu::noop();
+        let mut renderer = Renderer::new(&gpu, crate::Canvas::FORMAT);
+        let canvas = crate::Canvas::new(&gpu, [8, 8]);
+        let a = Probe::room(Vec3::ZERO, Vec3::new(2.0, 2.0, 2.0), 0.5);
+        let b = Probe::room(Vec3::new(1.0, 1.0, 1.0), Vec3::new(3.0, 3.0, 3.0), 0.5);
+        renderer.set_probes(&[a, b]);
+        assert_eq!(renderer.stale, [true, true]);
+        renderer.draw(&gpu, &canvas.frame(), &VIEW, &[]);
+        assert_eq!(renderer.stale, [false, false]);
+        renderer.set_probes(&[a, b]);
+        assert_eq!(renderer.stale, [false, false]);
+        renderer.set_probes(&[a, Probe { fade: 1.0, ..b }, a]);
+        assert_eq!(renderer.stale, [false, true, true]);
+        renderer.draw(&gpu, &canvas.frame(), &VIEW, &[]);
+        renderer.capture_probes();
+        assert_eq!(renderer.stale, [true; 3]);
+        // One that isn't a number is left out.
+        let broken = Probe {
+            at: Vec3::new(f32::NAN, 0.0, 0.0),
+            ..a
+        };
+        renderer.set_probes(&[broken, b]);
+        assert_eq!(renderer.probes, [b]);
+        let g = globals(&VIEW, [1, 1], &[], &renderer.probes);
+        assert_eq!(g.probe_count, 1);
+        assert_eq!(g.probes[0], ProbeBox::new(&b));
+        assert_eq!(g.probes[1], ProbeBox::default());
+    }
+
+    /// Also on a machine without a graphics card, where nothing else reads the shader. Arrays of
+    /// cubes are all it needs beyond the least, and WebGPU has them.
     #[test]
     fn the_shader_is_valid() {
         let module = parsed();
-        naga::valid::Validator::new(Default::default(), naga::valid::Capabilities::empty())
+        let needs = naga::valid::Capabilities::CUBE_ARRAY_TEXTURES;
+        naga::valid::Validator::new(Default::default(), needs)
             .validate(&module)
             .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&shader())));
     }

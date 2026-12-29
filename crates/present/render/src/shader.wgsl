@@ -1,4 +1,5 @@
-// Comes after brdf.wgsl, which has `Surface` and `reflected`.
+// Comes after brdf.wgsl, which has `Surface` and `reflected`, and ibl.wgsl, which has the light
+// around. `PROBES` and `LEVELS` come before them, see `ibl.rs`.
 
 // A lamp. See `Lamp` in renderer.rs.
 struct Lamp {
@@ -12,8 +13,15 @@ struct Lamp {
 }
 
 const LIGHTS: u32 = 8u;
-// The light of the ground, linear.
-const GROUND: vec3f = vec3f(0.13, 0.12, 0.11);
+
+// A reflection probe: its box, how far inside it fades, and where it was captured. Probe `i` is
+// cube `i + 1` of the environment, which starts with the sky's.
+struct ProbeBox {
+    low: vec3f,
+    fade: f32,
+    high: vec3f,
+    at: vec3f,
+}
 
 struct Globals {
     picture_from_world: mat4x4f,
@@ -28,7 +36,9 @@ struct Globals {
     lamps: u32,
     // The light of the sun over π.
     sun: vec3f,
+    probe_count: u32,
     lights: array<Lamp, LIGHTS>,
+    probes: array<ProbeBox, PROBES>,
 }
 
 @group(0) @binding(0) var<uniform> globals: Globals;
@@ -40,6 +50,12 @@ struct Globals {
 @group(2) @binding(2) var picture_sampler: sampler;
 // Roughness in green and metalness in blue, as glTF has them. White for things.
 @group(2) @binding(3) var surface_map: texture_2d<f32>;
+// The light around, prefiltered: a level for each roughness, from the mirror to 1. The sky first,
+// then the probes.
+@group(3) @binding(0) var environment: texture_cube_array<f32>;
+// What a white matt surface gives back of each.
+@group(3) @binding(1) var irradiance: texture_cube_array<f32>;
+@group(3) @binding(2) var environment_sampler: sampler;
 
 struct Input {
     @location(0) position: vec3f,
@@ -177,18 +193,39 @@ fn lamp(l: Lamp, world: vec3f) -> Lit {
     return Lit(l.color * (fade * fade * cone * cone / d2), to_light);
 }
 
-// The light that comes from a direction until #500 brings probes: the sky above and the ground
-// below, sharp for a mirror and blurred to the average of the half towards `direction` for a rough
-// surface.
-fn environment(direction: vec3f, roughness: f32) -> vec3f {
-    let sharp = mix(GROUND, globals.sky, smoothstep(-0.05, 0.05, direction.y));
-    return mix(sharp, around(direction), roughness);
+// The light around a point: from the probes whose boxes hold it, and from the sky for what they
+// leave. Blurred for `roughness` around `mirror`, and what a white matt surface that faces
+// `normal` gives back.
+struct Around {
+    specular: vec3f,
+    irradiance: vec3f,
 }
 
-// What a white matt surface that faces `normal` gives back of the light around: the sky lights
-// what looks up, the ground reflects a bit from below.
-fn around(normal: vec3f) -> vec3f {
-    return mix(GROUND, vec3f(0.24, 0.29, 0.36), normal.y * 0.5 + 0.5);
+fn light_around(world: vec3f, normal: vec3f, mirror: vec3f, roughness: f32) -> Around {
+    let level = clamp(roughness, 0.0, 1.0) * f32(LEVELS - 1u);
+    var specular = vec3f(0.0);
+    var diffuse = vec3f(0.0);
+    var total = 0.0;
+    for (var i = 0u; i < min(globals.probe_count, PROBES); i++) {
+        let p = globals.probes[i];
+        let w = probe_weight(world, p.low, p.high, p.fade);
+        if w > 0.0 {
+            let d = box_projected(world, mirror, p.low, p.high, p.at);
+            specular += w * textureSampleLevel(environment, environment_sampler, d, i + 1u, level).rgb;
+            diffuse += w * textureSampleLevel(irradiance, environment_sampler, normal, i + 1u, 0.0).rgb;
+            total += w;
+        }
+    }
+    // Where boxes overlap, the probes share.
+    let share = 1.0 / max(total, 1.0);
+    specular *= share;
+    diffuse *= share;
+    let sky = 1.0 - total;
+    if sky > 0.0 {
+        specular += sky * textureSampleLevel(environment, environment_sampler, mirror, 0u, level).rgb;
+        diffuse += sky * textureSampleLevel(irradiance, environment_sampler, normal, 0u, 0.0).rgb;
+    }
+    return Around(specular, diffuse);
 }
 
 fn lighting(in: Point) -> Shaded {
@@ -210,13 +247,10 @@ fn lighting(in: Point) -> Shaded {
         let l = lamp(globals.lights[i], in.world);
         lit += l.light * reflected(s, to_eye, l.to_light);
     }
-    // The light around: diffuse from the sky and the ground, and their reflection.
+    // The light around, from the probes and the sky.
     let nv = max(dot(normal, to_eye), 1e-4);
-    let mirror = reflect(-to_eye, normal);
-    let shine = shine_around(reflectance(s), s.roughness, nv);
-    // Light from all around enters as much as the shine of all of it leaves, see `diffuse`.
-    let entered = (1.0 - dielectric_shine(s.roughness, nv)) * (1.0 - s.metalness);
-    lit += color * entered * around(normal) + shine * environment(mirror, s.roughness);
+    let around = light_around(in.world, normal, reflect(-to_eye, normal), s.roughness);
+    lit += around_light(s, nv, around.specular, around.irradiance);
 
     let away = distance(globals.eye, in.world) / globals.sight;
     let hazy = mix(globals.sky, lit, exp(-3.0 * away * away * away));

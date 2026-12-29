@@ -1,5 +1,5 @@
 use kepler_render::post::{Pass, Stages};
-use kepler_render::{Figure, Light, Thing, View};
+use kepler_render::{Figure, Light, Probe, Thing, View};
 use std::collections::BTreeMap;
 
 /// What a switch of the panel changes.
@@ -68,6 +68,11 @@ pub struct Scene {
     pub figures: Vec<Figure>,
     /// Lamps besides the sun, the same for each view.
     pub lights: Vec<Light>,
+    /// Reflection probes, the same for each view.
+    pub probes: Vec<Probe>,
+    /// With one view: on the left of the line the same picture without probes, on the right with
+    /// them.
+    pub compare_probes: bool,
 }
 
 /// One small scene that shows a feature.

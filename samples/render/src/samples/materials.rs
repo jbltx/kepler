@@ -1,19 +1,20 @@
 //! Spheres in rows: how much light a plain surface gives back, colours from pictures, normal maps,
 //! and both, with pictures of roughness and metalness too. Behind them a grid from rough to smooth
 //! and from dielectric to metal. The sun turns around them so that the bumps catch the light, and
-//! two lamps move over them.
+//! two lamps move over them. They stand in a room open to the sky, which a reflection probe
+//! captures once, so that they reflect its walls where they are.
 
 use super::view;
 use crate::shapes::{Sphere, block, mix, normal_map, picture};
 use crate::{Sample, Scene, State, Toggle, look};
 use kepler_math::Vec3;
-use kepler_render::{Beam, Light, Material, Texture};
+use kepler_render::{Beam, Light, Material, Probe, Texture, Thing};
 use std::f32::consts::TAU;
 use std::sync::OnceLock;
 
 const COLUMNS: usize = 5;
 /// The rows of pictures, at the front.
-const PICTURE_ROWS: usize = 4;
+pub const PICTURE_ROWS: usize = 4;
 /// The metalness of each row of the grid, behind them.
 pub const METALNESS: [f32; 3] = [0.0, 0.5, 1.0];
 /// The roughness of each column of the grid, from rough on the left to smooth on the right.
@@ -228,12 +229,19 @@ fn scene(state: &State, time: f32) -> Scene {
         sun(KEY_TIME)
     };
     let mut floor = block(
-        Vec3::new(-4.0, -0.2, -6.5),
-        Vec3::new(4.0, 0.0, 3.0),
+        Vec3::new(ROOM.0.x, -0.2, ROOM.0.z),
+        Vec3::new(ROOM.1.x, 0.0, ROOM.1.z),
         [150, 150, 156],
     );
     floor.squares = true;
     floor.material = Material::dielectric(0.8);
+    let mut things = walls();
+    things.push(floor);
+    let probes = if state.is_on("probes") {
+        vec![probe()]
+    } else {
+        vec![]
+    };
     let lights = if state.is_on("lamps") {
         lamps(time).to_vec()
     } else {
@@ -246,10 +254,71 @@ fn scene(state: &State, time: f32) -> Scene {
             Vec3::new(-1.2, 0.0, -1.6),
             to_sun,
         )],
-        things: vec![floor],
+        things,
         figures,
         lights,
+        probes,
+        compare_probes: state.is_on("compare_probes"),
     }
+}
+
+/// The corners of the room: its floor, its walls and the sky above them. Open at the front, where
+/// the camera is, and at the top.
+pub const ROOM: (Vec3, Vec3) = (Vec3::new(-4.0, 0.0, -6.5), Vec3::new(4.0, 2.5, 3.0));
+
+/// The probe of the room, at its middle. Its light fades a metre outside it.
+#[must_use]
+pub fn probe() -> Probe {
+    Probe::room(ROOM.0, ROOM.1, 1.0)
+}
+
+/// The walls, with panels of colour that the spheres reflect.
+fn walls() -> Vec<Thing> {
+    let (low, high) = ROOM;
+    let wall = [200, 196, 188];
+    let mut walls = vec![
+        block(
+            Vec3::new(low.x, low.y, low.z - 0.2),
+            Vec3::new(high.x, high.y, low.z),
+            wall,
+        ),
+        block(
+            Vec3::new(low.x - 0.2, low.y, low.z),
+            Vec3::new(low.x, high.y, high.z),
+            wall,
+        ),
+        block(
+            Vec3::new(high.x, low.y, low.z),
+            Vec3::new(high.x + 0.2, high.y, high.z),
+            wall,
+        ),
+        // A red and a blue panel on the back wall, a yellow one on the left and a green one on
+        // the right.
+        block(
+            Vec3::new(-3.0, 0.6, low.z),
+            Vec3::new(-0.5, 2.0, low.z + 0.05),
+            [200, 40, 30],
+        ),
+        block(
+            Vec3::new(0.5, 0.6, low.z),
+            Vec3::new(3.0, 2.0, low.z + 0.05),
+            [30, 70, 200],
+        ),
+        block(
+            Vec3::new(low.x, 0.6, -5.0),
+            Vec3::new(low.x + 0.05, 2.0, -1.0),
+            [230, 190, 40],
+        ),
+        block(
+            Vec3::new(high.x - 0.05, 0.6, -5.0),
+            Vec3::new(high.x, 2.0, -1.0),
+            [40, 170, 80],
+        ),
+    ];
+    for wall in &mut walls {
+        wall.material = Material::dielectric(0.6);
+    }
+    walls
 }
 
 /// The sun from the front left, low enough that each bump has a shadow side.
@@ -259,20 +328,22 @@ pub fn sample() -> Sample {
     Sample {
         name: "materials",
         title: "Materials",
-        about: "Rows from the front: grey from dark to light, pictures of colour, roughness and metalness, normal maps, both. Behind: rough to smooth, dielectric to metal.",
+        about: "Rows from the front: grey from dark to light, pictures of colour, roughness and metalness, normal maps, both. Behind: rough to smooth, dielectric to metal, reflecting the room and the sky.",
         toggles: vec![
             Toggle::scene("pictures", "Pictures of colour, roughness, metalness", true),
             Toggle::scene("normals", "Normal maps", true),
             Toggle::scene("sun", "The sun turns", true),
             Toggle::scene("lamps", "Two lamps", true),
+            Toggle::scene("probes", "A reflection probe of the room", true),
+            Toggle::scene("compare_probes", "Split: without the probe on the left", false),
             Toggle::stage("tone_map", "Tone mapping (ACES)", true),
             Toggle::stage("fxaa", "FXAA", true),
         ],
         dials: vec![],
         compare: "tone_map",
         notes: vec![
-            "GGX with roughness and metalness, as glTF has them.",
-            "The sky and the ground are all that a metal reflects: probes wait for #500.",
+            "GGX with roughness and metalness, as glTF has them, lit by the sky made in code.",
+            "The probe is captured once, with the sun where it was then.",
         ],
         stages: look::stages(),
         scene,
@@ -314,6 +385,26 @@ mod tests {
         assert_eq!(at(0, 0), Material::PLAIN);
         assert_eq!(at(1, 0), Material::metal(1.0));
         assert_eq!(scene.lights.len(), 2);
+        assert_eq!(scene.probes, [probe()]);
+        assert!(!scene.compare_probes);
+    }
+
+    /// Every sphere and the floor are inside the probe's box, and the walls on its faces.
+    #[test]
+    fn the_probe_holds_the_room() {
+        let sample = sample();
+        let scene = (sample.scene)(&State::new(&sample), KEY_TIME);
+        let p = probe();
+        let inside = |v: Vec3| {
+            v.x >= p.low.x && v.y >= p.low.y && v.z >= p.low.z
+                && v.x <= p.high.x && v.y <= p.high.y && v.z <= p.high.z
+        };
+        assert!(scene.figures.iter().all(|f| inside(f.at.position)));
+        assert!(inside(p.at));
+        for wall in &scene.things {
+            let c = wall.at.position;
+            assert!(c.x.abs() <= p.high.x + 0.2 && c.z >= p.low.z - 0.2, "{c:?}");
+        }
     }
 
     #[test]
