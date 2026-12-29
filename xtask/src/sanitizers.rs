@@ -36,14 +36,16 @@ const SYMBOLIZER: &str = "llvm-symbolizer";
 
 /// The symbolizer that the sanitizers get: the one in `ASAN_SYMBOLIZER_PATH`, else the first on
 /// `PATH`. Without one, a report names no function, so no line of `leaks.txt` matches and each
-/// accepted leak fails the run as if it were new.
+/// accepted leak fails the run as if it were new. A relative path is made absolute from `here`:
+/// the tests run in other folders, where it would name nothing.
 fn symbolizer(
     given: Option<OsString>,
     path: Option<OsString>,
+    here: &Path,
     is_file: impl Fn(&Path) -> bool,
 ) -> Result<PathBuf> {
     if let Some(given) = given.filter(|g| !g.is_empty()) {
-        let given = PathBuf::from(given);
+        let given = here.join(given);
         return if is_file(&given) {
             Ok(given)
         } else {
@@ -56,7 +58,7 @@ fn symbolizer(
     let found = path
         .iter()
         .flat_map(std::env::split_paths)
-        .map(|folder| folder.join(SYMBOLIZER))
+        .map(|folder| here.join(folder).join(SYMBOLIZER))
         .find(|candidate| is_file(candidate));
     found.ok_or_else(|| {
         format!(
@@ -100,6 +102,7 @@ pub fn run() -> Result {
     let symbolizer = symbolizer(
         std::env::var_os("ASAN_SYMBOLIZER_PATH"),
         std::env::var_os("PATH"),
+        &std::env::current_dir().map_err(|e| format!("no current folder: {e}"))?,
         Path::is_file,
     )?;
     println!("symbolizer: {}", symbolizer.display());
@@ -218,6 +221,25 @@ fn leaks_in_rust() {
 }
 ";
 
+const LEAK: &str = "LeakSanitizer: detected memory leaks";
+
+/// Each planted test, the bug in it, and all that the report must say.
+const PLANTED: &[(&str, &str, &[&str])] = &[
+    // A suppression in `leaks.txt` matches a function by name, so the report must name it. The
+    // name alone could come from another error in that function.
+    (
+        "leaks_in_cpp",
+        "a leak in C++, with the name of the function",
+        &[LEAK, "in planted_leak"],
+    ),
+    (
+        "reads_past_the_end_in_cpp",
+        "a read past the end in C++",
+        &["heap-buffer-overflow"],
+    ),
+    ("leaks_in_rust", "a leak in Rust", &[LEAK]),
+];
+
 fn catches_planted_bugs(symbolizer: &Path) -> Result {
     let folder = planted::write(
         "planted-sanitizers",
@@ -227,21 +249,7 @@ fn catches_planted_bugs(symbolizer: &Path) -> Result {
             ("src/lib.rs", TESTS),
         ],
     )?;
-    let leak = "LeakSanitizer: detected memory leaks";
-    for (test, bug, says) in [
-        // A suppression in `leaks.txt` matches a function by name, so the report must name it.
-        (
-            "leaks_in_cpp",
-            "a leak in C++, with the name of the function",
-            "in planted_leak",
-        ),
-        (
-            "reads_past_the_end_in_cpp",
-            "a read past the end in C++",
-            "heap-buffer-overflow",
-        ),
-        ("leaks_in_rust", "a leak in Rust", leak),
-    ] {
+    for &(test, bug, says) in PLANTED {
         let mut run = sanitized(&["--lib", "--", "--exact", test], symbolizer)?;
         run.current_dir(&folder)
             .env("CARGO_TARGET_DIR", folder.join("target"));
@@ -273,29 +281,62 @@ mod tests {
     fn it_refuses_to_run_without_a_symbolizer() {
         let path = || Some(std::env::join_paths(["/a", "/b"]).unwrap());
         let only = |file: &'static str| move |p: &Path| p == Path::new(file);
+        let here = Path::new("/h");
         // The first one on PATH.
         assert_eq!(
-            symbolizer(None, path(), only("/b/llvm-symbolizer")),
+            symbolizer(None, path(), here, only("/b/llvm-symbolizer")),
             Ok("/b/llvm-symbolizer".into())
         );
         // An empty variable is no choice.
         assert_eq!(
-            symbolizer(Some("".into()), path(), only("/a/llvm-symbolizer")),
+            symbolizer(Some("".into()), path(), here, only("/a/llvm-symbolizer")),
             Ok("/a/llvm-symbolizer".into())
         );
         // The one that it was given, even if PATH has another.
         assert_eq!(
-            symbolizer(Some("/c/s".into()), path(), |p| p.starts_with("/")),
+            symbolizer(Some("/c/s".into()), path(), here, |p| p.starts_with("/")),
             Ok("/c/s".into())
         );
-        let given = symbolizer(Some("/c/s".into()), path(), only("/a/llvm-symbolizer"));
+        let given = symbolizer(
+            Some("/c/s".into()),
+            path(),
+            here,
+            only("/a/llvm-symbolizer"),
+        );
         assert!(given.unwrap_err().contains("/c/s"));
         for path in [path(), None] {
-            let none = symbolizer(None, path, |_| false).unwrap_err();
+            let none = symbolizer(None, path, here, |_| false).unwrap_err();
             assert!(
                 none.contains("llvm-symbolizer") && none.contains(LEAKS),
                 "{none}"
             );
         }
+    }
+
+    #[test]
+    fn a_relative_symbolizer_becomes_absolute() {
+        let here = Path::new("/h");
+        let only = |file: &'static str| move |p: &Path| p == Path::new(file);
+        assert_eq!(
+            symbolizer(Some("bin/s".into()), None, here, only("/h/bin/s")),
+            Ok("/h/bin/s".into())
+        );
+        let path = Some(std::env::join_paths(["/a", "tools"]).unwrap());
+        assert_eq!(
+            symbolizer(None, path, here, only("/h/tools/llvm-symbolizer")),
+            Ok("/h/tools/llvm-symbolizer".into())
+        );
+    }
+
+    #[test]
+    fn the_planted_leak_in_cpp_must_be_reported_as_a_leak() {
+        let (_, _, says) = PLANTED.iter().find(|p| p.0 == "leaks_in_cpp").unwrap();
+        assert!(says.contains(&LEAK) && says.contains(&"in planted_leak"));
+        // Another error in that function names it too.
+        let overflow =
+            "==1==ERROR: AddressSanitizer: heap-buffer-overflow\n    #1 in planted_leak\n";
+        assert!(planted::judge("a leak", false, overflow, says).is_err());
+        let leak = format!("==1==ERROR: {LEAK}\n    #1 in planted_leak\n");
+        assert_eq!(planted::judge("a leak", false, &leak, says), Ok(()));
     }
 }
