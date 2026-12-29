@@ -252,24 +252,27 @@ impl<G: Game> Predictor<G> {
         now: Time,
     ) -> Result<Vec<Event>, Error> {
         let mut events = vec![];
-        let mut newest = None;
+        let mut snapshots = vec![];
         for event in self.wire.receive(transport, now) {
             match event {
                 ClientEvent::Welcome(welcome) => events.push(Event::Welcome(welcome)),
                 ClientEvent::Refused(refusal) => events.push(Event::Refused(refusal)),
-                ClientEvent::Snapshot(rebuilt) => newest = Some(rebuilt),
+                ClientEvent::Snapshot(rebuilt) => snapshots.push(rebuilt),
                 ClientEvent::Reliable(bytes) => events.push(Event::Reliable(bytes)),
                 ClientEvent::Dropped(e) => events.push(Event::Dropped(e)),
             }
         }
-        if let Some(rebuilt) = newest {
+        // The wire drops only what is older than the snapshot kept, so one frame may bring a newer
+        // snapshot before an older one.
+        if let Some(rebuilt) = snapshots.into_iter().max_by_key(|r| r.tick()) {
             let snapshot = rebuilt.snapshot();
             let tick = rebuilt.tick();
             let hash = snapshot_hash(snapshot);
             let event = if hash.is_some() && self.predicted.get(&tick) == hash.as_ref() {
                 Event::Confirmed { tick }
             } else {
-                let before = self.predicted();
+                // Before the first snapshot the game holds only placeholders: nothing to smooth.
+                let before = self.confirmed.and_then(|_| self.predicted());
                 let to = self.tick();
                 if self.game.world_mut().load(snapshot).is_err() {
                     // The world is unchanged. The next snapshot comes whole or against another.

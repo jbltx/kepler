@@ -251,3 +251,59 @@ fn a_snapshot_that_doesnt_load_is_dropped() {
     assert_eq!(predictor.wire().newest(), None);
     assert_eq!(predictor.game().world().hash().unwrap(), before);
 }
+
+fn hero(arena: &Arena) -> Option<[f32; 3]> {
+    let actor = arena.actors().find(|actor| actor.is_player)?;
+    actor.position.map(|p| [p.x, p.y, p.z])
+}
+
+/// Two snapshots in one frame, the newer first: the client keeps the newer. That first load
+/// isn't a correction, so the hero shows where it is at once.
+#[test]
+fn of_snapshots_out_of_order_the_newest_counts() {
+    let setup = setup();
+    let mut server = Server::new(TICK as u32, 8);
+    let mut network = Network::symmetric(5, Impairments::NONE);
+    let player = server.connect();
+    // A snap so long that only the fix keeps the first load from sliding.
+    let config = Config {
+        smoothing: kepler_client::Smoothing {
+            snap: f32::MAX,
+            ..Config::DEFAULT.smoothing
+        },
+        ..Config::DEFAULT
+    };
+    let mut predictor = Predictor::new(Arena::new(&setup, 7), config).with_focus(hero);
+    let placeholder = predictor.predicted();
+    predictor.join(&mut network.endpoint(Side::B), 0).unwrap();
+    server
+        .receive(player, &mut network.endpoint(Side::A), 0)
+        .unwrap();
+    let mut game = Arena::new(&setup, 7);
+    game.tick().unwrap();
+    let older = Encoder::new(game.world().save().unwrap()).unwrap();
+    let older_tick = older.tick();
+    // The hero runs away from where the client's game has it before any snapshot.
+    for _ in 0..30 {
+        game.input(&Action::Move([0.0, 1.0])).unwrap();
+        game.tick().unwrap();
+    }
+    let newer = Encoder::new(game.world().save().unwrap()).unwrap();
+    let newer_tick = newer.tick();
+    assert!(newer_tick > older_tick);
+    let link = &mut network.endpoint(Side::A);
+    server.send_snapshot(player, link, &newer).unwrap();
+    server.send_snapshot(player, link, &older).unwrap();
+    let events = predictor
+        .receive(&mut network.endpoint(Side::B), 0)
+        .unwrap();
+    assert!(
+        matches!(events[..], [Event::Welcome(_), Event::Loaded { tick }] if tick == newer_tick),
+        "{events:?}"
+    );
+    assert_eq!(predictor.confirmed(), Some(newer_tick));
+    assert_eq!(predictor.wire().newest(), Some(newer_tick));
+    assert_ne!(predictor.predicted(), placeholder);
+    assert_eq!(predictor.correcting(), 0.0);
+    assert_eq!(predictor.shown(), predictor.predicted());
+}
