@@ -29,7 +29,12 @@ pub struct Clock {
 
 impl Clock {
     /// A clock from the welcome, which answered the hello sent at `welcome.sent` and arrived `now`.
-    pub(crate) fn new(welcome: &Welcome, now: Time) -> Self {
+    /// None if the hello was sent after `now`: such a welcome gives no sample, and every estimate
+    /// needs one.
+    pub(crate) fn new(welcome: &Welcome, now: Time) -> Option<Self> {
+        if now < welcome.sent {
+            return None;
+        }
         let mut clock = Clock {
             tick_micros: welcome.tick_micros.max(1),
             tick: welcome.tick,
@@ -37,7 +42,7 @@ impl Clock {
             samples: VecDeque::new(),
         };
         clock.sample(welcome.sent, welcome.time, now);
-        clock
+        Some(clock)
     }
 
     /// Adds what a pong says: it answered a ping sent at `sent`, the server's clock read `time`,
@@ -76,11 +81,12 @@ impl Clock {
     }
 
     /// The tick the server runs when the client's time is `now`: the last tick it started. Before
-    /// the tick in the welcome it is that tick.
+    /// the tick in the welcome it is that tick, and it stops at `u64::MAX`.
     #[must_use]
     pub fn server_tick(&self, now: Time) -> u64 {
         let since = self.server_time(now).saturating_sub(self.tick_time);
-        self.tick + since / u64::from(self.tick_micros)
+        self.tick
+            .saturating_add(since / u64::from(self.tick_micros))
     }
 
     /// How long a tick takes, in microseconds.
@@ -109,7 +115,7 @@ mod tests {
     #[test]
     fn the_welcome_gives_the_first_estimate() {
         // Sent at 100, the server read 20_050 halfway, and it arrived at 200.
-        let clock = Clock::new(&welcome(100, 20_050), 200);
+        let clock = Clock::new(&welcome(100, 20_050), 200).unwrap();
         assert_eq!(clock.round_trip(), 100);
         assert_eq!(clock.server_time(200), 20_100);
         assert_eq!(clock.server_tick(200), 20);
@@ -120,7 +126,7 @@ mod tests {
 
     #[test]
     fn the_shortest_round_trip_wins() {
-        let mut clock = Clock::new(&welcome(0, 500), 1000);
+        let mut clock = Clock::new(&welcome(0, 500), 1000).unwrap();
         // A slow answer: it says the server is 300 ahead.
         clock.sample(1000, 4000, 5000);
         assert_eq!(clock.round_trip(), 1000);
@@ -133,7 +139,7 @@ mod tests {
 
     #[test]
     fn old_samples_are_forgotten() {
-        let mut clock = Clock::new(&welcome(0, 0), 0);
+        let mut clock = Clock::new(&welcome(0, 0), 0).unwrap();
         assert_eq!(clock.round_trip(), 0);
         for i in 1..=SAMPLES as u64 {
             clock.sample(i * 100, i * 100, i * 100 + 50);
@@ -143,7 +149,7 @@ mod tests {
 
     #[test]
     fn a_pong_from_the_future_is_ignored() {
-        let mut clock = Clock::new(&welcome(0, 0), 100);
+        let mut clock = Clock::new(&welcome(0, 0), 100).unwrap();
         clock.sample(500, 0, 200);
         assert_eq!(clock.round_trip(), 100);
     }
@@ -151,10 +157,26 @@ mod tests {
     #[test]
     fn before_the_servers_zero_and_its_tick() {
         // The server is 1000 behind.
-        let clock = Clock::new(&welcome(1000, 0), 1000);
+        let clock = Clock::new(&welcome(1000, 0), 1000).unwrap();
         assert_eq!(clock.server_time(500), 0);
         assert_eq!(clock.server_tick(500), 10);
-        let far = Clock::new(&welcome(0, Time::MAX), 0);
+        let far = Clock::new(&welcome(0, Time::MAX), 0).unwrap();
         assert_eq!(far.server_time(Time::MAX), Time::MAX);
+    }
+
+    #[test]
+    fn a_welcome_from_the_future_gives_no_clock() {
+        assert!(Clock::new(&welcome(500, 0), 499).is_none());
+        assert!(Clock::new(&welcome(500, 0), 500).is_some());
+    }
+
+    #[test]
+    fn the_tick_stops_at_the_last_one() {
+        let late = Welcome {
+            tick: u64::MAX - 1,
+            ..welcome(0, 0)
+        };
+        let clock = Clock::new(&late, 0).unwrap();
+        assert_eq!(clock.server_tick(1_000_000), u64::MAX);
     }
 }

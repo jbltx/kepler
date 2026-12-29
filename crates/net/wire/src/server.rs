@@ -19,7 +19,7 @@ pub enum Event {
     Input(Input),
     /// Something for the game that the player sent reliably.
     Reliable(Vec<u8>),
-    /// A message that was dropped, and why.
+    /// A message that was dropped, or an answer that couldn't go, and why.
     Dropped(Error),
 }
 
@@ -112,10 +112,12 @@ impl Server {
         self.peers.get(&player).and_then(|peer| peer.acked)
     }
 
-    /// Reads what arrived from a player and answers hellos and pings.
+    /// Reads what arrived from a player and answers hellos and pings. An answer that can't go is an
+    /// [`Event::Dropped`] with [`Error::Send`], among the other events; after a hello the peer then
+    /// stays unjoined.
     ///
     /// # Errors
-    /// [`Error::NoPlayer`] if the player isn't connected, [`Error::Send`] if an answer can't go.
+    /// [`Error::NoPlayer`] if the player isn't connected.
     pub fn receive(
         &mut self,
         player: Player,
@@ -154,19 +156,27 @@ impl Server {
                     } else {
                         None
                     };
-                    let answer = match refusal {
-                        Some(refusal) => {
-                            peer.state = State::Refused;
-                            events.push(Event::Refused(refusal));
-                            Message::Refused(refusal)
-                        }
-                        None => {
-                            peer.state = State::Joined;
-                            events.push(Event::Joined);
-                            Message::Welcome(Welcome { sent, ..welcome })
-                        }
+                    let (answer, state, event) = match refusal {
+                        Some(refusal) => (
+                            Message::Refused(refusal),
+                            State::Refused,
+                            Event::Refused(refusal),
+                        ),
+                        None => (
+                            Message::Welcome(Welcome { sent, ..welcome }),
+                            State::Joined,
+                            Event::Joined,
+                        ),
                     };
-                    send(transport, Channel::Ordered, &answer)?;
+                    // Only an answer that went counts: until then the peer takes no slot, and
+                    // another hello may join.
+                    match send(transport, Channel::Ordered, &answer) {
+                        Ok(()) => {
+                            peer.state = state;
+                            events.push(event);
+                        }
+                        Err(e) => events.push(Event::Dropped(e)),
+                    }
                 }
                 (State::Connected, _) => {
                     events.push(Event::Dropped(Error::Unexpected(
@@ -189,11 +199,11 @@ impl Server {
                     peer.acked = peer.acked.max(Some(tick));
                 }
                 (State::Joined, Message::Ping { sent }) => {
-                    send(
-                        transport,
-                        Channel::Datagram,
-                        &Message::Pong { sent, time: now },
-                    )?;
+                    // An error here must not lose the inputs read before it.
+                    let pong = Message::Pong { sent, time: now };
+                    if let Err(e) = send(transport, Channel::Datagram, &pong) {
+                        events.push(Event::Dropped(e));
+                    }
                 }
                 (State::Joined, Message::Reliable(bytes)) => events.push(Event::Reliable(bytes)),
                 (State::Joined, Message::Hello { .. }) => {

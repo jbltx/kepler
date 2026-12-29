@@ -14,6 +14,10 @@ const MOST_PENDING: usize = 256;
 /// How often the client pings, in microseconds, so that the clock follows the server's.
 const PING_EVERY: Time = 250_000;
 
+/// How many reliable messages the client holds while it waits for the welcome. Each goes on a
+/// stream of its own, so one the server sent just after the welcome can arrive before it.
+const MOST_EARLY: usize = 64;
+
 /// What the server's messages meant.
 pub enum ClientEvent {
     /// The server took the client.
@@ -49,6 +53,8 @@ pub struct Client {
     pending: VecDeque<Input>,
     first: u64,
     last_ping: Option<Time>,
+    /// Reliable messages that arrived before the welcome, in the order they arrived.
+    early: Vec<Vec<u8>>,
 }
 
 impl Default for Client {
@@ -67,6 +73,7 @@ impl Client {
             pending: VecDeque::new(),
             first: 0,
             last_ping: None,
+            early: vec![],
         }
     }
 
@@ -193,7 +200,8 @@ impl Client {
     }
 
     /// Reads what arrived from the server. Snapshots that are no newer than the newest kept are
-    /// dropped without a word: they came late or twice.
+    /// dropped without a word: they came late or twice. Reliable messages that come before the
+    /// welcome follow it.
     pub fn receive(&mut self, transport: &mut impl Transport, now: Time) -> Vec<ClientEvent> {
         let mut events = vec![];
         while let Some(received) = transport.receive() {
@@ -206,13 +214,29 @@ impl Client {
             };
             match (&mut self.state, message) {
                 (State::Joining, Message::Welcome(welcome)) => {
-                    let clock = Clock::new(&welcome, now);
+                    let Some(clock) = Clock::new(&welcome, now) else {
+                        events.push(ClientEvent::Dropped(Error::Unexpected(
+                            "a welcome to a hello sent after now",
+                        )));
+                        continue;
+                    };
                     self.state = State::Joined { welcome, clock };
                     events.push(ClientEvent::Welcome(welcome));
+                    events.extend(self.early.drain(..).map(ClientEvent::Reliable));
                 }
                 (State::Joining, Message::Refused(refusal)) => {
                     self.state = State::Refused(refusal);
+                    self.early.clear();
                     events.push(ClientEvent::Refused(refusal));
+                }
+                (State::Joining, Message::Reliable(bytes)) => {
+                    if self.early.len() < MOST_EARLY {
+                        self.early.push(bytes);
+                    } else {
+                        events.push(ClientEvent::Dropped(Error::Unexpected(
+                            "too many reliable messages before the welcome",
+                        )));
+                    }
                 }
                 (State::Joined { .. }, Message::Snapshot { inputs, delta }) => {
                     self.acknowledged(inputs);

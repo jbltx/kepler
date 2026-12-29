@@ -654,3 +654,170 @@ fn times_are_the_callers() {
     let now: Time = network.now();
     assert_eq!(clock.server_tick(now), 2);
 }
+
+/// A transport that hands over what a test put in, in that order, and refuses to send while told
+/// to.
+#[derive(Default)]
+struct Scripted {
+    incoming: std::collections::VecDeque<kepler_wire::Received>,
+    refuse: bool,
+    sent: Vec<Message>,
+}
+
+impl Scripted {
+    fn put(&mut self, channel: Channel, message: &Message) {
+        self.incoming.push_back(kepler_wire::Received {
+            channel,
+            bytes: message.encode(),
+        });
+    }
+}
+
+impl Transport for Scripted {
+    fn max_datagram(&self) -> usize {
+        1200
+    }
+    fn send(&mut self, _: Channel, bytes: Vec<u8>) -> Result<(), kepler_wire::SendError> {
+        if self.refuse {
+            return Err(kepler_wire::SendError::TooLarge {
+                len: bytes.len(),
+                max: 0,
+            });
+        }
+        self.sent.push(Message::decode(&bytes).unwrap());
+        Ok(())
+    }
+    fn receive(&mut self) -> Option<kepler_wire::Received> {
+        self.incoming.pop_front()
+    }
+}
+
+fn welcome_to(sent: Time) -> Message {
+    Message::Welcome(kepler_wire::Welcome {
+        player: Player(0),
+        tick_micros: TICK,
+        tick: 0,
+        tick_time: 0,
+        sent,
+        time: 0,
+    })
+}
+
+fn hello() -> Message {
+    Message::Hello {
+        version: VERSION,
+        sent: 0,
+    }
+}
+
+/// Each reliable message has a stream of its own, so one sent just after the welcome may arrive
+/// first.
+#[test]
+fn a_reliable_message_that_overtakes_the_welcome_follows_it() {
+    let mut link = Scripted::default();
+    let mut client = Client::new();
+    client.join(&mut link, 0).unwrap();
+    link.put(Channel::Message, &Message::Reliable(b"first".to_vec()));
+    link.put(Channel::Message, &Message::Reliable(b"second".to_vec()));
+    assert!(client.receive(&mut link, 10).is_empty());
+    link.put(Channel::Ordered, &welcome_to(0));
+    let events = client.receive(&mut link, 20);
+    assert!(matches!(
+        &events[..],
+        [
+            ClientEvent::Welcome(_),
+            ClientEvent::Reliable(a),
+            ClientEvent::Reliable(b),
+        ] if a == b"first" && b == b"second"
+    ));
+}
+
+#[test]
+fn the_client_holds_a_bounded_number_of_early_messages() {
+    let mut link = Scripted::default();
+    let mut client = Client::new();
+    client.join(&mut link, 0).unwrap();
+    for _ in 0..65 {
+        link.put(Channel::Message, &Message::Reliable(vec![]));
+    }
+    let events = client.receive(&mut link, 0);
+    assert!(matches!(
+        &events[..],
+        [ClientEvent::Dropped(Error::Unexpected(_))]
+    ));
+    // A refusal forgets them.
+    link.put(Channel::Ordered, &Message::Refused(Refusal::Full));
+    let events = client.receive(&mut link, 0);
+    assert!(matches!(&events[..], [ClientEvent::Refused(Refusal::Full)]));
+}
+
+/// A welcome to a hello sent after now gives the clock no sample. Joining with it would leave a
+/// clock that panics when asked.
+#[test]
+fn a_welcome_from_the_future_is_dropped() {
+    let mut link = Scripted::default();
+    let mut client = Client::new();
+    client.join(&mut link, 100).unwrap();
+    link.put(Channel::Ordered, &welcome_to(500));
+    let events = client.receive(&mut link, 200);
+    assert!(matches!(
+        &events[..],
+        [ClientEvent::Dropped(Error::Unexpected(_))]
+    ));
+    assert!(client.clock().is_none() && client.welcome().is_none());
+    link.put(Channel::Ordered, &welcome_to(100));
+    client.receive(&mut link, 200);
+    assert_eq!(client.clock().unwrap().round_trip(), 100);
+}
+
+/// The inputs read before a pong that can't go reach the game, or they would be acknowledged
+/// without ever being played.
+#[test]
+fn a_pong_that_cant_go_loses_no_input() {
+    let mut link = Scripted::default();
+    let mut server = Server::new(TICK, 4);
+    let player = server.connect();
+    link.put(Channel::Ordered, &hello());
+    assert_eq!(
+        server.receive(player, &mut link, 0).unwrap(),
+        [Event::Joined]
+    );
+    let input = Input {
+        tick: 1,
+        bytes: vec![7],
+    };
+    link.put(
+        Channel::Datagram,
+        &Message::Inputs {
+            first: 0,
+            inputs: vec![input.clone()],
+        },
+    );
+    link.put(Channel::Datagram, &Message::Ping { sent: 0 });
+    link.refuse = true;
+    let events = server.receive(player, &mut link, 0).unwrap();
+    assert!(matches!(
+        &events[..],
+        [Event::Input(i), Event::Dropped(Error::Send(_))] if *i == input
+    ));
+}
+
+/// A welcome that can't go takes no slot, and the client's next hello joins.
+#[test]
+fn a_welcome_that_cant_go_leaves_the_player_unjoined() {
+    let mut link = Scripted::default();
+    let mut server = Server::new(TICK, 1);
+    let player = server.connect();
+    link.put(Channel::Ordered, &hello());
+    link.refuse = true;
+    let events = server.receive(player, &mut link, 0).unwrap();
+    assert!(matches!(&events[..], [Event::Dropped(Error::Send(_))]));
+    assert_eq!(server.players().count(), 0);
+    link.refuse = false;
+    link.put(Channel::Ordered, &hello());
+    assert_eq!(
+        server.receive(player, &mut link, 0).unwrap(),
+        [Event::Joined]
+    );
+    assert!(matches!(link.sent[..], [Message::Welcome(_)]));
+}
