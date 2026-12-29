@@ -48,6 +48,7 @@ pub struct Particles {
     simulate: wgpu::BindGroup,
     update: wgpu::ComputePipeline,
     spawn: wgpu::ComputePipeline,
+    settle: wgpu::ComputePipeline,
     sorting: Option<Sorting>,
     draw: wgpu::RenderPipeline,
     draw_group: wgpu::BindGroup,
@@ -205,6 +206,7 @@ impl Particles {
         let source = module(device, &effect.name, shader::simulate(effect));
         let update = compute(device, &layout, &source, "update");
         let spawn = compute(device, &layout, &source, "spawn");
+        let settle = compute(device, &layout, &source, "settle");
         let sorting = effect
             .render
             .sort
@@ -252,6 +254,7 @@ impl Particles {
             simulate,
             update,
             spawn,
+            settle,
             sorting,
             draw,
             draw_group,
@@ -312,8 +315,8 @@ impl Particles {
             let count = due(&self.effect, self.step);
             let step = Step {
                 time: self.time(),
-                // Those beyond the capacity can't fit, as on the CPU.
-                count: count.min(capacity),
+                // All of them, so that those beyond the free places count as dropped.
+                count,
                 first: self.spawned,
                 capacity,
             };
@@ -334,7 +337,10 @@ impl Particles {
                 pass.dispatch_workgroups(groups(capacity), 1, 1);
                 if count > 0 {
                     pass.set_pipeline(&self.spawn);
-                    pass.dispatch_workgroups(groups(count), 1, 1);
+                    // No more than the capacity can find a place.
+                    pass.dispatch_workgroups(groups(count.min(capacity)), 1, 1);
+                    pass.set_pipeline(&self.settle);
+                    pass.dispatch_workgroups(1, 1, 1);
                 }
             }
         }

@@ -96,19 +96,15 @@ fn update(@builtin(global_invocation_id) id: vec3<u32>) {
     particles[i] = p;
 }
 
+// As on the CPU, request `id.x` takes the place at `id.x` from the end of the list, whatever order
+// the invocations run in. The list doesn't change in this pass: `settle` takes them off after it.
 @compute @workgroup_size(64)
 fn spawn(@builtin(global_invocation_id) id: vec3<u32>) {
-    if id.x >= step.count {
+    let n = atomicLoad(&counters.free);
+    if id.x >= min(step.count, n) {
         return;
     }
-    // Only this pass takes from the list, so one that finds it empty can give its place back.
-    let n = atomicSub(&counters.free, 1u);
-    if n == 0u || n > step.capacity {
-        atomicAdd(&counters.free, 1u);
-        atomicAdd(&counters.dropped, 1u);
-        return;
-    }
-    let slot = free[n - 1u];
+    let slot = free[n - 1u - id.x];
     index = step.first + id.x;
     let time = step.time;
     var p: Particle;
@@ -116,6 +112,15 @@ fn spawn(@builtin(global_invocation_id) id: vec3<u32>) {
     p.age = 0.0;
     p.alive = 1u;
     particles[slot] = p;
+}
+
+// One invocation, after `spawn`: those that got a place leave the list, the others are dropped.
+@compute @workgroup_size(1)
+fn settle() {
+    let n = atomicLoad(&counters.free);
+    let taken = min(step.count, n);
+    atomicStore(&counters.free, n - taken);
+    atomicAdd(&counters.dropped, step.count - taken);
 }
 ";
 
