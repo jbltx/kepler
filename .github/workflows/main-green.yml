@@ -1,11 +1,13 @@
 name: Main green
 
 # The status `main-green`, which the ruleset of `main` requires: a PR merges only while the newest
-# CI run on `main` passed. See xtask/src/main_green.rs.
+# CI run on `main` passed. See xtask/src/main_green.rs. A fix forward for a red `main` merges with
+# the status `fix-forward` on its last commit, then `gh workflow run main-green.yml`.
 on:
   workflow_run:
     workflows: [CI]
-    types: [requested, completed]
+    # A rerun sends no `requested`, only `in_progress`.
+    types: [requested, in_progress, completed]
     branches: [main]
   # Runs `main`'s code, never the PR's, so its token may write a status.
   pull_request_target:
@@ -15,9 +17,15 @@ on:
 permissions:
   contents: read
 
-# Each run reads the newest state itself, so a newer one may replace an older one.
+# One group for every run that sets statuses, and each sets them on every open PR. A run reads the
+# newest state when it starts, so a newer one replaces an older one, and an older one never writes
+# after it. A run that sets nothing, for a fork's branch named `main`, gets a group of its own: it
+# must not cancel one that does. The condition is the job's `if`.
 concurrency:
-  group: main-green-${{ github.event.pull_request.head.sha || 'all' }}
+  group: >-
+    main-green-${{ (github.event_name != 'workflow_run' ||
+    (github.event.workflow_run.event == 'push' &&
+    github.event.workflow_run.head_repository.full_name == github.repository)) && 'all' || github.run_id }}
   cancel-in-progress: true
 
 jobs:
@@ -40,7 +48,6 @@ jobs:
           ref: main
           persist-credentials: false
       - uses: ./.github/actions/setup
-      - run: cargo xtask main-green ${HEAD:+--head "$HEAD"}
+      - run: cargo xtask main-green
         env:
           GH_TOKEN: ${{ github.token }}
-          HEAD: ${{ github.event.pull_request.head.sha }}

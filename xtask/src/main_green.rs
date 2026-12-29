@@ -5,15 +5,24 @@
 //! `main-green.yml` runs this when a CI run on `main` starts or ends, and on each push to a PR.
 //! A commit made with the job's token starts no run, such as a baselines PR's, so the newest run
 //! decides, not the newest commit.
+//!
+//! A red `main` is fixed forward, and that fix must merge on a red `main`. The coordinator marks its
+//! last commit with the status `fix-forward`, then runs the workflow by hand:
+//! `gh workflow run main-green.yml`. Only the owner or this repo's bot counts, as for `gate-review`.
 
 use serde_json::Value;
 
 use crate::{Result, ratchet::repo, run::output};
 
 const CONTEXT: &str = "main-green";
+/// The status that lets one PR merge on a red `main`: the fix.
+const FIX_FORWARD: &str = "fix-forward";
+/// Who may set `fix-forward`: the owner, or this repo's bot. As in ci.yml for `gate-review`.
+const TRUSTED: [&str; 2] = ["jbltx", "github-actions[bot]"];
 
-/// Sets the status on `head`, or on every open PR's head.
-pub fn run(head: Option<&str>) -> Result {
+/// Sets the status on every open PR's head. Always all of them: the workflow runs one of these at a
+/// time, so a newer observation of `main` is never overwritten by an older one.
+pub fn run() -> Result {
     let repo = repo()?;
     let runs = output(
         "gh",
@@ -24,27 +33,34 @@ pub fn run(head: Option<&str>) -> Result {
             ),
         ],
     )?;
-    let status = status(&runs)?;
-    let heads = match head {
-        Some(head) => vec![head.to_owned()],
-        None => heads(&output(
-            "gh",
-            &[
-                "pr",
-                "list",
-                "--repo",
-                &repo,
-                "--state",
-                "open",
-                "--limit",
-                "1000",
-                "--json",
-                "headRefOid",
-            ],
-        )?)?,
-    };
-    println!("{}: {}", status.state, status.description);
+    let main = status(&runs)?;
+    let heads = heads(&output(
+        "gh",
+        &[
+            "pr",
+            "list",
+            "--repo",
+            &repo,
+            "--state",
+            "open",
+            "--limit",
+            "1000",
+            "--json",
+            "headRefOid",
+        ],
+    )?)?;
+    println!("{}: {}", main.state, main.description);
     for head in heads {
+        // Only a red or running `main` needs to know: a green one lets every PR merge.
+        let fix = main.state != "success"
+            && fix_forward(&output(
+                "gh",
+                &[
+                    "api",
+                    &format!("repos/{repo}/commits/{head}/statuses?per_page=100"),
+                ],
+            )?)?;
+        let status = for_head(&main, fix);
         output(
             "gh",
             &[
@@ -60,7 +76,7 @@ pub fn run(head: Option<&str>) -> Result {
                 &format!("target_url={}", status.url),
             ],
         )?;
-        println!("  {head}");
+        println!("  {head}: {}", status.state);
     }
     Ok(())
 }
@@ -102,6 +118,34 @@ fn status(runs: &str) -> Result<Status> {
         description,
         url,
     })
+}
+
+/// What `main` means for one PR: a fix forward merges while `main` is red, or no fix could.
+fn for_head(main: &Status, fix_forward: bool) -> Status {
+    if !fix_forward || main.state == "success" {
+        return Status {
+            state: main.state,
+            description: main.description.clone(),
+            url: main.url.clone(),
+        };
+    }
+    Status {
+        state: "success",
+        description: format!("a fix forward: {}", main.description),
+        url: main.url.clone(),
+    }
+}
+
+/// Whether the newest `fix-forward` on a commit, from the API's list of its statuses, newest first,
+/// is a success from someone trusted. Anyone with write access can set a status.
+fn fix_forward(statuses: &str) -> Result<bool> {
+    let statuses: Value = serde_json::from_str(statuses).map_err(|e| format!("statuses: {e}"))?;
+    let statuses = statuses.as_array().ok_or("statuses: not a list")?;
+    let Some(newest) = statuses.iter().find(|s| s["context"] == FIX_FORWARD) else {
+        return Ok(false);
+    };
+    let creator = newest["creator"]["login"].as_str().unwrap_or_default();
+    Ok(newest["state"] == "success" && TRUSTED.contains(&creator))
 }
 
 /// The head commits, from `gh pr list --json headRefOid`. Every PR, also one stacked on another
@@ -172,6 +216,101 @@ mod tests {
         assert_eq!(heads(list).unwrap(), ["abc", "def"]);
         assert!(heads(r#"[{"number": 1}]"#).is_err());
         assert!(heads("{}").is_err());
+    }
+
+    fn red() -> Status {
+        status(&runs("completed", Some("failure"))).unwrap()
+    }
+
+    #[test]
+    fn a_fix_forward_merges_on_a_red_main() {
+        let fix = for_head(&red(), true);
+        assert_eq!(fix.state, "success");
+        assert!(
+            fix.description.starts_with("a fix forward: main is red"),
+            "{fix:?}"
+        );
+        assert_eq!(for_head(&red(), false), red());
+        let running = status(&runs("in_progress", None)).unwrap();
+        assert_eq!(for_head(&running, true).state, "success");
+        assert_eq!(for_head(&running, false).state, "pending");
+        let green = status(&runs("completed", Some("success"))).unwrap();
+        assert_eq!(for_head(&green, true), green);
+    }
+
+    #[test]
+    fn only_a_trusted_newest_fix_forward_counts() {
+        let statuses = |list: &[(&str, &str, &str)]| {
+            let list: Vec<_> = list
+                .iter()
+                .map(|(context, state, login)| {
+                    serde_json::json!({
+                        "context": context, "state": state, "creator": { "login": login },
+                    })
+                })
+                .collect();
+            fix_forward(&Value::Array(list).to_string()).unwrap()
+        };
+        assert!(statuses(&[
+            ("review", "success", "jbltx"),
+            ("fix-forward", "success", "jbltx"),
+        ]));
+        assert!(statuses(&[(
+            "fix-forward",
+            "success",
+            "github-actions[bot]"
+        )]));
+        assert!(!statuses(&[("fix-forward", "success", "someone")]));
+        // Newest first: a later failure takes it back.
+        assert!(!statuses(&[
+            ("fix-forward", "failure", "jbltx"),
+            ("fix-forward", "success", "jbltx"),
+        ]));
+        assert!(!statuses(&[(
+            "main-green",
+            "success",
+            "github-actions[bot]"
+        )]));
+        assert!(!statuses(&[]));
+        assert!(fix_forward("{}").is_err());
+    }
+
+    /// The text of a folded `key: >-` block in a workflow, its whitespace collapsed.
+    fn folded(workflow: &str, key: &str) -> String {
+        let mut lines = workflow
+            .lines()
+            .skip_while(|line| line.trim() != format!("{key}: >-"));
+        let head = lines.next().expect(key);
+        let indent = head.len() - head.trim_start().len();
+        lines
+            .take_while(|line| line.len() - line.trim_start().len() > indent)
+            .flat_map(str::split_whitespace)
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    /// Writers of the same status must not race: an older run could overwrite a newer one's.
+    #[test]
+    fn one_run_at_a_time_sets_every_status() {
+        let green = include_str!("../../.github/workflows/main-green.yml");
+        let guard = folded(green, "if");
+        assert!(
+            guard.starts_with("github.event_name != 'workflow_run'"),
+            "{guard}"
+        );
+        // A skipped run, for a fork's branch named `main`, must not cancel one that sets statuses.
+        assert_eq!(
+            folded(green, "group"),
+            format!("main-green-${{{{ ({guard}) && 'all' || github.run_id }}}}")
+        );
+        assert!(green.contains("cancel-in-progress: true"), "{green}");
+        assert!(!green.contains("--head"), "{green}");
+        assert!(green.contains("- run: cargo xtask main-green\n"), "{green}");
+        // A rerun on `main` sends no `requested`: the old green must turn pending all the same.
+        assert!(
+            green.contains("types: [requested, in_progress, completed]"),
+            "{green}"
+        );
     }
 
     /// A newer run must not cancel one on `main`, or that commit is never tested alone, and the
