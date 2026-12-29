@@ -10,6 +10,7 @@
 //! Light from all around comes from a sky made in code and from reflection probes, see [`ibl`].
 
 mod access;
+pub mod area;
 pub mod brdf;
 pub mod cluster;
 mod gpu;
@@ -63,6 +64,19 @@ pub struct Thing {
     /// fire. Only with post effects: the picture without them stays as it was.
     pub glow: f32,
     pub material: Material,
+}
+
+impl Thing {
+    /// The middle and radius of a sphere around it.
+    #[must_use]
+    pub fn bounds(&self) -> (Vec3, f32) {
+        let radius = match self.shape {
+            Shape::Box { half } => half.length(),
+            Shape::Sphere { radius } => radius,
+            Shape::Capsule { half, radius } => half + radius,
+        };
+        (self.at.position, radius * turned(self.at.rotation))
+    }
 }
 
 /// How a surface gives back light, as the metallic-roughness model of glTF has it. Other inputs of
@@ -123,20 +137,22 @@ impl Default for Material {
 /// when asked and the frame's budget has room, see [`shadow`]. See [`Renderer::set_lights`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Light {
-    /// Doesn't matter for a [`Beam::Parallel`] light.
+    /// The middle of an area light. Doesn't matter for a [`Beam::Parallel`] light.
     pub at: Vec3,
     /// sRGB, as in a picture editor. [`temperature`] gives that of a black body, such as a bulb.
     pub color: [u8; 3],
     /// With 1, a white light lights a surface one metre away that faces it as much as a white sun
-    /// would. It falls with the square of the distance.
+    /// would. It falls with the square of the distance. An area light gives out as much light
+    /// in all as a bulb of the same strength, see [`area`].
     pub strength: f32,
     /// In metres. The light fades smoothly to nothing there, so that a lamp lights only what is
-    /// near, and only the clusters it reaches read it. Doesn't matter for a [`Beam::Parallel`]
-    /// light.
+    /// near, and only the clusters it reaches read it. From the middle of an area light. Doesn't
+    /// matter for a [`Beam::Parallel`] light.
     pub reach: f32,
     pub beam: Beam,
     /// Whether things cast its shadows: cascades for a parallel light, a cube for a bulb, one map
-    /// for a spot, or a cube for a spot wider than [`shadow::WIDEST_SPOT`]. The frame's
+    /// for a spot, or a cube for a spot wider than [`shadow::WIDEST_SPOT`] and for an area light,
+    /// whose shadows soften with its size. The frame's
     /// [`ShadowBudget`] decides which lights get them.
     pub shadows: bool,
     /// For a spot up to [`shadow::WIDEST_SPOT`]: the picture of [`Renderer::set_cookies`] that
@@ -160,6 +176,33 @@ pub enum Beam {
     /// strength of 1, a white one lights as much as a white sun. Every pixel reads every parallel
     /// light.
     Parallel { toward: Vec3 },
+    /// From a lit rectangle around [`Light::at`], as a window or a screen: `size` metres wide
+    /// along `across` and high across both, lit on the side that faces `toward`. See [`area`].
+    Rectangle {
+        toward: Vec3,
+        across: Vec3,
+        size: [f32; 2],
+    },
+    /// From a lit disc around [`Light::at`], lit on the side that faces `toward`. See [`area`].
+    Disc { toward: Vec3, radius: f32 },
+    /// From a lit tube around [`Light::at`], as a fluorescent tube: `length` metres along
+    /// `along`, lit all around. See [`area`].
+    Tube {
+        along: Vec3,
+        length: f32,
+        radius: f32,
+    },
+}
+
+impl Beam {
+    /// Whether it shines from a surface, not from a point: a rectangle, a disc or a tube.
+    #[must_use]
+    pub fn is_area(&self) -> bool {
+        matches!(
+            self,
+            Self::Rectangle { .. } | Self::Disc { .. } | Self::Tube { .. }
+        )
+    }
 }
 
 /// A mesh of its own, such as a posed character. It is lit and casts shadows as a [`Thing`] does.
@@ -185,6 +228,39 @@ pub struct Figure {
     pub material: Material,
     /// The metallic-roughness picture of glTF: roughness in green and metalness in blue, linear.
     pub surface: Option<Texture>,
+}
+
+impl Figure {
+    /// The middle and radius of a sphere around it, as it stands.
+    #[must_use]
+    pub fn bounds(&self) -> (Vec3, f32) {
+        let Some(&first) = self.positions.first() else {
+            return (self.at.position, 0.0);
+        };
+        let (low, high) = self.positions.iter().fold((first, first), |(l, h), p| {
+            (
+                Vec3::new(l.x.min(p.x), l.y.min(p.y), l.z.min(p.z)),
+                Vec3::new(h.x.max(p.x), h.y.max(p.y), h.z.max(p.z)),
+            )
+        });
+        let middle = (low + high) * 0.5;
+        let radius = self
+            .positions
+            .iter()
+            .map(|&p| (p - middle).length())
+            .fold(0.0, f32::max);
+        let scale = self.scale.abs() * turned(self.at.rotation);
+        (
+            self.at.position + self.at.rotation.rotate(middle * self.scale),
+            radius * scale,
+        )
+    }
+}
+
+/// How much longer a turn by `q` makes a vector, as the shader turns it: 1 for a quaternion of
+/// length one, and at most its squared length.
+fn turned(q: kepler_math::Quat) -> f32 {
+    (q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w).max(1.0)
 }
 
 /// A picture of four bytes for each pixel, red, green, blue and alpha, row by row from the top. The

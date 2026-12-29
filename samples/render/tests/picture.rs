@@ -460,3 +460,41 @@ fn two_views_see_the_room_from_two_places() {
         .count();
     assert!(differ > 0, "the eyes are apart");
 }
+
+/// Each area light of `lighting` lights the floor where it shines, and the panel, lit on its
+/// front, leaves the floor behind it dark but for the bloom of what is in front.
+#[test]
+fn lighting_area_lights_light_the_square_where_they_face() {
+    let Some(gpu) = gpu() else { return };
+    let sample = samples::find("lighting").unwrap();
+    let alone = [("lamps", false), ("spots", false), ("moon", false)];
+    let on = with(&sample, &alone);
+    let off = with(&sample, &[alone.as_slice(), &[("areas", false)]].concat());
+    let (lit, dark) = (
+        Shot::new(&gpu, &sample, &on),
+        Shot::new(&gpu, &sample, &off),
+    );
+    // In front of the panel, under the disc and beside the tube.
+    let mut gains = vec![];
+    for p in [
+        Vec3::new(1.5, 0.0, -11.0),
+        Vec3::new(-5.0, 0.0, -2.0),
+        Vec3::new(5.0, 0.0, -4.5),
+    ] {
+        let (with, without) = (
+            lit.light_at(&sample, &on, p),
+            dark.light_at(&sample, &off, p),
+        );
+        assert!(with > without + 60, "{p:?}: {with} against {without}");
+        gains.push(with - without);
+    }
+    let behind = Vec3::new(0.0, 0.0, -14.8);
+    let (with, without) = (
+        lit.light_at(&sample, &on, behind),
+        dark.light_at(&sample, &off, behind),
+    );
+    assert!(
+        (with - without) * 4 < gains[0],
+        "{with} against {without}, and {gains:?} in front"
+    );
+}

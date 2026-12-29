@@ -27,11 +27,12 @@ const SUN: [f32; 3] = [1.15, 1.08, 0.96];
 /// the shadows.
 fn shader() -> String {
     format!(
-        "const PROBES: u32 = {PROBES}u;\nconst LEVELS: u32 = {LEVELS}u;\n{}{}{}{}{}{}",
+        "const PROBES: u32 = {PROBES}u;\nconst LEVELS: u32 = {LEVELS}u;\n{}{}{}{}{}{}{}",
         crate::brdf::wgsl(3, 3),
         include_str!("brdf.wgsl"),
         include_str!("ibl.wgsl"),
         crate::cluster::wgsl(),
+        crate::area::wgsl(),
         crate::shadow::wgsl(),
         include_str!("shader.wgsl")
     )
@@ -229,6 +230,10 @@ pub struct Renderer {
     binner: Binner,
     /// Whether a pixel reads only the lamps of its cluster, or all of them, to compare.
     pub(crate) culled: bool,
+    /// Whether a view of the shadows draws only what may cast into it, or everything, to compare.
+    pub(crate) casters_culled: bool,
+    /// The things that each view of the shadows draws, one view after the other.
+    shadow_instances: wgpu::Buffer,
     cube: Model,
     capsule: Model,
     instances: wgpu::Buffer,
@@ -263,6 +268,16 @@ struct Drawn {
     signs: [Part; 2],
     figures: Figures,
     plain: Pictures,
+    /// Each instance, and the sphere around it, to cull them from the views of the shadows.
+    instances: Vec<Instance>,
+    bounds: Vec<(Vec3, f32)>,
+}
+
+/// What a view of the shadows draws: its things, as parts of the instances of the shadows, and
+/// its figures, by their index.
+struct Casting {
+    things: [Part; 2],
+    figures: Vec<usize>,
 }
 
 impl Renderer {
@@ -397,6 +412,8 @@ impl Renderer {
             cube: Model::new(gpu, &cube()),
             capsule: Model::new(gpu, &capsule()),
             instances: instance_buffer(device, 1024),
+            casters_culled: true,
+            shadow_instances: instance_buffer(device, 1024),
             figure_vertices: buffer(device, 1 << 16, BufferUsages::VERTEX),
             figure_indices: buffer(device, 1 << 16, BufferUsages::INDEX),
             textures,
@@ -531,8 +548,9 @@ impl Renderer {
         self.write_globals(gpu, 0, &globals);
         self.write_faces(gpu, 1, &globals, at);
         self.capture_depth(gpu, cube.size());
+        let casting = self.write_casters(gpu, &drawn);
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
-        self.shadows(&mut encoder, &drawn);
+        self.shadows(&mut encoder, &drawn, &casting);
         self.record_capture(&mut encoder, &drawn, cube, index, 1);
         gpu.queue.submit([encoder.finish()]);
     }
@@ -584,8 +602,10 @@ impl Renderer {
         figures: &[Figure],
     ) -> Drawn {
         let mut instances = Vec::with_capacity(things.len() + signs.len() + figures.len());
-        let things = parts(&mut instances, things, false);
-        let signs = parts(&mut instances, signs, true);
+        let mut bounds = Vec::with_capacity(instances.capacity());
+        let things = parts(&mut instances, &mut bounds, things, false);
+        let signs = parts(&mut instances, &mut bounds, signs, true);
+        bounds.extend(figures.iter().map(Figure::bounds));
         self.textures.forget_unused();
         let textures = &mut self.textures;
         let plain = textures.prepare(gpu, [None; 3]);
@@ -617,7 +637,49 @@ impl Renderer {
             signs,
             figures,
             plain,
+            instances,
+            bounds,
         }
+    }
+
+    /// For each view of the shadows, what may cast into it, and sends those things as the
+    /// instances of the shadows. Without `casters_culled`, every view draws everything.
+    fn write_casters(&mut self, gpu: &Gpu, drawn: &Drawn) -> Vec<Casting> {
+        let Some(plan) = &self.plan else {
+            return vec![];
+        };
+        let mut list: Vec<Instance> = vec![];
+        let count = |n: usize| u32::try_from(n).expect("fewer things than memory holds");
+        let first_figure = drawn.instances.len() - drawn.figures.draws.len();
+        let casting = (0..plan.drawn.len())
+            .map(|slot| {
+                let sees = |i: usize| {
+                    let (middle, radius) = drawn.bounds[i];
+                    !self.casters_culled || plan.sees(slot, middle, radius)
+                };
+                let things = drawn.things.clone().map(|(boxes, range)| {
+                    let start = list.len();
+                    let range = range.start as usize..range.end as usize;
+                    let seen = drawn.instances[range.clone()]
+                        .iter()
+                        .zip(range)
+                        .filter(|&(_, i)| sees(i));
+                    list.extend(seen.map(|(&instance, _)| instance));
+                    (boxes, count(start)..count(list.len()))
+                });
+                let figures = (0..drawn.figures.draws.len())
+                    .filter(|&f| sees(first_figure + f))
+                    .collect();
+                Casting { things, figures }
+            })
+            .collect();
+        write(
+            gpu,
+            &mut self.shadow_instances,
+            bytemuck::cast_slice(&list),
+            BufferUsages::VERTEX,
+        );
+        casting
     }
 
     /// Sends the lamps of a frame seen by `view` and their shadows, and gives their grid.
@@ -667,8 +729,9 @@ impl Renderer {
         }
     }
 
-    /// Draws each view of the plan into its tile of the atlas: a pass for each page it uses.
-    fn shadows(&self, encoder: &mut wgpu::CommandEncoder, drawn: &Drawn) {
+    /// Draws each view of the plan into its tile of the atlas, with what `casting` says it sees:
+    /// a pass for each page it uses.
+    fn shadows(&self, encoder: &mut wgpu::CommandEncoder, drawn: &Drawn, casting: &[Casting]) {
         let Some(plan) = &self.plan else { return };
         for (page, layer) in (0..).zip(&self.atlas.layers) {
             let tiles: Vec<(usize, crate::shadow::Tile)> = (0..)
@@ -698,8 +761,9 @@ impl Renderer {
                 pass.set_scissor_rect(t.x, t.y, t.size, t.size);
                 let offset = u32::try_from(slot as u64 * CASTER_STRIDE).expect("at most 64 KiB");
                 pass.set_bind_group(0, &self.atlas.caster_group, &[offset]);
-                self.models(&mut pass, &drawn.things, None);
-                self.figures(&mut pass, &drawn.figures, false);
+                let c = &casting[slot];
+                self.draw_parts(&mut pass, &c.things, &self.shadow_instances);
+                self.some_figures(&mut pass, &drawn.figures, false, &c.figures);
             }
         }
     }
@@ -783,11 +847,12 @@ impl Renderer {
             };
             self.layers = Some((frame.size, layer(self.format), layer(DEPTH)));
         }
+        let casting = self.write_casters(gpu, &drawn);
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
         if self.culled {
             self.binner.bin(gpu, &mut encoder, &grid);
         }
-        self.shadows(&mut encoder, &drawn);
+        self.shadows(&mut encoder, &drawn, &casting);
         for &i in &stale {
             let cube = u32::try_from(i + 1).expect("a few");
             self.record_capture(&mut encoder, &drawn, &self.scratch, 0, 1 + 6 * i);
@@ -861,7 +926,17 @@ impl Renderer {
         if let Some(pictures) = pictures {
             pass.set_bind_group(2, self.textures.group(pictures), &[]);
         }
-        pass.set_vertex_buffer(1, self.instances.slice(..));
+        self.draw_parts(pass, parts, &self.instances);
+    }
+
+    /// `parts` of `instances`, each with its mesh.
+    fn draw_parts(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        parts: &[Part],
+        instances: &wgpu::Buffer,
+    ) {
+        pass.set_vertex_buffer(1, instances.slice(..));
         // A browser warns about a draw of nothing.
         for (boxes, instances) in parts.iter().filter(|(_, some)| !some.is_empty()) {
             let model = if *boxes { &self.cube } else { &self.capsule };
@@ -872,13 +947,26 @@ impl Renderer {
     }
 
     fn figures(&self, pass: &mut wgpu::RenderPass<'_>, figures: &Figures, pictures: bool) {
-        if figures.draws.is_empty() {
+        let all: Vec<usize> = (0..figures.draws.len()).collect();
+        self.some_figures(pass, figures, pictures, &all);
+    }
+
+    /// The figures of `figures` whose index is in `some`.
+    fn some_figures(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        figures: &Figures,
+        pictures: bool,
+        some: &[usize],
+    ) {
+        if some.is_empty() {
             return;
         }
         pass.set_vertex_buffer(0, self.figure_vertices.slice(..));
         pass.set_vertex_buffer(1, self.instances.slice(..));
         pass.set_index_buffer(self.figure_indices.slice(..), wgpu::IndexFormat::Uint32);
-        for ((indices, base, instance), &set) in figures.draws.iter().zip(&figures.pictures) {
+        for &f in some {
+            let ((indices, base, instance), set) = (&figures.draws[f], figures.pictures[f]);
             // A browser warns about a draw of nothing.
             if indices.is_empty() {
                 continue;
@@ -913,14 +1001,21 @@ fn buffer(device: &wgpu::Device, size: usize, usage: BufferUsages) -> wgpu::Buff
 /// Whether these are boxes, not round things, and which instances they are.
 type Part = (bool, Range<u32>);
 
-/// Adds `all` to the instances, those with the same mesh next to each other.
-fn parts(instances: &mut Vec<Instance>, all: &[Thing], is_sign: bool) -> [Part; 2] {
+/// Adds `all` to the instances, those with the same mesh next to each other, and the sphere around
+/// each to `bounds`.
+fn parts(
+    instances: &mut Vec<Instance>,
+    bounds: &mut Vec<(Vec3, f32)>,
+    all: &[Thing],
+    is_sign: bool,
+) -> [Part; 2] {
     [true, false].map(|boxes| {
         let start = instances.len();
         let some = all
             .iter()
             .filter(|t| matches!(t.shape, Shape::Box { .. }) == boxes);
-        instances.extend(some.map(|t| Instance::new(t, is_sign)));
+        instances.extend(some.clone().map(|t| Instance::new(t, is_sign)));
+        bounds.extend(some.map(Thing::bounds));
         let count = |n| u32::try_from(n).expect("fewer things than memory holds");
         (boxes, count(start)..count(instances.len()))
     })
@@ -1230,15 +1325,18 @@ mod tests {
         let things = [(BALL, 0.0), (BOX, 1.0), (CAPSULE, 2.0), (BOX, 3.0)];
         let things = things.map(|(shape, x)| thing(shape, x, false));
         let signs = [thing(BALL, 4.0, false), thing(BOX, 5.0, false)];
-        let mut instances = vec![];
-        let first = parts(&mut instances, &things, false);
-        let then = parts(&mut instances, &signs, true);
+        let (mut instances, mut bounds) = (vec![], vec![]);
+        let first = parts(&mut instances, &mut bounds, &things, false);
+        let then = parts(&mut instances, &mut bounds, &signs, true);
         assert_eq!(first, [(true, 0..2), (false, 2..4)]);
         assert_eq!(then, [(true, 4..5), (false, 5..6)]);
         let order: Vec<f32> = instances.iter().map(|i| i.center[0]).collect();
         assert_eq!(order, [1.0, 3.0, 0.0, 2.0, 5.0, 4.0]);
+        // The sphere around each, in the same order.
+        let around: Vec<f32> = bounds.iter().map(|b| b.0.x).collect();
+        assert_eq!(around, order);
         // Nothing to draw is an empty part, not a missing one.
-        let none = parts(&mut instances, &[], true);
+        let none = parts(&mut instances, &mut bounds, &[], true);
         assert_eq!(none, [(true, 6..6), (false, 6..6)]);
     }
 
@@ -1416,6 +1514,10 @@ mod tests {
             ("sin_outer", offset_of!(Lamp, sin_outer)),
             ("shadow", offset_of!(Lamp, shadow)),
             ("cookie", offset_of!(Lamp, cookie)),
+            ("across", offset_of!(Lamp, across)),
+            ("shape", offset_of!(Lamp, shape)),
+            ("up", offset_of!(Lamp, up)),
+            ("radius", offset_of!(Lamp, radius)),
         ];
         assert_eq!(found, expected);
         assert_eq!(span as usize, size_of::<Lamp>());

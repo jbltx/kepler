@@ -1,8 +1,10 @@
-//! A square at night under 256 lamps that bob over the ground, spots from above and the moon as
-//! a parallel light. Each pixel reads only the lamps of its cluster, so the bench shows what 256
-//! lamps cost a frame. Each kind of light casts shadows behind its own switch: cascades for the
-//! moon, one view for each spot, a cube for each of the nearest lamps, as the budget allows. The
-//! spots shine through a window.
+//! A square at night under 256 lamps that bob over the ground, spots from above, the moon as a
+//! parallel light, and area lights: a lit panel, a disc and a tube. Each pixel reads only the lamps
+//! of its cluster, so the bench shows what 256 lamps cost a frame. Each kind of light casts
+//! shadows: cascades for the moon, one view for each spot, a cube for each area light, whose
+//! shadows are soft, and for each of the nearest lamps, as the budget allows. The spots and the
+//! lamps have a switch for their shadows.
+//! The spots shine through a window.
 
 use super::view;
 use crate::shapes::{block, thing};
@@ -14,6 +16,8 @@ use kepler_render::{Beam, Light, Material, Shape, Texture, Thing, temperature};
 pub const SIDE: usize = 16;
 /// Spots from above, along the edges of the square.
 pub const SPOTS: usize = 12;
+/// Area lights: a panel, a disc and a tube.
+pub const AREAS: usize = 3;
 /// Between two lamps of the grid, in metres.
 const SPACING: f32 = 1.0;
 /// The colours of the lamps, from a candle to a blue sky, then three that no black body has.
@@ -100,6 +104,49 @@ pub fn window() -> Texture {
     }
 }
 
+/// A lit panel at the back of the square, a disc above its left and a tube on its right, with
+/// soft shadows as asked.
+#[must_use]
+pub fn area_lights(shadows: bool) -> [Light; AREAS] {
+    let light = |at, color, beam| Light {
+        at,
+        color,
+        strength: 6.0,
+        reach: 9.0,
+        beam,
+        shadows,
+        cookie: None,
+    };
+    [
+        light(
+            Vec3::new(0.0, 1.6, -13.5),
+            temperature(3500.0),
+            Beam::Rectangle {
+                toward: Vec3::new(0.0, -0.3, 1.0),
+                across: Vec3::X,
+                size: [4.0, 1.2],
+            },
+        ),
+        light(
+            Vec3::new(-5.0, 3.2, -2.0),
+            temperature(2700.0),
+            Beam::Disc {
+                toward: -Vec3::Y,
+                radius: 0.5,
+            },
+        ),
+        light(
+            Vec3::new(5.0, 2.4, -6.0),
+            temperature(5500.0),
+            Beam::Tube {
+                along: Vec3::new(1.0, 0.0, 0.3),
+                length: 2.5,
+                radius: 0.04,
+            },
+        ),
+    ]
+}
+
 /// The moon: a faint cool light from far away.
 fn moon(shadows: bool) -> Light {
     Light {
@@ -146,13 +193,16 @@ fn scene(state: &State, time: f32) -> Scene {
     }
     let mut lights = vec![];
     if state.is_on("moon") {
-        lights.push(moon(state.is_on("moon_shadows")));
+        lights.push(moon(true));
     }
     if state.is_on("lamps") {
         lights.extend(lamps(time, state.is_on("lamp_shadows")));
     }
     if state.is_on("spots") {
         lights.extend(spots(state.is_on("spot_shadows"), state.is_on("window")));
+    }
+    if state.is_on("areas") {
+        lights.extend(area_lights(true));
     }
     Scene {
         // The sun is below the ground: only the sky and the lights.
@@ -174,12 +224,12 @@ pub fn sample() -> Sample {
     Sample {
         name: "lighting",
         title: "Many lights",
-        about: "256 lamps of every colour temperature, spots and the moon, each with its shadows. Each pixel reads only the lamps of its cluster.",
+        about: "256 lamps of every colour temperature, spots, the moon and area lights, each with its shadows. Each pixel reads only the lamps of its cluster.",
         toggles: vec![
             Toggle::scene("lamps", "256 lamps", true),
             Toggle::scene("spots", "Spots from above", true),
-            Toggle::scene("moon", "The moon, a parallel light", true),
-            Toggle::scene("moon_shadows", "Shadows of the moon: cascades", true),
+            Toggle::scene("moon", "The moon, a parallel light, with cascades", true),
+            Toggle::scene("areas", "Area lights with soft shadows", true),
             Toggle::scene("spot_shadows", "Shadows of the spots", true),
             Toggle::scene("lamp_shadows", "Shadows of the nearest lamps: cubes", true),
             Toggle::scene("window", "The spots shine through a window", true),
@@ -199,7 +249,8 @@ pub fn sample() -> Sample {
         notes: vec![
             "Clustered forward: 16 x 9 tiles and 24 slices, at most 128 lamps a cluster.",
             "Shadows share an atlas of two pages, and at most 40 views a frame.",
-            "Area lights come next, see #501.",
+            "Area lights shine with linearly transformed cosines, and soften their shadows with their size.",
+            "A view of the shadows draws only what may cast into it.",
         ],
         stages: look::stages(),
         scene,
@@ -221,7 +272,7 @@ mod tests {
         let state = State::new(&sample);
         for time in [0.0, KEY_TIME, 7.3] {
             let scene = (sample.scene)(&state, time);
-            assert_eq!(scene.lights.len(), 1 + SIDE * SIDE + SPOTS);
+            assert_eq!(scene.lights.len(), 1 + SIDE * SIDE + SPOTS + AREAS);
             let clusters = Clusters::new(&scene.views[0], 16.0 / 9.0, &scene.lights);
             assert!(
                 clusters.most() <= CLUSTER_LIGHTS as usize,
@@ -232,8 +283,8 @@ mod tests {
         }
     }
 
-    /// The default budget gives the moon and every spot their shadows, and the lamps nearest to
-    /// the eye what is left.
+    /// The default budget gives the moon, every spot and every area light their shadows, and the
+    /// lamps nearest to the eye what is left.
     #[test]
     fn every_kind_of_light_casts_shadows_within_the_budget() {
         let sample = sample();
@@ -247,15 +298,19 @@ mod tests {
         assert_eq!(casting[0], 0, "the moon first");
         let spots = 1 + SIDE * SIDE..1 + SIDE * SIDE + SPOTS;
         assert!(spots.clone().all(|i| casting.contains(&i)), "{casting:?}");
+        let areas = spots.end..spots.end + AREAS;
+        assert!(areas.clone().all(|i| casting.contains(&i)), "{casting:?}");
         let lamps = casting
             .iter()
             .filter(|&&i| (1..=SIDE * SIDE).contains(&i))
             .count();
-        assert_eq!(4 + SPOTS + 6 * lamps, budget.views, "{casting:?}");
+        assert!(lamps > 0, "{casting:?}");
+        assert_eq!(4 + SPOTS + 6 * (AREAS + lamps), budget.views, "{casting:?}");
         assert_eq!(plan.tiles().len(), budget.views);
-        // Without the switches, none.
+        // Without the switches of shadows, and without the moon and the area lights, which
+        // always cast, none.
         let mut state = State::new(&sample);
-        for id in ["moon_shadows", "spot_shadows", "lamp_shadows"] {
+        for id in ["moon", "spot_shadows", "areas", "lamp_shadows"] {
             state.on.insert(id, false);
         }
         let scene = (sample.scene)(&state, KEY_TIME);

@@ -19,6 +19,13 @@ struct Lamp {
     shadow: u32,
     // The layer of its cookie, or `NO_VIEW`.
     cookie: u32,
+    // Of an area light, see area.wgsl: half of it along its width, or along its axis for a tube.
+    across: vec3f,
+    // 0 for a point, else `RECTANGLE`, `DISC` or `TUBE`.
+    shape: u32,
+    // Of a rectangle or a disc: half of it along its height.
+    up: vec3f,
+    radius: f32,
 }
 
 // How a view is cut. See `Grid` in cluster.rs.

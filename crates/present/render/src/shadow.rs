@@ -328,6 +328,51 @@ impl Plan {
         casting.into_iter().map(|(_, i)| i).collect()
     }
 
+    /// Whether drawn view `slot`, the index of its tile in [`Plan::tiles`], may see some of the
+    /// sphere of `radius` around `middle`. What it doesn't see draws nothing into its tile: its
+    /// depth is cut at the near and far planes too.
+    pub(crate) fn sees(&self, slot: usize, middle: Vec3, radius: f32) -> bool {
+        let m = &self.views[self.drawn[slot].0].from_world;
+        let row = |r: usize| [m[0][r], m[1][r], m[2][r], m[3][r]];
+        let (x, y, z, w) = (row(0), row(1), row(2), row(3));
+        let add = |a: [f32; 4], b: [f32; 4], k: f32| std::array::from_fn(|i| a[i] + k * b[i]);
+        // Inside: -w ≤ x ≤ w, -w ≤ y ≤ w and 0 ≤ z ≤ w.
+        let planes: [[f32; 4]; 6] = [
+            add(w, x, 1.0),
+            add(w, x, -1.0),
+            add(w, y, 1.0),
+            add(w, y, -1.0),
+            z,
+            add(w, z, -1.0),
+        ];
+        planes.iter().all(|p| {
+            let normal = Vec3::new(p[0], p[1], p[2]);
+            let length = normal.length();
+            let at = normal.dot(middle) + p[3];
+            if length > 0.0 {
+                at >= -radius * length
+            } else {
+                at >= 0.0
+            }
+        })
+    }
+
+    /// For each tile of [`Plan::tiles`], the indices of `things` that its view draws: those that
+    /// may cast a shadow into it. The renderer draws no other.
+    #[must_use]
+    pub fn drawn_into(&self, things: &[crate::Thing]) -> Vec<Vec<usize>> {
+        (0..self.drawn.len())
+            .map(|slot| {
+                (0..things.len())
+                    .filter(|&i| {
+                        let (middle, radius) = things[i].bounds();
+                        self.sees(slot, middle, radius)
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+
     /// Whether the sun casts shadows this frame.
     #[must_use]
     pub fn sun_casts(&self) -> bool {
@@ -385,7 +430,9 @@ fn kind(light: &Light) -> Option<Kind> {
         Beam::Parallel { toward } => Some(Kind::Cascades {
             to_light: -toward.normalized()?,
         }),
-        Beam::Around => Some(Kind::Cube { at, reach }),
+        Beam::Around | Beam::Rectangle { .. } | Beam::Disc { .. } | Beam::Tube { .. } => {
+            Some(Kind::Cube { at, reach })
+        }
         Beam::Cone { toward, outer, .. } => {
             let toward = toward.normalized().unwrap_or(-Vec3::Y);
             if outer <= WIDEST_SPOT {

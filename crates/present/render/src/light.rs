@@ -7,7 +7,7 @@ use kepler_math::Vec3;
 /// The most [`Light`]s that a frame has. See [`Renderer::set_lights`](crate::Renderer::set_lights).
 pub const LIGHTS: usize = 1024;
 
-/// A [`Light`] for the shader. 64 bytes, as `Lamp` in `cluster.wgsl`.
+/// A [`Light`] for the shader. 96 bytes, as `Lamp` in `cluster.wgsl`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
 pub(crate) struct Lamp {
@@ -32,6 +32,14 @@ pub(crate) struct Lamp {
     pub shadow: u32,
     /// The layer of its cookie, or [`NONE`](crate::shadow::NONE).
     pub cookie: u32,
+    /// Of an area light: half of it along its width, or along its axis for a tube.
+    pub across: [f32; 3],
+    /// [`POINT`](crate::area::POINT), or the shape of an area light.
+    pub shape: u32,
+    /// Of a rectangle or a disc: half of it along its height.
+    pub up: [f32; 3],
+    /// Of a disc or a tube.
+    pub radius: f32,
 }
 
 impl Lamp {
@@ -40,10 +48,26 @@ impl Lamp {
         let color = light.color.map(|c| linear(c) * strength);
         let at = [light.at.x, light.at.y, light.at.z];
         let reach = light.reach.max(0.0);
-        let (toward, scale, offset, cos_outer, sin_outer) = match light.beam {
-            Beam::Around => (Vec3::Y, 0.0, 1.0, -1.0, 0.0),
+        let point = |toward: Vec3, scale, offset, cos_outer, sin_outer| Self {
+            at,
+            reach,
+            color,
+            scale,
+            toward: [toward.x, toward.y, toward.z],
+            offset,
+            cos_outer,
+            sin_outer,
+            shadow: crate::shadow::NONE,
+            cookie: crate::shadow::NONE,
+            across: [0.0; 3],
+            shape: crate::area::POINT,
+            up: [0.0; 3],
+            radius: 0.0,
+        };
+        match light.beam {
+            Beam::Around => point(Vec3::Y, 0.0, 1.0, -1.0, 0.0),
             Beam::Parallel { toward } => {
-                (toward.normalized().unwrap_or(-Vec3::Y), 0.0, 1.0, -1.0, 0.0)
+                point(toward.normalized().unwrap_or(-Vec3::Y), 0.0, 1.0, -1.0, 0.0)
             }
             Beam::Cone {
                 toward,
@@ -61,7 +85,7 @@ impl Lamp {
                 } else {
                     hard(outer)
                 };
-                (
+                point(
                     toward.normalized().unwrap_or(-Vec3::Y),
                     scale,
                     offset,
@@ -69,19 +93,66 @@ impl Lamp {
                     sin_outer,
                 )
             }
-        };
-        Self {
-            at,
-            reach,
-            color,
-            scale,
-            toward: [toward.x, toward.y, toward.z],
-            offset,
-            cos_outer,
-            sin_outer,
-            shadow: crate::shadow::NONE,
-            cookie: crate::shadow::NONE,
+            beam => Self::area(beam, point(Vec3::Y, 0.0, 1.0, -1.0, 0.0)),
         }
+    }
+
+    /// `lamp` as the area light of `beam`: its shape, and the radiance that gives out as much
+    /// light in all as the bulb `lamp` is, `4π` times its intensity.
+    fn area(beam: Beam, mut lamp: Self) -> Self {
+        let size = |x: f32| x.max(crate::area::SMALLEST_AREA);
+        let arr = |v: Vec3| [v.x, v.y, v.z];
+        let pi = std::f32::consts::PI;
+        // What its radiance is, times the intensity of the bulb: 4π over the power of a
+        // radiance of 1.
+        let per_intensity = match beam {
+            Beam::Rectangle {
+                toward,
+                across,
+                size: [w, h],
+            } => {
+                let (w, h) = (size(w), size(h));
+                let toward = toward.normalized().unwrap_or(-Vec3::Y);
+                let across = (across - toward * across.dot(toward))
+                    .normalized()
+                    .unwrap_or_else(|| crate::view::axes(toward).0);
+                lamp.shape = crate::area::RECTANGLE;
+                lamp.toward = arr(toward);
+                lamp.across = arr(across * (w / 2.0));
+                lamp.up = arr(toward.cross(across) * (h / 2.0));
+                // A flat light of area A gives out π A.
+                4.0 / (w * h)
+            }
+            Beam::Disc { toward, radius } => {
+                let r = size(radius);
+                let toward = toward.normalized().unwrap_or(-Vec3::Y);
+                let (across, up, _) = crate::view::axes(toward);
+                lamp.shape = crate::area::DISC;
+                lamp.toward = arr(toward);
+                lamp.across = arr(across * r);
+                lamp.up = arr(up * r);
+                lamp.radius = r;
+                4.0 / (pi * r * r)
+            }
+            Beam::Tube {
+                along,
+                length,
+                radius,
+            } => {
+                let (length, r) = (size(length), size(radius));
+                let along = along.normalized().unwrap_or(Vec3::X);
+                lamp.shape = crate::area::TUBE;
+                lamp.toward = arr(along);
+                lamp.across = arr(along * (length / 2.0));
+                lamp.radius = r;
+                // The rectangle that faces each point, 2 r by its length, gives out
+                // 2 r L π² in all.
+                2.0 / (pi * r * length)
+            }
+            _ => 1.0,
+        };
+        lamp.color = lamp.color.map(|c| c * per_intensity);
+        lamp
     }
 
     /// How much of its light the cone gives along `from_light`, a unit vector from the lamp, before
