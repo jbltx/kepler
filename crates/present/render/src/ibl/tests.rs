@@ -243,11 +243,14 @@ fn fill(gpu: &Gpu, cube: &Cube, light: impl Fn(Vec3) -> [f32; 3]) {
     cube.paint(gpu, 0, light);
 }
 
-/// Each face of `level` of cube `index`, texel by texel, red, green and blue.
-fn read(gpu: &Gpu, cube: &Cube, index: u32, level: u32) -> Vec<Vec<[f32; 3]>> {
+/// Each face of a cube, texel by texel, red, green and blue.
+type Faces = Vec<Vec<[f32; 3]>>;
+
+/// Each face of `level` of cube `index`, texel by texel. The noop device copies too, so that
+/// wgpu checks the copy without a graphics card. It reads back zeros.
+fn read(gpu: &Gpu, cube: &Cube, index: u32, level: u32) -> Faces {
     let size = (cube.size() >> level).max(1);
-    let row = size * 8;
-    let padded = row.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+    let padded = (size * 8).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
     let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("cube copy"),
         size: u64::from(padded * size) * 6,
@@ -284,19 +287,23 @@ fn read(gpu: &Gpu, cube: &Cube, index: u32, level: u32) -> Vec<Vec<[f32; 3]>> {
     buffer.map_async(wgpu::MapMode::Read, .., |_| ());
     gpu.wait().unwrap();
     let bytes = buffer.get_mapped_range(..).unwrap();
-    let face = (padded * size) as usize;
+    unpack(&bytes, size, padded)
+}
+
+/// The six faces of `size` texels in `bytes`, half floats in rows of `padded` bytes, as a copy
+/// from [`FORMAT`] lays them out. Alpha is left out.
+fn unpack(bytes: &[u8], size: u32, padded: u32) -> Faces {
+    let (size, padded) = (size as usize, padded as usize);
+    let face = padded * size;
     (0..6)
         .map(|f| {
-            let start = f * face;
-            (0..size as usize)
+            (0..size)
                 .flat_map(|y| {
-                    let line = &bytes[start + y * padded as usize..][..row as usize];
-                    line.chunks(8)
-                        .map(|t| {
-                            let c = |i: usize| from_half(u16::from_le_bytes([t[i], t[i + 1]]));
-                            [c(0), c(2), c(4)]
-                        })
-                        .collect::<Vec<_>>()
+                    let line = &bytes[f * face + y * padded..][..size * 8];
+                    line.chunks(8).map(|t| {
+                        let c = |i: usize| from_half(u16::from_le_bytes([t[i], t[i + 1]]));
+                        [c(0), c(2), c(4)]
+                    })
                 })
                 .collect()
         })
@@ -325,6 +332,15 @@ fn texels(size: u32) -> Vec<(usize, Vec3, f32)> {
     all
 }
 
+/// What [`Cube::paint`] puts in a cube of `size`, without the rounding to half floats.
+fn painted(size: u32, light: impl Fn(Vec3) -> [f32; 3]) -> Faces {
+    let mut faces = vec![vec![]; 6];
+    for (face, d, _) in texels(size) {
+        faces[face].push(light(d));
+    }
+    faces
+}
+
 /// A world with something to blur: a blue sky lighter towards the horizon, a dark ground, a
 /// warm bright patch and a stripe.
 fn world(d: Vec3) -> [f32; 3] {
@@ -341,12 +357,7 @@ fn world(d: Vec3) -> [f32; 3] {
 
 /// The light around `n` weighed by the GGX lobe of `roughness` with n = v, as the prefilter
 /// means it, summed over every texel of `source` instead of sampled.
-fn lobe(
-    source: &[Vec<[f32; 3]>],
-    texels: &[(usize, Vec3, f32)],
-    n: Vec3,
-    roughness: f32,
-) -> [f64; 3] {
+fn lobe(source: &Faces, texels: &[(usize, Vec3, f32)], n: Vec3, roughness: f32) -> [f64; 3] {
     let a = brdf::alpha(roughness);
     let size = source[0].len();
     let (mut sum, mut total) = ([0.0_f64; 3], 0.0_f64);
@@ -367,7 +378,7 @@ fn lobe(
 }
 
 /// The light around `n` weighed by the cosine, over π: what a white matt surface gives back.
-fn cosine(source: &[Vec<[f32; 3]>], texels: &[(usize, Vec3, f32)], n: Vec3) -> [f64; 3] {
+fn cosine(source: &Faces, texels: &[(usize, Vec3, f32)], n: Vec3) -> [f64; 3] {
     let size = source[0].len();
     let mut sum = [0.0_f64; 3];
     for (i, (face, l, solid)) in texels.iter().enumerate() {
@@ -378,6 +389,90 @@ fn cosine(source: &[Vec<[f32; 3]>], texels: &[(usize, Vec3, f32)], n: Vec3) -> [
         }
     }
     sum.map(|s| s / std::f64::consts::PI)
+}
+
+/// The roughness that level `level` of a probe is prefiltered for.
+#[allow(clippy::cast_precision_loss)]
+fn roughness_of(level: u32) -> f32 {
+    level as f32 / (LEVELS - 1) as f32
+}
+
+/// The worst error of `got` against `expected`, relative, from red to blue. Below `floor`, an
+/// error counts as if `expected` were `floor`.
+fn relative(got: [f32; 3], expected: [f64; 3], floor: f64) -> f64 {
+    (0..3)
+        .map(|c| (f64::from(got[c]) - expected[c]).abs() / expected[c].max(floor))
+        .fold(0.0, f64::max)
+}
+
+/// How far `made`, the levels prefiltered from `given`, are from the integral of their lobes,
+/// on about a hundred texels of each level: on average, and at worst with its level and face.
+/// Level 0 is `given` itself.
+#[allow(clippy::cast_precision_loss)]
+fn prefilter_errors(given: &Faces, made: &[Faces]) -> (f64, (f64, u32, usize)) {
+    let size = given[0].len().isqrt() as u32;
+    let all = texels(size);
+    let mut errors = vec![];
+    for (level, made) in (0..).zip(made) {
+        let size = size >> level;
+        let texels_per_face = (size * size) as usize;
+        let step = (6 * size * size / 100).max(1);
+        for (i, (face, n, _)) in texels(size).iter().enumerate().step_by(step as usize) {
+            let got = made[*face][i % texels_per_face];
+            let expected = if level == 0 {
+                given[*face][i % texels_per_face].map(f64::from)
+            } else {
+                lobe(given, &all, *n, roughness_of(level))
+            };
+            errors.push((relative(got, expected, 0.05), level, *face));
+        }
+    }
+    let mean = errors.iter().map(|e| e.0).sum::<f64>() / errors.len() as f64;
+    let worst = errors
+        .iter()
+        .copied()
+        .fold((0.0, 0, 0), |a, b| if b.0 > a.0 { b } else { a });
+    (mean, worst)
+}
+
+/// How far `made`, the light a white matt surface gives back from `given`, is from the integral
+/// of the cosine at worst.
+fn matt_error(given: &Faces, made: &Faces) -> f64 {
+    let all = texels(given[0].len().isqrt() as u32);
+    let size = made[0].len().isqrt() as u32;
+    texels(size)
+        .iter()
+        .enumerate()
+        .map(|(i, (face, n, _))| {
+            relative(made[*face][i % made[0].len()], cosine(given, &all, *n), 0.0)
+        })
+        .fold(0.0, f64::max)
+}
+
+/// How far the darkest or brightest colour of `faces` is from white.
+fn farthest_from_white<'a>(faces: impl IntoIterator<Item = &'a Faces>) -> f32 {
+    faces
+        .into_iter()
+        .flatten()
+        .flatten()
+        .flatten()
+        .fold(0.0, |w, c| w.max((c - 1.0).abs()))
+}
+
+/// Whether `faces` show a sky: blue straight up and lighter at the horizon, and a dark ground
+/// straight down that isn't blue.
+fn a_sky(faces: &Faces) -> Result<(), String> {
+    let size = faces[0].len().isqrt();
+    let up = faces[2][size / 2 * size + size / 2];
+    let down = faces[3][size / 2 * size + size / 2];
+    let side = faces[4][(size / 2 - 1) * size + size / 2];
+    if !(up[2] > up[0] * 2.0 && up[2] < side[2]) {
+        return Err(format!("not a sky: {up:?} {side:?}"));
+    }
+    if !(down[0] > down[2] && down[0] < 0.2) {
+        return Err(format!("not a ground: {down:?}"));
+    }
+    Ok(())
 }
 
 /// The prefiltered levels are the integral of the lobe of their roughness over every texel of
@@ -402,50 +497,122 @@ fn the_prefiltered_levels_are_the_integral_of_their_lobes() {
     filter.specular(&gpu, &mut encoder, &source, &target, 1);
     filter.irradiance(&gpu, &mut encoder, &source, &irradiance, 1);
     gpu.queue.submit([encoder.finish()]);
+    let given = read(&gpu, &source, 0, 0);
+    let made: Vec<Faces> = (0..LEVELS).map(|l| read(&gpu, &target, 1, l)).collect();
+    let matt = read(&gpu, &irradiance, 1, 0);
     if !draws {
         return;
     }
-    let given = read(&gpu, &source, 0, 0);
-    let all = texels(64);
-    let mut errors = vec![];
-    for level in 0..LEVELS {
-        #[allow(clippy::cast_precision_loss)]
-        let roughness = level as f32 / (LEVELS - 1) as f32;
-        let made = read(&gpu, &target, 1, level);
-        let size = 64 >> level;
-        // About a hundred texels of each level, spread over all faces.
-        let step = (6 * size * size / 100).max(1);
-        for (i, (face, n, _)) in texels(size).iter().enumerate().step_by(step as usize) {
-            let got = made[*face][i % (size * size) as usize];
-            let expected = if level == 0 {
-                given[*face][i % (size * size) as usize].map(f64::from)
-            } else {
-                lobe(&given, &all, *n, roughness)
-            };
-            let error = (0..3)
-                .map(|c| (f64::from(got[c]) - expected[c]).abs() / expected[c].max(0.05))
-                .fold(0.0, f64::max);
-            errors.push((error, level, *face));
-        }
-    }
-    let mean = errors.iter().map(|e| e.0).sum::<f64>() / errors.len() as f64;
-    let worst = errors
-        .iter()
-        .copied()
-        .fold((0.0, 0, 0), |a, b| if b.0 > a.0 { b } else { a });
+    let (mean, worst) = prefilter_errors(&given, &made);
     assert!(mean < 0.015, "on average {mean}");
     assert!(worst.0 < 0.05, "at worst {worst:?}");
+    let worst = matt_error(&given, &matt);
+    assert!(worst < 0.02, "matt: {worst}");
+}
 
-    let made = read(&gpu, &irradiance, 1, 0);
-    let mut worst = 0.0_f64;
-    for (i, (face, n, _)) in texels(IRRADIANCE_SIZE).iter().enumerate() {
-        let got = made[*face][i % (IRRADIANCE_SIZE * IRRADIANCE_SIZE) as usize];
-        let expected = cosine(&given, &all, *n);
-        for c in 0..3 {
-            worst = worst.max((f64::from(got[c]) - expected[c]).abs() / expected[c]);
+/// The levels of the integral itself pass the test above, and a level 10% too bright or blurred
+/// for another roughness fails it, at that level.
+#[test]
+fn the_check_of_the_prefilter_catches_a_wrong_level() {
+    let given = painted(32, world);
+    let all = texels(32);
+    let level = |level: u32, roughness: f32| -> Faces {
+        let mut faces = vec![vec![]; 6];
+        for (face, n, _) in texels(32 >> level) {
+            faces[face].push(lobe(&given, &all, n, roughness).map(|c| c as f32));
+        }
+        faces
+    };
+    let mut made: Vec<Faces> = (0..LEVELS).map(|l| level(l, roughness_of(l))).collect();
+    made[0].clone_from(&given);
+    let (mean, worst) = prefilter_errors(&given, &made);
+    assert!(mean < 1e-6 && worst.0 < 1e-6, "{mean} {worst:?}");
+
+    let mut bright = made.clone();
+    for c in bright[3].iter_mut().flatten().flatten() {
+        *c *= 1.1;
+    }
+    let (mean, worst) = prefilter_errors(&given, &bright);
+    assert!(
+        mean > 0.01 && (worst.0 - 0.1).abs() < 1e-3,
+        "{mean} {worst:?}"
+    );
+    assert_eq!(worst.1, 3);
+
+    let mut blurred = made;
+    blurred[1] = level(1, roughness_of(4));
+    let (_, worst) = prefilter_errors(&given, &blurred);
+    assert!(worst.0 > 0.05 && worst.1 == 1, "{worst:?}");
+}
+
+/// The texels of a cube cover the sphere, a white world is white under every lobe, and the
+/// cosine of a white world over π is one: the references above weigh as they should.
+#[test]
+fn the_references_of_the_filters_weigh_a_white_world_as_white() {
+    let all = texels(32);
+    let sphere: f32 = all.iter().map(|t| t.2).sum();
+    // The middle of each texel stands for all of it: within 0.1%.
+    assert!(
+        (sphere / (4.0 * std::f32::consts::PI) - 1.0).abs() < 1e-3,
+        "{sphere}"
+    );
+    let white = painted(32, |_| [1.0; 3]);
+    for n in [
+        Vec3::Y,
+        -Vec3::X,
+        Vec3::new(0.3, -0.5, 0.8).normalized().unwrap(),
+    ] {
+        for roughness in [0.2, 0.6, 1.0] {
+            let given = lobe(&white, &all, n, roughness);
+            assert!(given.iter().all(|c| (c - 1.0).abs() < 1e-9), "{given:?}");
+        }
+        let matt = cosine(&white, &all, n);
+        assert!(matt.iter().all(|c| (c - 1.0).abs() < 1e-3), "{matt:?}");
+    }
+    // A matt surface facing the warm patch sees more red than one facing the ground.
+    let world = painted(32, world);
+    let (toward, down) = (
+        cosine(
+            &world,
+            &all,
+            Vec3::new(0.5, 0.6, 0.62).normalized().unwrap(),
+        ),
+        cosine(&world, &all, -Vec3::Y),
+    );
+    assert!(toward[0] > 2.0 * down[0], "{toward:?} {down:?}");
+    // What a matt surface gives back of the white world is white, and 10% more is caught.
+    let matt = painted(IRRADIANCE_SIZE, |_| [1.0; 3]);
+    assert!(matt_error(&white, &matt) < 1e-3);
+    let brighter = painted(IRRADIANCE_SIZE, |_| [1.1; 3]);
+    assert!((matt_error(&white, &brighter) - 0.1).abs() < 2e-3);
+}
+
+/// Half floats in padded rows, as a copy lays them out, come back as they were painted.
+#[test]
+fn a_copied_cube_unpacks_to_its_texels() {
+    let size = 4_u32;
+    let padded = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+    let faces = painted(size, |d| [d.x + 2.0, d.y * 0.5, 3.0]);
+    let mut bytes = vec![0xff_u8; (padded * size * 6) as usize];
+    for (f, face) in faces.iter().enumerate() {
+        for (i, texel) in face.iter().enumerate() {
+            let (y, x) = (i / size as usize, i % size as usize);
+            let at = (f * size as usize + y) * padded as usize + x * 8;
+            for (c, value) in texel.iter().chain([&1.0]).enumerate() {
+                bytes[at + c * 2..][..2].copy_from_slice(&half(*value).to_le_bytes());
+            }
         }
     }
-    assert!(worst < 0.02, "matt: {worst}");
+    let back = unpack(&bytes, size, padded);
+    assert_eq!(back.len(), 6);
+    for (got, sent) in back.iter().flatten().zip(faces.iter().flatten()) {
+        for c in 0..3 {
+            assert!(
+                (got[c] - sent[c]).abs() <= sent[c].abs() * 1e-3,
+                "{got:?} {sent:?}"
+            );
+        }
+    }
 }
 
 /// A white world stays white through every level and for a matt surface: the filters neither
@@ -463,23 +630,25 @@ fn a_white_world_stays_white_through_the_filters() {
     filter.specular(&gpu, &mut encoder, &source, &target, 0);
     filter.irradiance(&gpu, &mut encoder, &source, &irradiance, 0);
     gpu.queue.submit([encoder.finish()]);
+    let mut made: Vec<Faces> = (0..LEVELS).map(|l| read(&gpu, &target, 0, l)).collect();
+    made.push(read(&gpu, &irradiance, 0, 0));
     if !draws {
         return;
     }
-    let mut worst = 0.0_f32;
-    for level in 0..LEVELS {
-        for face in read(&gpu, &target, 0, level) {
-            for texel in face {
-                worst = texel.iter().fold(worst, |w, c| w.max((c - 1.0).abs()));
-            }
-        }
-    }
-    for face in read(&gpu, &irradiance, 0, 0) {
-        for texel in face {
-            worst = texel.iter().fold(worst, |w, c| w.max((c - 1.0).abs()));
-        }
-    }
+    let worst = farthest_from_white(&made);
     assert!(worst < 2e-3, "{worst}");
+}
+
+#[test]
+fn the_farthest_from_white_is_found_on_any_face() {
+    let white = painted(4, |_| [1.0; 3]);
+    assert_eq!(farthest_from_white([&white, &white]), 0.0);
+    let mut dark = white.clone();
+    dark[5][3] = [1.0, 0.99, 1.0];
+    let mut bright = white.clone();
+    bright[0][0][2] = 1.5;
+    assert!((farthest_from_white([&white, &dark]) - 0.01).abs() < 1e-6);
+    assert_eq!(farthest_from_white([&dark, &bright]), 0.5);
 }
 
 /// The sky made in code: blue above, lighter at the horizon, the ground below.
@@ -491,15 +660,38 @@ fn the_sky_is_blue_above_and_the_ground_below() {
     let mut encoder = gpu.device.create_command_encoder(&Default::default());
     filter.sky(&mut encoder, &sky, 0);
     gpu.queue.submit([encoder.finish()]);
+    let faces = read(&gpu, &sky, 0, 0);
     if !draws {
         return;
     }
-    let faces = read(&gpu, &sky, 0, 0);
-    let up = faces[2][8 * 16 + 8];
-    let down = faces[3][8 * 16 + 8];
-    let side = faces[4][7 * 16 + 8];
-    assert!(up[2] > up[0] * 2.0 && up[2] < side[2], "{up:?} {side:?}");
-    assert!(down[0] > down[2] && down[0] < 0.2, "{down:?}");
+    a_sky(&faces).unwrap();
+}
+
+/// The check above takes a sky for one, and neither a white world nor a sky over a bright or a
+/// blue ground.
+#[test]
+fn the_check_of_the_sky_wants_blue_above_and_dark_below() {
+    let sky = |ground: [f32; 3]| {
+        move |d: Vec3| {
+            if d.y < 0.0 {
+                ground
+            } else {
+                let blue = 0.5 + 0.5 * (1.0 - d.y);
+                [0.1, 0.2, blue]
+            }
+        }
+    };
+    a_sky(&painted(16, sky([0.1, 0.08, 0.05]))).unwrap();
+    assert!(
+        a_sky(&painted(16, |_| [1.0; 3]))
+            .unwrap_err()
+            .starts_with("not a sky")
+    );
+    let bright = a_sky(&painted(16, sky([0.5, 0.4, 0.3]))).unwrap_err();
+    let blue = a_sky(&painted(16, sky([0.05, 0.05, 0.1]))).unwrap_err();
+    assert!(bright.starts_with("not a ground") && blue.starts_with("not a ground"));
+    // Straight up as blue as at the horizon.
+    assert!(a_sky(&painted(16, |_| [0.1, 0.2, 0.9])).is_err());
 }
 
 /// One case for the shader: a surface and the light around it, and a probe and a ray.
@@ -607,12 +799,43 @@ fn the_shader_gives_the_same_numbers() {
     if !draws {
         return;
     }
-    for (i, (got, expected)) in got.iter().zip(&expected).enumerate() {
+    if let Some(wrong) = mismatch(&got, &expected) {
+        panic!("{wrong}");
+    }
+}
+
+/// The first number of `got` that is more than 0.1% from `expected`, relative to it or to 1,
+/// whichever is larger. Too few or too many numbers are wrong too.
+fn mismatch(got: &[[f32; 4]], expected: &[[f32; 4]]) -> Option<String> {
+    if got.len() != expected.len() {
+        return Some(format!("{} results, not {}", got.len(), expected.len()));
+    }
+    for (i, (got, expected)) in got.iter().zip(expected).enumerate() {
         for c in 0..4 {
             let error = (got[c] - expected[c]).abs() / expected[c].abs().max(1.0);
-            assert!(error < 1e-3, "case {i}, {c}: {got:?} {expected:?}");
+            if error.is_nan() || error >= 1e-3 {
+                return Some(format!("case {i}, {c}: {got:?} {expected:?}"));
+            }
         }
     }
+    None
+}
+
+#[test]
+fn the_comparison_with_the_shader_finds_the_first_wrong_number() {
+    let expected = [[0.5, 2.0, -40.0, 1.0], [0.0, 0.25, 1.0, 0.0]];
+    assert_eq!(mismatch(&expected, &expected), None);
+    // Within 0.1% of 1 below 1, and of the number above it.
+    let close = [[0.5009, 2.0018, -40.03, 1.0], [0.0009, 0.25, 1.0, 0.0]];
+    assert_eq!(mismatch(&close, &expected), None);
+    let far = [[0.5, 2.0, -40.1, 1.0], [0.0, 0.25, 1.0, 0.002]];
+    assert!(mismatch(&far, &expected).unwrap().starts_with("case 0, 2"));
+    let nan = [[0.5, 2.0, -40.0, 1.0], [0.0, f32::NAN, 1.0, 0.0]];
+    assert!(mismatch(&nan, &expected).unwrap().starts_with("case 1, 1"));
+    assert_eq!(
+        mismatch(&expected[..1], &expected).unwrap(),
+        "1 results, not 2"
+    );
 }
 
 /// Runs `main` of `source` on `input`, which gives `count` results of four numbers.
