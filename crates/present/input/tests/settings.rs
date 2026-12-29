@@ -246,6 +246,32 @@ fn a_rebind_refuses_reserved_inputs_and_devices_the_platform_forbids() {
 }
 
 #[test]
+fn loaded_settings_refuse_what_a_rebind_refuses() {
+    // Settings written where Escape was free and the keyboard allowed, such as by hand.
+    let mut free = controls("PC");
+    free.reserve(&[]);
+    let jump = slot(&free, "OnFoot", "Jump", "Key.Space");
+    free.rebind(&jump, &key("Key.Escape"), Mode::Report)
+        .unwrap();
+    let fire = slot(&free, "OnFoot", "Fire", "Mouse.LeftButton");
+    free.rebind(&fire, &key("Mouse.RightButton"), Mode::Report)
+        .unwrap();
+    let reload = slot(&free, "OnFoot", "Reload", "Key.R");
+    free.rebind(&reload, &key("Key.J"), Mode::Report).unwrap();
+    let text = free.save();
+
+    let mut controls = controls("PC");
+    controls.load(&text);
+    assert_eq!(inputs(&controls, "OnFoot", "Jump"), ["Key.Space"]);
+    assert_eq!(inputs(&controls, "OnFoot", "Reload"), ["Key.J"]);
+
+    controls.allow_devices(&[Device::Mouse]);
+    controls.load(&text);
+    assert_eq!(inputs(&controls, "OnFoot", "Reload"), ["Key.R"]);
+    assert_eq!(inputs(&controls, "OnFoot", "Fire")[0], "Mouse.RightButton");
+}
+
+#[test]
 fn unbind_rebind_and_reset_one_action_or_all() {
     let mut controls = controls("PC");
     let w = slot(&controls, "OnFoot", "Move", "Key.W");
@@ -388,6 +414,18 @@ fn a_capture_of_a_stick_takes_the_whole_stick_past_half_way() {
     let mut capture = Capture::new(&[Device::Gamepad], &stick);
     let got = capture.input(&key("Gamepad.RightStick.X"), 0.9).clone();
     assert_eq!(got, Listen::Got(key("Gamepad.RightStick")));
+    // A reserved stick stays so when only one of its axes moves, and doesn't cancel either.
+    let right = [key("Gamepad.RightStick")];
+    let mut capture = Capture::new(&[Device::Gamepad], &stick).reserve(&right);
+    assert_eq!(
+        *capture.input(&key("Gamepad.RightStick.X"), 0.9),
+        Listen::Waiting
+    );
+    let mut capture = Capture::new(&[Device::Gamepad], &stick).cancel_with(&right);
+    assert_eq!(
+        *capture.input(&key("Gamepad.RightStick.Y"), 0.9),
+        Listen::Waiting
+    );
     // An XR stick as well.
     let xr = DeviceInput::xr("XR.Left.Thumbstick").unwrap();
     let mut capture = Capture::new(&[Device::Custom], &xr);

@@ -126,7 +126,9 @@ impl Capture {
         let fits = |i: &DeviceInput| {
             i.is_valid() && i.is_axis() == self.axis && i.components() == self.components
         };
-        if let Some(input) = input.filter(fits) {
+        // A whole stick is reserved even if only one of its axes moved.
+        let free = |i: &DeviceInput| !self.reserved.contains(i) && !self.cancel.contains(i);
+        if let Some(input) = input.filter(fits).filter(free) {
             self.state = Listen::Got(input);
         }
         &self.state
