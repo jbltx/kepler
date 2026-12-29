@@ -28,20 +28,6 @@ const PENDING: &[&str] = &[
     "N8-invalid-group-shape",
     "N8-invalid-parent",
     "R4-streams-per-seed-and-sub",
-    // A journal of frame records, with their steps.
-    "N1-exact-balance",
-    "N2-included-before-outcome",
-    "N2-included-later-frame",
-    "N4-survives-15-frames",
-    "N4-survives-249ms",
-    "N4-window-slides-frames",
-    "N4-window-slides-time",
-    // The window and the action bound of §13.8.2.
-    "N4-expiry-inside-multi-frame-advance",
-    "N4-window-frames",
-    "N4-window-time",
-    "N8-action-bound",
-    "N8-clock-only-action-budget",
     // A periodic effect.
     "N3-numeric-representation",
     "N4-clock-only-expiry",
@@ -67,7 +53,6 @@ const PENDING: &[&str] = &[
     "N6-overlay-retirement",
     "N6-overlays-in-numeric-order",
     // A missing replay suffix, and a new epoch.
-    "N5-history-gap",
     "N5-late-duplicate-and-reconnect",
     "N5-reconnect-keeps-owner",
     // A prediction that fails after it started, and is unwound.
