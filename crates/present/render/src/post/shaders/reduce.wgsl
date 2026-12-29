@@ -8,8 +8,12 @@ fn reduce(in: Varying) -> @location(0) vec4f {
     let to = vec2u(frame.size);
     let p = vec2u(in.position.xy);
     let start = p * wide / to;
-    let end = max(start + 1u, ((p + 1u) * wide) / to);
     let mode = u32(values[0]);
+    // The top left needs one load, not the whole block.
+    if mode == 3u {
+        return textureLoad(source, vec2i(start), 0);
+    }
+    let end = max(start + 1u, ((p + 1u) * wide) / to);
     var sum = vec4f(0.0);
     var low = vec4f(3.4e38);
     var high = vec4f(-3.4e38);
@@ -25,7 +29,6 @@ fn reduce(in: Varying) -> @location(0) vec4f {
     switch mode {
         case 1u: { return low; }
         case 2u: { return high; }
-        case 3u: { return textureLoad(source, vec2i(start), 0); }
         default: { return sum / count; }
     }
 }
