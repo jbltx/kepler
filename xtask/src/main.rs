@@ -17,6 +17,7 @@ mod miri;
 mod mutants;
 mod planted;
 mod ratchet;
+mod review;
 mod rules;
 mod run;
 mod sanitizers;
@@ -37,7 +38,10 @@ const USAGE: &str = "usage: cargo xtask <command>
 
   gate                 every PR gate
       --part <part>    only checks, tests, fuzz, benches or mutants. CI runs them at the same time
-  rules                only the rules that need no build
+  rules                only the rules that need no build. With KEPLER_PR_NUMBER, also the
+                       review record of that PR
+  reviews              the review record of each merged PR, and the sums, for a retrospective
+      --since <day>    only PRs merged since then, such as 2026-12-29
   benches              counts the instructions of the benchmarks of `crates/sim`, against `main`
   licenses             licenses and sources of all dependencies, known problems of new ones
   advisories           known problems of all dependencies, for the nightly run
@@ -85,6 +89,8 @@ fn main() -> ExitCode {
             gate::Part::parse(part).and_then(|part| machine::with_slot(|| gate::part(part)))
         }
         ["rules"] => rules::check(),
+        ["reviews"] => review::count(None),
+        ["reviews", "--since", day] => review::count(Some(day)),
         ["benches"] => machine::with_slot(benches::check),
         ["licenses"] => deny::check(),
         ["advisories"] => deny::advisories(),
