@@ -1344,6 +1344,9 @@ fn each_error_says_what_it_is_about() {
     };
     let text = format!("the UGAS clock can't tell the executions of {burn:?} on {entity:?} apart");
     assert_eq!(window.to_string(), text);
+    let text =
+        format!("{entity:?} has an effect or an ability that is ending, which no saved state has");
+    assert_eq!(Unfit::Ending { entity }.to_string(), text);
     assert_eq!(
         Rejected::Period.to_string(),
         "the clock can't tell the executions of the period apart"

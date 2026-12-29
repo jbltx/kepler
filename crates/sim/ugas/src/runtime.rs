@@ -816,7 +816,7 @@ fn next(content: &Content, running: &Running) -> Option<(Time, Due)> {
     }
 }
 
-/// Why [`check`] refuses a state. All but `Missing` are what UGAS calls `clock-mismatch` (§14.4.1):
+/// Why [`check`] refuses a state. `Expected`, `Overdue` and `Window` are what UGAS calls `clock-mismatch` (§14.4.1):
 /// the times of the state don't fit its clock, and the next tick would catch up without bound.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Unfit {
@@ -838,6 +838,11 @@ pub enum Unfit {
         entity: Entity,
         effect: EffectId,
     },
+    /// An active effect or an ability of the entity is in the middle of ending, which no state is
+    /// between two calls. An effect stuck there would expire again and again at one instant.
+    Ending {
+        entity: Entity,
+    },
 }
 
 impl fmt::Display for Unfit {
@@ -858,6 +863,10 @@ impl fmt::Display for Unfit {
             Self::Window { entity, effect } => write!(
                 f,
                 "the UGAS clock can't tell the executions of {effect:?} on {entity:?} apart"
+            ),
+            Self::Ending { entity } => write!(
+                f,
+                "{entity:?} has an effect or an ability that is ending, which no saved state has"
             ),
         }
     }
@@ -892,6 +901,14 @@ pub fn check(world: &World, expected: Option<Time>) -> Result<(), Unfit> {
     }
     let content = content(world);
     for (entity, gc) in world.read::<Controller>().iter() {
+        // Only `end` and `cancel` set it, on what they remove before they return.
+        let ending = gc.running.iter().map(|r| r.ending);
+        if ending
+            .chain(gc.activations.iter().map(|a| a.ending))
+            .any(|e| e)
+        {
+            return Err(Unfit::Ending { entity });
+        }
         let running = gc.running.iter().map(|r| r.effect);
         let effects = running.chain(gc.waiting.iter().map(|w| w.effect));
         let period = |effect| content.known(effect).period.map(|p| p.seconds);
@@ -1436,6 +1453,29 @@ mod tests {
         });
         drop(controllers);
         assert_eq!(check(&world, None), Err(window));
+    }
+
+    /// #604: `end` skips an instance that is ending already, so its expiry stayed due at the same
+    /// instant, and a tick never ended.
+    #[test]
+    fn an_effect_or_ability_that_is_ending_is_refused() {
+        let (mut world, hero) = world();
+        apply(&mut world, hero, EffectSpec::new(EffectId::of("Buff"))).unwrap();
+        activate_by_name(&mut world, hero, AbilityId::of("Cast"), None).unwrap();
+        assert_eq!(check(&world, None), Ok(()));
+        let ending = Err(Unfit::Ending { entity: hero });
+        let set = |effect: bool, ability: bool| {
+            let mut controllers = world.write::<Controller>();
+            let gc = controllers.get_mut(hero).unwrap();
+            gc.running[0].ending = effect;
+            gc.activations[0].ending = ability;
+        };
+        set(true, false);
+        assert_eq!(check(&world, None), ending);
+        set(false, true);
+        assert_eq!(check(&world, None), ending);
+        set(false, false);
+        assert_eq!(check(&world, None), Ok(()));
     }
 
     #[test]
