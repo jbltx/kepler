@@ -17,7 +17,7 @@ use crate::{
     show::{Controls, Show},
 };
 use kepler_arena::{DOCUMENTS, Input, SCREENS, Setup};
-use kepler_audio::Audio;
+use kepler_audio::{Audio, Cue, Kind, sound_for};
 use kepler_render::{Gpu, Renderer, Screen};
 use kepler_ui::Screen as Shown;
 use std::{
@@ -242,6 +242,8 @@ struct App<S: Show, C> {
     audio: Audio,
     /// Whether to open it at the next input.
     wants_audio: bool,
+    /// The loops that play now, so that the device starts them when it opens.
+    held: Held,
     failed: Option<Box<dyn std::error::Error>>,
 }
 
@@ -355,6 +357,7 @@ impl<S: Show, C: Controls<S::Game>> App<S, C> {
             calm: Calm::default(),
             audio: Audio::silent(),
             wants_audio: true,
+            held: Held::default(),
             failed: None,
         };
         // A browser waits for the first input.
@@ -370,9 +373,12 @@ impl<S: Show, C: Controls<S::Game>> App<S, C> {
             return;
         }
         match Audio::open(SOUND_FILES) {
-            Ok(audio) => {
+            Ok(mut audio) => {
                 for problem in audio.problems() {
                     note(problem);
+                }
+                for cue in &self.held.0 {
+                    audio.hear(cue);
                 }
                 self.audio = audio;
             }
@@ -383,6 +389,7 @@ impl<S: Show, C: Controls<S::Game>> App<S, C> {
     /// Plays the cues of the ticks since the last frame.
     fn listen(&mut self) {
         for cue in self.player.heard() {
+            self.held.hear(&cue);
             self.audio.hear(&cue);
         }
     }
@@ -474,6 +481,7 @@ impl<S: Show, C: Controls<S::Game>> App<S, C> {
                     Key::Named(NamedKey::Enter) => {
                         self.player.restart();
                         self.audio.quiet();
+                        self.held = Held::default();
                         // A key that is still down counts again after its next press.
                         self.controls.release();
                         arrive(&self.player, &mut self.controls);
@@ -561,6 +569,28 @@ impl<S: Show, C: Controls<S::Game>> ApplicationHandler<Opened> for App<S, C> {
     }
 }
 
+/// The `Add` cues of loops without their `Remove` yet, as [`Audio`] heard them.
+#[derive(Default)]
+struct Held(Vec<Cue>);
+
+impl Held {
+    fn hear(&mut self, cue: &Cue) {
+        if !sound_for(&cue.tag, &cue.effect).is_some_and(|sound| sound.looping) {
+            return;
+        }
+        match cue.kind {
+            Kind::Add => self.0.push(cue.clone()),
+            Kind::Remove => {
+                let same = |held: &Cue| held.tag == cue.tag && held.effect == cue.effect;
+                if let Some(at) = self.0.iter().position(same) {
+                    self.0.remove(at);
+                }
+            }
+            Kind::Execute => {}
+        }
+    }
+}
+
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
@@ -586,6 +616,38 @@ mod tests {
         assert!(!is_free(&follow, p));
         assert!(!is_free(&follow, enter));
         assert!(is_free(&follow, PhysicalKey::Code(KeyCode::KeyN)));
+    }
+
+    /// Two stand in the lava before the first click opens the device, and one has left. The device
+    /// starts the rumble, and stops it when the other leaves.
+    #[test]
+    fn a_device_that_opens_late_plays_the_loops_held_before() {
+        use kepler_audio::{Action, Voices};
+        let lava = Cue::new("GameplayCue.Lava.Burn", "LavaBurnEffect", Kind::Add);
+        let out = Cue {
+            kind: Kind::Remove,
+            ..lava.clone()
+        };
+        let hit = Cue::new(
+            "GameplayCue.Character.Damage",
+            "SimpleDamageEffect",
+            Kind::Add,
+        );
+        let mut held = Held::default();
+        for cue in [&lava, &hit, &lava, &out] {
+            held.hear(cue);
+        }
+        held.hear(&Cue::new("GameplayCue.Unknown", "", Kind::Add));
+        assert_eq!(held.0, std::slice::from_ref(&lava));
+        // A new device, as `App::open_audio` gives it the held loops.
+        let mut voices = Voices::default();
+        let sound = sound_for(&lava.tag, &lava.effect).unwrap();
+        let started: Vec<_> = held.0.iter().filter_map(|cue| voices.cue(cue)).collect();
+        assert_eq!(started, [Action::Start(sound)]);
+        held.hear(&out);
+        assert!(held.0.is_empty());
+        assert_eq!(voices.cue(&out), Some(Action::Stop(sound)));
+        held.hear(&out);
     }
 
     #[test]

@@ -10,7 +10,7 @@ use kepler_anim::{Animator, Doing, Ik, Signs, TICKS_PER_SECOND};
 use kepler_arena::{
     Actor, Arena, GROUND, GROUND_POSITION, Happened, Input, Outcome, Setup, on_ground,
 };
-use kepler_audio::{Cue, Kind};
+use kepler_audio::{Cue, Kind, sound_for};
 use kepler_ecs::Entity;
 use kepler_math::{Quat, Transform, Vec3};
 use kepler_render::{Shape, Thing};
@@ -65,7 +65,8 @@ const LAVA_EFFECT: &str = "LavaBurnEffect";
 const CAST_CUE: &str = "GameplayCue.Fireball.Cast";
 const WON_CUE: &str = "GameplayCue.Round.Won";
 const LOST_CUE: &str = "GameplayCue.Round.Lost";
-/// The cues that wait for [`Show::heard`]. Without a device nobody asks, and older ones go.
+/// The cues that wait for [`Show::heard`]. Without a device nobody asks, and older ones go. Loops
+/// wait in [`ArenaShow::loops`] instead: a lost `Remove` would never stop one.
 const HEARD: usize = 256;
 
 /// Where the tags of a character are, from the middle of its body: above its bars.
@@ -102,6 +103,9 @@ pub struct ArenaShow {
     /// Who stands in the lava, since this tick.
     burning: BTreeMap<Entity, u64>,
     heard: Vec<Cue>,
+    /// How many more `Add` than `Remove` of each looping cue since [`Show::heard`], by tag and
+    /// effect. It has one entry per loop however long nobody asks.
+    loops: BTreeMap<(String, String), i64>,
     /// How the round ended, once it did.
     outcome: Option<Outcome>,
     /// Models instead of shapes, if there are any.
@@ -145,6 +149,7 @@ impl ArenaShow {
             flashes: BTreeMap::new(),
             burning: BTreeMap::new(),
             heard: vec![],
+            loops: BTreeMap::new(),
             outcome: None,
         }
     }
@@ -153,6 +158,21 @@ impl ArenaShow {
     pub fn with_characters(mut self, characters: Option<Characters>) -> Self {
         self.characters = characters;
         self
+    }
+
+    /// Keeps a cue for [`Show::heard`].
+    fn cue(&mut self, cue: Cue) {
+        let looping = sound_for(&cue.tag, &cue.effect).is_some_and(|sound| sound.looping);
+        let step = match cue.kind {
+            Kind::Add => 1,
+            Kind::Remove => -1,
+            Kind::Execute => 0,
+        };
+        if looping && step != 0 {
+            *self.loops.entry((cue.tag, cue.effect)).or_default() += step;
+        } else {
+            self.heard.push(cue);
+        }
     }
 
     fn remember(&mut self, arena: &Arena) {
@@ -166,7 +186,7 @@ impl ArenaShow {
                     cooldown,
                 } => {
                     if arena.actors().any(|a| a.entity == by && a.is_player) {
-                        self.heard.push(Cue::new(CAST_CUE, "", Kind::Execute));
+                        self.cue(Cue::new(CAST_CUE, "", Kind::Execute));
                     }
                     // It began when this tick did.
                     let tick = tick.saturating_sub(1);
@@ -198,7 +218,7 @@ impl ArenaShow {
             if kind == Kind::Execute {
                 self.flashes.insert(cued.target, tick);
             }
-            self.heard.push(Cue::new(cued.tag, cued.effect, kind));
+            self.cue(Cue::new(cued.tag, cued.effect, kind));
         }
         self.flashes.retain(|_, at| tick - *at < FLASH);
         let burning: BTreeSet<_> = arena
@@ -216,7 +236,7 @@ impl ArenaShow {
                 Outcome::Won => WON_CUE,
                 Outcome::Lost => LOST_CUE,
             };
-            self.heard.push(Cue::new(tag, "", Kind::Execute));
+            self.cue(Cue::new(tag, "", Kind::Execute));
         }
         let over = self.heard.len().saturating_sub(HEARD);
         self.heard.drain(..over);
@@ -564,7 +584,14 @@ impl Show for ArenaShow {
     }
 
     fn heard(&mut self) -> Vec<Cue> {
-        std::mem::take(&mut self.heard)
+        let mut heard = std::mem::take(&mut self.heard);
+        for ((tag, effect), step) in std::mem::take(&mut self.loops) {
+            let kind = if step > 0 { Kind::Add } else { Kind::Remove };
+            for _ in 0..step.unsigned_abs() {
+                heard.push(Cue::new(&tag, &effect, kind));
+            }
+        }
+        heard
     }
 
     fn status(&self, arena: &Arena) -> String {
@@ -1449,17 +1476,51 @@ mod tests {
         let mut show = ArenaShow::new(setup());
         let mut arena = show.start();
         for _ in 0..10 {
-            show.heard.push(Cue::new(LAVA_CUE, LAVA_EFFECT, Kind::Add));
+            show.cue(Cue::new(WON_CUE, "", Kind::Execute));
         }
         for _ in 0..HEARD {
-            show.heard
-                .push(Cue::new(LAVA_CUE, LAVA_EFFECT, Kind::Remove));
+            show.cue(Cue::new(LOST_CUE, "", Kind::Execute));
+        }
+        for _ in 0..HEARD {
+            show.cue(Cue::new(LAVA_CUE, LAVA_EFFECT, Kind::Add));
+            show.cue(Cue::new(LAVA_CUE, LAVA_EFFECT, Kind::Remove));
         }
         arena.tick().unwrap();
         show.see(&arena);
         let heard = show.heard();
         assert_eq!(heard.len(), HEARD);
-        assert!(heard.iter().all(|cue| cue.kind == Kind::Remove));
+        assert!(heard.iter().all(|cue| cue.tag == LOST_CUE));
+    }
+
+    /// More one-shot cues than [`HEARD`] come while the hero stands in the lava. Its rumble still
+    /// ends.
+    #[test]
+    fn a_loop_ends_after_the_queue_overflows() {
+        use kepler_audio::{Action, Voices, sound_for};
+        let lava = sound_for(LAVA_CUE, LAVA_EFFECT).unwrap();
+        let mut show = ArenaShow::new(setup());
+        let mut arena = show.start();
+        let mut voices = Voices::default();
+        let mut hear = |show: &mut ArenaShow| -> Vec<Action> {
+            let heard = show.heard();
+            heard.iter().filter_map(|cue| voices.cue(cue)).collect()
+        };
+        show.cue(Cue::new(LAVA_CUE, LAVA_EFFECT, Kind::Add));
+        assert_eq!(hear(&mut show), [Action::Start(lava)]);
+        show.cue(Cue::new(LAVA_CUE, LAVA_EFFECT, Kind::Remove));
+        for _ in 0..=HEARD {
+            show.cue(Cue::new(CAST_CUE, "", Kind::Execute));
+        }
+        arena.tick().unwrap();
+        show.see(&arena);
+        let actions = hear(&mut show);
+        assert!(actions.contains(&Action::Stop(lava)), "{actions:?}");
+        // One in, one out and in again: it goes on.
+        show.cue(Cue::new(LAVA_CUE, LAVA_EFFECT, Kind::Add));
+        assert_eq!(hear(&mut show), [Action::Start(lava)]);
+        show.cue(Cue::new(LAVA_CUE, LAVA_EFFECT, Kind::Remove));
+        show.cue(Cue::new(LAVA_CUE, LAVA_EFFECT, Kind::Add));
+        assert_eq!(hear(&mut show), []);
     }
 
     #[test]
