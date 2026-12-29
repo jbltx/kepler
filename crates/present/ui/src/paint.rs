@@ -780,6 +780,7 @@ mod tests {
                 },
                 color: [0; 3],
                 squares: false,
+                material: kepler_render::Material::PLAIN,
                 glow: 0.0,
             };
             let mut tag = bubble(Vec3::ZERO, "Grr", [255, 255, 255, 200]);

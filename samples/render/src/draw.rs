@@ -98,6 +98,9 @@ impl Drawer {
             let renderer = Renderer::new(gpu, format);
             self.add(gpu, renderer);
         }
+        for renderer in &mut self.renderers[..count] {
+            renderer.set_lights(&scene.lights);
+        }
         if count == 1 {
             let view = state.turned(scene.views[0]);
             self.renderers[0].draw_with_figures(

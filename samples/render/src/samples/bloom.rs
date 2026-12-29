@@ -128,6 +128,7 @@ fn scene(state: &State, time: f32) -> Scene {
         )],
         things,
         figures: vec![],
+        lights: vec![],
     }
 }
 

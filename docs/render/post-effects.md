@@ -13,7 +13,7 @@ Post effects in Kepler are built from small parts in `kepler_render::post`. Each
 - **Constant targets.** A target can hold data from the start: a 3D table of colours, or a picture of blue noise.
 - **Views.** A frame has one or more views, each with its own camera, jitter, targets and history. Stereo is two views. Nothing assumes one.
 
-The scene gives each view three inputs: `color` (HDR light), `depth` (as the depth buffer holds it) and `normals` (world space).
+The scene gives each view four inputs: `color` (HDR light), `depth` (as the depth buffer holds it), `normals` (world space) and `surface` (roughness in red, metalness in green, 1 in alpha, see [materials.md](materials.md)).
 
 ### Primitives
 
@@ -51,7 +51,7 @@ Every pass can call these from `library.wgsl`:
 | Effect | Primitives |
 |---|---|
 | Ambient occlusion (GTAO) | Built in. Depth pyramid, normals, `view_position`, compute pass, interleaved noise, bilateral blur and upsample, history, motion |
-| Screen-space reflections | depth pyramid (nearest), normals, `world_position`, colour pyramid, history. ✗ roughness and metalness of the surface |
+| Screen-space reflections | depth pyramid (nearest), normals, `surface`, `world_position`, colour pyramid, history |
 | TAA | jitter, motion, history, `accumulate` with clamp. ✗ motion of things that move on their own |
 | Depth of field with bokeh | linear depth, `downsample`, circle of confusion in a pass, gather in a compute pass, bilateral upsample |
 | Motion blur | motion, `reduce` (most) into tiles, gather along the motion. ✗ motion of things that move on their own |
@@ -103,7 +103,7 @@ strength = 0.3
 
 `Stages::pipeline` turns that into `Passes`, and `Renderer::set_post` runs them after the scene. `set_post(None)` turns post effects off. If a stage is wrong, `set_post` says why and the renderer draws without post effects.
 
-The scene renders into a target of 16-bit floats with 4 samples, resolves light and normals, and copies the first sample of depth. After the passes, the frame gets `color`, cut to 0 to 1. A stage that maps tones does better than the cut.
+The scene renders into a target of 16-bit floats with 4 samples, resolves light, normals and the surface, and copies the first sample of depth. After the passes, the frame gets `color`, cut to 0 to 1. A stage that maps tones does better than the cut.
 
 ## Built-in stages
 

@@ -366,6 +366,8 @@ impl Posed {
                 uvs: s.uvs,
                 base_color: s.textures.base_color.map(texture),
                 normal: s.textures.normal.map(texture),
+                material: kepler_render::Material::PLAIN,
+                surface: None,
             })
             .collect()
     }

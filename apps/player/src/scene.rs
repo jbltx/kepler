@@ -141,6 +141,7 @@ impl Show for Pile {
                 at: physics.transform(entity)?,
                 color: look.color,
                 squares: look.squares,
+                material: kepler_render::Material::PLAIN,
                 glow: 0.0,
             };
             Some(Seen::thing(entity, 0, thing))
