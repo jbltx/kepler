@@ -277,8 +277,10 @@ pub enum InvalidUpdate {
     TerminalOutcomeChanged,
     WatermarkCrossedPending,
     UnknownRequest,
-    /// The State is later than the client's own time or frame, or than the time of its checkpoint
-    /// frame on the client.
+    /// `CheckpointFrame` is a frame the client hasn't stepped yet: the State can't represent it.
+    CheckpointBeyondClientFrame,
+    /// The State is later than the client's own time, or than the time of its checkpoint frame on
+    /// the client.
     CheckpointAhead,
     /// A replayed execution overflowed. The State is installed, and the speculation is gone.
     Overflow(Overflow),
@@ -295,6 +297,7 @@ impl fmt::Display for InvalidUpdate {
             Self::TerminalOutcomeChanged => "terminal outcome changed",
             Self::WatermarkCrossedPending => "watermark crossed pending input",
             Self::UnknownRequest => "unknown request",
+            Self::CheckpointBeyondClientFrame => "checkpoint frame beyond client frame",
             Self::CheckpointAhead => "the checkpoint is later than the client",
             Self::Overflow(overflow) => return write!(f, "the replay failed: {overflow}"),
         })
@@ -491,11 +494,11 @@ impl Predictor {
         {
             return Err(InvalidUpdate::UnknownRequest);
         }
+        if update.checkpoint > self.frame {
+            return Err(InvalidUpdate::CheckpointBeyondClientFrame);
+        }
         let frame = self.time_of(update.checkpoint, now);
-        if update.state.at > now
-            || update.checkpoint > self.frame
-            || frame.is_some_and(|at| update.state.at > at)
-        {
+        if update.state.at > now || frame.is_some_and(|at| update.state.at > at) {
             return Err(InvalidUpdate::CheckpointAhead);
         }
         Ok(())
