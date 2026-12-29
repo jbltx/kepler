@@ -4,7 +4,7 @@ use crate::light::lamps;
 use crate::mesh::{Mesh, Vertex, capsule, cube};
 use crate::post::{Camera, Passes, scene::Scene};
 use crate::shadow::{Atlas, CASTER_STRIDE, Plan, ShadowBudget};
-use crate::texture::{Set, Textures};
+use crate::texture::{Look, Set, Textures};
 use crate::view::{Matrix, face_matrix};
 use crate::{
     Alpha, Error, Figure, Frame, Gpu, Light, Material, Probe, Shape, Texture, Thing, Topology, View,
@@ -13,6 +13,7 @@ use bytemuck::{Pod, Zeroable};
 use kepler_math::Vec3;
 use std::collections::BTreeMap;
 use std::ops::Range;
+use std::sync::Arc;
 use wgpu::util::DeviceExt;
 use wgpu::{BufferUsages, ShaderStages, TextureFormat, TextureUsages};
 
@@ -162,21 +163,22 @@ impl Variant {
     }
 }
 
-/// One figure on the graphics card.
+/// Figures that share a mesh and a material on the graphics card: one instanced draw.
 struct Draw {
     indices: Range<u32>,
     /// Its first vertex.
     base: i32,
-    instance: u32,
+    /// One for each figure, next to each other.
+    instances: Range<u32>,
     /// Its pictures and their samplers.
     set: Set,
-    /// Where its [`Look`](crate::texture::Look) is.
+    /// Where its [`Look`] is.
     look: u32,
     variant: Variant,
 }
 
 /// The meshes of all [`Figure`]s of a frame, one after the other. The indices of each count from
-/// its first vertex.
+/// its first vertex. Figures with the same mesh and material share it.
 #[derive(Default)]
 struct Figures {
     vertices: Vec<Vertex>,
@@ -185,23 +187,94 @@ struct Figures {
     draws: Vec<Draw>,
 }
 
+/// What a figure needs from its draw, besides its own instance.
+struct Alike<'f> {
+    figure: &'f Figure,
+    /// Its index among the figures of the frame, which finds its look.
+    index: usize,
+    set: Set,
+    look: Look,
+    variant: Variant,
+}
+
+impl Alike<'_> {
+    /// Whether `other` can be drawn as another instance of this one: the same vertices, indices,
+    /// pictures, look and pipeline. Blends never are: each is sorted by its own distance.
+    fn shares(&self, other: &Alike<'_>) -> bool {
+        let (a, b) = (self.figure, other.figure);
+        fn same<T: PartialEq>(a: &Arc<[T]>, b: &Arc<[T]>) -> bool {
+            Arc::ptr_eq(a, b) || a[..] == b[..]
+        }
+        !self.variant.blend
+            && self.variant == other.variant
+            && self.set == other.set
+            && self.look == other.look
+            && same(&a.indices, &b.indices)
+            && a.positions == b.positions
+            && a.normals == b.normals
+            && same(&a.uvs, &b.uvs)
+            && same(&a.uvs1, &b.uvs1)
+            && same(&a.colors, &b.colors)
+    }
+
+    /// What two figures must have alike to share a draw, cheap to compare: a key to find others.
+    fn key(&self) -> (Variant, Set, [usize; 5]) {
+        let f = self.figure;
+        let lengths = [
+            f.positions.len(),
+            f.indices.len(),
+            f.uvs.len(),
+            f.uvs1.len(),
+            f.colors.len(),
+        ];
+        (self.variant, self.set, lengths)
+    }
+}
+
 impl Figures {
-    /// Adds an instance for each figure, and sends their pictures that are new.
+    /// Adds an instance and a sphere around it for each figure, those of a draw next to each
+    /// other, and sends their pictures that are new. Without `instanced`, each figure is a draw.
     fn new(
         figures: &[Figure],
         instances: &mut Vec<Instance>,
+        bounds: &mut Vec<(Vec3, f32)>,
         eye: Vec3,
+        instanced: bool,
         mut pictures: impl FnMut(&Figure) -> Set,
     ) -> Self {
-        let mut all = Self::default();
-        let mut far = vec![];
-        for (i, figure) in figures.iter().enumerate() {
+        // Each group of figures that share a draw, in the order of their first figure.
+        let mut groups: Vec<(Alike<'_>, Vec<&Figure>)> = vec![];
+        let mut found: BTreeMap<(Variant, Set, [usize; 5]), Vec<usize>> = BTreeMap::new();
+        for (index, figure) in figures.iter().enumerate() {
             debug_assert_eq!(figure.positions.len(), figure.normals.len());
             debug_assert!(figure.uvs.is_empty() || figure.uvs.len() == figure.positions.len());
+            let kind = Alike {
+                figure,
+                index,
+                set: pictures(figure),
+                look: Look::of(figure),
+                variant: Variant::of(figure),
+            };
+            let same = found.entry(kind.key()).or_default();
+            let group = instanced
+                .then(|| same.iter().copied().find(|&g| groups[g].0.shares(&kind)))
+                .flatten();
+            match group {
+                Some(g) => groups[g].1.push(figure),
+                None => {
+                    same.push(groups.len());
+                    groups.push((kind, vec![figure]));
+                }
+            }
+        }
+        let count = |n: usize| u32::try_from(n).expect("fewer vertices than memory holds");
+        let mut all = Self::default();
+        let mut far = vec![];
+        for (kind, members) in &groups {
+            let figure = kind.figure;
             let uv = |i: usize| figure.uvs.get(i).copied().unwrap_or_default();
             let uv1 = |i: usize| figure.uvs1.get(i).copied().unwrap_or_default();
             let color = |i: usize| figure.colors.get(i).copied().unwrap_or([1.0; 4]);
-            let count = |n: usize| u32::try_from(n).expect("fewer vertices than memory holds");
             let base = i32::try_from(all.vertices.len()).expect("fewer vertices than memory holds");
             let start = count(all.indices.len());
             all.vertices.extend(
@@ -220,16 +293,18 @@ impl Figures {
                     }),
             );
             all.indices.extend(figure.indices.iter());
-            let instance = count(instances.len());
-            instances.push(Instance::figure(figure));
+            let first = count(instances.len());
+            instances.extend(members.iter().map(|f| Instance::figure(f)));
+            bounds.extend(members.iter().map(|f| f.bounds()));
             all.draws.push(Draw {
                 indices: start..count(all.indices.len()),
                 base,
-                instance,
-                set: pictures(figure),
-                look: Textures::offset(Some(i)),
-                variant: Variant::of(figure),
+                instances: first..count(instances.len()),
+                set: kind.set,
+                look: Textures::offset(Some(kind.index)),
+                variant: kind.variant,
             });
+            // A blend is alone in its draw.
             far.push(distance(figure, eye));
         }
         // A stable sort: the others keep their order, and so do blends as far away.
@@ -327,6 +402,9 @@ pub struct Renderer {
     pub(crate) culled: bool,
     /// Whether a view of the shadows draws only what may cast into it, or everything, to compare.
     pub(crate) casters_culled: bool,
+    /// Whether figures with the same mesh and material share a draw, or each has its own, to
+    /// compare.
+    pub(crate) instanced: bool,
     /// The things that each view of the shadows draws, one view after the other.
     shadow_instances: wgpu::Buffer,
     cube: Model,
@@ -369,10 +447,10 @@ struct Drawn {
 }
 
 /// What a view of the shadows draws: its things, as parts of the instances of the shadows, and
-/// its figures, by their index.
+/// its figures, as draws by their index with the instances of the shadows they see.
 struct Casting {
     things: [Part; 2],
-    figures: Vec<usize>,
+    figures: Vec<(usize, Range<u32>)>,
 }
 
 impl Renderer {
@@ -519,6 +597,7 @@ impl Renderer {
             capsule: Model::new(gpu, &capsule()),
             instances: instance_buffer(device, 1024),
             casters_culled: true,
+            instanced: true,
             shadow_instances: instance_buffer(device, 1024),
             figure_vertices: buffer(device, 1 << 16, BufferUsages::VERTEX),
             figure_indices: buffer(device, 1 << 16, BufferUsages::INDEX),
@@ -758,12 +837,12 @@ impl Renderer {
         let mut bounds = Vec::with_capacity(instances.capacity());
         let things = parts(&mut instances, &mut bounds, things, false);
         let signs = parts(&mut instances, &mut bounds, signs, true);
-        bounds.extend(figures.iter().map(Figure::bounds));
         self.textures.forget_unused();
         self.textures.write_looks(gpu, figures);
         let textures = &mut self.textures;
         let plain = textures.prepare(gpu, [None; 5], [&crate::Sampling::default(); 5]);
-        let figures = Figures::new(figures, &mut instances, eye, |f| {
+        let instanced = self.instanced;
+        let figures = Figures::new(figures, &mut instances, &mut bounds, eye, instanced, |f| {
             let s = &f.sampling;
             textures.prepare(
                 gpu,
@@ -841,9 +920,16 @@ impl Renderer {
                     list.extend(seen.map(|(&instance, _)| instance));
                     (boxes, count(start)..count(list.len()))
                 });
-                // Blends are drawn last, so a draw finds its sphere by its instance.
-                let figures = (0..drawn.figures.draws.len())
-                    .filter(|&f| sees(drawn.figures.draws[f].instance as usize))
+                let figures = (0..)
+                    .zip(&drawn.figures.draws)
+                    .map(|(f, draw)| {
+                        let start = list.len();
+                        let range = draw.instances.start as usize..draw.instances.end as usize;
+                        let seen = range.filter(|&i| sees(i)).map(|i| drawn.instances[i]);
+                        list.extend(seen);
+                        (f, count(start)..count(list.len()))
+                    })
+                    .filter(|(_, seen)| !seen.is_empty())
                     .collect();
                 Casting { things, figures }
             })
@@ -952,7 +1038,8 @@ impl Renderer {
                 pass.set_bind_group(0, &self.atlas.caster_group, &[offset]);
                 let c = &casting[slot];
                 self.draw_parts(&mut pass, &c.things, &self.shadow_instances);
-                self.some_figures(&mut pass, &drawn.figures, None, &c.figures);
+                let figures = &drawn.figures;
+                self.some_figures(&mut pass, figures, None, &c.figures, &self.shadow_instances);
             }
         }
     }
@@ -1136,26 +1223,31 @@ impl Renderer {
     /// Into `target` with the pipeline of each, or into the shadow atlas with `None`. Lines and
     /// points cast no shadows.
     fn figures(&self, pass: &mut wgpu::RenderPass<'_>, figures: &Figures, target: Option<Target>) {
-        let all: Vec<usize> = (0..figures.draws.len()).collect();
-        self.some_figures(pass, figures, target, &all);
+        let all: Vec<(usize, Range<u32>)> = (0..)
+            .zip(&figures.draws)
+            .map(|(f, draw)| (f, draw.instances.clone()))
+            .collect();
+        self.some_figures(pass, figures, target, &all, &self.instances);
     }
 
-    /// As [`Renderer::figures`], only those of `figures` whose index is in `some`.
+    /// As [`Renderer::figures`], only the draws of `figures` whose index is in `some`, each with
+    /// its range of `instances`.
     fn some_figures(
         &self,
         pass: &mut wgpu::RenderPass<'_>,
         figures: &Figures,
         target: Option<Target>,
-        some: &[usize],
+        some: &[(usize, Range<u32>)],
+        instances: &wgpu::Buffer,
     ) {
         if some.is_empty() {
             return;
         }
         pass.set_vertex_buffer(0, self.figure_vertices.slice(..));
-        pass.set_vertex_buffer(1, self.instances.slice(..));
+        pass.set_vertex_buffer(1, instances.slice(..));
         pass.set_index_buffer(self.figure_indices.slice(..), wgpu::IndexFormat::Uint32);
         let mut current = None;
-        for draw in some.iter().map(|&f| &figures.draws[f]) {
+        for (draw, instances) in some.iter().map(|(f, i)| (&figures.draws[*f], i)) {
             // A browser warns about a draw of nothing.
             if draw.indices.is_empty() {
                 continue;
@@ -1171,11 +1263,7 @@ impl Renderer {
                 None if draw.variant.topology != Topology::Triangles => continue,
                 None => {}
             }
-            pass.draw_indexed(
-                draw.indices.clone(),
-                draw.base,
-                draw.instance..draw.instance + 1,
-            );
+            pass.draw_indexed(draw.indices.clone(), draw.base, instances.clone());
         }
     }
 }
@@ -1592,10 +1680,22 @@ mod tests {
             },
         ];
         let mut asked = 0;
-        let all = Figures::new(&figures, &mut instances, Vec3::ZERO, |_| {
-            asked += 1;
-            set(asked)
-        });
+        let mut bounds = vec![];
+        let all = Figures::new(
+            &figures,
+            &mut instances,
+            &mut bounds,
+            Vec3::ZERO,
+            true,
+            |_| {
+                asked += 1;
+                set(asked)
+            },
+        );
+        assert_eq!(
+            bounds,
+            figures.iter().map(Figure::bounds).collect::<Vec<_>>()
+        );
         assert_eq!(all.vertices.len(), 7);
         assert_eq!(all.vertices[6].uv, [0.5, 0.25]);
         assert_eq!(all.vertices[6].uv1, [0.75, 1.0]);
@@ -1606,14 +1706,22 @@ mod tests {
         let draws: Vec<_> = all
             .draws
             .iter()
-            .map(|d| (d.indices.clone(), d.base, d.instance, d.set.0[0], d.look))
+            .map(|d| {
+                (
+                    d.indices.clone(),
+                    d.base,
+                    d.instances.clone(),
+                    d.set.0[0],
+                    d.look,
+                )
+            })
             .collect();
         let look = |i| u32::try_from(i * crate::texture::LOOK_STRIDE).unwrap();
         assert_eq!(
             draws,
             [
-                (0..3, 0, 1, Some(1), look(1)),
-                (3..9, 3, 2, Some(2), look(2))
+                (0..3, 0, 1..2, Some(1), look(1)),
+                (3..9, 3, 2..3, Some(2), look(2))
             ]
         );
         let i = &instances[2];
@@ -1647,15 +1755,18 @@ mod tests {
             at(3.0, Alpha::Mask { cutoff: 0.5 }),
             at(4.0, Alpha::Blend),
         ];
-        let all = Figures::new(&figures, &mut vec![], Vec3::ZERO, |_| set(0));
-        let order: Vec<u32> = all.draws.iter().map(|d| d.instance).collect();
+        let all = Figures::new(&figures, &mut vec![], &mut vec![], Vec3::ZERO, true, |_| {
+            set(0)
+        });
+        let order: Vec<u32> = all.draws.iter().map(|d| d.instances.start).collect();
         assert_eq!(order, [1, 3, 2, 4, 0]);
         assert!(all.draws[2].variant.blend && !all.draws[1].variant.blend);
         // Each keeps the look of its own figure.
         assert_eq!(all.draws[2].look, Textures::offset(Some(2)));
         // Seen from the other side, the other way round.
-        let all = Figures::new(&figures, &mut vec![], Vec3::X * 10.0, |_| set(0));
-        let order: Vec<u32> = all.draws.iter().map(|d| d.instance).collect();
+        let eye = Vec3::X * 10.0;
+        let all = Figures::new(&figures, &mut vec![], &mut vec![], eye, true, |_| set(0));
+        let order: Vec<u32> = all.draws.iter().map(|d| d.instances.start).collect();
         assert_eq!(order, [1, 3, 0, 4, 2]);
     }
 
@@ -1947,18 +2058,259 @@ mod tests {
         };
         let drawn = renderer.prepare(&gpu, VIEW.eye, &[], &[], &[near, far]);
         // The blend is drawn last.
-        let instances: Vec<u32> = drawn.figures.draws.iter().map(|d| d.instance).collect();
-        assert_eq!(instances, [1, 0]);
+        let instances: Vec<_> = drawn
+            .figures
+            .draws
+            .iter()
+            .map(|d| d.instances.clone())
+            .collect();
+        assert_eq!(instances, [1..2, 0..1]);
         renderer.write_lamps(&gpu, &VIEW, 1.0, false);
         let casting = renderer.write_casters(&gpu, &drawn);
         assert_eq!(casting.len(), 4 + 6, "the sun's cascades and a cube");
         let drawn_figures: Vec<u32> = casting
             .iter()
-            .flat_map(|c| c.figures.iter().map(|&f| drawn.figures.draws[f].instance))
+            .flat_map(|c| c.figures.iter())
+            .map(|(f, _)| drawn.figures.draws[*f].instances.start)
             .collect();
         // The near one in some views, the far one in none.
         assert!(drawn_figures.contains(&0), "{drawn_figures:?}");
         assert!(!drawn_figures.contains(&1), "{drawn_figures:?}");
+    }
+
+    /// A triangle at `x`, the same mesh each time but in its own buffers, as a loader gives it.
+    fn triangle(x: f32) -> Figure {
+        Figure {
+            at: Transform {
+                position: Vec3::new(x, 0.0, 4.0),
+                rotation: Quat::IDENTITY,
+            },
+            positions: vec![Vec3::ZERO, Vec3::X, Vec3::Y],
+            normals: vec![Vec3::Z; 3],
+            indices: vec![0, 1, 2].into(),
+            uvs: vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]].into(),
+            ..Figure::default()
+        }
+    }
+
+    #[test]
+    fn figures_with_the_same_mesh_and_look_share_one_draw() {
+        let red = Texture {
+            size: [1, 1],
+            rgba: vec![255, 0, 0, 255].into(),
+        };
+        let figures = [
+            triangle(0.0),
+            // Its colour and material are in its instance, so it still shares.
+            Figure {
+                color: [10, 20, 30],
+                material: Material::metal(0.2),
+                ..triangle(1.0)
+            },
+            // Another mesh.
+            Figure {
+                positions: vec![Vec3::ZERO, Vec3::X, Vec3::Z],
+                ..triangle(2.0)
+            },
+            // Another picture.
+            Figure {
+                base_color: Some(red.clone()),
+                ..triangle(3.0)
+            },
+            // Another look.
+            Figure {
+                emissive: [1.0, 0.0, 0.0],
+                ..triangle(4.0)
+            },
+            // Another pipeline.
+            Figure {
+                double_sided: true,
+                ..triangle(5.0)
+            },
+            Figure {
+                base_color: Some(red),
+                ..triangle(6.0)
+            },
+            triangle(7.0),
+            // Blends are each alone, sorted by their own distance.
+            Figure {
+                alpha: Alpha::Blend,
+                ..triangle(8.0)
+            },
+            Figure {
+                alpha: Alpha::Blend,
+                ..triangle(9.0)
+            },
+        ];
+        let pictures = |f: &Figure| set(f.base_color.as_ref().map_or(0, |t| t.rgba.len()));
+        let (mut instances, mut bounds) = (vec![], vec![]);
+        let all = Figures::new(
+            &figures,
+            &mut instances,
+            &mut bounds,
+            Vec3::ZERO,
+            true,
+            pictures,
+        );
+        let draws: Vec<(Range<u32>, u32)> = all
+            .draws
+            .iter()
+            .map(|d| (d.instances.clone(), d.look))
+            .collect();
+        let look = Textures::offset;
+        assert_eq!(
+            draws,
+            [
+                (0..3, look(Some(0))),
+                (3..4, look(Some(2))),
+                (4..6, look(Some(3))),
+                (6..7, look(Some(4))),
+                (7..8, look(Some(5))),
+                (9..10, look(Some(9))),
+                (8..9, look(Some(8))),
+            ]
+        );
+        // The vertices of each draw are sent once.
+        assert_eq!(all.vertices.len(), 3 * 7);
+        // Each instance and its sphere are those of one figure, in the order of the draw.
+        let x: Vec<f32> = instances.iter().map(|i| i.center[0]).collect();
+        assert_eq!(x, [0.0, 1.0, 7.0, 2.0, 3.0, 6.0, 4.0, 5.0, 8.0, 9.0]);
+        let spheres: Vec<f32> = bounds.iter().map(|b| b.0.x).collect();
+        let middle = triangle(0.0).bounds().0.x;
+        let expected: Vec<f32> = x.iter().map(|x| x + middle).collect();
+        assert_eq!(spheres, expected);
+        assert_eq!(instances[1].color[..3], [10, 20, 30]);
+        assert_eq!(instances[1].material, [0.2, 1.0]);
+        // Without instancing, each figure has a draw.
+        let alone = Figures::new(
+            &figures,
+            &mut vec![],
+            &mut vec![],
+            Vec3::ZERO,
+            false,
+            pictures,
+        );
+        assert_eq!(alone.draws.len(), figures.len());
+        assert!(alone.draws.iter().all(|d| d.instances.len() == 1));
+    }
+
+    /// Within a draw, a view of the shadows keeps only the instances that it sees.
+    #[test]
+    fn a_view_of_the_shadows_draws_only_the_instances_that_it_sees() {
+        let gpu = Gpu::noop();
+        let mut renderer = Renderer::new(&gpu, crate::Canvas::FORMAT);
+        renderer.set_lights(&[Light {
+            at: Vec3::new(0.0, 3.0, 4.0),
+            color: [255; 3],
+            strength: 1.0,
+            reach: 6.0,
+            beam: crate::Beam::Around,
+            shadows: true,
+            cookie: None,
+        }]);
+        let figures = [triangle(0.0), triangle(400.0), triangle(1.0)];
+        let drawn = renderer.prepare(&gpu, VIEW.eye, &[], &[], &figures);
+        assert_eq!(drawn.figures.draws.len(), 1);
+        renderer.write_lamps(&gpu, &VIEW, 1.0, false);
+        let casting = renderer.write_casters(&gpu, &drawn);
+        let seen: Vec<usize> = casting
+            .iter()
+            .flat_map(|c| c.figures.iter())
+            .map(|(f, range)| {
+                assert_eq!(*f, 0);
+                range.len()
+            })
+            .collect();
+        assert!(seen.contains(&2), "{seen:?}");
+        assert!(seen.iter().all(|&n| n <= 2), "{seen:?}");
+        renderer.casters_culled = false;
+        let casting = renderer.write_casters(&gpu, &drawn);
+        let all = |c: &Casting| matches!(&c.figures[..], [(0, range)] if range.len() == 3);
+        assert!(casting.iter().all(all));
+    }
+
+    /// Instancing changes no pixel: the same figures, drawn each alone and in shared draws, with
+    /// shadows, pictures and blends. A machine without a graphics card checks only the calls.
+    #[test]
+    fn instancing_changes_no_pixel() {
+        let (gpu, draws) = match pollster::block_on(Gpu::new()) {
+            Ok(gpu) => (gpu, true),
+            Err(e) => {
+                use std::io::Write;
+                let _ = writeln!(std::io::stderr(), "SKIPPED the pixels of instancing: {e}");
+                (Gpu::noop(), false)
+            }
+        };
+        let checks = Texture {
+            size: [2, 2],
+            rgba: vec![
+                255, 255, 255, 255, 40, 40, 40, 255, 40, 40, 40, 255, 255, 255, 255, 255,
+            ]
+            .into(),
+        };
+        let mut figures = vec![];
+        for i in 0..40_u8 {
+            let x = f32::from(i % 8) - 3.5;
+            let z = 3.0 + f32::from(i / 8);
+            let mut f = triangle(x);
+            f.at.position.z = z;
+            f.at.rotation = Quat::from_axis_angle(Vec3::Y, f32::from(i) * 0.3);
+            f.color = [100 + i * 3, 200 - i * 2, 120];
+            f.scale = 0.8;
+            f.double_sided = true;
+            if i % 3 == 0 {
+                f.base_color = Some(checks.clone());
+            }
+            if i % 7 == 0 {
+                f.alpha = Alpha::Blend;
+                f.opacity = 0.5;
+            }
+            figures.push(f);
+        }
+        let floor = Thing {
+            shape: Shape::Box {
+                half: Vec3::new(10.0, 0.1, 10.0),
+            },
+            at: Transform {
+                position: Vec3::new(0.0, -0.6, 5.0),
+                rotation: Quat::IDENTITY,
+            },
+            color: [180; 3],
+            squares: false,
+            glow: 0.0,
+            material: Material::PLAIN,
+        };
+        let view = View {
+            eye: Vec3::new(0.0, 2.0, -2.0),
+            target: Vec3::new(0.0, 0.0, 5.0),
+            to_sun: Vec3::new(0.3, 1.0, -0.4),
+            ..VIEW
+        };
+        let picture = |instanced: bool| {
+            let canvas = crate::Canvas::new(&gpu, [192, 128]);
+            let mut renderer = Renderer::new(&gpu, crate::Canvas::FORMAT);
+            renderer.instanced = instanced;
+            renderer.set_lights(&[Light {
+                at: Vec3::new(0.0, 3.0, 4.0),
+                color: [255, 220, 180],
+                strength: 4.0,
+                reach: 8.0,
+                beam: crate::Beam::Around,
+                shadows: true,
+                cookie: None,
+            }]);
+            let frame = canvas.frame();
+            renderer.draw_with_figures(&gpu, &frame, &view, &[floor], &[], &figures);
+            canvas.read(&gpu).unwrap()
+        };
+        let (shared, alone) = (picture(true), picture(false));
+        if draws {
+            assert!(shared == alone, "instancing changed the picture");
+            assert!(
+                shared.chunks(4).any(|p| p[0] > 150 && p[1] < 150),
+                "the figures show"
+            );
+        }
     }
 
     /// wgpu checks each call, also on a device that draws nothing, such as on CI.

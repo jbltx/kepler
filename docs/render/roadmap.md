@@ -27,6 +27,7 @@ Clustered forward: lights are binned into a 3D grid of clusters, and the forward
 | Shadows for each light type in one atlas with a budget per frame: cascades, cubes, spots, cookies | [lights.md](../guide/render/lights.md#shadows) |
 | Area lights: rectangles, discs and tubes with LTC, soft shadows, and shadow views that draw only what they see | [lights.md](../guide/render/lights.md#area-lights) |
 | Image-based lighting and reflection probes | [image-based-lighting.md](../guide/render/image-based-lighting.md) |
+| Instancing: figures with the same mesh and look share one draw, first part of [#507](https://github.com/jbltx/kepler/issues/507) | `samples/render` `crowd` |
 | Render samples with split screens and benches | `samples/render` |
 
 ## Planned, in order

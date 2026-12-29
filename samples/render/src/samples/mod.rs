@@ -2,6 +2,7 @@
 
 pub mod antialiasing;
 pub mod bloom;
+pub mod crowd;
 pub mod custom;
 pub mod lighting;
 pub mod materials;
@@ -27,6 +28,7 @@ pub fn all() -> Vec<Sample> {
         particles::sample(),
         presets::sample(),
         multiview::sample(),
+        crowd::sample(),
     ]
 }
 

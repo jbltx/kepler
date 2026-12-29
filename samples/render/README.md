@@ -14,6 +14,7 @@ Small scenes that each show one feature of the renderer. Each runs in a window, 
 | `particles` | Sparks from the effect document `effects/sparks.toml`: simulated in compute, drawn as billboards. A switch turns them off. |
 | `presets` | Waits for quality presets, #423. |
 | `multiview` | Two cameras through the same stages, as a stereo pair or far apart. One chain for both waits for #449. |
+| `crowd` | 1,600 pawns, trees and balls from three meshes, in many colours, sizes and two materials. Figures with the same mesh and look share one instanced draw. |
 
 ```bash
 cargo run --release -p kepler-render-samples                     # lists them
