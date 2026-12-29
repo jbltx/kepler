@@ -39,7 +39,7 @@ One authoritative server, several clients. Each client predicts its own characte
 |---|---|---|---|
 | 1. Wire | Messages between client and server: inputs with their tick, acknowledgements, snapshot deltas, a clock sync. Reliable and unreliable channels over the chosen transport. A change to `kepler-protocol` is its own PR and merges first. | new `crates/net/wire`, `crates/author/protocol` | A native client and a browser client talk to one server on this Mac |
 | 2. Server | Runs the sim at a fixed tick, takes inputs late or early within a window, sends each client what it needs to see | new `crates/net/server`, `apps/kepler` | 8 clients on one server, the tick budget holds |
-| 3. Prediction | A client runs ahead with its own inputs, restores the server's snapshot and runs its inputs again when they disagree. Abilities are predicted the way the UGAS spec says. Our runtime has no prediction yet, and what the spec lacks goes to UGAS as feedback. Others are shown slightly in the past, smoothed. | new `crates/net/client`, `crates/sim/ugas` | With 150 ms and 2% loss, your own character never jumps, and every client ends with the server's hashes |
+| 3. Prediction | A client runs ahead with its own inputs, restores the server's snapshot and runs its inputs again when they disagree. Abilities follow UGAS §13.4–13.8 and §8.8: prediction keys, a bounded window, confirm or reject, cues unwound on a reject. Our runtime has none of it yet, and about 74 conformance scenarios cover it. Others are shown slightly in the past, smoothed. | new `crates/net/client`, `crates/sim/ugas` | With 150 ms and 2% loss, your own character never jumps, the UGAS prediction scenarios pass, and every client ends with the server's hashes |
 | 4. Bad network | A network simulator with delay, jitter, loss, reordering and duplicates, seeded, so a failing run can be run again. A gate runs the arena round through it. | new `crates/net/sim`, `gates/` | A bug in prediction on purpose turns the gate red |
 
 Lane 1 starts first. 2 and 4 follow it, 3 needs 2.
@@ -55,6 +55,8 @@ For games where every frame matters, such as fighting and racing games. No serve
 | Lane | What | Done when |
 |---|---|---|
 | Rollback | A session that keeps the last N snapshots, predicts missing inputs, and on a late input restores and runs again within the frame | Rolling back 8 frames fits the frame budget natively and on the web |
+
+UGAS §13 assumes one server, so no section covers this. What we learn goes to UGAS as a proposal for a new section. Kepler's own snapshots and seeded random streams carry it.
 | Relay | A small relay that forwards packets between peers that can't reach each other. Self-hosted as a container, like the hub. It never sees game state. | Two peers behind different NATs play through it |
 | Desync | Peers exchange state hashes every few ticks. On a mismatch both save their journal, and `kepler replay` shows the first system that differs. | A desync on purpose is found within a second and named |
 | Lobby | Join by code through the hub or the relay: create, join, ready, start. No accounts. | Two people join with a code |
