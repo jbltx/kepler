@@ -1,8 +1,9 @@
 use crate::compose::Compose;
 use crate::panel::{self, Panel};
-use crate::{Sample, State, look};
+use crate::{Sample, State, look, samples};
+use kepler_math::Vec3;
 use kepler_render::post::Passes;
-use kepler_render::{Canvas, Frame, Gpu, Renderer};
+use kepler_render::{Canvas, Frame, Gpu, Renderer, View};
 use wgpu::TextureFormat;
 
 /// Draws frames of a sample: its scene through its post passes, one renderer for each view, and
@@ -83,8 +84,11 @@ impl Drawer {
         time: f32,
         panel: Option<f32>,
     ) {
-        let scene = (sample.scene)(state, time);
-        let count = scene.views.len().max(1);
+        let mut scene = (sample.scene)(state, time);
+        if scene.views.is_empty() {
+            scene.views.push(default_view());
+        }
+        let count = scene.views.len();
         while self.renderers.len() < count {
             let format = if count == 1 {
                 self.format
@@ -138,6 +142,15 @@ impl Drawer {
     }
 }
 
+/// For a scene without a camera: from above and in front of the middle.
+fn default_view() -> View {
+    samples::view(
+        Vec3::new(0.0, 3.0, 8.0),
+        Vec3::new(0.0, 0.5, 0.0),
+        Vec3::new(0.3, 1.0, 0.5),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -172,6 +185,19 @@ mod tests {
         let wide = Canvas::new(&gpu, [400, 100]);
         drawer.draw(&gpu, &wide.frame(), &sample, &state, 0.0, None);
         assert_eq!(drawer.canvases[1].frame().size(), [200, 100]);
+    }
+
+    #[test]
+    fn a_scene_without_a_camera_gets_one() {
+        let gpu = Gpu::noop();
+        let canvas = Canvas::new(&gpu, [64, 64]);
+        let mut sample = materials::sample();
+        sample.scene = |_, _| Scene::default();
+        let state = State::new(&sample);
+        let mut drawer = Drawer::new(&gpu, Canvas::FORMAT);
+        drawer.set(&gpu, &sample, &state);
+        drawer.draw(&gpu, &canvas.frame(), &sample, &state, 0.0, Some(1.0));
+        assert_eq!((drawer.renderers.len(), drawer.canvases.len()), (1, 0));
     }
 
     #[test]
