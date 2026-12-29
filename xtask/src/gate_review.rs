@@ -456,6 +456,8 @@ mod tests {
             "{group}"
         );
         assert!(group.contains("github.run_id"), "{group}");
+        // An edit that keeps the base sets nothing, so it must not share the group and cancel.
+        assert!(group.contains("github.event.changes.base"), "{group}");
         assert!(!group.contains(".number"), "{group}");
         // The run passes its commit, so that it skips a PR that moved on.
         assert!(yml.contains(r#"cargo xtask loosening "$n" "$SHA""#));
