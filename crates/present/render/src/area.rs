@@ -107,6 +107,123 @@ pub(crate) fn shader(on: bool) -> String {
     }
 }
 
+/// How many sides the drawn disc and tube have.
+pub(crate) const ROUND: u32 = 32;
+
+/// The colour of the dark side of a light that shows, sRGB.
+pub(crate) const DARK: [u8; 3] = [40; 3];
+
+/// Triangles, counterclockwise from their front, and a normal at each point.
+#[derive(Default)]
+struct Mesh {
+    positions: Vec<kepler_math::Vec3>,
+    normals: Vec<kepler_math::Vec3>,
+    indices: Vec<u32>,
+}
+
+impl Mesh {
+    /// A fan around `middle` through `ring`, which goes counterclockwise seen from `facing`, with
+    /// its front that way when `front`, or away.
+    fn fan(
+        &mut self,
+        middle: kepler_math::Vec3,
+        ring: &[kepler_math::Vec3],
+        facing: kepler_math::Vec3,
+        front: bool,
+    ) {
+        let first = u32::try_from(self.positions.len()).expect("a few points");
+        let n = u32::try_from(ring.len()).expect("a few points");
+        self.positions.push(middle);
+        self.positions.extend(ring.iter().map(|&p| middle + p));
+        let normal = if front { facing } else { -facing };
+        self.normals.resize(self.positions.len(), normal);
+        self.indices.extend((0..n).flat_map(|k| {
+            let (a, b) = (first + 1 + k, first + 1 + (k + 1) % n);
+            if front { [first, a, b] } else { [first, b, a] }
+        }));
+    }
+
+    /// As a figure: unlit with `emissive` as its own light, or lit and dark without.
+    fn figure(self, emissive: Option<[f32; 3]>) -> crate::Figure {
+        let lit = emissive.is_none();
+        crate::Figure {
+            normals: if lit {
+                self.normals
+            } else {
+                vec![kepler_math::Vec3::ZERO; self.positions.len()]
+            },
+            positions: self.positions,
+            indices: self.indices.into(),
+            color: if lit { DARK } else { [0; 3] },
+            emissive: emissive.unwrap_or([0.0; 3]),
+            material: crate::Material::dielectric(0.6),
+            ..crate::Figure::default()
+        }
+    }
+}
+
+/// The surfaces that show area light `light` when [`Beam::shows`](crate::Beam::shows): first
+/// the side that gives light, unlit, black, with the lamp's radiance as its own light, then its
+/// dark side, lit as any surface: the back of a rectangle or a disc, a millimetre behind it, or
+/// the round ends of a tube. In the world, as [`Lamp`](crate::light::Lamp) has it. None for any
+/// other light.
+pub(crate) fn surfaces(light: &crate::Light) -> Option<[crate::Figure; 2]> {
+    use kepler_math::Vec3;
+    if !light.beam.shows() {
+        return None;
+    }
+    let l = crate::light::Lamp::new(light);
+    let v3 = |a: [f32; 3]| Vec3::new(a[0], a[1], a[2]);
+    let (at, toward, across, up) = (v3(l.at), v3(l.toward), v3(l.across), v3(l.up));
+    // The back of a flat light, just behind it, where the light gives nothing: in its plane,
+    // rounding would let it light its own back.
+    let behind = at - toward * SMALLEST_AREA;
+    // Around the middle, from `across` toward `up`.
+    #[allow(clippy::cast_precision_loss)] // A small number.
+    let ring = |across: Vec3, up: Vec3| -> Vec<Vec3> {
+        (0..ROUND)
+            .map(|k| {
+                let (sin, cos) = (k as f32 * std::f32::consts::TAU / ROUND as f32).sin_cos();
+                across * cos + up * sin
+            })
+            .collect()
+    };
+    let (mut glowing, mut dark) = (Mesh::default(), Mesh::default());
+    match l.shape {
+        RECTANGLE => {
+            let corners = [-across - up, across - up, across + up, up - across];
+            glowing.positions = corners.iter().map(|&c| at + c).collect();
+            glowing.indices = vec![0, 1, 2, 0, 2, 3];
+            dark.positions = corners.iter().map(|&c| behind + c).collect();
+            dark.normals = vec![-toward; 4];
+            dark.indices = vec![0, 2, 1, 0, 3, 2];
+        }
+        DISC => {
+            let round = ring(across, up);
+            glowing.fan(at, &round, toward, true);
+            dark.fan(behind, &round, toward, false);
+        }
+        TUBE => {
+            let (side, other, _) = crate::view::axes(toward);
+            let round = ring(side * l.radius, other * l.radius);
+            let (low, high) = (at - across, at + across);
+            glowing.positions = round.iter().map(|&p| low + p).collect();
+            glowing.positions.extend(round.iter().map(|&p| high + p));
+            glowing.indices = (0..ROUND)
+                .flat_map(|k| {
+                    let next = (k + 1) % ROUND;
+                    [k, next, ROUND + next, k, ROUND + next, ROUND + k]
+                })
+                .collect();
+            // The ends, each facing away from the middle.
+            dark.fan(low, &round, toward, false);
+            dark.fan(high, &round, toward, true);
+        }
+        _ => return None,
+    }
+    Some([glowing.figure(Some(l.color)), dark.figure(None)])
+}
+
 /// [`LTC`] row after row, as the buffer of the BRDF's tables ends.
 #[must_use]
 pub fn table_bytes() -> Vec<u8> {
@@ -220,9 +337,14 @@ pub(crate) fn shade(l: &Lamp, s: &Surface, to_eye: Vec3, world: Vec3) -> [f32; 3
     // The shine: through the inverse of the matrix, in the frame of the normal and the eye.
     let n = s.normal;
     let nv = n.dot(to_eye).max(1e-4);
-    let side = (to_eye - n * n.dot(to_eye))
-        .normalized()
-        .unwrap_or_else(|| crate::view::axes(n).0);
+    // As the shader: seen straight along the normal, what rounding leaves across it points
+    // anywhere, even along the normal.
+    let side = to_eye - n * n.dot(to_eye);
+    let side = if side.length_squared() < 1e-12 {
+        crate::view::axes(n).0
+    } else {
+        side.normalized().unwrap_or_else(|| crate::view::axes(n).0)
+    };
     let across = n.cross(side);
     let [m00, m02, m20, m22] = ltc(s.roughness.max(SMOOTHEST), nv);
     let bend = |p: Vec3| {
