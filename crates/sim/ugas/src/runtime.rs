@@ -242,6 +242,8 @@ pub(crate) struct Runtime<'w> {
     pub controllers: RefMut<'w, Column<Controller>>,
     pub anchors: Ref<'w, Column<Anchor>>,
     pub notes: Ref<'w, Notes>,
+    /// During a replay of predictions, the one entity that may change (UGAS §13.8.5).
+    pub only: Option<Entity>,
 }
 
 pub(crate) fn content(world: &World) -> Arc<Content> {
@@ -284,7 +286,13 @@ impl<'w> Runtime<'w> {
             controllers: world.write(),
             anchors: world.read(),
             notes: notes(world),
+            only: None,
         }
+    }
+
+    /// Whether a call may change this entity now.
+    pub fn may_change(&self, target: Entity) -> bool {
+        self.only.is_none_or(|only| only == target)
     }
 
     /// The controller of an entity that is known to have one.
@@ -704,9 +712,10 @@ impl<'w> Runtime<'w> {
 
     /// Processes what is due while `is_due` says so, on all controllers together. If one fails, those
     /// before it have happened.
-    fn run(&mut self, is_due: impl Fn(Time) -> bool) -> Result<(), Overflow> {
+    pub fn run(&mut self, is_due: impl Fn(Time) -> bool) -> Result<(), Overflow> {
         let mut queue = Queue::new();
-        for (entity, _) in self.controllers.iter() {
+        let entities: Vec<Entity> = self.controllers.iter().map(|(entity, _)| entity).collect();
+        for entity in entities.into_iter().filter(|e| self.may_change(*e)) {
             self.enqueue(entity, &is_due, &mut queue);
         }
         while let Some(((at, due, rank), target)) = queue.pop_first() {
@@ -719,7 +728,9 @@ impl<'w> Runtime<'w> {
                 };
                 self.clock.now = at;
                 for changed in self.wake(target, grant) {
-                    self.enqueue(changed, &is_due, &mut queue);
+                    if self.may_change(changed) {
+                        self.enqueue(changed, &is_due, &mut queue);
+                    }
                 }
                 continue;
             }

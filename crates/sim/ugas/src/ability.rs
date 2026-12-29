@@ -20,6 +20,7 @@ use crate::runtime::{EffectSpec, EventKind, Rejected, Runtime};
 use crate::trace::{AppliedBy, Noted};
 use crate::{AbilityId, EffectId, InputId, Time};
 use kepler_ecs::{Component, Entity, World};
+use kepler_math::Pcg32;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
@@ -116,9 +117,23 @@ impl Runtime<'_> {
         grant: GrantHandle,
         target: Option<Entity>,
     ) -> Result<(), NotActivated> {
+        self.activate_with(owner, grant, target, None)
+    }
+
+    /// `stream` is the activation stream. Without one, it comes from the owner's controller stream.
+    /// A client's request brings its own: that of its Seed and Sub (UGAS §9.5 rule 3).
+    pub(crate) fn activate_with(
+        &mut self,
+        owner: Entity,
+        grant: GrantHandle,
+        target: Option<Entity>,
+        stream: Option<Pcg32>,
+    ) -> Result<(), NotActivated> {
         self.can_activate(owner, grant, target)?;
-        self.attempt(owner, |runtime| runtime.commit(owner, grant, target))
-            .map_err(NotActivated::Rejected)?;
+        self.attempt(owner, |runtime| {
+            runtime.commit(owner, grant, target, stream)
+        })
+        .map_err(NotActivated::Rejected)?;
 
         let content = self.content.clone();
         let mut started = self.on(owner).activations.iter();
@@ -194,6 +209,7 @@ impl Runtime<'_> {
         owner: Entity,
         grant: GrantHandle,
         target: Option<Entity>,
+        stream: Option<Pcg32>,
     ) -> Result<(), Rejected> {
         let content = self.content.clone();
         let gc = self.on(owner);
@@ -201,7 +217,7 @@ impl Runtime<'_> {
         let grant = *grants
             .find(|g| g.handle == grant)
             .expect("checked by the caller");
-        let mut stream = gc.stream.derive();
+        let mut stream = stream.unwrap_or_else(|| gc.stream.derive());
         let ability = content.granted(grant.ability);
         let source = Source {
             instigator: Some(owner),
@@ -335,6 +351,20 @@ impl Runtime<'_> {
             ability: activation.ability,
         };
         let mut stream = activation.stream.clone();
+        if !self.may_change(target) {
+            // A replay changes no other entity, but draws the seed all the same (UGAS §13.8.4).
+            let content = self.content.clone();
+            if content
+                .effect(effect)
+                .is_some_and(|e| !e.calculations.is_empty())
+            {
+                let _seed = stream.derive();
+            }
+            if let Some(activation) = self.activation(owner, activation.grant) {
+                activation.stream = stream;
+            }
+            return;
+        }
         let result = self.apply(target, spec, source, by, Some(&mut stream));
         // It has drawn from the stream even if it failed. The ability itself can be gone now.
         if let Some(activation) = self.activation(owner, activation.grant) {
