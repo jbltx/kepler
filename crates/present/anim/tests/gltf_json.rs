@@ -249,6 +249,59 @@ fn files_that_cant_be_read_are_refused_with_a_reason() {
 }
 
 #[test]
+fn a_decoded_path_never_names_a_drive_a_share_or_the_root() {
+    for bad in [
+        "C%3A%5Coutside.bin",
+        "c%3a/outside.bin",
+        "%5C%5Cserver%5Cshare%5Cfile.bin",
+        "%5Cetc%5Ctri.bin",
+        "\\\\server\\share\\tri.bin",
+        "tri.bin%3Astream",
+        "%2E%2E%5Ctri.bin",
+    ] {
+        let (json, files) = gltf(|j| j["buffers"][0]["uri"] = json!(bad));
+        let (model, asked) = read(&json, &files);
+        assert_eq!(
+            model.unwrap_err(),
+            format!("buffer 0: {bad} is outside the folder of the model")
+        );
+        assert_eq!(asked, Vec::<String>::new(), "{bad}");
+    }
+}
+
+#[test]
+fn the_asset_must_say_gltf_2() {
+    assert_eq!(
+        broken(|j| {
+            j.as_object_mut().unwrap().remove("asset");
+        }),
+        "no asset, so no glTF version"
+    );
+    assert_eq!(
+        broken(|j| j["asset"]["version"] = json!("1.0")),
+        "glTF 1.0, not 2.x"
+    );
+    assert_eq!(
+        Model::from_gltf(b"{}", |_| Err("none".into()))
+            .unwrap_err()
+            .to_string(),
+        "no asset, so no glTF version"
+    );
+    // A later minor version is read.
+    let (json, files) = gltf(|j| j["asset"]["version"] = json!("2.1"));
+    assert!(read(&json, &files).0.is_ok());
+}
+
+#[test]
+fn a_view_stays_inside_the_declared_length_of_its_buffer() {
+    // The file has 36 bytes, but the buffer says 24: the last 12 aren't the model's.
+    assert_eq!(
+        broken(|j| j["buffers"][0]["byteLength"] = json!(24)),
+        "buffer view 0: it goes past its buffer"
+    );
+}
+
+#[test]
 fn a_required_extension_is_refused_by_name() {
     assert_eq!(
         broken(|j| j["extensionsRequired"] = json!(["KHR_draco_mesh_compression"])),

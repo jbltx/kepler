@@ -145,14 +145,37 @@ fn each_sample_model_reads_as_before() {
     let folder = Path::new(&folder);
     // `cargo xtask gltf-samples` lists the model files to read, from `samples.toml`.
     let entries = std::fs::read_to_string(folder.join("read.txt")).expect("read.txt");
-    let got: Vec<String> = std::thread::scope(|scope| {
-        let threads: Vec<_> = entries
-            .lines()
-            .map(|entry| scope.spawn(move || line(folder, entry)))
+    let entries: Vec<&str> = entries.lines().collect();
+    // One thread per core, not per model: each holds a whole model in memory.
+    let workers = std::thread::available_parallelism().map_or(4, |n| n.get());
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let mut got: Vec<(usize, String)> = std::thread::scope(|scope| {
+        let threads: Vec<_> = (0..workers.min(entries.len()))
+            .map(|_| {
+                scope.spawn(|| {
+                    let mut done = vec![];
+                    loop {
+                        let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let Some(entry) = entries.get(i) else {
+                            return done;
+                        };
+                        done.push((i, line(folder, entry)));
+                    }
+                })
+            })
             .collect();
-        threads.into_iter().map(|t| t.join().unwrap()).collect()
+        threads
+            .into_iter()
+            .flat_map(|t| t.join().unwrap())
+            .collect()
     });
-    let mut got = got.join("\n");
+    // The order of the manifest, whichever thread read each model.
+    got.sort_by_key(|&(i, _)| i);
+    let mut got = got
+        .into_iter()
+        .map(|(_, line)| line)
+        .collect::<Vec<_>>()
+        .join("\n");
     got.push('\n');
     let expected_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/samples.txt");
     if std::env::var_os("KEPLER_GLTF_SAMPLES_WRITE").is_some() {

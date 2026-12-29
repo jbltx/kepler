@@ -36,6 +36,8 @@ fn error<T>(why: impl Into<String>) -> Result<T, Error> {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Root {
+    /// Optional to serde, so that its absence gets a clear message.
+    asset: Option<JAsset>,
     /// Extensions that a reader must understand. This one understands none yet.
     #[serde(default)]
     extensions_required: Vec<String>,
@@ -192,6 +194,11 @@ struct JTarget {
 }
 
 #[derive(Deserialize)]
+struct JAsset {
+    version: String,
+}
+
+#[derive(Deserialize)]
 struct JSampler {
     input: usize,
     output: usize,
@@ -212,6 +219,14 @@ pub fn read(bytes: &[u8], files: &mut Files) -> Result<Model, Error> {
             None => format!("neither GLB nor the JSON of glTF: {e}"),
         })
     })?;
+    match &root.asset {
+        None => return error("no asset, so no glTF version".to_owned()),
+        // A later minor version must stay readable by a 2.0 reader.
+        Some(asset) if !asset.version.starts_with("2.") => {
+            return error(format!("glTF {}, not 2.x", asset.version));
+        }
+        Some(_) => {}
+    }
     if let Some(extension) = root.extensions_required.first() {
         return error(format!(
             "needs the extension {extension}, which isn't supported"
@@ -322,6 +337,14 @@ fn buffers<'a>(
                 buffer.byte_length
             )));
         }
+        // Views must stay inside the declared length, not the whole file.
+        let data = match data {
+            Cow::Borrowed(b) => Cow::Borrowed(&b[..buffer.byte_length]),
+            Cow::Owned(mut b) => {
+                b.truncate(buffer.byte_length);
+                Cow::Owned(b)
+            }
+        };
         buffers.push(data);
     }
     Ok(buffers)
@@ -348,7 +371,12 @@ fn fetch(uri: &str, files: &mut Files) -> Result<Vec<u8>, String> {
         ));
     }
     let path = percent_decoded(uri)?;
-    if path.starts_with('/') || path.split(['/', '\\']).any(|part| part == "..") {
+    // After decoding, so that `%5C%5Cserver` or `C%3A%5C` can't name another place. A `:` could
+    // also name a drive or, on Windows, a stream of a file.
+    if path.starts_with(['/', '\\'])
+        || path.contains(':')
+        || path.split(['/', '\\']).any(|part| part == "..")
+    {
         return Err(format!("{uri} is outside the folder of the model"));
     }
     files(&path).map_err(|e| format!("{path}: {e}"))
