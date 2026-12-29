@@ -300,15 +300,19 @@ enum Due {
 
 impl<'w> Runtime<'w> {
     pub fn new(world: &'w World) -> Self {
+        // One lookup of the part, not three: each call that changes UGAS pays for it.
+        let loaded = world.part::<Loaded>(CONTENT);
+        let content = loaded.content.clone();
+        let keeps_attempts = loaded.attempts;
         Self {
-            content: content(world),
+            content,
             clock: world.resource_mut(),
             events: world.resource_mut(),
             controllers: world.write(),
             anchors: world.read(),
-            notes: notes(world),
+            notes: Ref::map(loaded, |loaded| &loaded.notes),
             only: None,
-            attempts: keeps_attempts(world).then(|| world.write()),
+            attempts: keeps_attempts.then(|| world.write()),
             committing: None,
         }
     }
