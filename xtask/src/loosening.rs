@@ -1,9 +1,9 @@
 //! A change may tighten a gate, but not loosen it. A loosening needs the commit status
-//! `gate-review` from a reviewer who didn't write the PR. CI then sets `KEPLER_GATE_REVIEWED=1`,
-//! and this check steps aside.
+//! `gate-review` from a reviewer who didn't write the PR.
 //!
-//! It compares the gate files with where the change started: what CI says, or where the branch
-//! left `main`.
+//! On a PR, the check `loosening` decides that, apart from the gate: see `gate_review.rs`. A status
+//! doesn't start a run of the gate, so the gate never asks. Here, `rules` tells somebody who works
+//! on a branch early, against where the branch left `main`.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -17,11 +17,11 @@ use crate::{
     Result,
     baselines::{self, Better},
     mutants,
-    run::{bytes_in, output},
+    run::{bytes_in, output_in},
     unsafes,
 };
 
-/// Set by CI once a reviewer set the status `gate-review` on the PR's last commit.
+/// Set by somebody who knows that a reviewer accepts the gate changes, so that `rules` passes.
 const REVIEWED: &str = "KEPLER_GATE_REVIEWED";
 
 const BUDGETS: &str = "gates/budgets.json";
@@ -41,54 +41,90 @@ const TOMLS: [&str; 3] = [
 ];
 
 pub fn check(problems: &mut Vec<String>) -> Result {
-    if std::env::var(REVIEWED).is_ok_and(|v| v == "1") {
-        println!("{REVIEWED}=1: a reviewer accepted the gate changes");
-        return Ok(());
-    }
-    // On `main`, the change is already in.
-    if std::env::var("GITHUB_EVENT_NAME").is_ok_and(|e| e != "pull_request") {
+    let env = |name: &str| std::env::var(name).ok();
+    if let Some(why) = steps_aside(env(REVIEWED).as_deref(), env("GITHUB_ACTIONS").as_deref()) {
+        println!("{why}");
         return Ok(());
     }
     let base = mutants::base()?;
-    let files = Files { base: &base };
+    let files = Files {
+        dir: Path::new("."),
+        base: &base,
+        head: None,
+    };
     let found = loosened(&files)?;
     if !found.is_empty() {
         problems.extend(found);
         problems.push(format!(
             "These loosen a gate. Undo them, or ask a reviewer who didn't write the PR for the \
-             status `gate-review`: CI then sets {REVIEWED}=1"
+             status `gate-review`: the check `loosening` passes then. Set {REVIEWED}=1 to pass \
+             here"
         ));
     }
     Ok(())
 }
 
+/// Why `rules` doesn't compare the gates here, if it doesn't.
+fn steps_aside(reviewed: Option<&str>, actions: Option<&str>) -> Option<String> {
+    if reviewed == Some("1") {
+        return Some(format!(
+            "{REVIEWED}=1: a reviewer accepted the gate changes"
+        ));
+    }
+    // On a PR, the check `loosening` decides, and it reads `gate-review` whenever it comes. A gate
+    // that failed here would wait for a rerun. On `main`, the change is already in.
+    (actions == Some("true")).then(|| {
+        "the check `loosening` compares the gates, see .github/workflows/loosening.yml".to_owned()
+    })
+}
+
+/// The gate files that a finding of `loosened` names.
+pub fn paths(found: &[String]) -> BTreeSet<&str> {
+    found
+        .iter()
+        .map(|f| f.split_once(": ").map_or(f.as_str(), |(path, _)| path))
+        .collect()
+}
+
 /// Each gate file as it was and as it is: `None` if it isn't there.
-trait Versions {
+pub trait Versions {
     fn before(&self, path: &str) -> Result<Option<String>>;
     fn now(&self, path: &str) -> Result<Option<String>>;
     /// The files in a folder, before and now.
     fn list(&self, folder: &str) -> Result<BTreeSet<String>>;
 }
 
-struct Files<'a> {
-    base: &'a str,
+/// The files at `base`, and at `head` or in the working tree.
+pub struct Files<'a> {
+    /// The checkout.
+    pub dir: &'a Path,
+    pub base: &'a str,
+    pub head: Option<&'a str>,
+}
+
+/// A file at a commit, exactly: `None` if it isn't there.
+fn at(dir: &Path, commit: &str, path: &str) -> Result<Option<String>> {
+    let at = format!("{commit}:{path}");
+    if output_in(dir, "git", &["cat-file", "-e", &at]).is_err() {
+        return Ok(None);
+    }
+    // Exactly, as `output_in` drops the last line break.
+    let bytes = bytes_in(dir, "git", &["show", &at])?;
+    String::from_utf8(bytes)
+        .map(Some)
+        .map_err(|e| format!("{at}: {e}"))
 }
 
 impl Versions for Files<'_> {
     fn before(&self, path: &str) -> Result<Option<String>> {
-        let at = format!("{}:{path}", self.base);
-        if output("git", &["cat-file", "-e", &at]).is_err() {
-            return Ok(None);
-        }
-        // Exactly, as `output` drops the last line break.
-        let bytes = bytes_in(Path::new("."), "git", &["show", &at])?;
-        String::from_utf8(bytes)
-            .map(Some)
-            .map_err(|e| format!("{at}: {e}"))
+        at(self.dir, self.base, path)
     }
 
     fn now(&self, path: &str) -> Result<Option<String>> {
-        match std::fs::read_to_string(path) {
+        if let Some(head) = self.head {
+            return at(self.dir, head, path);
+        }
+        match std::fs::read_to_string(self.dir.join(path)) {
             Ok(text) => Ok(Some(text)),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(format!("can't read {path}: {e}")),
@@ -96,21 +132,19 @@ impl Versions for Files<'_> {
     }
 
     fn list(&self, folder: &str) -> Result<BTreeSet<String>> {
-        let before = output(
-            "git",
-            &["ls-tree", "-r", "--name-only", self.base, "--", folder],
-        )?;
-        let now = output(
-            "git",
-            &[
+        let git = |args: &[&str]| output_in(self.dir, "git", args);
+        let before = git(&["ls-tree", "-r", "--name-only", self.base, "--", folder])?;
+        let now = match self.head {
+            Some(head) => git(&["ls-tree", "-r", "--name-only", head, "--", folder])?,
+            None => git(&[
                 "ls-files",
                 "--cached",
                 "--others",
                 "--exclude-standard",
                 "--",
                 folder,
-            ],
-        )?;
+            ])?,
+        };
         Ok(before
             .lines()
             .chain(now.lines())
@@ -121,7 +155,7 @@ impl Versions for Files<'_> {
 }
 
 /// What loosened, one line each.
-fn loosened(files: &impl Versions) -> Result<Vec<String>> {
+pub fn loosened(files: &impl Versions) -> Result<Vec<String>> {
     let mut found = vec![];
     let mut numbers = |path: &str, better: Option<Better>| -> Result {
         let before = json(path, files.before(path)?)?;
@@ -387,6 +421,27 @@ mod tests {
         fake.before.insert(path, before.into());
         fake.now.insert(path, now.into());
         loosened(&fake).unwrap()
+    }
+
+    #[test]
+    fn ci_leaves_it_to_the_check_loosening() {
+        assert!(steps_aside(None, Some("true")).is_some());
+        assert!(steps_aside(Some("1"), None).is_some());
+        assert_eq!(steps_aside(None, None), None);
+        assert_eq!(steps_aside(Some("0"), Some("false")), None);
+    }
+
+    #[test]
+    fn names_the_files_of_the_findings() {
+        let found = [
+            "gates/golden/a.json: changed".to_owned(),
+            "Cargo.toml: workspace.lints.rust.x: \"allow\" is new".to_owned(),
+            "gates/golden/a.json: again".to_owned(),
+        ];
+        assert_eq!(
+            paths(&found).into_iter().collect::<Vec<_>>(),
+            ["Cargo.toml", "gates/golden/a.json"]
+        );
     }
 
     #[test]
