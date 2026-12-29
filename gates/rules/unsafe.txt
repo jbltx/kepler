@@ -20,6 +20,7 @@ gates/scripts/tasks/t5.rs 5 review # A script for a grader task. Natively it cal
 gates/scripts/tests/grade.rs 4 review # The functions that the native scripts of the grader call.
 sdk/src/lib.rs 6 wasm32 # The exports of a script, and its allocator.
 sdk/src/wasm.rs 18 wasm32 # The calls to the engine, and the allocator of a script.
+sdk/tests/addresses/mod.rs 11 review # A test's allocator that runs native scripts at other addresses, from a region it never gives back, and leaves the rest to `System`.
 sdk/tests/engine/src/wasm.rs 13 wasm32 # A test engine as a wasm module.
 sdk/tests/mischief/src/lib.rs 3 wasm32 # Scripts that misbehave on purpose, inside their own memory.
 xtask/src/machine.rs 1 review # Sets a variable before any thread starts.
