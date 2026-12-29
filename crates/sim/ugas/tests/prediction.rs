@@ -517,6 +517,23 @@ fn a_replay_runs_the_steps_after_the_checkpoint() {
 }
 
 #[test]
+fn a_client_that_never_steps_replays_what_was_due_before_each_request() {
+    let content = content();
+    let mut client = Side::client(&content, Limits::default());
+    let mut server = Side::new(&content);
+    // Bolt's cooldown, from 0 to 1 s.
+    server.apply("BoltCooldown");
+    let state = update(1, 0, &[], &server);
+    client.ticks(66);
+    assert_eq!(client.predict("Bolt").predicted, Ok(()));
+
+    // At 1.1 s, the cooldown of the State has ended before the Bolt is made again.
+    assert_eq!(client.update(&state), applied(&[1], &[]));
+    assert_eq!(client.tags("Cooldown.Bolt"), 1);
+    assert_eq!(client.mana(), 90.0);
+}
+
+#[test]
 fn a_replay_makes_a_prediction_at_its_own_time_and_emits_nothing() {
     let content = content();
     let mut client = Side::client(&content, Limits::default());
