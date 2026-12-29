@@ -34,14 +34,21 @@ fn scattered(f0: vec3f, ab: vec2f) -> array<vec3f, 2> {
 // Where to look in the cube of a probe captured at `at` for the light that comes to `p` from
 // `direction`: towards where the ray leaves the box from `low` to `high`, as if all that the
 // probe saw lay on the box (Lagarde, "Local Image-based Lighting With Parallax-corrected
-// Cubemap", 2012). `p` is inside the box.
+// Cubemap", 2012). A point outside the box, in the probe's fade, looks from the nearest point
+// of the box: from outside, the ray could leave behind it.
 fn box_projected(p: vec3f, direction: vec3f, low: vec3f, high: vec3f, at: vec3f) -> vec3f {
-    // Along an axis that the ray doesn't go, it never leaves.
-    let d = select(direction, vec3f(1e-6), abs(direction) < vec3f(1e-6));
-    let leaves = max((high - p) / d, (low - p) / d);
+    let q = clamp(p, low, high);
+    // Along an axis that the ray doesn't go, it never leaves. Dividing by a stand-in would give
+    // 0 on the upper face of that axis.
+    let parallel = abs(direction) < vec3f(1e-6);
+    let d = select(direction, vec3f(1.0), parallel);
+    let leaves = select(max((high - q) / d, (low - q) / d), vec3f(NEVER), parallel);
     let t = min(min(leaves.x, leaves.y), leaves.z);
-    return p + direction * t - at;
+    return q + direction * select(t, 0.0, t == NEVER) - at;
 }
+
+// Farther than any box.
+const NEVER: f32 = 3.0e38;
 
 // How much a probe lights `p`: all of it inside its box, such as on the walls and the floor of a
 // room, then less to nothing `fade` outside.

@@ -185,6 +185,45 @@ fn a_point_of_the_room_reflects_at_the_pixel_where_the_probe_saw_it() {
     }
 }
 
+/// Points on the box's upper faces and just outside it, in the probe's fade, with the place where
+/// each looks: where the ray leaves the box.
+const EDGES: [(Vec3, Vec3, Vec3); 7] = [
+    // On a face, along it: the ray leaves through another face.
+    (Vec3::new(4.0, 1.0, 0.0), Vec3::Z, Vec3::new(4.0, 1.0, 3.0)),
+    (Vec3::new(0.0, 3.0, 0.0), Vec3::X, Vec3::new(4.0, 3.0, 0.0)),
+    (Vec3::new(1.0, 1.0, 3.0), Vec3::Y, Vec3::new(1.0, 3.0, 3.0)),
+    // In the fade, beyond a face: from the nearest point of the box.
+    (Vec3::new(4.2, 1.0, 0.0), Vec3::Z, Vec3::new(4.0, 1.0, 3.0)),
+    (Vec3::new(4.2, 1.0, 0.0), Vec3::X, Vec3::new(4.0, 1.0, 0.0)),
+    (
+        Vec3::new(4.2, 1.0, 0.0),
+        Vec3::new(-1.0, 0.0, 0.0),
+        Vec3::new(-4.0, 1.0, 0.0),
+    ),
+    (
+        Vec3::new(0.0, -0.3, 3.2),
+        Vec3::new(0.0, 1.0, -1.0),
+        Vec3::new(0.0, 3.0, 0.0),
+    ),
+];
+
+#[test]
+fn a_ray_from_a_face_or_the_fade_leaves_where_it_meets_the_box() {
+    for (p, d, there) in EDGES {
+        let looked = box_projected(p, d.normalized().unwrap(), &ROOM);
+        assert!(
+            (looked - (there - ROOM.at)).length() < 1e-4,
+            "{p:?} {d:?}: {looked:?}"
+        );
+        assert!(weight(p, &ROOM) > 0.0);
+    }
+    // A ray that goes nowhere stays where it is.
+    assert_eq!(
+        box_projected(Vec3::new(5.0, 1.0, 0.0), Vec3::ZERO, &ROOM),
+        Vec3::new(4.0, 1.0, 0.0) - ROOM.at
+    );
+}
+
 #[test]
 fn a_probe_lights_its_box_and_fades_outside_it() {
     // Inside, and on the floor and the walls.
@@ -793,6 +832,33 @@ fn the_shader_gives_the_same_numbers() {
                 });
             }
         }
+    }
+    // The faces of the box and its fade.
+    for (p, direction, _) in EDGES {
+        let direction = direction.normalized().unwrap();
+        let s = white(0.5, 0.0);
+        let light = around_light(&s, 0.5, [1.0; 3], [1.0; 3]);
+        expected.push([light[0], light[1], light[2], weight(p, &ROOM)]);
+        let looked = box_projected(p, direction, &ROOM);
+        expected.push([looked.x, looked.y, looked.z, 0.0]);
+        cases.push(Case {
+            color: s.color,
+            roughness: s.roughness,
+            specular: [1.0; 3],
+            metalness: s.metalness,
+            irradiance: [1.0; 3],
+            nv: 0.5,
+            p: v(p),
+            fade: ROOM.fade,
+            direction: v(direction),
+            padding: 0.0,
+            low: v(ROOM.low),
+            more: 0.0,
+            high: v(ROOM.high),
+            most: 0.0,
+            at: v(ROOM.at),
+            last: 0.0,
+        });
     }
     let source = brdf::wgsl() + include_str!("../brdf.wgsl") + include_str!("../ibl.wgsl") + CASES;
     let got = compute(&gpu, &source, bytemuck::cast_slice(&cases), expected.len());

@@ -506,18 +506,29 @@ fn scattered(f0: f32, scale: f32, bias: f32) -> (f32, f32) {
 }
 
 /// Where to look in `probe`'s cube for the light that comes to `p` from `direction`: towards
-/// where the ray leaves its box, as `box_projected` in `ibl.wgsl`. `p` is inside the box.
+/// where the ray leaves its box, as `box_projected` in `ibl.wgsl`. A point outside the box, in
+/// the probe's fade, looks from the nearest point of the box.
 #[must_use]
 pub fn box_projected(p: Vec3, direction: Vec3, probe: &Probe) -> Vec3 {
-    let safe = |d: f32| if d.abs() < 1e-6 { 1e-6 } else { d };
-    let leaves = |p: f32, d: f32, low: f32, high: f32| {
-        let d = safe(d);
-        ((high - p) / d).max((low - p) / d)
+    const NEVER: f32 = 3.0e38;
+    let q = Vec3::new(
+        p.x.clamp(probe.low.x, probe.high.x),
+        p.y.clamp(probe.low.y, probe.high.y),
+        p.z.clamp(probe.low.z, probe.high.z),
+    );
+    // Along an axis that the ray doesn't go, it never leaves.
+    let leaves = |q: f32, d: f32, low: f32, high: f32| {
+        if d.abs() < 1e-6 {
+            NEVER
+        } else {
+            ((high - q) / d).max((low - q) / d)
+        }
     };
-    let t = leaves(p.x, direction.x, probe.low.x, probe.high.x)
-        .min(leaves(p.y, direction.y, probe.low.y, probe.high.y))
-        .min(leaves(p.z, direction.z, probe.low.z, probe.high.z));
-    p + direction * t - probe.at
+    let t = leaves(q.x, direction.x, probe.low.x, probe.high.x)
+        .min(leaves(q.y, direction.y, probe.low.y, probe.high.y))
+        .min(leaves(q.z, direction.z, probe.low.z, probe.high.z));
+    let t = if t == NEVER { 0.0 } else { t };
+    q + direction * t - probe.at
 }
 
 /// How much `probe` lights `p`, as `probe_weight` in `ibl.wgsl`: 1 inside its box, less to 0 at
