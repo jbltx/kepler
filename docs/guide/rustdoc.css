@@ -1,13 +1,14 @@
 /*
- * Mono for rustdoc. Pass with `--extend-css` (or `--default-theme light` plus this file).
- * Overrides rustdoc's own theme variables for its light and dark themes, so the API pages
- * match the Kepler docs. Greys are neutral (R = G = B). Source: kepler-cloud packages/ui/rustdoc/mono.css.
- *
- * Checked against rustdoc 1.100 in kepler, which builds its API pages with this file. Kepler's
- * changes: `--button-border-color` isn't a rustdoc variable, so the toolbar's buttons and the
- * settings' boxes use `--settings-button-border-focus` and `--settings-input-border-color`. The
- * highlight and link colours that the original left out, such as `self` and `?`, follow Mono too.
+ * Mono for rustdoc (checked against rustdoc 1.100). Pass with `--extend-css`.
+ * Overrides rustdoc's theme variables for its light and dark themes, so the API pages match the
+ * Kepler docs. Greys are neutral (R = G = B). The ayu theme is left as rustdoc ships it: people who
+ * pick ayu want ayu. Only set variables rustdoc defines; `cargo xtask docs` refuses others.
+ * Source: kepler-cloud packages/ui/rustdoc/mono.css. Engine copy: jbltx/kepler docs/guide/rustdoc.css.
  */
+
+/* The docs site serves these files next to the API pages (apps/web/public/fonts). Both fonts are OFL. */
+@font-face { font-family: "Hanken Grotesk"; src: url("/fonts/hanken-grotesk.woff2") format("woff2"); font-weight: 400 600; font-display: swap; }
+@font-face { font-family: "Fragment Mono"; src: url("/fonts/fragment-mono.woff2") format("woff2"); font-weight: 400; font-display: swap; }
 
 :root {
   --font-family: "Hanken Grotesk", "Helvetica Neue", Arial, sans-serif;
@@ -55,20 +56,20 @@ code, pre, .code-header, .docblock code, .docblock pre, .item-name, .sidebar .lo
   --code-highlight-kw-2-color: #000000;
   --code-highlight-prelude-color: #000000;
   --code-highlight-prelude-val-color: #2F5B8A;
-  --code-highlight-attribute-color: #666666;
   --code-highlight-self-color: #000000;
   --code-highlight-question-mark-color: #000000;
+  --code-highlight-attribute-color: #666666;
+  --attribute-link-color: #000000;
   --type-link-color: #000000;
   --trait-link-color: #000000;
   --assoc-item-link-color: #000000;
   --function-link-color: #000000;
   --macro-link-color: #000000;
   --keyword-link-color: #000000;
-  --attribute-link-color: #000000;
   --mod-link-color: #000000;
 }
 
-:root[data-theme="dark"], :root[data-theme="ayu"] {
+:root[data-theme="dark"] {
   --main-background-color: #000000;
   --main-color: #F4F4F4;
   --settings-input-color: #F4F4F4;
@@ -101,16 +102,16 @@ code, pre, .code-header, .docblock code, .docblock pre, .item-name, .sidebar .lo
   --code-highlight-kw-2-color: #FFFFFF;
   --code-highlight-prelude-color: #FFFFFF;
   --code-highlight-prelude-val-color: #8DB3DC;
-  --code-highlight-attribute-color: #ADADAD;
   --code-highlight-self-color: #FFFFFF;
   --code-highlight-question-mark-color: #FFFFFF;
+  --code-highlight-attribute-color: #ADADAD;
+  --attribute-link-color: #FFFFFF;
   --type-link-color: #FFFFFF;
   --trait-link-color: #FFFFFF;
   --assoc-item-link-color: #FFFFFF;
   --function-link-color: #FFFFFF;
   --macro-link-color: #FFFFFF;
   --keyword-link-color: #FFFFFF;
-  --attribute-link-color: #FFFFFF;
   --mod-link-color: #FFFFFF;
 }
 
