@@ -236,6 +236,7 @@ fn a_remote_agent_adds_a_block_of_the_project_and_reads_the_log() {
     );
 
     let from = |from: &str| json!({ "do": "add", "name": "lava", "from": from });
+    // The protocol refuses it, so it never reaches the hub.
     let refused = ada.fails("block", from(".kepler"));
     assert!(
         refused.contains("\".kepler\"") && refused.contains("`.kepler` belongs to the hub"),
@@ -252,8 +253,8 @@ fn a_remote_agent_adds_a_block_of_the_project_and_reads_the_log() {
     let retro = ada.ok("retro", json!({}));
     assert!(
         retro.contains("refused calls: 3")
-            && retro.contains("readBlock: notAllowed: 1")
-            && retro.contains("block: badRequest: 1"),
+            && retro.contains("readBlock: notFound: 1")
+            && retro.contains("block: badRequest: 2"),
         "{retro}"
     );
     let audit = ada.ok("audit", json!({ "what": "entities/hero.json#/ownedTags" }));

@@ -183,6 +183,18 @@ fn fetch(
                 bad.reason
             )
         })?;
+        // The protocol refuses these, so the hub would only say that the call doesn't parse.
+        let first = registry.doc().split('/').next().unwrap_or_default();
+        let wrong = if !registry.pointer().is_empty() {
+            Some("a registry is a folder, without `#`")
+        } else if first.eq_ignore_ascii_case(".kepler") {
+            Some("`.kepler` belongs to the hub")
+        } else {
+            None
+        };
+        if let Some(wrong) = wrong {
+            return Err(format!("nothing changed: {}: {wrong}", quote(from)));
+        }
         let request = Request::ReadBlock {
             registry,
             name: name.into(),
@@ -560,6 +572,15 @@ mod tests {
         let (fetched, asked) = fetch_with("../registry", "lava", Ok(Reply::Done));
         assert!(fetched.unwrap_err().contains("is no folder of the project"));
         assert!(asked.is_empty());
+        for (from, why) in [
+            (".Kepler/registry", "`.kepler` belongs to the hub"),
+            ("registry#/lava", "without `#`"),
+        ] {
+            let (fetched, asked) = fetch_with(from, "lava", Ok(Reply::Done));
+            let fetched = fetched.unwrap_err();
+            assert!(fetched.contains(why), "{fetched}");
+            assert!(asked.is_empty());
+        }
         let wrong = fetch_with("registry", "lava", block(Some(BTreeMap::new())));
         assert!(wrong.0.unwrap_err().starts_with("nothing changed: "));
 
