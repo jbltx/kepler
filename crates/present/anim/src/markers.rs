@@ -38,6 +38,11 @@ pub enum Constraint {
     Reach { target: String, within: f32 },
     /// During each window its `axis`, in the bone's space, points at the game's target `target`.
     Look { target: String, axis: Vec3 },
+    /// On the knee or elbow bone of a limb, away from the bone: during each window, the knee or
+    /// elbow faces this point as the clip moves it, whatever side of the goal's line the clip
+    /// bends the limb to. It keeps a nearly straight limb from flipping. It promises nothing that
+    /// [`Model::measure`] could miss.
+    Pole,
 }
 
 /// A [`Constraint`] without its numbers, to name it and to find its limit.
@@ -46,6 +51,7 @@ pub enum Kind {
     Planted,
     Reach,
     Look,
+    Pole,
 }
 
 impl Constraint {
@@ -55,6 +61,7 @@ impl Constraint {
             Self::Planted => Kind::Planted,
             Self::Reach { .. } => Kind::Reach,
             Self::Look { .. } => Kind::Look,
+            Self::Pole => Kind::Pole,
         }
     }
 }
@@ -66,6 +73,7 @@ impl Kind {
             Self::Planted => "planted",
             Self::Reach => "reach",
             Self::Look => "look",
+            Self::Pole => "pole",
         }
     }
 
@@ -76,18 +84,20 @@ impl Kind {
     ///   at the distance of arena's camera. The walk of demo 2 slid more than a metre.
     /// - A hand may miss its target by 5 cm, about half the width of a hand.
     /// - A head may look 10° away, which the eye doesn't see on a character that turns.
+    /// - A pole has no limit: [`Model::measure`] never gives one a miss.
     #[must_use]
     pub fn limit(self) -> f32 {
         match self {
             Self::Planted | Self::Reach => 0.05,
             Self::Look => 10.0,
+            Self::Pole => f32::INFINITY,
         }
     }
 
     #[must_use]
     pub fn unit(self) -> &'static str {
         match self {
-            Self::Planted | Self::Reach => "m",
+            Self::Planted | Self::Reach | Self::Pole => "m",
             Self::Look => "deg",
         }
     }
@@ -175,9 +185,15 @@ impl Model {
     ///   { "name": "RightHand", "bone": "RightHand", "offset": [0, 0, 0.08],
     ///     "constraint": { "kind": "reach", "target": "foe", "within": 0.1 },
     ///     "windows": [[0.4, 0.6]] },
-    ///   { "name": "LeftToes", "windows": [] }
+    ///   { "name": "LeftToes", "windows": [] },
+    ///   { "name": "LeftKnee", "bone": "LeftLowerLeg", "offset": [0, 0, 0.5],
+    ///     "constraint": { "kind": "pole" }, "windows": [[0, 1.2]] }
     /// ] }
     /// ```
+    ///
+    /// A `pole` sits on the bone of a knee or an elbow, the lower bone of a limb, with an offset
+    /// away from the bone: here half a metre in front of the knee. While it counts, the IK puts the
+    /// knee on the side of that point, so a nearly straight leg can't flip. See [`Constraint::Pole`].
     ///
     /// Each window goes from a time of the clip to the same or a later one. In a clip that loops, it
     /// may also end before it starts, and then goes across the seam: see [`Marker::windows`].
@@ -254,6 +270,7 @@ impl Model {
                 target,
                 axis: Vec3::new(x, y, z),
             },
+            ConstraintText::Pole => Constraint::Pole,
         });
         if let Some(i) = markers.iter().position(|m| m.name == entry.name) {
             let marker = &mut markers[i];
@@ -398,7 +415,8 @@ impl Model {
 
     /// Plays clip `clip` as `play` says, and says how far each of its markers misses its
     /// constraint: how far a planted one slides, how far a reaching one stays from its target, and
-    /// how many degrees a looking one turns away from its target.
+    /// how many degrees a looking one turns away from its target. A pole promises nothing to
+    /// measure, so it has no miss.
     ///
     /// With [`Play::ik`] the clip goes through an [`Ik`], frame by frame, as in the picture. A loop
     /// plays three times and is measured the second time, so that what the IK holds across the
@@ -436,7 +454,7 @@ impl Model {
                 let place =
                     Matrix::from_trs(Vec3::Z * (play.speed * seconds), Quat::IDENTITY, scale);
                 let pose = if play.ik {
-                    ik.update(self, Some(clip), s, &place);
+                    ik.update(self, Some(clip), s, &place, play.targets);
                     ik.pose(self, Some(clip), s, &place, play.targets)
                 } else {
                     self.pose(Some(clip), s)
@@ -461,7 +479,7 @@ impl Model {
             targets.find(|(n, _)| *n == name).map(|(_, at)| *at)
         };
         let mut misses = vec![];
-        for (i, marker) in markers.iter().enumerate() {
+        'markers: for (i, marker) in markers.iter().enumerate() {
             let mut worst: f32 = 0.0;
             for &[from, to] in &marker.windows {
                 // Across the seam the clip starts again, and the game goes on.
@@ -497,6 +515,7 @@ impl Model {
                             .fold(0.0, max),
                         None => f32::INFINITY,
                     },
+                    Constraint::Pole => continue 'markers,
                 };
                 worst = max(worst, by);
             }
@@ -583,6 +602,7 @@ enum ConstraintText {
     Planted,
     Reach { target: String, within: f32 },
     Look { target: String, axis: [f32; 3] },
+    Pole,
 }
 
 /// Along the floor only.

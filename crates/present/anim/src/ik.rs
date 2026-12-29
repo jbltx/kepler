@@ -2,9 +2,17 @@
 //! and moves each `reach` marker to the target that the game gives.
 //!
 //! A marker moves with the two bones of its limb ([`Model::limb`]): the thigh and the shin for a
-//! foot, the upper arm and the forearm for a hand. The knee or the elbow stays in the plane where
-//! the clip bends it, so it never flips. When the toes and the ankle of one foot are both held,
-//! the ankle goes first, and then only the foot turns, to put the toes on theirs.
+//! foot, the upper arm and the forearm for a hand. When the toes and the ankle of one foot are both
+//! held, the ankle goes first, and then only the foot turns, to put the toes on theirs.
+//!
+//! The knee or the elbow goes to one side of the line from the hip to the goal. No rule on the pose
+//! of one frame alone keeps that side steady while the limb is nearly straight (#527), so:
+//!
+//! - A `pole` marker on the knee or elbow bone, with an offset away from the bone, is a point that
+//!   the joint faces, where the clip puts it. It moves as the clip moves, so the side does too.
+//! - Without one, [`Ik`] keeps the side of each limb from its last update. The side follows the
+//!   clip's bend as it turns, but never jumps across the goal's line. A new clip, or a limb that
+//!   the IK lets go, starts again from the clip's bend.
 //!
 //! [`Ik`] keeps where each planted marker touched the floor, in the world. The picture calls
 //! [`Ik::update`] once a tick and [`Ik::pose`] for each frame. [`Model::measure`] plays a clip
@@ -15,34 +23,64 @@ use kepler_math::{
     Quat, Vec3,
     f32::{clamp, max},
 };
+use std::collections::BTreeMap;
 
 /// Seconds of the clip over which a marker lets go after its window, and a reaching one comes in
 /// before it. A planted foot that slid 7 cm would pop that far in one frame without it.
 pub const FADE: f32 = 0.1;
 
 /// The sine of the angle between the two bones of a limb below which [`Model::two_bone`] takes the
-/// limb as straight. Well above the rounding of `f32`, and far below a bend a clip means.
+/// limb as straight, when it has no side to keep. Well above the rounding of `f32`, and far below a
+/// bend a clip means.
 const STRAIGHT: f32 = 1e-3;
 
-/// Where the planted markers of one clip touched the floor, in the world. Only the picture keeps
-/// it, so it never changes a state hash.
+/// The cosine between the clip's bend and the side that a limb keeps above which a clear bend
+/// gives the side by itself. Below it the side turns less and less, and not at all once the bend
+/// is square to the side or past it.
+const AGREE: f32 = 0.5;
+
+/// Where the planted markers of one clip touched the floor, in the world, and the side of each
+/// knee and elbow. Only the picture keeps it, so it never changes a state hash.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Ik {
     clip: Option<usize>,
     /// One for each marker of the clip: where it is held, and whether it was inside a window at
     /// the last update. A pin outside a window still holds while it fades.
     pins: Vec<Option<(Vec3, bool)>>,
+    /// For each limb that the IK moved at the last update, by its lower bone: the side of the goal's
+    /// line where its middle joint went, in the model's space.
+    sides: BTreeMap<usize, Vec3>,
+}
+
+/// What [`Model::two_bone`] knows about the side of its middle joint, besides the clip's bend.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Hint {
+    /// A point that the middle joint faces, in the model's space, and how much it counts: from 0
+    /// to 1.
+    pub pole: Option<(Vec3, f32)>,
+    /// The side where the middle joint went the last time. It stays on that side of the goal's
+    /// line, and turns with the clip's bend.
+    pub last: Option<Vec3>,
 }
 
 impl Ik {
     /// Holds each planted marker of `clip` that comes into a window at `seconds` where it is now,
-    /// and lets go of those whose fade has ended. `place` takes the model's space to the world's.
-    /// A new clip starts with nothing held.
-    pub fn update(&mut self, model: &Model, clip: Option<usize>, seconds: f32, place: &Matrix) {
+    /// and lets go of those whose fade has ended. Keeps the side of each limb that the IK moves,
+    /// with the game's `targets`. `place` takes the model's space to the world's. A new clip starts
+    /// with nothing held and no sides.
+    pub fn update(
+        &mut self,
+        model: &Model,
+        clip: Option<usize>,
+        seconds: f32,
+        place: &Matrix,
+        targets: &[(&str, Vec3)],
+    ) {
         let markers = markers(model, clip);
         if self.clip != clip || self.pins.len() != markers.len() {
             self.clip = clip;
             self.pins = vec![None; markers.len()];
+            self.sides.clear();
         }
         let (length, loops) = timing(model, clip);
         let mut landing = vec![];
@@ -61,16 +99,16 @@ impl Ik {
                 *was = false;
             }
         }
-        if landing.is_empty() {
-            return;
+        if !landing.is_empty() {
+            // Where the picture shows it, with what is already held: a toe lands where the held
+            // ankle puts it, so that both can stay.
+            let globals = model.globals(&self.pose(model, clip, seconds, place, &[]));
+            for i in landing {
+                let marker = &markers[i];
+                self.pins[i] = Some((place.point(globals[marker.bone].point(marker.offset)), true));
+            }
         }
-        // Where the picture shows it, with what is already held: a toe lands where the held
-        // ankle puts it, so that both can stay.
-        let globals = model.globals(&self.pose(model, clip, seconds, place, &[]));
-        for i in landing {
-            let marker = &markers[i];
-            self.pins[i] = Some((place.point(globals[marker.bone].point(marker.offset)), true));
-        }
+        self.sides = self.solve(model, clip, seconds, place, targets).1;
     }
 
     /// The pose of `clip` at `seconds`, with its planted markers on their pins and its reaching
@@ -85,12 +123,28 @@ impl Ik {
         place: &Matrix,
         targets: &[(&str, Vec3)],
     ) -> Pose {
+        self.solve(model, clip, seconds, place, targets).0
+    }
+
+    /// [`Ik::pose`], and the side of each limb that it moved, by its lower bone.
+    fn solve(
+        &self,
+        model: &Model,
+        clip: Option<usize>,
+        seconds: f32,
+        place: &Matrix,
+        targets: &[(&str, Vec3)],
+    ) -> (Pose, BTreeMap<usize, Vec3>) {
         let mut pose = model.pose(clip, seconds);
+        let mut sides = BTreeMap::new();
         let Some(inverse) = place.inverse() else {
-            return pose;
+            return (pose, sides);
         };
         let (length, loops) = timing(model, clip);
         let markers = markers(model, clip);
+        // Where the clip puts each pole, before the IK moves the joint that carries it.
+        let start = model.globals(&pose);
+        let mut poles = BTreeMap::new();
         let mut goals = vec![];
         for (i, marker) in markers.iter().enumerate() {
             let weight = weight(marker, seconds, length, loops);
@@ -105,12 +159,23 @@ impl Ik {
                     .iter()
                     .find(|(name, _)| name == target)
                     .map(|&(_, at)| at),
+                Constraint::Pole => {
+                    let at = start[marker.bone].point(marker.offset);
+                    poles.insert(marker.bone, (at, weight));
+                    None
+                }
                 _ => None,
             };
             if let Some(at) = at {
                 goals.push((marker, inverse.point(at), weight));
             }
         }
+        let none = BTreeMap::new();
+        let kept = if self.clip == clip {
+            &self.sides
+        } else {
+            &none
+        };
         // Nearer the root first, so that a foot is held before its toes. A bone between the limb
         // and the marker that an earlier goal holds: turn only below it.
         goals.sort_by_key(|(marker, ..)| model.depth(marker.bone));
@@ -130,12 +195,28 @@ impl Ik {
                 }
                 below = model.nodes[bone].parent;
             }
+            // The toes after the ankle: the ankle has put the knee where the pole and the kept side
+            // want it. Seen from the line to the toes, that side is where the knee is now, and the
+            // pole would turn it about that line, off the ankle's pin.
+            let hint = if sides.contains_key(&lower) {
+                Hint {
+                    pole: None,
+                    last: Some(globals[lower].point(Vec3::ZERO) - globals[upper].point(Vec3::ZERO)),
+                }
+            } else {
+                Hint {
+                    pole: poles.get(&lower).copied(),
+                    last: kept.get(&lower).copied(),
+                }
+            };
             // With the ankle held, the toes are there already, and this changes nothing. While the
             // ankle lets go, the leg takes the rest, and more and more of it.
-            model.two_bone(&mut pose, [upper, lower], marker, goal);
+            if let Some(side) = model.two_bone(&mut pose, [upper, lower], marker, goal, hint) {
+                sides.insert(lower, side);
+            }
             held.push(marker.bone);
         }
-        pose
+        (pose, sides)
     }
 }
 
@@ -162,15 +243,17 @@ impl Model {
     }
 
     /// Turns `upper` and `lower` in `pose` so that the point `marker` comes to `goal`, in the
-    /// model's space, or as near as the limb reaches. The middle joint stays on the side where
-    /// the clip bends it.
+    /// model's space, or as near as the limb reaches. The middle joint goes to a side of the
+    /// goal's line from the clip's bend and `hint`: see the module's notes. Gives that side, or
+    /// `None` if the limb doesn't move.
     pub fn two_bone(
         &self,
         pose: &mut Pose,
         [upper, lower]: [usize; 2],
         marker: &Marker,
         goal: Vec3,
-    ) {
+        hint: Hint,
+    ) -> Option<Vec3> {
         let globals = self.globals(pose);
         let a = globals[upper].point(Vec3::ZERO);
         let b = globals[lower].point(Vec3::ZERO);
@@ -180,20 +263,16 @@ impl Model {
         // A goal right at the root gives no direction: fold the limb along the clip's own.
         let dir = to.normalized().or_else(|| (c - a).normalized());
         let (Some(dir), true) = (dir, l1 > 0.0 && l2 > 0.0) else {
-            return;
+            return None;
         };
         let d = clamp(to.length(), (l1 - l2).abs(), l1 + l2);
-        // The middle joint stays in the plane where the clip bends the limb, on the same side.
-        // The part of the upper bone square to the goal's line would flip once the goal crosses
-        // that bone. A straight limb gives no plane, and then that part is all there is. A nearly
-        // straight one gives a plane whose side can flip from one frame to the next, so the plane
-        // counts only once the bend is clear of rounding, measured against the bones' lengths.
-        let bend = (b - a).cross(c - b);
-        let side = (bend.length() > STRAIGHT * l1 * l2)
-            .then(|| dir.cross(bend).normalized())
-            .flatten()
-            .or_else(|| ((b - a) - dir * (b - a).dot(dir)).normalized())
-            .unwrap_or_else(|| square_to(dir));
+        let side = side(
+            dir,
+            b - a,
+            (b - a).cross(c - b) * (1.0 / (l1 * l2)),
+            a,
+            hint,
+        );
         // With bones of one length, a goal at the root folds the limb flat: d is zero.
         let along = if d > 0.0 {
             clamp((l1 * l1 - l2 * l2 + d * d) / (2.0 * d), -l1, l1)
@@ -207,6 +286,7 @@ impl Model {
         let b = globals[lower].point(Vec3::ZERO);
         let c = globals[marker.bone].point(marker.offset);
         self.turn(pose, &globals, lower, c - b, a + dir * d - b);
+        Some(side)
     }
 
     /// Turns `bone` in `pose` about its origin so that `at`, a point that moves with it, points
@@ -259,7 +339,8 @@ fn timing(model: &Model, clip: Option<usize>) -> (f32, bool) {
 }
 
 /// How much the IK moves `marker` at `seconds`: all of the way inside a window, and less and less
-/// for [`FADE`] after it. A reaching marker also comes in over [`FADE`] before its window.
+/// for [`FADE`] after it. A reaching marker and a pole also come in over [`FADE`] before their
+/// windows.
 fn weight(marker: &Marker, seconds: f32, length: f32, loops: bool) -> f32 {
     if marker.inside(seconds) {
         return 1.0;
@@ -274,7 +355,10 @@ fn weight(marker: &Marker, seconds: f32, length: f32, loops: bool) -> f32 {
             f32::INFINITY
         }
     };
-    let reaches = matches!(marker.constraint, Constraint::Reach { .. });
+    let reaches = matches!(
+        marker.constraint,
+        Constraint::Reach { .. } | Constraint::Pole
+    );
     let mut weight: f32 = 0.0;
     for &[from, to] in &marker.windows {
         weight = max(weight, 1.0 - gap(to, seconds) / FADE);
@@ -283,6 +367,60 @@ fn weight(marker: &Marker, seconds: f32, length: f32, loops: bool) -> f32 {
         }
     }
     clamp(weight, 0.0, 1.0)
+}
+
+/// The side of the goal's line, which goes from the root `a` along `dir`, where the middle joint
+/// of a limb goes: a direction of length one, square to `dir`. `upper` is the upper bone, and
+/// `bend` the cross product of the two bones over their lengths, whose length is the sine of the
+/// angle between them.
+///
+/// The middle joint stays in the plane where the clip bends the limb, on the same side. The part
+/// of the upper bone square to the goal's line would flip once the goal crosses that bone. A
+/// straight limb gives no plane, and then that part is all there is. A nearly straight one gives a
+/// plane whose side can flip with a nudge of the clip, and no rule on this pose alone can stop
+/// that (#527). So with a side from the last time, the plane only turns that side, the more the
+/// clearer the bend is and the nearer it is to that side, and never pulls it across the line. A
+/// clear bend near that side gives the side by itself, so that a limb moved again, as for the
+/// toes after the ankle, stays as it is. Without a side, the plane counts only once the bend is
+/// clear of rounding. A pole then pulls the side towards itself, as much as it
+/// counts.
+fn side(dir: Vec3, upper: Vec3, bend: Vec3, a: Vec3, hint: Hint) -> Vec3 {
+    let off = |v: Vec3| (v - dir * v.dot(dir)).normalized();
+    let plane = dir.cross(bend).normalized();
+    let clear = bend.length() / STRAIGHT;
+    let base = match hint.last.and_then(off) {
+        Some(kept) => match plane {
+            Some(plane) => {
+                let t = clamp(clear, 0.0, 1.0) * clamp(plane.dot(kept) / AGREE, 0.0, 1.0);
+                (kept * (1.0 - t) + plane * t).normalized().unwrap_or(kept)
+            }
+            None => kept,
+        },
+        None => plane
+            .filter(|_| clear > 1.0)
+            .or_else(|| off(upper))
+            .unwrap_or_else(|| square_to(dir)),
+    };
+    match hint
+        .pole
+        .and_then(|(at, w)| Some((off(at - a)?, clamp(w, 0.0, 1.0))))
+    {
+        Some((pole, w)) => towards(base, pole, w, dir),
+        None => base,
+    }
+}
+
+/// The direction a share `w` of the way round `axis` from `from` to `to`, all three of length one
+/// and the first two square to `axis`. It goes through the direction half way, so that it turns
+/// smoothly even when `to` is opposite `from`, which a straight mix would cross at zero.
+fn towards(from: Vec3, to: Vec3, w: f32, axis: Vec3) -> Vec3 {
+    let half = (from + to).normalized().unwrap_or_else(|| axis.cross(from));
+    let (a, b, t) = if w < 0.5 {
+        (from, half, w * 2.0)
+    } else {
+        (half, to, w * 2.0 - 1.0)
+    };
+    (a * (1.0 - t) + b * t).normalized().unwrap_or(b)
 }
 
 /// The shortest turn from one direction of length one to another.
@@ -441,7 +579,7 @@ mod tests {
         let model = marked(ANKLE_HELD);
         let mut ik = Ik::default();
         let place = Matrix::IDENTITY;
-        ik.update(&model, Some(0), 0.0, &place);
+        ik.update(&model, Some(0), 0.0, &place, &[]);
         let pose = ik.pose(&model, Some(0), 1.0, &place, &[]);
         let g = model.globals(&pose);
         let (hip, knee, ankle) = (
@@ -470,7 +608,7 @@ mod tests {
         let mut ik = Ik::default();
         // The hips rise 20 cm after the foot is pinned: the leg goes straight under them.
         let up = Matrix::from_trs(Vec3::Y * 0.2, Quat::IDENTITY, Vec3::new(1.0, 1.0, 1.0));
-        ik.update(&model, Some(0), 0.0, &Matrix::IDENTITY);
+        ik.update(&model, Some(0), 0.0, &Matrix::IDENTITY, &[]);
         let pose = ik.pose(&model, Some(0), 0.0, &up, &[]);
         let g = model.globals(&pose);
         let (hip, ankle) = (g[1].point(Vec3::ZERO), g[ANKLE].point(Vec3::ZERO));
@@ -546,7 +684,7 @@ mod tests {
         let mut worst: f32 = 0.0;
         for k in 0..=240u16 {
             let s = f32::from(k) / 240.0;
-            ik.update(&model, Some(0), s, &place);
+            ik.update(&model, Some(0), s, &place, &[]);
             let g = model.globals(&ik.pose(&model, Some(0), s, &place, &[]));
             let now = [ANKLE, TOES].map(|b| g[b].point(Vec3::ZERO));
             if let Some(before) = before {
@@ -569,7 +707,7 @@ mod tests {
         let mut ik = Ik::default();
         let place = Matrix::IDENTITY;
         let ankle = |ik: &mut Ik, s: f32| {
-            ik.update(&model, Some(0), s, &place);
+            ik.update(&model, Some(0), s, &place, &[]);
             model.globals(&ik.pose(&model, Some(0), s, &place, &[]))[ANKLE].point(Vec3::ZERO)
         };
         let raw = |s| model.globals(&model.pose(Some(0), s))[ANKLE].point(Vec3::ZERO);
@@ -598,13 +736,13 @@ mod tests {
         );
         let mut ik = Ik::default();
         let place = Matrix::IDENTITY;
-        ik.update(&model, Some(0), 0.0, &place);
-        ik.update(&model, Some(0), 0.52, &place);
-        ik.update(&model, Some(0), 0.6, &place);
+        ik.update(&model, Some(0), 0.0, &place, &[]);
+        ik.update(&model, Some(0), 0.52, &place, &[]);
+        ik.update(&model, Some(0), 0.6, &place, &[]);
         // Pinned where it was at 0.6, while the hips went 9 cm.
         let pin = ik.pins[0].unwrap().0;
         assert!((pin.z - 0.09).abs() < 1e-4, "{pin:?}");
-        ik.update(&model, None, 0.6, &place);
+        ik.update(&model, None, 0.6, &place, &[]);
         assert!(ik.pins.is_empty());
     }
 
@@ -672,7 +810,7 @@ mod tests {
             constraint: Constraint::Planted,
             windows: vec![],
         };
-        model.two_bone(&mut pose, [1, KNEE], &ankle, goal);
+        model.two_bone(&mut pose, [1, KNEE], &ankle, goal, Hint::default());
         let g = model.globals(&pose);
         [1, KNEE, ANKLE].map(|b| g[b].point(Vec3::ZERO))
     }
@@ -714,7 +852,7 @@ mod tests {
                 windows: vec![],
             };
             let goal = Vec3::new(0.1, 0.3, 0.2);
-            model.two_bone(&mut pose, [1, KNEE], &ankle, goal);
+            model.two_bone(&mut pose, [1, KNEE], &ankle, goal, Hint::default());
             let g = model.globals(&pose);
             assert!((g[ANKLE].point(Vec3::ZERO) - goal).length() < 1e-4);
             g[KNEE].point(Vec3::ZERO)
@@ -725,6 +863,304 @@ mod tests {
             assert!(
                 (knee - straight).length() < 1e-3,
                 "{nudge}: {knee:?} {straight:?}"
+            );
+        }
+    }
+
+    /// The knee of the leg after its ankle goes to `goal`, while the clip nudges the knee `nudge`
+    /// forward from straight. With `pole`, the knee faces a point half a metre in front of the
+    /// clip's knee.
+    fn knee_after(nudge: f32, goal: Vec3, pole: bool) -> Vec3 {
+        let model = leg();
+        let mut pose = model.pose(Some(0), 0.0);
+        pose.locals[KNEE].translation = Vec3::new(0.0, -0.45, nudge);
+        pose.locals[ANKLE].translation = Vec3::new(0.0, -0.45, -nudge);
+        let g = model.globals(&pose);
+        let hint = Hint {
+            pole: pole.then(|| (g[KNEE].point(Vec3::new(0.0, 0.0, 0.5)), 1.0)),
+            last: None,
+        };
+        let ankle = Marker {
+            name: "a".into(),
+            bone: ANKLE,
+            offset: Vec3::ZERO,
+            constraint: Constraint::Planted,
+            windows: vec![],
+        };
+        model.two_bone(&mut pose, [1, KNEE], &ankle, goal, hint);
+        let g = model.globals(&pose);
+        assert!((g[ANKLE].point(Vec3::ZERO) - goal).length() < 1e-4);
+        g[KNEE].point(Vec3::ZERO)
+    }
+
+    /// The most that `knee` moves between two of `steps` in a row.
+    fn worst_step(steps: impl Iterator<Item = Vec3>) -> f32 {
+        let mut before: Option<Vec3> = None;
+        let mut worst: f32 = 0.0;
+        for now in steps {
+            if let Some(before) = before {
+                worst = worst.max((now - before).length());
+            }
+            before = Some(now);
+        }
+        worst
+    }
+
+    #[test]
+    fn with_a_pole_the_knee_never_jumps() {
+        // The goal of the issue, in the leg's own plane, where the side of the bend flips: the
+        // knee goes from 10 cm back to 10 cm forward in steps of 0.1 mm.
+        let goal = Vec3::new(0.1, 0.3, 0.2);
+        let nudges = || (-1000..=1000).map(|k| f32::from(i16::try_from(k).unwrap()) * 1e-4);
+        let without = worst_step(nudges().map(|n| knee_after(n, goal, false)));
+        assert!(without > 0.3, "{without}");
+        let with = worst_step(nudges().map(|n| knee_after(n, goal, true)));
+        assert!(with < 1e-3, "{with}");
+        // The knee faces the pole, in front: it bends forward whatever the clip does.
+        let knee = knee_after(-0.1, goal, true);
+        let line = Vec3::new(0.1, 0.9, 0.0) + (goal - Vec3::new(0.1, 0.9, 0.0)) * 0.5;
+        assert!(knee.z > line.z + 0.1, "{knee:?}");
+        // The goal swept across the thigh's line and through the leg's plane, with the leg
+        // nearly straight one way or the other.
+        for nudge in [-1e-3, -1e-5, 0.0, 1e-5, 1e-3] {
+            let goals = (-500..=500).map(|k| {
+                let t = f32::from(i16::try_from(k).unwrap()) * 1e-3;
+                Vec3::new(0.1 + 0.2 * t, 0.3, 0.2 * t)
+            });
+            let worst = worst_step(goals.map(|goal| knee_after(nudge, goal, true)));
+            assert!(worst < 2e-3, "{nudge}: {worst}");
+        }
+    }
+
+    /// The leg, with its ankle planted for all of `cast`. The hips sink 10 cm and go 15 cm forward
+    /// in its first half second, so the leg must bend. Meanwhile the clip bends the knee 10 cm
+    /// back, and then, until the end, through straight to 10 cm forward.
+    fn sweeping() -> Model {
+        let mut model = marked(
+            r#"{ "markers": [{ "name": "LeftFoot", "bone": "LeftFoot",
+                "constraint": { "kind": "planted" }, "windows": [[0, 2]] }] }"#,
+        );
+        let line = |node, values: [[f32; 3]; 3]| Channel {
+            node,
+            path: Path::Translation,
+            interpolation: Interpolation::Linear,
+            times: vec![0.0, 0.5, 2.0],
+            values: values.map(|[x, y, z]| [x, y, z, 0.0]).to_vec(),
+        };
+        model.clips[0].channels = vec![
+            line(HIPS, [[0.0, 0.9, 0.0], [0.0, 0.8, 0.15], [0.0, 0.8, 0.15]]),
+            line(
+                KNEE,
+                [[0.0, -0.45, -0.1], [0.0, -0.45, -0.1], [0.0, -0.45, 0.1]],
+            ),
+            line(
+                ANKLE,
+                [[0.0, -0.45, 0.1], [0.0, -0.45, 0.1], [0.0, -0.45, -0.1]],
+            ),
+        ];
+        model
+    }
+
+    /// Whether `knee` is in front of the line from `hip` to `ankle`.
+    fn in_front(hip: Vec3, knee: Vec3, ankle: Vec3) -> bool {
+        let line =
+            hip + (ankle - hip) * ((knee - hip).dot(ankle - hip) / (ankle - hip).length_squared());
+        knee.z > line.z
+    }
+
+    #[test]
+    fn without_a_pole_the_knee_keeps_its_side_from_frame_to_frame() {
+        let model = sweeping();
+        let place = Matrix::IDENTITY;
+        let mut ik = Ik::default();
+        let mut forgets = Ik::default();
+        let mut kept = vec![];
+        let mut fresh = vec![];
+        for k in 0..=480u16 {
+            let s = f32::from(k) / 240.0;
+            ik.update(&model, Some(0), s, &place, &[]);
+            kept.push(model.globals(&ik.pose(&model, Some(0), s, &place, &[])));
+            // The same, but each frame on its own, as before #527.
+            forgets.update(&model, Some(0), s, &place, &[]);
+            forgets.sides.clear();
+            fresh.push(model.globals(&forgets.pose(&model, Some(0), s, &place, &[])));
+        }
+        let knees = |frames: &[Vec<Matrix>]| {
+            frames
+                .iter()
+                .map(|g| g[KNEE].point(Vec3::ZERO))
+                .collect::<Vec<_>>()
+        };
+        // The ankle stays on its pin, and the hips move at most 5 mm in a frame.
+        for g in &kept {
+            let ankle = g[ANKLE].point(Vec3::ZERO);
+            assert!(
+                (ankle - Vec3::new(0.1, 0.0, 0.0)).length() < 1e-4,
+                "{ankle:?}"
+            );
+        }
+        let jump = worst_step(knees(&fresh).into_iter());
+        assert!(jump > 0.3, "{jump}");
+        let worst = worst_step(knees(&kept).into_iter());
+        assert!(worst < 0.01, "{worst}");
+        // Back all along, where the clip bent it first.
+        let side = |g: &Vec<Matrix>| {
+            in_front(
+                g[1].point(Vec3::ZERO),
+                g[KNEE].point(Vec3::ZERO),
+                g[ANKLE].point(Vec3::ZERO),
+            )
+        };
+        assert!(kept.iter().all(|g| !side(g)));
+        // A new clip starts again from the clip's bend, forward now.
+        ik.update(&model, None, 2.0, &place, &[]);
+        assert!(ik.sides.is_empty(), "{:?}", ik.sides);
+        ik.update(&model, Some(0), 2.0, &place, &[]);
+        assert!(side(&model.globals(&ik.pose(
+            &model,
+            Some(0),
+            2.0,
+            &place,
+            &[]
+        ))));
+        assert!(ik.sides.contains_key(&KNEE), "{:?}", ik.sides);
+    }
+
+    #[test]
+    fn a_clear_bend_near_the_kept_side_leaves_a_reached_goal_as_it_is() {
+        // The clip bends the knee forward, and the ankle is where the clip puts it already. A kept
+        // side a little off the bend, as from the last tick, must not move the knee: the toes
+        // move the leg again after the ankle, and that would pull the ankle off its pin.
+        let model = leg();
+        let mut pose = model.pose(Some(0), 0.0);
+        let g = model.globals(&pose);
+        let (knee, goal) = (g[KNEE].point(Vec3::ZERO), g[ANKLE].point(Vec3::ZERO));
+        let ankle = Marker {
+            name: "a".into(),
+            bone: ANKLE,
+            offset: Vec3::ZERO,
+            constraint: Constraint::Planted,
+            windows: vec![],
+        };
+        let hint = Hint {
+            pole: None,
+            last: Vec3::new(0.3, 0.0, 1.0).normalized(),
+        };
+        let side = model.two_bone(&mut pose, [1, KNEE], &ankle, goal, hint);
+        let g = model.globals(&pose);
+        assert!(
+            (g[KNEE].point(Vec3::ZERO) - knee).length() < 1e-5,
+            "{side:?}"
+        );
+        assert!((g[ANKLE].point(Vec3::ZERO) - goal).length() < 1e-5);
+    }
+
+    #[test]
+    fn a_pole_marker_turns_the_knee_to_its_side() {
+        // The clip bends the knee forward. A pole behind it, from the clip's markers.
+        let model = marked(
+            r#"{ "markers": [
+                { "name": "LeftFoot", "bone": "LeftFoot", "constraint": { "kind": "planted" },
+                  "windows": [[0, 1]] },
+                { "name": "LeftKnee", "bone": "LeftLowerLeg", "offset": [0, 0, -0.5],
+                  "constraint": { "kind": "pole" }, "windows": [[0.5, 1]] } ] }"#,
+        );
+        let pole = &model.clips[0].markers[1];
+        assert_eq!((pole.constraint.kind().name(), pole.bone), ("pole", KNEE));
+        assert_eq!(Kind::Pole.limit(), f32::INFINITY);
+        let place = Matrix::IDENTITY;
+        let mut ik = Ik::default();
+        let side = |ik: &mut Ik, s: f32| {
+            ik.update(&model, Some(0), s, &place, &[]);
+            let g = model.globals(&ik.pose(&model, Some(0), s, &place, &[]));
+            in_front(
+                g[1].point(Vec3::ZERO),
+                g[KNEE].point(Vec3::ZERO),
+                g[ANKLE].point(Vec3::ZERO),
+            )
+        };
+        // Before the pole comes in, the clip's side; with it, the pole's. It comes in over a fade,
+        // and stays behind once it lets go: that is the side the leg has.
+        assert!(side(&mut ik, 0.0));
+        assert!((weight(pole, 0.45, 2.0, false) - 0.5).abs() < 1e-4);
+        assert!(!side(&mut ik, 0.75));
+        assert!(!side(&mut ik, 1.05));
+        // It promises nothing to measure: only the foot has a miss.
+        let misses = by(&model, &still(true));
+        assert_eq!(misses.len(), 1, "{misses:?}");
+        assert_eq!(misses[0].0, "LeftFoot");
+    }
+
+    #[test]
+    fn a_pole_beside_the_leg_leaves_the_ankle_and_the_toes_on_their_pins() {
+        // Ankle and toes held, and a pole 30 cm to the side of the knee, out of the leg's plane.
+        // The ankle turns the knee to it. The toes, after it, must not turn the knee again about
+        // the line from the hip to the toes: that would pull the ankle off its pin.
+        let mut model = marked(
+            r#"{ "markers": [
+                { "name": "LeftFoot", "bone": "LeftFoot", "constraint": { "kind": "planted" },
+                  "windows": [[0, 1]] },
+                { "name": "LeftToes", "bone": "LeftToes", "constraint": { "kind": "planted" },
+                  "windows": [[0, 1]] },
+                { "name": "LeftKnee", "bone": "LeftLowerLeg", "offset": [0.3, 0, 0],
+                  "constraint": { "kind": "pole" }, "windows": [[0, 1]] } ] }"#,
+        );
+        model.clips[0].channels.push(Channel {
+            node: ANKLE,
+            path: Path::Rotation,
+            interpolation: Interpolation::Linear,
+            times: vec![0.0, 1.0],
+            values: [0.0, 0.4]
+                .map(|a| {
+                    let q = Quat::from_axis_angle(Vec3::X, a);
+                    [q.x, q.y, q.z, q.w]
+                })
+                .to_vec(),
+        });
+        let held = by(&model, &still(true));
+        assert_eq!(held.len(), 2, "{held:?}");
+        assert!(held.iter().all(|(_, by)| *by < 1e-4), "{held:?}");
+        // And the knee faces the pole, out to the side.
+        let place = Matrix::IDENTITY;
+        let mut ik = Ik::default();
+        ik.update(&model, Some(0), 0.0, &place, &[]);
+        ik.update(&model, Some(0), 0.5, &place, &[]);
+        let g = model.globals(&ik.pose(&model, Some(0), 0.5, &place, &[]));
+        let (hip, knee, ankle) = [1, KNEE, ANKLE].map(|b| g[b].point(Vec3::ZERO)).into();
+        let line =
+            hip + (ankle - hip) * ((knee - hip).dot(ankle - hip) / (ankle - hip).length_squared());
+        assert!(knee.x > line.x + 0.05, "{knee:?} {line:?}");
+    }
+
+    #[test]
+    fn a_pole_against_the_side_turns_it_over_its_fade_without_a_jump() {
+        // The kept side is +x and the pole is at -x, as a pole that comes in against the bend.
+        // As it comes in, the side must turn round the goal's line, not flip half way.
+        let dir = Vec3::new(0.0, -1.0, 0.0);
+        let side_at = |w: f32| {
+            let hint = Hint {
+                pole: Some((Vec3::new(-0.5, -0.4, 0.0), w)),
+                last: Some(Vec3::X),
+            };
+            side(
+                dir,
+                Vec3::new(0.0, -0.45, 0.0),
+                Vec3::ZERO,
+                Vec3::ZERO,
+                hint,
+            )
+        };
+        let steps = (0..=1000u16).map(|k| side_at(f32::from(k) / 1000.0));
+        let worst = worst_step(steps);
+        // A turn of half a circle in a thousand steps: about 3 mm a step on a unit circle.
+        assert!(worst < 0.01, "{worst}");
+        assert!((side_at(0.0) - Vec3::X).length() < 1e-6);
+        assert!((side_at(1.0) + Vec3::X).length() < 1e-6);
+        for w in [0.0, 0.25, 0.5, 0.75, 1.0] {
+            let s = side_at(w);
+            assert!(
+                (s.length() - 1.0).abs() < 1e-5 && s.dot(dir).abs() < 1e-5,
+                "{w}: {s:?}"
             );
         }
     }
@@ -752,7 +1188,13 @@ mod tests {
             constraint: Constraint::Planted,
             windows: vec![],
         };
-        model.two_bone(&mut pose, [1, KNEE], &knee, Vec3::new(0.5, 0.5, 0.5));
+        model.two_bone(
+            &mut pose,
+            [1, KNEE],
+            &knee,
+            Vec3::new(0.5, 0.5, 0.5),
+            Hint::default(),
+        );
         assert_eq!(pose, before);
     }
 
