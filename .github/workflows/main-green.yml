@@ -3,15 +3,15 @@ name: Main green
 # The status `main-green`, which the ruleset of `main` requires: a PR merges only while the newest
 # CI run on `main` passed. See xtask/src/main_green.rs. A fix forward for a red `main` merges with
 # the status `fix-forward` on its last commit, then `gh workflow run main-green.yml`.
+#
+# A CI run that a PR starts runs this too: a new head needs the status, and the next run on `main`
+# may come much later. GitHub blocks the PR trigger that writes in public repositories (#550).
+# Like any `workflow_run`, this runs `main`'s code, never the PR's, also for a fork.
 on:
   workflow_run:
     workflows: [CI]
     # A rerun sends no `requested`, only `in_progress`.
     types: [requested, in_progress, completed]
-    branches: [main]
-  # Runs `main`'s code, never the PR's, so its token may write a status.
-  pull_request_target:
-    types: [opened, synchronize, reopened]
   workflow_dispatch:
 
 permissions:
@@ -19,22 +19,31 @@ permissions:
 
 # One group for every run that sets statuses, and each sets them on every open PR. A run reads the
 # newest state when it starts, so a newer one replaces an older one, and an older one never writes
-# after it. A run that sets nothing, for a fork's branch named `main`, gets a group of its own: it
-# must not cancel one that does. The condition is the job's `if`.
+# after it. A run that sets nothing (a push to a fork's branch named `main`, or a PR's CI run that
+# goes on or ends) gets a group of its own: it must not cancel one that does. The condition is the
+# job's `if`.
 concurrency:
   group: >-
     main-green-${{ (github.event_name != 'workflow_run' ||
     (github.event.workflow_run.event == 'push' &&
-    github.event.workflow_run.head_repository.full_name == github.repository)) && 'all' || github.run_id }}
+    github.event.workflow_run.head_branch == 'main' &&
+    github.event.workflow_run.head_repository.full_name == github.repository) ||
+    (github.event.workflow_run.event == 'pull_request' &&
+    github.event.action == 'requested')) && 'all' || github.run_id }}
   cancel-in-progress: true
 
 jobs:
   status:
-    # A fork's branch named `main` runs CI too, as a PR.
+    # A run on `main`, or a PR's new head: each new head starts a CI run, which sends `requested`.
+    # A rerun keeps the head, which has its status already. Only `main`'s pushes run CI as `push`,
+    # but a fork's branch named `main` runs it too, as a PR.
     if: >-
       github.event_name != 'workflow_run' ||
       (github.event.workflow_run.event == 'push' &&
-       github.event.workflow_run.head_repository.full_name == github.repository)
+       github.event.workflow_run.head_branch == 'main' &&
+       github.event.workflow_run.head_repository.full_name == github.repository) ||
+      (github.event.workflow_run.event == 'pull_request' &&
+       github.event.action == 'requested')
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:

@@ -1,37 +1,45 @@
 name: Loosening
 
-# The status `loosening` of a PR: does a gate get looser without `gate-review`? It runs on each
-# push to a PR and on each status `gate-review`, so that the status turns it green without a new
-# run of the gate. See xtask/src/gate_review.rs.
+# The status `loosening` of a PR: does a gate get looser without `gate-review`? It runs when CI
+# starts or ends for a PR, when the PR gets a new base (base.yml), and on each status
+# `gate-review`, so that the status turns it green without a new run of the gate. See
+# xtask/src/gate_review.rs.
 #
-# `pull_request_target` and `status` run the workflow of `main`, with a token that can write. The
-# job builds xtask from `main` and only reads the PR's commits with git: it never runs their code.
+# `workflow_run` and `status` run the workflow of `main`, with a token that can write. GitHub
+# blocks `pull_request_target` in public repositories (#550). The job builds xtask from `main` and
+# only reads the PR's commits with git: it never runs their code. So it checks a fork's PR too,
+# which can't get `gate-review`.
 on:
-  pull_request_target:
-    # `edited` for a new base, which changes what the PR loosens.
-    types: [opened, synchronize, reopened, edited]
+  workflow_run:
+    workflows: [CI, Base]
+    # A rerun sends no `requested`, but it ends with `completed`.
+    types: [requested, completed]
   status:
 
 permissions:
   contents: read
 
-# As in main-green.yml. A run that sets nothing (a status other than `gate-review`, or an edit of
-# the title or text) gets a group of its own, by the same condition as the job's `if`, so it can't cancel one that does. The others share a group per head commit, so the
-# newest run of a commit has the last word.
+# As in main-green.yml. A run that sets nothing (a status other than `gate-review`, a CI run on
+# `main`, a run of base.yml that didn't end green) gets a group of its own, by the same condition
+# as the job's `if`, so it can't cancel one that does. The others share a group per head commit,
+# so the newest run of a commit has the last word.
 concurrency:
   group: >-
-    loosening-${{ ((github.event_name == 'pull_request_target'
-    && (github.event.action != 'edited' || github.event.changes.base))
+    loosening-${{ ((github.event_name == 'workflow_run'
+    && github.event.workflow_run.event == 'pull_request'
+    && (github.event.workflow_run.name == 'CI' || github.event.workflow_run.conclusion == 'success'))
     || github.event.context == 'gate-review')
-    && (github.event.pull_request.head.sha || github.event.sha) || github.run_id }}
+    && (github.event.workflow_run.head_sha || github.event.sha) || github.run_id }}
   cancel-in-progress: true
 
 jobs:
   loosening:
-    # A status that this job or another job sets with its token starts no workflow.
+    # A status that this job or another job sets with its token starts no workflow. A run of
+    # base.yml counts only once it ended green: an edit that keeps the base skips its job.
     if: >-
-      (github.event_name == 'pull_request_target'
-        && (github.event.action != 'edited' || github.event.changes.base))
+      (github.event_name == 'workflow_run'
+        && github.event.workflow_run.event == 'pull_request'
+        && (github.event.workflow_run.name == 'CI' || github.event.workflow_run.conclusion == 'success'))
       || github.event.context == 'gate-review'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -47,36 +55,30 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - uses: ./.github/actions/setup
+      # The open PRs whose head is still this commit: a run for an older head sets nothing. The
+      # list of open PRs, not the PRs of the commit, which may miss a fork's.
       - name: Which PRs
         id: prs
         run: |
-          if [ "$EVENT" = pull_request_target ]; then
-            echo "numbers=$NUMBER" >> "$GITHUB_OUTPUT"
-          else
-            numbers=$(gh api "repos/$GITHUB_REPOSITORY/commits/$SHA/pulls" \
-              --jq '[.[] | select(.state == "open" and .head.sha == env.SHA) | .number] | join(" ")')
-            echo "numbers=$numbers" >> "$GITHUB_OUTPUT"
-          fi
+          numbers=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls?state=open&per_page=100" \
+            --jq '.[] | select(.head.sha == env.SHA) | .number' | tr '\n' ' ')
+          echo "numbers=$numbers" >> "$GITHUB_OUTPUT"
         env:
           GH_TOKEN: ${{ github.token }}
-          EVENT: ${{ github.event_name }}
-          NUMBER: ${{ github.event.pull_request.number }}
-          SHA: ${{ github.event.sha }}
+          SHA: ${{ github.event.workflow_run.head_sha || github.event.sha }}
       - if: steps.prs.outputs.numbers != ''
         run: for n in $NUMBERS; do cargo xtask loosening "$n" "$SHA"; done
         env:
           GH_TOKEN: ${{ github.token }}
           NUMBERS: ${{ steps.prs.outputs.numbers }}
-          SHA: ${{ github.event.pull_request.head.sha || github.event.sha }}
-      # A red status, not none: none would leave the PR waiting without a word.
+          SHA: ${{ github.event.workflow_run.head_sha || github.event.sha }}
+      # A red status, not none: none would leave the PR waiting without a word. On this run's
+      # commit, never on a newer head, which a newer run checks.
       - if: failure() && steps.prs.outputs.numbers != ''
         run: |
-          for n in $NUMBERS; do
-            head=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$n" --jq .head.sha)
-            gh api "repos/$GITHUB_REPOSITORY/statuses/$head" -f state=error -f context=loosening \
-              -f description="the check failed to run" \
-              -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
-          done
+          gh api "repos/$GITHUB_REPOSITORY/statuses/$SHA" -f state=error -f context=loosening \
+            -f description="the check failed to run" \
+            -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
         env:
           GH_TOKEN: ${{ github.token }}
-          NUMBERS: ${{ steps.prs.outputs.numbers }}
+          SHA: ${{ github.event.workflow_run.head_sha || github.event.sha }}

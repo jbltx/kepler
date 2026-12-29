@@ -1,0 +1,19 @@
+name: Base
+
+# A new base changes what a PR loosens, but starts no CI run. This run marks the change, so that
+# loosening.yml, which follows it, checks the PR again with `main`'s code. It runs nothing of the
+# PR and has no token: an edit of the title or text skips its job, and loosening.yml takes only
+# a run that ended green.
+on:
+  pull_request:
+    types: [edited]
+
+permissions: {}
+
+jobs:
+  base:
+    if: github.event.changes.base
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - run: echo "The base changed"
