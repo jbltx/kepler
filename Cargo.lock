@@ -1873,6 +1873,7 @@ dependencies = [
  "kepler-math",
  "kepler-render",
  "kepler-ui",
+ "kepler-vfx",
  "lexopt",
  "png",
  "pollster",
@@ -1985,6 +1986,18 @@ dependencies = [
  "pollster",
  "serde_json",
  "taffy",
+]
+
+[[package]]
+name = "kepler-vfx"
+version = "0.0.0"
+dependencies = [
+ "bytemuck",
+ "kepler-math",
+ "kepler-render",
+ "pollster",
+ "toml",
+ "wgpu",
 ]
 
 [[package]]

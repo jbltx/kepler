@@ -1,0 +1,49 @@
+# Sparks from a grinder: a short burst, then a stream, that rises, falls and bounces on the floor.
+name = "sparks"
+about = "a cone of orange sparks rising about 1.4 m, bouncing out to 3 m across, gone by 1.6 s"
+seed = 7
+capacity = 4096
+
+[spawn]
+rate = 900
+duration = 0.6
+bursts = [{ at = 0.0, count = 150 }]
+
+[init]
+position = { shape = "sphere", at = [0, 0.1, 0], radius = 0.05 }
+velocity = { shape = "cone", axis = [0, 1, 0], angle = 22, speed = "random(3.5, 6)" }
+life = "random(0.5, 1.0)"
+size = "random(0.03, 0.06)"
+color = "#ffd8a0"
+
+[[update]]
+modifier = "gravity"
+
+[[update]]
+modifier = "drag"
+amount = 0.6
+
+[[update]]
+modifier = "floor"
+height = 0.0
+bounce = 0.35
+
+[render]
+kind = "billboard"
+size = "size * (1.2 - ratio)"
+color = [[0.0, "#ffffff"], [0.4, "#ffa040"], [1.0, "#ff300000"]]
+blend = "additive"
+
+[view]
+eye = [0, 1.2, 5]
+target = [0, 0.8, 0]
+
+[targets]
+duration = [1.2, 1.8]
+peak_alive = [400, 800]
+height = [1.0, 2.0]
+spread = [0.8, 2.0]
+coverage = [0.005, 0.15]
+color_from = { color = "#ffc080", within = 0.15 }
+color_to = { color = "#ff5010", within = 0.15 }
+direction = { way = [0, 1, 0], within = 60 }

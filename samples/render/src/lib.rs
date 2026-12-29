@@ -20,7 +20,7 @@ pub mod web;
 pub mod window;
 
 pub use draw::Drawer;
-pub use state::{Dial, Kind, Sample, Scene, State, Toggle};
+pub use state::{Dial, Kind, Play, Sample, Scene, State, Toggle};
 
 /// What can go wrong, said for a person.
 pub type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;

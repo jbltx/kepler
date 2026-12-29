@@ -11,6 +11,7 @@ Small scenes that each show one feature of the renderer. Each runs in a window, 
 | `bloom` | A street at night: exposure, bloom, and ACES against light cut at 1. |
 | `antialiasing` | Wires, a fence and black and white tiles, FXAA and a zoomed inset. An MSAA switch waits for #448. |
 | `custom` | Outlines and a vignette from `stages/`: a `stage.toml` and WGSL each, as a block brings them. |
+| `particles` | Sparks from the effect document `effects/sparks.toml`: simulated in compute, drawn as billboards. A switch turns them off. |
 | `presets` | Waits for quality presets, #423. |
 | `multiview` | Two cameras through the same stages, as a stereo pair or far apart. One chain for both waits for #449. |
 
@@ -36,6 +37,9 @@ turn the dials, the arrows move the line, H hides the panel, and dragging turns 
   under a lamp, the room in smooth metal on the side of the split with the probe, darker corners with GTAO, light around a lamp with bloom, fewer steps with
   FXAA, lines and dark corners from the stages of `stages/`, two views that differ, and the split
   screen.
+- The unit tests of `particles` run `effects/sparks.toml` from its seed and check every target it
+  declares. `tests/picture.rs` checks that the sparks light the air above the grinder and nothing far
+  from it.
 - `--bench` and `run.mjs bench` fail if a stage takes longer than the `budget` of its `stage.toml`,
   or a frame longer than 8 ms. That holds on a graphics card, which CI doesn't have.
 - `cargo xtask frames`, the part `frames` of the gate, builds the PR and `main` and times both with
