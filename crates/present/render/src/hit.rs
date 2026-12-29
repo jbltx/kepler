@@ -40,11 +40,12 @@ fn distance_between(a: Vec3, b: Vec3, c: Vec3, d: Vec3) -> f32 {
     let (u, v, w) = (b - a, d - c, a - c);
     let (uu, vv, uv) = (u.dot(u), v.dot(v), u.dot(v));
     let (uw, vw) = (u.dot(w), v.dot(w));
-    // Each test is relative to the lengths, so that a scene in millimetres works as one in metres.
-    if uu <= f32::EPSILON * vv {
+    // Only a line of no length is a point. A short line that isn't has two ends, and either one
+    // may be the nearer: the general case below handles it.
+    if uu == 0.0 {
         return distance_to_point(c, d, a);
     }
-    if vv <= f32::EPSILON * uu {
+    if vv == 0.0 {
         return distance_to_point(a, b, c);
     }
     // uu * vv times the square of the sine of the angle between the lines.
@@ -152,6 +153,35 @@ mod tests {
         let above = Vec3::new(0.0, 10.0, 0.0);
         assert!(!body.blocks(above, Vec3::new(0.0, 2.6, 0.0)));
         assert!(body.blocks(above, Vec3::new(0.0, 2.4, 0.0)));
+    }
+
+    #[test]
+    fn a_capsule_blocks_a_line_much_shorter_than_itself() {
+        let shape = Shape::Capsule {
+            half: 1.0,
+            radius: 0.5,
+        };
+        let body = thing(shape, Vec3::ZERO, Quat::IDENTITY);
+        // 0.4 mm long, from just outside the side to just inside it, either way round.
+        let (outside, inside) = (Vec3::new(0.5002, 0.0, 0.0), Vec3::new(0.4998, 0.0, 0.0));
+        assert!(body.blocks(outside, inside));
+        assert!(body.blocks(inside, outside));
+        // Both ends outside.
+        let further = Vec3::new(0.5006, 0.0, 0.0);
+        assert!(!body.blocks(outside, further) && !body.blocks(further, outside));
+        // A line of no length is the point itself.
+        assert!(body.blocks(inside, inside) && !body.blocks(outside, outside));
+    }
+
+    #[test]
+    fn a_capsule_of_no_length_is_a_ball() {
+        let shape = Shape::Capsule {
+            half: 0.0,
+            radius: 0.5,
+        };
+        let ball = thing(shape, Vec3::ZERO, Quat::IDENTITY);
+        assert!(ball.blocks(EYE, Vec3::new(0.4, 0.0, -10.0)));
+        assert!(!ball.blocks(EYE, Vec3::new(1.1, 0.0, -10.0)));
     }
 
     #[test]
