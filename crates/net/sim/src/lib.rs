@@ -191,14 +191,41 @@ pub struct Stats {
     pub delivered: u64,
 }
 
+/// The streams that decide how long a packet takes.
+#[derive(Clone, Debug)]
+struct Timing {
+    jitter: Rng,
+    reorder: Rng,
+}
+
+impl Timing {
+    /// How long one packet takes, and whether it was held back. It counts nothing, because the
+    /// packet may still be dropped.
+    fn travel(&mut self, i: &Impairments) -> (Time, bool) {
+        let mut time = i.delay;
+        if i.jitter > 0 {
+            time = time.saturating_add(self.jitter.below(i.jitter.saturating_add(1)));
+        }
+        let held = i.reorder.happens(&mut self.reorder);
+        if held {
+            time = time.saturating_add(i.reorder_hold);
+        }
+        (time, held)
+    }
+}
+
 /// One direction between the endpoints.
+///
+/// Every datagram draws the same numbers, lost or not, duplicated or not, and copies draw from
+/// streams of their own. So turning loss or duplicates on changes nothing in when the other
+/// packets arrive.
 #[derive(Clone, Debug)]
 struct Link {
     impairments: Impairments,
     loss: Rng,
     duplicate: Rng,
-    jitter: Rng,
-    reorder: Rng,
+    original: Timing,
+    copy: Timing,
     /// Ordered by arrival, then by when the link took it.
     queue: BTreeMap<(Time, u64), Received>,
     next: u64,
@@ -214,27 +241,19 @@ impl Link {
             impairments,
             loss: stream(0),
             duplicate: stream(1),
-            jitter: stream(2),
-            reorder: stream(3),
+            original: Timing {
+                jitter: stream(2),
+                reorder: stream(3),
+            },
+            copy: Timing {
+                jitter: stream(4),
+                reorder: stream(5),
+            },
             queue: BTreeMap::new(),
             next: 0,
             ordered: Some(0),
             stats: Stats::default(),
         }
-    }
-
-    /// How long one packet that isn't lost takes.
-    fn travel(&mut self) -> Time {
-        let i = self.impairments;
-        let mut time = i.delay;
-        if i.jitter > 0 {
-            time = time.saturating_add(self.jitter.below(i.jitter.saturating_add(1)));
-        }
-        if i.reorder.happens(&mut self.reorder) {
-            self.stats.reordered += 1;
-            time = time.saturating_add(i.reorder_hold);
-        }
-        time
     }
 
     fn push(&mut self, at: Time, channel: Channel, bytes: Vec<u8>) {
@@ -253,17 +272,22 @@ impl Link {
         }
         self.stats.sent += 1;
         if channel == Channel::Datagram {
-            if self.impairments.loss.happens(&mut self.loss) {
+            let i = self.impairments;
+            let lost = i.loss.happens(&mut self.loss);
+            let duplicated = i.duplicate.happens(&mut self.duplicate);
+            let (time, held) = self.original.travel(&i);
+            let (copy_time, copy_held) = self.copy.travel(&i);
+            if lost {
                 self.stats.lost += 1;
                 return Ok(());
             }
-            if self.impairments.duplicate.happens(&mut self.duplicate) {
+            if duplicated {
                 self.stats.duplicated += 1;
-                let at = now.saturating_add(self.travel());
-                self.push(at, channel, bytes.clone());
+                self.stats.reordered += u64::from(copy_held);
+                self.push(now.saturating_add(copy_time), channel, bytes.clone());
             }
-            let at = now.saturating_add(self.travel());
-            self.push(at, channel, bytes);
+            self.stats.reordered += u64::from(held);
+            self.push(now.saturating_add(time), channel, bytes);
             return Ok(());
         }
         // A message arrives when its last packet does.
@@ -295,7 +319,9 @@ impl Link {
             self.stats.retransmitted += 1;
             sent = sent.saturating_add(self.impairments.retransmit_after());
         }
-        Some(sent.saturating_add(self.travel()))
+        let (time, held) = self.original.travel(&self.impairments);
+        self.stats.reordered += u64::from(held);
+        Some(sent.saturating_add(time))
     }
 
     fn receive(&mut self, now: Time) -> Option<Received> {

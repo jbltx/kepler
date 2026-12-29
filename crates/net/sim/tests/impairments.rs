@@ -229,6 +229,82 @@ fn turning_one_impairment_on_leaves_the_others_as_they_were() {
     assert_eq!(lost_alone, lost_with_jitter);
 }
 
+/// Each arrival as its number and how long it took, sorted, so that two runs compare as sets.
+fn arrivals(trace: &Trace) -> Vec<(u32, Time)> {
+    let mut arrivals: Vec<_> = numbers(trace).into_iter().zip(delays(trace)).collect();
+    arrivals.sort_unstable();
+    arrivals
+}
+
+/// Whether every arrival of `part` is also in `whole`, as many times. Both are sorted.
+fn contains_all(whole: &[(u32, Time)], part: &[(u32, Time)]) -> bool {
+    let mut rest = whole.iter();
+    part.iter().all(|p| rest.any(|w| w == p))
+}
+
+/// Jitter and reordering, which a draw too many or too few would shift.
+const TIMING: Impairments = Impairments {
+    delay: 9,
+    jitter: 4,
+    reorder: Chance::percent(10),
+    reorder_hold: 6,
+    ..Impairments::NONE
+};
+
+#[test]
+fn duplicates_leave_the_originals_on_time() {
+    let (plain, _) = datagrams(5, TIMING);
+    let doubled = Impairments {
+        duplicate: Chance::percent(20),
+        ..TIMING
+    };
+    let (with_copies, stats) = datagrams(5, doubled);
+    assert!(stats.duplicated > 40, "{}", stats.duplicated);
+    assert_eq!(with_copies.len() as u64, 400 + stats.duplicated);
+    assert!(contains_all(&arrivals(&with_copies), &arrivals(&plain)));
+}
+
+#[test]
+fn loss_leaves_the_survivors_on_time() {
+    // Also with copies, whose own draws must not shift when the packet before them is lost.
+    for duplicate in [Chance::NEVER, Chance::percent(20)] {
+        let lossless = Impairments {
+            duplicate,
+            ..TIMING
+        };
+        let lossy = Impairments {
+            loss: Chance::percent(20),
+            ..lossless
+        };
+        let (all, _) = datagrams(5, lossless);
+        let (survivors, stats) = datagrams(5, lossy);
+        assert!(stats.lost > 40, "{}", stats.lost);
+        assert!(
+            contains_all(&arrivals(&all), &arrivals(&survivors)),
+            "{duplicate:?}"
+        );
+    }
+}
+
+#[test]
+fn loss_leaves_the_timing_of_message_packets_as_it_was() {
+    // A message that is lost only waits for the retransmits: its own trip is drawn as before.
+    let lossy = Impairments {
+        loss: Chance::percent(20),
+        retransmit: 1000,
+        ..TIMING
+    };
+    let (all, _) = run(5, TIMING, Channel::Message, 400, 4);
+    let (some_late, stats) = run(5, lossy, Channel::Message, 400, 4);
+    assert!(stats.retransmitted > 40);
+    let on_time: Vec<_> = arrivals(&some_late)
+        .into_iter()
+        .filter(|&(_, d)| d < 1000)
+        .collect();
+    assert!(on_time.len() > 200);
+    assert!(contains_all(&arrivals(&all), &on_time));
+}
+
 #[test]
 fn messages_arrive_once_whatever_the_loss() {
     let lossy = Impairments {
