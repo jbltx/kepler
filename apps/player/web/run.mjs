@@ -20,10 +20,13 @@ import { constants, gzipSync } from "node:zlib";
 
 const PORT = 8114;
 const TICKS = 600;
-// The gzipped page, in bytes: 10.84 MB in December 2026. The whole font of the screens would break
-// it, see `crates/present/ui/fonts/subset.py`. A bigger page needs a reason, and a new budget.
-const PAGE_BUDGET = 10_950_000;
+// The gzipped page, in bytes: 10.47 MB at the end of December 2026, built for size. Most of it is
+// arena's models and sounds. The whole font of the screens would break it, see
+// `crates/present/ui/fonts/subset.py`. A bigger page needs a reason, and a new budget.
+const PAGE_BUDGET = 10_700_000;
 const BODIES = 300;
+// The profile of the root `Cargo.toml` for a browser: smaller than `release`.
+const PROFILE = "web";
 const TYPES = {
     ".html": "text/html",
     ".js": "text/javascript",
@@ -69,10 +72,10 @@ const wasmBindgen = () => {
 
 const build = () => {
     const triple = "wasm32-unknown-unknown";
-    run("cargo", ["build", "--release", "--locked", "-p", "kepler-player", "--target", triple], {
+    run("cargo", ["build", "--profile", PROFILE, "--locked", "-p", "kepler-player", "--target", triple], {
         env: { ...process.env, WASI_SDK_PATH: wasiSdk() },
     });
-    const module = join(target, triple, "release/kepler-player.wasm");
+    const module = join(target, triple, PROFILE, "kepler-player.wasm");
     run(wasmBindgen(), [module, "--target", "web", "--no-typescript", "--remove-name-section", "--out-dir", out]);
     for (const page of ["index.html", "check.js"]) copyFileSync(join(root, "apps/player/web", page), join(out, page));
     // Or an older Node reads the generated file as CommonJS. A browser doesn't need this.
