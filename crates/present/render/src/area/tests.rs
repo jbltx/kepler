@@ -634,6 +634,19 @@ fn a_lamp_has_the_shape_and_radiance_of_its_light() {
     assert_eq!(odd.toward, [0.0, -1.0, 0.0]);
     assert!(v3(odd.across).length() > 0.0 && odd.color[0].is_finite());
     assert!((v3(odd.across).length() - SMALLEST_AREA / 2.0).abs() < 1e-9);
+    // Along the way on a diagonal, where rounding leaves a tiny part across it: still a
+    // rectangle of its size, across the way.
+    for way in [Vec3::new(1.0, 1.0, 0.0), Vec3::new(0.3, -0.7, 0.2)] {
+        let diagonal = Lamp::new(&light(Beam::Rectangle {
+            toward: way,
+            across: way * 3.0,
+            size: [1.2, 0.5],
+        }));
+        let (across, up, toward) = (v3(diagonal.across), v3(diagonal.up), v3(diagonal.toward));
+        assert!((across.length() - 0.6).abs() < 1e-6, "{across:?}");
+        assert!((up.length() - 0.25).abs() < 1e-6, "{up:?}");
+        assert!(across.dot(toward).abs() < 1e-6 && up.dot(toward).abs() < 1e-6);
+    }
     let odd = Lamp::new(&light(Beam::Tube {
         along: Vec3::ZERO,
         length: f32::NAN,

@@ -145,8 +145,10 @@ fn clipped(f: vec3f, normal: vec3f) -> f32 {
 
 // What area light `l` gives a surface `s` at `world` seen as `eye` has it, before its shadows.
 fn area_light(l: Lamp, s: Surface, eye: Seen, world: vec3f) -> vec3f {
+    // A cluster is a box around a part of the light's sphere: some of its pixels lie beyond.
+    let fade = area_fade(l, world);
     let p = polygon_of(l, world);
-    if p.count == 0u {
+    if fade <= 0.0 || p.count == 0u {
         return vec3f(0.0);
     }
     let n = s.normal;
@@ -169,7 +171,7 @@ fn area_light(l: Lamp, s: Surface, eye: Seen, world: vec3f) -> vec3f {
     let ab = split_sum(s.roughness, eye.nv);
     let entered = eye.left * (1.0 - dielectric_shine(s.roughness, nl)) * (1.0 - s.metalness);
     let light = (reflectance(s) * ab.x + ab.y) * shine + entered * diffuse_share * s.color;
-    return l.color * area_fade(l, world) * light;
+    return l.color * fade * light;
 }
 
 // The smooth window of a lamp, from the middle of the light to its reach.

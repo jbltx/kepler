@@ -1,15 +1,17 @@
 // The soft shadows of area lights. Comes after area.wgsl, which has `light_radius`, and needs
 // `ShadowView`, `ATLAS` and the bindings of shadow.wgsl.
 
-// The most samples of a soft shadow: as many to find what stands between, as many to filter.
+// The samples of a soft shadow that find what stands between, and those that filter. The
+// first only need the mean depth of what they find.
+const SEARCH_SAMPLES: u32 = 8u;
 const SOFT_SAMPLES: u32 = 16u;
 // The widest filter of a soft shadow, as a share of its tile's half width.
 const SOFTEST: f32 = 0.25;
 
-// A point of a disc of radius 1, the `k`th of `SOFT_SAMPLES` on a spiral (Vogel 1979): evenly
-// spread, with no two on a line.
-fn spiral(k: u32) -> vec2f {
-    let r = sqrt((f32(k) + 0.5) / f32(SOFT_SAMPLES));
+// A point of a disc of radius 1, the `k`th of `n` on a spiral (Vogel 1979): evenly spread, with
+// no two on a line.
+fn spiral(k: u32, n: u32) -> vec2f {
+    let r = sqrt((f32(k) + 0.5) / f32(n));
     let a = f32(k) * 2.39996323;
     return vec2f(cos(a), sin(a)) * r;
 }
@@ -52,8 +54,8 @@ fn soft_at(v: ShadowView, l: Lamp, start: vec3f, normal: vec3f) -> f32 {
     let search = min(3.0 * radius / (w * wide), SOFTEST * core);
     var blockers = 0.0;
     var depth = 0.0;
-    for (var k = 0u; k < SOFT_SAMPLES; k++) {
-        let at = clamp(p.xy + spiral(k) * search, vec2f(-edge), vec2f(edge));
+    for (var k = 0u; k < SEARCH_SAMPLES; k++) {
+        let at = clamp(p.xy + spiral(k, SEARCH_SAMPLES) * search, vec2f(-edge), vec2f(edge));
         let uv = v.rect.xy + (vec2f(at.x, -at.y) * 0.5 + 0.5) * v.rect.zw;
         let texels = vec2i(uv * f32(ATLAS));
         let stored = textureLoad(atlas, texels, v.page, 0);
@@ -68,9 +70,14 @@ fn soft_at(v: ShadowView, l: Lamp, start: vec3f, normal: vec3f) -> f32 {
     let between = depth / blockers;
     let half_shadow = radius * max(w - between, 0.0) / (between * w * wide);
     let spread = clamp(half_shadow, 1.5 * texel, SOFTEST * core);
+    // Deep in the shadow, where all that the search found stands between and the filter is no
+    // wider, the filter would find it too.
+    if blockers == f32(SEARCH_SAMPLES) && spread <= search {
+        return 0.0;
+    }
     var light = 0.0;
     for (var k = 0u; k < SOFT_SAMPLES; k++) {
-        let at = clamp(p.xy + spiral(k) * spread, vec2f(-edge), vec2f(edge));
+        let at = clamp(p.xy + spiral(k, SOFT_SAMPLES) * spread, vec2f(-edge), vec2f(edge));
         let uv = v.rect.xy + (vec2f(at.x, -at.y) * 0.5 + 0.5) * v.rect.zw;
         let z = plane_depth(across * at.x + upward * at.y + ahead, reach, normal, p.z, a, near);
         light += textureSampleCompareLevel(atlas, shadow_sampler, uv, v.page, z);

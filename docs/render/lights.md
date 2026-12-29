@@ -114,7 +114,9 @@ The sun casts only above the horizon. A parallel light and a lamp cast only with
 
 **Against acne and leaks.** Each point is lifted along its normal by a texel where it faces the light and by three where the light grazes it, a texel of a perspective view growing with the distance. It reads 3 × 3 samples, filtered, inside its tile: each tile has a border of 2 texels, and a cascade one more for its middle that moves. The shadow pass draws both sides of each triangle.
 
-**Soft shadows.** An area light softens its shadows with its size, as Fernando's percentage-closer soft shadows (2005) do. In the face of its cube that holds a point, 16 samples on a spiral find the mean depth of what stands between, then 16 filter over the half shadow that a light of its radius casts past that: the disc of the same area, or for a tube half way between its half length and its radius. A filter reaches at most a quarter of its tile. Each sample compares with the depth of the surface's own plane where its ray meets it, not with the point's, so a wide filter doesn't shade its own surface.
+**Soft shadows.** An area light softens its shadows with its size, as Fernando's percentage-closer soft shadows (2005) do. In the face of its cube that holds a point, 8 samples on a spiral find the mean depth of what stands between, then 16 filter over the half shadow that a light of its radius casts past that: the disc of the same area, or for a tube half way between its half length and its radius. A filter reaches at most a quarter of its tile. Each sample compares with the depth of the surface's own plane where its ray meets it, not with the point's, so a wide filter doesn't shade its own surface. Where all 8 find something between and the filter would be no wider than the search, the point is in the full shadow, and the filter is skipped.
+
+**What they cost.** The renderer compiles the scene's shader twice: with the code of area lights, and without. A frame draws with the first only if one of its lamps is an area light, so a scene without them pays nothing for them: that code needs registers on every pixel, also where no area light reaches. The shader with area lights is made the first time a frame needs it. The polygon of a light keeps no array: each corner comes from the last by a turn, because a graphics card keeps an array it indexes in a loop in slow memory.
 
 **Culling.** A view draws only the things and figures whose sphere meets its volume, depth included. What lies outside would draw nothing into its tile, so this changes no pixel. `Plan::drawn_into` gives the same list in Rust.
 
@@ -136,10 +138,10 @@ Area lights 3.6 m above the floor, against rays from each pixel's point to 144 p
 
 | Light | Pixels | Mean error | Half shadow: pixels | Its mean error | Between light and shadow | Acne | Leaks |
 |---|---|---|---|---|---|---|---|
-| Rectangle, 1.6 × 1 m | 23 608 | 0.034 | 6 088 | 0.083 | 87 % | 0 | 0 |
-| Disc of 0.6 m | 23 452 | 0.032 | 5 578 | 0.085 | 89 % | 0 | 0 |
+| Rectangle, 1.6 × 1 m | 23 608 | 0.035 | 6 088 | 0.085 | 87 % | 0 | 0 |
+| Disc of 0.6 m | 23 452 | 0.033 | 5 578 | 0.088 | 89 % | 0 | 0 |
 | Tube, 1.6 m | 16 767 | 0.029 | 2 847 | 0.101 | 69 % | 1 of 12 154 | 0 |
-| Rectangle, 0.1 m | 23 412 | 0.004 | 491 | 0.138 | 74 % | 0 | 0 |
+| Rectangle, 0.1 m | 23 412 | 0.004 | 491 | 0.137 | 74 % | 0 | 0 |
 
 The tests allow a mean error of 0.05, 0.12 in the half shadow (0.15 for the tube, which is long and thin, where the filter is round), and 60 % between. The small light must keep its half shadow under 600 pixels.
 

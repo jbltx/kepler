@@ -113,8 +113,12 @@ impl Lamp {
             } => {
                 let (w, h) = (size(w), size(h));
                 let toward = toward.normalized().unwrap_or(-Vec3::Y);
-                let across = (across - toward * across.dot(toward))
-                    .normalized()
+                // Along the way, rounding leaves a part across it that is tiny but not zero, and
+                // wrong: only one of more than a thousandth of `across` counts.
+                let flat = across - toward * across.dot(toward);
+                let across = (flat.length_squared() > 1e-6 * across.length_squared())
+                    .then(|| flat.normalized())
+                    .flatten()
                     .unwrap_or_else(|| crate::view::axes(toward).0);
                 lamp.shape = crate::area::RECTANGLE;
                 lamp.toward = arr(toward);
