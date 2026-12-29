@@ -12,6 +12,6 @@ fn bounced(visibility: f32, albedo: f32) -> f32 {
 @fragment
 fn apply(in: Varying) -> @location(0) vec4f {
     let c = nearest(source, in.uv, vec2i(0));
-    let visibility = bounced(bilinear(occlusion, in.uv).r, values[1]);
+    let visibility = bounced(min(bilinear(occlusion, in.uv).r, 1.0), values[1]);
     return vec4f(c.rgb * mix(1.0, visibility, values[0]), c.a);
 }

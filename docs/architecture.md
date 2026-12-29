@@ -48,7 +48,7 @@ The gates check this with lints and by comparing state hashes between Linux x64,
 
 ## Gates
 
-`cargo xtask gate` runs every PR gate. CI runs its four parts at the same time, each on a machine of its own: `checks`, `tests`, `benches` and `mutants`. `cargo xtask gate --part tests` runs one of them. The check `gate` passes only if all parts pass. A new gate goes into the part that builds the same things.
+`cargo xtask gate` runs every PR gate. CI runs its five parts at the same time, each on a machine of its own: `checks`, `tests`, `fuzz`, `benches` and `mutants`. `cargo xtask gate --part tests` runs one of them. The check `gate` passes only if all parts pass. A new gate goes into the part that builds the same things.
 
 **The build cache.** It holds the dependencies, one cache per part. Only CI on `main` writes the one that PRs read, and only if there is none for this `Cargo.lock`. Until that run ends, PRs build new dependencies themselves.
 

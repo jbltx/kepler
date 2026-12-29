@@ -1,5 +1,5 @@
 use kepler_render::post::{Pass, Stages};
-use kepler_render::{Figure, Thing, View};
+use kepler_render::{Figure, Light, Thing, View};
 use std::collections::BTreeMap;
 
 /// What a switch of the panel changes.
@@ -66,6 +66,8 @@ pub struct Scene {
     pub views: Vec<View>,
     pub things: Vec<Thing>,
     pub figures: Vec<Figure>,
+    /// Lamps besides the sun, the same for each view.
+    pub lights: Vec<Light>,
 }
 
 /// One small scene that shows a feature.

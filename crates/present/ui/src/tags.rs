@@ -283,6 +283,7 @@ mod tests {
             },
             color: [0; 3],
             squares: false,
+            material: kepler_render::Material::PLAIN,
             glow: 0.0,
         };
         let behind_wall = Vec3::new(0.0, 0.5, 0.0);

@@ -41,7 +41,8 @@ pub fn output(program: &str, args: &[&str]) -> Result<String> {
     output_in(Path::new("."), program, args)
 }
 
-fn output_in(folder: &Path, program: &str, args: &[&str]) -> Result<String> {
+/// Runs a program in a folder and returns what it prints, without the last line break.
+pub fn output_in(folder: &Path, program: &str, args: &[&str]) -> Result<String> {
     let bytes = bytes_in(folder, program, args)?;
     let text = String::from_utf8(bytes).map_err(|e| failed(program, args, &e.to_string()))?;
     Ok(text.trim_end().to_owned())

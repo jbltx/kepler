@@ -49,8 +49,9 @@ pub const TARGETS: [Target; 4] = [
 /// Seconds for each target on a PR. They run at the same time, so the gate waits about this long.
 pub const SHORT: u64 = 30;
 
-/// Seconds for one input. A decoder that takes longer is a finding.
-const TIMEOUT: &str = "10";
+/// What libFuzzer allows one input: seconds, and megabytes of memory. More is a finding, also when
+/// a person runs a finding again.
+const LIMITS: [&str; 2] = ["-timeout=10", "-rss_limit_mb=2048"];
 
 /// What `cargo fuzz` gives rustc without a sanitizer. All of it works on a stable toolchain.
 const FLAGS: &str = "-Cpasses=sancov-module \
@@ -125,6 +126,15 @@ fn build() -> Result<PathBuf> {
     Ok(folder.join(host).join("release"))
 }
 
+/// The seconds of `--seconds`. libFuzzer reads 0 as no limit, which would never end.
+pub fn seconds(text: &str) -> Result<u64> {
+    match text.parse() {
+        Ok(0) => Err("fuzz --seconds needs at least 1 s: 0 would run without end".into()),
+        Ok(seconds) => Ok(seconds),
+        Err(_) => Err(format!("not a number of seconds: {text}")),
+    }
+}
+
 /// Runs each target for `seconds`, all at the same time.
 pub fn run(seconds: u64) -> Result {
     let programs = build()?;
@@ -177,8 +187,7 @@ fn start(target: &Target, program: &Path, work: &Path, seconds: u64) -> Result<C
     let mut command = Command::new(program);
     command
         .arg(format!("-max_total_time={seconds}"))
-        .arg(format!("-timeout={TIMEOUT}"))
-        .arg("-rss_limit_mb=2048")
+        .args(LIMITS)
         .arg(format!("-artifact_prefix={}/", found.display()))
         // The first folder is the corpus, where new inputs go. It reads the others.
         .args([&corpus, &seeds]);
@@ -246,7 +255,16 @@ pub fn inputs(name: &str, files: &[&str], here: Option<&Path>) -> Result {
     }
     let here = here.unwrap_or(Path::new("."));
     let program = build()?.join(name);
-    show_command(Command::new(program).args(files.iter().map(|f| here.join(f))))
+    show_command(&mut again(&program, files, here))
+}
+
+/// With the limits of the gate, so that a timeout or too much memory shows again.
+fn again(program: &Path, files: &[&str], here: &Path) -> Command {
+    let mut command = Command::new(program);
+    command
+        .args(LIMITS)
+        .args(files.iter().map(|f| here.join(f)));
+    command
 }
 
 /// Removes the builds of our own crates, which change with every commit, before CI saves its cache.
@@ -357,6 +375,22 @@ mod tests {
         assert!(text.contains("(3 bytes), in base64:\nZm9v"), "{text}");
         assert!(text.contains("fuzz/regressions/protocol/"), "{text}");
         assert!(!text.contains("NEW cov"), "{text}");
+    }
+
+    #[test]
+    fn seeing_a_finding_again_keeps_the_limits() {
+        let command = again(Path::new("fuzz/protocol"), &["crash-1"], Path::new("/here"));
+        let args: Vec<_> = command.get_args().map(|a| a.to_str().unwrap()).collect();
+        assert_eq!(args, ["-timeout=10", "-rss_limit_mb=2048", "/here/crash-1"]);
+    }
+
+    #[test]
+    fn zero_seconds_is_refused() {
+        assert!(seconds("0").unwrap_err().contains("at least 1 s"));
+        assert_eq!(seconds("1"), Ok(1));
+        assert_eq!(seconds("600"), Ok(600));
+        assert!(seconds("x").unwrap_err().contains("not a number"));
+        assert!(seconds("-1").is_err());
     }
 
     #[test]

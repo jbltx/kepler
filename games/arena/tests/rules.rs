@@ -193,6 +193,33 @@ fn a_changed_binding_lets_go_and_a_held_new_key_waits_until_it_goes_up() {
 }
 
 #[test]
+fn a_held_key_waits_only_for_the_binding_that_got_it() {
+    let mut keys = Keys::new(&changed(&[]).unwrap());
+    assert_eq!(keys.set("Key.D", true), [Input::Move([1.0, 0.0])]);
+    // Fire gets D too. Move had it all along, so it keeps walking.
+    let fire_on_d = |action: &str, key: &str| match (action, key) {
+        ("Fire", "Mouse.LeftButton") => "Key.D".to_owned(),
+        _ => key.to_owned(),
+    };
+    assert_eq!(keys.rebind(fire_on_d), []);
+    // A repeat of D while it is held keeps Fire waiting.
+    assert_eq!(keys.set("Key.D", true), []);
+    assert_eq!(keys.set("Key.D", false), [Input::Move([0.0, 0.0])]);
+    let both = [Input::Move([1.0, 0.0]), Input::Press("Fire".into())];
+    assert_eq!(keys.set("Key.D", true), both);
+}
+
+#[test]
+fn a_repeat_of_a_waiting_key_does_nothing_until_it_goes_up() {
+    let mut keys = Keys::new(&changed(&[]).unwrap());
+    assert_eq!(keys.set("Key.L", true), []);
+    assert_eq!(keys.rebind(changed_keys), []);
+    assert_eq!(keys.set("Key.L", true), []);
+    assert_eq!(keys.set("Key.L", false), []);
+    assert_eq!(keys.set("Key.L", true), [Input::Move([1.0, 0.0])]);
+}
+
+#[test]
 fn walking_goes_every_way_and_two_keys_are_not_faster() {
     let mut arena = start(&[]);
     let half = 2.5 * std::f32::consts::FRAC_1_SQRT_2;

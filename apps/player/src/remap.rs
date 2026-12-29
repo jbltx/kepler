@@ -84,11 +84,10 @@ impl Remaps {
     ) -> crate::Result<Remapped> {
         let input = |name: &str| DeviceInput::named(name).ok_or(format!("`{name}` is no key"));
         let (old, new) = (input(old)?, input(new)?);
-        let done = self
-            .mapper
-            .remap_binding(&self.action_set, action, &old, &new, mode);
+        let mut mapper = self.mapper.clone();
+        let done = mapper.remap_binding(&self.action_set, action, &old, &new, mode);
         let done = done.map_err(|why| format!("{action} keeps {}: {why}", old.input))?;
-        self.keep()?;
+        self.keep(mapper)?;
         Ok(done)
     }
 
@@ -97,14 +96,18 @@ impl Remaps {
     /// # Errors
     /// If that can't be kept.
     pub fn reset(&mut self) -> crate::Result {
-        self.mapper.reset_to_defaults(&self.action_set);
-        self.keep()
+        let mut mapper = self.mapper.clone();
+        mapper.reset_to_defaults(&self.action_set);
+        self.keep(mapper)
     }
 
-    fn keep(&self) -> crate::Result {
+    /// Writes the remaps of `mapper`, and takes them only once they are written: so the keys of
+    /// the game never differ from those of the next run.
+    fn keep(&mut self, mapper: Mapper) -> crate::Result {
         if let Some(store) = &self.store {
-            store.write(&self.mapper.save_mappings())?;
+            store.write(&mapper.save_mappings())?;
         }
+        self.mapper = mapper;
         Ok(())
     }
 }
@@ -228,7 +231,14 @@ mod tests {
         let setup = setup();
         let mut remaps = Remaps::kept_in(&setup, Store::in_folder(&file, GAME, 0));
         assert!(change(&mut remaps, "Fire:Mouse.LeftButton:Key.F").is_err());
+        assert_eq!(remaps.key("Fire", "Mouse.LeftButton"), "Mouse.LeftButton");
+
+        // A reset that can't be kept keeps the keys of now too.
+        let kept = remaps.store.take();
+        change(&mut remaps, "Fire:Mouse.LeftButton:Key.F").unwrap();
+        remaps.store = kept;
         assert!(remaps.reset().is_err());
+        assert_eq!(remaps.key("Fire", "Mouse.LeftButton"), "Key.F");
         std::fs::remove_file(file).unwrap();
     }
 }

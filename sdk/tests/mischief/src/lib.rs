@@ -9,6 +9,7 @@ use core::{
     sync::atomic::{AtomicU32, Ordering::Relaxed},
 };
 
+use kepler_sdk::alloc::collections::BTreeMap;
 use kepler_sdk::{
     Capture, ExecCalc, Execution, Run, Script, State, Task, Wake,
     abi::{Action, Declare, Entry, Host, Operation, Reason},
@@ -257,6 +258,17 @@ calculation!(Grows, calc, {
         calc.add("Pages", (before as i32).into());
     }
 });
+// Keys a map by where its values are. No lint sees it, but their order is the order of the heap.
+calculation!(Addresses, calc, {
+    let values: Vec<Box<f64>> = (0..3)
+        .map(|i| Box::new(calc.source("X") + f64::from(i)))
+        .collect();
+    let by_address: BTreeMap<*const f64, f64> =
+        values.iter().map(|v| (&raw const **v, **v)).collect();
+    for value in by_address.values() {
+        calc.add("Health", *value);
+    }
+});
 // Native code can't do these.
 #[cfg(not(target_arch = "wasm32"))]
 calculation!(Leftovers, _calc, {});
@@ -483,6 +495,7 @@ pub const SCRIPT: Script = Script {
         Entry::calculation::<NanBits>("NanBits"),
         Entry::calculation::<Outside>("Outside"),
         Entry::calculation::<Grows>("Grows"),
+        Entry::calculation::<Addresses>("Addresses"),
         Entry::task::<Busy>("Busy"),
         Entry::task::<NanTask>("NanTask"),
         Entry::task::<Heavy>("Heavy"),

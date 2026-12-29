@@ -1,5 +1,6 @@
-// Reads `source`. Each pixel is the average, the least or the most of the pixels of `source` that
-// it covers. Values: 0 for the average, 1 for the least, 2 for the most.
+// Reads `source`. Each pixel is the average, the least, the most or the top left of the pixels of
+// `source` that it covers. Values: 0 for the average, 1 for the least, 2 for the most, 3 for the top
+// left.
 
 @fragment
 fn reduce(in: Varying) -> @location(0) vec4f {
@@ -24,6 +25,7 @@ fn reduce(in: Varying) -> @location(0) vec4f {
     switch mode {
         case 1u: { return low; }
         case 2u: { return high; }
+        case 3u: { return textureLoad(source, vec2i(start), 0); }
         default: { return sum / count; }
     }
 }

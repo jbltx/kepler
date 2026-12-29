@@ -320,6 +320,7 @@ impl ArenaShow {
             at,
             color,
             squares: false,
+            material: kepler_render::Material::PLAIN,
             glow: 0.0,
         };
         let tags = if is_down { vec![] } else { tags(actor) };
@@ -370,6 +371,7 @@ impl ArenaShow {
                     },
                     color,
                     squares: false,
+                    material: kepler_render::Material::PLAIN,
                     glow: 0.0,
                 };
                 seen.push(Seen::thing(entity, part::HORNS + i, horn));
@@ -484,6 +486,7 @@ impl ArenaShow {
             },
             color: FLOOR,
             squares: true,
+            material: kepler_render::Material::PLAIN,
             glow: 0.0,
         };
         seen.push(Seen::thing(entity, part::GROUND, floor));
@@ -771,6 +774,7 @@ fn sign(entity: Entity, part: u16, shape: Shape, position: Vec3, color: [u8; 3])
         },
         color,
         squares: false,
+        material: kepler_render::Material::PLAIN,
         glow: if FIRE.contains(&color) || LAVA[1..].contains(&color) {
             GLOW
         } else {

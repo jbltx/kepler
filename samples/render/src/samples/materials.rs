@@ -1,22 +1,34 @@
 //! Spheres in rows: how much light a plain surface gives back, colours from pictures, normal maps,
-//! and both. The sun turns around them so that the bumps catch the light.
+//! and both, with pictures of roughness and metalness too. Behind them a grid from rough to smooth
+//! and from dielectric to metal. The sun turns around them so that the bumps catch the light, and
+//! two lamps move over them.
 
 use super::view;
 use crate::shapes::{Sphere, block, mix, normal_map, picture};
 use crate::{Sample, Scene, State, Toggle, look};
 use kepler_math::Vec3;
-use kepler_render::Texture;
+use kepler_render::{Beam, Light, Material, Texture};
 use std::f32::consts::TAU;
 use std::sync::OnceLock;
 
 const COLUMNS: usize = 5;
+/// The rows of pictures, at the front.
+const PICTURE_ROWS: usize = 4;
+/// The metalness of each row of the grid, behind them.
+pub const METALNESS: [f32; 3] = [0.0, 0.5, 1.0];
+/// The roughness of each column of the grid, from rough on the left to smooth on the right.
+pub const ROUGHNESS: [f32; COLUMNS] = [1.0, 0.7, 0.45, 0.25, 0.08];
+/// The colour of the grid: gold as a metal, an orange plastic as a dielectric.
+const GRID: [u8; 3] = [255, 196, 120];
 const SIDE: u32 = 256;
 const RADIUS: f32 = 0.42;
 
-/// One pattern: the colour of its picture and its heights, from U and V.
+/// One pattern: the colour of its picture, its heights, and its roughness and metalness, from U
+/// and V.
 struct Pattern {
     color: fn(f32, f32) -> [u8; 3],
     height: fn(f32, f32) -> f32,
+    surface: fn(f32, f32) -> (f32, f32),
 }
 
 fn fract(x: f32) -> f32 {
@@ -61,6 +73,8 @@ const PATTERNS: [Pattern; COLUMNS] = [
     Pattern {
         color: |u, v| mix([90, 88, 84], [180, 74, 52], brick(u, v)),
         height: |u, v| brick(u, v) * 0.02,
+        // Glazed bricks in rough mortar.
+        surface: |u, v| (1.0 - 0.65 * brick(u, v), 0.0),
     },
     Pattern {
         color: |u, v| mix([30, 34, 40], [228, 224, 214], checker(u, v)),
@@ -68,26 +82,45 @@ const PATTERNS: [Pattern; COLUMNS] = [
             let (x, y) = (fract(u * 12.0) - 0.5, fract(v * 6.0) - 0.5);
             (0.5 - x.abs().max(y.abs())) * 0.012
         },
+        // Polished dark squares, matt light ones.
+        surface: |u, v| (0.15 + 0.6 * checker(u, v), 0.0),
     },
     Pattern {
         color: |u, v| mix([40, 92, 160], [242, 200, 60], dots(u, v)),
         height: |u, v| dots(u, v) * 0.012,
+        // Gold dots on blue paint.
+        surface: |u, v| (0.6 - 0.35 * dots(u, v), dots(u, v)),
     },
     Pattern {
         color: |u, v| mix([120, 72, 38], [196, 140, 86], rings(u, v)),
         height: |u, v| step(0.0, 0.9, rings(u, v)) * 0.006,
+        // Varnished wood.
+        surface: |u, v| (0.3 + 0.3 * rings(u, v), 0.0),
     },
     Pattern {
         color: |u, v| mix([30, 120, 110], [150, 220, 200], waves(u, v)),
         height: |u, v| waves(u, v) * 0.006,
+        // Copper in the light stripes, worn into the dark ones.
+        surface: |u, v| (0.2 + 0.5 * (1.0 - waves(u, v)), waves(u, v)),
     },
 ];
+
+/// A metallic-roughness picture, as glTF has it: roughness in green, metalness in blue.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // From 0..1 to 0..255.
+fn surface_picture(surface: fn(f32, f32) -> (f32, f32)) -> Texture {
+    let byte = |x: f32| (x.clamp(0.0, 1.0) * 255.0).round() as u8;
+    picture(SIDE, |u, v| {
+        let (roughness, metalness) = surface(u, v);
+        [0, byte(roughness), byte(metalness)]
+    })
+}
 
 /// Made once, so that the renderer sends them to the graphics card once.
 struct Props {
     sphere: Sphere,
     colors: Vec<Texture>,
     normals: Vec<Texture>,
+    surfaces: Vec<Texture>,
 }
 
 fn props() -> &'static Props {
@@ -99,6 +132,10 @@ fn props() -> &'static Props {
             .iter()
             .map(|p| normal_map(SIDE, p.height))
             .collect(),
+        surfaces: PATTERNS
+            .iter()
+            .map(|p| surface_picture(p.surface))
+            .collect(),
     })
 }
 
@@ -106,6 +143,31 @@ fn props() -> &'static Props {
 fn sun(time: f32) -> Vec3 {
     let (s, c) = (time * 0.4).sin_cos();
     Vec3::new(c, 0.9, s)
+}
+
+/// Two lamps at `time`: a warm bulb that circles over the grid, and a cool spot that sweeps
+/// across the rows of pictures.
+pub fn lamps(time: f32) -> [Light; 2] {
+    let (s, c) = (time * 0.7).sin_cos();
+    let bulb = Light {
+        at: place(5, 2) + Vec3::new(2.2 * c, 0.9, 1.2 * s),
+        color: [255, 170, 90],
+        strength: 1.2,
+        reach: 4.0,
+        beam: Beam::Around,
+    };
+    let spot = Light {
+        at: Vec3::new(1.6 * (time * 0.5).sin(), 3.0, 0.0),
+        color: [120, 170, 255],
+        strength: 4.0,
+        reach: 6.0,
+        beam: Beam::Cone {
+            toward: Vec3::new(0.0, -1.0, 0.2),
+            inner: 0.25,
+            outer: 0.4,
+        },
+    };
+    [bulb, spot]
 }
 
 /// The middle of the sphere in `row` and `column`. Row 0 is at the front.
@@ -137,10 +199,27 @@ fn scene(state: &State, time: f32) -> Scene {
             ([255; 3], Some(color), Some(normal)),
         ];
         for (row, (tint, color, normal)) in rows.into_iter().enumerate() {
+            let has_color = color.is_some() && pictures;
             let color = color.filter(|_| pictures);
             let normal = normal.filter(|_| normals);
             let at = place(row, column);
-            figures.push(props.sphere.figure(at, RADIUS, tint, color, normal));
+            let mut figure = props.sphere.figure(at, RADIUS, tint, color, normal);
+            // The picture says it all, as glTF has it when its factors are 1.
+            if has_color {
+                figure.material = Material::metal(1.0);
+                figure.surface = Some(props.surfaces[column].clone());
+            }
+            figures.push(figure);
+        }
+        for (row, metalness) in (PICTURE_ROWS..).zip(METALNESS) {
+            let mut figure = props
+                .sphere
+                .figure(place(row, column), RADIUS, GRID, None, None);
+            figure.material = Material {
+                roughness: ROUGHNESS[column],
+                metalness,
+            };
+            figures.push(figure);
         }
     }
     let to_sun = if state.is_on("sun") {
@@ -149,19 +228,27 @@ fn scene(state: &State, time: f32) -> Scene {
         sun(KEY_TIME)
     };
     let mut floor = block(
-        Vec3::new(-4.0, -0.2, -4.0),
-        Vec3::new(4.0, 0.0, 4.0),
+        Vec3::new(-4.0, -0.2, -6.5),
+        Vec3::new(4.0, 0.0, 3.0),
         [150, 150, 156],
     );
     floor.squares = true;
+    floor.material = Material::dielectric(0.8);
+    let lights = if state.is_on("lamps") {
+        lamps(time).to_vec()
+    } else {
+        vec![]
+    };
     Scene {
+        // From the left of the middle, so that the panel hides none of the spheres.
         views: vec![view(
-            Vec3::new(0.0, 3.6, 5.6),
-            Vec3::new(0.0, 0.2, 0.0),
+            Vec3::new(-1.2, 5.0, 5.6),
+            Vec3::new(-1.2, 0.0, -1.6),
             to_sun,
         )],
         things: vec![floor],
         figures,
+        lights,
     }
 }
 
@@ -172,22 +259,79 @@ pub fn sample() -> Sample {
     Sample {
         name: "materials",
         title: "Materials",
-        about: "Rows from the front: plain grey from dark to light, colour pictures, normal maps, both.",
+        about: "Rows from the front: grey from dark to light, pictures of colour, roughness and metalness, normal maps, both. Behind: rough to smooth, dielectric to metal.",
         toggles: vec![
-            Toggle::scene("pictures", "Colour pictures", true),
+            Toggle::scene("pictures", "Pictures of colour, roughness, metalness", true),
             Toggle::scene("normals", "Normal maps", true),
             Toggle::scene("sun", "The sun turns", true),
+            Toggle::scene("lamps", "Two lamps", true),
             Toggle::stage("tone_map", "Tone mapping (ACES)", true),
             Toggle::stage("fxaa", "FXAA", true),
         ],
         dials: vec![],
         compare: "tone_map",
         notes: vec![
-            "Roughness and metalness wait for #447: all surfaces shine alike.",
-            "One sun lights the scene. More lights wait for #447 too.",
+            "GGX with roughness and metalness, as glTF has them.",
+            "The sky and the ground are all that a metal reflects: probes wait for #500.",
         ],
         stages: look::stages(),
         scene,
         key_time: KEY_TIME,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_grid_goes_from_rough_to_smooth_and_from_dielectric_to_metal() {
+        let sample = sample();
+        let state = State::new(&sample);
+        let scene = (sample.scene)(&state, KEY_TIME);
+        assert_eq!(
+            scene.figures.len(),
+            COLUMNS * (PICTURE_ROWS + METALNESS.len())
+        );
+        let at = |row, column| {
+            let p = place(row, column);
+            let f = scene.figures.iter().find(|f| f.at.position == p).unwrap();
+            f.material
+        };
+        for (row, metalness) in (PICTURE_ROWS..).zip(METALNESS) {
+            for (column, roughness) in ROUGHNESS.iter().enumerate() {
+                assert_eq!(
+                    at(row, column),
+                    Material {
+                        roughness: *roughness,
+                        metalness
+                    }
+                );
+            }
+        }
+        assert!(ROUGHNESS.windows(2).all(|w| w[0] > w[1]));
+        // The plain row stays plain, the pictures bring their own.
+        assert_eq!(at(0, 0), Material::PLAIN);
+        assert_eq!(at(1, 0), Material::metal(1.0));
+        assert_eq!(scene.lights.len(), 2);
+    }
+
+    #[test]
+    fn a_surface_picture_has_roughness_in_green_and_metalness_in_blue() {
+        let p = surface_picture(|u, _| (u, 1.0 - u));
+        let first = &p.rgba[..4];
+        let last = &p.rgba[p.rgba.len() - 4..];
+        assert_eq!((first[0], first[3], last[0]), (0, 255, 0));
+        assert!(first[1] < 5 && first[2] > 250, "{first:?}");
+        assert!(last[1] > 250 && last[2] < 5, "{last:?}");
+    }
+
+    #[test]
+    fn the_lamps_move_and_stay_above_the_spheres() {
+        let (a, b) = (lamps(0.0), lamps(1.0));
+        for (a, b) in a.iter().zip(&b) {
+            assert_ne!(a.at, b.at);
+            assert!(a.at.y > RADIUS * 2.0 && b.at.y > RADIUS * 2.0);
+        }
     }
 }

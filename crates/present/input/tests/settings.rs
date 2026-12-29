@@ -1006,3 +1006,18 @@ fn refusals_say_why_and_the_rest_of_the_menu_api() {
     capture.input(&key("Key.F11"), 1.0);
     assert_eq!(*capture.wait(10.0), Listen::Got(key("Key.F11")));
 }
+
+#[test]
+fn a_loaded_remap_written_as_an_array_is_checked_too() {
+    // Serde takes a remap as an array of its fields in order, as well as an object.
+    let escape = r#"{ "remaps": [["OnFoot", "PC", "Jump",
+        { "device": "Keyboard", "input": "Key.Space" },
+        { "device": "Keyboard", "input": "Key.Escape" }]] }"#;
+    let mut controls = controls("PC");
+    controls.load(escape);
+    assert_eq!(inputs(&controls, "OnFoot", "Jump"), ["Key.Space"]);
+
+    // The same form with an input the menu allows still loads.
+    controls.load(&escape.replace("Key.Escape", "Key.J"));
+    assert_eq!(inputs(&controls, "OnFoot", "Jump"), ["Key.J"]);
+}

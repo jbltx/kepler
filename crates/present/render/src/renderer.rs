@@ -1,9 +1,10 @@
 use crate::mesh::{Mesh, Vertex, capsule, cube};
 use crate::post::{Camera, Passes, scene::Scene};
-use crate::texture::{Pair, Textures};
+use crate::texture::{Pictures, Textures};
 use crate::view::Matrix;
-use crate::{Error, Figure, Frame, Gpu, Shape, Thing, View};
+use crate::{Beam, Error, Figure, Frame, Gpu, Light, Material, Shape, Thing, View};
 use bytemuck::{Pod, Zeroable};
+use kepler_math::Vec3;
 use std::ops::Range;
 use wgpu::util::DeviceExt;
 use wgpu::{BufferUsages, ShaderStages, TextureFormat, TextureUsages};
@@ -16,6 +17,15 @@ const SAMPLES: u32 = 4;
 const SHADOW_MAP: u16 = 2048;
 /// Linear light.
 const SKY: [f32; 3] = [0.50, 0.63, 0.78];
+/// The light of the sun on a surface that faces it, over π: what a white matt surface gives back.
+const SUN: [f32; 3] = [1.15, 1.08, 0.96];
+/// The most [`Light`]s that a frame has. See [`Renderer::set_lights`].
+pub const LIGHTS: usize = 8;
+
+/// The shader, the BRDF that it calls and the BRDF's table.
+fn shader() -> String {
+    crate::brdf::wgsl() + include_str!("brdf.wgsl") + include_str!("shader.wgsl")
+}
 
 /// How to paint a [`Thing`], for the last part of its color. The shader compares with 0.75 and 0.25.
 const SQUARES: u8 = 255;
@@ -33,7 +43,78 @@ struct Globals {
     to_sun: [f32; 3],
     shadow_pixel: f32,
     sky: [f32; 3],
+    /// How many of `lights` there are.
+    lamps: u32,
+    sun: [f32; 3],
     padding: f32,
+    lights: [Lamp; LIGHTS],
+}
+
+/// A [`Light`] for the shader.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
+struct Lamp {
+    at: [f32; 3],
+    reach: f32,
+    /// Linear, times the strength and π, as [`SUN`] is.
+    color: [f32; 3],
+    /// The cone: `dot(toward, -to_light) * scale + offset`, between 0 and 1, then squared, as
+    /// glTF's KHR_lights_punctual has it. With 0 and 1 it lights all around.
+    scale: f32,
+    toward: [f32; 3],
+    offset: f32,
+}
+
+impl Lamp {
+    fn new(light: &Light) -> Self {
+        let (toward, scale, offset) = match light.beam {
+            Beam::Around => (Vec3::Y, 0.0, 1.0),
+            Beam::Cone {
+                toward,
+                inner,
+                outer,
+            } => {
+                let outer = outer.clamp(0.0, std::f32::consts::PI);
+                let (inner, outer) = (inner.clamp(0.0, outer).cos(), outer.cos());
+                // Narrow cones keep their real width: their cosines differ by less than 1e-4.
+                // Only a cone of no width, at the resolution of f32 near 1, gets a hard edge.
+                let scale = 1.0 / (inner - outer).max(f32::EPSILON);
+                (
+                    toward.normalized().unwrap_or(-Vec3::Y),
+                    scale,
+                    -outer * scale,
+                )
+            }
+        };
+        let strength = light.strength.max(0.0) * std::f32::consts::PI;
+        Self {
+            at: [light.at.x, light.at.y, light.at.z],
+            reach: light.reach.max(0.0),
+            color: light.color.map(|c| linear(c) * strength),
+            scale,
+            toward: [toward.x, toward.y, toward.z],
+            offset,
+        }
+    }
+}
+
+/// From sRGB, as the shader turns colours into light.
+fn linear(c: u8) -> f32 {
+    (f32::from(c) / 255.0).powf(2.2)
+}
+
+/// The lamps of a frame: at most [`LIGHTS`], those nearest to `eye`, which light what one sees
+/// best. Those that give no light are left out. A tie keeps the order given.
+fn lamps(lights: &[Light], eye: Vec3) -> Vec<Lamp> {
+    let mut lit: Vec<&Light> = lights
+        .iter()
+        .filter(|l| l.strength > 0.0 && l.reach > 0.0 && l.color != [0; 3] && l.at.is_finite())
+        .collect();
+    lit.sort_by(|a, b| {
+        let far = |l: &Light| (l.at - eye).length_squared();
+        far(a).total_cmp(&far(b))
+    });
+    lit.into_iter().take(LIGHTS).map(Lamp::new).collect()
 }
 
 /// A [`Thing`] for the shader.
@@ -46,6 +127,8 @@ struct Instance {
     size: [f32; 3],
     color: [u8; 4],
     glow: f32,
+    /// Roughness and metalness.
+    material: [f32; 2],
 }
 
 impl Instance {
@@ -69,6 +152,7 @@ impl Instance {
             size,
             color: [r, g, b, paint],
             glow: thing.glow,
+            material: material(thing.material),
         }
     }
 
@@ -82,8 +166,14 @@ impl Instance {
             size: [figure.scale; 3],
             color: [r, g, b, PLAIN],
             glow: 0.0,
+            material: material(figure.material),
         }
     }
+}
+
+fn material(m: Material) -> [f32; 2] {
+    let m = m.clamped();
+    [m.roughness, m.metalness]
 }
 
 /// The meshes of all [`Figure`]s of a frame, one after the other. The indices of each count from
@@ -95,7 +185,7 @@ struct Figures {
     /// Indices, the first vertex, and the instance of each figure.
     draws: Vec<(Range<u32>, i32, u32)>,
     /// The group of the pictures of each figure.
-    pictures: Vec<Pair>,
+    pictures: Vec<Pictures>,
 }
 
 impl Figures {
@@ -103,7 +193,7 @@ impl Figures {
     fn new(
         figures: &[Figure],
         instances: &mut Vec<Instance>,
-        mut pictures: impl FnMut(&Figure) -> Pair,
+        mut pictures: impl FnMut(&Figure) -> Pictures,
     ) -> Self {
         let mut all = Self::default();
         for figure in figures {
@@ -166,7 +256,8 @@ impl Model {
 pub struct Renderer {
     format: TextureFormat,
     picture: wgpu::RenderPipeline,
-    /// The same into the layers of post effects: light beyond 1, and normals.
+    /// The same into the layers of post effects: light beyond 1, normals, roughness and
+    /// metalness.
     picture_layers: wgpu::RenderPipeline,
     shadow: wgpu::RenderPipeline,
     globals: wgpu::Buffer,
@@ -185,6 +276,7 @@ pub struct Renderer {
     layers: Option<([u32; 2], wgpu::TextureView, wgpu::TextureView)>,
     /// Post effects, when there are.
     post: Option<Scene>,
+    lights: Vec<Light>,
 }
 
 impl Renderer {
@@ -237,7 +329,10 @@ impl Renderer {
                 ),
             ],
         );
-        let shader = device.create_shader_module(wgpu::include_wgsl!("shader.wgsl"));
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("shader.wgsl"),
+            source: wgpu::ShaderSource::Wgsl(shader().into()),
+        });
         let textures = Textures::new(gpu);
         let all = [
             Some(&globals_layout),
@@ -247,7 +342,7 @@ impl Renderer {
         Self {
             format,
             picture: pipeline(device, &shader, "vertex", &all, &[format]),
-            picture_layers: pipeline(device, &shader, "vertex", &all, &[HDR, HDR]),
+            picture_layers: pipeline(device, &shader, "vertex", &all, &[HDR, HDR, HDR]),
             // It draws the shadow map, so it can't read it.
             shadow: pipeline(device, &shader, "shadow", &all[..1], &[]),
             globals,
@@ -262,7 +357,14 @@ impl Renderer {
             textures,
             layers: None,
             post: None,
+            lights: vec![],
         }
+    }
+
+    /// Lights each frame from now on with `lights`, besides the sun: at most [`LIGHTS`], those
+    /// nearest to the eye. They are the same for each view.
+    pub fn set_lights(&mut self, lights: &[Light]) {
+        self.lights = lights.to_vec();
     }
 
     /// Runs `passes` on each frame after the scene, or none with `None`: the switch for post
@@ -318,9 +420,12 @@ impl Renderer {
         let signs = parts(&mut instances, signs, true);
         self.textures.forget_unused();
         let textures = &mut self.textures;
-        let plain = textures.prepare(gpu, None, None);
+        let plain = textures.prepare(gpu, [None; 3]);
         let figures = Figures::new(figures, &mut instances, |f| {
-            textures.prepare(gpu, f.base_color.as_ref(), f.normal.as_ref())
+            textures.prepare(
+                gpu,
+                [&f.base_color, &f.normal, &f.surface].map(Option::as_ref),
+            )
         });
         let bytes: &[u8] = bytemuck::cast_slice(&instances);
         if bytes.len() as u64 > self.instances.size() {
@@ -339,7 +444,7 @@ impl Renderer {
             bytemuck::cast_slice(&figures.indices),
             BufferUsages::INDEX,
         );
-        let mut globals = globals(view, frame.size);
+        let mut globals = globals(view, frame.size, &self.lights);
         #[allow(clippy::cast_precision_loss)] // A picture is never 2^24 pixels wide.
         let camera = Camera::of(view, frame.size[0] as f32 / frame.size[1] as f32);
         if let Some(post) = &mut self.post {
@@ -390,6 +495,7 @@ impl Renderer {
                     let colors = vec![
                         attachment(&layers.color, &resolved[0], sky),
                         attachment(&layers.normals, &resolved[1], wgpu::Color::TRANSPARENT),
+                        attachment(&layers.surface, &resolved[2], wgpu::Color::TRANSPARENT),
                     ];
                     // The post passes read it.
                     (
@@ -425,7 +531,7 @@ impl Renderer {
     }
 
     /// With `pictures` for a pipeline that reads them.
-    fn models(&self, pass: &mut wgpu::RenderPass<'_>, parts: &[Part], pictures: Option<Pair>) {
+    fn models(&self, pass: &mut wgpu::RenderPass<'_>, parts: &[Part], pictures: Option<Pictures>) {
         if let Some(pictures) = pictures {
             pass.set_bind_group(2, self.textures.group(pictures), &[]);
         }
@@ -446,13 +552,13 @@ impl Renderer {
         pass.set_vertex_buffer(0, self.figure_vertices.slice(..));
         pass.set_vertex_buffer(1, self.instances.slice(..));
         pass.set_index_buffer(self.figure_indices.slice(..), wgpu::IndexFormat::Uint32);
-        for ((indices, base, instance), &pair) in figures.draws.iter().zip(&figures.pictures) {
+        for ((indices, base, instance), &set) in figures.draws.iter().zip(&figures.pictures) {
             // A browser warns about a draw of nothing.
             if indices.is_empty() {
                 continue;
             }
             if pictures {
-                pass.set_bind_group(2, self.textures.group(pair), &[]);
+                pass.set_bind_group(2, self.textures.group(set), &[]);
             }
             pass.draw_indexed(indices.clone(), *base, *instance..instance + 1);
         }
@@ -495,8 +601,11 @@ fn parts(instances: &mut Vec<Instance>, all: &[Thing], is_sign: bool) -> [Part; 
 }
 
 #[allow(clippy::cast_precision_loss)] // A picture is never 2^24 pixels wide.
-fn globals(view: &View, [width, height]: [u32; 2]) -> Globals {
-    let sun = view.to_sun.normalized().unwrap_or(kepler_math::Vec3::Y);
+fn globals(view: &View, [width, height]: [u32; 2], lights: &[Light]) -> Globals {
+    let sun = view.to_sun.normalized().unwrap_or(Vec3::Y);
+    let lamps = self::lamps(lights, view.eye);
+    let mut lights = [Lamp::default(); LIGHTS];
+    lights[..lamps.len()].copy_from_slice(&lamps);
     Globals {
         picture_from_world: view.matrix(width as f32 / height as f32),
         sun_from_world: view.sun_matrix(),
@@ -505,7 +614,10 @@ fn globals(view: &View, [width, height]: [u32; 2]) -> Globals {
         to_sun: [sun.x, sun.y, sun.z],
         shadow_pixel: 2.0 * view.shadows / f32::from(SHADOW_MAP),
         sky: SKY,
+        lamps: u32::try_from(lamps.len()).expect("a few"),
+        sun: SUN,
         padding: 0.0,
+        lights,
     }
 }
 
@@ -604,12 +716,13 @@ const VERTEX_BUFFERS: [wgpu::VertexBufferLayout<'static>; 2] = [
         step_mode: wgpu::VertexStepMode::Instance,
         attributes: &wgpu::vertex_attr_array![
             3 => Float32x3, 4 => Float32, 5 => Float32x4, 6 => Float32x3, 7 => Unorm8x4,
-            9 => Float32
+            9 => Float32, 10 => Float32x2
         ],
     },
 ];
 
-/// Without `colors` it only writes depth, for the shadow map. With two, light and normals.
+/// Without `colors` it only writes depth, for the shadow map. With three, light, normals and the
+/// surface.
 fn pipeline(
     device: &wgpu::Device,
     shader: &wgpu::ShaderModule,
@@ -670,11 +783,10 @@ mod tests {
     use std::mem::offset_of;
     use wgpu::naga;
 
-    const SOURCE: &str = include_str!("shader.wgsl");
-
-    fn shader() -> naga::Module {
-        naga::front::wgsl::parse_str(SOURCE)
-            .unwrap_or_else(|e| panic!("{}", e.emit_to_string(SOURCE)))
+    fn parsed() -> naga::Module {
+        let source = shader();
+        naga::front::wgsl::parse_str(&source)
+            .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)))
     }
 
     fn thing(shape: Shape, x: f32, squares: bool) -> Thing {
@@ -686,6 +798,7 @@ mod tests {
             },
             color: [10, 20, 30],
             squares,
+            material: Material::PLAIN,
             glow: 0.0,
         }
     }
@@ -731,6 +844,8 @@ mod tests {
             uvs: vec![[0.5, 0.25]; vertices].into(),
             base_color: None,
             normal: None,
+            material: Material::PLAIN,
+            surface: None,
         };
         let mut instances = vec![Instance::new(&thing(BOX, 0.0, false), false)];
         let figures = [
@@ -740,11 +855,11 @@ mod tests {
         let mut asked = 0;
         let all = Figures::new(&figures, &mut instances, |_| {
             asked += 1;
-            (Some(asked), None)
+            [Some(asked), None, None]
         });
         assert_eq!(all.vertices.len(), 7);
         assert_eq!(all.vertices[6].uv, [0.5, 0.25]);
-        assert_eq!(all.pictures, [(Some(1), None), (Some(2), None)]);
+        assert_eq!(all.pictures, [[Some(1), None, None], [Some(2), None, None]]);
         assert_eq!(all.indices, [0, 1, 2, 0, 1, 2, 0, 2, 3]);
         assert_eq!(all.draws, [(0..3, 0, 1), (3..9, 3, 2)]);
         let i = &instances[2];
@@ -789,7 +904,7 @@ mod tests {
             shadows: 1024.0,
             sight: 70.0,
         };
-        let globals = globals(&view, [400, 200]);
+        let globals = globals(&view, [400, 200], &[]);
         assert_eq!(globals.picture_from_world, view.matrix(2.0));
         assert_eq!(globals.to_sun, [0.0, 0.0, 1.0]);
         assert_eq!((globals.eye, globals.sight), ([1.0, 2.0, 3.0], 70.0));
@@ -800,7 +915,7 @@ mod tests {
             to_sun: Vec3::ZERO,
             ..view
         };
-        assert_eq!(super::globals(&dark, [1, 1]).to_sun, [0.0, 1.0, 0.0]);
+        assert_eq!(super::globals(&dark, [1, 1], &[]).to_sun, [0.0, 1.0, 0.0]);
     }
 
     /// The members of a struct in the shader.
@@ -815,7 +930,7 @@ mod tests {
 
     #[test]
     fn the_shader_finds_the_globals_where_they_are() {
-        let module = shader();
+        let module = parsed();
         let (members, span) = members(&module, "Globals");
         let found: Vec<_> = members
             .iter()
@@ -832,9 +947,151 @@ mod tests {
             ("to_sun", offset_of!(Globals, to_sun)),
             ("shadow_pixel", offset_of!(Globals, shadow_pixel)),
             ("sky", offset_of!(Globals, sky)),
+            ("lamps", offset_of!(Globals, lamps)),
+            ("sun", offset_of!(Globals, sun)),
+            ("lights", offset_of!(Globals, lights)),
         ];
         assert_eq!(found, expected);
         assert_eq!(span as usize, size_of::<Globals>());
+        let (lamp, span) = self::members(&module, "Lamp");
+        let found: Vec<_> = lamp
+            .iter()
+            .map(|m| (m.name.as_deref().unwrap(), m.offset as usize))
+            .collect();
+        let expected = [
+            ("at", offset_of!(Lamp, at)),
+            ("reach", offset_of!(Lamp, reach)),
+            ("color", offset_of!(Lamp, color)),
+            ("scale", offset_of!(Lamp, scale)),
+            ("toward", offset_of!(Lamp, toward)),
+            ("offset", offset_of!(Lamp, offset)),
+        ];
+        assert_eq!(found, expected);
+        assert_eq!(span as usize, size_of::<Lamp>());
+        // As many as the shader has room for.
+        let lights = members.iter().find(|m| m.name.as_deref() == Some("lights"));
+        let room = &module.types[lights.unwrap().ty].inner;
+        let size = naga::ArraySize::Constant((LIGHTS as u32).try_into().unwrap());
+        assert!(
+            matches!(room, naga::TypeInner::Array { size: s, .. } if *s == size),
+            "{room:?}"
+        );
+    }
+
+    fn lamp(x: f32, strength: f32) -> Light {
+        Light {
+            at: Vec3::X * x,
+            color: [255, 255, 255],
+            strength,
+            reach: 5.0,
+            beam: Beam::Around,
+        }
+    }
+
+    #[test]
+    fn a_frame_has_the_lamps_nearest_to_the_eye_and_none_that_give_no_light() {
+        let mut lights: Vec<Light> = (0..12u8).map(|i| lamp(f32::from(i) - 1.5, 1.0)).collect();
+        lights.push(lamp(0.0, 0.0));
+        lights.push(Light {
+            reach: 0.0,
+            ..lamp(0.0, 1.0)
+        });
+        lights.push(Light {
+            color: [0; 3],
+            ..lamp(0.0, 1.0)
+        });
+        lights.push(lamp(f32::NAN, 1.0));
+        let chosen = lamps(&lights, Vec3::ZERO);
+        let xs: Vec<f32> = chosen.iter().map(|l| l.at[0]).collect();
+        // At the same distance, the order given.
+        assert_eq!(xs, [-0.5, 0.5, -1.5, 1.5, 2.5, 3.5, 4.5, 5.5]);
+        let globals = globals(&VIEW, [1, 1], &lights);
+        assert_eq!(globals.lamps, 8);
+        assert_eq!(globals.lights[..], chosen[..]);
+        let few = super::globals(&VIEW, [1, 1], &lights[..2]);
+        assert_eq!(few.lamps, 2);
+        assert_eq!(few.lights[2..], [Lamp::default(); LIGHTS - 2]);
+    }
+
+    #[test]
+    fn a_lamp_is_linear_light_and_its_cone_is_full_inside_and_dark_outside() {
+        let bulb = Lamp::new(&Light {
+            color: [255, 0, 128],
+            strength: 2.0,
+            ..lamp(1.0, 1.0)
+        });
+        let pi = std::f32::consts::PI;
+        assert_eq!(bulb.color[..2], [2.0 * pi, 0.0]);
+        assert!((bulb.color[2] - 2.0 * pi * linear(128)).abs() < 1e-6);
+        assert!((linear(128) - 0.2195).abs() < 1e-3, "{}", linear(128));
+        // All around: the cone gives 1 everywhere.
+        assert_eq!((bulb.scale, bulb.offset), (0.0, 1.0));
+        let spot = Lamp::new(&Light {
+            beam: Beam::Cone {
+                toward: Vec3::new(0.0, -2.0, 0.0),
+                inner: 0.2,
+                outer: 0.5,
+            },
+            ..lamp(1.0, 1.0)
+        });
+        assert_eq!(spot.toward, [0.0, -1.0, 0.0]);
+        // As the shader computes it, at an angle from the middle of the cone.
+        let cone = |angle: f32| (angle.cos() * spot.scale + spot.offset).clamp(0.0, 1.0);
+        assert_eq!(cone(0.0), 1.0);
+        assert!(cone(0.19) >= 1.0 - 1e-5);
+        assert!(cone(0.35) > 0.1 && cone(0.35) < 0.9, "{}", cone(0.35));
+        assert!(cone(0.51) <= 1e-5);
+        // An inner angle beyond the outer one, and no way: a hard edge, down.
+        let odd = Lamp::new(&Light {
+            beam: Beam::Cone {
+                toward: Vec3::ZERO,
+                inner: 1.0,
+                outer: 0.5,
+            },
+            strength: -1.0,
+            ..lamp(1.0, 1.0)
+        });
+        assert_eq!(odd.toward, [0.0, -1.0, 0.0]);
+        assert_eq!(odd.color, [0.0; 3]);
+        assert!(odd.scale.is_finite() && odd.offset.is_finite());
+    }
+
+    #[test]
+    fn a_narrow_cone_is_full_on_its_axis_and_one_of_no_width_has_a_hard_edge() {
+        let spot = |inner: f32, outer: f32| {
+            let l = Lamp::new(&Light {
+                beam: Beam::Cone {
+                    toward: -Vec3::Y,
+                    inner,
+                    outer,
+                },
+                ..lamp(1.0, 1.0)
+            });
+            move |angle: f32| (angle.cos() * l.scale + l.offset).clamp(0.0, 1.0)
+        };
+        let narrow = spot(0.005, 0.01);
+        assert_eq!(narrow(0.0), 1.0);
+        assert!(narrow(0.004) > 0.99, "{}", narrow(0.004));
+        assert!(narrow(0.0075) > 0.1 && narrow(0.0075) < 0.9);
+        assert_eq!(narrow(0.011), 0.0);
+        let hard = spot(0.1, 0.1);
+        assert_eq!((hard(0.0), hard(0.09), hard(0.11)), (1.0, 1.0, 0.0));
+    }
+
+    #[test]
+    fn a_material_reaches_the_shader_between_0_and_1() {
+        let mut t = thing(BALL, 0.0, false);
+        assert_eq!(Instance::new(&t, false).material, [0.5, 0.0]);
+        t.material = Material::metal(0.25);
+        assert_eq!(Instance::new(&t, false).material, [0.25, 1.0]);
+        t.material = Material {
+            roughness: f32::NAN,
+            metalness: 3.0,
+        };
+        assert_eq!(Instance::new(&t, false).material, [0.0, 1.0]);
+        t.material = Material::dielectric(-1.0);
+        assert_eq!(Instance::new(&t, false).material, [0.0, 0.0]);
+        assert_eq!(Material::default(), Material::PLAIN);
     }
 
     #[test]
@@ -864,11 +1121,12 @@ mod tests {
                 offset_of!(Instance, rotation),
                 offset_of!(Instance, size),
                 offset_of!(Instance, color),
-                offset_of!(Instance, glow)
+                offset_of!(Instance, glow),
+                offset_of!(Instance, material)
             ]
         );
         // The shader takes as many numbers for each as we give.
-        let module = shader();
+        let module = parsed();
         let (members, _) = members(&module, "Input");
         let given: Vec<_> = vertex
             .attributes
@@ -892,6 +1150,15 @@ mod tests {
             assert_eq!(taken, numbers, "{:?}", member.name);
         }
     }
+
+    const VIEW: View = View {
+        eye: Vec3::ZERO,
+        target: Vec3::Z,
+        angle: 1.0,
+        to_sun: Vec3::Y,
+        shadows: 10.0,
+        sight: 100.0,
+    };
 
     /// wgpu checks each call, also on a device that draws nothing, such as on CI.
     #[test]
@@ -923,6 +1190,8 @@ mod tests {
             uvs: vec![[0.0; 2]; vertices].into(),
             base_color: None,
             normal: None,
+            material: Material::PLAIN,
+            surface: None,
         };
         // A picture of odd size, shared by two figures, and one without.
         let picture = crate::Texture {
@@ -932,12 +1201,34 @@ mod tests {
         let textured = Figure {
             base_color: Some(picture.clone()),
             normal: Some(picture.clone()),
+            surface: Some(picture.clone()),
+            material: Material::metal(0.1),
             ..figure(3)
         };
         let figures = [figure(30_000), figure(0), textured.clone(), textured];
+        // More lamps than a frame has, of both kinds.
+        let lights: Vec<Light> = (0..10u8)
+            .map(|i| Light {
+                at: Vec3::new(f32::from(i), 1.0, 0.0),
+                color: [255, 200, 100],
+                strength: 1.0,
+                reach: 4.0,
+                beam: if i % 2 == 0 {
+                    Beam::Around
+                } else {
+                    Beam::Cone {
+                        toward: -Vec3::Y,
+                        inner: 0.3,
+                        outer: 0.6,
+                    }
+                },
+            })
+            .collect();
+        renderer.set_lights(&lights);
         renderer.draw_with_figures(&gpu, &canvas.frame(), &view, &things, &[], &figures);
-        // Each picture once, and a group for plain things and one for the pictures.
-        assert_eq!(renderer.textures.count(), (2, 2));
+        // Each picture once for each of its kinds, and a group for plain things and one for the
+        // pictures.
+        assert_eq!(renderer.textures.count(), (3, 2));
         drop((figures, picture));
         renderer.draw(&gpu, &canvas.frame(), &view, &[]);
         assert_eq!(
@@ -991,9 +1282,9 @@ mod tests {
     /// Also on a machine without a graphics card, where nothing else reads the shader.
     #[test]
     fn the_shader_is_valid() {
-        let module = shader();
+        let module = parsed();
         naga::valid::Validator::new(Default::default(), naga::valid::Capabilities::empty())
             .validate(&module)
-            .unwrap_or_else(|e| panic!("{}", e.emit_to_string(SOURCE)));
+            .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&shader())));
     }
 }

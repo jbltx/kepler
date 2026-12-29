@@ -34,9 +34,12 @@ pub const COLOR: &str = "color";
 pub const DEPTH: &str = "depth";
 /// Of the surfaces in the world, of length one. Zero for the sky.
 pub const NORMALS: &str = "normals";
+/// The [`Material`](crate::Material) of the surfaces: roughness in red, metalness in green, and 1
+/// in alpha. Zero for the sky.
+pub const SURFACE: &str = "surface";
 
 /// The targets that the scene fills for each view. A pass can read them, and write [`COLOR`].
-pub const INPUTS: [&str; 3] = [COLOR, DEPTH, NORMALS];
+pub const INPUTS: [&str; 4] = [COLOR, DEPTH, NORMALS, SURFACE];
 
 /// What a pixel holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -1,3 +1,20 @@
+// Comes after brdf.wgsl, which has `Surface` and `reflected`.
+
+// A lamp. See `Lamp` in renderer.rs.
+struct Lamp {
+    at: vec3f,
+    reach: f32,
+    // Linear, times its strength and π.
+    color: vec3f,
+    scale: f32,
+    toward: vec3f,
+    offset: f32,
+}
+
+const LIGHTS: u32 = 8u;
+// The light of the ground, linear.
+const GROUND: vec3f = vec3f(0.13, 0.12, 0.11);
+
 struct Globals {
     picture_from_world: mat4x4f,
     sun_from_world: mat4x4f,
@@ -8,6 +25,10 @@ struct Globals {
     // The size of a pixel of the shadow map, in metres.
     shadow_pixel: f32,
     sky: vec3f,
+    lamps: u32,
+    // The light of the sun over π.
+    sun: vec3f,
+    lights: array<Lamp, LIGHTS>,
 }
 
 @group(0) @binding(0) var<uniform> globals: Globals;
@@ -17,6 +38,8 @@ struct Globals {
 @group(2) @binding(0) var base_color: texture_2d<f32>;
 @group(2) @binding(1) var normal_map: texture_2d<f32>;
 @group(2) @binding(2) var picture_sampler: sampler;
+// Roughness in green and metalness in blue, as glTF has them. White for things.
+@group(2) @binding(3) var surface_map: texture_2d<f32>;
 
 struct Input {
     @location(0) position: vec3f,
@@ -32,6 +55,8 @@ struct Input {
     @location(7) color: vec4f,
     // Light of its own, times the colour. Only for post effects.
     @location(9) glow: f32,
+    // Roughness and metalness, which the surface map multiplies.
+    @location(10) material: vec2f,
 }
 
 struct Point {
@@ -42,6 +67,7 @@ struct Point {
     @location(3) @interpolate(flat) color: vec4f,
     @location(4) uv: vec2f,
     @location(5) @interpolate(flat) glow: f32,
+    @location(6) @interpolate(flat) material: vec2f,
 }
 
 fn rotate(q: vec4f, v: vec3f) -> vec3f {
@@ -70,6 +96,7 @@ fn vertex(in: Input) -> Point {
     out.color = vec4f(pow(in.color.rgb, vec3f(2.2)), in.color.a);
     out.uv = in.uv;
     out.glow = in.glow;
+    out.material = in.material;
     return out;
 }
 
@@ -129,29 +156,78 @@ fn sunlight(world: vec3f, normal: vec3f) -> f32 {
 struct Shaded {
     color: vec4f,
     normal: vec3f,
+    // Roughness and metalness, and 1 where there is a surface.
+    surface: vec4f,
+}
+
+// The light that a lamp gives a point that faces it, and the way to it.
+struct Lit {
+    light: vec3f,
+    to_light: vec3f,
+}
+
+fn lamp(l: Lamp, world: vec3f) -> Lit {
+    let way = l.at - world;
+    let d2 = dot(way, way);
+    // A point at the lamp has no way to it, so the lamp gives it nothing.
+    if d2 < 1e-12 {
+        return Lit(vec3f(0.0), vec3f(0.0, 1.0, 0.0));
+    }
+    // The real distance, also near the lamp: a shorter way would put the axis of a narrow cone
+    // outside of it.
+    let to_light = way * inverseSqrt(d2);
+    // Less with the square of the distance, and smoothly to nothing at its reach. Within 1 cm no
+    // more, so that light stays finite.
+    let near = d2 / max(l.reach * l.reach, 1e-8);
+    let fade = clamp(1.0 - near * near, 0.0, 1.0);
+    let cone = clamp(dot(l.toward, -to_light) * l.scale + l.offset, 0.0, 1.0);
+    return Lit(l.color * (fade * fade * cone * cone / max(d2, 1e-4)), to_light);
+}
+
+// The light that comes from a direction until #500 brings probes: the sky above and the ground
+// below, sharp for a mirror and blurred to the average of the half towards `direction` for a rough
+// surface.
+fn environment(direction: vec3f, roughness: f32) -> vec3f {
+    let sharp = mix(GROUND, globals.sky, smoothstep(-0.05, 0.05, direction.y));
+    return mix(sharp, around(direction), roughness);
+}
+
+// What a white matt surface that faces `normal` gives back of the light around: the sky lights
+// what looks up, the ground reflects a bit from below.
+fn around(normal: vec3f) -> vec3f {
+    return mix(GROUND, vec3f(0.24, 0.29, 0.36), normal.y * 0.5 + 0.5);
 }
 
 fn lighting(in: Point) -> Shaded {
     // Outside of the conditions, because these compare neighbouring pixels.
     let normal = mapped(normalize(in.normal), in.world, in.uv);
-    let surface = textureSample(base_color, picture_sampler, in.uv).rgb;
+    let picture = textureSample(base_color, picture_sampler, in.uv).rgb;
+    let map = textureSample(surface_map, picture_sampler, in.uv);
     let shade = 1.0 + 0.16 * squares(in.local);
     let to_eye = normalize(globals.eye - in.world);
-    let color = in.color.rgb * surface * select(1.0, shade, in.color.a > 0.75);
+    let color = in.color.rgb * picture * select(1.0, shade, in.color.a > 0.75);
     if in.color.a > 0.25 && in.color.a < 0.75 {
-        return Shaded(vec4f(in.color.rgb, 1.0), normal);
+        return Shaded(vec4f(in.color.rgb, 1.0), normal, vec4f(1.0, 0.0, 0.0, 1.0));
     }
+    let material = clamp(in.material * map.gb, vec2f(0.0), vec2f(1.0));
+    let s = Surface(normal, color, material.x, material.y);
 
-    let facing = max(dot(normal, globals.to_sun), 0.0);
-    let sun = facing * sunlight(in.world, normal);
-    let half_way = normalize(globals.to_sun + to_eye);
-    let shine = pow(max(dot(normal, half_way), 0.0), 60.0) * 0.25 * sun;
-    // The sky lights what looks up, the ground reflects a bit from below.
-    let around = mix(vec3f(0.13, 0.12, 0.11), vec3f(0.24, 0.29, 0.36), normal.y * 0.5 + 0.5);
-    let lit = color * (around + vec3f(1.15, 1.08, 0.96) * sun) + shine;
+    var lit = globals.sun * PI * reflected(s, to_eye, globals.to_sun) * sunlight(in.world, normal);
+    for (var i = 0u; i < min(globals.lamps, LIGHTS); i++) {
+        let l = lamp(globals.lights[i], in.world);
+        lit += l.light * reflected(s, to_eye, l.to_light);
+    }
+    // The light around: diffuse from the sky and the ground, and their reflection.
+    let nv = max(dot(normal, to_eye), 1e-4);
+    let mirror = reflect(-to_eye, normal);
+    let shine = shine_around(reflectance(s), s.roughness, nv);
+    // Light from all around enters as much as the shine of all of it leaves, see `diffuse`.
+    let entered = (1.0 - dielectric_shine(s.roughness, nv)) * (1.0 - s.metalness);
+    lit += color * entered * around(normal) + shine * environment(mirror, s.roughness);
 
     let away = distance(globals.eye, in.world) / globals.sight;
-    return Shaded(vec4f(mix(globals.sky, lit, exp(-3.0 * away * away * away)), 1.0), normal);
+    let hazy = mix(globals.sky, lit, exp(-3.0 * away * away * away));
+    return Shaded(vec4f(hazy, 1.0), normal, vec4f(s.roughness, s.metalness, 0.0, 1.0));
 }
 
 @fragment
@@ -159,15 +235,23 @@ fn fragment(in: Point) -> @location(0) vec4f {
     return lighting(in).color;
 }
 
-// For post effects: light that isn't limited to 1, and the normal of each surface.
+// For post effects: light that isn't limited to 1, the normal of each surface, and its roughness
+// and metalness.
 struct Layers {
     @location(0) color: vec4f,
     @location(1) normal: vec4f,
+    @location(2) surface: vec4f,
 }
+
+// The most light that post effects get. The shine of a smooth metal can pass the largest 16-bit
+// number, 65504, which would be written as infinity, and tone mapping makes NaN of that. Half of it
+// leaves room for a pass that adds as much again. Bloom adds five levels, so it caps them itself.
+const BRIGHTEST = 32768.0;
 
 @fragment
 fn fragment_layers(in: Point) -> Layers {
     let shaded = lighting(in);
     let glow = in.color.rgb * in.glow;
-    return Layers(shaded.color + vec4f(glow, 0.0), vec4f(shaded.normal, 1.0));
+    let color = min(shaded.color.rgb + glow, vec3f(BRIGHTEST));
+    return Layers(vec4f(color, shaded.color.a), vec4f(shaded.normal, 1.0), shaded.surface);
 }
