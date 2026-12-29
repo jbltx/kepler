@@ -1,0 +1,547 @@
+//! Asynchronous validation on the authority (UGAS §8.8), beyond the behavior corpus: the other
+//! ways to activate, attempt order across commits, ungrant, teardown, restore and the IDs.
+
+use kepler_ecs::{Entity, World};
+use kepler_ugas::content::{
+    AbilityDef, AbilityGrant, AsyncValidation, AttributeDef, AttributeSet, Content, ControllerDef,
+    CurveDef, Definitions, Duration, EffectDef, ExecutionPolicy, Magnitude, Modifier, Operation,
+    OverflowPolicy, Period, Tag, Task,
+};
+use kepler_ugas::prediction::{
+    self, Declined, Limits, NONE, PredictionKey, Request as Wire, Unserved,
+};
+use kepler_ugas::validation::{
+    self, AttemptId, DEFAULT_TIMEOUT_MS, Outcome, Refused, Request, Started,
+};
+use kepler_ugas::{
+    AbilityEvent, AbilityEventKind, AbilityId, AttributeId, ControllerId, CurveId, EffectId,
+    EffectSpec, Events, GrantHandle, NotActivated, Rejected, TagId, activate, activate_by_name,
+    add_controller, apply, install, save, ungrant, view,
+};
+use std::num::NonZeroU32;
+use std::sync::Arc;
+
+const HERO: &str = "Hero";
+const MANA: &str = "Mana";
+
+fn awaits(timeout_ms: Option<f64>, predicted: bool) -> Option<AsyncValidation> {
+    Some(AsyncValidation {
+        required: true,
+        kind: Some("AntiCheat".into()),
+        timeout_ms,
+        predicted,
+    })
+}
+
+/// It runs until it is cancelled: the clock of these tests never moves.
+fn ability(name: &str, validation: Option<AsyncValidation>) -> AbilityDef {
+    AbilityDef {
+        name: name.into(),
+        ability_tags: vec![Tag::new(&format!("Ability.{name}"))],
+        owned_tags: vec![Tag::new(&format!("Owned.{name}"))],
+        cost: Some(EffectId::of("Pay")),
+        tasks: vec![Task::WaitDelay(10.0)],
+        async_validation: validation,
+        ..AbilityDef::default()
+    }
+}
+
+fn abilities() -> Vec<AbilityDef> {
+    vec![
+        ability("Ward", awaits(Some(100.0), false)),
+        ability("Bolt", awaits(None, false)),
+        ability("Seen", awaits(None, true)),
+        ability("Dash", None),
+        AbilityDef {
+            name: "Purge".into(),
+            cancel_abilities_with: vec![TagId::of("Ability")],
+            ..AbilityDef::default()
+        },
+    ]
+}
+
+fn definitions() -> Definitions {
+    let names = ["Ward", "Bolt", "Seen", "Dash", "Purge"];
+    Definitions {
+        effects: vec![EffectDef {
+            name: "Pay".into(),
+            modifiers: vec![Modifier {
+                attribute: AttributeId::of(MANA),
+                operation: Operation::Add,
+                magnitude: Magnitude::Value(-10.0),
+                channel: None,
+            }],
+            ..EffectDef::default()
+        }],
+        controllers: vec![ControllerDef {
+            name: HERO.into(),
+            attribute_sets: vec![AttributeSet {
+                name: "Pool".into(),
+                attributes: vec![AttributeDef {
+                    name: MANA.into(),
+                    base: 100.0,
+                    min: None,
+                    max: None,
+                }],
+            }],
+            abilities: names.map(|n| AbilityGrant::new(AbilityId::of(n))).to_vec(),
+            ..ControllerDef::default()
+        }],
+        abilities: abilities(),
+        ..Definitions::default()
+    }
+}
+
+fn world_of(definitions: Definitions) -> (World, Entity) {
+    let content = Content::new(definitions).unwrap();
+    assert_eq!(content.warnings(), []);
+    let mut world = World::new();
+    install(&mut world, Arc::new(content));
+    let hero = world.spawn();
+    add_controller(&mut world, hero, ControllerId::of(HERO), 7).unwrap();
+    (world, hero)
+}
+
+fn fresh() -> (World, Entity) {
+    world_of(definitions())
+}
+
+fn grant(world: &World, owner: Entity, name: &str) -> GrantHandle {
+    let gc = view(world, owner).unwrap();
+    let ability = AbilityId::of(name);
+    gc.grants()
+        .iter()
+        .find(|g| g.ability == ability)
+        .unwrap()
+        .handle
+}
+
+fn request(world: &World, owner: Entity, id: u64, name: &str) -> Request {
+    Request {
+        id: AttemptId(id),
+        grant: grant(world, owner, name),
+        target: None,
+    }
+}
+
+fn start(world: &mut World, owner: Entity, id: u64, name: &str) -> Result<Started, Refused> {
+    let request = request(world, owner, id, name);
+    validation::start(world, owner, &request, 0)
+}
+
+fn mana(world: &World, owner: Entity) -> f64 {
+    view(world, owner)
+        .unwrap()
+        .current(AttributeId::of(MANA))
+        .unwrap()
+}
+
+fn events(world: &World) -> Vec<(String, AbilityEventKind)> {
+    let events = world.resource_mut::<Events>().take_abilities();
+    let name = |e: &AbilityEvent| {
+        let names = ["Ward", "Bolt", "Seen", "Dash", "Purge"];
+        let name = names.into_iter().find(|n| AbilityId::of(n) == e.ability);
+        name.unwrap_or("?").to_owned()
+    };
+    events.iter().map(|e| (name(e), e.kind)).collect()
+}
+
+fn of(events: &[(&str, AbilityEventKind)]) -> Vec<(String, AbilityEventKind)> {
+    events.iter().map(|(n, k)| ((*n).to_owned(), *k)).collect()
+}
+
+#[test]
+fn a_pending_attempt_pays_nothing_until_it_commits() {
+    let (mut world, hero) = fresh();
+    assert_eq!(start(&mut world, hero, 1, "Ward"), Ok(Started::Pending));
+    let ward = grant(&world, hero, "Ward");
+    let gc = view(&world, hero).unwrap();
+    assert_eq!(gc.tag_count(TagId::of("Owned.Ward")), 0);
+    assert!(!gc.is_active(ward));
+    drop(gc);
+    assert_eq!(mana(&world, hero), 100.0);
+    assert_eq!(validation::pending(&world, hero), [AttemptId(1)]);
+    // It blocks another attempt of its grant.
+    let again = start(&mut world, hero, 2, "Ward");
+    assert_eq!(again, Ok(Started::Rejected(NotActivated::Active)));
+    assert_eq!(
+        validation::outcome(&world, hero, AttemptId(2)),
+        Some(Outcome::Rejected)
+    );
+    let outcome = validation::resolve(&mut world, hero, AttemptId(1), true, 99);
+    assert_eq!(outcome, Some(Outcome::Accepted));
+    assert_eq!(mana(&world, hero), 90.0);
+    let gc = view(&world, hero).unwrap();
+    assert_eq!(gc.tag_count(TagId::of("Owned.Ward")), 1);
+    let one = AttemptId(1);
+    assert_eq!(
+        events(&world),
+        of(&[
+            ("Ward", AbilityEventKind::Pending(one)),
+            ("Ward", AbilityEventKind::Activated),
+            ("Ward", AbilityEventKind::Resolved(one, Outcome::Accepted)),
+        ])
+    );
+}
+
+#[test]
+fn the_deadline_is_the_start_plus_the_timeout() {
+    let (mut world, hero) = fresh();
+    let ward = request(&world, hero, 1, "Ward");
+    validation::start(&mut world, hero, &ward, 1000).unwrap();
+    let bolt = request(&world, hero, 2, "Bolt");
+    validation::start(&mut world, hero, &bolt, 1000).unwrap();
+    assert_eq!(validation::expire(&mut world, hero, 1099), []);
+    assert_eq!(validation::expire(&mut world, hero, 1100), [AttemptId(1)]);
+    let default = 1000 + DEFAULT_TIMEOUT_MS as u64;
+    assert_eq!(validation::expire(&mut world, hero, default - 1), []);
+    assert_eq!(
+        validation::resolve(&mut world, hero, AttemptId(2), true, default),
+        Some(Outcome::Rejected)
+    );
+    assert_eq!(mana(&world, hero), 100.0);
+}
+
+#[test]
+fn the_synchronous_paths_refuse_an_ability_that_awaits_validation() {
+    let (mut world, hero) = fresh();
+    let ward = grant(&world, hero, "Ward");
+    assert_eq!(
+        activate(&mut world, hero, ward, None),
+        Err(NotActivated::AwaitsValidation)
+    );
+    let by_name = activate_by_name(&mut world, hero, AbilityId::of("Ward"), None);
+    assert_eq!(by_name, Err(NotActivated::AwaitsValidation));
+    assert!(
+        NotActivated::AwaitsValidation
+            .to_string()
+            .contains("validation")
+    );
+    let key = PredictionKey {
+        epoch: 1,
+        base: 1,
+        sub: 0,
+        parent_sub: NONE,
+        seed: Some(5),
+    };
+    let wire = Wire {
+        key,
+        grant: ward,
+        target: None,
+    };
+    let served = prediction::serve(&mut world, hero, &wire, 5);
+    let refused = Unserved::NotActivated(NotActivated::AwaitsValidation);
+    assert_eq!(served, Err(refused));
+    // A synchronous ability goes on as before.
+    let dash = grant(&world, hero, "Dash");
+    assert_eq!(activate(&mut world, hero, dash, None), Ok(()));
+    assert_eq!(mana(&world, hero), 90.0);
+}
+
+#[test]
+fn a_client_predicts_it_only_if_it_is_marked_predicted() {
+    let (mut world, hero) = fresh();
+    prediction::install(&mut world);
+    assert!(prediction::connect(&mut world, hero, 1, Limits::default()));
+    let ward = grant(&world, hero, "Ward");
+    let sent = prediction::predict(&mut world, hero, ward, None, Some(1)).unwrap();
+    assert_eq!(sent.predicted, Err(Declined::Unsupported));
+    let seen = grant(&world, hero, "Seen");
+    let sent = prediction::predict(&mut world, hero, seen, None, Some(1)).unwrap();
+    assert_eq!(sent.predicted, Ok(()));
+    assert_eq!(mana(&world, hero), 90.0);
+}
+
+#[test]
+fn a_synchronous_ability_commits_at_start() {
+    let (mut world, hero) = fresh();
+    assert_eq!(start(&mut world, hero, 1, "Dash"), Ok(Started::Accepted));
+    assert_eq!(
+        validation::outcome(&world, hero, AttemptId(1)),
+        Some(Outcome::Accepted)
+    );
+    assert_eq!(
+        start(&mut world, hero, 1, "Dash"),
+        Ok(Started::Repeated(Some(Outcome::Accepted)))
+    );
+    assert_eq!(mana(&world, hero), 90.0);
+    // Its commit can fail at start, and then it is rejected.
+    let (mut world, hero) = fresh();
+    let dash = grant(&world, hero, "Dash");
+    activate(&mut world, hero, dash, None).unwrap();
+    let again = start(&mut world, hero, 1, "Dash");
+    assert_eq!(again, Ok(Started::Rejected(NotActivated::Active)));
+    assert_eq!(
+        start(&mut world, hero, 1, "Ward"),
+        Err(Refused::IdentityReused)
+    );
+}
+
+/// The activation of an attempt keeps the place its attempt took when it started (UGAS §8.6), also
+/// for activations that began before any attempt: so a cancel by tag ends them in that order.
+#[test]
+fn a_late_commit_keeps_its_place_in_attempt_order() {
+    let (mut world, hero) = fresh();
+    let dash = grant(&world, hero, "Dash");
+    activate(&mut world, hero, dash, None).unwrap();
+    start(&mut world, hero, 1, "Ward").unwrap();
+    start(&mut world, hero, 2, "Bolt").unwrap();
+    validation::resolve(&mut world, hero, AttemptId(2), true, 0);
+    validation::resolve(&mut world, hero, AttemptId(1), true, 0);
+    events(&world);
+    let purge = grant(&world, hero, "Purge");
+    activate(&mut world, hero, purge, None).unwrap();
+    let cancelled: Vec<String> = events(&world)
+        .into_iter()
+        .filter(|(_, kind)| *kind == AbilityEventKind::Cancelled)
+        .map(|(name, _)| name)
+        .collect();
+    assert_eq!(cancelled, ["Dash", "Ward", "Bolt"]);
+}
+
+#[test]
+fn an_ungrant_retires_a_pending_attempt() {
+    let (mut world, hero) = fresh();
+    start(&mut world, hero, 1, "Ward").unwrap();
+    events(&world);
+    let ward = grant(&world, hero, "Ward");
+    assert!(ungrant(&mut world, hero, ward));
+    let cancelled = AbilityEventKind::Resolved(AttemptId(1), Outcome::Cancelled);
+    assert_eq!(events(&world), of(&[("Ward", cancelled)]));
+    assert_eq!(
+        validation::outcome(&world, hero, AttemptId(1)),
+        Some(Outcome::Cancelled)
+    );
+    assert_eq!(
+        validation::resolve(&mut world, hero, AttemptId(1), true, 0),
+        None
+    );
+    assert!(!validation::cancel(&mut world, hero, AttemptId(1)));
+    assert_eq!(mana(&world, hero), 100.0);
+}
+
+#[test]
+fn a_teardown_ends_every_attempt_in_attempt_order() {
+    let (mut world, hero) = fresh();
+    start(&mut world, hero, 1, "Ward").unwrap();
+    start(&mut world, hero, 2, "Bolt").unwrap();
+    validation::resolve(&mut world, hero, AttemptId(2), true, 0);
+    events(&world);
+    validation::teardown(&mut world, hero);
+    let ward = AbilityEventKind::Resolved(AttemptId(1), Outcome::Cancelled);
+    let bolt = AbilityEventKind::Cancelled;
+    assert_eq!(events(&world), of(&[("Ward", ward), ("Bolt", bolt)]));
+    assert_eq!(validation::pending(&world, hero), []);
+    // Without attempts, it cancels what runs.
+    let (mut world, hero) = fresh();
+    let dash = grant(&world, hero, "Dash");
+    activate(&mut world, hero, dash, None).unwrap();
+    events(&world);
+    validation::teardown(&mut world, hero);
+    assert_eq!(events(&world), of(&[("Dash", AbilityEventKind::Cancelled)]));
+}
+
+#[test]
+fn a_restore_drops_pending_attempts_and_keeps_their_ids() {
+    let (mut world, hero) = fresh();
+    let document = save::capture(&mut world, hero, HERO).unwrap();
+    start(&mut world, hero, 1, "Ward").unwrap();
+    events(&world);
+    save::restore(&mut world, hero, HERO, &document).unwrap();
+    assert_eq!(validation::pending(&world, hero), []);
+    assert_eq!(validation::outcome(&world, hero, AttemptId(1)), None);
+    assert_eq!(
+        start(&mut world, hero, 1, "Ward"),
+        Ok(Started::Repeated(None))
+    );
+    assert_eq!(
+        validation::resolve(&mut world, hero, AttemptId(1), true, 0),
+        None
+    );
+    assert_eq!(validation::expire(&mut world, hero, u64::MAX), []);
+    assert_eq!(events(&world), []);
+    // Its grant is free again.
+    assert_eq!(start(&mut world, hero, 2, "Ward"), Ok(Started::Pending));
+}
+
+#[test]
+fn a_cancel_names_one_attempt() {
+    let (mut world, hero) = fresh();
+    start(&mut world, hero, 1, "Ward").unwrap();
+    validation::resolve(&mut world, hero, AttemptId(1), true, 0);
+    assert!(validation::cancel(&mut world, hero, AttemptId(1)));
+    assert!(!validation::cancel(&mut world, hero, AttemptId(1)));
+    start(&mut world, hero, 2, "Ward").unwrap();
+    validation::resolve(&mut world, hero, AttemptId(2), true, 0);
+    // The grant runs a later attempt: the old ID can't end it.
+    assert!(!validation::cancel(&mut world, hero, AttemptId(1)));
+    assert!(
+        view(&world, hero)
+            .unwrap()
+            .is_active(grant(&world, hero, "Ward"))
+    );
+    assert!(!validation::cancel(&mut world, hero, AttemptId(9)));
+    assert!(validation::cancel(&mut world, hero, AttemptId(2)));
+    assert_eq!(mana(&world, hero), 80.0);
+}
+
+#[test]
+fn a_forgotten_id_frees_the_budget() {
+    let (mut world, hero) = fresh();
+    assert!(validation::connect(&mut world, hero, 1));
+    start(&mut world, hero, 1, "Ward").unwrap();
+    assert_eq!(
+        start(&mut world, hero, 2, "Bolt"),
+        Err(Refused::BudgetExhausted)
+    );
+    assert!(!validation::forget(&mut world, hero, AttemptId(1)));
+    validation::resolve(&mut world, hero, AttemptId(1), false, 0);
+    assert!(validation::forget(&mut world, hero, AttemptId(1)));
+    assert!(!validation::forget(&mut world, hero, AttemptId(1)));
+    assert_eq!(start(&mut world, hero, 2, "Bolt"), Ok(Started::Pending));
+    let errors = [
+        Refused::NoController,
+        Refused::IdentityReused,
+        Refused::BudgetExhausted,
+    ];
+    let errors = errors.map(|e| e.to_string());
+    assert_eq!(errors[1], "request identity reused with different payload");
+    assert_eq!(errors[2], "request budget exhausted");
+    assert!(!errors[0].is_empty());
+}
+
+#[test]
+fn an_entity_without_a_controller_has_no_attempts() {
+    let (mut world, hero) = fresh();
+    let nobody = world.spawn();
+    assert!(!validation::connect(&mut world, nobody, 1));
+    let request = request(&world, hero, 1, "Ward");
+    let started = validation::start(&mut world, nobody, &request, 0);
+    assert_eq!(started, Err(Refused::NoController));
+    assert_eq!(validation::expire(&mut world, nobody, 0), []);
+    assert!(!validation::cancel(&mut world, nobody, AttemptId(1)));
+    assert!(!validation::forget(&mut world, nobody, AttemptId(1)));
+    assert_eq!(validation::outcome(&world, nobody, AttemptId(1)), None);
+    assert_eq!(
+        validation::resolve(&mut world, nobody, AttemptId(1), true, 0),
+        None
+    );
+}
+
+#[test]
+fn a_world_keeps_attempts_only_for_content_that_awaits_validation() {
+    let mut definitions = definitions();
+    for ability in &mut definitions.abilities {
+        ability.async_validation = None;
+    }
+    let (mut world, hero) = world_of(definitions);
+    assert_eq!(validation::pending(&world, hero), []);
+    assert_eq!(validation::outcome(&world, hero, AttemptId(1)), None);
+    let before = world.hash().unwrap();
+    validation::install(&mut world);
+    assert_ne!(world.hash().unwrap(), before);
+    validation::install(&mut world);
+    assert_eq!(start(&mut world, hero, 1, "Ward"), Ok(Started::Accepted));
+}
+
+#[test]
+fn content_refuses_a_validation_that_cannot_work() {
+    let wrong = [
+        awaits(Some(0.0), false),
+        awaits(Some(-1.0), false),
+        awaits(Some(f64::INFINITY), false),
+        awaits(Some(f64::NAN), false),
+        Some(AsyncValidation {
+            predicted: true,
+            ..AsyncValidation::default()
+        }),
+    ];
+    for validation in wrong {
+        let mut definitions = definitions();
+        definitions.abilities[0].async_validation = validation;
+        let content = Content::new(definitions).unwrap();
+        let ward = AbilityId::of("Ward");
+        assert!(content.ability(ward).is_none());
+        assert!(content.warnings().iter().any(|w| w.name == "Ward"));
+    }
+    let mut definitions = definitions();
+    for ability in &mut definitions.abilities {
+        ability.async_validation = Some(AsyncValidation::default());
+    }
+    let content = Content::new(definitions).unwrap();
+    assert!(!content.awaits_validation());
+    assert!(
+        !content
+            .ability(AbilityId::of("Ward"))
+            .unwrap()
+            .awaits_validation()
+    );
+}
+
+/// An application that fails takes back all it did, also the attempts that the removal of an
+/// effect ended on the way.
+#[test]
+fn a_failed_application_takes_back_the_attempts_it_ended() {
+    let mut definitions = definitions();
+    definitions.curves.push(CurveDef {
+        name: "Power".into(),
+        points: vec![(1.0, 0.0), (2.0, 1.0)],
+    });
+    definitions.controllers[0].abilities.clear();
+    let lasting = |name: &str| EffectDef {
+        name: name.into(),
+        duration: Duration::HasDuration(Magnitude::Value(9.0)),
+        ..EffectDef::default()
+    };
+    definitions.effects.extend([
+        EffectDef {
+            execution_policy: ExecutionPolicy::RunInSequence,
+            max_instances: Some(2),
+            overflow_policy: OverflowPolicy::ReplaceOldest,
+            period: Some(Period {
+                seconds: 5.0,
+                execute_on_application: true,
+            }),
+            modifiers: vec![Modifier {
+                attribute: AttributeId::of(MANA),
+                operation: Operation::Add,
+                magnitude: Magnitude::Curve {
+                    curve: CurveId::of("Power"),
+                    factor: f64::MAX,
+                },
+                channel: None,
+            }],
+            granted_abilities: vec![AbilityGrant::new(AbilityId::of("Ward"))],
+            ..lasting("Surge")
+        },
+        // One more write of this size isn't finite.
+        EffectDef {
+            name: "Fill".into(),
+            modifiers: vec![Modifier {
+                attribute: AttributeId::of(MANA),
+                operation: Operation::Override,
+                magnitude: Magnitude::Value(f64::MAX),
+                channel: None,
+            }],
+            ..EffectDef::default()
+        },
+    ]);
+    let (mut world, hero) = world_of(definitions);
+    let spec = |name: &str| EffectSpec::new(EffectId::of(name));
+    let strong = EffectSpec {
+        level: NonZeroU32::new(2).unwrap(),
+        ..spec("Surge")
+    };
+    apply(&mut world, hero, spec("Fill")).unwrap();
+    apply(&mut world, hero, spec("Surge")).unwrap();
+    apply(&mut world, hero, strong).unwrap();
+    start(&mut world, hero, 1, "Ward").unwrap();
+    let before = world.hash().unwrap();
+    // The oldest Surge, and its grant with the pending attempt, would go first.
+    assert!(matches!(
+        apply(&mut world, hero, spec("Surge")),
+        Err(Rejected::Overflow(_))
+    ));
+    assert_eq!(world.hash().unwrap(), before);
+    assert_eq!(validation::pending(&world, hero), [AttemptId(1)]);
+}

@@ -26,22 +26,22 @@ pub enum Failure {
     Unsupported(String),
 }
 
-fn error(why: impl ToString) -> Failure {
+pub fn error(why: impl ToString) -> Failure {
     Failure::Error(why.to_string())
 }
 
-fn unsupported(why: impl ToString) -> Failure {
+pub fn unsupported(why: impl ToString) -> Failure {
     Failure::Unsupported(why.to_string())
 }
 
 /// A whole number that a fixture may spell `5`, `5.0` or `5e0`.
-fn whole(value: &Value) -> Option<u64> {
+pub fn whole(value: &Value) -> Option<u64> {
     let number = value.as_f64()?;
     (number >= 0.0 && number.fract() == 0.0 && number <= 9_007_199_254_740_992.0)
         .then_some(number as u64)
 }
 
-fn arg<'a>(args: &'a Value, name: &str) -> Option<&'a Value> {
+pub fn arg<'a>(args: &'a Value, name: &str) -> Option<&'a Value> {
     args.get(name).filter(|v| !v.is_null())
 }
 

@@ -4,6 +4,7 @@ use crate::content::{
 };
 use crate::controller::{Controller, Grant, GrantHandle, Handle, Running, Source, Waiting};
 use crate::trace::{AppliedBy, Clamp, Noted, Notes};
+use crate::validation::Attempts;
 use crate::{AbilityId, AttributeId, ControllerId, EffectId, InputId, TagId, TeamId, Time};
 use kepler_ecs::codec::{CodecError, Reader, Writer};
 use kepler_ecs::{Column, Entity, Part, Resource, World};
@@ -22,6 +23,9 @@ struct Loaded {
     content: Arc<Content>,
     /// No tick depends on them, see [`trace`](crate::trace()).
     notes: Notes,
+    /// The world keeps the attempts of [`validation`](crate::validation). Content and calls decide
+    /// it, the same in every world of a game, so a snapshot needs it not.
+    attempts: bool,
 }
 
 impl Part for Loaded {
@@ -244,10 +248,27 @@ pub(crate) struct Runtime<'w> {
     pub notes: Ref<'w, Notes>,
     /// During a replay of predictions, the one entity that may change (UGAS §13.8.5).
     pub only: Option<Entity>,
+    /// `None` if the world keeps no attempts: then every activation commits at once.
+    pub attempts: Option<RefMut<'w, Column<Attempts>>>,
+    /// The attempt order (UGAS §8.6) of the activation that commits next, if it was pending.
+    pub committing: Option<u64>,
 }
 
 pub(crate) fn content(world: &World) -> Arc<Content> {
     world.part::<Loaded>(CONTENT).content.clone()
+}
+
+/// Whether the world keeps the attempts of [`validation`](crate::validation).
+pub(crate) fn keeps_attempts(world: &World) -> bool {
+    world.part::<Loaded>(CONTENT).attempts
+}
+
+/// Makes the world keep attempts, once.
+pub(crate) fn keep_attempts(world: &mut World) {
+    if !keeps_attempts(world) {
+        world.register::<Attempts>();
+        world.part_mut::<Loaded>(CONTENT).attempts = true;
+    }
 }
 
 pub(crate) fn notes(world: &World) -> Ref<'_, Notes> {
@@ -287,6 +308,8 @@ impl<'w> Runtime<'w> {
             anchors: world.read(),
             notes: notes(world),
             only: None,
+            attempts: keeps_attempts(world).then(|| world.write()),
+            committing: None,
         }
     }
 
@@ -317,6 +340,7 @@ impl<'w> Runtime<'w> {
         act: impl FnOnce(&mut Self) -> Result<T, E>,
     ) -> Result<T, E> {
         let controller = self.controllers.get(target).cloned();
+        let attempts = self.attempts.as_ref().and_then(|a| a.get(target)).cloned();
         let (now, last_rank) = (self.clock.now, self.clock.last_rank);
         let effects = self.events.effects.len();
         let abilities = self.events.abilities.len();
@@ -324,6 +348,10 @@ impl<'w> Runtime<'w> {
         let result = act(self);
         if let (Err(_), Some(controller)) = (&result, controller) {
             *self.on(target) = controller;
+            // Removing an effect can end the attempts of the grants it holds.
+            if let (Some(column), Some(attempts)) = (self.attempts.as_mut(), attempts) {
+                *column.get_mut(target).expect("no call removes them") = attempts;
+            }
             self.clock.now = now;
             self.clock.last_rank = last_rank;
             self.events.effects.truncate(effects);
@@ -637,7 +665,7 @@ impl<'w> Runtime<'w> {
         instance.ending = true;
         let held = gc.grants.iter().filter(|g| g.source == Some(handle));
         let held: Vec<GrantHandle> = held.map(|g| g.handle).collect();
-        self.cancel_where(target, |activation| held.contains(&activation.grant));
+        self.end_attempts(target, &held);
 
         let gc = self.on(target);
         let position = gc.running.iter().position(|r| r.handle == handle);
@@ -801,11 +829,24 @@ impl<'w> Runtime<'w> {
 /// If it was added before.
 pub fn install(world: &mut World, content: Arc<Content>) {
     let notes = Notes::default();
-    world.add_part(CONTENT, Loaded { content, notes });
+    let awaits = content.awaits_validation();
+    let attempts = false;
+    world.add_part(
+        CONTENT,
+        Loaded {
+            content,
+            notes,
+            attempts,
+        },
+    );
     world.register::<Controller>();
     world.register::<Anchor>();
     world.set_resource(Clock::default());
     world.set_resource(Events::default());
+    // Only then, so a world of other content has the state it always had.
+    if awaits {
+        keep_attempts(world);
+    }
 }
 
 /// What an active effect does next on its own, and when.
@@ -1013,8 +1054,9 @@ pub fn grant(world: &mut World, target: Entity, ability: AbilityGrant) -> Option
     Some(controllers.get_mut(target)?.grant(ability, None))
 }
 
-/// Takes a grant back, and cancels the ability if it runs. `false` if it's gone already, or if an active effect holds it: remove the
-/// effect then.
+/// Takes a grant back, and cancels the ability if it runs. An attempt of it that awaits validation
+/// ends with [`Cancelled`](crate::validation::Outcome::Cancelled). `false` if it's gone already, or
+/// if an active effect holds it: remove the effect then.
 pub fn ungrant(world: &mut World, target: Entity, handle: GrantHandle) -> bool {
     let mut runtime = Runtime::new(world);
     let Some(gc) = runtime.controllers.get(target) else {
@@ -1024,7 +1066,7 @@ pub fn ungrant(world: &mut World, target: Entity, handle: GrantHandle) -> bool {
     if !grants.any(|grant| grant.handle == handle && grant.source.is_none()) {
         return false;
     }
-    runtime.cancel(target, handle);
+    runtime.end_attempts(target, &[handle]);
     let gc = runtime.on(target);
     gc.grants.retain(|grant| grant.handle != handle);
     true

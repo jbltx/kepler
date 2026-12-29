@@ -609,6 +609,7 @@ pub fn restore(
     check_values(&content, &restored, document)?;
     clock.last_rank += restored.running.len() as u64;
     *gc = restored;
+    crate::validation::drop_pending(world, entity);
     notes(world).add(entity, Noted::Reset);
     Ok(())
 }

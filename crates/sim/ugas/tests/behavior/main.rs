@@ -1,17 +1,20 @@
-//! Runs the behavior corpus of UGAS, `gates/ugas/conformance/behavior`, for the model `prediction`
-//! (§13.4, §13.5, §13.8), over `kepler_ugas::prediction`.
+//! Runs the behavior corpus of UGAS, `gates/ugas/conformance/behavior`, for the models `prediction`
+//! (§13.4, §13.5, §13.8), over `kepler_ugas::prediction`, and `async` (§8.8), over
+//! `kepler_ugas::validation`.
 
 mod adapter;
+mod authority;
 mod compare;
 mod corpus;
 
 use adapter::{Client, Failure};
+use authority::Authority;
 use compare::{problem, same};
 use corpus::{MANIFEST, SCENARIOS};
 use serde_json::{Value, json};
 
-/// The model this runner adapts. The corpus has others, `async` and `rng`.
-const MODEL: &str = "prediction";
+/// The models this runner adapts. The corpus has one more, `rng`.
+const MODELS: &[&str] = &["prediction", "async"];
 
 /// The scenarios this runtime fails, by what it lacks. If one of these passes, take it out.
 const PENDING: &[&str] = &[
@@ -78,14 +81,44 @@ const PENDING: &[&str] = &[
     "R4-replay-restores-stream",
 ];
 
-fn is_prediction(json: &str) -> bool {
-    serde_json::from_str::<Value>(json).unwrap()["model"] == MODEL
+fn is_adapted(json: &str) -> bool {
+    let model = &serde_json::from_str::<Value>(json).unwrap()["model"];
+    MODELS.iter().any(|m| model == m)
+}
+
+/// The runtime as a model of the corpus sees it.
+enum Adapter {
+    Client(Box<Client>),
+    Authority(Box<Authority>),
+}
+
+impl Adapter {
+    fn new(fixture: &Value) -> Result<Self, Failure> {
+        match fixture["model"].as_str() {
+            Some("async") => Ok(Self::Authority(Box::new(Authority::new(fixture)?))),
+            _ => Ok(Self::Client(Box::new(Client::new(fixture)?))),
+        }
+    }
+
+    fn step(&mut self, op: &str, args: &Value) -> Result<(), Failure> {
+        match self {
+            Self::Client(client) => client.step(op, args),
+            Self::Authority(authority) => authority.step(op, args),
+        }
+    }
+
+    fn observe(&self) -> Value {
+        match self {
+            Self::Client(client) => client.observe(),
+            Self::Authority(authority) => authority.observe(),
+        }
+    }
 }
 
 /// What is wrong with a scenario: its first failing step. Empty if it passes.
 fn problems(json: &str) -> Vec<String> {
     let fixture: Value = serde_json::from_str(json).unwrap();
-    let mut client = match Client::new(&fixture) {
+    let mut client = match Adapter::new(&fixture) {
         Ok(client) => client,
         Err(why) => return vec![format!("initial: {why:?}")],
     };
@@ -132,10 +165,10 @@ fn verdict(scenarios: &[(&str, &str)], manifest: &[&str], pending: &[&str]) -> V
     for p in pending {
         let known = scenarios
             .iter()
-            .any(|(id, json)| id == p && is_prediction(json));
+            .any(|(id, json)| id == p && is_adapted(json));
         if !known {
             failures.push(format!(
-                "{p} is pending, but there is no such scenario of {MODEL}"
+                "{p} is pending, but there is no such scenario of {MODELS:?}"
             ));
         }
     }
@@ -143,7 +176,7 @@ fn verdict(scenarios: &[(&str, &str)], manifest: &[&str], pending: &[&str]) -> V
         if serde_json::from_str::<Value>(json).unwrap()["id"] != **id {
             failures.push(format!("{id}: the file has another id"));
         }
-        if !is_prediction(json) {
+        if !is_adapted(json) {
             continue;
         }
         let problems = problems(json);
@@ -160,16 +193,19 @@ fn verdict(scenarios: &[(&str, &str)], manifest: &[&str], pending: &[&str]) -> V
 fn the_corpus_passes_except_what_is_pending() {
     let failures = verdict(SCENARIOS, &manifest(MANIFEST), PENDING);
     assert!(failures.is_empty(), "{}", failures.join("\n"));
-    let all = SCENARIOS.iter().filter(|(_, json)| is_prediction(json));
+    let all = SCENARIOS.iter().filter(|(_, json)| is_adapted(json));
     let all = all.count();
-    println!("{} of {all} scenarios of {MODEL} pass", all - PENDING.len());
+    println!(
+        "{} of {all} scenarios of {MODELS:?} pass",
+        all - PENDING.len()
+    );
 }
 
 #[test]
 fn the_verdict_notices_what_is_wrong_with_the_lists() {
     let (id, json) = *SCENARIOS
         .iter()
-        .find(|(id, json)| is_prediction(json) && !PENDING.contains(id))
+        .find(|(id, json)| is_adapted(json) && !PENDING.contains(id))
         .expect("a scenario passes");
     let one = &[(id, json)][..];
     assert_eq!(verdict(one, &[id], &[]), [""; 0]);
@@ -181,7 +217,7 @@ fn the_verdict_notices_what_is_wrong_with_the_lists() {
     fails(one, &[id, "N0"], &[], "different scenarios");
     fails(one, &[id], &["N0"], "no such scenario");
     fails(&[("N0", json)], &["N0"], &[], "another id");
-    let other = SCENARIOS.iter().find(|(_, json)| !is_prediction(json));
+    let other = SCENARIOS.iter().find(|(_, json)| !is_adapted(json));
     let other = *other.expect("the corpus has other models");
     fails(&[other], &[other.0], &[other.0], "no such scenario");
     // An expectation of a field that no observation has.
