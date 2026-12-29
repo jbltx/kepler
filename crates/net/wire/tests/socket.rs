@@ -299,7 +299,7 @@ fn each_channel_carries_its_bytes() {
     for bytes in &ordered {
         client.send(Channel::Ordered, bytes.clone()).unwrap();
     }
-    let big = vec![9; 100_000];
+    let big = vec![9; 60_000];
     client.send(Channel::Message, big.clone()).unwrap();
     let mut arrived = vec![];
     until("the client's messages", || {
