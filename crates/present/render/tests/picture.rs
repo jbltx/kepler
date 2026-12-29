@@ -646,3 +646,90 @@ fn stages_get_the_roughness_and_metalness_of_each_surface_with_its_picture() {
     // The sky has no surface.
     check(0.0, 5.0, [0.0; 3]);
 }
+
+/// 30 cm above the floor, 6 cm across: a pixel is a third of a millimetre.
+const CLOSE: View = View {
+    eye: Vec3::new(0.0, 0.3, 0.0001),
+    angle: 0.2,
+    ..VIEW
+};
+
+/// Draws the floor close up, with lamps and post passes.
+fn close_up(gpu: &Gpu, ground: Thing, lights: &[Light], passes: Option<&Passes>) -> Picture {
+    let canvas = Canvas::new(gpu, [SIZE, SIZE]);
+    let mut renderer = Renderer::new(gpu, Canvas::FORMAT);
+    renderer.set_post(gpu, passes).unwrap();
+    renderer.set_lights(lights);
+    renderer.draw(gpu, &canvas.frame(), &CLOSE, &[ground]);
+    Picture(canvas.read(gpu).unwrap())
+}
+
+#[test]
+fn a_narrow_spot_lights_its_middle_from_a_few_millimetres() {
+    let Some(gpu) = gpu() else { return };
+    let spot = Light {
+        at: Vec3::Y * 0.005,
+        color: [255; 3],
+        strength: 0.01,
+        reach: 1.0,
+        beam: Beam::Cone {
+            toward: -Vec3::Y,
+            inner: 0.3,
+            outer: 0.4,
+        },
+    };
+    let ground = Thing {
+        color: [60; 3],
+        ..floor()
+    };
+    let draw = |lights: &[Light]| close_up(&gpu, ground, lights, None);
+    let middle = |p: &Picture| {
+        let pixel = (100 * SIZE as usize + 100) * 4;
+        (0..3).map(|i| i32::from(p.0[pixel + i])).sum::<i32>()
+    };
+    let (dark, lit) = (draw(&[]), draw(&[spot]));
+    // The middle is 5 mm along the axis of the cone, so well inside it.
+    assert!(
+        middle(&lit) > middle(&dark) + 100,
+        "{} {}",
+        middle(&dark),
+        middle(&lit)
+    );
+}
+
+/// Shows in red whether the light of the scene is a number of at most 2^15, which leaves room to
+/// add as much again within 16 bits, and in green whether it is brighter than 1000.
+const SHOW_FINITE: &str = "
+@fragment
+fn show(in: Varying) -> @location(0) vec4f {
+    let c = nearest(c, in.uv, vec2i(0)).rgb;
+    let finite = all(c == c) && all(abs(c) <= vec3f(32768.0));
+    return vec4f(select(0.0, 1.0, finite), select(0.0, 1.0, c.g > 1000.0), 0.0, 1.0);
+}
+";
+
+#[test]
+fn the_shine_of_smooth_metal_under_a_close_lamp_stays_a_finite_number() {
+    let Some(gpu) = gpu() else { return };
+    let mut passes = Passes::default();
+    passes.pass(Pass::new("show", SHOW_FINITE, "show", COLOR).read("c", COLOR));
+    let mirror = Thing {
+        material: Material::metal(0.0),
+        color: [255; 3],
+        ..floor()
+    };
+    // Straight above the middle of the floor, as the eye is.
+    let lamp = Light {
+        at: Vec3::Y * 0.5,
+        color: [255; 3],
+        strength: 1.0,
+        reach: 5.0,
+        beam: Beam::Around,
+    };
+    let picture = close_up(&gpu, mirror, &[lamp], Some(&passes));
+    // The shine is narrower than a pixel, so look at all of them.
+    let pixels = || picture.0.chunks(4);
+    let broken = pixels().filter(|p| p[0] != 255).count();
+    let brightest = pixels().map(|p| p[1]).max().unwrap_or(0);
+    assert!(broken == 0 && brightest == 255, "{broken} {brightest}");
+}
