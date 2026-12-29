@@ -4705,6 +4705,8 @@ checksum = "b9cc00251562a284751c9973bace760d86c0276c471b4be569fe6b068ee97a56"
 name = "xtask"
 version = "0.0.0"
 dependencies = [
+ "crc32fast",
+ "miniz_oxide 0.8.9",
  "proc-macro2",
  "serde_json",
  "sha2",
