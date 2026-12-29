@@ -23,9 +23,14 @@ const EMAIL: &str = "41898282+github-actions[bot]@users.noreply.github.com";
 /// Where CI gives what each part measured.
 const MEASURED: [&str; 2] = ["MEASURED", "MEASURED_BENCHES"];
 /// The checks that the PR needs, set by the job itself: a PR of its token starts no workflow.
-const STATUSES: [(&str, &str); 3] = [
+const STATUSES: [(&str, &str); 4] = [
     ("gate", "only baselines, measured on these files"),
     ("review", "only baselines, which only get stricter"),
+    // Set here because review-record.yml never runs on this PR, and a bot's PR needs no record.
+    (
+        "review-record",
+        "a bot opened this PR, so it needs no record",
+    ),
     (
         crate::gate_review::CONTEXT,
         "only baselines, which only get stricter",
@@ -276,7 +281,7 @@ mod tests {
     #[test]
     fn sets_the_check_that_loosening_yml_would() {
         let contexts: Vec<&str> = STATUSES.iter().map(|(c, _)| *c).collect();
-        assert_eq!(contexts, ["gate", "review", "loosening"]);
+        assert_eq!(contexts, ["gate", "review", "review-record", "loosening"]);
     }
 
     #[test]
