@@ -16,7 +16,7 @@
   "kepler-math": 99.79,
   "kepler-netsim": 100,
   "kepler-physics": 99.68,
-  "kepler-player": 89.66,
+  "kepler-player": 89.93,
   "kepler-protocol": 97.53,
   "kepler-render": 97.89,
   "kepler-render-samples": 93.99,
@@ -29,7 +29,7 @@
   "kepler-test-engine": 99.28,
   "kepler-test-mischief": 88.05,
   "kepler-ugas": 99.4,
-  "kepler-ui": 98.24,
+  "kepler-ui": 98.31,
   "kepler-vfx": 98.42,
   "kepler-wire": 99.56
 }
