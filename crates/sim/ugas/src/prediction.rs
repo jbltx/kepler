@@ -14,8 +14,8 @@
 //! another entity, and one whose cost, cooldown or effects grant abilities, apply effects on expiry
 //! or are marked `Gameplay.Effect.AuthoritativeOnly`. A request always has one node, Sub 0.
 //!
-//! A replay ranks the waits and instances it makes after all that the client's world has ranked, so
-//! their ranks can differ from the authority's. Ranks only order events at one instant, and the
+//! An installed State and a replay rank their waits and instances after all that the client's world
+//! has ranked, in the authority's order, so their ranks can differ from the authority's. Ranks only order events at one instant, and the
 //! order on the owner stays that of the authority.
 //!
 //! Time is the simulation time of UGAS. Kepler steps at a fixed rate, so a time is also a frame, and
@@ -29,6 +29,7 @@ use crate::{TagId, Time};
 use kepler_ecs::{Component, Entity, World};
 use kepler_math::Pcg32;
 use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 /// The ParentSub of a root (UGAS §13.8.1).
@@ -311,7 +312,8 @@ impl Predictor {
                 return Err(InvalidUpdate::TerminalOutcomeChanged);
             }
         }
-        if (self.watermark + 1..=through).any(|base| {
+        // Not `watermark + 1`: that overflows once the watermark is at the last Base.
+        if (self.watermark..=through).skip(1).any(|base| {
             let terminal = self.held(base).is_some_and(|h| h.outcome.is_some());
             !terminal && !seen.contains(&base)
         }) {
@@ -375,12 +377,22 @@ fn is_supported(content: &Content, grant: crate::AbilityId) -> bool {
 }
 
 impl Runtime<'_> {
-    /// The highest rank the controller holds, so that later waits and instances rank after it.
-    fn cover_ranks(&mut self, controller: &Controller) {
+    /// Gives the waits and instances of a controller from another world new ranks, after all that
+    /// this world has ranked, in the same order. Its own ranks could be those of another entity here,
+    /// and then the queue of [`Runtime::run`] would keep one of the two events.
+    fn rerank(&mut self, controller: &mut Controller) {
         let ranks = controller.activations.iter().map(|a| a.rank);
-        let ranks = ranks.chain(controller.running.iter().map(|r| r.rank));
-        let last = ranks.max().unwrap_or(0);
-        self.clock.last_rank = self.clock.last_rank.max(last);
+        let ranks: BTreeSet<u64> = ranks
+            .chain(controller.running.iter().map(|r| r.rank))
+            .collect();
+        let fresh: BTreeMap<u64, u64> = ranks.into_iter().zip(self.clock.last_rank + 1..).collect();
+        for activation in &mut controller.activations {
+            activation.rank = fresh[&activation.rank];
+        }
+        for running in &mut controller.running {
+            running.rank = fresh[&running.rank];
+        }
+        self.clock.last_rank += fresh.len() as u64;
     }
 
     /// The activation stream of a request (UGAS §9.5 rule 3).
@@ -423,7 +435,7 @@ impl Runtime<'_> {
 
     /// Puts `from` on the owner and runs the owner alone up to now, with these predictions on the way
     /// (UGAS §13.8.5). Each is checked again. Returns those that applied, and the Bases of the others.
-    /// Nothing of the replay is an event or a note.
+    /// Nothing of the replay is an event or a note. If it fails, the owner has `from` and no prediction.
     fn rebuild(
         &mut self,
         owner: Entity,
@@ -434,12 +446,17 @@ impl Runtime<'_> {
         let effects = self.events.effects.len();
         let abilities = self.events.abilities.len();
         let notes = self.notes.count();
-        self.cover_ranks(&from.controller);
-        *self.on(owner) = from.controller.clone();
+        let mut controller = from.controller.clone();
+        self.rerank(&mut controller);
+        *self.on(owner) = controller.clone();
         self.clock.now = from.at;
         self.only = Some(owner);
         let result = self.replay(owner, entries, now);
         self.only = None;
+        if result.is_err() {
+            // No speculation stays: only the State, with what is due still to come.
+            *self.on(owner) = controller;
+        }
         self.clock.now = now;
         self.events.effects.truncate(effects);
         self.events.abilities.truncate(abilities);
@@ -665,4 +682,50 @@ pub fn capture(world: &World, owner: Entity) -> Option<State> {
         controller,
         at: runtime.clock.now,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ControllerId;
+    use crate::content::{ControllerDef, Definitions};
+    use std::sync::Arc;
+
+    /// No public call reaches the last Base in a test: it takes `u32::MAX` requests.
+    #[test]
+    fn an_update_after_the_last_base_resolved_is_valid() {
+        let definitions = Definitions {
+            controllers: vec![ControllerDef {
+                name: "Hero".into(),
+                ..ControllerDef::default()
+            }],
+            ..Definitions::default()
+        };
+        let mut world = World::new();
+        crate::install(&mut world, Arc::new(Content::new(definitions).unwrap()));
+        let hero = world.spawn();
+        crate::add_controller(&mut world, hero, ControllerId::of("Hero"), 1).unwrap();
+        let state = capture(&world, hero).unwrap();
+        let p = Predictor {
+            epoch: 1,
+            limits: Limits::default(),
+            last_base: u32::MAX,
+            ready: true,
+            revision: 1,
+            watermark: u32::MAX,
+            baseline: None,
+            journal: vec![],
+            requests: vec![],
+        };
+        let now = state.at;
+        let update = Update {
+            epoch: 1,
+            revision: 2,
+            resolved_through: u32::MAX,
+            outcomes: vec![],
+            included: vec![],
+            state,
+        };
+        assert_eq!(p.validate(&update, now), Ok(()));
+    }
 }

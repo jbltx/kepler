@@ -371,7 +371,7 @@ fn a_confirm_keeps_the_speculation_and_matches_the_server() {
 
     let result = client.update(&update(1, 1, &[(1, true)], &server));
     assert_eq!(result, applied(&[], &[]));
-    assert_eq!(client.state(), server.state());
+    assert_eq!(gameplay(&client.state()), gameplay(&server.state()));
     let status = client.status();
     assert_eq!((status.revision, status.watermark), (1, 1));
     assert!(status.pending.is_empty() && status.journal.is_empty());
@@ -435,7 +435,7 @@ fn a_reject_replays_the_later_prediction_on_the_servers_state() {
         85.0,
         "an incorporated Base isn't charged again"
     );
-    assert_eq!(client.state(), server.state());
+    assert_eq!(gameplay(&client.state()), gameplay(&server.state()));
 }
 
 #[test]
@@ -520,8 +520,8 @@ fn a_replay_makes_a_prediction_at_its_own_time_and_emits_nothing() {
     assert_eq!(gameplay(&client.state()), gameplay(&server.state()));
 }
 
-/// A State without its ranks. A replay ranks what it makes after everything the client's world has
-/// ranked, so the numbers differ from the server's; only their order counts.
+/// A State without its ranks. The client ranks what it installs and replays after everything its own
+/// world has ranked, so the numbers differ from the server's; only their order counts.
 fn gameplay(state: &prediction::State) -> serde_json::Value {
     fn strip(value: &mut serde_json::Value) {
         match value {
@@ -853,6 +853,9 @@ fn a_replay_that_overflows_leaves_the_state_and_no_speculation() {
     let status = client.status();
     assert!(!status.ready && status.journal.is_empty());
     assert_eq!(status.pending, [1]);
+    // The cost and the cooldown of the replayed Heavy are gone with the speculation.
+    assert_eq!(client.tags("Cooldown.Heavy"), 0);
+    assert_eq!(client.mana(), 100.0);
 }
 
 #[test]
@@ -916,4 +919,50 @@ fn a_replay_draws_the_seeds_of_the_hits_it_skips() {
     assert!(!view(&server.world, server.hero).unwrap().is_active(volley));
     assert_eq!(client.mana(), server.mana());
     assert_eq!(gameplay(&client.state()), gameplay(&server.state()));
+}
+
+/// The server ranks with its own count, so a rank in its State can be one the client gave another
+/// entity. Then two events had one key in the queue of a tick, and one of them ran a tick late. So
+/// must not one the client ranks after the update.
+#[test]
+fn an_installed_state_shares_no_rank_with_another_entity() {
+    let content = content();
+    let mut client = Side::client(&content, Limits::default());
+    let mut server = Side::new(&content);
+    let goblin = [&mut client, &mut server].map(|side| {
+        let goblin = side.world.spawn();
+        kepler_ugas::add_controller(&mut side.world, goblin, ControllerId::of("Hero"), 2).unwrap();
+        goblin
+    })[0];
+    let trickle = |side: &mut Side| {
+        apply(
+            &mut side.world,
+            goblin,
+            EffectSpec::new(EffectId::of("Trickle")),
+        )
+        .unwrap();
+    };
+    // Rank 3 on both sides: the goblin's Trickle on the client, the hero's on the server.
+    trickle(&mut client);
+    server.apply("Trickle");
+    trickle(&mut server);
+    let state = update(1, 0, &[], &server);
+    client.ticks(18);
+    server.ticks(18);
+    client.update(&state).unwrap();
+    // Made at 0.3 s, after the update: it executes at 0.4 s, as the hero's does.
+    trickle(&mut client);
+    trickle(&mut server);
+    let mana = |side: &Side| {
+        [side.hero, goblin].map(|entity| {
+            let view = view(&side.world, entity).unwrap();
+            view.current(AttributeId::of("Mana")).unwrap()
+        })
+    };
+    for tick in 19..=31 {
+        client.ticks(1);
+        server.ticks(1);
+        assert_eq!(mana(&client), mana(&server), "tick {tick}");
+    }
+    assert_eq!(mana(&client), [105.0, 107.0]);
 }
