@@ -132,8 +132,10 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup
-      # The runtime of AddressSanitizer for clang, which builds Jolt.
-      - run: sudo apt-get update --quiet && sudo apt-get install --yes --no-install-recommends libclang-rt-dev
+      # The runtime of AddressSanitizer for clang, which builds Jolt, and `llvm-symbolizer` from
+      # `llvm`, which gives the reports function names. The leaks in `gates/rules/leaks.txt` match
+      # only by name.
+      - run: sudo apt-get update --quiet && sudo apt-get install --yes --no-install-recommends libclang-rt-dev llvm
       - run: cargo xtask sanitizers
 
   # Changes the simulation code in small ways. A change that no test notices is a missing test. The
