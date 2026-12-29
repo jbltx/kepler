@@ -88,6 +88,11 @@ wasm-bindgen-futures = "0.4"
 web-sys = { version = "0.3", features = ["HtmlCanvasElement"] }
 # `Instant` in a browser, where the one of `std` panics. Elsewhere it is the one of `std`.
 web-time = "1"
+# WebTransport for the server and the native client of `kepler-wire`, on quinn and rustls, with the
+# crypto that rustls uses here. See docs/decisions/0006-transport.md.
+wtransport = { version = "0.7.2", default-features = false, features = ["self-signed", "aws-lc-rs"] }
+# The runtime that wtransport needs. `kepler-wire` keeps it on threads of its own.
+tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "sync", "time"] }
 tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 # The UI of the editor. We paint it with our own wgpu, because `egui-wgpu` is still on wgpu 30.
 egui = { version = "0.38.1", default-features = false, features = ["bytemuck"] }
