@@ -1,0 +1,21 @@
+[package]
+name = "kepler-wire"
+description = "The messages between a client and a server: joining, inputs with their tick, acknowledgements, snapshot deltas and a clock sync"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+kepler-delta = { workspace = true }
+kepler-netsim = { workspace = true }
+
+[dev-dependencies]
+kepler-arena = { workspace = true }
+kepler-ecs = { workspace = true }
+kepler-replay = { workspace = true }
+serde_json = { workspace = true }
