@@ -1071,14 +1071,15 @@ mod tests {
 
     fn save_and_load(change: impl FnOnce(&mut Physics)) -> Result<(), CodecError> {
         let mut p = example();
+        // A drop destroys the bodies that this list names, so it must name Jolt's again.
+        let bodies = p.structure.bodies.clone();
         change(&mut p);
 
         let mut out = Writer::new();
-        p.save(&mut out)?;
-        let loaded = Physics::default().load(&mut Reader::new(out.as_bytes()));
-        // Its lists no longer say what Jolt holds, so it can't be dropped.
-        std::mem::forget(p);
-        loaded
+        let saved = p.save(&mut out);
+        p.structure.bodies = bodies;
+        saved?;
+        Physics::default().load(&mut Reader::new(out.as_bytes()))
     }
 
     #[test]
