@@ -26,6 +26,9 @@ const SMALL: u64 = 20;
 /// How hard the reviewer looked, as Claude and Codex name it.
 const EFFORTS: [&str; 6] = ["minimal", "low", "medium", "high", "xhigh", "max"];
 
+/// The most PRs that `reviews` lists. GitHub's search finds no more than 1000.
+const MOST: usize = 1000;
+
 /// Paths that always need a review: the simulation, and what only the owner changes.
 const ALWAYS: [&str; 5] = ["crates/sim/", "gates/", ".github/", "xtask/", ".cargo/"];
 
@@ -56,7 +59,7 @@ pub fn check(problems: &mut Vec<String>) -> Result {
     }
     let pr = output("gh", &["pr", "view", &number, "--json", FIELDS])?;
     let pr: Value = serde_json::from_str(&pr).map_err(|e| format!("gh pr view {number}: {e}"))?;
-    if let Err(why) = record(&pr) {
+    if let Err(why) = record(&pr, &mut can_write) {
         problems.push(format!(
             "the PR's review: {why}. A review is one comment that starts with `Review (<model>, \
              <effort>): P0 n, P1 n, P2 n, P3 n`. Efforts: {}. See AGENTS.md",
@@ -66,8 +69,9 @@ pub fn check(problems: &mut Vec<String>) -> Result {
     Ok(())
 }
 
-/// The record of a PR, from `gh pr view --json` with `FIELDS`.
-pub fn record(pr: &Value) -> Result<Record> {
+/// The record of a PR, from `gh pr view --json` with `FIELDS`. `can_write` says whether an
+/// account can write to the repository.
+pub fn record(pr: &Value, can_write: &mut dyn FnMut(&str) -> Result<bool>) -> Result<Record> {
     if pr["author"]["is_bot"].as_bool() == Some(true) {
         return Ok(Record::Exempt);
     }
@@ -79,15 +83,18 @@ pub fn record(pr: &Value) -> Result<Record> {
         .as_array()
         .map(Vec::as_slice)
         .unwrap_or_default();
-    let mut reviews = comments
-        .iter()
-        .filter(|c| is_trusted(c))
-        .filter_map(|c| parse(c["body"].as_str().unwrap_or_default()));
-    let found = reviews.next();
-    if reviews.next().is_some() {
+    let mut reviews = Vec::new();
+    for comment in comments {
+        if let Some(review) = parse(comment["body"].as_str().unwrap_or_default())
+            && is_trusted(comment, can_write)?
+        {
+            reviews.push(review);
+        }
+    }
+    if reviews.len() > 1 {
         return Err("more than one comment holds a review. Keep one: a script counts them".into());
     }
-    if let Some(review) = found {
+    if let Some(review) = reviews.pop() {
         return Ok(Record::Review(review));
     }
     let Some(reason) = excuse(pr["body"].as_str().unwrap_or_default()) else {
@@ -98,10 +105,23 @@ pub fn record(pr: &Value) -> Result<Record> {
     Ok(Record::Excuse(reason))
 }
 
-/// Anybody can comment on a public repository. Only who can write to it reviews.
-fn is_trusted(comment: &Value) -> bool {
-    ["OWNER", "MEMBER", "COLLABORATOR"]
-        .contains(&comment["authorAssociation"].as_str().unwrap_or(""))
+/// Anybody can comment on a public repository. Only who can write to it reviews. The association
+/// rules out strangers without a question to GitHub, but a member or a collaborator may only read.
+fn is_trusted(comment: &Value, can_write: &mut dyn FnMut(&str) -> Result<bool>) -> Result<bool> {
+    let known = ["OWNER", "MEMBER", "COLLABORATOR"]
+        .contains(&comment["authorAssociation"].as_str().unwrap_or(""));
+    let login = comment["author"]["login"].as_str().unwrap_or_default();
+    // A login goes into a URL, and an app's has no permission to ask for.
+    let is_login =
+        !login.is_empty() && login.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+    Ok(known && is_login && can_write(login)?)
+}
+
+/// Whether an account can write to this repository, as GitHub says. `maintain` reads as `write`.
+fn can_write(login: &str) -> Result<bool> {
+    let path = format!("repos/{{owner}}/{{repo}}/collaborators/{login}/permission");
+    let permission = output("gh", &["api", &path, "--jq", ".permission"])?;
+    Ok(["admin", "write"].contains(&permission.as_str()))
 }
 
 /// The files of a PR, with the lines each changes.
@@ -212,8 +232,9 @@ fn is_test(file: &str) -> bool {
 
 /// `cargo xtask reviews`: the record of each PR merged since a day, and the sums.
 pub fn count(since: Option<&str>) -> Result {
+    let most = MOST.to_string();
     let mut args = vec![
-        "pr", "list", "--state", "merged", "--limit", "1000", "--json", FIELDS,
+        "pr", "list", "--state", "merged", "--limit", &most, "--json", FIELDS,
     ];
     let search = since.map(|day| format!("merged:>={day}"));
     if let Some(search) = &search {
@@ -221,15 +242,34 @@ pub fn count(since: Option<&str>) -> Result {
     }
     let list: Value =
         serde_json::from_str(&output("gh", &args)?).map_err(|e| format!("gh pr list: {e}"))?;
-    print!(
-        "{}",
-        report(list.as_array().ok_or("gh pr list gave no list")?)
-    );
+    let prs = list.as_array().ok_or("gh pr list gave no list")?;
+    complete(prs.len())?;
+    // Each reviewer once, however many PRs they reviewed.
+    let mut known = BTreeMap::<String, bool>::new();
+    let mut can_write = |login: &str| match known.get(login) {
+        Some(yes) => Ok(*yes),
+        None => {
+            let yes = can_write(login)?;
+            known.insert(login.to_owned(), yes);
+            Ok(yes)
+        }
+    };
+    print!("{}", report(prs, &mut can_write));
+    Ok(())
+}
+
+/// Sums over a cut list would look whole, so a full one is refused.
+fn complete(found: usize) -> Result {
+    if found >= MOST {
+        return Err(format!(
+            "gh pr list stops at {MOST} PRs, so the sums would miss some. Give a later --since"
+        ));
+    }
     Ok(())
 }
 
 /// A line for each PR, oldest first, then the sums.
-fn report(prs: &[Value]) -> String {
+fn report(prs: &[Value], can_write: &mut dyn FnMut(&str) -> Result<bool>) -> String {
     let mut prs: Vec<&Value> = prs.iter().collect();
     prs.sort_by_key(|pr| pr["number"].as_u64());
     let mut lines = String::new();
@@ -238,7 +278,7 @@ fn report(prs: &[Value]) -> String {
     let mut by = BTreeMap::<(String, String), (u32, [u32; 4])>::new();
     for pr in prs {
         let number = pr["number"].as_u64().unwrap_or(0);
-        let (kind, what) = match record(pr) {
+        let (kind, what) = match record(pr, can_write) {
             Ok(Record::Review(review)) => {
                 let what = format!(
                     "{}, {}: P0 {}, P1 {}, P2 {}, P3 {}",
@@ -280,6 +320,11 @@ mod tests {
 
     use super::*;
 
+    /// The record, where everybody whom the association lets through can write.
+    fn record(pr: &Value) -> Result<Record> {
+        super::record(pr, &mut |_| Ok(true))
+    }
+
     fn pr(title: &str, body: &str, comments: &[(&str, &str)], files: &[(&str, u64)]) -> Value {
         json!({
             "number": 7,
@@ -288,7 +333,9 @@ mod tests {
             "author": { "login": "jbltx", "is_bot": false },
             "comments": comments
                 .iter()
-                .map(|(who, body)| json!({ "authorAssociation": who, "body": body }))
+                .map(|(who, body)| {
+                    json!({ "author": { "login": "ana-b" }, "authorAssociation": who, "body": body })
+                })
                 .collect::<Vec<_>>(),
             "files": files
                 .iter()
@@ -368,6 +415,64 @@ mod tests {
         // A review says more than an excuse.
         let found = record(&pr("fix: a", "No review: small", &[good], &[("a.rs", 1)]));
         assert!(matches!(found, Ok(Record::Review(_))));
+    }
+
+    #[test]
+    fn a_member_who_can_only_read_reviews_nothing() {
+        let good = "Review (gpt, low): P0 0, P1 0, P2 0, P3 0";
+        let mut asked = Vec::new();
+        let mut read_only = |login: &str| {
+            asked.push(login.to_owned());
+            Ok(false)
+        };
+        for who in ["OWNER", "MEMBER", "COLLABORATOR"] {
+            let pr = pr("feat: a", "", &[(who, good)], &[CODE]);
+            assert!(super::record(&pr, &mut read_only).is_err(), "{who}");
+        }
+        assert_eq!(asked, ["ana-b"; 3]);
+        // A reader's review doesn't make two either.
+        let pr = pr("feat: a", "", &[("MEMBER", good), ("OWNER", good)], &[CODE]);
+        let mut owner_writes = {
+            let mut n = 0;
+            move |_: &str| {
+                n += 1;
+                Ok(n == 2)
+            }
+        };
+        assert!(matches!(
+            super::record(&pr, &mut owner_writes),
+            Ok(Record::Review(_))
+        ));
+        // A stranger, an app or a comment that isn't a review needs no question to GitHub.
+        let mut app = pr.clone();
+        app["comments"][0]["author"]["login"] = json!("app/codex");
+        app["comments"][1]["authorAssociation"] = json!("NONE");
+        let mut no = |login: &str| Err(format!("asked about {login}"));
+        assert!(
+            super::record(&app, &mut no)
+                .unwrap_err()
+                .contains("no review comment")
+        );
+        let excuse = super::record(&pr_with_note(), &mut no);
+        assert_eq!(excuse, Ok(Record::Excuse("a typo".into())));
+        // When GitHub can't say, the check fails rather than guess.
+        let failed = super::record(&pr, &mut |_| Err("gh api failed".into()));
+        assert_eq!(failed, Err("gh api failed".into()));
+    }
+
+    fn pr_with_note() -> Value {
+        pr(
+            "fix: a",
+            "No review: a typo",
+            &[("OWNER", "Looks fine.")],
+            &[("src/a.rs", 1)],
+        )
+    }
+
+    #[test]
+    fn a_cut_list_is_refused() {
+        assert!(complete(MOST - 1).is_ok());
+        assert!(complete(MOST).unwrap_err().contains("--since"));
     }
 
     #[test]
@@ -453,7 +558,7 @@ mod tests {
             pr("fix: a", "No review: a typo", &[], &[("src/a.rs", 1)]),
             pr("feat: b", "", &[], &[CODE]),
         ];
-        let text = report(&prs);
+        let text = report(&prs, &mut |_| Ok(true));
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(lines.len(), 6 + 1 + 4 + 2, "{text}");
         assert_eq!(lines[0], "#7\texempt");
