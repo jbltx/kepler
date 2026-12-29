@@ -1,8 +1,9 @@
 //! Runs the same scripts as native code and as wasm, and compares all that they do bit for bit.
 
+mod addresses;
 mod build;
 
-use std::{path::PathBuf, sync::OnceLock, time::Instant};
+use std::{fmt::Debug, path::PathBuf, sync::OnceLock, time::Instant};
 
 use kepler_math::{Pcg32, f64 as math};
 use kepler_script::{
@@ -46,14 +47,33 @@ impl Both {
         Self::new(kepler_test_mischief::SCRIPT, mischief_wasm())
     }
 
-    /// Both builds give the same result and leave the random stream at the same place.
+    /// Runs the native build twice, at other addresses. A script that reads an address, for
+    /// example as the key of a `BTreeMap`, gives two results.
+    fn native<T: PartialEq + Debug>(
+        &mut self,
+        name: &str,
+        mut run: impl FnMut(&mut Script) -> T,
+    ) -> T {
+        let low = addresses::low(|| run(&mut self.native));
+        let high = addresses::high(|| run(&mut self.native));
+        assert_eq!(
+            low, high,
+            "{name}: two native runs differ at other addresses"
+        );
+        high
+    }
+
+    /// All three runs give the same result and leave the random stream at the same place.
     fn calculate(&mut self, name: &str, game: &mut Game) -> Result<Outcome, Error> {
-        let mut other = game.clone();
-        let native = self.native.calculate(name, &mut other);
+        let (native_bits, native, random) = self.native(name, |script| {
+            let mut other = game.clone();
+            let result = script.calculate(name, &mut other);
+            (bits(&result), result, other.random)
+        });
         let wasm = self.wasm.calculate(name, game);
-        assert_eq!(bits(&native), bits(&wasm), "{name}");
+        assert_eq!(native_bits, bits(&wasm), "{name}");
         assert_eq!(native, wasm, "{name}");
-        assert_eq!(other.random, game.random, "{name}");
+        assert_eq!(random, game.random, "{name}");
         named(name, wasm)
     }
 
@@ -65,7 +85,7 @@ impl Both {
     ) -> Result<Step, Error> {
         let parameters = parameters.iter().map(|(n, p)| ((*n).into(), p.clone()));
         let parameters = parameters.collect();
-        let native = self.native.start_task(name, &parameters, game);
+        let native = self.native(name, |script| script.start_task(name, &parameters, game));
         let wasm = self.wasm.start_task(name, &parameters, game);
         assert_eq!(native, wasm, "{name}");
         named(name, wasm)
@@ -78,7 +98,7 @@ impl Both {
         cause: Cause,
         game: &Game,
     ) -> Result<Step, Error> {
-        let native = self.native.resume_task(name, state, cause, game);
+        let native = self.native(name, |script| script.resume_task(name, state, cause, game));
         let wasm = self.wasm.resume_task(name, state, cause, game);
         assert_eq!(native, wasm, "{name}");
         named(name, wasm)
@@ -467,6 +487,16 @@ fn a_static_that_changes_is_refused() {
     let mut game = Game::x(0.0);
     let mut count = || both.native.calculate("Counts", &mut game).unwrap();
     assert_ne!(count(), count());
+}
+
+/// Pointers as keys pass every lint, so only a run at other addresses sees them.
+#[test]
+#[should_panic(expected = "Addresses: two native runs differ at other addresses")]
+fn a_script_that_reads_an_address_is_caught() {
+    let mut both = Both::mischief();
+    let wasm = only_wasm(&mut both, "Addresses", 1.0);
+    assert_eq!(wasm.unwrap().changes.len(), 3);
+    _ = both.calculate("Addresses", &mut Game::x(1.0));
 }
 
 #[test]
