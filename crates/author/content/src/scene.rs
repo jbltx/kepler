@@ -34,6 +34,8 @@ pub struct Placement {
     pub player: Option<u32>,
     /// Without one, it is nowhere, and nothing can find it.
     pub position: Option<[f64; 3]>,
+    /// A quaternion x, y, z, w. Without one, it faces +Z.
+    pub rotation: Option<[f64; 4]>,
 }
 
 /// An area that has effects on whoever is inside.
@@ -155,6 +157,7 @@ fn placement(scene: &str, entry: &mut Fields, converter: &mut Converter) -> Plac
         team: own_team.clone(),
         player: entry.whole("playerIndex", found),
         position: entry.point("position"),
+        rotation: entry.numbers("rotation"),
         controller,
     };
     // Without it, there is a problem already.

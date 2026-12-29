@@ -5,7 +5,7 @@ use crate::chase::{self, Strides};
 use crate::minds::{
     DEADLINE, Decision, Holds, Line, MOST_WORDS, Minds, Order, SAYS_FOR, Seen, Sight,
 };
-use crate::perception::{self, Aware, Facing, START_FACING};
+use crate::perception::{self, Aware, Facing, START_FACING, start_facing};
 use crate::regions::{self, Applied};
 use crate::rounds::{self, Down, Outcome, Respawn, Round};
 use crate::{Input, Setup};
@@ -261,7 +261,8 @@ impl Arena {
             }
             if let Some(behavior) = &setup.behaviors.of[entities.len()] {
                 if behavior.sight_range.is_some() {
-                    world.insert(entity, Facing(START_FACING));
+                    let facing = start_facing(placement.rotation).expect("`Setup` checked it");
+                    world.insert(entity, Facing(facing));
                 }
                 for attack in &behavior.attacks {
                     kepler_ugas::grant(&mut world, entity, *attack).expect("`load` checked it");

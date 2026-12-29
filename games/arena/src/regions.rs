@@ -82,8 +82,33 @@ pub(crate) fn update(world: &mut World) {
         }
     }
 
+    exits(world, |_| true);
+}
+
+/// Takes somebody out of every region at once, with their effects, such as when it falls. The next
+/// update would only see it gone a tick later, and a new life that stood up inside again would
+/// never enter.
+pub(crate) fn leave(world: &mut World, entity: Entity) {
+    {
+        let mut regions = world.part_mut::<Regions>(Regions::NAME);
+        let ids: Vec<RegionId> = regions.ids().collect();
+        for id in ids {
+            let mut inside = regions.inside(id).to_vec();
+            inside.retain(|e| *e != entity);
+            // `exits` below takes back what it held. Nobody enters.
+            let _ = regions.visit(id, inside);
+        }
+    }
+    exits(world, |e| e == entity);
+}
+
+/// Takes back what the regions applied to those of `whom` who are no longer inside.
+fn exits(world: &mut World, whom: impl Fn(Entity) -> bool) {
     let mut all = std::mem::take(&mut world.resource_mut::<Applied>().0);
     all.retain(|(id, entity), handles| {
+        if !whom(*entity) {
+            return true;
+        }
         let is_inside = {
             let regions = world.part::<Regions>(Regions::NAME);
             regions.inside(*id).contains(entity)
