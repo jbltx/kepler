@@ -119,7 +119,7 @@ pub enum Refused {
     NotConnected,
     /// As many requests as the limit allows await the watermark (UGAS §13.8.5). Try again later.
     Backpressure,
-    /// The epoch has used every Base. Renew it.
+    /// The epoch has used every Base. [`reconnect`] in a new one.
     BaseExhausted,
     /// The group has no node, or more than [`NONE`].
     InvalidSubAllocation,
@@ -306,6 +306,29 @@ impl fmt::Display for InvalidUpdate {
 
 impl std::error::Error for InvalidUpdate {}
 
+/// Why [`reconnect`] changed nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reconnect {
+    /// The entity has no controller or doesn't predict: see [`connect`].
+    NotConnected,
+    /// The epoch is the current one.
+    EpochUnchanged,
+    /// The epoch is older than the current one: its identities may still be in flight.
+    EpochRetired,
+}
+
+impl fmt::Display for Reconnect {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::NotConnected => "the entity doesn't predict",
+            Self::EpochUnchanged => "epoch must change",
+            Self::EpochRetired => "epoch already retired",
+        })
+    }
+}
+
+impl std::error::Error for Reconnect {}
+
 /// How a client's prediction stands, for one entity.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Status {
@@ -337,6 +360,21 @@ struct Held {
 impl Held {
     fn base(&self) -> u32 {
         self.nodes[0].key.base
+    }
+}
+
+/// A node that the client cancelled (UGAS §8.8.5). A grant runs at most once at a time, so its
+/// running activation is the node's while the speculation or a State holds the node.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct Cancelled {
+    base: u32,
+    sub: u16,
+    grant: GrantHandle,
+}
+
+impl Cancelled {
+    fn is(&self, key: PredictionKey) -> bool {
+        self.base == key.base && self.sub == key.sub
     }
 }
 
@@ -406,6 +444,9 @@ pub(crate) struct Predictor {
     local: u64,
     /// The nodes predicted in this frame.
     actions: u32,
+    /// Until the watermark passes their Base and an accepted State no longer holds them.
+    #[serde(default)]
+    cancelled: Vec<Cancelled>,
 }
 
 impl Component for Predictor {
@@ -516,6 +557,14 @@ impl Predictor {
         self.watermark = update.resolved_through;
         let watermark = self.watermark;
         self.requests.retain(|h| h.base() > watermark);
+        // A State that still holds a cancelled node ends it again, so its record stays.
+        let running = &update.state.controller.activations;
+        let holds = |c: &Cancelled| running.iter().any(|a| a.grant == c.grant);
+        self.cancelled.retain(|c| c.base > watermark || holds(c));
+    }
+
+    fn is_cancelled(&self, key: PredictionKey) -> bool {
+        self.cancelled.iter().any(|c| c.is(key))
     }
 }
 
@@ -694,12 +743,15 @@ impl Runtime<'_> {
         expired
     }
 
-    /// Puts the controller of a State on the owner, as it is.
-    fn install(&mut self, owner: Entity, state: &State) -> Controller {
+    /// Puts the controller of a State on the owner, and ends each cancelled node that it holds.
+    fn install(&mut self, owner: Entity, state: &State, cancelled: &[Cancelled]) -> Controller {
         let mut controller = state.controller.clone();
         self.rerank(&mut controller);
-        *self.on(owner) = controller.clone();
-        controller
+        *self.on(owner) = controller;
+        for node in cancelled {
+            self.cancel(owner, node.grant);
+        }
+        self.on(owner).clone()
     }
 
     /// Puts `from` on the owner and runs the owner alone up to now, with the steps and predictions
@@ -711,15 +763,16 @@ impl Runtime<'_> {
         owner: Entity,
         from: &State,
         records: &[Record],
+        cancelled: &[Cancelled],
     ) -> Result<Replayed, Overflow> {
         let now = self.clock.now;
         let effects = self.events.effects.len();
         let abilities = self.events.abilities.len();
         let notes = self.notes.count();
-        let controller = self.install(owner, from);
+        let controller = self.install(owner, from, cancelled);
         self.clock.now = from.at;
         self.only = Some(owner);
-        let result = self.replay(owner, records, now);
+        let result = self.replay(owner, records, now, cancelled);
         self.only = None;
         if result.is_err() {
             // No speculation stays: only the State, with what is due still to come.
@@ -737,6 +790,7 @@ impl Runtime<'_> {
         owner: Entity,
         records: &[Record],
         now: Time,
+        cancelled: &[Cancelled],
     ) -> Result<Replayed, Overflow> {
         let (mut kept, mut dropped) = (vec![], vec![]);
         for (n, record) in records.iter().enumerate() {
@@ -765,6 +819,10 @@ impl Runtime<'_> {
                             .is_ok()
                     {
                         applied.push(key.sub);
+                        // A cancel ends it again: its cost and cooldown stay (UGAS §8.8.5).
+                        if cancelled.iter().any(|c| c.is(key)) {
+                            self.cancel(owner, node.grant);
+                        }
                     } else {
                         dropped.push((key.base, key.sub));
                     }
@@ -783,7 +841,7 @@ impl Runtime<'_> {
     fn discard(&mut self, owner: Entity, p: &mut Predictor) {
         if let Some(baseline) = p.baseline.take() {
             let now = self.clock.now;
-            self.install(owner, &baseline.moved(now));
+            self.install(owner, &baseline.moved(now), &p.cancelled);
         }
         p.journal.clear();
         p.ready = false;
@@ -837,6 +895,7 @@ pub fn connect(world: &mut World, owner: Entity, epoch: u64, limits: Limits) -> 
         frame: 0,
         local: 0,
         actions: 0,
+        cancelled: vec![],
     };
     world.insert(owner, predictor);
     true
@@ -963,7 +1022,7 @@ pub fn update(
         p.baseline = None;
         p.ready = false;
         // Nothing of the interval runs: the client can't vouch for it either.
-        runtime.install(owner, &update.state.moved(now));
+        runtime.install(owner, &update.state.moved(now), &p.cancelled);
         return Ok(Reconciled::Resynchronized);
     }
     // The State is that of the checkpoint frame, wherever the authority's clock had it.
@@ -986,7 +1045,7 @@ pub fn update(
         });
     }
     p.ready = true;
-    match runtime.rebuild(owner, &state, &records) {
+    match runtime.rebuild(owner, &state, &records, &p.cancelled) {
         Ok((replayed, dropped)) => {
             for entry in records.iter_mut().flat_map(|r| &mut r.requests) {
                 let base = entry.base();
@@ -1014,6 +1073,67 @@ pub fn update(
             Err(InvalidUpdate::Overflow(overflow))
         }
     }
+}
+
+/// Cancels every node of a request locally, in Sub order (UGAS §8.8.5): each one that runs ends now,
+/// and its cost and cooldown stay. The cancel outlives a rollback: each replay applies the node and
+/// ends it again, and so does each State the client installs that holds it. The authority still
+/// decides the outcome. The record goes once the watermark has passed the Base and an accepted
+/// update's State no longer holds the node.
+///
+/// Returns `false`, and changes nothing, if the client holds no request of that Base: the watermark
+/// may have passed it.
+pub fn cancel(world: &mut World, owner: Entity, base: u32) -> bool {
+    let mut predictors = world.write::<Predictor>();
+    let mut runtime = Runtime::new(world);
+    let p = predictors.get_mut(owner);
+    let Some(p) = p.filter(|_| runtime.controllers.contains(owner)) else {
+        return false;
+    };
+    let Some(held) = p.held(base) else {
+        return false;
+    };
+    for node in held.nodes.clone() {
+        if !p.is_cancelled(node.key) {
+            p.cancelled.push(Cancelled {
+                base,
+                sub: node.key.sub,
+                grant: node.grant,
+            });
+        }
+        runtime.cancel(owner, node.grant);
+    }
+    true
+}
+
+/// Retires the current epoch and starts `epoch` (UGAS §13.8.6, §8.8.1): the speculation is
+/// discarded, every request identity and cancel record is gone, the watermark and the revision are
+/// back to 0, and the next request is Base 1. The client predicts nothing until it accepts an update
+/// of the new epoch. Its frame counts on.
+///
+/// # Errors
+/// If `epoch` isn't newer than the current one. Nothing has changed then.
+pub fn reconnect(world: &mut World, owner: Entity, epoch: u64) -> Result<(), Reconnect> {
+    let mut predictors = world.write::<Predictor>();
+    let mut runtime = Runtime::new(world);
+    let p = predictors.get_mut(owner);
+    let p = p.filter(|_| runtime.controllers.contains(owner));
+    let p = p.ok_or(Reconnect::NotConnected)?;
+    if epoch == p.epoch {
+        return Err(Reconnect::EpochUnchanged);
+    }
+    if epoch < p.epoch {
+        return Err(Reconnect::EpochRetired);
+    }
+    // The baseline may hold a cancelled node: it stays ended.
+    runtime.discard(owner, p);
+    p.cancelled.clear();
+    p.epoch = epoch;
+    p.last_base = 0;
+    p.revision = 0;
+    p.watermark = 0;
+    p.requests.clear();
+    Ok(())
 }
 
 /// Call it before each simulated step of the client, with its local monotonic time in milliseconds
@@ -1198,6 +1318,7 @@ mod tests {
             frame: 0,
             local: 0,
             actions: 0,
+            cancelled: vec![],
         };
         let now = state.at;
         let update = Update {

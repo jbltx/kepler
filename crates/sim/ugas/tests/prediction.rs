@@ -9,8 +9,8 @@ use kepler_ugas::content::{
     Task,
 };
 use kepler_ugas::prediction::{
-    self, Declined, GroupOutcome, InvalidUpdate, Limits, NONE, Node, Reconciled, Refused, Request,
-    Status, Submission, Unserved, Update,
+    self, Declined, GroupOutcome, InvalidUpdate, Limits, NONE, Node, Reconciled, Reconnect,
+    Refused, Request, Status, Submission, Unserved, Update,
 };
 use kepler_ugas::{
     AbilityId, AttributeId, ControllerId, EffectId, EffectSpec, GrantHandle, NotActivated, TagId,
@@ -54,6 +54,14 @@ fn ability(name: &str, cost: &str, cooldown: Option<&str>, tasks: Vec<Task>) -> 
         cooldown: cooldown.map(EffectId::of),
         tasks,
         ..AbilityDef::default()
+    }
+}
+
+/// Costs 10 mana and holds its tag for 10 s: long enough for a client to cancel it.
+fn channel(name: &str, tag: &str, cooldown: Option<&str>) -> AbilityDef {
+    AbilityDef {
+        owned_tags: vec![Tag::new(tag)],
+        ..ability(name, "BoltCost", cooldown, vec![Task::WaitDelay(10.0)])
     }
 }
 
@@ -174,6 +182,8 @@ fn content() -> Arc<Content> {
             None,
             vec![Task::ApplyEffectToOwner(EffectId::of("Fading"))],
         ),
+        channel("Channel", "State.Channel", Some("BoltCooldown")),
+        channel("Focus", "State.Focus", None),
     ];
     let grants = abilities
         .iter()
@@ -1823,4 +1833,204 @@ fn the_authority_serves_only_a_whole_group_in_sub_order() {
     // `serve` takes a root alone.
     assert_eq!(server.serve(&group[1]), Err(Unserved::InvalidKey));
     assert_eq!(server.serve_group(&largest).map(|r| r.len()), Ok(65535));
+}
+
+fn cancel(client: &mut Side, base: u32) -> bool {
+    prediction::cancel(&mut client.world, client.hero, base)
+}
+
+#[test]
+fn a_cancel_ends_the_activation_and_keeps_its_cost_and_cooldown() {
+    let content = content();
+    let mut client = Side::client(&content, Limits::default());
+    client.predict("Channel");
+    assert_eq!(client.tags("State.Channel"), 1);
+    assert!(!cancel(&mut client, 0));
+    assert!(!cancel(&mut client, 2), "no request has Base 2");
+    assert_eq!(client.tags("State.Channel"), 1);
+
+    assert!(cancel(&mut client, 1));
+    assert_eq!(client.tags("State.Channel"), 0);
+    assert_eq!((client.mana(), client.tags("Cooldown.Bolt")), (90.0, 1));
+    let status = client.status();
+    // The authority still decides.
+    assert_eq!((status.pending, status.journal), (vec![1], vec![1]));
+
+    // A second cancel records nothing more.
+    let mut once = Side::client(&content, Limits::default());
+    once.predict("Channel");
+    assert!(cancel(&mut once, 1));
+    assert!(cancel(&mut client, 1));
+    let hashes = |side: &Side| side.world.part_hashes().unwrap()["ugas.prediction"];
+    assert_eq!(hashes(&client), hashes(&once));
+}
+
+#[test]
+fn a_cancel_is_unknown_once_the_watermark_passes_its_base() {
+    let content = content();
+    let mut client = Side::client(&content, Limits::default());
+    let server = Side::new(&content);
+    client.predict("Channel");
+    client
+        .update(&update(1, 1, &[(1, false)], &server))
+        .unwrap();
+    assert!(!cancel(&mut client, 1));
+}
+
+#[test]
+fn a_replay_ends_a_cancelled_node_again() {
+    let content = content();
+    let mut client = Side::client(&content, Limits::default());
+    let mut server = Side::new(&content);
+    client.predict("Channel");
+    assert!(cancel(&mut client, 1));
+    client.predict("Focus");
+    server.apply("Regen");
+
+    // Nothing resolved: both are replayed on the server's state.
+    let result = client.update(&update(1, 0, &[], &server));
+    assert_eq!(result, applied(&[1, 2], &[]));
+    assert_eq!((client.mana(), client.tags("Cooldown.Bolt")), (85.0, 1));
+    assert_eq!(client.tags("State.Channel"), 0);
+    assert_eq!(client.tags("State.Focus"), 1, "only Base 1 was cancelled");
+    // And again: the record outlives each rollback.
+    client.update(&update(2, 0, &[], &server)).unwrap();
+    assert_eq!(client.tags("State.Channel"), 0);
+}
+
+#[test]
+fn a_state_that_holds_a_cancelled_node_has_it_ended_until_it_no_longer_does() {
+    let content = content();
+    let mut client = Side::client(&content, Limits::default());
+    let mut server = Side::new(&content);
+    let request = client.predict("Channel").request;
+    assert!(cancel(&mut client, 1));
+    server.serve(&request).unwrap();
+    assert_eq!(server.tags("State.Channel"), 1);
+
+    client.update(&update(1, 1, &[(1, true)], &server)).unwrap();
+    assert_eq!(client.tags("State.Channel"), 0);
+    assert_eq!((client.mana(), client.tags("Cooldown.Bolt")), (90.0, 1));
+    // The watermark passed it, but the State still holds it.
+    client.update(&update(2, 1, &[], &server)).unwrap();
+    assert_eq!(client.tags("State.Channel"), 0);
+    // A State without it retires the record.
+    let grant = server.grant("Channel");
+    assert!(kepler_ugas::cancel(&mut server.world, server.hero, grant));
+    client.update(&update(3, 1, &[], &server)).unwrap();
+    // So the authority's next activation shows.
+    server.ticks(120);
+    client.ticks(120);
+    kepler_ugas::activate(&mut server.world, server.hero, grant, None).unwrap();
+    client.update(&update(4, 1, &[], &server)).unwrap();
+    assert_eq!(client.tags("State.Channel"), 1);
+}
+
+#[test]
+fn a_resynchronization_ends_a_cancelled_node_that_its_state_holds() {
+    let content = content();
+    let mut client = Side::client(&content, Limits::default());
+    let mut server = Side::new(&content);
+    let request = client.predict("Channel").request;
+    assert!(cancel(&mut client, 1));
+    server.serve(&request).unwrap();
+    let mut update = update(1, 0, &[], &server);
+    update.included = vec![1];
+    update.complete_history = false;
+    assert_eq!(client.update(&update), Ok(Reconciled::Resynchronized));
+    assert_eq!(server.tags("State.Channel"), 1);
+    assert_eq!(client.tags("State.Channel"), 0);
+}
+
+/// A State holds the cancelled node, and is the baseline of a later prediction.
+fn holding_baseline(content: &Arc<Content>, limits: Limits) -> Side {
+    let mut client = Side::client(content, limits);
+    let mut server = Side::new(content);
+    let request = client.predict("Channel").request;
+    assert!(cancel(&mut client, 1));
+    server.serve(&request).unwrap();
+    client.update(&update(1, 1, &[(1, true)], &server)).unwrap();
+    client.predict("Heavy");
+    assert_eq!((client.mana(), client.tags("State.Channel")), (70.0, 0));
+    client
+}
+
+#[test]
+fn an_expired_window_ends_a_cancelled_node_that_the_baseline_holds() {
+    let content = content();
+    let limits = Limits {
+        max_frames: 1,
+        ..Limits::default()
+    };
+    let mut client = holding_baseline(&content, limits);
+    assert!(client.step(1));
+    assert_eq!(client.mana(), 90.0, "back to the baseline");
+    assert_eq!(client.tags("State.Channel"), 0);
+}
+
+#[test]
+fn a_reconnect_starts_the_epoch_over() {
+    let content = content();
+    let mut client = holding_baseline(&content, Limits::default());
+    client.steps(2, 16);
+    let reconnect =
+        |client: &mut Side, epoch| prediction::reconnect(&mut client.world, client.hero, epoch);
+    assert_eq!(
+        reconnect(&mut client, EPOCH),
+        Err(Reconnect::EpochUnchanged)
+    );
+    assert_eq!(
+        reconnect(&mut client, EPOCH - 1),
+        Err(Reconnect::EpochRetired)
+    );
+    assert_eq!(client.status().journal, [2]);
+
+    assert_eq!(reconnect(&mut client, EPOCH + 1), Ok(()));
+    let status = client.status();
+    assert_eq!((status.epoch, status.ready), (EPOCH + 1, false));
+    assert_eq!((status.revision, status.watermark), (0, 0));
+    assert!(status.pending.is_empty() && status.journal.is_empty());
+    assert_eq!((status.records, status.frame), (0, 2));
+    // The speculation is gone, and the baseline keeps the cancel.
+    assert_eq!((client.mana(), client.tags("State.Channel")), (90.0, 0));
+    assert_eq!(reconnect(&mut client, EPOCH), Err(Reconnect::EpochRetired));
+
+    // Bases restart at 1, and nothing is predicted before an update of the new epoch.
+    let unready = client.predict("Heavy");
+    assert_eq!(unready.request.key.base, 1);
+    assert_eq!(unready.request.key.epoch, EPOCH + 1);
+    assert_eq!(unready.predicted, Err(Declined::NotReady));
+    let server = Side::new(&content);
+    let old = update(5, 0, &[], &server);
+    assert_eq!(client.update(&old), Ok(Reconciled::Ignored));
+    let fresh = Update {
+        epoch: EPOCH + 1,
+        revision: 1,
+        ..old
+    };
+    assert_eq!(client.update(&fresh), applied(&[], &[]));
+    assert!(client.status().ready);
+    // The cancel records went with the old epoch: a State that holds Channel shows it.
+    let mut server = server;
+    let grant = server.grant("Channel");
+    kepler_ugas::activate(&mut server.world, server.hero, grant, None).unwrap();
+    let mut holds = update(2, 0, &[], &server);
+    holds.epoch = EPOCH + 1;
+    client.update(&holds).unwrap();
+    assert_eq!(client.tags("State.Channel"), 1);
+}
+
+#[test]
+fn only_a_predicting_entity_reconnects() {
+    let content = content();
+    let mut side = Side::new(&content);
+    let outcome = prediction::reconnect(&mut side.world, side.hero, 2);
+    assert_eq!(outcome, Err(Reconnect::NotConnected));
+    assert!(!cancel(&mut side, 1));
+    assert_eq!(Reconnect::EpochRetired.to_string(), "epoch already retired");
+    assert_eq!(Reconnect::EpochUnchanged.to_string(), "epoch must change");
+    assert_eq!(
+        Reconnect::NotConnected.to_string(),
+        "the entity doesn't predict"
+    );
 }
