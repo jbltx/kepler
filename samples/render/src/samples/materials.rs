@@ -335,7 +335,11 @@ pub fn sample() -> Sample {
             Toggle::scene("sun", "The sun turns", true),
             Toggle::scene("lamps", "Two lamps", true),
             Toggle::scene("probes", "A reflection probe of the room", true),
-            Toggle::scene("compare_probes", "Split: without the probe on the left", false),
+            Toggle::scene(
+                "compare_probes",
+                "Split: without the probe on the left",
+                false,
+            ),
             Toggle::stage("tone_map", "Tone mapping (ACES)", true),
             Toggle::stage("fxaa", "FXAA", true),
         ],
@@ -396,8 +400,12 @@ mod tests {
         let scene = (sample.scene)(&State::new(&sample), KEY_TIME);
         let p = probe();
         let inside = |v: Vec3| {
-            v.x >= p.low.x && v.y >= p.low.y && v.z >= p.low.z
-                && v.x <= p.high.x && v.y <= p.high.y && v.z <= p.high.z
+            v.x >= p.low.x
+                && v.y >= p.low.y
+                && v.z >= p.low.z
+                && v.x <= p.high.x
+                && v.y <= p.high.y
+                && v.z <= p.high.z
         };
         assert!(scene.figures.iter().all(|f| inside(f.at.position)));
         assert!(inside(p.at));

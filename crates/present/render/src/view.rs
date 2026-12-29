@@ -77,7 +77,11 @@ pub(crate) const FACES: [[Vec3; 3]; 6] = [
     [Vec3::X, Vec3::new(0.0, 0.0, -1.0), Vec3::Y],
     [Vec3::X, Vec3::Z, Vec3::new(0.0, -1.0, 0.0)],
     [Vec3::X, Vec3::Y, Vec3::Z],
-    [Vec3::new(-1.0, 0.0, 0.0), Vec3::Y, Vec3::new(0.0, 0.0, -1.0)],
+    [
+        Vec3::new(-1.0, 0.0, 0.0),
+        Vec3::Y,
+        Vec3::new(0.0, 0.0, -1.0),
+    ],
 ];
 
 /// From the world to face `face` of a cube seen from `at`, 90 degrees across. Its triangles turn
@@ -175,7 +179,10 @@ mod tests {
             let [x, y, depth] = project(m, at + *ahead * 5.0);
             assert!(x.abs() < 1e-5 && y.abs() < 1e-5 && (0.0..1.0).contains(&depth));
             let [x, y, _] = project(m, at + (*ahead + *right + *up) * 5.0);
-            assert!((x - 1.0).abs() < 1e-4 && (y - 1.0).abs() < 1e-4, "{face}: {x} {y}");
+            assert!(
+                (x - 1.0).abs() < 1e-4 && (y - 1.0).abs() < 1e-4,
+                "{face}: {x} {y}"
+            );
             assert_eq!(right.cross(*up), *ahead, "{face}: mirrored");
         }
     }

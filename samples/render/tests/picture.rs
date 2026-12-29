@@ -269,7 +269,10 @@ fn the_split_of_probes_shows_the_room_in_the_spheres_on_the_right_only() {
     let mut changed = 0;
     for dy in 0..9 {
         for dx in 0..9 {
-            let (a, b) = (right.pixel(x + dx - 4, y + dy - 4), left.pixel(x + dx - 4, y + dy - 4));
+            let (a, b) = (
+                right.pixel(x + dx - 4, y + dy - 4),
+                left.pixel(x + dx - 4, y + dy - 4),
+            );
             changed += (0..3).map(|c| (a[c] - b[c]).abs()).sum::<i32>();
         }
     }

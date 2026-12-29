@@ -35,7 +35,11 @@ fn a_white_surface_in_a_white_world_gives_back_all_of_it() {
     }
     assert!(worst < 1e-3, "{worst}");
     let [scale, bias] = brdf::split_sum(1.0, 1.0);
-    assert!(scale + bias < 0.75, "the split sum alone loses light: {}", scale + bias);
+    assert!(
+        scale + bias < 0.75,
+        "the split sum alone loses light: {}",
+        scale + bias
+    );
 }
 
 /// A surface of a colour gives back less than a white one, never more, and a metal takes its
@@ -50,7 +54,10 @@ fn a_coloured_surface_gives_back_less_and_a_metal_takes_its_colour() {
                     ..white(roughness, metalness)
                 };
                 let given = around_light(&s, nv, [1.0; 3], [1.0; 3]);
-                assert!(given.iter().all(|c| *c <= 1.0 + 1e-3 && *c >= 0.0), "{given:?}");
+                assert!(
+                    given.iter().all(|c| *c <= 1.0 + 1e-3 && *c >= 0.0),
+                    "{given:?}"
+                );
                 assert!(given[0] > given[1] && given[1] > given[2], "{given:?}");
             }
         }
@@ -61,7 +68,10 @@ fn a_coloured_surface_gives_back_less_and_a_metal_takes_its_colour() {
         ..white(0.0, 1.0)
     };
     let given = around_light(&gold, 1.0, [1.0, 0.0, 0.0], [0.0; 3]);
-    assert!((given[0] - 1.0).abs() < 0.05 && given[1] == 0.0, "{given:?}");
+    assert!(
+        (given[0] - 1.0).abs() < 0.05 && given[1] == 0.0,
+        "{given:?}"
+    );
 }
 
 #[test]
@@ -72,7 +82,10 @@ fn a_direction_and_its_place_on_a_cube_are_inverses() {
             assert!((d.length() - 1.0).abs() < 1e-5);
             let (back, at) = place(d);
             assert_eq!(back, face, "{uv:?}");
-            assert!((at[0] - uv[0]).abs() < 1e-5 && (at[1] - uv[1]).abs() < 1e-5, "{at:?}");
+            assert!(
+                (at[0] - uv[0]).abs() < 1e-5 && (at[1] - uv[1]).abs() < 1e-5,
+                "{at:?}"
+            );
         }
     }
     assert_eq!(place(Vec3::X).0, 0);
@@ -113,7 +126,11 @@ fn project(m: crate::view::Matrix, p: Vec3) -> [f32; 2] {
 }
 
 /// The pixel of a face of `size` pixels that a direction falls on.
-#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, clippy::cast_precision_loss)]
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss
+)]
 fn pixel(d: Vec3, size: u32) -> (usize, [u32; 2]) {
     let (face, [u, v]) = place(d);
     let at = |t: f32| ((t * size as f32) as u32).min(size - 1);
@@ -139,7 +156,10 @@ fn a_point_of_the_room_reflects_at_the_pixel_where_the_probe_saw_it() {
     // Where the mirrored ray meets the back wall at z = -3.
     let t = (ROOM.low.z - floor.z) / mirror.z;
     let wall = floor + mirror * t;
-    assert!(wall.y > 0.0 && wall.y < ROOM.high.y && wall.x.abs() < 4.0, "{wall:?}");
+    assert!(
+        wall.y > 0.0 && wall.y < ROOM.high.y && wall.x.abs() < 4.0,
+        "{wall:?}"
+    );
 
     let looked = box_projected(floor, mirror, &ROOM);
     assert!((looked - (wall - ROOM.at)).length() < 1e-4, "{looked:?}");
@@ -210,7 +230,10 @@ fn gpu() -> (Gpu, bool) {
         Ok(gpu) => (gpu, true),
         Err(e) => {
             use std::io::Write;
-            let _ = writeln!(std::io::stderr(), "SKIPPED the numbers of the light around: {e}");
+            let _ = writeln!(
+                std::io::stderr(),
+                "SKIPPED the numbers of the light around: {e}"
+            );
             (Gpu::noop(), false)
         }
     }
@@ -288,7 +311,10 @@ fn texels(size: u32) -> Vec<(usize, Vec3, f32)> {
     for face in 0..6 {
         for y in 0..size {
             for x in 0..size {
-                let uv = [(x as f32 + 0.5) / size as f32, (y as f32 + 0.5) / size as f32];
+                let uv = [
+                    (x as f32 + 0.5) / size as f32,
+                    (y as f32 + 0.5) / size as f32,
+                ];
                 let (s, t) = (uv[0] * 2.0 - 1.0, uv[1] * 2.0 - 1.0);
                 let side = 2.0 / size as f32;
                 let solid = side * side / (1.0 + s * s + t * t).powf(1.5);
@@ -315,7 +341,12 @@ fn world(d: Vec3) -> [f32; 3] {
 
 /// The light around `n` weighed by the GGX lobe of `roughness` with n = v, as the prefilter
 /// means it, summed over every texel of `source` instead of sampled.
-fn lobe(source: &[Vec<[f32; 3]>], texels: &[(usize, Vec3, f32)], n: Vec3, roughness: f32) -> [f64; 3] {
+fn lobe(
+    source: &[Vec<[f32; 3]>],
+    texels: &[(usize, Vec3, f32)],
+    n: Vec3,
+    roughness: f32,
+) -> [f64; 3] {
     let a = brdf::alpha(roughness);
     let size = source[0].len();
     let (mut sum, mut total) = ([0.0_f64; 3], 0.0_f64);
@@ -360,7 +391,10 @@ fn the_prefiltered_levels_are_the_integral_of_their_lobes() {
     let source = Cube::new(&gpu, 64, 7, 1);
     let target = Cube::new(&gpu, 64, LEVELS, 2);
     let irradiance = Cube::new(&gpu, IRRADIANCE_SIZE, 1, 2);
-    assert_eq!((source.levels(), target.levels(), target.count()), (7, LEVELS, 2));
+    assert_eq!(
+        (source.levels(), target.levels(), target.count()),
+        (7, LEVELS, 2)
+    );
     fill(&gpu, &source, world);
     let mut encoder = gpu.device.create_command_encoder(&Default::default());
     filter.downsample(&gpu, &mut encoder, &source);
@@ -395,7 +429,10 @@ fn the_prefiltered_levels_are_the_integral_of_their_lobes() {
         }
     }
     let mean = errors.iter().map(|e| e.0).sum::<f64>() / errors.len() as f64;
-    let worst = errors.iter().copied().fold((0.0, 0, 0), |a, b| if b.0 > a.0 { b } else { a });
+    let worst = errors
+        .iter()
+        .copied()
+        .fold((0.0, 0, 0), |a, b| if b.0 > a.0 { b } else { a });
     assert!(mean < 0.015, "on average {mean}");
     assert!(worst.0 < 0.05, "at worst {worst:?}");
 

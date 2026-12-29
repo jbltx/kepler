@@ -173,7 +173,10 @@ impl Cube {
             for y in 0..size {
                 for x in 0..size {
                     #[allow(clippy::cast_precision_loss)] // A face is never 2^24 pixels wide.
-                    let uv = [(x as f32 + 0.5) / size as f32, (y as f32 + 0.5) / size as f32];
+                    let uv = [
+                        (x as f32 + 0.5) / size as f32,
+                        (y as f32 + 0.5) / size as f32,
+                    ];
                     let [r, g, b] = light(direction(face, uv));
                     for c in [r, g, b, 1.0] {
                         bytes.extend_from_slice(&half(c).to_le_bytes());
@@ -331,7 +334,6 @@ impl Filter {
     }
 
     /// One pass for each face of `level` of cube `cube` of `target`.
-    #[allow(clippy::too_many_arguments)] // Each says where.
     fn faces(
         &self,
         encoder: &mut wgpu::CommandEncoder,
@@ -442,9 +444,7 @@ fn shader() -> String {
 pub fn direction(face: usize, [u, v]: [f32; 2]) -> Vec3 {
     let [right, up, ahead] = view::FACES[face];
     let (s, t) = (u * 2.0 - 1.0, v * 2.0 - 1.0);
-    (ahead + right * s - up * t)
-        .normalized()
-        .unwrap_or(ahead)
+    (ahead + right * s - up * t).normalized().unwrap_or(ahead)
 }
 
 /// The face of a cube that `d` points through, and where on it, from its top left corner. The

@@ -44,9 +44,15 @@ fn pixel(view: &View, p: Vec3) -> [usize; 2] {
     let p = [p.x, p.y, p.z, 1.0];
     let out: [f32; 4] = std::array::from_fn(|r| (0..4).map(|c| m[c][r] * p[c]).sum());
     let (x, y) = (out[0] / out[3], out[1] / out[3]);
-    assert!(x.abs() < 1.0 && y.abs() < 1.0, "outside the picture: {x} {y}");
+    assert!(
+        x.abs() < 1.0 && y.abs() < 1.0,
+        "outside the picture: {x} {y}"
+    );
     let size = SIZE as f32;
-    [((x + 1.0) / 2.0 * size) as usize, ((1.0 - y) / 2.0 * size) as usize]
+    [
+        ((x + 1.0) / 2.0 * size) as usize,
+        ((1.0 - y) / 2.0 * size) as usize,
+    ]
 }
 
 struct Picture(Vec<u8>);
@@ -99,7 +105,11 @@ fn white_spheres_of_any_roughness_in_a_grey_world_give_back_its_light() {
     for sphere in &spheres {
         let c = sphere.at.position;
         // The top, and seen at an angle towards the edge.
-        for p in [c + Vec3::Y * 0.5, c + Vec3::new(0.3, 0.38, 0.0), c + Vec3::new(0.0, 0.3, 0.4)] {
+        for p in [
+            c + Vec3::Y * 0.5,
+            c + Vec3::new(0.3, 0.38, 0.0),
+            c + Vec3::new(0.0, 0.3, 0.4),
+        ] {
             let seen = picture.at(pixel(&view, p));
             assert!(
                 seen.iter().all(|c| (c - grey).abs() <= 2),
@@ -127,9 +137,24 @@ fn a_mirror_floor_shows_the_wall_of_its_room_where_it_should() {
             [255; 3],
             Material::metal(0.0),
         ),
-        block(Vec3::new(-3.0, 0.0, -3.2), Vec3::new(3.0, 3.0, -3.0), grey, plain),
-        block(Vec3::new(-3.2, 0.0, -3.0), Vec3::new(-3.0, 3.0, 3.0), grey, plain),
-        block(Vec3::new(3.0, 0.0, -3.0), Vec3::new(3.2, 3.0, 3.0), grey, plain),
+        block(
+            Vec3::new(-3.0, 0.0, -3.2),
+            Vec3::new(3.0, 3.0, -3.0),
+            grey,
+            plain,
+        ),
+        block(
+            Vec3::new(-3.2, 0.0, -3.0),
+            Vec3::new(-3.0, 3.0, 3.0),
+            grey,
+            plain,
+        ),
+        block(
+            Vec3::new(3.0, 0.0, -3.0),
+            Vec3::new(3.2, 3.0, 3.0),
+            grey,
+            plain,
+        ),
         block(square.0, square.1, [255, 0, 0], plain),
     ];
     let view = View {
@@ -158,7 +183,9 @@ fn a_mirror_floor_shows_the_wall_of_its_room_where_it_should() {
     assert!(!renderer.has_stale_probes());
     assert!(red(with.at(at)), "the square: {:?}", with.at(at));
     // The square itself, on the wall.
-    assert!(red(with.at(pixel(&view, Vec3::new(middle.x, middle.y, square.1.z)))));
+    assert!(red(
+        with.at(pixel(&view, Vec3::new(middle.x, middle.y, square.1.z)))
+    ));
 
     renderer.set_probes(&[]);
     let without = draw(&gpu, &mut renderer, &view, &things);
@@ -171,5 +198,9 @@ fn a_mirror_floor_shows_the_wall_of_its_room_where_it_should() {
     };
     renderer.set_probes(&[far]);
     let unprojected = draw(&gpu, &mut renderer, &view, &things);
-    assert!(!red(unprojected.at(at)), "elsewhere: {:?}", unprojected.at(at));
+    assert!(
+        !red(unprojected.at(at)),
+        "elsewhere: {:?}",
+        unprojected.at(at)
+    );
 }

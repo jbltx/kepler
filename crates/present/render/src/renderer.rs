@@ -490,7 +490,9 @@ impl Renderer {
             .copied()
             .collect();
         self.stale = (0..probes.len())
-            .map(|i| self.stale.get(i).copied().unwrap_or(true) || self.probes.get(i) != probes.get(i))
+            .map(|i| {
+                self.stale.get(i).copied().unwrap_or(true) || self.probes.get(i) != probes.get(i)
+            })
             .collect();
         self.probes = probes;
     }
@@ -507,19 +509,19 @@ impl Renderer {
     }
 
     /// Draws `things` and `figures` into each face of the first level of cube `index` of `cube`,
-    /// as seen from `at`, over the sky made in code: light beyond 1, as a probe captures it. The
-    /// sun, its shadows and the lamps are those of `view`, and the light around is that of the
-    /// environment alone.
+    /// as seen from `view.eye`, over the sky made in code: light beyond 1, as a probe captures it.
+    /// The sun and its shadows are those of `view`, which reach as far from its target as they
+    /// do in a frame, the lamps are those of [`Renderer::set_lights`], and the light around is
+    /// that of the environment alone.
     pub fn capture(
         &mut self,
         gpu: &Gpu,
-        cube: &Cube,
-        index: u32,
-        at: Vec3,
+        (cube, index): (&Cube, u32),
         view: &View,
         things: &[Thing],
         figures: &[Figure],
     ) {
+        let at = view.eye;
         let drawn = self.prepare(gpu, things, &[], figures);
         let globals = globals(view, [1, 1], &self.lights, &[]);
         self.write_globals(gpu, 0, &globals);
@@ -1060,8 +1062,8 @@ fn pipeline(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kepler_math::{Quat, Transform, Vec3};
     use crate::ibl::Cube;
+    use kepler_math::{Quat, Transform, Vec3};
     use std::mem::offset_of;
     use wgpu::naga;
 
@@ -1197,7 +1199,10 @@ mod tests {
             to_sun: Vec3::ZERO,
             ..view
         };
-        assert_eq!(super::globals(&dark, [1, 1], &[], &[]).to_sun, [0.0, 1.0, 0.0]);
+        assert_eq!(
+            super::globals(&dark, [1, 1], &[], &[]).to_sun,
+            [0.0, 1.0, 0.0]
+        );
     }
 
     /// The members of a struct in the shader.
@@ -1576,11 +1581,15 @@ mod tests {
         assert!(!renderer.has_stale_probes());
         // Odd sizes, and a cube of several.
         let cube = Cube::new(&gpu, 24, 3, 2);
-        renderer.capture(&gpu, &cube, 1, Vec3::Y, &VIEW, &things, &[]);
+        let inside = View {
+            eye: Vec3::Y,
+            ..VIEW
+        };
+        renderer.capture(&gpu, (&cube, 1), &inside, &things, &[]);
         let small = Cube::new(&gpu, 8, 9, 1);
         assert_eq!(small.levels(), 4);
         small.paint(&gpu, 0, |d| [d.x.abs(), d.y.abs(), 1.0]);
-        renderer.capture(&gpu, &small, 0, Vec3::Y, &VIEW, &things, &[]);
+        renderer.capture(&gpu, (&small, 0), &inside, &things, &[]);
         renderer.set_environment(&gpu, Some(&cube));
         assert!(renderer.has_stale_probes(), "they reflect the environment");
         renderer.draw(&gpu, &canvas.frame(), &VIEW, &things);
