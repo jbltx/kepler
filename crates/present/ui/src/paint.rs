@@ -20,6 +20,9 @@ const BAR: [f32; 2] = [160.0, 10.0];
 const FIRST_ATLAS: u32 = 256;
 /// Every graphics card can do this.
 const MOST_ATLAS: u32 = 2048;
+/// Ubuntu Light with only the characters of typed English, made by `fonts/subset.py`. The whole
+/// font would add 170 KB to the gzipped web page.
+const FONT: &[u8] = include_bytes!("../fonts/ubuntu-light-kepler.ttf");
 
 /// What changes in the atlas of glyphs. Give each to the [`kepler_render::Overlay`], in order.
 #[derive(Debug, PartialEq, Eq)]
@@ -70,8 +73,7 @@ impl Painter {
     /// Never: the font is part of the program.
     #[must_use]
     pub fn new() -> Self {
-        let font = FontArc::try_from_slice(epaint_default_fonts::UBUNTU_LIGHT)
-            .expect("the font of the program is valid");
+        let font = FontArc::try_from_slice(FONT).expect("the font of the program is valid");
         let brush = GlyphBrushBuilder::using_font(font)
             .initial_cache_size((FIRST_ATLAS, FIRST_ATLAS))
             .build();
@@ -851,5 +853,70 @@ mod tests {
             assert_eq!(quads.len(), 2 * tags.len());
             assert_eq!(quads.last().unwrap().color, [255; 4]);
         }
+    }
+
+    /// A glyph of the font, or `None` for one it lacks.
+    fn glyph(c: char) -> Option<glyph_brush::ab_glyph::GlyphId> {
+        use glyph_brush::ab_glyph::Font;
+        let font = FontArc::try_from_slice(FONT).unwrap();
+        Some(font.glyph_id(c)).filter(|id| id.0 != 0)
+    }
+
+    /// The texts of a screen document, at any depth.
+    fn texts(value: &serde_json::Value, out: &mut Vec<String>) {
+        match value {
+            serde_json::Value::Object(map) => {
+                if let Some(serde_json::Value::String(text)) = map.get("text") {
+                    out.push(text.clone());
+                }
+                map.values().for_each(|v| texts(v, out));
+            }
+            serde_json::Value::Array(list) => list.iter().for_each(|v| texts(v, out)),
+            _ => {}
+        }
+    }
+
+    #[test]
+    fn the_font_is_small_for_the_web_page() {
+        // The whole Ubuntu Light is 354 KB.
+        assert!(FONT.len() < 32 * 1024, "{} bytes", FONT.len());
+    }
+
+    #[test]
+    fn the_font_has_typed_english() {
+        // As `CHARACTERS` in `fonts/subset.py`.
+        let punctuation = "\u{a0}\u{b0}\u{b7}\u{d7}\u{2013}\u{2014}\u{2018}\u{2019}\u{201c}\u{201d}\u{2022}\u{2026}";
+        let missing: String = (' '..='~')
+            .chain(punctuation.chars())
+            .filter(|&c| glyph(c).is_none())
+            .collect();
+        assert_eq!(missing, "");
+        // And no more: a character outside the list falls back to the empty box.
+        assert_eq!(glyph('\u{e9}'), None);
+    }
+
+    #[test]
+    fn the_font_has_every_character_of_the_screens_of_the_games() {
+        let games = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../games");
+        let mut screens = 0;
+        for game in std::fs::read_dir(games).unwrap() {
+            let Ok(files) = std::fs::read_dir(game.unwrap().path().join("ui")) else {
+                continue;
+            };
+            for file in files {
+                let path = file.unwrap().path();
+                let document = serde_json::from_str(&std::fs::read_to_string(&path).unwrap());
+                let mut all = vec![];
+                texts(&document.unwrap(), &mut all);
+                let missing: String = all
+                    .concat()
+                    .chars()
+                    .filter(|&c| glyph(c).is_none())
+                    .collect();
+                assert_eq!(missing, "", "{}", path.display());
+                screens += 1;
+            }
+        }
+        assert!(screens >= 3, "{screens} screens");
     }
 }

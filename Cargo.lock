@@ -1964,7 +1964,6 @@ dependencies = [
 name = "kepler-ui"
 version = "0.0.0"
 dependencies = [
- "epaint_default_fonts",
  "glyph_brush",
  "kepler-math",
  "kepler-render",
