@@ -1,0 +1,5 @@
+# Cases of `kepler-render-samples --bench` that a PR makes slower on purpose. On a software
+# rasterizer, `cargo xtask frames` fails a case that takes more than 1.5 times as long as on
+# `main`, or all cases that take more than 1.1 times as long on average. A line
+# `<case> # why, and the PR` lets one case get slower, and leaves it out of the average, in the PR
+# that adds it. A new line loosens the gate, so it needs `gate-review`. Lines stay, as a record.

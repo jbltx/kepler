@@ -6,6 +6,7 @@ mod benches;
 mod changes;
 mod coverage;
 mod deny;
+mod frames;
 mod fuzz;
 mod gate;
 mod gate_review;
@@ -39,7 +40,8 @@ type Result<T = ()> = std::result::Result<T, String>;
 const USAGE: &str = "usage: cargo xtask <command>
 
   gate                 every PR gate
-      --part <part>    only checks, tests, fuzz, benches or mutants. CI runs them at the same time
+      --part <part>    only checks, tests, fuzz, benches, frames or mutants. CI runs them at the
+                       same time
   rules                only the rules that need no build. With KEPLER_PR_NUMBER, also the
                        review record of that PR
   reviews              the review record of each merged PR, and the sums, for a retrospective
@@ -48,6 +50,9 @@ const USAGE: &str = "usage: cargo xtask <command>
       --like-ci        without a graphics card or a sound card, as CI measures it. Run it before
                        a push
   benches              counts the instructions of the benchmarks of `crates/sim`, against `main`
+  frames               times each case of the render samples against `main`, built here too, and
+                       fails at 1.5 times as long, or 1.1 on average. Without a graphics card,
+                       Mesa's lavapipe draws
   licenses             licenses and sources of all dependencies, known problems of new ones
   advisories           known problems of all dependencies, for the nightly run
   miri                 unit tests of the crates with `unsafe` for miri, for the nightly run.
@@ -105,6 +110,7 @@ fn main() -> ExitCode {
         ["reviews"] => review::count(None),
         ["reviews", "--since", day] => review::count(Some(day)),
         ["benches"] => machine::with_slot(benches::check),
+        ["frames"] => machine::with_slot(frames::check),
         ["licenses"] => deny::check(),
         ["advisories"] => deny::advisories(),
         ["miri"] => machine::with_slot(miri::run),
