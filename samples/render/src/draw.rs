@@ -1,9 +1,10 @@
 use crate::compose::Compose;
 use crate::panel::{self, Panel};
+use crate::readout::Readout;
 use crate::{Play, Sample, State, look, samples};
 use kepler_math::Vec3;
 use kepler_render::post::Passes;
-use kepler_render::{Canvas, Frame, Gpu, Renderer, View};
+use kepler_render::{Canvas, Frame, Gpu, Renderer, Stats, View};
 use kepler_vfx::Particles;
 use wgpu::TextureFormat;
 
@@ -20,6 +21,10 @@ pub struct Drawer {
     panel: Panel,
     passes: Option<Passes>,
     error: Option<String>,
+    /// While the stats are shown.
+    readout: Option<Readout>,
+    /// The renderers of the last frame.
+    used: usize,
     /// One for each effect of the scene, for frames of this format.
     particles: Vec<(TextureFormat, Particles)>,
 }
@@ -37,7 +42,49 @@ impl Drawer {
             panel: Panel::new(gpu, format),
             passes: None,
             error: None,
+            readout: None,
+            used: 0,
             particles: vec![],
+        }
+    }
+
+    /// Whether the renderers measure each frame, for the stats.
+    pub fn set_measured(&mut self, gpu: &Gpu, on: bool) {
+        self.readout = on.then(|| Readout::new(gpu, self.format));
+        for renderer in &mut self.renderers {
+            renderer.set_measured(gpu, on);
+        }
+    }
+
+    /// Whether the renderers measure each frame.
+    #[must_use]
+    pub fn is_measured(&self) -> bool {
+        self.readout.is_some()
+    }
+
+    /// A frame at `at` seconds, `interval` milliseconds after the one before, after one that
+    /// took `cpu` milliseconds to draw. Only while measured.
+    pub fn tick(&mut self, at: f64, interval: f64, cpu: f64) {
+        if let Some(readout) = &mut self.readout {
+            readout.history.push(at, interval, cpu);
+        }
+    }
+
+    /// What the last frame cost, with all its views.
+    #[must_use]
+    pub fn stats(&self) -> Stats {
+        let mut stats = Stats::default();
+        for renderer in &self.renderers[..self.used.min(self.renderers.len())] {
+            stats.add(renderer.stats());
+        }
+        stats
+    }
+
+    /// The stats at the top right, while measured. `scale` is pixels per point.
+    pub fn draw_stats(&mut self, gpu: &Gpu, frame: &Frame, scale: f32) {
+        let stats = self.stats();
+        if let Some(readout) = &mut self.readout {
+            readout.draw(gpu, frame, &stats, scale);
         }
     }
 
@@ -59,6 +106,9 @@ impl Drawer {
     }
 
     fn add(&mut self, gpu: &Gpu, mut renderer: Renderer) {
+        if self.readout.is_some() {
+            renderer.set_measured(gpu, true);
+        }
         if let Err(e) = renderer.set_post(gpu, self.passes.as_ref()) {
             self.error = Some(e.to_string());
             self.passes = None;
@@ -100,6 +150,7 @@ impl Drawer {
             scene.views.push(scene.views[0]);
         }
         let count = scene.views.len();
+        self.used = count;
         let format = if count == 1 {
             self.format
         } else {
@@ -245,6 +296,51 @@ mod tests {
         let wide = Canvas::new(&gpu, [400, 100]);
         drawer.draw(&gpu, &wide.frame(), &sample, &state, 0.0, None);
         assert_eq!(drawer.canvases[1].frame().size(), [200, 100]);
+    }
+
+    #[test]
+    fn measured_frames_give_the_stats_of_every_view() {
+        let gpu = Gpu::noop();
+        let canvas = Canvas::new(&gpu, [320, 180]);
+        let mut sample = materials::sample();
+        sample.scene = two_views;
+        let state = State::new(&sample);
+        let mut drawer = Drawer::new(&gpu, Canvas::FORMAT);
+        drawer.set(&gpu, &sample, &state);
+        drawer.tick(0.0, 16.0, 2.0);
+        assert!(!drawer.is_measured(), "only while measured");
+        drawer.draw(&gpu, &canvas.frame(), &sample, &state, 0.0, None);
+        let one = drawer.renderers[0].stats().clone();
+        assert!(one.draw_calls > 0 && one.times == kepler_render::Times::Off);
+        // The views stand apart, so their shadows may draw different casters.
+        let other = drawer.renderers[1].stats();
+        let both = drawer.stats();
+        assert_eq!(
+            (both.draw_calls, both.triangles),
+            (
+                one.draw_calls + other.draw_calls,
+                one.triangles + other.triangles
+            )
+        );
+        drawer.set_measured(&gpu, true);
+        assert!(drawer.is_measured());
+        for i in 0..3 {
+            drawer.tick(f64::from(i) * 0.016, 16.0, 2.0);
+            drawer.draw(&gpu, &canvas.frame(), &sample, &state, 0.0, Some(1.0));
+            drawer.draw_stats(&gpu, &canvas.frame(), 1.0);
+            gpu.wait().unwrap();
+        }
+        let stats = drawer.stats();
+        assert!(matches!(stats.times, kepler_render::Times::Measured { .. }));
+        assert_eq!(stats.fullest_cluster, Some(0));
+        // A renderer made later measures too.
+        drawer.set(&gpu, &sample, &state);
+        drawer.draw(&gpu, &canvas.frame(), &sample, &state, 0.0, None);
+        assert_ne!(drawer.stats().times, kepler_render::Times::Off);
+        drawer.set_measured(&gpu, false);
+        drawer.draw(&gpu, &canvas.frame(), &sample, &state, 0.0, None);
+        assert_eq!(drawer.stats().times, kepler_render::Times::Off);
+        drawer.draw_stats(&gpu, &canvas.frame(), 1.0);
     }
 
     /// The split of probes draws the view twice, each as large as the frame.

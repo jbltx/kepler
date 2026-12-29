@@ -19,6 +19,7 @@ Small scenes that each show one feature of the renderer. Each runs in a window, 
 cargo run --release -p kepler-render-samples                     # lists them
 cargo run --release -p kepler-render-samples bloom               # in a window
 cargo run --release -p kepler-render-samples bloom --picture bloom.png
+cargo run --release -p kepler-render-samples bloom --picture bloom.png --stats   # with the stats
 cargo run --release -p kepler-render-samples -- --bench          # frame budgets at 1920 x 1080
 cargo run --release -p kepler-render-samples -- --bench --raw --cpu --size 640x360
                                                                  # only the times, for a program
@@ -29,6 +30,14 @@ node samples/render/web/run.mjs bench                            # the budgets i
 The panel lists the switches. 1 to 9 turn them on and off, Tab splits the screen into the picture
 without a stage on the left and with it on the right, then compares the next stage. `[ ]` and `; '`
 turn the dials, the arrows move the line, H hides the panel, and dragging turns the camera.
+
+The stats at the top right show the frame rate with a graph of the last four seconds, the time of
+a frame on the processor and on the graphics card, the time of each stage on the card (clusters,
+shadows, scene, each post stage, present), the draw calls and triangles, the lights in sight, the
+shadow views drawn, the fullest cluster against its budget of lamps and the memory of the targets.
+F hides them. The card's times need timestamps; a card or a browser without them says so. They come
+from the renderer's `Stats`, which a game can show too: `Renderer::set_measured` and
+`Renderer::stats`.
 
 ## Gates
 
@@ -50,6 +59,9 @@ turn the dials, the arrows move the line, H hides the panel, and dragging turns 
   measures 256 lamps that all light, and that the moon, every spot, every area light and the
   nearest lamps fill the budget of shadows. A picture test checks that each area light lights the
   square where it faces, and not behind the panel.
+- The unit tests of `readout` check the frame rate, the graph and each line of the stats, and those
+  of `kepler-render` that the counts match a known scene and that a card without timestamps is
+  refused cleanly.
 - The unit tests draw every switch and every split of every sample on a device that draws nothing,
   so a wrong shader fails without a graphics card too.
 
