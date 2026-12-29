@@ -8,7 +8,7 @@ section: render
 
 Each `Thing` and `Figure` has a `Material`: `roughness` and `metalness`, from 0 to 1, as glTF's metallic-roughness model has them. A figure can also have a `surface` picture, roughness in green and metalness in blue, which multiplies its material. `Material::PLAIN` is a plastic with a soft shine.
 
-The sun lights each frame, and any number of lights besides it: `Renderer::set_lights`. A `Light` shines all around, in a cone or from far away, and a lamp falls with the square of the distance and fades smoothly to nothing at its `reach`. A pixel reads only the lamps of its cluster. See [lights.md](lights.md).
+The sun lights each frame, and any number of lights besides it: `Renderer::set_lights`. A `Light` shines all around, in a cone, from far away or from a rectangle, a disc or a tube, and a lamp falls with the square of the distance and fades smoothly to nothing at its `reach`. A pixel reads only the lamps of its cluster. See [lights.md](lights.md).
 
 ## The model
 

@@ -26,15 +26,16 @@ const SKY: [f32; 3] = [0.50, 0.63, 0.78];
 /// The light of the sun on a surface that faces it, over π: what a white matt surface gives back.
 const SUN: [f32; 3] = [1.15, 1.08, 0.96];
 
-/// The shader, the BRDF that it calls and the BRDF's table, the light around, the clusters and
-/// the shadows.
-fn shader() -> String {
+/// The shader, the BRDF that it calls and the BRDF's table, the light around, the clusters,
+/// the area lights if `areas`, and the shadows.
+fn shader(areas: bool) -> String {
     format!(
-        "const PROBES: u32 = {PROBES}u;\nconst LEVELS: u32 = {LEVELS}u;\n{}{}{}{}{}{}",
+        "const PROBES: u32 = {PROBES}u;\nconst LEVELS: u32 = {LEVELS}u;\n{}{}{}{}{}{}{}",
         crate::brdf::wgsl(3, 3),
         include_str!("brdf.wgsl"),
         include_str!("ibl.wgsl"),
         crate::cluster::wgsl(),
+        crate::area::shader(areas),
         crate::shadow::wgsl(),
         include_str!("shader.wgsl")
     )
@@ -294,11 +295,19 @@ impl Model {
 
 pub struct Renderer {
     format: TextureFormat,
+    /// Without the code of area lights: no pixel pays for it in a frame that has none.
     shader: wgpu::ShaderModule,
+    /// With it, made the first time a frame has an area light.
+    area_shader: Option<wgpu::ShaderModule>,
     /// Of the pipelines that draw pictures, not shadows.
     layout: wgpu::PipelineLayout,
     /// For each target, the default variant and those that the figures drawn so far needed.
     pipelines: BTreeMap<(Target, Variant), wgpu::RenderPipeline>,
+    /// The same with `area_shader`.
+    area_pipelines: BTreeMap<(Target, Variant), wgpu::RenderPipeline>,
+    /// Whether the lamps of the last frame or capture have an area light, so that it draws with
+    /// `area_pipelines`.
+    pub(crate) has_areas: bool,
     shadow: wgpu::RenderPipeline,
     /// [`GLOBALS`] of them, [`GLOBALS_STRIDE`] apart.
     globals: wgpu::Buffer,
@@ -316,6 +325,10 @@ pub struct Renderer {
     binner: Binner,
     /// Whether a pixel reads only the lamps of its cluster, or all of them, to compare.
     pub(crate) culled: bool,
+    /// Whether a view of the shadows draws only what may cast into it, or everything, to compare.
+    pub(crate) casters_culled: bool,
+    /// The things that each view of the shadows draws, one view after the other.
+    shadow_instances: wgpu::Buffer,
     cube: Model,
     capsule: Model,
     instances: wgpu::Buffer,
@@ -350,6 +363,16 @@ struct Drawn {
     signs: [Part; 2],
     figures: Figures,
     plain: Set,
+    /// Each instance, and the sphere around it, to cull them from the views of the shadows.
+    instances: Vec<Instance>,
+    bounds: Vec<(Vec3, f32)>,
+}
+
+/// What a view of the shadows draws: its things, as parts of the instances of the shadows, and
+/// its figures, by their index.
+struct Casting {
+    things: [Part; 2],
+    figures: Vec<usize>,
 }
 
 impl Renderer {
@@ -443,7 +466,7 @@ impl Renderer {
         );
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("shader.wgsl"),
-            source: wgpu::ShaderSource::Wgsl(shader().into()),
+            source: wgpu::ShaderSource::Wgsl(shader(false).into()),
         });
         let textures = Textures::new(gpu);
         let all = [
@@ -475,8 +498,11 @@ impl Renderer {
         let mut renderer = Self {
             format,
             shader,
+            area_shader: None,
             layout,
             pipelines: BTreeMap::new(),
+            area_pipelines: BTreeMap::new(),
+            has_areas: false,
             shadow,
             globals,
             globals_group,
@@ -492,6 +518,8 @@ impl Renderer {
             cube: Model::new(gpu, &cube()),
             capsule: Model::new(gpu, &capsule()),
             instances: instance_buffer(device, 1024),
+            casters_culled: true,
+            shadow_instances: instance_buffer(device, 1024),
             figure_vertices: buffer(device, 1 << 16, BufferUsages::VERTEX),
             figure_indices: buffer(device, 1 << 16, BufferUsages::INDEX),
             textures,
@@ -514,29 +542,46 @@ impl Renderer {
         renderer
     }
 
-    /// The pipeline of `variant` into `target`, made unless it was.
+    /// The pipeline of `variant` into `target`, made unless it was, also with area lights once
+    /// their shader is made.
     fn make_pipeline(&mut self, device: &wgpu::Device, target: Target, variant: Variant) {
         let formats: &[TextureFormat] = match target {
             Target::Picture => &[self.format],
             Target::Layers => &[HDR, HDR, HDR],
             Target::Capture => &[crate::ibl::FORMAT],
         };
-        if !self.pipelines.contains_key(&(target, variant)) {
-            let made = pipeline(
-                device,
-                &self.shader,
-                &self.layout,
-                "vertex",
-                target,
-                formats,
-                variant,
-            );
-            self.pipelines.insert((target, variant), made);
+        let key = (target, variant);
+        let shaders = [
+            (&mut self.pipelines, Some(&self.shader)),
+            (&mut self.area_pipelines, self.area_shader.as_ref()),
+        ];
+        for (pipelines, shader) in shaders {
+            if let Some(shader) = shader
+                && !pipelines.contains_key(&key)
+            {
+                let made = pipeline(
+                    device,
+                    shader,
+                    &self.layout,
+                    "vertex",
+                    target,
+                    formats,
+                    variant,
+                );
+                pipelines.insert(key, made);
+            }
         }
     }
 
+    /// For the lamps of the last frame or capture: with the code of area lights only if one of
+    /// them is an area light.
     fn pipeline(&self, target: Target, variant: Variant) -> &wgpu::RenderPipeline {
-        &self.pipelines[&(target, variant)]
+        let pipelines = if self.has_areas {
+            &self.area_pipelines
+        } else {
+            &self.pipelines
+        };
+        &pipelines[&(target, variant)]
     }
 
     /// Lights each frame from now on with `lights`, besides the sun: every parallel light, and
@@ -654,8 +699,9 @@ impl Renderer {
         self.write_globals(gpu, 0, &globals);
         self.write_faces(gpu, 1, &globals, at);
         self.capture_depth(gpu, cube.size());
+        let casting = self.write_casters(gpu, &drawn);
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
-        self.shadows(&mut encoder, &drawn);
+        self.shadows(&mut encoder, &drawn, &casting);
         self.record_capture(&mut encoder, &drawn, cube, index, 1);
         gpu.queue.submit([encoder.finish()]);
     }
@@ -709,8 +755,10 @@ impl Renderer {
         figures: &[Figure],
     ) -> Drawn {
         let mut instances = Vec::with_capacity(things.len() + signs.len() + figures.len());
-        let things = parts(&mut instances, things, false);
-        let signs = parts(&mut instances, signs, true);
+        let mut bounds = Vec::with_capacity(instances.capacity());
+        let things = parts(&mut instances, &mut bounds, things, false);
+        let signs = parts(&mut instances, &mut bounds, signs, true);
+        bounds.extend(figures.iter().map(Figure::bounds));
         self.textures.forget_unused();
         self.textures.write_looks(gpu, figures);
         let textures = &mut self.textures;
@@ -764,7 +812,49 @@ impl Renderer {
             signs,
             figures,
             plain,
+            instances,
+            bounds,
         }
+    }
+
+    /// For each view of the shadows, what may cast into it, and sends those things as the
+    /// instances of the shadows. Without `casters_culled`, every view draws everything.
+    fn write_casters(&mut self, gpu: &Gpu, drawn: &Drawn) -> Vec<Casting> {
+        let Some(plan) = &self.plan else {
+            return vec![];
+        };
+        let mut list: Vec<Instance> = vec![];
+        let count = |n: usize| u32::try_from(n).expect("fewer things than memory holds");
+        let casting = (0..plan.drawn.len())
+            .map(|slot| {
+                let sees = |i: usize| {
+                    let (middle, radius) = drawn.bounds[i];
+                    !self.casters_culled || plan.sees(slot, middle, radius)
+                };
+                let things = drawn.things.clone().map(|(boxes, range)| {
+                    let start = list.len();
+                    let range = range.start as usize..range.end as usize;
+                    let seen = drawn.instances[range.clone()]
+                        .iter()
+                        .zip(range)
+                        .filter(|&(_, i)| sees(i));
+                    list.extend(seen.map(|(&instance, _)| instance));
+                    (boxes, count(start)..count(list.len()))
+                });
+                // Blends are drawn last, so a draw finds its sphere by its instance.
+                let figures = (0..drawn.figures.draws.len())
+                    .filter(|&f| sees(drawn.figures.draws[f].instance as usize))
+                    .collect();
+                Casting { things, figures }
+            })
+            .collect();
+        write(
+            gpu,
+            &mut self.shadow_instances,
+            bytemuck::cast_slice(&list),
+            BufferUsages::VERTEX,
+        );
+        casting
     }
 
     /// Sends the lamps of a frame seen by `view` and their shadows, and gives their grid.
@@ -773,6 +863,20 @@ impl Renderer {
         let plan = Plan::of(view, aspect, &self.lights, &given, first, self.atlas.budget);
         let mut lamps = lamps(&self.lights, view.eye).0;
         plan.apply(&mut lamps);
+        self.has_areas = lamps.iter().any(|l| l.shape != crate::area::POINT);
+        if self.has_areas && self.area_shader.is_none() {
+            let shader = gpu
+                .device
+                .create_shader_module(wgpu::ShaderModuleDescriptor {
+                    label: Some("shader.wgsl with area lights"),
+                    source: wgpu::ShaderSource::Wgsl(shader(true).into()),
+                });
+            self.area_shader = Some(shader);
+            let keys: Vec<(Target, Variant)> = self.pipelines.keys().copied().collect();
+            for (target, variant) in keys {
+                self.make_pipeline(&gpu.device, target, variant);
+            }
+        }
         self.binner.write(gpu, &lamps);
         self.atlas.write(gpu, &plan);
         self.plan = Some(plan);
@@ -814,8 +918,9 @@ impl Renderer {
         }
     }
 
-    /// Draws each view of the plan into its tile of the atlas: a pass for each page it uses.
-    fn shadows(&self, encoder: &mut wgpu::CommandEncoder, drawn: &Drawn) {
+    /// Draws each view of the plan into its tile of the atlas, with what `casting` says it sees:
+    /// a pass for each page it uses.
+    fn shadows(&self, encoder: &mut wgpu::CommandEncoder, drawn: &Drawn, casting: &[Casting]) {
         let Some(plan) = &self.plan else { return };
         for (page, layer) in (0..).zip(&self.atlas.layers) {
             let tiles: Vec<(usize, crate::shadow::Tile)> = (0..)
@@ -845,8 +950,9 @@ impl Renderer {
                 pass.set_scissor_rect(t.x, t.y, t.size, t.size);
                 let offset = u32::try_from(slot as u64 * CASTER_STRIDE).expect("at most 64 KiB");
                 pass.set_bind_group(0, &self.atlas.caster_group, &[offset]);
-                self.models(&mut pass, &drawn.things, None);
-                self.figures(&mut pass, &drawn.figures, None);
+                let c = &casting[slot];
+                self.draw_parts(&mut pass, &c.things, &self.shadow_instances);
+                self.some_figures(&mut pass, &drawn.figures, None, &c.figures);
             }
         }
     }
@@ -930,11 +1036,12 @@ impl Renderer {
             };
             self.layers = Some((frame.size, layer(self.format), layer(DEPTH)));
         }
+        let casting = self.write_casters(gpu, &drawn);
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
         if self.culled {
             self.binner.bin(gpu, &mut encoder, &grid);
         }
-        self.shadows(&mut encoder, &drawn);
+        self.shadows(&mut encoder, &drawn, &casting);
         for &i in &stale {
             let cube = u32::try_from(i + 1).expect("a few");
             self.record_capture(&mut encoder, &drawn, &self.scratch, 0, 1 + 6 * i);
@@ -1006,7 +1113,17 @@ impl Renderer {
             let offset = Textures::offset(None);
             pass.set_bind_group(2, self.textures.group(pictures), &[offset]);
         }
-        pass.set_vertex_buffer(1, self.instances.slice(..));
+        self.draw_parts(pass, parts, &self.instances);
+    }
+
+    /// `parts` of `instances`, each with its mesh.
+    fn draw_parts(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        parts: &[Part],
+        instances: &wgpu::Buffer,
+    ) {
+        pass.set_vertex_buffer(1, instances.slice(..));
         // A browser warns about a draw of nothing.
         for (boxes, instances) in parts.iter().filter(|(_, some)| !some.is_empty()) {
             let model = if *boxes { &self.cube } else { &self.capsule };
@@ -1019,14 +1136,26 @@ impl Renderer {
     /// Into `target` with the pipeline of each, or into the shadow atlas with `None`. Lines and
     /// points cast no shadows.
     fn figures(&self, pass: &mut wgpu::RenderPass<'_>, figures: &Figures, target: Option<Target>) {
-        if figures.draws.is_empty() {
+        let all: Vec<usize> = (0..figures.draws.len()).collect();
+        self.some_figures(pass, figures, target, &all);
+    }
+
+    /// As [`Renderer::figures`], only those of `figures` whose index is in `some`.
+    fn some_figures(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        figures: &Figures,
+        target: Option<Target>,
+        some: &[usize],
+    ) {
+        if some.is_empty() {
             return;
         }
         pass.set_vertex_buffer(0, self.figure_vertices.slice(..));
         pass.set_vertex_buffer(1, self.instances.slice(..));
         pass.set_index_buffer(self.figure_indices.slice(..), wgpu::IndexFormat::Uint32);
         let mut current = None;
-        for draw in &figures.draws {
+        for draw in some.iter().map(|&f| &figures.draws[f]) {
             // A browser warns about a draw of nothing.
             if draw.indices.is_empty() {
                 continue;
@@ -1073,14 +1202,21 @@ fn buffer(device: &wgpu::Device, size: usize, usage: BufferUsages) -> wgpu::Buff
 /// Whether these are boxes, not round things, and which instances they are.
 type Part = (bool, Range<u32>);
 
-/// Adds `all` to the instances, those with the same mesh next to each other.
-fn parts(instances: &mut Vec<Instance>, all: &[Thing], is_sign: bool) -> [Part; 2] {
+/// Adds `all` to the instances, those with the same mesh next to each other, and the sphere around
+/// each to `bounds`.
+fn parts(
+    instances: &mut Vec<Instance>,
+    bounds: &mut Vec<(Vec3, f32)>,
+    all: &[Thing],
+    is_sign: bool,
+) -> [Part; 2] {
     [true, false].map(|boxes| {
         let start = instances.len();
         let some = all
             .iter()
             .filter(|t| matches!(t.shape, Shape::Box { .. }) == boxes);
-        instances.extend(some.map(|t| Instance::new(t, is_sign)));
+        instances.extend(some.clone().map(|t| Instance::new(t, is_sign)));
+        bounds.extend(some.map(Thing::bounds));
         let count = |n| u32::try_from(n).expect("fewer things than memory holds");
         (boxes, count(start)..count(instances.len()))
     })
@@ -1379,7 +1515,11 @@ mod tests {
     use wgpu::naga;
 
     fn parsed() -> naga::Module {
-        let source = shader();
+        parsed_with(false)
+    }
+
+    fn parsed_with(areas: bool) -> naga::Module {
+        let source = shader(areas);
         naga::front::wgsl::parse_str(&source)
             .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)))
     }
@@ -1412,15 +1552,18 @@ mod tests {
         let things = [(BALL, 0.0), (BOX, 1.0), (CAPSULE, 2.0), (BOX, 3.0)];
         let things = things.map(|(shape, x)| thing(shape, x, false));
         let signs = [thing(BALL, 4.0, false), thing(BOX, 5.0, false)];
-        let mut instances = vec![];
-        let first = parts(&mut instances, &things, false);
-        let then = parts(&mut instances, &signs, true);
+        let (mut instances, mut bounds) = (vec![], vec![]);
+        let first = parts(&mut instances, &mut bounds, &things, false);
+        let then = parts(&mut instances, &mut bounds, &signs, true);
         assert_eq!(first, [(true, 0..2), (false, 2..4)]);
         assert_eq!(then, [(true, 4..5), (false, 5..6)]);
         let order: Vec<f32> = instances.iter().map(|i| i.center[0]).collect();
         assert_eq!(order, [1.0, 3.0, 0.0, 2.0, 5.0, 4.0]);
+        // The sphere around each, in the same order.
+        let around: Vec<f32> = bounds.iter().map(|b| b.0.x).collect();
+        assert_eq!(around, order);
         // Nothing to draw is an empty part, not a missing one.
-        let none = parts(&mut instances, &[], true);
+        let none = parts(&mut instances, &mut bounds, &[], true);
         assert_eq!(none, [(true, 6..6), (false, 6..6)]);
     }
 
@@ -1652,6 +1795,10 @@ mod tests {
             ("sin_outer", offset_of!(Lamp, sin_outer)),
             ("shadow", offset_of!(Lamp, shadow)),
             ("cookie", offset_of!(Lamp, cookie)),
+            ("across", offset_of!(Lamp, across)),
+            ("shape", offset_of!(Lamp, shape)),
+            ("up", offset_of!(Lamp, up)),
+            ("radius", offset_of!(Lamp, radius)),
         ];
         assert_eq!(found, expected);
         assert_eq!(span as usize, size_of::<Lamp>());
@@ -1763,6 +1910,56 @@ mod tests {
         shadows: 10.0,
         sight: 100.0,
     };
+
+    /// A view of the shadows finds the sphere of each figure by its instance: blends are drawn
+    /// after the others, so a figure's draw isn't at its place in the list.
+    #[test]
+    fn a_view_of_the_shadows_draws_each_figure_that_it_sees_also_a_blend() {
+        let gpu = Gpu::noop();
+        let mut renderer = Renderer::new(&gpu, crate::Canvas::FORMAT);
+        renderer.set_lights(&[Light {
+            at: Vec3::new(0.0, 3.0, 4.0),
+            color: [255; 3],
+            strength: 1.0,
+            reach: 6.0,
+            beam: crate::Beam::Around,
+            shadows: true,
+            cookie: None,
+        }]);
+        let near = Figure {
+            at: Transform {
+                position: Vec3::new(0.0, 1.0, 4.0),
+                rotation: Quat::IDENTITY,
+            },
+            positions: vec![Vec3::ZERO, Vec3::X, Vec3::Y],
+            normals: vec![Vec3::Z; 3],
+            indices: vec![0, 1, 2].into(),
+            alpha: crate::Alpha::Blend,
+            ..Figure::default()
+        };
+        let far = Figure {
+            at: Transform {
+                position: Vec3::new(400.0, 0.0, 0.0),
+                rotation: Quat::IDENTITY,
+            },
+            alpha: crate::Alpha::Opaque,
+            ..near.clone()
+        };
+        let drawn = renderer.prepare(&gpu, VIEW.eye, &[], &[], &[near, far]);
+        // The blend is drawn last.
+        let instances: Vec<u32> = drawn.figures.draws.iter().map(|d| d.instance).collect();
+        assert_eq!(instances, [1, 0]);
+        renderer.write_lamps(&gpu, &VIEW, 1.0, false);
+        let casting = renderer.write_casters(&gpu, &drawn);
+        assert_eq!(casting.len(), 4 + 6, "the sun's cascades and a cube");
+        let drawn_figures: Vec<u32> = casting
+            .iter()
+            .flat_map(|c| c.figures.iter().map(|&f| drawn.figures.draws[f].instance))
+            .collect();
+        // The near one in some views, the far one in none.
+        assert!(drawn_figures.contains(&0), "{drawn_figures:?}");
+        assert!(!drawn_figures.contains(&1), "{drawn_figures:?}");
+    }
 
     /// wgpu checks each call, also on a device that draws nothing, such as on CI.
     #[test]
@@ -2078,10 +2275,37 @@ mod tests {
     /// cubes are all it needs beyond the least, and WebGPU has them.
     #[test]
     fn the_shader_is_valid() {
-        let module = parsed();
-        let needs = naga::valid::Capabilities::CUBE_ARRAY_TEXTURES;
-        naga::valid::Validator::new(Default::default(), needs)
-            .validate(&module)
-            .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&shader())));
+        for areas in [false, true] {
+            let module = parsed_with(areas);
+            let needs = naga::valid::Capabilities::CUBE_ARRAY_TEXTURES;
+            naga::valid::Validator::new(Default::default(), needs)
+                .validate(&module)
+                .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&shader(areas))));
+        }
+    }
+
+    /// The code of area lights costs registers on every pixel, also where none reaches, so the
+    /// shader of a frame without them has none of it.
+    #[test]
+    fn only_the_shader_with_area_lights_has_their_code() {
+        let names = |areas: bool| -> Vec<String> {
+            let module = parsed_with(areas);
+            module
+                .functions
+                .iter()
+                .filter_map(|(_, f)| f.name.clone())
+                .collect()
+        };
+        let (plain, areas) = (names(false), names(true));
+        for f in [
+            "polygon_of",
+            "form_factors",
+            "ltc_at",
+            "spiral",
+            "plane_depth",
+        ] {
+            assert!(!plain.iter().any(|n| n == f), "{f} in {plain:?}");
+            assert!(areas.iter().any(|n| n == f), "{f} not in {areas:?}");
+        }
     }
 }

@@ -205,8 +205,9 @@ pub fn split_sum(roughness: f32, nv: f32) -> [f32; 2] {
 
 /// The tables for a shader, which `brdf.wgsl` needs before it: a read-only storage buffer
 /// `brdf_tables` at `@group(group) @binding(binding)`, with [`SPLIT_SUM`] as `cells`,
-/// `SPLIT_SUM_SIDE` × `SPLIT_SUM_SIDE` `vec2f` row after row, and [`shine_on_average`] at each row
-/// as `averages`. [`tables`] makes the buffer, and [`TABLES`] is its type in a layout.
+/// `SPLIT_SUM_SIDE` × `SPLIT_SUM_SIDE` `vec2f` row after row, [`shine_on_average`] at each row
+/// as `averages`, and [`LTC`](crate::area::LTC) for area lights as `ltc`, `vec4f` row after row.
+/// [`tables`] makes the buffer, and [`TABLES`] is its type in a layout.
 ///
 /// Not an array in the shader's code: as `var<private>`, each pixel fills its own copy, which
 /// made the scene pass twenty times slower on Apple's GPUs. As a `const`, naga copies it at each
@@ -214,19 +215,24 @@ pub fn split_sum(roughness: f32, nv: f32) -> [f32; 2] {
 #[must_use]
 pub fn wgsl(group: u32, binding: u32) -> String {
     let n = SPLIT_SUM_SIDE;
+    let ltc = crate::area::LTC_SIDE;
     format!(
         "const SPLIT_SUM_SIDE: u32 = {n}u;\n\
-         struct BrdfTables {{\n    cells: array<vec2f, {}>,\n    averages: array<f32, {n}>,\n}}\n\
+         struct BrdfTables {{\n    cells: array<vec2f, {}>,\n    averages: array<f32, {n}>,\n    \
+         ltc: array<vec4f, {}>,\n}}\n\
          @group({group}) @binding({binding}) var<storage, read> brdf_tables: BrdfTables;\n",
-        n * n
+        n * n,
+        ltc * ltc
     )
 }
 
-/// What the buffer of [`wgsl`] holds: [`SPLIT_SUM`], then the averages of its rows.
+/// What the buffer of [`wgsl`] holds: [`SPLIT_SUM`], the averages of its rows, then
+/// [`LTC`](crate::area::LTC).
 #[must_use]
 pub fn table_bytes() -> Vec<u8> {
     let mut bytes = bytemuck::cast_slice::<_, u8>(&SPLIT_SUM).to_vec();
     bytes.extend_from_slice(bytemuck::cast_slice(&SHINE_AVERAGES));
+    bytes.extend_from_slice(&crate::area::table_bytes());
     bytes
 }
 
@@ -613,11 +619,22 @@ mod tests {
         };
         assert_eq!(*span as usize, bytes.len());
         let cells = size_of_val(&SPLIT_SUM);
-        assert_eq!((members[0].offset, members[1].offset), (0, cells as u32));
+        let ltc = cells + size_of_val(&SHINE_AVERAGES);
+        assert_eq!(
+            members.iter().map(|m| m.offset).collect::<Vec<_>>(),
+            [0, cells as u32, ltc as u32]
+        );
         let numbers: &[f32] = bytemuck::cast_slice(&bytes);
         let expected: Vec<f32> = SPLIT_SUM.iter().flatten().flatten().copied().collect();
         assert_eq!(numbers[..cells / 4], expected);
-        assert_eq!(numbers[cells / 4..], SHINE_AVERAGES);
+        assert_eq!(numbers[cells / 4..ltc / 4], SHINE_AVERAGES);
+        let expected: Vec<f32> = crate::area::LTC
+            .iter()
+            .flatten()
+            .flatten()
+            .copied()
+            .collect();
+        assert_eq!(numbers[ltc / 4..], expected);
     }
 
     /// One case for the shader: a surface, the way to the eye and to the light.
