@@ -12,6 +12,7 @@ mod hashes;
 mod leftovers;
 mod loosening;
 mod machine;
+mod main_green;
 mod miri;
 mod mutants;
 mod planted;
@@ -66,7 +67,9 @@ const USAGE: &str = "usage: cargo xtask <command>
   anim                 how far each marker of each clip of arena's characters misses, such as a
                        planted foot that slides
       --model <file>   of this GLB file instead
-  ratchet              after a merge, opens a PR with the baselines that got stricter, for CI";
+  ratchet              after a merge, opens a PR with the baselines that got stricter, for CI
+  main-green           sets the status `main-green` on every open PR: is the newest run on `main`
+                       green, or is the PR's last commit a `fix-forward`? For CI";
 
 fn main() -> ExitCode {
     if let Some(code) = coverage::wrap_rustc() {
@@ -109,6 +112,7 @@ fn main() -> ExitCode {
         ["tools"] => tools::wasi_sdk().map(|path| println!("{}", path.display())),
         ["tools", "--mutants"] => tools::wasi_sdk().and(mutants::program()).map(|_| ()),
         ["ratchet"] => ratchet::run(),
+        ["main-green"] => main_green::run(),
         ["anim"] => anim::run(None, None),
         ["anim", "--model", model] => anim::run(Some(model), here.as_deref()),
         _ => Err(USAGE.into()),
