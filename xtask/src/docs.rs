@@ -555,9 +555,14 @@ pub fn bundle(extend_css: Option<PathBuf>) -> Result {
         let css = css
             .canonicalize()
             .map_err(|e| format!("can't find {}: {e}", css.display()))?;
-        let mut flags = std::env::var("RUSTDOCFLAGS").unwrap_or_default();
-        flags.push_str(&format!(" --extend-css {}", css.display()));
-        cargo.env("RUSTDOCFLAGS", flags.trim());
+        let flags = rustdoc_flags(
+            std::env::var("CARGO_ENCODED_RUSTDOCFLAGS").ok(),
+            std::env::var("RUSTDOCFLAGS").ok(),
+            &css,
+        );
+        cargo
+            .env_remove("RUSTDOCFLAGS")
+            .env("CARGO_ENCODED_RUSTDOCFLAGS", flags);
     }
     show_command(&mut cargo)?;
     if let Some(css) = &extend_css {
@@ -594,6 +599,24 @@ pub fn bundle(extend_css: Option<PathBuf>) -> Result {
         hex_sha256(&packed)
     );
     Ok(())
+}
+
+/// The flags for `CARGO_ENCODED_RUSTDOCFLAGS`, with the stylesheet added. `RUSTDOCFLAGS` splits
+/// on whitespace, so a path with a space would turn into two arguments. Cargo prefers the
+/// encoded variable and ignores the other when both are set, as here.
+fn rustdoc_flags(encoded: Option<String>, plain: Option<String>, css: &Path) -> String {
+    let mut flags: Vec<String> = match (encoded, plain) {
+        (Some(encoded), _) => encoded
+            .split('\x1f')
+            .filter(|flag| !flag.is_empty())
+            .map(str::to_owned)
+            .collect(),
+        (None, Some(plain)) => plain.split_whitespace().map(str::to_owned).collect(),
+        (None, None) => vec![],
+    };
+    flags.push("--extend-css".into());
+    flags.push(css.display().to_string());
+    flags.join("\x1f")
 }
 
 /// rustdoc's own stylesheet, whose name has a hash in it.
@@ -1254,6 +1277,62 @@ mod tests {
             assert_eq!(semver(bad), None, "{bad}");
         }
         assert_eq!(semver("1.2.3+build"), semver("1.2.3"));
+    }
+
+    #[test]
+    fn a_stylesheet_path_with_a_space_stays_one_argument() {
+        let css = Path::new("/home/a b/kepler/docs/guide/rustdoc.css");
+        assert_eq!(
+            rustdoc_flags(None, None, css),
+            "--extend-css\x1f/home/a b/kepler/docs/guide/rustdoc.css"
+        );
+        assert_eq!(
+            rustdoc_flags(None, Some(" -D  warnings ".into()), css),
+            "-D\x1fwarnings\x1f--extend-css\x1f/home/a b/kepler/docs/guide/rustdoc.css"
+        );
+        // The encoded flags win, as in cargo, and their own spaces stay.
+        assert_eq!(
+            rustdoc_flags(Some("--cfg\x1fx y".into()), Some("-D warnings".into()), css),
+            "--cfg\x1fx y\x1f--extend-css\x1f/home/a b/kepler/docs/guide/rustdoc.css"
+        );
+        assert_eq!(
+            rustdoc_flags(Some(String::new()), None, css),
+            "--extend-css\x1f/home/a b/kepler/docs/guide/rustdoc.css"
+        );
+    }
+
+    /// Three tags during one build: a workflow-wide concurrency group keeps only one pending
+    /// run, so the second tag would never get its bundle (#644).
+    #[test]
+    fn every_tag_gets_its_bundle_and_a_newer_index() {
+        let yml = include_str!("../../.github/workflows/release.yml");
+        let (top, jobs) = yml.split_once("\njobs:\n").expect("release.yml has jobs");
+        assert!(!top.contains("concurrency:"), "{top}");
+        let (docs, index) = jobs.split_once("\n  index:\n").expect("an index job");
+        assert!(!docs.contains("concurrency:"), "{docs}");
+        assert!(docs.contains("cargo xtask docs --extend-css"), "{docs}");
+        assert!(docs.contains("gh release upload"), "{docs}");
+        assert!(index.contains("needs: docs"), "{index}");
+        assert!(
+            index.contains("concurrency:\n      group: release-index\n"),
+            "{index}"
+        );
+        assert!(index.contains("cancel-in-progress: false"), "{index}");
+        assert!(index.contains("cargo xtask docs --versions"), "{index}");
+    }
+
+    /// GitHub may mark a regular release latest, also `v1.2.0-rc.1`.
+    #[test]
+    fn a_version_with_a_dash_is_a_prerelease() {
+        let yml = include_str!("../../.github/workflows/release.yml");
+        assert!(
+            yml.contains("case \"${VERSION%%+*}\" in *-*) prerelease=--prerelease ;; esac"),
+            "{yml}"
+        );
+        assert!(
+            yml.contains("gh release create \"$TAG\" --verify-tag --generate-notes $prerelease"),
+            "{yml}"
+        );
     }
 
     fn release(tag: &str, prerelease: bool, docs: bool) -> Value {
