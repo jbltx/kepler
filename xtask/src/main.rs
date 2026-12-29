@@ -93,10 +93,9 @@ fn main() -> ExitCode {
         ["mutants"] => machine::with_slot(mutants::check),
         ["mutants", "--part", part] => machine::with_slot(|| mutants::check_part(part)),
         ["fuzz"] => machine::with_slot(fuzz::check),
-        ["fuzz", "--seconds", seconds] => seconds
-            .parse()
-            .map_err(|_| format!("not a number of seconds: {seconds}"))
-            .and_then(|seconds| machine::with_slot(|| fuzz::run(seconds))),
+        ["fuzz", "--seconds", seconds] => {
+            fuzz::seconds(seconds).and_then(|seconds| machine::with_slot(|| fuzz::run(seconds)))
+        }
         ["fuzz", "--run", target, ref files @ ..] if !files.is_empty() => {
             machine::with_slot(|| fuzz::inputs(target, files, here.as_deref()))
         }
