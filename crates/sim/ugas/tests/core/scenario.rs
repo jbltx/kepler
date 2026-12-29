@@ -559,6 +559,8 @@ fn ability(json: Ability) -> Result<AbilityDef, String> {
             .chain(short)
             .map(task)
             .collect::<Result<_, _>>()?,
+        // The core corpus writes no `asyncValidation`: the behavior corpus has it.
+        async_validation: None,
     })
 }
 

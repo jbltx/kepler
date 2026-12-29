@@ -275,6 +275,7 @@ impl Converter {
             max_range: fields.number("maxRange"),
             target: affiliation(&mut fields, "target"),
             tasks,
+            async_validation: None,
         };
         self.check_payment(&fields, &ability);
         fields.finish(&mut self.found);

@@ -66,6 +66,7 @@ mod runtime;
 pub mod save;
 mod time;
 mod trace;
+pub mod validation;
 
 pub use ability::{
     AbilityEvent, AbilityEventKind, Anchor, NotActivated, activate, activate_by_name, cancel,

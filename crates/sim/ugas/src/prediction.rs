@@ -11,8 +11,10 @@
 //! activation, and leaves only what the authority sent.
 //!
 //! What this runtime doesn't predict yet goes to the authority: an ability that applies an effect to
-//! another entity, and one whose cost, cooldown or effects grant abilities, apply effects on expiry
-//! or are marked `Gameplay.Effect.AuthoritativeOnly`. A request always has one node, Sub 0.
+//! another entity, one whose cost, cooldown or effects grant abilities, apply effects on expiry
+//! or are marked `Gameplay.Effect.AuthoritativeOnly`, and one that awaits the authority's validation
+//! and isn't marked `predicted` (UGAS §8.8.4). [`serve`] activates no ability that awaits validation:
+//! the authority holds it pending with [`validation`](crate::validation). A request always has one node, Sub 0.
 //!
 //! An installed State and a replay rank their waits and instances after all that the client's world
 //! has ranked, in the authority's order, so their ranks can differ from the authority's. Ranks only order events at one instant, and the
@@ -354,6 +356,14 @@ impl Predictor {
 /// Whether this runtime can predict an ability. See the [module](self).
 fn is_supported(content: &Content, grant: crate::AbilityId) -> bool {
     let ability = content.granted(grant);
+    // The client can't run the authority's validation (UGAS §8.8.4).
+    if ability
+        .async_validation
+        .as_ref()
+        .is_some_and(|v| v.required && !v.predicted)
+    {
+        return false;
+    }
     let authoritative_only = TagId::of(AUTHORITATIVE_ONLY);
     let mut effects = vec![];
     effects.extend(ability.cost);
@@ -668,6 +678,10 @@ pub fn serve(
     }
     let stream = Pcg32::new(seed, key.sub);
     let mut runtime = Runtime::new(world);
+    // The authority holds it pending: see `validation`.
+    if runtime.awaits_validation(owner, request.grant) {
+        return Err(Unserved::NotActivated(NotActivated::AwaitsValidation));
+    }
     runtime
         .activate_with(owner, request.grant, request.target, Some(stream))
         .map_err(Unserved::NotActivated)

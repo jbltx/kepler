@@ -18,6 +18,7 @@ use crate::content::{Affiliation, Task};
 use crate::controller::{Activation, Controller, Grant, GrantHandle, Handle, Source};
 use crate::runtime::{EffectSpec, EventKind, Rejected, Runtime};
 use crate::trace::{AppliedBy, Noted};
+use crate::validation::{AttemptId, Outcome};
 use crate::{AbilityId, EffectId, InputId, Time};
 use kepler_ecs::{Component, Entity, World};
 use kepler_math::Pcg32;
@@ -53,6 +54,11 @@ pub enum AbilityEventKind {
     /// All of its tasks are done.
     Ended,
     Cancelled,
+    /// The attempt awaits validation (UGAS §8.8.1). Nothing is paid yet.
+    Pending(AttemptId),
+    /// The attempt that awaited validation is over. If it is accepted, it was
+    /// [`Activated`](Self::Activated) just before.
+    Resolved(AttemptId, Outcome),
 }
 
 /// Something that happened to an ability.
@@ -70,7 +76,7 @@ pub struct AbilityEvent {
 pub enum NotActivated {
     /// Also if the entity is gone or has no controller.
     NotGranted,
-    /// It runs already.
+    /// It runs already, or an attempt of it awaits validation.
     Active,
     MissingTag,
     BlockedTag,
@@ -84,6 +90,9 @@ pub enum NotActivated {
     WrongTarget,
     /// The cost or the cooldown can't be applied.
     Rejected(Rejected),
+    /// It waits for the authority before it commits: start it with
+    /// [`validation::start`](crate::validation::start).
+    AwaitsValidation,
 }
 
 impl fmt::Display for NotActivated {
@@ -99,6 +108,7 @@ impl fmt::Display for NotActivated {
             Self::OutOfRange => "the target is out of range",
             Self::WrongTarget => "the ability can't hit this target",
             Self::Rejected(why) => return write!(f, "its cost or cooldown failed: {why}"),
+            Self::AwaitsValidation => "the ability awaits the authority's validation",
         })
     }
 }
@@ -111,13 +121,26 @@ fn limit(range: Option<f64>) -> Option<f64> {
 }
 
 impl Runtime<'_> {
+    /// The synchronous path of UGAS §8.3 and §8.4, with no attempt ID.
     fn activate(
         &mut self,
         owner: Entity,
         grant: GrantHandle,
         target: Option<Entity>,
     ) -> Result<(), NotActivated> {
+        if self.awaits_validation(owner, grant) {
+            return Err(NotActivated::AwaitsValidation);
+        }
         self.activate_with(owner, grant, target, None)
+    }
+
+    /// Whether the ability of a grant waits for the authority before it commits. `false` if there
+    /// is no such grant.
+    pub(crate) fn awaits_validation(&self, owner: Entity, grant: GrantHandle) -> bool {
+        let gc = self.controllers.get(owner);
+        let mut grants = gc.into_iter().flat_map(|gc| gc.grants.iter());
+        let grant = grants.find(|g| g.handle == grant);
+        grant.is_some_and(|g| self.content.granted(g.ability).awaits_validation())
     }
 
     /// `stream` is the activation stream. Without one, it comes from the owner's controller stream.
@@ -149,7 +172,7 @@ impl Runtime<'_> {
     }
 
     /// The checks of UGAS §8.3.
-    fn can_activate(
+    pub(crate) fn can_activate(
         &self,
         owner: Entity,
         grant: GrantHandle,
@@ -162,7 +185,9 @@ impl Runtime<'_> {
         let grant = grants.find(|g| g.handle == grant);
         let grant = grant.ok_or(NotActivated::NotGranted)?;
         let ability = content.granted(grant.ability);
-        if gc.activations.iter().any(|a| a.grant == grant.handle) {
+        if gc.activations.iter().any(|a| a.grant == grant.handle)
+            || self.is_pending(owner, grant.handle)
+        {
             return Err(NotActivated::Active);
         }
         let has = |tag| gc.tag_count(content, tag, true) > 0;
@@ -252,7 +277,8 @@ impl Runtime<'_> {
             ending: false,
         };
         self.emit_ability(owner, &activation, AbilityEventKind::Activated);
-        self.on(owner).activations.push(activation);
+        let at = self.place(owner, grant.handle);
+        self.on(owner).activations.insert(at, activation);
         Ok(())
     }
 

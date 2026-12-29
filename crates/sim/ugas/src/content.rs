@@ -511,6 +511,35 @@ pub struct AbilityDef {
     /// Whom an activation may name.
     pub target: Option<Affiliation>,
     pub tasks: Vec<Task>,
+    /// `None`: it commits as soon as its checks pass.
+    pub async_validation: Option<AsyncValidation>,
+}
+
+/// The `asyncValidation` marker of UGAS §8.8: an activation waits for a decision of the authority
+/// before it commits. See [`validation`](crate::validation).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AsyncValidation {
+    /// `false` keeps the synchronous path, as if there were no marker.
+    pub required: bool,
+    /// What decides, such as `AntiCheat`. The runtime doesn't read it.
+    pub kind: Option<String>,
+    /// How long the authority waits, in milliseconds of real time. `None`:
+    /// [`DEFAULT_TIMEOUT_MS`](crate::validation::DEFAULT_TIMEOUT_MS).
+    pub timeout_ms: Option<f64>,
+    /// The owning client may predict the activation (UGAS §8.8.4). Requires `required`.
+    pub predicted: bool,
+}
+
+impl AsyncValidation {
+    fn check(&self) -> Result<(), &'static str> {
+        if self.timeout_ms.is_some_and(|t| !(t.is_finite() && t > 0.0)) {
+            return Err("an asynchronous validation's timeout is finite and positive");
+        }
+        if self.predicted && !self.required {
+            return Err("a predicted asynchronous validation must be required");
+        }
+        Ok(())
+    }
 }
 
 fn is_range(range: Option<f64>) -> bool {
@@ -518,6 +547,12 @@ fn is_range(range: Option<f64>) -> bool {
 }
 
 impl AbilityDef {
+    /// Whether an activation waits for the authority before it commits (UGAS §8.8.1).
+    #[must_use]
+    pub fn awaits_validation(&self) -> bool {
+        self.async_validation.as_ref().is_some_and(|v| v.required)
+    }
+
     /// Whether `block_abilities_with` or `cancel_abilities_with` of another ability means this one.
     pub(crate) fn has_one_of(&self, tags: &[TagId]) -> bool {
         let mut own = self.ability_tags.iter();
@@ -549,6 +584,9 @@ impl AbilityDef {
         }
         if !is_range(self.max_range) {
             return Err("a range is finite and not negative");
+        }
+        if let Some(validation) = &self.async_validation {
+            validation.check()?;
         }
         for task in &self.tasks {
             match task {
@@ -831,6 +869,13 @@ impl Content {
 
     pub(crate) fn controller(&self, id: ControllerId) -> Option<&Config> {
         self.controllers.get(&id)
+    }
+
+    /// Whether an ability awaits the authority before it commits (UGAS §8.8). A world of such content
+    /// keeps its attempts: see [`validation`](crate::validation).
+    #[must_use]
+    pub fn awaits_validation(&self) -> bool {
+        self.abilities.values().any(AbilityDef::awaits_validation)
     }
 
     /// `None` also for an ability that can't work: see the [`warnings`](Self::warnings).
