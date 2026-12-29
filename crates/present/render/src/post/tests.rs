@@ -1687,6 +1687,47 @@ fn gtao_builds_its_half_size_depth_from_the_pixel_it_samples() {
     assert_eq!(half, [("gtao: reduce", vec![3.0])]);
 }
 
+/// The half-size depth of GTAO keeps one texel per pixel, so it must not walk the whole block first.
+#[test]
+fn reduce_returns_the_top_left_before_it_walks_the_block() {
+    use wgpu::naga::{self, Block, Statement};
+    // Whether `block` returns before its first loop, also from inside an `if` or a `switch`.
+    fn returns_before_a_loop(block: &Block) -> Option<bool> {
+        for statement in block.iter() {
+            let found = match statement {
+                Statement::Return { .. } => Some(true),
+                Statement::Loop { .. } => Some(false),
+                Statement::If { accept, reject, .. } => {
+                    returns_before_a_loop(accept).or_else(|| returns_before_a_loop(reject))
+                }
+                Statement::Block(inner) => returns_before_a_loop(inner),
+                Statement::Switch { cases, .. } => {
+                    cases.iter().find_map(|c| returns_before_a_loop(&c.body))
+                }
+                _ => None,
+            };
+            if found.is_some() {
+                return found;
+            }
+        }
+        None
+    }
+    let plan = check::plan(&gtao()).unwrap_or_else(|e| panic!("{e}"));
+    let step = plan
+        .steps
+        .iter()
+        .find(|s| s.label == "gtao: reduce")
+        .unwrap();
+    let module = naga::front::wgsl::parse_str(&step.source)
+        .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&step.source)));
+    let entry = module
+        .entry_points
+        .iter()
+        .find(|e| e.name == "reduce")
+        .unwrap();
+    assert_eq!(returns_before_a_loop(&entry.function.body), Some(true));
+}
+
 #[test]
 fn gtao_keeps_the_top_left_depth_of_a_block_on_a_silhouette() {
     let gpu = device();
