@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html><body><pre id="o"></pre><script>
+const N = $N, HZ = 60, IP = "$IP";
+const log = (m) => { document.getElementById("o").textContent += m + "\n"; fetch("/log?" + encodeURIComponent(m), { method: "POST", body: "" }); };
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function measure(name, open) {
+  const rtt = new Array(N).fill(null), sent = [];
+  const got = (buf, off) => {
+    const seq = new DataView(buf, off).getUint32(0, true);
+    if (seq < N && rtt[seq] === null) rtt[seq] = performance.now() - sent[seq];
+  };
+  let send;
+  try { send = await open(got); } catch (e) { log(name + " failed: " + e); await fetch("/result?" + name, { method: "POST", body: "" }); return; }
+  const start = performance.now();
+  for (let i = 0; i < N; i++) {
+    const w = start + (i * 1000) / HZ - performance.now();
+    if (w > 0) await sleep(w);
+    const b = new Uint8Array(64);
+    new DataView(b.buffer).setUint32(0, i, true);
+    sent[i] = performance.now();
+    send(b);
+  }
+  await sleep(3000);
+  await fetch("/result?" + name, { method: "POST", body: rtt.map((x) => (x === null ? "x" : x.toFixed(3))).join(",") });
+}
+
+const ws = (got) => new Promise((ok, err) => {
+  const s = new WebSocket(`ws://${IP}:$WS/`);
+  s.binaryType = "arraybuffer";
+  s.onmessage = (e) => got(e.data, 0);
+  s.onopen = () => ok((b) => s.send(b));
+  s.onerror = () => err("ws error");
+});
+
+const hash = new Uint8Array("$HASH".match(/../g).map((h) => parseInt(h, 16)));
+async function wt(got, stream) {
+  const t = new WebTransport(`https://${IP}:$WT/`, { serverCertificateHashes: [{ algorithm: "sha-256", value: hash }] });
+  await t.ready;
+  if (!stream) {
+    const w = t.datagrams.writable.getWriter();
+    const r = t.datagrams.readable.getReader();
+    (async () => { for (;;) { const { value, done } = await r.read(); if (done) return; got(value.buffer, value.byteOffset); } })();
+    return (b) => w.write(b);
+  }
+  const s = await t.createBidirectionalStream();
+  const w = s.writable.getWriter();
+  const r = s.readable.getReader();
+  (async () => {
+    let pend = new Uint8Array(0);
+    for (;;) {
+      const { value, done } = await r.read();
+      if (done) return;
+      const all = new Uint8Array(pend.length + value.length);
+      all.set(pend); all.set(value, pend.length);
+      let o = 0;
+      for (; o + 64 <= all.length; o += 64) got(all.buffer, all.byteOffset + o);
+      pend = all.slice(o);
+    }
+  })();
+  return (b) => w.write(b);
+}
+
+async function rtc(got, init) {
+  const pc = new RTCPeerConnection();
+  const dc = pc.createDataChannel("game", init);
+  dc.binaryType = "arraybuffer";
+  dc.onmessage = (e) => got(e.data, 0);
+  await pc.setLocalDescription(await pc.createOffer());
+  const answer = await (await fetch("/offer", { method: "POST", body: pc.localDescription.sdp })).text();
+  await pc.setRemoteDescription({ type: "answer", sdp: answer });
+  await new Promise((ok, err) => { dc.onopen = ok; setTimeout(() => err("rtc open timeout, ice " + pc.iceConnectionState), 15000); });
+  return (b) => dc.send(b);
+}
+
+const tests = {
+  "ws": ws,
+  "wt-dgram": (g) => wt(g, false),
+  "wt-stream": (g) => wt(g, true),
+  "rtc-unrel": (g) => rtc(g, { ordered: false, maxRetransmits: 0 }),
+  "rtc-rel": (g) => rtc(g, {}),
+};
+(async () => {
+  log(navigator.userAgent);
+  for (const name of "$TESTS".split(",")) await measure(name, tests[name]);
+  log("done");
+})();
+</script></body></html>

@@ -1,0 +1,6 @@
+[workspace]
+resolver = "3"
+members = ["udp-native", "ws-native", "wt-native", "rtc-native", "ws-web", "wt-web", "rtc-web", "empty-web"]
+
+[profile.release]
+strip = true

@@ -1,0 +1,16 @@
+[package]
+name = "bench"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "net", "io-util"] }
+wtransport = { version = "0.7.2", features = ["dangerous-configuration"] }
+str0m = "0.26.0"
+smoltcp = { version = "0.14.0", default-features = false, features = ["std", "medium-ip", "proto-ipv4", "socket-tcp"] }
+tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
+
+[patch.crates-io]
+smoltcp = { path = "../smoltcp" }
+
+[workspace]

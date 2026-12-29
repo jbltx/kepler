@@ -1,0 +1,6 @@
+open http://localhost:35945/
+page: Mozilla%2F5.0%20(X11%3B%20Ubuntu%3B%20Linux%20x86_64%3B%20rv%3A153.0)%20Gecko%2F20100101%20Firefox%2F153.0 
+firefox wt-dgram loss=0      n=600 lost=0.00% p50=4.0 p95=16.0 p99=28.0 max=38.0 jitter=4.03 late>+20ms=2.67%
+firefox ws loss=0            n=600 lost=0.00% p50=3.0 p95=17.0 p99=30.0 max=59.0 jitter=3.75 late>+20ms=3.33%
+firefox rtc-unrel loss=0     n=600 lost=0.00% p50=4.0 p95=23.0 p99=41.0 max=61.0 jitter=4.41 late>+20ms=5.83%
+firefox ws loss=0            n=600 lost=0.00% p50=4.0 p95=25.0 p99=43.0 max=59.0 jitter=3.80 late>+20ms=6.67%

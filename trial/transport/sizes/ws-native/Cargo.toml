@@ -1,0 +1,7 @@
+[package]
+name = "ws-native"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
