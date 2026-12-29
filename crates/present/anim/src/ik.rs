@@ -195,10 +195,19 @@ impl Ik {
                 }
                 below = model.nodes[bone].parent;
             }
-            // The toes after the ankle: the side that the ankle just gave.
-            let hint = Hint {
-                pole: poles.get(&lower).copied(),
-                last: sides.get(&lower).or_else(|| kept.get(&lower)).copied(),
+            // The toes after the ankle: the ankle has put the knee where the pole and the kept side
+            // want it. Seen from the line to the toes, that side is where the knee is now, and the
+            // pole would turn it about that line, off the ankle's pin.
+            let hint = if sides.contains_key(&lower) {
+                Hint {
+                    pole: None,
+                    last: Some(globals[lower].point(Vec3::ZERO) - globals[upper].point(Vec3::ZERO)),
+                }
+            } else {
+                Hint {
+                    pole: poles.get(&lower).copied(),
+                    last: kept.get(&lower).copied(),
+                }
             };
             // With the ankle held, the toes are there already, and this changes nothing. While the
             // ankle lets go, the leg takes the rest, and more and more of it.
@@ -396,9 +405,22 @@ fn side(dir: Vec3, upper: Vec3, bend: Vec3, a: Vec3, hint: Hint) -> Vec3 {
         .pole
         .and_then(|(at, w)| Some((off(at - a)?, clamp(w, 0.0, 1.0))))
     {
-        Some((pole, w)) => (base * (1.0 - w) + pole * w).normalized().unwrap_or(pole),
+        Some((pole, w)) => towards(base, pole, w, dir),
         None => base,
     }
+}
+
+/// The direction a share `w` of the way round `axis` from `from` to `to`, all three of length one
+/// and the first two square to `axis`. It goes through the direction half way, so that it turns
+/// smoothly even when `to` is opposite `from`, which a straight mix would cross at zero.
+fn towards(from: Vec3, to: Vec3, w: f32, axis: Vec3) -> Vec3 {
+    let half = (from + to).normalized().unwrap_or_else(|| axis.cross(from));
+    let (a, b, t) = if w < 0.5 {
+        (from, half, w * 2.0)
+    } else {
+        (half, to, w * 2.0 - 1.0)
+    };
+    (a * (1.0 - t) + b * t).normalized().unwrap_or(b)
 }
 
 /// The shortest turn from one direction of length one to another.
@@ -1067,6 +1089,80 @@ mod tests {
         let misses = by(&model, &still(true));
         assert_eq!(misses.len(), 1, "{misses:?}");
         assert_eq!(misses[0].0, "LeftFoot");
+    }
+
+    #[test]
+    fn a_pole_beside_the_leg_leaves_the_ankle_and_the_toes_on_their_pins() {
+        // Ankle and toes held, and a pole 30 cm to the side of the knee, out of the leg's plane.
+        // The ankle turns the knee to it. The toes, after it, must not turn the knee again about
+        // the line from the hip to the toes: that would pull the ankle off its pin.
+        let mut model = marked(
+            r#"{ "markers": [
+                { "name": "LeftFoot", "bone": "LeftFoot", "constraint": { "kind": "planted" },
+                  "windows": [[0, 1]] },
+                { "name": "LeftToes", "bone": "LeftToes", "constraint": { "kind": "planted" },
+                  "windows": [[0, 1]] },
+                { "name": "LeftKnee", "bone": "LeftLowerLeg", "offset": [0.3, 0, 0],
+                  "constraint": { "kind": "pole" }, "windows": [[0, 1]] } ] }"#,
+        );
+        model.clips[0].channels.push(Channel {
+            node: ANKLE,
+            path: Path::Rotation,
+            interpolation: Interpolation::Linear,
+            times: vec![0.0, 1.0],
+            values: [0.0, 0.4]
+                .map(|a| {
+                    let q = Quat::from_axis_angle(Vec3::X, a);
+                    [q.x, q.y, q.z, q.w]
+                })
+                .to_vec(),
+        });
+        let held = by(&model, &still(true));
+        assert_eq!(held.len(), 2, "{held:?}");
+        assert!(held.iter().all(|(_, by)| *by < 1e-4), "{held:?}");
+        // And the knee faces the pole, out to the side.
+        let place = Matrix::IDENTITY;
+        let mut ik = Ik::default();
+        ik.update(&model, Some(0), 0.0, &place, &[]);
+        ik.update(&model, Some(0), 0.5, &place, &[]);
+        let g = model.globals(&ik.pose(&model, Some(0), 0.5, &place, &[]));
+        let (hip, knee, ankle) = [1, KNEE, ANKLE].map(|b| g[b].point(Vec3::ZERO)).into();
+        let line =
+            hip + (ankle - hip) * ((knee - hip).dot(ankle - hip) / (ankle - hip).length_squared());
+        assert!(knee.x > line.x + 0.05, "{knee:?} {line:?}");
+    }
+
+    #[test]
+    fn a_pole_against_the_side_turns_it_over_its_fade_without_a_jump() {
+        // The kept side is +x and the pole is at -x, as a pole that comes in against the bend.
+        // As it comes in, the side must turn round the goal's line, not flip half way.
+        let dir = Vec3::new(0.0, -1.0, 0.0);
+        let side_at = |w: f32| {
+            let hint = Hint {
+                pole: Some((Vec3::new(-0.5, -0.4, 0.0), w)),
+                last: Some(Vec3::X),
+            };
+            side(
+                dir,
+                Vec3::new(0.0, -0.45, 0.0),
+                Vec3::ZERO,
+                Vec3::ZERO,
+                hint,
+            )
+        };
+        let steps = (0..=1000u16).map(|k| side_at(f32::from(k) / 1000.0));
+        let worst = worst_step(steps);
+        // A turn of half a circle in a thousand steps: about 3 mm a step on a unit circle.
+        assert!(worst < 0.01, "{worst}");
+        assert!((side_at(0.0) - Vec3::X).length() < 1e-6);
+        assert!((side_at(1.0) + Vec3::X).length() < 1e-6);
+        for w in [0.0, 0.25, 0.5, 0.75, 1.0] {
+            let s = side_at(w);
+            assert!(
+                (s.length() - 1.0).abs() < 1e-5 && s.dot(dir).abs() < 1e-5,
+                "{w}: {s:?}"
+            );
+        }
     }
 
     #[test]
