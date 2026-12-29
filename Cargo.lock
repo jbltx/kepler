@@ -1807,6 +1807,7 @@ dependencies = [
  "kepler-anim",
  "kepler-arena",
  "kepler-audio",
+ "kepler-content",
  "kepler-ecs",
  "kepler-input",
  "kepler-math",
@@ -1848,6 +1849,24 @@ dependencies = [
  "serde",
  "toml",
  "wgpu",
+]
+
+[[package]]
+name = "kepler-render-samples"
+version = "0.0.0"
+dependencies = [
+ "kepler-math",
+ "kepler-render",
+ "kepler-ui",
+ "lexopt",
+ "png",
+ "pollster",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+ "web-time",
+ "wgpu",
+ "winit",
 ]
 
 [[package]]

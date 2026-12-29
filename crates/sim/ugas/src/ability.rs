@@ -528,3 +528,76 @@ pub fn cancel(world: &mut World, owner: Entity, grant: GrantHandle) -> bool {
     let mut runtime = Runtime::new(world);
     runtime.controllers.contains(owner) && runtime.cancel(owner, grant)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::content::{
+        AbilityDef, AbilityGrant, AttributeDef, AttributeSet, Content, ControllerDef, Definitions,
+        EffectDef, Magnitude, Modifier, Operation,
+    };
+    use crate::{AttributeId, ControllerId, add_controller, install, view};
+    use std::sync::Arc;
+
+    /// No call makes two controllers with one creation number. But that the first one found keeps
+    /// a tie is what makes the choice not depend on the order of the loop, so a tie must not move
+    /// it.
+    #[test]
+    fn a_full_tie_keeps_the_first_target_found() {
+        let content = Content::new(Definitions {
+            effects: vec![EffectDef {
+                name: "Hit".into(),
+                modifiers: vec![Modifier {
+                    attribute: AttributeId::of("Health"),
+                    operation: Operation::Add,
+                    magnitude: Magnitude::Value(-1.0),
+                    channel: None,
+                }],
+                ..EffectDef::default()
+            }],
+            controllers: vec![ControllerDef {
+                name: "Body".into(),
+                attribute_sets: vec![AttributeSet {
+                    name: "Stats".into(),
+                    attributes: vec![AttributeDef {
+                        name: "Health".into(),
+                        base: 10.0,
+                        min: None,
+                        max: None,
+                    }],
+                }],
+                abilities: vec![AbilityGrant::new(AbilityId::of("Poke"))],
+                ..ControllerDef::default()
+            }],
+            abilities: vec![AbilityDef {
+                name: "Poke".into(),
+                tasks: vec![Task::ApplyEffectToTarget {
+                    effect: EffectId::of("Hit"),
+                    max_range: None,
+                    affiliation: None,
+                }],
+                ..AbilityDef::default()
+            }],
+            ..Definitions::default()
+        });
+        let mut world = World::new();
+        install(&mut world, Arc::new(content.unwrap()));
+        let [owner, first, second] =
+            [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]].map(|position| {
+                let entity = world.spawn();
+                add_controller(&mut world, entity, ControllerId::of("Body"), 1).unwrap();
+                world.insert(entity, Anchor { position });
+                entity
+            });
+        for entity in [first, second] {
+            world.write::<Controller>().get_mut(entity).unwrap().born = 0;
+        }
+        activate_by_name(&mut world, owner, AbilityId::of("Poke"), None).unwrap();
+        let health = |entity| {
+            view(&world, entity)
+                .unwrap()
+                .current(AttributeId::of("Health"))
+        };
+        assert_eq!([health(first), health(second)], [Some(9.0), Some(10.0)]);
+    }
+}

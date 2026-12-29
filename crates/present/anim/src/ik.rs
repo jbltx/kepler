@@ -173,14 +173,27 @@ impl Model {
         let c = globals[marker.bone].point(marker.offset);
         let (l1, l2) = ((b - a).length(), (c - b).length());
         let to = goal - a;
-        let (Some(dir), true) = (to.normalized(), l1 > 0.0 && l2 > 0.0) else {
+        // A goal right at the root gives no direction: fold the limb along the clip's own.
+        let dir = to.normalized().or_else(|| (c - a).normalized());
+        let (Some(dir), true) = (dir, l1 > 0.0 && l2 > 0.0) else {
             return;
         };
         let d = clamp(to.length(), (l1 - l2).abs(), l1 + l2);
-        // Where the clip bends the middle joint, square to the line from the root to the goal.
-        let side = (b - a) - dir * (b - a).dot(dir);
-        let side = side.normalized().unwrap_or_else(|| square_to(dir));
-        let along = (l1 * l1 - l2 * l2 + d * d) / (2.0 * d);
+        // The middle joint stays in the plane where the clip bends the limb, on the same side.
+        // The part of the upper bone square to the goal's line would flip once the goal crosses
+        // that bone. A straight limb gives no plane, and then that part is all there is.
+        let bend = (b - a).cross(c - b);
+        let side = dir
+            .cross(bend)
+            .normalized()
+            .or_else(|| ((b - a) - dir * (b - a).dot(dir)).normalized())
+            .unwrap_or_else(|| square_to(dir));
+        // With bones of one length, a goal at the root folds the limb flat: d is zero.
+        let along = if d > 0.0 {
+            clamp((l1 * l1 - l2 * l2 + d * d) / (2.0 * d), -l1, l1)
+        } else {
+            0.0
+        };
         let out = max(l1 * l1 - along * along, 0.0).sqrt();
         let middle = a + dir * along + side * out;
         self.turn(pose, &globals, upper, b - a, middle - a);
@@ -640,6 +653,69 @@ mod tests {
         assert_eq!(weight(&marker, 0.0, 2.0, false), 0.0);
         // A planted marker doesn't come in before its window: it is pinned where it lands.
         assert_eq!(weight(&marker, 0.95, 2.0, true), 0.0);
+    }
+
+    /// The hip, the knee and the ankle of the leg after its ankle is moved to `goal`.
+    fn reach_with_the_ankle(goal: Vec3) -> [Vec3; 3] {
+        let model = leg();
+        let mut pose = model.pose(Some(0), 0.0);
+        let ankle = Marker {
+            name: "a".into(),
+            bone: ANKLE,
+            offset: Vec3::ZERO,
+            constraint: Constraint::Planted,
+            windows: vec![],
+        };
+        model.two_bone(&mut pose, [1, KNEE], &ankle, goal);
+        let g = model.globals(&pose);
+        [1, KNEE, ANKLE].map(|b| g[b].point(Vec3::ZERO))
+    }
+
+    #[test]
+    fn the_knee_keeps_its_side_when_the_goal_crosses_the_thigh() {
+        // The clip bends the knee forward, about +x. Goals ahead of the thigh's line, on it and
+        // behind it: the leg swings, and the knee never bends the other way.
+        for goal in [
+            Vec3::new(0.1, 0.5, 0.6),
+            Vec3::new(0.1, 0.9 - 0.44 * 1.5, 0.1 * 1.5),
+            Vec3::new(0.1, 0.3, -0.3),
+        ] {
+            let [hip, knee, ankle] = reach_with_the_ankle(goal);
+            assert!((ankle - goal).length() < 1e-4, "{ankle:?} {goal:?}");
+            let bend = (knee - hip).cross(ankle - knee);
+            assert!(bend.x > 0.01, "{goal:?}: {bend:?}");
+            assert!(
+                bend.y.abs() < 1e-4 && bend.z.abs() < 1e-4,
+                "{goal:?}: {bend:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_goal_at_the_root_folds_the_limb() {
+        let [hip, knee, ankle] = reach_with_the_ankle(Vec3::new(0.1, 0.9, 0.0));
+        // Thigh and shin have one length, so the ankle comes all the way up.
+        assert!((ankle - hip).length() < 1e-3, "{hip:?} {ankle:?}");
+        let thigh = Vec3::new(0.0, -0.44, 0.1).length();
+        assert!(((knee - hip).length() - thigh).abs() < 1e-4, "{knee:?}");
+        assert!(((ankle - knee).length() - thigh).abs() < 1e-3, "{knee:?}");
+    }
+
+    #[test]
+    fn a_limb_without_length_stays_as_it_is() {
+        // The knee itself as the marker of the thigh and the knee: the lower bone has no length.
+        let model = leg();
+        let mut pose = model.pose(Some(0), 0.0);
+        let before = pose.clone();
+        let knee = Marker {
+            name: "k".into(),
+            bone: KNEE,
+            offset: Vec3::ZERO,
+            constraint: Constraint::Planted,
+            windows: vec![],
+        };
+        model.two_bone(&mut pose, [1, KNEE], &knee, Vec3::new(0.5, 0.5, 0.5));
+        assert_eq!(pose, before);
     }
 
     #[test]

@@ -1,0 +1,186 @@
+//! `kepler-render-samples` shows the samples of the renderer. `--help` says how. As wasm it runs on
+//! the page of `web/index.html`, see `page.rs`.
+
+#[cfg(not(target_arch = "wasm32"))]
+fn main() -> std::process::ExitCode {
+    match cli::run(std::env::args_os().skip(1)) {
+        Ok(code) => code,
+        Err(e) => {
+            eprintln!("{e}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+/// The page calls the functions in `page.rs` instead.
+#[cfg(target_arch = "wasm32")]
+fn main() {}
+
+#[cfg(target_arch = "wasm32")]
+mod page;
+
+#[cfg(not(target_arch = "wasm32"))]
+mod cli {
+    use kepler_render::{Canvas, Gpu};
+    use kepler_render_samples::{Drawer, Result, State, bench, samples, window};
+    use std::ffi::OsString;
+    use std::path::PathBuf;
+    use std::process::ExitCode;
+
+    const HELP: &str = "\
+Shows one feature of the renderer per sample.
+
+    kepler-render-samples                   lists the samples
+    kepler-render-samples <sample>          shows one in a window
+    kepler-render-samples <sample> --picture <file.png> [--size 1280x720]
+                                            draws its key frame with the panel, without a window
+    kepler-render-samples [<sample>] --bench
+                                            measures a frame of each, or of one, at 1920 x 1080,
+                                            and fails if a stage or a frame is over its budget
+
+In the window: 1 to 9 switch, Tab splits the screen, [ ] and ; ' turn the dials, H hides the
+panel, drag turns the camera. In a browser: samples/render/web/run.mjs.
+";
+
+    enum Command {
+        List,
+        Show(String),
+        Picture(String, PathBuf, [u32; 2]),
+        Bench(Option<String>),
+    }
+
+    fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Option<Command>> {
+        use lexopt::prelude::*;
+        let mut parser = lexopt::Parser::from_args(args);
+        let (mut name, mut picture, mut size, mut bench) = (None, None, [1280, 720], false);
+        while let Some(arg) = parser.next()? {
+            match arg {
+                Value(value) if name.is_none() => name = Some(value.string()?),
+                Long("picture") => picture = Some(PathBuf::from(parser.value()?)),
+                Long("size") => size = size_of(&parser.value()?.string()?)?,
+                Long("bench") => bench = true,
+                Short('h') | Long("help") => return Ok(None),
+                _ => return Err(arg.unexpected().into()),
+            }
+        }
+        Ok(Some(match (name, picture, bench) {
+            (name, None, true) => Command::Bench(name),
+            (Some(name), Some(path), false) => Command::Picture(name, path, size),
+            (None, Some(_), _) => return Err("--picture needs a sample".into()),
+            (Some(_), Some(_), true) => return Err("either --picture or --bench".into()),
+            (Some(name), None, false) => Command::Show(name),
+            (None, None, false) => Command::List,
+        }))
+    }
+
+    fn size_of(text: &str) -> Result<[u32; 2]> {
+        let wrong = || format!("--size wants a size such as 1280x720, not `{text}`");
+        let (w, h) = text.split_once('x').ok_or_else(wrong)?;
+        let [w, h] = [w, h].map(|n| n.parse::<u32>().ok().filter(|n| (16..=8192).contains(n)));
+        Ok([w.ok_or_else(wrong)?, h.ok_or_else(wrong)?])
+    }
+
+    pub fn run(args: impl IntoIterator<Item = OsString>) -> Result<ExitCode> {
+        let Some(command) = parse(args)? else {
+            print!("{HELP}");
+            return Ok(ExitCode::SUCCESS);
+        };
+        match command {
+            Command::List => {
+                for s in samples::all() {
+                    println!("{:<14} {}", s.name, s.about);
+                }
+            }
+            Command::Show(name) => window::show(samples::find(&name)?)?,
+            Command::Picture(name, path, size) => picture(&name, &path, size)?,
+            Command::Bench(name) => {
+                let (table, fits) = bench::measure(name.as_deref())?;
+                print!("{table}");
+                if !fits {
+                    eprintln!("a frame or a stage takes longer than its budget");
+                    return Ok(ExitCode::FAILURE);
+                }
+            }
+        }
+        Ok(ExitCode::SUCCESS)
+    }
+
+    /// Frames before the picture, so that the history of stages such as GTAO has settled.
+    const SETTLE: u32 = 8;
+
+    fn picture(name: &str, path: &std::path::Path, size: [u32; 2]) -> Result {
+        let sample = samples::find(name)?;
+        let gpu = pollster::block_on(Gpu::new())?;
+        let canvas = Canvas::new(&gpu, size);
+        let mut drawer = Drawer::new(&gpu, Canvas::FORMAT);
+        let state = State::new(&sample);
+        drawer.set(&gpu, &sample, &state);
+        for _ in 0..SETTLE {
+            drawer.draw(
+                &gpu,
+                &canvas.frame(),
+                &sample,
+                &state,
+                sample.key_time,
+                Some(1.0),
+            );
+        }
+        let rgba = canvas.read(&gpu)?;
+        let file = std::fs::File::create(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), size[0], size[1]);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder.write_header()?.write_image_data(&rgba)?;
+        if let Some(e) = drawer.error() {
+            return Err(format!("drawn without post effects: {e}").into());
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        fn args(text: &str) -> Vec<OsString> {
+            text.split_whitespace().map(OsString::from).collect()
+        }
+
+        #[test]
+        fn each_command_and_its_mistakes() {
+            assert!(matches!(parse(args("")).unwrap(), Some(Command::List)));
+            assert!(parse(args("--help")).unwrap().is_none());
+            assert!(
+                matches!(parse(args("bloom")).unwrap(), Some(Command::Show(n)) if n == "bloom")
+            );
+            assert!(matches!(
+                parse(args("--bench")).unwrap(),
+                Some(Command::Bench(None))
+            ));
+            assert!(matches!(
+                parse(args("bloom --bench")).unwrap(),
+                Some(Command::Bench(Some(n))) if n == "bloom"
+            ));
+            let Some(Command::Picture(n, path, size)) =
+                parse(args("bloom --picture a.png --size 640x360")).unwrap()
+            else {
+                panic!("a picture");
+            };
+            assert_eq!(
+                (n.as_str(), path, size),
+                ("bloom", "a.png".into(), [640, 360])
+            );
+            assert!(parse(args("--picture a.png")).is_err());
+            assert!(parse(args("bloom --picture a.png --bench")).is_err());
+            assert!(parse(args("bloom --size 0x9")).is_err());
+            assert!(parse(args("bloom --size wide")).is_err());
+            assert!(parse(args("bloom --loud")).is_err());
+        }
+
+        #[test]
+        fn the_help_and_the_list_need_no_graphics_card() {
+            assert_eq!(run(args("--help")).unwrap(), ExitCode::SUCCESS);
+            assert_eq!(run(args("")).unwrap(), ExitCode::SUCCESS);
+            assert!(run(args("nothing --picture x.png")).is_err());
+        }
+    }
+}

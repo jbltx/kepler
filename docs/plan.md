@@ -28,7 +28,7 @@ Your decisions:
 | Physics | Jolt 5.7 through `oxijolt`, confirmed by a trial in M0. Rapier is the fallback. | See "Physics" below. |
 | ECS | Our own, small | Snapshots must restore exact row order, or iteration differs after a rollback. General-purpose ECS crates don't promise that. |
 | Editor UI | egui on the shared renderer | Native and web from one codebase, no CEF. Game UI is a separate data-driven system, in M2. |
-| Gameplay | UGAS `1.0.0-draft.40`, vendored and checksummed | Native Rust runtime, graded by the UGAS conformance corpora. |
+| Gameplay | UGAS `1.0.0-draft.41`, vendored and checksummed | Native Rust runtime, graded by the UGAS conformance corpora. |
 | License | Apache-2.0 | Permissive, with a patent grant. Compatible with UGAS (MIT). |
 
 ## Scripting numbers
@@ -177,7 +177,7 @@ A **block** is a folder with `block.toml`, `KB.md` (knowledge for agents), UGAS 
 What gets replaced: `engine/`, `editor/`, `tests/`, `docs/`, `CMakeLists.txt`, `README.md`, `.gitignore` and both files in `.github/workflows/`.
 
 What gets reused:
-- The UGAS schemas, conformance corpora and arena sample from [jbltx/UGAS](https://github.com/jbltx/UGAS), vendored at draft.40.
+- The UGAS schemas, conformance corpora and arena sample from [jbltx/UGAS](https://github.com/jbltx/UGAS), vendored at draft.41.
 - The bake-off's wasm host and task grader, as the start of `crates/sim/script` and its tests.
 
 The only change made so far outside the scratchpad is the `wasm32-unknown-unknown` target on the stable Rust toolchain.
@@ -202,10 +202,11 @@ The only change made so far outside the scratchpad is the `wasm32-unknown-unknow
 | Milestone | Contents |
 |---|---|
 | M2. Breadth | Hosted hub, audits and retrospectives, block registry, audio, animation, ragdoll, game UI (2D and 3D), action sets and remapping, post-processing, NPC behavior and perception, LLM-driven agents with journaled decisions |
-| M3. Multiplayer | Client-server with UGAS prediction, then peer-to-peer rollback through a relay |
-| M4. Platforms | Windows, Linux, Android and iOS packaging, web editor, wasm64 |
+| M3. Multiplayer | Client-server with UGAS prediction, then peer-to-peer rollback through a relay. Also spatial audio ([#411](https://github.com/jbltx/kepler/issues/411)), quality presets switched at run time ([#423](https://github.com/jbltx/kepler/issues/423)), and the first sample games in other genres ([#421](https://github.com/jbltx/kepler/issues/421)) |
+| M4. Platforms | Windows, Linux, Android and iOS packaging, web editor, wasm64. XR: WebXR and OpenXR for Valve and Meta, with stereo rendering ([#397](https://github.com/jbltx/kepler/issues/397)). Platform services, Steam first ([#359](https://github.com/jbltx/kepler/issues/359)), ads and in-app purchases ([#358](https://github.com/jbltx/kepler/issues/358)), text fields and touch for phones ([#357](https://github.com/jbltx/kepler/issues/357)) |
+| Kepler Cloud | In its own private repo. Accounts, and `kepler auth login` with a paste code or device flow as well as a localhost redirect ([#452](https://github.com/jbltx/kepler/issues/452)). Hosted hubs and relays. `kepler hub serve` stays in the engine for self-hosting |
 
-I'll plan each one when we reach it. M2 has [its own plan](plan-m2.md). LLM calls are never deterministic, so the replay journal records their answers as inputs.
+I'll plan each one when we reach it. M2 has [its own plan](plan-m2.md), and so does [M3](plan-m3.md). LLM calls are never deterministic, so the replay journal records their answers as inputs.
 
 ## Autonomous development
 

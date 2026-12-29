@@ -10,7 +10,7 @@ use std::{
     io::{BufRead, BufReader, Read, Write},
     net::TcpStream,
     process::{Command, Stdio},
-    sync::Arc,
+    sync::{Arc, mpsc},
     thread,
     time::{Duration, Instant},
 };
@@ -50,8 +50,9 @@ struct Seen {
 const RESTART: u64 = 400;
 
 /// Plays the hero as the page does: it follows the host's steps on a game of its own, checks each
-/// hash, and sends keys. Ends when the host closes the run.
-fn page(port: u16) -> Seen {
+/// hash, and sends keys. Says the tick of its new round as soon as it sees it. Ends when the host
+/// closes the run.
+fn page(port: u16, restarted: &mpsc::Sender<u64>) -> Seen {
     let mut request = format!("ws://127.0.0.1:{port}/live")
         .into_client_request()
         .unwrap();
@@ -91,6 +92,7 @@ fn page(port: u16) -> Seen {
             arena.input(input).unwrap();
             if *input == Input::Restart {
                 restart = Some(step.tick);
+                restarted.send(step.tick).unwrap();
             }
         }
         arena.tick().unwrap();
@@ -197,7 +199,8 @@ fn a_page_and_a_player_session_play_live_and_the_replay_needs_neither() {
     assert!(get("/live", &me, &elsewhere).contains("403"));
 
     let started = Instant::now();
-    let seen = thread::spawn(move || page(port));
+    let (restarted, restart) = mpsc::channel();
+    let seen = thread::spawn(move || page(port, &restarted));
 
     let claude = Agent {
         project: &project,
@@ -233,7 +236,12 @@ fn a_page_and_a_player_session_play_live_and_the_replay_needs_neither() {
     let sensed = sense_from(&claude, tick + 1);
     assert_eq!(sensed["sight"]["decision"], "stand", "{sensed}");
     // The page starts a new round. The session still drives the goblin, without asking again.
-    sense_from(&claude, RESTART + 20);
+    // The page counts from its own start, so the session waits for the tick it saw.
+    let Ok(restart) = restart.recv() else {
+        seen.join().unwrap();
+        panic!("the page saw no restart");
+    };
+    sense_from(&claude, restart + 1);
     let act = json!({ "type": "act", "action": { "walk": [0.0, 1.0] } });
     acted.push(call(&claude, &act)["tick"].as_u64().unwrap());
     claude.ok(&["close"]);
@@ -246,6 +254,7 @@ fn a_page_and_a_player_session_play_live_and_the_replay_needs_neither() {
     // In real time: 480 ticks are 8 seconds.
     assert!(started.elapsed() >= Duration::from_secs(7), "{rest}");
     assert_eq!(seen.with_mine, 5, "the page's keys, but not its decision");
+    assert_eq!(seen.restart, restart);
     assert!(*acted.last().unwrap() > seen.restart, "{acted:?}");
 
     // The file plays without host, page or session, and gives the hashes of the run that the page

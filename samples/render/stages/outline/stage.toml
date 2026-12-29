@@ -1,0 +1,36 @@
+# Ink lines where the depth jumps or the surface turns, as in a comic: Sobel on the depth, relative
+# to its distance, and on the normals. Only data and a shader, made of the engine's primitives.
+
+budget = 0.8
+
+[parameters]
+# Edges of depth above this, relative to the distance, become lines.
+depth = 0.08
+# Edges of the normals above this become lines.
+normal = 0.8
+# How dark the lines are, from 0 to 1.
+strength = 0.9
+
+[[steps]]
+use = "linear_depth"
+to = "metres"
+
+[[steps]]
+use = "edges"
+from = "metres"
+to = "depth_edges"
+of = "relative"
+
+[[steps]]
+use = "edges"
+from = "normals"
+to = "normal_edges"
+of = "direction"
+
+[[steps]]
+use = "pass"
+shader = "outline.wgsl"
+entry = "outline"
+reads = { source = "color", depth_edges = "depth_edges", normal_edges = "normal_edges" }
+writes = "color"
+values = ["depth", "normal", "strength"]

@@ -1,0 +1,16 @@
+# Multiplies the light by two to the power of `stops`, as a camera's exposure. Before tone mapping,
+# it decides which light ends up as white.
+
+budget = 0.3
+
+[parameters]
+# Doubles the light for each one. Negative darkens.
+stops = 0.0
+
+[[steps]]
+use = "pass"
+shader = "exposure.wgsl"
+entry = "exposure"
+reads = { source = "color" }
+writes = "color"
+values = ["stops"]

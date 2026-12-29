@@ -23,9 +23,17 @@ impl Time {
     pub const ZERO: Self = Self(0);
     pub(crate) const MAX: Self = Self(u64::MAX);
 
-    /// The shortest period an effect may have, 1/6000 s. The resolution may not exceed a millionth
+    /// The shortest period an effect may run with, 1/6000 s. The resolution may not exceed a millionth
     /// of a period.
     pub const MIN_PERIOD: Self = Self(1_000_000);
+
+    /// Whether the clock tells the executions of a period apart at this moment, so that an instance
+    /// may run with it (UGAS §9.3 rule 7). Never below [`MIN_PERIOD`](Self::MIN_PERIOD), and never at
+    /// the last number, where the clock has stopped.
+    #[must_use]
+    pub fn tells_apart(self, period: f64) -> bool {
+        self < Self::MAX && Self::from_seconds(period).is_some_and(|p| p >= Self::MIN_PERIOD)
+    }
 
     /// The nearest moment. `None` if the number is negative or not finite.
     #[must_use]
@@ -262,6 +270,42 @@ mod tests {
                 "{duration}"
             );
         }
+    }
+
+    /// A whole number of units can still be more than the clock holds.
+    #[test]
+    fn a_period_beyond_the_clock_is_its_last_moment() {
+        assert_eq!(Time::periods(6e9, 1), Time::MAX);
+        assert_eq!(Time::periods(12e9, 3), Time::MAX);
+    }
+
+    /// Before the first period, no execution is due that an end could meet.
+    #[test]
+    fn an_end_before_the_first_period_stays() {
+        assert_eq!(from_zero(1.0).matched(Time(1)), Time(1));
+    }
+
+    /// An instance of a document has two rounded numbers, so its end may lie two units from an
+    /// execution. Without a document, one unit is all that rounding loses.
+    #[test]
+    fn a_document_moves_an_end_by_two_units_and_no_more() {
+        let resumed = Schedule {
+            start: Time::ZERO,
+            age: at(0.5),
+            period: 1.0,
+        };
+        let execution = at(0.5);
+        for off in [1, 2] {
+            assert_eq!(resumed.matched(Time(execution.0 + off)), execution, "{off}");
+            assert_eq!(resumed.matched(Time(execution.0 - off)), execution, "{off}");
+        }
+        let far = Time(execution.0 + 3);
+        assert_eq!(resumed.matched(far), far);
+
+        let fresh = from_zero(1.0);
+        assert_eq!(fresh.matched(Time(at(1.0).0 + 1)), at(1.0));
+        let far = Time(at(1.0).0 + 2);
+        assert_eq!(fresh.matched(far), far);
     }
 
     #[test]

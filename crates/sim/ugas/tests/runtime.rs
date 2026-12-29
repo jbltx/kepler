@@ -9,8 +9,8 @@ use kepler_ugas::content::{
 };
 use kepler_ugas::{
     AbilityId, ActiveEffect, AttributeId, ControllerId, CurveId, EffectId, EffectSpec, Event,
-    EventKind, Events, MissingContent, Overflow, Rejected, TagId, Time, add_controller, advance,
-    apply, check, grant, install, remove, settle, tick, ungrant, view,
+    EventKind, Events, MissingContent, Overflow, Rejected, TagId, Time, Unfit, add_controller,
+    advance, apply, check, grant, install, remove, settle, tick, ungrant, view,
 };
 use std::num::NonZeroU32;
 use std::sync::Arc;
@@ -172,6 +172,21 @@ fn a_call_at_an_instant_comes_before_what_is_due() {
     assert!(remove(&mut world, entity, handle).unwrap());
     schedule.tick(&mut world).unwrap();
     assert_eq!(health(&world, entity), 100.0);
+}
+
+/// Each tick runs up to its end. The 61st one ends after 1 s, so the execution there is done.
+#[test]
+fn a_tick_runs_until_it_ends() {
+    let mut world = world(vec![burn("Burn", 2.0, 1.0)]);
+    let entity = spawn(&mut world);
+    apply(&mut world, entity, spec("Burn")).unwrap();
+    let schedule = schedule();
+    for _ in 0..60 {
+        schedule.tick(&mut world).unwrap();
+    }
+    assert_eq!(health(&world, entity), 100.0);
+    schedule.tick(&mut world).unwrap();
+    assert_eq!(health(&world, entity), 99.0);
 }
 
 /// These lengths are half units, which `f64` can't hold exactly: UGAS §9.3 rule 7. In the last case
@@ -468,16 +483,22 @@ fn content_is_not_state_but_state_needs_it() {
 
     apply(&mut full, entity, spec("Buff")).unwrap();
     let save = full.save().unwrap();
-    assert_eq!(check(&full), Ok(()));
+    assert_eq!(check(&full, None), Ok(()));
     let mut empty = world(vec![]);
     empty.load(&save).unwrap();
     let buff = EffectId::of("Buff");
-    assert_eq!(check(&empty), Err(MissingContent::Effect(buff)));
+    assert_eq!(
+        check(&empty, None),
+        Err(Unfit::Missing(MissingContent::Effect(buff)))
+    );
     let mut nobody = World::new();
     install(&mut nobody, Arc::new(Content::default()));
     nobody.load(&save).unwrap();
     let hero = ControllerId::of(HERO);
-    assert_eq!(check(&nobody), Err(MissingContent::Controller(hero)));
+    assert_eq!(
+        check(&nobody, None),
+        Err(Unfit::Missing(MissingContent::Controller(hero)))
+    );
 }
 
 #[test]
@@ -737,7 +758,6 @@ fn content_that_cannot_work_is_refused() {
         vec![lasting("A", 0.0)],
         vec![lasting("A", f64::INFINITY)],
         vec![burn("A", 1.0, 0.0)],
-        vec![burn("A", 1.0, 1e-5)],
         vec![burn("A", 1.0, f64::NAN)],
         vec![instant(burn("A", 1.0, 1.0))],
         vec![instant(EffectDef {
@@ -1249,7 +1269,10 @@ fn a_changed_effect_that_lacks_a_value_is_found_after_a_load() {
         let mut new = world(vec![changed]);
         new.load(&save).unwrap();
         let buff = EffectId::of("Buff");
-        assert_eq!(check(&new), Err(MissingContent::Values(buff)));
+        assert_eq!(
+            check(&new, None),
+            Err(Unfit::Missing(MissingContent::Values(buff)))
+        );
     }
 }
 
@@ -1271,4 +1294,143 @@ fn a_cost_can_be_checked_if_its_new_minimum_is_not_in_the_state() {
     install(&mut new, Arc::new(content(cost(), vec![changed]).unwrap()));
     new.load(&old.save().unwrap()).unwrap();
     assert!(view(&new, entity).unwrap().affordable(spec("Cost")));
+}
+
+/// Errors name what failed, so that a log says what to fix.
+#[test]
+fn each_error_says_what_it_is_about() {
+    let invalid = InvalidContent {
+        name: "Burn".into(),
+        why: "the period is too short",
+    };
+    assert_eq!(invalid.to_string(), "`Burn`: the period is too short");
+
+    let mut world = world(vec![]);
+    let overflow = Overflow {
+        target: spawn(&mut world),
+        effect: EffectId::of("Burn"),
+        attribute: AttributeId::of(HEALTH),
+    };
+    let text = format!("a Base Value would not be finite: {overflow:?}");
+    assert_eq!(overflow.to_string(), text);
+
+    for missing in [
+        MissingContent::Controller(ControllerId::of(HERO)),
+        MissingContent::Effect(EffectId::of("Burn")),
+    ] {
+        assert_eq!(
+            missing.to_string(),
+            format!("the content lacks {missing:?}")
+        );
+        assert_eq!(Unfit::from(missing).to_string(), missing.to_string());
+    }
+    let expected = Unfit::Expected {
+        clock: at(0.5),
+        expected: at(1.0),
+    };
+    let text = "the UGAS clock is at 0.5 s, not at the expected 1 s";
+    assert_eq!(expected.to_string(), text);
+    let entity = overflow.target;
+    let overdue = Unfit::Overdue {
+        entity,
+        at: at(1.5),
+    };
+    let text = format!("{entity:?} has something due at 1.5 s, that the UGAS clock has passed");
+    assert_eq!(overdue.to_string(), text);
+    let burn = EffectId::of("Burn");
+    let window = Unfit::Window {
+        entity,
+        effect: burn,
+    };
+    let text = format!("the UGAS clock can't tell the executions of {burn:?} on {entity:?} apart");
+    assert_eq!(window.to_string(), text);
+    assert_eq!(
+        Rejected::Period.to_string(),
+        "the clock can't tell the executions of the period apart"
+    );
+}
+
+/// #412, UGAS §14.6: a tick catches up on the time from the clock to the world's tick. A world's
+/// ticks move the clock along, so a clock far behind comes from bytes from outside, and a tick would
+/// stall on it. The caller expects the clock at its tick.
+#[test]
+fn a_clock_that_is_not_at_the_expected_time_is_refused() {
+    let mut world = world(vec![burn("Burn", 1.0, 0.05)]);
+    let entity = spawn(&mut world);
+    apply(&mut world, entity, spec("Burn")).unwrap();
+    let mut ugas = Schedule::new();
+    ugas.add("ugas", tick);
+    for _ in 0..3 {
+        ugas.tick(&mut world).unwrap();
+    }
+    // The first execution is due at the clock, after the third tick: that is no catch-up.
+    assert_eq!(health(&world, entity), 100.0);
+    let at_tick = |world: &World| Some(Time::from_ticks(world.tick()));
+    assert_eq!(check(&world, at_tick(&world)), Ok(()));
+
+    Schedule::new().tick(&mut world).unwrap();
+    let behind = Unfit::Expected {
+        clock: Time::from_ticks(3),
+        expected: Time::from_ticks(4),
+    };
+    assert_eq!(check(&world, at_tick(&world)), Err(behind));
+    // Without a count of its own, the caller takes the clock as it is.
+    assert_eq!(check(&world, None), Ok(()));
+    let ahead = Unfit::Expected {
+        clock: Time::from_ticks(3),
+        expected: Time::from_ticks(2),
+    };
+    assert_eq!(check(&world, Some(Time::from_ticks(2))), Err(ahead));
+}
+
+/// UGAS §9.1 test 6: the clock must tell the executions of a period apart where it is applied.
+#[test]
+fn a_period_the_clock_cannot_tell_apart_is_rejected() {
+    let shortest = Time::MIN_PERIOD.seconds();
+    let short = content(vec![burn("Short", 1.0, shortest / 2.0)], vec![]).unwrap();
+    let warning = &short.warnings()[0];
+    assert_eq!(warning.name, "Short");
+    assert!(
+        warning.why.starts_with("a period below 1/6000 s"),
+        "{warning}"
+    );
+    let fine = content(vec![burn("Shortest", 1.0, shortest)], vec![]).unwrap();
+    assert_eq!(fine.warnings(), []);
+    let mut world = world(vec![
+        burn("Short", 1.0, shortest / 2.0),
+        burn("Shortest", 1.0, shortest),
+        burn("Burn", 1.0, 0.5),
+    ]);
+    let entity = spawn(&mut world);
+    let rejected = apply(&mut world, entity, spec("Short"));
+    assert_eq!(rejected.unwrap_err(), Rejected::Period);
+    apply(&mut world, entity, spec("Shortest")).unwrap();
+    // Where the clock stops, no period is told apart.
+    advance(&mut world, Time::from_seconds(1e18).unwrap()).unwrap();
+    let rejected = apply(&mut world, entity, spec("Burn"));
+    assert_eq!(rejected.unwrap_err(), Rejected::Period);
+}
+
+/// UGAS §9.3 rule 4: what is due at the current instant waits for the calls made at it. Here the
+/// content shortened the period after a save, so executions are due even before it. `check` refuses
+/// that state, but a caller that skips it must still not catch up at once.
+#[test]
+fn advancing_to_the_current_instant_does_nothing() {
+    let mut old = world(vec![burn("Burn", 10.0, 1.0)]);
+    let entity = spawn(&mut old);
+    apply(&mut old, entity, spec("Burn")).unwrap();
+    advance(&mut old, at(5.0)).unwrap();
+    assert_eq!(health(&old, entity), 96.0);
+
+    let mut new = world(vec![burn("Burn", 10.0, 0.25)]);
+    new.load(&old.save().unwrap()).unwrap();
+    let overdue = Unfit::Overdue {
+        entity,
+        at: at(1.25),
+    };
+    assert_eq!(check(&new, None), Err(overdue));
+    advance(&mut new, at(5.0)).unwrap();
+    assert_eq!(health(&new, entity), 96.0);
+    advance(&mut new, at(5.1)).unwrap();
+    assert!(health(&new, entity) < 96.0);
 }

@@ -48,6 +48,9 @@ pub enum Reason {
     NotSupported,
     /// The time to advance by is negative or not finite.
     InvalidTime,
+    /// The times of a record don't fit the clock (UGAS §14.3.3): the clock can't tell the executions
+    /// of its period apart where it began, now, or where an advance would run it to.
+    ClockMismatch,
 }
 
 /// A document that wasn't accepted. Nothing has changed.
@@ -242,7 +245,7 @@ pub fn capture_without(
     let config = content.controller(gc.config);
     let config = config.ok_or(CaptureError::Missing(MissingContent::Controller(gc.config)))?;
     let document = write(content, config, gc, now, owner).map_err(CaptureError::Missing)?;
-    check(content, &document, &[config]).map_err(CaptureError::Refused)?;
+    check(content, &document, &[config], now).map_err(CaptureError::Refused)?;
     Ok(document)
 }
 
@@ -396,9 +399,15 @@ fn in_document_order(
     active
 }
 
-/// Checks everything of UGAS §14.4.1 but the owner and the Current Values. One of the configurations
-/// must have all attributes of the document, and no others: a document doesn't say which it is for.
-fn check(content: &Content, document: &Snapshot, configs: &[&Config]) -> Result<(), Refused> {
+/// Checks everything of UGAS §14.4.1 but the owner and the Current Values, for a clock at `now`. One
+/// of the configurations must have all attributes of the document, and no others: a document doesn't
+/// say which it is for.
+fn check(
+    content: &Content,
+    document: &Snapshot,
+    configs: &[&Config],
+    now: Time,
+) -> Result<(), Refused> {
     document.check_form()?;
     let configs = check_names(content, document, configs)?;
 
@@ -427,7 +436,7 @@ fn check(content: &Content, document: &Snapshot, configs: &[&Config]) -> Result<
     if let Some(name) = lacking.as_deref().and_then(<[_]>::first) {
         return refuse(Reason::ContentMismatch, format!("`{name}` has no value"));
     }
-    check_clock(content, document)
+    check_clock(content, document, now)
 }
 
 /// The first attribute set or attribute that this configuration doesn't have.
@@ -535,16 +544,28 @@ fn check_record(
     Ok(())
 }
 
-/// Refuses an instance whose next execution the clock can't reach: it would silently stop.
-fn check_clock(content: &Content, document: &Snapshot) -> Result<(), Refused> {
+/// Refuses a record outside the window of a clock at `now` (UGAS §14.3.3): the clock must tell its
+/// executions apart now, and reach back to where it began. Else they stop or pile up at one instant.
+/// UGAS asks this of active records. A waiting one would start outside it, so it is refused too.
+fn check_clock(content: &Content, document: &Snapshot, now: Time) -> Result<(), Refused> {
     for record in &document.active_effects {
         let effect = content.known(EffectId::of(&record.effect_class));
-        if let (Some(period), Some(state)) = (effect.period, record.periodic_state)
+        let Some(period) = effect.period else {
+            continue;
+        };
+        if !now.tells_apart(period.seconds) {
+            let detail = format!(
+                "the clock can't tell the executions of `{}` apart",
+                effect.name
+            );
+            return refuse(Reason::ClockMismatch, detail);
+        }
+        if let Some(state) = record.periodic_state
             && state.execution_count > 0
             && Time::periods(period.seconds, state.execution_count + 1) == Time::MAX
         {
             let detail = format!("`{}` is older than the clock can count", effect.name);
-            return refuse(Reason::NotSupported, detail);
+            return refuse(Reason::ClockMismatch, detail);
         }
     }
     Ok(())
@@ -578,7 +599,7 @@ pub fn restore(
         let detail = "the content lacks the configuration of the entity";
         return refuse(Reason::UnknownReference, detail);
     };
-    check(&content, document, &[config])?;
+    check(&content, document, &[config], clock.now)?;
     if document.owner_actor_id != owner {
         let detail = format!("it belongs to `{}`", document.owner_actor_id);
         return refuse(Reason::UnknownReference, detail);
@@ -724,4 +745,41 @@ fn check_values(content: &Content, gc: &Controller, document: &Snapshot) -> Resu
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// UGAS §14.3.3. The remaining time is computed again from the period, because `f64` seconds
+    /// from the end would differ in the last bits.
+    #[test]
+    fn an_end_at_an_execution_is_a_whole_number_of_periods_away() {
+        let mut differ = 0;
+        for period in [0.1, 0.3, 0.7, 1.3, 2.5, 1.0 / 3.0, 1.0 / 60.0, 2.0 / 7.0] {
+            let schedule = Schedule {
+                start: Time::ZERO,
+                age: Time::ZERO,
+                period,
+            };
+            for executions in 0..4 {
+                for further in 1..40 {
+                    let end = schedule.execution(executions + 1 + further);
+                    let first = schedule.execution(executions);
+                    let now = first.after(Time::from_seconds(period / 3.0).unwrap());
+                    let (elapsed, remaining) = timers(Some(schedule), executions, Some(end), now);
+                    let (elapsed, remaining) = (elapsed.unwrap(), remaining.unwrap());
+                    let next = period - elapsed;
+                    assert_eq!(
+                        remaining,
+                        next + further as f64 * period,
+                        "{period} {further}"
+                    );
+                    differ += u32::from(remaining != end.since(now).seconds());
+                }
+            }
+        }
+        // Otherwise the end would say so by itself.
+        assert!(differ > 0);
+    }
 }

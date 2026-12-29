@@ -65,7 +65,7 @@ fn catches_planted_bugs() -> Result {
         let mut test = miri(&["test", "--lib", "--", "--exact", test]);
         test.current_dir(&folder)
             .env("CARGO_TARGET_DIR", folder.join("target"));
-        planted::must_catch(bug, &mut test, says)?;
+        planted::must_catch(bug, &mut test, &[says])?;
     }
     Ok(())
 }
