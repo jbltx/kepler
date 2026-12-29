@@ -21,9 +21,23 @@ use std::collections::BTreeMap;
 /// look at different ticks, by their creation order.
 pub const PERIOD: u64 = 5;
 
-/// Which way a goblin looks at the start: away from the player, towards the lava. Arena doesn't read
-/// the rotation of a placement yet.
+/// Which way an observer looks whose placement has no rotation: +Z. In the arena, that is away from
+/// the player, towards the lava.
 pub const START_FACING: [f64; 3] = [0.0, 0.0, 1.0];
+
+/// Which way an observer with this rotation looks at the start, along the ground: +Z turned by the
+/// quaternion x, y, z, w, without its height. `None` if that leaves no way, as when it looks straight
+/// up or down.
+pub(crate) fn start_facing(rotation: Option<[f64; 4]>) -> Option<[f64; 3]> {
+    let Some([x, y, z, w]) = rotation else {
+        return Some(START_FACING);
+    };
+    // The third column of the rotation matrix, times the squared length of the quaternion, which
+    // needn't be 1.
+    let facing = [2.0 * (x * z + w * y), 0.0, w * w - x * x - y * y + z * z];
+    let along = facing[0] * facing[0] + facing[2] * facing[2];
+    (along.is_finite() && along > 0.0).then_some(facing)
+}
 
 const DEAD: &str = "State.Dead";
 
@@ -151,5 +165,30 @@ mod tests {
             assert!(due.windows(2).all(|w| w[1] - w[0] == PERIOD), "{due:?}");
         }
         assert!(is_due(0, 0) && is_due(PERIOD - 1, 1) && !is_due(1, 0));
+    }
+
+    #[test]
+    fn a_rotation_turns_the_start_facing() {
+        let half = core::f64::consts::FRAC_1_SQRT_2;
+        assert_eq!(start_facing(None), Some(START_FACING));
+        assert_eq!(start_facing(Some([0.0, 0.0, 0.0, 1.0])), Some(START_FACING));
+        // Half a turn about Y, of length 2: the length doesn't change the way.
+        assert_eq!(
+            start_facing(Some([0.0, 2.0, 0.0, 0.0])),
+            Some([0.0, 0.0, -4.0])
+        );
+        // A quarter turn about Y: +Z goes to +X.
+        let quarter = start_facing(Some([0.0, half, 0.0, half])).unwrap();
+        assert!(
+            (quarter[0] - 1.0).abs() < 1e-12 && quarter[2].abs() < 1e-12,
+            "{quarter:?}"
+        );
+        // A quarter turn about X looks straight down, and nothing turns about nothing.
+        assert_eq!(
+            start_facing(Some([half, 0.0, 0.0, half])).map(|f| f[0]),
+            None
+        );
+        assert_eq!(start_facing(Some([0.0; 4])), None);
+        assert_eq!(start_facing(Some([1e300, 0.0, 1e300, 0.0])), None);
     }
 }

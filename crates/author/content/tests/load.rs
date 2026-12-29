@@ -220,6 +220,19 @@ fn the_scene_of_the_arena_is_data() {
     assert_eq!(scene.spawn_points[0].tags, ["Spawn.Player"]);
 }
 
+#[test]
+fn a_placement_has_the_rotation_of_its_document() {
+    let loaded = arena_changed(
+        "arena_scene.yaml",
+        "    instanceId: goblin-2\n",
+        "    instanceId: goblin-2\n    rotation: [0, 0.5, 0, -0.5]\n",
+    );
+    assert_eq!(loaded.problems, []);
+    let scene = &loaded.game.unwrap().scenes[0];
+    let rotations: Vec<_> = scene.placements.iter().map(|p| p.rotation).collect();
+    assert_eq!(rotations, [None, None, Some([0.0, 0.5, 0.0, -0.5])]);
+}
+
 /// The configuration and the placement both give tags and Base Values.
 #[test]
 fn a_placement_changes_only_its_own_entity() {
@@ -567,7 +580,6 @@ fn what_the_engine_cannot_do_is_an_error() {
         ),
         (scene("placements: []\nextends: [Arena]"), "/extends"),
         (goblin("enabled: false"), "/placements/0/enabled"),
-        (goblin("rotation: [0, 0, 0, 1]"), "/placements/0/rotation"),
         (
             goblin("startupEffects: [LavaBurnEffect]"),
             "/placements/0/startupEffects",

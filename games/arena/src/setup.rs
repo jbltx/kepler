@@ -3,6 +3,7 @@
 use crate::behavior::Behaviors;
 use crate::game::{BODY, middle};
 use crate::input::{self, Actions, problem};
+use crate::perception::start_facing;
 use kepler_content::{Document, Format, Game, Kind, Load, Problem, Scene, Value, check, load};
 use kepler_math::{Transform, Vec3};
 use kepler_replay::Header;
@@ -86,6 +87,13 @@ impl Setup {
         let scene = game.scenes[0].clone();
 
         for (i, placement) in scene.placements.iter().enumerate() {
+            if start_facing(placement.rotation).is_none() {
+                let path = format!("/placements/{i}/rotation");
+                let message = "arena turns a placement along the ground, and this rotation faces \
+                               straight up or down"
+                    .into();
+                problems.push(problem(document, &path, message));
+            }
             let place = placement
                 .position
                 .map(|feet| BODY.check_query(at(middle(feet))));

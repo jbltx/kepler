@@ -140,6 +140,55 @@ fn who_sees_all_around_sees_the_player_from_the_start() {
     assert!(arena.aware_of("nobody").is_empty());
 }
 
+/// goblin-1 with a rotation about Y in its placement.
+fn turned(rotation: &str) -> Result<Arc<Setup>, Refused> {
+    let to = format!("    instanceId: goblin-1\n    rotation: {rotation}\n");
+    changed(&[(SCENE, "    instanceId: goblin-1\n", &to)])
+}
+
+/// Whom each goblin saw after its first look.
+fn first_look(setup: &Arc<Setup>) -> [Vec<String>; 2] {
+    let mut arena = Arena::new(setup, 7);
+    for _ in 0..5 {
+        kepler_replay::Game::tick(&mut arena).unwrap();
+    }
+    ["goblin-1", "goblin-2"].map(|name| arena.aware_of(name))
+}
+
+#[test]
+fn a_goblin_looks_where_its_placement_turns_it() {
+    let none: Vec<String> = vec![];
+    let ahead = Arc::new(Setup::from_texts(&DOCUMENTS).unwrap());
+    assert_eq!(first_look(&ahead), [none.clone(), none.clone()]);
+    // About 136 degrees about Y, of length 1.08: from +Z towards the hero, 5.8 m away.
+    let setup = turned("[0, -1, 0, 0.4]").unwrap();
+    let facing = Arena::new(&setup, 7).sight("goblin-1").unwrap().facing;
+    assert_eq!(facing, [-0.8, 0.0, 0.4 * 0.4 - 1.0]);
+    let sight = Arena::new(&setup, 7).sight("goblin-2").unwrap().facing;
+    assert_eq!(sight, [0.0, 0.0, 1.0]);
+    assert_eq!(first_look(&setup), [vec!["player-1".to_owned()], none]);
+}
+
+#[test]
+fn a_goblin_that_faces_up_or_down_is_refused() {
+    for rotation in ["[0.7071, 0, 0, 0.7071]", "[0, 0, 0, 0]"] {
+        let Refused(problems) = turned(rotation).unwrap_err();
+        let said: Vec<_> = problems
+            .iter()
+            .map(|p| (&p.path[..], &p.message[..]))
+            .collect();
+        assert_eq!(
+            said,
+            [(
+                "/placements/1/rotation",
+                "arena turns a placement along the ground, and this rotation faces straight up or \
+                 down"
+            )],
+            "{rotation}"
+        );
+    }
+}
+
 /// Where goblin-2 is at each `observe` of the playtest, along the ground.
 fn walked(setup: &Arc<Setup>) -> Vec<[f32; 2]> {
     let mut at = vec![];

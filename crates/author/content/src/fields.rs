@@ -106,6 +106,11 @@ impl<'a> Fields<'a> {
     }
 
     pub fn point(&mut self, key: &'static str) -> Option<[f64; 3]> {
+        self.numbers(key)
+    }
+
+    /// A list of exactly `N` numbers.
+    pub fn numbers<const N: usize>(&mut self, key: &'static str) -> Option<[f64; N]> {
         let list = self.get(key)?.as_list()?;
         let numbers: Vec<f64> = list.iter().filter_map(Value::as_number).collect();
         numbers.try_into().ok()

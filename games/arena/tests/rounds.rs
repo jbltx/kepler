@@ -522,3 +522,91 @@ fn a_restart_starts_a_new_round_and_the_tick_goes_on() {
         arena.world().hash().unwrap()
     );
 }
+
+#[test]
+fn on_the_tick_it_falls_no_region_holds_the_hero() {
+    let mut arena = weak_hero();
+    walk_into_lava(&mut arena);
+    assert!(arena.regions_of("player-1").is_empty());
+    assert!(!has(&arena, "State.Debuff.Burning"));
+}
+
+/// A hero of 5 Health who starts in the lava, with these other changes.
+fn in_lava(changes: &[(&str, &str, &str)]) -> Arena {
+    let scene = "arena_scene.yaml";
+    let hero = (
+        scene,
+        "    position: [0, 0, 0]\n    team: Player\n",
+        "    position: [0, 0, 10]\n    team: Player\n    attributeOverrides:\n      Health: 5\n",
+    );
+    let changes: Vec<_> = [hero].into_iter().chain(changes.iter().copied()).collect();
+    Arena::new(&changed(&changes).unwrap(), 7)
+}
+
+/// Ticks until the hero goes down, then until it stands again.
+fn stand_up(arena: &mut Arena) {
+    let mut fell = false;
+    for _ in 0..600 {
+        arena.tick().unwrap();
+        let is_down = actor(arena, "player-1").is_down;
+        fell |= is_down;
+        if fell && !is_down {
+            return;
+        }
+    }
+    panic!("the hero never stood up again");
+}
+
+#[test]
+fn a_hero_who_stands_up_where_it_fell_burns_again() {
+    // Two burns for each life, a second apart. The new life stands up in the next tick.
+    let scene = "arena_scene.yaml";
+    let mut arena = in_lava(&[
+        (scene, "      Health: 5\n", "      Health: 10\n"),
+        (
+            "rounds_rules.yaml",
+            "defaultBaseValue: 3.0",
+            "defaultBaseValue: 0",
+        ),
+        (scene, "position: [0, 0, -8]", "position: [0, 0, 10]"),
+    ]);
+    stand_up(&mut arena);
+    // In the tick it stands up, the new life enters the lava and burns.
+    assert_eq!(arena.regions_of("player-1"), ["LavaPit"]);
+    assert!(
+        has(&arena, "State.Debuff.Burning"),
+        "the new life doesn't burn"
+    );
+    assert_eq!(arena.value("player-1", "Health"), Some(5.0));
+    ticks(&mut arena, 60);
+    assert_eq!(arena.outcome(), Some(Outcome::Lost));
+}
+
+#[test]
+fn a_round_won_while_the_hero_is_down_stays_won() {
+    let scene = "arena_scene.yaml";
+    let mut arena = in_lava(&[
+        (scene, "position: [5, 0, 3]", "position: [1, 0, 10]"),
+        (scene, "      Health: 60\n", "      Health: 10\n"),
+        (
+            scene,
+            "    position: [-4, 0, 6]\n",
+            "    position: [-1, 0, 10]\n    attributeOverrides:\n      Health: 10\n",
+        ),
+    ]);
+    // The hero falls first, then a second later both goblins do.
+    ticks(&mut arena, 2);
+    assert!(actor(&arena, "player-1").is_down);
+    assert_eq!(arena.outcome(), None);
+    ticks(&mut arena, 70);
+    assert_eq!(arena.outcome(), Some(Outcome::Won));
+    assert!(has(&arena, "Round.Won"));
+    // Past the three seconds of the respawn: it would stand up without the tag.
+    ticks(&mut arena, 240);
+    assert_eq!(arena.outcome(), Some(Outcome::Won));
+    assert!(
+        has(&arena, "Round.Won"),
+        "the outcome says won, the hero doesn't"
+    );
+    assert!(actor(&arena, "player-1").is_down);
+}

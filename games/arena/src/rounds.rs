@@ -3,6 +3,7 @@
 
 use crate::game::{MIDDLE, Rules, middle};
 use crate::minds::{Minds, Order};
+use crate::regions;
 use kepler_ecs::{Component, Entity, Resource, World};
 use kepler_math::{Pcg32, Transform, Vec3};
 use kepler_physics::{Body, Joint, Motion, Physics, Shape};
@@ -151,6 +152,7 @@ fn fall(world: &mut World, entity: Entity) {
         }
     }
     world.remove::<Anchor>(entity);
+    regions::leave(world, entity);
     // An order to chase it ends here. Else a goblin would chase a new life that it never saw.
     let tick = world.tick();
     world.resource_mut::<Minds>().0.retain(|_, mind| {
@@ -202,12 +204,16 @@ fn fall(world: &mut World, entity: Entity) {
 }
 
 /// Stands up who is due, at the start of the tick: a new controller, as at the start of the game,
-/// and a character at the spawn point. Its ragdoll goes.
+/// and a character at the spawn point. Its ragdoll goes. Nobody stands up once the round is over:
+/// the new controller wouldn't have the effect of the outcome.
 pub(crate) fn respawns(world: &mut World) {
     let rules = Rules::of(world);
     let Some(respawn) = &rules.respawn else {
         return;
     };
+    if world.resource::<Round>().outcome.is_some() {
+        return;
+    }
     let tick = world.tick();
     let due = world.read::<Down>().get(rules.player).cloned();
     let Some(down) = due.filter(|d| d.stands_at.is_some_and(|at| at <= tick)) else {
