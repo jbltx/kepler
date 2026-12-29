@@ -3,6 +3,7 @@
 use crate::{
     Result,
     clock::Clock,
+    join::Server,
     live::{Link, Live, Then},
     show::{Seen, Show},
 };
@@ -33,6 +34,20 @@ pub struct Player<S: Show> {
     now: Vec<Seen>,
     /// The host whose run this shows, if a host owns it.
     live: Option<Live<Input<S>>>,
+    /// The server whose snapshots this shows, if a server owns the run.
+    server: Option<Box<dyn Server<Input<S>>>>,
+    /// Whether a snapshot of the server came.
+    loaded: bool,
+}
+
+/// Who owns a run that the player only shows.
+pub enum Owner<I> {
+    /// A host that sends each tick's inputs, such as `kepler play arena --hub`. Only the page has
+    /// a way to one yet.
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    Host(Box<dyn Link<I>>),
+    /// A server that sends snapshots, such as `kepler serve-game`.
+    Server(Box<dyn Server<I>>),
 }
 
 /// What to draw in a frame.
@@ -61,7 +76,31 @@ impl<S: Show> Player<S> {
             inputs: BTreeMap::new(),
             before: BTreeMap::new(),
             live: None,
+            server: None,
+            loaded: false,
         }
+    }
+
+    /// Shows a run that somebody else owns, or plays its own without an owner.
+    pub fn owned(show: S, owner: Option<Owner<Input<S>>>) -> Self {
+        match owner {
+            Some(Owner::Host(link)) => Self::live(show, link),
+            Some(Owner::Server(server)) => Self::joined(show, server),
+            None => Self::new(show),
+        }
+    }
+
+    /// Shows the run of a server, from its snapshots.
+    pub fn joined(show: S, server: Box<dyn Server<Input<S>>>) -> Self {
+        Self {
+            server: Some(server),
+            ..Self::new(show)
+        }
+    }
+
+    /// Whether another program owns the run, so that the time, a pause and a step are its.
+    fn is_owned(&self) -> bool {
+        self.live.is_some() || self.server.is_some()
     }
 
     /// Shows the run of a host, from the state that it sends first.
@@ -96,6 +135,9 @@ impl<S: Show> Player<S> {
     pub(crate) fn advance(&mut self, elapsed: Duration) -> Result {
         if self.live.is_some() {
             return self.follow(elapsed);
+        }
+        if self.server.is_some() {
+            return self.mirror(elapsed);
         }
         if self.paused {
             return Ok(());
@@ -169,6 +211,32 @@ impl<S: Show> Player<S> {
         Ok(())
     }
 
+    /// Shows the newest snapshot of the server. The clock only blends from the one before.
+    fn mirror(&mut self, elapsed: Duration) -> Result {
+        let Some(server) = &mut self.server else {
+            return Ok(());
+        };
+        let newest = server.newest();
+        // A tick went by without a new one: show it as it is, without blending.
+        if self.clock.advance(elapsed) > 0 {
+            self.before.clear();
+        }
+        let Some(state) = newest else {
+            return Ok(());
+        };
+        self.game.world_mut().load(&state)?;
+        self.game.check()?;
+        if !self.loaded {
+            self.loaded = true;
+            self.now.clear();
+        }
+        let before = self.now.drain(..);
+        self.before = before.map(|seen| (seen.key, seen.thing.at)).collect();
+        self.now = self.show.see(&self.game);
+        self.clock = Clock::default();
+        Ok(())
+    }
+
     /// The state of the host, at the tick where it goes on.
     fn load(&mut self, bytes: &[u8], tick: u64, hash: u64) -> Result {
         self.game.world_mut().load(bytes)?;
@@ -191,7 +259,7 @@ impl<S: Show> Player<S> {
 
     /// Pauses, and runs one tick. The host owns the time of a live run.
     pub fn step(&mut self) -> Result {
-        if self.live.is_some() {
+        if self.is_owned() {
             return Ok(());
         }
         self.paused = true;
@@ -199,7 +267,7 @@ impl<S: Show> Player<S> {
     }
 
     pub fn pause_or_go_on(&mut self) {
-        if self.live.is_some() {
+        if self.is_owned() {
             return;
         }
         self.paused = !self.paused;
@@ -213,7 +281,7 @@ impl<S: Show> Player<S> {
     /// Goes back to the first tick. A pause stays. In a run that a host owns, the host starts the
     /// game again at its tick, if the game can.
     pub fn restart(&mut self) {
-        if self.live.is_some() {
+        if self.is_owned() {
             if let Some(again) = self.show.again() {
                 self.input(vec![again]);
             }
@@ -232,6 +300,12 @@ impl<S: Show> Player<S> {
         if let Some(live) = &mut self.live {
             if !inputs.is_empty() && live.over.is_none() {
                 live.link.send(inputs);
+            }
+            return;
+        }
+        if let Some(server) = &mut self.server {
+            if !inputs.is_empty() && server.over().is_none() {
+                server.send(inputs);
             }
             return;
         }
@@ -261,7 +335,7 @@ impl<S: Show> Player<S> {
     /// All ticks since the start, as a replay file. It plays them again, because a hash in each live
     /// tick would cost everybody who never saves one.
     pub fn replay(&self) -> Result<Vec<u8>> {
-        if self.live.is_some() {
+        if self.is_owned() {
             return Err("the host writes the replay of a live run".into());
         }
         let (game, header) = self.show.record().ok_or("only arena writes a replay")?;
@@ -282,6 +356,13 @@ impl<S: Show> Player<S> {
     }
 
     pub fn status(&self) -> String {
+        if let Some(server) = &self.server {
+            return match server.over() {
+                Some(why) => format!("{} | {why}", self.show.status(&self.game)),
+                None if !self.loaded => "waiting for the server".into(),
+                None => self.show.status(&self.game),
+            };
+        }
         match &self.live {
             Some(live) if !live.is_joined => "waiting for the host".into(),
             Some(Live {
