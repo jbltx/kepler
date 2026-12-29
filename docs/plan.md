@@ -202,8 +202,9 @@ The only change made so far outside the scratchpad is the `wasm32-unknown-unknow
 | Milestone | Contents |
 |---|---|
 | M2. Breadth | Hosted hub, audits and retrospectives, block registry, audio, animation, ragdoll, game UI (2D and 3D), action sets and remapping, post-processing, NPC behavior and perception, LLM-driven agents with journaled decisions |
-| M3. Multiplayer | Client-server with UGAS prediction, then peer-to-peer rollback through a relay |
-| M4. Platforms | Windows, Linux, Android and iOS packaging, web editor, wasm64 |
+| M3. Multiplayer | Client-server with UGAS prediction, then peer-to-peer rollback through a relay. Also spatial audio ([#411](https://github.com/jbltx/kepler/issues/411)), quality presets switched at run time ([#423](https://github.com/jbltx/kepler/issues/423)), and the first sample games in other genres ([#421](https://github.com/jbltx/kepler/issues/421)) |
+| M4. Platforms | Windows, Linux, Android and iOS packaging, web editor, wasm64. XR: WebXR and OpenXR for Valve and Meta, with stereo rendering ([#397](https://github.com/jbltx/kepler/issues/397)). Platform services, Steam first ([#359](https://github.com/jbltx/kepler/issues/359)), ads and in-app purchases ([#358](https://github.com/jbltx/kepler/issues/358)), text fields and touch for phones ([#357](https://github.com/jbltx/kepler/issues/357)) |
+| Kepler Cloud | In its own private repo. Accounts, and `kepler auth login` with a paste code or device flow as well as a localhost redirect ([#452](https://github.com/jbltx/kepler/issues/452)). Hosted hubs and relays. `kepler hub serve` stays in the engine for self-hosting |
 
 I'll plan each one when we reach it. M2 has [its own plan](plan-m2.md), and so does [M3](plan-m3.md). LLM calls are never deterministic, so the replay journal records their answers as inputs.
 
