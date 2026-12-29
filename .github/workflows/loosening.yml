@@ -12,7 +12,17 @@ on:
     types: [opened, synchronize, reopened, edited]
   status:
 
-permissions: {}
+permissions:
+  contents: read
+
+# As in main-green.yml. A run that sets nothing (a status other than `gate-review`) gets a group of
+# its own, so it can't cancel one that does. The others share a group per head commit, so the
+# newest run of a commit has the last word.
+concurrency:
+  group: >-
+    loosening-${{ (github.event_name == 'pull_request_target' || github.event.context == 'gate-review')
+    && (github.event.pull_request.head.sha || github.event.sha) || github.run_id }}
+  cancel-in-progress: true
 
 jobs:
   loosening:
@@ -21,12 +31,6 @@ jobs:
       (github.event_name == 'pull_request_target'
         && (github.event.action != 'edited' || github.event.changes.base))
       || github.event.context == 'gate-review'
-    # In the job, not the workflow: a skipped job, such as for the status `review`, must not
-    # cancel a running one. By the head commit, for both events, so that the newest run of a
-    # commit has the last word. A run for an older head sets nothing: see `cargo xtask loosening`.
-    concurrency:
-      group: loosening-${{ github.event.pull_request.head.sha || github.event.sha }}
-      cancel-in-progress: true
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
