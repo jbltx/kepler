@@ -234,6 +234,11 @@ impl Beam {
 /// A mesh of its own, such as a posed character. It is lit and casts shadows as a [`Thing`] does,
 /// with the material inputs of glTF. [`Figure::default`] is an empty one, at the origin, white and
 /// opaque.
+///
+/// Figures of a frame with the same vertices, indices, pictures and look share one instanced draw:
+/// only their place, turn, size, [`Figure::color`] and [`Figure::material`] may differ. Clones of one
+/// figure share their buffers, which finds them fastest. Each figure that blends is a draw of its
+/// own.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Figure {
     pub at: Transform,
