@@ -125,7 +125,9 @@ mod tests {
                 let same = a.things == b.things
                     && a.figures == b.figures
                     && a.views == b.views
-                    && a.lights == b.lights;
+                    && a.lights == b.lights
+                    && a.probes == b.probes
+                    && a.compare_probes == b.compare_probes;
                 assert!(!same, "{}: `{}` changes nothing", s.name, t.id);
             }
         }

@@ -137,8 +137,12 @@ fn every_sample_draws_something_with_its_post_effects() {
 fn materials_pictures_and_normal_maps_change_their_rows_only() {
     let Some(gpu) = gpu() else { return };
     let sample = samples::find("materials").unwrap();
-    let all = with(&sample, &[]);
-    let plain = with(&sample, &[("pictures", false), ("normals", false)]);
+    // The probe would show the other rows in each sphere.
+    let all = with(&sample, &[("probes", false)]);
+    let plain = with(
+        &sample,
+        &[("pictures", false), ("normals", false), ("probes", false)],
+    );
     let (a, b) = (
         Shot::new(&gpu, &sample, &all),
         Shot::new(&gpu, &sample, &plain),
@@ -233,6 +237,46 @@ fn materials_smooth_spheres_have_a_small_bright_shine_and_lamps_light_the_grid()
         lit.light_at(&sample, &dark, under),
     );
     assert!(after > before + 30, "{before} {after}");
+}
+
+/// The split of probes: on the left of the line the picture without the probe, on the right with
+/// it. Smooth metal spheres show the room only with it: there are its coloured panels, without
+/// it only the sky and the ground.
+#[test]
+fn the_split_of_probes_shows_the_room_in_the_spheres_on_the_right_only() {
+    let Some(gpu) = gpu() else { return };
+    let sample = samples::find("materials").unwrap();
+    let with_probe = with(&sample, &[("lamps", false)]);
+    let without = with(&sample, &[("lamps", false), ("probes", false)]);
+    let mut split = with(&sample, &[("lamps", false), ("compare_probes", true)]);
+    split.split_at = 0.6;
+    let (s, left, right) = (
+        Shot::new(&gpu, &sample, &split),
+        Shot::new(&gpu, &sample, &without),
+        Shot::new(&gpu, &sample, &with_probe),
+    );
+    let (w, h) = (SIZE[0] as usize, SIZE[1] as usize);
+    let line = w * 6 / 10;
+    let close = |p: &Shot, q: &Shot, xs: std::ops::Range<usize>| {
+        (p.mean(xs.clone(), 0..h) - q.mean(xs, 0..h)).abs() < 3.0
+    };
+    assert!(close(&s, &left, 0..line - 2), "the left is without");
+    assert!(close(&s, &right, line + 2..w), "the right is with");
+    // The smoothest metal sphere, on the right, reflects the room.
+    let metal = materials::place(materials::PICTURE_ROWS + 2, 4);
+    let [x, y] = place(&sample, &with_probe, metal);
+    assert!(x > line);
+    let mut changed = 0;
+    for dy in 0..9 {
+        for dx in 0..9 {
+            let (a, b) = (
+                right.pixel(x + dx - 4, y + dy - 4),
+                left.pixel(x + dx - 4, y + dy - 4),
+            );
+            changed += (0..3).map(|c| (a[c] - b[c]).abs()).sum::<i32>();
+        }
+    }
+    assert!(changed > 81 * 30, "{changed}");
 }
 
 #[test]

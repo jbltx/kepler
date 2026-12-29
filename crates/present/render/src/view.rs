@@ -67,6 +67,37 @@ impl View {
     }
 }
 
+/// Right, up and ahead for each face of a cube texture, in its order: +X, -X, +Y, -Y, +Z, -Z.
+/// Right is where its first coordinate grows, up where its second shrinks, as WebGPU, Vulkan and
+/// Direct3D have them. Right × up is ahead, not back: a cube is seen from inside, so each face is
+/// a mirrored picture.
+pub(crate) const FACES: [[Vec3; 3]; 6] = [
+    [Vec3::new(0.0, 0.0, -1.0), Vec3::Y, Vec3::X],
+    [Vec3::Z, Vec3::Y, Vec3::new(-1.0, 0.0, 0.0)],
+    [Vec3::X, Vec3::new(0.0, 0.0, -1.0), Vec3::Y],
+    [Vec3::X, Vec3::Z, Vec3::new(0.0, -1.0, 0.0)],
+    [Vec3::X, Vec3::Y, Vec3::Z],
+    [
+        Vec3::new(-1.0, 0.0, 0.0),
+        Vec3::Y,
+        Vec3::new(0.0, 0.0, -1.0),
+    ],
+];
+
+/// From the world to face `face` of a cube seen from `at`, 90 degrees across. Its triangles turn
+/// the other way, see [`FACES`].
+pub(crate) fn face_matrix(at: Vec3, face: usize) -> Matrix {
+    let [right, up, ahead] = FACES[face];
+    let back = -ahead;
+    let depth = FAR / (NEAR - FAR);
+    rows([
+        row(right, at, 1.0, 0.0),
+        row(up, at, 1.0, 0.0),
+        row(back, at, depth, depth * NEAR),
+        row(back, at, -1.0, 0.0),
+    ])
+}
+
 /// Right, up and back for somebody who looks along `-back`.
 fn axes(back: Vec3) -> (Vec3, Vec3, Vec3) {
     let back = back.normalized().unwrap_or(Vec3::Z);
@@ -135,6 +166,24 @@ mod tests {
                 let [px, py, _] = project(view.matrix(aspect), there);
                 assert!((px - x).abs() < 1e-4 && (py - y).abs() < 1e-4, "{px} {py}");
             }
+        }
+    }
+
+    /// Each face shows the quarter of the world ahead of it, and its corners meet those of its
+    /// neighbours.
+    #[test]
+    fn the_faces_of_a_cube_see_where_a_cube_texture_looks() {
+        let at = Vec3::new(1.0, 2.0, 3.0);
+        for (face, [right, up, ahead]) in FACES.iter().enumerate() {
+            let m = face_matrix(at, face);
+            let [x, y, depth] = project(m, at + *ahead * 5.0);
+            assert!(x.abs() < 1e-5 && y.abs() < 1e-5 && (0.0..1.0).contains(&depth));
+            let [x, y, _] = project(m, at + (*ahead + *right + *up) * 5.0);
+            assert!(
+                (x - 1.0).abs() < 1e-4 && (y - 1.0).abs() < 1e-4,
+                "{face}: {x} {y}"
+            );
+            assert_eq!(right.cross(*up), *ahead, "{face}: mirrored");
         }
     }
 

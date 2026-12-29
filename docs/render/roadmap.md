@@ -24,16 +24,16 @@ Clustered forward: lights are binned into a 3D grid of clusters, and the forward
 | Post chain with primitives, any number of views | [post-effects.md](post-effects.md) |
 | GTAO, bloom, ACES tone mapping, FXAA | [post-effects.md](post-effects.md) |
 | One sun with a shadow map | `crates/present/render` |
+| Image-based lighting and reflection probes | [image-based-lighting.md](image-based-lighting.md) |
 | Render samples with split screens and benches | `samples/render` |
 
 ## Planned, in order
 
-The first five change the same lighting shader, so they go one at a time.
+The first four change the same lighting shader, so they go one at a time.
 
 | Feature | Issue |
 |---|---|
 | PBR: GGX with roughness and metalness, point and spot lights | [#447](https://github.com/jbltx/kepler/issues/447) |
-| Image-based lighting and reflection probes | [#500](https://github.com/jbltx/kepler/issues/500) |
 | Every light type with shadows, many lights per frame | [#501](https://github.com/jbltx/kepler/issues/501) |
 | Real-time GI from a surface cache traced in compute | [#502](https://github.com/jbltx/kepler/issues/502) |
 | More post effects: TAA, SSR, depth of field, motion blur, auto exposure, grading, fog, outlines, camera effects | [#409](https://github.com/jbltx/kepler/issues/409) |

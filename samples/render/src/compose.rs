@@ -73,11 +73,42 @@ impl Compose {
     /// their number.
     #[allow(clippy::cast_precision_loss)] // A frame is never 2^24 pixels wide.
     pub fn draw(&self, gpu: &Gpu, frame: &Frame, pictures: &[Canvas]) {
+        let [width, height] = frame.size().map(|n| n as f32);
+        let column = width / pictures.len().max(1) as f32;
+        self.run(gpu, frame, pictures.iter(), |i, pass| {
+            pass.set_viewport(column * i as f32, 0.0, column, height, 0.0, 1.0);
+        });
+    }
+
+    /// `left` on the left of `at`, from 0 at the left edge to 1 at the right, and `right` on the
+    /// right of it. Both are as large as the frame.
+    #[allow(
+        clippy::cast_precision_loss,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss
+    )] // A frame is never 2^24 pixels wide.
+    pub fn split(&self, gpu: &Gpu, frame: &Frame, left: &Canvas, right: &Canvas, at: f32) {
+        let [width, height] = frame.size();
+        let x = ((at.clamp(0.0, 1.0) * width as f32) as u32).min(width.saturating_sub(1));
+        self.run(gpu, frame, [left, right].into_iter(), |i, pass| {
+            if i == 1 {
+                pass.set_scissor_rect(x, 0, width - x, height);
+            }
+        });
+    }
+
+    /// Draws each of `pictures` over the whole frame, after `place` says where.
+    fn run<'a>(
+        &self,
+        gpu: &Gpu,
+        frame: &Frame,
+        pictures: impl Iterator<Item = &'a Canvas>,
+        place: impl Fn(usize, &mut wgpu::RenderPass<'_>),
+    ) {
         let device = gpu.device();
         let target = frame.plain_view();
         let layout = self.pipeline.get_bind_group_layout(0);
         let groups: Vec<_> = pictures
-            .iter()
             .map(|canvas| {
                 let view = canvas.frame().plain_view();
                 device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -112,10 +143,8 @@ impl Compose {
                 ..Default::default()
             });
             pass.set_pipeline(&self.pipeline);
-            let [width, height] = frame.size().map(|n| n as f32);
-            let column = width / groups.len().max(1) as f32;
             for (i, group) in groups.iter().enumerate() {
-                pass.set_viewport(column * i as f32, 0.0, column, height, 0.0, 1.0);
+                place(i, &mut pass);
                 pass.set_bind_group(0, group, &[]);
                 pass.draw(0..3, 0..1);
             }

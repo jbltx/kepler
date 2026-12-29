@@ -237,8 +237,11 @@ mod tests {
             .filter(|t| fxaa.state.is_on(t.id))
             .map(|t| t.id)
             .collect();
-        // The scene keeps its own switches.
-        assert_eq!(on, ["pictures", "normals", "sun", "lamps", "fxaa"]);
+        // The scene keeps its own switches: the probe is measured, the split is not.
+        assert_eq!(
+            on,
+            ["pictures", "normals", "sun", "lamps", "probes", "fxaa"]
+        );
     }
 
     #[test]
