@@ -1,0 +1,81 @@
+name: Release
+
+# At each version tag, the docs bundle goes to the GitHub release, `versions.json` lists every
+# bundle, and kepler-cloud hears of it to build its site again. See
+# docs/decisions/0007-docs-bundles.md.
+#
+# The site reads https://github.com/jbltx/kepler/releases/latest/download/versions.json. So the
+# release that `versions.json` calls latest carries it, and the new one too.
+on:
+  push:
+    tags: ["v*"]
+  # To run it again for a tag, such as after a failure.
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: The version tag, such as v0.1.0
+        required: true
+
+# Only code from a tag runs here, which only the owner pushes.
+permissions:
+  contents: write
+
+# Two releases at once would each write `versions.json` without the other's bundle.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_TERM_COLOR: always
+
+jobs:
+  docs:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ inputs.tag || github.ref_name }}
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - name: The tag is the version in Cargo.toml
+        run: |
+          version=$(cargo metadata --no-deps --locked --format-version 1 | jq -r '.packages[] | select(.name == "xtask") | .version')
+          if [ "$TAG" != "v$version" ]; then
+            echo "::error::the tag $TAG isn't v$version, the version in Cargo.toml"
+            exit 1
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+      - run: cargo xtask docs --extend-css docs/guide/rustdoc.css
+      - name: Attach the bundle to the release
+        run: |
+          gh release view "$TAG" > /dev/null 2>&1 || gh release create "$TAG" --verify-tag --generate-notes
+          gh release upload "$TAG" "target/docs/kepler-docs-$VERSION.tar.gz" --clobber
+      - name: List every bundle in versions.json
+        run: |
+          gh api --paginate "repos/$GH_REPO/releases" > releases.json
+          cargo xtask docs --versions releases.json > versions.json
+          cat versions.json
+          gh release upload "$TAG" versions.json --clobber
+          latest=$(jq -r '.latest as $latest | .versions[] | select(.version == $latest) | .tag' versions.json)
+          if [ -n "$latest" ] && [ "$latest" != "$TAG" ]; then
+            gh release upload "$latest" versions.json --clobber
+          fi
+      - name: Tell kepler-cloud
+        env:
+          # A token with `contents: write` on jbltx/kepler-cloud only. The owner creates it.
+          DISPATCH: ${{ secrets.KEPLER_CLOUD_DISPATCH }}
+        run: |
+          if [ -z "$DISPATCH" ]; then
+            echo "::warning::the secret KEPLER_CLOUD_DISPATCH is missing, so kepler-cloud doesn't know about $TAG. It builds its site again when it gets it."
+            exit 0
+          fi
+          GH_TOKEN="$DISPATCH" gh api repos/jbltx/kepler-cloud/dispatches \
+            -f event_type=docs-release \
+            -f "client_payload[version]=$VERSION" \
+            -f "client_payload[tag]=$TAG"

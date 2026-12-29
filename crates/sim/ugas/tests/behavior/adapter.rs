@@ -15,7 +15,9 @@ use kepler_ugas::content::{
     AbilityDef, AbilityGrant, AttributeDef, AttributeSet, Content, ControllerDef, Definitions,
     Duration, EffectDef, Magnitude, Modifier, Operation, Period, Tag, Task,
 };
-use kepler_ugas::prediction::{self, Declined, GroupOutcome, Limits, Reconciled, Update};
+use kepler_ugas::prediction::{
+    self, Declined, GroupOutcome, Limits, Node, Reconciled, Submission, Update,
+};
 use kepler_ugas::{AbilityId, AttributeId, ControllerId, EffectId, EffectSpec, TagId, Time, view};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
@@ -431,50 +433,85 @@ impl Client {
         }
         let base = base.expect("checked above");
         let nodes = arg(args, "nodes").and_then(Value::as_array);
-        let [node] = nodes.map(Vec::as_slice).unwrap_or_default() else {
-            return Err(unsupported("a request of more than one node"));
-        };
-        if whole(&node["sub"]) != Some(0) || !node["parent"].is_null() {
-            return Err(unsupported("a request without a root"));
+        let nodes = nodes.map(Vec::as_slice).unwrap_or_default();
+        // The runtime counts Subs by place: the fixture must count them the same way.
+        let subs = nodes.iter().map(|n| n.get("sub").and_then(whole));
+        if !subs.eq((0..nodes.len() as u64).map(Some)) {
+            return Err(error("invalid Sub allocation"));
         }
         for unknown in ["local_failure", "late_nonpredictable"] {
             if flag(args, unknown) {
                 return Err(unsupported(format!("`{unknown}`")));
             }
         }
-        if arg(node, "target").is_some() {
-            return Err(unsupported("an overlay on another GC"));
-        }
-        if arg(node, "draws").and_then(Value::as_f64).unwrap_or(0.0) != 0.0 {
-            return Err(unsupported("draws"));
-        }
-        let label = format!("{base}:0");
-        let key = node_key(&label, node);
-        let ability = self.names.abilities.iter().find(|(k, _)| *k == key);
-        let ability = ability.expect("every node has an ability").1;
-        let grant = {
+        let mut group = vec![];
+        for (sub, node) in nodes.iter().enumerate() {
+            if arg(node, "target").is_some() {
+                return Err(unsupported("an overlay on another GC"));
+            }
+            if arg(node, "draws").and_then(Value::as_f64).unwrap_or(0.0) != 0.0 {
+                return Err(unsupported("draws"));
+            }
+            let parent_sub = match arg(node, "parent") {
+                None => prediction::NONE,
+                // Out of range, it is a parent no node has: the runtime refuses it.
+                Some(parent) => {
+                    let parent = whole(parent);
+                    let parent = parent.ok_or_else(|| unsupported("a parent that isn't whole"))?;
+                    let parent = u16::try_from(parent).ok();
+                    parent
+                        .filter(|p| *p != prediction::NONE)
+                        .unwrap_or(prediction::NONE - 1)
+                }
+            };
+            let label = format!("{base}:{sub}");
+            let key = node_key(&label, node);
+            let ability = self.names.abilities.iter().find(|(k, _)| *k == key);
+            let ability = ability.expect("every node has an ability").1;
             let gc = view(&self.world, self.gc).expect("the GC exists");
             let grant = gc.grants().iter().find(|g| g.ability == ability);
-            grant.expect("the controller has every ability").handle
-        };
+            let grant = grant.expect("the controller has every ability").handle;
+            group.push(Node {
+                grant,
+                target: None,
+                parent_sub,
+            });
+        }
         let predictable = arg(args, "predictable").and_then(Value::as_bool) != Some(false);
         let seed = seed(args).filter(|_| predictable);
-        let submission =
-            prediction::predict(&mut self.world, self.gc, grant, None, seed).map_err(error)?;
-        assert_eq!(submission.request.key.base, base);
+        let submissions =
+            prediction::predict_group(&mut self.world, self.gc, &group, seed).map_err(error)?;
+        assert_eq!(submissions[0].request.key.base, base);
         self.last_base = base;
         self.sent.insert(base, payload);
         self.sent_in.insert(base, self.frames.len() - 1);
-        self.trace.push(match submission.predicted {
-            Ok(()) => format!("predict:{base}"),
-            Err(Declined::Ineligible(_)) => format!("ineligible:{base}:0"),
-            Err(
-                Declined::NotReady
-                | Declined::NoSeed
-                | Declined::ActionBound
-                | Declined::Unsupported,
-            ) => format!("authority:{base}"),
-        });
+        let mut predicted = false;
+        for submission in &submissions {
+            match submission.predicted {
+                Ok(()) => predicted = true,
+                Err(Declined::Ineligible(_) | Declined::ParentIneligible) => {
+                    let sub = submission.request.key.sub;
+                    self.trace.push(format!("ineligible:{base}:{sub}"));
+                }
+                Err(
+                    Declined::NotReady
+                    | Declined::NoSeed
+                    | Declined::ActionBound
+                    | Declined::Unsupported,
+                ) => {}
+            }
+        }
+        let ineligible = |s: &Submission| {
+            matches!(
+                s.predicted,
+                Err(Declined::Ineligible(_) | Declined::ParentIneligible)
+            )
+        };
+        if predicted {
+            self.trace.push(format!("predict:{base}"));
+        } else if !submissions.iter().all(ineligible) {
+            self.trace.push(format!("authority:{base}"));
+        }
         self.trace.push(format!("send:{base}"));
         Ok(())
     }
@@ -640,10 +677,12 @@ impl Client {
                 }
                 for base in journal {
                     let frame = self.sent_in[&base];
+                    let gone = dropped.iter().filter(|(b, _)| *b == base);
+                    for (_, sub) in gone {
+                        events.push((frame, true, format!("ineligible:{base}:{sub}")));
+                    }
                     if replayed.contains(&base) {
                         events.push((frame, true, format!("replay:{base}")));
-                    } else if dropped.contains(&base) {
-                        events.push((frame, true, format!("ineligible:{base}:0")));
                     }
                 }
                 // Stable: the requests of a frame keep the journal's order.
@@ -660,8 +699,7 @@ impl Client {
         }
     }
 
-    /// The observation after a step. It lacks what this runtime doesn't have: overlays, the
-    /// records of the journal and rolls.
+    /// The observation after a step. It lacks what this runtime doesn't have: rolls.
     pub fn observe(&self) -> Value {
         let view = view(&self.world, self.gc).expect("the GC exists");
         let mut lists: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
@@ -694,6 +732,8 @@ impl Client {
         let status = prediction::status(&self.world, self.gc).expect("the GC predicts");
         json!({
             "state": state,
+            // A node with a target is refused, so no overlay is ever made.
+            "overlays": [],
             "pending": status.pending,
             "journal": status.journal,
             "history_frames": status.records,

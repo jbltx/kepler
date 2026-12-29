@@ -1,3 +1,9 @@
+---
+title: Post effects
+order: 5
+section: render
+---
+
 # Post effects
 
 Post effects in Kepler are built from small parts in `kepler_render::post`. Each part is an ordinary pass, so an effect from a block uses the same parts as the built-in effects.

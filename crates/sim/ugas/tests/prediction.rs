@@ -9,8 +9,8 @@ use kepler_ugas::content::{
     Task,
 };
 use kepler_ugas::prediction::{
-    self, Declined, GroupOutcome, InvalidUpdate, Limits, NONE, Reconciled, Refused, Request,
-    Status, Unserved, Update,
+    self, Declined, GroupOutcome, InvalidUpdate, Limits, NONE, Node, Reconciled, Refused, Request,
+    Status, Submission, Unserved, Update,
 };
 use kepler_ugas::{
     AbilityId, AttributeId, ControllerId, EffectId, EffectSpec, GrantHandle, NotActivated, TagId,
@@ -252,6 +252,25 @@ impl Side {
         prediction::predict(&mut self.world, self.hero, grant, None, Some(SEED)).unwrap()
     }
 
+    /// Nodes of a group: an ability, and the Sub of its parent.
+    fn nodes(&self, nodes: &[(&str, u16)]) -> Vec<Node> {
+        let node = |(ability, parent_sub): &(&str, u16)| Node {
+            grant: self.grant(ability),
+            target: None,
+            parent_sub: *parent_sub,
+        };
+        nodes.iter().map(node).collect()
+    }
+
+    fn predict_group(&mut self, nodes: &[(&str, u16)]) -> Result<Vec<Submission>, Refused> {
+        let nodes = self.nodes(nodes);
+        prediction::predict_group(&mut self.world, self.hero, &nodes, Some(SEED))
+    }
+
+    fn serve_group(&mut self, nodes: &[Request]) -> Result<Vec<Result<(), Unserved>>, Unserved> {
+        prediction::serve_group(&mut self.world, self.hero, nodes, SEED)
+    }
+
     fn serve(&mut self, request: &Request) -> Result<(), Unserved> {
         prediction::serve(&mut self.world, self.hero, request, SEED)
     }
@@ -337,10 +356,11 @@ fn update(revision: u64, through: u32, outcomes: &[(u32, bool)], server: &Side) 
     }
 }
 
+/// Of roots alone: each dropped Base is its Sub 0.
 fn applied(replayed: &[u32], dropped: &[u32]) -> Result<Reconciled, InvalidUpdate> {
     Ok(Reconciled::Applied {
         replayed: replayed.to_vec(),
-        dropped: dropped.to_vec(),
+        dropped: dropped.iter().map(|b| (*b, 0)).collect(),
         steps: vec![],
     })
 }
@@ -1464,4 +1484,338 @@ fn only_a_predicting_entity_has_a_window() {
     let mut side = Side::new(&content);
     assert!(!prediction::step(&mut side.world, side.hero, 1000));
     assert!(!prediction::elapse(&mut side.world, side.hero, 1000));
+}
+
+/// A Heavy, then a Gamble that depends on it, then a Gamble that depends on that one.
+const CHAIN: [(&str, u16); 3] = [("Heavy", NONE), ("Gamble", 0), ("Gamble", 1)];
+
+fn requests(submissions: &[Submission]) -> Vec<Request> {
+    submissions.iter().map(|s| s.request).collect()
+}
+
+fn group_outcome(base: u32, accepted: &[bool]) -> GroupOutcome {
+    GroupOutcome {
+        base,
+        accepted: accepted.to_vec(),
+    }
+}
+
+#[test]
+fn a_group_shares_its_base_and_seed_and_each_node_draws_from_its_sub() {
+    let content = content();
+    let mut client = Side::client(&content, Limits::default());
+    let mut server = Side::new(&content);
+    let group = client.predict_group(&CHAIN).unwrap();
+    let keys: Vec<_> = group.iter().map(|s| s.request.key).collect();
+    let shape: Vec<_> = keys.iter().map(|k| (k.base, k.sub, k.parent_sub)).collect();
+    assert_eq!(shape, [(1, 0, NONE), (1, 1, 0), (1, 2, 1)]);
+    assert!(
+        keys.iter()
+            .all(|k| k.seed == Some(SEED) && k.epoch == EPOCH)
+    );
+    assert!(group.iter().all(|s| s.predicted == Ok(())));
+    assert_eq!(client.status().journal, [1]);
+    assert_eq!(
+        prediction::group(&client.world, client.hero, 1),
+        Some(requests(&group))
+    );
+
+    // The server draws each node from the stream of its own Sub: so must the client.
+    let served = server.serve_group(&requests(&group)).unwrap();
+    assert_eq!(served, [Ok(()); 3]);
+    assert_eq!(client.state(), server.state());
+    // Had both Gambles drawn from one stream, they would have drained the same.
+    let mut one = Side::client(&content, Limits::default());
+    one.predict_group(&CHAIN[..2]).unwrap();
+    let first = 80.0 - 10.0 - one.mana();
+    let second = one.mana() - 10.0 - client.mana();
+    assert_ne!(first, second, "Subs 1 and 2 drew the same");
+
+    client.ticks(2);
+    server.ticks(2);
+    let mut message = update(1, 1, &[], &server);
+    message.outcomes = vec![group_outcome(1, &[true; 3])];
+    assert_eq!(client.update(&message), applied(&[], &[]));
+    assert_eq!(gameplay(&client.state()), gameplay(&server.state()));
+    assert!(client.status().pending.is_empty());
+}
+
+#[test]
+fn a_node_that_fails_takes_its_descendants_and_leaves_its_siblings() {
+    let content = content();
+    let mut client = Side::client(&content, Limits::default());
+    client.predict("Bolt");
+    // The second Bolt can't start while the first runs.
+    let nodes = [("Heavy", NONE), ("Bolt", 0), ("Gamble", 1), ("Gamble", 0)];
+    let group = client.predict_group(&nodes).unwrap();
+    let predicted: Vec<_> = group.iter().map(|s| s.predicted).collect();
+    let active = Declined::Ineligible(NotActivated::Active);
+    let parent = Declined::ParentIneligible;
+    assert_eq!(predicted, [Ok(()), Err(active), Err(parent), Ok(())]);
+    assert_eq!(client.tags("Cooldown.Heavy"), 1);
+    assert!(client.mana() < 60.0, "Bolt, Heavy and one Gamble paid");
+    assert!(client.mana() >= 50.0, "the second Gamble paid nothing");
+    assert_eq!(client.status().journal, [1, 2]);
+    // The request keeps every node.
+    let sent = prediction::group(&client.world, client.hero, 2).unwrap();
+    assert_eq!(sent, requests(&group));
+    assert_eq!(
+        prediction::request(&client.world, client.hero, 2),
+        Some(sent[0])
+    );
+
+    // A group none of whose nodes applies leaves no speculation.
+    let mut fresh = Side::client(&content, Limits::default());
+    fresh.predict("Bolt");
+    let group = fresh
+        .predict_group(&[("Bolt", NONE), ("Heavy", 0)])
+        .unwrap();
+    assert_eq!(group[1].predicted, Err(parent));
+    assert_eq!(fresh.status().journal, [1]);
+    assert_eq!(fresh.mana(), 90.0);
+}
+
+#[test]
+fn a_malformed_group_is_refused_and_uses_no_base() {
+    let content = content();
+    let mut client = Side::client(&content, Limits::default());
+    let cases: [(&[(&str, u16)], Refused); 4] = [
+        (&[], Refused::InvalidSubAllocation),
+        (&[("Heavy", 0)], Refused::InvalidParent),
+        (&[("Heavy", NONE), ("Gamble", NONE)], Refused::InvalidParent),
+        (&[("Heavy", NONE), ("Gamble", 1)], Refused::InvalidParent),
+    ];
+    for (nodes, why) in cases {
+        assert_eq!(client.predict_group(nodes), Err(why), "{nodes:?}");
+    }
+    let node = client.nodes(&[("Gamble", 0)])[0];
+    let mut huge = vec![node; usize::from(NONE) + 1];
+    huge[0].parent_sub = NONE;
+    let refused = prediction::predict_group(&mut client.world, client.hero, &huge, Some(SEED));
+    assert_eq!(refused, Err(Refused::InvalidSubAllocation));
+    // Subs 0 to 65534: the most a group may have. The frame can't predict it all.
+    huge.pop();
+    let whole = prediction::predict_group(&mut client.world, client.hero, &huge, Some(SEED));
+    let whole = whole.unwrap();
+    assert!(
+        whole
+            .iter()
+            .all(|s| s.predicted == Err(Declined::ActionBound))
+    );
+    assert_eq!(whole.last().unwrap().request.key.sub, NONE - 1);
+    assert_eq!(
+        Refused::InvalidSubAllocation.to_string(),
+        "invalid Sub allocation"
+    );
+    assert_eq!(Refused::InvalidParent.to_string(), "invalid parent");
+    assert_eq!(client.mana(), 100.0);
+    assert_eq!(client.status().pending, [1]);
+    assert_eq!(client.predict("Bolt").request.key.base, 2);
+}
+
+#[test]
+fn a_group_that_doesnt_fit_the_frame_goes_to_the_authority_whole() {
+    let content = content();
+    let limits = Limits {
+        max_actions: 3,
+        ..Limits::default()
+    };
+    let mut client = Side::client(&content, limits);
+    let pair = [("Gamble", NONE), ("Gamble", 0)];
+    assert!(
+        client
+            .predict_group(&pair)
+            .unwrap()
+            .iter()
+            .all(|s| s.predicted.is_ok())
+    );
+    let mana = client.mana();
+    let whole = client.predict_group(&pair).unwrap();
+    assert!(
+        whole
+            .iter()
+            .all(|s| s.predicted == Err(Declined::ActionBound))
+    );
+    assert_eq!(client.mana(), mana);
+    // One node still fits.
+    assert_eq!(client.predict("Heavy").predicted, Ok(()));
+    assert_eq!(client.status().journal, [1, 3]);
+    // A node that isn't predicted takes no room.
+    client.step(1);
+    let group = client
+        .predict_group(&[("Bolt", NONE), ("Bolt", 0)])
+        .unwrap();
+    assert_eq!(
+        group[1].predicted,
+        Err(Declined::Ineligible(NotActivated::Active))
+    );
+    assert_eq!(client.predict_group(&pair).unwrap()[1].predicted, Ok(()));
+}
+
+#[test]
+fn a_group_goes_to_the_authority_whole_if_one_node_cant_be_predicted() {
+    let content = content();
+    let mut client = Side::client(&content, Limits::default());
+    let group = client
+        .predict_group(&[("Heavy", NONE), ("Pray", 0)])
+        .unwrap();
+    assert!(
+        group
+            .iter()
+            .all(|s| s.predicted == Err(Declined::Unsupported))
+    );
+    assert_eq!(client.mana(), 100.0);
+    let nodes = client.nodes(&CHAIN);
+    let unseeded = prediction::predict_group(&mut client.world, client.hero, &nodes, None);
+    let unseeded = unseeded.unwrap();
+    assert!(
+        unseeded
+            .iter()
+            .all(|s| s.predicted == Err(Declined::NoSeed))
+    );
+    assert_eq!(client.status().pending, [1, 2]);
+}
+
+#[test]
+fn a_replay_drops_a_node_with_its_descendants_for_good() {
+    let content = content();
+    let mut client = Side::client(&content, Limits::default());
+    let mut server = Side::new(&content);
+    let nodes = [("Heavy", NONE), ("Bolt", 0), ("Gamble", 1), ("Gamble", 0)];
+    client.predict_group(&nodes).unwrap();
+    // A Bolt on cooldown on the server: the replay can't start the client's.
+    server.apply("BoltCooldown");
+    let result = client.update(&update(1, 0, &[], &server));
+    assert_eq!(
+        result,
+        Ok(Reconciled::Applied {
+            replayed: vec![1],
+            dropped: vec![(1, 1), (1, 2)],
+            steps: vec![],
+        })
+    );
+    assert_eq!(client.tags("Cooldown.Heavy"), 1);
+    let kept = client.mana();
+    assert!((60.0..70.0).contains(&kept), "Heavy and one Gamble: {kept}");
+    assert_eq!(client.status().journal, [1]);
+
+    // Without the cooldown, the dropped branch stays dropped.
+    let fresh = Side::new(&content);
+    let result = client.update(&update(2, 0, &[], &fresh));
+    assert_eq!(result, applied(&[1], &[]));
+    assert_eq!(client.tags("Cooldown.Bolt"), 0);
+    assert_eq!(client.mana(), kept);
+}
+
+#[test]
+fn a_group_outcome_has_one_entry_per_node_and_no_accepted_child_of_a_rejected_parent() {
+    let content = content();
+    let server = Side::new(&content);
+    let cases: [(&[bool], Option<InvalidUpdate>); 5] = [
+        (&[true, true], Some(InvalidUpdate::PartialGroup)),
+        (&[true, true, true, true], Some(InvalidUpdate::PartialGroup)),
+        (
+            &[true, false, true],
+            Some(InvalidUpdate::AcceptedDescendantOfRejectedParent),
+        ),
+        (
+            &[false, true, false],
+            Some(InvalidUpdate::AcceptedDescendantOfRejectedParent),
+        ),
+        (&[true, true, false], None),
+    ];
+    for (accepted, error) in cases {
+        let mut client = Side::client(&content, Limits::default());
+        client.predict_group(&CHAIN).unwrap();
+        let mut message = update(1, 1, &[], &server);
+        message.outcomes = vec![group_outcome(1, accepted)];
+        let result = client.update(&message);
+        match error {
+            Some(error) => {
+                assert_eq!(result, Err(error), "{accepted:?}");
+                assert!(!client.status().ready);
+                assert_eq!(client.status().pending, [1]);
+            }
+            None => assert_eq!(result, applied(&[], &[]), "{accepted:?}"),
+        }
+    }
+    assert_eq!(
+        InvalidUpdate::AcceptedDescendantOfRejectedParent.to_string(),
+        "accepted descendant of rejected parent"
+    );
+}
+
+#[test]
+fn the_authority_rejects_the_descendants_of_a_rejected_node() {
+    let content = content();
+    let mut client = Side::client(&content, Limits::default());
+    let mut server = Side::new(&content);
+    let nodes = [("Heavy", NONE), ("Bolt", 0), ("Gamble", 1), ("Gamble", 0)];
+    let group = requests(&client.predict_group(&nodes).unwrap());
+    let bolt = server.grant("Bolt");
+    kepler_ugas::activate(&mut server.world, server.hero, bolt, None).unwrap();
+    let served = server.serve_group(&group).unwrap();
+    let active = Unserved::NotActivated(NotActivated::Active);
+    assert_eq!(
+        served,
+        [Ok(()), Err(active), Err(Unserved::ParentRejected), Ok(())]
+    );
+    assert_eq!(
+        Unserved::ParentRejected.to_string(),
+        "the parent was rejected"
+    );
+    assert_eq!(server.tags("Cooldown.Heavy"), 1);
+}
+
+#[test]
+fn the_authority_serves_only_a_whole_group_in_sub_order() {
+    let content = content();
+    let mut client = Side::client(&content, Limits::default());
+    let mut server = Side::new(&content);
+    let group = requests(&client.predict_group(&CHAIN).unwrap());
+    let other = client.predict("Heavy").request;
+    let swapped = vec![group[0], group[2], group[1]];
+    let mixed = vec![group[0], other];
+    let mut orphan = group.clone();
+    orphan[2].key.parent_sub = 2;
+    let mut rootless = group.clone();
+    rootless[0].key.parent_sub = 0;
+    let mut zero = group.clone();
+    for node in &mut zero {
+        node.key.base = 0;
+    }
+    // Bases restart in each epoch: the same Base of another epoch is another request.
+    let mut epochs = group.clone();
+    epochs[1].key.epoch += 1;
+    // Its last node would have Sub 65535, which is `NONE`.
+    let oversized: Vec<Request> = (0..=usize::from(NONE))
+        .map(|sub| {
+            let mut node = group[usize::from(sub != 0)];
+            node.key.sub = u16::try_from(sub).unwrap_or(NONE);
+            node.key.parent_sub = if sub == 0 { NONE } else { 0 };
+            node
+        })
+        .collect();
+    let largest = oversized[..usize::from(NONE)].to_vec();
+    let cases = [
+        vec![],
+        swapped,
+        mixed,
+        orphan,
+        rootless,
+        zero,
+        epochs,
+        oversized,
+    ];
+    for (n, nodes) in cases.iter().enumerate() {
+        assert_eq!(
+            server.serve_group(nodes),
+            Err(Unserved::InvalidKey),
+            "case {n}"
+        );
+    }
+    assert_eq!(server.mana(), 100.0);
+    // `serve` takes a root alone.
+    assert_eq!(server.serve(&group[1]), Err(Unserved::InvalidKey));
+    assert_eq!(server.serve_group(&largest).map(|r| r.len()), Ok(65535));
 }

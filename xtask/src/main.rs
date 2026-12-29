@@ -6,6 +6,8 @@ mod benches;
 mod changes;
 mod coverage;
 mod deny;
+mod docs;
+mod frames;
 mod fuzz;
 mod gate;
 mod gate_review;
@@ -39,7 +41,8 @@ type Result<T = ()> = std::result::Result<T, String>;
 const USAGE: &str = "usage: cargo xtask <command>
 
   gate                 every PR gate
-      --part <part>    only checks, tests, fuzz, benches or mutants. CI runs them at the same time
+      --part <part>    only checks, tests, fuzz, benches, frames or mutants. CI runs them at the
+                       same time
   rules                only the rules that need no build. With KEPLER_PR_NUMBER, also the
                        review record of that PR
   reviews              the review record of each merged PR, and the sums, for a retrospective
@@ -48,6 +51,9 @@ const USAGE: &str = "usage: cargo xtask <command>
       --like-ci        without a graphics card or a sound card, as CI measures it. Run it before
                        a push
   benches              counts the instructions of the benchmarks of `crates/sim`, against `main`
+  frames               times each case of the render samples against `main`, built here too, and
+                       fails at 1.5 times as long, or 1.1 on average. Without a graphics card,
+                       Mesa's lavapipe draws
   licenses             licenses and sources of all dependencies, known problems of new ones
   advisories           known problems of all dependencies, for the nightly run
   miri                 unit tests of the crates with `unsafe` for miri, for the nightly run.
@@ -73,6 +79,15 @@ const USAGE: &str = "usage: cargo xtask <command>
   tidy                 removes the checkouts of agents whose PR is merged
       --dry-run        only says what it would do
   update <pr|branch>   merges `main` into it and what it needs, settles Cargo.lock, runs Clippy, and pushes
+  docs                 checks the guide in `docs/guide/`, builds the rustdoc of the public crates
+                       and packs `kepler-docs-<version>.tar.gz` into the build folder's `docs/`
+      --extend-css <file>
+                       with this stylesheet in rustdoc, such as docs/guide/rustdoc.css
+      --check          only checks the guide, as `rules` does
+      --versions <file>
+                       prints `versions.json` from the releases that
+                       `gh api --paginate repos/<repo>/releases` gave. For CI, see
+                       .github/workflows/release.yml
   golden               writes new golden hashes. Say in the PR why they changed
   tools                downloads the C++ compiler for wasm32
       --mutants        also installs cargo-mutants
@@ -105,6 +120,7 @@ fn main() -> ExitCode {
         ["reviews"] => review::count(None),
         ["reviews", "--since", day] => review::count(Some(day)),
         ["benches"] => machine::with_slot(benches::check),
+        ["frames"] => machine::with_slot(frames::check),
         ["licenses"] => deny::check(),
         ["advisories"] => deny::advisories(),
         ["miri"] => machine::with_slot(miri::run),
@@ -129,6 +145,19 @@ fn main() -> ExitCode {
         ["tidy"] => tidy::run(false),
         ["tidy", "--dry-run"] => tidy::run(true),
         ["update", target] => update::run(target),
+        ["docs"] => machine::with_slot(|| docs::bundle(None)),
+        ["docs", "--extend-css", css] => {
+            let css = here
+                .as_deref()
+                .map_or_else(|| css.into(), |here| here.join(css));
+            machine::with_slot(|| docs::bundle(Some(css)))
+        }
+        ["docs", "--check"] => docs::check_only(),
+        ["docs", "--versions", file] => docs::versions(
+            &here
+                .as_deref()
+                .map_or_else(|| file.into(), |here| here.join(file)),
+        ),
         ["golden"] => hashes::write_golden(),
         ["tools"] => tools::wasi_sdk().map(|path| println!("{}", path.display())),
         ["tools", "--mutants"] => tools::wasi_sdk().and(mutants::program()).map(|_| ()),

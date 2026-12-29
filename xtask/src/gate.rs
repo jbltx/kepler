@@ -3,7 +3,7 @@
 use std::time::Instant;
 
 use crate::{
-    Result, benches, coverage, deny, fuzz, gltf_samples, hashes, mutants, rules, run::show,
+    Result, benches, coverage, deny, frames, fuzz, gltf_samples, hashes, mutants, rules, run::show,
     timings, web,
 };
 
@@ -20,16 +20,19 @@ pub enum Part {
     Fuzz,
     /// Instruction counts, in a build for speed.
     Benches,
+    /// Frame times of the render samples against `main`'s, in two builds for speed.
+    Frames,
     /// Only for PRs. On `main` the change is already in.
     Mutants,
 }
 
 impl Part {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
         Self::Checks,
         Self::Tests,
         Self::Fuzz,
         Self::Benches,
+        Self::Frames,
         Self::Mutants,
     ];
 
@@ -39,6 +42,7 @@ impl Part {
             Self::Tests => "tests",
             Self::Fuzz => "fuzz",
             Self::Benches => "benches",
+            Self::Frames => "frames",
             Self::Mutants => "mutants",
         }
     }
@@ -69,7 +73,7 @@ pub fn part(part: Part) -> Result {
 }
 
 fn run(wanted: impl Fn(Part) -> bool, only: Option<Part>) -> Result {
-    let steps: [Step; 14] = [
+    let steps: [Step; 15] = [
         (Part::Checks, "format", &cargo("fmt --all --check")),
         (Part::Checks, "rules", &rules::check),
         (Part::Checks, "licenses", &deny::check),
@@ -104,6 +108,9 @@ fn run(wanted: impl Fn(Part) -> bool, only: Option<Part>) -> Result {
         (Part::Fuzz, "fuzz", &fuzz::check),
         // Not more than 5 % more instructions than `main`'s, in each benchmark.
         (Part::Benches, "benchmarks", &benches::check),
+        // Not more than 1.5 times `main`'s time in a case of the render samples, nor 1.1 times
+        // on average.
+        (Part::Frames, "frame times", &frames::check),
         // Last, because it runs the tests of a crate once per mutant.
         (Part::Mutants, "mutants", &mutants::check),
     ];

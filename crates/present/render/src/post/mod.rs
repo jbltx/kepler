@@ -5,7 +5,7 @@
 //! it for each view of a frame. The primitives in [`Passes`]'s methods, such as
 //! [`Passes::blur`] or [`Passes::edges`], are passes like any other, built from the same parts.
 //!
-//! See `docs/render/post-effects.md` for which effects of games they make.
+//! See `docs/guide/render/post-effects.md` for which effects of games they make.
 
 mod chain;
 mod check;

@@ -1,0 +1,8 @@
+{
+  "sections": [
+    { "id": "start", "title": "Getting started" },
+    { "id": "concepts", "title": "Concepts" },
+    { "id": "areas", "title": "Areas" },
+    { "id": "render", "title": "Render" }
+  ]
+}

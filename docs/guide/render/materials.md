@@ -1,3 +1,9 @@
+---
+title: Materials
+order: 2
+section: render
+---
+
 # Materials and lights
 
 Each `Thing` and `Figure` has a `Material`: `roughness` and `metalness`, from 0 to 1, as glTF's metallic-roughness model has them. A figure can also have a `surface` picture, roughness in green and metalness in blue, which multiplies its material. `Material::PLAIN` is a plastic with a soft shine.

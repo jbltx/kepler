@@ -1,6 +1,8 @@
 use kepler_render::post::{Pass, Stages};
 use kepler_render::{Figure, Light, Probe, Texture, Thing, View};
+use kepler_vfx::Effect;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 /// What a switch of the panel changes.
 #[derive(Clone, Copy, Debug)]
@@ -75,6 +77,15 @@ pub struct Scene {
     /// With one view: on the left of the line the same picture without probes, on the right with
     /// them.
     pub compare_probes: bool,
+    /// Particle effects, each at its own time.
+    pub effects: Vec<Play>,
+}
+
+/// A particle effect, `time` seconds after it started. Going back in time starts it again.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Play {
+    pub effect: Arc<Effect>,
+    pub time: f32,
 }
 
 /// One small scene that shows a feature.
