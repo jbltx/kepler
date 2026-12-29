@@ -85,7 +85,7 @@ A change that shows on screen, such as a render, UI or animation change, puts pi
    `gh api repos/jbltx/kepler/statuses/<sha> -f state=success -f context=review`
 4. The coordinator turns on auto-merge: `gh pr merge --auto --squash`. GitHub merges the PR as soon as `gate` and `review` pass. Only the coordinator does this.
 
-   A later merge can make the PR conflict with `main`. Then no CI runs and it never merges. The workflow `conflicts.yml` finds such PRs after each push to `main`, keeps auto-merge on, sets the status `conflict` and comments. Run `cargo xtask update <n>`, then set `review` on the new head.
+   A later merge can make the PR conflict with `main`. Then no CI runs and it never merges. The workflow `pipeline.yml` merges `main` into each PR that is behind, after each push to `main`, or labels it `needs-merge` (see Labels). Either way the new head needs `review` again.
 
 In a stack, the coordinator sets `review` on a PR only once the PR below it has merged.
 
@@ -101,6 +101,21 @@ CI counts it only from the owner or this repo's bot, and never for a fork.
 **A PR that conflicts with `main`** gets no CI. Run `cargo xtask update <number or branch>`. It merges `main`, makes `Cargo.lock` again and keeps the lines that both sides added to the root `Cargo.toml`. If anything else conflicts, it names the files and pushes nothing: merge those by hand. For a stack, name the top PR. Its branches are updated from the bottom up.
 
 Put `Depends on #12` in the description if another PR must merge first. If your branch contains that PR's commits, merge `main` into it afterwards: a squash gives them a new commit. The coordinator's token may change `.github/workflows/`, so those PRs merge like the others.
+
+## Labels
+
+GitHub holds the state of the work, as labels ([decision 0009](docs/decisions/0009-agent-pipeline.md)). The workflow `pipeline.yml` sets the three `needs-` labels on events, and takes them away once they no longer hold.
+
+| Label | On | Means | Set by |
+|---|---|---|---|
+| `ready` | issue | An agent may start on it | the coordinator or the owner |
+| `in-progress` | issue, PR | An agent works on it. A comment names the agent | the dispatcher |
+| `needs-review` | PR | No valid review record (see step 2 above) | `pipeline.yml`, on each push and record |
+| `needs-fix` | PR | `gate` failed on the head. A comment names the parts | `pipeline.yml`, when CI ends |
+| `needs-merge` | PR | It conflicts with `main`, and `cargo xtask update` couldn't settle it. A comment names the files | `pipeline.yml`, after each push to `main` |
+| `blocked` | issue, PR | Needs a decision of the coordinator or the owner. A comment says which | anyone |
+
+A clean merge of `main` is pushed with the secret `KEPLER_BOT_TOKEN`, so that CI runs on the new head. Without that secret, `pipeline.yml` labels conflicts but pushes nothing.
 
 ## Roles
 

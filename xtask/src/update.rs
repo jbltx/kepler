@@ -13,6 +13,7 @@
 //! A merge that git settles can still not build, such as a match arm that the other side made
 //! unreachable. So each merge must pass Clippy, as in CI, before anything is pushed. Its tests
 //! run too, with coverage measured as CI does: a drop would only make CI red after the push.
+//! `cargo xtask pipeline sync` skips both: it runs in CI, which checks the pushed head anyway.
 //!
 //! A PR can need others that are still open: a stack. Then each branch gets the one below it, from
 //! the bottom up. All branches are pushed at once, or none. It never force-pushes, so if somebody
@@ -63,8 +64,45 @@ struct Step {
     below: Vec<String>,
 }
 
+/// How `update` left the PR or branch it was asked about.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Outcome {
+    /// Every branch had all it needs already.
+    Current,
+    /// Merged without a conflict, and pushed if the mode says so.
+    Merged,
+    /// A conflict that needs a person or an agent. Nothing was pushed.
+    Conflict {
+        /// What to tell them.
+        why: String,
+        /// The files left to merge by hand.
+        files: Vec<String>,
+    },
+}
+
+/// What `update` does after a clean merge.
+#[derive(Clone, Copy, Debug)]
+pub struct Mode {
+    /// Clippy and coverage before the push. CI checks the new head anyway, but on the merge of
+    /// somebody's checkout a red gate after the push would only cost time.
+    pub checks: bool,
+    pub push: bool,
+}
+
 /// `target` is the number of a PR, or a branch on GitHub.
 pub fn run(target: &str) -> Result {
+    let mode = Mode {
+        checks: true,
+        push: true,
+    };
+    match update(target, mode)? {
+        Outcome::Conflict { why, .. } => Err(why),
+        Outcome::Current | Outcome::Merged => Ok(()),
+    }
+}
+
+/// Merges `main` into the branch of `target`, and those below it in a stack.
+pub fn update(target: &str, mode: Mode) -> Result<Outcome> {
     let steps = steps(&open_prs()?, target)?;
     let place = |branch: &str| format!("refs/remotes/origin/{branch}");
     let mut fetch = vec!["fetch".to_owned(), "--quiet".into(), "origin".into()];
@@ -97,26 +135,34 @@ pub fn run(target: &str) -> Result {
             made.map(|(_, commit)| (name.as_str(), commit.as_str()))
         });
         for (name, commit) in below.flatten().chain([("main", MAIN)]) {
-            shop.merge(name, commit, branch, &held)?;
+            if let Err(why) = shop.merge(name, commit, branch, &held) {
+                return match shop.conflict.take() {
+                    Some(files) => Ok(Outcome::Conflict { why, files }),
+                    None => Err(why),
+                };
+            }
         }
         shop.refuse_markers(branch)?;
         let after = shop.git(&["rev-parse", "HEAD"])?;
         if after == before {
             println!("{branch}: has everything already");
         } else {
-            println!(
-                "{branch}: {} -> {}, checking it with Clippy and coverage",
-                &before[..10],
-                &after[..10]
-            );
-            clippy(&shop.folder, &shop.target, branch)?;
-            coverage(&shop.folder, &shop.target, branch)?;
+            println!("{branch}: {} -> {}", &before[..10], &after[..10]);
+            if mode.checks {
+                println!("{branch}: checking it with Clippy and coverage");
+                clippy(&shop.folder, &shop.target, branch)?;
+                coverage(&shop.folder, &shop.target, branch)?;
+            }
             push.push(format!("{after}:refs/heads/{branch}"));
         }
         done.push((branch, after));
     }
     if push.is_empty() {
-        return Ok(());
+        return Ok(Outcome::Current);
+    }
+    if !mode.push {
+        println!("merged, but not pushed");
+        return Ok(Outcome::Merged);
     }
     let mut args = vec!["push", "--quiet", "--atomic", "origin"];
     args.extend(push.iter().map(String::as_str));
@@ -125,7 +171,7 @@ pub fn run(target: &str) -> Result {
         "pushed. The new commits need the status `review` again. Pull before you work on in another \
          checkout"
     );
-    Ok(())
+    Ok(Outcome::Merged)
 }
 
 /// The PRs that merged into `main` last. Those from long ago have no branch left on top of them.
@@ -262,6 +308,8 @@ struct Shop {
     folder: PathBuf,
     /// Where Clippy builds, shared with the checkout around it so that it builds less.
     target: PathBuf,
+    /// The files that the last merge left in conflict, when it stopped for that.
+    conflict: std::cell::RefCell<Option<Vec<String>>>,
 }
 
 impl Shop {
@@ -277,7 +325,11 @@ impl Shop {
             "git",
             &["worktree", "add", "--detach", "--quiet", &path, MAIN],
         )?;
-        Ok(Self { folder, target })
+        Ok(Self {
+            folder,
+            target,
+            conflict: Default::default(),
+        })
     }
 
     fn git(&self, args: &[&str]) -> Result<String> {
@@ -336,6 +388,8 @@ impl Shop {
             self.git(&["add", MANIFEST])?;
         }
         if !left.is_empty() {
+            let files = left.iter().map(|file| (*file).to_owned()).collect();
+            self.conflict.replace(Some(files));
             return Err(format!(
                 "{branch} conflicts with {name}. Merge it by hand, nothing was pushed:\n  {}",
                 left.join("\n  ")
@@ -683,6 +737,7 @@ mod tests {
         let shop = Shop {
             folder: folder.clone(),
             target: folder.clone(),
+            conflict: Default::default(),
         };
         let git = |args: &[&str]| shop.git(args).unwrap();
         let commit_as = |file: &str, text: &str, message: &str| {
@@ -736,6 +791,7 @@ mod tests {
             .merge("main", "main", "branch", std::slice::from_ref(&pr))
             .unwrap_err();
         assert!(error.contains("conflicts with main"), "{error}");
+        assert_eq!(shop.conflict.take(), Some(vec!["a".to_owned()]));
         shop.git(&["merge", "--abort"]).unwrap();
         // Nor does a PR that the branch didn't go on from.
         let error = shop.merge("main", "main", "branch", &[]).unwrap_err();

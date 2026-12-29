@@ -1,0 +1,127 @@
+name: Pipeline
+
+# The labels of the agent pipeline that need no agent: see docs/decisions/0009-agent-pipeline.md
+# and xtask/src/pipeline.rs. Each job runs on an event, never on a timer: GitHub runs timed ones
+# late, skips them under load and turns them off in a quiet public repo.
+#
+# `workflow_run`, `issue_comment` and `push` to `main` run `main`'s workflow and code, never a PR's,
+# also for a fork. So their tokens may write.
+on:
+  push:
+    branches: [main]
+  workflow_run:
+    workflows: [CI]
+    types: [requested, completed]
+  issue_comment:
+    types: [created, edited, deleted]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  # A merge into `main` leaves PRs behind. Each gets `main` merged in when that is clean, or
+  # `needs-merge` and a comment naming the files. Again when `main`'s CI ends, which catches a push
+  # that came in while the first run worked.
+  sync:
+    if: >-
+      github.repository == 'jbltx/kepler' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch' ||
+       (github.event_name == 'workflow_run' && github.event.action == 'completed' &&
+        github.event.workflow_run.event == 'push' &&
+        github.event.workflow_run.head_branch == 'main' &&
+        github.event.workflow_run.head_repository.full_name == github.repository))
+    # One at a time, so two runs never both comment on one head. A newer run waits, it doesn't
+    # cancel: a cancelled run could set the label and stop before its comment.
+    concurrency:
+      group: pipeline-sync
+      cancel-in-progress: false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+    env:
+      # Set once the owner stores a token whose pushes start CI, with `contents` and `workflows`
+      # write: a merge of `main` can bring changes to .github/workflows/. Without it, the job
+      # labels conflicts but pushes nothing.
+      KEPLER_PUSH: ${{ secrets.KEPLER_BOT_TOKEN != '' }}
+      # The screenshots in Git LFS aren't needed for a merge.
+      GIT_LFS_SKIP_SMUDGE: 1
+      GIT_AUTHOR_NAME: github-actions[bot]
+      GIT_AUTHOR_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+      GIT_COMMITTER_NAME: github-actions[bot]
+      GIT_COMMITTER_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          # A merge needs the history of both sides.
+          fetch-depth: 0
+          # `cargo xtask update` pushes with git. Only branches of this repository, written by
+          # people who can write to it: it never pushes to a fork's.
+          token: ${{ secrets.KEPLER_BOT_TOKEN || github.token }}
+          persist-credentials: ${{ secrets.KEPLER_BOT_TOKEN != '' }}
+      - uses: ./.github/actions/setup
+      - run: cargo xtask pipeline sync
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  # `needs-fix` follows the newest `gate` of a PR's head.
+  gate:
+    if: >-
+      github.event_name == 'workflow_run' && github.event.action == 'completed' &&
+      github.event.workflow_run.event == 'pull_request'
+    concurrency:
+      group: pipeline-gate-${{ github.event.workflow_run.head_sha }}
+      cancel-in-progress: false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+      issues: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: cargo xtask pipeline gate "$RUN" "$SHA"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ github.event.workflow_run.id }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
+
+  # `needs-review` on each PR without a review record. A new head starts a CI run, which sends
+  # `requested`; a record is a comment. Each run checks every open PR, so the newest one is right.
+  review:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'workflow_run' && github.event.action == 'requested' &&
+       github.event.workflow_run.event == 'pull_request') ||
+      (github.event_name == 'issue_comment' && github.event.issue.pull_request &&
+       (startsWith(github.event.comment.body, 'Review (') ||
+        startsWith(github.event.changes.body.from, 'Review (')))
+    concurrency:
+      group: pipeline-review
+      cancel-in-progress: true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      # The token reads a commenter's permission, as `can_write` in xtask/src/review.rs asks.
+      - run: cargo xtask pipeline review
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}

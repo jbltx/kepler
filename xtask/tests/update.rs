@@ -9,10 +9,12 @@ use std::{
     process::{Command, Output},
 };
 
+/// Notes each call that writes, for `pipeline sync`.
 const GH: &str = r#"#!/bin/sh
 case "$*" in
   *merged*) cat "$MERGED" ;;
-  *) cat "$PRS" ;;
+  "pr list"*) cat "$PRS" ;;
+  "pr edit"*|"pr comment"*) echo "$*" >> "$(dirname "$PRS")/gh-writes" ;;
 esac
 "#;
 
@@ -149,12 +151,23 @@ impl Fixture {
         prs: &[(u64, Option<u64>)],
         squashed: &[(u64, &str, &str)],
     ) -> Output {
+        self.xtask(&["update", target], prs, squashed, &[])
+    }
+
+    /// Runs `cargo xtask` with these arguments and variables, GitHub faked as for `update`.
+    fn xtask(
+        &self,
+        args: &[&str],
+        prs: &[(u64, Option<u64>)],
+        squashed: &[(u64, &str, &str)],
+        vars: &[(&str, &str)],
+    ) -> Output {
         let prs: Vec<String> = prs
             .iter()
             .map(|(number, needs)| {
                 let body = needs.map_or(String::new(), |n| format!("Depends on #{n}"));
                 format!(
-                    r#"{{"number":{number},"headRefName":"b{number}","baseRefName":"main","body":"{body}","isCrossRepository":false}}"#
+                    r#"{{"number":{number},"headRefName":"b{number}","headRefOid":"h{number}","baseRefName":"main","body":"{body}","isCrossRepository":false}}"#
                 )
             })
             .collect();
@@ -172,7 +185,9 @@ impl Fixture {
         let bin = self.root.join("bin");
         let mut update = Command::new(env!("CARGO_BIN_EXE_xtask"));
         update
-            .args(["update", target])
+            .args(args)
+            .envs(vars.iter().copied())
+            .env("GITHUB_REPOSITORY", "o/r")
             .current_dir(self.work())
             .env("PATH", format!("{}:{path}", bin.display()))
             .env("CARGO_TARGET_DIR", self.root.join("target"))
@@ -444,4 +459,47 @@ fn a_merge_that_fails_clippy_is_not_pushed() {
     assert_stops(&out, "b1 fails Clippy after the merge, nothing was pushed");
     assert_stops(&out, "crates/a/src/name.rs:6");
     assert_eq!(fixture.at("b1"), before);
+}
+
+/// `pipeline sync` pushes a clean merge without running Clippy or the tests: CI checks the new
+/// head. A conflict gets the label and a comment naming the files, and nothing is pushed.
+#[test]
+fn sync_merges_what_is_clean_and_labels_the_rest() {
+    let fixture = Fixture::new("sync");
+    let base = fixture.at("main");
+    let page = fixture.work().join("page");
+    fixture.add_crate("b");
+    let clean = fixture.commit("b1");
+    fixture.go_to(&base);
+    fs::write(&page, "two\n").unwrap();
+    let stuck = fixture.commit("b2");
+    fixture.go_to(&base);
+    fixture.add_crate("c");
+    fs::write(&page, "three\n").unwrap();
+    let main = fixture.commit("main");
+    let prs = [(1, None), (2, None)];
+    let sync = ["pipeline", "sync"];
+
+    // Without the bot token, a push would start no CI: nothing is pushed.
+    let out = fixture.xtask(&sync, &prs, &[], &[]);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(
+        [fixture.at("b1"), fixture.at("b2")],
+        [clean.clone(), stuck.clone()]
+    );
+
+    let out = fixture.xtask(&sync, &prs, &[], &[("KEPLER_PUSH", "true")]);
+    assert!(out.status.success(), "{out:?}");
+    assert!(fixture.has("b1", &main) && fixture.has("b1", &clean));
+    assert!(is_locked(&fixture, "b1"));
+    assert_eq!(fixture.at("b2"), stuck);
+    assert!(!fixture.root.join("xtask-runs").exists());
+    let writes = fs::read_to_string(fixture.root.join("gh-writes")).unwrap();
+    let writes: Vec<&str> = writes.lines().collect();
+    assert_eq!(writes[0], "pr edit 2 --repo o/r --add-label needs-merge");
+    assert!(
+        writes[1].starts_with("pr comment 2 --repo o/r --body <!-- kepler-needs-merge h2 -->"),
+        "{writes:?}"
+    );
+    assert!(writes.contains(&"- `page`"), "{writes:?}");
 }
