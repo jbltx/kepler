@@ -615,7 +615,9 @@ impl Game for Ugas {
     }
 
     fn check(&self) -> Result<(), String> {
-        kepler_ugas::check(&self.world).map_err(|missing| missing.to_string())
+        // Each tick of the world moves the clock to its end, so they must agree (UGAS §14.6).
+        let expected = kepler_ugas::Time::from_ticks(self.world.tick());
+        kepler_ugas::check(&self.world, Some(expected)).map_err(|unfit| unfit.to_string())
     }
 
     fn values(&self) -> BTreeMap<Place, Value> {

@@ -23,9 +23,17 @@ impl Time {
     pub const ZERO: Self = Self(0);
     pub(crate) const MAX: Self = Self(u64::MAX);
 
-    /// The shortest period an effect may have, 1/6000 s. The resolution may not exceed a millionth
+    /// The shortest period an effect may run with, 1/6000 s. The resolution may not exceed a millionth
     /// of a period.
     pub const MIN_PERIOD: Self = Self(1_000_000);
+
+    /// Whether the clock tells the executions of a period apart at this moment, so that an instance
+    /// may run with it (UGAS §9.3 rule 7). Never below [`MIN_PERIOD`](Self::MIN_PERIOD), and never at
+    /// the last number, where the clock has stopped.
+    #[must_use]
+    pub fn tells_apart(self, period: f64) -> bool {
+        self < Self::MAX && Self::from_seconds(period).is_some_and(|p| p >= Self::MIN_PERIOD)
+    }
 
     /// The nearest moment. `None` if the number is negative or not finite.
     #[must_use]

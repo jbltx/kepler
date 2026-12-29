@@ -403,10 +403,12 @@ impl EffectDef {
             }
             _ => {}
         }
-        if self.period.is_some_and(|p| {
-            Time::from_seconds(p.seconds).is_none_or(|period| period < Time::MIN_PERIOD)
-        }) {
-            return Err("a period is finite and at least 1/6000 s");
+        // A shorter one than the clock tells apart is refused at application (UGAS §9.1 test 6).
+        if self
+            .period
+            .is_some_and(|p| !(p.seconds.is_finite() && p.seconds > 0.0))
+        {
+            return Err("a period is finite and above zero");
         }
         if self.max_instances == Some(0) {
             return Err("the cap on instances is at least 1");
@@ -705,6 +707,15 @@ impl Content {
                 why,
             };
             effect.check().map_err(invalid)?;
+            // UGAS §9.1 test 6 refuses each application then. The content still loads (§9.3 rule 7).
+            if effect
+                .period
+                .is_some_and(|p| !Time::ZERO.tells_apart(p.seconds))
+            {
+                content.warnings.push(invalid(
+                    "a period below 1/6000 s is too short for the clock, so no application works",
+                ));
+            }
             // A cue listed twice is sent once.
             let mut seen = BTreeSet::new();
             effect.cues.retain(|cue| seen.insert(cue.id()));

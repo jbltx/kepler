@@ -165,6 +165,9 @@ pub enum Rejected {
     Magnitude,
     AtCap,
     Overflow(Overflow),
+    /// The clock doesn't tell the executions of the period apart now (UGAS §9.1 test 6): it is
+    /// shorter than [`Time::MIN_PERIOD`], or the clock has stopped.
+    Period,
 }
 
 impl fmt::Display for Rejected {
@@ -177,6 +180,7 @@ impl fmt::Display for Rejected {
             Self::Magnitude => "a magnitude or the duration has no usable value",
             Self::AtCap => "the target has the most instances it may have",
             Self::Overflow(overflow) => return overflow.fmt(f),
+            Self::Period => "the clock can't tell the executions of the period apart",
         })
     }
 }
@@ -380,6 +384,10 @@ impl<'w> Runtime<'w> {
         };
         if !effect.has_magnitudes(&content, spec.level, |id| gc.base.contains_key(&id)) {
             return Err(Rejected::Magnitude);
+        }
+        // Test 6. Before a merge too: what the clock can't run must not go on either.
+        if effect.period.is_some_and(|p| !now.tells_apart(p.seconds)) {
+            return Err(Rejected::Period);
         }
 
         if effect.duration == Duration::Instant {
@@ -691,10 +699,7 @@ impl<'w> Runtime<'w> {
     }
 
     fn next(&self, running: &Running) -> Option<(Time, Due)> {
-        match running.next_execution(self.content.known(running.effect)) {
-            Some(at) => Some((at, Due::Execution)),
-            None => Some((running.end?, Due::Expiry)),
-        }
+        next(&self.content, running)
     }
 
     /// Processes what is due while `is_due` says so, on all controllers together. If one fails, those
@@ -792,12 +797,124 @@ pub fn install(world: &mut World, content: Arc<Content>) {
     world.set_resource(Events::default());
 }
 
-/// Whether the content has everything that the state refers to. Call it after loading a snapshot
-/// that another version of the content may have made: the other functions panic if an effect is gone.
+/// What an active effect does next on its own, and when.
+fn next(content: &Content, running: &Running) -> Option<(Time, Due)> {
+    match running.next_execution(content.known(running.effect)) {
+        Some(at) => Some((at, Due::Execution)),
+        None => Some((running.end?, Due::Expiry)),
+    }
+}
+
+/// Why [`check`] refuses a state. All but `Missing` are what UGAS calls `clock-mismatch` (§14.4.1):
+/// the times of the state don't fit its clock, and the next tick would catch up without bound.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unfit {
+    Missing(MissingContent),
+    /// The clock isn't at the expected time that the caller gave (UGAS §14.6).
+    Expected {
+        clock: Time,
+        expected: Time,
+    },
+    /// Something on the entity is due before the clock: a wait, an execution or an end. Or an
+    /// instance has executions due at its start that it hasn't done, so they all fall at one instant.
+    Overdue {
+        entity: Entity,
+        at: Time,
+    },
+    /// The clock doesn't tell the executions of an active or waiting effect of the entity apart: its
+    /// period is too short, or the clock has stopped (UGAS §14.3.3).
+    Window {
+        entity: Entity,
+        effect: EffectId,
+    },
+}
+
+impl fmt::Display for Unfit {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Missing(missing) => missing.fmt(f),
+            Self::Expected { clock, expected } => write!(
+                f,
+                "the UGAS clock is at {} s, not at the expected {} s",
+                clock.seconds(),
+                expected.seconds()
+            ),
+            Self::Overdue { entity, at } => write!(
+                f,
+                "{entity:?} has something due at {} s, that the UGAS clock has passed",
+                at.seconds()
+            ),
+            Self::Window { entity, effect } => write!(
+                f,
+                "the UGAS clock can't tell the executions of {effect:?} on {entity:?} apart"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for Unfit {}
+
+impl From<MissingContent> for Unfit {
+    fn from(missing: MissingContent) -> Self {
+        Self::Missing(missing)
+    }
+}
+
+/// Whether the content has everything that the state refers to, and whether a tick can run on the
+/// state in bounded time. Call it after loading a snapshot: the other functions panic if an effect
+/// is gone, and the bytes may come from outside. A capture never writes a state that fails.
+///
+/// `expected` is where the clock must be, if the caller keeps its own count of time, such as a world
+/// that [`tick`] runs on: `Time::from_ticks(world.tick())`. The next tick catches up from the clock
+/// to the end of the tick, so a clock far behind would stall it (UGAS §14.6).
 ///
 /// # Errors
-/// Names the first definition that is missing.
-pub fn check(world: &World) -> Result<(), MissingContent> {
+/// Names the first definition that is missing, or the first time that doesn't fit the clock.
+pub fn check(world: &World, expected: Option<Time>) -> Result<(), Unfit> {
+    check_content(world)?;
+    let now = world.resource::<Clock>().now;
+    if let Some(expected) = expected.filter(|expected| *expected != now) {
+        return Err(Unfit::Expected {
+            clock: now,
+            expected,
+        });
+    }
+    let content = content(world);
+    for (entity, gc) in world.read::<Controller>().iter() {
+        let running = gc.running.iter().map(|r| r.effect);
+        let effects = running.chain(gc.waiting.iter().map(|w| w.effect));
+        let period = |effect| content.known(effect).period.map(|p| p.seconds);
+        let mut effects = effects.filter(|e| period(*e).is_some_and(|p| !now.tells_apart(p)));
+        if let Some(effect) = effects.next() {
+            return Err(Unfit::Window { entity, effect });
+        }
+        // After each call, nothing is due before the clock: `advance` and `settle` process it.
+        let waits = gc.activations.iter().map(|a| a.due);
+        let effects = gc
+            .running
+            .iter()
+            .filter_map(|r| next(&content, r).map(|n| n.0));
+        if let Some(at) = waits.chain(effects).find(|at| *at < now) {
+            return Err(Unfit::Overdue { entity, at });
+        }
+        // The executions before the start are done: it is when a load put the instance on this
+        // clock. A `periodElapsed` just below the period may round up to it, so one may be due then.
+        for running in &gc.running {
+            let Some(schedule) = running.schedule(content.known(running.effect)) else {
+                continue;
+            };
+            if Time::periods(schedule.period, running.executions.saturating_add(1)) < running.age {
+                return Err(Unfit::Overdue {
+                    entity,
+                    at: running.start,
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+fn check_content(world: &World) -> Result<(), MissingContent> {
     let content = content(world);
     for (_, gc) in world.read::<Controller>().iter() {
         if content.controller(gc.config).is_none() {
@@ -1164,5 +1281,161 @@ impl View<'_> {
             }
         }
         cues
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ability::activate_by_name;
+    use crate::content::{
+        AbilityDef, AttributeDef, AttributeSet, ControllerDef, Definitions, EffectDef, Magnitude,
+        Period,
+    };
+
+    const HERO: &str = "Hero";
+
+    /// A hero who waits 1 s when it casts, with a burn of 3 s that ticks every second, and a buff of
+    /// 3 s.
+    fn world() -> (World, Entity) {
+        let lasting = |name: &str| EffectDef {
+            name: name.into(),
+            duration: Duration::HasDuration(Magnitude::Value(3.0)),
+            ..EffectDef::default()
+        };
+        let burn = EffectDef {
+            period: Some(Period {
+                seconds: 1.0,
+                execute_on_application: false,
+            }),
+            ..lasting("Burn")
+        };
+        let content = Content::new(Definitions {
+            effects: vec![burn, lasting("Buff")],
+            controllers: vec![ControllerDef {
+                name: HERO.into(),
+                attribute_sets: vec![AttributeSet {
+                    name: "Stats".into(),
+                    attributes: vec![AttributeDef {
+                        name: "Health".into(),
+                        base: 10.0,
+                        min: None,
+                        max: None,
+                    }],
+                }],
+                abilities: vec![AbilityGrant::new(AbilityId::of("Cast"))],
+                ..ControllerDef::default()
+            }],
+            abilities: vec![AbilityDef {
+                name: "Cast".into(),
+                tasks: vec![Task::WaitDelay(1.0)],
+                ..AbilityDef::default()
+            }],
+            ..Definitions::default()
+        });
+        let mut world = World::new();
+        install(&mut world, Arc::new(content.unwrap()));
+        let hero = world.spawn();
+        add_controller(&mut world, hero, ControllerId::of(HERO), 1).unwrap();
+        (world, hero)
+    }
+
+    fn seconds(seconds: f64) -> Time {
+        Time::from_seconds(seconds).unwrap()
+    }
+
+    /// Moves the clock without processing what is due, as bytes from outside can.
+    fn skip_to(world: &World, to: f64) -> Result<(), Unfit> {
+        world.resource_mut::<Clock>().now = Time::from_seconds(to).unwrap();
+        check(world, None)
+    }
+
+    #[test]
+    fn a_wait_before_the_clock_is_refused() {
+        let (mut world, hero) = world();
+        activate_by_name(&mut world, hero, AbilityId::of("Cast"), None).unwrap();
+        assert_eq!(skip_to(&world, 1.0), Ok(()));
+        let overdue = Unfit::Overdue {
+            entity: hero,
+            at: seconds(1.0),
+        };
+        assert_eq!(skip_to(&world, 1.5), Err(overdue));
+    }
+
+    #[test]
+    fn an_execution_before_the_clock_is_refused() {
+        let (mut world, hero) = world();
+        apply(&mut world, hero, EffectSpec::new(EffectId::of("Burn"))).unwrap();
+        assert_eq!(skip_to(&world, 1.0), Ok(()));
+        let overdue = Unfit::Overdue {
+            entity: hero,
+            at: seconds(1.0),
+        };
+        assert_eq!(skip_to(&world, 2.5), Err(overdue));
+    }
+
+    /// The second input of #412: the times of an instance put billions of executions before the
+    /// clock, which stays at the tick.
+    #[test]
+    fn an_age_that_puts_executions_before_the_clock_is_refused() {
+        let (mut world, hero) = world();
+        apply(&mut world, hero, EffectSpec::new(EffectId::of("Burn"))).unwrap();
+        let age = |age: f64| {
+            let mut controllers = world.write::<Controller>();
+            let running = &mut controllers.get_mut(hero).unwrap().running[0];
+            running.age = seconds(age);
+            running.end = None;
+        };
+        age(1e9);
+        let overdue = Unfit::Overdue {
+            entity: hero,
+            at: Time::ZERO,
+        };
+        assert_eq!(skip_to(&world, 0.5), Err(overdue));
+        // Also if they fall at the clock itself: the start.
+        assert_eq!(skip_to(&world, 0.0), Err(overdue));
+        // One may: a `periodElapsed` just below the period rounds up to it.
+        age(1.0);
+        assert_eq!(skip_to(&world, 0.0), Ok(()));
+    }
+
+    /// UGAS §14.3.3: where the clock has stopped, it tells no executions apart.
+    #[test]
+    fn a_periodic_effect_at_the_end_of_the_clock_is_refused() {
+        let (mut world, hero) = world();
+        apply(&mut world, hero, EffectSpec::new(EffectId::of("Burn"))).unwrap();
+        world.write::<Controller>().get_mut(hero).unwrap().running[0].end = None;
+        let window = Unfit::Window {
+            entity: hero,
+            effect: EffectId::of("Burn"),
+        };
+        world.resource_mut::<Clock>().now = Time::MAX;
+        assert_eq!(check(&world, None), Err(window));
+        // A waiting one would start there.
+        let mut controllers = world.write::<Controller>();
+        let gc = controllers.get_mut(hero).unwrap();
+        let running = gc.running.pop().unwrap();
+        gc.waiting.push(Waiting {
+            handle: running.handle,
+            effect: running.effect,
+            level: running.level,
+            duration: None,
+            stream: None,
+            source: running.source,
+        });
+        drop(controllers);
+        assert_eq!(check(&world, None), Err(window));
+    }
+
+    #[test]
+    fn an_end_before_the_clock_is_refused() {
+        let (mut world, hero) = world();
+        apply(&mut world, hero, EffectSpec::new(EffectId::of("Buff"))).unwrap();
+        assert_eq!(skip_to(&world, 3.0), Ok(()));
+        let overdue = Unfit::Overdue {
+            entity: hero,
+            at: seconds(3.0),
+        };
+        assert_eq!(skip_to(&world, 3.5), Err(overdue));
     }
 }
