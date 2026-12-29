@@ -91,7 +91,9 @@ impl Lamp {
             } => {
                 let outer = outer.clamp(0.0, std::f32::consts::PI);
                 let (inner, outer) = (inner.clamp(0.0, outer).cos(), outer.cos());
-                let scale = 1.0 / (inner - outer).max(1e-4);
+                // Narrow cones keep their real width: their cosines differ by less than 1e-4.
+                // Only a cone of no width, at the resolution of f32 near 1, gets a hard edge.
+                let scale = 1.0 / (inner - outer).max(f32::EPSILON);
                 (
                     toward.normalized().unwrap_or(-Vec3::Y),
                     scale,
@@ -1365,6 +1367,28 @@ mod tests {
         assert_eq!(odd.toward, [0.0, -1.0, 0.0]);
         assert_eq!(odd.color, [0.0; 3]);
         assert!(odd.scale.is_finite() && odd.offset.is_finite());
+    }
+
+    #[test]
+    fn a_narrow_cone_is_full_on_its_axis_and_one_of_no_width_has_a_hard_edge() {
+        let spot = |inner: f32, outer: f32| {
+            let l = Lamp::new(&Light {
+                beam: Beam::Cone {
+                    toward: -Vec3::Y,
+                    inner,
+                    outer,
+                },
+                ..lamp(1.0, 1.0)
+            });
+            move |angle: f32| (angle.cos() * l.scale + l.offset).clamp(0.0, 1.0)
+        };
+        let narrow = spot(0.005, 0.01);
+        assert_eq!(narrow(0.0), 1.0);
+        assert!(narrow(0.004) > 0.99, "{}", narrow(0.004));
+        assert!(narrow(0.0075) > 0.1 && narrow(0.0075) < 0.9);
+        assert_eq!(narrow(0.011), 0.0);
+        let hard = spot(0.1, 0.1);
+        assert_eq!((hard(0.0), hard(0.09), hard(0.11)), (1.0, 1.0, 0.0));
     }
 
     #[test]

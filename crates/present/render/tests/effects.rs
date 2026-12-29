@@ -2,7 +2,7 @@
 //! without a graphics card skips these, and says so.
 
 use kepler_math::Vec3;
-use kepler_render::post::{COLOR, Camera, Chain, DEPTH, NORMALS, Passes, Stages};
+use kepler_render::post::{COLOR, Camera, Chain, DEPTH, NORMALS, Pass, Passes, Stages};
 use kepler_render::{Gpu, View};
 use std::io::Write;
 
@@ -88,6 +88,37 @@ fn bloom_spreads_light_around_a_bright_pixel_and_leaves_dim_light() {
     assert!((at(&out, 5, 5) - 0.4).abs() < 1e-3, "{}", at(&out, 5, 5));
     let total = |img: &Image| img.iter().map(|p| p[0]).sum::<f32>();
     assert!(total(&out) > total(&scene));
+}
+
+/// Shows in red whether each value of the glow is a number below 65000, the largest 16-bit number
+/// being 65504. A software GPU writes 65504 in place of infinity, so finite isn't enough.
+const SHOW_GLOW: &str = "
+@fragment
+fn show(in: Varying) -> @location(0) vec4f {
+    let c = nearest(glow, in.uv, vec2i(0)).rgb;
+    let finite = all(c == c) && all(abs(c) < vec3f(65000.0));
+    return vec4f(select(0.0, 1.0, finite), 0.0, 0.0, 1.0);
+}
+";
+
+#[test]
+fn bloom_of_a_large_region_as_bright_as_the_scene_gives_stays_a_finite_number() {
+    let Some(gpu) = gpu() else { return };
+    let size = [64, 64];
+    // The most that the scene gives post effects, over most of the picture.
+    let scene = image(size, |x, y| {
+        let v = if (8..56).contains(&x) && (8..56).contains(&y) {
+            32768.0
+        } else {
+            0.4
+        };
+        [v, v, v, 1.0]
+    });
+    let mut bloom = passes("[[stage]]\nuse = \"bloom\"\n");
+    bloom.pass(Pass::new("show", SHOW_GLOW, "show", COLOR).read("glow", "bloom_glow"));
+    let out = run(&gpu, &bloom, size, &VIEW, &[(COLOR, scene)], 1);
+    let broken = out.iter().filter(|p| p[0] != 1.0).count();
+    assert_eq!(broken, 0, "pixels of the glow past 16 bits");
 }
 
 #[test]
