@@ -47,3 +47,12 @@ jobs:
         run: |
           cd /srv/kepler
           time sudo -H cargo xtask gate
+
+  # A red night opens an issue `nightly red: <job>`, or adds to the open one.
+  red:
+    needs: setup
+    if: always() && github.event_name == 'schedule' && contains(needs.*.result, 'failure')
+    permissions:
+      issues: write
+      actions: read
+    uses: ./.github/workflows/red-night.yml
