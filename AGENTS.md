@@ -64,6 +64,10 @@ default: patch
 
 Write `major`, `minor` or `patch` there. `default` is the whole engine: all crates share one version. Keep the change files of other PRs, also of those below yours in a stack, unless you revert the change. At a release, [`knope`](https://knope.tech) turns these files into `CHANGELOG.md` and the next version.
 
+## Screenshots
+
+A change that shows on screen, such as a render, UI or animation change, puts pictures in `docs/screenshots/<topic>/` (Git LFS, see its [README](docs/screenshots/README.md)) and shows them in the PR body: before and after, or a split. Pictures help the reviewer, but numbers still decide.
+
 ## How a PR merges
 
 1. Before you push, run the quick checks: `cargo fmt --all --check`, `cargo xtask rules`, Clippy of the crates you changed and of those that directly use them, and `cargo xtask coverage --like-ci`. The last runs all tests without a graphics card or a sound card, as on CI's machine, and fails if line coverage drops below `gates/baselines/`. `cargo xtask update` runs it too. CI runs the full `cargo xtask gate`. The check is named `gate`. Whoever pushed waits for it, and fixes it if it fails.

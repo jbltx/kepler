@@ -9,6 +9,7 @@ mod deny;
 mod fuzz;
 mod gate;
 mod gate_review;
+mod gltf_samples;
 mod hashes;
 mod leftovers;
 mod loosening;
@@ -65,6 +66,9 @@ const USAGE: &str = "usage: cargo xtask <command>
                        runs a fuzz target once on each input, to see a finding again
       --clean          removes the fuzz builds of our own crates, for the cache of CI
   timings              measures builds against the budgets, after a gate
+  gltf-samples         fetches the Khronos glTF sample models of crates/present/anim/samples.toml
+                       into target/, and checks what kepler-anim reads from each
+      --write          writes crates/present/anim/tests/samples.txt anew instead
   room                 says whether one more worker fits on this machine
   tidy                 removes the checkouts of agents whose PR is merged
       --dry-run        only says what it would do
@@ -119,6 +123,8 @@ fn main() -> ExitCode {
         }
         ["fuzz", "--clean"] => fuzz::clean(),
         ["timings"] => machine::with_slot(timings::report),
+        ["gltf-samples"] => machine::with_slot(gltf_samples::check),
+        ["gltf-samples", "--write"] => machine::with_slot(|| gltf_samples::run(true)),
         ["room"] => machine::room(),
         ["tidy"] => tidy::run(false),
         ["tidy", "--dry-run"] => tidy::run(true),

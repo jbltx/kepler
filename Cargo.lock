@@ -2001,6 +2001,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "kepler-wire"
+version = "0.0.0"
+dependencies = [
+ "kepler-arena",
+ "kepler-delta",
+ "kepler-ecs",
+ "kepler-netsim",
+ "kepler-replay",
+ "serde_json",
+]
+
+[[package]]
 name = "kurbo"
 version = "0.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
