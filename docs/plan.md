@@ -205,7 +205,7 @@ The only change made so far outside the scratchpad is the `wasm32-unknown-unknow
 | M3. Multiplayer | Client-server with UGAS prediction, then peer-to-peer rollback through a relay |
 | M4. Platforms | Windows, Linux, Android and iOS packaging, web editor, wasm64 |
 
-I'll plan each one when we reach it. M2 has [its own plan](plan-m2.md). LLM calls are never deterministic, so the replay journal records their answers as inputs.
+I'll plan each one when we reach it. M2 has [its own plan](plan-m2.md), and so does [M3](plan-m3.md). LLM calls are never deterministic, so the replay journal records their answers as inputs.
 
 ## Autonomous development
 

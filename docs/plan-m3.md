@@ -1,6 +1,6 @@
 # M3: Multiplayer
 
-Draft for the owner. "You" is the owner, "I" is the coordinator.
+Accepted by the owner on 2026-12-29, client and server first. "You" is the owner, "I" is the coordinator.
 
 ## Context
 
@@ -96,9 +96,8 @@ Spatial audio and presets touch no netcode, so they run alongside the other part
 
 ## What I need from you
 
-1. Choose the order: client-server first (as the plan says), or rollback first.
-2. Play demos 1, 2 and 3. Demo 2 needs a second device or a friend with a browser.
-3. Later, a machine for the relay if you want to try it over the internet. The demos work on this Mac.
+1. Play demos 1, 2 and 3. Demo 2 needs a second device or a friend with a browser.
+2. Later, a machine for the relay if you want to try it over the internet. The demos work on this Mac.
 
 ## Verification
 
