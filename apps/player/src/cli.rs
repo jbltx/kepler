@@ -54,6 +54,10 @@ const USAGE: &str = "usage: kepler-player [options]
   --no-post             draws without post effects, which games/arena/render/post.toml lists
   --bench               measures a frame of arena with each post effect, and fails if one takes
                         longer than its budget
+  --join <url>          joins the arena that a server runs, such as `kepler serve-game`, at an
+                        address such as https://127.0.0.1:4433. It shows the server's run, and the
+                        first player that joined drives the hero. Needs --cert-hash
+  --cert-hash <hash>    the SHA-256 of the server's certificate, which `kepler serve-game` prints
 
 In the window:
   W A S D      walk
@@ -85,6 +89,8 @@ struct Options {
     controls: bool,
     no_post: bool,
     bench: bool,
+    join: Option<String>,
+    cert_hash: Option<[u8; 32]>,
 }
 
 /// `None` for `--help`.
@@ -108,9 +114,27 @@ fn options(mut args: lexopt::Parser) -> std::result::Result<Option<Options>, lex
             Long("controls") => options.controls = true,
             Long("no-post") => options.no_post = true,
             Long("bench") => options.bench = true,
+            Long("join") => options.join = Some(args.value()?.string()?),
+            Long("cert-hash") => {
+                let hash = crate::join::certificate_hash(&args.value()?.string()?)?;
+                options.cert_hash = Some(hash);
+            }
             Long("help") | Short('h') => return Ok(None),
             _ => return Err(arg.unexpected()),
         }
+    }
+    if options.join.is_some() != options.cert_hash.is_some() {
+        return Err("--join and --cert-hash go together".into());
+    }
+    let joins = Options {
+        join: options.join.clone(),
+        cert_hash: options.cert_hash,
+        model: options.model.clone(),
+        no_post: options.no_post,
+        ..Options::default()
+    };
+    if options.join.is_some() && options != joins {
+        return Err("--join goes alone, or with --model or --no-post".into());
     }
     if options.bodies > Some(scene::MOST_BODIES) {
         return Err("--bodies can be at most 10000".into());
@@ -258,8 +282,19 @@ fn play(options: &Options) -> Result {
             characters(options)?,
             options.replay.clone(),
             !options.no_post,
+            join(options)?,
         ),
     }
+}
+
+/// The server of `--join`, once it took the hello.
+fn join(options: &Options) -> Result<Option<Box<dyn crate::join::Server<kepler_arena::Input>>>> {
+    let (Some(url), Some(hash)) = (&options.join, options.cert_hash) else {
+        return Ok(None);
+    };
+    let connection = kepler_wire::socket::connect(url, hash)
+        .map_err(|e| format!("can't join the server at {url}: {e}"))?;
+    Ok(Some(Box::new(crate::join::Remote::join(connection)?)))
 }
 
 /// From `--model`, or else arena's own. A pile has none.
@@ -377,6 +412,52 @@ mod tests {
         options(lexopt::Parser::from_args(args)).map_err(|e| e.to_string())
     }
 
+    #[test]
+    fn join_takes_a_url_and_the_hash_of_the_certificate() {
+        let hash = "ab".repeat(32);
+        let options = parse(&["--join", "https://127.0.0.1:4433", "--cert-hash", &hash]);
+        let options = options.unwrap().unwrap();
+        assert_eq!(options.join.as_deref(), Some("https://127.0.0.1:4433"));
+        assert_eq!(options.cert_hash, Some([0xab; 32]));
+        let with = parse(&["--join", "https://x:1", "--cert-hash", &hash, "--no-post"]);
+        assert!(with.unwrap().unwrap().no_post);
+        let said = parse(&["--join", "https://127.0.0.1:4433"]).unwrap_err();
+        assert_eq!(said, "--join and --cert-hash go together");
+        let said = parse(&[
+            "--join",
+            "https://x:1",
+            "--cert-hash",
+            &hash,
+            "--bodies",
+            "3",
+        ]);
+        assert_eq!(
+            said.unwrap_err(),
+            "--join goes alone, or with --model or --no-post"
+        );
+        let said = parse(&["--cert-hash", "12"]).unwrap_err();
+        assert!(said.contains("isn't a SHA-256"), "{said}");
+    }
+
+    #[test]
+    fn a_server_that_isnt_there_says_so() {
+        // A port that nobody listens on, of this machine.
+        let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let url = format!("https://127.0.0.1:{}", socket.local_addr().unwrap().port());
+        drop(socket);
+        let options = Options {
+            join: Some(url.clone()),
+            cert_hash: Some([0; 32]),
+            ..Options::default()
+        };
+        let said = join(&options).err().unwrap().to_string();
+        assert!(
+            said.starts_with(&format!("can't join the server at {url}")),
+            "{said}"
+        );
+        assert!(join(&Options::default()).unwrap().is_none());
+    }
+
     /// `--model`, and so `cargo xtask anim --model`, reads the marker file beside the model.
     #[test]
     fn a_model_comes_with_the_marker_file_beside_it() {
@@ -447,6 +528,8 @@ mod tests {
             controls: false,
             no_post: true,
             bench: false,
+            join: None,
+            cert_hash: None,
         };
         assert_eq!(good, Some(want));
         assert!(parse(&["--controls"]).unwrap().unwrap().controls);

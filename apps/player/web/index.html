@@ -63,12 +63,17 @@
     }
 
     // ?bodies=300 plays a pile of 300 bodies instead of arena. ?live plays the hero in the run of
-    // the host that serves this page: `kepler play arena --hub`.
+    // the host that serves this page: `kepler play arena --hub`. ?join=https://127.0.0.1:4433&hash=…
+    // joins the server of `kepler serve-game` there, with the SHA-256 of its certificate.
     const query = new URLSearchParams(location.search);
     const text = query.get("bodies");
     const bodies = text === null ? undefined : Number(text);
     const live = query.has("live");
-    keys.textContent = live
+    const join = query.get("join");
+    keys.textContent = join !== null
+        ? "WASD walk · left click cast a fireball · scroll to zoom · C reset the zoom · E post effects"
+            + " · Enter new round · the first player to join drives the hero"
+        : live
         ? "WASD walk · left click cast a fireball · scroll to zoom · C reset the zoom · E post effects"
             + " · Enter new round · the host keeps the replay"
         : (text === null ? "WASD walk · left click cast a fireball" : "B throw a ball · drag to turn")
@@ -84,7 +89,10 @@
         if (text !== null && (!/^\d+$/.test(text) || bodies > 10000)) {
             throw "?bodies= needs a number from 0 to 10000.";
         }
-        const { default: load, play, live: follow, keys: changeKeys, bench } = await import("./kepler-player.js");
+        if (join !== null && !query.has("hash")) {
+            throw "?join= needs &hash=, the SHA-256 that `kepler serve-game` prints.";
+        }
+        const { default: load, play, live: follow, join: joinServer, keys: changeKeys, bench } = await import("./kepler-player.js");
         await load();
         // ?bench measures frames instead of playing, and sends the table to `run.mjs bench`.
         if (query.has("bench")) {
@@ -136,7 +144,9 @@
             // ?post=off draws without post effects, which E also turns off and on.
             const figures = query.has("figures");
             const post = query.get("post") !== "off";
-            if (live) {
+            if (join !== null) {
+                joinServer(canvas, join, query.get("hash"), figures, post);
+            } else if (live) {
                 const scheme = location.protocol === "https:" ? "wss:" : "ws:";
                 follow(canvas, `${scheme}//${location.host}/live`, figures, post);
             } else {

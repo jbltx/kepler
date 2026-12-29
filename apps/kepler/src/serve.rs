@@ -23,7 +23,7 @@ use lexopt::{Arg, Parser, ValueExt};
 
 use crate::{
     games::{Documents, Start},
-    play::{DONE, Failure, exit, may_replace, wrong, write},
+    play::{DONE, Failure, exit, may_replace, write, wrong},
 };
 
 const USAGE: &str = "usage: kepler serve-game [<folder>] [--port <port>] [--lan] [--tick-rate <n>]
@@ -176,7 +176,10 @@ fn serve(options: &Options) -> Result<u8, Failure> {
     };
     let mut listener = Listener::bind(SocketAddr::new(ip, options.port))
         .map_err(|e| failed(format!("can't listen on {ip}:{}: {e}", options.port)))?;
-    let port = listener.local_addr().map_err(|e| failed(e.to_string()))?.port();
+    let port = listener
+        .local_addr()
+        .map_err(|e| failed(e.to_string()))?
+        .port();
     let hash = hex(&listener.certificate_hash());
     println!(
         "arena runs on https://127.0.0.1:{port}, {} ticks a second, for at most {} players",
@@ -411,7 +414,10 @@ mod tests {
         let Err(Failure(_, why)) = documents(Some(Path::new("/nowhere/at/all"))) else {
             panic!("a game from nothing");
         };
-        assert_eq!(why, "/nowhere/at/all has no entities/, so it isn't a game folder of arena");
+        assert_eq!(
+            why,
+            "/nowhere/at/all has no entities/, so it isn't a game folder of arena"
+        );
         assert!(documents(None).is_ok());
         let arena = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../games/arena");
         assert!(documents(Some(&arena)).is_ok());

@@ -146,7 +146,11 @@ fn two_players_join_one_drives_and_ctrl_c_writes_the_replay() {
     let arena = folder.root.to_str().unwrap();
     let server = Server::start(&[arena, "--port", "0", "--out", out.to_str().unwrap()]);
     let first = server.line_with("arena runs on");
-    let url = first.split_whitespace().nth(3).unwrap().trim_end_matches(',');
+    let url = first
+        .split_whitespace()
+        .nth(3)
+        .unwrap()
+        .trim_end_matches(',');
     assert!(url.starts_with("https://127.0.0.1:"), "{first}");
     assert!(first.ends_with("60 ticks a second, for at most 8 players"));
     let said = server.line_with("SHA-256");
@@ -156,10 +160,18 @@ fn two_players_join_one_drives_and_ctrl_c_writes_the_replay() {
     let setup = Arc::new(Setup::from_texts(&DOCUMENTS).unwrap());
     let mut driver = Player::join(url, hash, &setup);
     driver.follow(3);
-    assert!(server.line_with("joined from 127.0.0.1").ends_with("drives the hero"));
+    assert!(
+        server
+            .line_with("joined from 127.0.0.1")
+            .ends_with("drives the hero")
+    );
     let mut watcher = Player::join(url, hash, &setup);
     watcher.follow(3);
-    assert!(server.line_with("joined from 127.0.0.1").ends_with("watches"));
+    assert!(
+        server
+            .line_with("joined from 127.0.0.1")
+            .ends_with("watches")
+    );
 
     // Only the driver's walk reaches the game.
     let walk = Input::Move([0.0, 1.0]);
@@ -216,7 +228,10 @@ fn a_busy_port_and_a_folder_that_isnt_a_game_say_so() {
         .unwrap();
     assert_eq!(output.status.code(), Some(1));
     let said = String::from_utf8_lossy(&output.stderr);
-    assert!(said.starts_with(&format!("can't listen on 127.0.0.1:{port}")), "{said}");
+    assert!(
+        said.starts_with(&format!("can't listen on 127.0.0.1:{port}")),
+        "{said}"
+    );
 
     let output = Command::new(env!("CARGO_BIN_EXE_kepler"))
         .args(["serve-game", "/nowhere/at/all"])

@@ -5,6 +5,7 @@ use crate::{
     figure::{self, Characters},
     hashes,
     live::{Heard, Link},
+    player::Owner,
     remap::{self, Remaps},
     window,
 };
@@ -56,10 +57,43 @@ pub fn live(canvas: HtmlCanvasElement, url: &str, figures: bool, post: bool) {
     });
     let played = Socket::open(url)
         .map_err(|e| format!("can't reach the host at {url}: {e:?}").into())
-        .and_then(|socket| window::play(None, characters, canvas, Some(Box::new(socket)), post));
+        .and_then(|socket| {
+            let owner = Owner::Host(Box::new(socket));
+            window::play(None, characters, canvas, Some(owner), post)
+        });
     if let Err(e) = played {
         failed(&e.to_string());
     }
+}
+
+/// Joins the arena that a server runs at `url`, such as `https://127.0.0.1:4433` of
+/// `kepler serve-game`, whose certificate has the SHA-256 `hash` in hex. It shows the server's run.
+/// Without post effects if `post` is false.
+#[wasm_bindgen]
+pub fn join(canvas: HtmlCanvasElement, url: String, hash: &str, figures: bool, post: bool) {
+    std::panic::set_hook(Box::new(|panic| failed(&panic.to_string())));
+    let characters = Some(if figures {
+        Characters::test()
+    } else {
+        Characters::arena()
+    });
+    let hash = match crate::join::certificate_hash(hash) {
+        Ok(hash) => hash,
+        Err(why) => return failed(&why),
+    };
+    status("Kepler | joining the server");
+    wasm_bindgen_futures::spawn_local(async move {
+        let played = match kepler_wire::browser::connect(&url, hash).await {
+            Ok(connection) => crate::join::Remote::join(connection).and_then(|remote| {
+                let owner = Owner::Server(Box::new(remote));
+                window::play(None, characters, canvas, Some(owner), post)
+            }),
+            Err(e) => Err(format!("can't join the server at {url}: {e:?}").into()),
+        };
+        if let Err(e) = played {
+            failed(&e.to_string());
+        }
+    });
 }
 
 /// A WebSocket to the host. The browser calls the closures between two frames.
