@@ -571,7 +571,8 @@ mod tests {
     }
 
     /// The record comes while CI runs, so the gate of a push can't check it. The status `review`
-    /// starts the check, and a missing record turns that status red.
+    /// starts the check, which sets its own status `review-record`. It never takes back `review`:
+    /// that one may already have let the PR merge.
     #[test]
     fn the_status_review_checks_the_record() {
         let yml = include_str!("../../.github/workflows/review-record.yml");
@@ -581,7 +582,20 @@ mod tests {
             yml.contains(&format!("{NUMBER}=\"$n\" cargo xtask rules")),
             "{yml}"
         );
-        assert!(yml.contains("-f state=failure -f context=review"), "{yml}");
+        assert!(!yml.contains("context=review "), "{yml}");
+        assert!(!yml.contains("context=review\n"), "{yml}");
+        // `pending` before anything that can fail, so that a crash never leaves it green.
+        let at = |state: &str| {
+            yml.find(&format!("state={state} -f context=review-record"))
+                .unwrap_or_else(|| panic!("no {state}: {yml}"))
+        };
+        assert!(
+            at("pending") < yml.find("actions/checkout").unwrap(),
+            "{yml}"
+        );
+        assert!(at("pending") < at("failure") && at("failure") < at("success"));
+        assert!(at("error") > at("success"), "{yml}");
+        assert!(yml.contains("- if: failure() && steps.records.outcome != 'failure'"));
         // The PR's code never runs with a token that can write.
         assert!(
             yml.contains("ref: ${{ github.event.repository.default_branch }}"),
