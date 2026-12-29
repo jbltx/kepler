@@ -177,17 +177,33 @@ fn check_range(range: f64) -> Result<(), QueryError> {
 /// How far a cosine may be off: a few roundings, in the cosine, the dot product and the root.
 const EDGE: f64 = 8.0 * f64::EPSILON;
 
-/// Whether a way is at most `range` long. Scaled by the larger of the two, so that no square
+/// Whether a way is at most `range` long. Scaled near the larger of the two, so that no square
 /// overflows or underflows.
 fn is_within(way: [f64; 3], range: f64) -> bool {
-    // A way that overflowed is longer than any finite range. Its infinity becomes NaN below, and
-    // NaN is never within.
-    let scale = kepler_math::f64::max(largest(way), range);
-    if scale == 0.0 {
+    let larger = kepler_math::f64::max(largest(way), range);
+    if larger == 0.0 {
         return true;
     }
+    // A way that overflowed is longer than any finite range.
+    if !larger.is_finite() {
+        return false;
+    }
+    // A power of two divides without rounding, so a target exactly at the range stays within.
+    let scale = power_of_two_at_most(larger);
     let range = range / scale;
     length_squared(way.map(|v| v / scale)) <= range * range
+}
+
+/// The largest power of two that is at most `x`, a finite number above 0.
+fn power_of_two_at_most(x: f64) -> f64 {
+    const EXPONENT: u64 = 0x7ff0_0000_0000_0000;
+    let bits = x.to_bits();
+    if bits & EXPONENT == 0 {
+        // Subnormal: the highest bit that is set.
+        f64::from_bits(1 << (63 - bits.leading_zeros()))
+    } else {
+        f64::from_bits(bits & EXPONENT)
+    }
 }
 
 fn largest(a: [f64; 3]) -> f64 {
@@ -204,4 +220,24 @@ fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
 
 fn length_squared(a: [f64; 3]) -> f64 {
     dot(a, a)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_power_of_two_is_at_most_the_number() {
+        let tiny = f64::from_bits(1);
+        assert_eq!(power_of_two_at_most(13.0), 8.0);
+        assert_eq!(power_of_two_at_most(8.0), 8.0);
+        assert_eq!(power_of_two_at_most(0.75), 0.5);
+        assert_eq!(
+            power_of_two_at_most(f64::MAX),
+            f64::from_bits(0x7fe0_0000_0000_0000)
+        );
+        assert_eq!(power_of_two_at_most(f64::MIN_POSITIVE), f64::MIN_POSITIVE);
+        assert_eq!(power_of_two_at_most(tiny), tiny, "the smallest subnormal");
+        assert_eq!(power_of_two_at_most(13.0 * tiny), 8.0 * tiny);
+    }
 }
