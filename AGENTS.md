@@ -70,7 +70,7 @@ A change that shows on screen, such as a render, UI or animation change, puts pi
 
 ## How a PR merges
 
-1. Before you push, run the quick checks: `cargo fmt --all --check`, `cargo xtask rules`, Clippy of the crates you changed and of those that directly use them, and `cargo xtask coverage --like-ci`. The last runs all tests without a graphics card or a sound card, as on CI's machine, and fails if line coverage drops below `gates/baselines/`. `cargo xtask update` runs it too. CI runs the full `cargo xtask gate`. The check is named `gate`. Whoever pushed waits for it, and fixes it if it fails.
+1. Before you push, run the quick checks: `cargo fmt --all --check`, `cargo xtask rules`, Clippy of the crates you changed and of those that directly use them, and `cargo xtask coverage --like-ci`. The last runs all tests without a graphics card or a sound card, as on CI's machine, and fails if line coverage drops below `gates/baselines/`. CI runs the full `cargo xtask gate`. The check is named `gate`. Whoever pushed waits for it, and fixes it if it fails.
 2. A reviewer posts findings once, while CI runs. A P0 or P1 holds the PR back until a fixer has handled it. P2 and below don't: they go into a follow-up PR. Docs and small fixes need no review. There is no second round: the gates carry the weight, and they get stricter after each PR (see [#122](https://github.com/jbltx/kepler/issues/122)). A gate measured against `gates/baselines/` may not get worse.
 
    **The review record** is one comment on the PR, from an account that can write to the repository. Its first line is exactly this, then nothing or a `.` and more:
@@ -98,7 +98,7 @@ After a merge, CI on `main` opens a `chore(baselines): stricter after #…` PR w
    `gh api repos/jbltx/kepler/statuses/<sha> -f state=success -f context=gate-review`
 CI counts it only from the owner or this repo's bot, and never for a fork.
 
-**A PR that conflicts with `main`** gets no CI. Run `cargo xtask update <number or branch>`. It merges `main`, makes `Cargo.lock` again and keeps the lines that both sides added to the root `Cargo.toml`. If anything else conflicts, it names the files and pushes nothing: merge those by hand. For a stack, name the top PR. Its branches are updated from the bottom up.
+**A PR that conflicts with `main`** gets no CI. Run `cargo xtask update <number or branch>`. It merges `main`, makes `Cargo.lock` again and keeps the lines that both sides added to the root `Cargo.toml`. If anything else conflicts, it names the files and pushes nothing: merge those by hand. Before it pushes, it runs rustfmt and Clippy of the crates the merge changed. CI measures coverage on the pushed merge. `--coverage` runs it before the push too, which can take half an hour. For a stack, name the top PR. Its branches are updated from the bottom up.
 
 Put `Depends on #12` in the description if another PR must merge first. If your branch contains that PR's commits, merge `main` into it afterwards: a squash gives them a new commit. The coordinator's token may change `.github/workflows/`, so those PRs merge like the others.
 

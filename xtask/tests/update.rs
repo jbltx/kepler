@@ -87,7 +87,7 @@ impl Fixture {
     fn add_crate(&self, name: &str) {
         let folder = self.work().join("crates").join(name);
         fs::create_dir_all(folder.join("src")).unwrap();
-        fs::write(folder.join("src/lib.rs"), "").unwrap();
+        fs::write(folder.join("src/lib.rs"), "pub fn a() {}\n").unwrap();
         let text = format!("[package]\nname = \"{name}\"\nedition = \"2024\"\n");
         fs::write(folder.join("Cargo.toml"), text).unwrap();
         let manifest = self.work().join("Cargo.toml");
@@ -246,9 +246,8 @@ fn crates_of_both_sides_stay() {
         "{manifest}"
     );
     assert!(is_locked(&fixture, "b1"));
-    // The merge's tests ran, with coverage as CI measures it.
-    let runs = fs::read_to_string(fixture.root.join("xtask-runs")).unwrap();
-    assert_eq!(runs, "fake-xtask coverage --like-ci\n");
+    // CI measures coverage on the pushed merge: on a slow machine it took half an hour.
+    assert!(!fixture.root.join("xtask-runs").exists());
 
     // There is nothing left to do.
     let after = fixture.at("b1");
@@ -381,12 +380,20 @@ fn a_stack_goes_on_after_the_pr_below_squashed() {
 fn a_merge_that_does_not_build_is_not_pushed() {
     let fixture = Fixture::new("build");
     let code = fixture.work().join("crates/a/src/lib.rs");
-    fs::write(&code, "pub fn f() {}\n\n\n\npub fn g() {}\n").unwrap();
+    fs::write(
+        &code,
+        "pub fn f() {}\n\n// Apart, so that git\n// merges both sides.\n\npub fn g() {}\n",
+    )
+    .unwrap();
     let base = fixture.commit("main");
-    fs::write(&code, "pub fn f() {}\n\n\n\npub fn g() {\n    f();\n}\n").unwrap();
+    fs::write(&code, "pub fn f() {}\n\n// Apart, so that git\n// merges both sides.\n\npub fn g() {\n    f();\n}\n").unwrap();
     let before = fixture.commit("b1");
     fixture.go_to(&base);
-    fs::write(&code, "pub fn h() {}\n\n\n\npub fn g() {}\n").unwrap();
+    fs::write(
+        &code,
+        "pub fn h() {}\n\n// Apart, so that git\n// merges both sides.\n\npub fn g() {}\n",
+    )
+    .unwrap();
     fixture.commit("main");
 
     let out = fixture.update("1", &[(1, None)]);
@@ -419,9 +426,9 @@ fn a_branch_that_moved_is_not_overwritten() {
     assert_eq!(fixture.at("b1"), moved);
 }
 
-/// Its coverage would drop in CI, after the push.
+/// Its coverage would drop in CI, after the push. Only `--coverage` measures it before.
 #[test]
-fn a_merge_that_fails_coverage_is_not_pushed() {
+fn a_merge_that_fails_coverage_is_not_pushed_with_the_flag() {
     let fixture = Fixture::new("coverage");
     let base = fixture.at("main");
     fixture.add_crate("b");
@@ -431,12 +438,60 @@ fn a_merge_that_fails_coverage_is_not_pushed() {
     fixture.commit("main");
     fs::write(fixture.root.join("coverage-fails"), "").unwrap();
 
-    let out = fixture.update("1", &[(1, None)]);
+    let prs = [(1, None)];
+    let out = fixture.xtask(&["update", "--coverage", "1"], &prs, &[], &[]);
     assert_stops(
         &out,
         "b1 fails the tests or coverage after the merge, nothing was pushed",
     );
     assert_eq!(fixture.at("b1"), before);
+    let runs = fs::read_to_string(fixture.root.join("xtask-runs")).unwrap();
+    assert_eq!(runs, "fake-xtask coverage --like-ci\n");
+
+    let out = fixture.update("1", &prs);
+    assert!(out.status.success(), "{out:?}");
+    assert!(fixture.has("b1", &before) && fixture.has("b1", &fixture.at("main")));
+}
+
+/// CI would fail on the format first.
+#[test]
+fn a_merge_that_fails_rustfmt_is_not_pushed() {
+    let fixture = Fixture::new("format");
+    let base = fixture.at("main");
+    fs::write(fixture.work().join("mine"), "").unwrap();
+    let before = fixture.commit("b1");
+    fixture.go_to(&base);
+    let code = fixture.work().join("crates/a/src/lib.rs");
+    fs::write(code, "pub fn f( ) {}\n").unwrap();
+    fixture.commit("main");
+
+    let out = fixture.update("1", &[(1, None)]);
+    assert_stops(&out, "b1 fails rustfmt after the merge, nothing was pushed");
+    assert_stops(&out, "crates/a/src/lib.rs");
+    assert_eq!(fixture.at("b1"), before);
+}
+
+/// Clippy checks only the crates that the merge changed. A warning that the branch had before
+/// is for CI to report, not a reason to hold the merge.
+#[test]
+fn clippy_checks_only_what_the_merge_changed() {
+    let fixture = Fixture::new("narrow");
+    fixture.add_crate("b");
+    let base = fixture.commit("main");
+    let code = fixture.work().join("crates/b/src/lib.rs");
+    fs::write(code, "pub fn f() {\n    let x = 1;\n}\n").unwrap();
+    let before = fixture.commit("b1");
+    fixture.go_to(&base);
+    fs::write(
+        fixture.work().join("crates/a/src/lib.rs"),
+        "pub fn g() {}\n",
+    )
+    .unwrap();
+    let main = fixture.commit("main");
+
+    let out = fixture.update("1", &[(1, None)]);
+    assert!(out.status.success(), "{out:?}");
+    assert!(fixture.has("b1", &before) && fixture.has("b1", &main));
 }
 
 /// Git merges it without a conflict, but a match arm of the branch can't be reached any more.

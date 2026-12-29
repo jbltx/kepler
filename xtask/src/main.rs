@@ -79,7 +79,9 @@ const USAGE: &str = "usage: cargo xtask <command>
   room                 says whether one more worker fits on this machine
   tidy                 removes the checkouts of agents whose PR is merged
       --dry-run        only says what it would do
-  update <pr|branch>   merges `main` into it and what it needs, settles Cargo.lock, runs Clippy, and pushes
+  update <pr|branch>   merges `main` into it and what it needs, settles Cargo.lock, runs rustfmt and
+                       Clippy of the crates the merge changed, and pushes
+      --coverage       runs the merge's `coverage --like-ci` before the push too
   docs                 checks the guide in `docs/guide/`, builds the rustdoc of the public crates
                        and packs `kepler-docs-<version>.tar.gz` into the build folder's `docs/`
       --extend-css <file>
@@ -150,7 +152,8 @@ fn main() -> ExitCode {
         ["room"] => machine::room(),
         ["tidy"] => tidy::run(false),
         ["tidy", "--dry-run"] => tidy::run(true),
-        ["update", target] => update::run(target),
+        ["update", target] => update::run(target, false),
+        ["update", "--coverage", target] => update::run(target, true),
         ["docs"] => machine::with_slot(|| docs::bundle(None)),
         ["docs", "--extend-css", css] => {
             let css = here
