@@ -2997,6 +2997,62 @@ mod tests {
         }
     }
 
+    /// Far away, a step of the depth buffer is half a metre, so the depth that the culling reads
+    /// back may be nearer than the wall that wrote it. Small figures just in front of a far wall,
+    /// some at its very depth and drawn before it, still show, as without culling.
+    #[test]
+    fn culling_keeps_small_figures_just_in_front_of_a_far_wall() {
+        let (gpu, draws) = match pollster::block_on(Gpu::new()) {
+            Ok(gpu) => (gpu, true),
+            Err(e) => {
+                use std::io::Write;
+                let _ = writeln!(std::io::stderr(), "SKIPPED the far pixels of culling: {e}");
+                (Gpu::noop(), false)
+            }
+        };
+        let wall = 879.0;
+        let mut figures = vec![];
+        // Each a few pixels wide, from 1 to 64 centimetres in front of the wall.
+        for i in 0..64_u8 {
+            let (column, row) = (f32::from(i % 8), f32::from(i / 8));
+            let gap = f32::from(i + 1) * 0.01;
+            let at = Vec3::new(column * 0.2 - 0.8, row * 0.2 - 0.8, wall - gap);
+            figures.push(square(at, 0.05, [40 + i * 3, 250 - i * 2, 60]));
+        }
+        figures.push(square(Vec3::new(-10.0, -10.0, wall), 20.0, [90, 90, 100]));
+        let canvas = crate::Canvas::new(&gpu, [128, 128]);
+        let renderer = |occlusion| {
+            let mut renderer = Renderer::new(&gpu, crate::Canvas::FORMAT);
+            renderer.occlusion = occlusion;
+            renderer
+        };
+        let (mut all, mut culled) = (renderer(Culling::Off), renderer(Culling::Always));
+        let view = View {
+            eye: Vec3::ZERO,
+            target: Vec3::Z,
+            angle: 0.002,
+            sight: 2000.0,
+            ..VIEW
+        };
+        for frame in 0..3 {
+            let picture = |renderer: &mut Renderer| {
+                renderer.draw_with_figures(&gpu, &canvas.frame(), &view, &[], &[], &figures);
+                canvas.read(&gpu).unwrap()
+            };
+            let (expected, got) = (picture(&mut all), picture(&mut culled));
+            let wrong = expected
+                .chunks(4)
+                .zip(got.chunks(4))
+                .filter(|(a, b)| a != b);
+            assert_eq!(wrong.count(), 0, "culling changed pixels in frame {frame}");
+            if draws {
+                // The haze makes the wall blue grey, and the figures greener.
+                let green = expected.chunks(4).filter(|p| p[1] > p[2]).count();
+                assert!(green > 300, "the figures show: {green} pixels");
+            }
+        }
+    }
+
     /// wgpu checks each call, also on a device that draws nothing, such as on CI.
     #[test]
     fn the_calls_to_wgpu_are_valid() {
