@@ -563,6 +563,31 @@ fn a_client_that_never_steps_replays_what_was_due_before_each_request() {
     assert_eq!(client.mana(), 90.0);
 }
 
+/// What is due at the very time of a request comes after it, as in the tick that made it.
+#[test]
+fn a_replay_makes_a_prediction_before_what_is_due_at_its_time() {
+    let content = content();
+    let mut client = Side::client(&content, Limits::default());
+    let mut server = Side::new(&content);
+    // Bolt's cooldown, from 0 to 1 s.
+    server.apply("BoltCooldown");
+    let state = update(1, 0, &[], &server);
+    client.ticks(60);
+    let request = client.predict("Bolt").request;
+
+    // At 1 s, the cooldown of the State hasn't ended yet when the Bolt is made again.
+    assert_eq!(client.update(&state), applied(&[], &[1]));
+    assert_eq!(client.mana(), 100.0);
+    // Only the cooldown of the State, which ends in the next tick.
+    assert_eq!(client.tags("Cooldown.Bolt"), 1);
+    client.ticks(1);
+    assert_eq!(client.tags("Cooldown.Bolt"), 0);
+
+    // The server refuses it at the same time.
+    server.ticks(60);
+    assert!(server.serve(&request).is_err());
+}
+
 #[test]
 fn a_replay_makes_a_prediction_at_its_own_time_and_emits_nothing() {
     let content = content();
