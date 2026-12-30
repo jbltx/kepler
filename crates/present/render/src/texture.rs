@@ -344,7 +344,8 @@ fn address(bytes: &Arc<[u8]>) -> usize {
 fn upload(gpu: &Gpu, texture: &Texture, kind: Kind) -> wgpu::TextureView {
     let format = kind.format();
     let largest = gpu.device.limits().max_texture_dimension_2d;
-    let mut levels = mips(texture.size, &texture.rgba);
+    let srgb = format == TextureFormat::Rgba8UnormSrgb;
+    let mut levels = mips(texture.size, &texture.rgba, srgb);
     // Too large for this graphics card: start with a smaller copy.
     while levels.len() > 1 && levels[0].0[0].max(levels[0].0[1]) > largest {
         levels.remove(0);
@@ -391,14 +392,25 @@ fn upload(gpu: &Gpu, texture: &Texture, kind: Kind) -> wgpu::TextureView {
     made.create_view(&Default::default())
 }
 
-/// The picture, then each half as large down to one pixel, every one the average of four of the
-/// one before. A side of one pixel stays one.
-fn mips([width, height]: [u32; 2], rgba: &[u8]) -> Vec<([u32; 2], Vec<u8>)> {
+/// The picture, then each half as large down to one pixel, every pixel the average of the part of
+/// the one before that it covers. A side of one pixel stays one. An odd side shares its middle
+/// pixels between two, so that every pixel counts. `srgb` colours are averaged as light, which is
+/// how the graphics card reads them, and alpha never is.
+fn mips([width, height]: [u32; 2], rgba: &[u8], srgb: bool) -> Vec<([u32; 2], Vec<u8>)> {
     assert_eq!(
         rgba.len(),
         4 * width as usize * height as usize,
         "four bytes for each pixel"
     );
+    let decode: [f32; 256] = std::array::from_fn(|c| {
+        #[allow(clippy::cast_possible_truncation)] // Below 256.
+        let byte = c as u8;
+        if srgb {
+            to_light(byte)
+        } else {
+            f32::from(byte) / 255.0
+        }
+    });
     let mut levels = vec![([width, height], rgba.to_vec())];
     loop {
         let ([w, h], pixels) = levels.last().expect("one at least");
@@ -408,26 +420,81 @@ fn mips([width, height]: [u32; 2], rgba: &[u8]) -> Vec<([u32; 2], Vec<u8>)> {
         let (w, h) = (*w as usize, *h as usize);
         // As the graphics card counts them.
         let (half_w, half_h) = ((w / 2).max(1), (h / 2).max(1));
+        let (columns, rows) = (covered(w, half_w), covered(h, half_h));
+        #[allow(clippy::cast_precision_loss)] // Sides of a texture.
+        let area = (w * h) as f32;
         let mut smaller = Vec::with_capacity(4 * half_w * half_h);
-        for y in 0..half_h {
-            let rows = [(2 * y).min(h - 1), (2 * y + 1).min(h - 1)];
-            for x in 0..half_w {
-                let columns = [(2 * x).min(w - 1), (2 * x + 1).min(w - 1)];
-                for channel in 0..4 {
-                    let mut sum = 2u32;
-                    for row in rows {
-                        for column in columns {
-                            sum += u32::from(pixels[4 * (row * w + column) + channel]);
+        for row in &rows {
+            for column in &columns {
+                let mut sum = [0.0f32; 4];
+                for &(y, wy) in row {
+                    for &(x, wx) in column {
+                        let at = 4 * (y * w + x);
+                        #[allow(clippy::cast_precision_loss)] // Small whole numbers.
+                        let weight = (wx * wy) as f32;
+                        for (channel, total) in sum.iter_mut().enumerate() {
+                            let byte = pixels[at + channel];
+                            let value = if channel == 3 {
+                                f32::from(byte) / 255.0
+                            } else {
+                                decode[usize::from(byte)]
+                            };
+                            *total += weight * value;
                         }
                     }
-                    #[allow(clippy::cast_possible_truncation)] // An average of bytes.
-                    smaller.push((sum / 4) as u8);
+                }
+                for (channel, total) in sum.into_iter().enumerate() {
+                    let value = total / area;
+                    smaller.push(if srgb && channel != 3 {
+                        from_light(value)
+                    } else {
+                        byte(value)
+                    });
                 }
             }
         }
         let size = [half_w, half_h].map(|n| u32::try_from(n).expect("smaller than before"));
         levels.push((size, smaller));
     }
+}
+
+/// For each of the `half` pixels of a side, the pixels of the `side` before that it covers, and by
+/// how much: pixel `i` spans `i * half` to `(i + 1) * half`, and the new pixel `x` spans
+/// `x * side` to `(x + 1) * side`, so the weights of each sum to `side`.
+fn covered(side: usize, half: usize) -> Vec<Vec<(usize, usize)>> {
+    (0..half)
+        .map(|x| {
+            let (from, to) = (x * side, (x + 1) * side);
+            (from / half..to.div_ceil(half))
+                .map(|i| (i, to.min((i + 1) * half) - from.max(i * half)))
+                .collect()
+        })
+        .collect()
+}
+
+/// The exact sRGB curve, as `Rgba8UnormSrgb` decodes it.
+fn to_light(c: u8) -> f32 {
+    let c = f32::from(c) / 255.0;
+    if c <= 0.040_45 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+fn from_light(l: f32) -> u8 {
+    let c = if l <= 0.003_130_8 {
+        l * 12.92
+    } else {
+        1.055 * l.powf(1.0 / 2.4) - 0.055
+    };
+    byte(c)
+}
+
+fn byte(v: f32) -> u8 {
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // Clamped to a byte.
+    let b = (v * 255.0).round().clamp(0.0, 255.0) as u8;
+    b
 }
 
 #[cfg(test)]
@@ -437,7 +504,7 @@ mod tests {
     #[test]
     fn each_level_is_half_the_one_before_down_to_one_pixel() {
         let pixels: Vec<u8> = (0..4 * 4 * 2).map(|i| (i * 8) as u8).collect();
-        let levels = mips([4, 2], &pixels);
+        let levels = mips([4, 2], &pixels, false);
         let sizes: Vec<_> = levels.iter().map(|l| l.0).collect();
         assert_eq!(sizes, [[4, 2], [2, 1], [1, 1]]);
         assert!(
@@ -453,12 +520,45 @@ mod tests {
 
     #[test]
     fn odd_sides_shrink_too() {
-        let sizes: Vec<_> = mips([5, 3], &[200; 4 * 15])
+        let sizes: Vec<_> = mips([5, 3], &[200; 4 * 15], false)
             .into_iter()
             .map(|l| l.0)
             .collect();
         assert_eq!(sizes, [[5, 3], [2, 1], [1, 1]]);
-        let one: Vec<_> = mips([1, 4], &[9; 16]).into_iter().map(|l| l.0).collect();
+        let one: Vec<_> = mips([1, 4], &[9; 16], false)
+            .into_iter()
+            .map(|l| l.0)
+            .collect();
         assert_eq!(one, [[1, 4], [1, 2], [1, 1]]);
+    }
+
+    #[test]
+    fn colours_are_averaged_as_light() {
+        // Black and white side by side: half the light is a byte of 188, not 128.
+        let pixels = [0, 0, 0, 255, 255, 255, 255, 255];
+        let colour = mips([2, 1], &pixels, true);
+        assert_eq!(colour[1].1, [188, 188, 188, 255]);
+        // Alpha, and pictures that aren't colours, average their bytes.
+        let other = mips([2, 1], &pixels, false);
+        assert_eq!(other[1].1, [128, 128, 128, 255]);
+    }
+
+    #[test]
+    fn the_last_column_and_row_of_an_odd_side_count() {
+        // A white last column and row of a 3 by 3 picture, black elsewhere: 5 of 9 pixels.
+        let mut pixels = vec![0u8; 4 * 9];
+        for i in [2, 5, 6, 7, 8] {
+            pixels[4 * i..4 * i + 4].copy_from_slice(&[255; 4]);
+        }
+        let levels = mips([3, 3], &pixels, false);
+        assert_eq!(levels[1].0, [1, 1]);
+        assert_eq!(levels[1].1, [142; 4]);
+        // One white last column of three: a third, shared between the halves of a 3 by 1 row.
+        let row = [0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 255, 255];
+        assert_eq!(mips([3, 1], &row, false)[1].1, [85; 4]);
+        // Of five, the middle pixel goes half to each side.
+        let five: Vec<u8> = [0, 0, 255, 0, 0].iter().flat_map(|&v| [v; 4]).collect();
+        let level = &mips([5, 1], &five, false)[1].1;
+        assert_eq!(level, &[51, 51, 51, 51, 51, 51, 51, 51]);
     }
 }
