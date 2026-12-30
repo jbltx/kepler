@@ -166,7 +166,7 @@ const check = async () => {
     run("cargo", ["run", "--release", "--locked", "-p", "kepler", "--", "play", "--game", "arena", "--script", script, "--out", native], options);
     const said = check(readFileSync(native));
     if (!said.startsWith("the run is the same")) fail(`native.replay as wasm: ${said}`);
-    console.log(`native.replay as wasm: ${said}`);
+    console.log(`native.replay as wasm: ${said}`);    await checkServer();
 };
 
 // A frame takes a few milliseconds, and a measurement under a minute.
@@ -246,10 +246,11 @@ const lanAddresses = (interfaces = networkInterfaces()) =>
         .filter((address) => address && (address.family === "IPv4" || address.family === 4) && !address.internal)
         .map((address) => address.address);
 
-// `measured` gets what the page of `?bench` sends, and `ready` runs once the server listens. With
-// `lan`, it listens on every network over HTTPS.
-const serve = (measured, ready, lan = false) => {
-    const files = readdirSync(out);
+// Answers what `build` wrote that a browser loads, and 404 for the rest, such as the replays of
+// `check`: a file without a type would make `writeHead` throw and stop the server. `measured` gets
+// what the page of `?bench` sends. With `lan`, it speaks HTTPS.
+const server = (measured, lan = false) => {
+    const files = readdirSync(out).filter((name) => Object.hasOwn(TYPES, extname(name)));
     const handle = (request, response) => {
         if (measured && request.method === "POST" && request.url === "/bench") {
             let text = "";
@@ -266,8 +267,13 @@ const serve = (measured, ready, lan = false) => {
         response.writeHead(200, { "Content-Type": TYPES[extname(name)], "Cache-Control": "no-store" });
         response.end(readFileSync(join(out, name)));
     };
-    const server = lan ? createSecureServer(certificate(), handle) : createServer(handle);
-    server.on("error", (error) => fail(`can't serve: ${error.message}`));
+    return lan ? createSecureServer(certificate(), handle) : createServer(handle);
+};
+
+// `ready` runs once the server listens. With `lan`, it listens on every network over HTTPS.
+const serve = (measured, ready, lan = false) => {
+    const http = server(measured, lan);
+    http.on("error", (error) => fail(`can't serve: ${error.message}`));
     const said = () => {
         if (!lan) return console.log(`http://localhost:${PORT}, Ctrl+C stops it`);
         const urls = ["localhost", ...lanAddresses()].map((host) => `https://${host}:${PORT}`);
@@ -276,7 +282,26 @@ const serve = (measured, ready, lan = false) => {
         console.log("`kepler serve-game --lan` prints the page's address with the server's in it");
     };
     // Only for this machine, unless `lan`.
-    server.listen(PORT, lan ? "0.0.0.0" : "127.0.0.1", ready ?? said);
+    http.listen(PORT, lan ? "0.0.0.0" : "127.0.0.1", ready ?? said);
+};
+
+// After `check` has left its replays in the folder: the server sends the page, and 404 for a
+// replay, and still answers after that.
+const checkServer = async () => {
+    const http = server();
+    await new Promise((listening) => http.listen(0, "127.0.0.1", listening));
+    const base = `http://127.0.0.1:${http.address().port}`;
+    try {
+        for (const [name, want] of [["arena.replay", 404], ["native.replay", 404], ["index.html", 200]]) {
+            const got = (await fetch(`${base}/${name}`)).status;
+            if (got !== want) fail(`the server answers ${got} for ${name}, not ${want}`);
+        }
+    } catch (error) {
+        fail(`the server stopped answering: ${error.message}`);
+    } finally {
+        http.close();
+    }
+    console.log("the server: the page, and 404 for a replay");
 };
 
 const args = process.argv.slice(2);
