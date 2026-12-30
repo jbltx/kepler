@@ -99,8 +99,8 @@ SimpleMaterial/glTF/SimpleMaterial.gltf: nodes 1, skins 0, parts 1, vertices 3, 
 SimpleMaterial/glTF-Embedded/SimpleMaterial.gltf: nodes 1, skins 0, parts 1, vertices 3, triangles 1, textures 0, clips 0, from [0, 0, 0] to [1, 1, 0], hash 3399a20ba84ee9f9
 SimpleMeshes/glTF/SimpleMeshes.gltf: nodes 2, skins 0, parts 2, vertices 6, triangles 2, textures 0, clips 0, from [0, 0, 0] to [2, 1, 0], hash 2de10212757dd9bd
 SimpleMeshes/glTF-Embedded/SimpleMeshes.gltf: nodes 2, skins 0, parts 2, vertices 6, triangles 2, textures 0, clips 0, from [0, 0, 0] to [2, 1, 0], hash 2de10212757dd9bd
-SimpleMorph/glTF/SimpleMorph.gltf: nodes 1, skins 0, parts 1, vertices 3, triangles 1, textures 0, clips 1, morph targets 2, from [0, 0, 0] to [1, 1.5, 0], hash 7be71b953a08632d
-SimpleMorph/glTF-Embedded/SimpleMorph.gltf: nodes 1, skins 0, parts 1, vertices 3, triangles 1, textures 0, clips 1, morph targets 2, from [0, 0, 0] to [1, 1.5, 0], hash 7be71b953a08632d
+SimpleMorph/glTF/SimpleMorph.gltf: nodes 1, skins 0, parts 1, vertices 3, triangles 1, textures 0, clips 1, morph targets 2, from [0, 0, 0] to [1, 1.5, 0], hash 68c934134a0defcd
+SimpleMorph/glTF-Embedded/SimpleMorph.gltf: nodes 1, skins 0, parts 1, vertices 3, triangles 1, textures 0, clips 1, morph targets 2, from [0, 0, 0] to [1, 1.5, 0], hash 68c934134a0defcd
 SimpleSkin/glTF/SimpleSkin.gltf: nodes 3, skins 1, parts 1, vertices 24, triangles 8, textures 0, clips 1, from [-0.5, 0, 0] to [0.5, 2, 0], hash 1ae1d15c9f8575ac
 SimpleSkin/glTF-Embedded/SimpleSkin.gltf: nodes 3, skins 1, parts 1, vertices 24, triangles 8, textures 0, clips 1, from [-0.5, 0, 0] to [0.5, 2, 0], hash 1ae1d15c9f8575ac
 SimpleSparseAccessor/glTF/SimpleSparseAccessor.gltf: nodes 1, skins 0, parts 1, vertices 36, triangles 12, textures 0, clips 0, from [0, 0, 0] to [6, 4, 0], hash 42864e9b2f5ba4f4

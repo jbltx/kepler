@@ -1,3 +1,4 @@
+use crate::glb::flat_normals;
 use crate::{Alpha, Channel, Interpolation, Matrix, Mode, Model, Morph, Part, Path, Textures};
 use kepler_math::{Quat, Vec3};
 use std::sync::Arc;
@@ -185,6 +186,10 @@ fn morphed(part: &Part, weights: &[f32]) -> Option<(Vec<Vec3>, Vec<Vec3>)> {
         for (n, d) in normals.iter_mut().zip(&target.normals) {
             *n += *d * w;
         }
+    }
+    if part.flat {
+        // Blending the turns of the targets' faces doesn't turn a face as the blend moves it.
+        normals = flat_normals(&positions, &part.indices);
     }
     for (n, &rest) in normals.iter_mut().zip(&part.normals) {
         *n = n.normalized().unwrap_or(rest);

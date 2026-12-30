@@ -110,6 +110,10 @@ pub struct Part {
     pub textures: Textures,
     /// Morph targets: what each adds to the vertices, times its weight in a [`Pose`].
     pub targets: Vec<Target>,
+    /// Whether [`Part::normals`] are the flat normals of its triangles, made because the file has
+    /// none. Each triangle then has its own three vertices, and a [`Pose`] that morphs it takes
+    /// the normals of the morphed faces, as blending the targets' normals wouldn't give them.
+    pub flat: bool,
 }
 
 /// What a morph target adds to each vertex of its [`Part`].

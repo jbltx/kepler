@@ -973,6 +973,7 @@ impl File<'_, '_> {
                 normals: read("NORMAL")?,
             });
         }
+        let flat = normals.is_none() && mode == Mode::Triangles;
         let (positions, normals, joints, weights, uvs, uvs1, colors, targets, indices) =
             match normals {
                 Some(normals) => (
@@ -980,26 +981,18 @@ impl File<'_, '_> {
                 ),
                 // glTF asks for flat normals, so each triangle gets its own three vertices.
                 None if mode == Mode::Triangles => {
-                    let flat = flat_normals(&positions, &indices);
+                    // A target moves the corners, which turns the faces: a pose makes the normals
+                    // of the morphed faces, so the targets leave the normals alone.
                     let targets = targets
                         .iter()
-                        .map(|t| {
-                            // A target moves the corners, which turns the faces.
-                            let moved: Vec<Vec3> = positions
-                                .iter()
-                                .zip(&t.positions)
-                                .map(|(&p, &d)| p + d)
-                                .collect();
-                            let turned = flat_normals(&moved, &indices);
-                            Target {
-                                positions: unweld(&t.positions, &indices),
-                                normals: turned.iter().zip(&flat).map(|(&a, &b)| a - b).collect(),
-                            }
+                        .map(|t| Target {
+                            positions: unweld(&t.positions, &indices),
+                            normals: vec![],
                         })
                         .collect();
                     (
                         unweld(&positions, &indices),
-                        flat,
+                        flat_normals(&positions, &indices),
                         unweld(&joints, &indices),
                         unweld(&weights, &indices),
                         unweld(&uvs, &indices),
@@ -1058,6 +1051,7 @@ impl File<'_, '_> {
             colors: colors.into(),
             textures,
             targets,
+            flat,
         })
     }
 
@@ -1491,7 +1485,7 @@ fn unweld<T: Copy>(values: &[T], indices: &[u32]) -> Vec<T> {
 }
 
 /// The normal of its triangle for each index, for a model without normals.
-fn flat_normals(positions: &[Vec3], indices: &[u32]) -> Vec<Vec3> {
+pub(crate) fn flat_normals(positions: &[Vec3], indices: &[u32]) -> Vec<Vec3> {
     indices
         .as_chunks::<3>()
         .0

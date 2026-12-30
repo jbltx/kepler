@@ -848,6 +848,51 @@ fn a_mask_cuts_out_what_is_below_its_cutoff_and_a_blend_shows_what_is_behind() {
 }
 
 #[test]
+fn a_mask_cuts_the_same_holes_in_the_shadow() {
+    let Some(gpu) = gpu() else { return };
+    // Two metres up, from x = -1 to 1: the sun from the right casts it from x = -3 to -1.
+    let high = |figure: Figure| Figure {
+        at: Transform {
+            position: Vec3::new(0.0, 2.0, 0.0),
+            rotation: Quat::IDENTITY,
+        },
+        alpha: kepler_render::Alpha::Mask { cutoff: 0.5 },
+        ..figure
+    };
+    let (clear, opaque) = ([255, 255, 255, 0], [255; 4]);
+    let shadow = |figure: Figure| {
+        let picture = Picture::with_figures(&gpu, &[floor()], &[], &[high(figure)]);
+        [-2.5, -1.5].map(|x| picture.light(x, 0.0))
+    };
+    let empty = Picture::with_figures(&gpu, &[floor()], &[], &[]);
+    let lit = empty.light(-2.5, 0.0);
+    assert!((empty.light(-1.5, 0.0) - lit).abs() < 6);
+    let dark = |light: i32| light < lit * 3 / 4;
+    let bright = |light: i32| (light - lit).abs() < 6;
+    // Only the opaque right half of its picture casts.
+    let [left, right] = shadow(Figure {
+        base_color: Some(texture(&[clear, clear, opaque, opaque], 4)),
+        ..tile(0.0, across)
+    });
+    assert!(bright(left) && dark(right), "{left} {right}, lit {lit}");
+    // Nor do vertices clear at the left.
+    let edge = |x: f32| if x < 0.0 { 0.0 } else { 1.0 };
+    let colored = tile(0.0, across);
+    let colors = colored.positions.iter().map(|p| [1.0, 1.0, 1.0, edge(p.x)]);
+    let [left, right] = shadow(Figure {
+        colors: colors.collect::<Vec<_>>().into(),
+        ..colored
+    });
+    assert!(left > right && dark(right), "{left} {right}, lit {lit}");
+    // A material below its cutoff casts nothing.
+    let [left, right] = shadow(Figure {
+        opacity: 0.2,
+        ..tile(0.0, across)
+    });
+    assert!(bright(left) && bright(right), "{left} {right}, lit {lit}");
+}
+
+#[test]
 fn the_back_of_a_figure_shows_only_if_it_has_two_sides_and_then_is_lit_as_its_front() {
     let Some(gpu) = gpu() else { return };
     // Facing down, so that the eye above sees its back.
