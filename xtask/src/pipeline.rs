@@ -310,6 +310,15 @@ fn sync_with(repo: &str, update: &mut dyn FnMut(&Pr) -> Result<Outcome>, gh: Gh)
                         let body = merge_comment(at.number, &at.head, &files);
                         comment_once(repo, at.number, &body, gh)
                     })
+                    // A label of an earlier sync would send a merge fixer to this branch, which
+                    // has nothing to settle until the one below does.
+                    .and_then(|()| {
+                        if at.number == number {
+                            Ok(())
+                        } else {
+                            set_label(repo, pr, NEEDS_MERGE, false, gh)
+                        }
+                    })
             }
             Ok(Outcome::Current { prs } | Outcome::Merged { prs }) => {
                 clear_merge(repo, &all, &prs, number, gh)
@@ -431,8 +440,37 @@ fn clear_stale_fix(repo: &str, pr: &Pr, gh: Gh) -> Result {
         );
         return Ok(());
     }
+    // `pr` was read before the other PRs' turns. A push since then can have failed `gate` already,
+    // with a comment that the head read then doesn't know: that label is right.
+    if live_head(repo, pr.number, gh)? != pr.head {
+        println!(
+            "#{}: got a new head since it was read: `{NEEDS_FIX}` stays",
+            pr.number
+        );
+        return Ok(());
+    }
     println!("#{}: `{NEEDS_FIX}` was for an older head", pr.number);
     set_label(repo, pr, NEEDS_FIX, false, gh)
+}
+
+/// The head the PR has now.
+fn live_head(repo: &str, number: u64, gh: Gh) -> Result<String> {
+    let number = number.to_string();
+    let view = gh(&[
+        "pr",
+        "view",
+        &number,
+        "--repo",
+        repo,
+        "--json",
+        "headRefOid",
+    ])?;
+    let view: Value =
+        serde_json::from_str(&view).map_err(|e| format!("gh pr view {number}: {e}"))?;
+    view["headRefOid"]
+        .as_str()
+        .map(str::to_owned)
+        .ok_or_else(|| format!("gh pr view {number} gave no head: {view}"))
 }
 
 /// What a CI run says about `gate`.
@@ -1144,7 +1182,8 @@ mod tests {
     #[test]
     fn sync_labels_the_pr_below_that_conflicts() {
         // #2 depends on #1, whose branch conflicts. #1 is in a stack too, into #3's branch, so
-        // that its own turn never comes.
+        // that its own turn never comes. #2 has `needs-merge` from an earlier sync, when its own
+        // branch conflicted.
         let prs = json!([
             {
                 "number": 1,
@@ -1153,7 +1192,7 @@ mod tests {
                 "baseRefName": "b3",
                 "isCrossRepository": false,
             },
-            pr(2, &[]),
+            pr(2, &[NEEDS_MERGE]),
             pr(4, &[]),
         ]);
         let (result, calls) = with_gh(&[("pr list", prs.to_string())], |gh| {
@@ -1179,7 +1218,7 @@ mod tests {
         });
         result.unwrap();
         let edits = edits(&calls);
-        assert_eq!(edits.len(), 4, "{edits:?}");
+        assert_eq!(edits.len(), 5, "{edits:?}");
         assert_eq!(edits[0], "pr edit 1 --repo o/r --add-label needs-merge");
         assert!(
             edits[1].starts_with("pr comment 1 --repo o/r --body <!-- kepler-needs-merge h1 -->"),
@@ -1188,8 +1227,10 @@ mod tests {
         );
         assert!(edits[1].contains("`cargo xtask update 1`"), "{}", edits[1]);
         assert!(edits[1].contains("- `page`"), "{}", edits[1]);
-        assert_eq!(edits[2], "pr edit 4 --repo o/r --add-label needs-merge");
-        assert!(edits[3].contains("- `lib`"), "{}", edits[3]);
+        // Only #1 has something to settle: a merge fixer on #2 would have nothing to do.
+        assert_eq!(edits[2], "pr edit 2 --repo o/r --remove-label needs-merge");
+        assert_eq!(edits[3], "pr edit 4 --repo o/r --add-label needs-merge");
+        assert!(edits[4].contains("- `lib`"), "{}", edits[4]);
     }
 
     #[test]
@@ -1281,6 +1322,7 @@ mod tests {
             pr(2, &[NEEDS_FIX]),
             pr(3, &[]),
             pr(4, &[NEEDS_FIX]),
+            pr(5, &[NEEDS_FIX]),
         ])
         .to_string();
         let comments = |pr: u64, bodies: &[&str]| {
@@ -1301,11 +1343,18 @@ mod tests {
         );
         let edited = failed("h4").replacen("<!--", "<!- ", 1);
         let gone = comments(4, &["LGTM", &edited]);
+        // #5 got a new head after the list was read, and `gate` failed on it already: the
+        // comment names a head that the list doesn't know, but the label is right.
+        let moved = comments(5, &[&failed("h0"), &failed("h5b")]);
+        let head = |head: &str| json!({ "headRefOid": head }).to_string();
         let replies = [
             ("pr list", prs),
             (old.0.as_str(), old.1),
             (now.0.as_str(), now.1),
             (gone.0.as_str(), gone.1),
+            (moved.0.as_str(), moved.1),
+            ("pr view 1 --repo o/r --json headRefOid", head("h1")),
+            ("pr view 5 --repo o/r --json headRefOid", head("h5b")),
             ("pr view", json!({}).to_string()),
         ];
         let wanted = ["pr edit 1 --repo o/r --remove-label needs-fix"];
@@ -1331,6 +1380,22 @@ mod tests {
             !calls.iter().any(|call| call.contains("issues/3/")),
             "{calls:?}"
         );
+
+        // A head that `gh` can't read keeps the label, and says why.
+        let replies = [
+            ("pr list", json!([pr(1, &[NEEDS_FIX])]).to_string()),
+            (old.0.as_str(), comments(1, &[&failed("h0")]).1),
+            ("pr view", json!({}).to_string()),
+        ];
+        let (result, calls) = with_gh(&replies, |gh| clear_stale_fix_all(gh));
+        assert!(result.unwrap_err().contains("gave no head"));
+        assert_eq!(edits(&calls), Vec::<&str>::new());
+    }
+
+    fn clear_stale_fix_all(gh: Gh) -> Result {
+        open("o/r", gh)?
+            .iter()
+            .try_for_each(|pr| clear_stale_fix("o/r", pr, gh))
     }
 
     /// Each job with the trigger it needs, and no schedule: GitHub delays and skips those.

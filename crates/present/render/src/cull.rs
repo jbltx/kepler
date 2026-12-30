@@ -1,10 +1,12 @@
 //! Culling on the graphics card, in two passes with a pyramid of depth, and the indirect draws
 //! that follow it. See `cull.wgsl`.
 //!
-//! The scene first draws what was visible in the last frame. The farthest depth of its pixels
-//! becomes a pyramid, with [`Passes::depth_pyramid`]. Then each instance that the view holds is
-//! tested against it, and those that show and weren't drawn are drawn. Moving occluders need
-//! nothing baked: the pyramid is this frame's.
+//! The scene first draws what was visible in the last frame, for its depth. The farthest depth of
+//! its pixels becomes a pyramid, with [`Passes::depth_pyramid`]. Then each instance that the view
+//! holds is tested against it, and the scene draws again from a clear start: all that show, in the
+//! order of the frame. Drawing the early ones twice keeps the order on depth ties, so the picture
+//! doesn't depend on the last frame. Moving occluders need nothing baked: the pyramid is this
+//! frame's.
 //!
 //! Each batch is one indirect draw in each pass. Where the card has `first_instance` in indirect
 //! draws, batches that share a pipeline and pictures go out as one multi-draw. A browser has
@@ -35,9 +37,9 @@ const RETRY: u32 = 120;
 /// Frames whose answers may wait for the card at once. One more isn't asked.
 const ANSWERS: usize = 3;
 
-/// Whether culling runs in a frame. It costs what splitting the scene in two passes costs: each
-/// layer stored and loaded again, and the depth read once more for the pyramid. It saves the
-/// triangles it hides. So it runs only where hiding them all could pay, and stays off for a
+/// Whether culling runs in a frame. It costs what the first pass of the scene costs: the layers
+/// written, the depth stored and read again for the pyramid, and the triangles of what was
+/// visible in the last frame, which the second pass draws again. It saves the triangles it hides. So it runs only where hiding them all could pay, and stays off for a
 /// while after the card said that what it hid didn't.
 #[derive(Debug, Default)]
 pub(crate) struct Switch {
@@ -70,11 +72,12 @@ fn pays(triangles: u64, cost: u64) -> bool {
     triangles.saturating_mul(TRIANGLE_BYTES) > cost
 }
 
-/// Bytes that the second pass of the scene costs, with layers of `colors` bytes in all and a
-/// depth of `depth` bytes, all samples counted: the first pass stores them, the second loads
-/// them, and the pyramid reads the depth.
+/// Bytes that the first pass of the scene costs, with layers of `colors` bytes in all and a
+/// depth of `depth` bytes, all samples counted: it writes the layers, which a card that doesn't
+/// tile can't skip, and stores the depth, which the pyramid reads. The second pass starts from a
+/// clear picture, so it loads nothing.
 pub(crate) fn split_cost(colors: u64, depth: u64) -> u64 {
-    2 * colors + 3 * depth
+    colors + 2 * depth
 }
 
 const FREE: u8 = 0;
@@ -568,8 +571,13 @@ impl Culler {
         self.chain.run(gpu, encoder, std::slice::from_ref(camera));
     }
 
-    /// Tests each instance against the pyramid, keeps those that show and weren't drawn early,
-    /// and remembers which show.
+    /// Bytes of the pyramid and the depth it starts from, once a frame has made them.
+    pub fn bytes(&self) -> u64 {
+        self.chain.bytes()
+    }
+
+    /// Tests each instance against the pyramid, keeps those that show, also those drawn early,
+    /// and remembers them.
     pub fn late(
         &mut self,
         gpu: &Gpu,
@@ -627,8 +635,9 @@ fn triangles(batch: &Batch) -> u64 {
     u64::from(batch.indices.len() as u32 / 3)
 }
 
-/// Triangles that the draws in `words`, the early then the late pass's, didn't draw, of
-/// `batches`, as [`Answer::batches`].
+/// Triangles that culling saved, of `batches` as [`Answer::batches`]: those of each batch's
+/// instances less those that the draws in `words`, the early then the late pass's, drew. The late
+/// pass draws again what the early one drew, so a frame that hides little saves nothing.
 fn hidden(words: &[u32], batches: &[(u32, u64)]) -> u64 {
     let n = batches.len();
     let drawn = |pass: usize, b: usize| words.get((pass * n + b) * ARGS + 1).copied();
@@ -658,7 +667,7 @@ mod tests {
     fn culling_runs_only_where_hiding_every_triangle_would_pay() {
         let mut switch = Switch::default();
         let cost = split_cost(1000, 500);
-        assert_eq!(cost, 3500);
+        assert_eq!(cost, 2000);
         let few = cost / TRIANGLE_BYTES;
         assert!(!switch.on(few, cost));
         assert!(switch.on(few + 1, cost));
