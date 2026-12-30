@@ -1,5 +1,6 @@
 use crate::cluster::{Binner, Grid};
 use crate::cull::{Batch, Culler, split_cost};
+use crate::cull::{EARLY, LATE, PYRAMID, SCENE_EARLY};
 use crate::ibl::{Cube, Filter, IRRADIANCE_SIZE, LEVELS, PROBE_SIZE, PROBES, ProbeBox};
 use crate::light::lamps;
 use crate::mesh::{Mesh, Vertex, capsule, cube};
@@ -1357,9 +1358,11 @@ impl Renderer {
             let cost = split_cost(bytes(depth.texture()));
             let wanted = match self.occlusion {
                 Culling::Off => false,
-                Culling::Auto => !culled.is_empty() && self.culler.wanted(gpu, &batches, cost),
+                Culling::Auto => {
+                    !culled.is_empty() && (self.culler).wanted(gpu, &batches, cost, &meter.times)
+                }
                 Culling::Always => {
-                    self.culler.hear(gpu);
+                    self.culler.hear(gpu, &meter.times);
                     true
                 }
             };
@@ -1376,8 +1379,9 @@ impl Renderer {
                 }
                 let matrix = globals.picture_from_world;
                 let size = size_of::<Instance>();
-                (self.culler).prepare(gpu, matrix, &camera, &batches, &drawn.bounds, size);
-                let timed = meter.pass("cull, early");
+                let pixels = frame.size;
+                (self.culler).prepare(gpu, matrix, &camera, pixels, &batches, &drawn.bounds, size);
+                let timed = meter.pass(EARLY);
                 let timed = meter.compute(timed);
                 (self.culler).early(gpu, &mut encoder, &self.instances, timed);
             }
@@ -1423,7 +1427,7 @@ impl Renderer {
                 pass.set_bind_group(3, &groups[2], &[]);
             };
             if occlusion {
-                let timed = meter.pass("scene, early");
+                let timed = meter.pass(SCENE_EARLY);
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("picture, early"),
                     depth_stencil_attachment: Some(depths(wgpu::StoreOp::Store)),
@@ -1436,8 +1440,10 @@ impl Renderer {
                 count += self.culled_figures(&mut pass, &drawn.figures, picture, &culled, false);
                 drop(pass);
                 let size = frame.size;
-                (self.culler).pyramid(gpu, &mut encoder, &depth, size, &camera, &mut meter);
-                let timed = meter.pass("cull, late");
+                let timed = meter.pass(PYRAMID);
+                let timed = meter.compute(timed);
+                (self.culler).pyramid(gpu, &mut encoder, &depth, size, &camera, timed);
+                let timed = meter.pass(LATE);
                 let timed = meter.compute(timed);
                 (self.culler).late(gpu, &mut encoder, &self.instances, timed);
             }
