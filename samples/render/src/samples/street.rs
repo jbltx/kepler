@@ -222,16 +222,91 @@ mod tests {
         from <= to
     }
 
-    /// The houses hide a figure if they hide its top and its middle from the eye.
+    fn world(f: &Figure, p: Vec3) -> Vec3 {
+        f.at.position + f.at.rotation.rotate(p * f.scale)
+    }
+
+    /// The corners of the box around the figure, in the world.
+    fn corners(f: &Figure) -> [Vec3; 8] {
+        let (mut low, mut high) = ([f32::MAX; 3], [f32::MIN; 3]);
+        for &p in &f.positions {
+            let p = world(f, p);
+            for (k, v) in [p.x, p.y, p.z].into_iter().enumerate() {
+                low[k] = low[k].min(v);
+                high[k] = high[k].max(v);
+            }
+        }
+        std::array::from_fn(|i| {
+            let pick = |bit: usize, low: f32, high: f32| if i & bit == 0 { low } else { high };
+            Vec3::new(
+                pick(1, low[0], high[0]),
+                pick(2, low[1], high[1]),
+                pick(4, low[2], high[2]),
+            )
+        })
+    }
+
+    /// One house hides a figure if it lies on the line from the eye to each corner of the
+    /// figure's box, and the box is behind the backs of the houses. A house is a box, so the
+    /// lines to the corners hit it in a convex set of directions, which holds the directions to
+    /// every point in the figure's box. Along each such line the house comes first, as the
+    /// line leaves the street before it reaches the yard.
+    fn hidden_by(houses: &[Thing], f: &Figure) -> bool {
+        let corners = corners(f);
+        corners.iter().all(|c| c.x.abs() > STREET + DEPTH)
+            && houses
+                .iter()
+                .any(|h| corners.iter().all(|&c| crosses(EYE, c, h)))
+    }
+
+    /// The box around a figure holds all of its mesh: a tree's canopy reaches past its trunk.
+    #[test]
+    fn the_box_of_a_figure_holds_its_mesh() {
+        for f in &figures()[..2 * usize::from(ACROSS)] {
+            let [low, .., high] = corners(f);
+            for &p in &f.positions {
+                let p = world(f, p);
+                let inside = |v: f32, low: f32, high: f32| low <= v && v <= high;
+                assert!(
+                    inside(p.x, low.x, high.x)
+                        && inside(p.y, low.y, high.y)
+                        && inside(p.z, low.z, high.z),
+                    "{p:?} outside {low:?} {high:?}"
+                );
+            }
+        }
+    }
+
+    /// Behind a house near an alley, the two points of a tree's trunk can hide while the eye
+    /// sees a point of its canopy through the alley. The box of the tree shows it.
+    #[test]
+    fn a_canopy_in_an_alley_shows() {
+        let houses = houses();
+        let behind = |p: Vec3| houses.iter().any(|h| crosses(EYE, p, h));
+        let tree = |z: f32| Figure {
+            at: Transform {
+                position: Vec3::new(STREET + DEPTH + 3.0, 0.0, z),
+                rotation: Quat::IDENTITY,
+            },
+            scale: 1.0,
+            ..meshes()[1].clone()
+        };
+        let found = (0..2000).map(|i| START + i as f32 * 0.05).find(|&z| {
+            let f = tree(z);
+            let trunk = [0.3, 1.0]
+                .iter()
+                .all(|up| behind(f.at.position + Vec3::new(0.0, up * 1.75, 0.0)));
+            let canopy = f.positions.iter().any(|&p| !behind(world(&f, p)));
+            trunk && canopy
+        });
+        let z = found.expect("no tree whose trunk hides and whose canopy shows");
+        assert!(!hidden_by(&houses, &tree(z)), "{z}");
+    }
+
     #[test]
     fn the_houses_hide_nearly_all_triangles_and_the_street_shows_some() {
         let houses = houses();
-        let hidden = |f: &Figure| {
-            [0.3, 1.0].iter().all(|up| {
-                let p = f.at.position + Vec3::new(0.0, up * 1.75 * f.scale, 0.0);
-                houses.iter().any(|h| crosses(EYE, p, h))
-            })
-        };
+        let hidden = |f: &Figure| hidden_by(&houses, f);
         let all = figures();
         let triangles = |f: &Figure| f.indices.len() as u64 / 3;
         let total: u64 = all.iter().map(triangles).sum();
