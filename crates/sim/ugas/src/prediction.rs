@@ -10,11 +10,19 @@
 //! authority agrees with, and a reject takes away the cost, the cooldown and the tags of the
 //! activation, and leaves only what the authority sent.
 //!
+//! A predicted application to another entity changes nothing there: it is an [`Overlay`], for the
+//! presentation, keyed by the node that made it (UGAS §13.8.4). It still draws its seed from the
+//! activation stream. It lives as long as the speculation of its node: a confirm, a reject, a local
+//! [`cancel`], the end of the window and a resynchronization take it away, and each replay makes it
+//! again. The client refuses an effect marked `Gameplay.Effect.AuthoritativeOnly` and predicts the
+//! rest of the activation: a refused cost or cooldown doesn't fail the Commit. A predicted effect
+//! grants no ability, and the client applies no expiration effect (UGAS §13.7): the authority's State
+//! brings them.
+//!
 //! What this runtime doesn't predict yet goes to the authority: an ability that applies an effect to
-//! another entity, one whose cost, cooldown or effects grant abilities, apply effects on expiry
-//! or are marked `Gameplay.Effect.AuthoritativeOnly`, and one that awaits the authority's validation
-//! and isn't marked `predicted` (UGAS §8.8.4). [`serve`] activates no ability that awaits validation:
-//! the authority holds it pending with [`validation`](crate::validation).
+//! another entity after it has waited, and one that awaits the authority's validation and isn't marked
+//! `predicted` (UGAS §8.8.4). [`serve`] activates no ability that awaits validation: the authority
+//! holds it pending with [`validation`](crate::validation).
 //!
 //! A request is a group of nodes (UGAS §13.8.1): a root, Sub 0, and the activations that depend on
 //! it in the same frame, Sub 1, 2, … in order, each naming the Sub of its parent. They share the Base
@@ -101,6 +109,18 @@ pub enum Declined {
     Ineligible(NotActivated),
     /// The node's parent wasn't predicted, so neither is the node.
     ParentIneligible,
+}
+
+/// What a predicted node applied to an entity other than its owner: a presentation overlay, never a
+/// change of that entity (UGAS §13.8.4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Overlay {
+    /// The Base and the Sub of the node.
+    pub base: u32,
+    pub sub: u16,
+    pub target: Entity,
+    pub effect: crate::EffectId,
+    pub level: std::num::NonZeroU32,
 }
 
 /// A node of a request that [`predict`] or [`predict_group`] made.
@@ -488,6 +508,9 @@ pub(crate) struct Predictor {
     /// Of the State of the last accepted update.
     #[serde(default)]
     state_runs: Runs,
+    /// Of the speculation, by Base and Sub.
+    #[serde(default)]
+    overlays: Vec<Overlay>,
 }
 
 impl Component for Predictor {
@@ -647,26 +670,38 @@ fn is_supported(content: &Content, grant: crate::AbilityId) -> bool {
     {
         return false;
     }
+    // An overlay is made at the prediction or at a replay, not in a later step.
+    let waits = ability
+        .tasks
+        .iter()
+        .position(|t| matches!(t, Task::WaitDelay(_)));
+    let after = &ability.tasks[waits.unwrap_or(ability.tasks.len())..];
+    !after
+        .iter()
+        .any(|t| matches!(t, Task::ApplyEffectToTarget { .. }))
+}
+
+/// Whether only the authority applies an effect (UGAS §13.7).
+pub(crate) fn is_authoritative_only(content: &Content, effect: crate::EffectId) -> bool {
     let authoritative_only = TagId::of(AUTHORITATIVE_ONLY);
-    let mut effects = vec![];
-    effects.extend(ability.cost);
-    effects.extend(ability.cooldown);
-    for task in &ability.tasks {
-        match task {
-            Task::ApplyEffectToTarget { .. } => return false,
-            Task::ApplyEffectToOwner(effect) => effects.push(*effect),
-            Task::WaitDelay(_) | Task::RemoveEffectFromOwner(_) | Task::Presentation(_) => {}
-        }
-    }
-    effects.into_iter().all(|id| {
-        let effect = content.known(id);
-        effect.granted_abilities.is_empty()
-            && effect.expiration_effects.is_empty()
-            && !effect
-                .effect_tags
-                .iter()
-                .any(|t| t.id() == authoritative_only)
-    })
+    content
+        .effect(effect)
+        .is_some_and(|e| e.effect_tags.iter().any(|t| t.id() == authoritative_only))
+}
+
+/// The overlays of a node, from what the runtime collected while it applied.
+fn overlays_of(runtime: &mut Runtime<'_>, node: &Request) -> impl Iterator<Item = Overlay> {
+    let made = std::mem::take(&mut runtime.overlays);
+    let (base, sub) = (node.key.base, node.key.sub);
+    made.into_iter()
+        .filter(move |(grant, ..)| *grant == node.grant)
+        .map(move |(_, target, spec)| Overlay {
+            base,
+            sub,
+            target,
+            effect: spec.effect,
+            level: spec.level,
+        })
 }
 
 /// What a replay did: the Bases with a node that applied, and the Base and Sub of each node that
@@ -738,10 +773,16 @@ impl Runtime<'_> {
                 Err(Declined::ParentIneligible)
             } else {
                 let stream = Self::stream_of(node.key);
+                self.speculating = Some(owner);
+                self.overlays.clear();
                 let result = self.activate_with(owner, node.grant, node.target, stream);
+                self.speculating = None;
                 if result.is_ok() {
                     p.runs.started(Started::of(node));
+                    let made: Vec<Overlay> = overlays_of(self, node).collect();
+                    p.overlays.extend(made);
                 }
+                self.overlays.clear();
                 result.map_err(Declined::Ineligible)
             });
         }
@@ -852,6 +893,7 @@ impl Runtime<'_> {
         records: &[Record],
         runs: &mut Runs,
         cancelled: &[Started],
+        overlays: &mut Vec<Overlay>,
     ) -> Result<Replayed, Overflow> {
         let now = self.clock.now;
         let effects = self.events.effects.len();
@@ -861,9 +903,13 @@ impl Runtime<'_> {
         *runs = installed.clone();
         self.clock.now = from.at;
         self.only = Some(owner);
-        let result = self.replay(owner, records, now, runs, cancelled);
+        self.speculating = Some(owner);
+        let result = self.replay(owner, records, now, runs, cancelled, overlays);
         self.only = None;
+        self.speculating = None;
+        self.overlays.clear();
         if result.is_err() {
+            overlays.clear();
             // No speculation stays: only the State, with what is due still to come.
             *self.on(owner) = controller;
             *runs = installed;
@@ -883,6 +929,7 @@ impl Runtime<'_> {
         now: Time,
         runs: &mut Runs,
         cancelled: &[Started],
+        overlays: &mut Vec<Overlay>,
     ) -> Result<Replayed, Overflow> {
         let (mut kept, mut dropped) = (vec![], vec![]);
         for (n, record) in records.iter().enumerate() {
@@ -905,6 +952,7 @@ impl Runtime<'_> {
                     let key = node.key;
                     let parent = key.parent_sub == NONE || applied.contains(&key.parent_sub);
                     let stream = Self::stream_of(key);
+                    self.overlays.clear();
                     if parent
                         && self
                             .activate_with(owner, node.grant, node.target, stream)
@@ -913,9 +961,12 @@ impl Runtime<'_> {
                         applied.push(key.sub);
                         let started = Started::of(node);
                         runs.started(started);
-                        // A cancel ends it again: its cost and cooldown stay (UGAS §8.8.5).
+                        // A cancel ends it again: its cost and cooldown stay, and its overlays go
+                        // (UGAS §8.8.5, §13.8.4).
                         if cancelled.contains(&started) {
                             self.cancel(owner, node.grant);
+                        } else {
+                            overlays.extend(overlays_of(self, node));
                         }
                     } else {
                         dropped.push((key.base, key.sub));
@@ -939,6 +990,7 @@ impl Runtime<'_> {
             (_, p.runs) = self.install(owner, &baseline.moved(now), runs, &p.cancelled);
         }
         p.journal.clear();
+        p.overlays.clear();
         p.ready = false;
     }
 }
@@ -994,6 +1046,7 @@ pub fn connect(world: &mut World, owner: Entity, epoch: u64, limits: Limits) -> 
         runs: Runs::default(),
         baseline_runs: Runs::default(),
         state_runs: Runs::default(),
+        overlays: vec![],
     };
     world.insert(owner, predictor);
     true
@@ -1119,6 +1172,7 @@ pub fn update(
     if !update.complete_history {
         p.baseline = None;
         p.ready = false;
+        p.overlays.clear();
         // Nothing of the interval runs: the client can't vouch for it either.
         let state = update.state.moved(now);
         (_, p.runs) = runtime.install(owner, &state, &p.state_runs, &p.cancelled);
@@ -1145,7 +1199,16 @@ pub fn update(
     }
     p.ready = true;
     p.runs = p.state_runs.clone();
-    let rebuilt = runtime.rebuild(owner, &state, &records, &mut p.runs, &p.cancelled);
+    let mut overlays = vec![];
+    let rebuilt = runtime.rebuild(
+        owner,
+        &state,
+        &records,
+        &mut p.runs,
+        &p.cancelled,
+        &mut overlays,
+    );
+    p.overlays = overlays;
     match rebuilt {
         Ok((replayed, dropped)) => {
             for entry in records.iter_mut().flat_map(|r| &mut r.requests) {
@@ -1207,6 +1270,7 @@ pub fn cancel(world: &mut World, owner: Entity, base: u32) -> bool {
         }
     }
     p.runs = std::mem::take(&mut p.runs).of(runtime.on(owner));
+    p.overlays.retain(|o| o.base != base);
     true
 }
 
@@ -1282,6 +1346,16 @@ pub fn request(world: &World, owner: Entity, base: u32) -> Option<Request> {
 pub fn group(world: &World, owner: Entity, base: u32) -> Option<Vec<Request>> {
     let predictors = world.read::<Predictor>();
     predictors.get(owner)?.held(base).map(|h| h.nodes.clone())
+}
+
+/// The overlays of the speculation on other entities, by Base, then by Sub, then in the order the
+/// node made them (UGAS §13.8.4). `None` if the entity doesn't predict.
+#[must_use]
+pub fn overlays(world: &World, owner: Entity) -> Option<Vec<Overlay>> {
+    let predictors = world.read::<Predictor>();
+    let mut overlays = predictors.get(owner)?.overlays.clone();
+    overlays.sort_by_key(|o| (o.base, o.sub));
+    Some(overlays)
 }
 
 /// How the prediction of an entity stands. `None` if it doesn't predict.
@@ -1430,6 +1504,7 @@ mod tests {
             runs: Runs::default(),
             baseline_runs: Runs::default(),
             state_runs: Runs::default(),
+            overlays: vec![],
         };
         let now = state.at;
         let update = Update {

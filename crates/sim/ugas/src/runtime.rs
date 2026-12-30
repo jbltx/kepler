@@ -259,6 +259,12 @@ pub(crate) struct Runtime<'w> {
     pub predictors: Option<Ref<'w, Column<Predictor>>>,
     /// The attempt order (UGAS §8.6) of the activation that commits next, if it was pending.
     pub committing: Option<u64>,
+    /// While a client predicts or replays the abilities of this owner: what they apply to another
+    /// entity is an overlay, and no effect of theirs grants abilities (UGAS §13.7, §13.8.4).
+    pub speculating: Option<Entity>,
+    /// The applications to other entities that the abilities of [`Runtime::speculating`] made, in
+    /// order: the grant, the target and the effect.
+    pub overlays: Vec<(GrantHandle, Entity, EffectSpec)>,
 }
 
 pub(crate) fn content(world: &World) -> Arc<Content> {
@@ -332,6 +338,8 @@ impl<'w> Runtime<'w> {
             attempts: keeps_attempts.then(|| world.write()),
             committing: None,
             predictors: None,
+            speculating: None,
+            overlays: vec![],
         }
     }
 
@@ -348,6 +356,16 @@ impl<'w> Runtime<'w> {
     pub fn may_change(&self, target: Entity) -> bool {
         self.only.is_none_or(|only| only == target)
             && !self.predictors.as_ref().is_some_and(|p| is_held(p, target))
+    }
+
+    /// Whether the client of a predicting owner runs this, in a prediction, a replay or its own
+    /// steps: then the authority's rules for it don't run here (UGAS §13.7).
+    pub fn is_client_of(&self, owner: Entity) -> bool {
+        self.speculating == Some(owner)
+            || self
+                .predictors
+                .as_ref()
+                .is_some_and(|p| p.get(owner).is_some())
     }
 
     /// The controller of an entity that is known to have one.
@@ -563,6 +581,8 @@ impl<'w> Runtime<'w> {
             effect: instance.effect,
             level: instance.level,
         };
+        // A predicted effect grants none: the authority does, and its State brings them (UGAS §13.7).
+        let grants = self.speculating != Some(target);
         let gc = self.on(target);
         gc.running.push(Running {
             handle: instance.handle,
@@ -579,8 +599,10 @@ impl<'w> Runtime<'w> {
             source: instance.source,
             ending: false,
         });
-        for ability in &effect.granted_abilities {
-            gc.grant(*ability, Some(instance.handle));
+        if grants {
+            for ability in &effect.granted_abilities {
+                gc.grant(*ability, Some(instance.handle));
+            }
         }
         self.emit(target, spec, instance.handle, EventKind::Applied);
         for cue in &effect.cues {
@@ -838,6 +860,10 @@ impl<'w> Runtime<'w> {
     /// Applies the expiration effects of an instance that expired. One that fails stops no other
     /// (UGAS §9.2).
     fn follow_up(&mut self, target: Entity, handle: Handle, expired: EffectSpec, source: Source) {
+        // A client applies none: the authority does, and its State brings them (UGAS §13.7).
+        if self.is_client_of(target) {
+            return;
+        }
         let content = self.content.clone();
         let by = AppliedBy::Expiry {
             handle,

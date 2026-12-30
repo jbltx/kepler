@@ -263,6 +263,11 @@ impl Runtime<'_> {
                 effect,
                 level: grant.level,
             };
+            // The client refuses it, and the Commit goes on (UGAS §13.7).
+            if self.refuses(owner, effect) {
+                self.draw_seed(effect, &mut stream);
+                continue;
+            }
             self.apply(owner, spec, source, by, Some(&mut stream))?;
         }
         let activation = Activation {
@@ -377,15 +382,15 @@ impl Runtime<'_> {
             ability: activation.ability,
         };
         let mut stream = activation.stream.clone();
-        if !self.may_change(target) {
+        let refused = self.refuses(owner, effect);
+        // A prediction changes no other entity: it shows an overlay (UGAS §13.8.4).
+        let overlay = self.speculating == Some(owner) && target != owner;
+        if refused || overlay || !self.may_change(target) {
             // A replay changes no other entity, nor does anything change a held owner, but the seed is
             // drawn all the same (UGAS §13.8.4).
-            let content = self.content.clone();
-            if content
-                .effect(effect)
-                .is_some_and(|e| !e.calculations.is_empty())
-            {
-                let _seed = stream.derive();
+            self.draw_seed(effect, &mut stream);
+            if overlay && !refused {
+                self.overlays.push((activation.grant, target, spec));
             }
             if let Some(activation) = self.activation(owner, activation.grant) {
                 activation.stream = stream;
@@ -399,6 +404,23 @@ impl Runtime<'_> {
         }
         if let Err(why) = result {
             self.emit(target, spec, Handle(0), EventKind::Rejected(why));
+        }
+    }
+
+    /// Whether the client of the owner refuses to apply an effect: one that only the authority
+    /// applies (UGAS §13.7).
+    fn refuses(&self, owner: Entity, effect: EffectId) -> bool {
+        self.is_client_of(owner) && crate::prediction::is_authoritative_only(&self.content, effect)
+    }
+
+    /// Draws what an application of the effect would draw from the stream, and applies nothing.
+    fn draw_seed(&self, effect: EffectId, stream: &mut Pcg32) {
+        if self
+            .content
+            .effect(effect)
+            .is_some_and(|e| !e.calculations.is_empty())
+        {
+            let _seed = stream.derive();
         }
     }
 

@@ -9,8 +9,8 @@ use kepler_ugas::content::{
     Task,
 };
 use kepler_ugas::prediction::{
-    self, Declined, GroupOutcome, InvalidUpdate, Limits, NONE, Node, Reconciled, Reconnect,
-    Refused, Request, Status, Submission, Unserved, Update,
+    self, Declined, GroupOutcome, InvalidUpdate, Limits, NONE, Node, Overlay, Reconciled,
+    Reconnect, Refused, Request, Status, Submission, Unserved, Update,
 };
 use kepler_ugas::{
     AbilityId, AttributeId, ControllerId, EffectId, EffectSpec, GrantHandle, NotActivated, TagId,
@@ -128,6 +128,12 @@ fn content() -> Arc<Content> {
             expiration_effects: vec![EffectId::of("Regen")],
             ..cooldown("Fading", "State.Fading")
         },
+        EffectDef {
+            name: "Blessing".into(),
+            duration: Duration::Infinite,
+            granted_abilities: vec![AbilityGrant::new(AbilityId::of("Heavy"))],
+            ..EffectDef::default()
+        },
     ];
     let wait = |seconds| Task::WaitDelay(seconds);
     let abilities = vec![
@@ -181,6 +187,28 @@ fn content() -> Arc<Content> {
             "BoltCost",
             None,
             vec![Task::ApplyEffectToOwner(EffectId::of("Fading"))],
+        ),
+        ability(
+            "Hex",
+            "BoltCost",
+            None,
+            vec![
+                to_target("Drain"),
+                Task::ApplyEffectToOwner(EffectId::of("Drain")),
+            ],
+        ),
+        ability(
+            "Tithe",
+            "BoltCost",
+            None,
+            vec![Task::ApplyEffectToOwner(EffectId::of("Tribute"))],
+        ),
+        ability("Smite", "BoltCost", None, vec![to_target("Tribute")]),
+        ability(
+            "Bless",
+            "BoltCost",
+            None,
+            vec![Task::ApplyEffectToOwner(EffectId::of("Blessing"))],
         ),
         channel("Channel", "State.Channel", Some("BoltCooldown")),
         channel("Focus", "State.Focus", None),
@@ -255,6 +283,29 @@ impl Side {
             .iter()
             .find(|g| g.ability == AbilityId::of(ability));
         grant.unwrap().handle
+    }
+
+    /// Another entity with a controller, the same on every side that makes it in the same order.
+    fn foe(&mut self) -> Entity {
+        let foe = self.world.spawn();
+        kepler_ugas::add_controller(&mut self.world, foe, ControllerId::of("Hero"), 1).unwrap();
+        foe
+    }
+
+    fn predict_at(&mut self, ability: &str, target: Entity) -> prediction::Submission {
+        let grant = self.grant(ability);
+        prediction::predict(&mut self.world, self.hero, grant, Some(target), Some(SEED)).unwrap()
+    }
+
+    fn overlays(&self) -> Vec<Overlay> {
+        prediction::overlays(&self.world, self.hero).unwrap()
+    }
+
+    fn mana_of(&self, entity: Entity) -> f64 {
+        view(&self.world, entity)
+            .unwrap()
+            .current(AttributeId::of("Mana"))
+            .unwrap()
     }
 
     fn predict(&mut self, ability: &str) -> prediction::Submission {
@@ -834,7 +885,8 @@ fn requests_wait_for_the_watermark_once_the_budget_is_spent() {
 fn what_this_runtime_cant_predict_goes_to_the_authority() {
     let content = content();
     let mut client = Side::client(&content, Limits::default());
-    for ability in ["Shove", "Pray", "Fade"] {
+    // An overlay is made when the node applies: a task after a wait would need one later.
+    for ability in ["Lob", "Volley"] {
         let submission = client.predict(ability);
         assert_eq!(
             submission.predicted,
@@ -843,8 +895,168 @@ fn what_this_runtime_cant_predict_goes_to_the_authority() {
         );
     }
     assert_eq!(client.mana(), 100.0);
-    assert_eq!(client.status().pending, [1, 2, 3]);
+    assert_eq!(client.status().pending, [1, 2]);
     assert!(client.status().journal.is_empty());
+}
+
+fn overlay(base: u32, target: Entity, effect: &str) -> Overlay {
+    Overlay {
+        base,
+        sub: 0,
+        target,
+        effect: EffectId::of(effect),
+        level: std::num::NonZeroU32::MIN,
+    }
+}
+
+#[test]
+fn an_application_to_another_entity_is_an_overlay_and_changes_it_not() {
+    let content = content();
+    let mut client = Side::client(&content, Limits::default());
+    let foe = client.foe();
+    assert_eq!(client.predict_at("Shove", foe).predicted, Ok(()));
+    assert_eq!(client.mana(), 90.0);
+    assert_eq!(client.mana_of(foe), 100.0);
+    assert_eq!(client.overlays(), [overlay(1, foe, "Regen")]);
+    assert_eq!(client.status().journal, [1]);
+    // The server applies it for real.
+    let mut server = Side::new(&content);
+    assert_eq!(server.foe(), foe);
+    server
+        .serve(&prediction::request(&client.world, client.hero, 1).unwrap())
+        .unwrap();
+    assert_eq!(server.mana_of(foe), 105.0);
+}
+
+#[test]
+fn an_overlay_lives_as_long_as_its_speculation() {
+    let content = content();
+    let mut client = Side::client(&content, Limits::default());
+    let mut server = Side::new(&content);
+    let foe = client.foe();
+    server.foe();
+    client.predict_at("Shove", foe);
+    client.predict_at("Hex", foe);
+    let both = [overlay(1, foe, "Regen"), overlay(2, foe, "Drain")];
+    assert_eq!(client.overlays(), both);
+    // A replay makes them again.
+    assert_eq!(
+        client.update(&update(1, 0, &[], &server)),
+        applied(&[1, 2], &[])
+    );
+    assert_eq!(client.overlays(), both);
+    assert_eq!(client.mana_of(foe), 100.0);
+    // A local cancel takes those of its Base away, and a replay doesn't make them again.
+    assert!(prediction::cancel(&mut client.world, client.hero, 2));
+    assert_eq!(client.overlays(), [overlay(1, foe, "Regen")]);
+    assert_eq!(
+        client.update(&update(2, 0, &[], &server)),
+        applied(&[1, 2], &[])
+    );
+    assert_eq!(client.overlays(), [overlay(1, foe, "Regen")]);
+    // A confirm: the State holds it now.
+    let request = prediction::request(&client.world, client.hero, 1).unwrap();
+    server.serve(&request).unwrap();
+    assert_eq!(
+        client.update(&update(3, 0, &[(1, true)], &server)),
+        applied(&[2], &[])
+    );
+    assert!(client.overlays().is_empty());
+
+    // A reject, and the end of the window.
+    let mut client = Side::client(&content, Limits::default());
+    let server = Side::new(&content);
+    let foe = client.foe();
+    client.predict_at("Shove", foe);
+    assert_eq!(
+        client.update(&update(1, 1, &[(1, false)], &server)),
+        applied(&[], &[])
+    );
+    assert!(client.overlays().is_empty());
+    client.predict_at("Shove", foe);
+    assert_eq!(client.overlays(), [overlay(2, foe, "Regen")]);
+    while !client.step(20) {}
+    assert!(client.overlays().is_empty());
+}
+
+#[test]
+fn an_overlay_draws_its_seed_as_the_application_would() {
+    let content = content();
+    let mut client = Side::client(&content, Limits::default());
+    let mut server = Side::new(&content);
+    let foe = client.foe();
+    server.foe();
+    client.predict_at("Hex", foe);
+    server
+        .serve(&prediction::request(&client.world, client.hero, 1).unwrap())
+        .unwrap();
+    // The owner's Drain draws after the foe's on both sides.
+    assert_eq!(client.mana(), server.mana());
+    assert_ne!(server.mana_of(foe), 100.0);
+}
+
+#[test]
+fn the_client_refuses_an_authoritative_only_effect_and_predicts_the_rest() {
+    let content = content();
+    let mut client = Side::client(&content, Limits::default());
+    // Its cost is refused, and the Commit goes on: the ability runs and is in the journal.
+    assert_eq!(client.predict("Pray").predicted, Ok(()));
+    assert_eq!(client.mana(), 100.0);
+    assert_eq!(client.predict("Tithe").predicted, Ok(()));
+    assert_eq!(client.mana(), 90.0);
+    let foe = client.foe();
+    assert_eq!(client.predict_at("Smite", foe).predicted, Ok(()));
+    assert_eq!(client.mana(), 80.0);
+    assert!(client.overlays().is_empty());
+    assert_eq!(client.status().journal, [1, 2, 3]);
+    // The authority applies them.
+    let mut server = Side::new(&content);
+    server
+        .serve(&prediction::request(&client.world, client.hero, 1).unwrap())
+        .unwrap();
+    assert_eq!(server.mana(), 99.0);
+}
+
+#[test]
+fn a_predicted_effect_grants_no_ability() {
+    let content = content();
+    let grants = |side: &Side| view(&side.world, side.hero).unwrap().grants().len();
+    let mut client = Side::client(&content, Limits::default());
+    let mut server = Side::new(&content);
+    let before = grants(&client);
+    assert_eq!(client.predict("Bless").predicted, Ok(()));
+    assert_eq!(grants(&client), before);
+    // Nor at a replay.
+    assert_eq!(
+        client.update(&update(1, 0, &[], &server)),
+        applied(&[1], &[])
+    );
+    assert_eq!(grants(&client), before);
+    server
+        .serve(&prediction::request(&client.world, client.hero, 1).unwrap())
+        .unwrap();
+    assert_eq!(grants(&server), before + 1);
+    // The State brings it.
+    client.update(&update(2, 1, &[(1, true)], &server)).unwrap();
+    assert_eq!(grants(&client), before + 1);
+}
+
+#[test]
+fn a_client_applies_no_expiration_effect() {
+    let content = content();
+    let mut client = Side::client(&content, Limits::default());
+    let mut server = Side::new(&content);
+    assert_eq!(client.predict("Fade").predicted, Ok(()));
+    server
+        .serve(&prediction::request(&client.world, client.hero, 1).unwrap())
+        .unwrap();
+    // Fading lasts 1 s, then Regen would add 5.
+    client.update(&update(1, 1, &[(1, true)], &server)).unwrap();
+    client.ticks(70);
+    server.ticks(70);
+    assert_eq!(client.tags("State.Fading"), 0);
+    assert_eq!(client.mana(), 90.0);
+    assert_eq!(server.mana(), 95.0);
 }
 
 #[test]
@@ -1697,7 +1909,7 @@ fn a_group_goes_to_the_authority_whole_if_one_node_cant_be_predicted() {
     let content = content();
     let mut client = Side::client(&content, Limits::default());
     let group = client
-        .predict_group(&[("Heavy", NONE), ("Pray", 0)])
+        .predict_group(&[("Heavy", NONE), ("Lob", 0)])
         .unwrap();
     assert!(
         group
