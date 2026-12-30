@@ -7,3 +7,5 @@ default: patch
 With culling on, the first pass of the scene writes no colour and shades no pixel, except where a mask cuts holes. It used to shade each pixel as the picture does, then throw the colours away. Culling now also decides whether it pays from the depth alone.
 
 The pyramid of depth that culling tests against is now one compute pass, which reads the depth once, instead of nine passes in a row. Where the card has timestamps, culling judges whether it paid by the time its passes took, and rests where they cost more than the triangles they hid.
+
+Until the card said that culling pays, it tries one frame and waits for the answer, instead of culling every frame until the answer comes. Each try that doesn't pay doubles the rest after it, from 120 frames up to 3840.

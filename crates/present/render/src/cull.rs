@@ -41,7 +41,10 @@ const ARGS: usize = 5;
 /// an M1 Max.
 pub(crate) const TRIANGLE_BYTES: u64 = 256;
 /// Frames that culling stays off after a frame in which it didn't pay, before it tries again.
+/// Each try after that which doesn't pay doubles the rest, up to [`LONGEST_REST`].
 pub(crate) const RETRY: u32 = 120;
+/// The longest rest: about a minute at 60 frames a second.
+pub(crate) const LONGEST_REST: u32 = 32 * RETRY;
 /// Frames whose answers may wait for the card at once. One more isn't asked.
 const ANSWERS: usize = 3;
 
@@ -51,15 +54,26 @@ const ANSWERS: usize = 3;
 /// where hiding them all could pay, and stays off for a while after the card said that what it
 /// hid didn't. Where the card has timestamps, it judges what it hid by the time of its passes, see
 /// [`Spent`]; else by the bytes of [`split_cost`].
+///
+/// Until the card said that culling pays, it culls one frame, a try, and waits for the answer
+/// before it culls again: the card answers a few frames late, or many where frames are sent
+/// faster than it draws them, and each of those frames would pay for culling. Only an answer
+/// that paid lets it cull every frame.
 #[derive(Debug, Default)]
 pub(crate) struct Switch {
     off_for: u32,
+    /// The rest after the next try that doesn't pay. 0 for [`RETRY`].
+    rest: u32,
+    /// The last answer said that culling paid.
+    paying: bool,
+    /// A try waits for its answer.
+    waiting: bool,
 }
 
 impl Switch {
     /// Whether to cull a frame that may hide `triangles` at most, where culling costs `cost`
-    /// bytes, from [`split_cost`].
-    pub fn on(&mut self, triangles: u64, cost: u64) -> bool {
+    /// bytes, from [`split_cost`]. A try is made only if the card can be `asked` for its answer.
+    pub fn on(&mut self, triangles: u64, cost: u64, asked: bool) -> bool {
         if !pays(triangles, cost) {
             return false;
         }
@@ -67,7 +81,19 @@ impl Switch {
             self.off_for -= 1;
             return false;
         }
+        if self.paying {
+            return true;
+        }
+        if self.waiting || !asked {
+            return false;
+        }
+        self.waiting = true;
         true
+    }
+
+    /// The answer of a frame that culled is lost: another try may start.
+    pub fn lost(&mut self) {
+        self.waiting = false;
     }
 
     /// What the card said of a frame that culled: it didn't draw `hidden` triangles, and the
@@ -78,8 +104,16 @@ impl Switch {
             Some(spent) if early > 0 && spent.early > 0.0 => spent.pays(hidden, early),
             _ => pays(hidden, cost),
         };
-        if !paid {
-            self.off_for = RETRY;
+        self.waiting = false;
+        // An answer that comes while culling rests is of a frame sent before the rest began.
+        if self.off_for == 0 {
+            self.paying = paid;
+            if paid {
+                self.rest = 0;
+            } else {
+                self.off_for = self.rest.max(RETRY);
+                self.rest = (2 * self.off_for).min(LONGEST_REST);
+            }
         }
         paid
     }
@@ -367,7 +401,10 @@ impl Culler {
                     answer.buffer.unmap();
                     answer.state.store(FREE, Ordering::Release);
                 }
-                FAILED => answer.state.store(FREE, Ordering::Release),
+                FAILED => {
+                    self.switch.lost();
+                    answer.state.store(FREE, Ordering::Release);
+                }
                 _ => {}
             }
         }
@@ -389,7 +426,11 @@ impl Culler {
     /// it measured.
     pub fn wanted(&mut self, gpu: &Gpu, batches: &[Batch], cost: u64, times: &Times) -> bool {
         self.hear(gpu, times);
-        self.switch.on(hideable(batches), cost)
+        let free = self
+            .answers
+            .iter()
+            .any(|a| a.state.load(Ordering::Acquire) == FREE);
+        self.switch.on(hideable(batches), cost, free)
     }
 
     /// Asks for the counts of this frame's draws, after [`Culler::late`], if a slot is free.
@@ -1020,24 +1061,69 @@ mod tests {
         let cost = split_cost(500);
         assert_eq!(cost, 1000);
         let few = cost / TRIANGLE_BYTES;
-        assert!(!switch.on(few, cost));
-        assert!(switch.on(few + 1, cost));
-        assert!(!switch.on(0, 0));
+        assert!(!switch.on(few, cost, true));
+        assert!(switch.on(few + 1, cost, true));
+        assert!(!switch.on(0, 0, true));
+    }
+
+    /// Until the card said that culling pays, it culls one frame and waits for the answer:
+    /// frames sent meanwhile draw in one pass. A try is made only where its answer can be asked
+    /// for, and a lost answer lets another start.
+    #[test]
+    fn a_try_culls_one_frame_then_waits_for_its_answer() {
+        let mut switch = Switch::default();
+        let (many, cost) = (1_000_000, 1000);
+        assert!(!switch.on(many, cost, false));
+        assert!(switch.on(many, cost, true));
+        for _ in 0..50 {
+            assert!(!switch.on(many, cost, true));
+        }
+        switch.lost();
+        assert!(switch.on(many, cost, true));
+        assert!(!switch.on(many, cost, true));
+        // Once it paid, it culls every frame, also before the answers of those frames come.
+        assert!(switch.heard(cost / TRIANGLE_BYTES + 1, 10, None, cost));
+        for _ in 0..50 {
+            assert!(switch.on(many, cost, false));
+        }
     }
 
     /// After a frame whose culling hid too little, culling waits [`RETRY`] frames, then tries
-    /// again. A frame that hid enough changes nothing.
+    /// again. Each try that doesn't pay doubles the rest, up to [`LONGEST_REST`]; one that pays
+    /// starts again from [`RETRY`].
     #[test]
-    fn culling_that_hides_too_little_rests_then_tries_again() {
+    fn culling_that_hides_too_little_rests_longer_after_each_try() {
         let mut switch = Switch::default();
         let (many, cost) = (1_000_000, 1000);
-        switch.heard(cost / TRIANGLE_BYTES, 10, None, cost);
-        for _ in 0..RETRY {
-            assert!(!switch.on(many, cost));
+        let (little, enough) = (cost / TRIANGLE_BYTES, cost / TRIANGLE_BYTES + 1);
+        let rest = |switch: &mut Switch| {
+            let mut frames = 0;
+            while !switch.on(many, cost, true) {
+                frames += 1;
+                assert!(frames <= LONGEST_REST, "never tries again");
+            }
+            frames
+        };
+        assert_eq!(rest(&mut switch), 0);
+        let mut rests = vec![];
+        for _ in 0..7 {
+            assert!(!switch.heard(little, 10, None, cost));
+            rests.push(rest(&mut switch));
         }
-        assert!(switch.on(many, cost));
-        switch.heard(cost / TRIANGLE_BYTES + 1, 10, None, cost);
-        assert!(switch.on(many, cost));
+        let r = RETRY;
+        assert_eq!(rests, [r, 2 * r, 4 * r, 8 * r, 16 * r, 32 * r, 32 * r]);
+        assert_eq!(LONGEST_REST, 32 * r);
+        assert!(switch.heard(enough, 10, None, cost));
+        assert!(switch.on(many, cost, true));
+        assert!(!switch.heard(little, 10, None, cost));
+        for _ in 0..10 {
+            assert!(!switch.on(many, cost, true));
+        }
+        // Answers that come while it rests are of frames sent before: they change no rest.
+        assert!(!switch.heard(little, 10, None, cost));
+        assert!(switch.heard(enough, 10, None, cost));
+        assert_eq!(switch.resting(), RETRY - 10);
+        assert_eq!(rest(&mut switch), RETRY - 10);
     }
 
     /// The triangles of each batch's instances that neither pass drew.
