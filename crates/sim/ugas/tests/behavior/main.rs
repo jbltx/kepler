@@ -24,15 +24,10 @@ const PENDING: &[&str] = &[
     "R8-holders-do-not-share-a-cursor",
     "R8-state-names-no-controller-stream",
     "R8-update-rebases-a-stream",
-    // Overlays on another GC.
-    "N2-replay-unaffordable-root",
-    "N3-replay-ineligible-branch",
-    "N5-reconnect-clears-identities",
-    "N6-authoritative-only",
+    // A tag that a State holds for a cancelled node: the adapter's State has it from an effect.
     "N6-cancel-ends-local-activation",
-    "N6-cross-gc-overlay",
+    // An overlay of a prediction that is unwound.
     "N6-overlay-retirement",
-    "N6-overlays-in-numeric-order",
     // A prediction that fails after it started, and is unwound.
     "N9-local-failure-receipt",
     "R4-late-nonpredictable",

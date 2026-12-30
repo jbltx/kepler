@@ -7,6 +7,10 @@
 //! authority applies what the update lists, in its order: a tag there is an effect that grants
 //! `Owned.L<n>`, so it comes before the tags of the speculation.
 //!
+//! A node with a `target` first applies `Hit` to a second GC, which the client doesn't own: the
+//! client shows that as an overlay. With `authority_only` it applies `Decree`, which only the
+//! authority applies.
+//!
 //! The periodic effect of `period_ms` is `Tick`, an infinite effect that adds `tick_mana` to Mana at
 //! each execution. The client has it from time 0. A frame ends with what is due at its end done, so
 //! a tick at the end of a frame is in the observation after it.
@@ -138,12 +142,29 @@ fn tag_name(kind: Kind, n: usize) -> String {
     format!("{kind:?}.L{n}")
 }
 
-/// The key of a node's ability: its label and what its check reads.
+/// The key of a node's ability: its label, what its check reads and what it applies to its target.
 fn node_key(label: &str, node: &Value) -> String {
     let cost = node.get("cost").and_then(Value::as_f64).unwrap_or(0.0);
     let blocked = arg(node, "blocked_by").cloned().unwrap_or(json!([]));
-    format!("{label}|{cost}|{blocked}")
+    let hit = hit(node);
+    format!("{label}|{cost}|{blocked}|{hit:?}")
 }
+
+/// The effect that a node with a `target` applies to it: `Hit`, or `Decree` that only the authority
+/// applies.
+fn hit(node: &Value) -> Option<&'static str> {
+    arg(node, "target").map(|_| {
+        if flag(node, "authority_only") {
+            DECREE
+        } else {
+            HIT
+        }
+    })
+}
+
+/// The effects of a node on its target.
+const HIT: &str = "Hit";
+const DECREE: &str = "Decree";
 
 impl Names {
     fn number(&self, label: &str) -> Option<usize> {
@@ -152,7 +173,7 @@ impl Names {
 
     fn new(fixture: &Value, initial_mana: f64, ticking: Option<Ticking>) -> Result<Self, Failure> {
         let mut labels: Vec<String> = vec![];
-        let mut keys: Vec<(String, f64, Vec<String>)> = vec![];
+        let mut keys: Vec<(String, f64, Vec<String>, Option<&str>)> = vec![];
         let mut mana: Vec<f64> = vec![];
         let add = |labels: &mut Vec<String>, label: &str| {
             if !labels.iter().any(|l| l == label) {
@@ -183,7 +204,7 @@ impl Names {
                         let key = node_key(&label, node);
                         if !keys.iter().any(|(k, ..)| *k == key) {
                             let cost = node.get("cost").and_then(Value::as_f64).unwrap_or(0.0);
-                            keys.push((key, cost, blocked));
+                            keys.push((key, cost, blocked, hit(node)));
                         }
                     }
                 }
@@ -240,9 +261,18 @@ impl Names {
                 ..EffectDef::default()
             });
         }
+        effects.push(EffectDef {
+            name: HIT.into(),
+            ..EffectDef::default()
+        });
+        effects.push(EffectDef {
+            name: DECREE.into(),
+            effect_tags: vec![Tag::new("Gameplay.Effect.AuthoritativeOnly")],
+            ..EffectDef::default()
+        });
         let mut abilities = vec![];
         let mut named = vec![];
-        for (n, (key, cost, blocked)) in keys.iter().enumerate() {
+        for (n, (key, cost, blocked, hit)) in keys.iter().enumerate() {
             let label = key.split('|').next().unwrap_or_default();
             let own = labels.iter().position(|l| l == label).unwrap_or_default();
             effects.push(EffectDef {
@@ -265,7 +295,15 @@ impl Names {
                 cooldown: Some(EffectId::of(&effect_name(Kind::Cooldown, own))),
                 owned_tags: vec![Tag::new(&tag_name(Kind::Owned, own))],
                 // It runs until a cancel: the model's activations don't end.
-                tasks: vec![Task::WaitDelay(RUNS)],
+                tasks: hit
+                    .map(|hit| Task::ApplyEffectToTarget {
+                        effect: EffectId::of(hit),
+                        max_range: None,
+                        affiliation: None,
+                    })
+                    .into_iter()
+                    .chain([Task::WaitDelay(RUNS)])
+                    .collect(),
                 ..AbilityDef::default()
             });
             named.push((key.clone(), AbilityId::of(&name)));
@@ -305,15 +343,19 @@ impl Names {
         })
     }
 
-    /// One world with the owning GC.
-    fn world(&self) -> (World, Entity) {
+    /// One world with the owning GC and the GC of every `target`, which the client doesn't own.
+    fn world(&self) -> (World, Entity, Entity) {
         let mut world = World::new();
         kepler_ugas::install(&mut world, self.content.clone());
         prediction::install(&mut world);
-        let gc = world.spawn();
-        let added = kepler_ugas::add_controller(&mut world, gc, ControllerId::of("Client"), 1);
-        added.expect("the content has the controller");
-        (world, gc)
+        let [gc, other] = [(); 2].map(|()| {
+            let entity = world.spawn();
+            let added =
+                kepler_ugas::add_controller(&mut world, entity, ControllerId::of("Client"), 1);
+            added.expect("the content has the controller");
+            entity
+        });
+        (world, gc, other)
     }
 
     fn kind_of(&self, effect: EffectId) -> Option<(Kind, &str)> {
@@ -331,6 +373,8 @@ pub struct Client {
     names: Names,
     world: World,
     gc: Entity,
+    /// The GC of every `target`.
+    other: Entity,
     owner: String,
     epoch: u64,
     last_base: u32,
@@ -370,7 +414,7 @@ impl Client {
         });
         let mana = setting("mana").and_then(Value::as_f64).unwrap_or(100.0);
         let names = Names::new(fixture, mana, ticking)?;
-        let (mut world, gc) = names.world();
+        let (mut world, gc, other) = names.world();
         if ticking.is_some() {
             let tick = EffectSpec::new(EffectId::of(TICK));
             let applied = kepler_ugas::apply(&mut world, gc, tick);
@@ -392,6 +436,7 @@ impl Client {
             names,
             world,
             gc,
+            other,
             owner: owner.to_owned(),
             epoch,
             last_base: 0,
@@ -451,9 +496,6 @@ impl Client {
         }
         let mut group = vec![];
         for (sub, node) in nodes.iter().enumerate() {
-            if arg(node, "target").is_some() {
-                return Err(unsupported("an overlay on another GC"));
-            }
             if arg(node, "draws").and_then(Value::as_f64).unwrap_or(0.0) != 0.0 {
                 return Err(unsupported("draws"));
             }
@@ -478,7 +520,7 @@ impl Client {
             let grant = grant.expect("the controller has every ability").handle;
             group.push(Node {
                 grant,
-                target: None,
+                target: arg(node, "target").map(|_| self.other),
                 parent_sub,
             });
         }
@@ -595,7 +637,7 @@ impl Client {
     /// The authority's State: the GC with what the update lists, at the checkpoint, `at`
     /// milliseconds. Its `Tick` began as long before as its count and elapsed time say.
     fn state(&self, state: &Value, at: u64) -> Result<prediction::State, Failure> {
-        let (mut world, gc) = self.names.world();
+        let (mut world, gc, _) = self.names.world();
         if let Some(period) = state.get("period") {
             let millis = self.names.period.ok_or_else(|| unsupported("a period"))?;
             if period.get("stream").is_some() {
@@ -775,8 +817,11 @@ impl Client {
         let status = prediction::status(&self.world, self.gc).expect("the GC predicts");
         json!({
             "state": state,
-            // A node with a target is refused, so no overlay is ever made.
-            "overlays": [],
+            "overlays": prediction::overlays(&self.world, self.gc)
+                .expect("the GC predicts")
+                .iter()
+                .map(|o| format!("{}:{}", o.base, o.sub))
+                .collect::<Vec<_>>(),
             "pending": status.pending,
             "journal": status.journal,
             "history_frames": status.records,
