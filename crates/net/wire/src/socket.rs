@@ -35,6 +35,7 @@ use tokio::sync::mpsc as queue;
 use tokio::sync::{Semaphore, SemaphorePermit};
 use tokio::task::JoinHandle;
 use wtransport::endpoint::endpoint_side;
+use wtransport::error::{ConnectingError, ConnectionError};
 use wtransport::tls::Sha256Digest;
 use wtransport::{ClientConfig, Endpoint, Identity, RecvStream, SendStream, ServerConfig, VarInt};
 
@@ -44,6 +45,10 @@ const IDLE: Duration = Duration::from_secs(10);
 const KEEP_ALIVE: Duration = Duration::from_secs(2);
 /// How long [`connect`] waits for the server.
 const CONNECT: Duration = Duration::from_secs(10);
+/// How many handshakes [`connect`] tries, within [`CONNECT`], when one fails on a lost frame.
+const TRIES: u32 = 4;
+/// The error codes of HTTP/3, RFC 9114 section 8.1, with which a peer closes on a broken frame.
+const H3_ERRORS: std::ops::RangeInclusive<u64> = 0x100..=0x110;
 /// How long a client's drop waits for its close to go.
 const CLOSING: Duration = Duration::from_millis(250);
 /// How much of a stream one read takes.
@@ -164,7 +169,8 @@ impl Drop for Listener {
 }
 
 /// Connects a native client to a server at `url`, such as `https://localhost:4433`, whose
-/// certificate has the SHA-256 `certificate_hash`. Waits up to 10 s.
+/// certificate has the SHA-256 `certificate_hash`. Waits up to 10 s, and tries again when a
+/// handshake fails on a frame that wtransport lost (see `lost_frame`).
 ///
 /// # Errors
 /// If the server can't be reached, or its certificate has another hash.
@@ -179,7 +185,16 @@ pub fn connect(url: &str, certificate_hash: [u8; 32]) -> io::Result<Connection> 
         .build();
     let (endpoint, connection) = runtime.block_on(async {
         let endpoint = Endpoint::client(config)?;
-        let connection = tokio::time::timeout(CONNECT, endpoint.connect(url))
+        let handshakes = async {
+            let mut tries = 1;
+            loop {
+                match endpoint.connect(url).await {
+                    Err(e) if tries < TRIES && lost_frame(&e) => tries += 1,
+                    connected => return connected,
+                }
+            }
+        };
+        let connection = tokio::time::timeout(CONNECT, handshakes)
             .await
             .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "no answer from the server"))?
             .map_err(other)?;
@@ -191,6 +206,22 @@ pub fn connect(url: &str, certificate_hash: [u8; 32]) -> io::Result<Connection> 
         Some(endpoint),
         true,
     ))
+}
+
+/// Whether a handshake failed on a frame that wtransport 0.7 lost, so that another try may pass.
+///
+/// Its driver reads a frame inside a `select!` that it makes again on each event, which drops a
+/// read half done. A SETTINGS frame that arrives in pieces then loses its first bytes, and the
+/// rest reads as frames that don't belong there: the side that reads closes the connection with
+/// an HTTP/3 error, such as `H3_FRAME_UNEXPECTED`. Only the handshake has such frames.
+fn lost_frame(error: &ConnectingError) -> bool {
+    match error {
+        ConnectingError::ConnectionError(ConnectionError::ApplicationClosed(close)) => {
+            H3_ERRORS.contains(&close.code().into_inner())
+        }
+        ConnectingError::ConnectionError(ConnectionError::LocalH3Error(_)) => true,
+        _ => false,
+    }
 }
 
 /// One end of a connection over real sockets. Dropping it closes the connection.
