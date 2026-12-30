@@ -17,23 +17,7 @@ use serde_json::{Value, json};
 const MODELS: &[&str] = &["prediction", "async"];
 
 /// The scenarios this runtime fails, by what it lacks. If one of these passes, take it out.
-const PENDING: &[&str] = &[
-    // A periodic effect with draws, or overlays and a local cancel of a request of several nodes.
-    "N3-numeric-representation",
-    "R8-a-withheld-stream-is-not-drawn",
-    "R8-holders-do-not-share-a-cursor",
-    "R8-state-names-no-controller-stream",
-    "R8-update-rebases-a-stream",
-    // A non-predictable dependency found after commit, in a node that draws.
-    "R4-late-nonpredictable",
-    "R4-late-nonpredictable-keeps-other-speculation",
-    // Draws of a node, and the rolls they leave.
-    "R4-authority-fallback",
-    "R4-invalid-seed-range",
-    "R4-invalid-seed-text",
-    "R4-replay-restores-stream",
-    "R4-streams-per-seed-and-sub",
-];
+const PENDING: &[&str] = &[];
 
 fn is_adapted(json: &str) -> bool {
     let model = &serde_json::from_str::<Value>(json).unwrap()["model"];
