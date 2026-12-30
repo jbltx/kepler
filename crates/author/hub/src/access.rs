@@ -125,9 +125,8 @@ impl Access {
         match self {
             Self::Here(project) => Client::connect(project),
             Self::There(there) => {
-                let (address, line) = there.reach()?;
                 let host = format!("{there}");
-                Client::enter(line, address, &host, &there.token)
+                Client::enter(|| there.reach(), &host, &there.token)
             }
         }
     }
