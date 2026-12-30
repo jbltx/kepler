@@ -1,5 +1,5 @@
 use crate::cluster::{Binner, Grid};
-use crate::cull::{Batch, Culler};
+use crate::cull::{Batch, Culler, split_cost};
 use crate::ibl::{Cube, Filter, IRRADIANCE_SIZE, LEVELS, PROBE_SIZE, PROBES, ProbeBox};
 use crate::light::lamps;
 use crate::mesh::{Mesh, Vertex, capsule, cube};
@@ -377,6 +377,17 @@ impl Model {
     }
 }
 
+/// Whether the graphics card culls the figures that don't blend.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Culling {
+    Off,
+    /// Where it may pay, see [`crate::cull::Switch`].
+    Auto,
+    /// In each frame with such figures, as a test needs.
+    #[cfg_attr(not(test), allow(dead_code))]
+    Always,
+}
+
 pub struct Renderer {
     format: TextureFormat,
     /// Without the code of area lights: no pixel pays for it in a frame that has none.
@@ -416,7 +427,7 @@ pub struct Renderer {
     pub(crate) instanced: bool,
     /// Whether the graphics card culls the figures that don't blend, against the view and the
     /// depth of what was visible in the last frame, or every figure is drawn, to compare.
-    pub(crate) occlusion: bool,
+    pub(crate) occlusion: Culling,
     culler: Culler,
     /// The things that each view of the shadows draws, one view after the other.
     shadow_instances: wgpu::Buffer,
@@ -629,7 +640,7 @@ impl Renderer {
             instances: instance_buffer(device, 1024),
             casters_culled: true,
             instanced: true,
-            occlusion: true,
+            occlusion: Culling::Auto,
             culler: Culler::new(gpu),
             shadow_instances: instance_buffer(device, 1024),
             figure_vertices: buffer(device, 1 << 16, BufferUsages::VERTEX),
@@ -1223,12 +1234,17 @@ impl Renderer {
         }
 
         if self.post.is_none() && self.layers.as_ref().is_none_or(|l| l.0 != frame.size) {
-            let layer = |format| {
-                // The culling reads the depth.
-                let usage = TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING;
+            let layer = |format, usage| {
+                let usage = TextureUsages::RENDER_ATTACHMENT | usage;
                 layer(&gpu.device, frame.size, format, SAMPLES, usage)
             };
-            self.layers = Some((frame.size, layer(self.format), layer(DEPTH)));
+            // The culling reads the depth.
+            let depth = layer(DEPTH, TextureUsages::TEXTURE_BINDING);
+            self.layers = Some((
+                frame.size,
+                layer(self.format, TextureUsages::empty()),
+                depth,
+            ));
         }
         let casting = self.write_casters(gpu, &drawn);
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
@@ -1255,33 +1271,24 @@ impl Renderer {
                 .irradiance(gpu, &mut encoder, &self.scratch, &self.irradiance, cube);
         }
         self.stale.fill(false);
-        // The figures that the graphics card culls: all but blends, which come after them.
-        let culled: Vec<usize> = (0..drawn.figures.draws.len())
+        // The figures that the graphics card may cull: all but blends, which come after them.
+        let mut culled: Vec<usize> = (0..drawn.figures.draws.len())
             .filter(|&f| {
                 let draw = &drawn.figures.draws[f];
-                self.occlusion && !draw.variant.blend && !draw.indices.is_empty()
+                self.occlusion != Culling::Off && !draw.variant.blend && !draw.indices.is_empty()
             })
             .collect();
-        let occlusion = !culled.is_empty();
-        if occlusion {
-            let batches: Vec<Batch> = culled
-                .iter()
-                .map(|&f| {
-                    let draw = &drawn.figures.draws[f];
-                    Batch {
-                        indices: draw.indices.clone(),
-                        base: draw.base,
-                        instances: draw.instances.clone(),
-                    }
-                })
-                .collect();
-            let matrix = globals.picture_from_world;
-            let size = size_of::<Instance>();
-            (self.culler).prepare(gpu, matrix, &camera, &batches, &drawn.bounds, size);
-            let timed = meter.pass("cull");
-            let timed = meter.compute(timed);
-            (self.culler).early(gpu, &mut encoder, &self.instances, timed);
-        }
+        let batches: Vec<Batch> = culled
+            .iter()
+            .map(|&f| {
+                let draw = &drawn.figures.draws[f];
+                Batch {
+                    indices: draw.indices.clone(),
+                    base: draw.base,
+                    instances: draw.instances.clone(),
+                }
+            })
+            .collect();
         {
             let [r, g, b] = SKY.map(f64::from);
             let sky = wgpu::Color { r, g, b, a: 1.0 };
@@ -1310,6 +1317,29 @@ impl Renderer {
                     )
                 }
             };
+            // Culling splits the scene in two passes, which store and load each layer: it runs
+            // only where it may hide more than that costs.
+            let cost = {
+                let colors = layers.iter().map(|(view, ..)| bytes(view.texture())).sum();
+                split_cost(colors, bytes(depth.texture()))
+            };
+            let wanted = match self.occlusion {
+                Culling::Off => false,
+                Culling::Auto => !culled.is_empty() && self.culler.wanted(gpu, &batches, cost),
+                Culling::Always => true,
+            };
+            if !wanted {
+                culled.clear();
+            }
+            let occlusion = !culled.is_empty();
+            if occlusion {
+                let matrix = globals.picture_from_world;
+                let size = size_of::<Instance>();
+                (self.culler).prepare(gpu, matrix, &camera, &batches, &drawn.bounds, size);
+                let timed = meter.pass("cull");
+                let timed = meter.compute(timed);
+                (self.culler).early(gpu, &mut encoder, &self.instances, timed);
+            }
             // With culling, the scene is drawn in two passes: the first keeps what it drew and
             // doesn't resolve it yet.
             let colors = |late: bool, last: bool| -> Vec<_> {
@@ -1416,6 +1446,7 @@ impl Renderer {
         meter.finish(&mut encoder, self.culled.then_some(&self.binner.clusters));
         gpu.queue.submit([encoder.finish()]);
         meter.submitted();
+        self.culler.submitted();
         let shadow_views = self.plan.as_ref().map_or(0, |p| p.drawn.len());
         self.stats = Stats {
             draw_calls: count.draws,
@@ -2591,6 +2622,63 @@ mod tests {
         assert!(alone.draws.iter().all(|d| d.instances.len() == 1));
     }
 
+    /// Culling splits the scene in two passes, which store and load each layer of the picture.
+    /// Three triangles can't pay for that on a 32 by 16 picture, so the picture draws them in
+    /// one pass. On a picture of one pixel they can, and it draws in two.
+    #[test]
+    fn culling_runs_only_where_it_may_pay() {
+        let gpu = Gpu::noop();
+        let figures = [triangle(0.0), triangle(1.0), triangle(2.0)];
+        let draw = |size, occlusion| {
+            let mut renderer = Renderer::new(&gpu, crate::Canvas::FORMAT);
+            renderer.occlusion = occlusion;
+            // Each view of the shadows draws them in one call.
+            renderer.casters_culled = false;
+            let canvas = crate::Canvas::new(&gpu, size);
+            renderer.draw_with_figures(&gpu, &canvas.frame(), &VIEW, &[], &[], &figures);
+            renderer
+        };
+        for (size, picture) in [([32, 16], 1), ([1, 1], 2)] {
+            let stats = draw(size, Culling::Auto).stats().clone();
+            assert_eq!(stats.draw_calls, picture + stats.shadow_views, "{size:?}");
+        }
+        assert_eq!(
+            Renderer::new(&gpu, crate::Canvas::FORMAT).occlusion,
+            Culling::Auto
+        );
+    }
+
+    /// 400 triangles side by side could pay for culling on a 32 by 32 picture, if they were
+    /// hidden. The card says that none was, so the next frames draw in one pass.
+    #[test]
+    fn culling_that_hides_nothing_switches_itself_off() {
+        let Ok(gpu) = pollster::block_on(Gpu::new()) else {
+            use std::io::Write;
+            let _ = writeln!(std::io::stderr(), "SKIPPED: the card answers nothing");
+            return;
+        };
+        let figures: Vec<Figure> = (0..400_u16)
+            .map(|i| {
+                let (column, row) = (f32::from(i % 20), f32::from(i / 20));
+                let mut f = triangle(0.0);
+                f.at.position = Vec3::new(column * 0.08 - 0.8, row * 0.08 - 0.8, 4.0);
+                f.scale = 0.05;
+                f
+            })
+            .collect();
+        let mut renderer = Renderer::new(&gpu, crate::Canvas::FORMAT);
+        renderer.casters_culled = false;
+        let canvas = crate::Canvas::new(&gpu, [32, 32]);
+        let mut pictures = vec![];
+        for _ in 0..3 {
+            renderer.draw_with_figures(&gpu, &canvas.frame(), &VIEW, &[], &[], &figures);
+            gpu.wait().unwrap();
+            let stats = renderer.stats();
+            pictures.push(stats.draw_calls - stats.shadow_views);
+        }
+        assert_eq!(pictures, [2, 1, 1]);
+    }
+
     /// An instanced draw counts the triangles of each of its instances.
     #[test]
     fn the_stats_count_each_instance_of_a_shared_draw() {
@@ -2608,7 +2696,11 @@ mod tests {
             (true, true, 2, 1),
         ] {
             renderer.instanced = instanced;
-            renderer.occlusion = occlusion;
+            renderer.occlusion = if occlusion {
+                Culling::Always
+            } else {
+                Culling::Off
+            };
             renderer.draw_with_figures(&gpu, &canvas.frame(), &VIEW, &[], &[], &figures);
             let stats = renderer.stats();
             // The picture and each view of the shadows.
@@ -2803,12 +2895,12 @@ mod tests {
         glass.opacity = 0.5;
         figures.push(glass);
         let canvas = crate::Canvas::new(gpu, [160, 96]);
-        let renderer = |occlusion: bool| {
+        let renderer = |occlusion| {
             let mut renderer = Renderer::new(gpu, crate::Canvas::FORMAT);
             renderer.occlusion = occlusion;
             renderer
         };
-        let (mut all, mut culled) = (renderer(false), renderer(true));
+        let (mut all, mut culled) = (renderer(Culling::Off), renderer(Culling::Always));
         let mut hidden = 0;
         for eye in [
             Vec3::new(0.0, 0.0, -2.0),
@@ -3035,7 +3127,7 @@ mod tests {
         // First every shadow view draws everything.
         renderer.casters_culled = false;
         // Each figure is one draw, not one in each pass of the culling.
-        renderer.occlusion = false;
+        renderer.occlusion = Culling::Off;
         renderer.draw_with_figures(&gpu, &canvas.frame(), &view, &things, &signs, &figures);
         let stats = renderer.stats().clone();
         let (cube, round) = (
@@ -3096,8 +3188,8 @@ mod tests {
         renderer.draw_with_figures(&gpu, &canvas.frame(), &VIEW, &[], &[], &figures);
         let stats = renderer.stats();
         assert!(stats.shadow_views > 0, "{stats:?}");
-        // The card culls them too: each is drawn in both passes.
-        assert_eq!((stats.draw_calls, stats.triangles), (4, 0));
+        // Two figures can't pay for a second pass of the scene: each is drawn once.
+        assert_eq!((stats.draw_calls, stats.triangles), (2, 0));
     }
 
     /// The card answers a few frames late, for each pass it ran.
