@@ -264,6 +264,24 @@ fn a_target_exactly_at_the_range_is_within() {
     assert_eq!(sphere(&w, me, 13.0 * tiny, &any()), [me, edge]);
 }
 
+/// 8589096156, 7512400000 and 11410903844 make a right triangle, but their squares round.
+#[test]
+fn a_far_target_exactly_at_the_range_is_within() {
+    let mut w = world();
+    let me = add(&mut w, "Red", Some([0.0; 3]));
+    let edge = add(
+        &mut w,
+        "Blue",
+        Some([8_589_096_156.0, 7_512_400_000.0, 0.0]),
+    );
+    let _out = add(
+        &mut w,
+        "Blue",
+        Some([8_589_096_156.0, 7_512_400_001.0, 0.0]),
+    );
+    assert_eq!(sphere(&w, me, 11_410_903_844.0, &any()), [me, edge]);
+}
+
 /// Squares of these numbers would overflow to infinity, or underflow to 0.
 #[test]
 fn queries_take_the_largest_and_smallest_numbers() {
