@@ -689,6 +689,12 @@ impl Culler {
         }
     }
 
+    /// Whether no answer was ever asked of the card, for a test.
+    #[cfg(test)]
+    pub fn asked_nothing(&self) -> bool {
+        self.asked == 0
+    }
+
     /// How many instances the early and the late draws of the last frame drew, for a test.
     #[cfg(test)]
     pub fn drawn(&self, gpu: &Gpu) -> [u32; 2] {

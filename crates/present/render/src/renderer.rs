@@ -432,6 +432,9 @@ pub struct Renderer {
     pub(crate) culled: bool,
     /// Whether a view of the shadows draws only what may cast into it, or everything, to compare.
     pub(crate) casters_culled: bool,
+    /// The scene's passes of the last frame, as their descriptors said, for the tests.
+    #[cfg(test)]
+    scene_passes: Vec<ScenePass>,
     /// Whether figures with the same mesh and material share a draw, or each has its own, to
     /// compare.
     pub(crate) instanced: bool,
@@ -650,6 +653,8 @@ impl Renderer {
             capsule: Model::new(gpu, &capsule()),
             instances: instance_buffer(device, 1024),
             casters_culled: true,
+            #[cfg(test)]
+            scene_passes: vec![],
             instanced: true,
             occlusion: Culling::Auto,
             culler: Culler::new(gpu),
@@ -1283,6 +1288,8 @@ impl Renderer {
             ));
         }
         let casting = self.write_casters(gpu, &drawn);
+        #[cfg(test)]
+        self.scene_passes.clear();
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
         if self.culled {
             let timed = meter.pass("clusters");
@@ -1428,12 +1435,15 @@ impl Renderer {
             };
             if occlusion {
                 let timed = meter.pass(SCENE_EARLY);
-                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                let descriptor = wgpu::RenderPassDescriptor {
                     label: Some("picture, early"),
                     depth_stencil_attachment: Some(depths(wgpu::StoreOp::Store)),
                     timestamp_writes: meter.render(timed),
                     ..Default::default()
-                });
+                };
+                #[cfg(test)]
+                self.scene_passes.push(ScenePass::of(&descriptor));
+                let mut pass = encoder.begin_render_pass(&descriptor);
                 let depth_only = &self.depth_pipelines[&(Variant::default(), false)];
                 start(&mut pass, depth_only);
                 count += self.models(&mut pass, &drawn.things, Some(&drawn.plain));
@@ -1448,13 +1458,16 @@ impl Renderer {
                 (self.culler).late(gpu, &mut encoder, &self.instances, timed);
             }
             let timed = meter.pass("scene");
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            let descriptor = wgpu::RenderPassDescriptor {
                 label: Some("picture"),
                 color_attachments: &colors,
                 depth_stencil_attachment: Some(depths(store)),
                 timestamp_writes: meter.render(timed),
                 ..Default::default()
-            });
+            };
+            #[cfg(test)]
+            self.scene_passes.push(ScenePass::of(&descriptor));
+            let mut pass = encoder.begin_render_pass(&descriptor);
             start(&mut pass, &plain);
             count += self.models(&mut pass, &drawn.things, Some(&drawn.plain));
             if occlusion {
@@ -1906,6 +1919,37 @@ const VERTEX_BUFFERS: [wgpu::VertexBufferLayout<'static>; 2] = [
         ],
     },
 ];
+
+/// What a pass of the scene draws into, and how it loads and stores each, as its descriptor
+/// says: for the tests.
+#[cfg(test)]
+#[derive(Debug, PartialEq)]
+struct ScenePass {
+    label: String,
+    /// For each colour: whether it resolves, its load and its store.
+    colors: Vec<(bool, wgpu::LoadOp<wgpu::Color>, wgpu::StoreOp)>,
+    depth: Option<(wgpu::LoadOp<f32>, wgpu::StoreOp)>,
+}
+
+#[cfg(test)]
+impl ScenePass {
+    fn of(descriptor: &wgpu::RenderPassDescriptor<'_>) -> Self {
+        Self {
+            label: descriptor.label.unwrap_or_default().to_owned(),
+            colors: descriptor
+                .color_attachments
+                .iter()
+                .flatten()
+                .map(|c| (c.resolve_target.is_some(), c.ops.load, c.ops.store))
+                .collect(),
+            depth: descriptor
+                .depth_stencil_attachment
+                .as_ref()
+                .and_then(|d| d.depth_ops)
+                .map(|ops| (ops.load, ops.store)),
+        }
+    }
+}
 
 /// What a pipeline that draws figures writes.
 #[derive(Clone, Copy)]
@@ -2703,6 +2747,70 @@ mod tests {
             Renderer::new(&gpu, crate::Canvas::FORMAT).occlusion,
             Culling::Auto
         );
+    }
+
+    /// With culling off, or on but not wanted, a frame is what it was before culling existed:
+    /// one pass of the scene, which clears the depth and stores it only for the post passes, and
+    /// discards its samples once resolved. No pass of culling runs, no pyramid is made and no
+    /// answer is asked of the card.
+    #[test]
+    fn a_frame_without_culling_is_as_before_culling_existed() {
+        use crate::post::COLOR;
+        use wgpu::{LoadOp, StoreOp};
+        let gpu = Gpu::noop();
+        let figures = [triangle(0.0), triangle(1.0), triangle(2.0)];
+        let sky = {
+            let [r, g, b] = SKY.map(f64::from);
+            wgpu::Color { r, g, b, a: 1.0 }
+        };
+        let resolved = |clear| (true, LoadOp::Clear(clear), StoreOp::Discard);
+        let mut passes = Passes::default();
+        passes.copy(COLOR, COLOR, 1.0);
+        for post in [false, true] {
+            // Three triangles can't pay for culling on 32 by 16 pixels.
+            for occlusion in [Culling::Off, Culling::Auto] {
+                let mut renderer = Renderer::new(&gpu, crate::Canvas::FORMAT);
+                renderer.casters_culled = false;
+                renderer.set_measured(&gpu, true);
+                renderer.occlusion = occlusion;
+                if post {
+                    renderer.set_post(&gpu, Some(&passes)).unwrap();
+                }
+                let canvas = crate::Canvas::new(&gpu, [32, 16]);
+                for _ in 0..3 {
+                    renderer.draw_with_figures(&gpu, &canvas.frame(), &VIEW, &[], &[], &figures);
+                    gpu.wait().unwrap();
+                }
+                let (colors, store) = if post {
+                    let clear = wgpu::Color::TRANSPARENT;
+                    (
+                        vec![resolved(sky), resolved(clear), resolved(clear)],
+                        StoreOp::Store,
+                    )
+                } else {
+                    (vec![resolved(sky)], StoreOp::Discard)
+                };
+                let scene = ScenePass {
+                    label: "picture".to_owned(),
+                    colors,
+                    depth: Some((LoadOp::Clear(1.0), store)),
+                };
+                let case = format!("{occlusion:?}, post {post}");
+                assert_eq!(renderer.scene_passes, [scene], "{case}");
+                let stats = renderer.stats();
+                assert!(!stats.culling.on, "{case}");
+                let Times::Measured { parts, .. } = &stats.times else {
+                    panic!("{case}: {:?}", stats.times);
+                };
+                let culls = [EARLY, SCENE_EARLY, PYRAMID, LATE];
+                assert!(
+                    parts.iter().all(|(n, _)| !culls.contains(&n.as_str())),
+                    "{case}: {parts:?}"
+                );
+                assert_eq!(renderer.culler.bytes(), 0, "{case}: no pyramid");
+                assert!(renderer.culler.asked_nothing(), "{case}");
+            }
+        }
     }
 
     /// A game, or a sample that compares, can turn culling off and on again.
