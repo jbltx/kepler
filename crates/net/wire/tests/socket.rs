@@ -481,8 +481,8 @@ fn a_client_that_sends_more_than_the_server_reads_waits() {
 }
 
 /// Snapshots too large for a datagram, faster than the client reads: at most one goes at a time,
-/// a newer one replaces the one that waits, none arrives after a newer one, and the last arrives.
-/// Messages that must arrive all do.
+/// and the last arrives. Messages that must arrive all do. Streams arrive in any order, so this
+/// doesn't check which older snapshots came: `socket`'s own tests check the replacement.
 #[test]
 fn a_snapshot_that_waits_is_replaced_by_a_newer_one() {
     const COUNT: u64 = 2_000;
@@ -520,13 +520,32 @@ fn a_snapshot_that_waits_is_replaced_by_a_newer_one() {
         }
         snapshots.last() == Some(&(COUNT - 1)) && reliables.len() == 3
     });
-    assert!(
-        snapshots.windows(2).all(|pair| pair[0] < pair[1]),
-        "{snapshots:?}"
-    );
+    assert!(snapshots.iter().all(|&i| i < COUNT), "{snapshots:?}");
     reliables.sort();
     assert_eq!(reliables, (0..3).map(|i| vec![i; EACH]).collect::<Vec<_>>());
     until("nothing left to send", || server.sending() == 0);
+}
+
+/// Messages that begin as a snapshot does but are too short for one all arrive.
+#[test]
+fn short_messages_that_begin_as_a_snapshot_all_arrive() {
+    const COUNT: u8 = 20;
+    let (mut listener, url) = listen();
+    let (mut client, mut server) = pair(&mut listener, &url);
+    for i in 0..COUNT {
+        server.send(Channel::Message, vec![6, i]).unwrap();
+    }
+    let mut received = vec![];
+    until("every message", || {
+        client.wait(LOOK);
+        while let Some(message) = client.receive() {
+            assert_eq!(message.channel, Channel::Message);
+            received.push(message.bytes);
+        }
+        received.len() == usize::from(COUNT)
+    });
+    received.sort();
+    assert_eq!(received, (0..COUNT).map(|i| vec![6, i]).collect::<Vec<_>>());
 }
 
 /// A client that isn't ours, with streams that break: one too large, one reset. The server

@@ -332,11 +332,13 @@ impl Connection {
         let sending = Arc::new(AtomicUsize::new(0));
         let snapshot = Arc::new(Mutex::new(None));
         let (snapshot_ready, ready) = watch::channel(());
+        let opener = connection.clone();
         runtime.spawn(send_latest(
-            connection.clone(),
             Arc::clone(&snapshot),
             ready,
             Arc::clone(&sending),
+            move || open(opener.clone()),
+            write_whole,
         ));
 
         let closed = Arc::new(AtomicBool::new(false));
@@ -494,24 +496,46 @@ impl Transport for Connection {
 
 /// Sends a message on a stream of its own. Nothing if the connection closed.
 async fn send_alone(connection: wtransport::Connection, bytes: Vec<u8>) -> Option<()> {
-    let mut stream = connection.open_uni().await.ok()?.await.ok()?;
+    write_whole(open(connection).await?, bytes).await
+}
+
+/// A new unidirectional stream, once the peer allows one more. Nothing if the connection closed.
+async fn open(connection: wtransport::Connection) -> Option<SendStream> {
+    connection.open_uni().await.ok()?.await.ok()
+}
+
+/// Writes the message and ends the stream, once the peer acknowledged every byte.
+async fn write_whole(mut stream: SendStream, bytes: Vec<u8>) -> Option<()> {
     stream.write_all(&bytes).await.ok()?;
     stream.finish().await.ok()
 }
 
-/// Sends the newest snapshot that waits, one at a time, until the connection drops.
-async fn send_latest(
-    connection: wtransport::Connection,
+/// Sends the newest snapshot that waits, one at a time, until the sender of `ready` drops.
+///
+/// It opens the stream before it takes the snapshot: while the peer allows no more streams, a
+/// newer snapshot still replaces the one that waits.
+async fn send_latest<S, O, W>(
     snapshot: Arc<Mutex<Option<Vec<u8>>>>,
     mut ready: watch::Receiver<()>,
     sending: Arc<AtomicUsize>,
-) {
+    mut open: impl FnMut() -> O,
+    mut write: impl FnMut(S, Vec<u8>) -> W,
+) where
+    O: Future<Output = Option<S>>,
+    W: Future<Output = Option<()>>,
+{
     while ready.changed().await.is_ok() {
-        let Some(bytes) = snapshot.lock().expect("never poisoned").take() else {
+        // Only this task takes from the slot, so a snapshot seen here is still there below.
+        if snapshot.lock().expect("never poisoned").is_none() {
             continue;
-        };
+        }
         sending.fetch_add(1, Ordering::AcqRel);
-        let _ = send_alone(connection.clone(), bytes).await;
+        if let Some(stream) = open().await {
+            let bytes = snapshot.lock().expect("never poisoned").take();
+            if let Some(bytes) = bytes {
+                let _ = write(stream, bytes).await;
+            }
+        }
         sending.fetch_sub(1, Ordering::AcqRel);
     }
 }
@@ -592,5 +616,66 @@ async fn write_ordered(mut stream: SendStream, mut to_send: queue::UnboundedRece
         if stream.write_all(&frame(&bytes)).await.is_err() {
             return;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::sync::oneshot;
+
+    /// While the peer allows no stream, a newer snapshot replaces the one that waits for it.
+    #[test]
+    fn a_snapshot_that_waits_for_a_stream_is_replaced() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let snapshot = Arc::new(Mutex::new(None));
+            let (ready, waiting) = watch::channel(());
+            let sending = Arc::new(AtomicUsize::new(0));
+            // No stream until the test adds a permit, as a peer whose streams are all in use.
+            let streams = Arc::new(Semaphore::new(0));
+            let (opening, opened) = oneshot::channel();
+            let mut opening = Some(opening);
+            let sent = Arc::new(Mutex::new(vec![]));
+            let open = {
+                let streams = Arc::clone(&streams);
+                move || {
+                    if let Some(opening) = opening.take() {
+                        let _ = opening.send(());
+                    }
+                    let streams = Arc::clone(&streams);
+                    async move { streams.acquire_owned().await.ok() }
+                }
+            };
+            let write = {
+                let sent = Arc::clone(&sent);
+                move |_stream, bytes| {
+                    sent.lock().unwrap().push(bytes);
+                    async { Some(()) }
+                }
+            };
+            let task = tokio::spawn(send_latest(
+                Arc::clone(&snapshot),
+                waiting,
+                Arc::clone(&sending),
+                open,
+                write,
+            ));
+
+            *snapshot.lock().unwrap() = Some(b"older".to_vec());
+            ready.send_replace(());
+            opened.await.unwrap();
+            assert_eq!(sending.load(Ordering::Acquire), 1);
+            *snapshot.lock().unwrap() = Some(b"newer".to_vec());
+            ready.send_replace(());
+            streams.add_permits(1);
+            drop(ready);
+            task.await.unwrap();
+
+            assert_eq!(*sent.lock().unwrap(), [b"newer".to_vec()]);
+            assert_eq!(sending.load(Ordering::Acquire), 0);
+        });
     }
 }
