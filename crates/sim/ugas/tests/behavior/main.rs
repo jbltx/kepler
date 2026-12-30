@@ -24,12 +24,7 @@ const PENDING: &[&str] = &[
     "R8-holders-do-not-share-a-cursor",
     "R8-state-names-no-controller-stream",
     "R8-update-rebases-a-stream",
-    // A tag that a State holds for a cancelled node: the adapter's State has it from an effect.
-    "N6-cancel-ends-local-activation",
-    // An overlay of a prediction that is unwound.
-    "N6-overlay-retirement",
-    // A prediction that fails after it started, and is unwound.
-    "N9-local-failure-receipt",
+    // A non-predictable dependency found after commit, in a node that draws.
     "R4-late-nonpredictable",
     "R4-late-nonpredictable-keeps-other-speculation",
     // Draws of a node, and the rolls they leave.
