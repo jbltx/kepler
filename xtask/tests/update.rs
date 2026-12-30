@@ -14,6 +14,7 @@ const GH: &str = r#"#!/bin/sh
 case "$*" in
   *merged*) cat "$MERGED" ;;
   "pr list"*) cat "$PRS" ;;
+  "issue list"*) echo "[]" ;;
   "pr edit"*|"pr comment"*) echo "$*" >> "$(dirname "$PRS")/gh-writes" ;;
 esac
 "#;
