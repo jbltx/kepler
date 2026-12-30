@@ -86,6 +86,9 @@ pub enum Outcome {
     Conflict {
         /// The PR whose branch conflicts. In a stack, one below the PR asked about can.
         pr: Option<u64>,
+        /// The PRs below it that merged cleanly first, those below in a stack first. A conflict
+        /// they had before is settled.
+        settled: Vec<u64>,
         /// What to tell them.
         why: String,
         /// The files left to merge by hand.
@@ -134,6 +137,7 @@ fn update_with(target: &str, mode: Mode, with_coverage: bool) -> Result<Outcome>
     let shop = Shop::new()?;
     let squashed = squashed()?;
     let mut done: Vec<(&str, String)> = vec![];
+    let mut settled = vec![];
     let mut push = vec![];
     for step in &steps {
         let branch = &step.branch;
@@ -157,6 +161,7 @@ fn update_with(target: &str, mode: Mode, with_coverage: bool) -> Result<Outcome>
                 return match shop.conflict.take() {
                     Some(files) => Ok(Outcome::Conflict {
                         pr: step.pr,
+                        settled,
                         why,
                         files,
                     }),
@@ -184,6 +189,7 @@ fn update_with(target: &str, mode: Mode, with_coverage: bool) -> Result<Outcome>
             push.push(format!("{after}:refs/heads/{branch}"));
         }
         done.push((branch, after));
+        settled.extend(step.pr);
     }
     // A conflict that a stack had below is settled too: `sync` takes its label away.
     let prs = steps.iter().filter_map(|step| step.pr).collect();
