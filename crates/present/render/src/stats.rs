@@ -28,6 +28,58 @@ pub struct Stats {
     /// shadow atlas and the cubes of the light around.
     pub target_bytes: u64,
     pub times: Times,
+    /// What culling on the graphics card chose this frame, and what the card said of an earlier
+    /// frame that culled.
+    pub culling: Culled,
+}
+
+/// What culling on the graphics card did. See [`Renderer::set_culling`](crate::Renderer::set_culling).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Culled {
+    /// Whether this frame drew the scene in two passes, with culling between them.
+    pub on: bool,
+    /// Frames that culling still rests, after a frame in which the card said it didn't pay.
+    pub resting: u32,
+    /// Triangles of the figures it may cull, all their instances counted: the most it can hide.
+    pub hideable: u64,
+    /// Bytes that the first pass costs, as the estimate counts them: the most hidden triangles
+    /// must save more.
+    pub cost: u64,
+    /// The last answer of the card, of a frame a few frames back. `None` before the first.
+    pub heard: Option<Heard>,
+}
+
+/// What the card said of a frame that culled.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Heard {
+    /// Instances that the culling could hide, and those that each pass drew. The second pass
+    /// draws again those of the first.
+    pub instances: u32,
+    pub early: u32,
+    pub late: u32,
+    /// Triangles that neither pass drew, less those that the first pass drew twice.
+    pub hidden: u64,
+    /// Whether that paid for the first pass. If not, culling rests.
+    pub paid: bool,
+}
+
+impl Culled {
+    fn add(&mut self, other: &Self) {
+        self.on |= other.on;
+        self.resting = self.resting.max(other.resting);
+        self.hideable += other.hideable;
+        self.cost += other.cost;
+        self.heard = match (self.heard, other.heard) {
+            (Some(a), Some(b)) => Some(Heard {
+                instances: a.instances + b.instances,
+                early: a.early + b.early,
+                late: a.late + b.late,
+                hidden: a.hidden + b.hidden,
+                paid: a.paid && b.paid,
+            }),
+            (a, b) => a.or(b),
+        };
+    }
 }
 
 /// How long the passes of a frame took on the graphics card.
@@ -60,6 +112,7 @@ impl Stats {
             (a, b) => a.or(b),
         };
         self.target_bytes += other.target_bytes;
+        self.culling.add(&other.culling);
         self.times = match (std::mem::take(&mut self.times), &other.times) {
             (
                 Times::Measured { mut parts, frame },
@@ -379,6 +432,7 @@ mod tests {
                 parts: vec![("scene".to_owned(), 1.0)],
                 frame: 1.5,
             },
+            ..Stats::default()
         };
         let mut both = Stats::default();
         both.add(&one);
@@ -413,6 +467,62 @@ mod tests {
         };
         missing.add(&one);
         assert_eq!(missing.times, Times::Missing);
+    }
+
+    /// Of two views, culling ran if it ran in either, and the counts of the card add up.
+    #[test]
+    fn the_culling_of_two_views_adds_up() {
+        let heard = Heard {
+            instances: 10,
+            early: 1,
+            late: 2,
+            hidden: 70,
+            paid: true,
+        };
+        let one = Culled {
+            on: true,
+            resting: 0,
+            hideable: 100,
+            cost: 50,
+            heard: Some(heard),
+        };
+        let other = Culled {
+            on: false,
+            resting: 7,
+            hideable: 10,
+            cost: 50,
+            heard: Some(Heard {
+                paid: false,
+                ..heard
+            }),
+        };
+        let mut both = Culled::default();
+        both.add(&one);
+        assert_eq!(both, one);
+        both.add(&other);
+        let sum = Heard {
+            instances: 20,
+            early: 2,
+            late: 4,
+            hidden: 140,
+            paid: false,
+        };
+        assert_eq!(
+            both,
+            Culled {
+                on: true,
+                resting: 7,
+                hideable: 110,
+                cost: 100,
+                heard: Some(sum),
+            }
+        );
+        let mut stats = Stats::default();
+        stats.add(&Stats {
+            culling: one,
+            ..Stats::default()
+        });
+        assert_eq!(stats.culling, one);
     }
 
     #[test]

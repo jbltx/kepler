@@ -367,6 +367,7 @@ mod tests {
                 parts: vec![("scene".to_owned(), 1.5), ("bloom".to_owned(), 0.25)],
                 frame: 2.0,
             },
+            ..Stats::default()
         };
         let text: Vec<String> = lines(&history, &stats).into_iter().map(|l| l.0).collect();
         assert_eq!(

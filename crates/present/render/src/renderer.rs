@@ -1335,8 +1335,12 @@ impl Renderer {
             let wanted = match self.occlusion {
                 Culling::Off => false,
                 Culling::Auto => !culled.is_empty() && self.culler.wanted(gpu, &batches, cost),
-                Culling::Always => true,
+                Culling::Always => {
+                    self.culler.hear(gpu);
+                    true
+                }
             };
+            (self.culler).chose(wanted && !culled.is_empty(), &batches, cost);
             if !wanted {
                 culled.clear();
             }
@@ -1345,7 +1349,7 @@ impl Renderer {
                 let matrix = globals.picture_from_world;
                 let size = size_of::<Instance>();
                 (self.culler).prepare(gpu, matrix, &camera, &batches, &drawn.bounds, size);
-                let timed = meter.pass("cull");
+                let timed = meter.pass("cull, early");
                 let timed = meter.compute(timed);
                 (self.culler).early(gpu, &mut encoder, &self.instances, timed);
             }
@@ -1392,7 +1396,7 @@ impl Renderer {
                 pass.set_bind_group(3, &groups[2], &[]);
             };
             if occlusion {
-                let timed = meter.pass("scene");
+                let timed = meter.pass("scene, early");
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("picture, early"),
                     color_attachments: &colors(false),
@@ -1404,9 +1408,10 @@ impl Renderer {
                 count += self.models(&mut pass, &drawn.things, Some(&drawn.plain));
                 count += self.culled_figures(&mut pass, &drawn.figures, picture, &culled, false);
                 drop(pass);
-                let timed = meter.pass("cull");
+                let size = frame.size;
+                (self.culler).pyramid(gpu, &mut encoder, &depth, size, &camera, &mut meter);
+                let timed = meter.pass("cull, late");
                 let timed = meter.compute(timed);
-                (self.culler).pyramid(gpu, &mut encoder, &depth, frame.size, &camera);
                 (self.culler).late(gpu, &mut encoder, &self.instances, timed);
             }
             let timed = meter.pass("scene");
@@ -1451,6 +1456,7 @@ impl Renderer {
             fullest_cluster: if self.culled { meter.fullest } else { None },
             target_bytes: self.target_bytes(),
             times: meter.times.clone(),
+            culling: self.culler.culled(),
         };
         self.meter = meter;
     }
@@ -2661,6 +2667,60 @@ mod tests {
         assert_eq!(pictures, [1, 2, 2]);
     }
 
+    /// The stats say what culling chose and what the card said of it, and time each of its
+    /// passes alone: so a card on which culling saves nothing shows why.
+    #[test]
+    fn the_stats_say_what_culling_chose_and_time_each_of_its_passes() {
+        let gpu = Gpu::noop();
+        let figures = [triangle(0.0), triangle(1.0), triangle(2.0)];
+        let mut renderer = Renderer::new(&gpu, crate::Canvas::FORMAT);
+        renderer.casters_culled = false;
+        renderer.set_measured(&gpu, true);
+        let canvas = crate::Canvas::new(&gpu, [1, 1]);
+        let draw = |renderer: &mut Renderer| {
+            for _ in 0..3 {
+                renderer.draw_with_figures(&gpu, &canvas.frame(), &VIEW, &[], &[], &figures);
+                gpu.wait().unwrap();
+            }
+            renderer.stats().clone()
+        };
+        let stats = draw(&mut renderer);
+        let culled = stats.culling;
+        assert!(culled.on && culled.resting == 0, "{culled:?}");
+        assert_eq!(culled.hideable, 3);
+        assert!(culled.cost > 0 && culled.cost < 3 * crate::cull::TRIANGLE_BYTES);
+        // This card draws nothing, so its draws say that none of the three showed.
+        let heard = crate::Heard {
+            instances: 3,
+            early: 0,
+            late: 0,
+            hidden: 3,
+            paid: true,
+        };
+        assert_eq!(culled.heard, Some(heard));
+        let Times::Measured { parts, .. } = &stats.times else {
+            panic!("{:?}", stats.times);
+        };
+        let names: Vec<&str> = parts.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "clusters",
+                "shadows",
+                "cull, early",
+                "scene, early",
+                crate::cull::PYRAMID,
+                "cull, late",
+                "scene"
+            ]
+        );
+        renderer.set_culling(Culling::Off);
+        let culled = draw(&mut renderer).culling;
+        assert!(!culled.on && culled.hideable == 0, "{culled:?}");
+        // What the card said last stays, to read.
+        assert_eq!(culled.heard, Some(heard));
+    }
+
     /// 400 triangles side by side could pay for culling on a 32 by 32 picture, if they were
     /// hidden. The card says that none was, so the next frames draw in one pass.
     #[test]
@@ -2682,14 +2742,22 @@ mod tests {
         let mut renderer = Renderer::new(&gpu, crate::Canvas::FORMAT);
         renderer.casters_culled = false;
         let canvas = crate::Canvas::new(&gpu, [32, 32]);
-        let mut pictures = vec![];
+        let (mut pictures, mut choices) = (vec![], vec![]);
         for _ in 0..3 {
             renderer.draw_with_figures(&gpu, &canvas.frame(), &VIEW, &[], &[], &figures);
             gpu.wait().unwrap();
             let stats = renderer.stats();
             pictures.push(stats.draw_calls - stats.shadow_views);
+            choices.push((
+                stats.culling.on,
+                stats.culling.heard.map(|h| (h.hidden, h.paid)),
+            ));
         }
         assert_eq!(pictures, [2, 1, 1]);
+        // The stats say why: the card heard of the first frame that it hid nothing.
+        assert_eq!(choices[0], (true, None));
+        assert_eq!(choices[1], (false, Some((0, false))));
+        assert_eq!(renderer.stats().culling.resting, crate::cull::RETRY - 2);
     }
 
     /// An instanced draw counts the triangles of each of its instances.
