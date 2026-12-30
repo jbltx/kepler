@@ -1,6 +1,6 @@
-//! How long a frame of each sample takes on the graphics card: the scene alone, each of its stages
-//! alone, and all its stages that are on at the start, against the budget of each stage and of a
-//! frame. A sample with a switch for culling is measured once more with it off, to compare.
+//! How long a frame of each sample takes on the graphics card: the scene alone, the scene in the
+//! layers that post effects read, each of its stages alone, and all its stages that are on at the
+//! start, against the budget of each stage and of a frame. A stage counts from the scene in layers. A sample with a switch for culling is measured once more with it off, to compare.
 //! `kepler-render-samples --bench` measures natively, `node samples/render/web/run.mjs bench` in a
 //! browser. With `--raw` it prints only the times, which `cargo xtask frames` compares with `main`'s
 //! on a software rasterizer: see docs/decisions/0008-frame-budgets.md. With `--trace` it also says,
@@ -70,8 +70,10 @@ pub struct Case {
     pub name: String,
     pub sample: usize,
     pub state: State,
-    /// Milliseconds over the scene alone, from the `stage.toml` of each stage that is on.
+    /// Milliseconds over the scene in layers, from the `stage.toml` of each stage that is on.
     pub budget: Option<f64>,
+    /// Whether the scene draws into the layers that post effects read, also with no stage on.
+    pub layered: bool,
 }
 
 /// For each sample, or the one named: the scene, each stage alone, and all its stages that are
@@ -100,7 +102,20 @@ pub fn cases(only: Option<&str>) -> crate::Result<(Vec<Sample>, Vec<Case>)> {
             sample: i,
             state: none.clone(),
             budget: None,
+            layered: false,
         });
+        // Any stage makes the scene draw into layers, which costs it more than the frame alone,
+        // and most with a heavy shader, such as that of area lights (#661). The stages count from
+        // the scene in layers, so that cost lands on none of them.
+        if sample.stage_ids().next().is_some() {
+            cases.push(Case {
+                name: format!("{}/layers", sample.name),
+                sample: i,
+                state: none.clone(),
+                budget: None,
+                layered: true,
+            });
+        }
         let mut total = 0.0;
         for id in sample.stage_ids() {
             let budget = f64::from(sample.stages.budget(id)?);
@@ -114,6 +129,7 @@ pub fn cases(only: Option<&str>) -> crate::Result<(Vec<Sample>, Vec<Case>)> {
                 sample: i,
                 state: alone,
                 budget: Some(budget),
+                layered: true,
             });
         }
         // An end pass, such as the zoomed inset, has no budget: its time would land on the stages.
@@ -138,6 +154,7 @@ pub fn cases(only: Option<&str>) -> crate::Result<(Vec<Sample>, Vec<Case>)> {
             sample: i,
             state: all,
             budget: Some(total),
+            layered: true,
         });
         if let Some(state) = culled {
             cases.push(Case {
@@ -145,6 +162,7 @@ pub fn cases(only: Option<&str>) -> crate::Result<(Vec<Sample>, Vec<Case>)> {
                 sample: i,
                 state,
                 budget: None,
+                layered: true,
             });
         }
     }
@@ -191,7 +209,12 @@ impl Bench {
             self.drawer.set_measured(gpu, measured);
         }
         self.sample = case.sample;
-        self.drawer.set(gpu, &samples[case.sample], &case.state);
+        let (sample, state) = (&samples[case.sample], &case.state);
+        if case.layered {
+            self.drawer.set_layered(gpu, sample, state);
+        } else {
+            self.drawer.set(gpu, sample, state);
+        }
         if let Some(e) = self.drawer.error() {
             return Err(format!("{}: {e}", case.name).into());
         }
@@ -441,6 +464,10 @@ mod tests {
                 .map(|c| c.name.as_str())
                 .collect();
             assert_eq!(names[0], format!("{}/scene", sample.name));
+            let stages = sample.stage_ids().count();
+            if stages > 0 {
+                assert_eq!(names[1], format!("{}/layers", sample.name));
+            }
             let culls = sample
                 .toggles
                 .iter()
@@ -454,12 +481,56 @@ mod tests {
             }
             assert_eq!(
                 names.len(),
-                sample.stage_ids().count() + 2 + usize::from(culls)
+                stages + 2 + usize::from(stages > 0) + usize::from(culls)
             );
         }
         let (_, one) = cases(Some("materials")).unwrap();
         assert!(one.iter().all(|c| c.name.starts_with("materials/")));
         assert!(cases(Some("nothing")).is_err());
+    }
+
+    /// Any stage makes the scene draw into layers, which costs it more than the frame alone: on an
+    /// M1 Max 0.9 ms more with the area lights of `lighting` (#661). A stage counts from the scene
+    /// in layers, so that cost lands on none of them.
+    #[test]
+    fn a_stage_counts_from_the_scene_in_layers() {
+        let (_, cases) = cases(Some("lighting")).unwrap();
+        let names: Vec<&str> = cases.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "lighting/scene",
+                "lighting/layers",
+                "lighting/exposure",
+                "lighting/tone_map",
+                "lighting/all"
+            ]
+        );
+        assert!(!cases[0].layered && cases[1..].iter().all(|c| c.layered));
+        assert_eq!(cases[1].state, cases[0].state, "only the layers differ");
+        assert_eq!(cases[1].budget, None);
+        // The numbers of #661: the stages take 0.16 ms over the scene in layers, which takes 0.93
+        // ms more than the frame alone.
+        let all = cases[4].budget.unwrap();
+        let times = [5.0, 5.93, 6.0, 6.0, 5.93 + all - 0.01];
+        let (table, fits) = verdict(&cases, &times, "test");
+        assert!(fits, "{table}");
+        let slow = [5.0, 5.0, 5.1, 5.1, 5.0 + all + 0.01];
+        assert!(!verdict(&cases, &slow, "test").1);
+    }
+
+    /// The scene in layers draws with post effects though no stage is on, the scene alone without.
+    #[test]
+    fn the_scene_in_layers_draws_with_post_effects() {
+        let gpu = Gpu::noop();
+        let (samples, cases) = cases(Some("lighting")).unwrap();
+        let mut bench = Bench::new(&gpu, [64, 36]);
+        for (case, post) in cases.iter().zip([false, true, true, true, true]) {
+            bench.set(&gpu, &samples, case).unwrap();
+            bench.draw(&gpu, &samples);
+            assert_eq!(bench.drawer.has_post(), post, "{}", case.name);
+            assert_eq!(bench.drawer.error(), None, "{}", case.name);
+        }
     }
 
     #[test]

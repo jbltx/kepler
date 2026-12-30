@@ -105,6 +105,22 @@ impl Drawer {
                 None
             }
         };
+        self.renew(gpu);
+    }
+
+    /// As [`Drawer::set`], but with no stage on the scene still draws into the layers that post
+    /// effects read, and goes from them to the frame as it is. Those layers cost the scene more
+    /// than the frame alone, and any stage brings them: the bench counts a stage from here.
+    pub fn set_layered(&mut self, gpu: &Gpu, sample: &Sample, state: &State) {
+        self.set(gpu, sample, state);
+        if self.passes.is_none() && self.error.is_none() {
+            self.passes = Some(Passes::default());
+            self.renew(gpu);
+        }
+    }
+
+    /// Gives each renderer the passes again.
+    fn renew(&mut self, gpu: &Gpu) {
         let renderers = std::mem::take(&mut self.renderers);
         for renderer in renderers {
             self.add(gpu, renderer);
