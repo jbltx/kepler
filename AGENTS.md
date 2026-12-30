@@ -15,7 +15,6 @@ cargo xtask room                 # is there room for one more worker here?
 cargo xtask update 12            # merges main into the branch of PR 12, and of the PRs it needs
 cargo xtask tidy                 # removes the checkouts of agents whose PR is merged
 cargo xtask reviews --since 2026-12-29   # the review record of each merged PR, and the sums
-cargo xtask agents --once        # one pass of the dispatcher, which runs as a service
 ```
 
 ## Rules for `crates/sim`
@@ -109,13 +108,12 @@ GitHub holds the state of the work, as labels ([decision 0009](docs/decisions/00
 | Label | On | Means | Set by |
 |---|---|---|---|
 | `ready` | issue | An agent may start on it | the coordinator or the owner. `pipeline.yml` too, after each push to `main`, once every PR that a line `Start after #<PR> merges` names has merged, on an issue that the owner or the bot opened. Once per issue, with a comment |
-| `in-progress` | issue, PR | An agent works on it. A comment names the agent | the dispatcher |
 | `needs-review` | PR | No valid review record (see step 2 above) | `pipeline.yml`, on each push and record |
 | `needs-fix` | PR | `gate` failed on the head. A comment names the parts | `pipeline.yml`, when CI ends |
 | `needs-merge` | PR | It conflicts with `main`, and `cargo xtask update` couldn't settle it. A comment names the files | `pipeline.yml`, after each push to `main` |
 | `blocked` | issue, PR | Needs a decision of the coordinator or the owner. A comment says which | anyone |
 
-**The dispatcher**, `cargo xtask agents`, runs as a service on the agents' machine (`agents/kepler-agents.service`). Each pass it starts at most one agent, if `cargo xtask room` agrees: a merge fixer for `needs-merge`, a CI fixer for `needs-fix`, then a worker for the oldest `ready` issue. It takes `ready` away and puts `in-progress` on what it started. When an agent stops, it says on the issue or PR what came of it, or labels it `blocked` and says why. It tells running agents when `main` moves. Its settings are `agents/dispatcher.toml`, and the briefs it hands agents are in `agents/briefs/`: change them by PR, like code. It never merges and never sets a status.
+**The steward**, the app `agents-crew-steward` ([decision 0011](docs/decisions/0011-agents-crew.md)), starts the agents. It runs them as jobs on the agents' machine, one at a time per issue and its PR, once `cargo xtask room` agrees: a worker when the owner labels an issue `ready`, a CI fixer when `gate` fails, a merge fixer for `needs-merge`, and a fixer when the review has a P0 or P1. It takes `ready` away. When an agent stops, it says on the issue or PR what came of it, or labels it `blocked` and says why. After 3 runs on one head or 10 on one PR, the steward labels the PR `blocked`. Its settings are in `.github/agents-crew.yml`, and the briefs it hands agents are in `agents/briefs/`: change them by PR, like code. It never merges and never sets a status. The old dispatcher, `cargo xtask agents`, is off and goes away soon.
 
 A clean merge of `main` is pushed with a token of the app `agents-crew-steward`, so that CI runs on the new head. Without its secrets `CREW_STEWARD_CLIENT_ID` and `CREW_STEWARD_KEY`, `pipeline.yml` labels conflicts but pushes nothing.
 

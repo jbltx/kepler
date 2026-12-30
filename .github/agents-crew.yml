@@ -2,7 +2,7 @@
 # our machines. Read from `main` only, so a PR can't change how it is handled. Decision 0011.
 
 # Roles switched on, one at a time. A role not listed does nothing here.
-roles: [approvals, review, bench]
+roles: [approvals, review, bench, steward]
 
 # Whose `ready` and `plan` labels count. The crew apps are always trusted.
 trusted_actors: [jbltx]
@@ -45,6 +45,11 @@ review:
 
 steward:
   command: claude --model claude-opus-5-6 --effort medium --permission-mode auto
+  briefs:
+    worker: agents/briefs/worker.md
+    ci: agents/briefs/fixer.md
+    findings: agents/briefs/findings.md
+    merge: agents/briefs/merge-fixer.md
   ci_workflows: [CI]
   per_head: 3
   per_pr: 10
