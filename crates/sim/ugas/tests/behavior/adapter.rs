@@ -150,6 +150,10 @@ struct Names {
 /// The periodic effect.
 const TICK: &str = "Tick";
 
+/// The effect that sets Mana's base to more than any cost, so that the authority's activations
+/// restart without a check of what they paid long ago.
+const CREDIT: &str = "Credit";
+
 /// How long a node's activation waits, in seconds: longer than any fixture.
 const RUNS: f64 = 1e9;
 
@@ -361,6 +365,11 @@ impl Names {
             });
         }
         effects.push(EffectDef {
+            name: CREDIT.into(),
+            modifiers: vec![to_mana(Operation::Override, f64::MAX)],
+            ..EffectDef::default()
+        });
+        effects.push(EffectDef {
             name: HIT.into(),
             ..EffectDef::default()
         });
@@ -496,6 +505,8 @@ pub struct Client {
     sent_in: BTreeMap<u32, usize>,
     /// The Subs of each Base that the speculation applied, until a replay drops them.
     applied: BTreeMap<u32, Vec<u16>>,
+    /// The tags of the State that the last installed update gave, in its order.
+    listed: Vec<String>,
     trace: Vec<String>,
 }
 
@@ -503,9 +514,14 @@ fn time(micros: u64) -> Time {
     Time::from_seconds(micros as f64 / 1e6).expect("a time is finite")
 }
 
-/// A fixture's milliseconds in microseconds, if that is a whole number.
+/// A fixture's milliseconds in microseconds, if that is a whole number. The product has binary
+/// residue: 1.001 ms is 1000.9999999999999 µs. A few ulps of it are no fraction of a µs.
 fn micros(millis: f64) -> Result<u64, Failure> {
-    whole(&json!(millis * 1000.0)).ok_or_else(|| unsupported("a fraction of a µs"))
+    let micros = millis * 1000.0;
+    let rounded = micros.round();
+    let residue = (micros - rounded).abs() <= 8.0 * f64::EPSILON * rounded.abs();
+    let whole = whole(&json!(rounded)).filter(|_| residue);
+    whole.ok_or_else(|| unsupported("a fraction of a µs"))
 }
 
 /// Starts the stream of the GC's `Tick` again as `stream`, through a save document.
@@ -596,6 +612,7 @@ impl Client {
             frames: vec![0],
             sent_in: BTreeMap::new(),
             applied: BTreeMap::new(),
+            listed: vec![],
             trace: vec![],
         })
     }
@@ -755,6 +772,7 @@ impl Client {
         self.sent.clear();
         self.sent_in.clear();
         self.applied.clear();
+        self.listed.clear();
         self.trace.push("reconnect".into());
         Ok(())
     }
@@ -830,6 +848,11 @@ impl Client {
         settle(&mut world)?;
         // A tag of a node that this epoch sent is its activation, which the authority still runs:
         // first, as no cooldown of the State may block it, and without what it paid or its cooldown.
+        // It paid long ago: Mana it has now needn't cover the cost again. The update sets Mana after.
+        if state["mana"].is_number() {
+            let credit = kepler_ugas::apply(&mut world, gc, EffectSpec::new(EffectId::of(CREDIT)));
+            credit.map_err(|e| unsupported(format!("{e:?}")))?;
+        }
         let mut tags = vec![];
         for name in state["tags"].as_array().into_iter().flatten() {
             match name.as_str().and_then(|name| self.ability_of(name)) {
@@ -949,6 +972,10 @@ impl Client {
             .expect("the GC predicts")
             .journal;
         let reconciled = prediction::update(&mut self.world, self.gc, &update);
+        if let Ok(Reconciled::Applied { .. } | Reconciled::Resynchronized) = reconciled {
+            let tags = args["state"]["tags"].as_array().into_iter().flatten();
+            self.listed = tags.filter_map(Value::as_str).map(str::to_owned).collect();
+        }
         if reconciled.is_ok() {
             settle(&mut self.world)?;
         }
@@ -1035,17 +1062,24 @@ impl Client {
                 lists.entry(field).or_default().push(label);
             }
         }
-        // The State's tags first, then those of the activations that run: the speculation's.
+        // The State's tags first, in the order of the update, whether an effect or an activation
+        // holds them. Then those of the speculation's activations.
+        let mut speculative = vec![];
         for grant in view.active() {
             let ability = view.grants().iter().find(|g| g.handle == grant);
             let ability = ability.expect("a running grant").ability;
             let key = self.names.abilities.iter().find(|(_, a)| *a == ability);
             let label = key.and_then(|(k, _)| k.split('|').next());
-            lists
-                .entry("tags")
-                .or_default()
-                .push(label.expect("a node's ability"));
+            let label = label.expect("a node's ability");
+            if self.listed.iter().any(|l| l == label) {
+                lists.entry("tags").or_default().push(label);
+            } else {
+                speculative.push(label);
+            }
         }
+        let tags = lists.entry("tags").or_default();
+        tags.sort_by_key(|tag| self.listed.iter().position(|l| l == tag));
+        tags.extend(speculative);
         let mut state = Map::new();
         let mana = view.current(AttributeId::of("Mana"));
         state.insert("mana".into(), json!(mana));

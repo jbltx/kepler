@@ -6,6 +6,7 @@ mod adapter;
 mod authority;
 mod compare;
 mod corpus;
+mod regressions;
 
 use adapter::{Client, Failure};
 use authority::Authority;
