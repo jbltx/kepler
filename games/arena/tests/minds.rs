@@ -501,6 +501,8 @@ fn a_driven_goblin_keeps_the_deaths_it_saw_and_the_round_says_how_it_ended() {
     let fell = fell.expect("the hero never went down");
     assert_eq!(arena.aware_of("goblin-2"), Vec::<String>::new());
     let sight = arena.sight("goblin-1").unwrap();
+    // It hasn't looked since, but it sees no ragdoll.
+    assert_eq!(sight.sees, []);
     let death = Death {
         name: "player-1".into(),
         tick: fell,
@@ -567,4 +569,44 @@ fn a_driven_goblin_that_went_down_still_senses_its_own_death() {
     // Its pelvis lies near where it went down, in the lava.
     let [x, _, z] = sight.me.position;
     assert!((x - 1.0).abs() < 1.0 && (z - 10.0).abs() < 1.0, "{x} {z}");
+}
+
+/// A goblin stands in the lava and looks at the hero, who stays out of it. Once the goblin is down,
+/// it sees nobody, also before it would look again.
+#[test]
+fn a_driven_goblin_that_went_down_while_it_saw_the_hero_sees_nobody() {
+    let mut texts = DOCUMENTS.map(|(name, text)| (name, text.to_owned()));
+    for (from, to) in [
+        ("    position: [0, 0, 0]\n", "    position: [0, 0, 5]\n"),
+        (
+            "position: [5, 0, 3]",
+            "position: [0, 0, 10]\n    rotation: [0, 1, 0, 0]",
+        ),
+        ("      Health: 60\n", "      Health: 10\n"),
+        // Far from the hero, so it doesn't claw it.
+        (
+            "    position: [-4, 0, 6]\n",
+            "    position: [-20, 0, -20]\n",
+        ),
+    ] {
+        let (_, text) = texts
+            .iter_mut()
+            .find(|(name, _)| *name == "arena_scene.yaml")
+            .unwrap();
+        assert!(text.contains(from), "the scene has no {from:?}");
+        *text = text.replacen(from, to, 1);
+    }
+    let texts: Vec<_> = texts.iter().map(|(n, t)| (*n, &t[..])).collect();
+    let mut arena = Arena::new(&Arc::new(Setup::from_texts(&texts).unwrap()), 7);
+    let mut saw = false;
+    while !is_down(&arena, "goblin-1") {
+        assert!(arena.world().tick() < 600, "goblin-1 never went down");
+        saw = !arena.sight("goblin-1").unwrap().sees.is_empty();
+        arena.input(&decide("goblin-1", Decision::Stand)).unwrap();
+        arena.tick().unwrap();
+    }
+    assert!(saw, "goblin-1 didn't see the hero as it went down");
+    assert!(!is_down(&arena, "player-1"));
+    assert_eq!(arena.aware_of("goblin-1"), ["player-1"]);
+    assert_eq!(arena.sight("goblin-1").unwrap().sees, []);
 }
