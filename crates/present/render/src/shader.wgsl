@@ -348,6 +348,17 @@ fn lighting(in: Point, front: bool) -> Shaded {
     return Shaded(vec4f(hazy, shown), normal, vec4f(s.roughness, s.metalness, 0.0, 1.0));
 }
 
+// The depth of a figure whose mask cuts holes, for the first pass of culling: it drops what
+// `lighting` drops, and shades nothing.
+@fragment
+fn cutout(in: Point) {
+    let picture = textureSample(base_color, picture_sampler, map_uv(0u, in));
+    let sign = in.color.a > 0.25 && in.color.a < 0.75;
+    if !sign && look.opacity * picture.a * in.vertex_color.a < look.cutoff {
+        discard;
+    }
+}
+
 @fragment
 fn fragment(in: Point, @builtin(front_facing) front: bool) -> @location(0) vec4f {
     return lighting(in, front).color;

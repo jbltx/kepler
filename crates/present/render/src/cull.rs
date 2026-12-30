@@ -40,10 +40,11 @@ pub(crate) const RETRY: u32 = 120;
 /// Frames whose answers may wait for the card at once. One more isn't asked.
 const ANSWERS: usize = 3;
 
-/// Whether culling runs in a frame. It costs what the first pass of the scene costs: the layers
-/// written, the depth stored and read again for the pyramid, and the triangles of what was
-/// visible in the last frame, which the second pass draws again. It saves the triangles it hides. So it runs only where hiding them all could pay, and stays off for a
-/// while after the card said that what it hid didn't.
+/// Whether culling runs in a frame. It costs what the first pass of the scene costs: the depth
+/// stored and read again for the pyramid, and the triangles of what was visible in the last
+/// frame, which the second pass draws again. It saves the triangles it hides. So it runs only
+/// where hiding them all could pay, and stays off for a while after the card said that what it
+/// hid didn't.
 #[derive(Debug, Default)]
 pub(crate) struct Switch {
     off_for: u32,
@@ -83,12 +84,12 @@ fn pays(triangles: u64, cost: u64) -> bool {
     triangles.saturating_mul(TRIANGLE_BYTES) > cost
 }
 
-/// Bytes that the first pass of the scene costs, with layers of `colors` bytes in all and a
-/// depth of `depth` bytes, all samples counted: it writes the layers, which a card that doesn't
-/// tile can't skip, and stores the depth, which the pyramid reads. The second pass starts from a
+/// Bytes that the first pass of the scene costs, with a depth of `depth` bytes, all samples
+/// counted: it stores the depth, which the pyramid reads. It writes no layer and shades no
+/// pixel, but where a mask cuts holes, so its colours cost nothing. The second pass starts from a
 /// clear picture, so it loads nothing.
-pub(crate) fn split_cost(colors: u64, depth: u64) -> u64 {
-    colors + 2 * depth
+pub(crate) fn split_cost(depth: u64) -> u64 {
+    2 * depth
 }
 
 const FREE: u8 = 0;
@@ -730,8 +731,8 @@ mod tests {
     #[test]
     fn culling_runs_only_where_hiding_every_triangle_would_pay() {
         let mut switch = Switch::default();
-        let cost = split_cost(1000, 500);
-        assert_eq!(cost, 2000);
+        let cost = split_cost(500);
+        assert_eq!(cost, 1000);
         let few = cost / TRIANGLE_BYTES;
         assert!(!switch.on(few, cost));
         assert!(switch.on(few + 1, cost));

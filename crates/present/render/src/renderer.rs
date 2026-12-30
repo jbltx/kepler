@@ -177,6 +177,8 @@ struct Draw {
     /// Where its [`Look`] is.
     look: u32,
     variant: Variant,
+    /// Its mask may cut holes, so its depth needs the pictures.
+    cutout: bool,
 }
 
 /// The meshes of all [`Figure`]s of a frame, one after the other. The indices of each count from
@@ -312,6 +314,7 @@ impl Figures {
                 set: kind.set,
                 look: Textures::offset(Some(kind.index)),
                 variant: kind.variant,
+                cutout: matches!(figure.alpha, Alpha::Mask { .. }),
             });
             // A blend is alone in its draw.
             far.push(distance(figure, eye));
@@ -403,6 +406,9 @@ pub struct Renderer {
     pipelines: BTreeMap<(Target, Variant), wgpu::RenderPipeline>,
     /// The same with `area_shader`.
     area_pipelines: BTreeMap<(Target, Variant), wgpu::RenderPipeline>,
+    /// For the first pass of culling, which shades nothing: of each variant that it drew, and
+    /// whether the mask of the figure may cut holes.
+    depth_pipelines: BTreeMap<(Variant, bool), wgpu::RenderPipeline>,
     /// Whether the lamps of the last frame or capture have an area light, so that it draws with
     /// `area_pipelines`.
     pub(crate) has_areas: bool,
@@ -615,7 +621,7 @@ impl Renderer {
             &caster,
             "shadow",
             Target::Picture,
-            &[],
+            Writes::Shadow,
             Variant::default(),
         );
         let mut renderer = Self {
@@ -625,6 +631,7 @@ impl Renderer {
             layout,
             pipelines: BTreeMap::new(),
             area_pipelines: BTreeMap::new(),
+            depth_pipelines: BTreeMap::new(),
             has_areas: false,
             shadow,
             globals,
@@ -693,11 +700,30 @@ impl Renderer {
                     &self.layout,
                     "vertex",
                     target,
-                    formats,
+                    Writes::Colors(formats),
                     variant,
                 );
                 pipelines.insert(key, made);
             }
+        }
+    }
+
+    /// The pipeline of the first pass of culling for `key`, made unless it was. Things are
+    /// drawn with the default.
+    fn make_depth_pipeline(&mut self, device: &wgpu::Device, key: (Variant, bool)) {
+        if !self.depth_pipelines.contains_key(&key) {
+            let (variant, cutout) = key;
+            let writes = Writes::Depth { cutout };
+            let made = pipeline(
+                device,
+                &self.shader,
+                &self.layout,
+                "vertex",
+                Target::Picture,
+                writes,
+                variant,
+            );
+            self.depth_pipelines.insert(key, made);
         }
     }
 
@@ -1326,12 +1352,9 @@ impl Renderer {
                     )
                 }
             };
-            // Culling adds a first pass to the scene, for the depth: it runs only where it may
-            // hide more than that costs.
-            let cost = {
-                let colors = layers.iter().map(|(view, ..)| bytes(view.texture())).sum();
-                split_cost(colors, bytes(depth.texture()))
-            };
+            // Culling adds a first pass to the scene, for the depth alone: it runs only where it
+            // may hide more than that costs.
+            let cost = split_cost(bytes(depth.texture()));
             let wanted = match self.occlusion {
                 Culling::Off => false,
                 Culling::Auto => !culled.is_empty() && self.culler.wanted(gpu, &batches, cost),
@@ -1346,6 +1369,11 @@ impl Renderer {
             }
             let occlusion = !culled.is_empty();
             if occlusion {
+                self.make_depth_pipeline(&gpu.device, (Variant::default(), false));
+                for &f in &culled {
+                    let draw = &drawn.figures.draws[f];
+                    self.make_depth_pipeline(&gpu.device, (draw.variant, draw.cutout));
+                }
                 let matrix = globals.picture_from_world;
                 let size = size_of::<Instance>();
                 (self.culler).prepare(gpu, matrix, &camera, &batches, &drawn.bounds, size);
@@ -1354,25 +1382,24 @@ impl Renderer {
                 (self.culler).early(gpu, &mut encoder, &self.instances, timed);
             }
             // With culling, the scene is drawn in two passes. The first draws what was visible in
-            // the last frame, for its depth only. The second starts again and draws all that
+            // the last frame, for its depth only: it writes no colour and shades nothing, but
+            // where a mask cuts holes. The second starts again and draws all that
             // shows, in the order of the frame: of two at the same depth the first wins, as
             // without culling, whatever the last frame saw.
-            let colors = |last: bool| -> Vec<_> {
-                layers
-                    .iter()
-                    .map(|(view, resolve, clear)| {
-                        Some(wgpu::RenderPassColorAttachment {
-                            view,
-                            depth_slice: None,
-                            resolve_target: last.then_some(resolve),
-                            ops: wgpu::Operations {
-                                load: wgpu::LoadOp::Clear(*clear),
-                                store: wgpu::StoreOp::Discard,
-                            },
-                        })
+            let colors: Vec<_> = layers
+                .iter()
+                .map(|(view, resolve, clear)| {
+                    Some(wgpu::RenderPassColorAttachment {
+                        view,
+                        depth_slice: None,
+                        resolve_target: Some(resolve),
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(*clear),
+                            store: wgpu::StoreOp::Discard,
+                        },
                     })
-                    .collect()
-            };
+                })
+                .collect();
             let depths = |store| wgpu::RenderPassDepthStencilAttachment {
                 view: &depth,
                 depth_ops: Some(wgpu::Operations {
@@ -1389,8 +1416,8 @@ impl Renderer {
                 &self.environment_group,
             ]
             .map(Clone::clone);
-            let start = |pass: &mut wgpu::RenderPass<'_>| {
-                pass.set_pipeline(&plain);
+            let start = |pass: &mut wgpu::RenderPass<'_>, pipeline: &wgpu::RenderPipeline| {
+                pass.set_pipeline(pipeline);
                 pass.set_bind_group(0, &groups[0], &[0]);
                 pass.set_bind_group(1, &groups[1], &[]);
                 pass.set_bind_group(3, &groups[2], &[]);
@@ -1399,12 +1426,12 @@ impl Renderer {
                 let timed = meter.pass("scene, early");
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("picture, early"),
-                    color_attachments: &colors(false),
                     depth_stencil_attachment: Some(depths(wgpu::StoreOp::Store)),
                     timestamp_writes: meter.render(timed),
                     ..Default::default()
                 });
-                start(&mut pass);
+                let depth_only = &self.depth_pipelines[&(Variant::default(), false)];
+                start(&mut pass, depth_only);
                 count += self.models(&mut pass, &drawn.things, Some(&drawn.plain));
                 count += self.culled_figures(&mut pass, &drawn.figures, picture, &culled, false);
                 drop(pass);
@@ -1417,12 +1444,12 @@ impl Renderer {
             let timed = meter.pass("scene");
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("picture"),
-                color_attachments: &colors(true),
+                color_attachments: &colors,
                 depth_stencil_attachment: Some(depths(store)),
                 timestamp_writes: meter.render(timed),
                 ..Default::default()
             });
-            start(&mut pass);
+            start(&mut pass, &plain);
             count += self.models(&mut pass, &drawn.things, Some(&drawn.plain));
             if occlusion {
                 count += self.culled_figures(&mut pass, &drawn.figures, picture, &culled, true);
@@ -1571,7 +1598,7 @@ impl Renderer {
         count
     }
     /// The draws of `figures` whose index is in `culled`, with the instances that the culling of
-    /// the early or the late pass kept. The triangles count all instances: the card alone knows
+    /// the early or the late pass kept, the early ones for their depth alone. The triangles count all instances: the card alone knows
     /// how many it drew.
     fn culled_figures(
         &self,
@@ -1593,9 +1620,15 @@ impl Renderer {
         let mut i = 0;
         while i < culled.len() {
             let draw = &figures.draws[culled[i]];
-            if current != Some(draw.variant) {
-                pass.set_pipeline(self.pipeline(target, draw.variant));
-                current = Some(draw.variant);
+            // The early pass is for the depth alone.
+            let key = (draw.variant, !late && draw.cutout);
+            if current != Some(key) {
+                pass.set_pipeline(if late {
+                    self.pipeline(target, draw.variant)
+                } else {
+                    &self.depth_pipelines[&key]
+                });
+                current = Some(key);
             }
             pass.set_bind_group(2, self.textures.group(&draw.set), &[draw.look]);
             let mut end = i + 1;
@@ -1868,18 +1901,33 @@ const VERTEX_BUFFERS: [wgpu::VertexBufferLayout<'static>; 2] = [
     },
 ];
 
-/// Without `colors` it only writes depth, for the shadow map, from both sides. With three, light,
-/// normals and the surface. A face of a cube, a [`Target::Capture`], is a mirrored picture: its
-/// triangles turn the other way.
+/// What a pipeline that draws figures writes.
+#[derive(Clone, Copy)]
+enum Writes<'a> {
+    /// Depth only, for the shadow map, from both sides and with one sample.
+    Shadow,
+    /// Depth only, as the picture would: for the first pass of culling, which reads nothing
+    /// else. With `cutout`, it drops what a mask cuts out, so that a hole hides nothing.
+    Depth { cutout: bool },
+    /// These layers and depth: with three, light, normals and the surface.
+    Colors(&'a [TextureFormat]),
+}
+
+/// A face of a cube, a [`Target::Capture`], is a mirrored picture: its triangles turn the other
+/// way.
 fn pipeline(
     device: &wgpu::Device,
     shader: &wgpu::ShaderModule,
     layout: &wgpu::PipelineLayout,
     vertex: &str,
     target: Target,
-    colors: &[TextureFormat],
+    writes: Writes<'_>,
     variant: Variant,
 ) -> wgpu::RenderPipeline {
+    let colors = match writes {
+        Writes::Colors(colors) => colors,
+        Writes::Shadow | Writes::Depth { .. } => &[],
+    };
     let blend = variant.blend.then_some(wgpu::BlendState::ALPHA_BLENDING);
     // Only light blends. A surface that lets the one behind show has no normal of its own.
     let targets: Vec<_> = (0..)
@@ -1896,16 +1944,18 @@ fn pipeline(
             })
         })
         .collect();
-    let entry = if colors.len() > 1 {
-        "fragment_layers"
-    } else {
-        "fragment"
+    let entry = match writes {
+        Writes::Shadow | Writes::Depth { cutout: false } => None,
+        Writes::Depth { cutout: true } => Some("cutout"),
+        Writes::Colors(colors) if colors.len() > 1 => Some("fragment_layers"),
+        Writes::Colors(_) => Some("fragment"),
     };
     let topology = match variant.topology {
         Topology::Triangles => wgpu::PrimitiveTopology::TriangleList,
         Topology::Lines => wgpu::PrimitiveTopology::LineList,
         Topology::Points => wgpu::PrimitiveTopology::PointList,
     };
+    let shadow = matches!(writes, Writes::Shadow);
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some(vertex),
         layout: Some(layout),
@@ -1919,7 +1969,7 @@ fn pipeline(
             topology,
             // Shadows come from both sides: a face of a cube is a mirrored picture, and a thin
             // thing seen from its back still casts.
-            cull_mode: (!colors.is_empty() && !variant.double_sided).then_some(wgpu::Face::Back),
+            cull_mode: (!shadow && !variant.double_sided).then_some(wgpu::Face::Back),
             front_face: if target == Target::Capture {
                 wgpu::FrontFace::Cw
             } else {
@@ -1935,14 +1985,14 @@ fn pipeline(
             bias: Default::default(),
         }),
         multisample: wgpu::MultisampleState {
-            count: if target == Target::Capture || colors.is_empty() {
+            count: if target == Target::Capture || shadow {
                 1
             } else {
                 SAMPLES
             },
             ..Default::default()
         },
-        fragment: (!colors.is_empty()).then(|| wgpu::FragmentState {
+        fragment: entry.map(|entry| wgpu::FragmentState {
             module: shader,
             entry_point: Some(entry),
             compilation_options: Default::default(),
@@ -2623,9 +2673,9 @@ mod tests {
         assert!(alone.draws.iter().all(|d| d.instances.len() == 1));
     }
 
-    /// Culling adds a first pass to the scene, which writes each layer of the picture and stores
-    /// its depth. Three triangles can't pay for that on a 32 by 16 picture, so the picture draws them in
-    /// one pass. On a picture of one pixel they can, and it draws in two.
+    /// Culling adds a first pass to the scene, which stores its depth. Three triangles can't pay
+    /// for that on a 32 by 16 picture, so the picture draws them in one pass. On a picture of one
+    /// pixel they can, and it draws in two.
     #[test]
     fn culling_runs_only_where_it_may_pay() {
         let gpu = Gpu::noop();
@@ -2688,7 +2738,9 @@ mod tests {
         let culled = stats.culling;
         assert!(culled.on && culled.resting == 0, "{culled:?}");
         assert_eq!(culled.hideable, 3);
-        assert!(culled.cost > 0 && culled.cost < 3 * crate::cull::TRIANGLE_BYTES);
+        // The first pass writes the depth, which the pyramid reads, and no colour.
+        let depth = 4 * u64::from(SAMPLES);
+        assert_eq!(culled.cost, 2 * depth);
         // This card draws nothing, so its draws say that none of the three showed.
         let heard = crate::Heard {
             instances: 3,
@@ -3063,6 +3115,71 @@ mod tests {
             let red_wins = middle[0] > middle[1] + 30;
             assert_eq!(red_wins, draws && frame > 0, "frame {frame}: {middle:?}");
         }
+    }
+
+    /// The first pass of culling is there for the depth alone, so it shades nothing: each of its
+    /// pipelines writes no colour, and only those of masks run a fragment shader, to cut their
+    /// holes. A mask that cuts away all of a wall hides nothing behind it, as without culling.
+    #[test]
+    fn the_first_pass_of_culling_draws_the_depth_alone() {
+        let (gpu, draws) = match pollster::block_on(Gpu::new()) {
+            Ok(gpu) => (gpu, true),
+            Err(e) => {
+                use std::io::Write;
+                let _ = writeln!(std::io::stderr(), "SKIPPED the holes of culling: {e}");
+                (Gpu::noop(), false)
+            }
+        };
+        let green = square(Vec3::new(-0.5, -0.5, 6.0), 1.0, [40, 250, 40]);
+        let mut wall = square(Vec3::new(-3.0, -3.0, 4.0), 6.0, [250, 40, 40]);
+        wall.alpha = Alpha::Mask { cutoff: 0.5 };
+        wall.opacity = 0.0;
+        let mut line = square(Vec3::new(2.0, 2.0, 6.0), 0.5, [40, 40, 250]);
+        line.topology = Topology::Lines;
+        line.indices = vec![0, 1, 2, 3].into();
+        let figures = [green, wall, line];
+        let canvas = crate::Canvas::new(&gpu, [64, 64]);
+        let renderer = |occlusion: Culling| {
+            let mut renderer = Renderer::new(&gpu, crate::Canvas::FORMAT);
+            renderer.occlusion = occlusion;
+            renderer
+        };
+        let (mut all, mut culled) = (renderer(Culling::Off), renderer(Culling::Always));
+        for frame in 0..3 {
+            let picture = |renderer: &mut Renderer| {
+                renderer.draw_with_figures(&gpu, &canvas.frame(), &VIEW, &[], &[], &figures);
+                canvas.read(&gpu).unwrap()
+            };
+            let (expected, got) = (picture(&mut all), picture(&mut culled));
+            let wrong = expected
+                .chunks(4)
+                .zip(got.chunks(4))
+                .filter(|(a, b)| a != b);
+            assert_eq!(wrong.count(), 0, "culling changed pixels in frame {frame}");
+            let middle = &got[(32 * 64 + 32) * 4..][..3];
+            let green_shows = middle[1] > middle[0] + 30;
+            assert_eq!(green_shows, draws, "frame {frame}: {middle:?}");
+        }
+        assert!(all.depth_pipelines.is_empty());
+        // Things, the green square, the wall and the line.
+        let made: Vec<_> = culled.depth_pipelines.keys().copied().collect();
+        let double = Variant {
+            double_sided: true,
+            ..Variant::default()
+        };
+        let lines = Variant {
+            topology: Topology::Lines,
+            ..double
+        };
+        assert_eq!(
+            made,
+            [
+                (Variant::default(), false),
+                (double, false),
+                (double, true),
+                (lines, false),
+            ]
+        );
     }
 
     /// Far away, a step of the depth buffer is half a metre, so the depth that the culling reads
