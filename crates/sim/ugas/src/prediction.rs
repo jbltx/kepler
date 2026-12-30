@@ -15,12 +15,13 @@
 //! activation stream. It lives as long as the speculation of its node: a confirm, a reject, a local
 //! [`cancel`], the end of the window and a resynchronization take it away, and each replay makes it
 //! again. The client refuses an effect marked `Gameplay.Effect.AuthoritativeOnly` and predicts the
-//! rest of the activation: a refused cost or cooldown doesn't fail the Commit. A predicted effect
-//! grants no ability, and the client applies no expiration effect (UGAS §13.7): the authority's State
+//! rest of the activation: a refused cost or cooldown doesn't fail the Commit. No effect on the
+//! client's owner grants an ability, also one that starts after a wait or a queue, and the client applies no expiration effect (UGAS §13.7): the authority's State
 //! brings them.
 //!
-//! A node whose activation runs a calculation that isn't [`predictable`] is unwound, at the
-//! prediction or at a replay (UGAS §13.4): the owner is as before it, it sent no event, and neither it
+//! A node whose activation runs a calculation that isn't [`predictable`], or may run one later in a
+//! step (after a wait, or in a periodic execution), is unwound, at the prediction or at a replay
+//! (UGAS §13.4): the owner is as before it, it sent no event, and neither it
 //! nor its descendants are replayed again. The request still goes to the authority. The cost check
 //! of §8.3 on the client skips such calculations.
 //!
@@ -121,8 +122,8 @@ pub enum Declined {
     Ineligible(NotActivated),
     /// The node's parent wasn't predicted, so neither is the node.
     ParentIneligible,
-    /// The activation ran a calculation that isn't predictable (UGAS §13.4, §9.5 rule 4). What it
-    /// did is unwound, and neither it nor its descendants are predicted or replayed. Its effects
+    /// The activation ran a calculation that isn't predictable (UGAS §13.4, §9.5 rule 4), or may run
+    /// one later: after a wait, or in a periodic execution. What it did is unwound, and neither it nor its descendants are predicted or replayed. Its effects
     /// sent no events.
     Unpredictable,
 }
@@ -697,6 +698,46 @@ fn is_supported(content: &Content, grant: crate::AbilityId) -> bool {
         .any(|t| matches!(t, Task::ApplyEffectToTarget { .. }))
 }
 
+/// Whether an activation of the ability may run a calculation that isn't predictable later, in a
+/// step: after a wait, or in a periodic execution. No check of that step can unwind the node, so
+/// the node is unwound at once (UGAS §13.4). This covers the cost, the cooldown and the tasks after
+/// a wait. A task before the wait is checked as it applies, with its target: see
+/// [`defers_unpredictable_effect`]. The client refuses an effect that only the authority applies, so
+/// that one runs nothing here.
+fn defers_unpredictable(content: &Content, grant: crate::AbilityId) -> bool {
+    let ability = content.granted(grant);
+    let unpredictable = |effect: crate::EffectId, waited: bool| {
+        !is_authoritative_only(content, effect)
+            && content.effect(effect).is_some_and(|e| {
+                (waited || e.period.is_some()) && e.calculations.iter().any(|c| !c.predictable())
+            })
+    };
+    let waits = ability
+        .tasks
+        .iter()
+        .position(|t| matches!(t, Task::WaitDelay(_)));
+    let after = &ability.tasks[waits.unwrap_or(ability.tasks.len())..];
+    let tasks = after.iter().filter_map(|task| match task {
+        Task::ApplyEffectToOwner(effect) | Task::ApplyEffectToTarget { effect, .. } => {
+            Some((*effect, true))
+        }
+        Task::WaitDelay(_) | Task::RemoveEffectFromOwner(_) | Task::Presentation(_) => None,
+    });
+    let paid = [ability.cost, ability.cooldown].into_iter().flatten();
+    paid.map(|effect| (effect, false))
+        .chain(tasks)
+        .any(|(effect, waited)| unpredictable(effect, waited))
+}
+
+/// Whether an effect that a prediction applies to its owner runs a calculation that isn't
+/// predictable in a later periodic execution (UGAS §13.4). One that a prediction shows only as an
+/// overlay on another entity, or that the client refuses, never runs here.
+pub(crate) fn defers_unpredictable_effect(content: &Content, effect: crate::EffectId) -> bool {
+    content
+        .effect(effect)
+        .is_some_and(|e| e.period.is_some() && e.calculations.iter().any(|c| !c.predictable()))
+}
+
 /// Whether only the authority applies an effect (UGAS §13.7).
 pub(crate) fn is_authoritative_only(content: &Content, effect: crate::EffectId) -> bool {
     let authoritative_only = TagId::of(AUTHORITATIVE_ONLY);
@@ -848,7 +889,13 @@ impl Runtime<'_> {
         let result = self.activate_with(owner, node.grant, node.target, stream);
         let unpredictable = std::mem::take(&mut self.unpredictable);
         result.map_err(Declined::Ineligible)?;
-        if unpredictable {
+        let ability = self
+            .on(owner)
+            .grants
+            .iter()
+            .find(|g| g.handle == node.grant);
+        let ability = ability.map(|g| g.ability);
+        if unpredictable || ability.is_some_and(|a| defers_unpredictable(&self.content, a)) {
             *self.on(owner) = before;
             self.events.effects.truncate(effects);
             self.events.abilities.truncate(abilities);

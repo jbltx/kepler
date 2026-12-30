@@ -585,8 +585,9 @@ impl<'w> Runtime<'w> {
             effect: instance.effect,
             level: instance.level,
         };
-        // A predicted effect grants none: the authority does, and its State brings them (UGAS §13.7).
-        let grants = self.speculating != Some(target);
+        // A client's effect grants none, also one that a prediction left to start later: the
+        // authority does, and its State brings them (UGAS §13.7).
+        let grants = !self.is_client_of(target);
         let gc = self.on(target);
         gc.running.push(Running {
             handle: instance.handle,
