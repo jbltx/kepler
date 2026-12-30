@@ -4,8 +4,14 @@
 //! grants `Cooldown.L<n>`, and it owns `Owned.L<n>` while it runs, which is until it is cancelled,
 //! where `L<n>` stands for the node's `Base:Sub` label. A server effect of an update is an effect that
 //! grants `Server.L<n>`. The State of an update comes from a world of the same content, where the
-//! authority applies what the update lists, in its order: a tag there is an effect that grants
-//! `Owned.L<n>`, so it comes before the tags of the speculation.
+//! authority applies what the update lists, in its order. A tag there of a node that the client sent
+//! in this epoch is that node's activation, which still runs, so a State can run a node that the
+//! client cancelled. Any other tag is an effect that grants `Owned.L<n>`. The State's tags come
+//! before those of the speculation.
+//!
+//! With `local_failure`, the last node of the request then applies `Fail`, whose calculation only the
+//! authority can run: the client unwinds the node, which is the failure after partial work that this
+//! runtime has (UGAS §13.4).
 //!
 //! A node with a `target` first applies `Hit` to a second GC, which the client doesn't own: the
 //! client shows that as an overlay. With `authority_only` it applies `Decree`, which only the
@@ -16,9 +22,11 @@
 //! a tick at the end of a frame is in the observation after it.
 
 use kepler_ecs::{Entity, World};
+use kepler_math::Pcg32;
 use kepler_ugas::content::{
-    AbilityDef, AbilityGrant, AttributeDef, AttributeSet, Content, ControllerDef, Definitions,
-    Duration, EffectDef, Magnitude, Modifier, Operation, Period, Tag, Task,
+    AbilityDef, AbilityGrant, AttributeDef, AttributeSet, Calculation, Change, Content,
+    ControllerDef, Definitions, Duration, EffectDef, Magnitude, Modifier, Operation, Period, Tag,
+    Task,
 };
 use kepler_ugas::prediction::{
     self, Declined, GroupOutcome, Limits, Node, Reconciled, Submission, Update,
@@ -108,6 +116,10 @@ enum Kind {
     Server,
 }
 
+/// What makes a node's ability: its key, its cost, the labels that block it, what it applies to its
+/// target and whether it fails.
+type Ability = (String, f64, Vec<String>, Option<&'static str>, bool);
+
 /// The content of one fixture, and what its names mean.
 struct Names {
     content: Arc<Content>,
@@ -142,12 +154,35 @@ fn tag_name(kind: Kind, n: usize) -> String {
     format!("{kind:?}.L{n}")
 }
 
-/// The key of a node's ability: its label, what its check reads and what it applies to its target.
-fn node_key(label: &str, node: &Value) -> String {
+/// The key of a node's ability: its label, what its check reads, what it applies to its target and
+/// whether it fails.
+fn node_key(label: &str, node: &Value, fails: bool) -> String {
     let cost = node.get("cost").and_then(Value::as_f64).unwrap_or(0.0);
     let blocked = arg(node, "blocked_by").cloned().unwrap_or(json!([]));
     let hit = hit(node);
-    format!("{label}|{cost}|{blocked}|{hit:?}")
+    format!("{label}|{cost}|{blocked}|{hit:?}|{fails}")
+}
+
+/// Whether node `sub` of a request fails after it started: the last node of one with
+/// `local_failure` (README: an adapter may attach the failure there).
+fn fails(args: &Value, sub: usize) -> bool {
+    let nodes = arg(args, "nodes").and_then(Value::as_array);
+    flag(args, "local_failure") && nodes.is_some_and(|n| sub + 1 == n.len())
+}
+
+/// A calculation that only the authority can run (UGAS §9.5 rule 4). A node that runs one on the
+/// client fails after its partial work, which is unwound (§13.4): `local_failure`.
+#[derive(Debug)]
+struct Unknowable;
+
+impl Calculation for Unknowable {
+    fn execute(&self, _: &mut Pcg32) -> Vec<Change> {
+        vec![]
+    }
+
+    fn predictable(&self) -> bool {
+        false
+    }
 }
 
 /// The effect that a node with a `target` applies to it: `Hit`, or `Decree` that only the authority
@@ -165,6 +200,8 @@ fn hit(node: &Value) -> Option<&'static str> {
 /// The effects of a node on its target.
 const HIT: &str = "Hit";
 const DECREE: &str = "Decree";
+/// The effect that makes a node with `local_failure` fail.
+const FAIL: &str = "Fail";
 
 impl Names {
     fn number(&self, label: &str) -> Option<usize> {
@@ -173,7 +210,7 @@ impl Names {
 
     fn new(fixture: &Value, initial_mana: f64, ticking: Option<Ticking>) -> Result<Self, Failure> {
         let mut labels: Vec<String> = vec![];
-        let mut keys: Vec<(String, f64, Vec<String>, Option<&str>)> = vec![];
+        let mut keys: Vec<Ability> = vec![];
         let mut mana: Vec<f64> = vec![];
         let add = |labels: &mut Vec<String>, label: &str| {
             if !labels.iter().any(|l| l == label) {
@@ -185,10 +222,11 @@ impl Names {
             let args = &step["args"];
             match step["op"].as_str() {
                 Some("submit") => {
-                    for node in arg(args, "nodes")
+                    for (sub, node) in arg(args, "nodes")
                         .and_then(Value::as_array)
                         .into_iter()
                         .flatten()
+                        .enumerate()
                     {
                         let label = label(node, &args["base"])?;
                         add(&mut labels, &label);
@@ -201,10 +239,11 @@ impl Names {
                         for b in &blocked {
                             add(&mut labels, b);
                         }
-                        let key = node_key(&label, node);
+                        let fails = fails(args, sub);
+                        let key = node_key(&label, node, fails);
                         if !keys.iter().any(|(k, ..)| *k == key) {
                             let cost = node.get("cost").and_then(Value::as_f64).unwrap_or(0.0);
-                            keys.push((key, cost, blocked, hit(node)));
+                            keys.push((key, cost, blocked, hit(node), fails));
                         }
                     }
                 }
@@ -266,13 +305,18 @@ impl Names {
             ..EffectDef::default()
         });
         effects.push(EffectDef {
+            name: FAIL.into(),
+            calculations: vec![Arc::new(Unknowable)],
+            ..EffectDef::default()
+        });
+        effects.push(EffectDef {
             name: DECREE.into(),
             effect_tags: vec![Tag::new("Gameplay.Effect.AuthoritativeOnly")],
             ..EffectDef::default()
         });
         let mut abilities = vec![];
         let mut named = vec![];
-        for (n, (key, cost, blocked, hit)) in keys.iter().enumerate() {
+        for (n, (key, cost, blocked, hit, fails)) in keys.iter().enumerate() {
             let label = key.split('|').next().unwrap_or_default();
             let own = labels.iter().position(|l| l == label).unwrap_or_default();
             effects.push(EffectDef {
@@ -302,6 +346,7 @@ impl Names {
                         affiliation: None,
                     })
                     .into_iter()
+                    .chain(fails.then(|| Task::ApplyEffectToOwner(EffectId::of(FAIL))))
                     .chain([Task::WaitDelay(RUNS)])
                     .collect(),
                 ..AbilityDef::default()
@@ -489,10 +534,8 @@ impl Client {
         if !subs.eq((0..nodes.len() as u64).map(Some)) {
             return Err(error("invalid Sub allocation"));
         }
-        for unknown in ["local_failure", "late_nonpredictable"] {
-            if flag(args, unknown) {
-                return Err(unsupported(format!("`{unknown}`")));
-            }
+        if flag(args, "late_nonpredictable") {
+            return Err(unsupported("`late_nonpredictable`"));
         }
         let mut group = vec![];
         for (sub, node) in nodes.iter().enumerate() {
@@ -512,7 +555,7 @@ impl Client {
                 }
             };
             let label = format!("{base}:{sub}");
-            let key = node_key(&label, node);
+            let key = node_key(&label, node, fails(args, sub));
             let ability = self.names.abilities.iter().find(|(k, _)| *k == key);
             let ability = ability.expect("every node has an ability").1;
             let gc = view(&self.world, self.gc).expect("the GC exists");
@@ -557,6 +600,10 @@ impl Client {
                 Err(Declined::Ineligible(_) | Declined::ParentIneligible)
             )
         };
+        // The README keeps this true: the failure is that of the last node, which ran.
+        if flag(args, "local_failure") && submissions.iter().any(ineligible) {
+            return Err(unsupported("`local_failure` with an ineligible node"));
+        }
         if predicted || unwound {
             self.trace.push(format!("predict:{base}"));
             if unwound {
@@ -662,6 +709,30 @@ impl Client {
         }
         kepler_ugas::advance(&mut world, time(at)).map_err(error)?;
         settle(&mut world)?;
+        // A tag of a node that this epoch sent is its activation, which the authority still runs:
+        // first, as no cooldown of the State may block it, and without what it paid or its cooldown.
+        let mut tags = vec![];
+        for name in state["tags"].as_array().into_iter().flatten() {
+            match name.as_str().and_then(|name| self.ability_of(name)) {
+                Some(ability) => {
+                    let started = kepler_ugas::activate_by_name(&mut world, gc, ability, None);
+                    started.map_err(|e| unsupported(format!("{e:?}")))?;
+                    let n = self.names.number(name.as_str().unwrap_or_default());
+                    let cooldown =
+                        EffectId::of(&effect_name(Kind::Cooldown, n.unwrap_or_default()));
+                    let paid: Vec<_> = view(&world, gc)
+                        .expect("the GC exists")
+                        .effects()
+                        .filter(|e| e.effect == cooldown)
+                        .map(|e| e.handle)
+                        .collect();
+                    for handle in paid {
+                        kepler_ugas::remove(&mut world, gc, handle).map_err(error)?;
+                    }
+                }
+                None => tags.push(name.clone()),
+            }
+        }
         let mut apply = |effect: EffectId| {
             let applied = kepler_ugas::apply(&mut world, gc, EffectSpec::new(effect));
             applied
@@ -672,18 +743,30 @@ impl Client {
             let set = self.names.mana.iter().find(|(v, _)| *v == mana);
             apply(set.expect("every Mana has an effect").1)?;
         }
-        for (field, kind) in [
-            ("cooldowns", Kind::Cooldown),
-            ("tags", Kind::Owned),
-            ("effects", Kind::Server),
+        let tags = Value::Array(tags);
+        for (list, field, kind) in [
+            (&state["cooldowns"], "cooldowns", Kind::Cooldown),
+            (&tags, "tags", Kind::Owned),
+            (&state["effects"], "effects", Kind::Server),
         ] {
-            for name in state[field].as_array().into_iter().flatten() {
+            for name in list.as_array().into_iter().flatten() {
                 let n = name.as_str().and_then(|name| self.names.number(name));
                 let n = n.ok_or_else(|| unsupported(format!("the {field} entry {name}")))?;
                 apply(EffectId::of(&effect_name(kind, n)))?;
             }
         }
         Ok(prediction::capture(&world, gc).expect("the GC exists"))
+    }
+
+    /// The ability of the node of this epoch that has this `Base:Sub` label, if one was sent.
+    fn ability_of(&self, label: &str) -> Option<AbilityId> {
+        let (base, sub) = label.split_once(':')?;
+        let payload = self.sent.get(&base.parse().ok()?)?;
+        let sub = sub.parse::<usize>().ok()?;
+        let node = payload["nodes"].as_array()?.get(sub)?;
+        let key = node_key(label, node, fails(payload, sub));
+        let ability = self.names.abilities.iter().find(|(k, _)| *k == key);
+        ability.map(|(_, ability)| *ability)
     }
 
     fn update(&mut self, args: &Value) -> Result<(), Failure> {
