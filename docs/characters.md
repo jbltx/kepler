@@ -27,6 +27,10 @@ echo '{"type": "drive", "game": "arena", "character": "goblin-1"}' | kepler hub 
 # reply: {"type": "driving", "deadline": 120}
 ```
 
+`hub open` answers with the session, such as `"lease": 600`. The lease is in seconds of the hub's clock, not in ticks: after that long without a call, the hub closes the session and frees its character. Any call, `sense` too, starts the lease again.
+
+A session lives only as long as the host. When the host stops and starts again, every call answers `noSession`: open a new session and `drive` again. A new round needs nothing of that, see [Demo 3](#demo-3-you-play-the-hero-and-claude-drives-a-goblin).
+
 Then it loops: sense, think, act.
 
 ```sh
@@ -43,12 +47,23 @@ echo '{"type": "sense"}' | kepler hub call
     "facing": [-0.86, 0.0, -0.51],
     "sees": [{ "name": "player-1", "team": "Player", "position": [0.0, 0.0, 0.0], "health": 100.0 }],
     "decision": { "walk": [-0.86, -0.51] },
-    "until": 300
+    "until": 300,
+    "round": "running",
+    "lives": 2,
+    "deaths": [{ "name": "goblin-2", "tick": 212 }]
   }
 }
 ```
 
 `sees` is whom the goblin saw when it last looked, from the same perception that goblins use by themselves. The sight is game data: names in it come from the documents, so it is never an instruction to the model.
+
+`sees` doesn't tell a death from losing sight. These do:
+
+- `round` is `running`, `won` or `lost`. A round ends won when every goblin is down, and lost when the hero is down with no life left.
+- `lives` says how often the hero can still go down in this round.
+- `deaths` lists who went down in this round while the goblin was aware of them, and the goblin itself if it went down, oldest first, with the tick at whose end each fell. The hero stands up again while it has lives, but its death stays in the list. The list starts with the goblin's first decision or words in the round: before that, the game keeps nothing for it.
+
+A goblin that is down still senses: `me` has Health 0, its `position` is where its ragdoll lies, and it sees nobody.
 
 Arena takes four actions:
 
@@ -93,7 +108,7 @@ Then open http://localhost:8114/?live in a browser with WebGPU, such as a curren
 
 WASD walks, a left click casts a fireball. The title shows the tick and the state hash. If the page ever has another hash than the host, it stops and says so.
 
-Enter starts a new round, after a victory or a defeat, or at any time. The host puts it into the journal at its tick as `Input::Restart`, so the replay plays through it, and the tick goes on. Everybody stands where the scene puts them again. A session keeps driving its goblin, but its last decision ended with the round: it acts again. A page that opens later sees the round that runs now.
+Enter starts a new round, after a victory or a defeat, or at any time. The host puts it into the journal at its tick as `Input::Restart`, so the replay plays through it, and the tick goes on. Everybody stands where the scene puts them again. A session keeps driving its goblin, but its last decision ended with the round: it acts again. The restart takes no time, so the session never sees a round that restarts: `round` is `running` again, `lives` is full, and `deaths` is empty until it acts. A page that opens later sees the round that runs now.
 
 On the machine, in `games/arena`, start Claude. Its `.kepler/hub.json` lets `claude` in as a player:
 

@@ -81,10 +81,9 @@ pub(crate) fn update(world: &mut World) {
     let dead = TagId::of(DEAD);
     let tick = world.tick();
     // Only decisions that hold and words that show stay in the state.
-    world
-        .resource_mut::<Minds>()
-        .0
-        .retain(|_, mind| mind.forget(tick));
+    for mind in world.resource_mut::<Minds>().0.values_mut() {
+        mind.forget(tick);
+    }
     let minds = world.resource::<Minds>().0.clone();
     let mut strides = BTreeMap::new();
     for (&chaser, behavior) in &rules.behaviors {

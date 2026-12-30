@@ -68,6 +68,12 @@ impl Aware {
         self.of(observer).map(|(target, _)| target).collect()
     }
 
+    /// Who sees a target, the lowest entity first.
+    pub fn observers_of(&self, target: Entity) -> Vec<Entity> {
+        let theirs = self.0.keys().filter(move |(_, t)| *t == target);
+        theirs.map(|(observer, _)| *observer).collect()
+    }
+
     /// The effects of an observer that say whom it sees.
     pub fn handles(&self, observer: Entity) -> Vec<Handle> {
         self.of(observer).map(|(_, handle)| handle).collect()
