@@ -21,8 +21,9 @@ use crate::{
 pub const CONTEXT: &str = "loosening";
 /// The status that a reviewer who didn't write the PR sets to accept a looser gate.
 const REVIEW: &str = "gate-review";
-/// Only these count, and never for a fork.
-const REVIEWERS: [&str; 2] = ["jbltx", "github-actions[bot]"];
+/// Only these count, and never for a fork. `agents-crew-review[bot]` is the review app of
+/// decision 0011: another model than the author's judges the loosening, then sets this status.
+const REVIEWERS: [&str; 3] = ["jbltx", "github-actions[bot]", "agents-crew-review[bot]"];
 /// Where the PR's commits and its base go, apart from the branches of the checkout.
 const PR_REF: &str = "refs/kepler/pr";
 const BASE_REF: &str = "refs/kepler/base";
@@ -418,6 +419,15 @@ mod tests {
         assert_eq!(review_of(&error), Review::Rejected);
         let stranger = json!([status(REVIEW, "success", "someone")]);
         assert_eq!(review_of(&stranger), Review::Missing);
+        let crew = json!([status(REVIEW, "success", "agents-crew-review[bot]")]);
+        assert_eq!(
+            review_of(&crew),
+            Review::Accepted {
+                by: "agents-crew-review[bot]".into()
+            }
+        );
+        let other_app = json!([status(REVIEW, "success", "agents-crew-steward[bot]")]);
+        assert_eq!(review_of(&other_app), Review::Missing);
         let pending = json!([status(REVIEW, "pending", "jbltx")]);
         assert_eq!(review_of(&pending), Review::Missing);
         assert_eq!(review_of(&json!([])), Review::Missing);
