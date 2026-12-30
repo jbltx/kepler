@@ -540,22 +540,26 @@ impl Arena {
     }
 
     /// What a character perceives: itself, whom it saw when it last looked, the decision that
-    /// holds, the round and the deaths that it saw. Also while it is down. `None` if nobody has
-    /// this name.
+    /// holds, the round and the deaths that it saw. Also while it is down, but then it sees nobody.
+    /// Nor does it see anybody who went down since it last looked. `None` if nobody has this name.
     #[must_use]
     pub fn sight(&self, name: &str) -> Option<Sight> {
         let character = self.entity(name)?;
         let name_of = |entity: Entity| self.names().find(|(_, e)| *e == entity).map(|(n, _)| n);
+        let anchor = |entity: Entity| self.world.read::<Anchor>().get(entity).map(|a| a.position);
+        // Only the character itself may lie as a ragdoll: whom it saw may have gone down since.
         let seen = |entity: Entity| {
             let name = name_of(entity)?;
             let index = self.entities.iter().position(|e| *e == entity)?;
-            let anchor = self.world.read::<Anchor>().get(entity).map(|a| a.position);
             let pelvis = || {
+                if entity != character {
+                    return None;
+                }
                 let (_, at) = *rounds::ragdoll(&self.world, entity).first()?;
                 let p = at.position;
                 Some([f64::from(p.x), f64::from(p.y), f64::from(p.z)])
             };
-            let position = anchor.or_else(pelvis)?;
+            let position = anchor(entity).or_else(pelvis)?;
             Some(Seen {
                 team: self.setup.scene.placements[index].team.clone(),
                 health: self.value(&name, "Health"),
@@ -564,7 +568,11 @@ impl Arena {
             })
         };
         let me = seen(character)?;
-        let aware = self.world.resource::<Aware>().seen_by(character);
+        // What it saw is older than its fall: perception looks only when the observer is due.
+        let aware = match anchor(character) {
+            Some(_) => self.world.resource::<Aware>().seen_by(character),
+            None => vec![],
+        };
         // The lowest entity first, so in the order of the scene.
         let sees = aware.into_iter().filter_map(seen).collect();
         let facing = self
@@ -718,6 +726,51 @@ mod tests {
             assert_eq!(at.save().unwrap(), ticked.save().unwrap());
             schedule.tick(&mut ticked).unwrap();
         }
+    }
+
+    /// Goblin-1, driven, after it walked until it sees the hero.
+    fn goblin_that_sees_the_hero() -> Arena {
+        let setup = Arc::new(Setup::from_texts(&DOCUMENTS).unwrap());
+        let mut arena = Arena::new(&setup, 7);
+        let walk = Input::Decide {
+            character: "goblin-1".into(),
+            decision: Decision::Walk([-1.0, -0.6]),
+        };
+        arena.input(&walk).unwrap();
+        while arena.sight("goblin-1").unwrap().sees.is_empty() {
+            assert!(arena.world.tick() < DEADLINE, "goblin-1 never saw the hero");
+            arena.tick().unwrap();
+        }
+        arena
+    }
+
+    fn deaths(arena: &Arena) -> Vec<String> {
+        let deaths = arena.sight("goblin-1").unwrap().deaths;
+        deaths.into_iter().map(|d| d.name).collect()
+    }
+
+    /// Between two looks the goblin is still aware of the hero. Once it is down, it saw nothing.
+    #[test]
+    fn a_goblin_that_went_down_records_no_later_death() {
+        let mut arena = goblin_that_sees_the_hero();
+        let goblin = arena.entity("goblin-1").unwrap();
+        let hero = arena.entity("player-1").unwrap();
+        rounds::fall(&mut arena.world, goblin);
+        // A tick without systems, so the goblin doesn't look again.
+        Schedule::new().tick(&mut arena.world).unwrap();
+        rounds::fall(&mut arena.world, hero);
+        assert_eq!(deaths(&arena), ["goblin-1"]);
+    }
+
+    /// Who goes down at the same tick saw the other one go down, in either order.
+    #[test]
+    fn a_goblin_that_goes_down_at_the_same_tick_records_the_death() {
+        let mut arena = goblin_that_sees_the_hero();
+        let goblin = arena.entity("goblin-1").unwrap();
+        let hero = arena.entity("player-1").unwrap();
+        rounds::fall(&mut arena.world, goblin);
+        rounds::fall(&mut arena.world, hero);
+        assert_eq!(deaths(&arena), ["goblin-1", "player-1"]);
     }
 
     #[test]
