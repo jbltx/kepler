@@ -19,7 +19,8 @@ Environment=PATH=%h/.local/bin:%h/.cargo/bin:/usr/local/bin:/usr/bin:/bin
 Environment=RUSTC_WRAPPER=%h/.local/bin/sccache
 # A checkout with local changes stays as it is: the old dispatcher still runs.
 ExecStartPre=-/usr/bin/git pull --ff-only --quiet origin main
-ExecStart=%h/.cargo/bin/cargo xtask agents
+# cargo is found on PATH: rustup puts it in ~/.cargo/bin, a system install in /usr/local/bin.
+ExecStart=/usr/bin/env cargo xtask agents
 Restart=always
 RestartSec=30
 
