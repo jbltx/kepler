@@ -226,6 +226,9 @@ pub(crate) struct Meter {
     frames: u64,
     /// The number of the frame whose answer is shown.
     shown: Option<u64>,
+    /// The number of the frame whose cluster counts are shown. Frames that didn't cull have
+    /// none, so it may lag behind `shown`.
+    shown_clusters: Option<u64>,
     pub fullest: Option<u32>,
     pub times: Times,
 }
@@ -260,6 +263,7 @@ impl Meter {
             labels: vec![],
             frames: 0,
             shown: None,
+            shown_clusters: None,
             fullest: None,
         }
     }
@@ -272,25 +276,37 @@ impl Meter {
         }
         // Natively, the callbacks of `map_async` run only here. A browser runs them by itself.
         let _ = gpu.device.poll(wgpu::PollType::Poll);
-        // Slots are reused out of order, so the newest answer may sit in any of them.
-        let newest = (self.slots.iter())
-            .filter(|s| s.state.load(Ordering::Acquire) == READY)
-            .map(|s| s.frame)
-            .max()
-            .filter(|&n| self.shown.is_none_or(|shown| n > shown));
+        // Slots are reused out of order, so the newest answer may sit in any of them. The newest
+        // frame may not have culled: then an older one still brings the newest cluster counts.
+        let newest = |clusters: bool, shown: Option<u64>| {
+            (self.slots.iter())
+                .filter(|s| s.state.load(Ordering::Acquire) == READY && (s.clusters || !clusters))
+                .map(|s| s.frame)
+                .max()
+                .filter(|&n| shown.is_none_or(|shown| n > shown))
+        };
+        let (newest, newest_clusters) =
+            (newest(false, self.shown), newest(true, self.shown_clusters));
         for slot in &mut self.slots {
             match slot.state.load(Ordering::Acquire) {
                 READY => {
-                    if newest == Some(slot.frame)
+                    let (show_times, show_clusters) = (
+                        newest == Some(slot.frame),
+                        newest_clusters == Some(slot.frame),
+                    );
+                    if (show_times || show_clusters)
                         && let Ok(bytes) = slot.buffer.slice(..).get_mapped_range()
                     {
-                        self.shown = newest;
-                        if let Some(timer) = &self.timer {
-                            let ticks: &[u64] =
-                                bytemuck::cast_slice(&bytes[..TIMES_BYTES as usize]);
-                            self.times = times(ticks, &slot.labels, timer.period);
+                        if show_times {
+                            self.shown = newest;
+                            if let Some(timer) = &self.timer {
+                                let ticks: &[u64] =
+                                    bytemuck::cast_slice(&bytes[..TIMES_BYTES as usize]);
+                                self.times = times(ticks, &slot.labels, timer.period);
+                            }
                         }
-                        if slot.clusters {
+                        if show_clusters {
+                            self.shown_clusters = newest_clusters;
                             let counts: &[u32] =
                                 bytemuck::cast_slice(&bytes[TIMES_BYTES as usize..]);
                             self.fullest = counts.iter().copied().max();
@@ -704,6 +720,30 @@ mod tests {
         meter.slots[0].frame = 3;
         meter.read(&gpu);
         assert_eq!(label(&meter), "four");
+    }
+
+    /// A frame that didn't cull has no cluster counts. When it answers together with an older
+    /// frame that culled, the counts of the older one are still shown.
+    #[test]
+    fn the_newest_cluster_counts_are_shown_when_the_newest_frame_has_none() {
+        let gpu = Gpu::noop();
+        let mut meter = Meter::new(&gpu);
+        let clusters = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: CLUSTER_BYTES,
+            usage: wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        for culled in [true, false] {
+            let mut encoder = gpu.device.create_command_encoder(&Default::default());
+            meter.finish(&mut encoder, culled.then_some(&clusters));
+            gpu.queue.submit([encoder.finish()]);
+            meter.submitted();
+        }
+        gpu.wait().unwrap();
+        meter.read(&gpu);
+        assert_eq!((meter.shown, meter.shown_clusters), (Some(2), Some(1)));
+        assert_eq!(meter.fullest, Some(0));
     }
 
     #[test]
