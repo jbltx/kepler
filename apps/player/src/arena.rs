@@ -638,6 +638,13 @@ impl Show for ArenaShow {
         parts.join(" | ")
     }
 
+    fn result(&self, arena: &Arena) -> Option<&'static str> {
+        arena.outcome().map(|outcome| match outcome {
+            Outcome::Won => "Victory",
+            Outcome::Lost => "Defeat",
+        })
+    }
+
     fn values(&self, arena: &Arena) -> Values {
         let mut values = Values::default();
         let actors: Vec<_> = arena.actors().collect();
@@ -1704,6 +1711,124 @@ mod tests {
         );
         // The page forgot the last round, so it says again that this one is lost.
         assert_eq!(lose(&mut player, &mut tick), (1, Some(Outcome::Lost)));
+    }
+
+    /// A server that sends the states of the test, played by the test.
+    #[derive(Clone, Default)]
+    struct Snapshots {
+        states: Rc<RefCell<Vec<Vec<u8>>>>,
+        watches: Rc<std::cell::Cell<bool>>,
+    }
+
+    impl crate::join::Server<Input> for Snapshots {
+        fn send(&mut self, _: Vec<Input>) {}
+
+        fn newest(&mut self) -> Option<Vec<u8>> {
+            self.states.borrow_mut().pop()
+        }
+
+        fn over(&self) -> Option<String> {
+            None
+        }
+
+        fn watches(&self) -> bool {
+            self.watches.get()
+        }
+    }
+
+    #[test]
+    fn a_player_that_joins_sees_the_end_and_who_starts_the_next_round() {
+        use crate::player::{NEW_ROUND, Owner, WAITING};
+        let setup = weak();
+        let mut server = Arena::new(&setup, SEED);
+        let mut during = None;
+        for at in 0..2000 {
+            if at % 60 == 0 {
+                server.input(&Input::Move([0.0, -1.0])).unwrap();
+            }
+            server.tick().unwrap();
+            if at == 10 {
+                during = Some(server.world().save().unwrap());
+            }
+            if server.outcome().is_some() {
+                break;
+            }
+        }
+        assert_eq!(server.outcome(), Some(Outcome::Lost));
+        let end = server.world().save().unwrap();
+
+        for watches in [false, true] {
+            let snapshots = Snapshots::default();
+            snapshots.watches.set(watches);
+            let owner = Owner::Server(Box::new(snapshots.clone()));
+            let mut player = Player::owned(ArenaShow::new(setup.clone()), Some(owner));
+            let frame = Duration::from_nanos(1_000_000_000 / 60 + 1);
+            player.advance(frame).unwrap();
+            assert_eq!(player.round_end(), None, "nothing came yet");
+
+            // Mid-round, nothing ends yet.
+            snapshots.states.borrow_mut().push(during.clone().unwrap());
+            player.advance(frame).unwrap();
+            assert_eq!(player.round_end(), None);
+            let others = player.picture().tags.len();
+
+            snapshots.states.borrow_mut().push(end.clone());
+            player.advance(frame).unwrap();
+            let next = if watches { WAITING } else { NEW_ROUND };
+            let want = format!("Defeat · {next}");
+            assert_eq!(player.round_end().as_deref(), Some(&want[..]));
+            assert!(player.status().ends_with(&format!(" | {want}")));
+            let tags = player.picture().tags;
+            assert_eq!(tags.len(), others + 1, "and the names of the goblins");
+            let texts = |content: &kepler_ui::ShownContent| -> Vec<String> {
+                match content {
+                    kepler_ui::ShownContent::Boxes { children, .. } => children
+                        .iter()
+                        .map(|child| match &child.content {
+                            kepler_ui::ShownContent::Text { text, .. } => text.clone(),
+                            other => format!("{other:?}"),
+                        })
+                        .collect(),
+                    _ => vec![],
+                }
+            };
+            let shown = tags.iter().map(|tag| texts(&tag.shown.content));
+            assert_eq!(shown.filter(|t| *t == ["Defeat", next]).count(), 1);
+            // The game's screen would say that Enter plays again, also to one who watches.
+            let values = player.values();
+            assert!(!values.flag("lost") && !values.flag("won"));
+
+            // Joined after the end: the same.
+            let snapshots = Snapshots::default();
+            snapshots.watches.set(watches);
+            let owner = Owner::Server(Box::new(snapshots.clone()));
+            let mut late = Player::owned(ArenaShow::new(setup.clone()), Some(owner));
+            snapshots.states.borrow_mut().push(end.clone());
+            late.advance(frame).unwrap();
+            assert_eq!(late.round_end().as_deref(), Some(&want[..]));
+        }
+    }
+
+    #[test]
+    fn a_round_of_its_own_says_that_enter_starts_the_next() {
+        let mut player = Player::new(ArenaShow::new(weak()));
+        let tags = player.picture().tags.len();
+        for at in 0..2000 {
+            if player.round_end().is_some() {
+                break;
+            }
+            if at % 60 == 0 {
+                player.input(vec![Input::Move([0.0, -1.0])]);
+            }
+            player.step().unwrap();
+        }
+        assert_eq!(
+            player.round_end().as_deref(),
+            Some("Defeat · Enter: new round")
+        );
+        // Its own screen says so, and no tag repeats it.
+        assert!(player.values().flag("lost"));
+        assert_eq!(player.picture().tags.len(), tags);
     }
 
     #[test]
