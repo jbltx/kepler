@@ -2,7 +2,7 @@
 //!
 //! A code PR needs one of these:
 //! - one comment that starts with `Review (<model>, <effort>): P0 n, P1 n, P2 n, P3 n`, from an
-//!   account that can write to the repository
+//!   account that can write to the repository, or from the review app of decision 0011
 //! - a line `No review: <reason>` in the description, for a change that `can_skip` lets through
 //!
 //! `cargo xtask rules` checks the PR that `KEPLER_PR_NUMBER` names. `cargo xtask reviews` counts the
@@ -105,12 +105,28 @@ pub fn record(pr: &Value, can_write: &mut dyn FnMut(&str) -> Result<bool>) -> Re
     Ok(Record::Excuse(reason))
 }
 
+/// Apps that review (decision 0011). `gh` names an app without its `[bot]`, as a user of that name
+/// would be, so their records are checked by who wrote the very comment.
+const REVIEW_APPS: [&str; 1] = ["agents-crew-review"];
+
 /// Anybody can comment on a public repository. Only who can write to it reviews. The association
 /// rules out strangers without a question to GitHub, but a member or a collaborator may only read.
+/// A review app's record asks `can_write` about `<app>[bot]@<comment id>`.
 fn is_trusted(comment: &Value, can_write: &mut dyn FnMut(&str) -> Result<bool>) -> Result<bool> {
+    let login = comment["author"]["login"].as_str().unwrap_or_default();
+    if REVIEW_APPS.contains(&login) {
+        let id = comment["url"]
+            .as_str()
+            .and_then(|url| url.rsplit_once("#issuecomment-"))
+            .map(|(_, id)| id)
+            .filter(|id| !id.is_empty() && id.chars().all(|c| c.is_ascii_digit()));
+        return match id {
+            Some(id) => can_write(&format!("{login}[bot]@{id}")),
+            None => Ok(false),
+        };
+    }
     let known = ["OWNER", "MEMBER", "COLLABORATOR"]
         .contains(&comment["authorAssociation"].as_str().unwrap_or(""));
-    let login = comment["author"]["login"].as_str().unwrap_or_default();
     // A login goes into a URL, and an app's has no permission to ask for.
     let is_login =
         !login.is_empty() && login.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
@@ -118,7 +134,16 @@ fn is_trusted(comment: &Value, can_write: &mut dyn FnMut(&str) -> Result<bool>) 
 }
 
 /// Whether an account can write to this repository, as GitHub says. `maintain` reads as `write`.
+/// `<app>[bot]@<comment id>`: whether that app's bot wrote that comment.
 pub fn can_write(login: &str) -> Result<bool> {
+    if let Some((bot, id)) = login.split_once("[bot]@") {
+        let path = format!("repos/{{owner}}/{{repo}}/issues/comments/{id}");
+        let who = output(
+            "gh",
+            &["api", &path, "--jq", r#".user.login + " " + .user.type"#],
+        )?;
+        return Ok(who.trim() == format!("{bot}[bot] Bot"));
+    }
     let path = format!("repos/{{owner}}/{{repo}}/collaborators/{login}/permission");
     let permission = output("gh", &["api", &path, "--jq", ".permission"])?;
     Ok(["admin", "write"].contains(&permission.as_str()))
@@ -415,6 +440,30 @@ mod tests {
         // A review says more than an excuse.
         let found = record(&pr("fix: a", "No review: small", &[good], &[("a.rs", 1)]));
         assert!(matches!(found, Ok(Record::Review(_))));
+    }
+
+    #[test]
+    fn the_review_app_reviews_when_its_bot_wrote_the_comment() {
+        let good = "Review (gpt-6.3-astra, low): P0 0, P1 1, P2 0, P3 0";
+        let mut by_app = pr("feat: a", "", &[("NONE", good)], &[CODE]);
+        by_app["comments"][0]["author"]["login"] = json!("agents-crew-review");
+        by_app["comments"][0]["url"] = json!("https://github.com/o/r/pull/7#issuecomment-123");
+        let mut asked = Vec::new();
+        let mut bot_wrote_it = |who: &str| {
+            asked.push(who.to_owned());
+            Ok(true)
+        };
+        assert!(matches!(
+            super::record(&by_app, &mut bot_wrote_it),
+            Ok(Record::Review(_))
+        ));
+        assert_eq!(asked, ["agents-crew-review[bot]@123"]);
+        // A user who took the name: GitHub says another account wrote the comment.
+        assert!(super::record(&by_app, &mut |_| Ok(false)).is_err());
+        // No comment URL to ask about: not trusted.
+        let mut no_url = by_app.clone();
+        no_url["comments"][0]["url"] = json!("https://github.com/o/r/pull/7");
+        assert!(super::record(&no_url, &mut |_| Ok(true)).is_err());
     }
 
     #[test]
