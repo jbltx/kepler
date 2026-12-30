@@ -635,8 +635,8 @@ impl Culler {
         self.dispatch(encoder, &self.early, &group, timestamps);
     }
 
-    /// The pyramid from `depth`, the scene's depth with several samples, as the early pass left
-    /// it, of a picture of `size` pixels.
+    /// The pyramid from `depth`, the scene's depth with its samples, as the early pass left it,
+    /// of a picture of `size` pixels.
     pub fn pyramid(
         &mut self,
         gpu: &Gpu,
@@ -738,9 +738,9 @@ struct PyramidParams {
 
 /// The pyramid of the farthest linear depth, in metres: see `cull_depth.wgsl`.
 struct Pyramid {
-    top: wgpu::ComputePipeline,
+    /// `top` and its layout, for a depth with 1 sample, then for one with several.
+    top: [(wgpu::ComputePipeline, wgpu::BindGroupLayout); 2],
     rest: wgpu::ComputePipeline,
-    top_layout: wgpu::BindGroupLayout,
     rest_layout: wgpu::BindGroupLayout,
     params: wgpu::Buffer,
     made: Option<Made>,
@@ -781,27 +781,29 @@ impl Pyramid {
                 },
             )
         });
-        let top: Vec<_> = [
-            entry(
-                0,
-                wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                },
-            ),
-            entry(
-                1,
-                wgpu::BindingType::Texture {
-                    sample_type: wgpu::TextureSampleType::Depth,
-                    view_dimension: wgpu::TextureViewDimension::D2,
-                    multisampled: true,
-                },
-            ),
-        ]
-        .into_iter()
-        .chain(outs.clone())
-        .collect();
+        let top = |multisampled| -> Vec<_> {
+            [
+                entry(
+                    0,
+                    wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                ),
+                entry(
+                    1,
+                    wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Depth,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled,
+                    },
+                ),
+            ]
+            .into_iter()
+            .chain(outs.clone())
+            .collect()
+        };
         let rest: Vec<_> = std::iter::once(entry(
             2,
             wgpu::BindingType::Texture {
@@ -810,20 +812,23 @@ impl Pyramid {
                 multisampled: false,
             },
         ))
-        .chain(outs)
+        .chain(outs.clone())
         .collect();
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("cull_depth.wgsl"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("cull_depth.wgsl").into()),
-        });
+        let module = |multisampled| {
+            let source = crate::depth_source(include_str!("cull_depth.wgsl"), multisampled);
+            device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("cull_depth.wgsl"),
+                source: wgpu::ShaderSource::Wgsl(source.into()),
+            })
+        };
         let layout = |entries: &[wgpu::BindGroupLayoutEntry]| {
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("pyramid"),
                 entries,
             })
         };
-        let (top_layout, rest_layout) = (layout(&top), layout(&rest));
-        let pipeline = |entry, layout: &wgpu::BindGroupLayout| {
+        let rest_layout = layout(&rest);
+        let pipeline = |module: &wgpu::ShaderModule, entry, layout: &wgpu::BindGroupLayout| {
             let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some(entry),
                 bind_group_layouts: &[Some(layout)],
@@ -832,16 +837,18 @@ impl Pyramid {
             device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                 label: Some(entry),
                 layout: Some(&layout),
-                module: &module,
+                module,
                 entry_point: Some(entry),
                 compilation_options: Default::default(),
                 cache: None,
             })
         };
         Self {
-            top: pipeline("top", &top_layout),
-            rest: pipeline("rest", &rest_layout),
-            top_layout,
+            top: [false, true].map(|multisampled| {
+                let layout = layout(&top(multisampled));
+                (pipeline(&module(multisampled), "top", &layout), layout)
+            }),
+            rest: pipeline(&module(true), "rest", &rest_layout),
             rest_layout,
             params: device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("pyramid params"),
@@ -916,15 +923,16 @@ impl Pyramid {
             .write_buffer(&self.params, 0, bytemuck::bytes_of(&params));
         let top = wgpu::BindingResource::Buffer(self.params.as_entire_buffer_binding());
         let reads = [(0, top), (1, wgpu::BindingResource::TextureView(depth))];
-        let top = group_of(gpu, &self.top_layout, reads, &made.levels[..4]);
+        let (top, top_layout) = &self.top[usize::from(depth.texture().sample_count() > 1)];
+        let group = group_of(gpu, top_layout, reads, &made.levels[..4]);
         let [width, height] = padded(size);
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("pyramid"),
             timestamp_writes: timestamps,
         });
         // A workgroup covers 16 by 16 texels of the level it reads.
-        pass.set_pipeline(&self.top);
-        pass.set_bind_group(0, &top, &[]);
+        pass.set_pipeline(top);
+        pass.set_bind_group(0, &group, &[]);
         pass.dispatch_workgroups(width / 16, height / 16, 1);
         pass.set_pipeline(&self.rest);
         pass.set_bind_group(0, &made.rest, &[]);

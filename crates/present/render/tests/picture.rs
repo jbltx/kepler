@@ -361,6 +361,54 @@ const VIGNETTE: [(&str, &str); 2] = [
     ),
 ];
 
+/// A dark sign turned on the sky, drawn with `samples` and post effects or not: the samples the
+/// renderer chose, and how many pixels of its edges are neither the sign nor the sky.
+fn edge(gpu: &Gpu, samples: u32, post: bool) -> (u32, usize) {
+    let mut sign = thing(
+        Shape::Box {
+            half: Vec3::new(2.0, 0.1, 2.0),
+        },
+        Vec3::ZERO,
+        [20, 20, 20],
+    );
+    sign.at.rotation = Quat::from_axis_angle(Vec3::Y, 0.3);
+    let canvas = Canvas::new(gpu, [SIZE, SIZE]);
+    let mut renderer = Renderer::new(gpu, Canvas::FORMAT);
+    let chosen = renderer.set_samples(gpu, samples);
+    let passes = Passes::default();
+    renderer.set_post(gpu, post.then_some(&passes)).unwrap();
+    renderer.draw_with_signs(gpu, &canvas.frame(), &VIEW, &[], &[sign]);
+    let picture = canvas.read(gpu).unwrap();
+    let pixels: Vec<&[u8]> = picture.chunks(4).collect();
+    let middle = (SIZE * SIZE / 2 + SIZE / 2) as usize;
+    let (dark, sky) = (pixels[middle], pixels[0]);
+    let near = |a: &[u8], b: &[u8]| a.iter().zip(b).all(|(a, b)| a.abs_diff(*b) <= 2);
+    let between = pixels
+        .iter()
+        .filter(|p| !near(p, dark) && !near(p, sky))
+        .count();
+    (chosen, between)
+}
+
+#[test]
+fn an_edge_has_more_steps_with_one_sample_than_with_four() {
+    let Some(gpu) = gpu() else { return };
+    for post in [false, true] {
+        let (one, steps) = edge(&gpu, 1, post);
+        assert_eq!((one, steps), (1, 0), "with post effects: {post}");
+        let (four, smooth) = edge(&gpu, 4, post);
+        assert_eq!(four, 4);
+        // Four edges of 4 metres, about 70 pixels each: most pixels on them are in between.
+        assert!(smooth > 150, "with post effects: {post}: {smooth}");
+        // The others as far as the card can, but never more than asked.
+        for asked in [2, 8] {
+            let (chosen, between) = edge(&gpu, asked, post);
+            assert!(chosen <= asked, "{chosen}");
+            assert_eq!(between > 0, chosen > 1, "{chosen} {between}");
+        }
+    }
+}
+
 /// The scene of the tests, through `passes`, or without post effects.
 fn with_post(gpu: &Gpu, passes: Option<&Passes>) -> Picture {
     let ball = thing(Shape::Sphere { radius: 0.5 }, Vec3::Y * 1.5, [220, 30, 30]);

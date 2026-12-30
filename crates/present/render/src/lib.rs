@@ -467,3 +467,15 @@ pub struct Texture {
     pub size: [u32; 2],
     pub rgba: Arc<[u8]>,
 }
+
+/// `source`, which reads a depth with several samples, made to read one with 1 sample instead
+/// unless `multisampled`. Its loads then give the sample index as the level, always 0.
+pub(crate) fn depth_source(source: &str, multisampled: bool) -> String {
+    if multisampled {
+        source.to_owned()
+    } else {
+        source
+            .replace("texture_depth_multisampled_2d", "texture_depth_2d")
+            .replace("textureNumSamples(depth)", "1u")
+    }
+}

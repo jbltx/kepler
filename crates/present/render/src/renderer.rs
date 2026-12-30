@@ -23,8 +23,10 @@ use wgpu::{BufferUsages, ShaderStages, TextureFormat, TextureUsages};
 const DEPTH: TextureFormat = TextureFormat::Depth32Float;
 /// Light that isn't limited to 1, for post effects.
 const HDR: TextureFormat = TextureFormat::Rgba16Float;
-/// Smooth edges. Every graphics card can do 4.
+/// Smooth edges, unless a game chooses other samples. Every graphics card can do 4.
 const SAMPLES: u32 = 4;
+/// What [`Renderer::set_samples`] may choose from, the most first.
+const SAMPLE_COUNTS: [u32; 4] = [8, 4, 2, 1];
 /// Linear light.
 const SKY: [f32; 3] = [0.50, 0.63, 0.78];
 /// The light of the sun on a surface that faces it, over π: what a white matt surface gives back.
@@ -483,8 +485,11 @@ pub struct Renderer {
     figure_indices: wgpu::Buffer,
     /// The pictures of figures, and plain ones for things.
     textures: Textures,
-    /// Color and depth with [`SAMPLES`], for frames of this size.
-    layers: Option<([u32; 2], wgpu::TextureView, wgpu::TextureView)>,
+    /// The samples of each pixel of the picture and of its layers.
+    samples: u32,
+    /// Color and depth with `samples`, for frames of this size. With 1 sample there is no
+    /// color: the scene draws into the frame.
+    layers: Option<([u32; 2], u32, Option<wgpu::TextureView>, wgpu::TextureView)>,
     /// Post effects, when there are.
     post: Option<Scene>,
     lights: Vec<Light>,
@@ -655,7 +660,7 @@ impl Renderer {
             &shader,
             &caster,
             "shadow",
-            Target::Picture,
+            (Target::Picture, 1),
             Writes::Shadow { cutout: false },
             Variant::default(),
         );
@@ -670,7 +675,7 @@ impl Renderer {
             &shader,
             &caster_cutout,
             "shadow_cutout",
-            Target::Picture,
+            (Target::Picture, 1),
             Writes::Shadow { cutout: true },
             Variant::default(),
         );
@@ -709,6 +714,7 @@ impl Renderer {
             figure_vertices: buffer(device, 1 << 16, BufferUsages::VERTEX),
             figure_indices: buffer(device, 1 << 16, BufferUsages::INDEX),
             textures,
+            samples: SAMPLES,
             layers: None,
             post: None,
             lights: vec![],
@@ -752,7 +758,7 @@ impl Renderer {
                     shader,
                     &self.layout,
                     "vertex",
-                    target,
+                    (target, self.samples),
                     Writes::Colors(formats),
                     variant,
                 );
@@ -772,7 +778,7 @@ impl Renderer {
                 &self.shader,
                 &self.layout,
                 "vertex",
-                Target::Picture,
+                (Target::Picture, self.samples),
                 writes,
                 variant,
             );
@@ -949,6 +955,35 @@ impl Renderer {
     /// [`Culling::Off`]. Culling never changes a pixel, only the time.
     pub fn set_culling(&mut self, culling: Culling) {
         self.occlusion = culling;
+    }
+
+    /// Draws each pixel with `samples` from the next frame on, with post effects or without: 1
+    /// for no smoothing of the edges, or 2, 4 or 8 for some. The default is 4. Gives what it
+    /// chose: the most that the card can, up to `samples`. Every card can do 1 and 4.
+    pub fn set_samples(&mut self, gpu: &Gpu, samples: u32) -> u32 {
+        let formats = [self.format, HDR, DEPTH];
+        let chosen = SAMPLE_COUNTS
+            .into_iter()
+            .find(|&n| n <= samples.max(1) && gpu.can_sample(&formats, n))
+            .expect("every card can do 1");
+        if chosen != self.samples {
+            self.samples = chosen;
+            self.layers = None;
+            self.depth_pipelines.clear();
+            self.area_pipelines.clear();
+            let keys: Vec<(Target, Variant)> = self.pipelines.keys().copied().collect();
+            self.pipelines.clear();
+            for (target, variant) in keys {
+                self.make_pipeline(&gpu.device, target, variant);
+            }
+        }
+        chosen
+    }
+
+    /// The samples of each pixel, see [`Renderer::set_samples`].
+    #[must_use]
+    pub fn samples(&self) -> u32 {
+        self.samples
     }
 
     /// What the last frame cost. The counts are those of the last frame, the times and the
@@ -1315,18 +1350,18 @@ impl Renderer {
             self.capture_depth(gpu, PROBE_SIZE);
         }
 
-        if self.post.is_none() && self.layers.as_ref().is_none_or(|l| l.0 != frame.size) {
+        let samples = self.samples;
+        if self.post.is_none()
+            && (self.layers.as_ref()).is_none_or(|l| (l.0, l.1) != (frame.size, samples))
+        {
             let layer = |format, usage| {
                 let usage = TextureUsages::RENDER_ATTACHMENT | usage;
-                layer(&gpu.device, frame.size, format, SAMPLES, usage)
+                layer(&gpu.device, frame.size, format, samples, usage)
             };
             // The culling reads the depth.
             let depth = layer(DEPTH, TextureUsages::TEXTURE_BINDING);
-            self.layers = Some((
-                frame.size,
-                layer(self.format, TextureUsages::empty()),
-                depth,
-            ));
+            let color = (samples > 1).then(|| layer(self.format, TextureUsages::empty()));
+            self.layers = Some((frame.size, samples, color, depth));
         }
         let casting = self.write_casters(gpu, &drawn);
         #[cfg(test)]
@@ -1379,19 +1414,25 @@ impl Renderer {
             let clear = wgpu::Color::TRANSPARENT;
             let (layers, depth, store, picture) = match &mut self.post {
                 Some(post) => {
-                    let [color, normals, surface] = post.resolved();
-                    let layers = post.layers(gpu, frame.size, SAMPLES, DEPTH);
-                    let colors = vec![
-                        (layers.color.clone(), color, sky),
-                        (layers.normals.clone(), normals, clear),
-                        (layers.surface.clone(), surface, clear),
-                    ];
+                    let resolved = post.resolved();
+                    let layers = post.layers(gpu, frame.size, samples, DEPTH);
+                    let colors = [sky, clear, clear];
+                    let colors = match &layers.colors {
+                        Some(views) => (views.clone().map(Some).into_iter())
+                            .zip(resolved)
+                            .zip(colors)
+                            .map(|((view, resolve), clear)| (view, resolve, clear))
+                            .collect(),
+                        None => (resolved.into_iter().zip(colors))
+                            .map(|(view, clear)| (None, view, clear))
+                            .collect(),
+                    };
                     // The post passes read it.
                     let depth = layers.depth.clone();
                     (colors, depth, wgpu::StoreOp::Store, Target::Layers)
                 }
                 None => {
-                    let (_, color, depth) = self.layers.as_ref().expect("made above");
+                    let (_, _, color, depth) = self.layers.as_ref().expect("made above");
                     let colors = vec![(color.clone(), frame.view.clone(), sky)];
                     (
                         colors,
@@ -1438,16 +1479,22 @@ impl Renderer {
             // where a mask cuts holes. The second starts again and draws all that
             // shows, in the order of the frame: of two at the same depth the first wins, as
             // without culling, whatever the last frame saw.
+            // `layers` holds the view with samples, if there are several, then where it resolves
+            // to. With 1 sample, the scene draws there itself.
             let colors: Vec<_> = layers
                 .iter()
-                .map(|(view, resolve, clear)| {
+                .map(|(samples, resolved, clear)| {
+                    let (view, resolve_target, store) = match samples {
+                        Some(view) => (view, Some(resolved), wgpu::StoreOp::Discard),
+                        None => (resolved, None, wgpu::StoreOp::Store),
+                    };
                     Some(wgpu::RenderPassColorAttachment {
                         view,
                         depth_slice: None,
-                        resolve_target: Some(resolve),
+                        resolve_target,
                         ops: wgpu::Operations {
                             load: wgpu::LoadOp::Clear(*clear),
-                            store: wgpu::StoreOp::Discard,
+                            store,
                         },
                     })
                 })
@@ -1552,8 +1599,8 @@ impl Renderer {
     fn target_bytes(&self) -> u64 {
         let own = match &self.post {
             Some(post) => post.bytes(),
-            None => self.layers.as_ref().map_or(0, |(_, color, depth)| {
-                bytes(color.texture()) + bytes(depth.texture())
+            None => self.layers.as_ref().map_or(0, |(_, _, color, depth)| {
+                color.as_ref().map_or(0, |c| bytes(c.texture())) + bytes(depth.texture())
             }),
         };
         let cubes = self.environment.bytes() + self.irradiance.bytes() + self.scratch.bytes();
@@ -2026,7 +2073,7 @@ fn pipeline(
     shader: &wgpu::ShaderModule,
     layout: &wgpu::PipelineLayout,
     vertex: &str,
-    target: Target,
+    (target, samples): (Target, u32),
     writes: Writes<'_>,
     variant: Variant,
 ) -> wgpu::RenderPipeline {
@@ -2094,7 +2141,7 @@ fn pipeline(
             count: if target == Target::Capture || shadow {
                 1
             } else {
-                SAMPLES
+                samples
             },
             ..Default::default()
         },
@@ -3723,6 +3770,60 @@ mod tests {
         assert!(!renderer.has_post());
         let canvas = crate::Canvas::new(&gpu, [8, 8]);
         renderer.draw(&gpu, &canvas.frame(), &view, &things);
+    }
+
+    /// Each count of samples, with post effects and without, with culling and an area light,
+    /// and back: wgpu checks every pipeline against its pass, also on CI.
+    #[test]
+    fn each_count_of_samples_draws_with_post_effects_and_without() {
+        let gpu = Gpu::noop();
+        let mut renderer = Renderer::new(&gpu, crate::Canvas::FORMAT);
+        assert_eq!(renderer.samples(), 4);
+        let canvas = crate::Canvas::new(&gpu, [64, 32]);
+        let things = [thing(BOX, 0.0, true), thing(BALL, 1.0, false)];
+        let figures = [square(Vec3::new(0.0, 0.0, 4.0), 1.0, [200, 200, 200])];
+        let area = Light {
+            beam: Beam::Disc {
+                toward: -Vec3::Y,
+                radius: 0.5,
+                visible: true,
+            },
+            ..lamp(Vec3::new(0.0, 2.0, 0.0), false)
+        };
+        renderer.set_lights(&[area]);
+        renderer.occlusion = Culling::Always;
+        let mut chosen = vec![];
+        for asked in [1, 0, 3, 8, 2, 4, 1] {
+            let samples = renderer.set_samples(&gpu, asked);
+            assert_eq!(samples, renderer.samples());
+            assert!(samples <= asked.max(1) && SAMPLE_COUNTS.contains(&samples));
+            chosen.push(samples);
+            for post in [None, Some(Passes::default())] {
+                renderer.set_post(&gpu, post.as_ref()).unwrap();
+                let frame = canvas.frame();
+                renderer.draw_with_figures(&gpu, &frame, &VIEW, &things, &things[..1], &figures);
+                // The layers and the depth have as many samples as asked, the colour none with 1.
+                let pixels = 64 * 32;
+                let own = renderer.target_bytes() - renderer.culler.bytes();
+                let layers = match (&renderer.post, &renderer.layers) {
+                    (Some(post), _) => post.bytes(),
+                    (None, Some((size, n, color, depth))) => {
+                        assert_eq!((*size, *n), ([64, 32], samples));
+                        assert_eq!(color.is_some(), samples > 1);
+                        assert_eq!(depth.texture().sample_count(), samples);
+                        bytes(depth.texture()) + color.as_ref().map_or(0, |c| bytes(c.texture()))
+                    }
+                    (None, None) => panic!("no layers"),
+                };
+                if post.is_none() {
+                    let color = if samples > 1 { 4 } else { 0 };
+                    assert_eq!(layers, pixels * (4 + color) * u64::from(samples));
+                }
+                assert!(own >= layers);
+            }
+        }
+        // Every card can do 1 and 4.
+        assert_eq!((chosen[0], chosen[1], chosen[5], chosen[6]), (1, 1, 4, 1));
     }
 
     /// A lamp that casts shadows: a bulb, or a spot down.
