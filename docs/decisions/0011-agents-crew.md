@@ -12,7 +12,7 @@ Date: 2026-12-30. Status: accepted by the owner. Supersedes [0009](0009-agent-pi
 
 | App | Does |
 |---|---|
-| `agents-crew-review` | Reviews a PR once, with another model than the author's, and posts the record this file's AGENTS.md asks for. Judges gate loosenings and sets `gate-review`. |
+| `agents-crew-review` | Reviews a PR in rounds, with another model than the author's, until a round finds no P0 to P2 (at most 10, then `blocked`), and posts a record per round as AGENTS.md asks. Judges gate loosenings and sets `gate-review`. |
 | `agents-crew-steward` | Works on `ready` issues and fixes red CI, conflicts and P0/P1 findings. Never merges. |
 | `agents-crew-approvals` | The check `approvals`: hard limits wait for the owner, loosenings for the review app. The check `bench` of render PRs. |
 | `agents-crew-planner` | Labels `ready` the `planned` issues whose GitHub dependencies are closed. Plans an epic labelled `plan`. |

@@ -20,6 +20,10 @@ review:
   command: codex exec -m gpt-6.3-astra -c model_reasoning_effort=low --output-schema {schema} -o {out} -
   model: gpt-6.3-astra
   effort: low
+  # Rounds: once the fixer has answered every finding, the app reviews again. A PR merges once a
+  # round finds no P0, P1 or P2. After 10 rounds it gets `blocked`, and a person decides.
+  rounds: 10
+  block: [P0, P1, P2]
   # review-record.yml starts on this commit status: the app sets it when every P0 and P1 is handled.
   status: review
   # Run before the model, which has no network: its output fills {context} in the brief. Without
@@ -52,7 +56,7 @@ steward:
     merge: agents/briefs/merge-fixer.md
   ci_workflows: [CI]
   per_head: 3
-  per_pr: 10
+  per_pr: 20
 
 # Render PRs run main and their head on the owner's Mac, interleaved, and `bench` fails when a scene's
 # median is more than 3 % and more than 0.05 ms slower. A PR labelled `bench-manual` is benched by hand.
