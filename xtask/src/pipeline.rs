@@ -1411,8 +1411,8 @@ mod tests {
             "- run: cargo xtask pipeline gate \"$RUN\" \"$SHA\"\n",
             "- run: cargo xtask pipeline review\n",
             // Pushes with the workflow's own token start no CI.
-            "token: ${{ secrets.KEPLER_BOT_TOKEN || github.token }}",
-            "KEPLER_PUSH: ${{ secrets.KEPLER_BOT_TOKEN != '' }}",
+            "token: ${{ steps.steward.outputs.token || github.token }}",
+            "KEPLER_PUSH: ${{ secrets.CREW_STEWARD_KEY != '' }}",
             // Two syncs at once could both comment on one head.
             "group: pipeline-sync\n      cancel-in-progress: false\n",
             "group: pipeline-review\n      cancel-in-progress: true\n",

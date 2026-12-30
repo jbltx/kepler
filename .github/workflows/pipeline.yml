@@ -44,10 +44,10 @@ jobs:
       issues: write
       pull-requests: write
     env:
-      # Set once the owner stores a token whose pushes start CI, with `contents` and `workflows`
-      # write: a merge of `main` can bring changes to .github/workflows/. Without it, the job
-      # labels conflicts but pushes nothing.
-      KEPLER_PUSH: ${{ secrets.KEPLER_BOT_TOKEN != '' }}
+      # Set once the owner stores the key of the app agents-crew-steward. Its token's pushes start
+      # CI, and it has `contents` and `workflows` write: a merge of `main` can bring changes to
+      # .github/workflows/. Without the key, the job labels conflicts but pushes nothing.
+      KEPLER_PUSH: ${{ secrets.CREW_STEWARD_KEY != '' }}
       # The screenshots in Git LFS aren't needed for a merge.
       GIT_LFS_SKIP_SMUDGE: 1
       GIT_AUTHOR_NAME: github-actions[bot]
@@ -55,6 +55,14 @@ jobs:
       GIT_COMMITTER_NAME: github-actions[bot]
       GIT_COMMITTER_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
     steps:
+      - id: steward
+        if: env.KEPLER_PUSH == 'true'
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ secrets.CREW_STEWARD_CLIENT_ID }}
+          private-key: ${{ secrets.CREW_STEWARD_KEY }}
+          permission-contents: write
+          permission-workflows: write
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: main
@@ -62,8 +70,8 @@ jobs:
           fetch-depth: 0
           # `cargo xtask update` pushes with git. Only branches of this repository, written by
           # people who can write to it: it never pushes to a fork's.
-          token: ${{ secrets.KEPLER_BOT_TOKEN || github.token }}
-          persist-credentials: ${{ secrets.KEPLER_BOT_TOKEN != '' }}
+          token: ${{ steps.steward.outputs.token || github.token }}
+          persist-credentials: ${{ env.KEPLER_PUSH }}
       - uses: ./.github/actions/setup
       - run: cargo xtask pipeline sync
         env:
