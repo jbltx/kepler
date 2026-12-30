@@ -67,7 +67,10 @@ frame waits for the processor, not the card.
   and that culling turns itself on at 1920 x 1080 once its switch is on. `tests/picture.rs` checks
   that the street looks the same, to the bit, with culling and without.
 - `--bench` and `run.mjs bench` fail if a stage takes longer than the `budget` of its `stage.toml`,
-  or a frame longer than 8 ms. That holds on a graphics card, which CI doesn't have.
+  or a frame longer than 8 ms. That holds on a graphics card, which CI doesn't have. A stage counts
+  from `<sample>/layers`: the scene drawn into the layers that post effects read, with no stage
+  on. Any stage brings those layers, and they cost the scene more than the frame alone, most with
+  a heavy shader such as that of area lights (#661). `<sample>/scene` is the frame without them.
 - `cargo xtask frames`, the part `frames` of the gate, builds the PR and `main` and times both with
   `--bench --raw --cpu` on Mesa's lavapipe. It fails if all cases take 1.1 times as long as on
   `main` on average, or one case 1.5 times. A PR that makes a case slower on purpose adds a line to
