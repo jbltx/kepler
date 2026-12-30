@@ -43,8 +43,8 @@ F hides them. The card's times need timestamps; a card or a browser without them
 from the renderer's `Stats`, which a game can show too: `Renderer::set_measured` and
 `Renderer::stats`.
 
-`--bench --trace` prints, on stderr, a line for each frame it measures: the processor time of its
-draw, the draw calls and triangles, whether culling ran and why (resting after a frame that didn't
+`--bench --trace` prints, on stderr, a line for each frame it measures: how long its draw took on
+the clock, waits for the card included, also with `--cpu`; the draw calls and triangles, whether culling ran and why (resting after a frame that didn't
 pay, the triangles it may hide and the bytes its first pass costs), what the card said of a frame a
 few back (the instances each pass drew, the triangles hidden, and whether that paid), and the time
 of each pass. With culling, `cull, early`, `scene, early`, `cull pyramid` and `cull, late` each

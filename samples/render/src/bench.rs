@@ -259,14 +259,14 @@ pub fn raw(cases: &[Case], times: &[f64], gpu: &str, size: [u32; 2]) -> String {
     text
 }
 
-/// One line of `--trace`: frame `frame` of `case`, whose call to draw took `cpu` milliseconds of
-/// the processor, and what the renderers said of it. Culling's counts are of the whole frame, the
+/// One line of `--trace`: frame `frame` of `case`, whose call to draw took `elapsed` milliseconds
+/// on the clock, waits for the card included, and what the renderers said of it. Culling's counts are of the whole frame, the
 /// card's answer and times of a frame a few back.
 #[must_use]
-pub fn trace(case: &str, frame: u32, cpu: f64, stats: &Stats) -> String {
+pub fn trace(case: &str, frame: u32, elapsed: f64, stats: &Stats) -> String {
     let c = &stats.culling;
     let mut line = format!(
-        "{case} #{frame}: cpu {cpu:.2} ms, {} draws, {} triangles; culling {}",
+        "{case} #{frame}: draw took {elapsed:.2} ms, {} draws, {} triangles; culling {}",
         stats.draw_calls,
         stats.triangles,
         if c.on { "on" } else { "off" },
@@ -365,8 +365,10 @@ fn measure_on(gpu: &Gpu, only: Option<&str>, plan: Plan) -> crate::Result<Measur
                 let start = Instant::now();
                 bench.draw(gpu, &samples);
                 if plan.trace {
-                    let cpu = start.elapsed().as_secs_f64() * 1000.0;
-                    lines.push(trace(&case.name, frame, cpu, &bench.stats()));
+                    // The clock, also with `--cpu`: the processor time of the whole process
+                    // counts other threads, so it can't be laid on one call.
+                    let elapsed = start.elapsed().as_secs_f64() * 1000.0;
+                    lines.push(trace(&case.name, frame, elapsed, &bench.stats()));
                 }
             }
             gpu.wait()?;
@@ -565,7 +567,7 @@ mod tests {
         stats.culling.cost = 2_500_000;
         assert_eq!(
             trace("a/all", 2, 1.5, &stats),
-            "a/all #2: cpu 1.50 ms, 3 draws, 40 triangles; culling off, rests 5 frames, \
+            "a/all #2: draw took 1.50 ms, 3 draws, 40 triangles; culling off, rests 5 frames, \
              may hide 0 triangles, costs 2.5 MB; heard nothing yet; no timestamps on this card"
         );
         stats.times = Times::Waiting;
