@@ -184,9 +184,9 @@ impl Textures {
 
     /// Sends the looks of a frame: [`Look::PLAIN`] first, for things, then one for each figure.
     /// [`Textures::offset`] gives where each is.
-    pub fn write_looks(&mut self, gpu: &Gpu, figures: &[Figure]) {
+    pub fn write_looks<'f>(&mut self, gpu: &Gpu, figures: impl IntoIterator<Item = &'f Figure>) {
         let mut all = vec![Look::PLAIN];
-        all.extend(figures.iter().map(Look::of));
+        all.extend(figures.into_iter().map(Look::of));
         let count = all.len() as u64;
         if count * LOOK_STRIDE > self.looks.size() {
             self.looks = looks(&gpu.device, all.len().next_power_of_two());
