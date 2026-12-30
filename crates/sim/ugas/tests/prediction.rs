@@ -6,8 +6,8 @@ use kepler_math::Pcg32;
 use kepler_ugas::Noted;
 use kepler_ugas::content::{
     AbilityDef, AbilityGrant, AttributeDef, AttributeSet, Calculation, Change, Content,
-    ControllerDef, Definitions, Duration, EffectDef, Magnitude, Modifier, Operation, Period, Tag,
-    Task,
+    ControllerDef, Definitions, Duration, EffectDef, ExecutionPolicy, Magnitude, Modifier,
+    Operation, Period, Tag, Task,
 };
 use kepler_ugas::prediction::{
     self, Declined, GroupOutcome, InvalidUpdate, Limits, NONE, Node, Overlay, Reconciled,
@@ -176,6 +176,25 @@ fn content() -> Arc<Content> {
             calculations: vec![Arc::new(Omen(1000.0))],
             ..instant("Toll", -10.0)
         },
+        // Grants Heavy for 0.5 s. A second application waits until the first ends.
+        EffectDef {
+            name: "Pact".into(),
+            duration: Duration::HasDuration(Magnitude::Value(0.5)),
+            execution_policy: ExecutionPolicy::RunInSequence,
+            granted_abilities: vec![AbilityGrant::new(AbilityId::of("Heavy"))],
+            ..EffectDef::default()
+        },
+        // Takes 5 mana every 0.1 s, from what the client can't predict.
+        EffectDef {
+            name: "Doom".into(),
+            duration: Duration::Infinite,
+            period: Some(Period {
+                seconds: 0.1,
+                execute_on_application: false,
+            }),
+            calculations: vec![Arc::new(Omen(5.0))],
+            ..EffectDef::default()
+        },
     ];
     let wait = |seconds| Task::WaitDelay(seconds);
     let abilities = vec![
@@ -267,6 +286,42 @@ fn content() -> Arc<Content> {
             vec![Task::ApplyEffectToOwner(EffectId::of("Augury"))],
         ),
         ability("Pay", "Toll", None, vec![]),
+        ability(
+            "Vow",
+            "BoltCost",
+            None,
+            vec![
+                wait(0.2),
+                Task::ApplyEffectToOwner(EffectId::of("Blessing")),
+            ],
+        ),
+        ability(
+            "Pledge",
+            "BoltCost",
+            None,
+            vec![
+                Task::ApplyEffectToOwner(EffectId::of("Pact")),
+                Task::ApplyEffectToOwner(EffectId::of("Pact")),
+            ],
+        ),
+        ability(
+            "Ponder",
+            "BoltCost",
+            None,
+            vec![wait(0.2), Task::ApplyEffectToOwner(EffectId::of("Toll"))],
+        ),
+        ability(
+            "Muse",
+            "BoltCost",
+            None,
+            vec![wait(0.2), Task::ApplyEffectToOwner(EffectId::of("Drain"))],
+        ),
+        ability(
+            "Curse",
+            "BoltCost",
+            None,
+            vec![Task::ApplyEffectToOwner(EffectId::of("Doom"))],
+        ),
         AbilityDef {
             owned_tags: vec![Tag::new("State.Snuff")],
             ..ability(
@@ -1107,6 +1162,40 @@ fn a_predicted_effect_grants_no_ability() {
     // The State brings it.
     client.update(&update(2, 1, &[(1, true)], &server)).unwrap();
     assert_eq!(grants(&client), before + 1);
+}
+
+#[test]
+fn a_predicted_effect_that_starts_after_a_wait_grants_no_ability() {
+    let content = content();
+    let grants = |side: &Side| view(&side.world, side.hero).unwrap().grants().len();
+    let mut client = Side::client(&content, Limits::default());
+    let before = grants(&client);
+    assert_eq!(client.predict("Vow").predicted, Ok(()));
+    // Past the wait, and no update came: Blessing is on, its grant isn't.
+    client.steps(15, 16);
+    assert_eq!(client.status().pending, [1]);
+    assert!(
+        view(&client.world, client.hero)
+            .unwrap()
+            .effects()
+            .any(|e| e.effect == EffectId::of("Blessing"))
+    );
+    assert_eq!(grants(&client), before);
+}
+
+#[test]
+fn a_predicted_effect_that_waited_in_a_queue_grants_no_ability() {
+    let content = content();
+    let grants = |side: &Side| view(&side.world, side.hero).unwrap().grants().len();
+    let mut client = Side::client(&content, Limits::default());
+    let before = grants(&client);
+    assert_eq!(client.predict("Pledge").predicted, Ok(()));
+    // The first Pact ends at 0.5 s, and the second one starts.
+    client.ticks(40);
+    let view = view(&client.world, client.hero).unwrap();
+    assert!(view.effects().any(|e| e.effect == EffectId::of("Pact")));
+    drop(view);
+    assert_eq!(grants(&client), before);
 }
 
 #[test]
@@ -2559,6 +2648,58 @@ fn a_replay_that_runs_what_it_cant_predict_unwinds_it_for_good() {
         client.update(&update(2, 0, &[], &server)),
         applied(&[2], &[])
     );
+    assert_eq!(client.mana(), 90.0);
+}
+
+#[test]
+fn a_prediction_that_would_run_what_it_cant_predict_after_a_wait_is_unwound() {
+    let content = content();
+    let mut client = Side::client(&content, Limits::default());
+    let mut server = Side::new(&content);
+    let ponder = client.predict("Ponder");
+    assert_eq!(ponder.predicted, Err(Declined::Unpredictable));
+    assert_eq!(client.mana(), 100.0);
+    assert!(client.status().journal.is_empty());
+    // Nothing runs it later either.
+    client.ticks(30);
+    assert_eq!(client.mana(), 100.0);
+    server.serve(&ponder.request).unwrap();
+    server.ticks(30);
+    assert_eq!(server.mana(), -920.0);
+    // A calculation that the client can predict may run after the wait.
+    assert_eq!(client.predict("Muse").predicted, Ok(()));
+}
+
+#[test]
+fn a_prediction_that_starts_a_periodic_effect_it_cant_predict_is_unwound() {
+    let content = content();
+    let mut client = Side::client(&content, Limits::default());
+    let curse = client.predict("Curse");
+    assert_eq!(curse.predicted, Err(Declined::Unpredictable));
+    client.ticks(30);
+    assert_eq!(client.mana(), 100.0);
+    assert!(
+        view(&client.world, client.hero)
+            .unwrap()
+            .effects()
+            .next()
+            .is_none()
+    );
+}
+
+#[test]
+fn a_replay_unwinds_a_prediction_that_would_run_what_it_cant_predict_later() {
+    let content = content();
+    let mut client = Side::client(&content, Limits::default());
+    let server = Side::new(&content);
+    client.predict("Ponder");
+    client.predict("Bolt");
+    // Only Bolt is replayed: Ponder was never in the journal.
+    assert_eq!(
+        client.update(&update(1, 0, &[], &server)),
+        applied(&[2], &[])
+    );
+    client.ticks(30);
     assert_eq!(client.mana(), 90.0);
 }
 
