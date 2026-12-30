@@ -341,10 +341,13 @@ fn each_channel_carries_its_bytes() {
 fn what_doesnt_fit_is_refused() {
     let (mut listener, url) = listen();
     let (mut client, mut server) = pair(&mut listener, &url);
-    let max = client.max_datagram();
-    assert_eq!(
-        client.send(Channel::Datagram, vec![0; max + 1]),
-        Err(SendError::TooLarge { len: max + 1, max })
+    // Larger than any UDP datagram: the most the path takes grows as QUIC learns it, so one byte
+    // over it may fit by the time it is sent.
+    let len = 1 << 16;
+    let refused = client.send(Channel::Datagram, vec![0; len]);
+    assert!(
+        matches!(refused, Err(SendError::TooLarge { len: l, max }) if l == len && max < len),
+        "{refused:?}"
     );
     for (link, max) in [(&mut client, 1 << 16), (&mut server, 1 << 24)] {
         for channel in [Channel::Message, Channel::Ordered] {
@@ -579,4 +582,40 @@ fn a_broken_ordered_stream_closes_the_connection() {
         server.is_closed()
     });
     assert_eq!(server.receive(), None);
+}
+
+/// wtransport 0.7 sometimes loses a frame of the handshake, and the server closes the connection
+/// with `H3_FRAME_UNEXPECTED` (#736). This server does so to the first handshake: `connect` tries
+/// again, and the second one passes.
+#[test]
+fn a_handshake_closed_on_a_lost_frame_is_tried_again() {
+    use wtransport::endpoint::IncomingSessionFuture;
+    use wtransport::quinn;
+    const H3_FRAME_UNEXPECTED: u32 = 0x105;
+    let runtime = raw_runtime();
+    let identity = wtransport::Identity::self_signed(["localhost"]).unwrap();
+    let hash = *identity.certificate_chain().as_slice()[0].hash().as_ref();
+    let address: SocketAddr = "127.0.0.1:0".parse().unwrap();
+    let config = wtransport::ServerConfig::builder()
+        .with_bind_address(address)
+        .with_identity(identity)
+        .build();
+    let endpoint = {
+        let _inside = runtime.enter();
+        quinn::Endpoint::server(config.quic_config().clone(), address).unwrap()
+    };
+    let port = endpoint.local_addr().unwrap().port();
+    let server = runtime.spawn(async move {
+        let first = endpoint.accept().await.unwrap().await.unwrap();
+        first.close(H3_FRAME_UNEXPECTED.into(), b"");
+        let second = endpoint.accept().await.unwrap();
+        let request = IncomingSessionFuture::with_quic_incoming(second)
+            .await
+            .unwrap();
+        let connection = request.accept().await.unwrap();
+        (endpoint, connection)
+    });
+    let client = connect(&format!("https://127.0.0.1:{port}"), hash).expect("a second handshake");
+    let (_endpoint, _connection) = runtime.block_on(server).unwrap();
+    assert!(!client.is_closed());
 }
