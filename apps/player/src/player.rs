@@ -765,4 +765,20 @@ mod tests {
             assert!((x + Vec3::X).length() < 1e-3, "{x:?}");
         }
     }
+    /// A page that joins a server tells everybody its keys, also those who watch. Enter starts a
+    /// round only for the driver, so the page must not promise it to a watcher.
+    #[test]
+    fn the_page_that_joins_says_only_the_driver_starts_a_new_round() {
+        let page = include_str!("../web/index.html");
+        let join = page
+            .split("keys.textContent = join !== null")
+            .nth(1)
+            .and_then(|rest| rest.split(": live").next())
+            .expect("the keys of a page that joins");
+        assert!(!join.contains("Enter new round ·"), "{join}");
+        assert!(
+            join.contains("only the driver's Enter starts a new round"),
+            "{join}"
+        );
+    }
 }
