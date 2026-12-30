@@ -553,3 +553,46 @@ fn a_hub_that_is_not_there_is_away() {
     };
     assert!(matches!(join(remote).map(drop), Err(Trouble::Away(_))));
 }
+
+/// A way to the hub that hangs up on its first connections at once, as a hub at one of its limits
+/// does, and then passes bytes both ways.
+fn hanging_up(hub: SocketAddr, first: usize) -> SocketAddr {
+    let doorway = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = doorway.local_addr().unwrap();
+    thread::spawn(move || {
+        for (count, incoming) in doorway.incoming().enumerate() {
+            let Ok(there) = incoming else { continue };
+            if count < first {
+                continue;
+            }
+            let Ok(here) = TcpStream::connect(hub) else {
+                continue;
+            };
+            let pass = |mut from: TcpStream, mut to: TcpStream| {
+                thread::spawn(move || {
+                    let _ = io::copy(&mut from, &mut to);
+                    let _ = to.shutdown(std::net::Shutdown::Write);
+                });
+            };
+            pass(there.try_clone().unwrap(), here.try_clone().unwrap());
+            pass(here, there);
+        }
+    });
+    address
+}
+
+/// Over a bad network the hub closed a connection before TLS, and a live run failed (#802).
+#[test]
+fn a_hub_that_hangs_up_before_tls_gets_another_try() {
+    let project = project();
+    let hub = Hub::new(&project, Limits::default());
+    let mut remote = hub.remote(&hub.ada);
+    remote.hub = Some(hanging_up(hub.address, 2).to_string());
+    let mut client = join(remote).unwrap();
+    enter(&mut client, "ada");
+
+    // Not without end.
+    let mut remote = hub.remote(&hub.ada);
+    remote.hub = Some(hanging_up(hub.address, 3).to_string());
+    assert!(matches!(join(remote).map(drop), Err(Trouble::Away(_))));
+}
