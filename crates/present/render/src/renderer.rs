@@ -2956,10 +2956,8 @@ mod tests {
                 renderer.draw_with_figures(&gpu, &canvas.frame(), &VIEW, &[], &[], &figures);
                 canvas.read(&gpu).unwrap()
             };
+            // A device that draws nothing reads black: the same pixels, where red can't win.
             let (expected, got) = (picture(&mut all), picture(&mut culled));
-            if !draws {
-                continue;
-            }
             let wrong = expected
                 .chunks(4)
                 .zip(got.chunks(4))
@@ -2968,7 +2966,7 @@ mod tests {
             // The middle of the picture, where both are.
             let middle = &got[(32 * 64 + 32) * 4..][..3];
             let red_wins = middle[0] > middle[1] + 30;
-            assert_eq!(red_wins, frame > 0, "frame {frame}: {middle:?}");
+            assert_eq!(red_wins, draws && frame > 0, "frame {frame}: {middle:?}");
         }
     }
 
