@@ -211,6 +211,18 @@ fn content() -> Arc<Content> {
             effect_tags: vec![Tag::new("Gameplay.Effect.AuthoritativeOnly")],
             ..EffectDef::default()
         },
+        // As Doom, but it applies only once the owner has a sign.
+        EffectDef {
+            name: "Portent".into(),
+            duration: Duration::Infinite,
+            period: Some(Period {
+                seconds: 0.1,
+                execute_on_application: false,
+            }),
+            calculations: vec![Arc::new(Omen(5.0))],
+            required_tags: vec![TagId::of("State.Sign")],
+            ..EffectDef::default()
+        },
     ];
     let wait = |seconds| Task::WaitDelay(seconds);
     let abilities = vec![
@@ -368,6 +380,12 @@ fn content() -> Arc<Content> {
                 ],
             )
         },
+        ability(
+            "Foretell",
+            "BoltCost",
+            None,
+            vec![Task::ApplyEffectToOwner(EffectId::of("Portent"))],
+        ),
     ];
     let grants = abilities
         .iter()
@@ -2718,6 +2736,18 @@ fn a_prediction_that_starts_a_periodic_effect_it_cant_predict_is_unwound() {
             .next()
             .is_none()
     );
+}
+
+#[test]
+fn a_prediction_whose_periodic_effect_is_rejected_stays() {
+    let content = content();
+    let mut client = Side::client(&content, Limits::default());
+    // Without a sign Portent doesn't apply, so none of its executions ever runs.
+    assert_eq!(client.predict("Foretell").predicted, Ok(()));
+    assert_eq!(client.mana(), 90.0);
+    assert_eq!(client.status().journal, [1]);
+    client.ticks(30);
+    assert_eq!(client.mana(), 90.0);
 }
 
 #[test]
