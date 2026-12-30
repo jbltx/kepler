@@ -38,6 +38,9 @@ struct Params {
 @group(0) @binding(5) var hiz: texture_2d<f32>;
 
 const WORDS: u32 = 15u;
+// How far the depth buffer may be from a surface's true depth, in its own units: a few steps of an
+// f32 just below one, for the rounding of the projection, of the rasterizer and of `linear_depth`.
+const DEPTH_ERROR: f32 = 8.0 / 16777216.0;
 const SIZE: u32 = 64u;
 
 var<workgroup> sums: array<u32, SIZE>;
@@ -107,7 +110,10 @@ fn hidden(c: vec3f, r: f32) -> bool {
             farthest = max(farthest, textureLoad(hiz, vec2i(x, y), i32(level)).r);
         }
     }
-    return nearest > farthest * 1.0001;
+    // A step `e` of the depth buffer is `e * z * z * (far - near) / (near * far)` metres at depth
+    // `z`, so far away a surface may read back half a metre nearer than it is. As a fraction of
+    // `z`, that is less than `e * z / near`.
+    return nearest > farthest * (1.0001 + DEPTH_ERROR * farthest / p.near);
 }
 
 fn cull(late: bool, group: u32, groups: u32, lane: u32) {
