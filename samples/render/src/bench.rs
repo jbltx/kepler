@@ -333,17 +333,60 @@ pub fn measure(only: Option<&str>, plan: Plan) -> crate::Result<Measured> {
     measure_on(&gpu, only, plan)
 }
 
+/// A clock in milliseconds that never goes back. The processor time of the process can, by a
+/// little, as the kernel sums its threads, and on a busy machine a frame that draws nothing then
+/// took less than nothing. A reading that goes back counts as the last one, so a measurement is
+/// never negative.
+#[cfg(not(target_arch = "wasm32"))]
+struct Forward<F> {
+    read: F,
+    last: f64,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl<F: FnMut() -> crate::Result<f64>> Forward<F> {
+    fn new(read: F) -> Self {
+        Self {
+            read,
+            last: f64::NEG_INFINITY,
+        }
+    }
+
+    /// # Errors
+    /// If the clock can't be read, or gives no number.
+    fn now(&mut self) -> crate::Result<f64> {
+        let t = (self.read)()?;
+        if !t.is_finite() {
+            return Err(format!("the clock gave {t} ms").into());
+        }
+        self.last = self.last.max(t);
+        Ok(self.last)
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn measure_on(gpu: &Gpu, only: Option<&str>, plan: Plan) -> crate::Result<Measured> {
-    use web_time::Instant;
-    let start = Instant::now();
-    let now = || -> crate::Result<f64> {
+    let start = web_time::Instant::now();
+    measure_with(gpu, only, plan, || {
         if plan.cpu {
             cpu_ms()
         } else {
             Ok(start.elapsed().as_secs_f64() * 1000.0)
         }
-    };
+    })
+}
+
+/// [`measure_on`] with the clock `read`, in milliseconds.
+#[cfg(not(target_arch = "wasm32"))]
+fn measure_with(
+    gpu: &Gpu,
+    only: Option<&str>,
+    plan: Plan,
+    read: impl FnMut() -> crate::Result<f64>,
+) -> crate::Result<Measured> {
+    use web_time::Instant;
+    let start = Instant::now();
+    let mut clock = Forward::new(read);
     let (samples, cases) = cases(only)?;
     let mut bench = Bench::new(gpu, plan.size);
     bench.set_measured(gpu, plan.trace);
@@ -360,7 +403,7 @@ fn measure_on(gpu: &Gpu, only: Option<&str>, plan: Plan) -> crate::Result<Measur
                 bench.draw(gpu, &samples);
             }
             gpu.wait()?;
-            let before = now()?;
+            let before = clock.now()?;
             for frame in 0..plan.frames {
                 let start = Instant::now();
                 bench.draw(gpu, &samples);
@@ -372,7 +415,7 @@ fn measure_on(gpu: &Gpu, only: Option<&str>, plan: Plan) -> crate::Result<Measur
                 }
             }
             gpu.wait()?;
-            let each = (now()? - before) / f64::from(plan.frames);
+            let each = (clock.now()? - before) / f64::from(plan.frames);
             *best = best.min(each);
         }
     }
@@ -523,6 +566,40 @@ mod tests {
             assert!(m.times.iter().all(|t| t.is_finite() && *t >= 0.0));
             assert!(measure_on(&gpu, Some("nothing"), plan).is_err());
         }
+    }
+
+    /// The processor time of the process can go back a little on a busy machine. A clock that
+    /// only goes back still gives times of zero, not below.
+    #[test]
+    fn a_clock_that_goes_back_gives_no_negative_time() {
+        let gpu = Gpu::noop();
+        let plan = Plan {
+            size: [64, 36],
+            frames: 1,
+            tries: 2,
+            cpu: true,
+            trace: false,
+        };
+        let mut t = 1000.0;
+        let back = || {
+            t -= 0.01;
+            Ok(t)
+        };
+        let m = measure_with(&gpu, Some("bloom"), plan, back).unwrap();
+        assert!(!m.times.is_empty());
+        assert!(m.times.iter().all(|&t| t == 0.0), "{:?}", m.times);
+    }
+
+    #[test]
+    fn the_clock_keeps_its_highest_reading_and_refuses_no_number() {
+        let mut clock = Forward::new(|| Ok(f64::NAN));
+        assert!(clock.now().is_err());
+        let mut clock = Forward::new(|| Err("no clock".into()));
+        assert!(clock.now().is_err());
+        let mut readings = [3.0, 5.0, 4.0, 6.0].into_iter();
+        let mut clock = Forward::new(|| Ok(readings.next().unwrap()));
+        let seen: Vec<f64> = (0..4).map(|_| clock.now().unwrap()).collect();
+        assert_eq!(seen, [3.0, 5.0, 5.0, 6.0]);
     }
 
     /// With `--trace`, a line for each frame of each case and try, that says what culling chose
