@@ -1,0 +1,15 @@
+# The `approvals` check of agents-crew. Read from `main` only. Decision 0011.
+
+# Hard limits: one of the approvers must approve the PR.
+owner:
+  approvers: [jbltx]
+  paths:
+    - "LICENSE*"
+    - .github/workflows/release.yml
+    - .github/approvals.yml
+
+# A looser gate: CI's `loosening` check finds it (xtask/src/gate_review.rs). The review app, another
+# model than the author's, judges it and sets `gate-review`, which turns `loosening` green.
+reviewer:
+  status: loosening
+  approve_status: gate-review

@@ -1,0 +1,45 @@
+# agents-crew (jbltx/agents-crew): GitHub Apps that review, fix, approve and plan, with agents on
+# our machines. Read from `main` only, so a PR can't change how it is handled. Decision 0011.
+
+# Roles switched on, one at a time. A role not listed does nothing here.
+roles: [approvals]
+
+# Whose `ready` and `plan` labels count. The crew apps are always trusted.
+trusted_actors: [jbltx]
+
+jobs:
+  room: cargo xtask room
+  terminal: hc                  # agents run in hc terminals: herdr shows them, one space per repo
+  env:                          # {tmp} is the job's own folder, deleted when the job ends
+    CARGO_TARGET_DIR: "{tmp}/target"
+    CARGO_INCREMENTAL: "0"
+    CARGO_BUILD_JOBS: "6"
+
+review:
+  # Another model than the author's.
+  command: codex exec -m gpt-6.3-astra -c model_reasoning_effort=low --output-schema {schema} -o {out} -
+  model: gpt-6.3-astra
+  effort: low
+  # Run before the model, which has no network: its output fills {context} in the brief. Without
+  # GITHUB_ACTIONS, `cargo xtask loosening` only prints what it finds and sets no status.
+  context:
+    loosening: >-
+      cargo xtask loosening {number} {head} &&
+      gh pr view {number} -R {repo} --json title,body --jq '"PR: " + .title + "\n\n" + .body'
+  briefs:
+    loosening: agents/briefs/loosening.md
+
+steward:
+  command: claude --model claude-opus-5-6 --effort medium --permission-mode auto
+  ci_workflows: [CI]
+  per_head: 3
+  per_pr: 10
+
+bench:
+  paths: ["crates/present/render/**", "samples/render/**"]
+  build: cargo build --release --locked -p kepler-render-samples
+  command: cargo run --release --locked -q -p kepler-render-samples -- --bench --raw
+  rounds: 7
+  percent: 3
+  ms: 0.05
+  wait_hours: 12

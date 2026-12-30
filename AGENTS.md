@@ -95,7 +95,7 @@ In a stack, the coordinator sets `review` on a PR only once the PR below it has 
 
 After a merge, CI on `main` opens a `chore(baselines): stricter after #…` PR with the numbers that got better. It sets `gate` and `review` itself and merges by itself.
 
-**A looser gate** fails CI, for example a new exception, an equivalent mutant, a higher budget or a new golden file. A reviewer who didn't write the PR judges only whether the gate gets weaker for a good reason. If so, the coordinator sets the status `gate-review` on the last commit. The check `loosening` runs on that status and turns green, with no rerun of the gate:
+**A looser gate** fails CI, for example a new exception, an equivalent mutant, a higher budget or a new golden file. A reviewer who didn't write the PR judges only whether the gate gets weaker for a good reason. The app `agents-crew-review` does that on its own (`.github/approvals.yml`, decision 0011): it sets the status `gate-review` on the last commit when the reason holds. The owner can still set it by hand. The check `loosening` runs on that status and turns green, with no rerun of the gate:
    `gh api repos/jbltx/kepler/statuses/<sha> -f state=success -f context=gate-review`
 CI counts it only from the owner or this repo's bot, and never for a fork.
 
