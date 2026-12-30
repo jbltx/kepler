@@ -454,21 +454,42 @@ fn links(
         "--limit",
         "1000",
         "--json",
-        "number,body",
+        "number,isCrossRepository,closingIssuesReferences",
     ];
     let list: Value = serde_json::from_str(&gh(&args)?).map_err(|e| format!("gh pr list: {e}"))?;
     let list = list.as_array().ok_or("gh pr list gave no list")?;
     let mut links = BTreeSet::new();
-    for pr in list {
+    // GitHub's own reading of the description, not ours: code blocks don't count, `o/r#12` does.
+    // A fork's PR is anybody's, and would take `ready` from an issue that no fixer may then reach.
+    for pr in list.iter().filter(|pr| pr["isCrossRepository"] == false) {
         let number = pr["number"]
             .as_u64()
             .ok_or_else(|| format!("a PR without a number: {pr}"))?;
-        let body = pr["body"].as_str().unwrap_or_default();
-        links.extend(closes(body).into_iter().map(|issue| (number, issue)));
+        let empty = vec![];
+        let closes = pr["closingIssuesReferences"].as_array().unwrap_or(&empty);
+        for issue in closes {
+            let at = &issue["repository"];
+            let owner = at["owner"]["login"].as_str().unwrap_or_default();
+            let name = at["name"].as_str().unwrap_or_default();
+            if !format!("{owner}/{name}").eq_ignore_ascii_case(repo) {
+                continue;
+            }
+            if let Some(issue) = issue["number"].as_u64() {
+                links.insert((number, issue));
+            }
+        }
     }
     for agent in agents.iter().filter(|a| a.role == Role::Worker) {
-        // `tidy` may have removed its checkout: then it has no branch.
-        let Ok(Some(branch)) = host.branch(&agent.name) else {
+        // A live worker holds its PR: if we can't tell which, nothing may start. `tidy` may have
+        // removed the checkout of one that ended, and that one holds nothing.
+        let branch = match host.branch(&agent.name) {
+            Ok(branch) => branch,
+            Err(e) if agent.live() => {
+                return Err(format!("the branch of {}: {e}", agent.name));
+            }
+            Err(_) => None,
+        };
+        let Some(branch) = branch else {
             continue;
         };
         // A fork's branch may have the same name.
@@ -477,28 +498,6 @@ fn links(
         }
     }
     Ok(links)
-}
-
-/// The issues that a PR's description closes, with the words GitHub reads: `Fixes #12`.
-fn closes(body: &str) -> BTreeSet<u64> {
-    const WORDS: [&str; 9] = [
-        "close", "closes", "closed", "fix", "fixes", "fixed", "resolve", "resolves", "resolved",
-    ];
-    let words: Vec<&str> = body.split_whitespace().collect();
-    words
-        .windows(2)
-        .filter(|pair| {
-            let word = pair[0].trim_end_matches(':').to_lowercase();
-            WORDS.contains(&word.as_str())
-        })
-        .filter_map(|pair| {
-            let digits = pair[1].strip_prefix('#')?;
-            let end = digits
-                .find(|c: char| !c.is_ascii_digit())
-                .unwrap_or(digits.len());
-            digits[..end].parse().ok()
-        })
-        .collect()
 }
 
 /// The next agent to start, and what its checkout fetches. Conflicts first: CI doesn't even run
@@ -866,10 +865,16 @@ mod tests {
         })
     }
 
-    /// A PR with a description.
-    fn pr_body(number: u64, head: &str, labels: &[&str], body: &str) -> Value {
+    /// A PR whose description closes these issues of these repositories, as GitHub reads it.
+    fn pr_closing(number: u64, head: &str, labels: &[&str], closes: &[(&str, u64)]) -> Value {
         let mut pr = pr(number, head, labels);
-        pr["body"] = body.into();
+        pr["closingIssuesReferences"] = closes
+            .iter()
+            .map(|(repo, issue)| {
+                let (owner, name) = repo.split_once('/').unwrap();
+                json!({ "number": issue, "repository": { "name": name, "owner": { "login": owner } } })
+            })
+            .collect();
         pr
     }
 
@@ -900,6 +905,7 @@ mod tests {
         fail_changed: bool,
         fail_start: bool,
         fail_tell: Vec<String>,
+        fail_branch: bool,
         calls: Vec<String>,
     }
 
@@ -927,6 +933,9 @@ mod tests {
             Ok(())
         }
         fn branch(&mut self, name: &str) -> Result<Option<String>> {
+            if self.fail_branch {
+                return Err("git".into());
+            }
             let found = self.branches.iter().find(|(n, _)| n == name);
             Ok(found.map(|(_, branch)| branch.clone()))
         }
@@ -1067,17 +1076,56 @@ mod tests {
     }
 
     #[test]
-    fn closes_reads_the_words_of_github() {
-        let body = "Fixes #733.\nAlso closes: #12, and FIXED #9\nSee #5, fix #x, resolves #";
-        assert_eq!(closes(body), BTreeSet::from([9, 12, 733]));
-        assert_eq!(closes("fixes"), BTreeSet::new());
+    fn only_this_repository_s_own_prs_close_an_issue() {
+        // A fork's PR is anybody's, and an issue of another repository has its own numbers.
+        let mut fork = pr_closing(9, "aaaaaaaaa", &[], &[("o/r", 5)]);
+        fork["isCrossRepository"] = true.into();
+        let prs = json!([
+            fork,
+            pr_closing(10, "bbbbbbbbb", &[], &[("x/r", 5), ("O/R", 4)])
+        ]);
+        let mut github = Github::new(prs, json!([issue(4, &[READY]), issue(5, &[READY])]));
+        let mut host = Fake::default();
+        pass(&mut Dispatcher::default(), &mut host, &mut github).unwrap();
+        assert_eq!(host.calls, ["start w5 refs/heads/main worker #5  "]);
+        assert_eq!(
+            github.changes()[..2],
+            [
+                "issue edit 4 --repo o/r --remove-label ready",
+                "issue edit 5 --repo o/r --add-label in-progress",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_live_worker_whose_branch_is_unknown_holds_every_pr() {
+        let prs = json!([pr(7, "seven", &[NEEDS_FIX])]);
+        let mut github = Github::new(prs, json!([]));
+        github.mark(7, NEEDS_FIX, "seven");
+        let mut host = Fake {
+            agents: vec![agent("w2", Role::Worker, 2, "", State::Working)],
+            fail_branch: true,
+            ..Fake::default()
+        };
+        let error = pass(&mut Dispatcher::default(), &mut host, &mut github).unwrap_err();
+        assert!(error.to_string().contains("the branch of w2"), "{error}");
+        assert!(host.calls.iter().all(|call| !call.starts_with("start")));
+
+        // One that ended holds nothing: a failed lookup of its checkout is no reason to stop.
+        host.agents = vec![agent("w2", Role::Worker, 2, "", State::Done)];
+        host.calls.clear();
+        pass(&mut Dispatcher::default(), &mut host, &mut github).ok();
+        assert!(
+            host.calls
+                .contains(&"start f7-seven refs/pull/7/head fixer #7 b7 seven".into())
+        );
     }
 
     #[test]
     fn an_issue_with_an_open_pr_gets_no_worker_after_a_restart() {
         // The worker of 723 opened #727 and was reported, then somebody put `ready` back. A new
         // dispatcher remembers none of it: GitHub does.
-        let prs = json!([pr_body(727, "aaaaaaaaa", &[], "Fixes #723\n\nWhy.")]);
+        let prs = json!([pr_closing(727, "aaaaaaaaa", &[], &[("o/r", 723)])]);
         let mut github = Github::new(prs, json!([issue(723, &[READY]), issue(800, &[READY])]));
         let mut host = Fake::default();
         pass(&mut Dispatcher::default(), &mut host, &mut github).unwrap();
@@ -1115,7 +1163,7 @@ mod tests {
         // 5 fails, but its worker still runs; 6 conflicts, but a fixer of 6 runs without its
         // labels; 7 has its worker's branch and that worker waits for a person; nobody is on 8.
         let prs = json!([
-            pr_body(5, "five", &[NEEDS_FIX], "Fixes #3"),
+            pr_closing(5, "five", &[NEEDS_FIX], &[("o/r", 3)]),
             pr(6, "six", &[NEEDS_MERGE]),
             pr(7, "seven", &[NEEDS_FIX]),
             pr(8, "eight", &[NEEDS_FIX]),
