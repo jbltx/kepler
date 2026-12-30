@@ -24,6 +24,7 @@ pub fn lines(sample: &Sample, state: &State, error: Option<&str>) -> Vec<(String
         let kind = match t.kind {
             Kind::Stage => "stage",
             Kind::Scene => "scene",
+            Kind::Culling => "renderer",
             Kind::End(_) => "view",
         };
         let word = if on { "on" } else { "off" };

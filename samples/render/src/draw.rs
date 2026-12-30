@@ -1,11 +1,12 @@
 use crate::compose::Compose;
 use crate::panel::{self, Panel};
 use crate::readout::Readout;
-use crate::{Play, Sample, State, look, samples};
+use crate::{Play, Sample, Scene, State, look, samples};
 use kepler_math::Vec3;
 use kepler_render::post::Passes;
 use kepler_render::{Canvas, Frame, Gpu, Renderer, Stats, View};
 use kepler_vfx::Particles;
+use std::collections::BTreeMap;
 use wgpu::TextureFormat;
 
 /// Draws frames of a sample: its scene through its post passes, one renderer for each view, and
@@ -25,6 +26,10 @@ pub struct Drawer {
     readout: Option<Readout>,
     /// The renderers of the last frame.
     used: usize,
+    /// The scene of the last frame. A frame with the same switches, dials and time draws it again
+    /// instead of making it: a scene of many figures costs the processor more than the card. With
+    /// whether it compares probes.
+    scene: Option<(Key, Scene, bool)>,
     /// One for each effect of the scene, for frames of this format.
     particles: Vec<(TextureFormat, Particles)>,
 }
@@ -44,6 +49,7 @@ impl Drawer {
             error: None,
             readout: None,
             used: 0,
+            scene: None,
             particles: vec![],
         }
     }
@@ -141,14 +147,26 @@ impl Drawer {
         time: f32,
         panel: Option<f32>,
     ) {
-        let mut scene = (sample.scene)(state, time);
-        if scene.views.is_empty() {
-            scene.views.push(default_view());
-        }
-        let compare = scene.compare_probes && scene.views.len() == 1;
-        if compare {
-            scene.views.push(scene.views[0]);
-        }
+        let key = Key {
+            sample: sample.name,
+            on: state.on.clone(),
+            dials: state.dials.clone(),
+            time: time.to_bits(),
+        };
+        let (scene, compare) = match self.scene.take() {
+            Some((last, scene, compare)) if last == key => (scene, compare),
+            _ => {
+                let mut scene = (sample.scene)(state, time);
+                if scene.views.is_empty() {
+                    scene.views.push(default_view());
+                }
+                let compare = scene.compare_probes && scene.views.len() == 1;
+                if compare {
+                    scene.views.push(scene.views[0]);
+                }
+                (scene, compare)
+            }
+        };
         let count = scene.views.len();
         self.used = count;
         let format = if count == 1 {
@@ -169,6 +187,7 @@ impl Drawer {
             renderer.set_cookies(gpu, &scene.cookies);
             let bare = compare && i == 0;
             renderer.set_probes(if bare { &[] } else { &scene.probes });
+            renderer.set_culling(state.culling(sample));
         }
         self.play(gpu, &scene.effects, format);
         if count == 1 {
@@ -222,7 +241,17 @@ impl Drawer {
             let lines = panel::lines(sample, state, self.error.as_deref());
             self.panel.draw(gpu, frame, &lines, scale);
         }
+        self.scene = Some((key, scene, compare));
     }
+}
+
+/// What a scene is made from, besides the function of its sample: the camera turns afterwards.
+#[derive(PartialEq)]
+struct Key {
+    sample: &'static str,
+    on: BTreeMap<&'static str, bool>,
+    dials: BTreeMap<(&'static str, &'static str), f32>,
+    time: u32,
 }
 
 impl Drawer {
@@ -360,6 +389,38 @@ mod tests {
         state.on.insert("compare_probes", false);
         drawer.draw(&gpu, &canvas.frame(), &sample, &state, 0.0, None);
         assert_eq!(drawer.renderers.len(), 2, "kept, as they draw canvases too");
+    }
+
+    /// The bench draws the same frame again and again: the scene is made once. A switch or
+    /// another time makes it again.
+    #[test]
+    fn the_same_switches_and_time_draw_the_last_scene_again() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static MADE: AtomicUsize = AtomicUsize::new(0);
+        fn counted(state: &State, time: f32) -> Scene {
+            MADE.fetch_add(1, Ordering::Relaxed);
+            (materials::sample().scene)(state, time)
+        }
+        let gpu = Gpu::noop();
+        let canvas = Canvas::new(&gpu, [64, 64]);
+        let mut sample = materials::sample();
+        sample.scene = counted;
+        let mut state = State::new(&sample);
+        let mut drawer = Drawer::new(&gpu, Canvas::FORMAT);
+        drawer.set(&gpu, &sample, &state);
+        let mut draw = |state: &State, time| {
+            drawer.draw(&gpu, &canvas.frame(), &sample, state, time, None);
+            MADE.load(Ordering::Relaxed)
+        };
+        assert_eq!([draw(&state, 0.0), draw(&state, 0.0)], [1, 1]);
+        // The camera turns after the scene is made.
+        state.yaw = 1.0;
+        assert_eq!(draw(&state, 0.0), 1);
+        assert_eq!(draw(&state, 0.5), 2);
+        state.on.insert("lamps", false);
+        assert_eq!(draw(&state, 0.5), 3);
+        state.dials.insert(("tone_map", "exposure"), 2.0);
+        assert_eq!(draw(&state, 0.5), 4);
     }
 
     #[test]

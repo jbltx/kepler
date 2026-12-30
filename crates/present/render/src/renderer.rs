@@ -377,14 +377,17 @@ impl Model {
     }
 }
 
-/// Whether the graphics card culls the figures that don't blend.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Culling {
+/// Whether the graphics card culls the figures that don't blend, against the view and the depth
+/// of what was visible in the last frame. See [`Renderer::set_culling`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Culling {
+    /// Every figure is drawn, in one pass, to compare.
     Off,
-    /// Where it may pay, see [`crate::cull::Switch`].
+    /// Only where hiding the figures may pay for a second pass of the scene, and not for a while
+    /// after the card said that it didn't.
+    #[default]
     Auto,
     /// In each frame with such figures, as a test needs.
-    #[cfg_attr(not(test), allow(dead_code))]
     Always,
 }
 
@@ -861,6 +864,12 @@ impl Renderer {
         } else {
             Meter::default()
         };
+    }
+
+    /// Whether the graphics card culls the hidden figures from the next frame on. The default is
+    /// [`Culling::Auto`]. Culling never changes a pixel, only the time.
+    pub fn set_culling(&mut self, culling: Culling) {
+        self.occlusion = culling;
     }
 
     /// What the last frame cost. The counts are those of the last frame, the times and the
@@ -2646,6 +2655,24 @@ mod tests {
             Renderer::new(&gpu, crate::Canvas::FORMAT).occlusion,
             Culling::Auto
         );
+    }
+
+    /// A game, or a sample that compares, can turn culling off and on again.
+    #[test]
+    fn culling_set_off_draws_in_one_pass_where_it_would_pay() {
+        let gpu = Gpu::noop();
+        let figures = [triangle(0.0), triangle(1.0), triangle(2.0)];
+        let mut renderer = Renderer::new(&gpu, crate::Canvas::FORMAT);
+        renderer.casters_culled = false;
+        let canvas = crate::Canvas::new(&gpu, [1, 1]);
+        let mut pictures = vec![];
+        for culling in [Culling::Off, Culling::default(), Culling::Always] {
+            renderer.set_culling(culling);
+            renderer.draw_with_figures(&gpu, &canvas.frame(), &VIEW, &[], &[], &figures);
+            let stats = renderer.stats();
+            pictures.push(stats.draw_calls - stats.shadow_views);
+        }
+        assert_eq!(pictures, [1, 2, 2]);
     }
 
     /// 400 triangles side by side could pay for culling on a 32 by 32 picture, if they were

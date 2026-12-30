@@ -1,5 +1,5 @@
 use kepler_render::post::{Pass, Stages};
-use kepler_render::{Figure, Light, Probe, Texture, Thing, View};
+use kepler_render::{Culling, Figure, Light, Probe, Texture, Thing, View};
 use kepler_vfx::Effect;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -11,6 +11,9 @@ pub enum Kind {
     Stage,
     /// Something the scene reads, such as whether spheres have pictures.
     Scene,
+    /// Whether the graphics card culls hidden figures. Off draws every figure, to compare: the
+    /// picture is the same, only the time differs.
+    Culling,
     /// A pass after all stages, such as a view of one buffer. `None` when it has nothing to show,
     /// such as the buffer of a stage that is off.
     End(fn(&State) -> Option<Pass>),
@@ -46,6 +49,23 @@ impl Toggle {
             kind: Kind::Scene,
             on,
         }
+    }
+
+    /// The switch of [`Kind::Culling`].
+    #[must_use]
+    pub const fn culling(on: bool) -> Self {
+        Self {
+            id: "culling",
+            label: "Culling of hidden figures on the graphics card",
+            kind: Kind::Culling,
+            on,
+        }
+    }
+
+    /// Whether the switch changes the scene or how it is drawn, not the post passes.
+    #[must_use]
+    pub const fn is_scene(&self) -> bool {
+        matches!(self.kind, Kind::Scene | Kind::Culling)
     }
 }
 
@@ -155,6 +175,16 @@ impl State {
     #[must_use]
     pub fn is_on(&self, id: &str) -> bool {
         self.on.get(id).copied().unwrap_or(false)
+    }
+
+    /// How the renderers cull: off only where the sample has a culling switch and it is off.
+    #[must_use]
+    pub fn culling(&self, sample: &Sample) -> Culling {
+        let off = sample
+            .toggles
+            .iter()
+            .any(|t| matches!(t.kind, Kind::Culling) && !self.is_on(t.id));
+        if off { Culling::Off } else { Culling::Auto }
     }
 
     /// Turns the switch with key `n`, from 1. `false` if there is none.
