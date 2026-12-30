@@ -3,7 +3,8 @@
 // processor.
 
 struct Item {
-    vertex: u32,
+    // The first float of the vertex in `vertices`.
+    at: u32,
     first: u32,
     // Four joints of 16 bits, two in each.
     joints: vec2<u32>,
@@ -14,9 +15,6 @@ struct Item {
 @group(0) @binding(0) var<storage, read_write> vertices: array<f32>;
 @group(0) @binding(1) var<storage, read> items: array<Item>;
 @group(0) @binding(2) var<storage, read> matrices: array<mat4x4<f32>>;
-
-// The floats of one vertex: `skin::STRIDE`.
-const STRIDE: u32 = 15u;
 
 @compute @workgroup_size(64)
 fn main(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>) {
@@ -35,7 +33,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups) g
     for (var k = 0u; k < 4u; k++) {
         m += matrices[item.first + joints[k]] * item.weights[k];
     }
-    let at = item.vertex * STRIDE;
+    let at = item.at;
     let p = vec3<f32>(vertices[at], vertices[at + 1u], vertices[at + 2u]);
     let n = vec3<f32>(vertices[at + 3u], vertices[at + 4u], vertices[at + 5u]);
     let moved = (m * vec4<f32>(p, 1.0)).xyz;

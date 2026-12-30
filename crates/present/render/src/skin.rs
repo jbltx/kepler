@@ -5,6 +5,7 @@
 use crate::Figure;
 use bytemuck::{Pod, Zeroable};
 use kepler_math::Vec3;
+use std::ops::Range;
 use std::sync::Arc;
 
 /// What moves the vertices of a [`Figure`] on the graphics card. The figure's positions and
@@ -132,9 +133,10 @@ impl Figure {
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
 pub(crate) struct Item {
-    /// Among the vertices of the frame.
+    /// Among the vertices of the frame. On the card, the first float of the vertex in what its
+    /// chunk binds: see [`chunks`].
     vertex: u32,
-    /// Where the matrices of its figure start among those of the frame.
+    /// Where the matrices of its figure start among those of the frame, or of its chunk.
     first: u32,
     /// Four joints of 16 bits, two in each.
     joints: [u32; 2],
@@ -241,41 +243,65 @@ impl Skinner {
         if items.is_empty() {
             return;
         }
+        let device = &gpu.device;
+        let limits = device.limits();
+        let align = u64::from(limits.min_storage_buffer_offset_alignment);
+        let chunks = chunks(
+            items,
+            matrices.len(),
+            align,
+            limits.max_storage_buffer_binding_size,
+        );
+        // Each chunk's items start where a binding may start.
+        let per = usize::try_from(align / ITEM).unwrap_or(1).max(1);
+        let mut all: Vec<Item> = vec![];
+        let mut starts = vec![];
+        for chunk in &chunks {
+            all.resize(all.len().next_multiple_of(per), Item::default());
+            starts.push(all.len() as u64 * ITEM);
+            all.extend_from_slice(&chunk.items);
+        }
         let storage = wgpu::BufferUsages::STORAGE;
-        crate::renderer::write(gpu, &mut self.items, bytemuck::cast_slice(items), storage);
+        crate::renderer::write(gpu, &mut self.items, bytemuck::cast_slice(&all), storage);
         crate::renderer::write(
             gpu,
             &mut self.matrices,
             bytemuck::cast_slice(matrices),
             storage,
         );
-        let device = &gpu.device;
-        fn whole(binding: u32, buffer: &wgpu::Buffer, size: usize) -> wgpu::BindGroupEntry<'_> {
+        fn range(binding: u32, buffer: &wgpu::Buffer, at: Range<u64>) -> wgpu::BindGroupEntry<'_> {
             wgpu::BindGroupEntry {
                 binding,
                 resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
                     buffer,
-                    offset: 0,
-                    size: wgpu::BufferSize::new(size as u64),
+                    offset: at.start,
+                    size: wgpu::BufferSize::new(at.end - at.start),
                 }),
             }
         }
-        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("skin"),
-            layout: &self.layout,
-            entries: &[
-                whole(
-                    0,
-                    vertices,
-                    usize::try_from(vertices.size()).unwrap_or(usize::MAX),
-                ),
-                whole(1, &self.items, size_of_val(items)),
-                whole(2, &self.matrices, size_of_val(matrices)),
-            ],
-        });
-        let groups = u32::try_from(items.len())
-            .expect("fewer vertices than memory holds")
-            .div_ceil(GROUP);
+        let groups: Vec<_> = chunks
+            .iter()
+            .zip(starts)
+            .map(|(chunk, start)| {
+                let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("skin"),
+                    layout: &self.layout,
+                    entries: &[
+                        range(0, vertices, chunk.vertices.clone()),
+                        range(
+                            1,
+                            &self.items,
+                            start..start + chunk.items.len() as u64 * ITEM,
+                        ),
+                        range(2, &self.matrices, chunk.matrices.clone()),
+                    ],
+                });
+                let count = u32::try_from(chunk.items.len())
+                    .expect("fewer vertices than memory holds")
+                    .div_ceil(GROUP);
+                (group, count)
+            })
+            .collect();
         let mut encoder = device.create_command_encoder(&Default::default());
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
@@ -283,11 +309,76 @@ impl Skinner {
                 timestamp_writes: None,
             });
             pass.set_pipeline(&self.pipeline);
-            pass.set_bind_group(0, &group, &[]);
-            pass.dispatch_workgroups(groups.min(ROW), groups.div_ceil(ROW), 1);
+            for (group, count) in &groups {
+                pass.set_bind_group(0, group, &[]);
+                pass.dispatch_workgroups((*count).min(ROW), count.div_ceil(ROW), 1);
+            }
         }
         gpu.queue.submit([encoder.finish()]);
     }
+}
+
+const ITEM: u64 = size_of::<Item>() as u64;
+const MATRIX: u64 = size_of::<[f32; 16]>() as u64;
+const VERTEX: u64 = size_of::<crate::mesh::Vertex>() as u64;
+
+/// A part of the frame's skinning whose bindings each fit the device: its items, with `vertex`
+/// as the first float of the vertex and `first` as the first matrix, both within its own ranges;
+/// and the bytes of the vertex buffer and of the matrices that it binds.
+#[derive(Debug, PartialEq)]
+struct Chunk {
+    items: Vec<Item>,
+    vertices: Range<u64>,
+    matrices: Range<u64>,
+}
+
+/// Splits `items`, in the order of their vertices, into chunks whose bindings are at most `limit`
+/// bytes and start at a multiple of `align`. Each binds only the vertices and matrices it moves,
+/// never the unused end of a buffer. A figure's matrices stay together.
+fn chunks(items: &[Item], matrices: usize, align: u64, limit: u64) -> Vec<Chunk> {
+    let floor = |bytes: u64, to: u64| bytes / to * to;
+    // A matrix offset is a whole matrix too.
+    let matrix_align = align.max(MATRIX);
+    // Where the matrices of the figure of each item end: at the next figure's first, or the end.
+    let mut ends = vec![0u64; items.len()];
+    let mut end = matrices as u64;
+    for i in (0..items.len()).rev() {
+        ends[i] = end;
+        if i > 0 && items[i - 1].first != items[i].first {
+            end = u64::from(items[i].first);
+        }
+    }
+    let mut out: Vec<Chunk> = vec![];
+    for (item, &matrix_end) in items.iter().zip(&ends) {
+        let vertex = u64::from(item.vertex) * VERTEX;
+        let first = u64::from(item.first) * MATRIX;
+        let fits = out.last().is_some_and(|c| {
+            c.vertices.start <= vertex
+                && c.matrices.start <= first
+                && vertex + VERTEX - c.vertices.start <= limit
+                && matrix_end * MATRIX - c.matrices.start <= limit
+                && (c.items.len() as u64 + 1) * ITEM <= limit
+        });
+        if !fits {
+            let start = floor(vertex, align);
+            let matrices = floor(first, matrix_align);
+            out.push(Chunk {
+                items: vec![],
+                vertices: start..start,
+                matrices: matrices..matrices,
+            });
+        }
+        let chunk = out.last_mut().expect("pushed above");
+        chunk.vertices.end = chunk.vertices.end.max(vertex + VERTEX);
+        chunk.matrices.end = chunk.matrices.end.max(matrix_end * MATRIX);
+        let rebased = |n: u64| u32::try_from(n).expect("fewer vertices than memory holds");
+        chunk.items.push(Item {
+            vertex: rebased((vertex - chunk.vertices.start) / 4),
+            first: rebased((first - chunk.matrices.start) / MATRIX),
+            ..*item
+        });
+    }
+    out
 }
 
 #[cfg(test)]
@@ -359,8 +450,9 @@ mod tests {
         naga::valid::Validator::new(Default::default(), Default::default())
             .validate(&module)
             .unwrap_or_else(|e| panic!("{}", e.emit_to_string(SHADER)));
-        let stride = size_of::<Vertex>() / size_of::<f32>();
-        assert!(SHADER.contains(&format!("const STRIDE: u32 = {stride}u;")));
+        // The card finds a vertex by its first float, and its position and normal there.
+        assert_eq!(VERTEX % 4, 0);
+        assert_eq!(std::mem::offset_of!(Vertex, normal), 12);
         assert_eq!(size_of::<Item>(), 32, "as the shader lays out an item");
     }
 
@@ -413,6 +505,59 @@ mod tests {
         assert_eq!(matrices, [IDENTITY]);
         assert_eq!(items_[1].vertex, 8);
         assert_eq!(items_[1].weights, [1.0, 0.0, 0.0, 0.0]);
+    }
+
+    /// Items of three figures, the middle one large: every binding of every chunk fits the limit
+    /// and starts aligned, and each item still finds its own vertex and matrices.
+    #[test]
+    fn each_chunk_binds_only_what_fits_the_device() {
+        let mut all = vec![];
+        let mut matrices = vec![];
+        let mut base = 3;
+        for (count, joints) in [(5, 2), (300, 7), (4, 1)] {
+            let f = Figure {
+                positions: vec![Vec3::ZERO; count].into(),
+                normals: vec![Vec3::Y; count].into(),
+                skin: Some(Skin {
+                    joints: vec![[0, 1, 0, 0]; count].into(),
+                    weights: vec![[0.5, 0.5, 0.0, 0.0]; count].into(),
+                    matrices: vec![IDENTITY; joints].into(),
+                }),
+                ..Figure::default()
+            };
+            items(&f, base, &mut all, &mut matrices);
+            base += u32::try_from(count).unwrap() + 2;
+        }
+        let (align, limit) = (256, 4096);
+        let chunks = chunks(&all, matrices.len(), align, limit);
+        assert!(chunks.len() > 2, "the large figure is split");
+        let mut found = vec![];
+        for c in &chunks {
+            for at in [&c.vertices, &c.matrices] {
+                assert_eq!(at.start % align, 0);
+                assert!(at.end - at.start <= limit, "{at:?}");
+            }
+            assert!(c.items.len() as u64 * ITEM <= limit);
+            for i in &c.items {
+                let float = c.vertices.start / 4 + u64::from(i.vertex);
+                assert_eq!(float % (VERTEX / 4), 0, "a whole vertex");
+                assert!(float * 4 + VERTEX <= c.vertices.end);
+                let first = c.matrices.start / MATRIX + u64::from(i.first);
+                found.push((float * 4 / VERTEX, first, i.joints, i.weights));
+            }
+        }
+        let want: Vec<_> = all
+            .iter()
+            .map(|i| (u64::from(i.vertex), u64::from(i.first), i.joints, i.weights))
+            .collect();
+        assert_eq!(found, want);
+        // Each figure's matrices are bound with it.
+        let last = chunks.last().unwrap();
+        assert_eq!(last.matrices.end, matrices.len() as u64 * MATRIX);
+        // A device with room for all binds them as one, but only what they use.
+        let one = super::chunks(&all, matrices.len(), align, 1 << 30);
+        assert_eq!(one.len(), 1);
+        assert_eq!(one[0].vertices, 0..(u64::from(base) - 2) * VERTEX);
     }
 
     #[test]

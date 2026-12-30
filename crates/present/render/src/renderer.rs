@@ -354,8 +354,12 @@ impl Figures {
                 variant: kind.variant,
                 cutout: matches!(figure.alpha, Alpha::Mask { .. }),
             });
-            // A blend is alone in its draw.
-            far.push(distance(figure, eye));
+            // A blend is alone in its draw. Only blends need how far they are.
+            far.push(if kind.variant.blend {
+                distance(figure, eye)
+            } else {
+                0.0
+            });
         }
         // A stable sort: the others keep their order, and so do blends as far away.
         let mut order: Vec<usize> = (0..all.draws.len()).collect();
@@ -376,9 +380,17 @@ impl Figures {
     }
 }
 
-/// How far the middle of a figure's box is from `eye`, squared.
+/// How far the middle of a figure's box is from `eye`, squared. A skinned figure's box is that of
+/// its posed vertices, moved on the processor: blends are few, and their order follows the pose.
 fn distance(figure: &Figure, eye: Vec3) -> f32 {
-    let mut points = figure.positions.iter();
+    let posed;
+    let positions = if figure.skin.is_some() {
+        posed = figure.skinned();
+        &posed.positions
+    } else {
+        &figure.positions
+    };
+    let mut points = positions.iter();
     let Some(&first) = points.next() else {
         return (figure.at.position - eye).length_squared();
     };
@@ -2360,6 +2372,45 @@ mod tests {
         });
         let order: Vec<u32> = all.draws.iter().map(|d| d.instances.start).collect();
         assert_eq!(order, [1, 3, 0, 4, 2]);
+    }
+
+    /// Two blended parts with the same mesh at the same place, whose joints carry them past each
+    /// other: the order follows where the pose puts them, not the unposed mesh.
+    #[test]
+    fn skinned_blends_sort_by_their_pose() {
+        let shifted = |z: f32| {
+            let mut m = [0.0; 16];
+            (m[0], m[5], m[10], m[15], m[14]) = (1.0, 1.0, 1.0, 1.0, z);
+            m
+        };
+        let part = |z: f32| Figure {
+            positions: vec![Vec3::ZERO, Vec3::Y].into(),
+            normals: vec![Vec3::Y; 2].into(),
+            indices: vec![0, 1, 1].into(),
+            alpha: Alpha::Blend,
+            skin: Some(crate::Skin {
+                matrices: vec![shifted(z)].into(),
+                ..Default::default()
+            }),
+            ..Figure::default()
+        };
+        let order = |a: f32, b: f32| {
+            let all = Figures::new(
+                &[part(a), part(b)],
+                &[],
+                &mut vec![],
+                &mut vec![],
+                Vec3::ZERO,
+                true,
+                |_| set(0),
+            );
+            all.draws
+                .iter()
+                .map(|d| d.instances.start)
+                .collect::<Vec<u32>>()
+        };
+        assert_eq!(order(2.0, 8.0), [1, 0], "the second is farther");
+        assert_eq!(order(8.0, 2.0), [0, 1], "the first is farther");
     }
 
     /// An area light that shows casts no shadow, so it never joins the draw of a figure that
