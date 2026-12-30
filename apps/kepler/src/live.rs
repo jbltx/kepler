@@ -197,6 +197,21 @@ impl Live {
         }
     }
 
+    /// Runs the last tick, tells the pages and ends the run, all in one step.
+    fn last_tick(&mut self) -> Result<Recorder<Arena>, String> {
+        self.tick()?;
+        self.end()
+    }
+
+    /// Ends the run. Their threads close the connections, so the pages know that it ended.
+    fn end(&mut self) -> Result<Recorder<Arena>, String> {
+        self.pages.clear();
+        self.joining.clear();
+        self.recorder
+            .take()
+            .ok_or_else(|| "the run ended twice".into())
+    }
+
     /// Runs a tick, and tells the pages.
     fn tick(&mut self) -> Result<u64, String> {
         let recorder = self.recorder.as_mut().ok_or("the run ended")?;
@@ -378,7 +393,11 @@ fn play(
 ) -> Result<u8, Failure> {
     let mut start = Instant::now();
     let mut done: u64 = 0;
-    while ticks.is_none_or(|ticks| done < ticks) && !stop.load(SeqCst) {
+    let recorder = loop {
+        // Only `--ticks 0` ends here.
+        if ticks == Some(done) {
+            break lock(live).end();
+        }
         let due = start + Duration::from_nanos(done * SECOND / 60);
         let now = Instant::now();
         if due > now {
@@ -386,18 +405,16 @@ fn play(
         } else if now - due > BREAK {
             start = now - Duration::from_nanos(done * SECOND / 60);
         }
-        lock(live).tick().map_err(failed)?;
+        let mut live = lock(live);
+        // Asked with the lock held: no input comes between the last tick and the end, where no
+        // step would carry it to the pages.
+        if stop.load(SeqCst) || ticks == Some(done + 1) {
+            break live.last_tick();
+        }
+        live.tick().map_err(failed)?;
         done += 1;
     }
-    let mut live = lock(live);
-    // Their threads close the connections, so the pages know that the run ended.
-    live.pages.clear();
-    live.joining.clear();
-    let recorder = live
-        .recorder
-        .take()
-        .ok_or_else(|| failed("the run ended twice"))?;
-    drop(live);
+    .map_err(failed)?;
     let (replay, arena) = recorder.finish().map_err(failed)?;
     write(out, &replay)?;
     let hash = arena.world().hash().map_err(failed)?;
@@ -418,17 +435,11 @@ fn play(
     Ok(DONE)
 }
 
-#[cfg(unix)]
+/// Ctrl+C too, also on Windows, so that the run still writes its replay.
 fn stop_on_signal(stop: &Arc<AtomicBool>) -> io::Result<()> {
     for signal in signal_hook::consts::TERM_SIGNALS {
         signal_hook::flag::register(*signal, Arc::clone(stop))?;
     }
-    Ok(())
-}
-
-/// There, Ctrl+C ends the process without a replay.
-#[cfg(not(unix))]
-fn stop_on_signal(_: &Arc<AtomicBool>) -> io::Result<()> {
     Ok(())
 }
 
@@ -990,12 +1001,54 @@ mod tests {
             Code::NotFound
         );
         drop(live);
-        // Stopped before the first tick.
+        // Stopped before the first tick: that one is the last.
         let door = self::door(Ipv4Addr::LOCALHOST.into());
         stop.store(true, SeqCst);
         play(&door.live, None, &stop, &out, &door).unwrap();
         let replay = kepler_replay::Replay::<Input>::from_bytes(&fs::read(&out).unwrap()).unwrap();
+        assert_eq!(replay.hashes.len(), 2);
+        // `--ticks 0`.
+        let door = self::door(Ipv4Addr::LOCALHOST.into());
+        play(&door.live, Some(0), &AtomicBool::new(false), &out, &door).unwrap();
+        let replay = kepler_replay::Replay::<Input>::from_bytes(&fs::read(&out).unwrap()).unwrap();
         assert_eq!(replay.hashes.len(), 1);
+    }
+
+    #[test]
+    fn no_input_comes_after_the_last_step() {
+        let door = door(Ipv4Addr::LOCALHOST.into());
+        let (sender, heard) = sync_channel(QUEUE);
+        let mut live = lock(&door.live);
+        live.tick().unwrap();
+        live.pages.push(sender);
+        live.hero(vec![Input::Move([0.0, 1.0])]);
+        let recorder = live.last_tick().unwrap();
+        // The step of the last tick carried its input, and nothing more comes.
+        let mut steps = vec![];
+        self::steps(&heard, &mut steps);
+        assert_eq!(steps.len(), 1);
+        assert_eq!(steps[0].inputs, vec![Input::Move([0.0, 1.0])]);
+        assert!(live.pages.is_empty());
+        let arena = GameId("arena".into());
+        let decision = serde_json::json!("stand");
+        assert_eq!(
+            live.act(&arena, "goblin-1", &decision).unwrap_err().code,
+            Code::NotFound
+        );
+        live.hero(vec![Input::Move([1.0, 0.0])]);
+        drop(live);
+        let (replay, _) = recorder.finish().unwrap();
+        assert_eq!(replay.inputs.len(), 1);
+        assert!(replay.inputs.iter().all(|timed| timed.tick < replay.last()));
+    }
+
+    /// Ctrl+C is SIGINT, on Windows too.
+    #[test]
+    fn ctrl_c_stops_the_run_so_that_it_writes_its_replay() {
+        let stop = Arc::new(AtomicBool::new(false));
+        stop_on_signal(&stop).unwrap();
+        signal_hook::low_level::raise(signal_hook::consts::SIGINT).unwrap();
+        assert!(stop.load(SeqCst));
     }
 
     #[test]
