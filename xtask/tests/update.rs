@@ -14,6 +14,7 @@ const GH: &str = r#"#!/bin/sh
 case "$*" in
   *merged*) cat "$MERGED" ;;
   "pr list"*) cat "$PRS" ;;
+  "api --paginate repos/"*"/issues?state=open"*) ;;
   "pr edit"*|"pr comment"*) echo "$*" >> "$(dirname "$PRS")/gh-writes" ;;
 esac
 "#;
