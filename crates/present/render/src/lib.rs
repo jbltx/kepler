@@ -252,9 +252,10 @@ pub struct Figure {
     /// The same on each axis.
     pub scale: f32,
     /// In its own space. One normal for each position. A normal of length zero, as lines and
-    /// points without normals have, is unlit: it shows its color as it is.
-    pub positions: Vec<Vec3>,
-    pub normals: Vec<Vec3>,
+    /// points without normals have, is unlit: it shows its color as it is. Figures that share a
+    /// mesh should share these too, as clones of one `Arc`: then finding them is a pointer test.
+    pub positions: Arc<[Vec3]>,
+    pub normals: Arc<[Vec3]>,
     /// Three for each triangle, counterclockwise from the front, two for each line, or one for each
     /// point: see [`Figure::topology`].
     pub indices: Arc<[u32]>,
@@ -300,8 +301,8 @@ impl Default for Figure {
                 rotation: Quat::IDENTITY,
             },
             scale: 1.0,
-            positions: vec![],
-            normals: vec![],
+            positions: Arc::from([]),
+            normals: Arc::from([]),
             indices: Arc::from([]),
             topology: Topology::Triangles,
             color: [255; 3],
@@ -413,27 +414,42 @@ impl Figure {
     /// The middle and radius of a sphere around it, as it stands.
     #[must_use]
     pub fn bounds(&self) -> (Vec3, f32) {
-        let Some(&first) = self.positions.first() else {
+        self.placed(sphere(&self.positions))
+    }
+
+    /// A sphere around its own positions, as [`sphere`] finds it, where the figure stands.
+    #[must_use]
+    pub(crate) fn placed(&self, (middle, radius): (Option<Vec3>, f32)) -> (Vec3, f32) {
+        let Some(middle) = middle else {
             return (self.at.position, 0.0);
         };
-        let (low, high) = self.positions.iter().fold((first, first), |(l, h), p| {
-            (
-                Vec3::new(l.x.min(p.x), l.y.min(p.y), l.z.min(p.z)),
-                Vec3::new(h.x.max(p.x), h.y.max(p.y), h.z.max(p.z)),
-            )
-        });
-        let middle = (low + high) * 0.5;
-        let radius = self
-            .positions
-            .iter()
-            .map(|&p| (p - middle).length())
-            .fold(0.0, f32::max);
         let scale = self.scale.abs() * turned(self.at.rotation);
         (
             self.at.position + self.at.rotation.rotate(middle * self.scale),
             radius * scale,
         )
     }
+}
+
+/// The middle of the box around `positions` and the radius of a sphere there that holds them:
+/// no middle without positions. Figures that share a mesh share this too, so it is found once.
+#[must_use]
+pub(crate) fn sphere(positions: &[Vec3]) -> (Option<Vec3>, f32) {
+    let Some(&first) = positions.first() else {
+        return (None, 0.0);
+    };
+    let (low, high) = positions.iter().fold((first, first), |(l, h), p| {
+        (
+            Vec3::new(l.x.min(p.x), l.y.min(p.y), l.z.min(p.z)),
+            Vec3::new(h.x.max(p.x), h.y.max(p.y), h.z.max(p.z)),
+        )
+    });
+    let middle = (low + high) * 0.5;
+    let radius = positions
+        .iter()
+        .map(|&p| (p - middle).length())
+        .fold(0.0, f32::max);
+    (Some(middle), radius)
 }
 
 /// How much longer a turn by `q` makes a vector, as the shader turns it: 1 for a quaternion of

@@ -231,7 +231,7 @@ mod tests {
     /// The corners of the box around the figure, in the world.
     fn corners(f: &Figure) -> [Vec3; 8] {
         let (mut low, mut high) = ([f32::MAX; 3], [f32::MIN; 3]);
-        for &p in &f.positions {
+        for &p in f.positions.iter() {
             let p = world(f, p);
             for (k, v) in [p.x, p.y, p.z].into_iter().enumerate() {
                 low[k] = low[k].min(v);
@@ -266,7 +266,7 @@ mod tests {
     fn the_box_of_a_figure_holds_its_mesh() {
         for f in &figures()[..2 * usize::from(ACROSS)] {
             let [low, .., high] = corners(f);
-            for &p in &f.positions {
+            for &p in f.positions.iter() {
                 let p = world(f, p);
                 let inside = |v: f32, low: f32, high: f32| low <= v && v <= high;
                 assert!(

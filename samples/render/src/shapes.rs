@@ -9,7 +9,7 @@ use std::sync::Arc;
 /// A sphere of radius one, with U around and V from the top down.
 #[derive(Clone, Debug)]
 pub struct Sphere {
-    pub positions: Vec<Vec3>,
+    pub positions: Arc<[Vec3]>,
     pub uvs: Arc<[[f32; 2]]>,
     pub indices: Arc<[u32]>,
 }
@@ -41,7 +41,7 @@ impl Sphere {
             }
         }
         Self {
-            positions,
+            positions: positions.into(),
             uvs: uvs.into(),
             indices: indices.into(),
         }

@@ -378,8 +378,8 @@ fn figure(at: Transform, scale: f32, s: Skinned) -> Figure {
     Figure {
         at,
         scale,
-        positions: s.positions,
-        normals: s.normals,
+        positions: s.positions.into(),
+        normals: s.normals.into(),
         indices: s.indices,
         topology: match s.mode {
             Mode::Triangles => Topology::Triangles,
@@ -490,7 +490,7 @@ pub fn digests(ticks: u64) -> Vec<u64> {
             // FNV-1a over the bits of each position and normal.
             let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
             for figure in posed.figures(Transform::default(), 1.0) {
-                let numbers = figure.positions.iter().chain(&figure.normals);
+                let numbers = figure.positions.iter().chain(figure.normals.iter());
                 for bits in numbers.flat_map(|v| [v.x, v.y, v.z]).map(f32::to_bits) {
                     for byte in bits.to_le_bytes() {
                         hash = (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);

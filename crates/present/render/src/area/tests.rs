@@ -1014,10 +1014,10 @@ fn a_light_that_shows_has_its_own_shape() {
             for (middle, n) in &back {
                 assert!(n.dot(along) * (*middle - at).dot(along) > 0.0, "away");
             }
-            for (&p, &n) in dark.positions.iter().zip(&dark.normals) {
+            for (&p, &n) in dark.positions.iter().zip(dark.normals.iter()) {
                 assert!(n.dot(p - at) > 0.0, "away");
             }
-            for &p in &glowing.positions {
+            for &p in glowing.positions.iter() {
                 let d = p - at;
                 let off = d - along * d.dot(along);
                 assert!((off.length() - lamp.radius).abs() < 1e-4);
@@ -1030,7 +1030,7 @@ fn a_light_that_shows_has_its_own_shape() {
             assert!((backs - sum).abs() < 1e-4);
             assert!(dark.normals.iter().all(|&n| n == -toward));
             // Behind the light, so that it doesn't light its own back.
-            for &p in &dark.positions {
+            for &p in dark.positions.iter() {
                 assert!((p - at).dot(toward) < -SMALLEST_AREA * 0.9);
                 assert_eq!(
                     shade(&lamp, &surface(-toward, 0.5, 0.0), -toward, p),

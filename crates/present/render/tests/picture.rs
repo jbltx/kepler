@@ -238,8 +238,9 @@ fn a_figure_is_drawn_where_its_transform_puts_it() {
             Vec3::new(-0.25, 0.0, 0.25),
             Vec3::new(0.25, 0.0, 0.25),
             Vec3::new(0.25, 0.0, -0.25),
-        ],
-        normals: vec![Vec3::Y; 4],
+        ]
+        .into(),
+        normals: vec![Vec3::Y; 4].into(),
         indices: vec![0, 1, 2, 0, 2, 3].into(),
         color: [30, 30, 220],
         uvs: [].into(),
@@ -274,8 +275,8 @@ fn tile(x: f32, uv: impl Fn(f32, f32) -> [f32; 2]) -> Figure {
             rotation: Quat::IDENTITY,
         },
         scale: 1.0,
-        positions: corners.map(|[x, z]| Vec3::new(x, 0.0, z)).to_vec(),
-        normals: vec![Vec3::Y; 4],
+        positions: corners.map(|[x, z]| Vec3::new(x, 0.0, z)).to_vec().into(),
+        normals: vec![Vec3::Y; 4].into(),
         indices: vec![0, 1, 2, 0, 2, 3].into(),
         color: [255, 255, 255],
         uvs: corners.map(|[x, z]| uv(x, z)).to_vec().into(),
@@ -898,7 +899,7 @@ fn the_back_of_a_figure_shows_only_if_it_has_two_sides_and_then_is_lit_as_its_fr
     // Facing down, so that the eye above sees its back.
     let down = |x| Figure {
         color: [230, 230, 20],
-        normals: vec![-Vec3::Y; 4],
+        normals: vec![-Vec3::Y; 4].into(),
         indices: vec![0, 2, 1, 0, 3, 2].into(),
         ..tile(x, across)
     };
@@ -1063,8 +1064,8 @@ fn lines_and_points_without_normals_show_their_color_unlit() {
             position: Vec3::new(-1.5, 0.5, 0.0),
             rotation: Quat::IDENTITY,
         },
-        normals: vec![Vec3::ZERO; grid.len()],
-        positions: grid,
+        normals: vec![Vec3::ZERO; grid.len()].into(),
+        positions: grid.into(),
         indices: (0..count).collect(),
         topology: Topology::Lines,
         color: [200, 30, 30],
@@ -1085,9 +1086,9 @@ fn lines_and_points_without_normals_show_their_color_unlit() {
             position: Vec3::new(1.5, 0.5, 0.0),
             rotation: Quat::IDENTITY,
         },
-        normals: vec![Vec3::ZERO; points.len()],
+        normals: vec![Vec3::ZERO; points.len()].into(),
         indices: (0..u32::try_from(points.len()).unwrap()).collect(),
-        positions: points,
+        positions: points.into(),
         topology: Topology::Points,
         color: [30, 30, 200],
         ..Figure::default()
