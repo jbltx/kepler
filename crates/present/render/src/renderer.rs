@@ -2746,30 +2746,38 @@ mod tests {
     }
 
     /// Blends share with none, so grouping never compares them: 50 clones of one blend cost no
-    /// comparison, not 50 × 49 / 2.
+    /// comparison, not 50 × 49 / 2. 50 opaque clones share one draw, and each after the first
+    /// is compared once, with that draw.
     #[test]
     fn grouping_never_compares_blends() {
-        let blend = Figure {
-            alpha: Alpha::Blend,
-            ..triangle(0.0)
+        let group = |alpha: Alpha| {
+            let figures = vec![
+                Figure {
+                    alpha,
+                    ..triangle(0.0)
+                };
+                50
+            ];
+            let kinds = figures.iter().enumerate().map(|(index, figure)| Alike {
+                figure,
+                index,
+                set: set(0),
+                look: Look::of(figure),
+                variant: Variant::of(figure),
+                casts: true,
+            });
+            let mut compared = 0;
+            let sizes: Vec<usize> = grouped(kinds, true, |a, b| {
+                compared += 1;
+                a.shares(b)
+            })
+            .iter()
+            .map(|(_, members)| members.len())
+            .collect();
+            (compared, sizes)
         };
-        let figures = vec![blend; 50];
-        let kinds = figures.iter().enumerate().map(|(index, figure)| Alike {
-            figure,
-            index,
-            set: set(0),
-            look: Look::of(figure),
-            variant: Variant::of(figure),
-            casts: true,
-        });
-        let mut compared = 0;
-        let groups = grouped(kinds, true, |a, b| {
-            compared += 1;
-            a.shares(b)
-        });
-        assert_eq!(compared, 0);
-        assert_eq!(groups.len(), figures.len());
-        assert!(groups.iter().all(|(_, members)| members.len() == 1));
+        assert_eq!(group(Alpha::Blend), (0, vec![1; 50]));
+        assert_eq!(group(Alpha::Opaque), (49, vec![50]));
     }
 
     /// In A1, B, A2, where A1 and A2 share a draw, A2 draws before B. Where A2 and B are at
@@ -2832,8 +2840,8 @@ mod tests {
             let at = 4 * (28 * 64 + 26);
             [pixels[at], pixels[at + 1], pixels[at + 2]]
         };
+        let (shared, alone) = (middle(true), middle(false));
         if draws {
-            let (shared, alone) = (middle(true), middle(false));
             assert!(shared[0] > 100 && shared[1] < 50, "A2 shows: {shared:?}");
             assert!(alone[1] > 100 && alone[0] < 50, "B shows: {alone:?}");
         }
