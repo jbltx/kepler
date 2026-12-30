@@ -29,7 +29,10 @@ test ! -e "$root/coverage-fails"
 
 fn git(folder: &Path, args: &[&str]) -> String {
     let mut git = Command::new("git");
-    git.arg("-C").arg(folder).args(args);
+    // `update` must not race with maintenance that this started either.
+    git.args(["-c", "maintenance.auto=false", "-C"])
+        .arg(folder)
+        .args(args);
     identify(&mut git);
     let out = git.output().unwrap();
     assert!(out.status.success(), "{args:?}: {out:?}");
@@ -237,8 +240,18 @@ fn crates_of_both_sides_stay() {
     fixture.add_crate("c");
     let main = fixture.commit("main");
 
-    let out = fixture.update("1", &[(1, None)]);
+    let trace = fixture.root.join("trace");
+    let vars = [("GIT_TRACE2", trace.to_str().unwrap())];
+    let out = fixture.xtask(&["update", "1"], &[(1, None)], &[], &vars);
     assert!(out.status.success(), "{out:?}");
+    // Maintenance in the background could prune the checkout of a later run while git makes it.
+    // Only the push to the bare repository may start it, over there.
+    let trace = fs::read_to_string(trace).unwrap();
+    let started: Vec<&str> = trace
+        .lines()
+        .filter(|line| line.contains("cmd_name maintenance") && !line.contains("receive-pack"))
+        .collect();
+    assert!(started.is_empty(), "{started:?}");
     assert!(fixture.has("b1", &main) && fixture.has("b1", &before));
     assert_eq!(fixture.at("main"), main);
     let manifest = fixture.show("b1", "Cargo.toml");
