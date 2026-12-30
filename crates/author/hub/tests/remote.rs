@@ -4,7 +4,7 @@ mod support;
 
 use std::{
     fs,
-    io::{Read, Write},
+    io::{self, ErrorKind, Read, Write},
     net::{SocketAddr, TcpListener, TcpStream},
     sync::Arc,
     thread,
@@ -271,18 +271,45 @@ fn without_tls_there_is_no_answer() {
     let hub = Hub::new(&project, Limits::default());
     let mut raw = TcpStream::connect(hub.address).unwrap();
     let (host, token) = (hub.address, &hub.ada);
-    write!(
-        raw,
+    let request = format!(
         "GET / HTTP/1.1\r\nHost: {host}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\
          Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
          Authorization: Bearer {token}\r\n\r\n"
-    )
-    .unwrap();
+    );
+    send_unless_hung_up(&mut raw, request.as_bytes()).unwrap();
     let mut answer = Vec::new();
     let _ = raw.read_to_end(&mut answer);
     // At most the alert that says that this is no TLS.
     assert!(answer.len() <= 7, "{answer:?}");
     drop(hub.join(&hub.ada).unwrap());
+}
+
+/// Writes `bytes`, but a hub that hangs up first is no error. The hub may answer the first
+/// bytes that aren't TLS with an alert and close while the rest are still on their way: then
+/// the write gets a reset or a broken pipe, and that is the "no answer" the test wants.
+fn send_unless_hung_up(to: &mut impl Write, bytes: &[u8]) -> io::Result<()> {
+    match to.write_all(bytes) {
+        Err(e) if matches!(e.kind(), ErrorKind::ConnectionReset | ErrorKind::BrokenPipe) => Ok(()),
+        other => other,
+    }
+}
+
+#[test]
+fn a_hub_that_hangs_up_during_the_write_is_no_answer_either() {
+    struct HungUp(ErrorKind);
+    impl Write for HungUp {
+        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+            Err(self.0.into())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    for kind in [ErrorKind::ConnectionReset, ErrorKind::BrokenPipe] {
+        send_unless_hung_up(&mut HungUp(kind), b"GET /").unwrap();
+    }
+    let other = send_unless_hung_up(&mut HungUp(ErrorKind::PermissionDenied), b"GET /");
+    assert_eq!(other.unwrap_err().kind(), ErrorKind::PermissionDenied);
 }
 
 #[test]
