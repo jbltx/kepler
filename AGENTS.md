@@ -72,7 +72,7 @@ A change that shows on screen, such as a render, UI or animation change, puts pi
 ## How a PR merges
 
 1. Before you push, run the quick checks: `cargo fmt --all --check`, `cargo xtask rules`, Clippy of the crates you changed and of those that directly use them, and `cargo xtask coverage --like-ci`. The last runs all tests without a graphics card or a sound card, as on CI's machine, and fails if line coverage drops below `gates/baselines/`. CI runs the full `cargo xtask gate`. The check is named `gate`. Whoever pushed waits for it, and fixes it if it fails.
-2. A reviewer posts findings once, while CI runs. A P0 or P1 holds the PR back until a fixer has handled it. P2 and below don't: they go into a follow-up PR. Docs and small fixes need no review. There is no second round: the gates carry the weight, and they get stricter after each PR (see [#122](https://github.com/jbltx/kepler/issues/122)). A gate measured against `gates/baselines/` may not get worse.
+2. The app `agents-crew-review` posts findings once, while CI runs (decision 0011): another model than the author's, one thread per finding. A P0 or P1 holds the PR back until a fixer has handled it. P2 and below don't: they go into a follow-up PR. Docs and small fixes need no review. There is no second round: the gates carry the weight, and they get stricter after each PR (see [#122](https://github.com/jbltx/kepler/issues/122)). A gate measured against `gates/baselines/` may not get worse.
 
    **The review record** is one comment on the PR, from an account that can write to the repository. Its first line is exactly this, then nothing or a `.` and more:
 
@@ -82,8 +82,7 @@ A change that shows on screen, such as a render, UI or animation change, puts pi
 
    The model, the effort (`minimal`, `low`, `medium`, `high`, `xhigh` or `max`) and the number of findings at each level, also when it is 0. Post one record per PR, also for a clean review: a script counts them. Without a review, the description needs a line `No review: <reason>`. That works for docs and tests, or for a `fix` without `!` that changes at most 20 other lines, none in `crates/sim/`, `gates/`, `.github/`, `xtask/`, `.cargo/`, `rust-toolchain.toml` or a `clippy.toml`. A PR with only docs, or one that a bot opened, needs neither. `cargo xtask rules` checks the record of the PR that `KEPLER_PR_NUMBER` names.
 
-3. The coordinator sets the commit status `review` on the last commit. A new commit needs a new one:
-   `gh api repos/jbltx/kepler/statuses/<sha> -f state=success -f context=review`
+3. `agents-crew-review` sets the commit status `review` on the head once every P0 is fixed and every P1 answered. It checks again on each push and reply, and never reviews again. A P0 answered only with words labels the PR `blocked`, and the app judges the answer. A person can still accept a finding with `/crew accept` in its thread.
 4. The coordinator turns on auto-merge: `gh pr merge --auto --squash`. GitHub merges the PR as soon as `gate` and `review` pass. Only the coordinator does this.
 
    A later merge can make the PR conflict with `main`. Then no CI runs and it never merges. The workflow `pipeline.yml` merges `main` into each PR that is behind, after each push to `main`, or labels it `needs-merge` (see Labels). Either way the new head needs `review` again.
@@ -95,7 +94,7 @@ In a stack, the coordinator sets `review` on a PR only once the PR below it has 
 
 After a merge, CI on `main` opens a `chore(baselines): stricter after #…` PR with the numbers that got better. It sets `gate` and `review` itself and merges by itself.
 
-**A looser gate** fails CI, for example a new exception, an equivalent mutant, a higher budget or a new golden file. A reviewer who didn't write the PR judges only whether the gate gets weaker for a good reason. If so, the coordinator sets the status `gate-review` on the last commit. The check `loosening` runs on that status and turns green, with no rerun of the gate:
+**A looser gate** fails CI, for example a new exception, an equivalent mutant, a higher budget or a new golden file. A reviewer who didn't write the PR judges only whether the gate gets weaker for a good reason. The app `agents-crew-review` does that on its own (`.github/approvals.yml`, decision 0011): it sets the status `gate-review` on the last commit when the reason holds. The owner can still set it by hand. The check `loosening` runs on that status and turns green, with no rerun of the gate:
    `gh api repos/jbltx/kepler/statuses/<sha> -f state=success -f context=gate-review`
 CI counts it only from the owner or this repo's bot, and never for a fork.
 
