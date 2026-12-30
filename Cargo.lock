@@ -1672,6 +1672,7 @@ dependencies = [
  "kepler-blocks",
  "kepler-content",
  "kepler-hub",
+ "kepler-netsim",
  "kepler-protocol",
  "kepler-replay",
  "kepler-server",
