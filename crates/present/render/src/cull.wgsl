@@ -22,8 +22,8 @@ struct Params {
     batches: u32,
     // Where the draws start in `state`: first those of `early`, then those of `late`.
     args_at: u32,
-    // Of the picture, in pixels. The pyramid's level 0 may be larger: see `padded` in `cull.rs`.
-    size: vec2u,
+    // The picture, in pixels.
+    frame: vec2u,
 }
 
 @group(0) @binding(0) var<uniform> p: Params;
@@ -35,7 +35,8 @@ struct Params {
 @group(0) @binding(3) var<storage, read_write> out: array<u32>;
 // Whether each instance was visible in the last frame, then the indirect draws.
 @group(0) @binding(4) var<storage, read_write> state: array<u32>;
-// The farthest linear depth of each block, in metres. `early` doesn't read it.
+// The farthest linear depth of each block, in metres. `early` doesn't read it. Texel `t` of level
+// `l` covers the pixels `t << l` up to `(t + 1) << l`, see `cull_depth.wgsl`.
 @group(0) @binding(5) var hiz: texture_2d<f32>;
 
 const WORDS: u32 = 15u;
@@ -85,27 +86,25 @@ fn hidden(c: vec3f, r: f32) -> bool {
         low = min(low, ndc);
         high = max(high, ndc);
     }
-    let size = vec2f(p.size);
+    let size = vec2f(p.frame);
     // In pixels, down, one more on each side for the rounding of the rasterizer.
     let a = max((vec2f(low.x, -high.y) * 0.5 + 0.5) * size - 1.0, vec2f(0.0));
     let b = min((vec2f(high.x, -low.y) * 0.5 + 0.5) * size + 1.0, size - 1.0);
     if any(b < a) {
         return false;
     }
-    // The level where the rectangle is at most two texels wide.
+    // The level where the rectangle is at most three texels wide.
     let extent = max(b.x - a.x, b.y - a.y);
     var level = 0u;
     if extent > 2.0 {
         level = min(u32(ceil(log2(extent * 0.5))), textureNumLevels(hiz) - 1u);
     }
-    // Level 0 is padded so that each level halves exactly: texel `t` of a level covers pixels
-    // `t << level` up to `(t + 1) << level`, and the rectangle needs no texel more.
-    let low_texel = vec2i(vec2u(a) >> vec2u(level));
-    let high_texel = vec2i(vec2u(b) >> vec2u(level));
+    let low_texel = vec2u(a) >> vec2u(level);
+    let high_texel = vec2u(b) >> vec2u(level);
     var farthest = 0.0;
     for (var y = low_texel.y; y <= high_texel.y; y++) {
         for (var x = low_texel.x; x <= high_texel.x; x++) {
-            farthest = max(farthest, textureLoad(hiz, vec2i(x, y), i32(level)).r);
+            farthest = max(farthest, textureLoad(hiz, vec2u(x, y), level).r);
         }
     }
     // A step `e` of the depth buffer is `e * z * z * (far - near) / (near * far)` metres at depth

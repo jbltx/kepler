@@ -177,14 +177,15 @@ impl State {
         self.on.get(id).copied().unwrap_or(false)
     }
 
-    /// How the renderers cull: off only where the sample has a culling switch and it is off.
+    /// How the renderers cull: as the switch decides, only where the sample has a culling switch
+    /// and it is on. Else not at all, as the renderer's default.
     #[must_use]
     pub fn culling(&self, sample: &Sample) -> Culling {
-        let off = sample
+        let on = sample
             .toggles
             .iter()
-            .any(|t| matches!(t.kind, Kind::Culling) && !self.is_on(t.id));
-        if off { Culling::Off } else { Culling::Auto }
+            .any(|t| matches!(t.kind, Kind::Culling) && self.is_on(t.id));
+        if on { Culling::Auto } else { Culling::Off }
     }
 
     /// Turns the switch with key `n`, from 1. `false` if there is none.
