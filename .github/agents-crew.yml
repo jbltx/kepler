@@ -25,6 +25,16 @@ review:
   # Run before the model, which has no network: its output fills {context} in the brief. Without
   # GITHUB_ACTIONS, `cargo xtask loosening` only prints what it finds and sets no status.
   context:
+    # The PR's title and description, the issues it closes (GitHub's own links, this repo only)
+    # and the files it changes: what scope, change files and the title are checked against.
+    full: >-
+      gh pr view {number} -R {repo} --json title,body,files,closingIssuesReferences
+      --jq '"PR title: " + .title + "\n\nPR description:\n" + .body
+      + "\n\nChanged files:\n" + ([.files[].path] | join("\n"))' &&
+      for n in $(gh pr view {number} -R {repo} --json closingIssuesReferences
+      --jq '.closingIssuesReferences[] | select(.repository.owner.login + "/" + .repository.name == "{repo}") | .number');
+      do gh issue view "$n" -R {repo} --json number,title,body
+      --jq '"\nCloses issue #" + (.number|tostring) + ": " + .title + "\n\n" + .body'; done
     loosening: >-
       cargo xtask loosening {number} {head} &&
       gh pr view {number} -R {repo} --json title,body --jq '"PR: " + .title + "\n\n" + .body'
