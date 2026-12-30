@@ -1042,13 +1042,31 @@ mod tests {
         assert!(replay.inputs.iter().all(|timed| timed.tick < replay.last()));
     }
 
-    /// Ctrl+C is SIGINT, on Windows too.
+    /// Ctrl+C is SIGINT, on Windows too. A signal reaches every handler of the process, so the
+    /// test raises it in a process of its own: here it would stop the hosts of other tests.
     #[test]
     fn ctrl_c_stops_the_run_so_that_it_writes_its_replay() {
+        const ALONE: &str = "KEPLER_TEST_CTRL_C_ALONE";
         let stop = Arc::new(AtomicBool::new(false));
         stop_on_signal(&stop).unwrap();
-        signal_hook::low_level::raise(signal_hook::consts::SIGINT).unwrap();
-        assert!(stop.load(SeqCst));
+        if std::env::var_os(ALONE).is_some() {
+            signal_hook::low_level::raise(signal_hook::consts::SIGINT).unwrap();
+            assert!(stop.load(SeqCst));
+            return;
+        }
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "live::tests::ctrl_c_stops_the_run_so_that_it_writes_its_replay",
+            ])
+            .env(ALONE, "1")
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success(), "{text}");
+        assert!(text.contains("1 passed"), "{text}");
+        // Stands for the host of another test in this process.
+        assert!(!stop.load(SeqCst));
     }
 
     #[test]
