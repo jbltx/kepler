@@ -87,7 +87,9 @@ mod kind {
     pub const RELIABLE: u8 = 9;
 }
 
-/// Whether `bytes` are a [`Message::Snapshot`], which is worth only until the next one.
+/// Whether `bytes` are a [`Message::Snapshot`], which is worth only until the next one. Only the
+/// native socket sends snapshots: a browser is only a client.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn is_snapshot(bytes: &[u8]) -> bool {
     bytes.first() == Some(&kind::SNAPSHOT)
 }
