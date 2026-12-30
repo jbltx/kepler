@@ -1273,6 +1273,9 @@ mod tests {
         lose(&mut live, &heard, &mut seen);
         let game = live.recorder().unwrap().game();
         assert_eq!(game.outcome(), Some(kepler_arena::Outcome::Lost));
+        // The session can tell a lost round from losing sight.
+        let round = |live: &mut Live| live.sense(&arena, "goblin-1").unwrap().1["round"].clone();
+        assert_eq!(round(&mut live), "lost");
         for _ in 0..30 {
             live.tick().unwrap();
         }
@@ -1285,6 +1288,7 @@ mod tests {
         let game = live.recorder().unwrap().game();
         assert_eq!(game.outcome(), None);
         assert_eq!(game.world().tick(), restart + 1);
+        assert_eq!(round(&mut live), "running");
         assert_eq!(live.drive(&arena, "goblin-1"), Ok(DEADLINE));
         assert_eq!(live.act(&arena, "goblin-1", &walk), Ok(restart + 1));
         live.hero(vec![Input::Move([0.0, 1.0])]);

@@ -134,29 +134,40 @@ pub(crate) struct Line {
     pub until: u64,
 }
 
+/// Somebody who went down, as a driven character saw it.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Fall {
+    pub who: Entity,
+    /// The tick at whose end it went down.
+    pub tick: u64,
+}
+
 /// What somebody outside decided for a character: what it does and what it says. Each ends by
-/// itself.
+/// itself. It also keeps who went down while the character was aware of them, or the character
+/// itself, so that a session can tell a death from losing sight.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Mind {
     pub holds: Option<Holds>,
     pub line: Option<Line>,
+    /// Oldest first.
+    pub falls: Vec<Fall>,
 }
 
 impl Mind {
-    /// Drops what ended before `tick`. Whether something is left.
-    pub fn forget(&mut self, tick: u64) -> bool {
+    /// Drops the decision and the words that ended before `tick`. The falls stay for the round.
+    pub fn forget(&mut self, tick: u64) {
         if self.holds.is_some_and(|h| tick >= h.until) {
             self.holds = None;
         }
         if self.line.as_ref().is_some_and(|l| tick >= l.until) {
             self.line = None;
         }
-        self.holds.is_some() || self.line.is_some()
     }
 }
 
-/// The decisions that hold and the words that show, by character. Empty until somebody drives one,
-/// so a game without drivers keeps its state hashes.
+/// The decisions that hold, the words that show and the falls seen, by character. Only a character
+/// that took a decision or words this round has one, and keeps it until the round ends. Empty until
+/// somebody drives one, so a game without drivers keeps its state hashes.
 #[derive(Default, Serialize, Deserialize)]
 pub(crate) struct Minds(pub BTreeMap<Entity, Mind>);
 
@@ -181,6 +192,33 @@ pub struct Sight {
     pub decision: Option<Decision>,
     /// The first tick that it no longer holds.
     pub until: Option<u64>,
+    /// Whether the round runs, or how it ended.
+    pub round: RoundState,
+    /// How often the player can still go down this round.
+    pub lives: u32,
+    /// Who went down this round while the character was aware of them, and the character itself
+    /// if it did, oldest first. Only since the character's first decision or words this round.
+    pub deaths: Vec<Death>,
+}
+
+/// Whether a round runs, or how it ended. A new round starts at once, with `running`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RoundState {
+    Running,
+    /// Everybody on another team than the player's is down.
+    Won,
+    /// The player is down with no life left.
+    Lost,
+}
+
+/// Somebody who went down.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Death {
+    pub name: String,
+    /// The tick at whose end it went down.
+    pub tick: u64,
 }
 
 /// Somebody, as a character sees it.
@@ -189,7 +227,7 @@ pub struct Sight {
 pub struct Seen {
     pub name: String,
     pub team: Option<String>,
-    /// Of the feet.
+    /// Of the feet. Of the pelvis of its ragdoll while it is down.
     pub position: [f64; 3],
     pub health: Option<f64>,
 }

@@ -3,7 +3,8 @@
 use crate::behavior::Behavior;
 use crate::chase::{self, Strides};
 use crate::minds::{
-    DEADLINE, Decision, Holds, Line, MOST_WORDS, Minds, Order, SAYS_FOR, Seen, Sight,
+    DEADLINE, Death, Decision, Holds, Line, MOST_WORDS, Minds, Order, RoundState, SAYS_FOR, Seen,
+    Sight,
 };
 use crate::perception::{self, Aware, Facing, START_FACING, start_facing};
 use crate::regions::{self, Applied};
@@ -499,9 +500,7 @@ impl Arena {
         let mut minds = self.world.resource_mut::<Minds>();
         let mind = minds.0.entry(character).or_default();
         mind.line = line;
-        if !mind.forget(self.world.tick()) {
-            minds.0.remove(&character);
-        }
+        mind.forget(self.world.tick());
         Ok(())
     }
 
@@ -540,15 +539,23 @@ impl Arena {
         Ok(())
     }
 
-    /// What a character perceives: itself, whom it saw when it last looked, and the decision that
-    /// holds. `None` if nobody has this name or it stands nowhere.
+    /// What a character perceives: itself, whom it saw when it last looked, the decision that
+    /// holds, the round and the deaths that it saw. Also while it is down. `None` if nobody has
+    /// this name.
     #[must_use]
     pub fn sight(&self, name: &str) -> Option<Sight> {
         let character = self.entity(name)?;
+        let name_of = |entity: Entity| self.names().find(|(_, e)| *e == entity).map(|(n, _)| n);
         let seen = |entity: Entity| {
-            let (name, _) = self.names().find(|(_, e)| *e == entity)?;
+            let name = name_of(entity)?;
             let index = self.entities.iter().position(|e| *e == entity)?;
-            let position = self.world.read::<Anchor>().get(entity)?.position;
+            let anchor = self.world.read::<Anchor>().get(entity).map(|a| a.position);
+            let pelvis = || {
+                let (_, at) = *rounds::ragdoll(&self.world, entity).first()?;
+                let p = at.position;
+                Some([f64::from(p.x), f64::from(p.y), f64::from(p.z)])
+            };
+            let position = anchor.or_else(pelvis)?;
             Some(Seen {
                 team: self.setup.scene.placements[index].team.clone(),
                 health: self.value(&name, "Health"),
@@ -565,12 +572,19 @@ impl Arena {
             .read::<Facing>()
             .get(character)
             .map_or(START_FACING, |f| f.0);
-        let mind = self
-            .world
-            .resource::<Minds>()
-            .0
-            .get(&character)
-            .and_then(|m| m.holds);
+        let minds = self.world.resource::<Minds>();
+        let falls = minds.0.get(&character).map_or(&[][..], |m| &m.falls);
+        let deaths = falls
+            .iter()
+            .filter_map(|fall| {
+                Some(Death {
+                    name: name_of(fall.who)?,
+                    tick: fall.tick,
+                })
+            })
+            .collect();
+        let mind = minds.0.get(&character).and_then(|m| m.holds);
+        drop(minds);
         let mind = mind.filter(|m| self.world.tick() < m.until);
         let decision = mind.and_then(|m| match m.order {
             Order::Walk(way) => Some(Decision::Walk(way)),
@@ -588,6 +602,13 @@ impl Arena {
             sees,
             decision,
             until: mind.map(|m| m.until),
+            round: match self.outcome() {
+                None => RoundState::Running,
+                Some(Outcome::Won) => RoundState::Won,
+                Some(Outcome::Lost) => RoundState::Lost,
+            },
+            lives: self.world.resource::<Round>().lives,
+            deaths,
         })
     }
 }

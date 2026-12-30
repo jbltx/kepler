@@ -1,7 +1,8 @@
 //! Goblins that somebody drives: decisions, their deadline in ticks, and replays without anybody.
 
 use kepler_arena::{
-    Action, Arena, DEADLINE, DOCUMENTS, Decision, Input, MOST_WORDS, NotTaken, SAYS_FOR, Setup,
+    Action, Arena, DEADLINE, DOCUMENTS, Death, Decision, Input, MOST_WORDS, NotTaken, RoundState,
+    SAYS_FOR, Setup,
 };
 use kepler_replay::{Game, Recorder, play};
 use std::sync::Arc;
@@ -466,4 +467,104 @@ fn a_replay_says_the_same_words_at_the_same_ticks() {
     let mut alone = fresh();
     advance(&mut alone, 125);
     assert_ne!(alone.world().hash(), game.world().hash());
+}
+
+fn deaths(arena: &Arena, name: &str) -> Vec<String> {
+    let sight = arena.sight(name).unwrap();
+    sight.deaths.into_iter().map(|d| d.name).collect()
+}
+
+/// A session can tell a death from losing sight: the sight keeps who went down while the goblin
+/// was aware of them, for the whole round, also after the hero stands up again.
+#[test]
+fn a_driven_goblin_keeps_the_deaths_it_saw_and_the_round_says_how_it_ended() {
+    let mut arena = weak_hero();
+    // goblin-2 is driven too, but it sees nobody.
+    arena.input(&say("goblin-2", "")).unwrap();
+    arena.input(&Input::Move([0.0, -1.0])).unwrap();
+    walk_until_it_sees(&mut arena);
+    // Chasing it, the goblin sees it go down.
+    let chase = decide("goblin-1", Decision::Chase("player-1".into()));
+    arena.input(&chase).unwrap();
+    let sight = arena.sight("goblin-1").unwrap();
+    assert_eq!((sight.round, sight.lives), (RoundState::Running, 2));
+    assert_eq!(sight.deaths, []);
+    let mut fell = None;
+    for _ in 0..DEADLINE {
+        let tick = arena.world().tick();
+        arena.tick().unwrap();
+        if is_down(&arena, "player-1") {
+            fell = Some(tick);
+            break;
+        }
+    }
+    let fell = fell.expect("the hero never went down");
+    assert_eq!(arena.aware_of("goblin-2"), Vec::<String>::new());
+    let sight = arena.sight("goblin-1").unwrap();
+    let death = Death {
+        name: "player-1".into(),
+        tick: fell,
+    };
+    assert_eq!((sight.round, sight.lives), (RoundState::Running, 1));
+    assert_eq!(sight.deaths, std::slice::from_ref(&death));
+    assert_eq!(deaths(&arena, "goblin-2"), Vec::<String>::new());
+    while is_down(&arena, "player-1") {
+        arena.tick().unwrap();
+    }
+    assert_eq!(arena.sight("goblin-1").unwrap().deaths, [death]);
+    arena.input(&Input::Move([0.0, -1.0])).unwrap();
+    while arena.outcome().is_none() {
+        arena.tick().unwrap();
+    }
+    let sight = arena.sight("goblin-1").unwrap();
+    assert_eq!((sight.round, sight.lives), (RoundState::Lost, 0));
+    // A new round forgets them.
+    arena.input(&Input::Restart).unwrap();
+    let sight = arena.sight("goblin-1").unwrap();
+    assert_eq!((sight.round, sight.lives), (RoundState::Running, 2));
+    assert_eq!(sight.deaths, []);
+}
+
+/// A goblin that went down still senses: it lies where its ragdoll is, and says that it died.
+#[test]
+fn a_driven_goblin_that_went_down_still_senses_its_own_death() {
+    let mut texts = DOCUMENTS.map(|(name, text)| (name, text.to_owned()));
+    // Everybody in the lava: the hero falls first, then a second later both goblins do.
+    for (from, to) in [
+        (
+            "    position: [0, 0, 0]\n    team: Player\n",
+            "    position: [0, 0, 10]\n    team: Player\n    attributeOverrides:\n      Health: 5\n",
+        ),
+        ("position: [5, 0, 3]", "position: [1, 0, 10]"),
+        ("      Health: 60\n", "      Health: 10\n"),
+        (
+            "    position: [-4, 0, 6]\n",
+            "    position: [-1, 0, 10]\n    attributeOverrides:\n      Health: 10\n",
+        ),
+    ] {
+        let (_, text) = texts
+            .iter_mut()
+            .find(|(name, _)| *name == "arena_scene.yaml")
+            .unwrap();
+        assert!(text.contains(from), "the scene has no {from:?}");
+        *text = text.replacen(from, to, 1);
+    }
+    let texts: Vec<_> = texts.iter().map(|(n, t)| (*n, &t[..])).collect();
+    let mut arena = Arena::new(&Arc::new(Setup::from_texts(&texts).unwrap()), 7);
+    arena.input(&say("goblin-1", "")).unwrap();
+    while arena.outcome().is_none() {
+        assert!(arena.world().tick() < 600, "the round never ended");
+        arena.tick().unwrap();
+    }
+    assert!(is_down(&arena, "goblin-1"));
+    let sight = arena
+        .sight("goblin-1")
+        .expect("a goblin that is down senses");
+    assert_eq!(sight.round, RoundState::Won);
+    assert!(deaths(&arena, "goblin-1").contains(&"goblin-1".to_owned()));
+    assert_eq!(sight.me.health, Some(0.0));
+    assert_eq!(sight.sees, []);
+    // Its pelvis lies near where it went down, in the lava.
+    let [x, _, z] = sight.me.position;
+    assert!((x - 1.0).abs() < 1.0 && (z - 10.0).abs() < 1.0, "{x} {z}");
 }
