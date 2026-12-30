@@ -2,7 +2,7 @@
 # our machines. Read from `main` only, so a PR can't change how it is handled. Decision 0011.
 
 # Roles switched on, one at a time. A role not listed does nothing here.
-roles: [approvals, review]
+roles: [approvals, review, bench]
 
 # Whose `ready` and `plan` labels count. The crew apps are always trusted.
 trusted_actors: [jbltx]
@@ -49,6 +49,8 @@ steward:
   per_head: 3
   per_pr: 10
 
+# Render PRs run main and their head on the owner's Mac, interleaved, and `bench` fails when a scene's
+# median is more than 3 % and more than 0.05 ms slower. A PR labelled `bench-manual` is benched by hand.
 bench:
   paths: ["crates/present/render/**", "samples/render/**"]
   build: cargo build --release --locked -p kepler-render-samples
