@@ -104,7 +104,16 @@ fn sync_with(repo: &str, update: &mut dyn FnMut(&Pr) -> Result<Outcome>, gh: Gh)
                     comment_once(repo, at.number, &body, gh)
                 })
             }
-            Ok(Outcome::Current | Outcome::Merged) => set_label(repo, pr, NEEDS_MERGE, false, gh),
+            Ok(Outcome::Current { prs } | Outcome::Merged { prs }) => {
+                // A PR below in the stack may have had the label from an earlier conflict. Its own
+                // turn never comes when it goes into another PR's branch.
+                let stack = all
+                    .iter()
+                    .filter(|other| other.number != number && prs.contains(&other.number));
+                stack
+                    .chain([pr])
+                    .try_for_each(|at| set_label(repo, at, NEEDS_MERGE, false, gh))
+            }
             Err(why) => Err(why),
         };
         if let Err(why) = done {
@@ -547,9 +556,11 @@ mod tests {
                             why: "stop".into(),
                             files: vec!["page".into()],
                         }),
-                        2 => Ok(Outcome::Merged),
+                        2 => Ok(Outcome::Merged { prs: vec![2] }),
                         6 => Err("can't fetch".into()),
-                        _ => Ok(Outcome::Current),
+                        _ => Ok(Outcome::Current {
+                            prs: vec![pr.number],
+                        }),
                     }
                 },
                 gh,
@@ -776,6 +787,43 @@ mod tests {
         assert!(edits[1].contains("- `page`"), "{}", edits[1]);
         assert_eq!(edits[2], "pr edit 4 --repo o/r --add-label needs-merge");
         assert!(edits[3].contains("- `lib`"), "{}", edits[3]);
+    }
+
+    #[test]
+    fn sync_clears_needs_merge_below_once_the_stack_merges() {
+        // #2 depends on #1, whose conflict is settled now. #1 goes into #3's branch, so that its
+        // own turn never comes.
+        let prs = json!([
+            {
+                "number": 1,
+                "headRefOid": "h1",
+                "headRefName": "b1",
+                "baseRefName": "b3",
+                "isCrossRepository": false,
+                "labels": [{ "name": NEEDS_MERGE }],
+            },
+            pr(2, &[]),
+            pr(4, &[NEEDS_MERGE]),
+        ]);
+        let (result, calls) = with_gh(&[("pr list", prs.to_string())], |gh| {
+            sync_with(
+                "o/r",
+                &mut |pr| match pr.number {
+                    2 => Ok(Outcome::Merged { prs: vec![1, 2] }),
+                    _ => Ok(Outcome::Current { prs: vec![4] }),
+                },
+                gh,
+            )
+        });
+        result.unwrap();
+        // Each label goes once, also from the PR that `sync` asked about.
+        assert_eq!(
+            edits(&calls),
+            [
+                "pr edit 1 --repo o/r --remove-label needs-merge",
+                "pr edit 4 --repo o/r --remove-label needs-merge",
+            ]
+        );
     }
 
     #[test]

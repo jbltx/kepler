@@ -73,9 +73,15 @@ struct Step {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Outcome {
     /// Every branch had all it needs already.
-    Current,
+    Current {
+        /// The PRs of the branches, those below in a stack first.
+        prs: Vec<u64>,
+    },
     /// Merged without a conflict, and pushed if the mode says so.
-    Merged,
+    Merged {
+        /// The PRs of the branches, those below in a stack first.
+        prs: Vec<u64>,
+    },
     /// A conflict that needs a person or an agent. Nothing was pushed.
     Conflict {
         /// The PR whose branch conflicts. In a stack, one below the PR asked about can.
@@ -105,7 +111,7 @@ pub fn run(target: &str, coverage: bool) -> Result {
     };
     match update_with(target, mode, coverage)? {
         Outcome::Conflict { why, .. } => Err(why),
-        Outcome::Current | Outcome::Merged => Ok(()),
+        Outcome::Current { .. } | Outcome::Merged { .. } => Ok(()),
     }
 }
 
@@ -179,12 +185,14 @@ fn update_with(target: &str, mode: Mode, with_coverage: bool) -> Result<Outcome>
         }
         done.push((branch, after));
     }
+    // A conflict that a stack had below is settled too: `sync` takes its label away.
+    let prs = steps.iter().filter_map(|step| step.pr).collect();
     if push.is_empty() {
-        return Ok(Outcome::Current);
+        return Ok(Outcome::Current { prs });
     }
     if !mode.push {
         println!("merged, but not pushed");
-        return Ok(Outcome::Merged);
+        return Ok(Outcome::Merged { prs });
     }
     let mut args = vec!["push", "--quiet", "--atomic", "origin"];
     args.extend(push.iter().map(String::as_str));
@@ -193,7 +201,7 @@ fn update_with(target: &str, mode: Mode, with_coverage: bool) -> Result<Outcome>
         "pushed. The new commits need the status `review` again. Pull before you work on in another \
          checkout"
     );
-    Ok(Outcome::Merged)
+    Ok(Outcome::Merged { prs })
 }
 
 /// The PRs that merged into `main` last. Those from long ago have no branch left on top of them.
