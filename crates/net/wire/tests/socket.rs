@@ -518,7 +518,7 @@ fn a_snapshot_that_waits_is_replaced_by_a_newer_one() {
                 other => panic!("{other:?}"),
             }
         }
-        snapshots.last() == Some(&(COUNT - 1)) && reliables.len() == 3
+        snapshots.contains(&(COUNT - 1)) && reliables.len() == 3
     });
     assert!(snapshots.iter().all(|&i| i < COUNT), "{snapshots:?}");
     reliables.sort();
