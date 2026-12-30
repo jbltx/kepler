@@ -104,6 +104,8 @@ struct Answer {
     /// The instances and the triangles of one instance, of each batch.
     batches: Vec<(u32, u64)>,
     cost: u64,
+    /// Which ask this was, counted from 1: slots are reused out of order.
+    asked: u64,
 }
 
 /// What one batch draws, as an instanced draw would: its indices and its instances.
@@ -149,6 +151,8 @@ pub(crate) struct Culler {
     first_instance: bool,
     switch: Switch,
     answers: Vec<Answer>,
+    /// Answers asked for so far, for [`Answer::asked`].
+    asked: u64,
     /// Of the frame being drawn, as [`Answer::batches`] and [`Answer::cost`].
     sizes: Vec<(u32, u64)>,
     cost: u64,
@@ -306,8 +310,10 @@ impl Culler {
                     state: Arc::new(AtomicU8::new(FREE)),
                     batches: vec![],
                     cost: 0,
+                    asked: 0,
                 })
                 .collect(),
+            asked: 0,
             sizes: vec![],
             cost: 0,
             culled: Culled::default(),
@@ -323,7 +329,9 @@ impl Culler {
     pub fn hear(&mut self, gpu: &Gpu) {
         // Natively, the callbacks of `map_async` run only in a poll.
         let _ = gpu.device.poll(wgpu::PollType::Poll);
-        for answer in &mut self.answers {
+        // Oldest first, so that the newest of the answers ready is the one that stays heard.
+        for i in oldest_first(self.answers.iter().map(|a| a.asked)) {
+            let answer = &mut self.answers[i];
             match answer.state.load(Ordering::Acquire) {
                 READY => {
                     if let Ok(bytes) = answer.buffer.slice(..).get_mapped_range() {
@@ -391,6 +399,8 @@ impl Culler {
         encoder.copy_buffer_to_buffer(&self.state, at, &answer.buffer, 0, bytes);
         answer.batches.clone_from(&self.sizes);
         answer.cost = self.cost;
+        self.asked += 1;
+        answer.asked = self.asked;
         answer.state.store(RECORDED, Ordering::Release);
     }
 
@@ -713,6 +723,13 @@ fn triangles(batch: &Batch) -> u64 {
     u64::from(batch.indices.len() as u32 / 3)
 }
 
+/// The indices of answers, from when each was `asked`, the oldest first.
+fn oldest_first(asked: impl Iterator<Item = u64>) -> Vec<usize> {
+    let mut order: Vec<(u64, usize)> = asked.zip(0..).collect();
+    order.sort_unstable();
+    order.into_iter().map(|(_, i)| i).collect()
+}
+
 /// Triangles that culling saved, of `batches` as [`Answer::batches`]: those of each batch's
 /// instances less those that the draws in `words`, the early then the late pass's, drew. The late
 /// pass draws again what the early one drew, so a frame that hides little saves nothing.
@@ -788,6 +805,14 @@ mod tests {
         assert_eq!(hidden(&words, &[(10, 4), (6, 100)]), 5 * 4);
         // An answer cut short counts nothing as hidden.
         assert_eq!(hidden(&words[..ARGS * 2], &[(10, 4), (6, 100)]), 0);
+    }
+
+    /// A slot freed early is reused while a later one waits: when both answer before the next
+    /// read, the answer in the first slot is the newer and is read last, so it stays heard.
+    #[test]
+    fn answers_are_read_in_the_order_they_were_asked() {
+        assert_eq!(oldest_first([4, 3, 0].into_iter()), [2, 1, 0]);
+        assert_eq!(oldest_first([1, 2, 3].into_iter()), [0, 1, 2]);
     }
 
     /// Both shaders parse and pass naga's checks, as a browser would ask.
