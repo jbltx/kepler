@@ -695,9 +695,9 @@ impl Culler {
         self.asked == 0
     }
 
-    /// How many instances the early and the late draws of the last frame drew, for a test.
+    /// The words of [`Culler::state`] after the last frame, for a test.
     #[cfg(test)]
-    pub fn drawn(&self, gpu: &Gpu) -> [u32; 2] {
+    pub fn state(&self, gpu: &Gpu) -> Vec<u32> {
         let bytes = ((self.capacity + 2 * self.batches * ARGS) * 4) as u64;
         let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("cull state copy"),
@@ -710,7 +710,13 @@ impl Culler {
         gpu.queue.submit([encoder.finish()]);
         buffer.map_async(wgpu::MapMode::Read, .., |_| ());
         gpu.wait().expect("the card answers");
-        let words: Vec<u32> = bytemuck::cast_slice(&buffer.get_mapped_range(..).unwrap()).to_vec();
+        bytemuck::cast_slice(&buffer.get_mapped_range(..).unwrap()).to_vec()
+    }
+
+    /// How many instances the early and the late draws of the last frame drew, for a test.
+    #[cfg(test)]
+    pub fn drawn(&self, gpu: &Gpu) -> [u32; 2] {
+        let words = self.state(gpu);
         let args = &words[self.capacity..];
         let sum = |pass: usize| {
             (0..self.batches)
@@ -1058,6 +1064,7 @@ fn hidden(words: &[u32], batches: &[(u32, u64)]) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    const WORDS: u32 = 15;
 
     /// A few figures can't pay for the second pass, even if all were hidden: the frame draws in
     /// one pass, as without culling.
@@ -1433,5 +1440,205 @@ fn hash(@builtin(position) at: vec4f, @builtin(sample_index) s: u32) -> @builtin
         }
         let error = pollster::block_on(scope.pop());
         assert!(error.is_none(), "{error:?}");
+    }
+
+    /// A culler that has tested `spheres` against a depth with a wall below row `roof` of a
+    /// picture of `size`, at `wall` metres, and sky above. Whether it kept each.
+    fn kept(gpu: &Gpu, size: [u32; 2], roof: u32, wall: f32, spheres: &[(Vec3, f32)]) -> Vec<bool> {
+        use crate::view::View;
+        let view = View {
+            eye: Vec3::ZERO,
+            target: Vec3::Z,
+            angle: 1.0,
+            to_sun: Vec3::Y,
+            shadows: 10.0,
+            sight: 100.0,
+        };
+        #[allow(clippy::cast_precision_loss)] // Small pictures.
+        let aspect = size[0] as f32 / size[1] as f32;
+        let camera = Camera::of(&view, aspect);
+        let m = camera.picture_from_world;
+        let raw = (m[2][2] * wall + m[3][2]) / (m[2][3] * wall + m[3][3]);
+        #[allow(clippy::cast_precision_loss)]
+        let top = 1.0 - 2.0 * roof as f32 / size[1] as f32;
+        let device = &gpu.device;
+        let depth = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("wall"),
+            size: wgpu::Extent3d {
+                width: size[0],
+                height: size[1],
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 4,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Depth32Float,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        let depth = depth.create_view(&Default::default());
+        let source = format!(
+            "@vertex fn wall(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {{
+                var c = array<vec2f, 6>(vec2f(-1.0, -1.0), vec2f(1.0, -1.0), vec2f(-1.0, {top:?}),
+                    vec2f(1.0, -1.0), vec2f(1.0, {top:?}), vec2f(-1.0, {top:?}));
+                return vec4f(c[i], {raw:?}, 1.0);
+            }}"
+        );
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("wall"),
+            source: wgpu::ShaderSource::Wgsl(source.into()),
+        });
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("wall"),
+            layout: None,
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("wall"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: Default::default(),
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::Always),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: wgpu::MultisampleState {
+                count: 4,
+                ..Default::default()
+            },
+            fragment: None,
+            multiview_mask: None,
+            cache: None,
+        });
+        let n = u32::try_from(spheres.len()).expect("a few");
+        let batches = [Batch {
+            indices: 0..3,
+            base: 0,
+            instances: 0..n,
+        }];
+        let instances = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("instances"),
+            size: u64::from(n.max(1)) * u64::from(WORDS) * 4,
+            usage: BufferUsages::STORAGE,
+            mapped_at_creation: false,
+        });
+        let mut culler = Culler::new(gpu);
+        culler.prepare(gpu, m, &camera, size, &batches, spheres, WORDS as usize * 4);
+        let mut encoder = device.create_command_encoder(&Default::default());
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("wall"),
+                color_attachments: &[],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &depth,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                ..Default::default()
+            });
+            pass.set_pipeline(&pipeline);
+            pass.draw(0..6, 0..1);
+        }
+        culler.pyramid(gpu, &mut encoder, &depth, size, &camera, None);
+        culler.late(gpu, &mut encoder, &instances, None);
+        gpu.queue.submit([encoder.finish()]);
+        culler.state(gpu)[..spheres.len()]
+            .iter()
+            .map(|&w| w != 0)
+            .collect()
+    }
+
+    /// The pixels of the rectangle around the cube around a sphere, down, as `cull.wgsl` finds
+    /// them before it widens them by one: the top left and the bottom right.
+    fn rectangle(m: &Matrix, size: [u32; 2], c: Vec3, r: f32) -> ([f32; 2], [f32; 2]) {
+        let (mut low, mut high) = ([f32::MAX; 2], [f32::MIN; 2]);
+        for k in 0..8 {
+            let s = |bit: u32| if k & bit == 0 { -r } else { r };
+            let q = [c.x + s(1), c.y + s(2), c.z + s(4), 1.0];
+            let clip: [f32; 4] =
+                std::array::from_fn(|row| (0..4).map(|col| m[col][row] * q[col]).sum());
+            for axis in 0..2 {
+                low[axis] = low[axis].min(clip[axis] / clip[3]);
+                high[axis] = high[axis].max(clip[axis] / clip[3]);
+            }
+        }
+        #[allow(clippy::cast_precision_loss)]
+        let [w, h] = size.map(|s| s as f32);
+        (
+            [(low[0] * 0.5 + 0.5) * w, (-high[1] * 0.5 + 0.5) * h],
+            [(high[0] * 0.5 + 0.5) * w, (-low[1] * 0.5 + 0.5) * h],
+        )
+    }
+
+    /// Figures behind a house: those whose rectangle reaches above the roof show, and culling
+    /// keeps them. Those whose rectangle is its own size below the roof are hidden: the test reads
+    /// no sky above the roof, nor anything beside the rectangle. Before the pyramid was padded,
+    /// it read up to two texels before the rectangle, and kept many of those.
+    #[test]
+    fn figures_well_below_the_roof_are_hidden_and_those_above_it_kept() {
+        // Without a card, a device that draws nothing still checks each call.
+        let (gpu, draws) = match pollster::block_on(Gpu::new()) {
+            Ok(gpu) => (gpu, true),
+            Err(e) => {
+                use std::io::Write;
+                let _ = writeln!(std::io::stderr(), "SKIPPED the tightness of culling: {e}");
+                (Gpu::noop(), false)
+            }
+        };
+        // Neither side a multiple of a block: some levels have an odd size.
+        let size = [200, 120];
+        let roof = 37;
+        let aspect = 200.0 / 120.0;
+        let m = crate::view::View {
+            eye: Vec3::ZERO,
+            target: Vec3::Z,
+            angle: 1.0,
+            to_sun: Vec3::Y,
+            shadows: 10.0,
+            sight: 100.0,
+        }
+        .matrix(aspect);
+        let mut spheres = vec![];
+        for r in [0.05, 0.1, 0.2, 0.4, 0.8] {
+            for step in 0..80_u16 {
+                let y = 4.0 - f32::from(step) * 0.1;
+                let x = f32::from(step % 9) * 0.7 - 3.0;
+                spheres.push((Vec3::new(x, y, 20.0), r));
+            }
+        }
+        let kept = kept(&gpu, size, roof, 10.0, &spheres);
+        assert_eq!(kept.len(), spheres.len());
+        #[allow(clippy::cast_precision_loss)]
+        let roof = roof as f32;
+        let (mut above, mut below) = (0, 0);
+        for (&(c, r), kept) in spheres.iter().zip(kept) {
+            let (a, b) = rectangle(&m, size, c, r);
+            if a[0] < 1.0 || b[0] > 199.0 || b[1] > 119.0 || a[1] < 0.0 {
+                continue;
+            }
+            let extent = (b[0] - a[0]).max(b[1] - a[1]) + 2.0;
+            if a[1] - 1.0 < roof {
+                above += 1;
+                // A device that draws nothing keeps nothing.
+                assert!(
+                    kept || !draws,
+                    "{c:?} {r} reaches above the roof: {a:?} {b:?}"
+                );
+            } else if a[1] - 1.0 - extent >= roof {
+                below += 1;
+                assert!(!kept, "{c:?} {r} is well below the roof: {a:?} {b:?}");
+            }
+        }
+        assert!(
+            above > 10 && below > 100,
+            "enough figures: {above} above, {below} below"
+        );
     }
 }
