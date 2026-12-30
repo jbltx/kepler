@@ -11,7 +11,13 @@
 //!
 //! With `local_failure`, the last node of the request then applies `Fail`, whose calculation only the
 //! authority can run: the client unwinds the node, which is the failure after partial work that this
-//! runtime has (UGAS §13.4).
+//! runtime has (UGAS §13.4). With `late_nonpredictable`, every node does: the dependency is found
+//! after commit, and the request is unwound.
+//!
+//! A node's `draws` are raw words of its activation stream, which the runtime keys by the request's
+//! Seed and the node's Sub (§9.5 rule 3). The runtime's abilities draw only to seed their effects, so
+//! the adapter draws them itself, from the key that the runtime holds, for each node that the
+//! runtime's journal keeps: the `rolls`.
 //!
 //! A node with a `target` first applies `Hit` to a second GC, which the client doesn't own: the
 //! client shows that as an overlay. With `authority_only` it applies `Decree`, which only the
@@ -19,7 +25,12 @@
 //!
 //! The periodic effect of `period_ms` is `Tick`, an infinite effect that adds `tick_mana` to Mana at
 //! each execution. The client has it from time 0. A frame ends with what is due at its end done, so
-//! a tick at the end of a frame is in the observation after it.
+//! a tick at the end of a frame is in the observation after it. With `tick_draws`, its calculation
+//! draws that many raw words from the instance's stream at each execution. The adapter starts that
+//! stream as that of (`tick_seed`, Sub 0) through a save document, and sets it in a State, or leaves
+//! it out, through the State's serialized form.
+//!
+//! Local and simulated time are counted in microseconds, so a fixture may give a fraction of a ms.
 
 use kepler_ecs::{Entity, World};
 use kepler_math::Pcg32;
@@ -31,6 +42,7 @@ use kepler_ugas::content::{
 use kepler_ugas::prediction::{
     self, Declined, GroupOutcome, Limits, Node, Reconciled, Submission, Update,
 };
+use kepler_ugas::save::{self, Digits, SavedStream};
 use kepler_ugas::{AbilityId, AttributeId, ControllerId, EffectId, EffectSpec, TagId, Time, view};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
@@ -131,6 +143,8 @@ struct Names {
     mana: Vec<(f64, EffectId)>,
     /// The period of `Tick`, in milliseconds, if the fixture has one.
     period: Option<f64>,
+    /// Whether `Tick` draws, and so has a stream.
+    tick_draws: bool,
 }
 
 /// The periodic effect.
@@ -144,6 +158,8 @@ const RUNS: f64 = 1e9;
 struct Ticking {
     millis: f64,
     mana: f64,
+    /// The raw words that each execution draws.
+    draws: u64,
 }
 
 fn effect_name(kind: Kind, n: usize) -> String {
@@ -164,10 +180,49 @@ fn node_key(label: &str, node: &Value, fails: bool) -> String {
 }
 
 /// Whether node `sub` of a request fails after it started: the last node of one with
-/// `local_failure` (README: an adapter may attach the failure there).
+/// `local_failure` (README: an adapter may attach the failure there), and every node of one with
+/// `late_nonpredictable`.
 fn fails(args: &Value, sub: usize) -> bool {
     let nodes = arg(args, "nodes").and_then(Value::as_array);
-    flag(args, "local_failure") && nodes.is_some_and(|n| sub + 1 == n.len())
+    let last = nodes.is_some_and(|n| sub + 1 == n.len());
+    flag(args, "late_nonpredictable") || flag(args, "local_failure") && last
+}
+
+/// How many raw words a node draws each time it is applied.
+fn draws(node: &Value) -> Option<u64> {
+    arg(node, "draws").map_or(Some(0), whole)
+}
+
+/// A calculation that draws this many raw words from the stream of its instance, and changes
+/// nothing: the periodic effect's draws.
+#[derive(Debug)]
+struct Draws(u64);
+
+impl Calculation for Draws {
+    fn execute(&self, random: &mut Pcg32) -> Vec<Change> {
+        for _ in 0..self.0 {
+            random.next_u32();
+        }
+        vec![]
+    }
+}
+
+/// A stream as the corpus writes it: `{state, increment, draws}`, with the two numbers as text.
+fn stream_json(stream: &Pcg32) -> Value {
+    json!({
+        "state": stream.state().to_string(),
+        "increment": stream.increment().to_string(),
+        "draws": stream.draws(),
+    })
+}
+
+fn stream_of_json(value: &Value) -> Result<Pcg32, Failure> {
+    let text = |name: &str| value[name].as_str().and_then(|t| t.parse::<u64>().ok());
+    let parts = (text("state"), text("increment"), whole(&value["draws"]));
+    let (Some(state), Some(increment), Some(draws)) = parts else {
+        return Err(unsupported(format!("the stream {value}")));
+    };
+    Pcg32::from_parts(state, increment, draws).ok_or_else(|| unsupported("an even increment"))
 }
 
 /// A calculation that only the authority can run (UGAS §9.5 rule 4). A node that runs one on the
@@ -297,6 +352,11 @@ impl Names {
                     execute_on_application: false,
                 }),
                 modifiers: vec![to_mana(Operation::Add, ticking.mana)],
+                calculations: if ticking.draws == 0 {
+                    vec![]
+                } else {
+                    vec![Arc::new(Draws(ticking.draws))]
+                },
                 ..EffectDef::default()
             });
         }
@@ -385,6 +445,7 @@ impl Names {
             abilities: named,
             mana,
             period: ticking.map(|t| t.millis),
+            tick_draws: ticking.is_some_and(|t| t.draws != 0),
         })
     }
 
@@ -425,19 +486,58 @@ pub struct Client {
     last_base: u32,
     /// The payload of each Base sent in this epoch.
     sent: BTreeMap<u32, Value>,
-    /// Local monotonic time, in milliseconds.
-    millis: u64,
-    /// Simulation time, in milliseconds.
+    /// Local monotonic time, in microseconds.
+    micros: u64,
+    /// Simulation time, in microseconds.
     simulated: u64,
-    /// The simulation time at the end of each frame, from frame 0, in milliseconds.
+    /// The simulation time at the end of each frame, from frame 0, in microseconds.
     frames: Vec<u64>,
     /// The frame of each Base sent in this epoch.
     sent_in: BTreeMap<u32, usize>,
+    /// The Subs of each Base that the speculation applied, until a replay drops them.
+    applied: BTreeMap<u32, Vec<u16>>,
     trace: Vec<String>,
 }
 
-fn time(millis: u64) -> Time {
-    Time::from_seconds(millis as f64 / 1000.0).expect("a time is finite")
+fn time(micros: u64) -> Time {
+    Time::from_seconds(micros as f64 / 1e6).expect("a time is finite")
+}
+
+/// A fixture's milliseconds in microseconds, if that is a whole number.
+fn micros(millis: f64) -> Result<u64, Failure> {
+    whole(&json!(millis * 1000.0)).ok_or_else(|| unsupported("a fraction of a µs"))
+}
+
+/// Starts the stream of the GC's `Tick` again as `stream`, through a save document.
+fn restart_tick(world: &mut World, gc: Entity, stream: &Pcg32) -> Result<(), Failure> {
+    let mut document = save::capture(world, gc, "gc").map_err(|e| unsupported(format!("{e:?}")))?;
+    let tick = document
+        .active_effects
+        .iter_mut()
+        .find(|r| r.effect_class == TICK);
+    tick.ok_or_else(|| unsupported("a GC without its Tick"))?
+        .stream = Some(SavedStream {
+        profile: Pcg32::PROFILE.into(),
+        state: Digits(stream.state()),
+        increment: Digits(stream.increment()),
+        draws: stream.draws(),
+    });
+    save::restore(world, gc, "gc", &document).map_err(|e| unsupported(format!("{e:?}")))
+}
+
+/// The serialized controller of a State, and the index of `Tick` among its running effects.
+fn tick_in(state: &Value) -> Option<usize> {
+    let tick = serde_json::to_value(EffectId::of(TICK)).ok()?;
+    let running = state["controller"]["running"].as_array()?;
+    running.iter().position(|r| r["effect"] == tick)
+}
+
+/// The stream of the GC's `Tick`, as the prediction State of the GC holds it.
+fn tick_stream(world: &World, gc: Entity) -> Option<Pcg32> {
+    let state = prediction::capture(world, gc)?;
+    let state = serde_json::to_value(state).ok()?;
+    let running = &state["controller"]["running"][tick_in(&state)?];
+    serde_json::from_value(running["stream"].clone()).ok()
 }
 
 /// What is due at the end of a frame runs before the frame ends.
@@ -449,13 +549,15 @@ impl Client {
     pub fn new(fixture: &Value) -> Result<Self, Failure> {
         let initial = &fixture["initial"];
         let setting = |name: &str| arg(initial, name);
-        if setting("tick_draws").and_then(Value::as_f64).unwrap_or(0.0) != 0.0 {
-            return Err(unsupported("draws of a periodic effect"));
-        }
+        let tick_draws = setting("tick_draws").map_or(Some(0), whole);
+        let tick_draws = tick_draws.ok_or_else(|| unsupported("a fraction of a draw"))?;
+        let tick_seed = seed(&json!({"seed": setting("tick_seed")}));
+        let tick_seed = tick_seed.ok_or_else(|| unsupported("an invalid `tick_seed`"))?;
         let period = setting("period_ms").and_then(Value::as_f64).unwrap_or(0.0);
         let ticking = (period != 0.0).then(|| Ticking {
             millis: period,
             mana: setting("tick_mana").and_then(Value::as_f64).unwrap_or(0.0),
+            draws: tick_draws,
         });
         let mana = setting("mana").and_then(Value::as_f64).unwrap_or(100.0);
         let names = Names::new(fixture, mana, ticking)?;
@@ -464,6 +566,9 @@ impl Client {
             let tick = EffectSpec::new(EffectId::of(TICK));
             let applied = kepler_ugas::apply(&mut world, gc, tick);
             applied.map_err(|e| unsupported(format!("{e:?}")))?;
+            if tick_draws != 0 {
+                restart_tick(&mut world, gc, &Pcg32::new(tick_seed, 0))?;
+            }
         }
         let epoch = setting("epoch").and_then(whole).unwrap_or(1);
         let limit = |name: &str, default: u64| setting(name).and_then(whole).unwrap_or(default);
@@ -471,7 +576,7 @@ impl Client {
             |name: &str, default: u64| u32::try_from(limit(name, default)).map_err(unsupported);
         let limits = Limits {
             max_requests: small("max_requests", 64)?,
-            max_millis: limit("max_millis", 250),
+            max_millis: limit("max_millis", 250) * 1000,
             max_frames: small("max_frames", 16)?,
             max_actions: small("max_actions", 8)?,
         };
@@ -486,10 +591,11 @@ impl Client {
             epoch,
             last_base: 0,
             sent: BTreeMap::new(),
-            millis: 0,
+            micros: 0,
             simulated: 0,
             frames: vec![0],
             sent_in: BTreeMap::new(),
+            applied: BTreeMap::new(),
             trace: vec![],
         })
     }
@@ -534,13 +640,10 @@ impl Client {
         if !subs.eq((0..nodes.len() as u64).map(Some)) {
             return Err(error("invalid Sub allocation"));
         }
-        if flag(args, "late_nonpredictable") {
-            return Err(unsupported("`late_nonpredictable`"));
-        }
         let mut group = vec![];
         for (sub, node) in nodes.iter().enumerate() {
-            if arg(node, "draws").and_then(Value::as_f64).unwrap_or(0.0) != 0.0 {
-                return Err(unsupported("draws"));
+            if draws(node).is_none() {
+                return Err(unsupported("a fraction of a draw"));
             }
             let parent_sub = match arg(node, "parent") {
                 None => prediction::NONE,
@@ -577,9 +680,13 @@ impl Client {
         self.sent_in.insert(base, self.frames.len() - 1);
         let mut predicted = false;
         let mut unwound = false;
+        let mut applied = vec![];
         for submission in &submissions {
             match submission.predicted {
-                Ok(()) => predicted = true,
+                Ok(()) => {
+                    predicted = true;
+                    applied.push(submission.request.key.sub);
+                }
                 // It was predicted, and then unwound (README, `unwind:B`).
                 Err(Declined::Unpredictable) => unwound = true,
                 Err(Declined::Ineligible(_) | Declined::ParentIneligible) => {
@@ -604,6 +711,7 @@ impl Client {
         if flag(args, "local_failure") && submissions.iter().any(ineligible) {
             return Err(unsupported("`local_failure` with an ineligible node"));
         }
+        self.applied.insert(base, applied);
         if predicted || unwound {
             self.trace.push(format!("predict:{base}"));
             if unwound {
@@ -646,6 +754,7 @@ impl Client {
         self.last_base = 0;
         self.sent.clear();
         self.sent_in.clear();
+        self.applied.clear();
         self.trace.push("reconnect".into());
         Ok(())
     }
@@ -657,49 +766,59 @@ impl Client {
         if millis < 0.0 {
             return Err(error("time cannot move backwards"));
         }
-        let fraction = || unsupported("a fraction of a ms");
-        let millis = whole(&json!(millis)).ok_or_else(fraction)?;
+        let local = micros(millis)?;
         let frames = arg(args, "frames").map_or(Some(1), whole);
         let frames = frames.ok_or_else(|| unsupported("a fraction of a frame"))?;
         // Absent, it is the clock's time, but a clock that moves alone simulates nothing.
-        let simulated = arg(args, "simulation_ms").map_or(Some(millis * frames.min(1)), whole);
-        let simulated = simulated.ok_or_else(fraction)?;
-        let (start, from) = (self.millis, self.simulated);
+        let simulated = match arg(args, "simulation_ms") {
+            None => local * frames.min(1),
+            Some(ms) => micros(
+                ms.as_f64()
+                    .ok_or_else(|| unsupported("a simulation time"))?,
+            )?,
+        };
+        let (start, from) = (self.micros, self.simulated);
         if frames == 0 {
             if simulated != 0 {
                 return Err(error("simulation time requires frame progress"));
             }
-            if prediction::elapse(&mut self.world, self.gc, start + millis) {
+            if prediction::elapse(&mut self.world, self.gc, start + local) {
                 self.trace.push("expired".into());
             }
         }
+        // Step i ends at the whole ms below total × i / frames, and the last one at the total.
+        let split = |total: u64, i: u64| {
+            if i == frames {
+                total
+            } else {
+                total * i / (frames * 1000) * 1000
+            }
+        };
         for i in 1..=frames {
-            if prediction::step(&mut self.world, self.gc, start + millis * i / frames) {
+            if prediction::step(&mut self.world, self.gc, start + split(local, i)) {
                 self.trace.push("expired".into());
             }
-            let end = from + simulated * i / frames;
+            let end = from + split(simulated, i);
             kepler_ugas::advance(&mut self.world, time(end)).map_err(error)?;
             settle(&mut self.world)?;
             self.frames.push(end);
         }
-        self.millis = start + millis;
+        self.micros = start + local;
         self.simulated = from + simulated;
         Ok(())
     }
 
     /// The authority's State: the GC with what the update lists, at the checkpoint, `at`
-    /// milliseconds. Its `Tick` began as long before as its count and elapsed time say.
+    /// microseconds. Its `Tick` began as long before as its count and elapsed time say, and has the
+    /// stream that the update gives it, or none if the update leaves it out.
     fn state(&self, state: &Value, at: u64) -> Result<prediction::State, Failure> {
         let (mut world, gc, _) = self.names.world();
         if let Some(period) = state.get("period") {
             let millis = self.names.period.ok_or_else(|| unsupported("a period"))?;
-            if period.get("stream").is_some() {
-                return Err(unsupported("the stream of a periodic effect"));
-            }
             let count = whole(&period["count"]).ok_or_else(|| unsupported("a count"))?;
             let elapsed = period["elapsed"].as_f64();
             let elapsed = elapsed.ok_or_else(|| unsupported("an elapsed time"))?;
-            let began = at as f64 - (count as f64 * millis + elapsed);
+            let began = at as f64 / 1000.0 - (count as f64 * millis + elapsed);
             let began = Time::from_seconds(began / 1000.0);
             let began = began.ok_or_else(|| unsupported("a Tick from before time 0"))?;
             kepler_ugas::advance(&mut world, began).map_err(error)?;
@@ -755,7 +874,19 @@ impl Client {
                 apply(EffectId::of(&effect_name(kind, n)))?;
             }
         }
-        Ok(prediction::capture(&world, gc).expect("the GC exists"))
+        let captured = prediction::capture(&world, gc).expect("the GC exists");
+        if !self.names.tick_draws {
+            return Ok(captured);
+        }
+        // The serialized State is the one way to give an effect a stream, or none.
+        let stream = match state["period"].get("stream") {
+            Some(stream) => serde_json::to_value(stream_of_json(stream)?).expect("a stream"),
+            None => Value::Null,
+        };
+        let mut captured = serde_json::to_value(captured).expect("a State serializes");
+        let tick = tick_in(&captured).ok_or_else(|| unsupported("a State without its Tick"))?;
+        captured["controller"]["running"][tick]["stream"] = stream;
+        serde_json::from_value(captured).map_err(|e| unsupported(format!("a State: {e}")))
     }
 
     /// The ability of the node of this epoch that has this `Base:Sub` label, if one was sent.
@@ -842,6 +973,9 @@ impl Client {
                     let frame = self.sent_in[&base];
                     let gone = dropped.iter().filter(|(b, _)| *b == base);
                     for (_, sub) in gone {
+                        if let Some(applied) = self.applied.get_mut(&base) {
+                            applied.retain(|s| s != sub);
+                        }
                         events.push((frame, true, format!("ineligible:{base}:{sub}")));
                     }
                     if replayed.contains(&base) {
@@ -862,8 +996,33 @@ impl Client {
         }
     }
 
-    /// The observation after a step. It lacks what this runtime doesn't have: rolls.
+    /// The raw words that each node of the speculation drew, from the stream that the runtime keys
+    /// by its Seed and Sub, and started again at each application.
+    fn rolls(&self) -> Value {
+        let status = prediction::status(&self.world, self.gc).expect("the GC predicts");
+        let mut rolls = Map::new();
+        for base in status.journal {
+            let group = prediction::group(&self.world, self.gc, base).expect("a journal's request");
+            for &sub in &self.applied[&base] {
+                let node = &self.sent[&base]["nodes"][usize::from(sub)];
+                let n = draws(node).expect("checked at submit");
+                let key = group[usize::from(sub)].key;
+                if n == 0 {
+                    continue;
+                }
+                let seed = key.seed.expect("a predicted request has a seed");
+                let mut stream = Pcg32::new(seed, key.sub);
+                let words: Vec<u32> = (0..n).map(|_| stream.next_u32()).collect();
+                rolls.insert(format!("{base}:{sub}"), json!(words));
+            }
+        }
+        Value::Object(rolls)
+    }
+
+    /// The observation after a step.
     pub fn observe(&self) -> Value {
+        // Before the view, which holds the world's controllers.
+        let stream = tick_stream(&self.world, self.gc);
         let view = view(&self.world, self.gc).expect("the GC exists");
         let mut lists: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
         for effect in view.effects() {
@@ -900,7 +1059,10 @@ impl Client {
             let now = time(self.simulated).seconds();
             let ran = now - tick.start.seconds() + tick.age.seconds();
             let elapsed = ran * 1000.0 - tick.executions as f64 * millis;
-            let period = json!({"elapsed": elapsed, "count": tick.executions});
+            let mut period = json!({"elapsed": elapsed, "count": tick.executions});
+            if let Some(stream) = stream {
+                period["stream"] = stream_json(&stream);
+            }
             state.insert("period".into(), period);
         }
         let status = prediction::status(&self.world, self.gc).expect("the GC predicts");
@@ -919,6 +1081,7 @@ impl Client {
             "watermark": status.watermark,
             "epoch": status.epoch,
             "trace": self.trace,
+            "rolls": self.rolls(),
         })
     }
 }
