@@ -41,13 +41,16 @@ pub struct Review {
     pub found: [u32; 4],
 }
 
+/// The bot of CI's own workflows, as `gh` names it.
+const CI_BOT: &str = "app/github-actions";
+
 /// What a PR has on record.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Record {
     Review(Review),
     /// Nobody reviewed it, and the description says why.
     Excuse(String),
-    /// Only docs, or a PR that a bot opened: it needs no record.
+    /// Only docs, or a PR that CI's own bot opened, such as stricter baselines: it needs no record.
     Exempt,
 }
 
@@ -72,7 +75,9 @@ pub fn check(problems: &mut Vec<String>) -> Result {
 /// The record of a PR, from `gh pr view --json` with `FIELDS`. `can_write` says whether an
 /// account can write to the repository.
 pub fn record(pr: &Value, can_write: &mut dyn FnMut(&str) -> Result<bool>) -> Result<Record> {
-    if pr["author"]["is_bot"].as_bool() == Some(true) {
+    // Only CI's bot. The steward app is a bot too, but it writes code like a worker, so its PRs
+    // get the review app's record like everybody's.
+    if pr["author"]["is_bot"].as_bool() == Some(true) && pr["author"]["login"] == CI_BOT {
         return Ok(Record::Exempt);
     }
     let files = files(pr);
@@ -535,8 +540,11 @@ mod tests {
             &[("gates/baselines/a.json", 9)],
         );
         assert!(record(&bot).is_err());
-        bot["author"]["is_bot"] = json!(true);
+        bot["author"] = json!({ "login": "app/github-actions", "is_bot": true });
         assert_eq!(record(&bot), Ok(Record::Exempt));
+        // The steward writes code: its PRs need a record.
+        bot["author"] = json!({ "login": "app/agents-crew-steward", "is_bot": true });
+        assert!(record(&bot).is_err());
     }
 
     #[test]
