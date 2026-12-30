@@ -18,6 +18,11 @@ pub trait Server<I> {
 
     /// Why the run can't be followed any more, once it can't.
     fn over(&self) -> Option<String>;
+
+    /// Whether the server said that this player watches, so that somebody else drives.
+    fn watches(&self) -> bool {
+        false
+    }
 }
 
 /// A connection that knows when it closed.
@@ -236,6 +241,10 @@ impl<T: Closes, I: Serialize> Server<I> for Remote<T> {
 
     fn over(&self) -> Option<String> {
         self.over.clone()
+    }
+
+    fn watches(&self) -> bool {
+        self.watches
     }
 }
 
@@ -542,6 +551,41 @@ mod tests {
         }
         assert_eq!(queued.len(), 2, "{queued:?}");
         assert!(queued[1] >= queued[0], "the release went first: {queued:?}");
+    }
+
+    /// The player says that it waits for the driver while the server says it watches.
+    #[test]
+    fn a_remote_knows_whether_it_watches() {
+        let network = Rc::new(RefCell::new(Network::symmetric(700, Impairments::NONE)));
+        let mut theirs = Sim(network.clone(), Side::A);
+        let header = Header {
+            build: 0,
+            content: 0,
+            scripts: 0,
+            seed: 0,
+        };
+        let mut host = Host::new(Scene::new(3), header, Config::DEFAULT).unwrap();
+        let player = host.connect();
+        let mut remote = Remote::join(Sim(network.clone(), Side::B)).unwrap();
+        let mut said = vec![];
+        for t in (0..SECOND).step_by(1000) {
+            network.borrow_mut().advance_to(t);
+            host.receive(player, &mut theirs, t).unwrap();
+            if t == SECOND / 4 {
+                host.send_reliable(player, &mut theirs, WATCH.to_vec())
+                    .unwrap();
+            }
+            if t == SECOND / 2 {
+                host.send_reliable(player, &mut theirs, DRIVE.to_vec())
+                    .unwrap();
+            }
+            remote.newest_at(t);
+            let watches = Server::<Throw>::watches(&remote);
+            if said.last() != Some(&watches) {
+                said.push(watches);
+            }
+        }
+        assert_eq!(said, [false, true, false]);
     }
 
     /// A host of a pile on a free port of localhost, which the test ticks by hand.

@@ -41,6 +41,12 @@ pub trait Show {
     /// For the title of the window, where there is text.
     fn status(&self, game: &Self::Game) -> String;
 
+    /// How the round ended, such as `Defeat`, once it did. `None` while it goes on, or if the game
+    /// has no rounds.
+    fn result(&self, _game: &Self::Game) -> Option<&'static str> {
+        None
+    }
+
     /// The cues since the last call, for the sounds.
     fn heard(&mut self) -> Vec<Cue> {
         vec![]
