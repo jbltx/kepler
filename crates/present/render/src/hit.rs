@@ -50,12 +50,15 @@ fn distance_between(a: Vec3, b: Vec3, c: Vec3, d: Vec3) -> f32 {
     }
     // uu * vv times the square of the sine of the angle between the lines.
     let denominator = uu * vv - uv * uv;
-    // Parallel lines: any point of the first will do.
-    let mut s = if denominator > f32::EPSILON * uu * vv {
-        ((uv * vw - vv * uw) / denominator).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
+    // Nearly parallel lines: the nearest pair has an end of one line in it. Trying every end, and
+    // not one fixed end, gives the same answer whichever way a line runs.
+    if denominator <= f32::EPSILON * uu * vv {
+        return distance_to_point(c, d, a)
+            .min(distance_to_point(c, d, b))
+            .min(distance_to_point(a, b, c))
+            .min(distance_to_point(a, b, d));
+    }
+    let mut s = ((uv * vw - vv * uw) / denominator).clamp(0.0, 1.0);
     let mut t = (uv * s + vw) / vv;
     if t < 0.0 {
         t = 0.0;
@@ -76,7 +79,8 @@ fn crosses_box(a: Vec3, b: Vec3, half: Vec3) -> bool {
         (a.y, way.y, half.y),
         (a.z, way.z, half.z),
     ] {
-        if step.abs() <= f32::EPSILON {
+        // Only a step of exactly zero is parallel: a tiny one still crosses the face it ends on.
+        if step == 0.0 {
             if start.abs() > half {
                 return false;
             }
@@ -172,6 +176,43 @@ mod tests {
         assert!(!body.blocks(outside, further) && !body.blocks(further, outside));
         // A line of no length is the point itself.
         assert!(body.blocks(inside, inside) && !body.blocks(outside, outside));
+    }
+
+    #[test]
+    fn a_box_blocks_a_tiny_line_either_way() {
+        let cube = thing(
+            Shape::Box {
+                half: Vec3::new(0.5, 0.5, 0.5),
+            },
+            Vec3::ZERO,
+            Quat::IDENTITY,
+        );
+        // From just outside to the face, a step of a few 1e-8 m.
+        let (outside, face) = (Vec3::new(0.500_000_06, 0.0, 0.0), Vec3::new(0.5, 0.0, 0.0));
+        assert!(cube.blocks(outside, face));
+        assert!(cube.blocks(face, outside));
+        // Both ends outside.
+        let further = Vec3::new(0.500_000_1, 0.0, 0.0);
+        assert!(!cube.blocks(outside, further) && !cube.blocks(further, outside));
+    }
+
+    #[test]
+    fn a_capsule_blocks_a_nearly_parallel_line_either_way() {
+        let shape = Shape::Capsule {
+            half: 1.0,
+            radius: 0.5,
+        };
+        let body = thing(shape, Vec3::ZERO, Quat::IDENTITY);
+        // Along the side, from just outside it to just inside it.
+        let (outside, inside) = (
+            Vec3::new(0.500_05, -0.5, 0.0),
+            Vec3::new(0.499_95, 0.5, 0.0),
+        );
+        assert!(body.blocks(outside, inside));
+        assert!(body.blocks(inside, outside));
+        // Along the side, all of it outside.
+        let (low, high) = (Vec3::new(0.5002, -0.5, 0.0), Vec3::new(0.5001, 0.5, 0.0));
+        assert!(!body.blocks(low, high) && !body.blocks(high, low));
     }
 
     #[test]
