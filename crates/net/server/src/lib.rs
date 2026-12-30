@@ -238,6 +238,16 @@ impl<G: Game, R: Rules<G::Input>> Host<G, R> {
         self.queued.retain(|_, inputs| !inputs.is_empty());
     }
 
+    /// Gives the game an input of the host's own at the next tick, before those of the players,
+    /// and records it in the run. The rules don't judge it: no player sent it. For what nobody can
+    /// send any more, such as letting go of the keys of a player that left.
+    ///
+    /// # Errors
+    /// If the game refuses it. Then it isn't recorded.
+    pub fn input(&mut self, input: G::Input) -> Result<(), G::Error> {
+        self.run.input(input)
+    }
+
     /// The players that joined.
     pub fn players(&self) -> impl Iterator<Item = Player> + '_ {
         self.wire.players()

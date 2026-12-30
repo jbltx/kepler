@@ -209,6 +209,21 @@ fn a_player_that_leaves_takes_its_inputs_along() {
 }
 
 #[test]
+fn the_hosts_own_input_goes_in_first_at_the_next_tick_and_is_recorded() {
+    // Nobody may send anything, yet the host may.
+    let nobody = |_: Player, _: &Action| false;
+    let mut host = Host::with_rules(arena(), HEADER, Config::DEFAULT, nobody).unwrap();
+    run(&mut host, 2);
+    host.input(Action::Move([0.0, 1.0])).unwrap();
+    assert!(host.input(Action::Move([2.0, 0.0])).is_err(), "too fast");
+    run(&mut host, 1);
+    let (replay, _) = host.finish().unwrap();
+    assert_eq!(replay.inputs.len(), 1);
+    assert_eq!(replay.inputs[0].tick, 2);
+    assert_eq!(replay.inputs[0].input, Action::Move([0.0, 1.0]));
+}
+
+#[test]
 fn a_late_client_gets_the_whole_snapshot_then_deltas() {
     let mut host = host(Config::DEFAULT);
     run(&mut host, 20);

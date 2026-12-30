@@ -208,7 +208,8 @@ fn two_players_join_one_drives_and_ctrl_c_writes_the_replay() {
 
     let replay: Replay<Input> = Replay::from_bytes(&std::fs::read(&out).unwrap()).unwrap();
     let inputs: Vec<&Input> = replay.inputs.iter().map(|timed| &timed.input).collect();
-    assert_eq!(inputs, [&walk]);
+    // The driver's keys are let go when it leaves, so the hero stops (#677).
+    assert_eq!(inputs, [&walk, &Input::Move([0.0; 2])]);
     let end = replay.hash_at(replay.ticks()).unwrap();
     assert!(stopped.ends_with(&format!("{end:016x}")), "{stopped}");
     // Each snapshot that the watcher loaded is the server's state at its tick.
