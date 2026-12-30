@@ -383,13 +383,16 @@ impl Model {
 
 /// Whether the graphics card culls the figures that don't blend, against the view and the depth
 /// of what was visible in the last frame. See [`Renderer::set_culling`].
+///
+/// Off by default: on an M1 Max, `Auto` still made the street of the render samples slower than
+/// drawing it in one pass, see #755.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Culling {
-    /// Every figure is drawn, in one pass, to compare.
+    /// Every figure is drawn, in one pass.
+    #[default]
     Off,
     /// Only where hiding the figures may pay for a second pass of the scene, and not for a while
     /// after the card said that it didn't.
-    #[default]
     Auto,
     /// In each frame with such figures, as a test needs.
     Always,
@@ -656,7 +659,7 @@ impl Renderer {
             #[cfg(test)]
             scene_passes: vec![],
             instanced: true,
-            occlusion: Culling::Auto,
+            occlusion: Culling::Off,
             culler: Culler::new(gpu),
             shadow_instances: instance_buffer(device, 1024),
             figure_vertices: buffer(device, 1 << 16, BufferUsages::VERTEX),
@@ -899,7 +902,7 @@ impl Renderer {
     }
 
     /// Whether the graphics card culls the hidden figures from the next frame on. The default is
-    /// [`Culling::Auto`]. Culling never changes a pixel, only the time.
+    /// [`Culling::Off`]. Culling never changes a pixel, only the time.
     pub fn set_culling(&mut self, culling: Culling) {
         self.occlusion = culling;
     }
@@ -2743,10 +2746,12 @@ mod tests {
             let stats = draw(size, Culling::Auto).stats().clone();
             assert_eq!(stats.draw_calls, picture + stats.shadow_views, "{size:?}");
         }
+        // Culling is opt-in: on an M1 Max, `Auto` still made the street slower, see #755.
         assert_eq!(
             Renderer::new(&gpu, crate::Canvas::FORMAT).occlusion,
-            Culling::Auto
+            Culling::Off
         );
+        assert_eq!(Culling::default(), Culling::Off);
     }
 
     /// With culling off, or on but not wanted, a frame is what it was before culling existed:
@@ -2813,7 +2818,8 @@ mod tests {
         }
     }
 
-    /// A game, or a sample that compares, can turn culling off and on again.
+    /// A game, or a sample that compares, can turn culling on and off again. By default it is
+    /// off, also where it would pay.
     #[test]
     fn culling_set_off_draws_in_one_pass_where_it_would_pay() {
         let gpu = Gpu::noop();
@@ -2822,13 +2828,15 @@ mod tests {
         renderer.casters_culled = false;
         let canvas = crate::Canvas::new(&gpu, [1, 1]);
         let mut pictures = vec![];
-        for culling in [Culling::Off, Culling::default(), Culling::Always] {
+        renderer.draw_with_figures(&gpu, &canvas.frame(), &VIEW, &[], &[], &figures);
+        pictures.push(renderer.stats().draw_calls - renderer.stats().shadow_views);
+        for culling in [Culling::Auto, Culling::Off, Culling::Always] {
             renderer.set_culling(culling);
             renderer.draw_with_figures(&gpu, &canvas.frame(), &VIEW, &[], &[], &figures);
             let stats = renderer.stats();
             pictures.push(stats.draw_calls - stats.shadow_views);
         }
-        assert_eq!(pictures, [1, 2, 2]);
+        assert_eq!(pictures, [1, 2, 1, 2]);
     }
 
     /// The stats say what culling chose and what the card said of it, and time each of its
@@ -2840,6 +2848,7 @@ mod tests {
         let mut renderer = Renderer::new(&gpu, crate::Canvas::FORMAT);
         renderer.casters_culled = false;
         renderer.set_measured(&gpu, true);
+        renderer.set_culling(Culling::Auto);
         let canvas = crate::Canvas::new(&gpu, [1, 1]);
         let draw = |renderer: &mut Renderer| {
             for _ in 0..3 {
@@ -2907,6 +2916,7 @@ mod tests {
             .collect();
         let mut renderer = Renderer::new(&gpu, crate::Canvas::FORMAT);
         renderer.casters_culled = false;
+        renderer.set_culling(Culling::Auto);
         let canvas = crate::Canvas::new(&gpu, [32, 32]);
         let (mut pictures, mut choices) = (vec![], vec![]);
         for _ in 0..3 {

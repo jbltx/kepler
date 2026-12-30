@@ -123,25 +123,25 @@ pub fn cases(only: Option<&str>) -> crate::Result<(Vec<Sample>, Vec<Case>)> {
                 all.on.insert(t.id, false);
             }
         }
-        // The same frame without culling, to compare: it has no budget of its own.
+        // The same frame with culling on, to compare: it has no budget of its own.
         let culled = sample
             .toggles
             .iter()
-            .find(|t| matches!(t.kind, Kind::Culling) && t.on);
-        let unculled = culled.map(|t| {
-            let mut off = all.clone();
-            off.on.insert(t.id, false);
-            off
-        });
+            .find(|t| matches!(t.kind, Kind::Culling) && !t.on)
+            .map(|t| {
+                let mut on = all.clone();
+                on.on.insert(t.id, true);
+                on
+            });
         cases.push(Case {
             name: format!("{}/all", sample.name),
             sample: i,
             state: all,
             budget: Some(total),
         });
-        if let Some(state) = unculled {
+        if let Some(state) = culled {
             cases.push(Case {
-                name: format!("{}/all, culling off", sample.name),
+                name: format!("{}/all, culling on", sample.name),
                 sample: i,
                 state,
                 budget: None,
@@ -405,7 +405,7 @@ mod tests {
             let all = format!("{}/all", sample.name);
             if culls {
                 assert_eq!(names[names.len() - 2], all);
-                assert_eq!(*names.last().unwrap(), format!("{all}, culling off"));
+                assert_eq!(*names.last().unwrap(), format!("{all}, culling on"));
             } else {
                 assert_eq!(*names.last().unwrap(), all);
             }
@@ -436,7 +436,8 @@ mod tests {
         );
     }
 
-    /// The street is measured with culling, also alone, and once more without it.
+    /// The street is measured without culling, as it starts, also alone, and once more with it,
+    /// as its switch decides.
     #[test]
     fn a_sample_that_culls_is_measured_with_and_without_culling() {
         let (samples, all) = cases(Some("street")).unwrap();
@@ -445,18 +446,18 @@ mod tests {
             case.state.culling(&samples[0])
         };
         for name in ["street/scene", "street/fxaa", "street/all"] {
-            assert_eq!(culling(name), kepler_render::Culling::Auto, "{name}");
+            assert_eq!(culling(name), kepler_render::Culling::Off, "{name}");
         }
         assert_eq!(
-            culling("street/all, culling off"),
-            kepler_render::Culling::Off
+            culling("street/all, culling on"),
+            kepler_render::Culling::Auto
         );
-        let off = all.iter().find(|c| c.name.ends_with("off")).unwrap();
-        let on = all.iter().find(|c| c.name == "street/all").unwrap();
-        let mut same = off.state.clone();
-        same.on.insert("culling", true);
-        assert_eq!(same, on.state, "only culling differs");
-        assert_eq!(off.budget, None);
+        let on = all.iter().find(|c| c.name.ends_with("culling on")).unwrap();
+        let off = all.iter().find(|c| c.name == "street/all").unwrap();
+        let mut same = on.state.clone();
+        same.on.insert("culling", false);
+        assert_eq!(same, off.state, "only culling differs");
+        assert_eq!(on.budget, None);
     }
 
     #[test]
@@ -545,13 +546,13 @@ mod tests {
                 .unwrap()
                 .clone()
         };
-        let on = last("street/all");
+        let on = last("street/all, culling on");
         // This card draws nothing, so it says that each figure was hidden.
         assert!(on.contains("culling on, may hide 2"), "{on}");
         assert!(on.contains("0 late"), "{on}");
         assert!(on.contains(", paid; gpu "), "{on}");
         assert!(on.contains(" cull pyramid "), "{on}");
-        let off = last("street/all, culling off");
+        let off = last("street/all");
         assert!(off.contains("culling off, may hide 0 triangles"), "{off}");
     }
 
