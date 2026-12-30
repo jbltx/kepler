@@ -240,6 +240,12 @@ impl Beam {
 /// only their place, turn, size, [`Figure::color`] and [`Figure::material`] may differ. Clones of one
 /// figure share their buffers, which finds them fastest. Each figure that blends is a draw of its
 /// own.
+///
+/// The figures of a shared draw draw before the next draw, which comes from the next figure that
+/// shares with none before it. So of two opaque figures at exactly the same depth, the one that
+/// shows may change with instancing: in A1, B, A2, where A1 and A2 share, A2 now draws before B
+/// and shows. Surfaces at the same depth flicker as they move anyway; one that must show over
+/// another, such as a decal, needs a depth bias.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Figure {
     pub at: Transform,
