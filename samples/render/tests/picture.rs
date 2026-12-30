@@ -522,3 +522,20 @@ fn lighting_area_lights_light_the_square_where_they_face() {
         "{with} against {without}, and {gains:?} in front"
     );
 }
+
+/// Culling hides only what the houses hide: the street looks the same with it and without it,
+/// to the last bit.
+#[test]
+fn the_street_looks_the_same_with_culling_and_without() {
+    let Some(gpu) = gpu() else { return };
+    let sample = samples::find("street").unwrap();
+    let on = Shot::new(&gpu, &sample, &with(&sample, &[]));
+    let off = Shot::new(&gpu, &sample, &with(&sample, &[("culling", false)]));
+    let differ = on
+        .rgba
+        .iter()
+        .zip(&off.rgba)
+        .filter(|(a, b)| a != b)
+        .count();
+    assert_eq!(differ, 0);
+}
