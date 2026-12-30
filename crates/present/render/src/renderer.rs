@@ -239,11 +239,43 @@ impl Alike<'_> {
     }
 }
 
+/// Each group of figures that share a draw, in the order of their first figure. The instances of
+/// a group draw before the next group, so a figure may draw before one that came earlier: of two
+/// opaque surfaces at exactly the same depth, the one drawn first shows. Such surfaces flicker
+/// anyway as they move; one that must show over another, such as a decal, needs a depth bias.
+///
+/// A blend shares with none, so it is never compared: `shares` runs only for those that don't
+/// blend and have the same key.
+fn grouped<'f>(
+    kinds: impl Iterator<Item = Alike<'f>>,
+    instanced: bool,
+    mut shares: impl FnMut(&Alike<'f>, &Alike<'f>) -> bool,
+) -> Vec<(Alike<'f>, Vec<&'f Figure>)> {
+    let mut groups: Vec<(Alike<'f>, Vec<&'f Figure>)> = vec![];
+    let mut found: BTreeMap<(Variant, Set, bool, [usize; 5]), Vec<usize>> = BTreeMap::new();
+    for kind in kinds {
+        let figure = kind.figure;
+        if !instanced || kind.variant.blend {
+            groups.push((kind, vec![figure]));
+            continue;
+        }
+        let same = found.entry(kind.key()).or_default();
+        match same.iter().copied().find(|&g| shares(&groups[g].0, &kind)) {
+            Some(g) => groups[g].1.push(figure),
+            None => {
+                same.push(groups.len());
+                groups.push((kind, vec![figure]));
+            }
+        }
+    }
+    groups
+}
+
 impl Figures {
     /// Adds an instance and a sphere around it for each figure, those of a draw next to each
     /// other, and sends their pictures that are new. Without `instanced`, each figure is a draw.
     /// The first `casting` figures may cast shadows and never share a draw with those after, so
-    /// the instances of those that cast come first.
+    /// the instances of those that cast come first. The opaque draws keep the order of [`grouped`].
     fn new(
         figures: &[Figure],
         casting: usize,
@@ -253,32 +285,19 @@ impl Figures {
         instanced: bool,
         mut pictures: impl FnMut(&Figure) -> Set,
     ) -> Self {
-        // Each group of figures that share a draw, in the order of their first figure.
-        let mut groups: Vec<(Alike<'_>, Vec<&Figure>)> = vec![];
-        let mut found: BTreeMap<(Variant, Set, bool, [usize; 5]), Vec<usize>> = BTreeMap::new();
-        for (index, figure) in figures.iter().enumerate() {
+        let kinds = figures.iter().enumerate().map(|(index, figure)| {
             debug_assert_eq!(figure.positions.len(), figure.normals.len());
             debug_assert!(figure.uvs.is_empty() || figure.uvs.len() == figure.positions.len());
-            let kind = Alike {
+            Alike {
                 figure,
                 index,
                 set: pictures(figure),
                 look: Look::of(figure),
                 variant: Variant::of(figure),
                 casts: index < casting,
-            };
-            let same = found.entry(kind.key()).or_default();
-            let group = instanced
-                .then(|| same.iter().copied().find(|&g| groups[g].0.shares(&kind)))
-                .flatten();
-            match group {
-                Some(g) => groups[g].1.push(figure),
-                None => {
-                    same.push(groups.len());
-                    groups.push((kind, vec![figure]));
-                }
             }
-        }
+        });
+        let groups = grouped(kinds, instanced, |a, b| a.shares(b));
         let count = |n: usize| u32::try_from(n).expect("fewer vertices than memory holds");
         let mut all = Self::default();
         let mut far = vec![];
@@ -2758,6 +2777,108 @@ mod tests {
         );
         assert_eq!(alone.draws.len(), figures.len());
         assert!(alone.draws.iter().all(|d| d.instances.len() == 1));
+    }
+
+    /// Blends share with none, so grouping never compares them: 50 clones of one blend cost no
+    /// comparison, not 50 × 49 / 2. 50 opaque clones share one draw, and each after the first
+    /// is compared once, with that draw.
+    #[test]
+    fn grouping_never_compares_blends() {
+        let group = |alpha: Alpha| {
+            let figures = vec![
+                Figure {
+                    alpha,
+                    ..triangle(0.0)
+                };
+                50
+            ];
+            let kinds = figures.iter().enumerate().map(|(index, figure)| Alike {
+                figure,
+                index,
+                set: set(0),
+                look: Look::of(figure),
+                variant: Variant::of(figure),
+                casts: true,
+            });
+            let mut compared = 0;
+            let sizes: Vec<usize> = grouped(kinds, true, |a, b| {
+                compared += 1;
+                a.shares(b)
+            })
+            .iter()
+            .map(|(_, members)| members.len())
+            .collect();
+            (compared, sizes)
+        };
+        assert_eq!(group(Alpha::Blend), (0, vec![1; 50]));
+        assert_eq!(group(Alpha::Opaque), (49, vec![50]));
+    }
+
+    /// In A1, B, A2, where A1 and A2 share a draw, A2 draws before B. Where A2 and B are at
+    /// exactly the same depth, A2 shows with instancing, and B without. A machine without a
+    /// graphics card checks only the order of the draws, and that both pictures draw.
+    #[test]
+    fn a_shared_draw_draws_before_the_next_at_the_same_depth() {
+        let (gpu, draws) = match pollster::block_on(Gpu::new()) {
+            Ok(gpu) => (gpu, true),
+            Err(e) => {
+                use std::io::Write;
+                let _ = writeln!(std::io::stderr(), "SKIPPED the pixels of equal depth: {e}");
+                (Gpu::noop(), false)
+            }
+        };
+        let red = [255, 0, 0];
+        let green = [0, 255, 0];
+        // The eye looks along z, so every point of each square is at the same depth. Without
+        // normals each shows its colour as it is.
+        let unlit = |at: Vec3, color| Figure {
+            normals: vec![Vec3::ZERO; 4],
+            ..square(at, 2.0, color)
+        };
+        let a1 = unlit(Vec3::new(-3.0, -1.0, 6.0), [0, 0, 255]);
+        let a2 = unlit(Vec3::new(0.0, -1.0, 6.0), red);
+        // The same square from other indices, so it shares with neither.
+        let b = Figure {
+            indices: vec![2, 1, 0, 3, 1, 2].into(),
+            ..unlit(Vec3::new(0.0, -1.0, 6.0), green)
+        };
+        let figures = [a1, b, a2];
+        let order = |instanced: bool| -> Vec<u32> {
+            let all = Figures::new(
+                &figures,
+                figures.len(),
+                &mut vec![],
+                &mut vec![],
+                Vec3::ZERO,
+                instanced,
+                |_| set(0),
+            );
+            all.draws.iter().map(|d| d.look).collect()
+        };
+        let look = |i| Textures::offset(Some(i));
+        assert_eq!(order(true), [look(0), look(1)]);
+        assert_eq!(order(false), [look(0), look(1), look(2)]);
+        let view = View {
+            eye: Vec3::ZERO,
+            target: Vec3::Z,
+            ..VIEW
+        };
+        let middle = |instanced: bool| {
+            let size = [64, 64];
+            let canvas = crate::Canvas::new(&gpu, size);
+            let mut renderer = Renderer::new(&gpu, crate::Canvas::FORMAT);
+            renderer.instanced = instanced;
+            renderer.draw_with_figures(&gpu, &canvas.frame(), &view, &[], &[], &figures);
+            let pixels = canvas.read(&gpu).unwrap();
+            // A2 and B cover the pixels left of the middle, a bit above it.
+            let at = 4 * (28 * 64 + 26);
+            [pixels[at], pixels[at + 1], pixels[at + 2]]
+        };
+        let (shared, alone) = (middle(true), middle(false));
+        if draws {
+            assert!(shared[0] > 100 && shared[1] < 50, "A2 shows: {shared:?}");
+            assert!(alone[1] > 100 && alone[0] < 50, "B shows: {alone:?}");
+        }
     }
 
     /// Culling adds a first pass to the scene, which stores its depth. Three triangles can't pay
