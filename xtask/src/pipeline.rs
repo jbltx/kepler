@@ -12,9 +12,9 @@
 //!   PR whose head is newer than the one it failed on: such a head may never get a `gate`.
 //! - `review`, on each push to a PR and when a review record is posted: a PR without a valid record
 //!   (see `review.rs`) gets `needs-review`, and loses it once the record is there.
-//! - `sync` also readies follow-ups: an open issue with a line `Start after #<PR> merges` gets
-//!   `ready` and a comment once each PR it names has merged, and only once, so the dispatcher can
-//!   take the label away again. It checks every such issue on each run, so a run that failed or
+//! - `sync` also readies follow-ups: an open issue of the owner or the bot with a line
+//!   `Start after #<PR> merges` gets `ready` and a comment once each PR it names has merged, and
+//!   only once, so the dispatcher can take the label away again. It checks every such issue on each run, so a run that failed or
 //!   was skipped is made good by the next one.
 //!
 //! A push with the workflow's own token starts no CI, so the new head would never get `gate`. The
@@ -37,6 +37,8 @@ pub const NEEDS_REVIEW: &str = "needs-review";
 pub const READY: &str = "ready";
 /// Labels that mean an issue is taken or waits for a person: those keep what they have.
 const BUSY: [&str; 3] = [READY, "in-progress", "blocked"];
+/// The login of this repository's bot: the workflow's token posts as it.
+const BOT: &str = "github-actions[bot]";
 
 /// Set by the workflow to `true` when it has a token whose pushes start CI.
 const PUSH: &str = "KEPLER_PUSH";
@@ -88,35 +90,42 @@ pub fn sync() -> Result {
 }
 
 /// Labels `ready` each open issue whose lines `Start after #<PR> merges` name only merged PRs.
+/// Only issues of the owner or this repository's bot count: anybody can open one on a public
+/// repository, and `ready` lets an agent start on it.
 fn ready_after_merges(repo: &str, gh: Gh) -> Result {
-    let json = gh(&[
-        "issue",
-        "list",
-        "--repo",
-        repo,
-        "--state",
-        "open",
-        "--limit",
-        "1000",
-        "--json",
-        "number,body,labels",
+    // The REST list, page by page: it has every open issue, and the author's login as GitHub knows
+    // it. Pull requests are in it too.
+    let lines = gh(&[
+        "api",
+        "--paginate",
+        &format!("repos/{repo}/issues?state=open&per_page=100"),
+        "--jq",
+        ".[] | select(.pull_request == null) \
+         | {number, body, author: .user.login, labels: [.labels[].name]} | @json",
     ])?;
-    let issues: Value = serde_json::from_str(&json).map_err(|e| format!("gh issue list: {e}"))?;
-    let issues = issues.as_array().ok_or("gh issue list gave no list")?;
     let mut failed = vec![];
-    for issue in issues {
+    for line in lines.lines().filter(|line| !line.trim().is_empty()) {
+        let issue: Value = serde_json::from_str(line).map_err(|e| format!("an open issue: {e}"))?;
         let number = issue["number"]
             .as_u64()
             .ok_or_else(|| format!("an issue without a number: {issue}"))?;
         let after = start_after(issue["body"].as_str().unwrap_or_default());
+        if after.is_empty() {
+            continue;
+        }
+        let author = issue["author"].as_str().unwrap_or_default();
+        if !trusted(repo, author) {
+            println!("issue #{number}: opened by {author}, so it waits for a person");
+            continue;
+        }
         let labels = issue["labels"]
             .as_array()
             .map(Vec::as_slice)
             .unwrap_or_default();
         let busy = labels
             .iter()
-            .any(|label| BUSY.iter().any(|busy| label["name"] == *busy));
-        if after.is_empty() || busy {
+            .any(|label| BUSY.iter().any(|busy| label == *busy));
+        if busy {
             continue;
         }
         if let Err(why) = ready_after(repo, number, &after, gh) {
@@ -130,12 +139,22 @@ fn ready_after_merges(repo: &str, gh: Gh) -> Result {
     }
 }
 
+/// The repository's owner, or its bot, which posts as the workflow.
+fn trusted(repo: &str, login: &str) -> bool {
+    let owner = repo.split('/').next().unwrap_or_default();
+    !login.is_empty() && (login == owner || login == BOT)
+}
+
 fn ready_after(repo: &str, number: u64, after: &[u64], gh: Gh) -> Result {
-    let body = ready_comment(after);
-    let mark = body.lines().next().unwrap_or_default();
-    // Once readied, never again: the dispatcher takes `ready` away when it starts an agent.
-    if has_comment(repo, number, mark, gh)? {
-        return Ok(());
+    let mark = ready_mark();
+    // Once readied, never again: the dispatcher takes `ready` away when it starts an agent. A run
+    // that stopped between the comment and the label left no `labeled` event after the comment:
+    // the label is still owed.
+    if let Some(at) = trusted_comment_at(repo, number, &mark, gh)? {
+        if labeled_since(repo, number, READY, &at, gh)? {
+            return Ok(());
+        }
+        return add_ready(repo, number, gh);
     }
     for pr in after {
         let state = gh(&[
@@ -157,13 +176,25 @@ fn ready_after(repo: &str, number: u64, after: &[u64], gh: Gh) -> Result {
             return Ok(());
         }
     }
-    let number = number.to_string();
-    // The comment first: with the label but no comment, the next run would add both again.
-    gh(&["issue", "comment", &number, "--repo", repo, "--body", &body])?;
+    let body = ready_comment(after);
+    // The comment first: it says the PRs merged, and the next run adds a label that is missing.
+    gh(&[
+        "issue",
+        "comment",
+        &number.to_string(),
+        "--repo",
+        repo,
+        "--body",
+        &body,
+    ])?;
+    add_ready(repo, number, gh)
+}
+
+fn add_ready(repo: &str, number: u64, gh: Gh) -> Result {
     gh(&[
         "issue",
         "edit",
-        &number,
+        &number.to_string(),
         "--repo",
         repo,
         "--add-label",
@@ -171,6 +202,46 @@ fn ready_after(repo: &str, number: u64, after: &[u64], gh: Gh) -> Result {
     ])?;
     println!("issue #{number}: --add-label {READY}");
     Ok(())
+}
+
+/// When the owner or the bot first commented on the issue with the first line `mark`. Nobody
+/// else's comment counts: it would label an issue whose PRs haven't merged.
+fn trusted_comment_at(repo: &str, number: u64, mark: &str, gh: Gh) -> Result<Option<String>> {
+    let lines = gh(&[
+        "api",
+        "--paginate",
+        &format!("repos/{repo}/issues/{number}/comments?per_page=100"),
+        "--jq",
+        ".[] | [.user.login, .created_at, .body] | @json",
+    ])?;
+    for line in lines.lines().filter(|line| !line.trim().is_empty()) {
+        let (login, at, body): (String, String, String) =
+            serde_json::from_str(line).map_err(|e| format!("a comment: {e}"))?;
+        if body.lines().next() == Some(mark) && trusted(repo, &login) {
+            return Ok(Some(at));
+        }
+    }
+    Ok(None)
+}
+
+/// Whether `label` was added to the issue at `at` or later. GitHub's times are all UTC in one
+/// format, so they sort as text.
+fn labeled_since(repo: &str, number: u64, label: &str, at: &str, gh: Gh) -> Result<bool> {
+    let lines = gh(&[
+        "api",
+        "--paginate",
+        &format!("repos/{repo}/issues/{number}/events?per_page=100"),
+        "--jq",
+        ".[] | select(.event == \"labeled\") | [.label.name, .created_at] | @json",
+    ])?;
+    for line in lines.lines().filter(|line| !line.trim().is_empty()) {
+        let (name, when): (String, String) =
+            serde_json::from_str(line).map_err(|e| format!("an event: {e}"))?;
+        if name == label && when.as_str() >= at {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// The PRs of the lines `Start after #<PR> merges`, in order. A `.` may end the line.
@@ -187,11 +258,16 @@ fn start_after(body: &str) -> Vec<u64> {
         .collect()
 }
 
+/// One per issue, whatever PRs it names: an edit of those lines doesn't ready it again.
+fn ready_mark() -> String {
+    mark(READY, "after-merges")
+}
+
 fn ready_comment(after: &[u64]) -> String {
     let prs: Vec<String> = after.iter().map(|pr| format!("#{pr}")).collect();
     format!(
         "{}\n{} merged, so this issue is `{READY}`: an agent may start on it.",
-        mark(READY, &format!("after-{}", prs.join(","))),
+        ready_mark(),
         prs.join(", ")
     )
 }
@@ -772,42 +848,69 @@ mod tests {
         assert!(start_after("").is_empty());
         let text = ready_comment(&[12, 13]);
         assert!(
-            text.starts_with("<!-- kepler-ready after-#12,#13 -->\n#12, #13 merged"),
+            text.starts_with("<!-- kepler-ready after-merges -->\n#12, #13 merged"),
             "{text}"
         );
-        // One PR's mark is not the start of another's.
-        assert_ne!(
+        // One mark per issue: other PRs, or the same in another order, don't ready it again.
+        assert_eq!(
+            ready_comment(&[12, 13]).lines().next(),
+            ready_comment(&[13, 12]).lines().next()
+        );
+        assert_eq!(
             ready_comment(&[1]).lines().next(),
             ready_comment(&[12]).lines().next()
         );
     }
 
+    const ISSUES: &str = "api --paginate repos/o/r/issues?state=open&per_page=100";
+
+    /// An open issue as the REST list gives it, one line each.
+    fn issue(number: u64, author: &str, body: &str, labels: &[&str]) -> String {
+        json!({ "number": number, "body": body, "author": author, "labels": labels }).to_string()
+    }
+
+    fn comment(login: &str, at: &str, body: &str) -> String {
+        json!([login, at, body]).to_string()
+    }
+
+    fn writes(calls: &[String]) -> Vec<&str> {
+        calls
+            .iter()
+            .filter(|call| call.starts_with("issue comment") || call.starts_with("issue edit"))
+            .map(String::as_str)
+            .collect()
+    }
+
     #[test]
     fn an_issue_gets_ready_once_its_prs_merge() {
-        let issue = |number: u64, body: &str, labels: &[&str]| {
-            json!({
-                "number": number,
-                "body": body,
-                "labels": labels.iter().map(|name| json!({ "name": name })).collect::<Vec<_>>(),
-            })
-        };
-        let issues = json!([
-            issue(1, "Start after #10 merges", &[]),
-            issue(2, "Start after #10 merges\nStart after #11 merges", &[]),
-            issue(3, "Start after #10 merges", &[READY]),
-            issue(4, "Start after #10 merges", &["in-progress"]),
-            issue(5, "Start after #10 merges", &["blocked"]),
-            issue(6, "No line here", &[]),
+        let issues = [
+            issue(1, "jbltx", "Start after #10 merges", &[]),
+            issue(
+                2,
+                "o",
+                "Start after #10 merges\nStart after #11 merges",
+                &[],
+            ),
+            issue(3, "o", "Start after #10 merges", &[READY]),
+            issue(4, "o", "Start after #10 merges", &["in-progress"]),
+            issue(5, "o", "Start after #10 merges", &["blocked"]),
+            issue(6, "o", "No line here", &[]),
             // Readied before: the dispatcher took the label, so it stays away.
-            issue(7, "Start after #10 merges", &[]),
-            issue(8, "Start after #12 merges", &[]),
-            { "number": 9, "body": null },
-        ]);
-        let done = serde_json::to_string(&ready_comment(&[10])).unwrap();
+            issue(7, "o", "Start after #10 merges", &[]),
+            issue(8, "o", "Start after #12 merges", &[]),
+            json!({ "number": 9, "body": null }).to_string(),
+            issue(13, BOT, "Start after #10 merges", &[]),
+        ]
+        .join("\n");
+        let done = comment(BOT, "2026-12-01T10:00:00Z", &ready_comment(&[10]));
         let (result, calls) = with_gh(
             &[
-                ("issue list", issues.to_string()),
-                ("api --paginate repos/o/r/issues/7/", done),
+                (ISSUES, issues),
+                ("api --paginate repos/o/r/issues/7/comments", done),
+                (
+                    "api --paginate repos/o/r/issues/7/events",
+                    json!(["ready", "2026-12-01T10:00:01Z"]).to_string(),
+                ),
                 ("pr view 10", "MERGED\n".into()),
                 ("pr view 11", "OPEN\n".into()),
                 ("pr view 12", "ERR".into()),
@@ -816,20 +919,17 @@ mod tests {
         );
         // One issue that failed fails the run, after the others.
         assert_eq!(result.unwrap_err(), "#8: gh failed");
-        let writes: Vec<&str> = calls
-            .iter()
-            .filter(|call| call.starts_with("issue comment") || call.starts_with("issue edit"))
-            .map(String::as_str)
-            .collect();
+        let writes = writes(&calls);
         assert_eq!(writes.len(), 2, "{writes:?}");
         assert!(
-            writes[0]
-                .starts_with("issue comment 1 --repo o/r --body <!-- kepler-ready after-#10 -->"),
+            writes[0].starts_with(
+                "issue comment 13 --repo o/r --body <!-- kepler-ready after-merges -->"
+            ),
             "{writes:?}"
         );
-        assert_eq!(writes[1], "issue edit 1 --repo o/r --add-label ready");
-        // Busy issues and those without the line ask nothing more.
-        for number in [3, 4, 5, 6, 9] {
+        assert_eq!(writes[1], "issue edit 13 --repo o/r --add-label ready");
+        // Busy issues, those without the line and those of others ask nothing more.
+        for number in [1, 3, 4, 5, 6, 9] {
             assert!(
                 !calls
                     .iter()
@@ -837,8 +937,72 @@ mod tests {
                 "{calls:?}"
             );
         }
+        assert!(ready_after_merges("o/r", &mut |_| Ok("[]".into())).is_err());
         assert!(ready_after_merges("o/r", &mut |_| Ok("{}".into())).is_err());
-        assert!(ready_after_merges("o/r", &mut |_| Ok("[{}]".into())).is_err());
+        assert!(ready_after_merges("o/r", &mut |_| Ok(String::new())).is_ok());
+    }
+
+    #[test]
+    fn only_the_owner_and_the_bot_ready_an_issue() {
+        assert!(trusted("o/r", "o"));
+        assert!(trusted("o/r", "github-actions[bot]"));
+        for login in ["", "ana-b", "r", "o/r", "app/github-actions"] {
+            assert!(!trusted("o/r", login), "{login}");
+        }
+        let issues = [
+            issue(1, "ana-b", "Start after #10 merges", &[]),
+            issue(2, "", "Start after #10 merges", &[]),
+        ]
+        .join("\n");
+        let (result, calls) = with_gh(
+            &[(ISSUES, issues), ("pr view 10", "MERGED\n".into())],
+            |gh| ready_after_merges("o/r", gh),
+        );
+        result.unwrap();
+        // Only the list: no comment, PR or label was asked for.
+        assert_eq!(calls.len(), 1, "{calls:?}");
+        assert!(calls[0].starts_with(ISSUES), "{calls:?}");
+    }
+
+    #[test]
+    fn a_label_that_failed_after_its_comment_comes_on_the_next_run() {
+        let issues = issue(1, "o", "Start after #10 merges", &[]);
+        let ours = comment(BOT, "2026-12-01T10:00:00Z", &ready_comment(&[10]));
+        let run = |comments: &str, events: &str| {
+            with_gh(
+                &[
+                    (ISSUES, issues.clone()),
+                    (
+                        "api --paginate repos/o/r/issues/1/comments",
+                        comments.into(),
+                    ),
+                    ("api --paginate repos/o/r/issues/1/events", events.into()),
+                    ("pr view 10", "OPEN\n".into()),
+                ],
+                |gh| ready_after_merges("o/r", gh),
+            )
+        };
+        // The comment is there, the label never came: add it, without a second comment, and
+        // without asking the PRs again.
+        let older = json!(["ready", "2026-11-01T00:00:00Z"]).to_string();
+        let (result, calls) = run(&ours, &older);
+        result.unwrap();
+        assert_eq!(
+            writes(&calls),
+            ["issue edit 1 --repo o/r --add-label ready"]
+        );
+        assert!(!calls.iter().any(|call| call.starts_with("pr view")));
+        // The label came, and went to the dispatcher: nothing more.
+        let later = [older, json!(["ready", "2026-12-01T10:00:00Z"]).to_string()].join("\n");
+        let (result, calls) = run(&ours, &later);
+        result.unwrap();
+        assert!(writes(&calls).is_empty(), "{calls:?}");
+        // Somebody else's copy of the mark counts for nothing: the PR is still open.
+        let theirs = comment("ana-b", "2026-12-01T10:00:00Z", &ready_comment(&[10]));
+        let (result, calls) = run(&theirs, "");
+        result.unwrap();
+        assert!(writes(&calls).is_empty(), "{calls:?}");
+        assert!(calls.iter().any(|call| call.starts_with("pr view 10")));
     }
 
     const JOBS: &str = "api --paginate repos/o/r/actions/runs/";

@@ -109,7 +109,7 @@ GitHub holds the state of the work, as labels ([decision 0009](docs/decisions/00
 
 | Label | On | Means | Set by |
 |---|---|---|---|
-| `ready` | issue | An agent may start on it | the coordinator or the owner. `pipeline.yml` too, after each push to `main`, once every PR that a line `Start after #<PR> merges` in the issue names has merged. Once per issue, with a comment |
+| `ready` | issue | An agent may start on it | the coordinator or the owner. `pipeline.yml` too, after each push to `main`, once every PR that a line `Start after #<PR> merges` names has merged, on an issue that the owner or the bot opened. Once per issue, with a comment |
 | `in-progress` | issue, PR | An agent works on it. A comment names the agent | the dispatcher |
 | `needs-review` | PR | No valid review record (see step 2 above) | `pipeline.yml`, on each push and record |
 | `needs-fix` | PR | `gate` failed on the head. A comment names the parts | `pipeline.yml`, when CI ends |
