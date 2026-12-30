@@ -47,8 +47,19 @@ const KEEP_ALIVE: Duration = Duration::from_secs(2);
 const CONNECT: Duration = Duration::from_secs(10);
 /// How many handshakes [`connect`] tries, within [`CONNECT`], when one fails on a lost frame.
 const TRIES: u32 = 4;
-/// The error codes of HTTP/3, RFC 9114 section 8.1, with which a peer closes on a broken frame.
-const H3_ERRORS: std::ops::RangeInclusive<u64> = 0x100..=0x110;
+/// The HTTP/3 error codes, RFC 9114 section 8.1, with which wtransport closes when a frame of the
+/// handshake reads wrong: `H3_FRAME_UNEXPECTED`, `H3_FRAME_ERROR`, `H3_SETTINGS_ERROR` and
+/// `H3_MISSING_SETTINGS`. The others, such as `H3_NO_ERROR` or `H3_EXCESSIVE_LOAD`, mean something
+/// that another try doesn't mend.
+const LOST_FRAME_CODES: [u64; 4] = [0x105, 0x106, 0x109, 0x10a];
+/// The same, as wtransport names them when it is the side that reads. Its `H3Error` shows its code
+/// only so.
+const LOST_FRAME_NAMES: [&str; 4] = [
+    "FrameUnexpectedError",
+    "FrameError",
+    "SettingsError",
+    "MissingSettingsError",
+];
 /// How long a client's drop waits for its close to go.
 const CLOSING: Duration = Duration::from_millis(250);
 /// How much of a stream one read takes.
@@ -217,9 +228,11 @@ pub fn connect(url: &str, certificate_hash: [u8; 32]) -> io::Result<Connection> 
 fn lost_frame(error: &ConnectingError) -> bool {
     match error {
         ConnectingError::ConnectionError(ConnectionError::ApplicationClosed(close)) => {
-            H3_ERRORS.contains(&close.code().into_inner())
+            LOST_FRAME_CODES.contains(&close.code().into_inner())
         }
-        ConnectingError::ConnectionError(ConnectionError::LocalH3Error(_)) => true,
+        ConnectingError::ConnectionError(ConnectionError::LocalH3Error(error)) => {
+            LOST_FRAME_NAMES.contains(&error.to_string().as_str())
+        }
         _ => false,
     }
 }

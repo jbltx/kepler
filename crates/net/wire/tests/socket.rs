@@ -619,3 +619,47 @@ fn a_handshake_closed_on_a_lost_frame_is_tried_again() {
     let (_endpoint, _connection) = runtime.block_on(server).unwrap();
     assert!(!client.is_closed());
 }
+
+/// A server that closes each handshake with an HTTP/3 error that no lost frame causes, such as
+/// `H3_NO_ERROR`, `H3_EXCESSIVE_LOAD` or `H3_VERSION_FALLBACK` (#739). `connect` fails after one
+/// handshake and doesn't try again.
+#[test]
+fn a_handshake_closed_for_another_reason_is_not_tried_again() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use wtransport::quinn;
+    const H3_NO_ERROR: u32 = 0x100;
+    const H3_EXCESSIVE_LOAD: u32 = 0x107;
+    const H3_VERSION_FALLBACK: u32 = 0x110;
+    for code in [H3_NO_ERROR, H3_EXCESSIVE_LOAD, H3_VERSION_FALLBACK] {
+        let runtime = raw_runtime();
+        let identity = wtransport::Identity::self_signed(["localhost"]).unwrap();
+        let hash = *identity.certificate_chain().as_slice()[0].hash().as_ref();
+        let address: SocketAddr = "127.0.0.1:0".parse().unwrap();
+        let config = wtransport::ServerConfig::builder()
+            .with_bind_address(address)
+            .with_identity(identity)
+            .build();
+        let endpoint = {
+            let _inside = runtime.enter();
+            quinn::Endpoint::server(config.quic_config().clone(), address).unwrap()
+        };
+        let port = endpoint.local_addr().unwrap().port();
+        let handshakes = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&handshakes);
+        let _server = runtime.spawn(async move {
+            while let Some(incoming) = endpoint.accept().await {
+                let Ok(connection) = incoming.await else {
+                    continue;
+                };
+                // Counted before the close, so that `connect` returns only after the count.
+                counted.fetch_add(1, Ordering::SeqCst);
+                connection.close(code.into(), b"");
+            }
+        });
+        let error = connect(&format!("https://127.0.0.1:{port}"), hash)
+            .err()
+            .expect("a refused handshake");
+        assert_ne!(error.kind(), std::io::ErrorKind::TimedOut, "code {code:#x}");
+        assert_eq!(handshakes.load(Ordering::SeqCst), 1, "code {code:#x}");
+    }
+}
