@@ -1,6 +1,10 @@
 // Builds the player for a browser.
 //
 //     node apps/player/web/run.mjs           builds it and serves it on localhost
+//     node apps/player/web/run.mjs --lan     builds it and serves it to the local network too, over
+//                                            HTTPS with a self-signed certificate: a browser only
+//                                            gives WebTransport to a secure page, so another
+//                                            device can join `kepler serve-game --lan` from it
 //     node apps/player/web/run.mjs build     only builds it, into target/player-web
 //     node apps/player/web/run.mjs check     compares its state with the native player, plays its
 //                                            replay natively, and a native replay as wasm, and
@@ -11,9 +15,10 @@
 //                                            headless Chrome, and fails if one is over its budget.
 //                                            CHROME names the browser, if it isn't in its usual place
 import { spawn, spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
-import { homedir, tmpdir } from "node:os";
+import { createServer as createSecureServer } from "node:https";
+import { homedir, networkInterfaces, tmpdir } from "node:os";
 import { extname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { constants, gzipSync } from "node:zlib";
@@ -215,10 +220,37 @@ const bench = () => {
     });
 };
 
-// `measured` gets what the page of `?bench` sends, and `ready` runs once the server listens.
-const serve = (measured, ready) => {
+// The page's certificate for the network, made once with `openssl`. It isn't the one of
+// `kepler serve-game`: the page checks that one by its hash, and this one the visitor accepts.
+const certificate = () => {
+    const folder = join(target, "player-web-tls");
+    const key = join(folder, "key.pem");
+    const cert = join(folder, "cert.pem");
+    if (!existsSync(key) || !existsSync(cert)) {
+        mkdirSync(folder, { recursive: true });
+        const args = ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "365"];
+        args.push("-subj", "/CN=kepler web player", "-keyout", key, "-out", cert);
+        // It writes dots while it makes the key, so it speaks only if it fails.
+        const result = spawnSync("openssl", args, { stdio: ["ignore", "ignore", "pipe"], encoding: "utf8" });
+        if (result.error || result.status !== 0) {
+            fail(`can't make a certificate: --lan needs \`openssl\`\n${result.stderr ?? result.error.message}`);
+        }
+    }
+    return { key: readFileSync(key), cert: readFileSync(cert) };
+};
+
+// This machine's IPv4 addresses on its networks.
+const lanAddresses = (interfaces = networkInterfaces()) =>
+    Object.values(interfaces)
+        .flat()
+        .filter((address) => address && (address.family === "IPv4" || address.family === 4) && !address.internal)
+        .map((address) => address.address);
+
+// `measured` gets what the page of `?bench` sends, and `ready` runs once the server listens. With
+// `lan`, it listens on every network over HTTPS.
+const serve = (measured, ready, lan = false) => {
     const files = readdirSync(out);
-    const server = createServer((request, response) => {
+    const handle = (request, response) => {
         if (measured && request.method === "POST" && request.url === "/bench") {
             let text = "";
             request.on("data", (chunk) => (text += chunk));
@@ -233,15 +265,26 @@ const serve = (measured, ready) => {
         // Or the browser keeps the old build.
         response.writeHead(200, { "Content-Type": TYPES[extname(name)], "Cache-Control": "no-store" });
         response.end(readFileSync(join(out, name)));
-    });
+    };
+    const server = lan ? createSecureServer(certificate(), handle) : createServer(handle);
     server.on("error", (error) => fail(`can't serve: ${error.message}`));
-    // Only for this machine.
-    server.listen(PORT, "127.0.0.1", ready ?? (() => console.log(`http://localhost:${PORT}, Ctrl+C stops it`)));
+    const said = () => {
+        if (!lan) return console.log(`http://localhost:${PORT}, Ctrl+C stops it`);
+        const urls = ["localhost", ...lanAddresses()].map((host) => `https://${host}:${PORT}`);
+        console.log(`${urls.join(" and ")}, Ctrl+C stops it`);
+        console.log("the certificate is self-signed: a browser asks once whether to trust it");
+        console.log("`kepler serve-game --lan` prints the page's address with the server's in it");
+    };
+    // Only for this machine, unless `lan`.
+    server.listen(PORT, lan ? "0.0.0.0" : "127.0.0.1", ready ?? said);
 };
 
-const [command = "serve"] = process.argv.slice(2);
-if (!["serve", "build", "check", "bench"].includes(command)) fail("usage: run.mjs [build | check | bench]");
+const args = process.argv.slice(2);
+const lan = args.includes("--lan");
+const [command = "serve", ...rest] = args.filter((arg) => arg !== "--lan");
+const known = ["serve", "build", "check", "bench"].includes(command);
+if (!known || rest.length > 0 || (lan && command !== "serve")) fail("usage: run.mjs [build | check | bench | --lan]");
 build();
 if (command === "check") await check();
-if (command === "serve") serve();
+if (command === "serve") serve(undefined, undefined, lan);
 if (command === "bench") bench();

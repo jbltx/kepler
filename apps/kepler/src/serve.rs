@@ -45,7 +45,9 @@ joins drives the hero, and the others watch. When it leaves, the next one drives
 
 At the start it makes a new self-signed certificate and prints its SHA-256. A client needs it to
 join, such as `kepler-player --join <url> --cert-hash <hash>`, or the web player's page with
-`?join=<url>&hash=<hash>`. Ctrl+C stops the server.";
+`?join=<url>&hash=<hash>`. It prints the page's address with both filled in: the page of
+`node apps/player/web/run.mjs` on this machine, and with --lan that of `run.mjs --lan`, which
+another device opens over HTTPS. Ctrl+C stops the server.";
 
 /// As `kepler play arena --hub`, so that the same documents give the same first state.
 const SEED: u64 = crate::live::SEED;
@@ -58,6 +60,8 @@ const CATCH_UP: u32 = 3;
 /// player's `join.rs` reads it: a player that watches sends no inputs.
 const WATCH: &[u8] = b"watch";
 const DRIVE: &[u8] = b"drive";
+/// Where `apps/player/web/run.mjs` serves the web player's page.
+const PAGE_PORT: u16 = 8114;
 
 #[derive(Debug, PartialEq)]
 struct Options {
@@ -225,8 +229,9 @@ fn serve(options: &Options) -> Result<u8, Failure> {
         "arena runs on https://127.0.0.1:{port}, {} ticks a second, for at most {} players",
         options.tick_rate, options.players
     );
-    if options.lan {
-        match lan_address() {
+    let lan = options.lan.then(lan_address);
+    if let Some(lan) = lan {
+        match lan {
             Some(lan) => println!(
                 "it is reachable from the network: other devices join on https://{lan}:{port}"
             ),
@@ -238,6 +243,23 @@ fn serve(options: &Options) -> Result<u8, Failure> {
     }
     println!("the certificate's SHA-256 is {hash}");
     println!("join with: kepler-player --join https://127.0.0.1:{port} --cert-hash {hash}");
+    let here = SocketAddr::new(Ipv4Addr::LOCALHOST.into(), port);
+    println!(
+        "or in a browser here, with `node apps/player/web/run.mjs`: {}",
+        page_url(false, here, &hash)
+    );
+    if let Some(lan) = lan {
+        match lan {
+            Some(lan) => println!(
+                "or in a browser on another device, with `node apps/player/web/run.mjs --lan`: {}",
+                page_url(true, SocketAddr::new(lan, port), &hash)
+            ),
+            None => println!(
+                "or in a browser on another device, with `node apps/player/web/run.mjs --lan`: \
+                 https://<this machine>:{PAGE_PORT}/?join=https://<this machine>:{port}&hash={hash}"
+            ),
+        }
+    }
 
     let stop = Arc::new(AtomicBool::new(false));
     stop_on_signal(&stop).map_err(|e| failed(e.to_string()))?;
@@ -372,6 +394,18 @@ fn micros(elapsed: Duration) -> u64 {
     u64::try_from(elapsed.as_micros()).unwrap_or(u64::MAX)
 }
 
+/// The web player's page that joins the server at `server`. For another device, `lan`, the page
+/// comes over HTTPS from the same machine: a browser gives WebTransport only to a secure page, and
+/// `http://` is secure only on `localhost`.
+fn page_url(lan: bool, server: SocketAddr, hash: &str) -> String {
+    let page = if lan {
+        format!("https://{}:{PAGE_PORT}", server.ip())
+    } else {
+        format!("http://localhost:{PAGE_PORT}")
+    };
+    format!("{page}/?join=https://{server}&hash={hash}")
+}
+
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
@@ -494,6 +528,20 @@ mod tests {
         assert_eq!(pace.ran(now), Some(tick * 20));
         assert_eq!(pace.due(), now + tick);
         assert_eq!(pace.done, 3);
+    }
+
+    #[test]
+    fn the_page_joins_the_server_over_https_from_another_device() {
+        let here = SocketAddr::new(Ipv4Addr::LOCALHOST.into(), 4433);
+        assert_eq!(
+            page_url(false, here, "ab12"),
+            "http://localhost:8114/?join=https://127.0.0.1:4433&hash=ab12"
+        );
+        let lan = SocketAddr::new(Ipv4Addr::new(192, 168, 1, 20).into(), 5000);
+        assert_eq!(
+            page_url(true, lan, "ab12"),
+            "https://192.168.1.20:8114/?join=https://192.168.1.20:5000&hash=ab12"
+        );
     }
 
     #[test]
