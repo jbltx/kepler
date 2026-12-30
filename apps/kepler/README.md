@@ -13,7 +13,7 @@ kepler-player --join https://127.0.0.1:4433 --cert-hash <the hash it printed>
 
 The web player joins with `?join=https://127.0.0.1:4433&hash=<hash>`. The first player that joins drives the hero, and the others watch.
 
-It listens only on this machine. `--lan` lets other devices on the network join too: anybody who can reach the port can join. Ctrl+C stops it, and `--out run.replay` keeps the run for `kepler replay`. `kepler serve-game --help` has the rest.
+It listens only on this machine. `--lan` lets other devices on the network join too: anybody who can reach the port can join. Ctrl+C stops it, and `--out run.replay` keeps the run for `kepler replay`. `kepler serve-game --help` has the rest. `--lag 150` delays what the server sends and receives by 150 ms each way, and `--loss 5` drops 5 % of the datagrams, through `kepler-netsim`, to see how a game plays over a slow network.
 
 ## Add a block to a game
 
