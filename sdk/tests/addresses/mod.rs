@@ -10,12 +10,16 @@ use std::{
     hint::black_box,
     sync::{
         Mutex,
-        atomic::{AtomicUsize, Ordering::Relaxed},
+        atomic::{
+            AtomicUsize,
+            Ordering::{Acquire, Release},
+        },
     },
 };
 
 /// Room for all native runs of all tests. Memory is never given back, so that a result can outlive
-/// its run. Only the pages that a run writes take memory. When it's full, `System` takes over.
+/// its run. Only the pages that a run writes take memory. When it's full, `System` takes over, and
+/// the run fails: at the addresses of `System`, both runs could agree where a script reads one.
 const ROOM: usize = 1 << 30;
 
 /// Between the two runs, in bytes. Not a multiple of a page.
@@ -30,13 +34,15 @@ enum Heap {
 
 thread_local! {
     static HEAP: Cell<Heap> = const { Cell::new(Heap::System) };
+    /// Set when a run at other addresses got a block from `System` instead.
+    static MISSED: Cell<bool> = const { Cell::new(false) };
 }
 
 /// The two free ends of the region, which move toward each other.
 static ENDS: Mutex<Option<(usize, usize)>> = Mutex::new(None);
-/// Set once the region exists, so that `dealloc` can tell its blocks without a lock.
-static LOW: AtomicUsize = AtomicUsize::new(0);
-static HIGH: AtomicUsize = AtomicUsize::new(0);
+/// The start of the region, or 0 before it exists, so that `dealloc` can tell its blocks without a
+/// lock. One value: with two, a `dealloc` could see the new end with the old start of 0.
+static BASE: AtomicUsize = AtomicUsize::new(0);
 
 struct Shifting;
 
@@ -53,8 +59,7 @@ impl Shifting {
             if start == 0 {
                 return None;
             }
-            LOW.store(start, Relaxed);
-            HIGH.store(start + ROOM, Relaxed);
+            BASE.store(start, Release);
             *ends = Some((start, start + ROOM));
         }
         let (bottom, top) = ends.as_mut()?;
@@ -76,7 +81,8 @@ impl Shifting {
     }
 
     fn ours(block: *mut u8) -> bool {
-        (LOW.load(Relaxed)..HIGH.load(Relaxed)).contains(&(block as usize))
+        let base = BASE.load(Acquire);
+        base != 0 && (base..base + ROOM).contains(&(block as usize))
     }
 }
 
@@ -89,6 +95,9 @@ unsafe impl GlobalAlloc for Shifting {
             Heap::Up => Self::take(layout, true),
             Heap::Down => Self::take(layout, false),
         };
+        if taken.is_none() && !matches!(heap, Heap::System) {
+            _ = MISSED.try_with(|missed| missed.set(true));
+        }
         match taken {
             Some(start) => start as *mut u8,
             // SAFETY: the caller keeps the rules of `alloc`.
@@ -131,9 +140,17 @@ impl Drop for Restore {
 }
 
 fn on<T>(heap: Heap, run: impl FnOnce() -> T) -> T {
-    HEAP.set(heap);
-    let _restore = Restore;
-    run()
+    MISSED.set(false);
+    let result = {
+        HEAP.set(heap);
+        let _restore = Restore;
+        run()
+    };
+    assert!(
+        !MISSED.get(),
+        "a run at other addresses took memory from `System`: the region is full or missing"
+    );
+    result
 }
 
 /// Runs with a heap that grows up.
@@ -148,4 +165,31 @@ pub fn high<T>(run: impl FnOnce() -> T) -> T {
     let result = on(Heap::Down, run);
     black_box(&shift);
     result
+}
+
+/// Asks for more than the whole region, which `System` may still give.
+fn too_much() {
+    let mut bytes = Vec::<u8>::new();
+    _ = bytes.try_reserve_exact(2 * ROOM);
+}
+
+#[test]
+#[should_panic(expected = "took memory from `System`")]
+fn a_low_run_without_room_fails() {
+    low(too_much);
+}
+
+#[test]
+#[should_panic(expected = "took memory from `System`")]
+fn a_high_run_without_room_fails() {
+    high(too_much);
+}
+
+#[test]
+fn a_run_with_room_passes_and_the_next_starts_clean() {
+    _ = std::panic::catch_unwind(|| low(too_much));
+    let bytes = high(|| vec![1u8; 64]);
+    assert!(Shifting::ours(bytes.as_ptr().cast_mut()));
+    let elsewhere = Box::new(0u8);
+    assert!(!Shifting::ours((&raw const *elsewhere).cast_mut()));
 }
