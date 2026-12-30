@@ -356,6 +356,14 @@ impl<S: Show> Player<S> {
     }
 
     pub fn status(&self) -> String {
+        let status = self.run_status();
+        match self.round_end() {
+            Some(end) => format!("{status} | {end}"),
+            None => status,
+        }
+    }
+
+    fn run_status(&self) -> String {
         if let Some(server) = &self.server {
             return match server.over() {
                 Some(why) => format!("{} | {why}", self.show.status(&self.game)),
@@ -372,14 +380,48 @@ impl<S: Show> Player<S> {
         }
     }
 
+    /// Once the round ended, its result and what starts the next one. The game's own screens can't
+    /// know who drives a run that a server owns, so this says it: also to a player that joined
+    /// after the end. `None` once the run itself is over, because nothing starts a round then.
+    pub fn round_end(&self) -> Option<String> {
+        let (result, next) = self.end()?;
+        Some(format!("{result} · {next}"))
+    }
+
+    /// The result of the round, and what starts the next one.
+    fn end(&self) -> Option<(&'static str, &'static str)> {
+        let result = self.show.result(&self.game)?;
+        let over = match (&self.live, &self.server) {
+            (Some(live), _) => !live.is_joined || live.over.is_some(),
+            (_, Some(server)) => !self.loaded || server.over().is_some(),
+            _ => false,
+        };
+        if over {
+            return None;
+        }
+        let next = if self.server.as_ref().is_some_and(|server| server.watches()) {
+            WAITING
+        } else {
+            NEW_ROUND
+        };
+        Some((result, next))
+    }
+
     /// The cues since the last call, for the sounds.
     pub fn heard(&mut self) -> Vec<kepler_audio::Cue> {
         self.show.heard()
     }
 
-    /// What the screens show now.
+    /// What the screens show now. In a run that another program owns, the end of a round is
+    /// [`round_end`](Self::round_end)'s: the game's screen would tell one who watches that Enter
+    /// starts again.
     pub fn values(&self) -> kepler_ui::Values {
-        self.show.values(&self.game)
+        let mut values = self.show.values(&self.game);
+        if self.is_owned() && self.show.result(&self.game).is_some() {
+            values.set_flag("won", false);
+            values.set_flag("lost", false);
+        }
+        values
     }
 
     /// What to draw now.
@@ -412,7 +454,46 @@ impl<S: Show> Player<S> {
             };
             list.push(thing);
         }
+        if self.is_owned()
+            && let (Some(focus), Some((result, next))) = (picture.focus, self.end())
+        {
+            picture.tags.push(end_tag(focus, result, next));
+        }
         picture
+    }
+}
+
+/// What starts the next round, for the one who drives and for one who watches. The server doesn't
+/// say who drives yet.
+pub const NEW_ROUND: &str = "Enter: new round";
+pub const WAITING: &str = "waiting for the driver to start a new round";
+
+/// The end of a round over what the camera follows, as large as the game's own screen for it.
+/// It stays on the frame.
+fn end_tag(at: Vec3, result: &str, next: &str) -> kepler_ui::Tag {
+    use kepler_ui::{Align, Color, Direction, Shown, ShownContent, WHITE};
+    let shown = Shown {
+        padding: 28.0,
+        background: Some(Color([24, 26, 34, 208])),
+        content: ShownContent::Boxes {
+            direction: Direction::Column,
+            gap: 10.0,
+            align: Align::Center,
+            justify: Align::Start,
+            children: vec![
+                Shown::text(result, 64.0, WHITE),
+                Shown::text(next, 22.0, WHITE),
+            ],
+        },
+        ..Shown::text("", 0.0, WHITE)
+    };
+    kepler_ui::Tag {
+        at,
+        lift: 0.0,
+        wrap: 640.0,
+        shown,
+        edges: kepler_ui::Edges::Clamp { margin: 12.0 },
+        occlusion: kepler_ui::Occlusion::Ignore,
     }
 }
 
@@ -683,5 +764,21 @@ mod tests {
             let x = blend(turn(PI - 0.1), to, 0.5).rotation.rotate(Vec3::X);
             assert!((x + Vec3::X).length() < 1e-3, "{x:?}");
         }
+    }
+    /// A page that joins a server tells everybody its keys, also those who watch. Enter starts a
+    /// round only for the driver, so the page must not promise it to a watcher.
+    #[test]
+    fn the_page_that_joins_says_only_the_driver_starts_a_new_round() {
+        let page = include_str!("../web/index.html");
+        let join = page
+            .split("keys.textContent = join !== null")
+            .nth(1)
+            .and_then(|rest| rest.split(": live").next())
+            .expect("the keys of a page that joins");
+        assert!(!join.contains("Enter new round ·"), "{join}");
+        assert!(
+            join.contains("only the driver's Enter starts a new round"),
+            "{join}"
+        );
     }
 }
