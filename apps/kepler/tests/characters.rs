@@ -36,6 +36,19 @@ fn refusal(code: Code, message: &str) -> Refusal {
     }
 }
 
+/// What a session reads when the arena doesn't take its action. No catch-all: a new kind of
+/// refusal must get its own words here.
+fn not_taken(refused: &NotTaken) -> Refusal {
+    match refused {
+        NotTaken::Undriven(_) => refusal(Code::NotAllowed, "nobody can decide for that one"),
+        NotTaken::Unseen { .. } => refusal(Code::BadRequest, "it doesn't see that one"),
+        NotTaken::Down(_) => refusal(Code::BadRequest, "that one is down"),
+        NotTaken::Walk(_) => refusal(Code::BadRequest, "walk takes two numbers from -1 to 1"),
+        NotTaken::Action(_) => refusal(Code::BadRequest, "no ability has that input"),
+        NotTaken::Words(_) => refusal(Code::BadRequest, "words are too long"),
+    }
+}
+
 impl ArenaStage {
     fn new(setup: &Arc<Setup>) -> Self {
         Self {
@@ -77,14 +90,7 @@ impl Stage for ArenaStage {
         let input = action.input(character);
         self.recorder
             .input(input)
-            .map_err(|refused| match refused {
-                NotTaken::Undriven(_) => {
-                    refusal(Code::NotAllowed, "nobody can decide for that one")
-                }
-                NotTaken::Unseen { .. } => refusal(Code::BadRequest, "it doesn't see that one"),
-                NotTaken::Words(_) => refusal(Code::BadRequest, "words are too long"),
-                _ => refusal(Code::BadRequest, "walk takes two numbers from -1 to 1"),
-            })?;
+            .map_err(|refused| not_taken(&refused))?;
         Ok(tick)
     }
 }
@@ -240,7 +246,11 @@ fn a_scripted_player_drives_a_goblin_and_the_replay_needs_no_session() {
             match claude.call(&mut hub, Request::Act { action }) {
                 Ok(Reply::Acted { tick: at }) => decided.push(at),
                 // A chase after one that went down. The script tries again later.
-                Err(refused) => assert_eq!(refused.code, Code::BadRequest, "{refused:?}"),
+                Err(refused) => assert_eq!(
+                    refused,
+                    refusal(Code::BadRequest, "that one is down"),
+                    "{refused:?}"
+                ),
                 Ok(other) => panic!("{other:?}"),
             }
         }
@@ -260,6 +270,13 @@ fn a_scripted_player_drives_a_goblin_and_the_replay_needs_no_session() {
     }
     assert!(chased, "the goblin never saw the hero");
     assert!(fell_back);
+    let far = Request::Act {
+        action: json!({ "walk": [2.0, 0.0] }),
+    };
+    assert_eq!(
+        claude.call(&mut hub, far).unwrap_err(),
+        refusal(Code::BadRequest, "walk takes two numbers from -1 to 1")
+    );
     let bad = Request::Act {
         action: json!({ "fly": true }),
     };
@@ -296,4 +313,29 @@ fn a_scripted_player_drives_a_goblin_and_the_replay_needs_no_session() {
         alone.tick().unwrap();
     }
     assert_ne!(alone.world().hash(), live.world().hash());
+}
+
+/// Each refusal has its own words, so a chase on one that fell doesn't read as a bad walk.
+#[test]
+fn every_refusal_says_what_it_is() {
+    let name = || "goblin-1".to_owned();
+    let all = [
+        NotTaken::Undriven(name()),
+        NotTaken::Unseen {
+            character: name(),
+            target: "player-1".into(),
+        },
+        NotTaken::Down("player-1".into()),
+        NotTaken::Walk([2.0, 0.0]),
+        NotTaken::Action("jump".into()),
+        NotTaken::Words(name()),
+    ];
+    let mut messages: Vec<String> = all.iter().map(|n| not_taken(n).message).collect();
+    assert_eq!(
+        not_taken(&NotTaken::Down("player-1".into())),
+        refusal(Code::BadRequest, "that one is down")
+    );
+    messages.sort();
+    messages.dedup();
+    assert_eq!(messages.len(), all.len(), "{messages:?}");
 }
