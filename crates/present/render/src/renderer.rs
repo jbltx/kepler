@@ -2782,7 +2782,7 @@ mod tests {
 
     /// In A1, B, A2, where A1 and A2 share a draw, A2 draws before B. Where A2 and B are at
     /// exactly the same depth, A2 shows with instancing, and B without. A machine without a
-    /// graphics card checks only the order of the draws.
+    /// graphics card checks only the order of the draws, and that both pictures draw.
     #[test]
     fn a_shared_draw_draws_before_the_next_at_the_same_depth() {
         let (gpu, draws) = match pollster::block_on(Gpu::new()) {
