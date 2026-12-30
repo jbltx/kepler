@@ -261,6 +261,13 @@ pub trait Calculation: fmt::Debug + Send + Sync {
     /// `random` is the stream of this instance. It is part of the state, and goes on with the next
     /// execution.
     fn execute(&self, random: &mut Pcg32) -> Vec<Change>;
+
+    /// `Predictable` (UGAS §9.5 rule 4): whether a client can run it as the authority does. The cost
+    /// check of a predicting client skips one that it can't (§8.3), and a prediction that runs one
+    /// is unwound (§13.4).
+    fn predictable(&self) -> bool {
+        true
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]

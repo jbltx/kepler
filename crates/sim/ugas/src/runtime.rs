@@ -265,6 +265,9 @@ pub(crate) struct Runtime<'w> {
     /// The applications to other entities that the abilities of [`Runtime::speculating`] made, in
     /// order: the grant, the target and the effect.
     pub overlays: Vec<(GrantHandle, Entity, EffectSpec)>,
+    /// Set when [`Runtime::speculating`] runs a calculation that isn't predictable: the node that ran
+    /// it is unwound (UGAS §13.4).
+    pub unpredictable: bool,
 }
 
 pub(crate) fn content(world: &World) -> Arc<Content> {
@@ -340,6 +343,7 @@ impl<'w> Runtime<'w> {
             predictors: None,
             speculating: None,
             overlays: vec![],
+            unpredictable: false,
         }
     }
 
@@ -646,6 +650,7 @@ impl<'w> Runtime<'w> {
         let mut changes = gc.changes(&content, effect, spec.level);
         if let Some(stream) = stream {
             for calculation in &effect.calculations {
+                self.unpredictable |= self.speculating.is_some() && !calculation.predictable();
                 changes.extend(calculation.execute(stream));
             }
         }
@@ -1418,7 +1423,7 @@ impl View<'_> {
             effect.duration == Duration::Instant
                 && self
                     .controller
-                    .affordable(&self.content, effect, cost.level)
+                    .affordable(&self.content, effect, cost.level, false)
         })
     }
 

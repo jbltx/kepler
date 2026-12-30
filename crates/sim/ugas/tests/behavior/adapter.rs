@@ -533,9 +533,12 @@ impl Client {
         self.sent.insert(base, payload);
         self.sent_in.insert(base, self.frames.len() - 1);
         let mut predicted = false;
+        let mut unwound = false;
         for submission in &submissions {
             match submission.predicted {
                 Ok(()) => predicted = true,
+                // It was predicted, and then unwound (README, `unwind:B`).
+                Err(Declined::Unpredictable) => unwound = true,
                 Err(Declined::Ineligible(_) | Declined::ParentIneligible) => {
                     let sub = submission.request.key.sub;
                     self.trace.push(format!("ineligible:{base}:{sub}"));
@@ -554,8 +557,11 @@ impl Client {
                 Err(Declined::Ineligible(_) | Declined::ParentIneligible)
             )
         };
-        if predicted {
+        if predicted || unwound {
             self.trace.push(format!("predict:{base}"));
+            if unwound {
+                self.trace.push(format!("unwind:{base}"));
+            }
         } else if !submissions.iter().all(ineligible) {
             self.trace.push(format!("authority:{base}"));
         }
