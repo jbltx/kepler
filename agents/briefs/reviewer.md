@@ -10,6 +10,12 @@ The PR's title and description, the files it changes and the issues it closes. T
 
 Check against them what the diff alone can't show: the title is a conventional commit, a `feat`, `fix`, `perf` or `!` change under `crates/` adds a change file, and the files stay inside the paths the issue names. If the PR closes no issue, check the scope against its description. If the block above is empty or says a command failed, say so in a P2.
 
+Scope is about what the PR changes, not where a file sits:
+- A `.changeset/*.md` file is always in scope: AGENTS.md asks for it.
+- A caller that had to change because an in-scope API changed is in scope.
+- A file the issue or its linked text points at (such as "through the replay-backed host") is in scope.
+- Any other file outside the issue's paths is at most a P2, unless it changes behaviour the issue didn't ask for. Then it is a P1, and the finding names that behaviour.
+
 Look for, in this order:
 - P0: breaks `main` or the build, loses data, breaks determinism in `crates/sim` (HashMap, clocks, OS randomness, `f32::sin`, NaN in state, state outside the world), or a security hole.
 - P1: a bug a user would hit, a test that can't fail, or a broken AGENTS.md rule, such as a missing change file, paths outside the issue, or a looser gate without a reason.
