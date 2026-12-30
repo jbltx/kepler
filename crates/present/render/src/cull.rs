@@ -1036,12 +1036,9 @@ mod tests {
         }
         let kept = kept(&gpu, size, roof, 10.0, &spheres);
         assert_eq!(kept.len(), spheres.len());
-        if !draws {
-            return;
-        }
         #[allow(clippy::cast_precision_loss)]
         let roof = roof as f32;
-        let (mut below, mut hidden) = (0, 0);
+        let (mut above, mut below) = (0, 0);
         for (&(c, r), kept) in spheres.iter().zip(kept) {
             let (a, b) = rectangle(&m, size, c, r);
             if a[0] < 1.0 || b[0] > 199.0 || b[1] > 119.0 || a[1] < 0.0 {
@@ -1049,17 +1046,20 @@ mod tests {
             }
             let extent = (b[0] - a[0]).max(b[1] - a[1]) + 2.0;
             if a[1] - 1.0 < roof {
-                assert!(kept, "{c:?} {r} reaches above the roof: {a:?} {b:?}");
+                above += 1;
+                // A device that draws nothing keeps nothing.
+                assert!(
+                    kept || !draws,
+                    "{c:?} {r} reaches above the roof: {a:?} {b:?}"
+                );
             } else if a[1] - 1.0 - extent >= roof {
                 below += 1;
-                hidden += usize::from(!kept);
                 assert!(!kept, "{c:?} {r} is well below the roof: {a:?} {b:?}");
             }
         }
         assert!(
-            below > 50,
-            "the test sees enough figures below the roof: {below}"
+            above > 10 && below > 100,
+            "enough figures: {above} above, {below} below"
         );
-        assert_eq!(hidden, below);
     }
 }
