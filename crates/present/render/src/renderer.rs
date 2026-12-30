@@ -2883,7 +2883,7 @@ mod tests {
         let (mut instances, mut bounds) = (vec![], vec![]);
         let all = Figures::new(
             &figures,
-            figures.len(),
+            &[],
             &mut instances,
             &mut bounds,
             Vec3::ZERO,
