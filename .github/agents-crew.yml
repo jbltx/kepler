@@ -20,6 +20,10 @@ review:
   command: codex exec -m gpt-6.3-astra -c model_reasoning_effort=low --output-schema {schema} -o {out} -
   model: gpt-6.3-astra
   effort: low
+  # Run before the model, which has no network: its output fills {context} in the brief. Without
+  # GITHUB_ACTIONS, `cargo xtask loosening` only prints what it finds and sets no status.
+  context:
+    loosening: cargo xtask loosening {number} {head} && gh pr view {number} -R {repo} --json title,body --jq '"PR: " + .title + "\n\n" + .body'
   briefs:
     loosening: agents/briefs/loosening.md
 
