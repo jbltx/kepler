@@ -268,7 +268,9 @@ impl ArenaShow {
         let step = place - body.place;
         let step = Vec3::new(step.x, 0.0, step.z);
         let is_down = is_down(&actor);
-        let is_moving = !is_down && step.length() > STEP;
+        // Up from down, the character stands somewhere else: a new life starts at the spawn point.
+        let got_up = !is_down && body.animator.doing() == Doing::Down;
+        let is_moving = !is_down && !got_up && step.length() > STEP;
         if is_moving {
             // A glTF model faces +Z.
             let yaw = kepler_math::f32::atan2(step.x, step.z);
@@ -290,6 +292,12 @@ impl ArenaShow {
             let scale = character.scale(&actor.shape);
             doing = character.gait(speed, scale);
             rate = character.rate(doing, speed, scale);
+        }
+        if let Some(characters) = &self.characters {
+            let character = characters.of(&actor);
+            doing = body
+                .animator
+                .rising(doing, &character.model, &character.clips, tick);
         }
         body.animator.update_at_rate(doing, tick, rate);
         body.place = place;
@@ -889,6 +897,23 @@ mod tests {
         Arc::new(Setup::from_texts(&DOCUMENTS).unwrap())
     }
 
+    /// A hero with 5 Health, which goes down at once in the lava.
+    fn weak() -> Arc<Setup> {
+        let scene = DOCUMENTS
+            .iter()
+            .find(|(name, _)| *name == "arena_scene.yaml");
+        let weak = scene.unwrap().1.replacen(
+            "    team: Player\n",
+            "    team: Player\n    attributeOverrides:\n      Health: 5\n",
+            1,
+        );
+        let texts = DOCUMENTS.map(|(name, text)| match name {
+            "arena_scene.yaml" => (name, &weak[..]),
+            _ => (name, text),
+        });
+        Arc::new(Setup::from_texts(&texts).unwrap())
+    }
+
     /// Plays with keys, each with its tick, and gives what there is to see at the end.
     fn play(keys: &[(u64, &str, bool)], ticks: u64) -> (Vec<Seen>, Arena, String) {
         let setup = setup();
@@ -951,6 +976,49 @@ mod tests {
         let (without, same) = clips(None, 200);
         assert!(without.iter().all(Option::is_none));
         assert_eq!(hash, same);
+    }
+
+    /// With a life left, the hero gets up at the spawn point. A model with a clip for rising plays
+    /// it once, then stands. The jump to the spawn point isn't a step.
+    #[test]
+    fn the_hero_rises_after_going_down_with_a_life_left() {
+        let mut character = Character::new(kepler_anim::TEST_FIGURE, None).unwrap();
+        let cast = character.model.clip("cast").unwrap();
+        character.model.clips[cast].name = "rise".into();
+        character.clips = kepler_anim::Clips::new(&character.model);
+        let mut show = ArenaShow::new(weak()).with_characters(Some(Characters::all(character)));
+        let mut arena = show.start();
+        let mut doing: Vec<Doing> = vec![];
+        // Into the lava until it goes down.
+        for at in 0..2000 {
+            if at % 60 == 0 && !doing.contains(&Doing::Down) {
+                arena.input(&Input::Move([0.0, -1.0])).unwrap();
+            }
+            arena.tick().unwrap();
+            let seen = show.see(&arena);
+            let hero = seen.iter().find(|s| s.is_focus).unwrap();
+            doing.push(hero.figure.as_ref().unwrap().animator.doing());
+        }
+        let down = doing
+            .iter()
+            .position(|d| *d == Doing::Down)
+            .expect("it goes down");
+        let up = down
+            + doing[down..]
+                .iter()
+                .position(|d| *d != Doing::Down)
+                .expect("it gets up");
+        let rising = doing[up..]
+            .iter()
+            .take_while(|d| **d == Doing::Rising)
+            .count();
+        // The clip is a second long.
+        assert!(
+            (59..=61).contains(&rising),
+            "{rising}: {:?}",
+            &doing[up..up + 70]
+        );
+        assert_eq!(doing[up + rising], Doing::Idle);
     }
 
     /// At arena's speed the hero runs, and the run plays as fast as the hero goes, so that its
@@ -1568,20 +1636,7 @@ mod tests {
 
     #[test]
     fn enter_starts_a_live_round_again_through_the_host() {
-        // A hero with 5 Health goes down at once in the lava.
-        let scene = DOCUMENTS
-            .iter()
-            .find(|(name, _)| *name == "arena_scene.yaml");
-        let weak = scene.unwrap().1.replacen(
-            "    team: Player\n",
-            "    team: Player\n    attributeOverrides:\n      Health: 5\n",
-            1,
-        );
-        let texts = DOCUMENTS.map(|(name, text)| match name {
-            "arena_scene.yaml" => (name, &weak[..]),
-            _ => (name, text),
-        });
-        let setup = Arc::new(Setup::from_texts(&texts).unwrap());
+        let setup = weak();
         let wire = Wire::default();
         let mut player = Player::live(ArenaShow::new(setup.clone()), Box::new(wire.clone()));
         let mut host = Arena::new(&setup, SEED);

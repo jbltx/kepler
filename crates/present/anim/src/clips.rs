@@ -14,6 +14,9 @@ pub enum Doing {
     Casting,
     Hit,
     Down,
+    /// Getting up after [`Doing::Down`], as the hero does with a life left. [`Doing::of`] never
+    /// says it: see [`Animator::rising`].
+    Rising,
 }
 
 /// What the picture knows about a character, from its state and the ticks before.
@@ -57,19 +60,20 @@ impl Doing {
 
 /// The names of the clip for each [`Doing`]. The first one that a model has wins. A name matches
 /// without regard to case, and also after the last `|`, as Blender writes `Armature|Walk`.
-pub const CLIPS: [(Doing, &[&str]); 6] = [
+pub const CLIPS: [(Doing, &[&str]); 7] = [
     (Doing::Idle, &["idle"]),
     (Doing::Walking, &["walk", "run"]),
     (Doing::Running, &["run"]),
     (Doing::Casting, &["cast", "attack", "claw"]),
     (Doing::Hit, &["hit", "hurt"]),
     (Doing::Down, &["death", "die", "down"]),
+    (Doing::Rising, &["rise", "stand-up", "get-up"]),
 ];
 
 /// The clip of a model for each [`Doing`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Clips {
-    chosen: [Option<usize>; 6],
+    chosen: [Option<usize>; 7],
 }
 
 impl Clips {
@@ -81,7 +85,7 @@ impl Clips {
 
     #[must_use]
     pub fn with_names(model: &Model, names: &[(Doing, &[&str])]) -> Self {
-        let mut chosen = [None; 6];
+        let mut chosen = [None; 7];
         for (doing, names) in names {
             chosen[doing.index()] = names.iter().find_map(|name| {
                 model
@@ -172,6 +176,29 @@ impl Animator {
         self.doing
     }
 
+    /// `doing`, or [`Doing::Rising`] when the character just got up and would only stand: from
+    /// [`Doing::Down`] until the clip of rising ends at `tick`. Anything else, such as a walk or a
+    /// hit, ends it at once. A model without a clip of its own for rising stands at once.
+    #[must_use]
+    pub fn rising(&self, doing: Doing, model: &Model, clips: &Clips, tick: u64) -> Doing {
+        if doing != Doing::Idle || !clips.has(Doing::Rising) {
+            return doing;
+        }
+        match self.doing {
+            Doing::Down => Doing::Rising,
+            Doing::Rising => {
+                let (clip, seconds) = self.time(model, clips, tick, 0.0);
+                let length = clip.map_or(0.0, |c| model.clips[c].seconds);
+                if seconds < length {
+                    Doing::Rising
+                } else {
+                    doing
+                }
+            }
+            _ => doing,
+        }
+    }
+
     /// The clip, and the time in it at `tick` and `part` of the next one. A loop starts again at
     /// its end, the others hold it.
     #[must_use]
@@ -241,6 +268,6 @@ mod tests {
     #[test]
     fn only_idle_walking_and_running_loop() {
         let loops: Vec<_> = CLIPS.iter().map(|(d, _)| d.loops()).collect();
-        assert_eq!(loops, [true, true, true, false, false, false]);
+        assert_eq!(loops, [true, true, true, false, false, false, false]);
     }
 }

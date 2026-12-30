@@ -459,3 +459,52 @@ fn broken_files_are_refused_with_a_reason() {
     );
     assert!(broken(|j| j["accessors"][0]["count"] = json!(1000)).contains("goes past"));
 }
+
+#[test]
+fn up_from_down_it_rises_until_the_clip_ends() {
+    let model = model();
+    // The fixture has no clip for rising: its walk stands in, one second long.
+    let clips = Clips::with_names(
+        &model,
+        &[
+            (Doing::Idle, &["idle"]),
+            (Doing::Hit, &["hit"]),
+            (Doing::Down, &["death"]),
+            (Doing::Rising, &["walk"]),
+        ],
+    );
+    let mut animator = Animator::new(Doing::Down, 0);
+    let mut seen = vec![];
+    for tick in [10, 11, 40, 70, 71, 72] {
+        let doing = animator.rising(Doing::Idle, &model, &clips, tick);
+        animator.update(doing, tick);
+        seen.push((tick, animator.doing()));
+    }
+    assert_eq!(
+        seen,
+        [
+            (10, Doing::Rising),
+            (11, Doing::Rising),
+            (40, Doing::Rising),
+            // A second after it began.
+            (70, Doing::Idle),
+            (71, Doing::Idle),
+            (72, Doing::Idle),
+        ]
+    );
+    assert_eq!(animator.time(&model, &clips, 71, 0.0).0, model.clip("idle"));
+
+    // Anything but standing ends it, and only down leads to it.
+    let mut rising = Animator::new(Doing::Down, 0);
+    rising.update(Doing::Rising, 1);
+    for doing in [Doing::Walking, Doing::Hit, Doing::Down, Doing::Casting] {
+        assert_eq!(rising.rising(doing, &model, &clips, 2), doing);
+    }
+    let hit = Animator::new(Doing::Hit, 0);
+    assert_eq!(hit.rising(Doing::Idle, &model, &clips, 1), Doing::Idle);
+
+    // A model without a clip of its own for rising stands at once.
+    let down = Animator::new(Doing::Down, 0);
+    let without = Clips::with_names(&model, &[(Doing::Idle, &["idle"])]);
+    assert_eq!(down.rising(Doing::Idle, &model, &without, 1), Doing::Idle);
+}
