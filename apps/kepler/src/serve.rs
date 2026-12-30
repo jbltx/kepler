@@ -178,6 +178,9 @@ impl Rules<Input> for Driver {
 struct Seat {
     player: Player,
     connection: Lagged<Connection>,
+    /// Set once the host refused the player: the seat stays until its refusal crossed the
+    /// simulated network, or until then, so that the player learns why.
+    refused: Option<Instant>,
 }
 
 /// When each tick is due: one each `tick` from `origin`, unless the server fell behind.
@@ -300,7 +303,11 @@ fn serve(options: &Options) -> Result<u8, Failure> {
             if let Some(connection) = listener.wait_accept(left) {
                 let player = host.connect();
                 let connection = Lagged::new(connection, options.lag, SEED ^ u64::from(player.0));
-                seats.push(Seat { player, connection });
+                seats.push(Seat {
+                    player,
+                    connection,
+                    refused: None,
+                });
             }
             pump(&mut seats, micros(start.elapsed()));
             if Instant::now() >= due {
@@ -315,7 +322,7 @@ fn serve(options: &Options) -> Result<u8, Failure> {
             );
         }
         let now = micros(start.elapsed());
-        receive(&mut host, &mut seats, &driver, now)?;
+        receive(&mut host, &mut seats, &driver, now, linger(options.lag))?;
         for (player, note) in host.tick(now).map_err(|e| failed(e.to_string()))? {
             if let Note::Input { refused, .. } = note {
                 eprintln!("{player}: {refused}");
@@ -331,7 +338,14 @@ fn serve(options: &Options) -> Result<u8, Failure> {
         pump(&mut seats, micros(start.elapsed()));
     }
     if !options.lag.is_none() {
-        settle(&mut host, &mut seats, &driver, options.lag, start, tick)?;
+        settle(
+            &mut host,
+            &mut seats,
+            &driver,
+            linger(options.lag),
+            start,
+            tick,
+        )?;
     }
     drop(seats);
     let (replay, arena) = host.finish().map_err(|e| failed(e.to_string()))?;
@@ -345,6 +359,11 @@ fn serve(options: &Options) -> Result<u8, Failure> {
         replay.ticks()
     );
     Ok(DONE)
+}
+
+/// How long a lagged server waits for what it sent to arrive: two round trips and [`SETTLE`].
+fn linger(lag: Lag) -> Duration {
+    Duration::from_millis(u64::from(lag.millis) * 4) + SETTLE
 }
 
 /// When the simulated network next delivers something to a socket.
@@ -362,20 +381,20 @@ fn pump(seats: &mut [Seat], now: u64) {
 /// After the last tick, lets what is on its way through the simulated network arrive, and sends
 /// the last snapshot again, once a tick, to each player that hasn't kept it yet. Without this, a
 /// player would never see the last tick: it would still be on its way when the server closes.
-/// Gives up after two round trips and [`SETTLE`].
+/// Gives up after `linger`.
 fn settle<R: Rules<Input>>(
     host: &mut Host<Arena, R>,
     seats: &mut Vec<Seat>,
     driver: &Driver,
-    lag: Lag,
+    linger: Duration,
     start: Instant,
     tick: Duration,
 ) -> Result<(), Failure> {
     let last = host.next();
-    let deadline = Instant::now() + Duration::from_millis(u64::from(lag.millis) * 4) + SETTLE;
+    let deadline = Instant::now() + linger;
     let mut again = Instant::now() + tick;
     loop {
-        receive(host, seats, driver, micros(start.elapsed()))?;
+        receive(host, seats, driver, micros(start.elapsed()), linger)?;
         let behind = |player| host.acked(player).is_none_or(|kept| kept < last);
         let waits = host.players().any(behind);
         if !waits && next_out(seats, start).is_none() {
@@ -405,15 +424,28 @@ fn settle<R: Rules<Input>>(
 }
 
 /// Reads what each player sent. Forgets those that left or were refused, and hands the hero on.
+/// The seat of a refused player stays, for at most `linger`, until the refusal reached its socket.
 fn receive<R: Rules<Input>>(
     host: &mut Host<Arena, R>,
     seats: &mut Vec<Seat>,
     driver: &Driver,
     now: u64,
+    linger: Duration,
 ) -> Result<(), Failure> {
     let mut gone = vec![];
+    let mut refused = vec![];
+    let mut told = vec![];
     for seat in seats.iter_mut() {
         seat.connection.pump(now);
+        if let Some(until) = seat.refused {
+            if seat.connection.next_out().is_none()
+                || seat.connection.inner().is_closed()
+                || Instant::now() >= until
+            {
+                told.push(seat.player);
+            }
+            continue;
+        }
         if seat.connection.inner().is_closed() {
             gone.push(seat.player);
             continue;
@@ -448,6 +480,7 @@ fn receive<R: Rules<Input>>(
                 Note::Refused(refusal) => {
                     eprintln!("{} was refused: {refusal:?}", seat.player);
                     gone.push(seat.player);
+                    refused.push(seat.player);
                 }
                 Note::Input { refused, .. } => eprintln!("{}: {refused}", seat.player),
                 Note::Dropped(e) => eprintln!("{}: {e}", seat.player),
@@ -455,10 +488,17 @@ fn receive<R: Rules<Input>>(
             }
         }
     }
+    seats.retain(|seat| !told.contains(&seat.player));
     for player in gone {
         let joined = host.players().any(|p| p == player);
         let drove = leave(host, driver, player)?;
-        seats.retain(|seat| seat.player != player);
+        let on_its_way = |seat: &Seat| seat.connection.next_out().is_some();
+        match seats.iter_mut().find(|seat| seat.player == player) {
+            Some(seat) if refused.contains(&player) && on_its_way(seat) => {
+                seat.refused = Some(Instant::now() + linger);
+            }
+            _ => seats.retain(|seat| seat.player != player),
+        }
         if joined {
             println!("{player} left");
         }
