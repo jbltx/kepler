@@ -12,6 +12,10 @@
 //!   PR whose head is newer than the one it failed on: such a head may never get a `gate`.
 //! - `review`, on each push to a PR and when a review record is posted: a PR without a valid record
 //!   (see `review.rs`) gets `needs-review`, and loses it once the record is there.
+//! - `sync` also readies follow-ups: an open issue with a line `Start after #<PR> merges` gets
+//!   `ready` and a comment once each PR it names has merged, and only once, so the dispatcher can
+//!   take the label away again. It checks every such issue on each run, so a run that failed or
+//!   was skipped is made good by the next one.
 //!
 //! A push with the workflow's own token starts no CI, so the new head would never get `gate`. The
 //! workflow gives `sync` the bot token for its pushes, and sets `KEPLER_PUSH` once it has one.
@@ -30,6 +34,9 @@ use crate::{
 pub const NEEDS_MERGE: &str = "needs-merge";
 pub const NEEDS_FIX: &str = "needs-fix";
 pub const NEEDS_REVIEW: &str = "needs-review";
+pub const READY: &str = "ready";
+/// Labels that mean an issue is taken or waits for a person: those keep what they have.
+const BUSY: [&str; 3] = [READY, "in-progress", "blocked"];
 
 /// Set by the workflow to `true` when it has a token whose pushes start CI.
 const PUSH: &str = "KEPLER_PUSH";
@@ -65,10 +72,127 @@ pub fn sync() -> Result {
         checks: false,
         push,
     };
-    sync_with(
-        &repo()?,
+    let repo = repo()?;
+    let merged = sync_with(
+        &repo,
         &mut |pr| update::update(&pr.number.to_string(), mode),
         &mut gh,
+    );
+    // A PR that failed to sync doesn't hold back the issues waiting on a merge.
+    let ready = ready_after_merges(&repo, &mut gh);
+    match (merged, ready) {
+        (Ok(()), Ok(())) => Ok(()),
+        (Err(why), Ok(())) | (Ok(()), Err(why)) => Err(why),
+        (Err(one), Err(two)) => Err(format!("{one}\n{two}")),
+    }
+}
+
+/// Labels `ready` each open issue whose lines `Start after #<PR> merges` name only merged PRs.
+fn ready_after_merges(repo: &str, gh: Gh) -> Result {
+    let json = gh(&[
+        "issue",
+        "list",
+        "--repo",
+        repo,
+        "--state",
+        "open",
+        "--limit",
+        "1000",
+        "--json",
+        "number,body,labels",
+    ])?;
+    let issues: Value = serde_json::from_str(&json).map_err(|e| format!("gh issue list: {e}"))?;
+    let issues = issues.as_array().ok_or("gh issue list gave no list")?;
+    let mut failed = vec![];
+    for issue in issues {
+        let number = issue["number"]
+            .as_u64()
+            .ok_or_else(|| format!("an issue without a number: {issue}"))?;
+        let after = start_after(issue["body"].as_str().unwrap_or_default());
+        let labels = issue["labels"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        let busy = labels
+            .iter()
+            .any(|label| BUSY.iter().any(|busy| label["name"] == *busy));
+        if after.is_empty() || busy {
+            continue;
+        }
+        if let Err(why) = ready_after(repo, number, &after, gh) {
+            failed.push(format!("#{number}: {why}"));
+        }
+    }
+    if failed.is_empty() {
+        Ok(())
+    } else {
+        Err(failed.join("\n"))
+    }
+}
+
+fn ready_after(repo: &str, number: u64, after: &[u64], gh: Gh) -> Result {
+    let body = ready_comment(after);
+    let mark = body.lines().next().unwrap_or_default();
+    // Once readied, never again: the dispatcher takes `ready` away when it starts an agent.
+    if has_comment(repo, number, mark, gh)? {
+        return Ok(());
+    }
+    for pr in after {
+        let state = gh(&[
+            "pr",
+            "view",
+            &pr.to_string(),
+            "--repo",
+            repo,
+            "--json",
+            "state",
+            "--jq",
+            ".state",
+        ])?;
+        if state.trim() != "MERGED" {
+            println!(
+                "issue #{number}: waits for #{pr}, which is {}",
+                state.trim()
+            );
+            return Ok(());
+        }
+    }
+    let number = number.to_string();
+    // The comment first: with the label but no comment, the next run would add both again.
+    gh(&["issue", "comment", &number, "--repo", repo, "--body", &body])?;
+    gh(&[
+        "issue",
+        "edit",
+        &number,
+        "--repo",
+        repo,
+        "--add-label",
+        READY,
+    ])?;
+    println!("issue #{number}: --add-label {READY}");
+    Ok(())
+}
+
+/// The PRs of the lines `Start after #<PR> merges`, in order. A `.` may end the line.
+fn start_after(body: &str) -> Vec<u64> {
+    body.lines()
+        .filter_map(|line| {
+            let line = line.trim();
+            let line = line.strip_suffix('.').unwrap_or(line);
+            line.strip_prefix("Start after #")?
+                .strip_suffix(" merges")?
+                .parse()
+                .ok()
+        })
+        .collect()
+}
+
+fn ready_comment(after: &[u64]) -> String {
+    let prs: Vec<String> = after.iter().map(|pr| format!("#{pr}")).collect();
+    format!(
+        "{}\n{} merged, so this issue is `{READY}`: an agent may start on it.",
+        mark(READY, &format!("after-{}", prs.join(","))),
+        prs.join(", ")
     )
 }
 
@@ -602,6 +726,84 @@ mod tests {
         });
         assert_eq!(result.unwrap_err(), "#1: gh failed");
         assert_eq!(updated, [1, 2]);
+    }
+
+    #[test]
+    fn reads_the_lines_start_after() {
+        let body = "Fix it.\n\nStart after #12 merges\n  Start after #13 merges.\n\
+                    start after #14 merges\nStart after #x merges\nStart after #15\n\
+                    Do not Start after #16 merges";
+        assert_eq!(start_after(body), [12, 13]);
+        assert!(start_after("").is_empty());
+        let text = ready_comment(&[12, 13]);
+        assert!(
+            text.starts_with("<!-- kepler-ready after-#12,#13 -->\n#12, #13 merged"),
+            "{text}"
+        );
+        // One PR's mark is not the start of another's.
+        assert_ne!(
+            ready_comment(&[1]).lines().next(),
+            ready_comment(&[12]).lines().next()
+        );
+    }
+
+    #[test]
+    fn an_issue_gets_ready_once_its_prs_merge() {
+        let issue = |number: u64, body: &str, labels: &[&str]| {
+            json!({
+                "number": number,
+                "body": body,
+                "labels": labels.iter().map(|name| json!({ "name": name })).collect::<Vec<_>>(),
+            })
+        };
+        let issues = json!([
+            issue(1, "Start after #10 merges", &[]),
+            issue(2, "Start after #10 merges\nStart after #11 merges", &[]),
+            issue(3, "Start after #10 merges", &[READY]),
+            issue(4, "Start after #10 merges", &["in-progress"]),
+            issue(5, "Start after #10 merges", &["blocked"]),
+            issue(6, "No line here", &[]),
+            // Readied before: the dispatcher took the label, so it stays away.
+            issue(7, "Start after #10 merges", &[]),
+            issue(8, "Start after #12 merges", &[]),
+            { "number": 9, "body": null },
+        ]);
+        let done = serde_json::to_string(&ready_comment(&[10])).unwrap();
+        let (result, calls) = with_gh(
+            &[
+                ("issue list", issues.to_string()),
+                ("api --paginate repos/o/r/issues/7/", done),
+                ("pr view 10", "MERGED\n".into()),
+                ("pr view 11", "OPEN\n".into()),
+                ("pr view 12", "ERR".into()),
+            ],
+            |gh| ready_after_merges("o/r", gh),
+        );
+        // One issue that failed fails the run, after the others.
+        assert_eq!(result.unwrap_err(), "#8: gh failed");
+        let writes: Vec<&str> = calls
+            .iter()
+            .filter(|call| call.starts_with("issue comment") || call.starts_with("issue edit"))
+            .map(String::as_str)
+            .collect();
+        assert_eq!(writes.len(), 2, "{writes:?}");
+        assert!(
+            writes[0]
+                .starts_with("issue comment 1 --repo o/r --body <!-- kepler-ready after-#10 -->"),
+            "{writes:?}"
+        );
+        assert_eq!(writes[1], "issue edit 1 --repo o/r --add-label ready");
+        // Busy issues and those without the line ask nothing more.
+        for number in [3, 4, 5, 6, 9] {
+            assert!(
+                !calls
+                    .iter()
+                    .any(|call| call.contains(&format!("issues/{number}/"))),
+                "{calls:?}"
+            );
+        }
+        assert!(ready_after_merges("o/r", &mut |_| Ok("{}".into())).is_err());
+        assert!(ready_after_merges("o/r", &mut |_| Ok("[{}]".into())).is_err());
     }
 
     const JOBS: &str = "api --paginate repos/o/r/actions/runs/";

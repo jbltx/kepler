@@ -22,7 +22,8 @@ permissions:
 jobs:
   # A merge into `main` leaves PRs behind. Each gets `main` merged in when that is clean, or
   # `needs-merge` and a comment naming the files. Again when `main`'s CI ends, which catches a push
-  # that came in while the first run worked.
+  # that came in while the first run worked. An open issue with a line `Start after #<PR> merges`
+  # gets `ready` and a comment once that PR has merged.
   sync:
     if: >-
       github.repository == 'jbltx/kepler' &&
