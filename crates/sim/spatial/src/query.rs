@@ -374,4 +374,16 @@ mod tests {
         assert!(!exactly_within([ones, carry, 0.0], range));
         assert!(!exactly_within([carry, ones, 0.0], range));
     }
+
+    /// A carry that leaves the three words of a square keeps climbing while limbs overflow.
+    #[test]
+    fn a_carry_climbs_through_full_limbs() {
+        let mut sum = [0u64; LIMBS];
+        sum[..5].fill(u64::MAX);
+        // The smallest number squares to the lowest bit.
+        add_square(&mut sum, f64::from_bits(1));
+        let mut expected = [0u64; LIMBS];
+        expected[5] = 1;
+        assert_eq!(sum, expected);
+    }
 }
