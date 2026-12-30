@@ -2,7 +2,7 @@
 # our machines. Read from `main` only, so a PR can't change how it is handled. Decision 0011.
 
 # Roles switched on, one at a time. A role not listed does nothing here.
-roles: [approvals]
+roles: [approvals, review]
 
 # Whose `ready` and `plan` labels count. The crew apps are always trusted.
 trusted_actors: [jbltx]
@@ -20,6 +20,8 @@ review:
   command: codex exec -m gpt-6.3-astra -c model_reasoning_effort=low --output-schema {schema} -o {out} -
   model: gpt-6.3-astra
   effort: low
+  # review-record.yml starts on this commit status: the app sets it when every P0 and P1 is handled.
+  status: review
   # Run before the model, which has no network: its output fills {context} in the brief. Without
   # GITHUB_ACTIONS, `cargo xtask loosening` only prints what it finds and sets no status.
   context:
@@ -27,6 +29,8 @@ review:
       cargo xtask loosening {number} {head} &&
       gh pr view {number} -R {repo} --json title,body --jq '"PR: " + .title + "\n\n" + .body'
   briefs:
+    full: agents/briefs/reviewer.md
+    judge: agents/briefs/judge.md
     loosening: agents/briefs/loosening.md
 
 steward:
