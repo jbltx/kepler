@@ -27,7 +27,7 @@ use crate::{
 };
 
 const USAGE: &str = "usage: kepler serve-game [<folder>] [--port <port>] [--lan] [--tick-rate <n>]
-                         [--players <n>] [--ticks <n>] [--out <file>]
+                         [--players <n>] [--ticks <n>] [--out <file>] [--keep <n>]
 
 Runs arena for players on other programs and devices, over WebTransport. The first player that
 joins drives the hero, and the others watch. When it leaves, the next one drives.
@@ -42,6 +42,8 @@ joins drives the hero, and the others watch. When it leaves, the next one drives
   --players <n>    the most players at once, 8 if you don't say
   --ticks <n>      stops after this many ticks
   --out <file>     writes the replay of the run there when it stops
+  --keep <n>       the replay keeps at least the last n ticks, 3600 if you don't say. 0 keeps the
+                   whole run, and the server's memory then grows for as long as it runs
 
 At the start it makes a new self-signed certificate and prints its SHA-256. A client needs it to
 join, such as `kepler-player --join <url> --cert-hash <hash>`, or the web player's page with
@@ -72,6 +74,7 @@ struct Options {
     players: usize,
     ticks: Option<u64>,
     out: Option<PathBuf>,
+    keep: u64,
 }
 
 impl Default for Options {
@@ -84,6 +87,7 @@ impl Default for Options {
             players: Config::DEFAULT.most_players,
             ticks: None,
             out: None,
+            keep: Config::DEFAULT.keep,
         }
     }
 }
@@ -114,6 +118,7 @@ fn parse(args: &mut Parser) -> Result<Option<Options>, Failure> {
             Arg::Long("players") => options.players = args.value()?.parse()?,
             Arg::Long("ticks") => options.ticks = Some(args.value()?.parse()?),
             Arg::Long("out") => options.out = Some(PathBuf::from(args.value()?)),
+            Arg::Long("keep") => options.keep = args.value()?.parse()?,
             other => return Err(other.unexpected().into()),
         }
     }
@@ -202,6 +207,7 @@ fn serve(options: &Options) -> Result<u8, Failure> {
     let config = Config {
         tick_micros: 1_000_000 / options.tick_rate,
         most_players: options.players,
+        keep: options.keep,
         ..Config::DEFAULT
     };
     let driver = Driver::default();
@@ -309,11 +315,17 @@ fn serve(options: &Options) -> Result<u8, Failure> {
     let state = arena.world().hash().map_err(|e| failed(e.to_string()))?;
     if let Some(out) = &options.out {
         write(out, &replay)?;
-        println!("the replay is in {}", out.display());
+        println!(
+            "the replay of ticks {} to {} is in {}",
+            replay.first(),
+            replay.last(),
+            out.display()
+        );
     }
+    // The replay may keep only the last ticks, so its first one isn't always 0.
     println!(
         "stopped after {} ticks, with the state hash {state:016x}",
-        replay.ticks()
+        replay.last()
     );
     Ok(DONE)
 }
@@ -473,6 +485,8 @@ mod tests {
             "5",
             "--out",
             "run.replay",
+            "--keep",
+            "0",
         ])
         .unwrap()
         .unwrap();
@@ -486,6 +500,7 @@ mod tests {
                 players: 2,
                 ticks: Some(5),
                 out: Some("run.replay".into()),
+                keep: 0,
             }
         );
         let said = parsed(&["--tick-rate", "0"]).unwrap_err();

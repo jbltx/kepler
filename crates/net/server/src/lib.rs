@@ -18,7 +18,8 @@
 //!     host.send(player, link)           for each player: a delta against what it kept
 //! ```
 //!
-//! The run is recorded as a `kepler-replay` run, so the server's replay gives its hashes again.
+//! The run is recorded as a `kepler-replay` run, so the server's replay gives its hashes again. It
+//! keeps the last [`Config::keep`] ticks of it, so that a host that runs for days doesn't grow.
 
 use kepler_delta::Encoder;
 use kepler_replay::{Game, Header, Recorder, Replay};
@@ -43,16 +44,23 @@ pub struct Config {
     pub early: u64,
     /// The most inputs that one player may give one tick.
     pub inputs_per_tick: usize,
+    /// How many ticks of the run the host keeps for its replay, at least. It takes a snapshot each
+    /// eighth of that, and the replay starts at the newest one that is old enough, so the memory
+    /// stays flat however long the host runs. 0 keeps the whole run, and the memory then grows
+    /// with each tick.
+    pub keep: u64,
 }
 
 impl Config {
-    /// 60 ticks a second, 8 players, inputs up to 10 ticks late and 2 seconds early, 8 per tick.
+    /// 60 ticks a second, 8 players, inputs up to 10 ticks late and 2 seconds early, 8 per tick, and
+    /// a replay of the last minute.
     pub const DEFAULT: Config = Config {
         tick_micros: 16_667,
         most_players: 8,
         late: 10,
         early: 120,
         inputs_per_tick: 8,
+        keep: 3600,
     };
 }
 
@@ -218,7 +226,7 @@ impl<G: Game, R: Rules<G::Input>> Host<G, R> {
             config,
             rules,
             wire,
-            run: Recorder::new(game, header, 0),
+            run: Recorder::new(game, header, config.keep.div_ceil(8)).keep(config.keep),
             encoder,
             queued: BTreeMap::new(),
         })
@@ -389,7 +397,7 @@ impl<G: Game, R: Rules<G::Input>> Host<G, R> {
     }
 
     /// Ends the run: its replay, with the inputs the game took at the tick it took them, and the
-    /// game.
+    /// game. The replay holds the last [`Config::keep`] ticks or more, from a snapshot on.
     ///
     /// # Errors
     /// If the state can't be saved.
