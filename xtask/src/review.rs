@@ -47,7 +47,9 @@ const CI_BOT: &str = "app/github-actions";
 /// What a PR has on record.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Record {
-    Review(Review),
+    /// One review per round, oldest first. The review app reviews again until a round finds no
+    /// P0 to P2, at most 10 rounds.
+    Review(Vec<Review>),
     /// Nobody reviewed it, and the description says why.
     Excuse(String),
     /// Only docs, or a PR that CI's own bot opened, such as stricter baselines: it needs no record.
@@ -96,11 +98,8 @@ pub fn record(pr: &Value, can_write: &mut dyn FnMut(&str) -> Result<bool>) -> Re
             reviews.push(review);
         }
     }
-    if reviews.len() > 1 {
-        return Err("more than one comment holds a review. Keep one: a script counts them".into());
-    }
-    if let Some(review) = reviews.pop() {
-        return Ok(Record::Review(review));
+    if !reviews.is_empty() {
+        return Ok(Record::Review(reviews));
     }
     let Some(reason) = excuse(pr["body"].as_str().unwrap_or_default()) else {
         return Err("no review comment and no line `No review: <reason>`".into());
@@ -309,20 +308,28 @@ fn report(prs: &[Value], can_write: &mut dyn FnMut(&str) -> Result<bool>) -> Str
     for pr in prs {
         let number = pr["number"].as_u64().unwrap_or(0);
         let (kind, what) = match record(pr, can_write) {
-            Ok(Record::Review(review)) => {
-                let what = format!(
-                    "{}, {}: P0 {}, P1 {}, P2 {}, P3 {}",
-                    review.model,
-                    review.effort,
-                    review.found[0],
-                    review.found[1],
-                    review.found[2],
-                    review.found[3]
-                );
-                let sum = by.entry((review.model, review.effort)).or_default();
-                sum.0 += 1;
-                for (total, n) in sum.1.iter_mut().zip(review.found) {
-                    *total += n;
+            Ok(Record::Review(rounds)) => {
+                let what = rounds
+                    .iter()
+                    .map(|review| {
+                        format!(
+                            "{}, {}: P0 {}, P1 {}, P2 {}, P3 {}",
+                            review.model,
+                            review.effort,
+                            review.found[0],
+                            review.found[1],
+                            review.found[2],
+                            review.found[3]
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" / ");
+                for review in rounds {
+                    let sum = by.entry((review.model, review.effort)).or_default();
+                    sum.0 += 1;
+                    for (total, n) in sum.1.iter_mut().zip(review.found) {
+                        *total += n;
+                    }
                 }
                 ("reviewed", what)
             }
@@ -430,14 +437,15 @@ mod tests {
             &[("NONE", good.1)],
             &[("CONTRIBUTOR", good.1)],
             &[("OWNER", "Codex review: one P2. No P0 or P1.")],
-            // Two would be counted twice.
-            &[good, good],
         ] {
             assert!(
                 record(&pr("feat: a", "", comments, &[CODE])).is_err(),
                 "{comments:?}"
             );
         }
+        // Each round of the review app leaves a record: all count, oldest first.
+        let found = record(&pr("feat: a", "", &[good, good], &[CODE]));
+        assert!(matches!(found, Ok(Record::Review(rounds)) if rounds.len() == 2));
         // A stranger's comment doesn't make two.
         let stranger = ("NONE", good.1);
         let found = record(&pr("feat: a", "", &[stranger, good], &[CODE]));
