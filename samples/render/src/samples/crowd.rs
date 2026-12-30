@@ -29,7 +29,7 @@ type Ring = ((f32, f32), (f32, f32), bool);
 /// A mesh turned around Y from `profile`, pairs of radius and height from the top down: the first
 /// and last at radius zero close it. Smooth along the profile, or with an edge at each point.
 #[allow(clippy::cast_precision_loss)] // Small numbers.
-fn lathe(profile: &[(f32, f32)], around: u32, smooth: bool) -> Figure {
+pub(super) fn lathe(profile: &[(f32, f32)], around: u32, smooth: bool) -> Figure {
     let last = profile.len() - 1;
     // Across the profile from `(r0, y0)` to `(r1, y1)`: out and up.
     let across = |(r0, y0): (f32, f32), (r1, y1): (f32, f32)| {
@@ -126,7 +126,7 @@ fn meshes() -> [Figure; 3] {
 }
 
 /// A number from 0 to 1 that looks random, the same for each `i` and `salt`.
-fn noise(i: u32, salt: u32) -> f32 {
+pub(super) fn noise(i: u32, salt: u32) -> f32 {
     let mut x = i.wrapping_mul(0x9E37_79B9) ^ salt.wrapping_mul(0x85EB_CA6B);
     x ^= x >> 15;
     x = x.wrapping_mul(0x2C1B_3C6D);

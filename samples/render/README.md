@@ -15,6 +15,7 @@ Small scenes that each show one feature of the renderer. Each runs in a window, 
 | `presets` | Waits for quality presets, #423. |
 | `multiview` | Two cameras through the same stages, as a stereo pair or far apart. One chain for both waits for #449. |
 | `crowd` | 1,600 pawns, trees and balls from three meshes, in many colours, sizes and two materials. Figures with the same mesh and look share one instanced draw. |
+| `street` | A street between tall houses, and 1,370 figures of two million triangles, nearly all in the yards behind them. Culling on the graphics card draws only those that show. A switch turns it off, to compare. |
 
 ```bash
 cargo run --release -p kepler-render-samples                     # lists them
@@ -50,6 +51,10 @@ from the renderer's `Stats`, which a game can show too: `Renderer::set_measured`
 - The unit tests of `particles` run `effects/sparks.toml` from its seed and check every target it
   declares. `tests/picture.rs` checks that the sparks light the air above the grinder and nothing far
   from it.
+- `--bench` measures `street/all` once more as `street/all, culling off`. Culling has to pay there:
+  that frame should be slower. The unit tests of `street` check that the houses hide nine tenths of
+  its triangles and that culling turns itself on at 1920 x 1080. `tests/picture.rs` checks that the
+  street looks the same, to the bit, with culling and without.
 - `--bench` and `run.mjs bench` fail if a stage takes longer than the `budget` of its `stage.toml`,
   or a frame longer than 8 ms. That holds on a graphics card, which CI doesn't have.
 - `cargo xtask frames`, the part `frames` of the gate, builds the PR and `main` and times both with

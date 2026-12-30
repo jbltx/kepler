@@ -10,6 +10,7 @@ pub mod multiview;
 pub mod occlusion;
 pub mod particles;
 pub mod presets;
+pub mod street;
 
 use crate::Sample;
 use kepler_math::Vec3;
@@ -29,6 +30,7 @@ pub fn all() -> Vec<Sample> {
         presets::sample(),
         multiview::sample(),
         crowd::sample(),
+        street::sample(),
     ]
 }
 

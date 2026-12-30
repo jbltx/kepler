@@ -210,7 +210,12 @@ fn sync_with(repo: &str, update: &mut dyn FnMut(&Pr) -> Result<Outcome>, gh: Gh)
             continue;
         }
         let done = match update(pr) {
-            Ok(Outcome::Conflict { pr: at, files, .. }) => {
+            Ok(Outcome::Conflict {
+                pr: at,
+                settled,
+                files,
+                ..
+            }) => {
                 // In a stack the conflict can be in a PR below this one: that one gets the label
                 // and the files. This one waits for it.
                 let at = at.and_then(|at| all.iter().find(|other| other.number == at));
@@ -223,20 +228,16 @@ fn sync_with(repo: &str, update: &mut dyn FnMut(&Pr) -> Result<Outcome>, gh: Gh)
                     at.number,
                     files.join(", ")
                 );
-                set_label(repo, at, NEEDS_MERGE, true, gh).and_then(|()| {
-                    let body = merge_comment(at.number, &at.head, &files);
-                    comment_once(repo, at.number, &body, gh)
-                })
+                clear_merge(repo, &all, &settled, at.number, gh)
+                    .and_then(|()| set_label(repo, at, NEEDS_MERGE, true, gh))
+                    .and_then(|()| {
+                        let body = merge_comment(at.number, &at.head, &files);
+                        comment_once(repo, at.number, &body, gh)
+                    })
             }
             Ok(Outcome::Current { prs } | Outcome::Merged { prs }) => {
-                // A PR below in the stack may have had the label from an earlier conflict. Its own
-                // turn never comes when it goes into another PR's branch.
-                let stack = all
-                    .iter()
-                    .filter(|other| other.number != number && prs.contains(&other.number));
-                stack
-                    .chain([pr])
-                    .try_for_each(|at| set_label(repo, at, NEEDS_MERGE, false, gh))
+                clear_merge(repo, &all, &prs, number, gh)
+                    .and_then(|()| set_label(repo, pr, NEEDS_MERGE, false, gh))
             }
             Err(why) => Err(why),
         };
@@ -249,6 +250,15 @@ fn sync_with(repo: &str, update: &mut dyn FnMut(&Pr) -> Result<Outcome>, gh: Gh)
     } else {
         Err(failed.join("\n"))
     }
+}
+
+/// Takes `needs-merge` from the PRs of a stack that merged `main` cleanly, except `skip`. One below
+/// may have had it from an earlier conflict, and its own turn never comes when it goes into another
+/// PR's branch.
+fn clear_merge(repo: &str, all: &[Pr], settled: &[u64], skip: u64, gh: Gh) -> Result {
+    all.iter()
+        .filter(|other| other.number != skip && settled.contains(&other.number))
+        .try_for_each(|at| set_label(repo, at, NEEDS_MERGE, false, gh))
 }
 
 /// `run` is the id of a CI run that ended, on the commit `sha`.
@@ -323,11 +333,26 @@ fn review_with(repo: &str, gh: Gh, can_write: &mut dyn FnMut(&str) -> Result<boo
 
 /// `needs-fix` speaks of the head its comment names. A newer head would keep it until its own
 /// `gate` passes, and a run that is cancelled, or a head that conflicts and gets no CI, never
-/// ends one. So it goes as soon as the head isn't the one it failed on.
+/// ends one. So it goes as soon as a comment shows that it failed on an older head. Without any
+/// such comment, deleted or edited, nothing shows that: the label stays until `gate` passes.
 fn clear_stale_fix(repo: &str, pr: &Pr, gh: Gh) -> Result {
-    if !pr.labels.iter().any(|label| label == NEEDS_FIX)
-        || has_comment(repo, pr.number, &mark(NEEDS_FIX, &pr.head), gh)?
-    {
+    if !pr.labels.iter().any(|label| label == NEEDS_FIX) {
+        return Ok(());
+    }
+    let now = mark(NEEDS_FIX, &pr.head);
+    // The mark without its head and ` -->`.
+    let any = mark(NEEDS_FIX, "");
+    let any = any.trim_end_matches(" -->");
+    let marks = first_lines(repo, pr.number, gh)?;
+    let marks: Vec<&String> = marks.iter().filter(|line| line.starts_with(any)).collect();
+    if marks.iter().any(|line| **line == now) {
+        return Ok(());
+    }
+    if marks.is_empty() {
+        println!(
+            "#{}: no comment says which head `{NEEDS_FIX}` is for: it stays",
+            pr.number
+        );
         return Ok(());
     }
     println!("#{}: `{NEEDS_FIX}` was for an older head", pr.number);
@@ -433,6 +458,13 @@ fn comment_once(repo: &str, number: u64, body: &str, gh: Gh) -> Result {
 
 /// Whether a comment on the issue or PR starts with the line `mark`.
 pub fn has_comment(repo: &str, number: u64, mark: &str, gh: Gh) -> Result<bool> {
+    Ok(first_lines(repo, number, gh)?
+        .iter()
+        .any(|line| line == mark))
+}
+
+/// The first line of each comment on the issue or PR.
+fn first_lines(repo: &str, number: u64, gh: Gh) -> Result<Vec<String>> {
     let bodies = gh(&[
         "api",
         "--paginate",
@@ -440,13 +472,14 @@ pub fn has_comment(repo: &str, number: u64, mark: &str, gh: Gh) -> Result<bool> 
         "--jq",
         ".[].body | @json",
     ])?;
-    for line in bodies.lines().filter(|line| !line.trim().is_empty()) {
-        let old: String = serde_json::from_str(line).map_err(|e| format!("a comment: {e}"))?;
-        if old.lines().next() == Some(mark) {
-            return Ok(true);
-        }
-    }
-    Ok(false)
+    bodies
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| {
+            let old: String = serde_json::from_str(line).map_err(|e| format!("a comment: {e}"))?;
+            Ok(old.lines().next().unwrap_or_default().to_owned())
+        })
+        .collect()
 }
 
 /// The first line of the comment that says why `label` is on a PR at `head`: one per head.
@@ -677,6 +710,7 @@ mod tests {
                     match pr.number {
                         1 | 3 => Ok(Outcome::Conflict {
                             pr: Some(pr.number),
+                            settled: vec![],
                             why: "stop".into(),
                             files: vec!["page".into()],
                         }),
@@ -717,6 +751,7 @@ mod tests {
                     updated.push(pr.number);
                     Ok(Outcome::Conflict {
                         pr: Some(pr.number),
+                        settled: vec![],
                         why: String::new(),
                         files: vec![],
                     })
@@ -963,12 +998,14 @@ mod tests {
                 &mut |pr| match pr.number {
                     2 => Ok(Outcome::Conflict {
                         pr: Some(1),
+                        settled: vec![],
                         why: "stop".into(),
                         files: vec!["page".into()],
                     }),
                     // A PR that `gh` didn't list: the one asked about takes it.
                     _ => Ok(Outcome::Conflict {
                         pr: Some(99),
+                        settled: vec![],
                         why: "stop".into(),
                         files: vec!["lib".into()],
                     }),
@@ -1029,20 +1066,82 @@ mod tests {
     }
 
     #[test]
+    fn sync_clears_needs_merge_below_a_later_conflict() {
+        // A stack #3 on #2 on #1. #1 and #2 had conflicts, settled now. #3 conflicts. #1 and #2
+        // go into other PRs' branches, so that their own turns never come.
+        let into = |number: u64, base: &str| {
+            json!({
+                "number": number,
+                "headRefOid": format!("h{number}"),
+                "headRefName": format!("b{number}"),
+                "baseRefName": base,
+                "isCrossRepository": false,
+                "labels": [{ "name": NEEDS_MERGE }],
+            })
+        };
+        let prs = json!([
+            into(1, "b9"),
+            into(2, "b1"),
+            pr(3, &[]),
+            pr(4, &[NEEDS_MERGE])
+        ]);
+        let (result, calls) = with_gh(&[("pr list", prs.to_string())], |gh| {
+            sync_with(
+                "o/r",
+                &mut |pr| {
+                    Ok(Outcome::Conflict {
+                        pr: Some(pr.number),
+                        // #4 conflicts on its own, and #9 isn't listed.
+                        settled: if pr.number == 3 { vec![1, 2] } else { vec![9] },
+                        why: "stop".into(),
+                        files: vec!["page".into()],
+                    })
+                },
+                gh,
+            )
+        });
+        result.unwrap();
+        let edits = edits(&calls);
+        assert_eq!(edits.len(), 5, "{edits:?}");
+        assert_eq!(edits[0], "pr edit 1 --repo o/r --remove-label needs-merge");
+        assert_eq!(edits[1], "pr edit 2 --repo o/r --remove-label needs-merge");
+        assert_eq!(edits[2], "pr edit 3 --repo o/r --add-label needs-merge");
+        assert!(edits[3].starts_with("pr comment 3 --repo o/r --body"));
+        assert!(edits[4].starts_with("pr comment 4 --repo o/r --body"));
+    }
+
+    #[test]
     fn a_new_head_loses_the_old_needs_fix() {
-        let prs = json!([pr(1, &[NEEDS_FIX]), pr(2, &[NEEDS_FIX]), pr(3, &[])]).to_string();
-        let comments = |pr: u64, head: &str| {
+        let prs = json!([
+            pr(1, &[NEEDS_FIX]),
+            pr(2, &[NEEDS_FIX]),
+            pr(3, &[]),
+            pr(4, &[NEEDS_FIX]),
+        ])
+        .to_string();
+        let comments = |pr: u64, bodies: &[&str]| {
             (
                 format!("api --paginate repos/o/r/issues/{pr}/comments"),
-                serde_json::to_string(&fix_comment(head, &["tests".into()], "u")).unwrap(),
+                bodies
+                    .iter()
+                    .map(|body| serde_json::to_string(body).unwrap() + "\n")
+                    .collect::<String>(),
             )
         };
-        // #1 failed on an older head, #2 on the one it has.
-        let (old, now) = (comments(1, "h0"), comments(2, "h2"));
+        let failed = |head: &str| fix_comment(head, &["tests".into()], "u");
+        // #1 failed on an older head, #2 on the one it has and an older one. The comment of #4 is
+        // gone, or its mark was edited: nothing shows that its failure is old.
+        let (old, now) = (
+            comments(1, &[&failed("h0")]),
+            comments(2, &[&failed("h0"), &failed("h2")]),
+        );
+        let edited = failed("h4").replacen("<!--", "<!- ", 1);
+        let gone = comments(4, &["LGTM", &edited]);
         let replies = [
             ("pr list", prs),
             (old.0.as_str(), old.1),
             (now.0.as_str(), now.1),
+            (gone.0.as_str(), gone.1),
             ("pr view", json!({}).to_string()),
         ];
         let wanted = ["pr edit 1 --repo o/r --remove-label needs-fix"];

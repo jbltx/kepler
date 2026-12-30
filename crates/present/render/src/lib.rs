@@ -32,7 +32,7 @@ pub use gpu::{Canvas, Error, Frame, Gpu, Screen};
 pub use ibl::Probe;
 pub use light::{LIGHTS, temperature};
 pub use overlay::{Overlay, Quad};
-pub use renderer::Renderer;
+pub use renderer::{Culling, Renderer};
 pub use shadow::ShadowBudget;
 pub use stats::{Stats, Times};
 pub use view::View;

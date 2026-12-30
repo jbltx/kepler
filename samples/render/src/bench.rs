@@ -1,6 +1,6 @@
 //! How long a frame of each sample takes on the graphics card: the scene alone, each of its stages
 //! alone, and all its stages that are on at the start, against the budget of each stage and of a
-//! frame.
+//! frame. A sample with a switch for culling is measured once more with it off, to compare.
 //! `kepler-render-samples --bench` measures natively, `node samples/render/web/run.mjs bench` in a
 //! browser. With `--raw` it prints only the times, which `cargo xtask frames` compares with `main`'s
 //! on a software rasterizer: see docs/decisions/0008-frame-budgets.md.
@@ -84,9 +84,9 @@ pub fn cases(only: Option<&str>) -> crate::Result<(Vec<Sample>, Vec<Case>)> {
         let start = State::new(sample);
         let mut none = start.clone();
         none.on.values_mut().for_each(|on| *on = false);
-        // The scene's own switches stay as they start.
+        // The scene's own switches, and culling, stay as they start.
         for t in &sample.toggles {
-            if matches!(t.kind, Kind::Scene) {
+            if t.is_scene() {
                 none.on.insert(t.id, t.on);
             }
         }
@@ -118,12 +118,30 @@ pub fn cases(only: Option<&str>) -> crate::Result<(Vec<Sample>, Vec<Case>)> {
                 all.on.insert(t.id, false);
             }
         }
+        // The same frame without culling, to compare: it has no budget of its own.
+        let culled = sample
+            .toggles
+            .iter()
+            .find(|t| matches!(t.kind, Kind::Culling) && t.on);
+        let unculled = culled.map(|t| {
+            let mut off = all.clone();
+            off.on.insert(t.id, false);
+            off
+        });
         cases.push(Case {
             name: format!("{}/all", sample.name),
             sample: i,
             state: all,
             budget: Some(total),
         });
+        if let Some(state) = unculled {
+            cases.push(Case {
+                name: format!("{}/all, culling off", sample.name),
+                sample: i,
+                state,
+                budget: None,
+            });
+        }
     }
     Ok((all, cases))
 }
@@ -296,8 +314,21 @@ mod tests {
                 .map(|c| c.name.as_str())
                 .collect();
             assert_eq!(names[0], format!("{}/scene", sample.name));
-            assert_eq!(*names.last().unwrap(), format!("{}/all", sample.name));
-            assert_eq!(names.len(), sample.stage_ids().count() + 2);
+            let culls = sample
+                .toggles
+                .iter()
+                .any(|t| matches!(t.kind, Kind::Culling));
+            let all = format!("{}/all", sample.name);
+            if culls {
+                assert_eq!(names[names.len() - 2], all);
+                assert_eq!(*names.last().unwrap(), format!("{all}, culling off"));
+            } else {
+                assert_eq!(*names.last().unwrap(), all);
+            }
+            assert_eq!(
+                names.len(),
+                sample.stage_ids().count() + 2 + usize::from(culls)
+            );
         }
         let (_, one) = cases(Some("materials")).unwrap();
         assert!(one.iter().all(|c| c.name.starts_with("materials/")));
@@ -319,6 +350,29 @@ mod tests {
             on,
             ["pictures", "normals", "sun", "lamps", "probes", "fxaa"]
         );
+    }
+
+    /// The street is measured with culling, also alone, and once more without it.
+    #[test]
+    fn a_sample_that_culls_is_measured_with_and_without_culling() {
+        let (samples, all) = cases(Some("street")).unwrap();
+        let culling = |name: &str| {
+            let case = all.iter().find(|c| c.name == name).unwrap();
+            case.state.culling(&samples[0])
+        };
+        for name in ["street/scene", "street/fxaa", "street/all"] {
+            assert_eq!(culling(name), kepler_render::Culling::Auto, "{name}");
+        }
+        assert_eq!(
+            culling("street/all, culling off"),
+            kepler_render::Culling::Off
+        );
+        let off = all.iter().find(|c| c.name.ends_with("off")).unwrap();
+        let on = all.iter().find(|c| c.name == "street/all").unwrap();
+        let mut same = off.state.clone();
+        same.on.insert("culling", true);
+        assert_eq!(same, on.state, "only culling differs");
+        assert_eq!(off.budget, None);
     }
 
     #[test]
