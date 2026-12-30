@@ -64,6 +64,8 @@ struct Squashed {
 #[derive(Debug, PartialEq, Eq)]
 struct Step {
     branch: String,
+    /// Its PR, unless it has none yet.
+    pr: Option<u64>,
     below: Vec<String>,
 }
 
@@ -71,11 +73,19 @@ struct Step {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Outcome {
     /// Every branch had all it needs already.
-    Current,
+    Current {
+        /// The PRs of the branches, those below in a stack first.
+        prs: Vec<u64>,
+    },
     /// Merged without a conflict, and pushed if the mode says so.
-    Merged,
+    Merged {
+        /// The PRs of the branches, those below in a stack first.
+        prs: Vec<u64>,
+    },
     /// A conflict that needs a person or an agent. Nothing was pushed.
     Conflict {
+        /// The PR whose branch conflicts. In a stack, one below the PR asked about can.
+        pr: Option<u64>,
         /// What to tell them.
         why: String,
         /// The files left to merge by hand.
@@ -101,7 +111,7 @@ pub fn run(target: &str, coverage: bool) -> Result {
     };
     match update_with(target, mode, coverage)? {
         Outcome::Conflict { why, .. } => Err(why),
-        Outcome::Current | Outcome::Merged => Ok(()),
+        Outcome::Current { .. } | Outcome::Merged { .. } => Ok(()),
     }
 }
 
@@ -145,7 +155,11 @@ fn update_with(target: &str, mode: Mode, with_coverage: bool) -> Result<Outcome>
         for (name, commit) in below.flatten().chain([("main", MAIN)]) {
             if let Err(why) = shop.merge(name, commit, branch, &held) {
                 return match shop.conflict.take() {
-                    Some(files) => Ok(Outcome::Conflict { why, files }),
+                    Some(files) => Ok(Outcome::Conflict {
+                        pr: step.pr,
+                        why,
+                        files,
+                    }),
                     None => Err(why),
                 };
             }
@@ -171,12 +185,14 @@ fn update_with(target: &str, mode: Mode, with_coverage: bool) -> Result<Outcome>
         }
         done.push((branch, after));
     }
+    // A conflict that a stack had below is settled too: `sync` takes its label away.
+    let prs = steps.iter().filter_map(|step| step.pr).collect();
     if push.is_empty() {
-        return Ok(Outcome::Current);
+        return Ok(Outcome::Current { prs });
     }
     if !mode.push {
         println!("merged, but not pushed");
-        return Ok(Outcome::Merged);
+        return Ok(Outcome::Merged { prs });
     }
     let mut args = vec!["push", "--quiet", "--atomic", "origin"];
     args.extend(push.iter().map(String::as_str));
@@ -185,7 +201,7 @@ fn update_with(target: &str, mode: Mode, with_coverage: bool) -> Result<Outcome>
         "pushed. The new commits need the status `review` again. Pull before you work on in another \
          checkout"
     );
-    Ok(Outcome::Merged)
+    Ok(Outcome::Merged { prs })
 }
 
 /// The PRs that merged into `main` last. Those from long ago have no branch left on top of them.
@@ -272,6 +288,7 @@ fn steps(open: &[Open], target: &str) -> Result<Vec<Step>> {
         // A branch without a PR yet.
         (None, None) => steps.push(Step {
             branch: target.into(),
+            pr: None,
             below: vec![],
         }),
     }
@@ -312,6 +329,7 @@ fn add(open: &[Open], pr: &Open, above: &mut Vec<u64>, steps: &mut Vec<Step>) ->
     above.pop();
     steps.push(Step {
         branch: pr.branch.clone(),
+        pr: Some(pr.number),
         below: below.iter().map(|other| other.branch.clone()).collect(),
     });
     Ok(())
@@ -804,6 +822,16 @@ mod tests {
                 .map(|step| format!("{} < {}", step.branch, step.below.join(" ")))
                 .collect()
         };
+        // Each step knows its PR, so that a conflict below names the PR that has it.
+        let prs = |target: &str| -> Vec<Option<u64>> {
+            steps(&open, target)
+                .unwrap()
+                .iter()
+                .map(|step| step.pr)
+                .collect()
+        };
+        assert_eq!(prs("4"), [Some(3), Some(2), Some(1), Some(4)]);
+        assert_eq!(prs("without-a-pr"), [None]);
         assert_eq!(names("4"), ["b3 < ", "b2 < b3", "b1 < b2 b3", "b4 < b1"]);
         assert_eq!(names("#5"), ["b5 < "]);
         assert_eq!(names("b2"), ["b3 < ", "b2 < b3"]);
