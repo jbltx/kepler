@@ -73,8 +73,8 @@ pub(super) fn lathe(profile: &[(f32, f32)], around: u32, smooth: bool) -> Figure
         }
     }
     Figure {
-        positions,
-        normals,
+        positions: positions.into(),
+        normals: normals.into(),
         indices: indices.into(),
         ..Figure::default()
     }
@@ -241,7 +241,7 @@ mod tests {
                 faces += 1;
             }
             assert!(faces > 50, "{faces}");
-            for n in &mesh.normals {
+            for n in mesh.normals.iter() {
                 assert!((n.length() - 1.0).abs() < 1e-3, "{n:?}");
             }
         }

@@ -148,11 +148,11 @@ impl Mesh {
         let lit = emissive.is_none();
         crate::Figure {
             normals: if lit {
-                self.normals
+                self.normals.into()
             } else {
-                vec![kepler_math::Vec3::ZERO; self.positions.len()]
+                vec![kepler_math::Vec3::ZERO; self.positions.len()].into()
             },
-            positions: self.positions,
+            positions: self.positions.into(),
             indices: self.indices.into(),
             color: if lit { DARK } else { [0; 3] },
             emissive: emissive.unwrap_or([0.0; 3]),

@@ -218,8 +218,8 @@ impl Alike<'_> {
             && self.set == other.set
             && self.look == other.look
             && same(&a.indices, &b.indices)
-            && a.positions == b.positions
-            && a.normals == b.normals
+            && same(&a.positions, &b.positions)
+            && same(&a.normals, &b.normals)
             && same(&a.uvs, &b.uvs)
             && same(&a.uvs1, &b.uvs1)
             && same(&a.colors, &b.colors)
@@ -317,7 +317,7 @@ impl Figures {
                 figure
                     .positions
                     .iter()
-                    .zip(&figure.normals)
+                    .zip(figure.normals.iter())
                     .enumerate()
                     .map(|(i, (p, n))| Vertex {
                         position: [p.x, p.y, p.z],
@@ -331,7 +331,9 @@ impl Figures {
             all.indices.extend(figure.indices.iter());
             let first = count(instances.len());
             instances.extend(members.iter().map(|f| Instance::figure(f)));
-            bounds.extend(members.iter().map(|f| f.bounds()));
+            // The members share their positions: one pass over them serves all.
+            let sphere = crate::sphere(&figure.positions);
+            bounds.extend(members.iter().map(|f| f.placed(sphere)));
             all.draws.push(Draw {
                 indices: start..count(all.indices.len()),
                 base,
@@ -2179,8 +2181,8 @@ mod tests {
                 rotation: Quat::IDENTITY,
             },
             scale: 2.0,
-            positions: vec![Vec3::ZERO; vertices],
-            normals: vec![Vec3::Y; vertices],
+            positions: vec![Vec3::ZERO; vertices].into(),
+            normals: vec![Vec3::Y; vertices].into(),
             indices: indices.into(),
             color: [10, 20, 30],
             uvs: vec![[0.5, 0.25]; vertices].into(),
@@ -2259,8 +2261,8 @@ mod tests {
                 position: Vec3::X * x,
                 rotation: Quat::IDENTITY,
             },
-            positions: vec![Vec3::ZERO, Vec3::Y],
-            normals: vec![Vec3::Y; 2],
+            positions: vec![Vec3::ZERO, Vec3::Y].into(),
+            normals: vec![Vec3::Y; 2].into(),
             indices: vec![0, 1, 1].into(),
             alpha,
             ..Figure::default()
@@ -2304,8 +2306,8 @@ mod tests {
                 position: Vec3::X * x,
                 rotation: Quat::IDENTITY,
             },
-            positions: vec![Vec3::ZERO, Vec3::Y],
-            normals: vec![Vec3::Y; 2],
+            positions: vec![Vec3::ZERO, Vec3::Y].into(),
+            normals: vec![Vec3::Y; 2].into(),
             indices: vec![0, 1, 1].into(),
             ..Figure::default()
         };
@@ -2636,8 +2638,8 @@ mod tests {
                 position: Vec3::new(0.0, 1.0, 4.0),
                 rotation: Quat::IDENTITY,
             },
-            positions: vec![Vec3::ZERO, Vec3::X, Vec3::Y],
-            normals: vec![Vec3::Z; 3],
+            positions: vec![Vec3::ZERO, Vec3::X, Vec3::Y].into(),
+            normals: vec![Vec3::Z; 3].into(),
             indices: vec![0, 1, 2].into(),
             alpha: crate::Alpha::Blend,
             ..Figure::default()
@@ -2679,8 +2681,8 @@ mod tests {
                 position: Vec3::new(x, 0.0, 4.0),
                 rotation: Quat::IDENTITY,
             },
-            positions: vec![Vec3::ZERO, Vec3::X, Vec3::Y],
-            normals: vec![Vec3::Z; 3],
+            positions: vec![Vec3::ZERO, Vec3::X, Vec3::Y].into(),
+            normals: vec![Vec3::Z; 3].into(),
             indices: vec![0, 1, 2].into(),
             uvs: vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]].into(),
             ..Figure::default()
@@ -2703,7 +2705,7 @@ mod tests {
             },
             // Another mesh.
             Figure {
-                positions: vec![Vec3::ZERO, Vec3::X, Vec3::Z],
+                positions: vec![Vec3::ZERO, Vec3::X, Vec3::Z].into(),
                 ..triangle(2.0)
             },
             // Another picture.
@@ -2825,6 +2827,81 @@ mod tests {
         assert_eq!(group(Alpha::Opaque), (49, vec![50]));
     }
 
+    /// Clones of one mesh share by a pointer test, without reading their vertices: 600 instances
+    /// of a mesh cost its vertices once a frame, not 600 times. NaN equals nothing, not even
+    /// itself, so only that test finds these alike. Equal vertices elsewhere still share.
+    #[test]
+    fn clones_of_a_mesh_share_without_reading_its_vertices() {
+        let unread: Arc<[Vec3]> = vec![Vec3::new(f32::NAN, 0.0, 0.0); 3].into();
+        let clone = |x: f32| Figure {
+            positions: unread.clone(),
+            normals: unread.clone(),
+            ..triangle(x)
+        };
+        let copy = |x: f32| {
+            let t = triangle(x);
+            Figure {
+                positions: t.positions.to_vec().into(),
+                normals: t.normals.to_vec().into(),
+                ..t
+            }
+        };
+        let figures = [clone(0.0), copy(1.0), clone(2.0), copy(3.0)];
+        let kinds = figures.iter().enumerate().map(|(index, figure)| Alike {
+            figure,
+            index,
+            set: set(0),
+            look: Look::of(figure),
+            variant: Variant::of(figure),
+            casts: true,
+        });
+        let sizes: Vec<usize> = grouped(kinds, true, |a, b| a.shares(b))
+            .iter()
+            .map(|(_, members)| members.len())
+            .collect();
+        assert_eq!(sizes, [2, 2]);
+    }
+
+    /// The sphere of a mesh is found once for its draw, and each instance moves, turns and
+    /// scales it as its own [`Figure::bounds`] would.
+    #[test]
+    fn each_instance_of_a_shared_draw_has_its_own_sphere() {
+        let mesh = triangle(0.0);
+        let figures: Vec<Figure> = (0..4_u8)
+            .map(|i| {
+                let i = f32::from(i);
+                Figure {
+                    at: Transform {
+                        position: Vec3::new(i, -i, 2.0 * i),
+                        rotation: Quat::from_axis_angle(Vec3::Y, i),
+                    },
+                    scale: 0.5 + i,
+                    ..mesh.clone()
+                }
+            })
+            .collect();
+        let (mut instances, mut bounds) = (vec![], vec![]);
+        let all = Figures::new(
+            &figures,
+            figures.len(),
+            &mut instances,
+            &mut bounds,
+            Vec3::ZERO,
+            true,
+            |_| set(0),
+        );
+        assert_eq!(all.draws.len(), 1);
+        let own: Vec<(Vec3, f32)> = figures.iter().map(Figure::bounds).collect();
+        assert_eq!(bounds, own);
+        // Without positions, a sphere of radius zero where it stands.
+        let empty = Figure {
+            positions: Arc::from([]),
+            normals: Arc::from([]),
+            ..figures[3].clone()
+        };
+        assert_eq!(empty.bounds(), (empty.at.position, 0.0));
+    }
+
     /// In A1, B, A2, where A1 and A2 share a draw, A2 draws before B. Where A2 and B are at
     /// exactly the same depth, A2 shows with instancing, and B without. A machine without a
     /// graphics card checks only the order of the draws, and that both pictures draw.
@@ -2843,7 +2920,7 @@ mod tests {
         // The eye looks along z, so every point of each square is at the same depth. Without
         // normals each shows its colour as it is.
         let unlit = |at: Vec3, color| Figure {
-            normals: vec![Vec3::ZERO; 4],
+            normals: vec![Vec3::ZERO; 4].into(),
             ..square(at, 2.0, color)
         };
         let a1 = unlit(Vec3::new(-3.0, -1.0, 6.0), [0, 0, 255]);
@@ -3259,8 +3336,8 @@ mod tests {
                 position: at,
                 rotation: Quat::IDENTITY,
             },
-            positions: vec![Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::new(1.0, 1.0, 0.0)],
-            normals: vec![-Vec3::Z; 4],
+            positions: vec![Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::new(1.0, 1.0, 0.0)].into(),
+            normals: vec![-Vec3::Z; 4].into(),
             indices: vec![0, 1, 2, 2, 1, 3].into(),
             scale: side,
             color,
@@ -3308,7 +3385,7 @@ mod tests {
             let mut f = square(at, 0.3, [55 + a, 250 - b, 120]);
             if i % 3 == 0 {
                 // Another mesh, so another batch.
-                f.positions = vec![Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::new(0.7, 1.2, 0.0)];
+                f.positions = vec![Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::new(0.7, 1.2, 0.0)].into();
             }
             figures.push(f);
         }
@@ -3551,8 +3628,8 @@ mod tests {
         let figure = |vertices: usize| Figure {
             at: Transform::default(),
             scale: 1.0,
-            positions: vec![Vec3::ZERO; vertices],
-            normals: vec![Vec3::Y; vertices],
+            positions: vec![Vec3::ZERO; vertices].into(),
+            normals: vec![Vec3::Y; vertices].into(),
             indices: (0..u32::try_from(vertices).unwrap()).collect(),
             color: [1, 2, 3],
             uvs: vec![[0.0; 2]; vertices].into(),
@@ -3691,8 +3768,8 @@ mod tests {
             thing(CAPSULE, -4.0, false),
         ];
         let figure = Figure {
-            positions: vec![Vec3::ZERO; 4],
-            normals: vec![Vec3::Y; 4],
+            positions: vec![Vec3::ZERO; 4].into(),
+            normals: vec![Vec3::Y; 4].into(),
             indices: vec![0, 1, 2, 0, 2, 3].into(),
             color: [1, 2, 3],
             ..Figure::default()
@@ -3783,8 +3860,8 @@ mod tests {
         let canvas = crate::Canvas::new(&gpu, [32, 16]);
         renderer.set_lights(&[lamp(Vec3::new(0.0, 1.0, 0.0), false)]);
         let figures = [crate::Topology::Lines, crate::Topology::Points].map(|topology| Figure {
-            positions: vec![Vec3::ZERO, Vec3::X],
-            normals: vec![Vec3::Y; 2],
+            positions: vec![Vec3::ZERO, Vec3::X].into(),
+            normals: vec![Vec3::Y; 2].into(),
             // As many as two triangles have.
             indices: vec![0, 1, 0, 1, 0, 1].into(),
             topology,
@@ -3860,8 +3937,8 @@ mod tests {
             rgba: vec![128; 16].into(),
         };
         let square = Figure {
-            positions: vec![Vec3::ZERO, Vec3::X, Vec3::new(1.0, 0.0, 1.0), Vec3::Z],
-            normals: vec![Vec3::Y; 4],
+            positions: vec![Vec3::ZERO, Vec3::X, Vec3::new(1.0, 0.0, 1.0), Vec3::Z].into(),
+            normals: vec![Vec3::Y; 4].into(),
             indices: vec![0, 1, 2, 0, 2, 3].into(),
             uvs: vec![[0.0; 2]; 4].into(),
             uvs1: vec![[1.0; 2]; 4].into(),
@@ -3912,7 +3989,7 @@ mod tests {
             },
             Figure {
                 topology: Topology::Lines,
-                normals: vec![Vec3::ZERO; 4],
+                normals: vec![Vec3::ZERO; 4].into(),
                 indices: vec![0, 1, 2, 3].into(),
                 ..square.clone()
             },
