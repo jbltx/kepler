@@ -161,7 +161,7 @@ const check = async () => {
     run("cargo", ["run", "--release", "--locked", "-p", "kepler", "--", "play", "--game", "arena", "--script", script, "--out", native], options);
     const said = check(readFileSync(native));
     if (!said.startsWith("the run is the same")) fail(`native.replay as wasm: ${said}`);
-    console.log(`native.replay as wasm: ${said}`);
+    console.log(`native.replay as wasm: ${said}`);    await checkServer();
 };
 
 // A frame takes a few milliseconds, and a measurement under a minute.
@@ -215,10 +215,12 @@ const bench = () => {
     });
 };
 
-// `measured` gets what the page of `?bench` sends, and `ready` runs once the server listens.
-const serve = (measured, ready) => {
-    const files = readdirSync(out);
-    const server = createServer((request, response) => {
+// Answers what `build` wrote that a browser loads, and 404 for the rest, such as the replays of
+// `check`: a file without a type would make `writeHead` throw and stop the server. `measured` gets
+// what the page of `?bench` sends.
+const server = (measured) => {
+    const files = readdirSync(out).filter((name) => Object.hasOwn(TYPES, extname(name)));
+    return createServer((request, response) => {
         if (measured && request.method === "POST" && request.url === "/bench") {
             let text = "";
             request.on("data", (chunk) => (text += chunk));
@@ -234,9 +236,33 @@ const serve = (measured, ready) => {
         response.writeHead(200, { "Content-Type": TYPES[extname(name)], "Cache-Control": "no-store" });
         response.end(readFileSync(join(out, name)));
     });
-    server.on("error", (error) => fail(`can't serve: ${error.message}`));
+};
+
+// `ready` runs once the server listens.
+const serve = (measured, ready) => {
+    const http = server(measured);
+    http.on("error", (error) => fail(`can't serve: ${error.message}`));
     // Only for this machine.
-    server.listen(PORT, "127.0.0.1", ready ?? (() => console.log(`http://localhost:${PORT}, Ctrl+C stops it`)));
+    http.listen(PORT, "127.0.0.1", ready ?? (() => console.log(`http://localhost:${PORT}, Ctrl+C stops it`)));
+};
+
+// After `check` has left its replays in the folder: the server sends the page, and 404 for a
+// replay, and still answers after that.
+const checkServer = async () => {
+    const http = server();
+    await new Promise((listening) => http.listen(0, "127.0.0.1", listening));
+    const base = `http://127.0.0.1:${http.address().port}`;
+    try {
+        for (const [name, want] of [["arena.replay", 404], ["native.replay", 404], ["index.html", 200]]) {
+            const got = (await fetch(`${base}/${name}`)).status;
+            if (got !== want) fail(`the server answers ${got} for ${name}, not ${want}`);
+        }
+    } catch (error) {
+        fail(`the server stopped answering: ${error.message}`);
+    } finally {
+        http.close();
+    }
+    console.log("the server: the page, and 404 for a replay");
 };
 
 const [command = "serve"] = process.argv.slice(2);
