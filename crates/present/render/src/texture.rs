@@ -516,8 +516,10 @@ mod tests {
     /// `u32::MAX`: in a 32-bit `usize`, as on wasm32, they overflowed.
     #[test]
     fn coverage_of_a_long_narrow_texture_spans_past_u32() {
-        let (side, half) = (100_000, 50_000);
-        assert!((side * half) as u64 > u64::from(u32::MAX));
+        let (side, half): (usize, usize) = (100_000, 50_000);
+        // Widened before the product: in `usize` it would overflow on the targets this guards.
+        let span = u64::try_from(side).unwrap() * u64::try_from(half).unwrap();
+        assert!(span > u64::from(u32::MAX));
         let columns = covered(side, half);
         assert_eq!(columns.len(), half);
         for (x, column) in columns.iter().enumerate() {
