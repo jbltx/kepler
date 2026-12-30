@@ -29,6 +29,38 @@ pub struct Gpu {
     lost: Arc<OnceLock<String>>,
 }
 
+/// The formats that the renderer makes textures of, and those of screens.
+const FORMATS: [wgpu::TextureFormat; 8] = {
+    use wgpu::TextureFormat as F;
+    [
+        F::Depth32Float,
+        F::R32Float,
+        F::R8Unorm,
+        F::Rgba16Float,
+        F::Rgba8Unorm,
+        F::Rgba8UnormSrgb,
+        F::Bgra8Unorm,
+        F::Bgra8UnormSrgb,
+    ]
+};
+
+/// What the card can do with each format, as the card says, for the counts of samples beyond 1
+/// and 4: asked for only where it can do at least what every card can with `features`. Without
+/// that it would refuse textures that work, as a card that draws nothing says it can do nothing.
+fn specific_formats(adapter: &wgpu::Adapter, features: wgpu::Features) -> wgpu::Features {
+    let specific = wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES;
+    let at_least = FORMATS.iter().all(|format| {
+        let every = format.guaranteed_format_features(features);
+        let this = adapter.get_texture_format_features(*format);
+        this.allowed_usages.contains(every.allowed_usages) && this.flags.contains(every.flags)
+    });
+    if adapter.features().contains(specific) && at_least {
+        specific
+    } else {
+        wgpu::Features::empty()
+    }
+}
+
 impl Gpu {
     /// Without a window.
     ///
@@ -49,11 +81,12 @@ impl Gpu {
         };
         let adapter = instance.request_adapter(&options).await.map_err(no_card)?;
         let name = adapter.get_info().name;
+        // For the times of `Stats`, where the card has them, and for indirect draws that cover
+        // several batches of instances.
+        let features = adapter.features()
+            & (wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::INDIRECT_FIRST_INSTANCE);
         let descriptor = wgpu::DeviceDescriptor {
-            // For the times of `Stats`, where the card has them, and for indirect draws that cover
-            // several batches of instances.
-            required_features: adapter.features()
-                & (wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::INDIRECT_FIRST_INSTANCE),
+            required_features: features | specific_formats(&adapter, features),
             // Little is enough, but a large screen needs large textures.
             required_limits: wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()),
             ..Default::default()
@@ -121,6 +154,23 @@ impl Gpu {
         self.device
             .features()
             .contains(wgpu::Features::TIMESTAMP_QUERY)
+    }
+
+    /// Whether the card draws into each of `formats` with `samples` for each pixel. Every card
+    /// can do 1 and 4, and others only with what [`specific_formats`] asks for.
+    pub(crate) fn can_sample(&self, formats: &[wgpu::TextureFormat], samples: u32) -> bool {
+        let specific = wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES;
+        match samples {
+            1 | 4 => true,
+            _ if !self.device.features().contains(specific) => false,
+            _ => formats.iter().all(|&format| {
+                let flags = self.adapter.get_texture_format_features(format).flags;
+                let resolves = flags.contains(wgpu::TextureFormatFeatureFlags::MULTISAMPLE_RESOLVE);
+                // Only colour resolves: the depth stays with its samples.
+                flags.sample_count_supported(samples)
+                    && (resolves || format.is_depth_stencil_format())
+            }),
+        }
     }
 
     /// The name of the graphics card.

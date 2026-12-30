@@ -8,7 +8,8 @@ fn full_screen(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
 
 @group(0) @binding(0) var depth: texture_depth_multisampled_2d;
 
-// The first sample of each pixel, so that a depth is that of one surface, never between two.
+// The first sample of each pixel, so that a depth is that of one surface, never between two. With
+// 1 sample, `depth_source` makes it a plain depth, and the 0 its level.
 @fragment
 fn copy_depth(@builtin(position) at: vec4f) -> @location(0) vec4f {
     return vec4f(textureLoad(depth, vec2i(at.xy), 0));

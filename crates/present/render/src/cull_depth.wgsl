@@ -15,7 +15,8 @@ struct Params {
 }
 
 @group(0) @binding(0) var<uniform> p: Params;
-// As the scene's first pass left it, with several samples. Only `top` reads it.
+// As the scene's first pass left it, with its samples: `depth_source` makes it a plain depth for
+// 1 sample. Only `top` reads it.
 @group(0) @binding(1) var depth: texture_depth_multisampled_2d;
 // Level 3. Only `rest` reads it.
 @group(0) @binding(2) var source: texture_2d<f32>;
