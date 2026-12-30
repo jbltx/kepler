@@ -461,12 +461,23 @@ fn mips([width, height]: [u32; 2], rgba: &[u8], srgb: bool) -> Vec<([u32; 2], Ve
 /// For each of the `half` pixels of a side, the pixels of the `side` before that it covers, and by
 /// how much: pixel `i` spans `i * half` to `(i + 1) * half`, and the new pixel `x` spans
 /// `x * side` to `(x + 1) * side`, so the weights of each sum to `side`.
+///
+/// These coordinates reach `side * half`, past `u32::MAX` for a long, narrow texture, so they are
+/// counted in `u64`: a `usize` overflows on wasm32. Each index and weight fits a side again.
 fn covered(side: usize, half: usize) -> Vec<Vec<(usize, usize)>> {
+    let wide = |n: usize| u64::try_from(n).expect("a side fits u64");
+    let narrow = |n: u64| usize::try_from(n).expect("at most a side");
+    let (side, half) = (wide(side), wide(half));
     (0..half)
         .map(|x| {
             let (from, to) = (x * side, (x + 1) * side);
             (from / half..to.div_ceil(half))
-                .map(|i| (i, to.min((i + 1) * half) - from.max(i * half)))
+                .map(|i| {
+                    (
+                        narrow(i),
+                        narrow(to.min((i + 1) * half) - from.max(i * half)),
+                    )
+                })
                 .collect()
         })
         .collect()
@@ -500,6 +511,27 @@ fn byte(v: f32) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The first mip of a 100 000 × 1 texture spans coordinates up to 5 000 000 000, past
+    /// `u32::MAX`: in a 32-bit `usize`, as on wasm32, they overflowed.
+    #[test]
+    fn coverage_of_a_long_narrow_texture_spans_past_u32() {
+        let (side, half) = (100_000, 50_000);
+        assert!((side * half) as u64 > u64::from(u32::MAX));
+        let columns = covered(side, half);
+        assert_eq!(columns.len(), half);
+        for (x, column) in columns.iter().enumerate() {
+            assert_eq!(column, &[(2 * x, half), (2 * x + 1, half)]);
+        }
+        // Where the sides don't divide, a pixel is shared, and each weight still sums to a side.
+        let columns = covered(99_999, 49_999);
+        assert!(
+            columns
+                .iter()
+                .all(|c| c.iter().map(|w| w.1).sum::<usize>() == 99_999)
+        );
+        assert_eq!(columns.last().map(|c| c.last().unwrap().0), Some(99_998));
+    }
 
     #[test]
     fn each_level_is_half_the_one_before_down_to_one_pixel() {
