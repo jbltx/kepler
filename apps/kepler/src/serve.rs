@@ -370,24 +370,38 @@ fn receive<R: Rules<Input>>(
     }
     for player in gone {
         let joined = host.players().any(|p| p == player);
-        host.disconnect(player);
+        let drove = leave(host, driver, player)?;
         seats.retain(|seat| seat.player != player);
         if joined {
             println!("{player} left");
         }
-        if driver.0.get() == Some(player) {
-            driver.0.set(host.players().min());
-            if let Some(next) = driver.0.get() {
-                println!("{next} drives the hero now");
-                if let Some(seat) = seats.iter_mut().find(|seat| seat.player == next)
-                    && let Err(e) = host.send_reliable(next, &mut seat.connection, DRIVE.to_vec())
-                {
-                    eprintln!("{next}: {e}");
-                }
+        if drove && let Some(next) = driver.0.get() {
+            println!("{next} drives the hero now");
+            if let Some(seat) = seats.iter_mut().find(|seat| seat.player == next)
+                && let Err(e) = host.send_reliable(next, &mut seat.connection, DRIVE.to_vec())
+            {
+                eprintln!("{next}: {e}");
             }
         }
     }
     Ok(())
+}
+
+/// Forgets a player. If it drove, the hero stops, as if its keys were let go: they can't be any
+/// more. The next player drives then, if there is one. Says whether the player drove.
+fn leave<R: Rules<Input>>(
+    host: &mut Host<Arena, R>,
+    driver: &Driver,
+    player: Player,
+) -> Result<bool, Failure> {
+    host.disconnect(player);
+    if driver.0.get() != Some(player) {
+        return Ok(false);
+    }
+    host.input(Input::Move([0.0; 2]))
+        .map_err(|e| wrong(e.to_string()))?;
+    driver.0.set(host.players().min());
+    Ok(true)
 }
 
 fn micros(elapsed: Duration) -> u64 {
@@ -497,6 +511,45 @@ mod tests {
             words: "hi".into(),
         };
         assert!(!driver.allows(Player(1), &say));
+    }
+
+    #[test]
+    fn the_hero_stops_when_its_driver_leaves() {
+        let documents = documents(None).unwrap();
+        let driver = Driver::default();
+        let header = documents.header(SEED).unwrap();
+        let start = documents.start(SEED).unwrap();
+        let mut host = Host::with_rules(start, header, Config::DEFAULT, driver.clone()).unwrap();
+        let hero = |host: &Host<Arena, Driver>| {
+            let arena = host.game();
+            let hero = arena.actors().find(|actor| actor.is_player).unwrap();
+            hero.position.unwrap()
+        };
+        let run = |host: &mut Host<Arena, Driver>, ticks: u64| {
+            for _ in 0..ticks {
+                let now = host.next() * u64::from(Config::DEFAULT.tick_micros);
+                assert!(host.tick(now).unwrap().is_empty());
+            }
+        };
+        let (driving, watching) = (host.connect(), host.connect());
+        driver.0.set(Some(driving));
+        let at_first = hero(&host);
+        // As if the driver held a key down: the hero walks the same.
+        host.input(Input::Move([0.0, 1.0])).unwrap();
+        run(&mut host, 10);
+        assert_ne!(hero(&host), at_first, "the hero walks");
+
+        assert!(!leave(&mut host, &driver, watching).unwrap(), "it watched");
+        assert_eq!(driver.0.get(), Some(driving));
+        assert!(leave(&mut host, &driver, driving).unwrap());
+        run(&mut host, 1);
+        let stopped = hero(&host);
+        run(&mut host, 10);
+        assert_eq!(hero(&host), stopped, "nobody drives, so the hero stands");
+
+        let (replay, _) = host.finish().unwrap();
+        let last = replay.inputs.last().unwrap();
+        assert_eq!((last.tick, &last.input), (10, &Input::Move([0.0; 2])));
     }
 
     #[test]
