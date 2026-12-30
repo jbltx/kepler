@@ -211,7 +211,12 @@ impl Runtime<'_> {
             return Err(NotActivated::OnCooldown);
         }
         if let Some(cost) = ability.cost
-            && !gc.affordable(content, content.known(cost), grant.level)
+            && !gc.affordable(
+                content,
+                content.known(cost),
+                grant.level,
+                self.is_client_of(owner),
+            )
         {
             return Err(NotActivated::CantPay);
         }

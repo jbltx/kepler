@@ -19,6 +19,16 @@
 //! grants no ability, and the client applies no expiration effect (UGAS §13.7): the authority's State
 //! brings them.
 //!
+//! A node whose activation runs a calculation that isn't [`predictable`] is unwound, at the
+//! prediction or at a replay (UGAS §13.4): the owner is as before it, it sent no event, and neither it
+//! nor its descendants are replayed again. The request still goes to the authority. The cost check
+//! of §8.3 on the client skips such calculations.
+//!
+//! A rollback and its replay send no cue of their own (UGAS §13.8.5). A looping cue gets `Remove` or
+//! `Add` only where the owner stopped or started showing it, compared with before the rollback.
+//!
+//! [`predictable`]: crate::content::Calculation::predictable
+//!
 //! What this runtime doesn't predict yet goes to the authority: an ability that applies an effect to
 //! another entity after it has waited, and one that awaits the authority's validation and isn't marked
 //! `predicted` (UGAS §8.8.4). [`serve`] activates no ability that awaits validation: the authority
@@ -43,9 +53,11 @@
 //! next update it accepts. Until then the owner shows the confirmed state as it was, and nothing of it
 //! runs: [`advance`](crate::advance) moves what it has due along with the clock.
 
+use crate::Handle;
 use crate::ability::NotActivated;
 use crate::content::{Content, Task};
 use crate::controller::{Controller, GrantHandle};
+use crate::runtime::{CueKind, EffectSpec, EventKind};
 use crate::runtime::{Overflow, Runtime};
 use crate::{TagId, Time};
 use kepler_ecs::{Column, Component, Entity, World};
@@ -109,6 +121,10 @@ pub enum Declined {
     Ineligible(NotActivated),
     /// The node's parent wasn't predicted, so neither is the node.
     ParentIneligible,
+    /// The activation ran a calculation that isn't predictable (UGAS §13.4, §9.5 rule 4). What it
+    /// did is unwound, and neither it nor its descendants are predicted or replayed. Its effects
+    /// sent no events.
+    Unpredictable,
 }
 
 /// What a predicted node applied to an entity other than its owner: a presentation overlay, never a
@@ -271,8 +287,8 @@ pub enum Reconciled {
     /// Another epoch, or a revision that isn't newer: nothing changed.
     Ignored,
     /// The State is installed. `replayed` lists the Bases with a node predicted again on top of
-    /// it, `dropped` the Base and Sub of each node that failed a check of UGAS §8.3 there, or whose
-    /// parent did, and left the journal, and `steps` the frames whose steps ran again.
+    /// it, `dropped` the Base and Sub of each node that failed a check of UGAS §8.3 there, or was
+    /// unwound there (see [`Declined::Unpredictable`]), or whose parent did, and left the journal, and `steps` the frames whose steps ran again.
     Applied {
         replayed: Vec<u32>,
         dropped: Vec<(u32, u16)>,
@@ -775,7 +791,7 @@ impl Runtime<'_> {
                 let stream = Self::stream_of(node.key);
                 self.speculating = Some(owner);
                 self.overlays.clear();
-                let result = self.activate_with(owner, node.grant, node.target, stream);
+                let result = self.activate_unwinding(owner, node, stream);
                 self.speculating = None;
                 if result.is_ok() {
                     p.runs.started(Started::of(node));
@@ -783,7 +799,7 @@ impl Runtime<'_> {
                     p.overlays.extend(made);
                 }
                 self.overlays.clear();
-                result.map_err(Declined::Ineligible)
+                result
             });
         }
         let applied: Vec<Request> = nodes
@@ -814,6 +830,76 @@ impl Runtime<'_> {
             }),
         }
         results
+    }
+
+    /// Activates a node while [`Runtime::speculating`]. One that runs a calculation that isn't
+    /// predictable is unwound: the owner is as it was, and what it emitted is gone (UGAS §13.4).
+    fn activate_unwinding(
+        &mut self,
+        owner: Entity,
+        node: &Request,
+        stream: Option<Pcg32>,
+    ) -> Result<(), Declined> {
+        let before = self.on(owner).clone();
+        let effects = self.events.effects.len();
+        let abilities = self.events.abilities.len();
+        let notes = self.notes.count();
+        self.unpredictable = false;
+        let result = self.activate_with(owner, node.grant, node.target, stream);
+        let unpredictable = std::mem::take(&mut self.unpredictable);
+        result.map_err(Declined::Ineligible)?;
+        if unpredictable {
+            *self.on(owner) = before;
+            self.events.effects.truncate(effects);
+            self.events.abilities.truncate(abilities);
+            self.notes.truncate(notes);
+            return Err(Declined::Unpredictable);
+        }
+        Ok(())
+    }
+
+    /// The looping cues that an owner shows, each with the first active effect that shows it.
+    fn shown_cues(&mut self, owner: Entity) -> Vec<(TagId, EffectSpec, Handle)> {
+        let content = self.content.clone();
+        let mut shown: Vec<(TagId, EffectSpec, Handle)> = vec![];
+        for running in &self.on(owner).running {
+            for cue in &content.known(running.effect).cues {
+                if shown.iter().all(|(tag, ..)| *tag != cue.id()) {
+                    let spec = EffectSpec {
+                        effect: running.effect,
+                        level: running.level,
+                    };
+                    shown.push((cue.id(), spec, running.handle));
+                }
+            }
+        }
+        shown
+    }
+
+    /// Runs a rollback of the owner, and its replay if it has one. They send no cue of their own:
+    /// a looping cue gets `Remove` or `Add` only where the owner stopped or started showing it,
+    /// compared with before (UGAS §13.8.5).
+    fn rolling_back<T>(&mut self, owner: Entity, rollback: impl FnOnce(&mut Self) -> T) -> T {
+        let before = self.shown_cues(owner);
+        let from = self.events.effects.len();
+        let result = rollback(self);
+        let mut kept = self.events.effects.split_off(from);
+        // Only the owner changes. An install emits a cue where it ends a cancelled node.
+        kept.retain(|e| !matches!(e.kind, EventKind::Cue { .. }));
+        self.events.effects.extend(kept);
+        let after = self.shown_cues(owner);
+        let gone = before
+            .iter()
+            .filter(|(tag, ..)| after.iter().all(|a| a.0 != *tag));
+        let gone: Vec<_> = gone.map(|cue| (cue, CueKind::Remove)).collect();
+        let new = after
+            .iter()
+            .filter(|(tag, ..)| before.iter().all(|b| b.0 != *tag));
+        for ((tag, spec, handle), kind) in gone.into_iter().chain(new.map(|c| (c, CueKind::Add))) {
+            let cue = EventKind::Cue { kind, tag: *tag };
+            self.emit(owner, *spec, *handle, cue);
+        }
+        result
     }
 
     /// Before a step: checks the window at the frame the step makes, and records the step.
@@ -953,11 +1039,7 @@ impl Runtime<'_> {
                     let parent = key.parent_sub == NONE || applied.contains(&key.parent_sub);
                     let stream = Self::stream_of(key);
                     self.overlays.clear();
-                    if parent
-                        && self
-                            .activate_with(owner, node.grant, node.target, stream)
-                            .is_ok()
-                    {
+                    if parent && self.activate_unwinding(owner, node, stream).is_ok() {
                         applied.push(key.sub);
                         let started = Started::of(node);
                         runs.started(started);
@@ -987,7 +1069,9 @@ impl Runtime<'_> {
         if let Some(baseline) = p.baseline.take() {
             let now = self.clock.now;
             let runs = &p.baseline_runs;
-            (_, p.runs) = self.install(owner, &baseline.moved(now), runs, &p.cancelled);
+            (_, p.runs) = self.rolling_back(owner, |runtime| {
+                runtime.install(owner, &baseline.moved(now), runs, &p.cancelled)
+            });
         }
         p.journal.clear();
         p.overlays.clear();
@@ -1161,6 +1245,16 @@ pub fn update(
     let Some(p) = p.filter(|p| update.epoch == p.epoch && update.revision > p.revision) else {
         return Ok(Reconciled::Ignored);
     };
+    runtime.rolling_back(owner, |runtime| reconcile(runtime, owner, p, update))
+}
+
+/// The rollback and the replay of [`update`].
+fn reconcile(
+    runtime: &mut Runtime<'_>,
+    owner: Entity,
+    p: &mut Predictor,
+    update: &Update,
+) -> Result<Reconciled, InvalidUpdate> {
     if let Err(why) = p.validate(update, runtime.clock.now) {
         runtime.discard(owner, p);
         return Err(why);

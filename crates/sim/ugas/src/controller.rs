@@ -408,7 +408,14 @@ impl Controller {
     /// Whether this cost leaves every attribute at its minimum or above, or at 0 if it has none.
     /// Nothing is clamped (UGAS §8.3). A random cost is what an activation would pay now. That takes
     /// its own stream from the controller, and the cost is the first to draw from it (UGAS §9.5).
-    pub fn affordable(&self, content: &Content, cost: &EffectDef, level: NonZeroU32) -> bool {
+    /// A predicting client skips the calculations it can't predict.
+    pub fn affordable(
+        &self,
+        content: &Content,
+        cost: &EffectDef,
+        level: NonZeroU32,
+        predicting: bool,
+    ) -> bool {
         let has = |id| self.base.contains_key(&id);
         // Unlike an application, a cost must not name an attribute that the controller lacks.
         if !cost.modifiers.iter().all(|m| has(m.attribute))
@@ -421,7 +428,8 @@ impl Controller {
             // On a copy: a check draws nothing.
             let mut activation = self.stream.clone().derive();
             let mut stream = activation.derive();
-            for calculation in &cost.calculations {
+            let calculations = cost.calculations.iter();
+            for calculation in calculations.filter(|c| !predicting || c.predictable()) {
                 changes.extend(calculation.execute(&mut stream));
             }
         }

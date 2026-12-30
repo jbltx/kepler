@@ -3,6 +3,7 @@
 
 use kepler_ecs::{Entity, Schedule, World};
 use kepler_math::Pcg32;
+use kepler_ugas::Noted;
 use kepler_ugas::content::{
     AbilityDef, AbilityGrant, AttributeDef, AttributeSet, Calculation, Change, Content,
     ControllerDef, Definitions, Duration, EffectDef, Magnitude, Modifier, Operation, Period, Tag,
@@ -13,8 +14,8 @@ use kepler_ugas::prediction::{
     Reconnect, Refused, Request, Status, Submission, Unserved, Update,
 };
 use kepler_ugas::{
-    AbilityId, AttributeId, ControllerId, EffectId, EffectSpec, GrantHandle, NotActivated, TagId,
-    Time, apply, view,
+    AbilityId, AttributeId, ControllerId, CueKind, EffectId, EffectSpec, EventKind, GrantHandle,
+    NotActivated, TagId, Time, apply, view,
 };
 use std::sync::Arc;
 
@@ -80,6 +81,24 @@ impl Calculation for Drain {
     }
 }
 
+/// Takes 5 mana from what only the authority knows: a client can't predict it (UGAS §9.5 rule 4).
+#[derive(Debug)]
+struct Omen(f64);
+
+impl Calculation for Omen {
+    fn execute(&self, _: &mut Pcg32) -> Vec<Change> {
+        vec![Change {
+            attribute: AttributeId::of("Mana"),
+            operation: Operation::Add,
+            magnitude: -self.0,
+        }]
+    }
+
+    fn predictable(&self) -> bool {
+        false
+    }
+}
+
 fn to_target(effect: &str) -> Task {
     Task::ApplyEffectToTarget {
         effect: EffectId::of(effect),
@@ -133,6 +152,29 @@ fn content() -> Arc<Content> {
             duration: Duration::Infinite,
             granted_abilities: vec![AbilityGrant::new(AbilityId::of("Heavy"))],
             ..EffectDef::default()
+        },
+        EffectDef {
+            name: "Glow".into(),
+            duration: Duration::Infinite,
+            cues: vec![Tag::new("Cue.Glow")],
+            ..EffectDef::default()
+        },
+        EffectDef {
+            name: "Sign".into(),
+            duration: Duration::Infinite,
+            granted_tags: vec![Tag::new("State.Sign")],
+            ..EffectDef::default()
+        },
+        // It applies only once the owner has a sign, and then runs what the client can't predict.
+        EffectDef {
+            calculations: vec![Arc::new(Omen(5.0))],
+            required_tags: vec![TagId::of("State.Sign")],
+            ..instant("Augury", 0.0)
+        },
+        // Costs 10, and what the client can't predict: 1000 more.
+        EffectDef {
+            calculations: vec![Arc::new(Omen(1000.0))],
+            ..instant("Toll", -10.0)
         },
     ];
     let wait = |seconds| Task::WaitDelay(seconds);
@@ -212,6 +254,32 @@ fn content() -> Arc<Content> {
         ),
         channel("Channel", "State.Channel", Some("BoltCooldown")),
         channel("Focus", "State.Focus", None),
+        ability(
+            "Shine",
+            "BoltCost",
+            None,
+            vec![Task::ApplyEffectToOwner(EffectId::of("Glow"))],
+        ),
+        ability(
+            "Divine",
+            "BoltCost",
+            None,
+            vec![Task::ApplyEffectToOwner(EffectId::of("Augury"))],
+        ),
+        ability("Pay", "Toll", None, vec![]),
+        AbilityDef {
+            owned_tags: vec![Tag::new("State.Snuff")],
+            ..ability(
+                "Snuff",
+                "BoltCost",
+                None,
+                vec![
+                    Task::ApplyEffectToOwner(EffectId::of("Glow")),
+                    Task::WaitDelay(10.0),
+                    Task::RemoveEffectFromOwner(EffectId::of("Glow")),
+                ],
+            )
+        },
     ];
     let grants = abilities
         .iter()
@@ -2349,4 +2417,183 @@ fn only_a_predicting_entity_reconnects() {
         Reconnect::NotConnected.to_string(),
         "the entity doesn't predict"
     );
+}
+
+/// The looping cues of the events since the last call: `+` for `Add`, `-` for `Remove`.
+fn cues(side: &mut Side) -> Vec<String> {
+    let events = side.world.resource_mut::<kepler_ugas::Events>().take();
+    let cues = events.iter().filter_map(|e| match e.kind {
+        EventKind::Cue { kind, tag } if tag == TagId::of("Cue.Glow") => match kind {
+            CueKind::Add => Some(format!("+{:?}", e.effect == EffectId::of("Glow"))),
+            CueKind::Remove => Some(format!("-{:?}", e.effect == EffectId::of("Glow"))),
+            CueKind::Execute => Some("execute".into()),
+        },
+        _ => None,
+    });
+    cues.collect()
+}
+
+#[test]
+fn a_reject_removes_the_cue_that_the_prediction_added() {
+    let content = content();
+    let mut client = Side::client(&content, Limits::default());
+    let server = Side::new(&content);
+    client.predict("Shine");
+    assert_eq!(cues(&mut client), ["+true"]);
+
+    assert_eq!(
+        client.update(&update(1, 1, &[(1, false)], &server)),
+        applied(&[], &[])
+    );
+    assert_eq!(cues(&mut client), ["-true"]);
+}
+
+#[test]
+fn a_rollback_sends_only_the_net_change_of_a_cue() {
+    let content = content();
+    let mut client = Side::client(&content, Limits::default());
+    let mut server = Side::new(&content);
+    let request = client.predict("Shine").request;
+    cues(&mut client);
+    server.serve(&request).unwrap();
+
+    // The replay of a pending Shine, then the confirm: the cue never stopped.
+    assert_eq!(
+        client.update(&update(1, 0, &[], &Side::new(&content))),
+        applied(&[1], &[])
+    );
+    assert_eq!(
+        client.update(&update(2, 1, &[(1, true)], &server)),
+        applied(&[], &[])
+    );
+    assert_eq!(cues(&mut client), [""; 0]);
+
+    // A State that shows the cue twice, which the client didn't predict: one `Add`.
+    server.apply("Glow");
+    let mut client = Side::client(&content, Limits::default());
+    assert_eq!(
+        client.update(&update(1, 0, &[], &server)),
+        applied(&[], &[])
+    );
+    assert_eq!(cues(&mut client), ["+true"]);
+}
+
+#[test]
+fn the_end_of_the_window_removes_the_cue_of_the_speculation() {
+    let content = content();
+    let limits = Limits {
+        max_frames: 2,
+        ..Limits::default()
+    };
+    let mut client = Side::client(&content, limits);
+    client.predict("Shine");
+    assert_eq!(cues(&mut client), ["+true"]);
+    client.step(1);
+    assert!(client.step(1), "the window expired");
+    assert_eq!(cues(&mut client), ["-true"]);
+}
+
+#[test]
+fn a_prediction_that_runs_what_it_cant_predict_is_unwound() {
+    let content = content();
+    let mut client = Side::client(&content, Limits::default());
+    client.apply("Sign");
+    client.world.resource_mut::<kepler_ugas::Events>().take();
+    kepler_ugas::trace(&mut client.world);
+    let group = client.predict_group(&[("Bolt", NONE), ("Divine", 0), ("Heavy", 1)]);
+    let predicted: Vec<_> = group.unwrap().iter().map(|s| s.predicted).collect();
+    assert_eq!(
+        predicted,
+        [
+            Ok(()),
+            Err(Declined::Unpredictable),
+            Err(Declined::ParentIneligible)
+        ]
+    );
+    // Bolt paid, and nothing of Divine stays: no cost, no draw, no event.
+    assert_eq!(client.mana(), 90.0);
+    assert!(
+        !view(&client.world, client.hero)
+            .unwrap()
+            .is_active(client.grant("Divine"))
+    );
+    let events = client.world.resource::<kepler_ugas::Events>();
+    let divine = AbilityId::of("Divine");
+    assert!(events.abilities().iter().all(|e| e.ability != divine));
+    assert!(
+        events
+            .as_slice()
+            .iter()
+            .all(|e| e.effect != EffectId::of("Augury"))
+    );
+    drop(events);
+    // Neither is a note: Bolt's cast is the only one.
+    let notes = kepler_ugas::take_notes(&mut client.world);
+    let casts = notes
+        .iter()
+        .filter(|n| matches!(n.what, Noted::Cast { .. }));
+    assert_eq!(casts.count(), 1);
+    assert_eq!(client.status().journal, [1]);
+    assert_eq!(client.status().pending, [1]);
+}
+
+#[test]
+fn a_replay_that_runs_what_it_cant_predict_unwinds_it_for_good() {
+    let content = content();
+    let mut client = Side::client(&content, Limits::default());
+    let mut server = Side::new(&content);
+    assert_eq!(client.predict("Divine").predicted, Ok(()));
+    client.predict("Bolt");
+    assert_eq!(client.mana(), 80.0);
+
+    // The server's State has the sign: on it, Divine runs what the client can't predict.
+    server.apply("Sign");
+    let result = client.update(&update(1, 0, &[], &server));
+    assert_eq!(result, applied(&[2], &[1]));
+    assert_eq!(client.mana(), 90.0);
+    assert_eq!(client.status().journal, [2]);
+    assert_eq!(client.status().pending, [1, 2]);
+
+    // It is never replayed again.
+    assert_eq!(
+        client.update(&update(2, 0, &[], &server)),
+        applied(&[2], &[])
+    );
+    assert_eq!(client.mana(), 90.0);
+}
+
+#[test]
+fn a_predicting_client_skips_what_it_cant_predict_in_the_cost_check() {
+    let content = content();
+    let mut client = Side::client(&content, Limits::default());
+    let mut server = Side::new(&content);
+    // The check passes on the client, and the cost then runs the calculation: it is unwound.
+    let pay = client.predict("Pay");
+    assert_eq!(pay.predicted, Err(Declined::Unpredictable));
+    assert_eq!(client.mana(), 100.0);
+    // The authority runs every calculation in its check.
+    let cant_pay = Unserved::NotActivated(NotActivated::CantPay);
+    assert_eq!(server.serve(&pay.request), Err(cant_pay));
+}
+
+#[test]
+fn a_state_that_ends_a_cancelled_node_again_sends_no_cue() {
+    let content = content();
+    let mut client = Side::client(&content, Limits::default());
+    let mut server = Side::new(&content);
+    let request = client.predict("Snuff").request;
+    server.serve(&request).unwrap();
+    assert!(prediction::cancel(&mut client.world, client.hero, 1));
+    assert_eq!(cues(&mut client), ["+true", "-true"]);
+
+    // The State runs Snuff with its Glow: the install ends it again, and the owner shows no cue
+    // before or after.
+    let resync = Update {
+        included: vec![1],
+        complete_history: false,
+        ..update(1, 0, &[], &server)
+    };
+    assert_eq!(client.update(&resync), Ok(Reconciled::Resynchronized));
+    assert_eq!(client.tags("State.Snuff"), 0);
+    assert_eq!(cues(&mut client), [""; 0]);
 }
