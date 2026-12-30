@@ -94,6 +94,8 @@ pub enum Times {
     Waiting,
     /// Milliseconds of each part, in the order they ran, such as clusters, shadows, scene, each
     /// post stage and present. `frame` is from the start of the first to the end of the last.
+    /// Past 63 passes, the rest count as one part, `later passes`, from the start of the first of them
+    /// to the end of the last.
     Measured {
         parts: Vec<(String, f64)>,
         frame: f64,
@@ -142,8 +144,11 @@ fn add_part(parts: &mut Vec<(String, f64)>, name: &str, ms: f64) {
     }
 }
 
-/// Timed passes in a frame. Those beyond are not timed.
+/// Timed passes in a frame. The last times all the passes from there on as one, so that the
+/// frame still ends with the last pass.
 const PASSES: u32 = 64;
+/// The part of the passes past the first `PASSES - 1`.
+const LATER: &str = "later passes";
 /// Frames that may wait for the card at once. One more is not measured.
 const SLOTS: usize = 3;
 const TIMES_BYTES: u64 = PASSES as u64 * 2 * wgpu::QUERY_SIZE as u64;
@@ -191,9 +196,19 @@ impl Timer {
     }
 }
 
+/// Where a pass writes its timestamps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Timed {
+    /// `None` for a pass past the first of [`LATER`]: those keep the start of the first.
+    begin: Option<u32>,
+    end: u32,
+}
+
 /// A frame's answer on its way back from the card.
 struct Slot {
     buffer: wgpu::Buffer,
+    /// The number of the frame, to show the newest answer when several come at once.
+    frame: u64,
     labels: Vec<String>,
     clusters: bool,
     state: Arc<AtomicU8>,
@@ -207,6 +222,10 @@ pub(crate) struct Meter {
     slots: Vec<Slot>,
     /// Of the passes timed in this frame.
     labels: Vec<String>,
+    /// Frames given to a slot so far.
+    frames: u64,
+    /// The number of the frame whose answer is shown.
+    shown: Option<u64>,
     pub fullest: Option<u32>,
     pub times: Times,
 }
@@ -223,6 +242,7 @@ impl Meter {
                     usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
                     mapped_at_creation: false,
                 }),
+                frame: 0,
                 labels: vec![],
                 clusters: false,
                 state: Arc::new(AtomicU8::new(FREE)),
@@ -238,6 +258,8 @@ impl Meter {
             timer,
             slots,
             labels: vec![],
+            frames: 0,
+            shown: None,
             fullest: None,
         }
     }
@@ -250,10 +272,19 @@ impl Meter {
         }
         // Natively, the callbacks of `map_async` run only here. A browser runs them by itself.
         let _ = gpu.device.poll(wgpu::PollType::Poll);
+        // Slots are reused out of order, so the newest answer may sit in any of them.
+        let newest = (self.slots.iter())
+            .filter(|s| s.state.load(Ordering::Acquire) == READY)
+            .map(|s| s.frame)
+            .max()
+            .filter(|&n| self.shown.is_none_or(|shown| n > shown));
         for slot in &mut self.slots {
             match slot.state.load(Ordering::Acquire) {
                 READY => {
-                    if let Ok(bytes) = slot.buffer.slice(..).get_mapped_range() {
+                    if newest == Some(slot.frame)
+                        && let Ok(bytes) = slot.buffer.slice(..).get_mapped_range()
+                    {
+                        self.shown = newest;
                         if let Some(timer) = &self.timer {
                             let ticks: &[u64] =
                                 bytemuck::cast_slice(&bytes[..TIMES_BYTES as usize]);
@@ -274,31 +305,45 @@ impl Meter {
         }
     }
 
-    /// The number of a pass that will be timed as `label`, if it can be.
-    pub fn pass(&mut self, label: &str) -> Option<u32> {
+    /// Where a pass timed as `label` writes its timestamps, if the card has them. Past the first
+    /// `PASSES - 1`, all passes count as [`LATER`].
+    pub fn pass(&mut self, label: &str) -> Option<Timed> {
         self.timer.as_ref()?;
-        let n = u32::try_from(self.labels.len())
-            .ok()
-            .filter(|&n| n < PASSES)?;
-        self.labels.push(label.to_owned());
-        Some(n)
-    }
-
-    pub fn render(&self, pass: Option<u32>) -> Option<wgpu::RenderPassTimestampWrites<'_>> {
-        let (timer, n) = (self.timer.as_ref()?, pass?);
-        Some(wgpu::RenderPassTimestampWrites {
-            query_set: &timer.set,
-            beginning_of_pass_write_index: Some(2 * n),
-            end_of_pass_write_index: Some(2 * n + 1),
+        let n = u32::try_from(self.labels.len()).expect("at most PASSES");
+        let last = PASSES - 1;
+        if n < last {
+            self.labels.push(label.to_owned());
+            return Some(Timed {
+                begin: Some(2 * n),
+                end: 2 * n + 1,
+            });
+        }
+        // Each later pass writes the same end, so the last of them ends the frame.
+        let first = n == last;
+        if first {
+            self.labels.push(LATER.to_owned());
+        }
+        Some(Timed {
+            begin: first.then_some(2 * last),
+            end: 2 * last + 1,
         })
     }
 
-    pub fn compute(&self, pass: Option<u32>) -> Option<wgpu::ComputePassTimestampWrites<'_>> {
-        let (timer, n) = (self.timer.as_ref()?, pass?);
+    pub fn render(&self, pass: Option<Timed>) -> Option<wgpu::RenderPassTimestampWrites<'_>> {
+        let (timer, pass) = (self.timer.as_ref()?, pass?);
+        Some(wgpu::RenderPassTimestampWrites {
+            query_set: &timer.set,
+            beginning_of_pass_write_index: pass.begin,
+            end_of_pass_write_index: Some(pass.end),
+        })
+    }
+
+    pub fn compute(&self, pass: Option<Timed>) -> Option<wgpu::ComputePassTimestampWrites<'_>> {
+        let (timer, pass) = (self.timer.as_ref()?, pass?);
         Some(wgpu::ComputePassTimestampWrites {
             query_set: &timer.set,
-            beginning_of_pass_write_index: Some(2 * n),
-            end_of_pass_write_index: Some(2 * n + 1),
+            beginning_of_pass_write_index: pass.begin,
+            end_of_pass_write_index: Some(pass.end),
         })
     }
 
@@ -326,6 +371,8 @@ impl Meter {
         if let Some(clusters) = clusters {
             encoder.copy_buffer_to_buffer(clusters, 0, &slot.buffer, TIMES_BYTES, CLUSTER_BYTES);
         }
+        self.frames += 1;
+        slot.frame = self.frames;
         slot.labels = std::mem::take(&mut self.labels);
         slot.clusters = clusters.is_some();
         slot.state.store(RECORDED, Ordering::Release);
@@ -534,7 +581,11 @@ mod tests {
         let mut meter = Meter::new(&gpu);
         assert_eq!(meter.times, Times::Missing);
         assert_eq!(meter.pass("scene"), None);
-        assert!(meter.render(Some(0)).is_none() && meter.compute(Some(0)).is_none());
+        let timed = Some(Timed {
+            begin: Some(0),
+            end: 1,
+        });
+        assert!(meter.render(timed).is_none() && meter.compute(timed).is_none());
         // The clusters still come back.
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
         let clusters = gpu.device.create_buffer(&wgpu::BufferDescriptor {
@@ -551,17 +602,108 @@ mod tests {
         assert_eq!((meter.fullest, &meter.times), (Some(0), &Times::Missing));
     }
 
+    /// Past the room for passes, the later ones still time the end of the frame: the frame with
+    /// the most shadow views must not seem to end with the last pass that had room.
     #[test]
-    fn a_card_with_timestamps_times_each_pass_until_it_has_no_more_room() {
+    fn a_card_with_timestamps_times_each_pass_and_the_rest_as_one() {
         let gpu = Gpu::noop();
         assert!(gpu.has_timestamps());
         let mut meter = Meter::new(&gpu);
         assert_eq!(meter.times, Times::Waiting);
-        for n in 0..PASSES {
-            assert_eq!(meter.pass("scene"), Some(n));
+        for n in 0..PASSES - 1 {
+            let timed = Timed {
+                begin: Some(2 * n),
+                end: 2 * n + 1,
+            };
+            assert_eq!(meter.pass("shadows"), Some(timed));
         }
-        assert_eq!(meter.pass("scene"), None);
-        assert!(meter.render(Some(1)).is_some() && meter.render(None).is_none());
+        let end = 2 * PASSES - 1;
+        let first = Timed {
+            begin: Some(end - 1),
+            end,
+        };
+        assert_eq!(meter.pass("shadows"), Some(first));
+        let later = Timed { begin: None, end };
+        assert_eq!(meter.pass("scene"), Some(later));
+        assert_eq!(meter.pass("present"), Some(later));
+        assert_eq!(meter.labels.len(), PASSES as usize);
+        assert_eq!(meter.labels.last().map(String::as_str), Some(LATER));
+        let writes = meter.render(Some(later)).expect("timed");
+        let writes = (
+            writes.beginning_of_pass_write_index,
+            writes.end_of_pass_write_index,
+        );
+        assert_eq!(writes, (None, Some(end)));
+        let writes = meter.compute(Some(first)).expect("timed");
+        let writes = (
+            writes.beginning_of_pass_write_index,
+            writes.end_of_pass_write_index,
+        );
+        assert_eq!(writes, (Some(end - 1), Some(end)));
+        assert!(meter.render(None).is_none() && meter.compute(None).is_none());
+        // The frame spans up to the end of the last pass, which the later passes wrote.
+        let mut ticks: Vec<u64> = (0..u64::from(2 * PASSES)).collect();
+        *ticks.last_mut().unwrap() = 1000;
+        let Times::Measured { parts, frame } = times(&ticks, &meter.labels, 1e6) else {
+            panic!("measured");
+        };
+        assert_eq!(frame, 1000.0);
+        assert_eq!(parts.last(), Some(&(LATER.to_owned(), 1000.0 - 126.0)));
+        // The next frame starts again.
+        meter.read(&gpu);
+        assert_eq!(meter.pass("clusters").and_then(|t| t.begin), Some(0));
+    }
+
+    /// A slot freed early is reused first, so its newer answer may come in a slot before an
+    /// older one. The newest is shown, and an older one never replaces it.
+    #[test]
+    fn the_newest_answer_is_shown() {
+        let gpu = Gpu::noop();
+        let mut meter = Meter::new(&gpu);
+        let frame = |meter: &mut Meter, label: &str| {
+            let mut encoder = gpu.device.create_command_encoder(&Default::default());
+            let timed = meter.pass(label);
+            drop(encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: None,
+                timestamp_writes: meter.compute(timed),
+            }));
+            meter.finish(&mut encoder, None);
+            gpu.queue.submit([encoder.finish()]);
+            meter.submitted();
+            gpu.wait().unwrap();
+        };
+        let label = |meter: &Meter| match &meter.times {
+            Times::Measured { parts, .. } => parts[0].0.clone(),
+            other => panic!("{other:?}"),
+        };
+        for name in ["one", "two", "three"] {
+            frame(&mut meter, name);
+        }
+        // The card answered only for the first frame yet.
+        let wait = |meter: &Meter, from, to| {
+            for slot in &meter.slots[1..] {
+                assert_eq!(slot.state.swap(to, Ordering::AcqRel), from);
+            }
+        };
+        wait(&meter, READY, MAPPING);
+        meter.read(&gpu);
+        assert_eq!(label(&meter), "one");
+        frame(&mut meter, "four");
+        assert_eq!(meter.slots[0].frame, 4, "the first slot was free first");
+        wait(&meter, MAPPING, READY);
+        meter.read(&gpu);
+        assert_eq!(label(&meter), "four");
+        assert!(
+            meter
+                .slots
+                .iter()
+                .all(|s| s.state.load(Ordering::Acquire) == FREE)
+        );
+        // An older answer that comes late is dropped.
+        frame(&mut meter, "five");
+        meter.slots[0].frame = 3;
+        meter.read(&gpu);
+        assert_eq!(label(&meter), "four");
     }
 
     #[test]

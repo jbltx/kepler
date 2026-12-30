@@ -126,7 +126,8 @@ pub fn update(target: &str, mode: Mode) -> Result<Outcome> {
 fn update_with(target: &str, mode: Mode, with_coverage: bool) -> Result<Outcome> {
     let steps = steps(&open_prs()?, target)?;
     let place = |branch: &str| format!("refs/remotes/origin/{branch}");
-    let mut fetch = vec!["fetch".to_owned(), "--quiet".into(), "origin".into()];
+    let mut fetch: Vec<String> = NO_MAINTENANCE.iter().map(|&arg| arg.to_owned()).collect();
+    fetch.extend(["fetch".to_owned(), "--quiet".into(), "origin".into()]);
     fetch.push(format!("+refs/heads/main:{MAIN}"));
     for step in &steps {
         let branch = &step.branch;
@@ -341,6 +342,11 @@ fn add(open: &[Open], pr: &Open, above: &mut Vec<u64>, steps: &mut Vec<Step>) ->
     Ok(())
 }
 
+/// For each git that may start maintenance in the background, such as `fetch`, `merge` and
+/// `commit`. Maintenance can prune a checkout that `git worktree add` has begun but not yet
+/// locked, and then that add fails.
+const NO_MAINTENANCE: [&str; 4] = ["-c", "maintenance.auto=false", "-c", "gc.auto=0"];
+
 /// A checkout of its own, so that no other one changes.
 struct Shop {
     folder: PathBuf,
@@ -371,7 +377,8 @@ impl Shop {
     }
 
     fn git(&self, args: &[&str]) -> Result<String> {
-        let bytes = bytes_in(&self.folder, "git", args)?;
+        let args = [&NO_MAINTENANCE[..], args].concat();
+        let bytes = bytes_in(&self.folder, "git", &args)?;
         Ok(String::from_utf8_lossy(&bytes).trim_end().to_owned())
     }
 
