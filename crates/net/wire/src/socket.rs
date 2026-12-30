@@ -7,6 +7,8 @@
 //!
 //! - [`Channel::Datagram`] is a WebTransport datagram.
 //! - [`Channel::Message`] is a unidirectional stream of its own, which ends with the message.
+//!   A snapshot too large for a datagram is worth only until the next one: at most one goes at a
+//!   time on each connection, and a newer one replaces the one that waits. The others all go.
 //! - [`Channel::Ordered`] is the one bidirectional stream, which the client opens. Each message
 //!   on it goes after its length.
 //!
@@ -23,16 +25,17 @@
 //! Don't drop one inside an async runtime.
 
 use crate::frame::{FROM_CLIENT, FROM_SERVER, Frames, Whole, frame};
+use crate::message::is_snapshot;
 use crate::{Channel, Received, SendError, Transport};
 use std::fmt::Display;
 use std::io;
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, mpsc};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc as queue;
-use tokio::sync::{Semaphore, SemaphorePermit};
+use tokio::sync::{Semaphore, SemaphorePermit, watch};
 use tokio::task::JoinHandle;
 use wtransport::endpoint::endpoint_side;
 use wtransport::error::{ConnectingError, ConnectionError};
@@ -252,6 +255,12 @@ pub struct Connection {
     closed: Arc<AtomicBool>,
     /// The most bytes of a message the other side reads.
     most_out: usize,
+    /// The newest snapshot that waits to go on a stream, which a newer one replaces.
+    snapshot: Arc<Mutex<Option<Vec<u8>>>>,
+    /// Wakes the task that sends [`snapshot`](Connection::snapshot). It ends once this drops.
+    snapshot_ready: watch::Sender<()>,
+    /// Messages on streams of their own that are still going.
+    sending: Arc<AtomicUsize>,
     /// A client's own endpoint, which a server's connections share.
     endpoint: Option<Endpoint<endpoint_side::Client>>,
     // Last, so that the runtime stops after the connection closed.
@@ -320,6 +329,16 @@ impl Connection {
             }
         });
 
+        let sending = Arc::new(AtomicUsize::new(0));
+        let snapshot = Arc::new(Mutex::new(None));
+        let (snapshot_ready, ready) = watch::channel(());
+        runtime.spawn(send_latest(
+            connection.clone(),
+            Arc::clone(&snapshot),
+            ready,
+            Arc::clone(&sending),
+        ));
+
         let closed = Arc::new(AtomicBool::new(false));
         let watched = connection.clone();
         let closing = Arc::clone(&closed);
@@ -364,6 +383,9 @@ impl Connection {
             most_queued,
             closed,
             most_out,
+            snapshot,
+            snapshot_ready,
+            sending,
             endpoint,
             runtime: Arc::clone(runtime),
         }
@@ -383,6 +405,13 @@ impl Connection {
     #[must_use]
     pub fn queued(&self) -> usize {
         self.most_queued - self.room.available_permits()
+    }
+
+    /// The messages on streams of their own that are still going out: each one that must arrive,
+    /// and at most one snapshot.
+    #[must_use]
+    pub fn sending(&self) -> usize {
+        self.sending.load(Ordering::Acquire)
     }
 
     /// Whether the connection closed, from either side or because the other went quiet.
@@ -434,9 +463,20 @@ impl Transport for Connection {
             Channel::Datagram => {
                 let _ = self.connection.send_datagram(bytes);
             }
+            Channel::Message if is_snapshot(&bytes) => {
+                // A task of its own for each would pile up behind a slow peer, and wake each
+                // other, while the old ones are worth nothing.
+                *self.snapshot.lock().expect("never poisoned") = Some(bytes);
+                self.snapshot_ready.send_replace(());
+            }
             Channel::Message => {
-                self.runtime
-                    .spawn(send_alone(self.connection.clone(), bytes));
+                let sending = Arc::clone(&self.sending);
+                sending.fetch_add(1, Ordering::AcqRel);
+                let connection = self.connection.clone();
+                self.runtime.spawn(async move {
+                    let _ = send_alone(connection, bytes).await;
+                    sending.fetch_sub(1, Ordering::AcqRel);
+                });
             }
             Channel::Ordered => {
                 let _ = self.ordered.send(bytes);
@@ -457,6 +497,23 @@ async fn send_alone(connection: wtransport::Connection, bytes: Vec<u8>) -> Optio
     let mut stream = connection.open_uni().await.ok()?.await.ok()?;
     stream.write_all(&bytes).await.ok()?;
     stream.finish().await.ok()
+}
+
+/// Sends the newest snapshot that waits, one at a time, until the connection drops.
+async fn send_latest(
+    connection: wtransport::Connection,
+    snapshot: Arc<Mutex<Option<Vec<u8>>>>,
+    mut ready: watch::Receiver<()>,
+    sending: Arc<AtomicUsize>,
+) {
+    while ready.changed().await.is_ok() {
+        let Some(bytes) = snapshot.lock().expect("never poisoned").take() else {
+            continue;
+        };
+        sending.fetch_add(1, Ordering::AcqRel);
+        let _ = send_alone(connection.clone(), bytes).await;
+        sending.fetch_sub(1, Ordering::AcqRel);
+    }
 }
 
 /// A message on a stream of its own, or nothing if it is too large or the stream broke.

@@ -11,7 +11,7 @@ use kepler_delta::Encoder;
 use kepler_replay::Game;
 use kepler_wire::socket::{Connection, Listener, connect};
 use kepler_wire::{
-    Channel, Client, ClientEvent, Event, Player, SendError, Server, Time, Transport,
+    Channel, Client, ClientEvent, Event, Message, Player, SendError, Server, Time, Transport,
 };
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
@@ -478,6 +478,55 @@ fn a_client_that_sends_more_than_the_server_reads_waits() {
         while server.receive().is_some() {}
         server.queued() <= 16 * 1024
     });
+}
+
+/// Snapshots too large for a datagram, faster than the client reads: at most one goes at a time,
+/// a newer one replaces the one that waits, none arrives after a newer one, and the last arrives.
+/// Messages that must arrive all do.
+#[test]
+fn a_snapshot_that_waits_is_replaced_by_a_newer_one() {
+    const COUNT: u64 = 2_000;
+    const EACH: usize = 100_000;
+    let (mut listener, url) = listen();
+    let (mut client, mut server) = pair(&mut listener, &url);
+    // About 200 MB, more than the client's queue holds, while its game takes nothing.
+    for i in 0..COUNT {
+        let snapshot = Message::Snapshot {
+            inputs: i,
+            delta: vec![7; EACH],
+        };
+        server.send(Channel::Message, snapshot.encode()).unwrap();
+        assert!(server.sending() <= 1, "{} sending", server.sending());
+    }
+    let reliable = |i: u8| Message::Reliable(vec![i; EACH]).encode();
+    for i in 0..3 {
+        server.send(Channel::Message, reliable(i)).unwrap();
+    }
+    assert!(server.sending() <= 4, "{} sending", server.sending());
+    let mut snapshots = vec![];
+    let mut reliables = vec![];
+    until("the last snapshot and every reliable message", || {
+        client.wait(LOOK);
+        while let Some(received) = client.receive() {
+            assert_eq!(received.channel, Channel::Message);
+            match Message::decode(&received.bytes).unwrap() {
+                Message::Snapshot { inputs, delta } => {
+                    assert_eq!(delta.len(), EACH);
+                    snapshots.push(inputs);
+                }
+                Message::Reliable(bytes) => reliables.push(bytes),
+                other => panic!("{other:?}"),
+            }
+        }
+        snapshots.last() == Some(&(COUNT - 1)) && reliables.len() == 3
+    });
+    assert!(
+        snapshots.windows(2).all(|pair| pair[0] < pair[1]),
+        "{snapshots:?}"
+    );
+    reliables.sort();
+    assert_eq!(reliables, (0..3).map(|i| vec![i; EACH]).collect::<Vec<_>>());
+    until("nothing left to send", || server.sending() == 0);
 }
 
 /// A client that isn't ours, with streams that break: one too large, one reset. The server

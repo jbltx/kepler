@@ -87,6 +87,11 @@ mod kind {
     pub const RELIABLE: u8 = 9;
 }
 
+/// Whether `bytes` are a [`Message::Snapshot`], which is worth only until the next one.
+pub(crate) fn is_snapshot(bytes: &[u8]) -> bool {
+    bytes.first() == Some(&kind::SNAPSHOT)
+}
+
 impl Message {
     /// The bytes that [`Message::decode`] reads back.
     ///
