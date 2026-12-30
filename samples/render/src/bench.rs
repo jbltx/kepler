@@ -3,10 +3,11 @@
 //! frame. A sample with a switch for culling is measured once more with it off, to compare.
 //! `kepler-render-samples --bench` measures natively, `node samples/render/web/run.mjs bench` in a
 //! browser. With `--raw` it prints only the times, which `cargo xtask frames` compares with `main`'s
-//! on a software rasterizer: see docs/decisions/0008-frame-budgets.md.
+//! on a software rasterizer: see docs/decisions/0008-frame-budgets.md. With `--trace` it also says,
+//! for each frame, what culling chose and what the card said of it, and the time of each pass.
 
 use crate::{Drawer, Kind, Sample, State, samples};
-use kepler_render::{Canvas, Gpu};
+use kepler_render::{Canvas, Gpu, Stats, Times};
 use std::fmt::Write;
 
 /// As a full HD screen.
@@ -27,6 +28,9 @@ pub struct Plan {
     pub tries: u32,
     /// Counts the processor time of all the program's threads instead of the time that passes.
     pub cpu: bool,
+    /// Measures each frame on the card too, and says what it cost, with [`trace`]. Reading the
+    /// timestamps back costs a little time.
+    pub trace: bool,
 }
 
 impl Default for Plan {
@@ -36,6 +40,7 @@ impl Default for Plan {
             frames: FRAMES,
             tries: TRIES,
             cpu: false,
+            trace: false,
         }
     }
 }
@@ -165,12 +170,25 @@ impl Bench {
         }
     }
 
+    /// Whether the card measures each frame, for [`Bench::stats`].
+    pub fn set_measured(&mut self, gpu: &Gpu, on: bool) {
+        self.drawer.set_measured(gpu, on);
+    }
+
+    /// What the last frame cost. The card's times and answers are those of a few frames back.
+    #[must_use]
+    pub fn stats(&self) -> Stats {
+        self.drawer.stats()
+    }
+
     /// # Errors
     /// If the passes of the case are wrong.
     pub fn set(&mut self, gpu: &Gpu, samples: &[Sample], case: &Case) -> crate::Result {
         if self.sample != case.sample {
             // Another sample may have another number of views.
+            let measured = self.drawer.is_measured();
             self.drawer = Drawer::new(gpu, Canvas::FORMAT);
+            self.drawer.set_measured(gpu, measured);
         }
         self.sample = case.sample;
         self.drawer.set(gpu, &samples[case.sample], &case.state);
@@ -241,12 +259,68 @@ pub fn raw(cases: &[Case], times: &[f64], gpu: &str, size: [u32; 2]) -> String {
     text
 }
 
+/// One line of `--trace`: frame `frame` of `case`, whose call to draw took `cpu` milliseconds of
+/// the processor, and what the renderers said of it. Culling's counts are of the whole frame, the
+/// card's answer and times of a frame a few back.
+#[must_use]
+pub fn trace(case: &str, frame: u32, cpu: f64, stats: &Stats) -> String {
+    let c = &stats.culling;
+    let mut line = format!(
+        "{case} #{frame}: cpu {cpu:.2} ms, {} draws, {} triangles; culling {}",
+        stats.draw_calls,
+        stats.triangles,
+        if c.on { "on" } else { "off" },
+    );
+    if c.resting > 0 {
+        let _ = write!(line, ", rests {} frames", c.resting);
+    }
+    let _ = write!(
+        line,
+        ", may hide {} triangles, costs {:.1} MB",
+        c.hideable,
+        mb(c.cost)
+    );
+    match c.heard {
+        Some(h) => {
+            let _ = write!(
+                line,
+                "; heard: {} of {} instances early, {} late, {} triangles hidden, {}",
+                h.early,
+                h.instances,
+                h.late,
+                h.hidden,
+                if h.paid { "paid" } else { "didn't pay" }
+            );
+        }
+        None => line.push_str("; heard nothing yet"),
+    }
+    match &stats.times {
+        Times::Measured { parts, frame } => {
+            let _ = write!(line, "; gpu {frame:.2} ms:");
+            for (name, ms) in parts {
+                let _ = write!(line, " {name} {ms:.2},");
+            }
+            line.pop();
+        }
+        Times::Missing => line.push_str("; no timestamps on this card"),
+        Times::Waiting | Times::Off => line.push_str("; gpu -"),
+    }
+    line
+}
+
+#[allow(clippy::cast_precision_loss)] // Megabytes, not exact.
+fn mb(bytes: u64) -> f64 {
+    bytes as f64 / 1e6
+}
+
 /// What [`measure`] found.
 pub struct Measured {
     pub cases: Vec<Case>,
     /// Milliseconds of each case, the fastest try.
     pub times: Vec<f64>,
     pub gpu: String,
+    /// With [`Plan::trace`], a line for each frame measured, from [`trace`].
+    pub trace: Vec<String>,
 }
 
 /// Measures every case natively.
@@ -272,6 +346,8 @@ fn measure_on(gpu: &Gpu, only: Option<&str>, plan: Plan) -> crate::Result<Measur
     };
     let (samples, cases) = cases(only)?;
     let mut bench = Bench::new(gpu, plan.size);
+    bench.set_measured(gpu, plan.trace);
+    let mut lines = vec![];
     let mut times = vec![f64::MAX; cases.len()];
     while start.elapsed().as_secs_f64() < WARM_UP {
         bench.draw(gpu, &samples);
@@ -285,8 +361,13 @@ fn measure_on(gpu: &Gpu, only: Option<&str>, plan: Plan) -> crate::Result<Measur
             }
             gpu.wait()?;
             let before = now()?;
-            for _ in 0..plan.frames {
+            for frame in 0..plan.frames {
+                let start = Instant::now();
                 bench.draw(gpu, &samples);
+                if plan.trace {
+                    let cpu = start.elapsed().as_secs_f64() * 1000.0;
+                    lines.push(trace(&case.name, frame, cpu, &bench.stats()));
+                }
             }
             gpu.wait()?;
             let each = (now()? - before) / f64::from(plan.frames);
@@ -297,6 +378,7 @@ fn measure_on(gpu: &Gpu, only: Option<&str>, plan: Plan) -> crate::Result<Measur
         cases,
         times,
         gpu: gpu.name(),
+        trace: lines,
     })
 }
 
@@ -430,12 +512,77 @@ mod tests {
                 frames: 1,
                 tries: 1,
                 cpu,
+                trace: false,
             };
             let m = measure_on(&gpu, Some("bloom"), plan).unwrap();
             assert_eq!(m.times.len(), m.cases.len());
+            assert!(m.trace.is_empty());
             assert!(m.times.iter().all(|t| t.is_finite() && *t >= 0.0));
             assert!(measure_on(&gpu, Some("nothing"), plan).is_err());
         }
+    }
+
+    /// With `--trace`, a line for each frame of each case and try, that says what culling chose
+    /// and heard, on a device that draws nothing.
+    #[test]
+    fn the_trace_says_what_culling_did_in_each_frame() {
+        let gpu = Gpu::noop();
+        let plan = Plan {
+            size: [1920, 1080],
+            frames: 6,
+            tries: 1,
+            cpu: false,
+            trace: true,
+        };
+        let m = measure_on(&gpu, Some("street"), plan).unwrap();
+        assert_eq!(m.trace.len(), m.cases.len() * 6);
+        let last = |name: &str| {
+            m.trace
+                .iter()
+                .rfind(|l| l.starts_with(&format!("{name} #")))
+                .unwrap()
+                .clone()
+        };
+        let on = last("street/all");
+        // This card draws nothing, so it says that each figure was hidden.
+        assert!(on.contains("culling on, may hide 2"), "{on}");
+        assert!(on.contains("0 late"), "{on}");
+        assert!(on.contains(", paid; gpu "), "{on}");
+        assert!(on.contains(" cull pyramid "), "{on}");
+        let off = last("street/all, culling off");
+        assert!(off.contains("culling off, may hide 0 triangles"), "{off}");
+    }
+
+    #[test]
+    fn a_trace_line_says_what_is_missing() {
+        let mut stats = Stats {
+            draw_calls: 3,
+            triangles: 40,
+            times: Times::Missing,
+            ..Stats::default()
+        };
+        stats.culling.resting = 5;
+        stats.culling.cost = 2_500_000;
+        assert_eq!(
+            trace("a/all", 2, 1.5, &stats),
+            "a/all #2: cpu 1.50 ms, 3 draws, 40 triangles; culling off, rests 5 frames, \
+             may hide 0 triangles, costs 2.5 MB; heard nothing yet; no timestamps on this card"
+        );
+        stats.times = Times::Waiting;
+        stats.culling.heard = Some(kepler_render::Heard {
+            instances: 9,
+            early: 1,
+            late: 2,
+            hidden: 60,
+            paid: false,
+        });
+        let line = trace("a/all", 2, 1.5, &stats);
+        assert!(
+            line.ends_with(
+                "; heard: 1 of 9 instances early, 2 late, 60 triangles hidden, didn't pay; gpu -"
+            ),
+            "{line}"
+        );
     }
 
     /// Linux counts the time of each thread, also of one that waits for no one.

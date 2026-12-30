@@ -524,10 +524,11 @@ impl Chain {
     /// # Panics
     /// If there are more cameras than views.
     pub fn run(&mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, cameras: &[Camera]) {
-        self.run_measured(gpu, encoder, cameras, &mut Meter::default());
+        self.run_measured(gpu, encoder, cameras, &mut Meter::default(), None);
     }
 
-    /// As [`Chain::run`], with each pass timed as its stage: what its label says before `: `.
+    /// As [`Chain::run`], with each pass timed as its stage: what its label says before `: `, or
+    /// `named` for all.
     #[allow(clippy::cast_precision_loss)] // A picture is never 2^24 pixels wide.
     pub(crate) fn run_measured(
         &mut self,
@@ -535,6 +536,7 @@ impl Chain {
         encoder: &mut wgpu::CommandEncoder,
         cameras: &[Camera],
         meter: &mut Meter,
+        named: Option<&str>,
     ) {
         for (v, camera) in cameras.iter().enumerate() {
             let jitter = self.jitter(v);
@@ -573,7 +575,9 @@ impl Chain {
                 gpu.queue
                     .write_buffer(&state.frames[i], 0, bytemuck::bytes_of(&frame));
                 let (group, write) = &state.groups[parity][i];
-                let stage = step.label.split_once(": ").map_or(&*step.label, |(s, _)| s);
+                let stage = named.unwrap_or_else(|| {
+                    step.label.split_once(": ").map_or(&*step.label, |(s, _)| s)
+                });
                 let timed = meter.pass(stage);
                 match &self.pipelines[i] {
                     Pipeline::Render(pipeline) => {

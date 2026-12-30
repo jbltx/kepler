@@ -45,6 +45,9 @@ Shows one feature of the renderer per sample.
                                             fastest try counts. 30 and 5 by default
         --cpu                               counts the processor time of all threads, for a
                                             software rasterizer, on Linux. Only with --raw
+        --trace                             also prints a line for each frame measured: the
+                                            processor time of its draw, what culling chose and
+                                            what the card said of it, and each pass's time
 
 In the window: 1 to 9 switch, Tab splits the screen, [ ] and ; ' turn the dials, H hides the
 panel, F hides the stats, drag turns the camera. In a browser: samples/render/web/run.mjs.
@@ -71,6 +74,7 @@ panel, F hides the stats, drag turns the camera. In a browser: samples/render/we
                 Long("stats") => stats = true,
                 Long("raw") => raw = true,
                 Long("cpu") => plan.cpu = true,
+                Long("trace") => plan.trace = true,
                 Long("frames") => plan.frames = count(&parser.value()?.string()?)?,
                 Long("tries") => plan.tries = count(&parser.value()?.string()?)?,
                 Short('h') | Long("help") => return Ok(None),
@@ -78,7 +82,7 @@ panel, F hides the stats, drag turns the camera. In a browser: samples/render/we
             }
         }
         if !bench && (raw || plan != bench::Plan::default()) {
-            return Err("--raw, --frames, --tries and --cpu need --bench".into());
+            return Err("--raw, --frames, --tries, --cpu and --trace need --bench".into());
         }
         if bench && (size.is_some() || plan.cpu) && !raw {
             // The budgets hold for the time on a graphics card, at one size.
@@ -126,10 +130,13 @@ panel, F hides the stats, drag turns the camera. In a browser: samples/render/we
             Command::Picture(name, path, size, stats) => picture(&name, &path, size, stats)?,
             Command::Bench(name, plan, true) => {
                 let m = bench::measure(name.as_deref(), plan)?;
+                // Apart from the times, which a program reads.
+                eprint_trace(&m.trace);
                 print!("{}", bench::raw(&m.cases, &m.times, &m.gpu, plan.size));
             }
             Command::Bench(name, plan, false) => {
                 let m = bench::measure(name.as_deref(), plan)?;
+                eprint_trace(&m.trace);
                 let (table, fits) = bench::verdict(&m.cases, &m.times, &m.gpu);
                 print!("{table}");
                 if !fits {
@@ -139,6 +146,12 @@ panel, F hides the stats, drag turns the camera. In a browser: samples/render/we
             }
         }
         Ok(ExitCode::SUCCESS)
+    }
+
+    fn eprint_trace(lines: &[String]) {
+        for line in lines {
+            eprintln!("{line}");
+        }
     }
 
     /// Frames before the picture, so that the history of stages such as GTAO has settled.
@@ -224,8 +237,14 @@ panel, F hides the stats, drag turns the camera. In a browser: samples/render/we
                     frames: 4,
                     tries: 2,
                     cpu: true,
+                    trace: false,
                 }
             );
+            assert!(matches!(
+                parse(args("street --bench --trace")).unwrap(),
+                Some(Command::Bench(Some(_), plan, false)) if plan.trace
+            ));
+            assert!(parse(args("street --trace")).is_err());
             assert!(parse(args("--bench --size 640x360")).is_err());
             assert!(parse(args("--bench --cpu")).is_err());
             assert!(parse(args("--raw")).is_err());

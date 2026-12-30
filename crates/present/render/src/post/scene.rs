@@ -173,7 +173,7 @@ impl Scene {
             pass.draw(0..3, 0..1);
         }
         self.chain
-            .run_measured(gpu, encoder, std::slice::from_ref(camera), meter);
+            .run_measured(gpu, encoder, std::slice::from_ref(camera), meter, None);
         let result = self.chain.output(0, COLOR).create_view(&Default::default());
         let timed = meter.pass("present");
         let group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {

@@ -14,6 +14,7 @@
 
 use crate::Gpu;
 use crate::post::{Camera, Chain, Passes, Reduce};
+use crate::stats::{Culled, Heard, Meter};
 use crate::view::Matrix;
 use bytemuck::{Pod, Zeroable};
 use kepler_math::Vec3;
@@ -24,6 +25,8 @@ use wgpu::{BufferUsages, ShaderStages};
 
 /// The target of the pyramid.
 const HIZ: &str = "hiz";
+/// The time of the pyramid, in the stats.
+pub(crate) const PYRAMID: &str = "cull pyramid";
 /// Levels of the pyramid. A 1920 by 1080 frame ends at 15 by 8 texels.
 const LEVELS: u32 = 8;
 /// Of one draw of [`wgpu::util::DrawIndexedIndirectArgs`].
@@ -31,9 +34,9 @@ const ARGS: usize = 5;
 /// What a triangle that isn't drawn saves, as bytes of memory traffic: its vertices, and their
 /// binning on a tiled card. A guess, from about 1.5 billion triangles a second and 400 GB/s of
 /// an M1 Max.
-const TRIANGLE_BYTES: u64 = 256;
+pub(crate) const TRIANGLE_BYTES: u64 = 256;
 /// Frames that culling stays off after a frame in which it didn't pay, before it tries again.
-const RETRY: u32 = 120;
+pub(crate) const RETRY: u32 = 120;
 /// Frames whose answers may wait for the card at once. One more isn't asked.
 const ANSWERS: usize = 3;
 
@@ -60,11 +63,19 @@ impl Switch {
         true
     }
 
-    /// What the card said of a frame that culled: it didn't draw `hidden` triangles.
-    pub fn heard(&mut self, hidden: u64, cost: u64) {
-        if !pays(hidden, cost) {
+    /// What the card said of a frame that culled: it didn't draw `hidden` triangles. Whether
+    /// that paid.
+    pub fn heard(&mut self, hidden: u64, cost: u64) -> bool {
+        let paid = pays(hidden, cost);
+        if !paid {
             self.off_for = RETRY;
         }
+        paid
+    }
+
+    /// Frames that culling still rests.
+    pub fn resting(&self) -> u32 {
+        self.off_for
     }
 }
 
@@ -140,6 +151,8 @@ pub(crate) struct Culler {
     /// Of the frame being drawn, as [`Answer::batches`] and [`Answer::cost`].
     sizes: Vec<(u32, u64)>,
     cost: u64,
+    /// What the culling of the last frame chose and heard, for the stats.
+    culled: Culled,
 }
 
 impl Culler {
@@ -296,12 +309,17 @@ impl Culler {
                 .collect(),
             sizes: vec![],
             cost: 0,
+            culled: Culled::default(),
         }
     }
 
-    /// Whether to cull this frame, whose `batches` cost `cost` bytes to cull, from
-    /// [`split_cost`]. First it reads what the card said of earlier frames.
-    pub fn wanted(&mut self, gpu: &Gpu, batches: &[Batch], cost: u64) -> bool {
+    /// What this frame chose, and the last answer of the card.
+    pub fn culled(&self) -> Culled {
+        self.culled
+    }
+
+    /// Reads what the card said of earlier frames.
+    pub fn hear(&mut self, gpu: &Gpu) {
         // Natively, the callbacks of `map_async` run only in a poll.
         let _ = gpu.device.poll(wgpu::PollType::Poll);
         for answer in &mut self.answers {
@@ -309,8 +327,16 @@ impl Culler {
                 READY => {
                     if let Ok(bytes) = answer.buffer.slice(..).get_mapped_range() {
                         let words: &[u32] = bytemuck::cast_slice(&bytes);
-                        self.switch
-                            .heard(hidden(words, &answer.batches), answer.cost);
+                        let [early, late] = drawn(words, &answer.batches);
+                        let hidden = hidden(words, &answer.batches);
+                        let paid = self.switch.heard(hidden, answer.cost);
+                        self.culled.heard = Some(Heard {
+                            instances: answer.batches.iter().map(|b| b.0).sum(),
+                            early,
+                            late,
+                            hidden,
+                            paid,
+                        });
                     }
                     answer.buffer.unmap();
                     answer.state.store(FREE, Ordering::Release);
@@ -319,14 +345,24 @@ impl Culler {
                 _ => {}
             }
         }
-        let triangles = batches
-            .iter()
-            .map(|b| triangles(b) * u64::from(b.instances.len() as u32))
-            .sum();
-        self.switch.on(triangles, cost) && {
+    }
+
+    /// Notes what this frame chose: culling `on` or not, where its `batches` cost `cost` bytes.
+    pub fn chose(&mut self, on: bool, batches: &[Batch], cost: u64) {
+        self.culled.on = on;
+        self.culled.resting = self.switch.resting();
+        self.culled.hideable = hideable(batches);
+        self.culled.cost = cost;
+        if on {
             self.cost = cost;
-            true
         }
+    }
+
+    /// Whether to cull this frame, whose `batches` cost `cost` bytes to cull, from
+    /// [`split_cost`]. First it reads what the card said of earlier frames.
+    pub fn wanted(&mut self, gpu: &Gpu, batches: &[Batch], cost: u64) -> bool {
+        self.hear(gpu);
+        self.switch.on(hideable(batches), cost)
     }
 
     /// Asks for the counts of this frame's draws, after [`Culler::late`], if a slot is free.
@@ -536,6 +572,7 @@ impl Culler {
         depth: &wgpu::TextureView,
         size: [u32; 2],
         camera: &Camera,
+        meter: &mut Meter,
     ) {
         self.chain.prepare(gpu, size, 1);
         let target = self
@@ -550,6 +587,7 @@ impl Culler {
                 resource: wgpu::BindingResource::TextureView(depth),
             }],
         });
+        let timed = meter.pass(PYRAMID);
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("farthest"),
@@ -562,13 +600,20 @@ impl Culler {
                         store: wgpu::StoreOp::Store,
                     },
                 })],
+                timestamp_writes: meter.render(timed),
                 ..Default::default()
             });
             pass.set_pipeline(&self.farthest);
             pass.set_bind_group(0, &group, &[]);
             pass.draw(0..3, 0..1);
         }
-        self.chain.run(gpu, encoder, std::slice::from_ref(camera));
+        self.chain.run_measured(
+            gpu,
+            encoder,
+            std::slice::from_ref(camera),
+            meter,
+            Some(PYRAMID),
+        );
     }
 
     /// Bytes of the pyramid and the depth it starts from, once a frame has made them.
@@ -628,6 +673,25 @@ impl Culler {
         };
         [sum(0), sum(1)]
     }
+}
+
+/// Triangles of all instances of `batches`: the most that culling hides.
+fn hideable(batches: &[Batch]) -> u64 {
+    batches
+        .iter()
+        .map(|b| triangles(b) * u64::from(b.instances.len() as u32))
+        .sum()
+}
+
+/// Instances that the early and the late draws in `words` drew, of `batches` as
+/// [`Answer::batches`].
+fn drawn(words: &[u32], batches: &[(u32, u64)]) -> [u32; 2] {
+    let n = batches.len();
+    [0, 1].map(|pass| {
+        (0..n)
+            .filter_map(|b| words.get((pass * n + b) * ARGS + 1))
+            .sum()
+    })
 }
 
 /// Triangles of one instance of `batch`.

@@ -34,7 +34,7 @@ pub use light::{LIGHTS, temperature};
 pub use overlay::{Overlay, Quad};
 pub use renderer::{Culling, Renderer};
 pub use shadow::ShadowBudget;
-pub use stats::{Stats, Times};
+pub use stats::{Culled, Heard, Stats, Times};
 pub use view::View;
 
 use kepler_math::{Quat, Transform, Vec3};

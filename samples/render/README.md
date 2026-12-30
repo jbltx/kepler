@@ -25,6 +25,8 @@ cargo run --release -p kepler-render-samples bloom --picture bloom.png --stats  
 cargo run --release -p kepler-render-samples -- --bench          # frame budgets at 1920 x 1080
 cargo run --release -p kepler-render-samples -- --bench --raw --cpu --size 640x360
                                                                  # only the times, for a program
+cargo run --release -p kepler-render-samples -- street --bench --trace --tries 1
+                                                                 # and a line for each frame
 node samples/render/web/run.mjs                                  # the page of all samples
 node samples/render/web/run.mjs bench                            # the budgets in headless Chrome
 ```
@@ -40,6 +42,14 @@ shadow views drawn, the fullest cluster against its budget of lamps and the memo
 F hides them. The card's times need timestamps; a card or a browser without them says so. They come
 from the renderer's `Stats`, which a game can show too: `Renderer::set_measured` and
 `Renderer::stats`.
+
+`--bench --trace` prints, on stderr, a line for each frame it measures: the processor time of its
+draw, the draw calls and triangles, whether culling ran and why (resting after a frame that didn't
+pay, the triangles it may hide and the bytes its first pass costs), what the card said of a frame a
+few back (the instances each pass drew, the triangles hidden, and whether that paid), and the time
+of each pass. With culling, `cull, early`, `scene, early`, `cull pyramid` and `cull, late` each
+have their own time. If the processor time is about the frame's time and the card's is lower, the
+frame waits for the processor, not the card.
 
 ## Gates
 
