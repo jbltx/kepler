@@ -258,3 +258,42 @@ fn a_busy_port_and_a_folder_that_isnt_a_game_say_so() {
     let said = String::from_utf8_lossy(&output.stderr);
     assert!(said.contains("isn't a game folder of arena"), "{said}");
 }
+
+#[test]
+fn a_client_plays_with_150_ms_of_lag_and_ends_with_the_servers_hash() {
+    const TICKS: u64 = 90;
+    let ticks = TICKS.to_string();
+    let server = Server::start(&["--port", "0", "--lag", "150", "--ticks", &ticks]);
+    let first = server.line_with("arena runs on");
+    let url = first
+        .split_whitespace()
+        .nth(3)
+        .unwrap()
+        .trim_end_matches(',');
+    let said = server.line_with("SHA-256");
+    let hash = parse_hash(said.rsplit(' ').next().unwrap());
+
+    let setup = Arc::new(Setup::from_texts(&DOCUMENTS).unwrap());
+    let mut player = Player::join(url, hash, &setup);
+    player.follow(1);
+    // The welcome and the first snapshot each take 150 ms, and so does each answer.
+    assert!(player.start.elapsed() >= Duration::from_millis(300));
+    let end = Instant::now() + WAIT;
+    while player.loaded.last().unwrap().0 < TICKS {
+        assert!(Instant::now() < end, "the last tick never came");
+        player.follow(1);
+    }
+    let round_trip = player.client.clock().unwrap().round_trip();
+    assert!(round_trip >= 300_000, "a round trip of {round_trip} µs");
+
+    // The server waits for the last tick to reach the player before it stops.
+    let stopped = server.line_with("stopped after");
+    let (tick, state) = *player.loaded.last().unwrap();
+    assert_eq!(tick, TICKS);
+    assert_eq!(
+        stopped,
+        format!("stopped after {TICKS} ticks, with the state hash {state:016x}")
+    );
+    let mut server = server;
+    assert!(server.child.wait().unwrap().success());
+}

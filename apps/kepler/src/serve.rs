@@ -23,11 +23,13 @@ use lexopt::{Arg, Parser, ValueExt};
 
 use crate::{
     games::{Documents, Start},
+    lag::{Lag, Lagged},
     play::{DONE, Failure, exit, may_replace, write, wrong},
 };
 
 const USAGE: &str = "usage: kepler serve-game [<folder>] [--port <port>] [--lan] [--tick-rate <n>]
                          [--players <n>] [--ticks <n>] [--out <file>]
+                         [--lag <ms>] [--loss <percent>]
 
 Runs arena for players on other programs and devices, over WebTransport. The first player that
 joins drives the hero, and the others watch. When it leaves, the next one drives.
@@ -42,12 +44,18 @@ joins drives the hero, and the others watch. When it leaves, the next one drives
   --players <n>    the most players at once, 8 if you don't say
   --ticks <n>      stops after this many ticks
   --out <file>     writes the replay of the run there when it stops
+  --lag <ms>       delays what the server sends and what it receives by this many milliseconds,
+                   each way, through kepler-netsim: a round trip takes twice as long. 0 if you
+                   don't say, at most 10000
+  --loss <percent> drops this percent of the datagrams each way, 0 if you don't say. A lost
+                   packet of a reliable message is sent again, one simulated round trip later
 
 At the start it makes a new self-signed certificate and prints its SHA-256. A client needs it to
 join, such as `kepler-player --join <url> --cert-hash <hash>`, or the web player's page with
 `?join=<url>&hash=<hash>`. It prints the page's address with both filled in: the page of
 `node apps/player/web/run.mjs` on this machine, and with --lan that of `run.mjs --lan`, which
-another device opens over HTTPS. Ctrl+C stops the server.";
+another device opens over HTTPS. Ctrl+C stops the server. With --lag or --loss, it then lets what
+is on its way arrive, and waits a little for each player to keep the last tick.";
 
 /// As `kepler play arena --hub`, so that the same documents give the same first state.
 const SEED: u64 = crate::live::SEED;
@@ -62,6 +70,10 @@ const WATCH: &[u8] = b"watch";
 const DRIVE: &[u8] = b"drive";
 /// Where `apps/player/web/run.mjs` serves the web player's page.
 const PAGE_PORT: u16 = 8114;
+/// The most simulated lag, in milliseconds.
+const MOST_LAG: u32 = 10_000;
+/// How long a lagged server waits, past two round trips, for each player to keep the last tick.
+const SETTLE: Duration = Duration::from_secs(2);
 
 #[derive(Debug, PartialEq)]
 struct Options {
@@ -72,6 +84,7 @@ struct Options {
     players: usize,
     ticks: Option<u64>,
     out: Option<PathBuf>,
+    lag: Lag,
 }
 
 impl Default for Options {
@@ -84,6 +97,7 @@ impl Default for Options {
             players: Config::DEFAULT.most_players,
             ticks: None,
             out: None,
+            lag: Lag::default(),
         }
     }
 }
@@ -114,6 +128,8 @@ fn parse(args: &mut Parser) -> Result<Option<Options>, Failure> {
             Arg::Long("players") => options.players = args.value()?.parse()?,
             Arg::Long("ticks") => options.ticks = Some(args.value()?.parse()?),
             Arg::Long("out") => options.out = Some(PathBuf::from(args.value()?)),
+            Arg::Long("lag") => options.lag.millis = args.value()?.parse()?,
+            Arg::Long("loss") => options.lag.loss = args.value()?.parse()?,
             other => return Err(other.unexpected().into()),
         }
     }
@@ -122,6 +138,12 @@ fn parse(args: &mut Parser) -> Result<Option<Options>, Failure> {
     }
     if !(1..=MOST_PLAYERS).contains(&options.players) {
         return Err(wrong(format!("--players takes 1 to {MOST_PLAYERS}")));
+    }
+    if options.lag.millis > MOST_LAG {
+        return Err(wrong(format!("--lag takes 0 to {MOST_LAG} milliseconds")));
+    }
+    if options.lag.loss > 100 {
+        return Err(wrong("--loss takes 0 to 100 percent"));
     }
     Ok(Some(options))
 }
@@ -155,7 +177,7 @@ impl Rules<Input> for Driver {
 
 struct Seat {
     player: Player,
-    connection: Connection,
+    connection: Lagged<Connection>,
 }
 
 /// When each tick is due: one each `tick` from `origin`, unless the server fell behind.
@@ -270,16 +292,19 @@ fn serve(options: &Options) -> Result<u8, Failure> {
     let mut seats: Vec<Seat> = vec![];
     while options.ticks.is_none_or(|ticks| pace.done < ticks) && !stop.load(SeqCst) {
         let due = pace.due();
-        // Takes new players while it waits for the tick.
+        // Takes new players while it waits for the tick, and hands each socket what the
+        // simulated network delivers meanwhile.
         loop {
-            let left = due.saturating_duration_since(Instant::now());
-            match listener.wait_accept(left) {
-                Some(connection) => {
-                    let player = host.connect();
-                    seats.push(Seat { player, connection });
-                }
-                None if Instant::now() >= due => break,
-                None => {}
+            let wake = next_out(&seats, start).map_or(due, |out| out.min(due));
+            let left = wake.saturating_duration_since(Instant::now());
+            if let Some(connection) = listener.wait_accept(left) {
+                let player = host.connect();
+                let connection = Lagged::new(connection, options.lag, SEED ^ u64::from(player.0));
+                seats.push(Seat { player, connection });
+            }
+            pump(&mut seats, micros(start.elapsed()));
+            if Instant::now() >= due {
+                break;
             }
         }
         if let Some(stalled) = pace.ran(Instant::now()) {
@@ -303,6 +328,10 @@ fn serve(options: &Options) -> Result<u8, Failure> {
                 eprintln!("{}: {e}", seat.player);
             }
         }
+        pump(&mut seats, micros(start.elapsed()));
+    }
+    if !options.lag.is_none() {
+        settle(&mut host, &mut seats, &driver, options.lag, start, tick)?;
     }
     drop(seats);
     let (replay, arena) = host.finish().map_err(|e| failed(e.to_string()))?;
@@ -318,6 +347,63 @@ fn serve(options: &Options) -> Result<u8, Failure> {
     Ok(DONE)
 }
 
+/// When the simulated network next delivers something to a socket.
+fn next_out(seats: &[Seat], start: Instant) -> Option<Instant> {
+    let out = seats.iter().filter_map(|s| s.connection.next_out()).min()?;
+    Some(start + Duration::from_micros(out))
+}
+
+fn pump(seats: &mut [Seat], now: u64) {
+    for seat in seats {
+        seat.connection.pump(now);
+    }
+}
+
+/// After the last tick, lets what is on its way through the simulated network arrive, and sends
+/// the last snapshot again, once a tick, to each player that hasn't kept it yet. Without this, a
+/// player would never see the last tick: it would still be on its way when the server closes.
+/// Gives up after two round trips and [`SETTLE`].
+fn settle<R: Rules<Input>>(
+    host: &mut Host<Arena, R>,
+    seats: &mut Vec<Seat>,
+    driver: &Driver,
+    lag: Lag,
+    start: Instant,
+    tick: Duration,
+) -> Result<(), Failure> {
+    let last = host.next();
+    let deadline = Instant::now() + Duration::from_millis(u64::from(lag.millis) * 4) + SETTLE;
+    let mut again = Instant::now() + tick;
+    loop {
+        receive(host, seats, driver, micros(start.elapsed()))?;
+        let behind = |player| host.acked(player).is_none_or(|kept| kept < last);
+        let waits = host.players().any(behind);
+        if !waits && next_out(seats, start).is_none() {
+            return Ok(());
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            eprintln!("not every player kept the last tick, {last}");
+            return Ok(());
+        }
+        if now >= again {
+            again = now + tick;
+            for seat in seats.iter_mut() {
+                if behind(seat.player)
+                    && host.players().any(|p| p == seat.player)
+                    && let Err(e) = host.send(seat.player, &mut seat.connection)
+                {
+                    eprintln!("{}: {e}", seat.player);
+                }
+            }
+        }
+        pump(seats, micros(start.elapsed()));
+        let wake = next_out(seats, start).map_or(again, |out| out.min(again));
+        // Not past the next tick: what a player sends back comes only when the server looks.
+        std::thread::sleep(wake.min(deadline).saturating_duration_since(Instant::now()));
+    }
+}
+
 /// Reads what each player sent. Forgets those that left or were refused, and hands the hero on.
 fn receive<R: Rules<Input>>(
     host: &mut Host<Arena, R>,
@@ -327,7 +413,8 @@ fn receive<R: Rules<Input>>(
 ) -> Result<(), Failure> {
     let mut gone = vec![];
     for seat in seats.iter_mut() {
-        if seat.connection.is_closed() {
+        seat.connection.pump(now);
+        if seat.connection.inner().is_closed() {
             gone.push(seat.player);
             continue;
         }
@@ -355,7 +442,7 @@ fn receive<R: Rules<Input>>(
                     println!(
                         "{} joined from {}, and {does}",
                         seat.player,
-                        seat.connection.remote_address()
+                        seat.connection.inner().remote_address()
                     );
                 }
                 Note::Refused(refusal) => {
@@ -486,8 +573,22 @@ mod tests {
                 players: 2,
                 ticks: Some(5),
                 out: Some("run.replay".into()),
+                lag: Lag::default(),
             }
         );
+        let options = parsed(&["--lag", "150", "--loss", "5"]).unwrap().unwrap();
+        assert_eq!(
+            options.lag,
+            Lag {
+                millis: 150,
+                loss: 5
+            }
+        );
+        let said = parsed(&["--lag", "10001"]).unwrap_err();
+        assert_eq!(said, "--lag takes 0 to 10000 milliseconds");
+        let said = parsed(&["--loss", "101"]).unwrap_err();
+        assert_eq!(said, "--loss takes 0 to 100 percent");
+        assert!(parsed(&["--lag", "-1"]).is_err());
         let said = parsed(&["--tick-rate", "0"]).unwrap_err();
         assert_eq!(said, "--tick-rate takes 1 to 1000 ticks a second");
         let said = parsed(&["--players", "65"]).unwrap_err();

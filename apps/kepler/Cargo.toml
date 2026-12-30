@@ -16,6 +16,7 @@ kepler-audit = { workspace = true }
 kepler-blocks = { workspace = true }
 kepler-content = { workspace = true }
 kepler-hub = { workspace = true }
+kepler-netsim = { workspace = true }
 kepler-protocol = { workspace = true }
 kepler-replay = { workspace = true }
 kepler-server = { workspace = true }
