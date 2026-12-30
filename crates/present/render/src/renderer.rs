@@ -1317,8 +1317,8 @@ impl Renderer {
                     )
                 }
             };
-            // Culling splits the scene in two passes, which store and load each layer: it runs
-            // only where it may hide more than that costs.
+            // Culling adds a first pass to the scene, for the depth: it runs only where it may
+            // hide more than that costs.
             let cost = {
                 let colors = layers.iter().map(|(view, ..)| bytes(view.texture())).sum();
                 split_cost(colors, bytes(depth.texture()))
@@ -1340,9 +1340,11 @@ impl Renderer {
                 let timed = meter.compute(timed);
                 (self.culler).early(gpu, &mut encoder, &self.instances, timed);
             }
-            // With culling, the scene is drawn in two passes: the first keeps what it drew and
-            // doesn't resolve it yet.
-            let colors = |late: bool, last: bool| -> Vec<_> {
+            // With culling, the scene is drawn in two passes. The first draws what was visible in
+            // the last frame, for its depth only. The second starts again and draws all that
+            // shows, in the order of the frame: of two at the same depth the first wins, as
+            // without culling, whatever the last frame saw.
+            let colors = |last: bool| -> Vec<_> {
                 layers
                     .iter()
                     .map(|(view, resolve, clear)| {
@@ -1351,29 +1353,17 @@ impl Renderer {
                             depth_slice: None,
                             resolve_target: last.then_some(resolve),
                             ops: wgpu::Operations {
-                                load: if late {
-                                    wgpu::LoadOp::Load
-                                } else {
-                                    wgpu::LoadOp::Clear(*clear)
-                                },
-                                store: if last {
-                                    wgpu::StoreOp::Discard
-                                } else {
-                                    wgpu::StoreOp::Store
-                                },
+                                load: wgpu::LoadOp::Clear(*clear),
+                                store: wgpu::StoreOp::Discard,
                             },
                         })
                     })
                     .collect()
             };
-            let depths = |late: bool, store| wgpu::RenderPassDepthStencilAttachment {
+            let depths = |store| wgpu::RenderPassDepthStencilAttachment {
                 view: &depth,
                 depth_ops: Some(wgpu::Operations {
-                    load: if late {
-                        wgpu::LoadOp::Load
-                    } else {
-                        wgpu::LoadOp::Clear(1.0)
-                    },
+                    load: wgpu::LoadOp::Clear(1.0),
                     store,
                 }),
                 stencil_ops: None,
@@ -1392,39 +1382,35 @@ impl Renderer {
                 pass.set_bind_group(1, &groups[1], &[]);
                 pass.set_bind_group(3, &groups[2], &[]);
             };
-            let timed = meter.pass("scene");
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("picture"),
-                color_attachments: &colors(false, !occlusion),
-                depth_stencil_attachment: Some(depths(
-                    false,
-                    if occlusion {
-                        wgpu::StoreOp::Store
-                    } else {
-                        store
-                    },
-                )),
-                timestamp_writes: meter.render(timed),
-                ..Default::default()
-            });
-            start(&mut pass);
-            count += self.models(&mut pass, &drawn.things, Some(&drawn.plain));
             if occlusion {
+                let timed = meter.pass("scene");
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("picture, early"),
+                    color_attachments: &colors(false),
+                    depth_stencil_attachment: Some(depths(wgpu::StoreOp::Store)),
+                    timestamp_writes: meter.render(timed),
+                    ..Default::default()
+                });
+                start(&mut pass);
+                count += self.models(&mut pass, &drawn.things, Some(&drawn.plain));
                 count += self.culled_figures(&mut pass, &drawn.figures, picture, &culled, false);
                 drop(pass);
                 let timed = meter.pass("cull");
                 let timed = meter.compute(timed);
                 (self.culler).pyramid(gpu, &mut encoder, &depth, frame.size, &camera);
                 (self.culler).late(gpu, &mut encoder, &self.instances, timed);
-                let timed = meter.pass("scene");
-                pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("picture, late"),
-                    color_attachments: &colors(true, true),
-                    depth_stencil_attachment: Some(depths(true, store)),
-                    timestamp_writes: meter.render(timed),
-                    ..Default::default()
-                });
-                start(&mut pass);
+            }
+            let timed = meter.pass("scene");
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("picture"),
+                color_attachments: &colors(true),
+                depth_stencil_attachment: Some(depths(store)),
+                timestamp_writes: meter.render(timed),
+                ..Default::default()
+            });
+            start(&mut pass);
+            count += self.models(&mut pass, &drawn.things, Some(&drawn.plain));
+            if occlusion {
                 count += self.culled_figures(&mut pass, &drawn.figures, picture, &culled, true);
                 let blends: Vec<(usize, Range<u32>)> = (0..)
                     .zip(&drawn.figures.draws)
@@ -1473,7 +1459,7 @@ impl Renderer {
             .capture_depth
             .as_ref()
             .map_or(0, |(_, depth)| bytes(depth.texture()));
-        own + self.atlas.bytes() + cubes + capture
+        own + self.atlas.bytes() + cubes + capture + self.culler.bytes()
     }
 
     /// With `pictures` for a pipeline that reads them.
@@ -2622,8 +2608,8 @@ mod tests {
         assert!(alone.draws.iter().all(|d| d.instances.len() == 1));
     }
 
-    /// Culling splits the scene in two passes, which store and load each layer of the picture.
-    /// Three triangles can't pay for that on a 32 by 16 picture, so the picture draws them in
+    /// Culling adds a first pass to the scene, which writes each layer of the picture and stores
+    /// its depth. Three triangles can't pay for that on a 32 by 16 picture, so the picture draws them in
     /// one pass. On a picture of one pixel they can, and it draws in two.
     #[test]
     fn culling_runs_only_where_it_may_pay() {
@@ -2919,7 +2905,7 @@ mod tests {
                 canvas.read(gpu).unwrap()
             };
             let (expected, got) = (picture(&mut all), picture(&mut culled));
-            let [early, late] = culled.culler.drawn(gpu);
+            let [_, late] = culled.culler.drawn(gpu);
             if !draws {
                 continue;
             }
@@ -2933,10 +2919,56 @@ mod tests {
                 "culling changed pixels, seen from {eye:?}"
             );
             assert!(got.chunks(4).any(|p| p[1] > 200), "the crowd shows");
-            hidden = hidden.max(figures.len() - 1 - (early + late) as usize);
+            hidden = hidden.max(figures.len() - 1 - late as usize);
         }
         if draws {
             assert!(hidden > 100, "the wall hides most of the crowd: {hidden}");
+        }
+    }
+
+    /// Of two figures at the same depth, the first wins, as without culling: also when it comes
+    /// into view over one that was visible in the last frame, and in the still frame after.
+    #[test]
+    fn culling_keeps_the_order_on_depth_ties() {
+        // Without a card, a device that draws nothing still checks each call.
+        let (gpu, draws) = match pollster::block_on(Gpu::new()) {
+            Ok(gpu) => (gpu, true),
+            Err(e) => {
+                use std::io::Write;
+                let _ = writeln!(std::io::stderr(), "SKIPPED the order of culling: {e}");
+                (Gpu::noop(), false)
+            }
+        };
+        let at = Vec3::new(-1.0, -1.0, 4.0);
+        let red = |at| square(at, 2.0, [250, 40, 40]);
+        let green = square(at, 2.0, [40, 250, 40]);
+        let canvas = crate::Canvas::new(&gpu, [64, 64]);
+        let renderer = |occlusion: Culling| {
+            let mut renderer = Renderer::new(&gpu, crate::Canvas::FORMAT);
+            renderer.occlusion = occlusion;
+            renderer
+        };
+        let (mut all, mut culled) = (renderer(Culling::Off), renderer(Culling::Always));
+        // Red is first. It starts out of view, then moves onto green and stays.
+        for (frame, red_at) in [Vec3::new(-50.0, 0.0, 4.0), at, at].into_iter().enumerate() {
+            let figures = [red(red_at), green.clone()];
+            let picture = |renderer: &mut Renderer| {
+                renderer.draw_with_figures(&gpu, &canvas.frame(), &VIEW, &[], &[], &figures);
+                canvas.read(&gpu).unwrap()
+            };
+            let (expected, got) = (picture(&mut all), picture(&mut culled));
+            if !draws {
+                continue;
+            }
+            let wrong = expected
+                .chunks(4)
+                .zip(got.chunks(4))
+                .filter(|(a, b)| a != b);
+            assert_eq!(wrong.count(), 0, "culling changed pixels in frame {frame}");
+            // The middle of the picture, where both are.
+            let middle = &got[(32 * 64 + 32) * 4..][..3];
+            let red_wins = middle[0] > middle[1] + 30;
+            assert_eq!(red_wins, frame > 0, "frame {frame}: {middle:?}");
         }
     }
 
@@ -3169,6 +3201,23 @@ mod tests {
             64 * 32 * (4 + 4) * SAMPLES as u64
         );
         assert_eq!((more.draw_calls, more.triangles), (0, 0));
+    }
+
+    /// The culling's copy of the depth and its pyramid are targets too.
+    #[test]
+    fn the_target_bytes_count_the_depth_pyramid_of_the_culling() {
+        let gpu = Gpu::noop();
+        let canvas = crate::Canvas::new(&gpu, [64, 32]);
+        let figures = [square(Vec3::new(0.0, 0.0, 4.0), 1.0, [200, 200, 200])];
+        let target_bytes = |occlusion: Culling| {
+            let mut renderer = Renderer::new(&gpu, crate::Canvas::FORMAT);
+            renderer.occlusion = occlusion;
+            renderer.draw_with_figures(&gpu, &canvas.frame(), &VIEW, &[], &[], &figures);
+            renderer.stats().target_bytes
+        };
+        let pyramid = target_bytes(Culling::Always) - target_bytes(Culling::Off);
+        // At least the copy of the depth, four bytes for each pixel.
+        assert!(pyramid >= 64 * 32 * 4, "{pyramid}");
     }
 
     #[test]
