@@ -57,6 +57,8 @@ steward:
   ci_workflows: [CI]
   per_head: 3
   per_pr: 20
+  # A ready issue waits for a free agent slot. Free slots go to these labels first, then to the oldest.
+  priority: [P0, P1]
 
 # Render PRs run main and their head on the owner's Mac, interleaved, and `bench` fails when a scene's
 # median is more than 3 % and more than 0.05 ms slower. A PR labelled `bench-manual` is benched by hand.
