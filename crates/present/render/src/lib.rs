@@ -14,6 +14,7 @@ mod access;
 pub mod area;
 pub mod brdf;
 pub mod cluster;
+mod cull;
 mod gpu;
 mod hit;
 pub mod ibl;
