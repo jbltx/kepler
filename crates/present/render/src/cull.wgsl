@@ -1,10 +1,12 @@
 // Culls the instances of each batch on the graphics card, in two passes.
 //
 // `early` keeps those that were visible in the last frame and are inside the view. The scene draws
-// them, and its depth becomes a pyramid of the farthest depth of each block. `late` tests every
-// instance inside the view against that pyramid, keeps those that show and weren't drawn early, and
-// remembers which show for the next frame. An instance hidden in the last frame and visible now is
-// drawn late, so culling never removes a visible one.
+// them for their depth, which becomes a pyramid of the farthest depth of each block. `late` tests
+// every instance inside the view against that pyramid, keeps those that show, and remembers them
+// for the next frame. The scene then draws again from a clear start, all that `late` kept in the
+// order of the frame, so that of two at the same depth the first wins, whatever the last frame
+// saw. An instance hidden in the last frame and visible now is drawn late, so culling never
+// removes a visible one.
 //
 // One workgroup compacts one batch at a time, in the order of its instances, so that the same
 // frame always draws the same instances in the same order.
@@ -123,13 +125,11 @@ fn cull(late: bool, group: u32, groups: u32, lane: u32) {
                 let i = first + k;
                 let sphere = bitcast<vec4f>(input[p.bounds_at + i]);
                 let seen = inside(sphere.xyz, sphere.w);
-                let before = state[i] != 0u && seen;
                 if late {
-                    let shows = seen && !hidden(sphere.xyz, sphere.w);
-                    keep = shows && !before;
-                    state[i] = select(0u, 1u, shows);
+                    keep = seen && !hidden(sphere.xyz, sphere.w);
+                    state[i] = select(0u, 1u, keep);
                 } else {
-                    keep = before;
+                    keep = state[i] != 0u && seen;
                 }
             }
             sums[lane] = select(0u, 1u, keep);
