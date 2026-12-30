@@ -142,7 +142,7 @@ pub(crate) fn deaths(world: &mut World) {
 }
 
 /// Swaps the character for a ragdoll that has its place and speed. The player loses a life.
-fn fall(world: &mut World, entity: Entity) {
+pub(crate) fn fall(world: &mut World, entity: Entity) {
     let rules = Rules::of(world);
     let mut stands_at = None;
     if entity == rules.player {
@@ -155,7 +155,15 @@ fn fall(world: &mut World, entity: Entity) {
     world.remove::<Anchor>(entity);
     regions::leave(world, entity);
     let tick = world.tick();
+    // Awareness is older than a fall, as an observer looks only when it is due. Who went down at an
+    // earlier tick saw nothing since. Who goes down at this tick, before or after, saw it.
     let aware = world.resource::<Aware>().observers_of(entity);
+    let downs = world.read::<Down>();
+    let aware: Vec<Entity> = aware
+        .into_iter()
+        .filter(|o| downs.get(*o).is_none_or(|d| d.since == tick))
+        .collect();
+    drop(downs);
     for (&character, mind) in &mut world.resource_mut::<Minds>().0 {
         // An order to chase it ends here. Else a goblin would chase a new life that it never saw.
         if mind.holds.is_some_and(|h| h.order == Order::Chase(entity)) {
