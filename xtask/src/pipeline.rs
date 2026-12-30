@@ -4,10 +4,12 @@
 //! - `sync`, after each push to `main` and when `main`'s CI ends: each open PR into `main` that is
 //!   behind gets `main` merged in by `cargo xtask update`, without Clippy and coverage, since CI
 //!   checks the new head. A real conflict gets `needs-merge` and one comment per head that names
-//!   the files. This replaces the conflict check of #680, and it doesn't need GitHub's `mergeable`,
+//!   the files. In a stack, that is the PR whose branch conflicts, which can be one below. This
+//!   replaces the conflict check of #680, and it doesn't need GitHub's `mergeable`,
 //!   which is often still unknown right after a merge.
 //! - `gate`, when CI ends on a PR: a red `gate` sets `needs-fix`, with one comment per head that
-//!   names the parts that failed. A green one removes it.
+//!   names the parts that failed. A green one removes it. `sync` and `review` also remove it from a
+//!   PR whose head is newer than the one it failed on: such a head may never get a `gate`.
 //! - `review`, on each push to a PR and when a review record is posted: a PR without a valid record
 //!   (see `review.rs`) gets `needs-review`, and loses it once the record is there.
 //!
@@ -73,18 +75,33 @@ pub fn sync() -> Result {
 /// `update` merges `main` into one PR. A PR it fails on doesn't stop the others.
 fn sync_with(repo: &str, update: &mut dyn FnMut(&Pr) -> Result<Outcome>, gh: Gh) -> Result {
     let mut failed = vec![];
-    for pr in open(repo, gh)?.iter().filter(|pr| pr.base == "main") {
+    let all = open(repo, gh)?;
+    for pr in all.iter().filter(|pr| pr.base == "main") {
         let number = pr.number;
+        if let Err(why) = clear_stale_fix(repo, pr, gh) {
+            failed.push(format!("#{number}: {why}"));
+        }
         if pr.fork {
             println!("#{number}: comes from a fork, which this can't push to");
             continue;
         }
         let done = match update(pr) {
-            Ok(Outcome::Conflict { files, .. }) => {
-                println!("#{number}: conflicts with main in {}", files.join(", "));
-                set_label(repo, pr, NEEDS_MERGE, true, gh).and_then(|()| {
-                    let body = merge_comment(number, &pr.head, &files);
-                    comment_once(repo, number, &body, gh)
+            Ok(Outcome::Conflict { pr: at, files, .. }) => {
+                // In a stack the conflict can be in a PR below this one: that one gets the label
+                // and the files. This one waits for it.
+                let at = at.and_then(|at| all.iter().find(|other| other.number == at));
+                let at = at.unwrap_or(pr);
+                if at.number != number {
+                    println!("#{number}: waits for #{}", at.number);
+                }
+                println!(
+                    "#{}: conflicts with main in {}",
+                    at.number,
+                    files.join(", ")
+                );
+                set_label(repo, at, NEEDS_MERGE, true, gh).and_then(|()| {
+                    let body = merge_comment(at.number, &at.head, &files);
+                    comment_once(repo, at.number, &body, gh)
                 })
             }
             Ok(Outcome::Current | Outcome::Merged) => set_label(repo, pr, NEEDS_MERGE, false, gh),
@@ -129,8 +146,9 @@ fn gate_with(repo: &str, run: &str, sha: &str, gh: Gh) -> Result {
             Gate::Passed => set_label(repo, pr, NEEDS_FIX, false, gh)?,
             Gate::Failed(parts) => {
                 println!("#{}: gate failed in {}", pr.number, parts.join(", "));
-                set_label(repo, pr, NEEDS_FIX, true, gh)?;
+                // The comment first: `clear_stale_fix` takes a label without one for its head.
                 comment_once(repo, pr.number, &fix_comment(sha, parts, &url), gh)?;
+                set_label(repo, pr, NEEDS_FIX, true, gh)?;
             }
             Gate::Unknown => println!("#{}: the run didn't decide `gate`", pr.number),
         }
@@ -165,8 +183,22 @@ fn review_with(repo: &str, gh: Gh, can_write: &mut dyn FnMut(&str) -> Result<boo
             }
         };
         set_label(repo, pr, NEEDS_REVIEW, missing, gh)?;
+        clear_stale_fix(repo, pr, gh)?;
     }
     Ok(())
+}
+
+/// `needs-fix` speaks of the head its comment names. A newer head would keep it until its own
+/// `gate` passes, and a run that is cancelled, or a head that conflicts and gets no CI, never
+/// ends one. So it goes as soon as the head isn't the one it failed on.
+fn clear_stale_fix(repo: &str, pr: &Pr, gh: Gh) -> Result {
+    if !pr.labels.iter().any(|label| label == NEEDS_FIX)
+        || has_comment(repo, pr.number, &mark(NEEDS_FIX, &pr.head), gh)?
+    {
+        return Ok(());
+    }
+    println!("#{}: `{NEEDS_FIX}` was for an older head", pr.number);
+    set_label(repo, pr, NEEDS_FIX, false, gh)
 }
 
 /// What a CI run says about `gate`.
@@ -511,6 +543,7 @@ mod tests {
                     updated.push(pr.number);
                     match pr.number {
                         1 | 3 => Ok(Outcome::Conflict {
+                            pr: Some(pr.number),
                             why: "stop".into(),
                             files: vec!["page".into()],
                         }),
@@ -548,6 +581,7 @@ mod tests {
                 &mut |pr| {
                     updated.push(pr.number);
                     Ok(Outcome::Conflict {
+                        pr: Some(pr.number),
                         why: String::new(),
                         files: vec![],
                     })
@@ -611,15 +645,16 @@ mod tests {
         assert!(calls[0].starts_with("api --paginate repos/o/r/actions/runs/9/jobs"));
         let red_edits = edits(&calls);
         assert_eq!(red_edits.len(), 2, "{red_edits:?}");
-        assert_eq!(red_edits[0], "pr edit 1 --repo o/r --add-label needs-fix");
+        // The comment comes first, so that a label never lacks the comment for its head.
         assert!(
-            red_edits[1].starts_with("pr comment 1 --repo o/r --body <!-- kepler-needs-fix h1 -->")
+            red_edits[0].starts_with("pr comment 1 --repo o/r --body <!-- kepler-needs-fix h1 -->")
         );
         assert!(
-            red_edits[1].contains("/o/r/actions/runs/9"),
+            red_edits[0].contains("/o/r/actions/runs/9"),
             "{}",
-            red_edits[1]
+            red_edits[0]
         );
+        assert_eq!(red_edits[1], "pr edit 1 --repo o/r --add-label needs-fix");
 
         let green = jobs(&[("gate", Some("success"))]);
         let (result, calls) = with_gh(&[("pr list", prs.clone()), (JOBS, green)], |gh| {
@@ -692,6 +727,97 @@ mod tests {
             |gh| review_with("o/r", gh, &mut |_| Ok(true)),
         );
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn sync_labels_the_pr_below_that_conflicts() {
+        // #2 depends on #1, whose branch conflicts. #1 is in a stack too, into #3's branch, so
+        // that its own turn never comes.
+        let prs = json!([
+            {
+                "number": 1,
+                "headRefOid": "h1",
+                "headRefName": "b1",
+                "baseRefName": "b3",
+                "isCrossRepository": false,
+            },
+            pr(2, &[]),
+            pr(4, &[]),
+        ]);
+        let (result, calls) = with_gh(&[("pr list", prs.to_string())], |gh| {
+            sync_with(
+                "o/r",
+                &mut |pr| match pr.number {
+                    2 => Ok(Outcome::Conflict {
+                        pr: Some(1),
+                        why: "stop".into(),
+                        files: vec!["page".into()],
+                    }),
+                    // A PR that `gh` didn't list: the one asked about takes it.
+                    _ => Ok(Outcome::Conflict {
+                        pr: Some(99),
+                        why: "stop".into(),
+                        files: vec!["lib".into()],
+                    }),
+                },
+                gh,
+            )
+        });
+        result.unwrap();
+        let edits = edits(&calls);
+        assert_eq!(edits.len(), 4, "{edits:?}");
+        assert_eq!(edits[0], "pr edit 1 --repo o/r --add-label needs-merge");
+        assert!(
+            edits[1].starts_with("pr comment 1 --repo o/r --body <!-- kepler-needs-merge h1 -->"),
+            "{}",
+            edits[1]
+        );
+        assert!(edits[1].contains("`cargo xtask update 1`"), "{}", edits[1]);
+        assert!(edits[1].contains("- `page`"), "{}", edits[1]);
+        assert_eq!(edits[2], "pr edit 4 --repo o/r --add-label needs-merge");
+        assert!(edits[3].contains("- `lib`"), "{}", edits[3]);
+    }
+
+    #[test]
+    fn a_new_head_loses_the_old_needs_fix() {
+        let prs = json!([pr(1, &[NEEDS_FIX]), pr(2, &[NEEDS_FIX]), pr(3, &[])]).to_string();
+        let comments = |pr: u64, head: &str| {
+            (
+                format!("api --paginate repos/o/r/issues/{pr}/comments"),
+                serde_json::to_string(&fix_comment(head, &["tests".into()], "u")).unwrap(),
+            )
+        };
+        // #1 failed on an older head, #2 on the one it has.
+        let (old, now) = (comments(1, "h0"), comments(2, "h2"));
+        let replies = [
+            ("pr list", prs),
+            (old.0.as_str(), old.1),
+            (now.0.as_str(), now.1),
+            ("pr view", json!({}).to_string()),
+        ];
+        let wanted = ["pr edit 1 --repo o/r --remove-label needs-fix"];
+
+        // `sync`, after `main` moved, also for a PR that it can't merge.
+        let (result, calls) = with_gh(&replies, |gh| {
+            sync_with("o/r", &mut |_| Err("can't fetch".into()), gh)
+        });
+        assert!(result.is_err());
+        assert_eq!(edits(&calls), wanted);
+
+        // `review`, when CI starts on a new head.
+        let (result, calls) = with_gh(&replies, |gh| review_with("o/r", gh, &mut |_| Ok(true)));
+        result.unwrap();
+        let fix: Vec<&str> = edits(&calls)
+            .into_iter()
+            .filter(|edit| edit.contains(NEEDS_FIX))
+            .collect();
+        assert_eq!(fix, wanted);
+
+        // No label, no question: the comments of a PR without one aren't read.
+        assert!(
+            !calls.iter().any(|call| call.contains("issues/3/")),
+            "{calls:?}"
+        );
     }
 
     /// Each job with the trigger it needs, and no schedule: GitHub delays and skips those.

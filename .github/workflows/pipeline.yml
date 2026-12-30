@@ -68,7 +68,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
 
-  # `needs-fix` follows the newest `gate` of a PR's head.
+  # `needs-fix` follows the newest `gate` of a PR's head. A newer head may never get one, when its
+  # run is cancelled or it conflicts: `sync` and `review` take the label from it.
   gate:
     if: >-
       github.event_name == 'workflow_run' && github.event.action == 'completed' &&
@@ -97,6 +98,7 @@ jobs:
 
   # `needs-review` on each PR without a review record. A new head starts a CI run, which sends
   # `requested`; a record is a comment. Each run checks every open PR, so the newest one is right.
+  # It also takes `needs-fix` from a PR whose head is newer than the one that failed.
   review:
     if: >-
       github.event_name == 'workflow_dispatch' ||

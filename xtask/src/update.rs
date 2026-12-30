@@ -64,6 +64,8 @@ struct Squashed {
 #[derive(Debug, PartialEq, Eq)]
 struct Step {
     branch: String,
+    /// Its PR, unless it has none yet.
+    pr: Option<u64>,
     below: Vec<String>,
 }
 
@@ -76,6 +78,8 @@ pub enum Outcome {
     Merged,
     /// A conflict that needs a person or an agent. Nothing was pushed.
     Conflict {
+        /// The PR whose branch conflicts. In a stack, one below the PR asked about can.
+        pr: Option<u64>,
         /// What to tell them.
         why: String,
         /// The files left to merge by hand.
@@ -145,7 +149,11 @@ fn update_with(target: &str, mode: Mode, with_coverage: bool) -> Result<Outcome>
         for (name, commit) in below.flatten().chain([("main", MAIN)]) {
             if let Err(why) = shop.merge(name, commit, branch, &held) {
                 return match shop.conflict.take() {
-                    Some(files) => Ok(Outcome::Conflict { why, files }),
+                    Some(files) => Ok(Outcome::Conflict {
+                        pr: step.pr,
+                        why,
+                        files,
+                    }),
                     None => Err(why),
                 };
             }
@@ -272,6 +280,7 @@ fn steps(open: &[Open], target: &str) -> Result<Vec<Step>> {
         // A branch without a PR yet.
         (None, None) => steps.push(Step {
             branch: target.into(),
+            pr: None,
             below: vec![],
         }),
     }
@@ -312,6 +321,7 @@ fn add(open: &[Open], pr: &Open, above: &mut Vec<u64>, steps: &mut Vec<Step>) ->
     above.pop();
     steps.push(Step {
         branch: pr.branch.clone(),
+        pr: Some(pr.number),
         below: below.iter().map(|other| other.branch.clone()).collect(),
     });
     Ok(())
@@ -804,6 +814,16 @@ mod tests {
                 .map(|step| format!("{} < {}", step.branch, step.below.join(" ")))
                 .collect()
         };
+        // Each step knows its PR, so that a conflict below names the PR that has it.
+        let prs = |target: &str| -> Vec<Option<u64>> {
+            steps(&open, target)
+                .unwrap()
+                .iter()
+                .map(|step| step.pr)
+                .collect()
+        };
+        assert_eq!(prs("4"), [Some(3), Some(2), Some(1), Some(4)]);
+        assert_eq!(prs("without-a-pr"), [None]);
         assert_eq!(names("4"), ["b3 < ", "b2 < b3", "b1 < b2 b3", "b4 < b1"]);
         assert_eq!(names("#5"), ["b5 < "]);
         assert_eq!(names("b2"), ["b3 < ", "b2 < b3"]);
