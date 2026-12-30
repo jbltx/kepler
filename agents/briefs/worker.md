@@ -10,7 +10,7 @@ Don't wait on long runs: after the quick checks and the tests of the crates you 
 
 If your change shows on screen (render, UI, animation), add before and after pictures in docs/screenshots/<topic>/ (Git LFS, see docs/screenshots/README.md) and show them in the PR body.
 
-Before every push: git fetch origin && git merge origin/main, and rerun the quick checks if anything came in. The dispatcher tells you when main moves.
+Before every push: git fetch origin && git merge origin/main, and rerun the quick checks if anything came in. The dispatcher tells you when main moves. Once your PR is open, others may push to its branch: also merge `origin/<your branch>` before each push. Never push over commits that you don't have, even without force.
 
 Timebox: if you can't finish within 90 minutes, push what works, list what is left in the PR body as follow-ups, and stop. Then delete the coverage build to save disk: rm -rf "$(cargo metadata --no-deps --format-version 1 | jq -r .target_directory)/llvm-cov-target".
 

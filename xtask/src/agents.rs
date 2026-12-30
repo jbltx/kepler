@@ -13,6 +13,10 @@
 //! only on a head that `pipeline` marked with its label's comment, so a PR whose label stays until
 //! CI ends on the fixer's push doesn't get a second fixer.
 //!
+//! One agent per PR at a time, whatever its role: a second one would push over the first one's
+//! work. A worker is on the PR that closes its issue (`Fixes #N`) or that has its branch, and an
+//! issue with an open PR gets no worker and loses `ready`.
+//!
 //! It never merges, and never sets `review` or `gate-review`.
 //!
 //! The settings are `agents/dispatcher.toml`, the briefs `agents/briefs/`. Both are read on each
@@ -239,6 +243,8 @@ impl Dispatcher {
     pub fn pass(&mut self, repo: &str, most: usize, host: &mut dyn Host, gh: Gh) -> Result<Next> {
         let prs = pipeline::open(repo, gh)?;
         let agents = host.agents()?;
+        // Before the reports: `tidy` may remove a checkout, and its branch with it.
+        let links = links(repo, &prs, &agents, host, gh)?;
         let mut ended = false;
         let mut failed = vec![];
         for agent in &agents {
@@ -276,7 +282,7 @@ impl Dispatcher {
         self.main = Some(main);
         let running = agents.iter().filter(|a| a.busy()).count();
         if running < most {
-            self.start_one(repo, &prs, &agents, host, gh)?;
+            self.start_one(repo, &prs, &agents, &links, host, gh)?;
         }
         if failed.is_empty() {
             Ok(Next::Again)
@@ -371,10 +377,11 @@ impl Dispatcher {
         repo: &str,
         prs: &[Pr],
         agents: &[Agent],
+        links: &BTreeSet<(u64, u64)>,
         host: &mut dyn Host,
         gh: Gh,
     ) -> Result {
-        let Some((agent, refspec)) = next(repo, prs, agents, gh)? else {
+        let Some((agent, refspec)) = next(repo, prs, agents, links, gh)? else {
             return Ok(());
         };
         let no_room = host.no_room()?;
@@ -420,11 +427,98 @@ impl Agent {
     fn busy(&self) -> bool {
         matches!(self.state, State::Starting | State::Working)
     }
+
+    /// Whether its program still runs: busy, or waiting for a person, who may let it go on.
+    fn live(&self) -> bool {
+        !matches!(self.state, State::Done | State::Exited(_))
+    }
+}
+
+/// Which open PR works on which issue, as `(PR, issue)`: those its description closes, as with
+/// `Fixes #N`, and the issue of each worker whose branch it is. Read from GitHub and the harness
+/// on each pass, so that a restart forgets none.
+fn links(
+    repo: &str,
+    prs: &[Pr],
+    agents: &[Agent],
+    host: &mut dyn Host,
+    gh: Gh,
+) -> Result<BTreeSet<(u64, u64)>> {
+    let args = [
+        "pr",
+        "list",
+        "--repo",
+        repo,
+        "--state",
+        "open",
+        "--limit",
+        "1000",
+        "--json",
+        "number,isCrossRepository,closingIssuesReferences",
+    ];
+    let list: Value = serde_json::from_str(&gh(&args)?).map_err(|e| format!("gh pr list: {e}"))?;
+    let list = list.as_array().ok_or("gh pr list gave no list")?;
+    let mut links = BTreeSet::new();
+    // GitHub's own reading of the description, not ours: code blocks don't count, `o/r#12` does.
+    // A fork's PR is anybody's, and would take `ready` from an issue that no fixer may then reach.
+    for pr in list.iter().filter(|pr| pr["isCrossRepository"] == false) {
+        let number = pr["number"]
+            .as_u64()
+            .ok_or_else(|| format!("a PR without a number: {pr}"))?;
+        let empty = vec![];
+        let closes = pr["closingIssuesReferences"].as_array().unwrap_or(&empty);
+        for issue in closes {
+            let at = &issue["repository"];
+            let owner = at["owner"]["login"].as_str().unwrap_or_default();
+            let name = at["name"].as_str().unwrap_or_default();
+            if !format!("{owner}/{name}").eq_ignore_ascii_case(repo) {
+                continue;
+            }
+            if let Some(issue) = issue["number"].as_u64() {
+                links.insert((number, issue));
+            }
+        }
+    }
+    for agent in agents.iter().filter(|a| a.role == Role::Worker) {
+        // A live worker holds its PR: if we can't tell which, nothing may start. `tidy` may have
+        // removed the checkout of one that ended, and that one holds nothing.
+        let branch = match host.branch(&agent.name) {
+            Ok(branch) => branch,
+            Err(e) if agent.live() => {
+                return Err(format!("the branch of {}: {e}", agent.name));
+            }
+            Err(_) => None,
+        };
+        let Some(branch) = branch else {
+            continue;
+        };
+        // A fork's branch may have the same name.
+        if let Some(pr) = prs.iter().find(|pr| !pr.fork && pr.branch == branch) {
+            links.insert((pr.number, agent.number));
+        }
+    }
+    Ok(links)
 }
 
 /// The next agent to start, and what its checkout fetches. Conflicts first: CI doesn't even run
 /// on them. Then red PRs, then new work.
-fn next(repo: &str, prs: &[Pr], agents: &[Agent], gh: Gh) -> Result<Option<(Agent, String)>> {
+fn next(
+    repo: &str,
+    prs: &[Pr],
+    agents: &[Agent],
+    links: &BTreeSet<(u64, u64)>,
+    gh: Gh,
+) -> Result<Option<(Agent, String)>> {
+    // An agent of any role still runs on the PR: a second one would push over its work.
+    let taken = |pr: u64| {
+        agents.iter().filter(|a| a.live()).any(|a| {
+            if a.role.on_pr() {
+                a.number == pr
+            } else {
+                links.contains(&(pr, a.number))
+            }
+        })
+    };
     let known: BTreeSet<&str> = agents.iter().map(|a| a.name.as_str()).collect();
     let free = |labels: &[String]| {
         !labels
@@ -433,7 +527,10 @@ fn next(repo: &str, prs: &[Pr], agents: &[Agent], gh: Gh) -> Result<Option<(Agen
     };
     for (role, wanted) in [(Role::MergeFixer, NEEDS_MERGE), (Role::Fixer, NEEDS_FIX)] {
         for pr in prs.iter().filter(|pr| pr.base == "main" && !pr.fork) {
-            if !pr.labels.iter().any(|label| label == wanted) || !free(&pr.labels) {
+            if !pr.labels.iter().any(|label| label == wanted)
+                || !free(&pr.labels)
+                || taken(pr.number)
+            {
                 continue;
             }
             let agent = Agent {
@@ -471,6 +568,13 @@ fn next(repo: &str, prs: &[Pr], agents: &[Agent], gh: Gh) -> Result<Option<(Agen
     let mut issues = issues_list(&issues)?;
     issues.sort();
     for (number, labels) in issues {
+        // Its PR is open: the work goes on there, with a fixer if it needs one.
+        if let Some((pr, _)) = links.iter().find(|(_, issue)| *issue == number) {
+            let target = Target { number, pr: false };
+            label(repo, target, READY, false, gh)?;
+            println!("#{number} loses `{READY}`: #{pr} works on it");
+            continue;
+        }
         let name = format!("{}{number}", Role::Worker.prefix());
         if free(&labels) && !known.contains(name.as_str()) {
             let agent = Agent {
@@ -761,6 +865,19 @@ mod tests {
         })
     }
 
+    /// A PR whose description closes these issues of these repositories, as GitHub reads it.
+    fn pr_closing(number: u64, head: &str, labels: &[&str], closes: &[(&str, u64)]) -> Value {
+        let mut pr = pr(number, head, labels);
+        pr["closingIssuesReferences"] = closes
+            .iter()
+            .map(|(repo, issue)| {
+                let (owner, name) = repo.split_once('/').unwrap();
+                json!({ "number": issue, "repository": { "name": name, "owner": { "login": owner } } })
+            })
+            .collect();
+        pr
+    }
+
     fn issue(number: u64, labels: &[&str]) -> Value {
         json!({
             "number": number,
@@ -788,6 +905,7 @@ mod tests {
         fail_changed: bool,
         fail_start: bool,
         fail_tell: Vec<String>,
+        fail_branch: bool,
         calls: Vec<String>,
     }
 
@@ -815,6 +933,9 @@ mod tests {
             Ok(())
         }
         fn branch(&mut self, name: &str) -> Result<Option<String>> {
+            if self.fail_branch {
+                return Err("git".into());
+            }
             let found = self.branches.iter().find(|(n, _)| n == name);
             Ok(found.map(|(_, branch)| branch.clone()))
         }
@@ -952,6 +1073,130 @@ mod tests {
         pass(&mut Dispatcher::default(), &mut host, &mut github).unwrap();
         assert_eq!(host.calls, Vec::<String>::new());
         assert_eq!(github.changes(), Vec::<&str>::new());
+    }
+
+    #[test]
+    fn only_this_repository_s_own_prs_close_an_issue() {
+        // A fork's PR is anybody's, and an issue of another repository has its own numbers.
+        let mut fork = pr_closing(9, "aaaaaaaaa", &[], &[("o/r", 5)]);
+        fork["isCrossRepository"] = true.into();
+        let prs = json!([
+            fork,
+            pr_closing(10, "bbbbbbbbb", &[], &[("x/r", 5), ("O/R", 4)])
+        ]);
+        let mut github = Github::new(prs, json!([issue(4, &[READY]), issue(5, &[READY])]));
+        let mut host = Fake::default();
+        pass(&mut Dispatcher::default(), &mut host, &mut github).unwrap();
+        assert_eq!(host.calls, ["start w5 refs/heads/main worker #5  "]);
+        assert_eq!(
+            github.changes()[..2],
+            [
+                "issue edit 4 --repo o/r --remove-label ready",
+                "issue edit 5 --repo o/r --add-label in-progress",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_live_worker_whose_branch_is_unknown_holds_every_pr() {
+        let prs = json!([pr(7, "seven", &[NEEDS_FIX])]);
+        let mut github = Github::new(prs, json!([]));
+        github.mark(7, NEEDS_FIX, "seven");
+        let mut host = Fake {
+            agents: vec![agent("w2", Role::Worker, 2, "", State::Working)],
+            fail_branch: true,
+            ..Fake::default()
+        };
+        let error = pass(&mut Dispatcher::default(), &mut host, &mut github).unwrap_err();
+        assert!(error.to_string().contains("the branch of w2"), "{error}");
+        assert!(host.calls.iter().all(|call| !call.starts_with("start")));
+
+        // One that ended holds nothing: a failed lookup of its checkout is no reason to stop.
+        host.agents = vec![agent("w2", Role::Worker, 2, "", State::Done)];
+        host.calls.clear();
+        pass(&mut Dispatcher::default(), &mut host, &mut github).ok();
+        assert!(
+            host.calls
+                .contains(&"start f7-seven refs/pull/7/head fixer #7 b7 seven".into())
+        );
+    }
+
+    #[test]
+    fn an_issue_with_an_open_pr_gets_no_worker_after_a_restart() {
+        // The worker of 723 opened #727 and was reported, then somebody put `ready` back. A new
+        // dispatcher remembers none of it: GitHub does.
+        let prs = json!([pr_closing(727, "aaaaaaaaa", &[], &[("o/r", 723)])]);
+        let mut github = Github::new(prs, json!([issue(723, &[READY]), issue(800, &[READY])]));
+        let mut host = Fake::default();
+        pass(&mut Dispatcher::default(), &mut host, &mut github).unwrap();
+        assert_eq!(host.calls, ["start w800 refs/heads/main worker #800  "]);
+        assert_eq!(
+            github.changes()[..2],
+            [
+                "issue edit 723 --repo o/r --remove-label ready",
+                "issue edit 800 --repo o/r --add-label in-progress",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_worker_s_branch_links_its_pr_without_fixes() {
+        let prs = json!([pr(9, "aaaaaaaaa", &[])]);
+        let mut github = Github::new(prs, json!([issue(4, &[READY])]));
+        let mut host = Fake {
+            agents: vec![agent("w4", Role::Worker, 4, "", State::Done)],
+            branches: vec![("w4".into(), "b9".into())],
+            ..Fake::default()
+        };
+        // A new dispatcher: the done worker is reported, and its issue gets no second worker.
+        pass(&mut Dispatcher::default(), &mut host, &mut github).unwrap();
+        assert_eq!(host.calls, ["stop w4", "tidy"]);
+        assert!(
+            github
+                .changes()
+                .contains(&"issue edit 4 --repo o/r --remove-label ready")
+        );
+    }
+
+    #[test]
+    fn one_agent_per_pr_whatever_its_role_after_a_restart() {
+        // 5 fails, but its worker still runs; 6 conflicts, but a fixer of 6 runs without its
+        // labels; 7 has its worker's branch and that worker waits for a person; nobody is on 8.
+        let prs = json!([
+            pr_closing(5, "five", &[NEEDS_FIX], &[("o/r", 3)]),
+            pr(6, "six", &[NEEDS_MERGE]),
+            pr(7, "seven", &[NEEDS_FIX]),
+            pr(8, "eight", &[NEEDS_FIX]),
+        ]);
+        let mut github = Github::new(prs, json!([]));
+        for (number, head) in [(5, "five"), (7, "seven"), (8, "eight")] {
+            github.mark(number, NEEDS_FIX, head);
+        }
+        github.mark(6, NEEDS_MERGE, "six");
+        let mut host = Fake {
+            agents: vec![
+                agent("w3", Role::Worker, 3, "", State::Working),
+                agent("f6-old", Role::Fixer, 6, "old", State::Working),
+                agent("w2", Role::Worker, 2, "", State::Blocked),
+            ],
+            branches: vec![("w2".into(), "b7".into())],
+            ..Fake::default()
+        };
+        let mut dispatcher = Dispatcher::default();
+        pass(&mut dispatcher, &mut host, &mut github).unwrap();
+        assert_eq!(
+            host.calls,
+            ["start f8-eight refs/pull/8/head fixer #8 b8 eight"]
+        );
+
+        // Once they end, each PR may get its fixer.
+        host.calls.clear();
+        host.agents.clear();
+        pass(&mut Dispatcher::default(), &mut host, &mut github).unwrap();
+        assert_eq!(
+            host.calls,
+            ["start m6-six refs/pull/6/head merge-fixer #6 b6 six"]
+        );
     }
 
     #[test]
