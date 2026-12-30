@@ -402,6 +402,9 @@ impl Runtime<'_> {
             }
             return;
         }
+        // Its later executions run outside any check that can unwind the prediction (UGAS §13.4).
+        self.unpredictable |= self.speculating == Some(target)
+            && crate::prediction::defers_unpredictable_effect(&self.content, effect);
         let result = self.apply(target, spec, source, by, Some(&mut stream));
         // It has drawn from the stream even if it failed. The ability itself can be gone now.
         if let Some(activation) = self.activation(owner, activation.grant) {

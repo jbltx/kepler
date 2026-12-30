@@ -700,29 +700,42 @@ fn is_supported(content: &Content, grant: crate::AbilityId) -> bool {
 
 /// Whether an activation of the ability may run a calculation that isn't predictable later, in a
 /// step: after a wait, or in a periodic execution. No check of that step can unwind the node, so
-/// the node is unwound at once (UGAS §13.4).
+/// the node is unwound at once (UGAS §13.4). This covers the cost, the cooldown and the tasks after
+/// a wait. A task before the wait is checked as it applies, with its target: see
+/// [`defers_unpredictable_effect`]. The client refuses an effect that only the authority applies, so
+/// that one runs nothing here.
 fn defers_unpredictable(content: &Content, grant: crate::AbilityId) -> bool {
     let ability = content.granted(grant);
     let unpredictable = |effect: crate::EffectId, waited: bool| {
-        content.effect(effect).is_some_and(|e| {
-            (waited || e.period.is_some()) && e.calculations.iter().any(|c| !c.predictable())
-        })
+        !is_authoritative_only(content, effect)
+            && content.effect(effect).is_some_and(|e| {
+                (waited || e.period.is_some()) && e.calculations.iter().any(|c| !c.predictable())
+            })
     };
-    let mut waited = false;
-    let tasks = ability.tasks.iter().filter_map(|task| match task {
-        Task::WaitDelay(_) => {
-            waited = true;
-            None
-        }
+    let waits = ability
+        .tasks
+        .iter()
+        .position(|t| matches!(t, Task::WaitDelay(_)));
+    let after = &ability.tasks[waits.unwrap_or(ability.tasks.len())..];
+    let tasks = after.iter().filter_map(|task| match task {
         Task::ApplyEffectToOwner(effect) | Task::ApplyEffectToTarget { effect, .. } => {
-            Some((*effect, waited))
+            Some((*effect, true))
         }
-        Task::RemoveEffectFromOwner(_) | Task::Presentation(_) => None,
+        Task::WaitDelay(_) | Task::RemoveEffectFromOwner(_) | Task::Presentation(_) => None,
     });
     let paid = [ability.cost, ability.cooldown].into_iter().flatten();
     paid.map(|effect| (effect, false))
         .chain(tasks)
         .any(|(effect, waited)| unpredictable(effect, waited))
+}
+
+/// Whether an effect that a prediction applies to its owner runs a calculation that isn't
+/// predictable in a later periodic execution (UGAS §13.4). One that a prediction shows only as an
+/// overlay on another entity, or that the client refuses, never runs here.
+pub(crate) fn defers_unpredictable_effect(content: &Content, effect: crate::EffectId) -> bool {
+    content
+        .effect(effect)
+        .is_some_and(|e| e.period.is_some() && e.calculations.iter().any(|c| !c.predictable()))
 }
 
 /// Whether only the authority applies an effect (UGAS §13.7).

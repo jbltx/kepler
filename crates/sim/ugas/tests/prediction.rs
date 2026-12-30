@@ -195,6 +195,22 @@ fn content() -> Arc<Content> {
             calculations: vec![Arc::new(Omen(5.0))],
             ..EffectDef::default()
         },
+        // Only the authority applies these, so a client never runs what it can't predict in them.
+        EffectDef {
+            effect_tags: vec![Tag::new("Gameplay.Effect.AuthoritativeOnly")],
+            ..instant("Edict", -10.0)
+        },
+        EffectDef {
+            name: "Plague".into(),
+            duration: Duration::Infinite,
+            period: Some(Period {
+                seconds: 0.1,
+                execute_on_application: false,
+            }),
+            calculations: vec![Arc::new(Omen(5.0))],
+            effect_tags: vec![Tag::new("Gameplay.Effect.AuthoritativeOnly")],
+            ..EffectDef::default()
+        },
     ];
     let wait = |seconds| Task::WaitDelay(seconds);
     let abilities = vec![
@@ -322,6 +338,23 @@ fn content() -> Arc<Content> {
             None,
             vec![Task::ApplyEffectToOwner(EffectId::of("Doom"))],
         ),
+        ability(
+            "Decree",
+            "BoltCost",
+            None,
+            vec![
+                wait(0.2),
+                Task::ApplyEffectToOwner(EffectId::of("Edict")),
+                Task::ApplyEffectToOwner(EffectId::of("Drain")),
+            ],
+        ),
+        ability(
+            "Blight",
+            "BoltCost",
+            None,
+            vec![Task::ApplyEffectToOwner(EffectId::of("Plague"))],
+        ),
+        ability("Jinx", "BoltCost", None, vec![to_target("Doom")]),
         AbilityDef {
             owned_tags: vec![Tag::new("State.Snuff")],
             ..ability(
@@ -2685,6 +2718,32 @@ fn a_prediction_that_starts_a_periodic_effect_it_cant_predict_is_unwound() {
             .next()
             .is_none()
     );
+}
+
+#[test]
+fn a_prediction_still_stays_when_only_the_authority_would_run_what_it_cant_predict() {
+    let content = content();
+    let mut client = Side::client(&content, Limits::default());
+    // After a wait: the client refuses Edict, and Drain it can predict.
+    assert_eq!(client.predict("Decree").predicted, Ok(()));
+    assert_eq!(client.mana(), 90.0);
+    // A periodic effect: the client refuses Plague, so none of its executions run here.
+    assert_eq!(client.predict("Blight").predicted, Ok(()));
+    assert_eq!(client.mana(), 80.0);
+    assert_eq!(client.status().journal, [1, 2]);
+}
+
+#[test]
+fn a_prediction_that_shows_a_periodic_effect_on_another_entity_stays() {
+    let content = content();
+    let mut client = Side::client(&content, Limits::default());
+    let foe = client.foe();
+    // Doom on the foe is only an overlay: the client never runs its executions.
+    assert_eq!(client.predict_at("Jinx", foe).predicted, Ok(()));
+    assert_eq!(client.mana(), 90.0);
+    assert_eq!(client.overlays(), [overlay(1, foe, "Doom")]);
+    client.ticks(30);
+    assert_eq!(client.mana_of(foe), 100.0);
 }
 
 #[test]
