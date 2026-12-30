@@ -1,0 +1,355 @@
+//! The soak gate: a server and two clients play arena's won round again and again through
+//! `kepler-netsim` at 150 ms there and back with 2% loss, for the ticks of 30 minutes at 60 a
+//! second, as fast as the machine allows. A counting allocator measures the live heap and the
+//! allocations per tick. After a warm-up, neither may grow: a leak, or work per tick that rises,
+//! slows a server down over hours (#812).
+//!
+//! Everything is counted, nothing is timed, so a busy machine can't turn it red. The limits live
+//! in `gates/baselines/soak.json`, which may only get stricter.
+//!
+//! It takes minutes in a debug build, so the tests skip it. `cargo xtask soak` runs it in a build
+//! for speed, as part of `cargo xtask gate`.
+
+use kepler_arena::{Arena, DOCUMENTS, Input as Action, Setup};
+use kepler_client::{Config, Predictor};
+use kepler_netsim::{Chance, Impairments, Network, Side};
+use kepler_replay::Header;
+use kepler_server::{Host, Note, Player, Time};
+use serde_json::Value;
+use std::{
+    alloc::{GlobalAlloc, Layout, System},
+    collections::BTreeMap,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering::Relaxed},
+    },
+};
+
+#[allow(dead_code)]
+#[path = "../../../../games/arena/examples/arena_digest.rs"]
+mod arena_digest;
+use arena_digest::{ROUND_WON, Step, steps};
+
+/// Counts what this program allocates. So only one test may run at a time: `--ignored` runs the
+/// soak alone.
+struct Counting;
+
+static LIVE: AtomicU64 = AtomicU64::new(0);
+static ALLOCATIONS: AtomicU64 = AtomicU64::new(0);
+static ALLOCATED: AtomicU64 = AtomicU64::new(0);
+
+fn count(size: usize) {
+    LIVE.fetch_add(size as u64, Relaxed);
+    ALLOCATIONS.fetch_add(1, Relaxed);
+    ALLOCATED.fetch_add(size as u64, Relaxed);
+}
+
+// SAFETY: `System` does all the work.
+unsafe impl GlobalAlloc for Counting {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        count(layout.size());
+        // SAFETY: the caller keeps the rules of `alloc`.
+        unsafe { System.alloc(layout) }
+    }
+
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        count(layout.size());
+        // SAFETY: the caller keeps the rules of `alloc_zeroed`.
+        unsafe { System.alloc_zeroed(layout) }
+    }
+
+    unsafe fn realloc(&self, at: *mut u8, layout: Layout, size: usize) -> *mut u8 {
+        LIVE.fetch_sub(layout.size() as u64, Relaxed);
+        count(size);
+        // SAFETY: the caller keeps the rules of `realloc`.
+        unsafe { System.realloc(at, layout, size) }
+    }
+
+    unsafe fn dealloc(&self, at: *mut u8, layout: Layout) {
+        LIVE.fetch_sub(layout.size() as u64, Relaxed);
+        // SAFETY: the caller keeps the rules of `dealloc`.
+        unsafe { System.dealloc(at, layout) }
+    }
+}
+
+#[global_allocator]
+static COUNTING: Counting = Counting;
+
+const LIMITS: &str = include_str!("../../../../gates/baselines/soak.json");
+/// 30 minutes at 60 ticks a second.
+const TICKS: u64 = 30 * 60 * 60;
+/// Fewer ticks, for a quick look by hand. The gate never sets it.
+const TICKS_VAR: &str = "KEPLER_SOAK_TICKS";
+const TICK: Time = 16_667;
+/// Ticks before the first round starts, so that both clients joined and have a snapshot.
+const WAIT: u64 = 60;
+const HEADER: Header = Header {
+    build: 0,
+    content: 0,
+    scripts: 0,
+    seed: 7,
+};
+
+/// The round's inputs, by the number of ticks that ran before them, and the round's length.
+fn script(setup: &Setup) -> (BTreeMap<u64, Vec<Action>>, u64) {
+    let mut script: BTreeMap<u64, Vec<Action>> = BTreeMap::new();
+    let mut tick = 0;
+    for step in steps(setup, ROUND_WON).unwrap() {
+        match step {
+            Step::Inputs(inputs) => script.entry(tick).or_default().extend(inputs),
+            Step::Ticks(ticks) => tick += ticks,
+            Step::Observe(_) => {}
+        }
+    }
+    // A pause after the win, then Enter starts the next round.
+    let length = tick + 120;
+    script.entry(length - 1).or_default().push(Action::Restart);
+    (script, length)
+}
+
+struct Seat {
+    network: Network,
+    player: Player,
+    predictor: Predictor<Arena>,
+}
+
+impl Seat {
+    fn new(setup: &Arc<Setup>, host: &mut Host<Arena>, seed: u64) -> Self {
+        let link = Impairments {
+            delay: 75_000,
+            jitter: 5_000,
+            loss: Chance::percent(2),
+            duplicate: Chance::percent(1),
+            reorder: Chance::percent(1),
+            reorder_hold: 20_000,
+            ..Impairments::NONE
+        };
+        let mut network = Network::symmetric(seed, link);
+        let player = host.connect();
+        let mut predictor = Predictor::new(Arena::new(setup, 7), Config::DEFAULT);
+        predictor
+            .join(&mut network.endpoint(Side::B), 0)
+            .expect("a hello");
+        Seat {
+            network,
+            player,
+            predictor,
+        }
+    }
+}
+
+/// The counters at one moment.
+#[derive(Clone, Copy, Debug, Default)]
+struct Counters {
+    live: u64,
+    allocations: u64,
+    allocated: u64,
+    packets: u64,
+}
+
+impl Counters {
+    fn now(seats: &[Seat]) -> Self {
+        let packets = seats
+            .iter()
+            .map(|s| s.network.stats(Side::A).sent + s.network.stats(Side::B).sent)
+            .sum();
+        Counters {
+            live: LIVE.load(Relaxed),
+            allocations: ALLOCATIONS.load(Relaxed),
+            allocated: ALLOCATED.load(Relaxed),
+            packets,
+        }
+    }
+}
+
+/// What one stretch of whole rounds cost, per tick.
+#[derive(Clone, Copy, Debug)]
+struct PerTick {
+    allocations: f64,
+    allocated: f64,
+    packets: f64,
+}
+
+impl PerTick {
+    fn between(start: Counters, end: Counters, ticks: u64) -> Self {
+        let per = |a: u64, b: u64| (b - a) as f64 / ticks as f64;
+        PerTick {
+            allocations: per(start.allocations, end.allocations),
+            allocated: per(start.allocated, end.allocated),
+            packets: per(start.packets, end.packets),
+        }
+    }
+}
+
+/// Plays rounds until `ticks` ran, and gives the counters at the start of each round.
+fn play(ticks: u64) -> (Vec<Counters>, u64) {
+    let setup = Arc::new(Setup::from_texts(&DOCUMENTS).unwrap());
+    let (script, round) = script(&setup);
+    let mut host = Host::new(
+        Arena::new(&setup, 7),
+        HEADER,
+        kepler_server::Config {
+            tick_micros: TICK as u32,
+            ..kepler_server::Config::DEFAULT
+        },
+    )
+    .unwrap();
+    let mut seats: Vec<Seat> = (0..2)
+        .map(|seed| Seat::new(&setup, &mut host, seed))
+        .collect();
+    // The client's tick at which the player gave its next inputs, round by round.
+    let mut given = 0;
+    let mut starts = vec![];
+
+    for step in 0..ticks {
+        let time = step * TICK;
+        if step >= WAIT && (step - WAIT).is_multiple_of(round) {
+            starts.push(Counters::now(&seats));
+        }
+        for seat in &mut seats {
+            seat.network.advance_to(time);
+            let link = &mut seat.network.endpoint(Side::A);
+            for note in host.receive(seat.player, link, time).unwrap() {
+                match note {
+                    Note::Joined | Note::Queued { .. } | Note::Input { .. } => {}
+                    other => panic!("tick {step}: {other:?}"),
+                }
+            }
+        }
+        host.tick(time).unwrap();
+        for seat in &mut seats {
+            if host.players().any(|p| p == seat.player) {
+                host.send(seat.player, &mut seat.network.endpoint(Side::A))
+                    .unwrap();
+            }
+        }
+
+        for (i, seat) in seats.iter_mut().enumerate() {
+            let now = time + TICK / 2;
+            seat.network.advance_to(now);
+            let link = &mut seat.network.endpoint(Side::B);
+            let predictor = &mut seat.predictor;
+            predictor.receive(link, now).unwrap();
+            // The first client plays, the other watches.
+            if i == 0 && predictor.confirmed().is_some() {
+                let tick = predictor.tick();
+                while given < tick.saturating_sub(WAIT) {
+                    if let Some(actions) = script.get(&(given % round)) {
+                        for action in actions {
+                            predictor.input(action.clone()).unwrap();
+                        }
+                    }
+                    given += 1;
+                }
+            }
+            predictor.advance(now).unwrap();
+            predictor.send(link, now).unwrap();
+        }
+    }
+    (starts, round)
+}
+
+fn limit(limits: &Value, name: &str) -> f64 {
+    limits[name]
+        .as_f64()
+        .unwrap_or_else(|| panic!("no number {name} in gates/baselines/soak.json"))
+}
+
+/// The problems of a run: each names the measure and both numbers.
+fn problems(starts: &[Counters], round: u64, limits: &Value) -> Vec<String> {
+    let warm = limit(limits, "warm-up rounds") as usize;
+    let window = limit(limits, "rounds per window") as usize;
+    assert!(
+        starts.len() > warm + 2 * window,
+        "{} rounds are too few for {warm} to warm up and two windows of {window}",
+        starts.len()
+    );
+    let first = (starts[warm], starts[warm + window]);
+    let last = (starts[starts.len() - 1 - window], starts[starts.len() - 1]);
+    let ticks = window as u64 * round;
+    let (early, late) = (
+        PerTick::between(first.0, first.1, ticks),
+        PerTick::between(last.0, last.1, ticks),
+    );
+    println!(
+        "soak: {} rounds of {round} ticks; live heap {} B after the warm-up, {} B at the end",
+        starts.len(),
+        first.0.live,
+        last.1.live
+    );
+    println!("soak: per tick, first window {early:?}");
+    println!("soak: per tick, last window  {late:?}");
+
+    let mut problems = vec![];
+    let growth = last.1.live as f64 - first.0.live as f64;
+    let slack = limit(limits, "live heap growth, bytes");
+    if growth > slack {
+        problems.push(format!(
+            "the live heap grew by {growth} bytes, from {} after the warm-up to {} at the end, \
+             more than the {slack} that gates/baselines/soak.json allows",
+            first.0.live, last.1.live
+        ));
+    }
+    let rise = limit(limits, "rise per tick, percent");
+    let measures = [
+        ("allocations", early.allocations, late.allocations),
+        ("allocated bytes", early.allocated, late.allocated),
+        ("packets sent", early.packets, late.packets),
+    ];
+    for (what, early, late) in measures {
+        if late > early * (1.0 + rise / 100.0) {
+            problems.push(format!(
+                "{what} per tick rose from {early:.2} in the first window to {late:.2} in the \
+                 last, more than the {rise} % that gates/baselines/soak.json allows",
+            ));
+        }
+    }
+    problems
+}
+
+#[test]
+#[ignore = "minutes in a debug build: cargo xtask soak runs it"]
+fn thirty_minutes_of_arena_leak_nothing_and_get_no_slower() {
+    let ticks = std::env::var(TICKS_VAR).map_or(TICKS, |t| t.parse().expect(TICKS_VAR));
+    let limits: Value = serde_json::from_str(LIMITS).unwrap();
+    let (starts, round) = play(ticks);
+    let problems = problems(&starts, round, &limits);
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+/// The check itself: a leak and a rise each fail it, and name the numbers.
+#[test]
+fn the_check_names_a_leak_and_a_rise() {
+    let limits: Value = serde_json::json!({
+        "warm-up rounds": 1,
+        "rounds per window": 2,
+        "live heap growth, bytes": 100,
+        "rise per tick, percent": 5,
+    });
+    let flat = |i: u64| Counters {
+        live: 1000,
+        allocations: 10 * i,
+        allocated: 100 * i,
+        packets: 3 * i,
+    };
+    let steady: Vec<Counters> = (0..8).map(flat).collect();
+    assert_eq!(problems(&steady, 1, &limits), Vec::<String>::new());
+
+    let mut leak = steady.clone();
+    leak[7].live = 1101;
+    let found = problems(&leak, 1, &limits);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(
+        found[0].contains("grew by 101 bytes, from 1000"),
+        "{found:?}"
+    );
+
+    let mut rise = steady;
+    rise[7].allocations += 3;
+    let found = problems(&rise, 1, &limits);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(
+        found[0].contains("allocations per tick rose from 10.00 in the first window to 11.50"),
+        "{found:?}"
+    );
+}
