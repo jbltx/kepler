@@ -486,8 +486,9 @@ fn morph_targets_move_the_vertices_by_their_weights() {
     assert_eq!(part.targets.len(), 2);
     // Unwelded, as the triangle has no normals.
     assert_eq!(part.targets[0].positions[1], Vec3::Z);
-    // Moving vertex 1 out of the plane turns the face, so the flat normals change too.
-    assert!(part.targets[0].normals.iter().any(|n| *n != Vec3::ZERO));
+    // The normals are made flat, and a pose makes them again from the morphed faces.
+    assert!(part.flat);
+    assert!(part.targets.iter().all(|t| t.normals.is_empty()));
     let rest = &model.skin(&model.rest())[0];
     assert_eq!(rest.positions[1], Vec3::new(2.0, 0.0, 0.5));
     assert!(rest.normals.iter().all(|n| (n.length() - 1.0).abs() < 1e-5));
@@ -495,6 +496,14 @@ fn morph_targets_move_the_vertices_by_their_weights() {
     let model = morphing(|g| g.json["nodes"][0]["weights"] = json!([0.0, 2.0])).unwrap();
     let rest = &model.skin(&model.rest())[0];
     assert_eq!(rest.positions[1..3], [P1, Vec3::new(2.0, 3.0, 0.0)]);
+    // Both targets at once turn the face otherwise than the sum of what each turns it.
+    let model = morphing(|g| g.json["nodes"][0]["weights"] = json!([1.0, 1.0])).unwrap();
+    let rest = &model.skin(&model.rest())[0];
+    let [a, b, c] = [P0, P1 + Vec3::Z, P2 + Vec3::X];
+    let face = (b - a).cross(c - a).normalized().unwrap();
+    for n in &rest.normals {
+        assert!((*n - face).length() < 1e-5, "{n:?} isn't {face:?}");
+    }
     // Without weights, none of each.
     let model = morphing(|g| {
         g.json["meshes"][0]

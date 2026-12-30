@@ -136,20 +136,34 @@ fn shadow(in: Input) -> @builtin(position) vec4f {
     return caster * vec4f(world, 1.0);
 }
 
-@vertex
-fn vertex(in: Input) -> Point {
+// All of a point but its position on the picture.
+fn point(in: Input) -> Point {
     var out: Point;
     out.local = local_position(in);
     out.world = in.center + rotate(in.rotation, out.local);
     // Boxes have normals along an axis and round things the same size on each, so no size here.
     out.normal = rotate(in.rotation, in.normal);
-    out.position = globals.picture_from_world * vec4f(out.world, 1.0);
     out.color = vec4f(pow(in.color.rgb, vec3f(2.2)), in.color.a);
     out.uv = in.uv;
     out.uv1 = in.uv1;
     out.vertex_color = in.vertex_color;
     out.glow = in.glow;
     out.material = in.material;
+    return out;
+}
+
+@vertex
+fn vertex(in: Input) -> Point {
+    var out = point(in);
+    out.position = globals.picture_from_world * vec4f(out.world, 1.0);
+    return out;
+}
+
+// For the shadow of a figure whose mask cuts holes, with `cutout`, so that a hole casts none.
+@vertex
+fn shadow_cutout(in: Input) -> Point {
+    var out = point(in);
+    out.position = caster * vec4f(out.world, 1.0);
     return out;
 }
 
@@ -348,8 +362,8 @@ fn lighting(in: Point, front: bool) -> Shaded {
     return Shaded(vec4f(hazy, shown), normal, vec4f(s.roughness, s.metalness, 0.0, 1.0));
 }
 
-// The depth of a figure whose mask cuts holes, for the first pass of culling: it drops what
-// `lighting` drops, and shades nothing.
+// The depth of a figure whose mask cuts holes, for the first pass of culling and for shadows: it
+// drops what `lighting` drops, and shades nothing.
 @fragment
 fn cutout(in: Point) {
     let picture = textureSample(base_color, picture_sampler, map_uv(0u, in));

@@ -519,6 +519,7 @@ mod tests {
                 colors: Arc::from([]),
                 textures: Textures::default(),
                 targets: vec![],
+                flat: false,
             }],
             clips: vec![Clip {
                 name: "cast".into(),

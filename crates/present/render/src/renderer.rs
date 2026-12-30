@@ -417,6 +417,8 @@ pub struct Renderer {
     /// `area_pipelines`.
     pub(crate) has_areas: bool,
     shadow: wgpu::RenderPipeline,
+    /// For the shadows of figures whose mask cuts holes: it reads their pictures and look.
+    shadow_cutout: wgpu::RenderPipeline,
     /// [`GLOBALS`] of them, [`GLOBALS_STRIDE`] apart.
     globals: wgpu::Buffer,
     globals_group: wgpu::BindGroup,
@@ -628,7 +630,22 @@ impl Renderer {
             &caster,
             "shadow",
             Target::Picture,
-            Writes::Shadow,
+            Writes::Shadow { cutout: false },
+            Variant::default(),
+        );
+        // The pictures are in group 2, as for the pictures; group 1, the atlas, isn't read.
+        let caster_cutout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("shadow cutout"),
+            bind_group_layouts: &[Some(&atlas.caster_layout), None, Some(&textures.layout)],
+            immediate_size: 0,
+        });
+        let shadow_cutout = pipeline(
+            device,
+            &shader,
+            &caster_cutout,
+            "shadow_cutout",
+            Target::Picture,
+            Writes::Shadow { cutout: true },
             Variant::default(),
         );
         let mut renderer = Self {
@@ -641,6 +658,7 @@ impl Renderer {
             depth_pipelines: BTreeMap::new(),
             has_areas: false,
             shadow,
+            shadow_cutout,
             globals,
             globals_group,
             atlas,
@@ -1174,8 +1192,9 @@ impl Renderer {
                 timestamp_writes: meter.render(timed),
                 ..Default::default()
             });
-            pass.set_pipeline(&self.shadow);
             for (slot, t) in tiles {
+                // The figures of the last tile may have left the pipeline of cutouts.
+                pass.set_pipeline(&self.shadow);
                 #[allow(clippy::cast_precision_loss)] // Within the atlas.
                 pass.set_viewport(
                     t.x as f32,
@@ -1562,7 +1581,7 @@ impl Renderer {
     }
 
     /// Into `target` with the pipeline of each, or into the shadow atlas with `None`. Lines and
-    /// points cast no shadows.
+    /// points cast no shadows, and a mask cuts holes in the shadow as in the picture.
     fn figures(
         &self,
         pass: &mut wgpu::RenderPass<'_>,
@@ -1594,6 +1613,7 @@ impl Renderer {
         pass.set_vertex_buffer(1, instances.slice(..));
         pass.set_index_buffer(self.figure_indices.slice(..), wgpu::IndexFormat::Uint32);
         let mut current = None;
+        let mut cutting = None;
         for (draw, instances) in some.iter().map(|(f, i)| (&figures.draws[*f], i)) {
             // A browser warns about a draw of nothing.
             if draw.indices.is_empty() {
@@ -1608,7 +1628,20 @@ impl Renderer {
                     pass.set_bind_group(2, self.textures.group(&draw.set), &[draw.look]);
                 }
                 None if draw.variant.topology != Topology::Triangles => continue,
-                None => {}
+                None => {
+                    if cutting != Some(draw.cutout) {
+                        let cut = draw.cutout;
+                        pass.set_pipeline(if cut {
+                            &self.shadow_cutout
+                        } else {
+                            &self.shadow
+                        });
+                        cutting = Some(cut);
+                    }
+                    if draw.cutout {
+                        pass.set_bind_group(2, self.textures.group(&draw.set), &[draw.look]);
+                    }
+                }
             }
             pass.draw_indexed(draw.indices.clone(), draw.base, instances.clone());
             count.draws += 1;
@@ -1957,8 +1990,9 @@ impl ScenePass {
 /// What a pipeline that draws figures writes.
 #[derive(Clone, Copy)]
 enum Writes<'a> {
-    /// Depth only, for the shadow map, from both sides and with one sample.
-    Shadow,
+    /// Depth only, for the shadow map, from both sides and with one sample. With `cutout`, it
+    /// drops what a mask cuts out, so that a hole casts no shadow.
+    Shadow { cutout: bool },
     /// Depth only, as the picture would: for the first pass of culling, which reads nothing
     /// else. With `cutout`, it drops what a mask cuts out, so that a hole hides nothing.
     Depth { cutout: bool },
@@ -1979,7 +2013,7 @@ fn pipeline(
 ) -> wgpu::RenderPipeline {
     let colors = match writes {
         Writes::Colors(colors) => colors,
-        Writes::Shadow | Writes::Depth { .. } => &[],
+        Writes::Shadow { .. } | Writes::Depth { .. } => &[],
     };
     let blend = variant.blend.then_some(wgpu::BlendState::ALPHA_BLENDING);
     // Only light blends. A surface that lets the one behind show has no normal of its own.
@@ -1998,8 +2032,8 @@ fn pipeline(
         })
         .collect();
     let entry = match writes {
-        Writes::Shadow | Writes::Depth { cutout: false } => None,
-        Writes::Depth { cutout: true } => Some("cutout"),
+        Writes::Shadow { cutout: false } | Writes::Depth { cutout: false } => None,
+        Writes::Shadow { cutout: true } | Writes::Depth { cutout: true } => Some("cutout"),
         Writes::Colors(colors) if colors.len() > 1 => Some("fragment_layers"),
         Writes::Colors(_) => Some("fragment"),
     };
@@ -2008,7 +2042,7 @@ fn pipeline(
         Topology::Lines => wgpu::PrimitiveTopology::LineList,
         Topology::Points => wgpu::PrimitiveTopology::PointList,
     };
-    let shadow = matches!(writes, Writes::Shadow);
+    let shadow = matches!(writes, Writes::Shadow { .. });
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some(vertex),
         layout: Some(layout),
