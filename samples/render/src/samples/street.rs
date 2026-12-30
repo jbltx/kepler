@@ -177,7 +177,9 @@ pub fn sample() -> Sample {
         about: "1,370 figures, two million triangles, nearly all in yards behind the houses. Culling \
                 on the graphics card draws only those that show.",
         toggles: vec![
-            Toggle::culling(true),
+            // Off, as the renderer's default: on an M1 Max it still costs more than it saves
+            // here, see #755.
+            Toggle::culling(false),
             Toggle::stage("tone_map", "Tone mapping (ACES)", true),
             Toggle::stage("fxaa", "FXAA", true),
         ],
