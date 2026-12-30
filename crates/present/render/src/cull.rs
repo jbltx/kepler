@@ -979,12 +979,13 @@ mod tests {
     /// it read up to two texels before the rectangle, and kept many of those.
     #[test]
     fn figures_well_below_the_roof_are_hidden_and_those_above_it_kept() {
-        let gpu = match pollster::block_on(Gpu::new()) {
-            Ok(gpu) => gpu,
+        // Without a card, a device that draws nothing still checks each call.
+        let (gpu, draws) = match pollster::block_on(Gpu::new()) {
+            Ok(gpu) => (gpu, true),
             Err(e) => {
                 use std::io::Write;
                 let _ = writeln!(std::io::stderr(), "SKIPPED the tightness of culling: {e}");
-                return;
+                (Gpu::noop(), false)
             }
         };
         // Neither side a multiple of a block: some levels have an odd size.
@@ -1009,6 +1010,10 @@ mod tests {
             }
         }
         let kept = kept(&gpu, size, roof, 10.0, &spheres);
+        assert_eq!(kept.len(), spheres.len());
+        if !draws {
+            return;
+        }
         #[allow(clippy::cast_precision_loss)]
         let roof = roof as f32;
         let (mut below, mut hidden) = (0, 0);
