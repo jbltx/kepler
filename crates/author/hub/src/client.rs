@@ -2,7 +2,7 @@
 
 use std::{
     fmt, fs,
-    io::ErrorKind,
+    io::{self, ErrorKind},
     net::{Ipv4Addr, SocketAddr, TcpStream},
     path::Path,
     time::Duration,
@@ -31,6 +31,8 @@ use crate::{
 
 /// Longer than any wait: the hub answers one after a minute at most.
 const ANSWER: Duration = Duration::from_secs(120);
+/// Connections to a hub on another machine, if it hangs up on each before the WebSocket begins.
+const TRIES: u32 = 3;
 /// The hub is trusted, but a broken one must not take all the memory.
 const MAX_REPLY: usize = 256 << 20;
 
@@ -68,6 +70,35 @@ impl fmt::Display for Trouble {
 
 pub(crate) fn broken(why: impl ToString) -> Trouble {
     Trouble::Broken(why.to_string())
+}
+
+/// Whether the hub closed the connection before it heard a request. Not an error of TLS: then it
+/// spoke, and said no.
+fn hung_up(e: &io::Error) -> bool {
+    let closed = matches!(
+        e.kind(),
+        ErrorKind::UnexpectedEof | ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted
+    );
+    closed && !e.get_ref().is_some_and(|e| e.is::<rustls::Error>())
+}
+
+/// Why a hub on another machine didn't let this program begin a WebSocket.
+fn refusal(e: Error, host: &str) -> Trouble {
+    match e {
+        Error::Http(response) if response.status() == StatusCode::UNAUTHORIZED => {
+            Trouble::Refused("it doesn't know your token. Maybe somebody withdrew it".into())
+        }
+        Error::Io(e) => match e.get_ref().and_then(|e| e.downcast_ref()) {
+            Some(rustls::Error::InvalidCertificate(why)) => Trouble::Refused(format!(
+                "this machine doesn't trust its certificate: {why}. If it signed that itself, \
+                 ask the owner for the fingerprint"
+            )),
+            Some(rustls::Error::General(why)) => Trouble::Refused(why.clone()),
+            Some(wrong) => Trouble::Refused(format!("it doesn't speak our TLS: {wrong}")),
+            None => Trouble::Away(e.to_string()),
+        },
+        _ => Trouble::Refused(format!("what answers at {host} is no hub")),
+    }
 }
 
 /// Begins a WebSocket. The inner error says what else than the limits of the hub was in the way.
@@ -137,33 +168,30 @@ impl Client {
     }
 
     /// Joins a hub over TLS. That proves who the hub is before it sees the token.
+    ///
+    /// `reach` opens a new connection. A hub that hangs up before the WebSocket begins gets a few
+    /// more: over a bad network, or at one of its limits, it closes a connection now and then.
     pub(crate) fn enter(
-        line: Line,
-        address: SocketAddr,
+        mut reach: impl FnMut() -> Result<(SocketAddr, Line), Trouble>,
         host: &str,
         token: &Token,
     ) -> Result<Self, Trouble> {
-        // Nobody sent a request yet, so whatever went wrong here can be tried again.
-        let shaken =
-            shake(line, &format!("wss://{host}/"), token.reveal()).map_err(|e| match e {
-                Trouble::Broken(why) => Trouble::Away(why),
-                other => other,
-            })?;
-        let (socket, _) = shaken.map_err(|e| match e {
-            Error::Http(response) if response.status() == StatusCode::UNAUTHORIZED => {
-                Trouble::Refused("it doesn't know your token. Maybe somebody withdrew it".into())
+        let mut tries = 0;
+        let (socket, address) = loop {
+            tries += 1;
+            let (address, line) = reach()?;
+            // Nobody sent a request yet, so whatever went wrong here can be tried again.
+            let shaken =
+                shake(line, &format!("wss://{host}/"), token.reveal()).map_err(|e| match e {
+                    Trouble::Broken(why) => Trouble::Away(why),
+                    other => other,
+                })?;
+            match shaken {
+                Ok((socket, _)) => break (socket, address),
+                Err(Error::Io(e)) if tries < TRIES && hung_up(&e) => {}
+                Err(e) => return Err(refusal(e, host)),
             }
-            Error::Io(e) => match e.get_ref().and_then(|e| e.downcast_ref()) {
-                Some(rustls::Error::InvalidCertificate(why)) => Trouble::Refused(format!(
-                    "this machine doesn't trust its certificate: {why}. If it signed that itself, \
-                     ask the owner for the fingerprint"
-                )),
-                Some(rustls::Error::General(why)) => Trouble::Refused(why.clone()),
-                Some(wrong) => Trouble::Refused(format!("it doesn't speak our TLS: {wrong}")),
-                None => Trouble::Away(e.to_string()),
-            },
-            _ => Trouble::Refused(format!("what answers at {host} is no hub")),
-        })?;
+        };
         Ok(Self {
             socket,
             address,
