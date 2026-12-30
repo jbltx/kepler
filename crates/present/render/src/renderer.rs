@@ -6,6 +6,7 @@ use crate::light::lamps;
 use crate::mesh::{Mesh, Vertex, capsule, cube};
 use crate::post::{Camera, Passes, scene::Scene};
 use crate::shadow::{Atlas, CASTER_STRIDE, Plan, ShadowBudget, seen};
+use crate::skin::Skinner;
 use crate::stats::{Meter, Stats, bytes};
 use crate::texture::{Look, Set, Textures};
 use crate::view::{Matrix, face_matrix};
@@ -192,6 +193,9 @@ struct Figures {
     indices: Vec<u32>,
     /// Those that blend last, the farthest from the eye first, as each shows what is behind it.
     draws: Vec<Draw>,
+    /// The vertices that a skin moves, and the matrices of the joints, for [`Skinner`].
+    skinned: Vec<crate::skin::Item>,
+    matrices: Vec<[f32; 16]>,
 }
 
 /// What a figure needs from its draw, besides its own instance.
@@ -215,6 +219,8 @@ impl Alike<'_> {
             Arc::ptr_eq(a, b) || a[..] == b[..]
         }
         !self.variant.blend
+            && a.skin.is_none()
+            && b.skin.is_none()
             && self.casts == other.casts
             && self.variant == other.variant
             && self.set == other.set
@@ -257,7 +263,8 @@ fn grouped<'f>(
     let mut found: BTreeMap<(Variant, Set, bool, [usize; 5]), Vec<usize>> = BTreeMap::new();
     for kind in kinds {
         let figure = kind.figure;
-        if !instanced || kind.variant.blend {
+        // Each skin has its own pose, so a figure with one is alone in its draw.
+        if !instanced || kind.variant.blend || figure.skin.is_some() {
             groups.push((kind, vec![figure]));
             continue;
         }
@@ -331,10 +338,12 @@ impl Figures {
                     }),
             );
             all.indices.extend(figure.indices.iter());
+            let base_vertex = u32::try_from(base).expect("fewer vertices than memory holds");
+            crate::skin::items(figure, base_vertex, &mut all.skinned, &mut all.matrices);
             let first = count(instances.len());
             instances.extend(members.iter().map(|f| Instance::figure(f)));
             // The members share their positions: one pass over them serves all.
-            let sphere = crate::sphere(&figure.positions);
+            let sphere = figure.own_sphere();
             bounds.extend(members.iter().map(|f| f.placed(sphere)));
             all.draws.push(Draw {
                 indices: start..count(all.indices.len()),
@@ -482,6 +491,8 @@ pub struct Renderer {
     instances: wgpu::Buffer,
     /// For [`Figure`]s: vertices and indices, which grow as needed.
     figure_vertices: wgpu::Buffer,
+    /// Moves the vertices of figures with a skin in `figure_vertices`.
+    skinner: Skinner,
     figure_indices: wgpu::Buffer,
     /// The pictures of figures, and plain ones for things.
     textures: Textures,
@@ -711,7 +722,12 @@ impl Renderer {
             occlusion: Culling::Off,
             culler: Culler::new(gpu),
             shadow_instances: instance_buffer(device, 1024),
-            figure_vertices: buffer(device, 1 << 16, BufferUsages::VERTEX),
+            figure_vertices: buffer(
+                device,
+                1 << 16,
+                BufferUsages::VERTEX | BufferUsages::STORAGE,
+            ),
+            skinner: Skinner::new(device),
             figure_indices: buffer(device, 1 << 16, BufferUsages::INDEX),
             textures,
             samples: SAMPLES,
@@ -1083,8 +1099,10 @@ impl Renderer {
             gpu,
             &mut self.figure_vertices,
             bytemuck::cast_slice(&figures.vertices),
-            BufferUsages::VERTEX,
+            BufferUsages::VERTEX | BufferUsages::STORAGE,
         );
+        let vertices = &self.figure_vertices;
+        (self.skinner).run(gpu, vertices, &figures.skinned, &figures.matrices);
         write(
             gpu,
             &mut self.figure_indices,
@@ -1783,7 +1801,7 @@ impl Renderer {
 }
 
 /// Writes `bytes` to the start of `buffer`, which first grows if they don't fit.
-fn write(gpu: &Gpu, buffer: &mut wgpu::Buffer, bytes: &[u8], usage: BufferUsages) {
+pub(crate) fn write(gpu: &Gpu, buffer: &mut wgpu::Buffer, bytes: &[u8], usage: BufferUsages) {
     if bytes.len() as u64 > buffer.size() {
         *buffer = self::buffer(&gpu.device, bytes.len().next_power_of_two(), usage);
     }
@@ -1792,7 +1810,7 @@ fn write(gpu: &Gpu, buffer: &mut wgpu::Buffer, bytes: &[u8], usage: BufferUsages
     }
 }
 
-fn buffer(device: &wgpu::Device, size: usize, usage: BufferUsages) -> wgpu::Buffer {
+pub(crate) fn buffer(device: &wgpu::Device, size: usize, usage: BufferUsages) -> wgpu::Buffer {
     device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("figures"),
         size: size as u64,
