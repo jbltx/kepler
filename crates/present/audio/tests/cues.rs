@@ -82,6 +82,20 @@ fn wrong_sounds_say_what_is_wrong() {
     }
     let hidden = entry("A", "", "a.wav", "") + &entry("A", "effect = \"E\"\n", "b.wav", "");
     assert!(error(hidden).ends_with("comes first and hides it"));
+    let effect = "effect = \"E\"\n";
+    let same_effect = entry("A", effect, "a.wav", "") + &entry("A", effect, "b.wav", "");
+    assert_eq!(
+        error(same_effect),
+        "sounds.toml: b.wav: another entry has its tag and effect, and comes first"
+    );
+    let same_tag = entry("A", "", "a.wav", "") + &entry("A", "", "b.wav", "");
+    assert_eq!(
+        error(same_tag),
+        "sounds.toml: b.wav: another entry has its tag and effect, and comes first"
+    );
+    let other_effect =
+        entry("A", effect, "a.wav", "") + &entry("A", "effect = \"F\"\n", "b.wav", "");
+    assert!(Sounds::new(&other_effect).is_ok());
     let fire = "[[sound]]\ntag = \"A\"\nfile = \"a.wav\"\nplaceholder = \"burst\"\n";
     assert!(error(fire.into()).starts_with("sounds.toml: "));
     let unknown = entry("A", "", "a.wav", "pitch = 2");

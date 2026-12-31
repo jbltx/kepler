@@ -67,8 +67,9 @@ impl Sounds {
     /// Reads a `sounds.toml`.
     ///
     /// # Errors
-    /// If it doesn't parse, two sounds share a file, a volume isn't in (0, 4], or an entry for one
-    /// effect comes after the one for any effect with its tag, which would hide it.
+    /// If it doesn't parse, two sounds share a file, two entries share a tag and an effect (or a
+    /// tag and no effect), a volume isn't in (0, 4], or an entry for one effect comes after the one
+    /// for any effect with its tag. [`Sounds::get`] picks the first, so the other would never play.
     pub fn new(text: &str) -> Result<Self, String> {
         let file: File = toml::from_str(text).map_err(|e| format!("sounds.toml: {e}"))?;
         let sounds = file.sound;
@@ -76,6 +77,12 @@ impl Sounds {
             let fail = |why: &str| Err(format!("sounds.toml: {}: {why}", sound.file));
             if sounds[..at].iter().any(|s| s.file == sound.file) {
                 return fail("another sound has this file");
+            }
+            if sounds[..at]
+                .iter()
+                .any(|s| s.tag == sound.tag && s.effect == sound.effect)
+            {
+                return fail("another entry has its tag and effect, and comes first");
             }
             if !(sound.volume > 0.0 && sound.volume <= LOUDEST) {
                 return fail("its volume isn't above 0 and at most 4");
