@@ -355,3 +355,19 @@ fn the_rewind_leaves_the_state_and_its_hash_alone() {
     assert_eq!(host.game().world().hash().unwrap(), before);
     assert_eq!(host.game().target().x, 100.0, "the target is where it is");
 }
+
+#[test]
+fn a_host_with_send_parts_moves_to_another_thread() {
+    // A server runs its host on a thread of its own, with or without compensation.
+    fn send<T: Send>(_: &T) {}
+    let off = Host::new(Gallery::new(), HEADER, Config::DEFAULT).unwrap();
+    let on = Host::new(Gallery::new(), HEADER, Config::DEFAULT)
+        .unwrap()
+        .compensate(Shots, LIMIT);
+    send(&off);
+    send(&on);
+    let limit = std::thread::spawn(move || on.rewind().map(|rewind| rewind.limit()))
+        .join()
+        .unwrap();
+    assert_eq!(limit, Some(LIMIT));
+}

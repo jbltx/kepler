@@ -114,7 +114,8 @@ pub trait Hits<G: Game> {
 
 /// The host's side of lag compensation.
 struct Compensation<G: Game> {
-    hits: Box<dyn Hits<G>>,
+    /// `Send`, so that a host of a `Send` game, input and rules can move to a server thread.
+    hits: Box<dyn Hits<G> + Send>,
     rewind: Rewind,
     scratch: Vec<Body>,
 }
@@ -284,7 +285,7 @@ impl<G: Game, R: Rules<G::Input>> Host<G, R> {
     /// such as 12 for 200 ms at 60 ticks a second, and judges each shot of a player against them
     /// before the game takes it. A shot from further back is judged at the limit.
     #[must_use]
-    pub fn compensate(mut self, hits: impl Hits<G> + 'static, limit: u64) -> Self {
+    pub fn compensate(mut self, hits: impl Hits<G> + Send + 'static, limit: u64) -> Self {
         let mut compensation = Compensation {
             hits: Box::new(hits),
             rewind: Rewind::new(limit),
