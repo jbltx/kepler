@@ -1,5 +1,8 @@
 //! `kepler serve-game`: runs a game for clients on other processes or devices, over the
 //! WebTransport sockets of `kepler-wire`, as decision 6 says. `kepler-server`'s `Host` runs it.
+//! With `--hub` it hosts the hub of the project too, whose player sessions drive the goblins.
+
+mod stage;
 
 use std::{
     cell::Cell,
@@ -12,24 +15,32 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering::SeqCst},
     },
+    thread,
     time::{Duration, Instant},
 };
 
 use kepler_arena::{Arena, Input};
+use kepler_hub::{Found, Limits, Others, Server};
 use kepler_replay::Game;
 use kepler_server::{Config, Host, Note, Player, Rules};
 use kepler_wire::socket::{Connection, Listener};
 use lexopt::{Arg, Parser, ValueExt};
 
 use crate::{
+    audit,
     games::{Documents, Start},
+    hub::find_project,
     lag::{Lag, Lagged},
     play::{DONE, Failure, exit, may_replace, write, wrong},
+    player,
 };
+use stage::Calls;
 
 const USAGE: &str = "usage: kepler serve-game [<folder>] [--port <port>] [--lan] [--tick-rate <n>]
                          [--players <n>] [--ticks <n>] [--out <file>] [--keep <n>]
                          [--lag <ms>] [--loss <percent>]
+                         [--hub [--project <folder>]
+                                [--listen <ip>:<port> --cert <pem> --key <pem> [--shared-address]]]
 
 Runs arena for players on other programs and devices, over WebTransport. The first player that
 joins drives the hero, and the others watch. When it leaves, the next one drives.
@@ -51,6 +62,22 @@ joins drives the hero, and the others watch. When it leaves, the next one drives
                    don't say, at most 10000
   --loss <percent> drops this percent of the datagrams each way, 0 if you don't say. A lost
                    packet of a reliable message is sent again, one simulated round trip later
+  --hub            hosts the hub of the project too, with this run as its stage: its player
+                   sessions drive the goblins, with decisions and words. They go into the run at a
+                   tick, so the replay has them and every player sees them. Players can't send them
+  --project <folder>
+                   the project of the hub. Otherwise this folder, or the next one above it with a
+                   .kepler/hub.json, which must name the agents and give them the role player
+  --listen, --cert, --key, --shared-address
+                   let agents on other machines into the hub, as for `kepler hub serve`
+
+A Claude session joins the hub as a player, from the project's folder (see docs/characters.md):
+  kepler hub --as claude open --role player \"play goblin-1\"
+  echo '{\"type\":\"drive\",\"game\":\"arena\",\"character\":\"goblin-1\"}' | kepler hub --as claude call
+  echo '{\"type\":\"sense\"}' | kepler hub --as claude call
+  echo '{\"type\":\"act\",\"action\":{\"walk\":[1,0]}}' | kepler hub --as claude call
+  echo '{\"type\":\"act\",\"action\":{\"say\":\"Who goes there?\"}}' | kepler hub --as claude call
+or through `kepler mcp`, which gives it the same as tools. A decision holds for 120 ticks.
 
 At the start it makes a new self-signed certificate and prints its SHA-256. A client needs it to
 join, such as `kepler-player --join <url> --cert-hash <hash>`, or the web player's page with
@@ -72,6 +99,8 @@ const WATCH: &[u8] = b"watch";
 const DRIVE: &[u8] = b"drive";
 /// Where `apps/player/web/run.mjs` serves the web player's page.
 const PAGE_PORT: u16 = 8114;
+/// How long the server waits at most, while a hub runs, before it answers the calls of sessions.
+const POLL: Duration = Duration::from_millis(5);
 /// The most simulated lag, in milliseconds.
 const MOST_LAG: u32 = 10_000;
 /// How long a lagged server waits, past two round trips, for each player to keep the last tick.
@@ -88,6 +117,16 @@ struct Options {
     out: Option<PathBuf>,
     keep: u64,
     lag: Lag,
+    hub: Option<HubOptions>,
+}
+
+/// The hub that `--hub` hosts.
+#[derive(Debug, Default, PartialEq)]
+struct HubOptions {
+    project: Option<PathBuf>,
+    /// `--listen`, `--cert` and `--key`.
+    others: Option<(SocketAddr, PathBuf, PathBuf)>,
+    shared_address: bool,
 }
 
 impl Default for Options {
@@ -102,6 +141,7 @@ impl Default for Options {
             out: None,
             keep: Config::DEFAULT.keep,
             lag: Lag::default(),
+            hub: None,
         }
     }
 }
@@ -120,7 +160,13 @@ pub fn run(mut args: Parser) -> ExitCode {
 /// `None` for `--help`.
 fn parse(args: &mut Parser) -> Result<Option<Options>, Failure> {
     let mut options = Options::default();
+    let mut hub = HubOptions::default();
+    let (mut on, mut only_hub) = (false, None);
+    let (mut listen, mut cert, mut key) = (None, None, None);
     while let Some(arg) = args.next()? {
+        if let Arg::Long(name @ ("project" | "listen" | "cert" | "key" | "shared-address")) = arg {
+            only_hub = Some(name.to_owned());
+        }
         match arg {
             Arg::Long("help") | Arg::Short('h') => return Ok(None),
             Arg::Value(folder) if options.folder.is_none() => {
@@ -135,8 +181,32 @@ fn parse(args: &mut Parser) -> Result<Option<Options>, Failure> {
             Arg::Long("keep") => options.keep = args.value()?.parse()?,
             Arg::Long("lag") => options.lag.millis = args.value()?.parse()?,
             Arg::Long("loss") => options.lag.loss = args.value()?.parse()?,
+            Arg::Long("hub") => on = true,
+            Arg::Long("project") => hub.project = Some(PathBuf::from(args.value()?)),
+            Arg::Long("listen") => listen = Some(args.value()?.parse()?),
+            Arg::Long("cert") => cert = Some(PathBuf::from(args.value()?)),
+            Arg::Long("key") => key = Some(PathBuf::from(args.value()?)),
+            Arg::Long("shared-address") => hub.shared_address = true,
             other => return Err(other.unexpected().into()),
         }
+    }
+    if on {
+        hub.others = match (listen, cert, key) {
+            (None, None, None) => None,
+            (Some(address), Some(cert), Some(key)) => Some((address, cert, key)),
+            _ => {
+                let why = "other machines need TLS. Use --listen, --cert and --key together";
+                return Err(wrong(why));
+            }
+        };
+        if hub.shared_address && hub.others.is_none() {
+            return Err(wrong(
+                "--shared-address is about other machines. Use it with --listen",
+            ));
+        }
+        options.hub = Some(hub);
+    } else if let Some(name) = only_hub {
+        return Err(wrong(format!("--{name} belongs to the hub: add --hub")));
     }
     if !(1..=1000).contains(&options.tick_rate) {
         return Err(wrong("--tick-rate takes 1 to 1000 ticks a second"));
@@ -168,8 +238,8 @@ fn documents(folder: Option<&Path>) -> Result<Documents, Failure> {
     Documents::read(&entities)
 }
 
-/// Who drives the hero: the first player that joined and is still there. Nobody sends a goblin's
-/// decision or words: those come from the hub's sessions.
+/// Who drives the hero: the first player that joined and is still there. No player sends a
+/// goblin's decision or words: with `--hub`, those come from the hub's sessions, see [`stage`].
 #[derive(Clone, Default)]
 struct Driver(Rc<Cell<Option<Player>>>);
 
@@ -243,6 +313,10 @@ fn serve(options: &Options) -> Result<u8, Failure> {
         driver.clone(),
     )
     .map_err(|e| failed(e.to_string()))?;
+    let calls = match &options.hub {
+        Some(hub) => Some(start_hub(hub)?),
+        None => None,
+    };
 
     let ip: IpAddr = if options.lan {
         Ipv4Addr::UNSPECIFIED.into()
@@ -304,7 +378,11 @@ fn serve(options: &Options) -> Result<u8, Failure> {
         // Takes new players while it waits for the tick, and hands each socket what the
         // simulated network delivers meanwhile.
         loop {
-            let wake = next_out(&seats, start).map_or(due, |out| out.min(due));
+            let mut wake = next_out(&seats, start).map_or(due, |out| out.min(due));
+            if let Some(calls) = &calls {
+                calls.answer(&mut host);
+                wake = wake.min(Instant::now() + POLL);
+            }
             let left = wake.saturating_duration_since(Instant::now());
             if let Some(connection) = listener.wait_accept(left) {
                 let player = host.connect();
@@ -343,6 +421,9 @@ fn serve(options: &Options) -> Result<u8, Failure> {
         }
         pump(&mut seats, micros(start.elapsed()));
     }
+    // No call is answered after the last tick: its input would come after the end of the replay.
+    // Each call that waits hears that the run ended.
+    drop(calls);
     if !options.lag.is_none() {
         settle(
             &mut host,
@@ -371,6 +452,54 @@ fn serve(options: &Options) -> Result<u8, Failure> {
         replay.last()
     );
     Ok(DONE)
+}
+
+/// Starts the hub of the project on a thread of its own, with this run as its stage. Its calls
+/// wait until the loop answers them.
+fn start_hub(options: &HubOptions) -> Result<Calls<Host<Arena, Driver>>, Failure> {
+    let failed = |why: String| Failure(crate::play::FAILED, why);
+    let project = find_project(options.project.clone()).map_err(|e| failed(e.to_string()))?;
+    let limits = Limits {
+        by_address: !options.shared_address,
+        ..Limits::default()
+    };
+    let playtests = player::playtests().map_err(failed)?;
+    let found = Server::start(&project, limits, Some(playtests)).map_err(failed)?;
+    let Found::Here(mut server) = found else {
+        let why = "a hub of this project runs already. Stop it, so that this one can host arena";
+        return Err(failed(why.into()));
+    };
+    let outside = match &options.others {
+        Some((address, certificate, key)) => {
+            let others = Others {
+                address: *address,
+                certificate: certificate.clone(),
+                key: key.clone(),
+            };
+            Some(server.let_others_in(&others).map_err(failed)?)
+        }
+        None => None,
+    };
+    server.answer_looks(audit::answer);
+    let (desk, calls) = stage::desk();
+    server.play_on(Box::new(desk));
+    println!(
+        "the hub listens on {}, and its player sessions drive the goblins",
+        server.address()
+    );
+    if let Some((address, fingerprint)) = outside {
+        println!("other machines reach the hub on {address}, with the fingerprint {fingerprint}");
+    }
+    thread::Builder::new()
+        .name("hub".into())
+        .spawn(move || {
+            // The hub ends with the process. A session's lease ends with it too.
+            if let Err(e) = server.run() {
+                eprintln!("the hub stopped: {e}");
+            }
+        })
+        .map_err(|e| failed(e.to_string()))?;
+    Ok(calls)
 }
 
 /// How long a lagged server waits for what it sent to arrive: two round trips and [`SETTLE`].
@@ -629,6 +758,7 @@ mod tests {
                 out: Some("run.replay".into()),
                 keep: 0,
                 lag: Lag::default(),
+                hub: None,
             }
         );
         let options = parsed(&["--lag", "150", "--loss", "5"]).unwrap().unwrap();
@@ -649,6 +779,39 @@ mod tests {
         let said = parsed(&["--players", "65"]).unwrap_err();
         assert_eq!(said, "--players takes 1 to 64");
         assert!(parsed(&["a", "b"]).is_err());
+
+        let options = parsed(&["--hub", "--project", "p"]).unwrap().unwrap();
+        let hub = HubOptions {
+            project: Some("p".into()),
+            ..HubOptions::default()
+        };
+        assert_eq!(options.hub, Some(hub));
+        let tls = [
+            "--listen",
+            "0.0.0.0:7000",
+            "--cert",
+            "c.pem",
+            "--key",
+            "k.pem",
+        ];
+        let options = parsed(&[&["--hub", "--shared-address"], &tls[..]].concat());
+        let hub = options.unwrap().unwrap().hub.unwrap();
+        assert!(hub.shared_address);
+        let others = (
+            "0.0.0.0:7000".parse().unwrap(),
+            "c.pem".into(),
+            "k.pem".into(),
+        );
+        assert_eq!(hub.others, Some(others));
+        let said = parsed(&["--project", "p"]).unwrap_err();
+        assert_eq!(said, "--project belongs to the hub: add --hub");
+        assert!(
+            parsed(&["--hub", "--listen", "0.0.0.0:1"])
+                .unwrap_err()
+                .contains("TLS")
+        );
+        let said = parsed(&["--hub", "--shared-address"]).unwrap_err();
+        assert!(said.contains("Use it with --listen"), "{said}");
         assert!(parsed(&["--port", "x"]).is_err());
     }
 
