@@ -70,6 +70,24 @@ pub fn check(bytes: &[u8]) -> Result<String> {
     ))
 }
 
+/// The first line of a file of the hashes that a client restored from a server. `kepler replay
+/// check --hashes` reads the lines after it: a tick and the state hash of its snapshot, in hex.
+pub const RESTORED: &str = "# kepler-player: the state hash of each tick restored from the server";
+
+/// Where the hashes of a client go if nobody says so.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+pub const DEFAULT_RESTORED: &str = "arena.hashes";
+
+/// The hashes that a client restored, as a file for `kepler replay check --hashes`.
+#[must_use]
+pub fn restored(ticks: &[(u64, u64)]) -> String {
+    let mut text = format!("{RESTORED}\n");
+    for (tick, hash) in ticks {
+        text.push_str(&format!("{tick} {hash:016x}\n"));
+    }
+    text
+}
+
 fn arena(ticks: u64) -> Result<(Vec<u64>, Player<ArenaShow>)> {
     let setup = Arc::new(Setup::from_texts(&DOCUMENTS)?);
     let follow = Follow::new(&setup);
@@ -157,6 +175,16 @@ mod tests {
         assert_eq!(size(&player), (0, 0));
         let pile = Player::new(Pile { bodies: 1 }).replay().unwrap_err();
         assert_eq!(pile.to_string(), "only arena writes a replay");
+    }
+
+    #[test]
+    fn restored_hashes_are_one_line_a_tick() {
+        assert_eq!(restored(&[]), format!("{RESTORED}\n"));
+        let text = restored(&[(3, 0xab), (5, u64::MAX)]);
+        assert_eq!(
+            text,
+            format!("{RESTORED}\n3 00000000000000ab\n5 ffffffffffffffff\n")
+        );
     }
 
     #[test]

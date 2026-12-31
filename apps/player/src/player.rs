@@ -38,6 +38,8 @@ pub struct Player<S: Show> {
     server: Option<Box<dyn Server<Input<S>>>>,
     /// Whether a snapshot of the server came.
     loaded: bool,
+    /// The tick and state hash of each snapshot of the server that was restored, in that order.
+    restored: Vec<(u64, u64)>,
 }
 
 /// Who owns a run that the player only shows.
@@ -78,6 +80,7 @@ impl<S: Show> Player<S> {
             live: None,
             server: None,
             loaded: false,
+            restored: vec![],
         }
     }
 
@@ -226,6 +229,7 @@ impl<S: Show> Player<S> {
         };
         self.game.world_mut().load(&state)?;
         self.game.check()?;
+        self.restored.push((self.ticks(), self.hash()?));
         if !self.loaded {
             self.loaded = true;
             self.now.clear();
@@ -330,6 +334,17 @@ impl<S: Show> Player<S> {
 
     pub fn hash(&self) -> Result<u64> {
         Ok(self.game.world().hash()?)
+    }
+
+    /// Whether a server owns the run, so that it has [`restored`](Self::restored) hashes.
+    pub fn has_server(&self) -> bool {
+        self.server.is_some()
+    }
+
+    /// The tick and state hash of each snapshot of the server that was restored, for `kepler
+    /// replay check --hashes`.
+    pub fn restored(&self) -> &[(u64, u64)] {
+        &self.restored
     }
 
     /// All ticks since the start, as a replay file. It plays them again, because a hash in each live
