@@ -629,6 +629,11 @@ impl Show for ArenaShow {
         heard
     }
 
+    /// The ground and its regions go with an entity too, and stay in a picture from the eyes.
+    fn is_of_character(&self, (_, part): (Entity, u16)) -> bool {
+        part < part::GROUND
+    }
+
     fn status(&self, arena: &Arena) -> String {
         let mut parts = vec!["Arena".to_owned()];
         let of = |now: Option<f64>, most: Option<f64>| {

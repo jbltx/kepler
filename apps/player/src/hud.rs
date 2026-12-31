@@ -2,7 +2,7 @@
 //! the show takes from the state, and change nothing.
 
 use kepler_arena::{SCREEN_FLAGS, SCREEN_NUMBERS};
-use kepler_render::{Batch, Frame, Gpu, Overlay, Thing, View};
+use kepler_render::{Batch, Frame, Gpu, Overlay, Quad, Thing, View};
 use kepler_ui::{
     Align, AtlasChange, Color, Direction, Names, Painter, Screen, Shown, ShownContent, Tag, Values,
 };
@@ -61,8 +61,40 @@ pub struct Hud {
     pub status: String,
     /// For the status, over the screens.
     status_layer: (Painter, Overlay),
+    /// Whether a crosshair shows where the player looks, in the middle of the frame.
+    pub crosshair: bool,
+    /// For the crosshair, under the screens, so that a menu hides it.
+    crosshair_layer: Overlay,
     /// How many times it submitted: once a frame at most, for all its layers.
     submits: u32,
+}
+
+/// Half the length of a bar of the crosshair, and half its width, in points.
+const CROSSHAIR: [f32; 2] = [7.0, 1.0];
+/// A dark edge around it, in points, so that it shows on the sky and on the lava.
+const CROSSHAIR_EDGE: f32 = 1.0;
+
+/// The crosshair in the middle of a frame of this many pixels: two bars over a dark edge.
+fn crosshair(size: [u32; 2], scale: f32) -> Vec<Quad> {
+    let middle = [size[0] as f32 * 0.5, size[1] as f32 * 0.5];
+    let [long, wide] = CROSSHAIR.map(|points| points * scale);
+    let bar = |half: [f32; 2], grow: f32, color: [u8; 4]| Quad {
+        rect: [
+            middle[0] - half[0] - grow,
+            middle[1] - half[1] - grow,
+            middle[0] + half[0] + grow,
+            middle[1] + half[1] + grow,
+        ],
+        uv: Quad::SOLID,
+        color,
+    };
+    let (edge, dark, light) = (CROSSHAIR_EDGE * scale, [0, 0, 0, 140], [255, 255, 255, 230]);
+    vec![
+        bar([long, wide], edge, dark),
+        bar([wide, long], edge, dark),
+        bar([long, wide], 0.0, light),
+        bar([wide, long], 0.0, light),
+    ]
 }
 
 /// The status line at the bottom left of the frame.
@@ -97,6 +129,8 @@ impl Hud {
             keys: false,
             status: String::new(),
             status_layer: (Painter::new(), Overlay::new(gpu, format)),
+            crosshair: false,
+            crosshair_layer: Overlay::new(gpu, format),
             submits: 0,
         }
     }
@@ -108,10 +142,10 @@ impl Hud {
             submits: self.submits,
             ..kepler_render::Made::default()
         };
-        let layers = self
-            .overlays
-            .iter()
-            .chain([&self.tags.1, &self.status_layer.1]);
+        let layers =
+            self.overlays
+                .iter()
+                .chain([&self.tags.1, &self.crosshair_layer, &self.status_layer.1]);
         for overlay in layers {
             made += overlay.made();
         }
@@ -144,6 +178,12 @@ impl Hud {
             },
         );
         batch.draw(overlay, &quads);
+        let quads = if self.crosshair {
+            crosshair(frame.size(), scale)
+        } else {
+            vec![]
+        };
+        batch.draw(&mut self.crosshair_layer, &quads);
         let mut values = values.clone();
         values.set_flag(KEYS, self.keys);
         let parts = self.screens.iter().zip(&mut self.painters);
@@ -214,6 +254,56 @@ mod tests {
         }
         hud.status = "Playing | tick 12 | 00000000deadbeef | 8.0 ms".into();
         hud.draw(&gpu, &canvas.frame(), &world, &values, 2.0);
+    }
+
+    #[test]
+    fn the_crosshair_is_a_cross_in_the_middle() {
+        for (size, scale) in [([320, 200], 1.0), ([1921, 1080], 2.0)] {
+            let quads = crosshair(size, scale);
+            assert_eq!(quads.len(), 4);
+            let middle = [size[0] as f32 / 2.0, size[1] as f32 / 2.0];
+            for quad in &quads {
+                let [left, top, right, bottom] = quad.rect;
+                assert!(((left + right) / 2.0 - middle[0]).abs() < 1e-3, "{quad:?}");
+                assert!(((top + bottom) / 2.0 - middle[1]).abs() < 1e-3, "{quad:?}");
+                assert_eq!(quad.uv, Quad::SOLID);
+            }
+            // The light bars go across and up, over their dark edges.
+            let [across, up] = [&quads[2], &quads[3]].map(|q| {
+                let [left, top, right, bottom] = q.rect;
+                [right - left, bottom - top]
+            });
+            let (long, wide) = (CROSSHAIR[0] * 2.0 * scale, CROSSHAIR[1] * 2.0 * scale);
+            assert_eq!(across, [long, wide]);
+            assert_eq!(up, [wide, long]);
+            assert_eq!(quads[0].color[..3], [0, 0, 0]);
+            assert_eq!(quads[2].color[..3], [255, 255, 255]);
+            let edge = quads[0].rect[2] - quads[2].rect[2];
+            assert!((edge - CROSSHAIR_EDGE * scale).abs() < 1e-3);
+        }
+    }
+
+    #[test]
+    fn the_crosshair_shows_only_while_the_mouse_looks() {
+        let gpu = Gpu::noop();
+        let canvas = kepler_render::Canvas::new(&gpu, [320, 200]);
+        let mut hud = Hud::new(&gpu, kepler_render::Canvas::FORMAT, vec![]);
+        use crate::show::Controls as _;
+        let setup = kepler_arena::Setup::from_texts(&kepler_arena::DOCUMENTS).unwrap();
+        let view = crate::follow::Follow::new(&setup).view();
+        let world = World {
+            tags: &[],
+            view: &view,
+            occluders: &[],
+        };
+        let values = Values::default();
+        hud.draw(&gpu, &canvas.frame(), &world, &values, 1.0);
+        assert_eq!(hud.made().submits, 0, "nothing to draw");
+        hud.crosshair = true;
+        hud.draw(&gpu, &canvas.frame(), &world, &values, 1.0);
+        let made = hud.made();
+        assert_eq!(made.submits, 1);
+        assert!(made.uploads > 0, "{made:?}");
     }
 
     /// The status changes on every frame, more often than the window changes it. Each frame

@@ -4,6 +4,7 @@ use crate::{
     bench, bubbles,
     figure::{self, Character, Characters},
     file,
+    first::FirstPerson,
     follow::Follow,
     hashes, hud, marks,
     orbit::Orbit,
@@ -52,6 +53,8 @@ const USAGE: &str = "usage: kepler-player [options]
   --reset-keys          gives arena the keys of its documents again
   --controls            prints arena's controls menu, with the keys of the last run
   --no-post             draws without post effects, which games/arena/render/post.toml lists
+  --first-person        plays arena from the hero's eyes: click to hold the pointer and look with
+                        the mouse, Escape lets it go
   --preset <name>       without a window: draws with this preset of
                         games/arena/render/presets.toml, and its settings menu open
   --bench               measures a frame of arena with each post effect, and fails if one takes
@@ -100,6 +103,7 @@ struct Options {
     bubble: Option<u64>,
     controls: bool,
     no_post: bool,
+    first_person: bool,
     preset: Option<String>,
     bench: bool,
     join: Option<String>,
@@ -132,6 +136,7 @@ fn options(mut args: lexopt::Parser) -> std::result::Result<Option<Options>, lex
             Long("bubble") => options.bubble = Some(args.value()?.parse()?),
             Long("controls") => options.controls = true,
             Long("no-post") => options.no_post = true,
+            Long("first-person") => options.first_person = true,
             Long("preset") => options.preset = Some(args.value()?.string()?),
             Long("bench") => options.bench = true,
             Long("trace") => options.trace = true,
@@ -158,11 +163,15 @@ fn options(mut args: lexopt::Parser) -> std::result::Result<Option<Options>, lex
         restored: options.restored.clone(),
         model: options.model.clone(),
         no_post: options.no_post,
+        first_person: options.first_person,
         trace: options.trace,
         ..Options::default()
     };
     if options.join.is_some() && options != joins {
-        return Err("--join goes alone, or with --hashes, --model, --no-post or --trace".into());
+        return Err(
+            "--join goes alone, or with --hashes, --model, --no-post, --first-person or --trace"
+                .into(),
+        );
     }
     if options.trace && options.join.is_none() {
         return Err("--trace needs --join".into());
@@ -316,6 +325,7 @@ fn play(options: &Options) -> Result {
             characters(options)?,
             options.replay.clone().or_else(|| options.restored.clone()),
             !options.no_post,
+            options.first_person,
             join(options)?,
         ),
     }
@@ -382,6 +392,10 @@ fn without_window(options: &Options, frames: u64) -> Result {
     out.replay = options.replay.as_deref();
     let show = ArenaShow::new(setup).with_characters(characters(options)?);
     let screens = hud::read(&SCREENS, "ui/")?;
+    if options.first_person {
+        let first = FirstPerson::new(follow);
+        return picture::play(&gpu, show, first, &presses, frames, out, screens);
+    }
     picture::play(&gpu, show, follow, &presses, frames, out, screens)
 }
 
@@ -460,6 +474,14 @@ mod tests {
         assert_eq!(options.cert_hash, Some([0xab; 32]));
         let with = parse(&["--join", "https://x:1", "--cert-hash", &hash, "--no-post"]);
         assert!(with.unwrap().unwrap().no_post);
+        let with = parse(&[
+            "--join",
+            "https://x:1",
+            "--cert-hash",
+            &hash,
+            "--first-person",
+        ]);
+        assert!(with.unwrap().unwrap().first_person);
         let traced = parse(&["--join", "https://x:1", "--cert-hash", &hash, "--trace"]);
         assert!(traced.unwrap().unwrap().trace);
         assert_eq!(parse(&["--trace"]).unwrap_err(), "--trace needs --join");
@@ -479,7 +501,7 @@ mod tests {
         ]);
         assert_eq!(
             said.unwrap_err(),
-            "--join goes alone, or with --hashes, --model, --no-post or --trace"
+            "--join goes alone, or with --hashes, --model, --no-post, --first-person or --trace"
         );
         let said = parse(&["--cert-hash", "12"]).unwrap_err();
         assert!(said.contains("isn't a SHA-256"), "{said}");
@@ -612,6 +634,7 @@ mod tests {
             bubble: None,
             controls: false,
             no_post: true,
+            first_person: false,
             preset: Some("low".into()),
             bench: false,
             join: None,
@@ -621,6 +644,7 @@ mod tests {
         };
         assert_eq!(good, Some(want));
         assert!(parse(&["--controls"]).unwrap().unwrap().controls);
+        assert!(parse(&["--first-person"]).unwrap().unwrap().first_person);
         let model = parse(&["--model", "hero.glb", "--frames", "9"])
             .unwrap()
             .unwrap();

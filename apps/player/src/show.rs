@@ -61,6 +61,13 @@ pub trait Show {
         BTreeMap::new()
     }
 
+    /// Whether this part of what the camera follows, by [`Seen::key`], is part of its character,
+    /// such as its body or its bars, and not of the world, such as a floor that the game keeps with
+    /// it. A camera at its eyes leaves such parts out, as they would hide all else.
+    fn is_of_character(&self, _key: (Entity, u16)) -> bool {
+        true
+    }
+
     /// For the title of the window, where there is text.
     fn status(&self, game: &Self::Game) -> String;
 
@@ -142,6 +149,21 @@ pub trait Controls<G: Game> {
 
     /// The mouse moved by this much, in points.
     fn mouse(&mut self, x: f32, y: f32);
+
+    /// The mouse moved by this much, in points, while the window holds the pointer for a look:
+    /// see [`is_looking`](Self::is_looking). The camera turns at once, and this gives the game's
+    /// look inputs. A look says where the player looks, not how far it turned, so the last one of a
+    /// frame says all that the others did.
+    fn look(&mut self, x: f32, y: f32) -> Vec<G::Input> {
+        self.mouse(x, y);
+        vec![]
+    }
+
+    /// Whether the mouse looks: then a click holds the pointer, Escape lets it go, and a crosshair
+    /// shows where the player looks.
+    fn is_looking(&self) -> bool {
+        false
+    }
 
     /// A key or a mouse button went down or up. The names are those of UGAS, such as `Key.W` or
     /// `Mouse.LeftButton`.

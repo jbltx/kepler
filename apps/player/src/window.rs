@@ -5,6 +5,7 @@ use crate::{
     arena::ArenaShow,
     calm::Calm,
     figure::Characters,
+    first::FirstPerson,
     follow::Follow,
     hud::{self, Hud},
     keys,
@@ -31,10 +32,10 @@ use winit::{
     application::ApplicationHandler,
     dpi::PhysicalPosition,
     event::MouseButton,
-    event::{KeyEvent, MouseScrollDelta, StartCause, WindowEvent},
+    event::{DeviceEvent, DeviceId, KeyEvent, MouseScrollDelta, StartCause, WindowEvent},
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy},
     keyboard::{Key, NamedKey, PhysicalKey},
-    window::{Window, WindowAttributes, WindowId},
+    window::{CursorGrabMode, Window, WindowAttributes, WindowId},
 };
 
 /// A file of `games/arena/sounds`, in the program, as a browser has no folder to read.
@@ -83,6 +84,7 @@ pub fn play(
     characters: Option<Characters>,
     replay: Option<PathBuf>,
     post: bool,
+    first_person: bool,
     server: Option<Box<dyn crate::join::Server<Input>>>,
 ) -> Result {
     let attributes = Window::default_attributes()
@@ -94,7 +96,7 @@ pub fn play(
         replay,
         attributes,
         server.map(Owner::Server),
-        post,
+        (post, first_person),
     )
 }
 
@@ -106,13 +108,20 @@ pub fn play(
     characters: Option<Characters>,
     canvas: web_sys::HtmlCanvasElement,
     owner: Option<Owner<Input>>,
-    post: bool,
+    (post, first_person): (bool, bool),
 ) -> Result {
     let attributes = Window::default_attributes()
         .with_canvas(Some(canvas))
         // Or no key of the browser works, such as the one that loads the page again.
         .with_prevent_default(false);
-    start(bodies, characters, None, attributes, owner, post)
+    start(
+        bodies,
+        characters,
+        None,
+        attributes,
+        owner,
+        (post, first_person),
+    )
 }
 
 fn start(
@@ -121,7 +130,7 @@ fn start(
     replay: Option<PathBuf>,
     attributes: WindowAttributes,
     owner: Option<Owner<Input>>,
-    post: bool,
+    (post, first_person): (bool, bool),
 ) -> Result {
     if let Some(bodies) = bodies {
         return open(
@@ -138,6 +147,10 @@ fn start(
     let follow = Follow::with_remaps(&setup, Remaps::kept(&setup));
     let show = ArenaShow::new(setup).with_characters(characters);
     let player = Player::owned(show, owner);
+    if first_person {
+        let first = FirstPerson::new(follow);
+        return open(player, first, replay, (attributes, post), screens);
+    }
     open(player, follow, replay, (attributes, post), screens)
 }
 
@@ -215,6 +228,45 @@ fn is_free<G: kepler_replay::Game>(controls: &impl Controls<G>, key: PhysicalKey
     }
 }
 
+/// Holds the pointer in the window and hides it, for a look. Gives whether that worked: a page may
+/// only ask after a click, and a browser may say no.
+fn hold_pointer(window: &Window) -> bool {
+    // X11 can't lock the pointer in place, but it can keep it in the window, and the mouse still
+    // moves by as much.
+    let held = window
+        .set_cursor_grab(CursorGrabMode::Locked)
+        .or_else(|_| window.set_cursor_grab(CursorGrabMode::Confined));
+    match held {
+        Ok(()) => {
+            window.set_cursor_visible(false);
+            true
+        }
+        Err(e) => {
+            note(&format!("can't hold the pointer for a look: {e}"));
+            false
+        }
+    }
+}
+
+/// Lets the pointer go, as Escape does.
+fn free_pointer(window: &Window, holds: &mut bool) {
+    if std::mem::take(holds) {
+        // It fails only where the pointer was never held.
+        let _ = window.set_cursor_grab(CursorGrabMode::None);
+        window.set_cursor_visible(true);
+    }
+}
+
+/// Whether the window holds the pointer now. A browser holds it a moment after the request, and
+/// lets it go on Escape without a word to the page, so the page asks the browser.
+fn is_holding(holds: &mut bool) -> bool {
+    #[cfg(target_arch = "wasm32")]
+    {
+        *holds = crate::web::holds_pointer();
+    }
+    *holds
+}
+
 /// Says why there is no sound, or not the real one. The game goes on.
 pub fn note(why: &str) {
     #[cfg(target_arch = "wasm32")]
@@ -278,6 +330,11 @@ struct App<S: Show, C> {
     wants_audio: bool,
     /// The loops that play now, so that the device starts them when it opens.
     held: Held,
+    /// Whether the window holds the pointer for a look, see [`Controls::is_looking`].
+    holds_pointer: bool,
+    /// The last look inputs since the last frame. Each one says where the player looks, so only
+    /// the last counts, and a fast mouse doesn't fill the replay.
+    look: Vec<<S::Game as kepler_replay::Game>::Input>,
     failed: Option<Box<dyn std::error::Error>>,
 }
 
@@ -369,7 +426,11 @@ impl Open {
             self.took += elapsed;
             self.frames += 1;
         }
-        let picture = player.picture();
+        let picture = if controls.is_looking() {
+            player.picture_from_inside()
+        } else {
+            player.picture()
+        };
         if let Some(focus) = picture.focus {
             controls.follow(focus, elapsed.unwrap_or_default());
         }
@@ -419,6 +480,7 @@ impl Open {
         };
         let mut values = player.values();
         self.settings.show(&mut values);
+        self.hud.crosshair = controls.is_looking();
         self.hud.draw(&self.gpu, &frame, &world, &values, scale);
         self.window.pre_present_notify();
         self.screen.show(&self.gpu, frame);
@@ -448,6 +510,8 @@ impl<S: Show, C: Controls<S::Game>> App<S, C> {
             audio: Audio::silent(),
             wants_audio: true,
             held: Held::default(),
+            holds_pointer: false,
+            look: vec![],
             failed: None,
         };
         // A browser waits for the first input.
@@ -508,6 +572,7 @@ impl<S: Show, C: Controls<S::Game>> App<S, C> {
             // A browser gives a hidden page no frames, and doesn't say so with the next one.
             WindowEvent::Occluded(true) => self.player.rest(),
             WindowEvent::RedrawRequested => {
+                self.player.input(std::mem::take(&mut self.look));
                 let drawn = open.draw(&mut self.player, &mut self.controls, self.post)?;
                 let window = open.window.clone();
                 self.listen();
@@ -519,7 +584,10 @@ impl<S: Show, C: Controls<S::Game>> App<S, C> {
                 return Ok(());
             }
             // We don't hear of a key that goes up now, and the hero would walk on forever.
-            WindowEvent::Focused(false) => self.player.input(self.controls.release()),
+            WindowEvent::Focused(false) => {
+                self.player.input(self.controls.release());
+                free_pointer(&open.window, &mut self.holds_pointer);
+            }
             WindowEvent::ModifiersChanged(modifiers) => {
                 let keys = modifiers.state();
                 self.is_command = keys.super_key() || keys.control_key();
@@ -541,6 +609,12 @@ impl<S: Show, C: Controls<S::Game>> App<S, C> {
             } => {
                 let down = state.is_pressed();
                 if down && self.is_command {
+                    return Ok(());
+                }
+                if let (Key::Named(NamedKey::Escape), true) = (logical_key.as_ref(), down)
+                    && is_holding(&mut self.holds_pointer)
+                {
+                    free_pointer(&open.window, &mut self.holds_pointer);
                     return Ok(());
                 }
                 if let (PhysicalKey::Code(code), true) = (physical_key, down)
@@ -600,6 +674,14 @@ impl<S: Show, C: Controls<S::Game>> App<S, C> {
                     && on_menu(&mut open.settings, at)
                 {
                     // A click on the menu is no fireball.
+                } else if let (true, MouseButton::Left, true, false) = (
+                    state.is_pressed(),
+                    button,
+                    self.controls.is_looking(),
+                    is_holding(&mut self.holds_pointer),
+                ) {
+                    // The click that holds the pointer is no fireball either.
+                    self.holds_pointer = hold_pointer(&open.window);
                 } else if let Some(button) = keys::button(button) {
                     let inputs = self.controls.key(button, state.is_pressed());
                     self.player.input(inputs);
@@ -667,6 +749,23 @@ impl<S: Show, C: Controls<S::Game>> ApplicationHandler<Opened> for App<S, C> {
     fn window_event(&mut self, events: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
         let result = self.event(events, event);
         self.end(events, result);
+    }
+
+    /// The mouse moves by this much while the pointer is held for a look, also where a held
+    /// pointer moves no more on the screen.
+    fn device_event(&mut self, _: &ActiveEventLoop, _: DeviceId, event: DeviceEvent) {
+        let (DeviceEvent::MouseMotion { delta: (x, y) }, Some(open)) = (event, &self.open) else {
+            return;
+        };
+        if !is_holding(&mut self.holds_pointer) {
+            return;
+        }
+        let scale = open.window.scale_factor();
+        let look = self.controls.look((x / scale) as f32, (y / scale) as f32);
+        if !look.is_empty() {
+            self.look = look;
+        }
+        open.window.request_redraw();
     }
 }
 

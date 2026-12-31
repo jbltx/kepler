@@ -71,7 +71,11 @@ pub fn play<S: Show>(
         player.step()?;
         ticks.push(start.elapsed());
         let start = Instant::now();
-        let picture = player.picture();
+        let picture = if controls.is_looking() {
+            player.picture_from_inside()
+        } else {
+            player.picture()
+        };
         if let Some(focus) = picture.focus {
             controls.follow(focus, Duration::from_secs(1) / 60);
         }
@@ -94,6 +98,7 @@ pub fn play<S: Show>(
         if let Some(settings) = &mut settings {
             settings.show(&mut values);
         }
+        hud.crosshair = controls.is_looking();
         hud.draw(gpu, &frame, &world, &values, SCALE);
         gpu.wait()?;
         draws.push(start.elapsed());

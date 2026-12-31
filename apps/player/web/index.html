@@ -57,6 +57,9 @@
             link.click();
             setTimeout(() => URL.revokeObjectURL(link.href), 60_000);
         },
+        holdsPointer() {
+            return document.pointerLockElement === canvas;
+        },
         // A live run ended. A script that plays the page reads `kepler.end`.
         ended(tick, hash, why) {
             kepler.end = { tick, hash, why };
@@ -89,6 +92,9 @@
             + " · P pause · N one tick · Enter start again"
             + " · E post effects"
             + (text === null ? " · V save a replay · drop one here to check it" : "");
+    if (query.has("first") && text === null) {
+        keys.textContent += " · click to look with the mouse · Escape frees the pointer";
+    }
     try {
         if (!navigator.gpu) {
             throw "This browser has no WebGPU, and Kepler can't draw without it.\n"
@@ -152,13 +158,16 @@
             // ?post=off draws without post effects, which E also turns off and on.
             const figures = query.has("figures");
             const post = query.get("post") !== "off";
+            // ?first plays arena from the hero's eyes: a click holds the pointer for mouse look,
+            // Escape lets it go.
+            const first = query.has("first");
             if (join !== null) {
-                joinServer(canvas, join, query.get("hash"), figures, post);
+                joinServer(canvas, join, query.get("hash"), figures, post, first);
             } else if (live) {
                 const scheme = location.protocol === "https:" ? "wss:" : "ws:";
-                follow(canvas, `${scheme}//${location.host}/live`, figures, post);
+                follow(canvas, `${scheme}//${location.host}/live`, figures, post, first);
             } else {
-                play(canvas, bodies, figures, post);
+                play(canvas, bodies, figures, post, first);
             }
             canvas.focus();
         }

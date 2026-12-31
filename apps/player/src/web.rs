@@ -28,13 +28,22 @@ extern "C" {
     pub fn save_hashes(text: &str);
     /// The host ended the live run, or went away, at this tick with this state hash.
     pub fn ended(tick: f64, hash: &str, why: &str);
+    /// Whether the canvas holds the pointer for a look. Escape lets it go without an event.
+    #[wasm_bindgen(js_name = holdsPointer)]
+    pub fn holds_pointer() -> bool;
 }
 
 /// Plays arena in a canvas until the page goes away, or a pile with this many bodies. With
 /// `figures`, arena's characters are the test model of `kepler-anim`, see `--model`. Without post
-/// effects if `post` is false.
+/// effects if `post` is false. With `first`, arena is seen from the hero's eyes.
 #[wasm_bindgen]
-pub fn play(canvas: HtmlCanvasElement, bodies: Option<u16>, figures: bool, post: bool) {
+pub fn play(
+    canvas: HtmlCanvasElement,
+    bodies: Option<u16>,
+    figures: bool,
+    post: bool,
+    first: bool,
+) {
     // Without this, a panic would only stop the picture.
     std::panic::set_hook(Box::new(|panic| failed(&panic.to_string())));
     let bodies = bodies.map(|bodies| bodies.min(crate::scene::MOST_BODIES));
@@ -43,7 +52,7 @@ pub fn play(canvas: HtmlCanvasElement, bodies: Option<u16>, figures: bool, post:
     } else {
         Characters::arena()
     });
-    if let Err(e) = window::play(bodies, characters, canvas, None, post) {
+    if let Err(e) = window::play(bodies, characters, canvas, None, (post, first)) {
         failed(&e.to_string());
     }
 }
@@ -51,7 +60,7 @@ pub fn play(canvas: HtmlCanvasElement, bodies: Option<u16>, figures: bool, post:
 /// Plays the hero in the run of arena that the host at `url` owns, such as
 /// `ws://localhost:8114/live` of `kepler play arena --hub`. Without post effects if `post` is false.
 #[wasm_bindgen]
-pub fn live(canvas: HtmlCanvasElement, url: &str, figures: bool, post: bool) {
+pub fn live(canvas: HtmlCanvasElement, url: &str, figures: bool, post: bool, first: bool) {
     std::panic::set_hook(Box::new(|panic| failed(&panic.to_string())));
     let characters = Some(if figures {
         Characters::test()
@@ -62,7 +71,7 @@ pub fn live(canvas: HtmlCanvasElement, url: &str, figures: bool, post: bool) {
         .map_err(|e| format!("can't reach the host at {url}: {e:?}").into())
         .and_then(|socket| {
             let owner = Owner::Host(Box::new(socket));
-            window::play(None, characters, canvas, Some(owner), post)
+            window::play(None, characters, canvas, Some(owner), (post, first))
         });
     if let Err(e) = played {
         failed(&e.to_string());
@@ -73,7 +82,14 @@ pub fn live(canvas: HtmlCanvasElement, url: &str, figures: bool, post: bool) {
 /// `kepler serve-game`, whose certificate has the SHA-256 `hash` in hex. It shows the server's run.
 /// Without post effects if `post` is false.
 #[wasm_bindgen]
-pub fn join(canvas: HtmlCanvasElement, url: String, hash: &str, figures: bool, post: bool) {
+pub fn join(
+    canvas: HtmlCanvasElement,
+    url: String,
+    hash: &str,
+    figures: bool,
+    post: bool,
+    first: bool,
+) {
     std::panic::set_hook(Box::new(|panic| failed(&panic.to_string())));
     let characters = Some(if figures {
         Characters::test()
@@ -89,7 +105,7 @@ pub fn join(canvas: HtmlCanvasElement, url: String, hash: &str, figures: bool, p
         let played = match kepler_wire::browser::connect(&url, hash).await {
             Ok(connection) => crate::join::Remote::join(connection).and_then(|remote| {
                 let owner = Owner::Server(Box::new(remote));
-                window::play(None, characters, canvas, Some(owner), post)
+                window::play(None, characters, canvas, Some(owner), (post, first))
             }),
             Err(e) => Err(format!("can't join the server at {url}: {e:?}").into()),
         };
