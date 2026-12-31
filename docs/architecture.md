@@ -23,7 +23,7 @@ crates/author/   protocol hub content cook blocks
 apps/            kepler (CLI, MCP server and headless)  player  editor
 sdk/             Rust script SDK
 blocks/          reusable blocks
-games/arena/     the vertical slice game
+games/           sample projects, each made of blocks (decision 0012)
 gates/           lints, golden hashes, budgets, vendored UGAS corpora
 xtask/           gate, ratchet, update, hash-compare, timings
 deploy/          a container for the hub
@@ -31,6 +31,8 @@ docs/            this file, the plan, decisions
 ```
 
 A folder appears when its first crate does.
+
+**The engine holds no game** ([decision 0012](decisions/0012-genre-free-engine.md)). `crates/` and `apps/` know no game or genre. A game is a project in `games/`, and its features come from blocks: a KB plus any resource, code included. `cargo xtask rules` checks it once [#909](https://github.com/jbltx/kepler/issues/909) lands, and a review counts a leak as a P1.
 
 ## Determinism contract
 

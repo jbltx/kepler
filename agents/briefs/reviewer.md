@@ -26,7 +26,7 @@ For each earlier finding that blocked (P0 to P2): if the code fixes it, drop it.
 
 Look for, in this order:
 - P0: breaks `main` or the build, loses data, breaks determinism in `crates/sim` (HashMap, clocks, OS randomness, `f32::sin`, NaN in state, state outside the world), or a security hole.
-- P1: a bug a user would hit, a test that can't fail, or a broken AGENTS.md rule, such as a missing change file, paths outside the issue, or a looser gate without a reason.
+- P1: a game or genre specific in `crates/` or `apps/` (decision 0012: the engine holds no game, game features are blocks), a bug a user would hit, a test that can't fail, or a broken AGENTS.md rule, such as a missing change file, paths outside the issue, or a looser gate without a reason.
 - P2: should be fixed before the merge: a missed edge case, a misleading name or doc.
 - P3: small things that can wait. They never hold the PR back.
 
