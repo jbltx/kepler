@@ -6,7 +6,9 @@ use crate::{
     follow::{RIGHT, TO_EYE, UP},
     show::{Place, Seen, Show},
 };
-use kepler_anim::{Animator, Doing, Ik, States, TICKS_PER_SECOND};
+#[cfg(test)]
+use kepler_anim::Doing;
+use kepler_anim::{Animator, Ik, States, TICKS_PER_SECOND};
 use kepler_arena::{
     Actor, Arena, GROUND, GROUND_POSITION, Happened, Input, Outcome, Setup, on_ground,
 };
@@ -68,7 +70,9 @@ pub fn states() -> States {
     States::new(STATES).expect("the states.toml reads")
 }
 
-/// The states of the `states.toml` that the player picks or looks at itself.
+/// The states of the `states.toml` by their names, for tests. The show itself goes by the signs, roles and rest of
+/// its table, so that a project can name its states as it likes.
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Named {
     pub idle: Doing,
@@ -81,10 +85,7 @@ pub struct Named {
 }
 
 /// The states, by name.
-///
-/// # Panics
-/// If the `states.toml` lacks one of them: a test catches that.
-#[must_use]
+#[cfg(test)]
 pub fn named() -> Named {
     let states = states();
     let get =
@@ -160,7 +161,6 @@ pub struct ArenaShow {
     sounds: Sounds,
     /// What its characters do, from the `states.toml`.
     states: States,
-    named: Named,
     /// How the round ended, once it did.
     outcome: Option<Outcome>,
     /// Models instead of shapes, if there are any.
@@ -206,10 +206,17 @@ impl ArenaShow {
             heard: vec![],
             loops: BTreeMap::new(),
             sounds: sounds(),
-            named: named(),
             states: states(),
             outcome: None,
         }
+    }
+
+    /// Plays the clips of these states, and not of the `states.toml` above. The characters should
+    /// have their clips from the same.
+    #[must_use]
+    pub fn with_states(mut self, states: States) -> Self {
+        self.states = states;
+        self
     }
 
     /// Draws the characters with these models, and not as shapes.
@@ -326,8 +333,9 @@ impl ArenaShow {
             return;
         };
         let hurt = self.health.get(&actor.entity).and_then(|(_, hurt)| *hurt);
+        let down = self.states.when("down");
         let body = self.bodies.entry(actor.entity).or_insert(Body {
-            animator: Animator::new(self.named.idle, tick),
+            animator: Animator::new(self.states.rest(), tick),
             place,
             facing: Quat::IDENTITY,
             ik: Ik::default(),
@@ -338,7 +346,7 @@ impl ArenaShow {
         let step = Vec3::new(step.x, 0.0, step.z);
         let is_down = is_down(&actor);
         // Up from down, the character stands somewhere else: a new life starts at the spawn point.
-        let got_up = !is_down && body.animator.doing() == self.named.down;
+        let got_up = !is_down && Some(body.animator.doing()) == down;
         let is_moving = !is_down && !got_up && step.length() > STEP;
         if is_moving {
             // A glTF model faces +Z.
@@ -357,7 +365,9 @@ impl ArenaShow {
         // The walk or the run, from the speed, plays as fast as the character goes, so that its
         // feet stay put on the floor.
         let mut rate = 1.0;
-        if let (true, Some(characters)) = (doing == self.named.walk, &self.characters) {
+        if let Some(characters) = &self.characters
+            && characters.of(&actor).roles.walk == Some(doing)
+        {
             let character = characters.of(&actor);
             let speed = step.length() * TICKS_PER_SECOND;
             let scale = character.scale(&actor.shape);
@@ -636,7 +646,10 @@ impl Show for ArenaShow {
     }
 
     fn forget(&mut self) {
-        *self = Self::new(self.setup.clone()).with_characters(self.characters.take());
+        let states = std::mem::replace(&mut self.states, states());
+        *self = Self::new(self.setup.clone())
+            .with_states(states)
+            .with_characters(self.characters.take());
     }
 
     fn is_new_round(&self, arena: &Arena) -> bool {
@@ -1030,9 +1043,15 @@ mod tests {
 
     /// What the hero does at each tick, by the clip of its model, with the keys of
     /// [`hashes::ARENA`]. Also the state hash at the end.
-    fn clips(characters: Option<Characters>, ticks: u64) -> (Vec<Option<Doing>>, u64) {
+    fn clips(
+        characters: Option<Characters>,
+        states: &States,
+        ticks: u64,
+    ) -> (Vec<Option<Doing>>, u64) {
         let setup = setup();
-        let mut show = ArenaShow::new(setup.clone()).with_characters(characters);
+        let mut show = ArenaShow::new(setup.clone())
+            .with_states(states.clone())
+            .with_characters(characters);
         let mut follow = Follow::new(&setup);
         let mut arena = show.start();
         let mut doing = vec![];
@@ -1052,7 +1071,7 @@ mod tests {
 
     #[test]
     fn the_heros_clip_follows_what_it_does_and_no_model_changes_the_state() {
-        let (doing, hash) = clips(Some(Characters::test()), 200);
+        let (doing, hash) = clips(Some(Characters::test()), &states(), 200);
         let at = |tick: usize| doing[tick - 1].unwrap();
         // Keys from `hashes::ARENA`: a cast from tick 10, and S from tick 50 into the lava, which
         // burns.
@@ -1067,9 +1086,77 @@ mod tests {
         for (tick, want) in want {
             assert_eq!(at(tick), want, "tick {tick}");
         }
-        let (without, same) = clips(None, 200);
+        let (without, same) = clips(None, &states(), 200);
         assert!(without.iter().all(Option::is_none));
         assert_eq!(hash, same);
+    }
+
+    /// The show goes by the signs, roles and rest of the table, and not by the names above: a
+    /// project that names and orders its states otherwise plays the same. Before, the show looked
+    /// up the names above when it started, and a renamed table panicked.
+    #[test]
+    fn a_table_with_other_names_and_order_plays_the_same() {
+        let renamed = States::new(
+            r#"
+            rest = "stand"
+            [[state]]
+            name = "stand"
+            clips = ["idle"]
+            loops = true
+            [[state]]
+            name = "get-up"
+            clips = ["rise", "stand-up", "get-up"]
+            after = "fallen"
+            [[state]]
+            name = "dash"
+            clips = ["run"]
+            loops = true
+            otherwise = "stroll"
+            role = "run"
+            [[state]]
+            name = "fallen"
+            when = "down"
+            clips = ["death", "die", "down"]
+            role = "on-origin"
+            [[state]]
+            name = "flinch"
+            when = "hit"
+            clips = ["hit", "hurt"]
+            [[state]]
+            name = "spell"
+            when = "casting"
+            clips = ["cast", "attack", "claw"]
+            [[state]]
+            name = "stroll"
+            when = "moving"
+            clips = ["walk", "run"]
+            loops = true
+            role = "walk"
+            "#,
+        )
+        .unwrap();
+        let as_before = |name: &str| match name {
+            "stand" => "idle",
+            "get-up" => "rise",
+            "dash" => "run",
+            "fallen" => "down",
+            "flinch" => "hit",
+            "spell" => "cast",
+            "stroll" => "walk",
+            other => panic!("no state {other}"),
+        };
+        let names = |states: &States| {
+            let model = Character::new(kepler_anim::TEST_FIGURE, None, states).unwrap();
+            let (doing, _) = clips(Some(Characters::all(model)), states, 200);
+            let name = |doing: Option<Doing>| states.name(doing.unwrap()).to_owned();
+            doing.into_iter().map(name).collect::<Vec<_>>()
+        };
+        let want = names(&states());
+        let got: Vec<_> = (names(&renamed).iter()).map(|n| as_before(n)).collect();
+        assert_eq!(got, want);
+        for name in ["idle", "cast", "walk", "hit"] {
+            assert!(want.iter().any(|n| n == name), "{name}");
+        }
     }
 
     /// With a life left, the hero gets up at the spawn point. A model with a clip for rising plays

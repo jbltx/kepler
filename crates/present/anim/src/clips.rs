@@ -186,6 +186,13 @@ impl States {
         u16::try_from(at).ok().map(Doing)
     }
 
+    /// The state that this sign picks, if a state has it.
+    #[must_use]
+    pub fn when(&self, sign: &str) -> Option<Doing> {
+        let at = (self.states.iter()).position(|s| s.when.as_deref() == Some(sign))?;
+        u16::try_from(at).ok().map(Doing)
+    }
+
     /// What a character does without a sign.
     #[must_use]
     pub fn rest(&self) -> Doing {
@@ -427,6 +434,8 @@ mod tests {
         assert_eq!(states.of(&[]), named("idle"));
         assert_eq!(states.of(&["unknown"]), states.rest());
         assert_eq!(states.name(named("run")), "run");
+        assert_eq!(states.when("waving"), Some(named("wave")));
+        assert_eq!(states.when("unknown"), None);
         let loops: Vec<_> = states.iter().map(|d| states.loops(d)).collect();
         assert_eq!(loops, [false, false, true, true, false, true]);
     }
