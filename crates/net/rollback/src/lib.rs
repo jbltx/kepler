@@ -25,7 +25,14 @@
 //!     session.advance()                runs again from a wrong guess, then the next tick
 //!     session.send(peer, link)         for each other peer: the inputs it lacks
 //! ```
+//!
+//! **Desyncs.** Every [`check`](Config::check) ticks, peers send each other the state hash of a
+//! confirmed tick. If one differs, [`Session::desync`] says where, and the caller stops or warns.
+//! Each session keeps a [`Journal`] of the confirmed ticks: their pads and hashes, and with
+//! [`Config::systems`] the hash after each system. Each peer saves its own, and
+//! `kepler replay compare <a> <b>` names the first tick and the first system whose state differs.
 
+use kepler_ecs::World;
 use kepler_netsim::{Channel, SendError, Transport};
 use kepler_replay::Game;
 use serde::de::DeserializeOwned;
@@ -46,6 +53,21 @@ pub trait Pads: Game {
 
     /// Gives the game each player's pad for the tick that runs next, in the order of the players.
     fn pads(&mut self, pads: &[Self::Pad]);
+
+    /// Runs one tick, as [`Game::tick`] does, and calls `after` with the name of each system and
+    /// the world after it. The session asks for it only with [`Config::systems`], to say which
+    /// system a desync starts in. Without an override, the whole tick is one system, `tick`.
+    ///
+    /// # Errors
+    /// If a system wrote a NaN or an infinity.
+    fn tick_each(
+        &mut self,
+        after: &mut dyn FnMut(&'static str, &World),
+    ) -> Result<(), kepler_ecs::Error> {
+        self.tick()?;
+        after("tick", self.world());
+        Ok(())
+    }
 }
 
 /// How a session runs. Every peer uses the same, except [`me`](Config::me).
@@ -63,10 +85,17 @@ pub struct Config {
     pub window: u64,
     /// The most inputs in one datagram.
     pub most_pads: usize,
+    /// Peers compare the state hash of every tick that is a multiple of this. 0 compares none.
+    pub check: u64,
+    /// Whether the [`Journal`] keeps the hash after each system of each tick, to name the system
+    /// where a desync starts. Each system of each tick that runs, again or not, then hashes the
+    /// world.
+    pub systems: bool,
 }
 
 impl Config {
-    /// 2 ticks of input delay, and 8 ticks of window.
+    /// 2 ticks of input delay, 8 ticks of window, and a check every 10 ticks, without the hashes
+    /// of systems.
     #[must_use]
     pub const fn new(players: usize, me: usize) -> Self {
         Config {
@@ -75,6 +104,8 @@ impl Config {
             delay: 2,
             window: 8,
             most_pads: 32,
+            check: 10,
+            systems: false,
         }
     }
 }
@@ -124,6 +155,100 @@ pub struct Advance {
     pub rolled_back: u64,
     /// Whether it ran the next tick. It waits while an input it needs is too old to guess.
     pub ran: bool,
+    /// A desync that this frame found. Only the first one of a session is said.
+    pub desync: Option<Desync>,
+}
+
+/// Two peers that have different states after the same confirmed tick.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Desync {
+    /// The tick whose hashes differ. An earlier tick that wasn't compared may differ too: the
+    /// journals have every tick.
+    pub tick: u64,
+    /// The other player.
+    pub peer: usize,
+    pub mine: u64,
+    pub theirs: u64,
+}
+
+/// One confirmed tick, as a peer ran it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Entry {
+    pub tick: u64,
+    /// Each player's pad, as JSON.
+    pub pads: Vec<serde_json::Value>,
+    /// The state hash after the tick.
+    pub hash: u64,
+    /// The name of each system and the state hash after it, in the order they ran. Empty without
+    /// [`Config::systems`].
+    pub systems: Vec<(String, u64)>,
+}
+
+/// What a peer ran: every confirmed tick from the start of the session. Peers that ran the same
+/// have the same journal, but for [`me`](Journal::me) and [`desync`](Journal::desync).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Journal {
+    /// The [`NAME`](Game::NAME) of the game.
+    pub game: String,
+    pub players: usize,
+    /// The player who wrote it.
+    pub me: usize,
+    pub desync: Option<Desync>,
+    pub ticks: Vec<Entry>,
+}
+
+/// Where two journals part.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Parting {
+    /// Every tick that both have is the same. How many that is.
+    Same(u64),
+    /// They aren't of the same game, or not of the same players.
+    Unlike(&'static str),
+    /// The first tick whose pads or state differ.
+    At {
+        tick: u64,
+        /// Whether its pads differ. Then the state needn't be at fault.
+        pads: bool,
+        /// Whether the state after it differs.
+        state: bool,
+        /// The first system after which the state differs. `None` if a journal lacks the hashes of
+        /// systems, or they have other systems.
+        system: Option<String>,
+    },
+}
+
+impl Journal {
+    /// Where this journal and `other` part.
+    #[must_use]
+    pub fn compare(&self, other: &Journal) -> Parting {
+        if self.game != other.game {
+            return Parting::Unlike("they are of different games");
+        }
+        if self.players != other.players {
+            return Parting::Unlike("they have different players");
+        }
+        let both = self.ticks.iter().zip(&other.ticks);
+        for (a, b) in both {
+            if a.tick != b.tick {
+                return Parting::Unlike("their ticks don't count alike");
+            }
+            let (pads, state) = (a.pads != b.pads, a.hash != b.hash);
+            if pads || state {
+                let names = |e: &Entry| e.systems.iter().map(|s| s.0.clone()).collect::<Vec<_>>();
+                let system = (!a.systems.is_empty() && names(a) == names(b))
+                    .then(|| a.systems.iter().zip(&b.systems).find(|(x, y)| x.1 != y.1))
+                    .flatten()
+                    .map(|(x, _)| x.0.clone());
+                return Parting::At {
+                    tick: a.tick,
+                    pads,
+                    state,
+                    system,
+                };
+            }
+        }
+        Parting::Same(self.ticks.len().min(other.ticks.len()) as u64)
+    }
 }
 
 /// What happened in a session, counted.
@@ -139,11 +264,17 @@ pub struct Stats {
     pub waited: u64,
     /// Datagrams that weren't one of a session's.
     pub dropped: u64,
+    /// Ticks whose hash was compared with that of another peer.
+    pub checked: u64,
 }
 
 /// Pads past this many ticks after the first one missing of a player are dropped: no peer runs
 /// that far ahead, so only a broken one sends them.
 const MOST_AHEAD: u64 = 1024;
+
+/// How many of its last checked hashes a peer sends with each datagram, so that a lost one comes
+/// again with the next.
+const SENT_HASHES: usize = 4;
 
 /// What peers send each other: inputs, and how far they have the receiver's.
 #[derive(Serialize, Deserialize)]
@@ -155,6 +286,9 @@ struct Packet<P> {
     /// The tick of the first pad.
     first: u64,
     pads: Vec<P>,
+    /// The sender's state hashes of its last checked ticks.
+    #[serde(default)]
+    hashes: Vec<(u64, u64)>,
 }
 
 /// One peer's copy of the game.
@@ -179,6 +313,16 @@ pub struct Session<G: Pads> {
     settled: u64,
     /// The hash of the state after each confirmed tick, until the caller takes them.
     hashes: Vec<(u64, u64)>,
+    /// The hashes of the system of each tick that ran, from the oldest unconfirmed tick on.
+    systems: BTreeMap<u64, Vec<(String, u64)>>,
+    /// The hashes of the last checked ticks of this peer's, the newest last.
+    checked: Vec<(u64, u64)>,
+    /// Hashes of other peers, by tick and player, for ticks this one hasn't confirmed yet.
+    theirs: BTreeMap<(u64, usize), u64>,
+    desync: Option<Desync>,
+    /// Whether the caller has been told of the desync.
+    told: bool,
+    journal: Journal,
     stats: Stats,
 }
 
@@ -209,6 +353,18 @@ impl<G: Pads> Session<G> {
             wrong: None,
             settled: 0,
             hashes: vec![],
+            systems: BTreeMap::new(),
+            checked: vec![],
+            theirs: BTreeMap::new(),
+            desync: None,
+            told: false,
+            journal: Journal {
+                game: G::NAME.to_owned(),
+                players: config.players,
+                me: config.me,
+                desync: None,
+                ticks: vec![],
+            },
             stats: Stats::default(),
         })
     }
@@ -246,6 +402,19 @@ impl<G: Pads> Session<G> {
     /// deterministic.
     pub fn take_hashes(&mut self) -> Vec<(u64, u64)> {
         std::mem::take(&mut self.hashes)
+    }
+
+    /// The first tick whose hash differs from another peer's, if any.
+    #[must_use]
+    pub fn desync(&self) -> Option<Desync> {
+        self.desync
+    }
+
+    /// Every confirmed tick that this peer ran. Save it on a desync, to compare it with the other
+    /// peer's.
+    #[must_use]
+    pub fn journal(&self) -> &Journal {
+        &self.journal
     }
 
     /// The local player's input, for the first tick without one: given each frame, that is the
@@ -296,6 +465,8 @@ impl<G: Pads> Session<G> {
             .map(|(tick, pad)| (*tick, pad.clone()))
             .collect();
         let mut rest = pads.as_slice();
+        // The hashes go with the first datagram, as many as fit beside a pad, the newest first.
+        let mut hashes = self.checked.clone();
         loop {
             let mut count = rest.len().min(self.config.most_pads);
             let bytes = loop {
@@ -304,14 +475,22 @@ impl<G: Pads> Session<G> {
                     ack,
                     first: rest.first().map_or(self.next[me], |(tick, _)| *tick),
                     pads: rest[..count].iter().map(|(_, pad)| pad.clone()).collect(),
+                    hashes: hashes.clone(),
                 };
                 let bytes = serde_json::to_vec(&packet).map_err(Error::Encode)?;
-                if bytes.len() <= transport.max_datagram() || count <= 1 {
+                if bytes.len() <= transport.max_datagram() {
                     break bytes;
                 }
-                count /= 2;
+                if count > 1 {
+                    count /= 2;
+                } else if hashes.is_empty() {
+                    break bytes;
+                } else {
+                    hashes.remove(0);
+                }
             };
             transport.send(Channel::Datagram, bytes)?;
+            hashes.clear();
             rest = &rest[count..];
             if rest.is_empty() {
                 return Ok(());
@@ -344,7 +523,11 @@ impl<G: Pads> Session<G> {
         } else {
             self.stats.waited += 1;
         }
-        self.settle();
+        self.settle()?;
+        if !self.told {
+            advance.desync = self.desync;
+            self.told = self.desync.is_some();
+        }
         Ok(advance)
     }
 
@@ -377,7 +560,36 @@ impl<G: Pads> Session<G> {
         while self.known[from].contains_key(&self.next[from]) {
             self.next[from] += 1;
         }
+        let limit = self.settled.saturating_add(MOST_AHEAD);
+        for (tick, theirs) in packet.hashes.into_iter().take(SENT_HASHES) {
+            if self.config.check == 0 || tick % self.config.check != 0 || tick > limit {
+                continue;
+            }
+            match self.checked.iter().find(|(t, _)| *t == tick) {
+                Some(&(_, mine)) => self.compare(tick, from, mine, theirs),
+                // Older than what this peer keeps: it was compared with another datagram.
+                None if tick < self.settled => {}
+                None => {
+                    self.theirs.insert((tick, from), theirs);
+                }
+            }
+        }
         new
+    }
+
+    /// Compares a hash of this peer's with one of `peer`'s, for the same tick.
+    fn compare(&mut self, tick: u64, peer: usize, mine: u64, theirs: u64) {
+        self.stats.checked += 1;
+        if mine != theirs && self.desync.is_none() {
+            let desync = Desync {
+                tick,
+                peer,
+                mine,
+                theirs,
+            };
+            self.desync = Some(desync);
+            self.journal.desync = Some(desync);
+        }
     }
 
     /// The pad of `player` for `tick`: the real one, or the last one known before it.
@@ -402,25 +614,61 @@ impl<G: Pads> Session<G> {
             .map(|p| self.pad(p, self.tick))
             .collect();
         self.game.pads(&pads);
-        self.game.tick()?;
+        if self.config.systems {
+            let mut hashes = vec![];
+            let mut failed = None;
+            self.game.tick_each(&mut |name, world| match world.hash() {
+                Ok(hash) => hashes.push((name.to_owned(), hash)),
+                Err(e) => {
+                    failed.get_or_insert(e);
+                }
+            })?;
+            if let Some(e) = failed {
+                return Err(e.into());
+            }
+            self.systems.insert(self.tick, hashes);
+        } else {
+            self.game.tick()?;
+        }
         self.used.insert(self.tick, pads);
         self.tick += 1;
         self.snapshots.insert(self.tick, self.game.world().save()?);
         Ok(())
     }
 
-    /// Gives out the hash of each tick that is confirmed now, and forgets what no rollback needs.
-    fn settle(&mut self) {
+    /// Gives out the hash of each tick that is confirmed now, writes it down, compares it with
+    /// those of other peers, and forgets what no rollback needs.
+    fn settle(&mut self) -> Result<(), Error> {
         let settled = self.confirmed().min(self.tick);
         for tick in self.settled..settled {
             let snapshot = &self.snapshots[&(tick + 1)];
             // `World::save` puts the hash of the state in bytes 8 to 16.
             let hash = u64::from_le_bytes(snapshot[8..16].try_into().expect("a snapshot's header"));
             self.hashes.push((tick, hash));
+            let pads = self.used[&tick].iter().map(serde_json::to_value);
+            self.journal.ticks.push(Entry {
+                tick,
+                pads: pads.collect::<Result<_, _>>().map_err(Error::Encode)?,
+                hash,
+                systems: self.systems.remove(&tick).unwrap_or_default(),
+            });
+            if self.config.check != 0 && tick % self.config.check == 0 {
+                if self.checked.len() == SENT_HASHES {
+                    self.checked.remove(0);
+                }
+                self.checked.push((tick, hash));
+                let waiting = self.theirs.range((tick, 0)..=(tick, usize::MAX));
+                let waiting: Vec<_> = waiting.map(|(&(_, p), &h)| (p, h)).collect();
+                for (peer, theirs) in waiting {
+                    self.compare(tick, peer, hash, theirs);
+                }
+            }
         }
         self.settled = self.settled.max(settled);
+        self.theirs = self.theirs.split_off(&(settled, 0));
         self.snapshots = self.snapshots.split_off(&settled);
         self.used = self.used.split_off(&settled);
+        self.systems = self.systems.split_off(&settled);
         let me = self.config.me;
         let acked = (0..self.config.players)
             .filter(|&p| p != me)
@@ -433,6 +681,7 @@ impl<G: Pads> Session<G> {
             let from = if player == me { keep.min(acked) } else { keep };
             *known = known.split_off(&from);
         }
+        Ok(())
     }
 }
 

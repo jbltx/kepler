@@ -12,6 +12,7 @@ use kepler_replay::{
     Differences, Diverged, Fork, Game, Place, Reading, Replay, Value, compare, differences,
     game_of, play, seek,
 };
+use kepler_rollback::{Journal, Parting};
 use lexopt::{Arg, Parser, ValueExt};
 use serde::Serialize;
 use serde_json::json;
@@ -44,6 +45,11 @@ const USAGE: &str = "usage: kepler replay <command>
       finds the first tick whose states differ, and with the content also what differs there. If the
       runs have different content, give both
 
+  compare <a> <b>
+      compares the journals of two peers of a rollback session, such as those that each saves on a
+      desync. Names the first tick whose pads or state differ, and the first system after which the
+      state differs, if the journals have the hashes of systems. Needs no content
+
   why <replay> <entity>.<attribute> @<tick> <content> [--changes <n>]
       explains a value: what changed the base value, what active effects make of it, what holds it
       at a bound, and which input, ability and effect is behind each. A change has the first tick
@@ -58,7 +64,7 @@ const USAGE: &str = "usage: kepler replay <command>
   --json   prints one line of JSON. Errors stay text
 
 Exit codes:
-  0  done. For check and diff: the runs are the same, and so are the hashes of each client
+  0  done. For check, diff and compare: the runs are the same, and so are the hashes of each client
   1  they aren't, or a value of a branch wasn't the expected one. Or a replay comes from another
      build or content, or is damaged
   2  wrong arguments, or a script that can't run";
@@ -81,6 +87,10 @@ pub enum Command {
     Diff {
         replays: [PathBuf; 2],
         content: Given,
+    },
+    /// Two journals of a rollback session.
+    Compare {
+        journals: [PathBuf; 2],
     },
     Why {
         replay: PathBuf,
@@ -115,6 +125,7 @@ fn parse(args: &mut Parser) -> Result<(Option<Command>, Format), Failure> {
         let name = command.as_deref().unwrap_or_default();
         let (branches, diffs, asks) = (name == "branch", name == "diff", name == "why");
         let checks = name == "check";
+        let pairs = diffs || name == "compare";
         match arg {
             Arg::Long("help") | Arg::Short('h') => return Ok((None, format)),
             Arg::Long("json") => format = Format::Json,
@@ -125,7 +136,7 @@ fn parse(args: &mut Parser) -> Result<(Option<Command>, Format), Failure> {
             Arg::Value(value) if (branches || asks) && files.len() == 1 && tick.is_none() => {
                 tick = Some(parse_tick(&value.string()?)?);
             }
-            Arg::Value(value) if files.len() < if diffs { 2 } else { 1 } => {
+            Arg::Value(value) if files.len() < if pairs { 2 } else { 1 } => {
                 files.push(value.into());
             }
             Arg::Long("script") if content.len() < if diffs { 2 } else { 1 } => {
@@ -175,6 +186,12 @@ fn parse(args: &mut Parser) -> Result<(Option<Command>, Format), Failure> {
                 content,
             }
         }
+        Some("compare") => {
+            let why = "say which two journals to compare";
+            Command::Compare {
+                journals: [file(why)?, file(why)?],
+            }
+        }
         Some("why") => Command::Why {
             replay: file("say which replay to ask")?,
             path: value_path
@@ -209,11 +226,17 @@ fn answer((command, format): (Option<Command>, Format)) -> Result<u8, Failure> {
         Command::Check { replay, .. } | Command::Why { replay, .. } => replay,
         Command::Branch(options) => &options.replay,
         Command::Diff { replays, .. } => &replays[0],
+        Command::Compare { journals } => &journals[0],
     };
-    let bytes = fs::read(path).map_err(|e| failed(path, e))?;
-    let game = game_of(&bytes).map_err(|e| failed(path, e))?;
-    let game = games::find(&game).map_err(|e| failed(path, e))?;
-    let answer = (game.replay)(&command)?;
+    let answer = if let Command::Compare { journals } = &command {
+        // A journal says its game, and needs none of its content.
+        compare_journals(journals)?
+    } else {
+        let bytes = fs::read(path).map_err(|e| failed(path, e))?;
+        let game = game_of(&bytes).map_err(|e| failed(path, e))?;
+        let game = games::find(&game).map_err(|e| failed(path, e))?;
+        (game.replay)(&command)?
+    };
     let text = match format {
         Format::Json => answer.json.to_string(),
         Format::Text => answer.lines.join("\n"),
@@ -232,6 +255,7 @@ pub fn run_on<S: Start>(command: &Command) -> Result<Answer, Failure> {
         } => check::<S>(replay, content, hashes),
         Command::Branch(options) => branch::<S>(options),
         Command::Diff { replays, content } => diff::<S>(replays, content),
+        Command::Compare { journals } => compare_journals(journals),
         Command::Why {
             replay,
             path,
@@ -680,6 +704,81 @@ fn diff<S: Start>(paths: &[PathBuf; 2], given: &Given) -> Result<Answer, Failure
             "shared": shared.map(|s| json!({ "first": s.first, "last": s.last, "differs": s.differs })),
             "inputs": inputs,
             "state": states.as_ref().map(state),
+        }),
+    })
+}
+
+fn journal(path: &Path) -> Result<Journal, Failure> {
+    let bytes = fs::read(path).map_err(|e| failed(path, e))?;
+    serde_json::from_slice(&bytes)
+        .map_err(|e| failed(path, format!("it is no journal of a rollback session: {e}")))
+}
+
+/// Where the journals of two peers part.
+fn compare_journals(paths: &[PathBuf; 2]) -> Result<Answer, Failure> {
+    let (a, b) = (journal(&paths[0])?, journal(&paths[1])?);
+    let mut lines = vec![];
+    for (name, journal) in [("a", &a), ("b", &b)] {
+        if let Some(desync) = journal.desync {
+            lines.push(format!(
+                "{name}, player {}, found a desync with player {} at tick {}",
+                journal.me, desync.peer, desync.tick
+            ));
+        }
+    }
+    let parting = a.compare(&b);
+    let (same, found) = match &parting {
+        Parting::Unlike(why) => return Err(Failure(FAILED, format!("not comparable: {why}"))),
+        Parting::Same(ticks) => {
+            lines.push(format!("the same {ticks} ticks"));
+            (true, json!(null))
+        }
+        Parting::At {
+            tick,
+            pads,
+            state,
+            system,
+        } => {
+            if *pads {
+                lines.push(format!("the pads differ at tick {tick}"));
+            }
+            if *state {
+                lines.push(match system {
+                    Some(system) => {
+                        format!("first difference at tick {tick}, after the system `{system}`")
+                    }
+                    None => format!(
+                        "first difference at tick {tick}. The journals don't say which system: \
+                         record them with `Config::systems`"
+                    ),
+                });
+            }
+            (
+                false,
+                json!({ "tick": tick, "pads": pads, "state": state, "system": system }),
+            )
+        }
+    };
+    let ticks = [a.ticks.len(), b.ticks.len()];
+    if ticks[0] != ticks[1] {
+        lines.push(format!(
+            "a has {} confirmed ticks, b has {}",
+            ticks[0], ticks[1]
+        ));
+    }
+    Ok(Answer {
+        code: if same && ticks[0] == ticks[1] {
+            DONE
+        } else {
+            FAILED
+        },
+        lines,
+        json: json!({
+            "same": same,
+            "game": a.game,
+            "ticks": ticks,
+            "desyncs": [a.desync, b.desync],
+            "differs": found,
         }),
     })
 }
