@@ -35,6 +35,8 @@ pub struct Play {
     pub looping: bool,
     /// Without one, the clip starts and stops at full level.
     pub envelope: Option<Envelope>,
+    /// How fast the clip plays: 2 is an octave up and twice as fast. Above 0.
+    pub pitch: f32,
 }
 
 impl Default for Play {
@@ -45,15 +47,39 @@ impl Default for Play {
             pan: 0.0,
             looping: false,
             envelope: None,
+            pitch: 1.0,
         }
     }
 }
+
+/// How a voice changes its gain, pan and pitch, see [`Graph::steer`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Steer {
+    pub gain: f32,
+    pub pan: f32,
+    pub pitch: f32,
+}
+
+/// A change of gain and pan glides over this part of a second, without a click.
+const GLIDE: u32 = 100;
 
 struct Voice {
     clip: Clip,
     play: Play,
     start: u64,
     stop: Option<u64>,
+    /// Where in the clip, in its samples. A whole number while the pitch is 1.
+    read: f64,
+    /// Of the left and the right channel, from the pan.
+    sides: (f32, f32),
+    glide: Option<Glide>,
+}
+
+/// The way of a voice's gain and sides to new ones, a step each sample.
+struct Glide {
+    gain: f32,
+    sides: (f32, f32),
+    steps: u32,
 }
 
 impl Voice {
@@ -67,8 +93,8 @@ impl Voice {
             };
         }
         let age = now - self.start;
-        let length = self.clip.len() as u64;
-        if length == 0 || (!self.play.looping && age >= length) {
+        let length = self.clip.len();
+        if length == 0 || (!self.play.looping && self.read >= length as f64) {
             return None;
         }
         let level = match (self.stop, self.play.envelope) {
@@ -80,8 +106,52 @@ impl Voice {
             (_, Some(envelope)) => envelope.held(age),
             (_, None) => 1.0,
         };
-        let at = usize::try_from(age % length).expect("within the clip");
-        Some(self.clip[at] * level * self.play.gain)
+        Some(self.at(length) * level * self.play.gain)
+    }
+
+    /// The clip at [`Voice::read`], between two samples on a line. Past the end of a clip that
+    /// doesn't loop is silence.
+    fn at(&self, length: usize) -> f32 {
+        let whole = self.read.floor();
+        // In u64, not usize: on wasm32 a usize saturates after 2^32 samples, about 25 hours at
+        // 48 kHz, and a clip that doesn't loop may be read that far past its end.
+        let at = (whole as u64 % length as u64) as usize;
+        let part = (self.read - whole) as f32;
+        if part == 0.0 {
+            return self.clip[at];
+        }
+        let next = if at + 1 < length {
+            self.clip[at + 1]
+        } else if self.play.looping {
+            self.clip[0]
+        } else {
+            0.0
+        };
+        self.clip[at] + (next - self.clip[at]) * part
+    }
+
+    /// After a frame: on in the clip once it started, and a step of a glide.
+    fn advance(&mut self, now: u64) {
+        if now >= self.start {
+            self.read += f64::from(self.play.pitch);
+            // A loop stays within its clip, so that its place keeps every bit on every platform.
+            let length = self.clip.len() as f64;
+            if self.play.looping && length > 0.0 && self.read >= length {
+                self.read %= length;
+            }
+        }
+        if let Some(glide) = &mut self.glide {
+            let steps = glide.steps as f32;
+            self.play.gain += (glide.gain - self.play.gain) / steps;
+            self.sides.0 += (glide.sides.0 - self.sides.0) / steps;
+            self.sides.1 += (glide.sides.1 - self.sides.1) / steps;
+            glide.steps -= 1;
+            if glide.steps == 0 {
+                self.play.gain = glide.gain;
+                self.sides = glide.sides;
+                self.glide = None;
+            }
+        }
     }
 }
 
@@ -210,7 +280,11 @@ impl Graph {
     }
 
     /// Plays `clip` from sample `at`, or from the next frame if that is gone.
+    ///
+    /// # Panics
+    /// If the pitch is not finite and above 0.
     pub fn play(&mut self, clip: Clip, play: Play, at: u64) -> VoiceId {
+        assert_pitch(play.pitch);
         let id = VoiceId(self.next);
         self.next += 1;
         let voice = Voice {
@@ -218,9 +292,38 @@ impl Graph {
             play,
             start: at.max(self.now),
             stop: None,
+            read: 0.0,
+            sides: pan(play.pan),
+            glide: None,
         };
         self.voices.insert(id, voice);
         id
+    }
+
+    /// Moves a voice to a new gain and pan over a hundredth of a second, and plays it at a new
+    /// pitch from the next frame on, such as when what makes the sound moves. Nothing happens to a
+    /// voice that is over.
+    ///
+    /// # Panics
+    /// If the pitch is not finite and above 0.
+    pub fn steer(&mut self, voice: VoiceId, steer: Steer) {
+        assert_pitch(steer.pitch);
+        let steps = (self.rate / GLIDE).max(1);
+        if let Some(voice) = self.voices.get_mut(&voice) {
+            voice.play.pan = steer.pan;
+            voice.play.pitch = steer.pitch;
+            voice.glide = Some(Glide {
+                gain: steer.gain,
+                sides: pan(steer.pan),
+                steps,
+            });
+        }
+    }
+
+    /// Whether a voice plays or waits to.
+    #[must_use]
+    pub fn has(&self, voice: VoiceId) -> bool {
+        self.voices.contains_key(&voice)
     }
 
     /// Lets go of a voice at sample `at`, or at the next frame if that is gone. Its envelope's
@@ -262,10 +365,11 @@ impl Graph {
             let Some(sample) = voice.sample(now) else {
                 return false;
             };
-            let (left, right) = pan(voice.play.pan);
+            let (left, right) = voice.sides;
             let input = &mut buses[voice.play.bus.0].input;
             input[0] += sample * left;
             input[1] += sample * right;
+            voice.advance(now);
             true
         });
         for at in (1..buses.len()).rev() {
@@ -284,7 +388,59 @@ impl Graph {
     }
 }
 
+fn assert_pitch(pitch: f32) {
+    assert!(
+        pitch.is_finite() && pitch > 0.0,
+        "a voice needs a finite pitch above 0, not {pitch}"
+    );
+}
+
 fn feed(bus: &mut Bus, frame: [f32; 2], amount: f32) {
     bus.input[0] += frame[0] * amount;
     bus.input[1] += frame[1] * amount;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn voice(looping: bool, pitch: f32) -> Voice {
+        Voice {
+            clip: Arc::from([0.0, 0.25, 0.5, 0.75, 1.0, 0.5, 0.0]),
+            play: Play {
+                looping,
+                pitch,
+                ..Play::default()
+            },
+            start: 0,
+            stop: None,
+            read: 0.0,
+            sides: (1.0, 1.0),
+            glide: None,
+        }
+    }
+
+    #[test]
+    fn a_loop_keeps_its_place_within_the_clip() {
+        for pitch in [1.0, 1.5, 2.0] {
+            let mut voice = voice(true, pitch);
+            for now in 0..100 {
+                voice.advance(now);
+                assert!(voice.read < 7.0, "pitch {pitch}: read {}", voice.read);
+            }
+        }
+    }
+
+    #[test]
+    fn far_past_its_end_the_place_in_a_clip_does_not_saturate() {
+        // 2^32 + 3 samples in: past where a usize saturates on wasm32.
+        let past = (1u64 << 32) + 3;
+        let at = (past % 7) as usize;
+        let mut voice = voice(false, 1.0);
+        voice.read = past as f64;
+        assert_eq!(voice.at(7), voice.clip[at]);
+        voice.read = past as f64 + 0.5;
+        let between = voice.clip[at] + (voice.clip[at + 1] - voice.clip[at]) * 0.5;
+        assert_eq!(voice.at(7), between);
+    }
 }

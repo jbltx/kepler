@@ -1,10 +1,11 @@
 //! A device, through rodio.
 
 use crate::dsp::Envelope;
+use crate::space::{Listener, Point, Scene, Space};
 use crate::{Action, Clip, Files, Graph, Play, RATE, Sounds, VoiceId, synthesize};
 use rodio::source::UniformSourceIterator;
 use rodio::{Decoder, MixerDeviceSink, Source, buffer::SamplesBuffer, mixer::Mixer};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Cursor;
 use std::num::NonZero;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -50,8 +51,25 @@ impl Device {
         (device, problems)
     }
 
-    pub(crate) fn act(&mut self, action: &Action) {
-        self.mix.act(action);
+    pub(crate) fn act(&mut self, action: &Action, from: Option<u64>) {
+        self.mix.act(action, from);
+    }
+
+    pub(crate) fn place(
+        &mut self,
+        listener: Listener,
+        emitters: &BTreeMap<u64, Point>,
+        seconds: f32,
+    ) {
+        self.mix.place(listener, emitters, seconds);
+    }
+
+    pub(crate) fn set_space(&mut self, space: Space) {
+        self.mix.scene = Scene::new(space);
+    }
+
+    pub(crate) fn forget(&mut self) {
+        self.mix.scene.clear();
     }
 }
 
@@ -62,6 +80,9 @@ struct Mix {
     /// By file name, decoded once.
     clips: BTreeMap<String, Clip>,
     loops: BTreeMap<String, VoiceId>,
+    scene: Scene,
+    /// The voices that sound from an emitter: which, and the volume of the sound.
+    placed: BTreeMap<VoiceId, (u64, f32)>,
 }
 
 /// The game's ticks a second, as a game usually runs them. The device plays each cue when it hears it, so
@@ -98,20 +119,40 @@ impl Mix {
             graph,
             clips,
             loops: BTreeMap::new(),
+            scene: Scene::new(Space::default()),
+            placed: BTreeMap::new(),
         };
         (mix, problems)
     }
 
-    fn act(&mut self, action: &Action) {
+    /// `from` is the emitter the sound comes from, if any.
+    fn act(&mut self, action: &Action, from: Option<u64>) {
         let mut graph = self.graph.lock().unwrap_or_else(PoisonError::into_inner);
         let now = graph.now();
-        match action {
+        // A loop is one for all who hold it, such as two units in a burn: it can't follow one of them,
+        // so it plays from the listener.
+        let from = from.filter(|_| !matches!(action, Action::Start(_)));
+        // A sound from an emitter that the scene doesn't know yet plays from the listener.
+        let heard = from.and_then(|from| self.scene.hear(from));
+        let placed = |play: Play| match heard {
+            Some(steer) => Play {
+                gain: play.gain * steer.gain,
+                pan: steer.pan,
+                pitch: steer.pitch,
+                ..play
+            },
+            None => play,
+        };
+        let volume = match action {
+            Action::Play(sound) | Action::Start(sound) | Action::Stop(sound) => sound.volume,
+        };
+        let voice = match action {
             Action::Play(sound) => {
                 let play = Play {
                     gain: sound.volume,
                     ..Play::default()
                 };
-                graph.play(Arc::clone(&self.clips[&sound.file]), play, now);
+                graph.play(Arc::clone(&self.clips[&sound.file]), placed(play), now)
             }
             Action::Start(sound) => {
                 let play = Play {
@@ -120,15 +161,35 @@ impl Mix {
                     envelope: Some(LOOP),
                     ..Play::default()
                 };
-                let voice = graph.play(Arc::clone(&self.clips[&sound.file]), play, now);
+                let voice = graph.play(Arc::clone(&self.clips[&sound.file]), placed(play), now);
                 if let Some(old) = self.loops.insert(sound.file.clone(), voice) {
                     graph.stop(old, now);
                 }
+                voice
             }
             Action::Stop(sound) => {
                 if let Some(voice) = self.loops.remove(&sound.file) {
                     graph.stop(voice, now);
                 }
+                return;
+            }
+        };
+        if let Some(from) = from {
+            self.placed.insert(voice, (from, volume));
+        }
+    }
+
+    /// Moves the listener and the emitters, and with them each sound that plays from one.
+    fn place(&mut self, listener: Listener, emitters: &BTreeMap<u64, Point>, seconds: f32) {
+        self.scene.place(listener, emitters, seconds);
+        let mut graph = self.graph.lock().unwrap_or_else(PoisonError::into_inner);
+        self.placed.retain(|voice, _| graph.has(*voice));
+        let playing: BTreeSet<u64> = self.placed.values().map(|&(from, _)| from).collect();
+        self.scene.release(|id| playing.contains(&id));
+        for (&voice, &(from, volume)) in &self.placed {
+            if let Some(steer) = self.scene.hear(from) {
+                let gain = volume * steer.gain;
+                graph.steer(voice, crate::Steer { gain, ..steer });
             }
         }
     }
@@ -210,6 +271,7 @@ fn decode(bytes: &'static [u8]) -> Result<Clip, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::space::Curve;
     use crate::{Audio, Cue, Kind, Sound};
 
     const SOUNDS: &str = include_str!("../tests/fixture/sounds.toml");
@@ -286,7 +348,7 @@ mod tests {
         assert!(problems[0].starts_with("strike.wav: "), "{problems:?}");
         assert_eq!(mix.clips[&hit.file].len(), tone.len());
 
-        mix.act(&Action::Play(hit));
+        mix.act(&Action::Play(hit), None);
         assert!(loud(&heard(&mut output, 0.1)));
         // The file lasts a tenth of a second. Its placeholder would last 0.4.
         assert!(!loud(&heard(&mut output, 0.2)));
@@ -317,20 +379,20 @@ mod tests {
         assert!(problems.is_empty());
         let length = synthesize(burn.placeholder).len() as f32 / RATE as f32;
 
-        mix.act(&Action::Start(burn.clone()));
+        mix.act(&Action::Start(burn.clone()), None);
         // Again: one drone still, the new one in place of the old.
-        mix.act(&Action::Start(burn.clone()));
+        mix.act(&Action::Start(burn.clone()), None);
         assert_eq!(mix.loops.len(), 1);
         heard(&mut output, length);
         assert!(loud(&heard(&mut output, 0.5)), "it loops");
 
-        mix.act(&Action::Stop(burn.clone()));
+        mix.act(&Action::Stop(burn.clone()), None);
         assert!(mix.loops.is_empty());
         // A player sees a stop at its next look, a few milliseconds later.
         heard(&mut output, 0.05);
         assert!(!loud(&heard(&mut output, 0.5)));
         // Stopping what doesn't play changes nothing.
-        mix.act(&Action::Stop(burn.clone()));
+        mix.act(&Action::Stop(burn.clone()), None);
     }
 
     #[test]
@@ -359,6 +421,186 @@ mod tests {
         // A cue that has no sound reaches no player.
         audio.hear(&Cue::new("GameplayCue.Nothing", "X", Kind::Execute));
         assert!(!loud(&heard(&mut output, 0.1)));
+    }
+
+    /// Two channels, so a test hears left and right apart.
+    fn open_stereo(files: &Files) -> (Audio, MixerSource) {
+        let (mixer, output) = mixer(NonZero::new(2).unwrap(), NonZero::new(RATE).unwrap());
+        let audio = Audio::open_on(Ok(Box::new(mixer)), sounds(), files).unwrap();
+        (audio, output)
+    }
+
+    /// The energy of the left channel and of the right, over `seconds`.
+    fn energies(output: &mut MixerSource, seconds: f32) -> (f32, f32) {
+        let samples = heard(output, seconds * 2.0);
+        let (frames, _) = samples.as_chunks::<2>();
+        let sum = |side: usize| frames.iter().map(|f| f[side] * f[side]).sum::<f32>();
+        (sum(0), sum(1))
+    }
+
+    const UNIT: u64 = 7;
+
+    /// A strike that lasts two seconds at a steady level, and the audio that hears it, once
+    /// the scene knows the unit at `unit` and the listener at `listener`, looking at `target`.
+    fn strike(unit: Point, listener: Point, target: Point, space: Space) -> (Audio, MixerSource) {
+        let tone: Vec<i16> = (0..2 * RATE)
+            .map(|i| if i % 2 == 0 { 8_000 } else { -8_000 })
+            .collect();
+        let (audio, output) = open_stereo(&[("strike.wav", wav(&tone))]);
+        let mut audio = audio.with_space(space);
+        assert!(audio.problems().is_empty());
+        let units = BTreeMap::from([(UNIT, unit)]);
+        audio.place(Listener::looking(listener, target), &units, 0.0);
+        let cue = Cue::new("GameplayCue.Unit.Damage", "", Kind::Execute);
+        audio.hear(&cue.from(UNIT));
+        (audio, output)
+    }
+
+    #[test]
+    fn the_level_of_a_unit_falls_along_the_curve_as_the_listener_walks_away() {
+        let curve = Curve::Inverse {
+            near: 2.0,
+            far: 40.0,
+        };
+        let space = Space {
+            curve,
+            ..Space::default()
+        };
+        let unit = [3.0, 0.0, -1.0];
+        let (mut audio, mut output) = strike(unit, [3.0, 0.0, 0.0], unit, space);
+        let units = BTreeMap::from([(UNIT, unit)]);
+        let mut levels = vec![];
+        for distance in [1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0] {
+            // Straight back from the unit, looking at it: in the middle.
+            let listener = [unit[0], 0.0, unit[2] + distance];
+            audio.place(Listener::looking(listener, unit), &units, 0.0);
+            // Past what the mixer had rendered before, and the glide.
+            heard(&mut output, 0.1);
+            let (left, right) = energies(&mut output, 0.05);
+            assert!((left - right).abs() <= left * 1e-4, "{left} {right}");
+            levels.push((distance, (left + right).sqrt()));
+        }
+        let (_, first) = levels[0];
+        for (distance, level) in levels {
+            let expected = curve.gain(distance) / curve.gain(1.0);
+            let ratio = level / first;
+            assert!(
+                (ratio - expected).abs() < 0.01 * expected,
+                "{ratio} at {distance}, not {expected}"
+            );
+        }
+        // At 4 it is half as loud as at 2, and no quieter after `far`.
+        assert!((curve.gain(4.0) - 0.5).abs() < 1e-6);
+        assert_eq!(curve.gain(64.0), curve.gain(40.0));
+    }
+
+    #[test]
+    fn the_left_and_right_of_a_unit_follow_the_pan_law_as_the_listener_crosses() {
+        let unit = [0.0, 1.0, -10.0];
+        let space = Space::default();
+        let (mut audio, mut output) = strike(unit, [6.0, 1.0, 0.0], [6.0, 1.0, -10.0], space);
+        let units = BTreeMap::from([(UNIT, unit)]);
+        let mut before = f32::INFINITY;
+        for x in [6.0, 4.0, 2.0, 0.0, -2.0, -4.0, -6.0] {
+            // From the right to the left, looking ahead, as a camera that slides.
+            let listener = [x, 1.0, 0.0];
+            audio.place(Listener::looking(listener, [x, 1.0, -10.0]), &units, 0.0);
+            heard(&mut output, 0.1);
+            let (left, right) = energies(&mut output, 0.05);
+            // The unit is at the left while the listener is at the right.
+            let position = (unit[0] - x) / (100.0 + (unit[0] - x) * (unit[0] - x)).sqrt();
+            let (l, r) = crate::dsp::pan(position);
+            let expected = (l * l) / (r * r);
+            let ratio = left / right;
+            assert!(
+                (ratio - expected).abs() < 0.01 * expected,
+                "{ratio} at x {x}, not {expected}"
+            );
+            assert!(
+                ratio < before,
+                "more to the right as the listener goes left"
+            );
+            before = ratio;
+        }
+    }
+
+    #[test]
+    fn a_unit_that_comes_closer_sounds_higher_and_one_that_goes_lower() {
+        let space = Space::default();
+        let listener = Listener::looking([0.0; 3], [0.0, 0.0, -1.0]);
+        let mut scene = Scene::new(space);
+        scene.place(listener, &BTreeMap::from([(UNIT, [0.0, 0.0, -20.0])]), 0.0);
+        assert_eq!(scene.hear(UNIT).unwrap().pitch, 1.0, "no velocity yet");
+        // 10 units a second towards the listener, for a second: the velocity follows at once.
+        scene.place(listener, &BTreeMap::from([(UNIT, [0.0, 0.0, -10.0])]), 1.0);
+        let closer = scene.hear(UNIT).unwrap().pitch;
+        assert!((closer - 343.0 / 333.0).abs() < 1e-6, "{closer}");
+        scene.place(listener, &BTreeMap::from([(UNIT, [0.0, 0.0, -20.0])]), 1.0);
+        let away = scene.hear(UNIT).unwrap().pitch;
+        assert!((away - 343.0 / 353.0).abs() < 1e-6, "{away}");
+        assert_eq!(scene.hear(UNIT + 1), None, "an emitter it doesn't know");
+    }
+
+    #[test]
+    fn a_loop_two_hold_stays_where_it_is_when_one_of_them_goes() {
+        let tone: Vec<i16> = (0..2 * RATE)
+            .map(|i| if i % 2 == 0 { 2_000 } else { -2_000 })
+            .collect();
+        let (audio, mut output) = open_stereo(&[("burn.wav", wav(&tone))]);
+        let curve = Curve::Inverse {
+            near: 2.0,
+            far: 40.0,
+        };
+        let mut audio = audio.with_space(Space {
+            curve,
+            ..Space::default()
+        });
+        let listener = Listener::looking([0.0; 3], [0.0, 0.0, -1.0]);
+        let (first, second) = (UNIT, UNIT + 1);
+        let near = BTreeMap::from([(first, [0.0, 0.0, -1.0]), (second, [0.0, 0.0, -1.0])]);
+        audio.place(listener, &near, 0.0);
+        let burn = |kind, from| Cue::new("GameplayCue.Unit.Burn", "", kind).from(from);
+        audio.hear(&burn(Kind::Add, first));
+        audio.hear(&burn(Kind::Add, second));
+        heard(&mut output, 0.2);
+        let (left, right) = energies(&mut output, 0.1);
+        let before = left + right;
+        assert!(before > 0.0);
+        // The first walks out of the burn and far away. The second still burns.
+        audio.hear(&burn(Kind::Remove, first));
+        let apart = BTreeMap::from([(first, [0.0, 0.0, -40.0]), (second, [0.0, 0.0, -1.0])]);
+        audio.place(listener, &apart, 0.0);
+        heard(&mut output, 0.1);
+        let (left, right) = energies(&mut output, 0.1);
+        let after = left + right;
+        assert!(
+            (after - before).abs() < 0.01 * before,
+            "{after}, not {before}"
+        );
+    }
+
+    #[test]
+    fn an_emitter_that_left_is_forgotten_once_its_sound_ends() {
+        let tone: Vec<i16> = (0..RATE / 10)
+            .map(|i| if i % 2 == 0 { 8_000 } else { -8_000 })
+            .collect();
+        let (audio, mut output) = open_stereo(&[("strike.wav", wav(&tone))]);
+        let mut audio = audio;
+        let listener = Listener::looking([0.0; 3], [0.0, 0.0, -1.0]);
+        let (unit, quiet) = (UNIT, UNIT + 1);
+        let both = BTreeMap::from([(unit, [0.0, 0.0, -5.0]), (quiet, [3.0, 0.0, -5.0])]);
+        audio.place(listener, &both, 0.0);
+        let cue = Cue::new("GameplayCue.Unit.Damage", "", Kind::Execute);
+        audio.hear(&cue.from(unit));
+        let scene = |audio: &Audio| audio.device.as_ref().unwrap().mix.scene.clone();
+        // Both despawn. The one without a sound goes at once, the unit's strike still plays.
+        audio.place(listener, &BTreeMap::new(), 0.0);
+        assert_eq!(scene(&audio).hear(quiet), None);
+        assert!(scene(&audio).hear(unit).is_some());
+        // Once the strike is over, the unit goes too.
+        heard(&mut output, 0.5);
+        audio.place(listener, &BTreeMap::new(), 0.0);
+        assert_eq!(scene(&audio).hear(unit), None);
     }
 
     #[test]

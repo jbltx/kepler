@@ -6,7 +6,9 @@ use crate::{
     follow::{RIGHT, TO_EYE, UP},
     show::{Place, Seen, Show},
 };
-use kepler_anim::{Animator, Doing, Ik, Signs, TICKS_PER_SECOND};
+#[cfg(test)]
+use kepler_anim::Doing;
+use kepler_anim::{Animator, Ik, States, TICKS_PER_SECOND};
 use kepler_arena::{
     Actor, Arena, GROUND, GROUND_POSITION, Happened, Input, Outcome, Setup, on_ground,
 };
@@ -56,10 +58,50 @@ const FLASH: u64 = 10;
 /// How long an ember of the lava flies, in ticks.
 const EMBER: u64 = 30;
 
-/// Which sound each cue of arena plays.
+/// Which sound each cue plays.
 const SOUNDS: &str = include_str!("../../../games/arena/sounds.toml");
 
-/// Arena's sounds, from its `sounds.toml`.
+/// What the characters do, as far as their clips go.
+const STATES: &str = include_str!("../../../games/arena/states.toml");
+
+/// The states, from the `states.toml`.
+#[must_use]
+pub fn states() -> States {
+    States::new(STATES).expect("the states.toml reads")
+}
+
+/// The states of the `states.toml` by their names, for tests. The show itself goes by the signs, roles and rest of
+/// its table, so that a project can name its states as it likes.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Named {
+    pub idle: Doing,
+    pub walk: Doing,
+    pub run: Doing,
+    pub cast: Doing,
+    pub hit: Doing,
+    pub down: Doing,
+    pub rise: Doing,
+}
+
+/// The states, by name.
+#[cfg(test)]
+pub fn named() -> Named {
+    let states = states();
+    let get =
+        |name| (states.get(name)).unwrap_or_else(|| panic!("the states.toml has no state {name}"));
+    Named {
+        idle: get("idle"),
+        walk: get("walk"),
+        run: get("run"),
+        cast: get("cast"),
+        hit: get("hit"),
+        down: get("down"),
+        rise: get("rise"),
+    }
+}
+
+/// The sounds, from the `sounds.toml`.
 #[must_use]
 pub fn sounds() -> Sounds {
     Sounds::new(SOUNDS).expect("arena's sounds.toml reads")
@@ -115,8 +157,10 @@ pub struct ArenaShow {
     /// How many more `Add` than `Remove` of each looping cue since [`Show::heard`], by tag and
     /// effect. It has one entry per loop however long nobody asks.
     loops: BTreeMap<(String, String), i64>,
-    /// Which cues loop, from arena's `sounds.toml`.
+    /// Which cues loop, from the `sounds.toml`.
     sounds: Sounds,
+    /// What its characters do, from the `states.toml`.
+    states: States,
     /// How the round ended, once it did.
     outcome: Option<Outcome>,
     /// Models instead of shapes, if there are any.
@@ -162,8 +206,17 @@ impl ArenaShow {
             heard: vec![],
             loops: BTreeMap::new(),
             sounds: sounds(),
+            states: states(),
             outcome: None,
         }
+    }
+
+    /// Plays the clips of these states, and not of the `states.toml` above. The characters should
+    /// have their clips from the same.
+    #[must_use]
+    pub fn with_states(mut self, states: States) -> Self {
+        self.states = states;
+        self
     }
 
     /// Draws the characters with these models, and not as shapes.
@@ -280,8 +333,9 @@ impl ArenaShow {
             return;
         };
         let hurt = self.health.get(&actor.entity).and_then(|(_, hurt)| *hurt);
+        let down = self.states.when("down");
         let body = self.bodies.entry(actor.entity).or_insert(Body {
-            animator: Animator::new(Doing::Idle, tick),
+            animator: Animator::new(self.states.rest(), tick),
             place,
             facing: Quat::IDENTITY,
             ik: Ik::default(),
@@ -292,35 +346,39 @@ impl ArenaShow {
         let step = Vec3::new(step.x, 0.0, step.z);
         let is_down = is_down(&actor);
         // Up from down, the character stands somewhere else: a new life starts at the spawn point.
-        let got_up = !is_down && body.animator.doing() == Doing::Down;
+        let got_up = !is_down && Some(body.animator.doing()) == down;
         let is_moving = !is_down && !got_up && step.length() > STEP;
         if is_moving {
             // A glTF model faces +Z.
             let yaw = kepler_math::f32::atan2(step.x, step.z);
             body.facing = Quat::from_axis_angle(Vec3::Y, yaw);
         }
-        let signs = Signs {
-            is_down,
-            was_hit: hurt.is_some_and(|hurt| tick - hurt < HIT_CLIP),
-            is_casting: actor.is_casting,
-            is_moving,
-        };
-        let mut doing = Doing::of(signs);
+        let was_hit = hurt.is_some_and(|hurt| tick - hurt < HIT_CLIP);
+        let signs = [
+            ("down", is_down),
+            ("hit", was_hit),
+            ("casting", actor.is_casting),
+            ("moving", is_moving),
+        ];
+        let signs: Vec<_> = (signs.iter()).filter(|s| s.1).map(|s| s.0).collect();
+        let mut doing = self.states.of(&signs);
         // The walk or the run, from the speed, plays as fast as the character goes, so that its
         // feet stay put on the floor.
         let mut rate = 1.0;
-        if let (Doing::Walking, Some(characters)) = (doing, &self.characters) {
+        if let Some(characters) = &self.characters
+            && characters.of(&actor).roles.walk == Some(doing)
+        {
             let character = characters.of(&actor);
             let speed = step.length() * TICKS_PER_SECOND;
             let scale = character.scale(&actor.shape);
-            doing = character.gait(speed, scale);
+            doing = character.gait(speed, scale).unwrap_or(doing);
             rate = character.rate(doing, speed, scale);
         }
         if let Some(characters) = &self.characters {
             let character = characters.of(&actor);
             doing = body
                 .animator
-                .rising(doing, &character.model, &character.clips, tick);
+                .after(doing, &character.model, &character.clips, tick);
         }
         body.animator.update_at_rate(doing, tick, rate);
         body.place = place;
@@ -588,7 +646,10 @@ impl Show for ArenaShow {
     }
 
     fn forget(&mut self) {
-        *self = Self::new(self.setup.clone()).with_characters(self.characters.take());
+        let states = std::mem::replace(&mut self.states, states());
+        *self = Self::new(self.setup.clone())
+            .with_states(states)
+            .with_characters(self.characters.take());
     }
 
     fn is_new_round(&self, arena: &Arena) -> bool {
@@ -982,9 +1043,15 @@ mod tests {
 
     /// What the hero does at each tick, by the clip of its model, with the keys of
     /// [`hashes::ARENA`]. Also the state hash at the end.
-    fn clips(characters: Option<Characters>, ticks: u64) -> (Vec<Option<Doing>>, u64) {
+    fn clips(
+        characters: Option<Characters>,
+        states: &States,
+        ticks: u64,
+    ) -> (Vec<Option<Doing>>, u64) {
         let setup = setup();
-        let mut show = ArenaShow::new(setup.clone()).with_characters(characters);
+        let mut show = ArenaShow::new(setup.clone())
+            .with_states(states.clone())
+            .with_characters(characters);
         let mut follow = Follow::new(&setup);
         let mut arena = show.start();
         let mut doing = vec![];
@@ -1004,40 +1071,109 @@ mod tests {
 
     #[test]
     fn the_heros_clip_follows_what_it_does_and_no_model_changes_the_state() {
-        let (doing, hash) = clips(Some(Characters::test()), 200);
+        let (doing, hash) = clips(Some(Characters::test()), &states(), 200);
         let at = |tick: usize| doing[tick - 1].unwrap();
         // Keys from `hashes::ARENA`: a cast from tick 10, and S from tick 50 into the lava, which
         // burns.
         let want = [
-            (5, Doing::Idle),
-            (12, Doing::Casting),
-            (45, Doing::Idle),
-            (80, Doing::Walking),
-            (130, Doing::Hit),
-            (160, Doing::Idle),
+            (5, named().idle),
+            (12, named().cast),
+            (45, named().idle),
+            (80, named().walk),
+            (130, named().hit),
+            (160, named().idle),
         ];
         for (tick, want) in want {
             assert_eq!(at(tick), want, "tick {tick}");
         }
-        let (without, same) = clips(None, 200);
+        let (without, same) = clips(None, &states(), 200);
         assert!(without.iter().all(Option::is_none));
         assert_eq!(hash, same);
+    }
+
+    /// The show goes by the signs, roles and rest of the table, and not by the names above: a
+    /// project that names and orders its states otherwise plays the same. Before, the show looked
+    /// up the names above when it started, and a renamed table panicked.
+    #[test]
+    fn a_table_with_other_names_and_order_plays_the_same() {
+        let renamed = States::new(
+            r#"
+            rest = "stand"
+            [[state]]
+            name = "stand"
+            clips = ["idle"]
+            loops = true
+            [[state]]
+            name = "get-up"
+            clips = ["rise", "stand-up", "get-up"]
+            after = "fallen"
+            [[state]]
+            name = "dash"
+            clips = ["run"]
+            loops = true
+            otherwise = "stroll"
+            role = "run"
+            [[state]]
+            name = "fallen"
+            when = "down"
+            clips = ["death", "die", "down"]
+            role = "on-origin"
+            [[state]]
+            name = "flinch"
+            when = "hit"
+            clips = ["hit", "hurt"]
+            [[state]]
+            name = "spell"
+            when = "casting"
+            clips = ["cast", "attack", "claw"]
+            [[state]]
+            name = "stroll"
+            when = "moving"
+            clips = ["walk", "run"]
+            loops = true
+            role = "walk"
+            "#,
+        )
+        .unwrap();
+        let as_before = |name: &str| match name {
+            "stand" => "idle",
+            "get-up" => "rise",
+            "dash" => "run",
+            "fallen" => "down",
+            "flinch" => "hit",
+            "spell" => "cast",
+            "stroll" => "walk",
+            other => panic!("no state {other}"),
+        };
+        let names = |states: &States| {
+            let model = Character::new(kepler_anim::TEST_FIGURE, None, states).unwrap();
+            let (doing, _) = clips(Some(Characters::all(model)), states, 200);
+            let name = |doing: Option<Doing>| states.name(doing.unwrap()).to_owned();
+            doing.into_iter().map(name).collect::<Vec<_>>()
+        };
+        let want = names(&states());
+        let got: Vec<_> = (names(&renamed).iter()).map(|n| as_before(n)).collect();
+        assert_eq!(got, want);
+        for name in ["idle", "cast", "walk", "hit"] {
+            assert!(want.iter().any(|n| n == name), "{name}");
+        }
     }
 
     /// With a life left, the hero gets up at the spawn point. A model with a clip for rising plays
     /// it once, then stands. The jump to the spawn point isn't a step.
     #[test]
     fn the_hero_rises_after_going_down_with_a_life_left() {
-        let mut character = Character::new(kepler_anim::TEST_FIGURE, None).unwrap();
+        let figure = kepler_anim::TEST_FIGURE;
+        let mut character = Character::new(figure, None, &states()).unwrap();
         let cast = character.model.clip("cast").unwrap();
         character.model.clips[cast].name = "rise".into();
-        character.clips = kepler_anim::Clips::new(&character.model);
+        character.clips = kepler_anim::Clips::fit(&mut character.model, &states());
         let mut show = ArenaShow::new(weak()).with_characters(Some(Characters::all(character)));
         let mut arena = show.start();
         let mut doing: Vec<Doing> = vec![];
         // Into the lava until it goes down.
         for at in 0..2000 {
-            if at % 60 == 0 && !doing.contains(&Doing::Down) {
+            if at % 60 == 0 && !doing.contains(&named().down) {
                 arena.input(&Input::Move([0.0, -1.0])).unwrap();
             }
             arena.tick().unwrap();
@@ -1047,16 +1183,16 @@ mod tests {
         }
         let down = doing
             .iter()
-            .position(|d| *d == Doing::Down)
+            .position(|d| *d == named().down)
             .expect("it goes down");
         let up = down
             + doing[down..]
                 .iter()
-                .position(|d| *d != Doing::Down)
+                .position(|d| *d != named().down)
                 .expect("it gets up");
         let rising = doing[up..]
             .iter()
-            .take_while(|d| **d == Doing::Rising)
+            .take_while(|d| **d == named().rise)
             .count();
         // The clip is a second long.
         assert!(
@@ -1064,7 +1200,7 @@ mod tests {
             "{rising}: {:?}",
             &doing[up..up + 70]
         );
-        assert_eq!(doing[up + rising], Doing::Idle);
+        assert_eq!(doing[up + rising], named().idle);
     }
 
     /// At arena's speed the hero runs, and the run plays as fast as the hero goes, so that its
@@ -1091,7 +1227,7 @@ mod tests {
             posed = focus.figure;
         }
         let posed = posed.unwrap();
-        assert_eq!(posed.animator.doing(), Doing::Running);
+        assert_eq!(posed.animator.doing(), named().run);
         let at = |part| {
             let (_, seconds) = posed
                 .animator
@@ -1099,10 +1235,10 @@ mod tests {
             seconds
         };
         let rate = (at(0.5) - at(0.0)) / 0.5 * TICKS_PER_SECOND;
-        let want = hero.rate(Doing::Running, kepler_arena::WALK_SPEED, posed.scale);
+        let want = hero.rate(named().run, kepler_arena::WALK_SPEED, posed.scale);
         // The run is made for about this speed, so its rate is near 1, and not the walk's.
         assert!((0.7..1.5).contains(&want), "{want}");
-        let walk = hero.rate(Doing::Walking, kepler_arena::WALK_SPEED, posed.scale);
+        let walk = hero.rate(named().walk, kepler_arena::WALK_SPEED, posed.scale);
         assert!(walk > 2.0, "{walk}");
         assert!((rate - want).abs() < 0.01 * want, "{rate} {want}");
     }
@@ -1129,7 +1265,7 @@ mod tests {
             (body.animator, body.facing)
         };
         let at_60 = walk(60.0);
-        assert!(matches!(at_60.0.doing(), Doing::Walking | Doing::Running));
+        assert!([named().walk, named().run].contains(&at_60.0.doing()));
         for frames_a_second in [30.0, 144.0] {
             assert_eq!(
                 walk(frames_a_second),
@@ -1165,7 +1301,7 @@ mod tests {
             let seen = show.see(&arena);
             let focus = seen.into_iter().find(|s| s.is_focus).unwrap();
             let posed = focus.figure.unwrap();
-            if tick < 60 || posed.animator.doing() != Doing::Running {
+            if tick < 60 || posed.animator.doing() != named().run {
                 start.clear();
                 continue;
             }
@@ -2012,13 +2148,13 @@ mod tests {
                 );
                 // When it casts follows from the prediction still (#885).
                 let walks = |doing: &Option<Doing>| {
-                    matches!(doing, Some(Doing::Idle | Doing::Walking | Doing::Running))
+                    doing.is_some_and(|d| [named().idle, named().walk, named().run].contains(&d))
                 };
                 if walks(doing) && walks(did) {
                     assert_eq!(doing, did, "frame {frame}");
                 }
                 compared += 1;
-                if doing.is_some_and(|doing| doing != Doing::Idle) {
+                if doing.is_some_and(|doing| doing != named().idle) {
                     walked += 1;
                 }
             }

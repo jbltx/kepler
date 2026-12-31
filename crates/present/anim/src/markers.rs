@@ -9,7 +9,7 @@
 //! its planted feet still on the floor ([`Model::stride_speed`]), and [`Model::measure`] plays any
 //! clip at the game's speed and targets and says how far each marker misses its constraint.
 
-use crate::{CLIPS, Clips, Error, Ik, Matrix, Model};
+use crate::{Error, Ik, Matrix, Model};
 use kepler_math::{
     Quat, Vec3,
     f32::{max, min},
@@ -81,7 +81,7 @@ impl Kind {
     ///
     /// - A planted foot may move 5 cm in one window, along the floor or up. A step of a walk takes about half a second,
     ///   so that is 10 cm/s at most, about a fifteenth of a slow walk. Less than that doesn't show
-    ///   at the distance of arena's camera. The walk of demo 2 slid more than a metre.
+    ///   at the distance of a game's camera. The walk of demo 2 slid more than a metre.
     /// - A hand may miss its target by 5 cm, about half the width of a hand.
     /// - A head may look 10° away, which the eye doesn't see on a character that turns.
     /// - A pole has no limit: [`Model::measure`] never gives one a miss.
@@ -218,16 +218,12 @@ impl Model {
         Ok(())
     }
 
-    /// Whether the picture plays clip `clip` again and again: as one of the [`Doing`]s that loop,
-    /// by the names of [`CLIPS`].
+    /// Whether the picture plays clip `clip` again and again. See [`Clip::loops`].
     ///
-    /// [`Doing`]: crate::Doing
+    /// [`Clip::loops`]: crate::Clip::loops
     #[must_use]
     pub fn loops(&self, clip: usize) -> bool {
-        let clips = Clips::new(self);
-        CLIPS
-            .iter()
-            .any(|&(doing, _)| doing.loops() && clips.get(doing) == Some(clip))
+        self.clips.get(clip).is_some_and(|c| c.loops)
     }
 
     fn change(
@@ -693,6 +689,7 @@ mod tests {
                 channels: vec![step],
                 markers: vec![],
                 morphs: vec![],
+                loops: true,
             }],
             cameras: vec![],
             lights: vec![],
@@ -844,6 +841,7 @@ mod tests {
             );
             let mut cast = walker();
             cast.clips[0].name = "cast".into();
+            cast.clips[0].loops = false;
             cast.mark(0, Some(&text)).unwrap_err().to_string()
         };
         assert_eq!(
@@ -876,6 +874,7 @@ mod tests {
         let mut model = walker();
         let clip = &mut model.clips[0];
         clip.name = name.into();
+        clip.loops = name == "walk";
         let (down, up) = ([0.0, 0.0, 0.0, 0.0], [0.0, 0.3, 0.0, 0.0]);
         let behind = [0.0, 0.0, -jump, 0.0];
         clip.channels[0].times = vec![0.0, stand, stand + 0.02, 1.98 - stand, 2.0 - stand, 2.0];
@@ -944,6 +943,7 @@ mod tests {
         }
         let mut cast = walker();
         cast.clips[0].name = "cast".into();
+        cast.clips[0].loops = false;
         assert_eq!(
             cast.mark(0, Some(sidecar)).unwrap_err().to_string(),
             "markers: a: [1.8, 0.2] ends before it starts, and the clip doesn't loop"
