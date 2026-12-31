@@ -692,8 +692,9 @@ mod tests {
         let mut at: Vec<u64> = vec![];
         let mut ran: Vec<u64> = vec![];
         let mut shown: Vec<u64> = vec![];
-        let (mut due, mut frame) = (0, 0_u64);
+        let (mut due, mut frame, mut end) = (0, 0_u64, 0);
         for t in (0..600 * SECOND).step_by(4000) {
+            end = t;
             drives.borrow_mut().advance_to(t);
             watches.borrow_mut().advance_to(t);
             if t >= due {
@@ -749,8 +750,31 @@ mod tests {
             "to the tick that runs it: {run_first} ms at first, {run_last} ms at the end; to the \
              snapshot that shows it: {shown_first} ms at first, {shown_last} ms at the end"
         );
-        // The way there and back, and a few ticks: nothing waits that shouldn't.
-        assert!(shown_last < 300 + 150, "{shown_last} ms");
+        // The way there and back, and a few ticks: nothing waits that shouldn't. A mean hides a
+        // spike, so each input must keep to it too, also the one still on its way at the end.
+        const LIMIT: u64 = (300 + 150) * 1000;
+        assert!(shown_last < LIMIT / 1000, "{shown_last} ms");
+        for i in 0..n {
+            let delay = shown[i] - sent[i];
+            assert!(
+                delay < LIMIT,
+                "input {i}, sent at {} us, took {delay} us",
+                sent[i]
+            );
+        }
+        if let Some(&last) = sent.get(n) {
+            assert!(
+                end - last < LIMIT,
+                "input {n}, sent at {last} us, is not shown by {end} us"
+            );
+        }
+        // Inputs keep going the whole way: a stall near the end would leave the means above
+        // describing only the time before it.
+        assert!(
+            end - shown[n - 1] < 2 * SECOND,
+            "the last input was shown at {} us, the run ended at {end} us",
+            shown[n - 1]
+        );
         assert!(host.players().count() == 2, "the watcher stayed");
     }
 }
