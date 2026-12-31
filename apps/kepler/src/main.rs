@@ -10,6 +10,7 @@ mod live;
 mod mcp;
 mod play;
 mod player;
+mod relay;
 mod replay;
 mod seat;
 mod serve;
@@ -26,6 +27,7 @@ const USAGE: &str = "usage: kepler <command>
   mcp      gives an agent the hub as tools, over the Model Context Protocol
   play     runs a script on a scene or on arena, or arena live for people and agents, and
            records a replay. With --join, an agent plays a run of serve-game
+  relay    forwards packets between peers that can't reach each other
   replay   checks a recorded run, branches it, compares two, or explains a value
   retro    counts conflicts, refused calls, edits taken back, failed playtests and waiting
   serve-game
@@ -39,6 +41,7 @@ fn main() -> ExitCode {
         Ok(Some(lexopt::Arg::Value(command))) if command == "hub" => hub::run(args),
         Ok(Some(lexopt::Arg::Value(command))) if command == "mcp" => mcp::run(args),
         Ok(Some(lexopt::Arg::Value(command))) if command == "play" => play::run(args),
+        Ok(Some(lexopt::Arg::Value(command))) if command == "relay" => relay::run(args),
         Ok(Some(lexopt::Arg::Value(command))) if command == "replay" => replay::run(args),
         Ok(Some(lexopt::Arg::Value(command))) if command == "serve-game" => serve::run(args),
         Ok(Some(lexopt::Arg::Value(command))) if command == "retro" => audit::run_retro(args),
