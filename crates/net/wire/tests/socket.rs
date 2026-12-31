@@ -857,3 +857,67 @@ fn a_handshake_closed_for_another_reason_is_not_tried_again() {
         assert_eq!(handshakes.load(Ordering::SeqCst), 1, "code {code:#x}");
     }
 }
+
+/// A client that finishes QUIC's handshake but never asks for a WebTransport session, and shows
+/// it is still there twice a second, so that it never goes idle.
+async fn stalled(port: u16, hash: [u8; 32]) -> Result<wtransport::quinn::Connection, String> {
+    use wtransport::quinn;
+    let config = wtransport::ClientConfig::builder()
+        .with_bind_default()
+        .with_server_certificate_hashes([wtransport::tls::Sha256Digest::new(hash)])
+        .keep_alive_interval(Some(Duration::from_millis(500)))
+        .build();
+    let mut endpoint = quinn::Endpoint::client("127.0.0.1:0".parse().unwrap()).unwrap();
+    endpoint.set_default_client_config(config.quic_config().clone());
+    let address: SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
+    let connecting = endpoint.connect(address, "localhost").unwrap();
+    connecting.await.map_err(|e| e.to_string())
+}
+
+/// A handshake that never ends is closed once its time is up, so it holds nothing for long.
+#[test]
+fn a_handshake_that_never_ends_is_closed() {
+    let address: SocketAddr = "127.0.0.1:0".parse().unwrap();
+    let listener = Listener::bind_limited(address, 1, 4, Duration::from_millis(300))
+        .expect("a port on this machine");
+    let port = listener.local_addr().unwrap().port();
+    let runtime = raw_runtime();
+    runtime.block_on(async {
+        let quic = stalled(port, listener.certificate_hash())
+            .await
+            .expect("QUIC's handshake");
+        tokio::time::timeout(DEADLINE, quic.closed())
+            .await
+            .expect("the listener closes it");
+    });
+}
+
+/// Handshakes past the limit are refused at once. Once one that held its place ends, a client
+/// gets in again.
+#[test]
+fn handshakes_past_the_limit_are_refused() {
+    let address: SocketAddr = "127.0.0.1:0".parse().unwrap();
+    let mut listener =
+        Listener::bind_limited(address, 1, 1, DEADLINE).expect("a port on this machine");
+    let port = listener.local_addr().unwrap().port();
+    let hash = listener.certificate_hash();
+    let url = format!("https://127.0.0.1:{port}");
+    let runtime = raw_runtime();
+    let first = runtime
+        .block_on(stalled(port, hash))
+        .expect("QUIC's handshake");
+    let refused = runtime.block_on(stalled(port, hash)).err();
+    assert!(
+        refused.as_deref().is_some_and(|e| e.contains("refused")),
+        "{refused:?}"
+    );
+    assert!(connect(&url, hash).is_err());
+    first.close(0u32.into(), b"");
+    // The listener frees the place once it reads the close.
+    let mut client = None;
+    until("a place", || {
+        client = connect(&url, hash).ok();
+        client.is_some()
+    });
+    assert!(listener.wait_accept(DEADLINE).is_some());
+}

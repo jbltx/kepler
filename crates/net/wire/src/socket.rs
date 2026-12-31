@@ -84,6 +84,10 @@ const BROKEN: u32 = 1;
 const BUSY: u32 = 2;
 /// How many connections [`Listener::bind`] holds until the game takes them.
 pub const WAITING: usize = 256;
+/// How many handshakes [`Listener::bind`] runs at once. It refuses each one past that.
+pub const HANDSHAKES: usize = 64;
+/// How long [`Listener::bind`] gives a handshake, as long as [`connect`] waits.
+pub const HANDSHAKE: Duration = CONNECT;
 
 fn other(e: impl Display) -> io::Error {
     io::Error::other(e.to_string())
@@ -125,6 +129,22 @@ impl Listener {
     /// # Errors
     /// If the address can't be bound, or the runtime can't start.
     pub fn bind_waiting(address: SocketAddr, waiting: usize) -> io::Result<Listener> {
+        Listener::bind_limited(address, waiting, HANDSHAKES, HANDSHAKE)
+    }
+
+    /// As [`bind_waiting`](Self::bind_waiting), but runs at most `handshakes` handshakes at once,
+    /// [`HANDSHAKES`] there, and closes each one that takes longer than `deadline`, [`HANDSHAKE`]
+    /// there. It refuses each client past that at once: clients that never finish their
+    /// handshake then hold neither memory nor room for others for long.
+    ///
+    /// # Errors
+    /// If the address can't be bound, or the runtime can't start.
+    pub fn bind_limited(
+        address: SocketAddr,
+        waiting: usize,
+        handshakes: usize,
+        deadline: Duration,
+    ) -> io::Result<Listener> {
         let runtime = runtime()?;
         let identity = Identity::self_signed(["localhost"]).map_err(other)?;
         let certificate = &identity.certificate_chain().as_slice()[0];
@@ -142,16 +162,27 @@ impl Listener {
         };
         let (accept, accepted) = mpsc::sync_channel(waiting);
         let listening = Arc::clone(&endpoint);
+        let running = Arc::new(Semaphore::new(handshakes));
         let accepting = runtime.spawn(async move {
             loop {
                 let incoming = listening.accept().await;
+                let Ok(permit) = Arc::clone(&running).try_acquire_owned() else {
+                    incoming.refuse();
+                    continue;
+                };
                 let accept = accept.clone();
-                // A slow handshake doesn't hold back the next.
+                // A slow handshake doesn't hold back the next. One that runs out of time is
+                // dropped, which closes its connection.
                 tokio::spawn(async move {
-                    let Ok(request) = incoming.await else { return };
-                    let Ok(connection) = request.accept().await else {
+                    let handshake = async {
+                        let request = incoming.await.ok()?;
+                        request.accept().await.ok()
+                    };
+                    let Ok(Some(connection)) = tokio::time::timeout(deadline, handshake).await
+                    else {
                         return;
                     };
+                    drop(permit);
                     if let Err(mpsc::TrySendError::Full(connection)) = accept.try_send(connection) {
                         connection.close(VarInt::from_u32(BUSY), b"too many wait");
                     }
