@@ -1969,6 +1969,7 @@ dependencies = [
  "kepler-anim",
  "kepler-arena",
  "kepler-audio",
+ "kepler-client",
  "kepler-content",
  "kepler-ecs",
  "kepler-input",

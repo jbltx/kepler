@@ -149,6 +149,14 @@ impl Show for Pile {
         looks.iter().filter_map(see).collect()
     }
 
+    fn places(&self, scene: &Scene) -> BTreeMap<Entity, Vec3> {
+        let physics = scene.world.part::<Physics>(Physics::NAME);
+        let looks = scene.world.read::<Look>();
+        let place =
+            |(entity, _): (Entity, &Look)| Some((entity, physics.transform(entity)?.position));
+        looks.iter().filter_map(place).collect()
+    }
+
     fn status(&self, _: &Scene) -> String {
         "Pile".into()
     }

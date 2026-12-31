@@ -1,7 +1,10 @@
 //! A run that a server owns, such as `kepler serve-game`: the player joins it by its address and
 //! the SHA-256 of its certificate, over the WebTransport of `kepler-wire`. It shows the server's
-//! snapshots and sends the person's inputs, unless the server says that the person watches. It runs
-//! no tick of its own, and predicts nothing yet.
+//! snapshots and sends the person's inputs, unless the server says that the person watches. While
+//! the person drives, the player runs the game ahead of the snapshots with the person's own inputs,
+//! up to the tick that an input sent now arrives in time for, so that the hero moves on the frame of
+//! the key. Each snapshot confirms that prediction, or the player restores it and runs its own
+//! inputs again (see [`Player`](crate::player::Player)).
 
 use kepler_wire::{Client, ClientEvent, Time, Transport};
 use serde::Serialize;
@@ -10,8 +13,9 @@ use web_time::Instant;
 
 /// The way to a server.
 pub trait Server<I> {
-    /// To the server, for the tick it runs next.
-    fn send(&mut self, inputs: Vec<I>);
+    /// To the server, for `tick` or the tick that it runs next, whichever is later. Returns the
+    /// tick that they went to, if they went.
+    fn send(&mut self, inputs: Vec<I>, tick: Option<u64>) -> Option<u64>;
 
     /// The state of the newest snapshot that came since the last call, if one did.
     fn newest(&mut self) -> Option<Vec<u8>>;
@@ -22,6 +26,13 @@ pub trait Server<I> {
     /// Whether the server said that this player watches, so that somebody else drives.
     fn watches(&self) -> bool {
         false
+    }
+
+    /// The tick that an input sent now arrives in time for, while this player drives. The player
+    /// runs its game up to it. `None` while it watches or doesn't know the server's tick yet: then
+    /// the player only shows the snapshots.
+    fn ahead(&mut self) -> Option<u64> {
+        None
     }
 }
 
@@ -118,7 +129,8 @@ type Write = Box<dyn FnMut(&str)>;
 pub struct Remote<T> {
     client: Client,
     connection: T,
-    start: Instant,
+    /// The client's clock, in microseconds.
+    clock: Box<dyn Fn() -> Time>,
     over: Option<String>,
     /// From the first snapshot on.
     ticks: Option<Ticks>,
@@ -139,10 +151,11 @@ impl<T: Closes> Remote<T> {
     pub fn join(mut connection: T) -> crate::Result<Self> {
         let mut client = Client::new();
         client.join(&mut connection, 0)?;
+        let start = Instant::now();
         Ok(Remote {
             client,
             connection,
-            start: Instant::now(),
+            clock: Box::new(move || u64::try_from(start.elapsed().as_micros()).unwrap_or(u64::MAX)),
             over: None,
             ticks: None,
             watches: false,
@@ -170,8 +183,15 @@ impl<T: Closes> Remote<T> {
         &mut self.connection
     }
 
+    /// The same, on another clock, such as the time of a simulated network.
+    #[cfg(test)]
+    pub fn with_clock(mut self, clock: impl Fn() -> Time + 'static) -> Self {
+        self.clock = Box::new(clock);
+        self
+    }
+
     fn now(&self) -> Time {
-        u64::try_from(self.start.elapsed().as_micros()).unwrap_or(u64::MAX)
+        (self.clock)()
     }
 
     fn end(&mut self, why: String) {
@@ -180,27 +200,36 @@ impl<T: Closes> Remote<T> {
 }
 
 impl<T: Closes> Remote<T> {
+    /// As [`Server::send`] for the tick that the server runs next, at the client's time `now`.
+    #[cfg_attr(not(test), allow(dead_code))]
+    fn send_at<I: Serialize>(&mut self, inputs: &[I], now: Time) -> Option<u64> {
+        self.send_for(inputs, None, now)
+    }
+
     /// As [`Server::send`], at the client's time `now`.
-    fn send_at<I: Serialize>(&mut self, inputs: &[I], now: Time) {
+    fn send_for<I: Serialize>(&mut self, inputs: &[I], at: Option<u64>, now: Time) -> Option<u64> {
         if self.watches {
-            return;
+            return None;
         }
         let Some(clock) = self.client.clock() else {
             // Before the welcome, a key does nothing.
-            return;
+            return None;
         };
+        // The player's game may still catch up with the server's tick, and an input for a tick
+        // that the server ran is refused.
         let tick = self
             .ticks
             .as_ref()
             .and_then(|ticks| ticks.input_tick(now, clock.round_trip()))
             .unwrap_or_else(|| clock.server_tick(now) + LEAD)
+            .max(at.unwrap_or(0))
             .max(self.last_tick);
         self.last_tick = tick;
         for input in inputs {
             let bytes = serde_json::to_vec(input).expect("inputs are JSON");
             if let Err(e) = self.client.input(tick, bytes) {
                 self.end(format!("can't send an input: {e}"));
-                return;
+                return None;
             }
             if let Some((trace, _)) = &mut self.trace {
                 trace.sent(tick, self.client.newest(), now);
@@ -209,6 +238,18 @@ impl<T: Closes> Remote<T> {
         if let Err(e) = self.client.send(&mut self.connection, now) {
             self.end(format!("can't send to the server: {e}"));
         }
+        Some(tick)
+    }
+
+    /// As [`Server::ahead`], at the client's time `now`.
+    fn ahead_at(&self, now: Time) -> Option<u64> {
+        if self.watches || self.over.is_some() {
+            return None;
+        }
+        let round_trip = self.client.clock()?.round_trip();
+        // Not the tick of the last input: the player sends them for the tick it runs next, so that
+        // would let frequent inputs push the player ahead of the server.
+        self.ticks.as_ref()?.input_tick(now, round_trip)
     }
 
     /// As [`Server::newest`], at the client's time `now`.
@@ -262,9 +303,9 @@ impl<T: Closes> Remote<T> {
 }
 
 impl<T: Closes, I: Serialize> Server<I> for Remote<T> {
-    fn send(&mut self, inputs: Vec<I>) {
+    fn send(&mut self, inputs: Vec<I>, tick: Option<u64>) -> Option<u64> {
         let now = self.now();
-        self.send_at(&inputs, now);
+        self.send_for(&inputs, tick, now)
     }
 
     fn newest(&mut self) -> Option<Vec<u8>> {
@@ -278,6 +319,11 @@ impl<T: Closes, I: Serialize> Server<I> for Remote<T> {
 
     fn watches(&self) -> bool {
         self.watches
+    }
+
+    fn ahead(&mut self) -> Option<u64> {
+        let now = self.now();
+        self.ahead_at(now)
     }
 }
 
@@ -301,7 +347,7 @@ pub fn certificate_hash(text: &str) -> Result<[u8; 32], String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::player::{Owner, Player};
     use crate::scene::{Pile, Scene, Throw};
@@ -321,8 +367,9 @@ mod tests {
     }
 
     impl Server<Throw> for Fake {
-        fn send(&mut self, inputs: Vec<Throw>) {
+        fn send(&mut self, inputs: Vec<Throw>, _: Option<u64>) -> Option<u64> {
             self.sent.borrow_mut().extend(inputs);
+            None
         }
 
         fn newest(&mut self) -> Option<Vec<u8>> {
@@ -400,6 +447,354 @@ mod tests {
         );
     }
 
+    /// A server played by the test, to a player that drives: it says how far the player may run.
+    #[derive(Clone, Default)]
+    struct Driven {
+        states: Rc<RefCell<Vec<Vec<u8>>>>,
+        ahead: Rc<RefCell<Option<u64>>>,
+    }
+
+    impl Server<Throw> for Driven {
+        fn send(&mut self, _: Vec<Throw>, tick: Option<u64>) -> Option<u64> {
+            let ahead = (*self.ahead.borrow())?;
+            Some(tick.unwrap_or(0).max(ahead))
+        }
+
+        fn newest(&mut self) -> Option<Vec<u8>> {
+            self.states.borrow_mut().pop()
+        }
+
+        fn ahead(&mut self) -> Option<u64> {
+            *self.ahead.borrow()
+        }
+        fn over(&self) -> Option<String> {
+            None
+        }
+    }
+
+    /// A player that drives and its server at tick 37, with a snapshot of tick 30.
+    fn driving() -> (Player<Pile>, Driven, Scene) {
+        let fake = Driven::default();
+        let mut player = Player::owned(
+            Pile { bodies: 20 },
+            Some(Owner::Server(Box::new(fake.clone()))),
+        );
+        let mut server = Scene::new(20);
+        for _ in 0..30 {
+            server.tick().unwrap();
+        }
+        fake.states
+            .borrow_mut()
+            .push(server.world().save().unwrap());
+        *fake.ahead.borrow_mut() = Some(40);
+        player.advance(Duration::from_millis(16)).unwrap();
+        (player, fake, server)
+    }
+
+    /// Inputs on every frame at 240 Hz, four a tick, while the server's clock stands still: the
+    /// player runs at most one tick past where its inputs arrive in time, and not faster than the
+    /// server (#861).
+    #[test]
+    fn frequent_inputs_dont_run_the_prediction_faster() {
+        let (mut player, fake, _) = driving();
+        assert_eq!(player.ticks(), 34, "at most 4 ticks a frame");
+        for _ in 0..200 {
+            player.input(vec![ball()]);
+            player.advance(Duration::from_micros(4_167)).unwrap();
+            assert!(player.ticks() <= 41, "ran to {}", player.ticks());
+        }
+        assert_eq!(player.ticks(), 41, "the inputs show");
+        // Once the server's clock goes on, so does the player, a tick at a time.
+        *fake.ahead.borrow_mut() = Some(41);
+        player.input(vec![ball()]);
+        player.advance(Duration::from_micros(4_167)).unwrap();
+        assert_eq!(player.ticks(), 42);
+    }
+
+    /// The server says WATCH on a frame without a snapshot: the player shows the server's newest
+    /// state at once, and not what it predicted of its own inputs (#861).
+    #[test]
+    fn a_player_that_watches_goes_back_to_the_servers_state() {
+        let (mut player, fake, server) = driving();
+        for _ in 0..4 {
+            player.input(vec![ball()]);
+            player.advance(Duration::from_millis(16)).unwrap();
+        }
+        assert_eq!(player.ticks(), 41);
+        *fake.ahead.borrow_mut() = None;
+        player.advance(Duration::from_millis(16)).unwrap();
+        assert_eq!(player.ticks(), 30);
+        assert_eq!(player.hash().unwrap(), server.world().hash().unwrap());
+        // It stays there until the next snapshot.
+        player.advance(Duration::from_millis(16)).unwrap();
+        assert_eq!(player.ticks(), 30);
+    }
+
+    /// At 240 Hz, a second input in a tick that the player already ran shows on the next frame
+    /// too: the player runs that tick again, as the server will (#861).
+    #[test]
+    fn a_second_input_in_a_tick_shows_on_the_next_frame() {
+        const FRAME: Duration = Duration::from_micros(4_167);
+        let (mut player, _, mut server) = driving();
+        while player.ticks() < 40 {
+            player.advance(FRAME).unwrap();
+        }
+        let shown = |player: &Player<Pile>| player.picture().things.len();
+        let before = shown(&player);
+        player.input(vec![ball()]);
+        player.advance(FRAME).unwrap();
+        assert_eq!((player.ticks(), shown(&player)), (41, before + 1));
+        player.input(vec![ball()]);
+        player.advance(FRAME).unwrap();
+        assert_eq!(
+            (player.ticks(), shown(&player)),
+            (41, before + 2),
+            "on the next frame"
+        );
+        // The server runs both in tick 40, and so did the player.
+        for _ in 30..40 {
+            server.tick().unwrap();
+        }
+        server.input(&ball()).unwrap();
+        server.input(&ball()).unwrap();
+        server.tick().unwrap();
+        assert_eq!(player.hash().unwrap(), server.world().hash().unwrap());
+    }
+
+    /// The player predicts a throw that hits the pile, and the server refuses it. The pile is
+    /// never predicted: it is shown where the server had it, on the way between two of its
+    /// snapshots, so the throw never shows on it (#861).
+    #[test]
+    fn the_others_are_shown_where_the_server_had_them() {
+        use crate::show::Show;
+        const FRAME: Duration = Duration::from_millis(16);
+        let (mut player, fake, mut server) = driving();
+        let mut pile = Pile { bodies: 20 };
+        let mut at = |scene: &Scene| -> Vec<Vec3> {
+            let seen = pile.see(scene).into_iter();
+            seen.map(|seen| seen.thing.at.position).collect()
+        };
+        let shown = |player: &Player<Pile>| -> Vec<Vec3> {
+            let things = player.picture().things.into_iter();
+            things.map(|thing| thing.at.position).collect()
+        };
+        let near = |shown: &[Vec3], want: &[Vec3], why: &str| {
+            assert!(shown.len() >= want.len(), "{why}");
+            for (i, (shown, want)) in shown.iter().zip(want).enumerate() {
+                let off = (*shown - *want).length();
+                assert!(off < 1e-4, "{why}: body {i} is {off} off");
+            }
+        };
+        let at_30 = at(&server);
+        // The first is the floor. Into tick 34, so that it hits the body before tick 40.
+        *fake.ahead.borrow_mut() = Some(34);
+        player.input(vec![Throw {
+            from: at_30[1] + Vec3::Y * 2.0,
+            velocity: Vec3::Y * -30.0,
+        }]);
+        *fake.ahead.borrow_mut() = Some(40);
+        for _ in 0..2 {
+            player.advance(FRAME).unwrap();
+        }
+        assert_eq!(player.ticks(), 40);
+        near(&shown(&player), &at_30, "predicted 10 ticks and a hit");
+        for _ in 30..35 {
+            server.tick().unwrap();
+        }
+        let at_35 = at(&server);
+        assert!((at_35[1] - at_30[1]).length() > 1e-3, "the pile moves");
+        fake.states
+            .borrow_mut()
+            .push(server.world().save().unwrap());
+        player.advance(FRAME).unwrap();
+        assert_eq!(player.ticks(), 40);
+        near(&shown(&player), &at_30, "the correction");
+        // 16 ms is 0.96 of a tick, of the 5 between the two snapshots.
+        player.advance(FRAME).unwrap();
+        let part = 0.96 / 5.0;
+        let way: Vec<Vec3> = at_30
+            .iter()
+            .zip(&at_35)
+            .map(|(a, b)| *a + (*b - *a) * part)
+            .collect();
+        near(&shown(&player), &way, "on the way");
+        for _ in 0..5 {
+            player.advance(FRAME).unwrap();
+        }
+        near(&shown(&player), &at_35, "the newest");
+    }
+
+    /// The pile, with one ball as the own hero, which the camera follows.
+    struct Hero {
+        pile: Pile,
+        hero: kepler_ecs::Entity,
+    }
+
+    impl crate::show::Show for Hero {
+        type Game = Scene;
+
+        fn start(&mut self) -> Scene {
+            self.pile.start()
+        }
+
+        fn see(&mut self, scene: &Scene) -> Vec<crate::show::Seen> {
+            let mut seen = self.pile.see(scene);
+            for seen in &mut seen {
+                seen.is_focus = seen.key.0 == self.hero;
+            }
+            seen
+        }
+
+        fn places(&self, scene: &Scene) -> std::collections::BTreeMap<kepler_ecs::Entity, Vec3> {
+            self.pile.places(scene)
+        }
+
+        fn status(&self, scene: &Scene) -> String {
+            self.pile.status(scene)
+        }
+    }
+
+    /// The hero flies on while the server's snapshots differ only in another ball, which the player
+    /// didn't predict. Each snapshot restores and runs again to the same hero, so the hero is shown
+    /// where it is predicted: its own flight on the frame's new ticks is no correction (#861).
+    #[test]
+    fn a_correction_of_another_one_doesnt_hold_the_hero_back() {
+        use crate::show::Show;
+        const FRAME: Duration = Duration::from_millis(16);
+        let mut server = Scene::new(20);
+        let before = Pile { bodies: 20 }.places(&server);
+        server
+            .input(&Throw {
+                from: Vec3::new(-30.0, 40.0, 0.0),
+                velocity: Vec3::new(8.0, 15.0, 0.0),
+            })
+            .unwrap();
+        server.tick().unwrap();
+        let places = Pile { bodies: 20 }.places(&server);
+        let hero = *places.keys().find(|e| !before.contains_key(e)).unwrap();
+        for _ in 1..30 {
+            server.tick().unwrap();
+        }
+        let fake = Driven::default();
+        let show = Hero {
+            pile: Pile { bodies: 20 },
+            hero,
+        };
+        let mut player = Player::owned(show, Some(Owner::Server(Box::new(fake.clone()))));
+        fake.states
+            .borrow_mut()
+            .push(server.world().save().unwrap());
+        *fake.ahead.borrow_mut() = Some(40);
+        for _ in 0..3 {
+            player.advance(FRAME).unwrap();
+        }
+        assert_eq!(player.ticks(), 40);
+        let hero_at = |scene: &Scene| Pile { bodies: 20 }.places(scene)[&hero];
+        for round in 0..3_u64 {
+            // Another ball that only the server has, far from the hero.
+            server
+                .input(&Throw {
+                    from: Vec3::new(30.0, 40.0, 30.0 + round as f32 * 5.0),
+                    velocity: Vec3::Y * 5.0,
+                })
+                .unwrap();
+            for _ in 0..5 {
+                server.tick().unwrap();
+            }
+            fake.states
+                .borrow_mut()
+                .push(server.world().save().unwrap());
+            // The player runs 4 more ticks on the frame of the snapshot.
+            let ahead = 44 + round * 4;
+            *fake.ahead.borrow_mut() = Some(ahead);
+            player.advance(FRAME).unwrap();
+            assert_eq!(player.ticks(), ahead);
+            // The server's own run to that tick is what the player predicts.
+            let mut want = Scene::new(20);
+            want.world_mut()
+                .load(&server.world().save().unwrap())
+                .unwrap();
+            while want.world().tick() < ahead {
+                want.tick().unwrap();
+            }
+            let shown = player.picture().focus.unwrap();
+            let off = (shown - hero_at(&want)).length();
+            assert!(off < 1e-4, "round {round}: the hero is shown {off} behind");
+        }
+    }
+
+    /// A snapshot comes that is newer than the player's prediction, as after a stalled frame. The
+    /// player runs nothing again, so the hero's place before and after belong to different ticks:
+    /// the flight between them is no correction, and the hero is shown where the server has it.
+    #[test]
+    fn a_snapshot_ahead_of_the_prediction_doesnt_hold_the_hero_back() {
+        use crate::show::Show;
+        const FRAME: Duration = Duration::from_millis(16);
+        let mut server = Scene::new(20);
+        let before = Pile { bodies: 20 }.places(&server);
+        server
+            .input(&Throw {
+                from: Vec3::new(-30.0, 40.0, 0.0),
+                velocity: Vec3::new(8.0, 15.0, 0.0),
+            })
+            .unwrap();
+        server.tick().unwrap();
+        let places = Pile { bodies: 20 }.places(&server);
+        let hero = *places.keys().find(|e| !before.contains_key(e)).unwrap();
+        for _ in 1..30 {
+            server.tick().unwrap();
+        }
+        let fake = Driven::default();
+        let show = Hero {
+            pile: Pile { bodies: 20 },
+            hero,
+        };
+        let mut player = Player::owned(show, Some(Owner::Server(Box::new(fake.clone()))));
+        fake.states
+            .borrow_mut()
+            .push(server.world().save().unwrap());
+        *fake.ahead.borrow_mut() = Some(40);
+        for _ in 0..3 {
+            player.advance(FRAME).unwrap();
+        }
+        assert_eq!(player.ticks(), 40);
+        // The server ran past the prediction.
+        while server.world().tick() < 46 {
+            server.tick().unwrap();
+        }
+        fake.states
+            .borrow_mut()
+            .push(server.world().save().unwrap());
+        player.advance(FRAME).unwrap();
+        assert_eq!(player.ticks(), 46);
+        let hero_at = Pile { bodies: 20 }.places(&server)[&hero];
+        let shown = player.picture().focus.unwrap();
+        let off = (shown - hero_at).length();
+        assert!(off < 1e-4, "the hero is shown {off} behind");
+    }
+
+    /// The server says WATCH with a snapshot on the same frame: the player shows that snapshot,
+    /// and doesn't blend from what it predicted (#861).
+    #[test]
+    fn a_watch_with_a_snapshot_shows_the_snapshot() {
+        let (mut player, fake, mut server) = driving();
+        for _ in 0..4 {
+            player.input(vec![ball()]);
+            player.advance(Duration::from_millis(16)).unwrap();
+        }
+        server.tick().unwrap();
+        let state = server.world().save().unwrap();
+        *fake.ahead.borrow_mut() = None;
+        fake.states.borrow_mut().push(state.clone());
+        player.advance(Duration::from_millis(1)).unwrap();
+        let watcher = Fake::default();
+        watcher.states.borrow_mut().push(state);
+        let mut want = Player::owned(Pile { bodies: 20 }, Some(Owner::Server(Box::new(watcher))));
+        want.advance(Duration::from_millis(1)).unwrap();
+        assert_eq!(player.ticks(), 31);
+        assert_eq!(player.picture(), want.picture());
+    }
+
     fn ball() -> Throw {
         Throw {
             from: Vec3::new(0.0, 3.0, 20.0),
@@ -421,7 +816,7 @@ mod tests {
     }
 
     /// One end of a simulated network, which the test and the remote share.
-    struct Sim(Rc<RefCell<Network>>, Side);
+    pub(crate) struct Sim(pub Rc<RefCell<Network>>, pub Side);
 
     impl Transport for Sim {
         fn max_datagram(&self) -> usize {
@@ -733,7 +1128,7 @@ mod tests {
 
         // Before the welcome, nothing goes and nothing comes.
         let throw = ball();
-        Server::<Throw>::send(&mut remote, vec![throw]);
+        Server::<Throw>::send(&mut remote, vec![throw], None);
         assert!(Server::<Throw>::newest(&mut remote).is_none());
 
         let mut world = Scene::new(5);
@@ -745,7 +1140,7 @@ mod tests {
             if let Some(state) = Server::<Throw>::newest(&mut remote) {
                 world.world_mut().load(&state).unwrap();
                 if !thrown && remote.client.welcome().is_some() {
-                    Server::<Throw>::send(&mut remote, vec![throw]);
+                    Server::<Throw>::send(&mut remote, vec![throw], None);
                     thrown = true;
                 }
             }
