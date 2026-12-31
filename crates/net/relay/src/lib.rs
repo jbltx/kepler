@@ -14,15 +14,19 @@
 //!                Refused  on the ordered channel: R, why u8
 //! peer → relay   Data     on any channel: D, to u32 (ALL for every other peer), payload
 //! relay → peer   Data     on the same channel: D, from u32, the same payload
+//! peer → relay   Piece    on the ordered channel: P, to u32, payload
+//! relay → peer   Piece    on the ordered channel: P, from u32, the same payload
 //! ```
+//!
+//! A piece is the start of a payload that its last part, a Data on the ordered channel, ends.
+//! The relay forwards it as it forwards data, and never puts pieces together: [`Peer`] does.
 //!
 //! Numbers are little-endian. [`Relay`] does no I/O and reads no clock: the caller hands it each
 //! connection and the time. [`Peer`] wraps a peer's connection and is a [`Transport`] itself, so
 //! `kepler-wire`'s client and server can talk through the relay as they do through a socket.
 //!
-//! Reliable data that arrives before the join, such as a message on a stream of its own that
-//! overtook the join, waits for it: up to [`Limits::burst`] bytes, and at least one message. The
-//! relay forwards it once the peer joined, and drops it if the join is refused.
+//! The relay drops data that arrives before the join. A message on a stream of its own could
+//! overtake the join, so [`Peer`] holds its reliable sends until the relay welcomed it.
 //!
 //! Limits: at most [`Limits::rooms`] rooms and [`Limits::peers_per_room`] peers in each. Each peer
 //! has a budget of bytes that the relay sends for it, each copy counted, which fills at
@@ -35,7 +39,7 @@
 //! connections wait for a seat in a room, and each for at most [`Limits::join_within`]: one that
 //! hasn't joined by then, or was refused, is let go.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
 
 pub use kepler_netsim::{Channel, Received, SendError, Transport};
@@ -56,11 +60,17 @@ const JOIN: u8 = b'J';
 const WELCOME: u8 = b'W';
 const REFUSED: u8 = b'R';
 const DATA: u8 = b'D';
+const PIECE: u8 = b'P';
 const JOIN_LEN: usize = 1 + 8 + 4;
 /// How many messages one connection may hand over in one [`Relay::pump`], so that the others
 /// get their turn.
 const PER_PUMP: usize = 64;
 const MICROS: i128 = 1_000_000;
+/// The most bytes of one reliable frame that [`Peer`] sends: a client of `kepler-wire`'s socket
+/// sends at most 64 KiB on a stream. Larger sends go in pieces.
+const FRAME: usize = 1 << 16;
+/// The most bytes of one reliable send through [`Peer`], as a server of `kepler-wire` sends.
+pub const MOST_MESSAGE: usize = 1 << 24;
 
 /// Why the relay refused a join.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -156,7 +166,6 @@ pub struct Stats {
     /// Copies sent to peers.
     pub forwarded: u64,
     /// Data from a peer that hasn't joined, to nobody, or a datagram too large for a receiver.
-    /// Reliable data that waited for a join that was refused, or that didn't fit while it waited.
     pub dropped: u64,
     /// Joins refused.
     pub refused: u64,
@@ -174,9 +183,6 @@ struct Slot<T> {
     filled: Time,
     /// When the relay took the connection.
     added: Time,
-    /// Reliable data that arrived before the join, in order.
-    held: Vec<Received>,
-    held_bytes: usize,
 }
 
 /// The relay: rooms of peers, each on a connection. See the crate's documentation.
@@ -216,8 +222,6 @@ impl<T: Transport> Relay<T> {
                 budget: i128::from(self.limits.burst) * MICROS,
                 filled: now,
                 added: now,
-                held: vec![],
-                held_bytes: 0,
             },
         );
         Some(link)
@@ -334,22 +338,10 @@ impl<T: Transport> Relay<T> {
                 peer.copy_from_slice(&bytes[9..13]);
                 self.join(from, Room::from_le_bytes(room), PeerId::from_le_bytes(peer));
             }
-            (Some(&DATA), Some((room, me))) if bytes.len() >= HEADER => {
+            (Some(&DATA | &PIECE), Some((room, me))) if bytes.len() >= HEADER => {
                 self.forward(from, room, me, Received { channel, bytes });
             }
-            (Some(&DATA), None) if channel != Channel::Datagram && bytes.len() >= HEADER => {
-                let limit = usize::try_from(self.limits.burst).unwrap_or(usize::MAX);
-                let Some(slot) = self.links.get_mut(&from) else {
-                    return;
-                };
-                if slot.held.is_empty() || slot.held_bytes + bytes.len() <= limit {
-                    slot.held_bytes += bytes.len();
-                    slot.held.push(Received { channel, bytes });
-                } else {
-                    self.stats.dropped += 1;
-                }
-            }
-            (Some(&DATA), None) => self.stats.dropped += 1,
+            (Some(&DATA | &PIECE), None) => self.stats.dropped += 1,
             _ => self.stats.damaged += 1,
         }
     }
@@ -405,12 +397,9 @@ impl<T: Transport> Relay<T> {
         let Some(slot) = self.links.get_mut(&link) else {
             return;
         };
-        let held = std::mem::take(&mut slot.held);
-        slot.held_bytes = 0;
         let answer = match refusal {
             Some(refusal) => {
                 self.stats.refused += 1;
-                self.stats.dropped += held.len() as u64;
                 vec![REFUSED, refusal.code()]
             }
             None => {
@@ -421,11 +410,6 @@ impl<T: Transport> Relay<T> {
         };
         // An answer of two bytes on a reliable channel always fits.
         let _ = slot.transport.send(Channel::Ordered, answer);
-        if refusal.is_none() {
-            for received in held {
-                self.forward(link, room, peer, received);
-            }
-        }
     }
 }
 
@@ -443,15 +427,27 @@ pub enum Status {
 /// It is a [`Transport`]: [`send`](Transport::send) goes to the peer that
 /// [`talk_to`](Peer::talk_to) chose, [`ALL`] at first, and [`receive`](Transport::receive)
 /// gives what any peer sent. [`receive_from`](Peer::receive_from) also says who sent it.
-/// Datagrams sent before the relay welcomed the peer are dropped by the relay. Messages aren't:
-/// the relay holds those that overtake the join, and forwards them after it.
 ///
-/// Over the sockets of `kepler-wire`, a peer is a client of the relay, so a reliable send carries
-/// at most 64 KiB, header included.
+/// Until the relay welcomed it, a peer holds its reliable sends, so none can overtake the join
+/// and be dropped: it sends them as soon as a send or a receive sees the welcome. Of those that
+/// [`send_latest`](Transport::send_latest) held, only the newest goes. A refusal drops them.
+/// Datagrams go at once, and the relay drops those that come before the join.
+///
+/// A reliable send may have up to [`MOST_MESSAGE`] bytes. One that doesn't fit in a frame of
+/// 64 KiB, the most a client of `kepler-wire`'s socket sends, goes in pieces on the ordered
+/// channel, and arrives whole, as an ordered message.
 pub struct Peer<T> {
     inner: T,
     status: Status,
     to: PeerId,
+    /// Reliable frames sent before the welcome, in order.
+    held: Vec<(Channel, Vec<u8>)>,
+    /// The newest frame of `send_latest` before the welcome.
+    latest: Option<Vec<u8>>,
+    /// Data that arrived while the peer looked for the welcome.
+    inbox: VecDeque<(PeerId, Received)>,
+    /// The pieces of a large message from each sender, or None while one that was too large ends.
+    pieces: BTreeMap<PeerId, Option<Vec<u8>>>,
 }
 
 impl<T: Transport> Peer<T> {
@@ -466,10 +462,14 @@ impl<T: Transport> Peer<T> {
             inner,
             status: Status::Joining,
             to: ALL,
+            held: vec![],
+            latest: None,
+            inbox: VecDeque::new(),
+            pieces: BTreeMap::new(),
         })
     }
 
-    /// Changes only once something is received.
+    /// Changes only once something is received or sent.
     pub fn status(&self) -> Status {
         self.status
     }
@@ -498,42 +498,133 @@ impl<T: Transport> Peer<T> {
         channel: Channel,
         bytes: Vec<u8>,
     ) -> Result<(), SendError> {
-        let max = self.max_datagram();
-        if channel == Channel::Datagram && bytes.len() > max {
-            return Err(SendError::TooLarge {
-                len: bytes.len(),
-                max,
-            });
+        if channel == Channel::Datagram {
+            let max = self.max_datagram();
+            if bytes.len() > max {
+                return Err(SendError::TooLarge {
+                    len: bytes.len(),
+                    max,
+                });
+            }
+            return self.inner.send(channel, frame(DATA, to, &bytes));
         }
-        self.inner.send(channel, frame(to, &bytes))
+        too_large(&bytes)?;
+        self.look_for_welcome();
+        if HEADER + bytes.len() <= FRAME {
+            return self.out(channel, frame(DATA, to, &bytes));
+        }
+        let mut parts = bytes.chunks(FRAME - HEADER).peekable();
+        while let Some(part) = parts.next() {
+            let kind = if parts.peek().is_some() { PIECE } else { DATA };
+            self.out(Channel::Ordered, frame(kind, to, part))?;
+        }
+        Ok(())
     }
 
     /// What another peer sent, and who it is.
     pub fn receive_from(&mut self) -> Option<(PeerId, Received)> {
+        if let Some(got) = self.inbox.pop_front() {
+            return Some(got);
+        }
         loop {
-            let Received { channel, bytes } = self.inner.receive()?;
-            match bytes.as_slice() {
-                [DATA, a, b, c, d, ..] => {
-                    let from = PeerId::from_le_bytes([*a, *b, *c, *d]);
-                    let bytes = bytes[HEADER..].to_vec();
-                    return Some((from, Received { channel, bytes }));
+            let received = self.inner.receive()?;
+            if let Some(got) = self.read(received) {
+                return Some(got);
+            }
+        }
+    }
+
+    /// Sends a reliable frame, or holds it until the welcome.
+    fn out(&mut self, channel: Channel, frame: Vec<u8>) -> Result<(), SendError> {
+        if self.status == Status::Joining {
+            self.held.push((channel, frame));
+            Ok(())
+        } else {
+            self.inner.send(channel, frame)
+        }
+    }
+
+    /// Reads what arrived while the peer waits for its answer, and keeps the data for later.
+    fn look_for_welcome(&mut self) {
+        while self.status == Status::Joining {
+            let Some(received) = self.inner.receive() else {
+                return;
+            };
+            if let Some(got) = self.read(received) {
+                self.inbox.push_back(got);
+            }
+        }
+    }
+
+    /// What a frame from the relay holds for the caller, if anything.
+    fn read(&mut self, received: Received) -> Option<(PeerId, Received)> {
+        let Received { channel, bytes } = received;
+        match bytes.as_slice() {
+            [kind @ (DATA | PIECE), a, b, c, d, payload @ ..] => {
+                let from = PeerId::from_le_bytes([*a, *b, *c, *d]);
+                if channel != Channel::Ordered {
+                    // Pieces come only on the ordered channel.
+                    return (*kind == DATA).then(|| {
+                        let bytes = payload.to_vec();
+                        (from, Received { channel, bytes })
+                    });
                 }
-                [WELCOME] => self.status = Status::Joined,
-                [REFUSED, code] => {
-                    if let Some(refusal) = Refusal::from_code(*code) {
-                        self.status = Status::Refused(refusal);
+                let mut whole = match self.pieces.remove(&from) {
+                    None => Some(Vec::new()),
+                    Some(started) => started,
+                };
+                if let Some(so_far) = &mut whole {
+                    if so_far.len() + payload.len() <= MOST_MESSAGE {
+                        so_far.extend_from_slice(payload);
+                    } else {
+                        whole = None;
                     }
                 }
-                // Not from a relay of this version: dropped.
-                _ => {}
+                if *kind == PIECE {
+                    self.pieces.insert(from, whole);
+                    return None;
+                }
+                whole.map(|bytes| (from, Received { channel, bytes }))
             }
+            [WELCOME] if self.status == Status::Joining => {
+                self.status = Status::Joined;
+                // Each frame fits what a client sends, so only a closed connection fails, and
+                // then every send fails.
+                for (channel, frame) in std::mem::take(&mut self.held) {
+                    let _ = self.inner.send(channel, frame);
+                }
+                if let Some(frame) = self.latest.take() {
+                    let _ = self.inner.send_latest(frame);
+                }
+                None
+            }
+            [REFUSED, code] => {
+                if let Some(refusal) = Refusal::from_code(*code) {
+                    self.status = Status::Refused(refusal);
+                    self.held.clear();
+                    self.latest = None;
+                }
+                None
+            }
+            // Not from a relay of this version: dropped.
+            _ => None,
         }
     }
 }
 
-fn frame(to: PeerId, payload: &[u8]) -> Vec<u8> {
+fn too_large(bytes: &[u8]) -> Result<(), SendError> {
+    if bytes.len() > MOST_MESSAGE {
+        return Err(SendError::TooLarge {
+            len: bytes.len(),
+            max: MOST_MESSAGE,
+        });
+    }
+    Ok(())
+}
+
+fn frame(kind: u8, to: PeerId, payload: &[u8]) -> Vec<u8> {
     let mut bytes = Vec::with_capacity(HEADER + payload.len());
-    bytes.push(DATA);
+    bytes.push(kind);
     bytes.extend_from_slice(&to.to_le_bytes());
     bytes.extend_from_slice(payload);
     bytes
@@ -548,8 +639,19 @@ impl<T: Transport> Transport for Peer<T> {
         self.send_to(self.to, channel, bytes)
     }
 
+    /// One that doesn't fit in a frame goes in pieces, as an ordered message.
     fn send_latest(&mut self, bytes: Vec<u8>) -> Result<(), SendError> {
-        self.inner.send_latest(frame(self.to, &bytes))
+        if HEADER + bytes.len() > FRAME {
+            return self.send_to(self.to, Channel::Ordered, bytes);
+        }
+        self.look_for_welcome();
+        let frame = frame(DATA, self.to, &bytes);
+        if self.status == Status::Joining {
+            self.latest = Some(frame);
+            Ok(())
+        } else {
+            self.inner.send_latest(frame)
+        }
     }
 
     fn receive(&mut self) -> Option<Received> {

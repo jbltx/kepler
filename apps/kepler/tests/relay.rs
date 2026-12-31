@@ -141,6 +141,16 @@ fn two_peers_that_reach_only_the_relay_talk_through_it() {
         [(2, Channel::Message, vec![7; 20_000])]
     );
 
+    // A snapshot larger than a client of the socket may send goes in pieces, and arrives whole.
+    let snapshot: Vec<u8> = (0..300_000u32).map(|i| (i % 251) as u8).collect();
+    a.talk_to(2);
+    a.send_latest(snapshot.clone()).unwrap();
+    a.talk_to(ALL);
+    assert_eq!(
+        bytes(&receive(&mut b, 1)),
+        [(1, Channel::Ordered, snapshot)]
+    );
+
     // Datagrams stay datagrams. One may be lost, so each side sends until one comes.
     let payload: Vec<u8> = (0..=255).collect();
     datagram(&mut a, &mut b, 1, &payload);

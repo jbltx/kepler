@@ -1,8 +1,8 @@
 //! The relay over connections in memory: rooms, forwarding, refusals and limits.
 
 use kepler_relay::{
-    ALL, Channel, HEADER, Limits, Peer, PeerId, Received, Refusal, Relay, SendError, Stats, Status,
-    Transport,
+    ALL, Channel, HEADER, Limits, MOST_MESSAGE, Peer, PeerId, Received, Refusal, Relay, SendError,
+    Stats, Status, Transport,
 };
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -69,7 +69,10 @@ fn all(peer: &mut Peer<Memory>) -> Vec<(PeerId, Received)> {
 }
 
 fn got(from: PeerId, channel: Channel, bytes: &[u8]) -> (PeerId, Received) {
-    let bytes = bytes.to_vec();
+    got_owned(from, channel, bytes.to_vec())
+}
+
+fn got_owned(from: PeerId, channel: Channel, bytes: Vec<u8>) -> (PeerId, Received) {
     (from, Received { channel, bytes })
 }
 
@@ -438,66 +441,178 @@ fn data_frame(to: PeerId, payload: &[u8]) -> Vec<u8> {
     bytes
 }
 
-/// A message on a stream of its own can arrive before the join, which comes on the ordered one.
+/// The relay drops data before a join: a message on a stream of its own could overtake the join.
 #[test]
-fn reliable_data_that_overtakes_the_join_waits_for_it() {
+fn the_relay_drops_reliable_data_that_comes_before_the_join() {
     let mut relay = Relay::new(Limits::DEFAULT);
     let mut a = peer(&mut relay, 1, 1);
     let (mut raw, relays) = pair(1200);
     relay.add(relays, 0).unwrap();
     raw.send(Channel::Message, data_frame(1, b"chat")).unwrap();
-    raw.send(Channel::Message, data_frame(ALL, b"snapshot"))
+    raw.send(Channel::Ordered, b"P\x01\x00\x00\x00piece".to_vec())
         .unwrap();
-    raw.send(Channel::Datagram, data_frame(1, b"input"))
-        .unwrap();
-    relay.pump(0);
-    assert_eq!(all(&mut a), []);
     raw.send(Channel::Ordered, join_frame(1, 2)).unwrap();
     relay.pump(0);
-    // Datagrams before the join are dropped, as the network may drop one.
-    assert_eq!(
-        all(&mut a),
-        [
-            got(2, Channel::Message, b"chat"),
-            got(2, Channel::Message, b"snapshot"),
-        ]
-    );
-    assert_eq!(relay.stats().dropped, 1);
-    assert_eq!(raw.receive().unwrap().bytes, b"W");
-
-    // A refused join drops what waited for it.
-    let (mut taken, relays) = pair(1200);
-    relay.add(relays, 0).unwrap();
-    taken
-        .send(Channel::Message, data_frame(1, b"lost"))
-        .unwrap();
-    taken.send(Channel::Ordered, join_frame(1, 2)).unwrap();
-    relay.pump(0);
+    assert_eq!(relay.peers(1), [1, 2]);
     assert_eq!(all(&mut a), []);
-    assert_eq!(taken.receive().unwrap().bytes, b"R\x01");
     assert_eq!(relay.stats().dropped, 2);
+    assert_eq!(raw.receive().unwrap().bytes, b"W");
 }
 
+/// So a peer holds its reliable sends until the relay welcomed it, however many there are.
 #[test]
-fn what_waits_for_a_join_holds_at_most_the_burst() {
+fn a_peer_holds_its_reliable_sends_until_the_welcome() {
+    let mut relay = Relay::new(Limits::DEFAULT);
+    let mut a = peer(&mut relay, 1, 1);
+    let (mine, relays) = pair(1200);
+    let to_relay = relays.inbox.clone();
+    relay.add(relays, 0).unwrap();
+    let mut b = Peer::join(mine, 1, 2).unwrap();
+    // More than the burst of 256 KiB, in messages of 60 KiB.
+    for i in 0..5 {
+        b.send_to(1, Channel::Message, vec![i; 60 << 10]).unwrap();
+    }
+    b.send_latest(b"old snapshot".to_vec()).unwrap();
+    b.send_latest(b"new snapshot".to_vec()).unwrap();
+    b.send_to(1, Channel::Datagram, b"input".to_vec()).unwrap();
+    // Only the join and the datagram went: nothing reliable can overtake the join.
+    let sent: Vec<u8> = to_relay.borrow().iter().map(|r| r.bytes[0]).collect();
+    assert_eq!(sent, b"JD");
+    relay.pump(0);
+    assert_eq!(b.status(), Status::Joining);
+    // A send sees the welcome, and what waited goes, through the budget as any other data.
+    b.send_to(1, Channel::Ordered, b"after".to_vec()).unwrap();
+    assert_eq!(b.status(), Status::Joined);
+    for second in 1..=3 {
+        relay.pump(second * 1_000_000);
+    }
+    let mut came = all(&mut a);
+    came.sort_by(|x, y| x.1.bytes.cmp(&y.1.bytes));
+    let mut want: Vec<_> = (0..5)
+        .map(|i| got_owned(2, Channel::Message, vec![i; 60 << 10]))
+        .collect();
+    want.push(got(2, Channel::Ordered, b"after"));
+    want.push(got(2, Channel::Message, b"new snapshot"));
+    // In memory the datagram comes after the join, so it goes through too.
+    want.push(got(2, Channel::Datagram, b"input"));
+    want.sort_by(|x, y| x.1.bytes.cmp(&y.1.bytes));
+    assert_eq!(came, want);
+    assert_eq!(relay.stats().dropped, 0);
+
+    // A refusal drops what waited.
+    let (mine, relays) = pair(1200);
+    let to_relay = relays.inbox.clone();
+    relay.add(relays, 3_000_000).unwrap();
+    let mut taken = Peer::join(mine, 1, 2).unwrap();
+    taken
+        .send_to(1, Channel::Message, b"lost".to_vec())
+        .unwrap();
+    taken.send_latest(b"lost too".to_vec()).unwrap();
+    relay.pump(3_000_000);
+    assert_eq!(taken.receive_from(), None);
+    assert_eq!(taken.status(), Status::Refused(Refusal::Taken));
+    taken
+        .send_to(1, Channel::Message, b"late".to_vec())
+        .unwrap();
+    let sent: Vec<u8> = to_relay.borrow().iter().map(|r| r.bytes[0]).collect();
+    assert_eq!(sent, b"D");
+}
+
+/// A server sends snapshots of up to 16 MiB, and a client of the socket at most 64 KiB.
+#[test]
+fn a_large_reliable_send_goes_in_pieces_and_arrives_whole() {
     let limits = Limits {
-        burst: 100,
+        burst: 1 << 24,
         ..Limits::DEFAULT
     };
     let mut relay = Relay::new(limits);
     let mut a = peer(&mut relay, 1, 1);
-    let (mut raw, relays) = pair(1200);
+    let (mine, relays) = pair(1200);
+    let to_relay = relays.inbox.clone();
     relay.add(relays, 0).unwrap();
-    // One message larger than the burst still waits, alone.
-    raw.send(Channel::Message, data_frame(1, &[1; 200]))
-        .unwrap();
-    raw.send(Channel::Message, data_frame(1, &[2; 10])).unwrap();
+    let mut b = Peer::join(mine, 1, 2).unwrap();
     relay.pump(0);
-    assert_eq!(relay.stats().dropped, 1);
-    raw.send(Channel::Ordered, join_frame(1, 2)).unwrap();
-    // The budget fills enough to read the join.
-    relay.pump(1_000);
-    assert_eq!(all(&mut a), [got(2, Channel::Message, &[1; 200])]);
+    assert_eq!(b.receive_from(), None);
+    let snapshot: Vec<u8> = (0..200_000u32).map(|i| i as u8).collect();
+    b.send_latest(snapshot.clone()).unwrap();
+    b.send_to(1, Channel::Message, vec![9; 1 << 16]).unwrap();
+    assert_eq!(
+        b.send_to(1, Channel::Message, vec![0; MOST_MESSAGE + 1]),
+        Err(SendError::TooLarge {
+            len: MOST_MESSAGE + 1,
+            max: MOST_MESSAGE
+        })
+    );
+    let frames: Vec<(Channel, u8, usize)> = to_relay
+        .borrow()
+        .iter()
+        .map(|r| (r.channel, r.bytes[0], r.bytes.len()))
+        .collect();
+    let piece = (1 << 16) - HEADER;
+    assert_eq!(
+        frames,
+        [
+            (Channel::Ordered, b'P', 1 << 16),
+            (Channel::Ordered, b'P', 1 << 16),
+            (Channel::Ordered, b'P', 1 << 16),
+            (Channel::Ordered, b'D', HEADER + 200_000 - 3 * piece),
+            (Channel::Ordered, b'P', 1 << 16),
+            (Channel::Ordered, b'D', HEADER + HEADER),
+        ]
+    );
+    relay.pump(0);
+    assert_eq!(
+        all(&mut a),
+        [
+            got_owned(2, Channel::Ordered, snapshot),
+            got_owned(2, Channel::Ordered, vec![9; 1 << 16]),
+        ]
+    );
+}
+
+/// What arrives in pieces, from the relay's side.
+#[test]
+fn a_peer_puts_pieces_together_for_each_sender() {
+    let (mine, mut relays) = pair(1200);
+    let mut peer = Peer::join(mine, 1, 1).unwrap();
+    let piece = |from: PeerId, bytes: &[u8]| {
+        let mut frame = data_frame(from, bytes);
+        frame[0] = b'P';
+        frame
+    };
+    // Data that comes before the welcome waits for the next receive.
+    relays
+        .send(Channel::Message, data_frame(7, b"early"))
+        .unwrap();
+    relays.send(Channel::Ordered, b"W".to_vec()).unwrap();
+    for (channel, bytes) in [
+        (Channel::Ordered, piece(2, b"from ")),
+        (Channel::Ordered, piece(3, b"other ")),
+        (Channel::Ordered, data_frame(2, b"two")),
+        (Channel::Ordered, data_frame(3, b"three")),
+        // Pieces come only on the ordered channel.
+        (Channel::Message, piece(2, b"lost")),
+        (Channel::Datagram, data_frame(2, b"quick")),
+        // Too large: dropped until it ends, and the next one is whole again.
+        (Channel::Ordered, piece(4, &vec![0; MOST_MESSAGE])),
+        (Channel::Ordered, piece(4, b"x")),
+        (Channel::Ordered, data_frame(4, b"end")),
+        (Channel::Ordered, data_frame(4, b"next")),
+    ] {
+        relays.send(channel, bytes).unwrap();
+    }
+    peer.send_to(7, Channel::Message, b"hi".to_vec()).unwrap();
+    assert_eq!(peer.status(), Status::Joined);
+    assert_eq!(
+        all(&mut peer),
+        [
+            got(7, Channel::Message, b"early"),
+            got(2, Channel::Ordered, b"from two"),
+            got(3, Channel::Ordered, b"other three"),
+            got(2, Channel::Datagram, b"quick"),
+            got(4, Channel::Ordered, b"next"),
+        ]
+    );
 }
 
 #[test]
