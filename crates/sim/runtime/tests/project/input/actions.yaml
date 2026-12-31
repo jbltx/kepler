@@ -1,0 +1,12 @@
+kind: InputAction
+name: Push
+valueType: Axis1D
+---
+kind: InputAction
+name: Pull
+valueType: Axis1D
+---
+kind: InputActionSet
+name: Moving
+actions:
+  - Push

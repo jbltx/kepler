@@ -1,0 +1,427 @@
+//! Runs any project as a game, with no Rust of the game's own (decision 0012).
+//!
+//! A [`Runtime`] is a [`kepler_replay::Game`] and a [`kepler_rollback::Pads`] over a project that
+//! `kepler-project` loaded:
+//!
+//! - Its world holds UGAS with the project's documents, and one entity with its controller for each
+//!   placement of each scene, in the order of the scenes and their placements.
+//! - Each tick runs UGAS, then the systems of the project's blocks in the order of its `tick`.
+//! - Its input is general: for one player, the values of the project's input actions for the next
+//!   tick. An action that a player doesn't send is 0 for that tick.
+//! - [`Seats`] gives players their roles in the order they join, and says whether a player may send
+//!   an input. A server's `Rules` is a closure over it.
+//! - [`Runtime::header`] names the project, its documents and its scripts, for a replay.
+//!
+//! The runtime reads no file: the caller makes each block's [`Script`] from its `code`, as wasm in
+//! the sandbox or as native code. All state is in the world, as the rules of `crates/sim` ask.
+
+mod roles;
+
+pub use roles::{Seats, Taker};
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::sync::Arc;
+
+use kepler_content::{Document, Kind, Value};
+use kepler_ecs::{Resource, Schedule, World};
+use kepler_math::Pcg32;
+use kepler_project::Project;
+use kepler_replay::{Game, Header};
+use kepler_rollback::Pads;
+use kepler_script::{Access, Script, SystemHost, Table, Values};
+use kepler_ugas::content::Content;
+use serde::{Deserialize, Serialize};
+use xxhash_rust::xxh3::xxh3_64;
+
+/// The most players of one game.
+pub const MAX_PLAYERS: u32 = 16;
+
+/// The values of the project's input actions that one player sends for the next tick.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Actions {
+    /// From 0, in the order the players joined.
+    pub player: u32,
+    /// By the names of `InputAction` documents.
+    pub values: BTreeMap<String, f64>,
+}
+
+/// One player's actions for one tick, as rollback sends them between peers.
+pub type Pad = BTreeMap<String, f64>;
+
+/// Why the runtime can't take an input or a project. Nothing changed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Error {
+    /// The project has no `InputAction` of this name.
+    NoAction(String),
+    /// An action's value is a NaN or an infinity.
+    NotFinite(String),
+    /// The player is [`MAX_PLAYERS`] or more.
+    NoPlayer(u32),
+    /// A block names systems, but the caller gave no script for it.
+    NoScript(String),
+    /// The script of a block lacks a system that the project's tick names.
+    NoSystem { block: String, system: String },
+    /// UGAS refused the documents or a placement.
+    Ugas(String),
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NoAction(name) => write!(f, "the project has no InputAction named {name}"),
+            Self::NotFinite(name) => write!(f, "the value of {name} isn't a finite number"),
+            Self::NoPlayer(player) => {
+                write!(f, "player {player} is too many: at most {MAX_PLAYERS} play")
+            }
+            Self::NoScript(block) => write!(f, "block {block} has systems but no script"),
+            Self::NoSystem { block, system } => {
+                write!(f, "the script of block {block} has no system {system}")
+            }
+            Self::Ugas(why) => write!(f, "UGAS refused the project: {why}"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+/// The actions of the next tick, for each player. Kept in the world, so that a snapshot taken
+/// between an input and its tick holds it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+struct Pending(Vec<BTreeMap<String, f64>>);
+
+impl Resource for Pending {
+    const NAME: &str = "runtime.actions";
+}
+
+/// The stream that block systems draw from.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct Stream(Pcg32);
+
+impl Resource for Stream {
+    const NAME: &str = "runtime.random";
+}
+
+/// What a system sees of the game besides the world. A copy of the world's resources for the time
+/// of one call.
+struct Host {
+    actions: Vec<BTreeMap<String, f64>>,
+    random: Pcg32,
+}
+
+impl SystemHost for Host {
+    fn actions(&self) -> Vec<BTreeMap<String, f64>> {
+        self.actions.clone()
+    }
+    fn random(&mut self) -> &mut Pcg32 {
+        &mut self.random
+    }
+}
+
+/// A system of the tick: the index of its block's script, and its name.
+#[derive(Clone, Debug)]
+struct Step {
+    script: usize,
+    name: String,
+}
+
+/// A project that runs.
+pub struct Runtime {
+    name: String,
+    world: World,
+    schedule: Schedule,
+    scripts: Vec<Script>,
+    tick: Vec<Step>,
+    actions: BTreeSet<String>,
+    content: u64,
+    scripts_hash: u64,
+    seed: u64,
+    failures: Vec<String>,
+}
+
+impl Runtime {
+    /// Builds the world of `project`. `scripts` holds a script for each block that has systems, by
+    /// the block's name, with the hash of its code for the replay's header, such as the hash that
+    /// `kepler-cook` stored it under.
+    ///
+    /// # Errors
+    /// If a block lacks its script or a system, or UGAS refuses the documents.
+    pub fn new(
+        project: &Project,
+        scripts: BTreeMap<String, (Script, u64)>,
+        seed: u64,
+    ) -> Result<Self, Error> {
+        let mut scripts = scripts;
+        let mut ordered = Vec::new();
+        let mut index = BTreeMap::new();
+        let mut scripts_bytes = Vec::new();
+        for block in project.blocks.iter().filter(|b| !b.systems.is_empty()) {
+            let (script, hash) = scripts
+                .remove(&block.name)
+                .ok_or_else(|| Error::NoScript(block.name.clone()))?;
+            index.insert(block.name.clone(), ordered.len());
+            write_text(&block.name, &mut scripts_bytes);
+            scripts_bytes.extend(hash.to_le_bytes());
+            ordered.push(script);
+        }
+        let mut tick = Vec::new();
+        for system in &project.tick {
+            let script = index[&system.block];
+            if ordered[script].system(&system.system).is_none() {
+                return Err(Error::NoSystem {
+                    block: system.block.clone(),
+                    system: system.system.clone(),
+                });
+            }
+            tick.push(Step {
+                script,
+                name: system.system.clone(),
+            });
+        }
+
+        let mut world = World::new();
+        let content = Content::new(project.game.definitions.clone())
+            .map_err(|e| Error::Ugas(e.to_string()))?;
+        kepler_ugas::install(&mut world, Arc::new(content));
+        let mut random = Pcg32::new(seed, 1);
+        for scene in &project.game.scenes {
+            for placement in &scene.placements {
+                let entity = world.spawn();
+                let seed = u64::from(random.next_u32());
+                kepler_ugas::add_controller(&mut world, entity, placement.config, seed)
+                    .map_err(|e| Error::Ugas(format!("{e:?}")))?;
+            }
+        }
+        // Each part that a system declares, once, before the first tick.
+        let mut parts = BTreeSet::new();
+        for step in &tick {
+            let system = ordered[step.script]
+                .system(&step.name)
+                .expect("checked above");
+            for access in system.reads.iter().chain(&system.writes) {
+                if parts.insert(access.name().to_owned()) {
+                    add_part(&mut world, access);
+                }
+            }
+        }
+        world.set_resource(Pending::default());
+        world.set_resource(Stream(Pcg32::new(seed, 2)));
+
+        let mut schedule = Schedule::new();
+        schedule.add("ugas", kepler_ugas::tick);
+        Ok(Self {
+            name: project.name.clone(),
+            world,
+            schedule,
+            scripts: ordered,
+            tick,
+            actions: input_actions(&project.game.documents),
+            content: content_hash(&project.name, &project.game.documents),
+            scripts_hash: if scripts_bytes.is_empty() {
+                0
+            } else {
+                xxh3_64(&scripts_bytes)
+            },
+            seed,
+            failures: Vec::new(),
+        })
+    }
+
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// For a replay: the engine, the project's name and documents, the blocks' scripts and the seed.
+    #[must_use]
+    pub fn header(&self) -> Header {
+        Header {
+            build: kepler_replay::build(),
+            content: self.content,
+            scripts: self.scripts_hash,
+            seed: self.seed,
+        }
+    }
+
+    /// The systems that failed since the last call, each with its tick. A system that fails
+    /// changes nothing, and the tick goes on with the next.
+    pub fn take_failures(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.failures)
+    }
+
+    /// The values of a resource that block systems use, such as `drift.offset`. `None` if no
+    /// system declares it.
+    #[must_use]
+    pub fn values(&self, name: &str) -> Option<Vec<f64>> {
+        self.world
+            .has_part::<Values>(name)
+            .then(|| self.world.part::<Values>(name).0.clone())
+    }
+
+    fn check(&self, actions: &BTreeMap<String, f64>) -> Result<(), Error> {
+        for (name, value) in actions {
+            if !self.actions.contains(name) {
+                return Err(Error::NoAction(name.clone()));
+            }
+            if !value.is_finite() {
+                return Err(Error::NotFinite(name.clone()));
+            }
+        }
+        Ok(())
+    }
+
+    fn run_systems(&mut self) {
+        let actions = self.world.resource::<Pending>().0.clone();
+        let random = self.world.resource::<Stream>().0.clone();
+        let mut host = Host { actions, random };
+        for step in &self.tick {
+            let script = &mut self.scripts[step.script];
+            if let Err(failure) = script.run_system(&step.name, &mut self.world, &mut host) {
+                let tick = self.world.tick();
+                self.failures.push(format!("tick {tick}: {failure}"));
+            }
+        }
+        self.world.resource_mut::<Stream>().0 = host.random;
+        self.world.resource_mut::<Pending>().0.clear();
+    }
+}
+
+impl Game for Runtime {
+    const NAME: &'static str = "kepler-runtime";
+    type Input = Actions;
+    type Error = Error;
+
+    fn input(&mut self, input: &Actions) -> Result<(), Error> {
+        if input.player >= MAX_PLAYERS {
+            return Err(Error::NoPlayer(input.player));
+        }
+        self.check(&input.values)?;
+        let player = usize::try_from(input.player).expect("below MAX_PLAYERS");
+        let mut pending = self.world.resource_mut::<Pending>();
+        if pending.0.len() <= player {
+            pending.0.resize(player + 1, BTreeMap::new());
+        }
+        pending.0[player].clone_from(&input.values);
+        Ok(())
+    }
+
+    fn tick(&mut self) -> Result<(), kepler_ecs::Error> {
+        self.schedule.tick(&mut self.world)?;
+        self.run_systems();
+        // A system refuses a NaN itself, but the hash says so too, naming the blocks.
+        self.world.hash().map_err(|error| match error {
+            kepler_ecs::Error::NonFinite { part, .. } => kepler_ecs::Error::NonFinite {
+                system: "blocks".into(),
+                part,
+            },
+            other => other,
+        })?;
+        Ok(())
+    }
+
+    fn world(&self) -> &World {
+        &self.world
+    }
+
+    fn world_mut(&mut self) -> &mut World {
+        &mut self.world
+    }
+}
+
+impl Pads for Runtime {
+    type Pad = Pad;
+
+    /// A pad with an action that the project doesn't have, or a value that isn't finite, counts as
+    /// an empty one: a peer can't make the others fail.
+    fn pads(&mut self, pads: &[Pad]) {
+        let pads = pads
+            .iter()
+            .take(MAX_PLAYERS as usize)
+            .map(|pad| match self.check(pad) {
+                Ok(()) => pad.clone(),
+                Err(_) => Pad::new(),
+            })
+            .collect();
+        self.world.resource_mut::<Pending>().0 = pads;
+    }
+}
+
+fn add_part(world: &mut World, access: &Access) {
+    // The world keeps the names of its parts for as long as it lives, and these come from the
+    // scripts. A few bytes for each part of a project, once per runtime.
+    let name: &'static str = Box::leak(access.name().to_owned().into_boxed_str());
+    match access {
+        Access::Component(_) => world.add_part(name, Table::default()),
+        Access::Resource(_) => world.add_part(name, Values::default()),
+    }
+}
+
+/// The names of the project's `InputAction` documents.
+fn input_actions(documents: &[Document]) -> BTreeSet<String> {
+    documents
+        .iter()
+        .filter(|d| d.kind == Kind::InputAction)
+        .filter_map(Document::name)
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The actions of an `InputActionSet` document.
+pub(crate) fn set_actions<'a>(documents: &'a [Document], set: &str) -> Vec<&'a str> {
+    documents
+        .iter()
+        .filter(|d| d.kind == Kind::InputActionSet && d.name() == Some(set))
+        .filter_map(|d| d.value.as_map()?.get("actions")?.as_list())
+        .flatten()
+        .filter_map(Value::as_text)
+        .collect()
+}
+
+/// Every value of the documents counts, also a description. Comments, the order of keys and how
+/// the documents are spread over files don't.
+fn content_hash(name: &str, documents: &[Document]) -> u64 {
+    let mut bytes = vec![];
+    write_text(name, &mut bytes);
+    for document in documents {
+        write_text(document.kind.name(), &mut bytes);
+        write(&document.value, &mut bytes);
+    }
+    xxh3_64(&bytes)
+}
+
+/// Writes a value in the one form that all equal values share.
+fn write(value: &Value, to: &mut Vec<u8>) {
+    match value {
+        Value::Null => to.push(0),
+        Value::Bool(value) => to.extend([1, u8::from(*value)]),
+        Value::Number(value) => {
+            to.push(2);
+            // Adding zero turns -0 into 0, which is equal to it.
+            to.extend((value + 0.0).to_bits().to_le_bytes());
+        }
+        Value::Text(value) => {
+            to.push(3);
+            write_text(value, to);
+        }
+        Value::List(items) => {
+            to.push(4);
+            to.extend((items.len() as u64).to_le_bytes());
+            items.iter().for_each(|item| write(item, to));
+        }
+        Value::Map(map) => {
+            let mut entries: Vec<_> = map.iter().collect();
+            entries.sort_by_key(|(key, _)| *key);
+            to.push(5);
+            to.extend((entries.len() as u64).to_le_bytes());
+            for (key, value) in entries {
+                write_text(key, to);
+                write(value, to);
+            }
+        }
+    }
+}
+
+fn write_text(text: &str, to: &mut Vec<u8>) {
+    to.extend((text.len() as u64).to_le_bytes());
+    to.extend(text.as_bytes());
+}

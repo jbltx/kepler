@@ -1,0 +1,20 @@
+kind: AttributeSet
+name: ThingSet
+attributes:
+  - name: Speed
+    defaultBaseValue: 1.0
+---
+kind: Controller
+name: Thing
+attributeSets:
+  - name: ThingSet
+---
+kind: Scene
+name: Field
+placements:
+  - controller: Thing
+    instanceId: thing-1
+    position: [0, 0, 0]
+  - controller: Thing
+    instanceId: thing-2
+    position: [2, 0, 0]

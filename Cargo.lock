@@ -2111,6 +2111,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "kepler-runtime"
+version = "0.0.0"
+dependencies = [
+ "kepler-content",
+ "kepler-cook",
+ "kepler-ecs",
+ "kepler-example-motion",
+ "kepler-math",
+ "kepler-project",
+ "kepler-replay",
+ "kepler-rollback",
+ "kepler-runtime-test-drift",
+ "kepler-script",
+ "kepler-server",
+ "kepler-ugas",
+ "serde",
+ "xxhash-rust",
+]
+
+[[package]]
+name = "kepler-runtime-test-drift"
+version = "0.0.0"
+dependencies = [
+ "kepler-sdk",
+]
+
+[[package]]
 name = "kepler-scenes"
 version = "0.0.0"
 dependencies = [

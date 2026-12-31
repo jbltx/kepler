@@ -1,0 +1,7 @@
+# The tags that the drift block uses.
+
+$schema: https://ugas.jbltx.com/v1.0.0-draft.37/schemas/gameplay_tag.json
+tags:
+  - tag: State.Drifting
+    description: Moves by itself each tick
+    allowMultiple: false

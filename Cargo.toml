@@ -4,6 +4,7 @@ members = [
     "apps/*",
     "crates/*/*",
     "crates/author/cook/tests/scripts/*",
+    "crates/sim/runtime/tests/project/blocks/*/systems/*",
     "gates/scenes",
     "gates/scripts",
     "games/*",
@@ -31,6 +32,7 @@ kepler-audit = { path = "crates/author/audit" }
 kepler-blocks = { path = "crates/author/blocks" }
 kepler-client = { path = "crates/net/client" }
 kepler-content = { path = "crates/author/content" }
+kepler-cook = { path = "crates/author/cook" }
 kepler-delta = { path = "crates/net/delta" }
 kepler-ecs = { path = "crates/sim/ecs" }
 kepler-hub = { path = "crates/author/hub" }
@@ -38,6 +40,7 @@ kepler-input = { path = "crates/present/input" }
 kepler-math = { path = "crates/sim/math" }
 kepler-netsim = { path = "crates/net/sim" }
 kepler-physics = { path = "crates/sim/physics" }
+kepler-project = { path = "crates/author/project" }
 kepler-protocol = { path = "crates/author/protocol" }
 kepler-relay = { path = "crates/net/relay" }
 kepler-render = { path = "crates/present/render" }
