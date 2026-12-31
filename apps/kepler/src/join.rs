@@ -20,7 +20,7 @@ use std::{
 
 use kepler_arena::{Action, Arena, Input, Setup};
 use kepler_replay::Game;
-use kepler_wire::{Client, ClientEvent, Message, Transport, socket};
+use kepler_wire::{Client, ClientEvent, MAX_INPUT, Message, Transport, socket};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -284,16 +284,26 @@ fn lead(round_trip: u64, tick_micros: u32) -> u64 {
 /// Whether an input of `bytes` goes in the same datagram as the inputs that wait, `unacked`.
 /// [`Client::send`] sends only the oldest that fit one datagram until the server has them, so a
 /// later one would leave a round trip later, and come too late for its tick.
-fn fits(unacked: &VecDeque<kepler_wire::Input>, bytes: &[u8], max_datagram: usize) -> bool {
+///
+/// An input longer than [`MAX_INPUT`] is an error: the server never takes it, and encoding it
+/// with the others would panic.
+fn fits(
+    unacked: &VecDeque<kepler_wire::Input>,
+    bytes: &[u8],
+    max_datagram: usize,
+) -> Result<bool, String> {
+    if bytes.len() > MAX_INPUT {
+        return Err(kepler_wire::Error::InputTooLong { len: bytes.len() }.to_string());
+    }
     if unacked.is_empty() {
-        return true;
+        return Ok(true);
     }
     let mut inputs: Vec<kepler_wire::Input> = unacked.iter().cloned().collect();
     inputs.push(kepler_wire::Input {
         tick: u64::MAX,
         bytes: bytes.to_vec(),
     });
-    Message::Inputs { first: 0, inputs }.encode().len() <= max_datagram
+    Ok(Message::Inputs { first: 0, inputs }.encode().len() <= max_datagram)
 }
 
 /// Whether a snapshot of `tick` is newer than the newest one that the player loaded. A batch of
@@ -456,7 +466,7 @@ impl Player {
         let bytes = serde_json::to_vec(&input).map_err(|e| e.to_string())?;
         let acked = self.unacked.len().saturating_sub(self.client.pending());
         self.unacked.drain(..acked);
-        if !fits(&self.unacked, &bytes, self.connection.max_datagram()) {
+        if !fits(&self.unacked, &bytes, self.connection.max_datagram())? {
             return Ok(None);
         }
         let now = self.now();
@@ -552,15 +562,31 @@ mod tests {
             bytes: vec![b'x'; n],
         };
         let mut unacked = VecDeque::new();
-        assert!(fits(&unacked, &[0; 450], 1200), "nothing waits");
+        assert_eq!(fits(&unacked, &[0; 450], 1200), Ok(true), "nothing waits");
         unacked.push_back(input(450));
-        assert!(fits(&unacked, &[0; 450], 1200));
+        assert_eq!(fits(&unacked, &[0; 450], 1200), Ok(true));
         unacked.push_back(input(450));
-        assert!(
-            !fits(&unacked, &[0; 450], 1200),
+        assert_eq!(
+            fits(&unacked, &[0; 450], 1200),
+            Ok(false),
             "a third goes a round trip later"
         );
-        assert!(fits(&unacked, &[0; 100], 1200));
+        assert_eq!(fits(&unacked, &[0; 100], 1200), Ok(true));
+    }
+
+    #[test]
+    fn an_action_too_long_is_an_error_also_behind_one_that_waits() {
+        let mut unacked = VecDeque::new();
+        let long = vec![b'x'; MAX_INPUT + 1];
+        assert!(fits(&unacked, &long, 1200).is_err(), "nothing waits");
+        unacked.push_back(kepler_wire::Input {
+            tick: 10,
+            bytes: vec![b'x'; 20],
+        });
+        // Encoding it with the one that waits would panic.
+        let error = fits(&unacked, &long, 1200).unwrap_err();
+        assert!(error.contains(&format!("{}", MAX_INPUT + 1)), "{error}");
+        assert_eq!(fits(&unacked, &[b'x'; MAX_INPUT], 1200), Ok(true));
     }
 
     #[test]
