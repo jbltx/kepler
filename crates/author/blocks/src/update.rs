@@ -3,8 +3,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use kepler_protocol::playtest::Script;
-
 use crate::add::{Plan, check_whole, missing};
 use crate::game::KEPT;
 use crate::merge::merge;
@@ -178,15 +176,18 @@ pub fn update(
     if !conflicts.is_empty() {
         return Err(NotUpdated::Conflicts(conflicts));
     }
-    // A merge of two playtests can be no playtest, and nothing else would read it before it runs.
-    let playtests = texts
+    // A merge of two playtests can be no playtest, or of two `Cargo.toml` no TOML, and nothing else
+    // would read it before it runs.
+    let resources = texts
         .iter()
-        .filter(|(file, _)| file.starts_with("playtests/"));
-    let broken = playtests.filter_map(|(file, text)| {
-        let why = serde_json::from_str::<Script>(text.as_deref()?).err()?;
-        Some(format!(
-            "{file}: with this update it isn't a playtest: {why}"
-        ))
+        .filter(|(file, _)| crate::manifest::is_allowed(file) && !file.starts_with("entities/"));
+    let broken = resources.filter_map(|(file, text)| {
+        let why = crate::block::check_resource(file, text.as_deref()?)?;
+        let why = why
+            .strip_prefix(&format!("{file}: "))
+            .unwrap_or(&why)
+            .to_owned();
+        Some(format!("{file}: with this update {why}"))
     });
     Refused::unless(broken.collect(), ())?;
 
