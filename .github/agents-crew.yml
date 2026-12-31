@@ -70,6 +70,8 @@ bench:
   paths: ["crates/present/render/**", "samples/render/**"]
   build: cargo build --release --locked -p kepler-render-samples
   command: cargo run --release --locked -q -p kepler-render-samples -- --bench --raw
+  # Same sha256 on both sides: the PR changes nothing the bench runs, and `bench` passes.
+  artifact: $CARGO_TARGET_DIR/release/kepler-render-samples
   rounds: 7
   percent: 3
   ms: 0.05
