@@ -18,7 +18,7 @@ serde_json = { workspace = true }
 xxhash-rust = { version = "0.8", features = ["xxh3"] }
 
 [dev-dependencies]
-kepler-arena = { workspace = true }
+kepler-testgame = { workspace = true }
 kepler-delta = { workspace = true }
 kepler-netsim = { workspace = true }
 kepler-server = { workspace = true }

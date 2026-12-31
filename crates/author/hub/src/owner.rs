@@ -361,7 +361,7 @@ mod tests {
         let (ada, after) = join(&mut owner, "ada");
         assert_eq!(owner.next(), None);
         let playtest = || Request::Playtest {
-            scene: "Arena".into(),
+            scene: "Field".into(),
             script: serde_json::from_str(r#"{ "steps": [] }"#).unwrap(),
             workspace: None,
         };
@@ -401,7 +401,7 @@ mod tests {
         let playtests = Playtests {
             documents: Pattern::parse("game/**").unwrap(),
             scripts: Pattern::parse("playtests/**").unwrap(),
-            scene: "Arena".into(),
+            scene: "Field".into(),
             program,
             scenes: Arc::new(|_, _| vec![]),
             longest: MINUTE,
@@ -423,7 +423,7 @@ mod tests {
 
     fn playtest(seconds: u32) -> Request {
         let script = json!({ "steps": [{ "advance": seconds }] });
-        request(json!({ "type": "playtest", "scene": "Arena", "script": script }))
+        request(json!({ "type": "playtest", "scene": "Field", "script": script }))
     }
 
     fn result(answer: &Receiver<FromHub>) -> Result<Reply, Refusal> {

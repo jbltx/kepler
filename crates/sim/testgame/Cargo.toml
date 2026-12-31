@@ -1,0 +1,17 @@
+[package]
+name = "kepler-testgame"
+description = "A tiny, neutral game for the engine's own tests: walkers on a grid, a score, a seeded stream, an end and a restart"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+kepler-ecs = { workspace = true }
+kepler-replay = { workspace = true }
+kepler-rollback = { workspace = true }
+serde = { workspace = true }
