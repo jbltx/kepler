@@ -377,13 +377,10 @@ mod tests {
         use = \"tone_map\"
     ";
 
-    fn arena(name: &str) -> &'static str {
-        kepler_arena::RENDER
-            .iter()
-            .find(|(path, _)| *path == name)
-            .map(|(_, text)| *text)
-            .unwrap_or_else(|| panic!("arena has no render/{name}"))
-    }
+    /// Arena's files, read here so that the renderer's tests don't build the game. The frames
+    /// gate follows each dependency of the renderer, also those of its tests.
+    const ARENA_POST: &str = include_str!("../../../../../games/arena/render/post.toml");
+    const ARENA_PRESETS: &str = include_str!("../../../../../games/arena/render/presets.toml");
 
     fn error(presets: &str) -> String {
         match Presets::new(presets, POST) {
@@ -394,7 +391,7 @@ mod tests {
 
     #[test]
     fn arena_has_low_and_high_and_each_passes_on_its_platforms() {
-        let presets = Presets::new(arena("presets.toml"), arena("post.toml")).unwrap();
+        let presets = Presets::new(ARENA_PRESETS, ARENA_POST).unwrap();
         let checked = presets.check(&Stages::built_in()).unwrap();
         let names: Vec<_> = presets.names().collect();
         assert!(

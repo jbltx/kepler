@@ -24,7 +24,6 @@ pollster = { workspace = true, optional = true }
 wgpu = { workspace = true }
 
 [dev-dependencies]
-kepler-arena = { workspace = true }
 pollster = { workspace = true }
 # A device that draws nothing, so that CI without a graphics card still runs the calls to wgpu.
 wgpu = { workspace = true, features = ["noop"] }
