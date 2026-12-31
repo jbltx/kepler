@@ -258,6 +258,42 @@ fn code_that_would_run_when_it_is_built_is_refused() {
              [patch.crates-io]\nkepler-sdk = { path = \"../evil\" }",
             "depends on `kepler-sdk` only, not \"[patch]\"",
         ),
+        (
+            "[package]\nname",
+            "[project]\nbuild = \"src/build.rs\"\nname",
+            "has no build script",
+        ),
+        (
+            sdk,
+            "[dependencies]\nkepler-sdk = { git = \"https://example.org/other.git\" }",
+            "not \"kepler-sdk other than { workspace = true }\"",
+        ),
+        (
+            sdk,
+            "[dependencies]\nkepler-sdk = { workspace = true, path = \"../evil\" }",
+            "not \"kepler-sdk other than { workspace = true }\"",
+        ),
+        (
+            sdk,
+            "[dependencies]\nkepler-sdk = \"1\"",
+            "not \"kepler-sdk other than { workspace = true }\"",
+        ),
+        (
+            sdk,
+            "[dependencies]\nsdk = { package = \"kepler-sdk\", registry = \"evil\" }",
+            "not \"sdk other than { workspace = true }\"",
+        ),
+        (
+            sdk,
+            "[dependencies]\nkepler-sdk = { workspace = true }\n\n\
+             [workspace.dependencies]\nkepler-sdk = { git = \"https://example.org/other.git\" }",
+            "not \"[workspace]\"",
+        ),
+        (
+            edition,
+            "edition = \"2024\"\nworkspace = \"../../evil\"",
+            "not \"`workspace` of [package]\"",
+        ),
         ("[package]", "[package", "isn't TOML"),
     ] {
         let why = refused(
@@ -498,4 +534,40 @@ fn a_game_on_disk_has_its_resources_read() {
     );
     assert_eq!(fs::read(root.join("models/figure.glb")).unwrap().len(), 6);
     let _ = fs::remove_dir_all(&root);
+}
+
+/// The game's side puts a build script under `[project]`, or takes `kepler-sdk` from elsewhere. An
+/// update that merges either is refused, as an added block would be.
+#[test]
+fn a_merged_crate_keeps_the_games_sdk_and_no_build_script() {
+    let cargo = "systems/drift/Cargo.toml";
+    for (theirs, part) in [
+        (
+            CARGO.replacen(
+                "[package]\nname",
+                "[project]\nbuild = \"src/build.rs\"\nname",
+                1,
+            ),
+            "with this update a system's crate has no build script",
+        ),
+        (
+            CARGO.replacen(
+                "{ workspace = true }",
+                "{ git = \"https://example.org/other.git\" }",
+                1,
+            ),
+            "with this update a system's crate depends on `kepler-sdk` only",
+        ),
+    ] {
+        let mut game = after(game(), &plan(drift(), game()).unwrap());
+        game.insert(cargo.into(), theirs);
+        let new = next(&[(cargo, "version = \"0.1.0\"", "version = \"0.2.0\"")]);
+        match try_update(new, &game) {
+            Err(NotUpdated::Refused(why)) => {
+                let why = why.to_string();
+                assert!(why.starts_with(&format!("{cargo}: {part}")), "{why}");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
 }

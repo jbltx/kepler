@@ -167,6 +167,8 @@ pub(crate) fn check_resource(name: &str, text: &str) -> Option<String> {
 /// Cargo takes both spellings of each of these.
 const BUILD_DEPENDENCIES: [&str; 2] = ["build-dependencies", "build_dependencies"];
 const DEPENDENCIES: [&str; 3] = ["dependencies", "dev-dependencies", "dev_dependencies"];
+/// Cargo still takes `[project]` for `[package]`.
+const PACKAGES: [&str; 2] = ["package", "project"];
 /// The kinds of library that Cargo builds without running any of its code.
 const LIBRARIES: [&str; 4] = ["lib", "rlib", "cdylib", "staticlib"];
 
@@ -194,7 +196,9 @@ fn runs_when_built(table: &toml::Table) -> bool {
         BUILD_DEPENDENCIES
             .iter()
             .any(|key| scope.contains_key(*key))
-    }) || is_on(table.get("package"), &["build"])
+    }) || PACKAGES
+        .iter()
+        .any(|key| is_on(table.get(*key), &["build"]))
         || is_on(lib, &["proc-macro", "proc_macro"])
         || kinds.is_some_and(|kinds| {
             !kinds
@@ -204,13 +208,22 @@ fn runs_when_built(table: &toml::Table) -> bool {
 }
 
 /// A crate other than `kepler-sdk` that this one depends on, under any name, or a table that
-/// puts another crate in its place.
+/// puts another crate in its place. The only `kepler-sdk` is the game's, which `workspace = true`
+/// names: a `git`, `path` or `registry` could bring another crate of that name. A crate that is
+/// its own workspace, or names one, could say where the game's comes from.
 fn foreign_dependency(table: &toml::Table) -> Option<String> {
-    if let Some(key) = ["patch", "replace"]
+    if let Some(key) = ["patch", "replace", "workspace"]
         .into_iter()
         .find(|key| table.contains_key(*key))
     {
         return Some(format!("[{key}]"));
+    }
+    let packages = PACKAGES.iter().filter_map(|key| table.get(*key));
+    if packages
+        .into_iter()
+        .any(|package| package.get("workspace").is_some())
+    {
+        return Some("`workspace` of [package]".to_owned());
     }
     let lists =
         scopes(table).flat_map(|scope| DEPENDENCIES.iter().filter_map(|key| scope.get(*key)));
@@ -218,7 +231,13 @@ fn foreign_dependency(table: &toml::Table) -> Option<String> {
     entries.find_map(|(key, value)| {
         let package = value.get("package").and_then(toml::Value::as_str);
         let name = package.unwrap_or(key);
-        (name != "kepler-sdk").then(|| name.to_owned())
+        if name != "kepler-sdk" {
+            return Some(name.to_owned());
+        }
+        let from_workspace = value.as_table().is_some_and(|value| {
+            value.len() == 1 && value.get("workspace").and_then(toml::Value::as_bool) == Some(true)
+        });
+        (!from_workspace).then(|| format!("{key} other than {{ workspace = true }}"))
     })
 }
 
