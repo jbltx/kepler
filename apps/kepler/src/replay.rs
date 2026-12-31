@@ -22,8 +22,11 @@ use crate::show::{self, Format};
 
 const USAGE: &str = "usage: kepler replay <command>
 
-  check <replay> <content>
+  check <replay> <content> [--hashes <file>...]
       plays a replay again. Each state hash and snapshot must be as recorded
+      --hashes <file>...   files of the hashes that clients restored from the server that wrote the
+                           replay, such as `kepler-player --join … --hashes <file>`. Names the
+                           first tick where each differs from the server's run
 
   branch <replay> @<tick> <content> [--scene <path>] [--steps <file>] [--out <file>]
       goes on from a tick in another way, and records that. The inputs that the run had at the tick
@@ -55,7 +58,7 @@ const USAGE: &str = "usage: kepler replay <command>
   --json   prints one line of JSON. Errors stay text
 
 Exit codes:
-  0  done. For check and diff: the runs are the same
+  0  done. For check and diff: the runs are the same, and so are the hashes of each client
   1  they aren't, or a value of a branch wasn't the expected one. Or a replay comes from another
      build or content, or is damaged
   2  wrong arguments, or a script that can't run";
@@ -71,6 +74,8 @@ pub enum Command {
     Check {
         replay: PathBuf,
         content: Given,
+        /// Files of the hashes that clients restored from the server.
+        hashes: Vec<PathBuf>,
     },
     Branch(Branch),
     Diff {
@@ -105,9 +110,11 @@ fn parse(args: &mut Parser) -> Result<(Option<Command>, Format), Failure> {
     let (mut tick, mut content) = (None, Given::new());
     let (mut scene, mut steps, mut out) = (None, None, None);
     let (mut value_path, mut changes) = (None, None);
+    let mut hashes = Vec::new();
     while let Some(arg) = args.next()? {
         let name = command.as_deref().unwrap_or_default();
         let (branches, diffs, asks) = (name == "branch", name == "diff", name == "why");
+        let checks = name == "check";
         match arg {
             Arg::Long("help") | Arg::Short('h') => return Ok((None, format)),
             Arg::Long("json") => format = Format::Json,
@@ -131,6 +138,9 @@ fn parse(args: &mut Parser) -> Result<(Option<Command>, Format), Failure> {
             Arg::Long("steps") if branches => steps = Some(PathBuf::from(args.value()?)),
             Arg::Long("out") if branches => out = Some(PathBuf::from(args.value()?)),
             Arg::Long("changes") if asks => changes = Some(args.value()?.parse()?),
+            Arg::Long("hashes") if checks => {
+                hashes.extend(args.values()?.map(PathBuf::from));
+            }
             other => return Err(other.unexpected().into()),
         }
     }
@@ -141,6 +151,7 @@ fn parse(args: &mut Parser) -> Result<(Option<Command>, Format), Failure> {
         Some("check") => Command::Check {
             replay: file("say which replay to check")?,
             content,
+            hashes,
         },
         Some("branch") => {
             let replay = file("say which replay to branch")?;
@@ -214,7 +225,11 @@ fn answer((command, format): (Option<Command>, Format)) -> Result<u8, Failure> {
 /// The answer for replays of one game.
 pub fn run_on<S: Start>(command: &Command) -> Result<Answer, Failure> {
     match command {
-        Command::Check { replay, content } => check::<S>(replay, content),
+        Command::Check {
+            replay,
+            content,
+            hashes,
+        } => check::<S>(replay, content, hashes),
         Command::Branch(options) => branch::<S>(options),
         Command::Diff { replays, content } => diff::<S>(replays, content),
         Command::Why {
@@ -315,12 +330,17 @@ fn origin<I>(replay: &Replay<I>) -> serde_json::Value {
     })
 }
 
-fn check<S: Start>(path: &Path, given: &Given) -> Result<Answer, Failure> {
+fn check<S: Start>(path: &Path, given: &Given, clients: &[PathBuf]) -> Result<Answer, Failure> {
     let (content, replay) = open::<S>(path, given)?;
     let seed = replay.header.seed;
     let game = content.start(seed)?;
     let fresh = || content.start(seed).expect("the scene started once");
     play(&replay, game, fresh).map_err(|e| failed(path, e))?;
+    let served = if clients.is_empty() {
+        vec![]
+    } else {
+        served(path, &replay, content.start(seed)?)?
+    };
     let (ticks, snapshots) = (replay.ticks(), replay.snapshots.len());
     // Each hash was compared, so the last one stands for the run: another build can show it too.
     // A replay that reads has at least one.
@@ -334,17 +354,150 @@ fn check<S: Start>(path: &Path, given: &Given) -> Result<Answer, Failure> {
             origin.tick, origin.run
         ));
     }
+    let mut compared = vec![];
+    for client in clients {
+        let restored = restored(client)?;
+        let (line, json) = compare_client(client, &restored, &served);
+        lines.push(line);
+        compared.push(json);
+    }
+    let differ = compared
+        .iter()
+        .filter(|c| !c["same"].as_bool().unwrap_or(false));
+    let differ = differ.count();
+    if !clients.is_empty() {
+        lines.push(if differ == 0 {
+            format!(
+                "each of the {} clients has the server's hashes",
+                clients.len()
+            )
+        } else {
+            format!(
+                "{differ} of the {} clients differ from the server",
+                clients.len()
+            )
+        });
+    }
+    let mut json = json!({
+        "same": differ == 0,
+        "ticks": [replay.first(), replay.last()],
+        "snapshots": snapshots,
+        "hash": hash,
+        "origin": origin(&replay),
+    });
+    if !clients.is_empty() {
+        json["clients"] = json!(compared);
+    }
     Ok(Answer {
-        code: DONE,
+        code: if differ == 0 { DONE } else { FAILED },
         lines,
-        json: json!({
-            "same": true,
-            "ticks": [replay.first(), replay.last()],
-            "snapshots": snapshots,
-            "hash": hash,
-            "origin": origin(&replay),
-        }),
+        json,
     })
+}
+
+/// The state hash of each tick of the server's run as a client restores it: after the tick ran,
+/// before the inputs of the next one. A replay's own hash of a tick comes after those inputs.
+fn served<G: Game>(
+    path: &Path,
+    replay: &Replay<G::Input>,
+    mut game: G,
+) -> Result<Vec<u64>, Failure> {
+    if replay.origin.is_some() {
+        return Err(wrong(
+            "a branch had no clients: check the hashes against the server's own replay",
+        ));
+    }
+    let mut hashes = Vec::new();
+    for tick in 0..=replay.last() {
+        hashes.push(game.world().hash().map_err(|e| failed(path, e))?);
+        for input in replay.inputs_at(tick) {
+            game.input(input).map_err(|e| failed(path, e))?;
+        }
+        if tick < replay.last() {
+            game.tick().map_err(|e| failed(path, e))?;
+        }
+    }
+    Ok(hashes)
+}
+
+/// The ticks and state hashes in a file of a client, as `kepler-player --join … --hashes` writes
+/// it: a line for each, the tick and the hash in hex. Lines that start with `#` say what it is.
+fn restored(path: &Path) -> Result<Vec<(u64, u64)>, Failure> {
+    let text = fs::read_to_string(path).map_err(|e| failed(path, e))?;
+    let mut restored = vec![];
+    for (number, line) in (1..).zip(text.lines()) {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let read = line.split_once(' ').and_then(|(tick, hash)| {
+            Some((
+                tick.parse().ok()?,
+                u64::from_str_radix(hash.trim(), 16).ok()?,
+            ))
+        });
+        let why = "a line has a tick and a state hash in hex, such as `120 00ab…`";
+        restored.push(read.ok_or_else(|| failed(path, format!("line {number}: {why}")))?);
+    }
+    Ok(restored)
+}
+
+/// Whether a client restored the server's state at each tick, as a line and as JSON.
+fn compare_client(
+    path: &Path,
+    restored: &[(u64, u64)],
+    served: &[u64],
+) -> (String, serde_json::Value) {
+    let file = path.display();
+    let at = |tick: u64| {
+        usize::try_from(tick)
+            .ok()
+            .and_then(|t| served.get(t).copied())
+    };
+    let first = restored
+        .iter()
+        .find(|(tick, hash)| at(*tick) != Some(*hash));
+    let count = restored.len();
+    match first {
+        _ if restored.is_empty() => (
+            format!("{file}: no hashes, so nothing to compare"),
+            json!({ "file": file.to_string(), "same": false, "restored": 0, "differs": null }),
+        ),
+        None => (
+            format!("{file}: the server's hashes at each of the {count} ticks it restored"),
+            json!({ "file": file.to_string(), "same": true, "restored": count, "differs": null }),
+        ),
+        Some(&(tick, hash)) => {
+            let server = at(tick);
+            let line = match server {
+                Some(server) => format!(
+                    "{file}: differs first at tick {tick}, with the state hash {}, and the \
+                     server's run has {}",
+                    hex(hash),
+                    hex(server)
+                ),
+                None => format!(
+                    "{file}: differs first at tick {tick}, which the server's run doesn't have: \
+                     it ends at tick {}",
+                    served.len().saturating_sub(1)
+                ),
+            };
+            let differs = json!({
+                "tick": tick,
+                "client": hex(hash),
+                "server": server.map(hex),
+            });
+            (
+                line,
+                json!({
+                    "file": file.to_string(),
+                    "same": false,
+                    "restored": count,
+                    "differs": differs,
+                }),
+            )
+        }
+    }
 }
 
 fn branch<S: Start>(options: &Branch) -> Result<Answer, Failure> {

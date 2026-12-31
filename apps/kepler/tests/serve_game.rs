@@ -339,3 +339,110 @@ fn a_lagged_server_that_is_full_tells_the_player_why() {
     };
     assert_eq!(why, Refusal::Full);
 }
+
+/// The file of a client's hashes, as `kepler-player --join … --hashes` writes it.
+fn restored(loaded: &[(u64, u64)]) -> String {
+    let mut text =
+        "# kepler-player: the state hash of each tick restored from the server\n".to_owned();
+    for (tick, hash) in loaded {
+        text.push_str(&format!("{tick} {hash:016x}\n"));
+    }
+    text
+}
+
+/// Demo 1 of M3: a driver and a watcher play a full round over 150 ms of lag and 2 % loss, and the
+/// replay of the server has the hash of each tick that either restored (#829).
+#[test]
+fn the_replay_of_the_server_has_the_hashes_of_each_client() {
+    let folder = support::Project::arena();
+    let out = folder.root.join("run.replay");
+    let server = Server::start(&[
+        "--port",
+        "0",
+        "--lag",
+        "150",
+        "--loss",
+        "2",
+        "--out",
+        out.to_str().unwrap(),
+    ]);
+    let first = server.line_with("arena runs on");
+    let url = first
+        .split_whitespace()
+        .nth(3)
+        .unwrap()
+        .trim_end_matches(',');
+    let said = server.line_with("SHA-256");
+    let hash = parse_hash(said.rsplit(' ').next().unwrap());
+    let setup = Arc::new(Setup::from_texts(&DOCUMENTS).unwrap());
+    let mut driver = Player::join(url, hash, &setup);
+    driver.follow(1);
+    let mut watcher = Player::join(url, hash, &setup);
+    watcher.follow(1);
+
+    // The hero walks into the lava and stops there, life after life, until the round is lost.
+    // Each walk goes a quarter of a second ahead, past the 150 ms that it takes, and again until
+    // it arrives.
+    let mut sent = None;
+    let end = Instant::now() + Duration::from_secs(300);
+    while driver.arena.outcome().is_none() {
+        assert!(Instant::now() < end, "the round never ended");
+        let hero = driver.arena.actors().find(|actor| actor.is_player).unwrap();
+        let in_lava = driver.arena.regions_of("player-1").contains(&"LavaPit");
+        let walk = if in_lava { [0.0, 0.0] } else { [0.0, -1.0] };
+        if !hero.is_down && sent != Some(walk) {
+            let now = driver.now();
+            let at = driver.client.clock().unwrap().server_tick(now) + 15;
+            let bytes = serde_json::to_vec(&Input::Move(walk)).unwrap();
+            driver.client.input(at, bytes).unwrap();
+            sent = Some(walk);
+        }
+        driver.follow(1);
+        watcher.follow(1);
+    }
+    assert_eq!(driver.arena.outcome(), Some(kepler_arena::Outcome::Lost));
+    driver.follow(10);
+    watcher.follow(10);
+
+    support::signal(&server.child, "-INT");
+    let stopped = server.line_with("stopped after");
+    let mut server = server;
+    assert!(server.child.wait().unwrap().success(), "{stopped}");
+
+    let a = folder.root.join("driver.hashes");
+    let b = folder.root.join("watcher.hashes");
+    std::fs::write(&a, restored(&driver.loaded)).unwrap();
+    std::fs::write(&b, restored(&watcher.loaded)).unwrap();
+    let check = |files: &[&std::path::Path]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_kepler"))
+            .args(["replay", "check"])
+            .arg(&out)
+            .arg("--hashes")
+            .args(files)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&output.stdout).into_owned();
+        (output.status.code(), said)
+    };
+    let (code, said) = check(&[&a, &b]);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(
+        said.ends_with("each of the 2 clients has the server's hashes\n"),
+        "{said}"
+    );
+
+    // A client that restored another state at one tick is named, with that tick.
+    let mut wrong = watcher.loaded.clone();
+    let middle = wrong.len() / 2;
+    wrong[middle].1 ^= 1;
+    std::fs::write(&b, restored(&wrong)).unwrap();
+    let (code, said) = check(&[&a, &b]);
+    assert_eq!(code, Some(1), "{said}");
+    let tick = wrong[middle].0;
+    let named = format!("watcher.hashes: differs first at tick {tick}, with the state hash");
+    assert!(said.contains(&named), "{said}");
+    assert!(
+        said.ends_with("1 of the 2 clients differ from the server\n"),
+        "{said}"
+    );
+}
