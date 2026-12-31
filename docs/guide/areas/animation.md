@@ -12,7 +12,7 @@ section: areas
 
 A `Model` comes from a GLB file. `Model::pose` samples a clip at a time, and `Model::skin` moves the vertices with the joints of that pose.
 
-`Clips` maps what a character does in the game to a clip of its model by name, so a new model drops in without code. What it does is a `Doing`, one of the states of the project's `states.toml`, read by `States::new`. The engine ships no states. Each state names its clips, whether it loops, the sign of the game that picks it, the state whose clip it plays when the model has none of its own (`otherwise`), and the state it follows (`after`). A state with an `after` plays once, so it can't loop, and the state after it plays once it ends. The first state whose sign holds wins, else the `rest` state. Arena's table is `games/arena/states.toml`.
+`Clips` maps what a character does in the game to a clip of its model by name, so a new model drops in without code. What it does is a `Doing`, one of the states of the project's `states.toml`, read by `States::new`. The engine ships no states. Each state names its clips, whether it loops, the sign of the game that picks it, the state whose clip it plays when the model has none of its own (`otherwise`), and the state it follows (`after`). A state with an `after` plays once, so it can't loop, and the state after it plays once it ends. A `role` is a word for whoever plays the clips, found with `States::role`: the player plays the state with the role `walk` as fast as the character goes, picks `run` from the speed, and keeps the hips of `on-origin` on the standing origin. The first state whose sign holds wins, else the `rest` state. Arena's table is `games/arena/states.toml`.
 
 ## Markers and IK
 

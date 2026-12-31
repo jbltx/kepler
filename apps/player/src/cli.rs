@@ -335,7 +335,7 @@ fn join(options: &Options) -> Result<Option<Box<dyn crate::join::Server<kepler_a
     Ok(Some(Box::new(remote)))
 }
 
-/// From `--model`, or else arena's own. A pile has none.
+/// From `--model`, or else the sample's own. A pile has none.
 fn characters(options: &Options) -> Result<Option<Characters>> {
     if options.bodies.is_some() {
         return Ok(None);
@@ -343,11 +343,15 @@ fn characters(options: &Options) -> Result<Option<Characters>> {
     let Some(path) = &options.model else {
         return Ok(Some(Characters::arena()));
     };
-    Ok(Some(Characters::all(read_model(path)?)))
+    Ok(Some(Characters::all(read_model(
+        path,
+        &crate::arena::states(),
+    )?)))
 }
 
-/// The model in `path`, with the marker file beside it if there is one.
-fn read_model(path: &Path) -> Result<Character> {
+/// The model in `path`, with the marker file beside it if there is one, and the clips and roles
+/// of the project's `states`.
+fn read_model(path: &Path, states: &kepler_anim::States) -> Result<Character> {
     let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let mut beside = path.as_os_str().to_owned();
     beside.push(MARKERS_SUFFIX);
@@ -357,8 +361,7 @@ fn read_model(path: &Path) -> Result<Character> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => return Err(format!("{}: {e}", beside.display()).into()),
     };
-    let (states, roles) = (crate::arena::states(), crate::arena::roles());
-    let character = Character::new(&bytes, markers.as_deref(), &states, roles)
+    let character = Character::new(&bytes, markers.as_deref(), states)
         .map_err(|e| format!("{}: {e}", path.display()))?;
     Ok(character)
 }
@@ -549,18 +552,19 @@ mod tests {
         std::fs::create_dir_all(&folder).unwrap();
         let model = folder.join("figure.glb");
         std::fs::write(&model, kepler_anim::TEST_FIGURE).unwrap();
+        let states = kepler_anim::States::new("rest = \"a\"\n[[state]]\nname = \"a\"\n").unwrap();
         let names = |c: &Character| {
             let markers = &c.model.clips[0].markers;
             markers.iter().map(|m| m.name.clone()).collect::<Vec<_>>()
         };
-        let without = read_model(&model).unwrap();
+        let without = read_model(&model, &states).unwrap();
         assert!(!names(&without).contains(&"head".to_owned()));
         let beside = folder.join(format!("figure.glb{}", MARKERS_SUFFIX));
         let text = r#"{ "markers": [{ "name": "head", "bone": "upper",
             "constraint": { "kind": "look", "target": "foe", "axis": [0, 0, 1] },
             "windows": [[0, 0.5]] }] }"#;
         std::fs::write(&beside, text).unwrap();
-        let with = read_model(&model).unwrap();
+        let with = read_model(&model, &states).unwrap();
         assert!(
             names(&with).contains(&"head".to_owned()),
             "{:?}",
@@ -571,7 +575,7 @@ mod tests {
             r#"{ "markers": [{ "name": "a", "bone": "Tail" }] }"#,
         )
         .unwrap();
-        let refused = read_model(&model).unwrap_err().to_string();
+        let refused = read_model(&model, &states).unwrap_err().to_string();
         assert!(refused.contains("no bone Tail"), "{refused}");
         std::fs::remove_dir_all(&folder).unwrap();
     }

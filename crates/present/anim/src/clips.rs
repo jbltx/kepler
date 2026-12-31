@@ -34,6 +34,10 @@ struct State {
     /// It plays instead of the rest state right after this one, until its clip ends.
     #[serde(default)]
     after: Option<String>,
+    /// A word for whoever plays the clips, which plays this state in its own way. See
+    /// [`States::role`].
+    #[serde(default)]
+    role: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -60,6 +64,7 @@ struct File {
 /// when = "moving"
 /// clips = ["walk"]
 /// loops = true              # Its clip starts again at its end. The others hold their last pose.
+/// role = "walk"             # A word for whoever plays the clips. See `States::role`.
 ///
 /// [[state]]
 /// name = "run"
@@ -95,7 +100,7 @@ impl States {
     /// # Errors
     /// If it doesn't parse, two states share a name, `rest`, `otherwise` or `after` names no
     /// state, a state is `otherwise` or `after` itself, a state with an `after` loops, the
-    /// `after`s go round, two states share a sign, or there are more states than a [`Doing`] can
+    /// `after`s go round, two states share a sign or a role, or there are more states than a [`Doing`] can
     /// count.
     pub fn new(text: &str) -> Result<Self, String> {
         let file: File = toml::from_str(text).map_err(|e| format!("states.toml: {e}"))?;
@@ -114,6 +119,9 @@ impl States {
             }
             if state.when.is_some() && states[..at].iter().any(|s| s.when == state.when) {
                 return fail("another state has its sign, and comes first");
+            }
+            if state.role.is_some() && states[..at].iter().any(|s| s.role == state.role) {
+                return fail("another state has its role");
             }
             for (key, name) in [("otherwise", &state.otherwise), ("after", &state.after)] {
                 if let Some(name) = name {
@@ -168,6 +176,14 @@ impl States {
     #[must_use]
     pub fn name(&self, doing: Doing) -> &str {
         &self.states[doing.index()].name
+    }
+
+    /// The state with this role. A role is a word that whoever plays the clips knows, such as a
+    /// player that plays a walk as fast as the character goes. The engine gives it no meaning.
+    #[must_use]
+    pub fn role(&self, role: &str) -> Option<Doing> {
+        let at = (self.states.iter()).position(|s| s.role.as_deref() == Some(role))?;
+        u16::try_from(at).ok().map(Doing)
     }
 
     /// What a character does without a sign.
@@ -453,8 +469,22 @@ mod tests {
         );
         let c = "[[state]]\nname = \"c\"\nafter = \"b\"\n";
         assert!(States::new(&format!("{one}{b}after = \"a\"\n{c}")).is_ok());
+        assert_eq!(
+            refused(&format!("{one}role = \"r\"\n{b}role = \"r\"\n")),
+            "states.toml: b: another state has its role"
+        );
         assert!(refused("[[state]]\nname = \"a\"\n").starts_with("states.toml: "));
         assert!(refused(&format!("{one}speed = 2\n")).contains("speed"));
+    }
+
+    /// A role names a state for whoever plays the clips, whatever the project calls it.
+    #[test]
+    fn a_role_finds_its_state() {
+        let text = "rest = \"a\"\n[[state]]\nname = \"a\"\n[[state]]\nname = \"stroll\"\nrole = \"walk\"\n";
+        let states = States::new(text).unwrap();
+        assert_eq!(states.role("walk"), states.get("stroll"));
+        assert_eq!(states.role("run"), None);
+        assert_eq!(states.role("stroll"), None);
     }
 
     #[test]

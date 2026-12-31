@@ -9,8 +9,9 @@ use kepler_math::{Transform, Vec3};
 use kepler_render::{Figure, Filter, Sampling, Samplings, Skin, Texture, Topology, Wrap};
 use std::sync::Arc;
 
-/// The states that the player plays in its own way, as the project names them. A project
-/// without one of them plays its clips as they are.
+/// The states that the player plays in its own way: those with the `role` `walk`, `run` and
+/// `on-origin` in the project's `states.toml`. A project without one of them plays its clips as
+/// they are.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Roles {
     /// Plays as fast as the character goes, so that its planted feet stay put.
@@ -19,6 +20,18 @@ pub struct Roles {
     pub run: Option<Doing>,
     /// Its clip keeps the hips on the standing origin, as a fall onto a ragdoll needs.
     pub on_origin: Option<Doing>,
+}
+
+impl Roles {
+    /// The states of `states` with the roles the player knows.
+    #[must_use]
+    pub fn of(states: &States) -> Self {
+        Self {
+            walk: states.role("walk"),
+            run: states.role("run"),
+            on_origin: states.role("on-origin"),
+        }
+    }
 }
 
 /// A model and the clip of each state, loaded once.
@@ -64,17 +77,12 @@ impl Mesh {
 
 impl Character {
     /// `markers` is the text of the marker file beside `glb`, which changes the markers of its
-    /// first clip. See [`Model::mark`]. `states` names the clip of each state, and `roles` the
-    /// states the player plays in its own way.
+    /// first clip. See [`Model::mark`]. `states` names the clip of each state, and its roles the
+    /// states the player plays in its own way. See [`Roles`].
     ///
     /// # Errors
     /// If the engine can't read `glb` or `markers`, or `glb` has no triangles.
-    pub fn new(
-        glb: &[u8],
-        markers: Option<&str>,
-        states: &States,
-        roles: Roles,
-    ) -> Result<Self, String> {
+    pub fn new(glb: &[u8], markers: Option<&str>, states: &States) -> Result<Self, String> {
         let mut model = Model::from_glb(glb).map_err(|e| e.to_string())?;
         let clips = Clips::fit(&mut model, states);
         for clip in 0..model.clips.len() {
@@ -91,7 +99,7 @@ impl Character {
         }
         let mut character = Self {
             clips,
-            roles,
+            roles: Roles::of(states),
             meshes: model.parts.iter().map(Mesh::of).collect(),
             model,
             feet: low.y,
@@ -158,7 +166,7 @@ impl Character {
     }
 
     /// Adds the first clip of `glb`, a file with the same bones, as `name`. See
-    /// arena's `states.toml` for the names that each state plays. `markers` is the text of the
+    /// the project's `states.toml` for the names that each state plays. `markers` is the text of the
     /// marker file beside `glb`, as in [`Character::new`]. With `in_place`, the hips stay
     /// where the clip starts them across the floor, because the game says where a character is.
     /// The clip of [`Roles::on_origin`] always keeps them on the standing origin, where the
@@ -236,8 +244,8 @@ fn start_at_first_key(model: &mut Model, clip: usize) {
 }
 
 /// Seconds at the end of a clip that loops in which it blends towards its first pose. The run of
-/// arena's hero ends about 1/60 s short of where it starts, so its right foot jumped 6 to 7 cm at
-/// the seam, in the middle of a step. Over 0.1 s it still slid 4.7 cm of the 5 that a planted
+/// the sample's player model ends about 1/60 s short of where it starts, so its right foot jumped
+/// 6 to 7 cm at the seam, in the middle of a step. Over 0.1 s it still slid 4.7 cm of the 5 that a planted
 /// foot may. See [`Model::close_loop`].
 const SEAM: f32 = 0.15;
 
@@ -277,7 +285,7 @@ type File = (&'static str, &'static [u8]);
 type Files = (File, [(&'static str, File, bool); 5]);
 
 /// Arena's hero and goblin: a model with its idle clip, then a file for each other clip, by the
-/// name that arena's `states.toml` knows, and whether it stays in place. They were made with Unity
+/// name that its `states.toml` knows, and whether it stays in place. They were made with Unity
 /// AI: the `.unityai.json` beside each file says how. The clip files have a fix for Z up baked in.
 const HERO: Files = (
     model!("hero-idle.glb"),
@@ -307,7 +315,7 @@ const GOBLIN: Files = (
 /// The goblin model is as tall as the hero's, and the goblin smaller.
 const GOBLIN_SIZE: f32 = 0.6;
 
-/// The models of arena's characters.
+/// The models of the sample's characters.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Characters {
     pub hero: Arc<Character>,
@@ -335,8 +343,7 @@ impl Characters {
 
     /// The model of the tests, a box of two bones.
     pub fn test() -> Self {
-        let (states, roles) = (crate::arena::states(), crate::arena::roles());
-        let character = Character::new(TEST_FIGURE, None, &states, roles);
+        let character = Character::new(TEST_FIGURE, None, &crate::arena::states());
         Self::all(character.expect("the test model loads"))
     }
 
@@ -348,9 +355,9 @@ impl Characters {
     /// Arena's hero and goblin, with `markers` giving the text of the marker file beside a model
     /// file, by its name.
     fn arena_with<'a>(markers: impl Fn(&str) -> Option<&'a str>) -> Self {
-        let (states, roles) = (crate::arena::states(), crate::arena::roles());
+        let states = crate::arena::states();
         let load = |((file, glb), clips): Files| {
-            let mut character = Character::new(glb, markers(file), &states, roles)?;
+            let mut character = Character::new(glb, markers(file), &states)?;
             // Its one clip is the idle one, named `Armature|Idle|baselayer`. The clips that
             // follow find it by its name.
             let idle = character.model.clips.first_mut().ok_or("no idle clip")?;
@@ -531,7 +538,7 @@ const TURNS: [&str; 5] = ["idle", "walk", "cast", "hit", "down"];
 pub fn digests(ticks: u64) -> Vec<u64> {
     let character = Characters::test().hero;
     let states = character.clips.states();
-    let turns = TURNS.map(|name| states.get(name).expect("arena's states.toml has it"));
+    let turns = TURNS.map(|name| states.get(name).expect("the states.toml has it"));
     let mut animator = Animator::new(states.rest(), 0);
     (1..=ticks)
         .map(|tick| {
@@ -611,16 +618,23 @@ mod tests {
         assert!(down.windows(2).all(|w| w[0] == w[1]));
     }
 
-    /// Arena's `states.toml` picks the clips that the engine's fixed table picked before the
-    /// states were arena's own, and the same of them loop.
+    /// The project's `states.toml` picks the clips that the engine's fixed table picked before
+    /// the states were the project's own, the same of them loop, and its roles are the walk, the
+    /// run and the fall.
     #[test]
-    fn arenas_states_pick_the_clips_they_did_before_they_were_its_own() {
+    fn the_projects_states_pick_the_clips_they_did_before_they_were_its_own() {
         let characters = Characters::arena();
         for (who, character, cast) in [
-            ("hero", &characters.hero, "cast"),
-            ("goblin", &characters.goblin, "claw"),
+            ("player", &characters.hero, "cast"),
+            ("other", &characters.goblin, "claw"),
         ] {
             let states = character.clips.states();
+            let roles = Roles {
+                walk: states.get("walk"),
+                run: states.get("run"),
+                on_origin: states.get("down"),
+            };
+            assert_eq!(character.roles, roles, "{who}");
             let model = &character.model;
             let picks: Vec<_> = (states.iter())
                 .map(|d| {
@@ -840,7 +854,7 @@ mod tests {
                 assert!(at.x.abs() < 0.01 && at.z.abs() < 0.01, "{name} {s}: {at:?}");
             }
         }
-        // Without the fix the hero ends about 2 m away.
+        // Without the fix the character ends about 2 m away.
         let raw = Model::from_glb(HERO.1[4].1.1).unwrap();
         let seconds = raw.clips[0].seconds;
         let end = raw.pose(Some(0), seconds).locals[hips(&raw)].translation;
@@ -883,7 +897,7 @@ mod tests {
         assert_eq!(others(&marked), others(&Characters::arena_with(|_| None)));
     }
 
-    /// A marker file must mark a file that arena loads, or it changes nothing without a word.
+    /// A marker file must mark a file that the sample loads, or it changes nothing without a word.
     #[test]
     fn each_marker_file_marks_a_file_of_arena() {
         let files: Vec<_> = [HERO, GOBLIN]
@@ -895,7 +909,7 @@ mod tests {
         }
     }
 
-    /// At arena's speeds both run, and the walk is only for slow steps.
+    /// At the sample's speeds both run, and the walk is only for slow steps.
     #[test]
     fn arenas_characters_run_at_their_speed_and_walk_when_slow() {
         let characters = Characters::arena();
@@ -944,24 +958,46 @@ mod tests {
 
     #[test]
     fn a_model_without_triangles_is_refused() {
-        let (states, roles) = (crate::arena::states(), crate::arena::roles());
-        assert!(Character::new(b"glTF", None, &states, roles).is_err());
-        let character = Character::new(TEST_FIGURE, None, &states, roles).unwrap();
+        let states = States::new(ONE_STATE).unwrap();
+        assert!(Character::new(b"glTF", None, &states).is_err());
+        let character = Character::new(TEST_FIGURE, None, &states).unwrap();
         assert_eq!((character.feet, character.height), (0.0, 2.0));
     }
 
-    /// The player knows no state by its name: a project's own table, with none of arena's
-    /// states, loads a model and plays it.
+    /// A table of one state, which plays the walk clip of the test model.
+    const ONE_STATE: &str =
+        "rest = \"stand\"\n[[state]]\nname = \"stand\"\nclips = [\"walk\"]\nloops = true\n";
+
+    /// The player knows no state by its name: a project's own table, with none of the states of
+    /// the sample, loads a model and plays it.
     #[test]
-    fn a_table_without_arenas_states_loads_a_model() {
-        let states = States::new(
-            "rest = \"stand\"\n[[state]]\nname = \"stand\"\nclips = [\"walk\"]\nloops = true\n",
-        )
-        .unwrap();
-        let character = Character::new(TEST_FIGURE, None, &states, Roles::default()).unwrap();
+    fn a_table_of_other_states_loads_a_model() {
+        let states = States::new(ONE_STATE).unwrap();
+        let character = Character::new(TEST_FIGURE, None, &states).unwrap();
         let stand = states.get("stand").unwrap();
         assert!(character.clips.has(stand));
+        assert_eq!(character.roles, Roles::default());
         assert_eq!(character.gait(1.0, 1.0), None);
         assert_eq!(character.rate(stand, 1.0, 1.0), 1.0);
+    }
+
+    /// The roles come from the project's table, whatever it names its states: the player looks
+    /// up no state by its name.
+    #[test]
+    fn the_roles_are_the_projects() {
+        let states = States::new(
+            "rest = \"stand\"\n[[state]]\nname = \"stand\"\nclips = [\"idle\"]\nloops = true\n\
+             [[state]]\nname = \"stroll\"\nclips = [\"walk\"]\nloops = true\nrole = \"walk\"\n\
+             [[state]]\nname = \"slump\"\nrole = \"on-origin\"\n",
+        )
+        .unwrap();
+        let character = Character::new(TEST_FIGURE, None, &states).unwrap();
+        let want = Roles {
+            walk: states.get("stroll"),
+            run: None,
+            on_origin: states.get("slump"),
+        };
+        assert_eq!(character.roles, want);
+        assert_eq!(character.gait(1.0, 1.0), states.get("stroll"));
     }
 }

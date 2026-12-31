@@ -2,7 +2,7 @@
 //! state and the events of the ticks so far.
 
 use crate::{
-    figure::{self, Character, Characters, Posed, Roles},
+    figure::{self, Character, Characters, Posed},
     follow::{RIGHT, TO_EYE, UP},
     show::{Place, Seen, Show},
 };
@@ -56,19 +56,19 @@ const FLASH: u64 = 10;
 /// How long an ember of the lava flies, in ticks.
 const EMBER: u64 = 30;
 
-/// Which sound each cue of arena plays.
+/// Which sound each cue plays.
 const SOUNDS: &str = include_str!("../../../games/arena/sounds.toml");
 
-/// What arena's characters do, as far as their clips go.
+/// What the characters do, as far as their clips go.
 const STATES: &str = include_str!("../../../games/arena/states.toml");
 
-/// Arena's states, from its `states.toml`.
+/// The states, from the `states.toml`.
 #[must_use]
 pub fn states() -> States {
-    States::new(STATES).expect("arena's states.toml reads")
+    States::new(STATES).expect("the states.toml reads")
 }
 
-/// The states of arena's `states.toml` that the player picks or looks at itself.
+/// The states of the `states.toml` that the player picks or looks at itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Named {
     pub idle: Doing,
@@ -80,16 +80,15 @@ pub struct Named {
     pub rise: Doing,
 }
 
-/// Arena's states, by name.
+/// The states, by name.
 ///
 /// # Panics
-/// If arena's `states.toml` lacks one of them: a test catches that.
+/// If the `states.toml` lacks one of them: a test catches that.
 #[must_use]
 pub fn named() -> Named {
     let states = states();
-    let get = |name| {
-        (states.get(name)).unwrap_or_else(|| panic!("arena's states.toml has no state {name}"))
-    };
+    let get =
+        |name| (states.get(name)).unwrap_or_else(|| panic!("the states.toml has no state {name}"));
     Named {
         idle: get("idle"),
         walk: get("walk"),
@@ -101,18 +100,7 @@ pub fn named() -> Named {
     }
 }
 
-/// The states of arena that the player plays in its own way.
-#[must_use]
-pub fn roles() -> Roles {
-    let named = named();
-    Roles {
-        walk: Some(named.walk),
-        run: Some(named.run),
-        on_origin: Some(named.down),
-    }
-}
-
-/// Arena's sounds, from its `sounds.toml`.
+/// The sounds, from the `sounds.toml`.
 #[must_use]
 pub fn sounds() -> Sounds {
     Sounds::new(SOUNDS).expect("arena's sounds.toml reads")
@@ -168,9 +156,9 @@ pub struct ArenaShow {
     /// How many more `Add` than `Remove` of each looping cue since [`Show::heard`], by tag and
     /// effect. It has one entry per loop however long nobody asks.
     loops: BTreeMap<(String, String), i64>,
-    /// Which cues loop, from arena's `sounds.toml`.
+    /// Which cues loop, from the `sounds.toml`.
     sounds: Sounds,
-    /// What its characters do, from arena's `states.toml`.
+    /// What its characters do, from the `states.toml`.
     states: States,
     named: Named,
     /// How the round ended, once it did.
@@ -1089,7 +1077,7 @@ mod tests {
     #[test]
     fn the_hero_rises_after_going_down_with_a_life_left() {
         let figure = kepler_anim::TEST_FIGURE;
-        let mut character = Character::new(figure, None, &states(), roles()).unwrap();
+        let mut character = Character::new(figure, None, &states()).unwrap();
         let cast = character.model.clip("cast").unwrap();
         character.model.clips[cast].name = "rise".into();
         character.clips = kepler_anim::Clips::fit(&mut character.model, &states());
