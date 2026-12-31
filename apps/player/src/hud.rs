@@ -2,8 +2,10 @@
 //! the show takes from the state, and change nothing.
 
 use kepler_arena::{SCREEN_FLAGS, SCREEN_NUMBERS};
-use kepler_render::{Frame, Gpu, Overlay, Thing, View};
-use kepler_ui::{AtlasChange, Names, Painter, Screen, Tag, Values};
+use kepler_render::{Batch, Frame, Gpu, Overlay, Thing, View};
+use kepler_ui::{
+    Align, AtlasChange, Color, Direction, Names, Painter, Screen, Shown, ShownContent, Tag, Values,
+};
 use wgpu::TextureFormat;
 
 /// What arena's screens can show. [`ArenaShow`](crate::arena::ArenaShow) fills them in.
@@ -55,6 +57,33 @@ pub struct Hud {
     tags: (Painter, Overlay),
     /// Whether the menu of keys is open.
     pub keys: bool,
+    /// The player's own line, such as the tick, state hash and frame time. Empty shows nothing.
+    pub status: String,
+    /// For the status, over the screens.
+    status_layer: (Painter, Overlay),
+    /// How many times it submitted: once a frame at most, for all its layers.
+    submits: u32,
+}
+
+/// The status line at the bottom left of the frame.
+fn status_line(text: &str) -> Shown {
+    let mut line = Shown::text(text, 13.0, Color([255, 255, 255, 200]));
+    line.padding = 6.0;
+    line.background = Some(Color([0x18, 0x1a, 0x22, 0xa0]));
+    Shown {
+        width: None,
+        height: None,
+        grow: 0.0,
+        padding: 8.0,
+        background: None,
+        content: ShownContent::Boxes {
+            direction: Direction::Column,
+            gap: 0.0,
+            align: Align::Start,
+            justify: Align::End,
+            children: vec![line],
+        },
+    }
 }
 
 impl Hud {
@@ -66,10 +95,31 @@ impl Hud {
             tags: (Painter::new(), Overlay::new(gpu, format)),
             screens,
             keys: false,
+            status: String::new(),
+            status_layer: (Painter::new(), Overlay::new(gpu, format)),
+            submits: 0,
         }
     }
 
-    /// `scale` is pixels per point, as a window's scale factor.
+    /// What its layers asked the graphics card for, so far.
+    #[cfg(test)]
+    pub fn made(&self) -> kepler_render::Made {
+        let mut made = kepler_render::Made {
+            submits: self.submits,
+            ..kepler_render::Made::default()
+        };
+        let layers = self
+            .overlays
+            .iter()
+            .chain([&self.tags.1, &self.status_layer.1]);
+        for overlay in layers {
+            made += overlay.made();
+        }
+        made
+    }
+
+    /// `scale` is pixels per point, as a window's scale factor. All layers go in one submit: on
+    /// macOS each one costs Metal objects (#817).
     pub fn draw(
         &mut self,
         gpu: &Gpu,
@@ -78,6 +128,7 @@ impl Hud {
         values: &Values,
         scale: f32,
     ) {
+        let mut batch = Batch::new(gpu, frame);
         let (painter, overlay) = &mut self.tags;
         let quads = painter.paint_tags(
             world.tags,
@@ -92,7 +143,7 @@ impl Hud {
                 }
             },
         );
-        overlay.draw(gpu, frame, &quads);
+        batch.draw(overlay, &quads);
         let mut values = values.clone();
         values.set_flag(KEYS, self.keys);
         let parts = self.screens.iter().zip(&mut self.painters);
@@ -104,7 +155,17 @@ impl Hud {
                     overlay.write_atlas(gpu, at, size, pixels);
                 }
             });
-            overlay.draw(gpu, frame, &quads);
+            batch.draw(overlay, &quads);
+        }
+        let (painter, overlay) = &mut self.status_layer;
+        let shown = (!self.status.is_empty()).then(|| status_line(&self.status));
+        let quads = painter.paint(shown.as_ref(), frame.size(), scale, |change| match change {
+            AtlasChange::Resize(size) => overlay.resize_atlas(gpu, size),
+            AtlasChange::Write { at, size, pixels } => overlay.write_atlas(gpu, at, size, pixels),
+        });
+        batch.draw(overlay, &quads);
+        if batch.submit() {
+            self.submits += 1;
         }
     }
 }
@@ -148,7 +209,59 @@ mod tests {
         };
         hud.draw(&gpu, &canvas.frame(), &world, &values, 1.0);
         hud.keys = true;
+        hud.status = "Playing | tick 12 | 00000000deadbeef | 8.0 ms".into();
         hud.draw(&gpu, &canvas.frame(), &world, &values, 2.0);
+    }
+
+    /// The status changes on every frame, more often than the window changes it. Each frame
+    /// submits once for all layers, and after the first frames asks for no new buffer, texture or
+    /// bind group (#817).
+    #[test]
+    fn a_changing_status_keeps_what_it_asked_the_card_for_bounded() {
+        let gpu = Gpu::noop();
+        let canvas = kepler_render::Canvas::new(&gpu, [320, 200]);
+        let format = kepler_render::Canvas::FORMAT;
+        let mut hud = Hud::new(&gpu, format, read(&SCREENS, "ui/").unwrap());
+        use crate::show::Controls as _;
+        let setup = kepler_arena::Setup::from_texts(&kepler_arena::DOCUMENTS).unwrap();
+        let view = crate::follow::Follow::new(&setup).view();
+        let world = World {
+            tags: &[],
+            view: &view,
+            occluders: &[],
+        };
+        let values = Values::default();
+        let frame = |hud: &mut Hud, n: u32| {
+            hud.status = format!("Playing | tick {n} | {:016x} | 8.{} ms", n * 7919, n % 10);
+            hud.draw(&gpu, &canvas.frame(), &world, &values, 1.0);
+        };
+        // Long enough for every digit to be in the atlas.
+        for n in 0..100 {
+            frame(&mut hud, n);
+        }
+        let warm = hud.made();
+        assert_eq!(warm.submits, 100);
+        let frames = 1000;
+        for n in 100..100 + frames {
+            frame(&mut hud, n);
+        }
+        let made = hud.made();
+        assert_eq!(made.submits - warm.submits, frames, "one submit a frame");
+        assert_eq!(made.buffers, warm.buffers);
+        assert_eq!(made.textures, warm.textures);
+        assert_eq!(made.bind_groups, warm.bind_groups);
+        // The quads and the atlas of the status, and those of a screen whose text changes.
+        // The quads of the status, and now and then a rectangle of its atlas. Before #817 each
+        // layer uploaded its quads and size every frame, and each new glyph on its own.
+        assert!(
+            made.uploads - warm.uploads <= 2 * frames,
+            "{} uploads in {frames} frames",
+            made.uploads - warm.uploads
+        );
+        // The same status again changes nothing on the card, and still draws.
+        hud.draw(&gpu, &canvas.frame(), &world, &values, 1.0);
+        assert_eq!(hud.made().uploads, made.uploads);
+        assert_eq!(hud.made().submits, made.submits + 1);
     }
 
     #[test]
