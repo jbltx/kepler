@@ -86,6 +86,7 @@ impl Load for Loader {
             .get(RULES)
             .ok_or([format!("{RULES} is missing")])?;
         let rules: Value = serde_json::from_str(rules).unwrap();
+        restless(documents);
         let health = match scene {
             "Arena" => 100.0,
             "Cave" => 50.0,
@@ -98,6 +99,23 @@ impl Load for Loader {
             health,
         })
     }
+}
+
+/// While the game has this document, which names the project's folder, the game changes each time
+/// it loads. So a submit never sees it stand still, however fast or slow anything runs.
+const RESTLESS: &str = "game/restless.json";
+
+fn restless(documents: &BTreeMap<String, String>) {
+    const OTHER: &str = "game/other.json";
+    let Some(root) = documents.get(RESTLESS) else {
+        return;
+    };
+    let root: std::path::PathBuf = serde_json::from_str(root).unwrap();
+    let loaded: u64 = documents.get(OTHER).map_or(0, |n| n.parse().unwrap());
+    // In one step, so that the hub never reads half a file. Each process writes its own.
+    let new = root.join(format!("new-{}.json", process::id()));
+    std::fs::write(&new, (loaded + 1).to_string()).unwrap();
+    std::fs::rename(new, root.join(OTHER)).unwrap();
 }
 
 impl World for Rules {
@@ -1220,29 +1238,18 @@ fn a_submit_takes_the_result_of_an_equal_playtest_that_ends_first() {
 
 #[test]
 fn a_submit_gives_up_if_the_game_never_stands_still() {
-    let (project, _) = slow(&[("a", script(15, 85.0))]);
+    let project = guarded(&json!({ "damage": 1 }), &[("a", script(15, 85.0))]);
+    project.write(RESTLESS, &json!(project.root).to_string());
     let mut ada = Agent::join(&project, "ada");
     let mine = ada.fork_with(1.0);
-    let result = thread::scope(|scope| {
-        let submit = scope.spawn(|| ada.submit(&mine));
-        for i in 0.. {
-            if submit.is_finished() {
-                break;
-            }
-            // In one step, so that the hub never reads half a file.
-            project.write("new.json", &i.to_string());
-            let (from, to) = ("new.json", "game/other.json");
-            std::fs::rename(project.root.join(from), project.root.join(to)).unwrap();
-            thread::sleep(Duration::from_millis(20));
-        }
-        submit.join().unwrap()
-    });
+    let result = ada.submit(&mine);
     let refusal = result.unwrap_err();
     assert!(
         refusal.message.contains("again and again"),
         "{}",
         refusal.message
     );
-    // It works once nobody does that any more.
+    // It works once the game stands still.
+    std::fs::remove_file(project.root.join(RESTLESS)).unwrap();
     assert!(applied(&ada.submit(&mine)));
 }
