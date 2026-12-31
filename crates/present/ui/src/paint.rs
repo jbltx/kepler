@@ -289,6 +289,35 @@ impl Painter {
     /// its box, in the order of the document. As for [`paint`](Self::paint), and it draws
     /// nothing: a game asks it which text a click is on.
     pub fn texts(&mut self, shown: &Shown, size: [u32; 2], scale: f32) -> Vec<(String, [f32; 4])> {
+        let found = self.found_texts(shown, size, scale);
+        found
+            .into_iter()
+            .map(|(text, rect, _)| (text, rect))
+            .collect()
+    }
+
+    /// As [`texts`](Self::texts), but with the box that holds each text, such as a row with a
+    /// label and a mark: a click anywhere on the row is for its label.
+    pub fn texts_in_boxes(
+        &mut self,
+        shown: &Shown,
+        size: [u32; 2],
+        scale: f32,
+    ) -> Vec<(String, [f32; 4])> {
+        let found = self.found_texts(shown, size, scale);
+        found
+            .into_iter()
+            .map(|(text, _, around)| (text, around))
+            .collect()
+    }
+
+    /// Each text, with its box and the one that holds it.
+    fn found_texts(
+        &mut self,
+        shown: &Shown,
+        size: [u32; 2],
+        scale: f32,
+    ) -> Vec<(String, [f32; 4], [f32; 4])> {
         #[allow(clippy::cast_precision_loss)] // A frame is never 2^24 pixels wide.
         let frame = [size[0] as f32, size[1] as f32];
         let available = Size {
@@ -509,26 +538,39 @@ fn walk<'a>(
     }
 }
 
-/// Adds the box of each text under `id` to `found`, as [`Painter::texts`] gives them.
+/// Adds each text under `id` to `found`, with its own box and the one of the boxes that holds it,
+/// as [`Painter::texts`] and [`Painter::texts_in_boxes`] give them. `around` is the box of `id`'s
+/// parent; the root holds itself.
 fn boxes_of_texts(
     tree: &TaffyTree<(&str, f32)>,
     id: NodeId,
     shown: &Shown,
     origin: [f32; 2],
-    found: &mut Vec<(String, [f32; 4])>,
+    found: &mut Vec<(String, [f32; 4], [f32; 4])>,
+) {
+    boxes_of_texts_in(tree, id, shown, origin, None, found);
+}
+
+fn boxes_of_texts_in(
+    tree: &TaffyTree<(&str, f32)>,
+    id: NodeId,
+    shown: &Shown,
+    origin: [f32; 2],
+    around: Option<[f32; 4]>,
+    found: &mut Vec<(String, [f32; 4], [f32; 4])>,
 ) {
     let Ok(layout) = tree.layout(id) else { return };
     let [x, y] = [origin[0] + layout.location.x, origin[1] + layout.location.y];
+    let rect = [x, y, x + layout.size.width, y + layout.size.height];
     match &shown.content {
         ShownContent::Boxes { children, .. } => {
             let ids = tree.children(id).unwrap_or_default();
             for (child, shown) in ids.into_iter().zip(children) {
-                boxes_of_texts(tree, child, shown, [x, y], found);
+                boxes_of_texts_in(tree, child, shown, [x, y], Some(rect), found);
             }
         }
         ShownContent::Text { text, .. } => {
-            let rect = [x, y, x + layout.size.width, y + layout.size.height];
-            found.push((text.clone(), rect));
+            found.push((text.clone(), rect, around.unwrap_or(rect)));
         }
         ShownContent::Bar { .. } => {}
     }
@@ -662,6 +704,20 @@ mod tests {
             assert_eq!(inside(high), 4, "{high:?}");
             assert_eq!(glyphs(&quads).len(), 7);
         }
+        // The box that holds a text: the whole row, also beside the text.
+        let row = screen(
+            r#"{ "children": [ { "direction": "row", "padding": 6, "width": 200,
+                "children": [ { "text": "Low", "size": 20 } ] } ] }"#,
+        );
+        let shown = row.show(&values).unwrap();
+        let mut painter = Painter::new();
+        let text = painter.texts(&shown, [400, 300], 1.0)[0].1;
+        let held = painter.texts_in_boxes(&shown, [400, 300], 1.0);
+        assert_eq!(held.len(), 1);
+        let (word, around) = (&held[0].0, held[0].1);
+        assert_eq!(word, "Low");
+        assert!((around[2] - around[0] - 200.0).abs() < 0.5, "{around:?}");
+        assert!(around[0] < text[0] && around[1] < text[1] && around[2] > text[2] + 100.0);
         // Nothing shown, nothing found.
         let empty = screen(r#"{ "children": [] }"#).show(&values).unwrap();
         assert!(Painter::new().texts(&empty, [400, 300], 1.0).is_empty());

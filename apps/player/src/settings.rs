@@ -35,7 +35,7 @@ pub struct Settings {
     platform: Platform,
     /// The presets that run on the platform, in the order of their names.
     names: Vec<String>,
-    /// Whether the menu shows.
+    /// Whether the menu shows. Only [`toggle`](Self::toggle) opens it.
     pub open: bool,
     /// The row that Up and Down choose.
     at: usize,
@@ -127,10 +127,25 @@ impl Settings {
         &self.names[self.on]
     }
 
-    /// The flags of the screen: whether it is open, which preset is on and which row is chosen.
+    /// Without the menu, for a window that doesn't show the screen `Settings`, such as the pile
+    /// demo: it never opens, so it takes no key and no click. The kept preset still runs.
+    #[must_use]
+    pub fn without_menu(mut self) -> Self {
+        self.screen = None;
+        self
+    }
+
+    /// Opens the menu, or closes it. Without one, it stays closed.
+    pub fn toggle(&mut self) {
+        self.open = !self.open && self.screen.is_some();
+    }
+
+    /// The flags of the screen: whether it is open, which presets run here, which one is on and
+    /// which row is chosen.
     pub fn show(&self, values: &mut Values) {
         values.set_flag(SETTINGS, self.open);
         for (i, name) in self.names.iter().enumerate() {
+            values.set_flag(&format!("{name}Here"), true);
             values.set_flag(&format!("{name}On"), i == self.on);
             values.set_flag(&format!("at{}", label(name)), i == self.at);
         }
@@ -163,7 +178,8 @@ impl Settings {
         let Some(shown) = self.screen.as_ref().and_then(|s| s.show(&values)) else {
             return false;
         };
-        let texts = self.painter.texts(&shown, size, scale);
+        // Anywhere on a preset's row, also beside its name.
+        let texts = self.painter.texts_in_boxes(&shown, size, scale);
         let hit = texts.iter().find_map(|(text, rect)| {
             let inside =
                 (rect[0]..=rect[2]).contains(&at[0]) && (rect[1]..=rect[3]).contains(&at[1]);
@@ -318,6 +334,25 @@ mod tests {
         let title = texts.iter().find(|(text, _)| text == "Graphics").unwrap().1;
         assert!(!settings.click([title[0] + 1.0, title[1] + 1.0], size, scale));
         assert_eq!(settings.preset(), "high");
+        // On the row of Low, in its padding left of the name and above it.
+        let row = settings
+            .painter
+            .texts_in_boxes(&shown, size, scale)
+            .into_iter()
+            .find(|(text, _)| text == "Low")
+            .unwrap()
+            .1;
+        assert!(
+            row[0] + 4.0 < low[0] && row[1] + 4.0 < low[1],
+            "{row:?} {low:?}"
+        );
+        let beside = [row[0] + 2.0, middle[1]];
+        assert!(settings.click(beside, size, scale));
+        assert_eq!(settings.preset(), "low");
+        settings.pick("high").unwrap();
+        assert!(settings.click([middle[0], row[1] + 1.0], size, scale));
+        assert_eq!(settings.preset(), "low");
+        settings.pick("high").unwrap();
         assert!(settings.click(middle, size, scale));
         assert_eq!(settings.preset(), "low");
         assert_eq!(
@@ -340,7 +375,19 @@ mod tests {
         let mut web = Settings::kept_in(store, Platform::Web).unwrap();
         assert_eq!(web.names, ["low"]);
         assert_eq!(web.preset(), "low");
-        web.open = true;
+        web.toggle();
+        assert!(web.open);
+        // The screen shows only low: high has no row, so no click can hit it.
+        let mut values = Values::default();
+        web.show(&mut values);
+        let shown = web.screen.as_ref().unwrap().show(&values).unwrap();
+        let texts: Vec<String> = Painter::new()
+            .texts(&shown, [1280, 800], 1.0)
+            .into_iter()
+            .map(|(text, _)| text)
+            .collect();
+        assert!(texts.contains(&"Low".to_owned()), "{texts:?}");
+        assert!(!texts.contains(&"High".to_owned()), "{texts:?}");
         assert!(web.key("Key.DownArrow") && web.key("Key.UpArrow") && web.key("Key.Enter"));
         let why = web.pick("high").unwrap_err().to_string();
         assert_eq!(why, "high isn't a preset of arena on web. There are: low");
@@ -373,7 +420,12 @@ mod tests {
             .collect();
         for name in &settings.names {
             assert!(texts.contains(&label(name)), "{name}: {texts:?}");
-            for flag in [format!("{name}On"), format!("at{}", label(name))] {
+            let flags = [
+                format!("{name}Here"),
+                format!("{name}On"),
+                format!("at{}", label(name)),
+            ];
+            for flag in flags {
                 assert!(
                     kepler_arena::SCREEN_FLAGS.contains(&flag.as_str()),
                     "{flag}"
@@ -381,5 +433,23 @@ mod tests {
             }
         }
         assert_eq!(label(""), "");
+    }
+
+    /// A window without the screen `Settings`, such as the pile demo, has no menu to open: G
+    /// opens nothing, and no key or click goes to it.
+    #[test]
+    fn without_the_screen_the_menu_never_opens() {
+        let mut settings = Settings::new(Platform::Desktop).unwrap().without_menu();
+        settings.toggle();
+        assert!(!settings.open);
+        assert!(!settings.key("Key.DownArrow") && !settings.key("Key.Enter"));
+        assert!(!settings.click([640.0, 400.0], [1280, 800], 1.0));
+        assert_eq!(settings.preset(), "high");
+        // With the screen, G opens it and closes it again.
+        let mut settings = Settings::new(Platform::Desktop).unwrap();
+        settings.toggle();
+        assert!(settings.open);
+        settings.toggle();
+        assert!(!settings.open);
     }
 }

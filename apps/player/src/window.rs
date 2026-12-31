@@ -324,10 +324,15 @@ impl Open {
     async fn new(window: Arc<Window>, screens: Vec<Shown>) -> Opened {
         let (gpu, screen) = Screen::new(window.clone(), window.inner_size().into()).await?;
         let renderer = Renderer::new(&gpu, screen.format());
+        // The first frame runs the kept preset. A window that doesn't show the menu, such as the
+        // pile demo, never opens it.
+        let mut settings = Settings::kept(PLATFORM)?;
+        if !screens.iter().any(|s| s.name == "Settings") {
+            settings = settings.without_menu();
+        }
         Ok(Self {
             renderer,
-            // The first frame runs the kept preset.
-            settings: Settings::kept(PLATFORM)?,
+            settings,
             hud: Hud::new(&gpu, screen.format(), screens),
             window,
             gpu,
@@ -553,7 +558,7 @@ impl<S: Show, C: Controls<S::Game>> App<S, C> {
                     // Arena's documents have other plans for Space and R.
                     Key::Character("p" | "P") => self.player.pause_or_go_on(),
                     Key::Character("k" | "K") => open.hud.keys = !open.hud.keys,
-                    Key::Character("g" | "G") => open.settings.open = !open.settings.open,
+                    Key::Character("g" | "G") => open.settings.toggle(),
                     Key::Character("e" | "E") => {
                         // The next frame runs the preset with them or without.
                         self.post = !self.post;
