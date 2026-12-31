@@ -1,7 +1,7 @@
 //! Plays the sounds of gameplay cues. See docs/decisions/0003-sound.md.
 //!
 //! The game tells a [`Cue`] for each cue event that UGAS sends, and [`Audio::hear`] plays the sound
-//! that [`SOUNDS`] gives for it. A cue that comes and goes, such as standing in lava, loops its
+//! that the project's [`Sounds`] give for it. A cue that comes and goes, such as a burn that lasts, loops its
 //! sound until the last one that holds it is gone. Nothing here reads or writes state: a game sounds
 //! the same with or without a device, and its hashes don't know about it.
 //!
@@ -13,11 +13,17 @@
 //! the level, the pan and the Doppler shift of each sound that plays from one.
 //!
 //! ```
-//! use kepler_audio::{Audio, Cue, Kind};
+//! use kepler_audio::{Audio, Cue, Kind, Sounds};
 //!
+//! let sounds = Sounds::new(r#"
+//!     [[sound]]
+//!     tag = "GameplayCue.Unit.Damage"
+//!     file = "hit.wav"
+//!     placeholder = "knock"
+//! "#).unwrap();
 //! // Without a device, as in a test. `Audio::open` takes the default one.
-//! let mut audio = Audio::silent();
-//! audio.hear(&Cue::new("GameplayCue.Character.Damage", "SimpleDamageEffect", Kind::Execute));
+//! let mut audio = Audio::silent(sounds);
+//! audio.hear(&Cue::new("GameplayCue.Unit.Damage", "GE_Damage", Kind::Execute));
 //! ```
 
 pub mod dsp;
@@ -30,7 +36,7 @@ mod voices;
 mod device;
 
 pub use graph::{BusId, Clip, Graph, MASTER, Play, Steer, VoiceId};
-pub use sounds::{Placeholder, SOUNDS, Sound, sound_for};
+pub use sounds::{Placeholder, Sound, Sounds};
 pub use synth::{RATE, synthesize};
 pub use voices::{Action, Voices};
 
@@ -78,7 +84,7 @@ impl Cue {
     }
 }
 
-/// The real sound files, by the names in [`SOUNDS`]. WAV for now.
+/// The real sound files, by the names in [`Sounds`]. WAV for now.
 pub type Files = [(&'static str, &'static [u8])];
 
 /// Plays cues on a device, or on none.
@@ -91,9 +97,9 @@ pub struct Audio {
 impl Audio {
     /// Hears cues and plays nothing.
     #[must_use]
-    pub fn silent() -> Self {
+    pub fn silent(sounds: Sounds) -> Self {
         Self {
-            voices: Voices::default(),
+            voices: Voices::new(sounds),
             device: None,
             problems: vec![],
         }
@@ -104,8 +110,8 @@ impl Audio {
     ///
     /// # Errors
     /// If there is no device.
-    pub fn open(files: &Files) -> Result<Self, String> {
-        Self::open_on(device::default_output(), files)
+    pub fn open(sounds: Sounds, files: &Files) -> Result<Self, String> {
+        Self::open_on(device::default_output(), sounds, files)
     }
 
     /// Hears the world with these distances, speed of sound and Doppler, and not with
@@ -121,14 +127,21 @@ impl Audio {
     /// Plays on `output`, or gives its error. A test passes a mixer of its own here.
     fn open_on(
         output: Result<Box<dyn device::Output>, String>,
+        sounds: Sounds,
         files: &Files,
     ) -> Result<Self, String> {
-        let (device, problems) = device::Device::new(output?, files);
+        let (device, problems) = device::Device::new(output?, &sounds, files);
         Ok(Self {
             device: Some(device),
             problems,
-            ..Self::silent()
+            ..Self::silent(sounds)
         })
+    }
+
+    /// The project's sounds, as [`Audio::open`] or [`Audio::silent`] got them.
+    #[must_use]
+    pub fn sounds(&self) -> &Sounds {
+        self.voices.sounds()
     }
 
     /// Why a sound plays its placeholder instead of its file.
@@ -143,7 +156,7 @@ impl Audio {
             return;
         };
         if let Some(device) = &mut self.device {
-            device.act(action, cue.from);
+            device.act(&action, cue.from);
         }
     }
 
@@ -164,7 +177,7 @@ impl Audio {
     pub fn quiet(&mut self) {
         for action in self.voices.clear() {
             if let Some(device) = &mut self.device {
-                device.act(action, None);
+                device.act(&action, None);
             }
         }
         if let Some(device) = &mut self.device {

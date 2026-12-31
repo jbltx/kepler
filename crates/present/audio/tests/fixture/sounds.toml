@@ -1,0 +1,22 @@
+# A project's sounds, for the tests of this crate. No game: a unit that takes damage, and a burn
+# that lasts.
+
+[[sound]]
+tag = "GameplayCue.Unit.Damage"
+effect = "GE_Damage"
+file = "hit.wav"
+placeholder = "noise"
+volume = 1.05
+
+[[sound]]
+tag = "GameplayCue.Unit.Damage"
+file = "strike.wav"
+placeholder = "knock"
+volume = 0.68
+
+[[sound]]
+tag = "GameplayCue.Unit.Burn"
+file = "burn.wav"
+placeholder = "drone"
+looping = true
+volume = 2.8

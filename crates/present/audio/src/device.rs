@@ -2,7 +2,7 @@
 
 use crate::dsp::Envelope;
 use crate::space::{Listener, Point, Scene, Space};
-use crate::{Action, Clip, Files, Graph, Play, RATE, SOUNDS, VoiceId, synthesize};
+use crate::{Action, Clip, Files, Graph, Play, RATE, Sounds, VoiceId, synthesize};
 use rodio::source::UniformSourceIterator;
 use rodio::{Decoder, MixerDeviceSink, Source, buffer::SamplesBuffer, mixer::Mixer};
 use std::collections::{BTreeMap, BTreeSet};
@@ -38,8 +38,12 @@ pub(crate) struct Device {
 }
 
 impl Device {
-    pub(crate) fn new(output: Box<dyn Output>, files: &Files) -> (Self, Vec<String>) {
-        let (mix, problems) = Mix::new(output.mixer().clone(), files);
+    pub(crate) fn new(
+        output: Box<dyn Output>,
+        sounds: &Sounds,
+        files: &Files,
+    ) -> (Self, Vec<String>) {
+        let (mix, problems) = Mix::new(output.mixer().clone(), sounds, files);
         let device = Self {
             _output: output,
             mix,
@@ -47,7 +51,7 @@ impl Device {
         (device, problems)
     }
 
-    pub(crate) fn act(&mut self, action: Action, from: Option<u64>) {
+    pub(crate) fn act(&mut self, action: &Action, from: Option<u64>) {
         self.mix.act(action, from);
     }
 
@@ -74,14 +78,14 @@ impl Device {
 struct Mix {
     graph: Arc<Mutex<Graph>>,
     /// By file name, decoded once.
-    clips: BTreeMap<&'static str, Clip>,
-    loops: BTreeMap<&'static str, VoiceId>,
+    clips: BTreeMap<String, Clip>,
+    loops: BTreeMap<String, VoiceId>,
     scene: Scene,
     /// The voices that sound from an emitter: which, and the volume of the sound.
     placed: BTreeMap<VoiceId, (u64, f32)>,
 }
 
-/// The game's ticks a second, as arena runs them. The device plays each cue when it hears it, so
+/// The game's ticks a second, as a game usually runs them. The device plays each cue when it hears it, so
 /// this only says what a tick is for the graph.
 const TICKS: u32 = 60;
 
@@ -94,10 +98,10 @@ const LOOP: Envelope = Envelope {
 };
 
 impl Mix {
-    fn new(mixer: Mixer, files: &Files) -> (Self, Vec<String>) {
+    fn new(mixer: Mixer, sounds: &Sounds, files: &Files) -> (Self, Vec<String>) {
         let mut problems = vec![];
         let mut clips = BTreeMap::new();
-        for sound in &SOUNDS {
+        for sound in sounds.iter() {
             let file = files.iter().find(|(name, _)| *name == sound.file);
             let clip = match file.map(|(_, bytes)| decode(bytes)) {
                 Some(Ok(clip)) => clip,
@@ -107,7 +111,7 @@ impl Mix {
                 }
                 None => synthesize(sound.placeholder).into(),
             };
-            clips.insert(sound.file, clip);
+            clips.insert(sound.file.clone(), clip);
         }
         let graph = Arc::new(Mutex::new(Graph::new(RATE, TICKS)));
         mixer.add(Render::new(Arc::clone(&graph)));
@@ -122,10 +126,10 @@ impl Mix {
     }
 
     /// `from` is the emitter the sound comes from, if any.
-    fn act(&mut self, action: Action, from: Option<u64>) {
+    fn act(&mut self, action: &Action, from: Option<u64>) {
         let mut graph = self.graph.lock().unwrap_or_else(PoisonError::into_inner);
         let now = graph.now();
-        // A loop is one for all who hold it, such as two in the lava: it can't follow one of them,
+        // A loop is one for all who hold it, such as two units in a burn: it can't follow one of them,
         // so it plays from the listener.
         let from = from.filter(|_| !matches!(action, Action::Start(_)));
         // A sound from an emitter that the scene doesn't know yet plays from the listener.
@@ -148,7 +152,7 @@ impl Mix {
                     gain: sound.volume,
                     ..Play::default()
                 };
-                graph.play(Arc::clone(&self.clips[sound.file]), placed(play), now)
+                graph.play(Arc::clone(&self.clips[&sound.file]), placed(play), now)
             }
             Action::Start(sound) => {
                 let play = Play {
@@ -157,14 +161,14 @@ impl Mix {
                     envelope: Some(LOOP),
                     ..Play::default()
                 };
-                let voice = graph.play(Arc::clone(&self.clips[sound.file]), placed(play), now);
-                if let Some(old) = self.loops.insert(sound.file, voice) {
+                let voice = graph.play(Arc::clone(&self.clips[&sound.file]), placed(play), now);
+                if let Some(old) = self.loops.insert(sound.file.clone(), voice) {
                     graph.stop(old, now);
                 }
                 voice
             }
             Action::Stop(sound) => {
-                if let Some(voice) = self.loops.remove(sound.file) {
+                if let Some(voice) = self.loops.remove(&sound.file) {
                     graph.stop(voice, now);
                 }
                 return;
@@ -269,6 +273,12 @@ mod tests {
     use super::*;
     use crate::space::Curve;
     use crate::{Audio, Cue, Kind, Sound};
+
+    const SOUNDS: &str = include_str!("../tests/fixture/sounds.toml");
+
+    fn sounds() -> Sounds {
+        Sounds::new(SOUNDS).unwrap()
+    }
     use rodio::mixer::{MixerSource, mixer};
 
     /// A bare mixer is an output without a card: the test hears what it plays.
@@ -280,12 +290,12 @@ mod tests {
 
     fn open(files: &Files) -> (Audio, MixerSource) {
         let (mixer, output) = mixer(NonZero::<u16>::MIN, NonZero::new(RATE).unwrap());
-        let audio = Audio::open_on(Ok(Box::new(mixer)), files).unwrap();
+        let audio = Audio::open_on(Ok(Box::new(mixer)), sounds(), files).unwrap();
         (audio, output)
     }
 
-    fn sound(file: &str) -> &'static Sound {
-        SOUNDS.iter().find(|s| s.file == file).unwrap()
+    fn sound(file: &str) -> Sound {
+        sounds().iter().find(|s| s.file == file).unwrap().clone()
     }
 
     fn heard(output: &mut MixerSource, seconds: f32) -> Vec<f32> {
@@ -327,21 +337,18 @@ mod tests {
 
     #[test]
     fn a_file_plays_instead_of_its_placeholder_and_a_broken_one_is_a_problem() {
-        let hit = sound("fireball-impact.wav");
+        let hit = sound("hit.wav");
         let tone: Vec<i16> = (0..RATE / 10)
             .map(|i| if i % 2 == 0 { 20_000 } else { -20_000 })
             .collect();
-        let files = [
-            (hit.file, wav(&tone)),
-            ("goblin-claw.wav", &b"not a wav"[..]),
-        ];
+        let files = [("hit.wav", wav(&tone)), ("strike.wav", &b"not a wav"[..])];
         let (mixer, mut output) = mixer(NonZero::<u16>::MIN, NonZero::new(RATE).unwrap());
-        let (mut mix, problems) = Mix::new(mixer, &files);
+        let (mut mix, problems) = Mix::new(mixer, &sounds(), &files);
         assert_eq!(problems.len(), 1, "{problems:?}");
-        assert!(problems[0].starts_with("goblin-claw.wav: "), "{problems:?}");
-        assert_eq!(mix.clips[hit.file].len(), tone.len());
+        assert!(problems[0].starts_with("strike.wav: "), "{problems:?}");
+        assert_eq!(mix.clips[&hit.file].len(), tone.len());
 
-        mix.act(Action::Play(hit), None);
+        mix.act(&Action::Play(hit), None);
         assert!(loud(&heard(&mut output, 0.1)));
         // The file lasts a tenth of a second. Its placeholder would last 0.4.
         assert!(!loud(&heard(&mut output, 0.2)));
@@ -366,26 +373,26 @@ mod tests {
 
     #[test]
     fn a_loop_plays_until_it_stops() {
-        let lava = sound("lava-loop.wav");
+        let burn = sound("burn.wav");
         let (mixer, mut output) = mixer(NonZero::<u16>::MIN, NonZero::new(RATE).unwrap());
-        let (mut mix, problems) = Mix::new(mixer, &[]);
+        let (mut mix, problems) = Mix::new(mixer, &sounds(), &[]);
         assert!(problems.is_empty());
-        let length = synthesize(lava.placeholder).len() as f32 / RATE as f32;
+        let length = synthesize(burn.placeholder).len() as f32 / RATE as f32;
 
-        mix.act(Action::Start(lava), None);
-        // Again: one rumble still, the new one in place of the old.
-        mix.act(Action::Start(lava), None);
+        mix.act(&Action::Start(burn.clone()), None);
+        // Again: one drone still, the new one in place of the old.
+        mix.act(&Action::Start(burn.clone()), None);
         assert_eq!(mix.loops.len(), 1);
         heard(&mut output, length);
         assert!(loud(&heard(&mut output, 0.5)), "it loops");
 
-        mix.act(Action::Stop(lava), None);
+        mix.act(&Action::Stop(burn.clone()), None);
         assert!(mix.loops.is_empty());
         // A player sees a stop at its next look, a few milliseconds later.
         heard(&mut output, 0.05);
         assert!(!loud(&heard(&mut output, 0.5)));
         // Stopping what doesn't play changes nothing.
-        mix.act(Action::Stop(lava), None);
+        mix.act(&Action::Stop(burn.clone()), None);
     }
 
     #[test]
@@ -395,18 +402,18 @@ mod tests {
         assert!(!loud(&heard(&mut output, 0.1)), "quiet until a cue");
 
         audio.hear(&Cue::new(
-            "GameplayCue.Character.Damage",
-            "SimpleDamageEffect",
+            "GameplayCue.Unit.Damage",
+            "GE_Damage",
             Kind::Execute,
         ));
         assert!(loud(&heard(&mut output, 0.1)), "a hit");
         heard(&mut output, 0.5);
         assert!(!loud(&heard(&mut output, 0.5)), "only once");
 
-        let lava = Cue::new("GameplayCue.Lava.Burn", "LavaBurnEffect", Kind::Add);
-        audio.hear(&lava);
+        let burn = Cue::new("GameplayCue.Unit.Burn", "", Kind::Add);
+        audio.hear(&burn);
         heard(&mut output, 3.0);
-        assert!(loud(&heard(&mut output, 0.5)), "the rumble loops");
+        assert!(loud(&heard(&mut output, 0.5)), "the drone loops");
 
         audio.quiet();
         heard(&mut output, 0.05);
@@ -419,7 +426,7 @@ mod tests {
     /// Two channels, so a test hears left and right apart.
     fn open_stereo(files: &Files) -> (Audio, MixerSource) {
         let (mixer, output) = mixer(NonZero::new(2).unwrap(), NonZero::new(RATE).unwrap());
-        let audio = Audio::open_on(Ok(Box::new(mixer)), files).unwrap();
+        let audio = Audio::open_on(Ok(Box::new(mixer)), sounds(), files).unwrap();
         (audio, output)
     }
 
@@ -431,30 +438,26 @@ mod tests {
         (sum(0), sum(1))
     }
 
-    const GOBLIN: u64 = 7;
+    const UNIT: u64 = 7;
 
-    /// A goblin's claw that lasts two seconds at a steady level, and the audio that hears it, once
-    /// the scene knows the goblin at `goblin` and the listener at `listener`, looking at `target`.
-    fn claw(goblin: Point, listener: Point, target: Point, space: Space) -> (Audio, MixerSource) {
+    /// A strike that lasts two seconds at a steady level, and the audio that hears it, once
+    /// the scene knows the unit at `unit` and the listener at `listener`, looking at `target`.
+    fn strike(unit: Point, listener: Point, target: Point, space: Space) -> (Audio, MixerSource) {
         let tone: Vec<i16> = (0..2 * RATE)
             .map(|i| if i % 2 == 0 { 8_000 } else { -8_000 })
             .collect();
-        let (audio, output) = open_stereo(&[("goblin-claw.wav", wav(&tone))]);
+        let (audio, output) = open_stereo(&[("strike.wav", wav(&tone))]);
         let mut audio = audio.with_space(space);
         assert!(audio.problems().is_empty());
-        let goblins = BTreeMap::from([(GOBLIN, goblin)]);
-        audio.place(Listener::looking(listener, target), &goblins, 0.0);
-        let cue = Cue::new(
-            "GameplayCue.Character.Damage",
-            "GoblinClawEffect",
-            Kind::Execute,
-        );
-        audio.hear(&cue.from(GOBLIN));
+        let units = BTreeMap::from([(UNIT, unit)]);
+        audio.place(Listener::looking(listener, target), &units, 0.0);
+        let cue = Cue::new("GameplayCue.Unit.Damage", "", Kind::Execute);
+        audio.hear(&cue.from(UNIT));
         (audio, output)
     }
 
     #[test]
-    fn the_level_of_a_goblin_falls_along_the_curve_as_the_listener_walks_away() {
+    fn the_level_of_a_unit_falls_along_the_curve_as_the_listener_walks_away() {
         let curve = Curve::Inverse {
             near: 2.0,
             far: 40.0,
@@ -463,14 +466,14 @@ mod tests {
             curve,
             ..Space::default()
         };
-        let goblin = [3.0, 0.0, -1.0];
-        let (mut audio, mut output) = claw(goblin, [3.0, 0.0, 0.0], goblin, space);
-        let goblins = BTreeMap::from([(GOBLIN, goblin)]);
+        let unit = [3.0, 0.0, -1.0];
+        let (mut audio, mut output) = strike(unit, [3.0, 0.0, 0.0], unit, space);
+        let units = BTreeMap::from([(UNIT, unit)]);
         let mut levels = vec![];
         for distance in [1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0] {
-            // Straight back from the goblin, looking at it: in the middle.
-            let listener = [goblin[0], 0.0, goblin[2] + distance];
-            audio.place(Listener::looking(listener, goblin), &goblins, 0.0);
+            // Straight back from the unit, looking at it: in the middle.
+            let listener = [unit[0], 0.0, unit[2] + distance];
+            audio.place(Listener::looking(listener, unit), &units, 0.0);
             // Past what the mixer had rendered before, and the glide.
             heard(&mut output, 0.1);
             let (left, right) = energies(&mut output, 0.05);
@@ -492,20 +495,20 @@ mod tests {
     }
 
     #[test]
-    fn the_left_and_right_of_a_goblin_follow_the_pan_law_as_the_listener_crosses() {
-        let goblin = [0.0, 1.0, -10.0];
+    fn the_left_and_right_of_a_unit_follow_the_pan_law_as_the_listener_crosses() {
+        let unit = [0.0, 1.0, -10.0];
         let space = Space::default();
-        let (mut audio, mut output) = claw(goblin, [6.0, 1.0, 0.0], [6.0, 1.0, -10.0], space);
-        let goblins = BTreeMap::from([(GOBLIN, goblin)]);
+        let (mut audio, mut output) = strike(unit, [6.0, 1.0, 0.0], [6.0, 1.0, -10.0], space);
+        let units = BTreeMap::from([(UNIT, unit)]);
         let mut before = f32::INFINITY;
         for x in [6.0, 4.0, 2.0, 0.0, -2.0, -4.0, -6.0] {
             // From the right to the left, looking ahead, as a camera that slides.
             let listener = [x, 1.0, 0.0];
-            audio.place(Listener::looking(listener, [x, 1.0, -10.0]), &goblins, 0.0);
+            audio.place(Listener::looking(listener, [x, 1.0, -10.0]), &units, 0.0);
             heard(&mut output, 0.1);
             let (left, right) = energies(&mut output, 0.05);
-            // The goblin is at the left while the listener is at the right.
-            let position = (goblin[0] - x) / (100.0 + (goblin[0] - x) * (goblin[0] - x)).sqrt();
+            // The unit is at the left while the listener is at the right.
+            let position = (unit[0] - x) / (100.0 + (unit[0] - x) * (unit[0] - x)).sqrt();
             let (l, r) = crate::dsp::pan(position);
             let expected = (l * l) / (r * r);
             let ratio = left / right;
@@ -522,32 +525,20 @@ mod tests {
     }
 
     #[test]
-    fn a_goblin_that_comes_closer_sounds_higher_and_one_that_goes_lower() {
+    fn a_unit_that_comes_closer_sounds_higher_and_one_that_goes_lower() {
         let space = Space::default();
         let listener = Listener::looking([0.0; 3], [0.0, 0.0, -1.0]);
         let mut scene = Scene::new(space);
-        scene.place(
-            listener,
-            &BTreeMap::from([(GOBLIN, [0.0, 0.0, -20.0])]),
-            0.0,
-        );
-        assert_eq!(scene.hear(GOBLIN).unwrap().pitch, 1.0, "no velocity yet");
+        scene.place(listener, &BTreeMap::from([(UNIT, [0.0, 0.0, -20.0])]), 0.0);
+        assert_eq!(scene.hear(UNIT).unwrap().pitch, 1.0, "no velocity yet");
         // 10 units a second towards the listener, for a second: the velocity follows at once.
-        scene.place(
-            listener,
-            &BTreeMap::from([(GOBLIN, [0.0, 0.0, -10.0])]),
-            1.0,
-        );
-        let closer = scene.hear(GOBLIN).unwrap().pitch;
+        scene.place(listener, &BTreeMap::from([(UNIT, [0.0, 0.0, -10.0])]), 1.0);
+        let closer = scene.hear(UNIT).unwrap().pitch;
         assert!((closer - 343.0 / 333.0).abs() < 1e-6, "{closer}");
-        scene.place(
-            listener,
-            &BTreeMap::from([(GOBLIN, [0.0, 0.0, -20.0])]),
-            1.0,
-        );
-        let away = scene.hear(GOBLIN).unwrap().pitch;
+        scene.place(listener, &BTreeMap::from([(UNIT, [0.0, 0.0, -20.0])]), 1.0);
+        let away = scene.hear(UNIT).unwrap().pitch;
         assert!((away - 343.0 / 353.0).abs() < 1e-6, "{away}");
-        assert_eq!(scene.hear(GOBLIN + 1), None, "an emitter it doesn't know");
+        assert_eq!(scene.hear(UNIT + 1), None, "an emitter it doesn't know");
     }
 
     #[test]
@@ -555,7 +546,7 @@ mod tests {
         let tone: Vec<i16> = (0..2 * RATE)
             .map(|i| if i % 2 == 0 { 2_000 } else { -2_000 })
             .collect();
-        let (audio, mut output) = open_stereo(&[("lava-loop.wav", wav(&tone))]);
+        let (audio, mut output) = open_stereo(&[("burn.wav", wav(&tone))]);
         let curve = Curve::Inverse {
             near: 2.0,
             far: 40.0,
@@ -565,18 +556,18 @@ mod tests {
             ..Space::default()
         });
         let listener = Listener::looking([0.0; 3], [0.0, 0.0, -1.0]);
-        let (first, second) = (GOBLIN, GOBLIN + 1);
+        let (first, second) = (UNIT, UNIT + 1);
         let near = BTreeMap::from([(first, [0.0, 0.0, -1.0]), (second, [0.0, 0.0, -1.0])]);
         audio.place(listener, &near, 0.0);
-        let lava = |kind, from| Cue::new("GameplayCue.Lava.Burn", "", kind).from(from);
-        audio.hear(&lava(Kind::Add, first));
-        audio.hear(&lava(Kind::Add, second));
+        let burn = |kind, from| Cue::new("GameplayCue.Unit.Burn", "", kind).from(from);
+        audio.hear(&burn(Kind::Add, first));
+        audio.hear(&burn(Kind::Add, second));
         heard(&mut output, 0.2);
         let (left, right) = energies(&mut output, 0.1);
         let before = left + right;
         assert!(before > 0.0);
-        // The first walks out of the lava and far away. The second still burns.
-        audio.hear(&lava(Kind::Remove, first));
+        // The first walks out of the burn and far away. The second still burns.
+        audio.hear(&burn(Kind::Remove, first));
         let apart = BTreeMap::from([(first, [0.0, 0.0, -40.0]), (second, [0.0, 0.0, -1.0])]);
         audio.place(listener, &apart, 0.0);
         heard(&mut output, 0.1);
@@ -593,39 +584,35 @@ mod tests {
         let tone: Vec<i16> = (0..RATE / 10)
             .map(|i| if i % 2 == 0 { 8_000 } else { -8_000 })
             .collect();
-        let (audio, mut output) = open_stereo(&[("goblin-claw.wav", wav(&tone))]);
+        let (audio, mut output) = open_stereo(&[("strike.wav", wav(&tone))]);
         let mut audio = audio;
         let listener = Listener::looking([0.0; 3], [0.0, 0.0, -1.0]);
-        let (goblin, quiet) = (GOBLIN, GOBLIN + 1);
-        let both = BTreeMap::from([(goblin, [0.0, 0.0, -5.0]), (quiet, [3.0, 0.0, -5.0])]);
+        let (unit, quiet) = (UNIT, UNIT + 1);
+        let both = BTreeMap::from([(unit, [0.0, 0.0, -5.0]), (quiet, [3.0, 0.0, -5.0])]);
         audio.place(listener, &both, 0.0);
-        let cue = Cue::new(
-            "GameplayCue.Character.Damage",
-            "GoblinClawEffect",
-            Kind::Execute,
-        );
-        audio.hear(&cue.from(goblin));
+        let cue = Cue::new("GameplayCue.Unit.Damage", "", Kind::Execute);
+        audio.hear(&cue.from(unit));
         let scene = |audio: &Audio| audio.device.as_ref().unwrap().mix.scene.clone();
-        // Both despawn. The one without a sound goes at once, the goblin's claw still plays.
+        // Both despawn. The one without a sound goes at once, the unit's strike still plays.
         audio.place(listener, &BTreeMap::new(), 0.0);
         assert_eq!(scene(&audio).hear(quiet), None);
-        assert!(scene(&audio).hear(goblin).is_some());
-        // Once the claw is over, the goblin goes too.
+        assert!(scene(&audio).hear(unit).is_some());
+        // Once the strike is over, the unit goes too.
         heard(&mut output, 0.5);
         audio.place(listener, &BTreeMap::new(), 0.0);
-        assert_eq!(scene(&audio).hear(goblin), None);
+        assert_eq!(scene(&audio).hear(unit), None);
     }
 
     #[test]
     fn audio_names_a_file_that_doesnt_decode() {
-        let (audio, _output) = open(&[("goblin-claw.wav", &b"not a wav"[..])]);
+        let (audio, _output) = open(&[("strike.wav", &b"not a wav"[..])]);
         assert_eq!(audio.problems().len(), 1, "{:?}", audio.problems());
-        assert!(audio.problems()[0].starts_with("goblin-claw.wav: "));
+        assert!(audio.problems()[0].starts_with("strike.wav: "));
     }
 
     #[test]
     fn audio_without_an_output_gives_its_error() {
-        let error = Audio::open_on(Err("no sound: none here".into()), &[]).err();
+        let error = Audio::open_on(Err("no sound: none here".into()), sounds(), &[]).err();
         assert_eq!(error.as_deref(), Some("no sound: none here"));
     }
 
