@@ -12,6 +12,7 @@ workspace = true
 
 [dependencies]
 kepler-anim = { workspace = true }
+kepler-client = { workspace = true }
 kepler-arena = { workspace = true }
 kepler-audio = { workspace = true }
 kepler-content = { workspace = true }
