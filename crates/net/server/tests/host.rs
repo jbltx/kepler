@@ -1,29 +1,25 @@
 //! The host's checks, one at a time, over a network with no impairment.
 
-use kepler_arena::{Arena, DOCUMENTS, Input as Action, Setup};
 use kepler_netsim::{Channel, Impairments, Network, Side, Transport};
 use kepler_replay::{Game, Header};
 use kepler_server::{Config, Error, Host, Note, Player, Refused};
+use kepler_testgame::{Input as Action, SEED, Toy};
 use kepler_wire::{Client, ClientEvent, Refusal};
-use std::sync::{Arc, LazyLock};
 
 const TICK: u64 = 16_667;
 const HEADER: Header = Header {
     build: 0,
     content: 0,
     scripts: 0,
-    seed: 7,
+    seed: SEED,
 };
 
-static SETUP: LazyLock<Arc<Setup>> =
-    LazyLock::new(|| Arc::new(Setup::from_texts(&DOCUMENTS).unwrap()));
-
-fn arena() -> Arena {
-    Arena::new(&SETUP, 7)
+fn toy() -> Toy {
+    Toy::new(SEED)
 }
 
-fn walk(x: f32) -> Vec<u8> {
-    serde_json::to_vec(&Action::Move([x, 0.0])).unwrap()
+fn walk(x: i8) -> Vec<u8> {
+    serde_json::to_vec(&Action::Move([x, 0])).unwrap()
 }
 
 struct Seat {
@@ -34,7 +30,7 @@ struct Seat {
 
 impl Seat {
     /// Connects and joins: the hello arrives at once.
-    fn join<R: kepler_server::Rules<Action>>(host: &mut Host<Arena, R>) -> (Self, Vec<Note>) {
+    fn join<R: kepler_server::Rules<Action>>(host: &mut Host<Toy, R>) -> (Self, Vec<Note>) {
         let mut network = Network::symmetric(1, Impairments::NONE);
         let player = host.connect();
         let mut client = Client::new();
@@ -54,7 +50,7 @@ impl Seat {
     /// Sends inputs, which the host reads at once.
     fn send<R: kepler_server::Rules<Action>>(
         &mut self,
-        host: &mut Host<Arena, R>,
+        host: &mut Host<Toy, R>,
         inputs: &[(u64, Vec<u8>)],
     ) -> Vec<Note> {
         for (tick, bytes) in inputs {
@@ -68,11 +64,11 @@ impl Seat {
     }
 }
 
-fn host(config: Config) -> Host<Arena> {
-    Host::new(arena(), HEADER, config).unwrap()
+fn host(config: Config) -> Host<Toy> {
+    Host::new(toy(), HEADER, config).unwrap()
 }
 
-fn run(host: &mut Host<Arena, impl kepler_server::Rules<Action>>, ticks: u64) {
+fn run(host: &mut Host<Toy, impl kepler_server::Rules<Action>>, ticks: u64) {
     for _ in 0..ticks {
         let now = host.next() * TICK;
         assert!(host.tick(now).unwrap().is_empty());
@@ -93,11 +89,11 @@ fn an_input_goes_in_at_its_tick_or_late_within_the_window() {
     let notes = seat.send(
         &mut host,
         &[
-            (7, walk(0.1)),
-            (8, walk(0.2)),
-            (10, walk(0.3)),
-            (15, walk(0.4)),
-            (16, walk(0.5)),
+            (7, walk(1)),
+            (8, walk(0)),
+            (10, walk(-1)),
+            (15, walk(1)),
+            (16, walk(1)),
         ],
     );
     assert_eq!(
@@ -130,7 +126,7 @@ fn a_player_gives_a_tick_only_so_many_inputs() {
     });
     let (mut seat, _) = Seat::join(&mut host);
     let (mut other, _) = Seat::join(&mut host);
-    let notes = seat.send(&mut host, &[(3, walk(0.1)), (3, walk(0.2)), (3, walk(0.3))]);
+    let notes = seat.send(&mut host, &[(3, walk(1)), (3, walk(0)), (3, walk(-1))]);
     assert_eq!(
         notes[2],
         Note::Input {
@@ -139,14 +135,14 @@ fn a_player_gives_a_tick_only_so_many_inputs() {
         }
     );
     // Another player's inputs count apart.
-    let notes = other.send(&mut host, &[(3, walk(0.4))]);
+    let notes = other.send(&mut host, &[(3, walk(1))]);
     assert_eq!(notes, [Note::Queued { tick: 3, at: 3 }]);
 }
 
 #[test]
 fn the_game_and_the_rules_refuse_what_they_dont_take() {
     let rules = |player: Player, input: &Action| player == Player(0) || *input != Action::Restart;
-    let mut host = Host::with_rules(arena(), HEADER, Config::DEFAULT, rules).unwrap();
+    let mut host = Host::with_rules(toy(), HEADER, Config::DEFAULT, rules).unwrap();
     let (mut zero, _) = Seat::join(&mut host);
     let (mut one, _) = Seat::join(&mut host);
     let restart = serde_json::to_vec(&Action::Restart).unwrap();
@@ -172,8 +168,8 @@ fn the_game_and_the_rules_refuse_what_they_dont_take() {
         ),
         "{notes:?}"
     );
-    // The game refuses a walk faster than 1 at its tick, and takes the rest.
-    one.send(&mut host, &[(1, walk(2.0)), (1, walk(0.5))]);
+    // The game refuses a walk longer than 1 at its tick, and takes the rest.
+    one.send(&mut host, &[(1, walk(2)), (1, walk(1))]);
     run(&mut host, 1);
     let refused = host.tick(TICK).unwrap();
     assert_eq!(refused.len(), 1);
@@ -198,29 +194,29 @@ fn a_player_that_leaves_takes_its_inputs_along() {
     let mut host = host(Config::DEFAULT);
     let (mut seat, _) = Seat::join(&mut host);
     let (mut stays, _) = Seat::join(&mut host);
-    seat.send(&mut host, &[(1, walk(1.0)), (2, walk(0.0))]);
-    stays.send(&mut host, &[(2, walk(-1.0))]);
+    seat.send(&mut host, &[(1, walk(1)), (2, walk(0))]);
+    stays.send(&mut host, &[(2, walk(-1))]);
     host.disconnect(seat.player);
     assert_eq!(host.players().collect::<Vec<_>>(), [stays.player]);
     run(&mut host, 3);
     let (replay, _) = host.finish().unwrap();
     assert_eq!(replay.inputs.len(), 1);
-    assert_eq!(replay.inputs[0].input, Action::Move([-1.0, 0.0]));
+    assert_eq!(replay.inputs[0].input, Action::Move([-1, 0]));
 }
 
 #[test]
 fn the_hosts_own_input_goes_in_first_at_the_next_tick_and_is_recorded() {
     // Nobody may send anything, yet the host may.
     let nobody = |_: Player, _: &Action| false;
-    let mut host = Host::with_rules(arena(), HEADER, Config::DEFAULT, nobody).unwrap();
+    let mut host = Host::with_rules(toy(), HEADER, Config::DEFAULT, nobody).unwrap();
     run(&mut host, 2);
-    host.input(Action::Move([0.0, 1.0])).unwrap();
-    assert!(host.input(Action::Move([2.0, 0.0])).is_err(), "too fast");
+    host.input(Action::Move([0, 1])).unwrap();
+    assert!(host.input(Action::Move([2, 0])).is_err(), "too fast");
     run(&mut host, 1);
     let (replay, _) = host.finish().unwrap();
     assert_eq!(replay.inputs.len(), 1);
     assert_eq!(replay.inputs[0].tick, 2);
-    assert_eq!(replay.inputs[0].input, Action::Move([0.0, 1.0]));
+    assert_eq!(replay.inputs[0].input, Action::Move([0, 1]));
 }
 
 #[test]
@@ -229,7 +225,7 @@ fn a_late_client_gets_the_whole_snapshot_then_deltas() {
     run(&mut host, 20);
     let (mut seat, _) = Seat::join(&mut host);
     assert_eq!(host.acked(seat.player), None);
-    let mut world = arena();
+    let mut world = toy();
     for round in 0..3 {
         host.send(seat.player, &mut seat.network.endpoint(Side::A))
             .unwrap();
@@ -354,7 +350,7 @@ fn a_client_that_joins_a_server_started_late_on_its_clock_finds_tick_zero() {
         player,
         client,
     };
-    let notes = seat.send(&mut host, &[(tick + 1, walk(0.1))]);
+    let notes = seat.send(&mut host, &[(tick + 1, walk(1))]);
     assert_eq!(notes, [Note::Queued { tick: 1, at: 1 }]);
 }
 
@@ -367,7 +363,7 @@ fn walked(keep: u64, ticks: u64) -> kepler_replay::Replay<Action> {
     let (mut seat, _) = Seat::join(&mut host);
     for tick in 0..ticks {
         if tick % 7 == 0 {
-            let x = if tick % 14 == 0 { 0.5 } else { -0.5 };
+            let x = if tick % 14 == 0 { 1 } else { -1 };
             seat.send(&mut host, &[(tick, walk(x))]);
         }
         run(&mut host, 1);
@@ -384,7 +380,7 @@ fn a_host_that_runs_long_keeps_only_the_newest_ticks_and_they_play_again() {
     assert_eq!((kept.first(), kept.last()), (520, 600));
     assert_eq!(kept.hashes, whole.hashes[520..]);
     assert!(kept.inputs.iter().all(|timed| timed.tick > 520));
-    let fresh = || arena();
+    let fresh = toy;
     let game = kepler_replay::play(&kept, fresh(), fresh).unwrap();
     assert_eq!(game.world().hash().unwrap(), whole.hashes[600]);
 }

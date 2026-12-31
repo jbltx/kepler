@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 #[allow(dead_code)]
-#[path = "../../../../games/arena/examples/arena_digest.rs"]
+#[path = "../examples/arena_digest.rs"]
 mod arena_digest;
 use arena_digest::{ROUND_WON, Step, run, steps};
 

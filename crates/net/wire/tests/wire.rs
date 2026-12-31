@@ -476,12 +476,14 @@ fn reliable_messages_go_both_ways() {
         .send_reliable(
             player,
             &mut network.endpoint(Side::A),
-            b"welcome to arena".to_vec(),
+            b"welcome to the game".to_vec(),
         )
         .unwrap();
     let (events, client_events) = settle(&mut network, &mut server, player, &mut client);
     assert_eq!(events, [Event::Reliable(b"hi".to_vec())]);
-    assert!(matches!(&client_events[..], [ClientEvent::Reliable(b)] if b == b"welcome to arena"));
+    assert!(
+        matches!(&client_events[..], [ClientEvent::Reliable(b)] if b == b"welcome to the game")
+    );
 }
 
 #[test]
