@@ -370,3 +370,24 @@ fn roles_name_real_actions_and_entities() {
             .starts_with("project.toml: line ")
     );
 }
+
+#[test]
+fn it_refuses_a_file_that_isnt_utf8_or_is_too_long() {
+    let problems = broken("utf8", |root| {
+        fs::write(root.join("project.toml"), [0xff, 0xfe]).unwrap()
+    });
+    assert!(
+        problems[0]
+            .to_string()
+            .starts_with("project.toml: isn't UTF-8: "),
+        "{problems:?}"
+    );
+    let problems = broken("long", |root| {
+        let long = "#".repeat(usize::try_from(kepler_project::MAX_PROJECT_FILE).unwrap() + 1);
+        fs::write(root.join("project.toml"), long).unwrap();
+    });
+    assert_eq!(
+        shown(&problems),
+        ["project.toml: has more than 1048576 bytes"]
+    );
+}
