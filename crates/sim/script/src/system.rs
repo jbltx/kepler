@@ -329,4 +329,30 @@ mod tests {
         assert_eq!(world.entity_count(), 1);
         assert!(host.0 == random);
     }
+
+    /// Writes a value of exactly [`MAX_BYTES`] bytes, which with its item is too much.
+    struct Writer;
+    impl kepler_sdk::System for Writer {
+        const WRITES: &'static [kepler_sdk::Access] = &[kepler_sdk::resource("wide")];
+        fn run(tick: &mut kepler_sdk::Tick) {
+            tick.set_resource("wide", &[1.0; MAX_BYTES / 8]);
+        }
+    }
+
+    #[test]
+    fn a_write_pays_eight_bytes_for_each_number() {
+        const SCRIPT: kepler_sdk::Script = kepler_sdk::Script {
+            entries: &[Entry::system::<Writer>("Writer")],
+        };
+        let mut script = Script::native(SCRIPT).unwrap();
+        let mut world = World::new();
+        world.add_part("wide", Values(vec![]));
+        let before = world.hash().unwrap();
+        let mut host = Host(Pcg32::new(1, 2));
+        let failure = script.run_system("Writer", &mut world, &mut host);
+        let failure = failure.unwrap_err().to_string();
+        assert!(failure.starts_with("Writer: "), "{failure}");
+        assert_eq!(world.hash().unwrap(), before);
+        assert!(world.part::<Values>("wide").0.is_empty());
+    }
 }
