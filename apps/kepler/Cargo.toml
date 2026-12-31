@@ -18,6 +18,7 @@ kepler-content = { workspace = true }
 kepler-hub = { workspace = true }
 kepler-netsim = { workspace = true }
 kepler-protocol = { workspace = true }
+kepler-relay = { workspace = true }
 kepler-replay = { workspace = true }
 # Not in the workspace's list yet: only the command line uses it so far.
 kepler-rollback = { path = "../../crates/net/rollback" }

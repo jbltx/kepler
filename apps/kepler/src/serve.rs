@@ -848,13 +848,13 @@ fn page_url(lan: bool, server: SocketAddr, hash: &str) -> String {
     format!("{page}/?join=https://{server}&hash={hash}")
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub(crate) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 /// This machine's address on the network it would reach others through. Connecting a UDP socket
 /// sends nothing: it only asks the system for a route.
-fn lan_address() -> Option<IpAddr> {
+pub(crate) fn lan_address() -> Option<IpAddr> {
     let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
     socket.connect((Ipv4Addr::new(192, 0, 2, 1), 9)).ok()?;
     let ip = socket.local_addr().ok()?.ip();
@@ -862,7 +862,7 @@ fn lan_address() -> Option<IpAddr> {
 }
 
 #[cfg(unix)]
-fn stop_on_signal(stop: &Arc<AtomicBool>) -> io::Result<()> {
+pub(crate) fn stop_on_signal(stop: &Arc<AtomicBool>) -> io::Result<()> {
     for signal in signal_hook::consts::TERM_SIGNALS {
         signal_hook::flag::register(*signal, Arc::clone(stop))?;
     }
@@ -871,7 +871,7 @@ fn stop_on_signal(stop: &Arc<AtomicBool>) -> io::Result<()> {
 
 /// There, Ctrl+C ends the process without a replay.
 #[cfg(not(unix))]
-fn stop_on_signal(_: &Arc<AtomicBool>) -> io::Result<()> {
+pub(crate) fn stop_on_signal(_: &Arc<AtomicBool>) -> io::Result<()> {
     Ok(())
 }
 
