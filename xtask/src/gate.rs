@@ -4,7 +4,7 @@ use std::time::Instant;
 
 use crate::{
     Result, benches, coverage, deny, frames, fuzz, gltf_samples, hashes, mutants, rules, run::show,
-    timings, web,
+    soak, timings, web,
 };
 
 /// CI runs each part on a machine of its own, at the same time: see the matrix in
@@ -85,7 +85,7 @@ fn wanted(part: Part, docs_only: bool) -> impl Fn(Part, &str) -> bool {
 }
 
 fn run(wanted: impl Fn(Part, &str) -> bool, only: Option<Part>) -> Result {
-    let steps: [Step; 15] = [
+    let steps: [Step; 16] = [
         (Part::Checks, "format", &cargo("fmt --all --check")),
         (Part::Checks, RULES, &rules::check),
         (Part::Checks, "licenses", &deny::check),
@@ -120,6 +120,8 @@ fn run(wanted: impl Fn(Part, &str) -> bool, only: Option<Part>) -> Result {
         (Part::Fuzz, "fuzz", &fuzz::check),
         // Not more than 5 % more instructions than `main`'s, in each benchmark.
         (Part::Benches, "benchmarks", &benches::check),
+        // In the same build for speed: no leak and no rise per tick over 30 minutes of arena.
+        (Part::Benches, "soak", &soak::check),
         // Not more than 1.5 times `main`'s time in a case of the render samples, nor 1.1 times
         // on average.
         (Part::Frames, "frame times", &frames::check),
