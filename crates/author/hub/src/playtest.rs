@@ -598,7 +598,7 @@ mod tests {
             id: 7,
             session: Some(session.clone()),
             request: Request::Playtest {
-                scene: "Arena".into(),
+                scene: "Field".into(),
                 script: serde_json::from_value(script).unwrap(),
                 workspace: None,
             },

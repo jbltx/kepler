@@ -4,7 +4,7 @@
 
 mod common;
 
-use common::{Both, Fighters, Pair, Player, setup};
+use common::{Fighters, Pair, Player, Walkers};
 use kepler_netsim::{Chance, Impairments, Network};
 use kepler_rollback::Config;
 
@@ -53,17 +53,24 @@ fn fighters_agree_on_every_confirmed_tick_over_lag_and_loss() {
 }
 
 #[test]
-fn arena_agrees_on_every_confirmed_tick_over_lag_and_loss() {
-    let setup = setup();
+fn walkers_agree_on_every_confirmed_tick_over_lag_and_loss() {
     let frames = 2000;
     let mut pair = Pair::new(
         Network::symmetric(5, lag()),
-        [Both::new(&setup), Both::new(&setup)],
+        [Walkers::new(), Walkers::new()],
         Config::new(2, 0),
     );
     let both = play(&mut pair, frames, 21);
     assert!(both > frames - 30, "only {both} ticks confirmed on both");
-    let in_time = pair.in_time(Both::new(&setup), frames);
+    let mut playing = 0;
+    let in_time = pair.in_time_seeing(Walkers::new(), frames, |game| {
+        playing += u64::from(game.playing());
+    });
+    // Rounds end and start again, so nearly every tick still walks and draws.
+    assert!(
+        playing > frames * 9 / 10,
+        "only {playing} of {frames} ticks in a round that goes on"
+    );
     for (tick, hash) in &pair.hashes[1] {
         assert_eq!(
             in_time[tick], *hash,

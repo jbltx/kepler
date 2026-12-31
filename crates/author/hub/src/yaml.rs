@@ -832,18 +832,18 @@ mod tests {
 
     const SCENE: &str = "\
 # The scene
-name: Arena  # its name
+name: Field  # its name
 
 placements:
-  # The hero
-  - controller: Hero
+  # The walker
+  - controller: Walker
     position: [0, 0, 0]
     tags:
       - A
       - B
-  # The goblin
-  - controller: Goblin
-    overrides: { Health: 60, Mana: 5 } # weak
+  # The stone
+  - controller: Stone
+    overrides: { Size: 60, Weight: 5 } # weak
 empty:
 last: |
   two
@@ -873,10 +873,10 @@ last: |
     #[test]
     fn a_text_is_the_value_that_json_would_have() {
         let scene = json!({
-            "name": "Arena",
+            "name": "Field",
             "placements": [
-                { "controller": "Hero", "position": [0, 0, 0], "tags": ["A", "B"] },
-                { "controller": "Goblin", "overrides": { "Health": 60, "Mana": 5 } },
+                { "controller": "Walker", "position": [0, 0, 0], "tags": ["A", "B"] },
+                { "controller": "Stone", "overrides": { "Size": 60, "Weight": 5 } },
             ],
             "empty": null,
             "last": "two\nlines\n",
@@ -891,9 +891,9 @@ last: |
 
     #[test]
     fn a_change_keeps_the_rest_of_the_text() {
-        check_scene(|v| v["name"] = json!("Pit"), "Arena  #", "Pit  #");
+        check_scene(|v| v["name"] = json!("Yard"), "Field  #", "Yard  #");
         check_scene(
-            |v| v["placements"][1]["overrides"]["Health"] = json!(70.5),
+            |v| v["placements"][1]["overrides"]["Size"] = json!(70.5),
             "60",
             "70.5",
         );
@@ -928,22 +928,22 @@ last: |
         );
         check_scene(
             |v| map(v, |m| drop(m.remove("name"))),
-            "name: Arena  # its name\n",
+            "name: Field  # its name\n",
             "",
         );
         // The first key shares its line with the `-`.
         check_scene(
             |v| map(&mut v["placements"][0], |m| drop(m.remove("controller"))),
-            "controller: Hero\n    ",
+            "controller: Walker\n    ",
             "",
         );
         check_scene(
             |v| {
                 map(&mut v["placements"][1]["overrides"], |m| {
-                    drop(m.remove("Mana"))
+                    drop(m.remove("Weight"))
                 })
             },
-            ", Mana: 5",
+            ", Weight: 5",
             "",
         );
         check_scene(
@@ -952,8 +952,8 @@ last: |
                     drop(m.insert("X".into(), json!(1)))
                 })
             },
-            "Mana: 5",
-            "Mana: 5, X: 1",
+            "Weight: 5",
+            "Weight: 5, X: 1",
         );
         let list = |v: &mut Value, change: fn(&mut Vec<Value>)| {
             change(v.as_array_mut().unwrap());
@@ -969,8 +969,8 @@ last: |
         );
         check_scene(
             |v| list(&mut v["placements"], |l| l.insert(0, json!("first"))),
-            "  - controller: Hero",
-            "  - first\n  - controller: Hero",
+            "  - controller: Walker",
+            "  - first\n  - controller: Walker",
         );
         check_scene(
             |v| list(&mut v["placements"][0]["tags"], |l| drop(l.remove(0))),
@@ -1145,42 +1145,60 @@ last: |
         }
     }
 
-    /// Changes, removes and adds values at each place of arena's own files, one at a time and then
-    /// many on top of each other. No edit has to write a file anew, and no comment gets lost unless
-    /// its value goes.
+    /// Schemas of UGAS that the hub can read, about as many lines as a small game's documents.
+    const SCHEMAS: [&str; 8] = [
+        "gameplay_tag",
+        "curve",
+        "input_action",
+        "input_action_set",
+        "attribute_set",
+        "gameplay_controller",
+        "input_modifier",
+        "scene",
+    ];
+
+    /// Changes, removes and adds values at each place of real documents, schemas of UGAS in YAML
+    /// and its valid cases in JSON, one at a time and then many on top of each other. No edit has
+    /// to write a file anew, and no comment gets lost unless its value goes.
     #[test]
-    fn it_can_edit_each_place_of_arena() {
-        let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../games/arena/");
+    fn it_can_edit_each_place_of_real_documents() {
+        let ugas = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../gates/ugas/");
+        let schemas = SCHEMAS.map(|name| {
+            let file = std::path::PathBuf::from(format!("{ugas}schemas/{name}.yaml"));
+            (file, Style::Yaml)
+        });
+        let mut cases: Vec<_> = std::fs::read_dir(format!("{ugas}conformance/valid"))
+            .unwrap()
+            .map(|file| (file.unwrap().path(), Style::Json))
+            .collect();
+        cases.sort_by(|a, b| a.0.cmp(&b.0));
         let mut edits = 0;
-        for (folder, style) in [("entities", Style::Yaml), ("playtests", Style::Json)]
-            .map(|(name, style)| (format!("{folder}{name}"), style))
-        {
-            for file in std::fs::read_dir(folder).unwrap() {
-                let text = std::fs::read_to_string(file.unwrap().path()).unwrap();
-                let comments = |text: &str| text.matches('#').count();
-                let start = value(&text);
-                let mut places = Vec::new();
-                find(&start, &mut String::new(), &mut places);
-                let mut all = (text.clone(), start.clone());
-                for (i, place) in places.iter().enumerate() {
-                    for kind in 0..5 {
-                        let mut new = start.clone();
-                        if !mutate(&mut new, place, kind) {
-                            continue;
-                        }
-                        let out = edit(&text, &new, style).unwrap();
-                        assert_eq!(value(&out), new, "{place} {kind}\n{out}");
-                        if kind < 3 {
-                            assert_eq!(comments(&out), comments(&text), "{place} {kind}\n{out}");
-                        }
-                        edits += 1;
+        for (file, style) in schemas.into_iter().chain(cases) {
+            let text = std::fs::read_to_string(file).unwrap();
+            // A `#/` starts a JSON pointer in a string, such as a `$ref`, not a comment.
+            let comments = |text: &str| text.matches('#').count() - text.matches("#/").count();
+            let start = value(&text);
+            let mut places = Vec::new();
+            find(&start, &mut String::new(), &mut places);
+            let mut all = (text.clone(), start.clone());
+            for (i, place) in places.iter().enumerate() {
+                for kind in 0..5 {
+                    let mut new = start.clone();
+                    if !mutate(&mut new, place, kind) {
+                        continue;
                     }
-                    let mut new = all.1.clone();
-                    if mutate(&mut new, place, i % 5) {
-                        let out = edit(&all.0, &new, style).unwrap();
-                        assert_eq!(value(&out), new, "{place}\n{}\n->\n{out}", all.0);
-                        all = (out, new);
+                    let out = edit(&text, &new, style).unwrap();
+                    assert_eq!(value(&out), new, "{place} {kind}\n{out}");
+                    if kind < 3 {
+                        assert_eq!(comments(&out), comments(&text), "{place} {kind}\n{out}");
                     }
+                    edits += 1;
+                }
+                let mut new = all.1.clone();
+                if mutate(&mut new, place, i % 5) {
+                    let out = edit(&all.0, &new, style).unwrap();
+                    assert_eq!(value(&out), new, "{place}\n{}\n->\n{out}", all.0);
+                    all = (out, new);
                 }
             }
         }

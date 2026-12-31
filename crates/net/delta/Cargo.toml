@@ -14,7 +14,7 @@ workspace = true
 miniz_oxide = { workspace = true }
 
 [dev-dependencies]
-kepler-arena = { workspace = true }
+kepler-testgame = { workspace = true }
 kepler-ecs = { workspace = true }
 kepler-replay = { workspace = true }
 serde_json = { workspace = true }
