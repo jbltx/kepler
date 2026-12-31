@@ -13,5 +13,4 @@ crates/author/hub/tests/playtest.rs sleep a_crash_and_an_endless_game_stop_only_
 crates/author/hub/tests/playtest.rs sleep one_agent_can_not_fill_the_line # Gives six calls time to reach the hub.
 crates/author/hub/tests/playtest.rs sleep while_ada_submits # Gives a submit time to start its playtest.
 crates/author/hub/tests/playtest.rs sleep a_submit_takes_the_result_of_an_equal_playtest_that_ends_first # Looks at a counter again and again, for up to a minute.
-crates/author/hub/tests/playtest.rs sleep a_submit_gives_up_if_the_game_never_stands_still # The time between two edits. The test ends when the submit does.
 xtask/src/machine.rs sleep a_slot_is_free_again_when_its_gate_ends # Another test's program can hold a copy of the lock for a moment, and nothing tells when it's gone.
