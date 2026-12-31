@@ -45,9 +45,9 @@ pub struct Lagged<T> {
 }
 
 impl<T: Transport> Lagged<T> {
-    /// No network at all without lag or loss, so that nothing changes then. Each send reads
-    /// `clock`: the network would otherwise date it at the last pump, and cut the lag short by
-    /// the time since, such as a slow tick.
+    /// No network at all without lag or loss, so that nothing changes then. Each send, and each
+    /// message the socket hands over in [`Lagged::pump`], reads `clock`: the network would
+    /// otherwise date it earlier, and cut the lag short by the time since, such as a slow tick.
     pub fn new(inner: T, lag: Lag, seed: u64, clock: Clock) -> Self {
         let network = (!lag.is_none()).then(|| Network::symmetric(seed, lag.impairments()));
         Lagged {
@@ -75,7 +75,12 @@ impl<T: Transport> Lagged<T> {
             let _ = self.inner.send(channel, bytes);
         }
         while let Some(Received { channel, bytes }) = self.inner.receive() {
-            far.send(channel, bytes)
+            // Dated by the clock, not `now`: the server may have paused since it read `now`, and
+            // the message would then skip that part of the lag.
+            network.advance_to((self.clock)().max(network.now()));
+            network
+                .endpoint(Side::B)
+                .send(channel, bytes)
                 .expect("the network takes what the socket took");
         }
     }
@@ -215,6 +220,28 @@ mod tests {
             arrived(&mut lagged.inner),
             [b"welcome".to_vec(), b"snapshot".to_vec()]
         );
+    }
+
+    #[test]
+    fn what_the_socket_receives_after_a_stale_pump_still_takes_the_whole_lag() {
+        let lag = Lag {
+            millis: 150,
+            loss: 0,
+        };
+        let time = Rc::new(Cell::new(0));
+        let clock = Rc::clone(&time);
+        let mut lagged = Lagged::new(Socket::new(), lag, 7, Box::new(move || clock.get()));
+        let far = &mut lagged.inner.network;
+        far.endpoint(Side::B)
+            .send(Channel::Message, b"hello".to_vec())
+            .unwrap();
+        // The server read 0 as now, then paused 40 ms before the socket handed it the hello.
+        time.set(40_000);
+        lagged.pump(0);
+        lagged.pump(189_999);
+        assert_eq!(lagged.receive(), None, "too soon");
+        lagged.pump(190_000);
+        assert_eq!(lagged.receive().unwrap().bytes, b"hello");
     }
 
     #[test]
