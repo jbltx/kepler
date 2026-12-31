@@ -402,6 +402,38 @@ fn the_server_sees_a_client_leave() {
     }
 }
 
+/// A server that drops a connection right after a large message on the ordered stream loses
+/// it. Once the stream is finished and sent, the whole message is the client's, also when it reads
+/// only after the close.
+#[test]
+fn a_finished_ordered_stream_arrives_before_the_close() {
+    let (mut listener, url) = listen();
+    let (mut client, mut server) = pair(&mut listener, &url);
+    client.send(Channel::Ordered, b"hello".to_vec()).unwrap();
+    until("the client's hello", || {
+        server.wait(LOOK);
+        server.receive().is_some()
+    });
+    assert!(!server.ordered_sent(), "the stream is open");
+
+    let big = vec![7; 8 << 20];
+    server.send(Channel::Ordered, big.clone()).unwrap();
+    server.finish_ordered();
+    until("the client's acknowledgement", || {
+        server.wait(LOOK);
+        server.ordered_sent()
+    });
+    // Too late: the stream ended.
+    server.send(Channel::Ordered, b"late".to_vec()).unwrap();
+    drop(server);
+
+    until("the close", || client.is_closed());
+    let arrived: Vec<_> = std::iter::from_fn(|| client.receive()).collect();
+    assert_eq!(arrived.len(), 1);
+    assert_eq!(arrived[0].channel, Channel::Ordered);
+    assert!(arrived[0].bytes == big, "{} bytes", arrived[0].bytes.len());
+}
+
 #[test]
 fn a_connection_outlives_its_listener() {
     let (mut listener, url) = listen();

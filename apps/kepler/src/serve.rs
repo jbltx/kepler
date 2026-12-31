@@ -254,7 +254,7 @@ struct Seat {
     player: Player,
     connection: Lagged<Connection>,
     /// Set once the host refused the player: the seat stays until its refusal crossed the
-    /// simulated network, or until then, so that the player learns why.
+    /// simulated network and the socket sent it, or until then, so that the player learns why.
     refused: Option<Instant>,
 }
 
@@ -565,7 +565,8 @@ fn settle<R: Rules<Input>>(
 }
 
 /// Reads what each player sent. Forgets those that left or were refused, and hands the hero on.
-/// The seat of a refused player stays, for at most `linger`, until the refusal reached its socket.
+/// The seat of a refused player stays, for at most `linger`, until the refusal reached its socket
+/// and the socket sent it: dropping the connection closes it at once.
 fn receive<R: Rules<Input>>(
     host: &mut Host<Arena, R>,
     seats: &mut Vec<Seat>,
@@ -579,10 +580,13 @@ fn receive<R: Rules<Input>>(
     for seat in seats.iter_mut() {
         seat.connection.pump(now);
         if let Some(until) = seat.refused {
-            if seat.connection.next_out().is_none()
-                || seat.connection.inner().is_closed()
-                || Instant::now() >= until
-            {
+            let socket = seat.connection.inner();
+            let crossed = seat.connection.next_out().is_none();
+            if crossed {
+                // The refusal is the socket's now, the last it sends on the ordered stream.
+                socket.finish_ordered();
+            }
+            if (crossed && socket.ordered_sent()) || socket.is_closed() || Instant::now() >= until {
                 told.push(seat.player);
             }
             continue;
@@ -633,9 +637,8 @@ fn receive<R: Rules<Input>>(
     for player in gone {
         let joined = host.players().any(|p| p == player);
         let drove = leave(host, driver, player)?;
-        let on_its_way = |seat: &Seat| seat.connection.next_out().is_some();
         match seats.iter_mut().find(|seat| seat.player == player) {
-            Some(seat) if refused.contains(&player) && on_its_way(seat) => {
+            Some(seat) if refused.contains(&player) => {
                 seat.refused = Some(Instant::now() + linger);
             }
             _ => seats.retain(|seat| seat.player != player),
