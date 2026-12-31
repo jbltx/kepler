@@ -577,3 +577,210 @@ fn a_hub_session_drives_a_goblin_that_a_lagged_client_sees() {
     let again = kepler_replay::play(&replay, Arena::new(&setup, 7), || Arena::new(&setup, 7));
     assert_eq!(again.unwrap().world().hash().unwrap(), state);
 }
+
+/// An agent's player: `kepler play --join`, with a request on each line of its stdin and an
+/// answer on each line of its stdout.
+struct Joined {
+    child: Child,
+    answers: mpsc::Receiver<String>,
+}
+
+impl Joined {
+    fn start(url: &str, hash: &str, args: &[&str]) -> Self {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_kepler"))
+            .args(["play", "--join", url, "--cert-hash", hash])
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let stdout = BufReader::new(child.stdout.take().unwrap());
+        let (to, answers) = mpsc::channel();
+        thread::spawn(move || {
+            for line in stdout.lines() {
+                if to.send(line.unwrap()).is_err() {
+                    return;
+                }
+            }
+        });
+        Joined { child, answers }
+    }
+
+    /// The answer, or `None` once the run ended.
+    fn ask(&mut self, request: &Value) -> Option<Value> {
+        use std::io::Write;
+        let stdin = self.child.stdin.as_mut().unwrap();
+        // It may have left already, at the end of the run.
+        writeln!(stdin, "{request}").ok()?;
+        let line = match self.answers.recv_timeout(WAIT) {
+            Ok(line) => line,
+            Err(mpsc::RecvTimeoutError::Disconnected) => return None,
+            Err(mpsc::RecvTimeoutError::Timeout) => panic!("no answer to {request}"),
+        };
+        let answer: Value = serde_json::from_str(&line).unwrap();
+        if let Some(error) = answer["error"].as_str() {
+            assert!(error.starts_with("the run ended"), "{request}: {answer}");
+            return None;
+        }
+        Some(answer)
+    }
+
+    fn sense(&mut self) -> Option<Value> {
+        self.ask(&json!({ "type": "sense" }))
+    }
+
+    fn act(&mut self, action: Value) -> Option<u64> {
+        let answer = self.ask(&json!({ "type": "act", "action": action }))?;
+        answer["tick"].as_u64()
+    }
+
+    /// Ends stdin, so that it leaves, and waits for it.
+    fn leave(mut self) {
+        drop(self.child.stdin.take());
+        assert!(self.child.wait().unwrap().success());
+    }
+}
+
+/// #866: two agents with fixed policies, no model, play arena against each other through `kepler
+/// play --join`: one drives the hero, the other goblin-1. Their inputs are ordinary inputs on the
+/// wire, so the server's replay has them, and plays to each agent's hashes with no agent running.
+#[test]
+fn two_agents_play_each_other_and_the_replay_needs_neither() {
+    let folder = support::Project::arena();
+    let out = folder.root.join("run.replay");
+    let (a, b) = (
+        folder.root.join("hero.hashes"),
+        folder.root.join("goblin.hashes"),
+    );
+    let server = Server::start(&["--port", "0", "--out", out.to_str().unwrap()]);
+    let first = server.line_with("arena runs on");
+    let url = first
+        .split_whitespace()
+        .nth(3)
+        .unwrap()
+        .trim_end_matches(',');
+    let said = server.line_with("SHA-256");
+    let hash = said.rsplit(' ').next().unwrap();
+
+    // The goblin's agent joins first, so it drives the hero until it asks for the goblin.
+    let goblin_args = ["--as", "goblin-1", "--hashes", b.to_str().unwrap()];
+    let mut goblin = Joined::start(url, hash, &goblin_args);
+    let sensed = goblin.sense().unwrap();
+    assert_eq!(sensed["character"], "goblin-1", "{sensed}");
+    assert_eq!(sensed["sight"]["me"]["name"], "goblin-1", "{sensed}");
+    assert!(server.line_with("joined from").ends_with("drives the hero"));
+    assert_eq!(server.line_with("goblin-1"), "player 0 plays goblin-1");
+    // Nobody else plays goblin-1 now.
+    let mut other = Command::new(env!("CARGO_BIN_EXE_kepler"))
+        .args([
+            "play",
+            "--join",
+            url,
+            "--cert-hash",
+            hash,
+            "--as",
+            "goblin-1",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        use std::io::Write;
+        let mut stdin = other.stdin.take().unwrap();
+        writeln!(stdin, "{}", json!({ "type": "sense" })).unwrap();
+    }
+    let output = other.wait_with_output().unwrap();
+    let why = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{why}");
+    assert!(
+        why.contains("can't play goblin-1: another player plays goblin-1"),
+        "{why}"
+    );
+    assert_eq!(server.line_with("left"), "player 1 left");
+
+    let mut hero = Joined::start(url, hash, &["--hashes", a.to_str().unwrap()]);
+    let sensed = hero.sense().unwrap();
+    assert_eq!(sensed["character"], "player-1", "{sensed}");
+    assert_eq!(sensed["watches"], false, "{sensed}");
+    assert!(server.line_with("joined from").ends_with("drives the hero"));
+
+    // The hero walks at goblin-1 and casts at it. The goblin chases the hero once it sees it, and
+    // decides again before its decision runs out. They play until one of them goes down.
+    let (mut walked, mut fired, mut chased) = (0, 0, 0);
+    let mut until = 0;
+    let down = loop {
+        let Some(seen) = goblin.sense() else {
+            panic!("the run ended before either went down")
+        };
+        let tick = seen["tick"].as_u64().unwrap();
+        let sees = seen["sight"]["sees"].as_array().unwrap();
+        let sees_hero = sees.iter().any(|seen| seen["name"] == "player-1");
+        if sees_hero && tick + 30 >= until {
+            goblin.act(json!({ "chase": "player-1" })).unwrap();
+            until = tick + DEADLINE;
+            chased += 1;
+        }
+        let seen = hero.sense().unwrap();
+        let tick = seen["tick"].as_u64().unwrap();
+        let screen = seen["screen"].as_array().unwrap();
+        let fallen = screen.iter().find(|actor| actor["down"] == true);
+        if let Some(fallen) = fallen {
+            break fallen["name"].as_str().unwrap().to_owned();
+        }
+        let at = |name: &str| {
+            let actor = screen.iter().find(|a| a["name"] == name).unwrap();
+            let p = &actor["position"];
+            (p[0].as_f64().unwrap_or(0.0), p[2].as_f64().unwrap_or(0.0))
+        };
+        let ((hx, hz), (gx, gz)) = (at("player-1"), at("goblin-1"));
+        if tick >= walked + 10 {
+            let (dx, dz) = (gx - hx, gz - hz);
+            let length = dx.hypot(dz).max(1e-3);
+            // The scene's forward is -z.
+            hero.act(json!({ "walk": [dx / length, -dz / length] }))
+                .unwrap();
+            walked = tick;
+            if tick >= fired + 60 {
+                hero.act(json!({ "press": "Fire" })).unwrap();
+                fired = tick;
+            }
+        }
+    };
+    // The hero's fireballs usually win against the goblin's claws.
+    assert!(["goblin-1", "player-1"].contains(&down.as_str()), "{down}");
+    assert!(chased > 0, "the goblin never saw the hero");
+    support::signal(&server.child, "-INT");
+    let stopped = server.line_with("stopped after");
+    goblin.leave();
+    hero.leave();
+    let mut server = server;
+    assert!(server.child.wait().unwrap().success(), "{stopped}");
+
+    // Each agent's inputs are in the server's replay.
+    let replay: Replay<Input> = Replay::from_bytes(&std::fs::read(&out).unwrap()).unwrap();
+    let chase = Input::Decide {
+        character: "goblin-1".into(),
+        decision: Decision::Chase("player-1".into()),
+    };
+    let inputs: Vec<&Input> = replay.inputs.iter().map(|timed| &timed.input).collect();
+    assert!(inputs.contains(&&chase), "{inputs:?}");
+    assert!(inputs.contains(&&Input::Press("Fire".into())), "{inputs:?}");
+    assert!(inputs.iter().any(|input| matches!(input, Input::Move(_))));
+
+    // The replay plays to the hashes that each agent saw, with no agent running.
+    let output = Command::new(env!("CARGO_BIN_EXE_kepler"))
+        .args(["replay", "check"])
+        .arg(&out)
+        .arg("--hashes")
+        .args([&a, &b])
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&output.stdout).into_owned();
+    assert_eq!(output.status.code(), Some(0), "{said}");
+    assert!(
+        said.ends_with("each of the 2 clients has the server's hashes\n"),
+        "{said}"
+    );
+}

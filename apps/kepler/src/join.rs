@@ -1,0 +1,408 @@
+//! `kepler play --join <url> --cert-hash <hash>`: a player of `kepler serve-game` that an agent
+//! drives, through lines of JSON on stdin and stdout. It sends the same messages as a person's
+//! player: its inputs are ordinary inputs on the wire, so they go into the server's journal, and
+//! the replay of the run needs no agent.
+//!
+//! Each line on stdin is a request, and each gets one line on stdout:
+//!
+//! - `{"type": "sense"}` gives what the character sees, from the newest snapshot.
+//! - `{"type": "act", "action": …}` sends an action for a tick soon, and gives that tick.
+
+use std::{
+    fs,
+    io::{self, BufRead, Write},
+    path::PathBuf,
+    sync::{Arc, mpsc},
+    thread,
+    time::{Duration, Instant},
+};
+
+use kepler_arena::{Action, Arena, Input, Setup};
+use kepler_replay::Game;
+use kepler_wire::{Client, ClientEvent, socket};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use crate::play::{DONE, FAILED, Failure, wrong};
+
+/// What `kepler serve-game` sends reliably: see its `WATCH`, `DRIVE`, `PLAY` and `NOT`.
+const WATCH: &[u8] = b"watch";
+const DRIVE: &[u8] = b"drive";
+const PLAY: &str = "play ";
+const NOT: &str = "not ";
+/// The seed of `kepler serve-game`. The snapshots replace the whole world, so it matters only
+/// until the first one came.
+const SEED: u64 = crate::live::SEED;
+/// How long the player waits for the server at most before it looks at its requests again.
+const LOOK: Duration = Duration::from_millis(5);
+/// Ticks that an action goes ahead on top of the round trip.
+const MARGIN: u64 = 2;
+
+#[derive(Debug, PartialEq)]
+pub struct Options {
+    pub url: String,
+    pub hash: [u8; 32],
+    /// The character it plays. Without it, the hero, if the server lets it drive.
+    pub character: Option<String>,
+    /// Where the tick and state hash of each snapshot go when it ends.
+    pub hashes: Option<PathBuf>,
+    pub documents: Option<PathBuf>,
+}
+
+/// What the hero does, as `kepler-player`'s keys would: `{"walk": [x, z]}`, `{"press": "Fire"}`
+/// or `"restart"`.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Hero {
+    Walk([f32; 2]),
+    Press(String),
+    Restart,
+}
+
+impl Hero {
+    fn input(self) -> Input {
+        match self {
+            Hero::Walk(walk) => Input::Move(walk),
+            Hero::Press(action) => Input::Press(action),
+            Hero::Restart => Input::Restart,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
+enum Request {
+    Sense,
+    Act { action: Value },
+}
+
+/// The SHA-256 of a certificate, as `kepler serve-game` prints it: 64 hex digits.
+pub fn parse_hash(text: &str) -> Result<[u8; 32], Failure> {
+    let why = || wrong("--cert-hash takes the 64 hex digits that `kepler serve-game` prints");
+    if text.len() != 64 || !text.is_ascii() {
+        return Err(why());
+    }
+    let mut hash = [0; 32];
+    for (i, byte) in hash.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&text[i * 2..i * 2 + 2], 16).map_err(|_| why())?;
+    }
+    Ok(hash)
+}
+
+/// Whom the player plays, as the server said.
+#[derive(Debug, PartialEq)]
+enum Role {
+    /// Before the server said: the hero, unless it says that the player watches.
+    Joining,
+    Hero,
+    Watches,
+    /// It asked for the goblin, and waits for the answer.
+    Asked(String),
+    Goblin(String),
+}
+
+struct Player {
+    client: Client,
+    connection: socket::Connection,
+    start: Instant,
+    arena: Arena,
+    role: Role,
+    /// The tick and the state hash of each snapshot that it loaded.
+    loaded: Vec<(u64, u64)>,
+    /// The tick of the last action: the next never goes earlier.
+    last_tick: u64,
+}
+
+pub fn run(options: &Options) -> Result<u8, Failure> {
+    let failed = |why: String| Failure(FAILED, why);
+    let setup = match &options.documents {
+        Some(folder) => {
+            let loaded = kepler_content::load_folder(folder)
+                .map_err(|e| wrong(format!("{}: {e}", folder.display())))?;
+            Setup::new(loaded).map_err(|e| wrong(format!("{}: {e}", folder.display())))?
+        }
+        None => Setup::from_texts(&kepler_arena::DOCUMENTS).expect("arena has its own"),
+    };
+    let arena = Arena::new(&Arc::new(setup), SEED);
+    let hero = arena.actors().find(|actor| actor.is_player);
+    let hero = hero.and_then(|actor| actor.name).map(str::to_owned);
+    let role = match &options.character {
+        Some(name) if Some(name) == hero.as_ref() => Role::Joining,
+        Some(name) => match arena.actors().find(|actor| actor.name == Some(name)) {
+            Some(_) => Role::Asked(name.clone()),
+            None => return Err(wrong(format!("arena has no {name}"))),
+        },
+        None => Role::Joining,
+    };
+    let hero = hero.ok_or_else(|| failed("arena has no hero".into()))?;
+
+    let mut connection = socket::connect(&options.url, options.hash)
+        .map_err(|e| failed(format!("can't join {}: {e}", options.url)))?;
+    let mut client = Client::new();
+    let start = Instant::now();
+    client
+        .join(&mut connection, 0)
+        .map_err(|e| failed(e.to_string()))?;
+    let mut player = Player {
+        client,
+        connection,
+        start,
+        arena,
+        role,
+        loaded: vec![],
+        last_tick: 0,
+    };
+
+    let requests = read_lines();
+    let mut waiting: Vec<String> = vec![];
+    let mut out = io::stdout().lock();
+    let mut said = |line: Value| -> Result<(), Failure> {
+        writeln!(out, "{line}")
+            .and_then(|()| out.flush())
+            .map_err(|e| failed(e.to_string()))
+    };
+    let ended = loop {
+        player.connection.wait(LOOK);
+        if let Some(why) = player.receive()? {
+            break Some(why);
+        }
+        let open = loop {
+            match requests.try_recv() {
+                Ok(line) => waiting.push(line),
+                Err(mpsc::TryRecvError::Empty) => break true,
+                Err(mpsc::TryRecvError::Disconnected) => break false,
+            }
+        };
+        // A request waits until the player knows what it plays and has seen the game once.
+        if player.ready() {
+            for line in waiting.drain(..) {
+                said(player.answer(&line, &hero))?;
+            }
+        }
+        let now = player.now();
+        if player.client.welcome().is_some() {
+            player
+                .client
+                .send(&mut player.connection, now)
+                .map_err(|e| failed(e.to_string()))?;
+        }
+        if !open && waiting.is_empty() {
+            break None;
+        }
+    };
+    if let Some(path) = &options.hashes {
+        let mut text =
+            "# kepler play --join: the state hash of each tick from the server\n".to_owned();
+        for (tick, hash) in &player.loaded {
+            text.push_str(&format!("{tick} {hash:016x}\n"));
+        }
+        fs::write(path, text).map_err(|e| failed(format!("{}: {e}", path.display())))?;
+    }
+    if let Some(why) = ended {
+        // Each request that waits hears that the run ended.
+        for _ in waiting.drain(..) {
+            said(json!({ "error": format!("the run ended: {why}") }))?;
+        }
+        eprintln!("{why}");
+    }
+    Ok(DONE)
+}
+
+/// The lines of stdin, on a thread of their own. The channel closes at the end of stdin.
+fn read_lines() -> mpsc::Receiver<String> {
+    let (to, from) = mpsc::channel();
+    thread::spawn(move || {
+        for line in io::stdin().lock().lines() {
+            let Ok(line) = line else { return };
+            if !line.trim().is_empty() && to.send(line).is_err() {
+                return;
+            }
+        }
+    });
+    from
+}
+
+impl Player {
+    fn now(&self) -> u64 {
+        u64::try_from(self.start.elapsed().as_micros()).unwrap_or(u64::MAX)
+    }
+
+    fn ready(&self) -> bool {
+        !self.loaded.is_empty() && !matches!(self.role, Role::Asked(_))
+    }
+
+    /// Takes in what came. `Some` once the run can't be followed any more, and why.
+    fn receive(&mut self) -> Result<Option<String>, Failure> {
+        let failed = |why: String| Failure(FAILED, why);
+        if self.connection.is_closed() {
+            return Ok(Some("the server closed the connection".into()));
+        }
+        let now = self.now();
+        for event in self.client.receive(&mut self.connection, now) {
+            match event {
+                ClientEvent::Welcome(_) => {
+                    if let Role::Asked(name) = &self.role {
+                        let ask = format!("{PLAY}{name}").into_bytes();
+                        self.client
+                            .send_reliable(&mut self.connection, ask)
+                            .map_err(|e| failed(e.to_string()))?;
+                    }
+                }
+                ClientEvent::Refused(why) => {
+                    return Err(failed(format!("the server refused the player: {why:?}")));
+                }
+                ClientEvent::Snapshot(rebuilt) => {
+                    let world = self.arena.world_mut();
+                    world
+                        .load(rebuilt.snapshot())
+                        .map_err(|e| failed(e.to_string()))?;
+                    let hash = world.hash().map_err(|e| failed(e.to_string()))?;
+                    self.loaded.push((world.tick(), hash));
+                    self.client
+                        .keep(&mut self.connection, rebuilt)
+                        .map_err(|e| failed(e.to_string()))?;
+                }
+                ClientEvent::Reliable(bytes) => self.told(&bytes)?,
+                ClientEvent::Dropped(_) => {}
+            }
+        }
+        if self.role == Role::Joining && !self.loaded.is_empty() {
+            // A player that watches hears it before its first snapshot: the server says so when
+            // it joins.
+            self.role = Role::Hero;
+        }
+        Ok(None)
+    }
+
+    fn told(&mut self, bytes: &[u8]) -> Result<(), Failure> {
+        let text = String::from_utf8_lossy(bytes);
+        match &self.role {
+            Role::Asked(name) | Role::Goblin(name) => {
+                if let Some(why) = text.strip_prefix(NOT) {
+                    return Err(Failure(FAILED, format!("can't play {name}: {why}")));
+                }
+                if text.strip_prefix(PLAY) == Some(name.as_str()) {
+                    self.role = Role::Goblin(name.clone());
+                }
+            }
+            Role::Joining | Role::Hero | Role::Watches => {
+                if bytes == WATCH {
+                    self.role = Role::Watches;
+                } else if bytes == DRIVE {
+                    self.role = Role::Hero;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The answer to a line of a request.
+    fn answer(&mut self, line: &str, hero: &str) -> Value {
+        let request = match serde_json::from_str::<Request>(line) {
+            Ok(request) => request,
+            Err(_) => {
+                let why = r#"a request is {"type": "sense"} or {"type": "act", "action": …}"#;
+                return json!({ "error": why });
+            }
+        };
+        let character = match &self.role {
+            Role::Goblin(name) => name.clone(),
+            _ => hero.to_owned(),
+        };
+        match request {
+            Request::Sense => self.sense(&character),
+            Request::Act { action } => match self.act(&character, action) {
+                Ok(tick) => json!({ "tick": tick }),
+                Err(why) => json!({ "error": why }),
+            },
+        }
+    }
+
+    fn sense(&self, character: &str) -> Value {
+        let Some(sight) = self.arena.sight(character) else {
+            return json!({ "error": format!("{character} stands nowhere") });
+        };
+        // A person sees the whole arena on the screen, so the hero's player does too. A goblin's
+        // sees only what it saw, as a hub session does.
+        let screen: Vec<Value> = match self.role {
+            Role::Goblin(_) => vec![],
+            _ => self
+                .arena
+                .actors()
+                .map(|actor| {
+                    let at = actor.position.map(|p| [p.x, p.y, p.z]);
+                    json!({
+                        "name": actor.name,
+                        "team": actor.team,
+                        "position": at,
+                        "health": actor.health,
+                        "down": actor.is_down,
+                    })
+                })
+                .collect(),
+        };
+        let mut answer = json!({
+            "tick": sight.tick,
+            "character": character,
+            "watches": self.role == Role::Watches,
+            "sight": sight,
+        });
+        if !screen.is_empty() {
+            answer["screen"] = Value::Array(screen);
+        }
+        answer
+    }
+
+    fn act(&mut self, character: &str, action: Value) -> Result<u64, String> {
+        let input = match &self.role {
+            Role::Goblin(_) => serde_json::from_value::<Action>(action)
+                .map_err(|_| {
+                    r#"a goblin's action is {"walk": [x, z]}, {"chase": <name>}, "stand" or {"say": <words>}"#
+                        .to_owned()
+                })?
+                .input(character),
+            Role::Watches => {
+                return Err("another player drives the hero, so this one watches".into());
+            }
+            _ => serde_json::from_value::<Hero>(action)
+                .map_err(|_| {
+                    r#"the hero's action is {"walk": [x, z]}, {"press": <action>} or "restart""#
+                        .to_owned()
+                })?
+                .input(),
+        };
+        let now = self.now();
+        let clock = self
+            .client
+            .clock()
+            .ok_or("the server hasn't welcomed it yet")?;
+        let lead = clock.round_trip() / u64::from(clock.tick_micros().max(1)) + 1 + MARGIN;
+        let tick = (clock.server_tick(now) + lead).max(self.last_tick);
+        self.last_tick = tick;
+        let bytes = serde_json::to_vec(&input).map_err(|e| e.to_string())?;
+        self.client.input(tick, bytes).map_err(|e| e.to_string())?;
+        Ok(tick)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_cert_hash_has_64_hex_digits() {
+        let hash = parse_hash(&"ab".repeat(32)).unwrap();
+        assert_eq!(hash, [0xab; 32]);
+        assert!(parse_hash("ab12").is_err());
+        assert!(parse_hash(&"zz".repeat(32)).is_err());
+    }
+
+    #[test]
+    fn the_hero_walks_presses_and_restarts() {
+        let hero = |text: &str| serde_json::from_str::<Hero>(text).unwrap().input();
+        assert_eq!(hero(r#"{"walk": [1, 0]}"#), Input::Move([1.0, 0.0]));
+        assert_eq!(hero(r#"{"press": "Fire"}"#), Input::Press("Fire".into()));
+        assert_eq!(hero(r#""restart""#), Input::Restart);
+        assert!(serde_json::from_str::<Hero>(r#"{"chase": "goblin-1"}"#).is_err());
+    }
+}

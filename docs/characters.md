@@ -127,6 +127,38 @@ kepler replay check target/arena-live.replay
 
 It gives the same hash. `apps/kepler/tests/live/run.sh` tests all of this over a network with delay, jitter and loss: one Docker container runs the host, another runs headless Chrome as the hero and a scripted player session as the goblin. CI runs it as the job `live`, without a model.
 
+## An agent joins a match as a player
+
+A Claude session can also play `kepler serve-game` through the same messages as a person's player, with `kepler play --join`. Its inputs are ordinary inputs on the wire: the server checks them like a person's, and puts them into its journal. No hub is needed.
+
+```sh
+kepler serve-game --out match.replay
+# prints: join with: kepler-player --join https://127.0.0.1:4433 --cert-hash <hash>
+kepler play --join https://127.0.0.1:4433 --cert-hash <hash> --as goblin-1   # one agent
+kepler play --join https://127.0.0.1:4433 --cert-hash <hash>                 # another, the hero
+```
+
+Without `--as`, the player drives the hero if nobody drives it yet, and otherwise watches. With `--as goblin-1`, it asks the server for that goblin. The server refuses a goblin that another player plays, and the command then ends with the reason. A player that plays a goblin hands the hero on.
+
+Each line on stdin is a request, and gets one line of JSON on stdout. A request waits until the server said what the player plays and sent its first snapshot.
+
+```sh
+{"type": "sense"}
+# {"tick": 240, "character": "goblin-1", "watches": false, "sight": {"me": …, "sees": [...], ...}}
+{"type": "act", "action": {"chase": "player-1"}}
+# {"tick": 244}
+```
+
+`sense` gives the `sight` of the character in the newest snapshot, as for a hub session. The hero's player also gets `screen`: each character with its name, team, position, health and whether it is down, since a person sees all of them on the screen. `act` sends an action for a tick a little ahead, past the round trip, and gives that tick. The hero's actions are `{"walk": [x, z]}`, `{"press": "Fire"}` and `"restart"`, the scene's forward being -z. A goblin's are those of a hub session: `{"walk": [x, z]}`, `{"chase": <name>}`, `"stand"` and `{"say": <words>}`. A wrong request gets `{"error": …}`, and so does each request that waits when the run ends.
+
+The end of stdin leaves the match. `--hashes <file>` writes the tick and state hash of each snapshot then. After the match, check that the server's replay gives the hashes that each agent saw, with no agent running:
+
+```sh
+kepler replay check match.replay --hashes hero.hashes goblin.hashes
+```
+
+`two_agents_play_each_other_and_the_replay_needs_neither` in `apps/kepler/tests/serve_game.rs` does all of this with two scripted agents and no model.
+
 ## Replays
 
 The replay of the game holds each decision as an `Input::Decide` at its tick. `kepler replay` and the editor play it like any other replay, with no hub and no model. The hashes are those of the live run.
