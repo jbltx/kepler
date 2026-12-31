@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use kepler_ecs::World;
 use kepler_math::Pcg32;
 use kepler_sdk::{
     CaptureTime,
@@ -19,6 +20,7 @@ use crate::{
     Error, Failure, Parameter,
     call::{Call, Change, Effect},
     native,
+    system::{self, Access},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -58,6 +60,22 @@ pub enum Wake {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Task {
     pub wakes: Vec<Wake>,
+}
+
+/// What the engine must know about a system before it runs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct System {
+    pub reads: Vec<Access>,
+    /// It may also read these, and add and remove the components among them.
+    pub writes: Vec<Access>,
+}
+
+/// What a system needs from the game, besides the world.
+pub trait SystemHost {
+    /// The action values of this tick, one map for each player. An action that isn't there is 0.
+    fn actions(&self) -> Vec<BTreeMap<String, f64>>;
+    /// The world's stream for systems.
+    fn random(&mut self) -> &mut Pcg32;
 }
 
 /// What a calculation needs from the game.
@@ -111,6 +129,7 @@ pub struct Step {
 enum Kind {
     Calculation(Calculation),
     Task(Task),
+    System(System),
 }
 
 struct Entry {
@@ -126,10 +145,16 @@ enum Code {
 
 impl Code {
     fn run(&mut self, entry: u32, cause: u32, call: Call) -> Result<Call, Error> {
+        let (call, result) = self.run_keeping(entry, cause, call);
+        result.map(|()| call)
+    }
+
+    /// Gives the call back also when it fails.
+    fn run_keeping(&mut self, entry: u32, cause: u32, call: Call) -> (Call, Result<(), Error>) {
         match self {
             Self::Native(script) => {
                 let run = script.entries[entry as usize].run;
-                native::run(call, |host| run(cause, host))
+                native::run_keeping(call, |host| run(cause, host))
             }
             #[cfg(feature = "wasm")]
             Self::Wasm(script) => script.run(entry, cause, call),
@@ -199,7 +224,7 @@ impl Script {
     pub fn calculation(&self, name: &str) -> Option<&Calculation> {
         match &self.entries.get(name)?.kind {
             Kind::Calculation(calculation) => Some(calculation),
-            Kind::Task(_) => None,
+            Kind::Task(_) | Kind::System(_) => None,
         }
     }
 
@@ -207,7 +232,81 @@ impl Script {
     pub fn task(&self, name: &str) -> Option<&Task> {
         match &self.entries.get(name)?.kind {
             Kind::Task(task) => Some(task),
-            Kind::Calculation(_) => None,
+            Kind::Calculation(_) | Kind::System(_) => None,
+        }
+    }
+
+    #[must_use]
+    pub fn system(&self, name: &str) -> Option<&System> {
+        match &self.entries.get(name)?.kind {
+            Kind::System(system) => Some(system),
+            Kind::Calculation(_) | Kind::Task(_) => None,
+        }
+    }
+
+    /// Runs a system once over the world. The game calls each of its systems once per tick, in the
+    /// order of its project.
+    ///
+    /// # Errors
+    /// If it isn't there, the world lacks a part that it declares, or it fails. Then the world and
+    /// the random stream are as they were before, and the error names the system.
+    pub fn run_system(
+        &mut self,
+        name: &str,
+        world: &mut World,
+        host: &mut impl SystemHost,
+    ) -> Result<(), Failure> {
+        let result = self.try_run_system(name, world, host);
+        result.map_err(|error| failure(name, error))
+    }
+
+    fn try_run_system(
+        &mut self,
+        name: &str,
+        world: &mut World,
+        host: &mut impl SystemHost,
+    ) -> Result<(), Error> {
+        let Some(Entry {
+            index,
+            kind: Kind::System(system),
+        }) = self.entries.get(name)
+        else {
+            return Err(Error::NoFunction(name.into()));
+        };
+        let reads = system.reads.iter().map(|a| (a.clone(), false));
+        let parts: Vec<_> = reads
+            .chain(system.writes.iter().map(|a| (a.clone(), true)))
+            .collect();
+        if let Some((missing, _)) = parts.iter().find(|(a, _)| !a.exists(world)) {
+            return Err(Error::NoPart(missing.name().into()));
+        }
+        // Undoes all that a failed call did, spawned entities included.
+        let before = world.save().map_err(|e| Error::World(e.to_string()))?;
+        let call = Call {
+            random: Some(host.random().clone()),
+            tick: system::Tick {
+                parts,
+                actions: host.actions(),
+                world: Some(std::mem::take(world)),
+            },
+            ..Call::default()
+        };
+        let (mut call, result) = self.code.run_keeping(*index, abi::START, call);
+        *world = call.tick.world.take().expect("the call keeps the world");
+        match result {
+            Ok(()) => {
+                if let Some(random) = call.random {
+                    *host.random() = random;
+                }
+                Ok(())
+            }
+            Err(error) => {
+                // A world that saved its state loads it again.
+                world
+                    .load(&before)
+                    .map_err(|e| Error::World(e.to_string()))?;
+                Err(error)
+            }
         }
     }
 
@@ -394,12 +493,25 @@ fn read(declared: Vec<(Declare, String)>) -> Result<BTreeMap<String, Entry>, Err
             Declare::WakeOnAttribute => wake(&mut entries, Wake::Attribute(name))?,
             Declare::WakeOnTag => wake(&mut entries, Wake::Tag(name))?,
             Declare::WakeOnEvent => wake(&mut entries, Wake::Event(name))?,
+            Declare::System => {
+                let system = System {
+                    reads: vec![],
+                    writes: vec![],
+                };
+                entries.push((name, Kind::System(system)));
+            }
+            Declare::ReadsComponent => access(&mut entries, Access::Component(name), false)?,
+            Declare::ReadsResource => access(&mut entries, Access::Resource(name), false)?,
+            Declare::WritesComponent => access(&mut entries, Access::Component(name), true)?,
+            Declare::WritesResource => access(&mut entries, Access::Resource(name), true)?,
         }
     }
     let mut named = BTreeMap::new();
     for (index, (name, kind)) in entries.into_iter().enumerate() {
-        if let Kind::Calculation(calculation) = &kind {
-            check_captures(calculation)?;
+        match &kind {
+            Kind::Calculation(calculation) => check_captures(calculation)?,
+            Kind::System(system) => check_parts(system)?,
+            Kind::Task(_) => {}
         }
         let index = number(index);
         if named.insert(name.clone(), Entry { index, kind }).is_some() {
@@ -458,4 +570,31 @@ fn wake(entries: &mut [(String, Kind)], wake: Wake) -> Result<(), Error> {
         }
         _ => Err(unordered()),
     }
+}
+
+fn access(entries: &mut [(String, Kind)], access: Access, write: bool) -> Result<(), Error> {
+    match entries.last_mut() {
+        Some((_, Kind::System(system))) => {
+            let list = if write {
+                &mut system.writes
+            } else {
+                &mut system.reads
+            };
+            list.push(access);
+            Ok(())
+        }
+        _ => Err(unordered()),
+    }
+}
+
+/// The script asks by name, so a second part of the same name would never be found.
+fn check_parts(system: &System) -> Result<(), Error> {
+    let mut seen = BTreeSet::new();
+    for access in system.reads.iter().chain(&system.writes) {
+        if !seen.insert(access.name()) {
+            let why = format!("a system declares `{}` twice", access.name());
+            return Err(Error::Invalid(why));
+        }
+    }
+    Ok(())
 }

@@ -38,6 +38,19 @@ pub enum Error {
     Machine(String),
     /// The last call failed, so the script's memory can be half changed. Load a snapshot first.
     Broken,
+    /// A system uses a part of the world that it doesn't declare.
+    Undeclared(String),
+    /// A system writes a part that it declares only to read.
+    ReadOnly(String),
+    /// The world has no part of this name that scripts can use.
+    NoPart(String),
+    /// A system reads a component, by its name, of an entity that has none.
+    NoComponent(String, String),
+    /// A system gives a component to an entity that isn't alive.
+    NoEntity(String),
+    /// The world can't be saved, so a failed system couldn't be undone. It's not the script's
+    /// fault: the world was wrong before.
+    World(String),
 }
 
 impl fmt::Display for Error {
@@ -84,6 +97,23 @@ impl fmt::Display for Error {
                 )
             }
             Self::Broken => f.write_str("the script failed before and needs a snapshot"),
+            Self::Undeclared(name) => write!(
+                f,
+                "the system uses `{name}`, which it doesn't declare in `READS` or `WRITES`"
+            ),
+            Self::ReadOnly(name) => write!(
+                f,
+                "the system writes `{name}`, which it declares only in `READS`"
+            ),
+            Self::NoPart(name) => write!(
+                f,
+                "the world has no part `{name}` of the kind that the system declares"
+            ),
+            Self::NoComponent(name, entity) => {
+                write!(f, "entity {entity} has no `{name}`")
+            }
+            Self::NoEntity(entity) => write!(f, "entity {entity} isn't alive"),
+            Self::World(why) => write!(f, "the world can't be saved before the system: {why}"),
         }
     }
 }

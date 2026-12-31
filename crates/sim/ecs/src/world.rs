@@ -203,6 +203,16 @@ impl World {
         self.parts.insert(name, RefCell::new(Box::new(part)));
     }
 
+    /// Whether a part of this type has the name. Code that only knows a name, such as a script,
+    /// asks this before [`part`](Self::part), which panics.
+    #[must_use]
+    pub fn has_part<P: Part>(&self, name: &str) -> bool {
+        self.parts.get(name).is_some_and(|cell| {
+            cell.try_borrow()
+                .is_ok_and(|p| (p.as_ref() as &dyn Any).is::<P>())
+        })
+    }
+
     fn cell(&self, name: &str) -> &RefCell<Box<dyn Part>> {
         self.parts
             .get(name)
@@ -632,5 +642,17 @@ mod tests {
             part.load(&mut Reader::new(&saved)).unwrap();
             assert_eq!(bytes(part.as_ref()), saved);
         }
+    }
+
+    #[test]
+    fn has_part_tells_the_name_and_the_type_without_a_panic() {
+        let mut world = World::new();
+        world.register::<Number>();
+        assert!(world.has_part::<Column<Number>>("test.number"));
+        assert!(!world.has_part::<Single<Number>>("test.number"));
+        assert!(!world.has_part::<Column<Number>>("test.other"));
+        // While it's being written, nobody can look at its type.
+        let _written = world.write::<Number>();
+        assert!(!world.has_part::<Column<Number>>("test.number"));
     }
 }

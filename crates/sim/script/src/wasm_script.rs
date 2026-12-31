@@ -110,7 +110,7 @@ impl WasmScript {
 
     /// Every call starts from the same memory, whatever ran before. So nothing that a script leaves
     /// there reaches the next call, and a call also uses the same fuel after a rollback.
-    pub fn run(&mut self, entry: u32, cause: u32, call: Call) -> Result<Call, Error> {
+    pub fn run(&mut self, entry: u32, cause: u32, call: Call) -> (Call, Result<(), Error>) {
         *self.instance.host_mut() = call;
         let args = [entry, cause].map(|x| Value::I32(x.cast_signed()));
         let mut result = self.instance.call("kepler_run", &args, FUEL);
@@ -119,7 +119,7 @@ impl WasmScript {
             result = Err(Error::KeepsState);
         }
         let call = std::mem::take(self.instance.host_mut());
-        self.instance.rewind(&self.start)?;
-        result.map(|_| call)
+        let rewound = self.instance.rewind(&self.start);
+        (call, rewound.and(result.map(|_| ())))
     }
 }

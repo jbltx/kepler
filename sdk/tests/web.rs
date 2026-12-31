@@ -20,7 +20,7 @@ use std::{
 
 use build::build;
 use kepler_script::{Engine, FUEL, Script};
-use kepler_test_engine::{Run, loaded, play};
+use kepler_test_engine::{Run, loaded, play, systems};
 
 /// Runs `play.mjs` and returns what it prints.
 fn javascript(what: &str, files: &[PathBuf]) -> String {
@@ -309,6 +309,53 @@ fn a_browser_does_what_wasmtime_and_native_code_do() {
         assert!(rest.any(|other| other == line), "only native code: {line}");
     }
     assert!(native.lines().count() > 3000);
+}
+
+/// The ticks that `run.mjs` plays.
+const TICKS: u32 = 3000;
+
+#[test]
+fn systems_give_the_same_hashes_natively_in_wasmtime_and_in_a_browser() {
+    let scripts = [
+        build("kepler-example-motion"),
+        build("kepler-test-mischief"),
+    ];
+    let browser = javascript("systems", &files("systems", &scripts));
+
+    let engine = Engine::new();
+    let [mut motion, mut mischief] =
+        [&scripts[0], &scripts[1]].map(|bytes| Script::wasm(&engine, bytes).unwrap());
+    let wasmtime = systems(&mut motion, &mut mischief, TICKS);
+    same(&browser, &wasmtime);
+
+    let [mut motion, mut mischief] = [kepler_example_motion::SCRIPT, kepler_test_mischief::SCRIPT]
+        .map(|script| Script::native(script).unwrap());
+    let native = systems(&mut motion, &mut mischief, TICKS);
+    same(&native, &wasmtime);
+
+    // Entities came and went, and no system failed.
+    let ticks: Vec<&str> = native.lines().filter(|l| l.starts_with("tick")).collect();
+    assert_eq!(ticks.len(), TICKS as usize, "{native}");
+    assert!(ticks.iter().all(|l| l.ends_with("5 entities")), "{native}");
+    assert!(native.contains("tick 2999"));
+    // Each failure names its system, says why and changes nothing.
+    for (name, why) in [
+        ("SystemPanics", "panicked"),
+        ("SystemNan", "NaN"),
+        (
+            "SystemUndeclared",
+            "`countdown.timer`, which it doesn't declare",
+        ),
+        (
+            "SystemReadOnly",
+            "writes `motion.velocity`, which it declares only in `READS`",
+        ),
+    ] {
+        let line = native.lines().find(|l| l.starts_with(name)).unwrap();
+        assert!(line.contains(&format!("Err(\"{name}: ")), "{line}");
+        assert!(line.contains(why), "{line}");
+        assert!(line.ends_with("unchanged: true"), "{line}");
+    }
 }
 
 /// `cargo test --release -p kepler-sdk --test web -- --ignored --nocapture`

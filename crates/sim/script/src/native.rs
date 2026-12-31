@@ -8,29 +8,37 @@ use kepler_sdk::abi::{Action, Declare, Host, Operation, Reason};
 use crate::{
     Error,
     call::{Call, Effect, failure},
+    system::numbers,
 };
 
 /// Runs a part of a script that is compiled into this program.
 ///
 /// Nothing limits its time or its own memory. What it hands over has the same limit as in wasm.
 pub fn run(call: Call, script: impl FnOnce(&dyn Host)) -> Result<Call, Error> {
+    let (call, result) = run_keeping(call, script);
+    result.map(|()| call)
+}
+
+/// Like [`run`], and gives the call back also when it fails, for the world that it holds.
+pub fn run_keeping(call: Call, script: impl FnOnce(&dyn Host)) -> (Call, Result<(), Error>) {
     let host = Native(RefCell::new((call, None)));
     // A failed call is dropped as a whole, so nobody sees it half done.
     let result = catch_unwind(AssertUnwindSafe(|| script(&host)));
     let (mut call, error) = host.0.into_inner();
     // This comes first, in case that the script caught the unwinding and went on.
     if let Some(error) = error {
-        return Err(error);
+        return (call, Err(error));
     }
     match result {
-        Ok(()) => Ok(call),
+        Ok(()) => (call, Ok(())),
         Err(panic) => {
             let text = panic.downcast_ref::<&str>().map(ToString::to_string);
             let text = text.or_else(|| panic.downcast_ref::<String>().cloned());
             let text = text.unwrap_or_default();
             // In wasm, the message has to cross the interface.
-            call.budget.pay(text.len())?;
-            Err(Error::Panicked(text))
+            let paid = call.budget.pay(text.len());
+            let error = paid.err().unwrap_or(Error::Panicked(text));
+            (call, Err(error))
         }
     }
 }
@@ -113,6 +121,46 @@ impl Host for Native {
             call.saved = Some(state.into());
             Ok(())
         });
+    }
+    fn entities(&self, part: u32) -> Vec<u64> {
+        let bytes = self.with(|call| {
+            let bytes = call.tick.entities(part)?;
+            call.budget.pay(bytes.len())?;
+            Ok(bytes)
+        });
+        let (each, _) = bytes.as_chunks::<8>();
+        each.iter().map(|b| u64::from_le_bytes(*b)).collect()
+    }
+    fn has(&self, part: u32, entity: u64) -> bool {
+        self.with(|call| call.tick.has(part, entity))
+    }
+    fn get(&self, part: u32, entity: u64) -> Vec<f64> {
+        let bytes = self.with(|call| {
+            let bytes = call.tick.get(part, entity)?;
+            call.budget.pay(bytes.len())?;
+            Ok(bytes)
+        });
+        self.with(|_| numbers(&bytes))
+    }
+    fn put(&self, part: u32, entity: u64, value: &[f64]) {
+        self.take(value.len() * 8, |call| {
+            call.tick.put(part, entity, value.to_vec())
+        });
+    }
+    fn remove(&self, part: u32, entity: u64) {
+        self.with(|call| call.tick.remove(part, entity));
+    }
+    fn spawn(&self) -> u64 {
+        self.with(|call| call.tick.spawn())
+    }
+    fn despawn(&self, entity: u64) -> bool {
+        self.with(|call| call.tick.despawn(entity))
+    }
+    fn players(&self) -> u32 {
+        self.with(|call| call.tick.players())
+    }
+    fn action(&self, player: u32, name: &str) -> f64 {
+        self.take(name.len(), |call| call.tick.action(player, name))
     }
     fn fail(&self, reason: Reason, text: &str) -> ! {
         self.take(text.len(), |_| Err(failure(reason, text.into())))

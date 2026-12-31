@@ -466,6 +466,45 @@ const RAW_TASK: Entry = Entry {
     run: raw,
 };
 
+/// A system that first changes the world, to show that a failed one doesn't, then does `$body`.
+macro_rules! system {
+    ($name:ident, $tick:ident, $body:block) => {
+        struct $name;
+        impl kepler_sdk::System for $name {
+            const READS: &'static [kepler_sdk::Access] =
+                &[kepler_sdk::component("motion.velocity")];
+            const WRITES: &'static [kepler_sdk::Access] =
+                &[kepler_sdk::component("motion.position")];
+            fn run($tick: &mut kepler_sdk::Tick) {
+                $tick.random();
+                let new = $tick.spawn();
+                $tick.set("motion.position", new, &[1.0, 2.0]);
+                for entity in $tick.entities("motion.position") {
+                    $tick.set("motion.position", entity, &[9.0, 9.0]);
+                }
+                $body
+            }
+        }
+    };
+}
+
+system!(SystemPanics, tick, {
+    let empty: Vec<u32> = vec![];
+    black_box(empty[tick.entities("motion.position").len()]);
+});
+system!(SystemNan, tick, {
+    let nan = tick.random() * f64::NAN;
+    tick.set("motion.position", 0, &[nan, 0.0]);
+});
+system!(SystemUndeclared, tick, {
+    black_box(tick.entities("countdown.timer"));
+});
+system!(SystemReadOnly, tick, {
+    for entity in tick.entities("motion.velocity") {
+        tick.set("motion.velocity", entity, &[0.0, 0.0]);
+    }
+});
+
 /// Written by hand, because `script!` has no way to list the raw entries.
 pub const SCRIPT: Script = Script {
     entries: &[
@@ -502,6 +541,10 @@ pub const SCRIPT: Script = Script {
         Entry::task::<Edited>("Edited"),
         RAW_CALCULATION,
         RAW_TASK,
+        Entry::system::<SystemPanics>("SystemPanics"),
+        Entry::system::<SystemNan>("SystemNan"),
+        Entry::system::<SystemUndeclared>("SystemUndeclared"),
+        Entry::system::<SystemReadOnly>("SystemReadOnly"),
     ],
 };
 

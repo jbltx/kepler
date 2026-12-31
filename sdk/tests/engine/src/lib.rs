@@ -5,8 +5,10 @@
 
 mod game;
 mod play;
+mod systems;
 #[cfg(target_arch = "wasm32")]
 mod wasm;
 
 pub use game::{DAMAGE, Game, THRESHOLD, fight};
 pub use play::{Run, loaded, play};
+pub use systems::{ORDER, systems};

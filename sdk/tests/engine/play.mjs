@@ -50,7 +50,13 @@ export function finish({ live }) {
 
 /** All that the scripts did, one line each, as UTF-8. */
 export function play({ exports, player }) {
-    const length = exports.run(player);
+    const length = exports.run(player, 0);
+    return new Uint8Array(exports.memory.buffer, exports.text(player), length).slice();
+}
+
+/** The systems' text after `ticks` ticks, as UTF-8. */
+export function tick({ exports, player }, ticks) {
+    const length = exports.run(player, ticks);
     return new Uint8Array(exports.memory.buffer, exports.text(player), length).slice();
 }
 

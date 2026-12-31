@@ -35,6 +35,20 @@ mod imports {
         pub fn act(action: u32, effect: *const u8, length: usize);
         pub safe fn wake_after(seconds: f64);
         pub fn save(state: *const u8, length: usize);
+        /// Returns a length in bytes, like `text`.
+        pub safe fn entities(part: u32) -> usize;
+        pub safe fn contains(part: u32, entity: u64) -> u32;
+        /// Returns a length in bytes, like `text`.
+        pub safe fn get(part: u32, entity: u64) -> usize;
+        /// Safe, because the engine checks that the bytes are in the script's memory, as for
+        /// every pointer here: a wrong one stops the script and harms nothing.
+        pub safe fn put(part: u32, entity: u64, value: *const u8, length: usize);
+        pub safe fn remove(part: u32, entity: u64);
+        pub safe fn spawn() -> u64;
+        pub safe fn despawn(entity: u64) -> u32;
+        pub safe fn players() -> u32;
+        /// Safe, as `put` is.
+        pub safe fn action(player: u32, name: *const u8, length: usize) -> f64;
         pub fn fail(reason: u32, text: *const u8, length: usize);
     }
 }
@@ -90,6 +104,38 @@ impl Host for Engine {
     }
     fn save(&self, state: &[u8]) {
         unsafe { imports::save(state.as_ptr(), state.len()) }
+    }
+    fn entities(&self, part: u32) -> Vec<u64> {
+        let bytes = take(imports::entities(part));
+        let (each, _) = bytes.as_chunks::<8>();
+        each.iter().map(|b| u64::from_le_bytes(*b)).collect()
+    }
+    fn has(&self, part: u32, entity: u64) -> bool {
+        imports::contains(part, entity) != 0
+    }
+    fn get(&self, part: u32, entity: u64) -> Vec<f64> {
+        let bytes = take(imports::get(part, entity));
+        let (each, _) = bytes.as_chunks::<8>();
+        each.iter().map(|b| f64::from_le_bytes(*b)).collect()
+    }
+    fn put(&self, part: u32, entity: u64, value: &[f64]) {
+        let bytes: Vec<u8> = value.iter().flat_map(|v| v.to_le_bytes()).collect();
+        imports::put(part, entity, bytes.as_ptr(), bytes.len());
+    }
+    fn remove(&self, part: u32, entity: u64) {
+        imports::remove(part, entity);
+    }
+    fn spawn(&self) -> u64 {
+        imports::spawn()
+    }
+    fn despawn(&self, entity: u64) -> bool {
+        imports::despawn(entity) != 0
+    }
+    fn players(&self) -> u32 {
+        imports::players()
+    }
+    fn action(&self, player: u32, name: &str) -> f64 {
+        imports::action(player, name.as_ptr(), name.len())
     }
     fn fail(&self, reason: Reason, text: &str) -> ! {
         unsafe { imports::fail(reason.number(), text.as_ptr(), text.len()) };
