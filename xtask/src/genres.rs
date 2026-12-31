@@ -9,7 +9,7 @@ use std::{
 };
 
 use proc_macro2::{TokenStream, TokenTree};
-use toml::Value;
+use toml::{Value, de::DeTable};
 
 use crate::Result;
 
@@ -38,16 +38,25 @@ pub fn parse_words(list: &str) -> Vec<Vec<String>> {
     list.lines()
         .map(|line| line.split('#').next().unwrap_or_default().trim())
         .filter(|line| !line.is_empty())
-        .map(|word| parts(word).into_iter().map(|(_, part)| part).collect())
+        .map(|word| parts(word).into_iter().map(|part| part.text).collect())
         .collect()
 }
 
-/// The parts of the words of a text, in lower case, with their lines. `_`, `-`, a change from
-/// lower to upper case and one between letters and digits end a part: `HeroState`,
-/// `hero_state` and `kepler-hero` all have `hero`.
-fn parts(text: &str) -> Vec<(usize, String)> {
+/// A part of a word of a text.
+struct Part {
+    line: usize,
+    /// In lower case.
+    text: String,
+    /// Which word of the text it is in: a word is a run of letters and digits.
+    word: usize,
+}
+
+/// The parts of the words of a text, with their lines. `_`, `-`, a change from lower to upper
+/// case and one between letters and digits end a part: `HeroState`, `hero_state` and
+/// `kepler-hero` all have `hero`.
+fn parts(text: &str) -> Vec<Part> {
     let mut found = vec![];
-    let mut line = 1;
+    let (mut line, mut word) = (1, 0);
     let mut part = String::new();
     let chars: Vec<char> = text.chars().collect();
     for (at, &c) in chars.iter().enumerate() {
@@ -62,26 +71,44 @@ fn parts(text: &str) -> Vec<(usize, String)> {
                     || (b.is_ascii_digit() != c.is_ascii_digit())
             });
             if ends && !part.is_empty() {
-                found.push((line, std::mem::take(&mut part)));
+                let text = std::mem::take(&mut part);
+                found.push(Part { line, text, word });
             }
             part.extend(c.to_lowercase());
         } else if !part.is_empty() {
-            found.push((line, std::mem::take(&mut part)));
+            let text = std::mem::take(&mut part);
+            found.push(Part { line, text, word });
+            word += 1;
         }
         if c == '\n' {
             line += 1;
         }
     }
     if !part.is_empty() {
-        found.push((line, part));
+        found.push(Part {
+            line,
+            text: part,
+            word,
+        });
     }
     found
 }
 
-/// The words of the list in a text, with their lines. A plural counts too.
+/// Whether a part is a word of the list, or its plural.
+fn same(got: &str, want: &str, plural: bool) -> bool {
+    got == want
+        || plural
+            && got
+                .strip_prefix(want)
+                .is_some_and(|rest| rest == "s" || rest == "es")
+}
+
+/// The words of the list in a text, with their lines. A plural counts too. A word of the text
+/// that holds none by its parts counts as a whole, in any case: `GoBLin` is `goblin`.
 pub fn words_in(text: &str, words: &[Vec<String>]) -> Vec<(usize, String)> {
     let parts = parts(text);
     let mut found = vec![];
+    let mut held = BTreeSet::new();
     for at in 0..parts.len() {
         for word in words {
             let Some(window) = parts.get(at..at + word.len()) else {
@@ -92,19 +119,35 @@ pub fn words_in(text: &str, words: &[Vec<String>]) -> Vec<(usize, String)> {
                 .iter()
                 .zip(word)
                 .enumerate()
-                .all(|(i, ((_, got), want))| {
-                    got == want
-                        || i == last
-                            && got
-                                .strip_prefix(want.as_str())
-                                .is_some_and(|rest| rest == "s" || rest == "es")
-                });
+                .all(|(i, (got, want))| same(&got.text, want, i == last));
             if matches {
-                found.push((window[0].0, word.join("-")));
+                held.extend(window.iter().map(|p| p.word));
+                found.push((at, window[0].line, word.join("-")));
             }
         }
     }
+    let mut at = 0;
+    while let Some(first) = parts.get(at) {
+        let end = at
+            + parts[at..]
+                .iter()
+                .take_while(|p| p.word == first.word)
+                .count();
+        if !held.contains(&first.word) {
+            let whole: String = parts[at..end].iter().map(|p| p.text.as_str()).collect();
+            for word in words {
+                if same(&whole, &word.concat(), true) {
+                    found.push((at, first.line, word.join("-")));
+                }
+            }
+        }
+        at = end;
+    }
+    found.sort_by_key(|(at, _, _)| *at);
     found
+        .into_iter()
+        .map(|(_, line, word)| (line, word))
+        .collect()
 }
 
 /// Whether a path, from the root of the repository, is in a folder of games.
@@ -164,14 +207,19 @@ impl Packages {
         Ok(packages)
     }
 
-    /// The dependencies of a manifest on a game or a block.
+    /// The dependencies of a manifest on a game or a block, each at the line that declares it.
     pub fn leaks(&self, file: &Path, text: &str) -> Result<Vec<Leak>> {
-        let manifest: Value =
-            toml::from_str(text).map_err(|e| format!("{}: {e}", file.display()))?;
+        let manifest = DeTable::parse(text).map_err(|e| format!("{}: {e}", file.display()))?;
+        let manifest = manifest.get_ref();
         let folder = file.parent().unwrap_or(Path::new(""));
-        let mut tables = vec![&manifest];
-        let targets = manifest.get("target").and_then(Value::as_table);
-        tables.extend(targets.into_iter().flat_map(|t| t.values()));
+        let mut tables = vec![manifest];
+        let targets = manifest.get("target").and_then(|t| t.get_ref().as_table());
+        tables.extend(
+            targets
+                .into_iter()
+                .flat_map(|t| t.values())
+                .filter_map(|t| t.get_ref().as_table()),
+        );
         let mut found = vec![];
         for table in tables {
             for kind in [
@@ -181,12 +229,18 @@ impl Packages {
                 "build-dependencies",
                 "build_dependencies",
             ] {
-                let deps = table.get(kind).and_then(Value::as_table);
+                let deps = table.get(kind).and_then(|d| d.get_ref().as_table());
                 for (key, dep) in deps.into_iter().flatten() {
-                    let name = dep.get("package").and_then(Value::as_str).unwrap_or(key);
-                    let path = match dep.get("path").and_then(Value::as_str) {
+                    let (key_span, key) = (key.span(), key.get_ref().as_ref());
+                    let dep = dep.get_ref();
+                    let field = |name: &str| dep.as_table().and_then(|t| t.get(name));
+                    let text_of = |name: &str| field(name).and_then(|v| v.get_ref().as_str());
+                    let name = text_of("package").unwrap_or(key);
+                    let path = match text_of("path") {
                         Some(path) => Some(normal(&folder.join(path))),
-                        None if dep.get("workspace").and_then(Value::as_bool) == Some(true) => {
+                        None if field("workspace").and_then(|v| v.get_ref().as_bool())
+                            == Some(true) =>
+                        {
                             self.workspace.get(key).cloned()
                         }
                         None => None,
@@ -198,7 +252,7 @@ impl Packages {
                             _ => "dependency",
                         };
                         found.push(Leak {
-                            line: line_of(text, key),
+                            line: line_at(text, key_span.start),
                             code: format!("game-dependency {name}"),
                             text: format!(
                                 "a {kind} on `{name}`, a package of `games/` or `blocks/`: {WHY}"
@@ -213,15 +267,9 @@ impl Packages {
     }
 }
 
-/// The line where a key of a manifest starts, or 1.
-fn line_of(text: &str, key: &str) -> usize {
-    text.lines()
-        .position(|line| {
-            line.trim_start()
-                .strip_prefix(key)
-                .is_some_and(|rest| rest.trim_start().starts_with(['=', '.']))
-        })
-        .map_or(1, |at| at + 1)
+/// The line of a byte of a text.
+fn line_at(text: &str, at: usize) -> usize {
+    text.get(..at).unwrap_or(text).matches('\n').count() + 1
 }
 
 /// The places where a source file reads the files of games: a string that goes up out of the
@@ -258,21 +306,79 @@ fn strings(tokens: TokenStream, found: &mut Vec<Leak>) {
     }
 }
 
-/// `../../games/arena` and `../blocks` do. `blocks/fire` doesn't: it's a folder of a project.
+/// `../../games/arena`, `../blocks` and `/../games`, as `concat!` joins it to
+/// `CARGO_MANIFEST_DIR`, do: they go up out of the crate. So does `games/arena`, from the root of
+/// the repository. `blocks/fire` doesn't: it's a folder of a project.
 fn goes_to_games(path: &str) -> bool {
+    let path = path
+        .strip_prefix('/')
+        .filter(|p| p.starts_with(".."))
+        .unwrap_or(path);
     let mut rest = path.trim_start_matches("./");
     let mut up = false;
     while let Some(next) = rest.strip_prefix("../") {
         rest = next.trim_start_matches("./");
         up = true;
     }
-    up && GAMES.iter().any(|game| {
-        rest.strip_prefix(game)
-            .is_some_and(|after| after.is_empty() || after.starts_with('/'))
-    })
+    let into = |game: &str| rest.strip_prefix(game).and_then(|r| r.strip_prefix('/'));
+    let named = into("games").is_some_and(|after| {
+        after.split('/').next().is_some_and(|name| {
+            !name.is_empty()
+                && name
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || "_-.".contains(c))
+        })
+    });
+    named
+        || up
+            && GAMES.iter().any(|game| {
+                rest.strip_prefix(game)
+                    .is_some_and(|after| after.is_empty() || after.starts_with('/'))
+            })
 }
 
-/// The leaks of a text file in `crates/` or `apps/`: the words, and in Rust the files it reads.
+/// The sources besides Rust that can read a file, by their extension.
+const SCRIPTS: [&str; 10] = [
+    "js", "mjs", "cjs", "ts", "jsx", "tsx", "py", "sh", "bash", "html",
+];
+
+/// The places where a script, such as JavaScript or Python, reads the files of games: a string in
+/// quotes, on one line, as in `goes_to_games`.
+pub fn script_reads(text: &str) -> Vec<Leak> {
+    let mut found = vec![];
+    for (at, line) in text.lines().enumerate() {
+        let mut quote = None;
+        let mut inside = String::new();
+        let mut escaped = false;
+        for c in line.chars() {
+            match quote {
+                None if matches!(c, '"' | '\'' | '`') => quote = Some(c),
+                None => {}
+                Some(_) if escaped => {
+                    inside.push(c);
+                    escaped = false;
+                }
+                Some(_) if c == '\\' => escaped = true,
+                Some(q) if c == q => {
+                    if goes_to_games(&inside) {
+                        found.push(Leak {
+                            line: at + 1,
+                            code: "game-file".into(),
+                            text: format!("`{inside}` reads the files of a game or block: {WHY}"),
+                        });
+                    }
+                    inside.clear();
+                    quote = None;
+                }
+                Some(_) => inside.push(c),
+            }
+        }
+    }
+    found
+}
+
+/// The leaks of a text file in `crates/` or `apps/`: the words, and in Rust or a script the files
+/// it reads.
 pub fn in_file(file: &Path, text: &str, words: &[Vec<String>]) -> Result<Vec<Leak>> {
     let mut found: Vec<Leak> = words_in(text, words)
         .into_iter()
@@ -282,8 +388,14 @@ pub fn in_file(file: &Path, text: &str, words: &[Vec<String>]) -> Result<Vec<Lea
             text: format!("`{word}` names one game or genre: {WHY}"),
         })
         .collect();
-    if file.extension().is_some_and(|e| e == "rs") {
+    let extension = file
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or_default();
+    if extension == "rs" {
         found.extend(reads(text).map_err(|e| format!("{}: {e}", file.display()))?);
+    } else if SCRIPTS.contains(&extension) {
+        found.extend(script_reads(text));
     }
     found.sort_by_key(|leak| leak.line);
     Ok(found)
@@ -307,6 +419,16 @@ pub fn parse_leaks(list: &str) -> Result<BTreeMap<PathBuf, usize>> {
         }
     }
     Ok(all)
+}
+
+/// The files that the list `now` allows more leaks than `before`: a loosening of the gate.
+pub fn more(before: &BTreeMap<PathBuf, usize>, now: &BTreeMap<PathBuf, usize>) -> Vec<String> {
+    now.iter()
+        .filter_map(|(file, &n)| {
+            let old = before.get(file).copied().unwrap_or_default();
+            (n > old).then(|| format!("{}: {old} to {n}", file.display()))
+        })
+        .collect()
 }
 
 /// The list as its file holds it, after the comment at its top.
@@ -429,9 +551,26 @@ mod tests {
             "first",
             "first, the person",
             "MANAGE",
+            "SuperHEROic",
         ] {
             assert_eq!(words_in(text, &words()), [], "{text}");
         }
+    }
+
+    #[test]
+    fn finds_words_in_mixed_case() {
+        let text = "GoBLin aReNa\nHEROes FirstPERSON\nhero_GoBLin";
+        assert_eq!(
+            words_in(text, &words()),
+            [
+                (1, "goblin".to_owned()),
+                (1, "arena".into()),
+                (2, "hero".into()),
+                (2, "first-person".into()),
+                (3, "hero".into()),
+                (3, "goblin".into()),
+            ]
+        );
     }
 
     #[test]
@@ -441,6 +580,10 @@ mod tests {
             "../blocks",
             "./../games/duel/src/x.rs",
             "../../blocks/lava/KB.md",
+            "/../../games/demo/data.json",
+            "/../blocks",
+            "games/demo/data.json",
+            "./games/arena",
         ] {
             assert!(goes_to_games(path), "{path}");
         }
@@ -450,6 +593,9 @@ mod tests {
             "blocks",
             "../crates/blocks",
             "../gamesx",
+            "/games/arena",
+            "games/",
+            "my/games/arena",
         ] {
             assert!(!goes_to_games(path), "{path}");
         }
@@ -457,6 +603,22 @@ mod tests {
                     Path::new(env!(\"CARGO_MANIFEST_DIR\")).join(r#\"../../blocks/lava\"#);\n}\n";
         let lines: Vec<_> = reads(text).unwrap().iter().map(|l| l.line).collect();
         assert_eq!(lines, [1, 3]);
+        let text = "const A: &str = concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/../../games/demo/data.json\");\n";
+        assert_eq!(reads(text).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn finds_reads_in_scripts() {
+        let text = "// Don't read 'blocks/fire/KB.md' here.\nconst a = join(root, \"games/demo/data.json\");\n\
+                    open('../../blocks/lava/a.toml')\nx = `../games/${name}`; y = \"a\\\"b\"\n";
+        let lines: Vec<_> = script_reads(text).iter().map(|l| l.line).collect();
+        assert_eq!(lines, [2, 3, 4]);
+        let file = Path::new("apps/player/web/run.mjs");
+        let found = in_file(file, text, &words()).unwrap();
+        assert_eq!(found.len(), 3);
+        assert!(found.iter().all(|l| l.code == "game-file"));
+        // Not a script: the words only.
+        assert_eq!(in_file(Path::new("a.txt"), text, &words()).unwrap(), []);
     }
 
     fn packages() -> Packages {
@@ -486,6 +648,14 @@ mod tests {
                 (11, "game-dependency kepler-arena")
             ]
         );
+        // Each at the line that declares it: a table of its own, and the same key twice.
+        let manifest = "[package]\nname = \"fake\"\n\n[target.'cfg(unix)'.dependencies]\n\
+                        kepler-arena = { workspace = true }\n\n[target.'cfg(windows)'.dependencies]\n\
+                        kepler-arena = { workspace = true }\n\n[dev-dependencies.lava]\npath = \
+                        \"../../../blocks/lava\"\n";
+        let found = packages().leaks(file, manifest).unwrap();
+        let lines: Vec<_> = found.iter().map(|l| l.line).collect();
+        assert_eq!(lines, [5, 8, 10]);
         let clean = "[dependencies]\nkepler-ecs = { workspace = true }\nserde = \"1\"\n";
         assert_eq!(packages().leaks(file, clean).unwrap(), []);
     }
