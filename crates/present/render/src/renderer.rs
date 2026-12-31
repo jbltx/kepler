@@ -4450,6 +4450,77 @@ mod tests {
             );
         }
 
+        /// What the card itself holds: the buffers and textures alive, and their bytes, as wgpu
+        /// counts them, come back to the same level for each preset after many switches. Only a
+        /// real card counts, and the noop device says zero, so CI's machine skips this.
+        #[test]
+        fn switching_presets_many_times_frees_the_buffers_and_textures_on_the_card() {
+            let Ok(gpu) = pollster::block_on(Gpu::new()) else {
+                use std::io::Write;
+                let _ = writeln!(std::io::stderr(), "SKIPPED the live buffers and textures");
+                return;
+            };
+            let live = || {
+                let hal = gpu.device().get_internal_counters().hal;
+                [
+                    hal.buffers.read(),
+                    hal.textures.read(),
+                    hal.buffer_memory.read(),
+                    hal.texture_memory.read(),
+                ]
+            };
+            const BOTH: &str = "
+                [preset.low]
+                samples = 1
+                shadow_pages = 1
+                stage.gtao = { on = false }
+                stage.bloom = { on = false }
+                [preset.high]
+                samples = 4
+                shadow_pages = 3
+                [preset.none]
+                samples = 1
+                shadow_pages = 1
+                stage.gtao = { on = false }
+                stage.bloom = { on = false }
+                stage.tone_map = { on = false }
+                [preset.all]
+                [preset.no_gtao]
+                stage.gtao = { on = false }
+                [preset.no_bloom]
+                stage.bloom = { on = false }
+            ";
+            let stages = Stages::built_in();
+            let presets = Presets::new(BOTH, POST).unwrap();
+            let mut renderer = Renderer::new(&gpu, crate::Canvas::FORMAT);
+            let canvas = crate::Canvas::new(&gpu, [64, 32]);
+            let things = [thing(BOX, 0.0, true)];
+            let mut seen: BTreeMap<String, [isize; 4]> = BTreeMap::new();
+            for round in 0..10 {
+                for name in ["high", "low", "none", "all", "no_gtao", "all", "no_bloom"] {
+                    let preset = presets.get(name, Platform::Desktop).unwrap();
+                    renderer.set_preset(&gpu, &preset, &stages).unwrap();
+                    renderer.draw(&gpu, &canvas.frame(), &VIEW, &things);
+                    // wgpu frees what a submitted frame used once the card is done with it.
+                    gpu.wait().unwrap();
+                    let now = live();
+                    let first = *seen.entry(name.into()).or_insert(now);
+                    assert_eq!(now, first, "{name} in round {round}");
+                }
+            }
+            // wgpu counts at all, so that equal levels mean something.
+            assert!(seen["none"][1] > 0, "{seen:?}");
+            let textures = |name: &str| seen[name][1];
+            assert!(
+                textures("high") > textures("low") && textures("low") > textures("none"),
+                "{seen:?}"
+            );
+            assert!(
+                textures("all") > textures("no_gtao") && textures("all") > textures("no_bloom"),
+                "{seen:?}"
+            );
+        }
+
         /// From no post effects to some with the same samples: the scene's own layers go.
         #[test]
         fn post_effects_free_the_layers_of_the_scene_without_them() {
