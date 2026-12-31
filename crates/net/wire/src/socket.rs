@@ -131,9 +131,10 @@ impl Listener {
                 // A slow handshake doesn't hold back the next.
                 tokio::spawn(async move {
                     let Ok(request) = incoming.await else { return };
-                    if let Ok(connection) = request.accept().await {
-                        let _ = accept.send(connection);
-                    }
+                    let _ = request
+                        .accept()
+                        .await
+                        .map(|connection| accept.send(connection));
                 });
             }
         });
@@ -298,10 +299,10 @@ impl Connection {
                     channel: Channel::Datagram,
                     bytes,
                 };
-                if to_game.send(received).is_err() {
-                    break;
-                }
+                // Ends once the game left.
+                to_game.send(received).ok()?;
             }
+            Some(())
         });
 
         let streams = connection.clone();
@@ -352,17 +353,13 @@ impl Connection {
         let stream = connection.clone();
         let ordered_room = Arc::clone(&room);
         runtime.spawn(async move {
-            let opened = if client {
-                match stream.open_bi().await {
-                    Ok(opening) => opening.await.ok(),
-                    Err(_) => None,
-                }
+            let pair = if client {
+                open_bi(&stream).await
             } else {
                 stream.accept_bi().await.ok()
             };
-            let Some((send, receive)) = opened else {
-                return;
-            };
+            // Nothing once the connection closed, which only a race shows.
+            let Some((send, receive)) = pair else { return };
             let breaks = stream.clone();
             tokio::spawn(async move {
                 if read_ordered(receive, arrive, most_in, &ordered_room)
@@ -373,7 +370,7 @@ impl Connection {
                     breaks.close(VarInt::from_u32(BROKEN), b"the ordered stream broke");
                 }
             });
-            write_ordered(send, to_send).await;
+            let _ = write_ordered(send, to_send).await;
         });
 
         Connection {
@@ -507,6 +504,11 @@ async fn send_alone(connection: wtransport::Connection, bytes: Vec<u8>) -> Optio
     write_whole(open(connection).await?, bytes).await
 }
 
+/// The ordered stream, from the client's side. Nothing if the connection closed.
+async fn open_bi(connection: &wtransport::Connection) -> Option<(SendStream, RecvStream)> {
+    connection.open_bi().await.ok()?.await.ok()
+}
+
 /// A new unidirectional stream, once the peer allows one more. Nothing if the connection closed.
 async fn open(connection: wtransport::Connection) -> Option<SendStream> {
     connection.open_uni().await.ok()?.await.ok()
@@ -592,13 +594,14 @@ async fn read_ordered(
 ) -> Result<(), Broken> {
     let mut frames = Frames::new(most);
     let mut piece = vec![0; PIECE];
-    loop {
+    let mut left = false;
+    while !left {
         take(room, PIECE).await;
         let n = match stream.read(&mut piece).await {
             Ok(Some(n)) => n,
             Ok(None) => {
                 room.add_permits(PIECE);
-                return Ok(());
+                break;
             }
             Err(_) => return Err(Broken),
         };
@@ -607,24 +610,27 @@ async fn read_ordered(
         // The messages keep the room of their bytes, and give back that of their lengths. A
         // message not yet whole keeps the room of what arrived of it.
         room.add_permits(4 * messages.len());
-        for bytes in messages {
+        // Once the game left, nothing reads the rest.
+        left = messages.into_iter().any(|bytes| {
             let received = Received {
                 channel: Channel::Ordered,
                 bytes,
             };
-            if to_game.send(received).is_err() {
-                return Ok(());
-            }
-        }
+            to_game.send(received).is_err()
+        });
     }
+    Ok(())
 }
 
-async fn write_ordered(mut stream: SendStream, mut to_send: queue::UnboundedReceiver<Vec<u8>>) {
+/// Writes each message on the ordered stream. Nothing once the connection closed.
+async fn write_ordered(
+    mut stream: SendStream,
+    mut to_send: queue::UnboundedReceiver<Vec<u8>>,
+) -> Option<()> {
     while let Some(bytes) = to_send.recv().await {
-        if stream.write_all(&frame(&bytes)).await.is_err() {
-            return;
-        }
+        stream.write_all(&frame(&bytes)).await.ok()?;
     }
+    Some(())
 }
 
 #[cfg(test)]
@@ -679,6 +685,60 @@ mod tests {
             *snapshot.lock().unwrap() = Some(b"newer".to_vec());
             ready.send_replace(());
             streams.add_permits(1);
+            drop(ready);
+            task.await.unwrap();
+
+            assert_eq!(*sent.lock().unwrap(), [b"newer".to_vec()]);
+            assert_eq!(sending.load(Ordering::Acquire), 0);
+        });
+    }
+
+    /// A stream that doesn't open sends nothing and no longer counts as going out. The next
+    /// snapshot still goes.
+    #[test]
+    fn a_snapshot_without_a_stream_is_not_sent() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let snapshot = Arc::new(Mutex::new(None));
+            let (ready, waiting) = watch::channel(());
+            let sending = Arc::new(AtomicUsize::new(0));
+            let (failing, failed) = oneshot::channel();
+            let mut failing = Some(failing);
+            // The first stream doesn't open, as on a connection that closes, then the next does.
+            let open = move || {
+                let stream = match failing.take() {
+                    Some(failing) => {
+                        let _ = failing.send(());
+                        None
+                    }
+                    None => Some(()),
+                };
+                async move { stream }
+            };
+            let sent = Arc::new(Mutex::new(vec![]));
+            let write = {
+                let sent = Arc::clone(&sent);
+                move |(), bytes| {
+                    sent.lock().unwrap().push(bytes);
+                    async { Some(()) }
+                }
+            };
+            let task = tokio::spawn(send_latest(
+                Arc::clone(&snapshot),
+                waiting,
+                Arc::clone(&sending),
+                open,
+                write,
+            ));
+
+            *snapshot.lock().unwrap() = Some(b"older".to_vec());
+            ready.send_replace(());
+            failed.await.unwrap();
+            assert!(sent.lock().unwrap().is_empty());
+            *snapshot.lock().unwrap() = Some(b"newer".to_vec());
+            ready.send_replace(());
             drop(ready);
             task.await.unwrap();
 
