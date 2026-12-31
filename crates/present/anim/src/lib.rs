@@ -2,8 +2,8 @@
 //!
 //! A [`Model`] comes from a GLB or `.gltf` file. [`Model::pose`] samples a clip at a time, and
 //! [`Model::skin`] moves the vertices with the joints of that pose, on the CPU. [`Clips`] maps what
-//! a character does in the game, a [`Doing`], to a clip of its model by name, so that new models
-//! drop in without code.
+//! a character does, a [`Doing`] of the project's [`States`], to a clip of its model by name, so
+//! that new models drop in without code.
 //!
 //! All of it is for the picture. A pose never goes back into the simulation, so it can't change a
 //! state hash. It still uses only `kepler-math` and `+ - * /`, so that a pose has the same bits
@@ -18,7 +18,7 @@ mod matrix;
 mod pose;
 mod share;
 
-pub use clips::{Animator, CLIPS, Clips, Doing, Signs, TICKS_PER_SECOND};
+pub use clips::{Animator, Clips, Doing, States, TICKS_PER_SECOND};
 pub use glb::Error;
 pub use ik::{FADE, Hint, Ik};
 pub use markers::{Constraint, FEET, Kind, Marker, Miss, Play};
@@ -28,8 +28,8 @@ pub use pose::{Pose, Rig, Skinned, Trs};
 use kepler_math::Vec3;
 use std::sync::Arc;
 
-/// A small model for tests and for the demo until the real ones come: a box of two bones, with a
-/// clip for each [`Doing`]. `tests/fixture.rs` makes it.
+/// A small model for tests and for the demo until the real ones come: a box of two bones, with the
+/// clips `idle`, `walk`, `cast`, `hit` and `death`. `tests/fixture.rs` makes it.
 pub const TEST_FIGURE: &[u8] = include_bytes!("../fixtures/two-bones.glb");
 
 /// What a glTF file holds that a picture needs: nodes, skins, meshes, pictures, clips, cameras and
@@ -290,6 +290,8 @@ pub struct Clip {
     pub markers: Vec<Marker>,
     /// How it changes the weights of the morph targets of nodes.
     pub morphs: Vec<Morph>,
+    /// Whether the picture plays it again and again. [`Clips::fit`] says it.
+    pub loops: bool,
 }
 
 /// A channel of a clip that sets the weights of the morph targets of a node.

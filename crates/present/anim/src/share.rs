@@ -68,6 +68,7 @@ impl Model {
             channels,
             markers: vec![],
             morphs,
+            loops: false,
         });
         Ok(self.clips.len() - 1)
     }

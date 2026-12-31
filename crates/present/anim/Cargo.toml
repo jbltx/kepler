@@ -15,4 +15,5 @@ kepler-math = { workspace = true }
 png = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+toml = { workspace = true }
 zune-jpeg = { workspace = true }

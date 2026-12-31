@@ -3,12 +3,56 @@
 //! `KEPLER_BLESS=1 cargo test -p kepler-anim --test fixture` writes the file again after a change
 //! here.
 
-use kepler_anim::{Animator, Clips, Doing, Model, Signs, TEST_FIGURE};
+use kepler_anim::{Animator, Clips, Doing, Model, States, TEST_FIGURE};
 use kepler_math::{Quat, Vec3};
 use serde_json::{Value, json};
 use std::f32::consts::PI;
 
 const HALF: f32 = 0.25;
+
+/// The states of the tests. The fixture has no clip of its own for running or for standing up.
+const STATES: &str = r#"
+rest = "idle"
+[[state]]
+name = "fall"
+when = "fallen"
+clips = ["death"]
+[[state]]
+name = "hurt"
+when = "hurt"
+clips = ["hit"]
+[[state]]
+name = "act"
+when = "acting"
+clips = ["cast"]
+[[state]]
+name = "walk"
+when = "moving"
+clips = ["walk"]
+loops = true
+[[state]]
+name = "run"
+clips = ["run"]
+loops = true
+otherwise = "walk"
+[[state]]
+name = "stand-up"
+clips = ["stand-up"]
+after = "fall"
+[[state]]
+name = "idle"
+clips = ["idle"]
+loops = true
+"#;
+
+fn states() -> States {
+    States::new(STATES).unwrap()
+}
+
+/// The state of the tests with this name.
+fn named(name: &str) -> Doing {
+    states().get(name).unwrap()
+}
 const ARRAY_BUFFER: u32 = 34962;
 const ELEMENT_ARRAY_BUFFER: u32 = 34963;
 
@@ -302,61 +346,29 @@ fn a_child_joint_moves_with_its_parent() {
 #[test]
 fn the_clip_follows_what_the_character_does() {
     let model = model();
-    let clips = Clips::new(&model);
+    let clips = Clips::new(&model, &states());
     let name = |clip: Option<usize>| clip.map(|c| model.clips[c].name.as_str());
     for (doing, want) in [
-        (Doing::Idle, "idle"),
-        (Doing::Walking, "walk"),
-        (Doing::Casting, "cast"),
-        (Doing::Hit, "hit"),
-        (Doing::Down, "death"),
+        ("idle", "idle"),
+        ("walk", "walk"),
+        ("act", "cast"),
+        ("hurt", "hit"),
+        ("fall", "death"),
     ] {
-        assert_eq!(name(clips.get(doing)), Some(want));
+        assert_eq!(name(clips.get(named(doing))), Some(want));
     }
 
-    // Walks for a while, gets hit, then goes down.
-    let mut animator = Animator::new(Doing::Idle, 0);
+    // Walks for a while, gets hurt, then falls.
+    let mut animator = Animator::new(named("idle"), 0);
     let mut seen = vec![];
     for (tick, signs) in [
-        (
-            1,
-            Signs {
-                is_moving: true,
-                ..Signs::default()
-            },
-        ),
-        (
-            30,
-            Signs {
-                is_moving: true,
-                ..Signs::default()
-            },
-        ),
-        (
-            40,
-            Signs {
-                was_hit: true,
-                is_moving: true,
-                ..Signs::default()
-            },
-        ),
-        (
-            200,
-            Signs {
-                is_down: true,
-                was_hit: true,
-                ..Signs::default()
-            },
-        ),
-        (
-            500,
-            Signs {
-                is_down: true,
-                ..Signs::default()
-            },
-        ),
+        (1, &["moving"][..]),
+        (30, &["moving"]),
+        (40, &["hurt", "moving"]),
+        (200, &["fallen", "hurt"]),
+        (500, &["fallen"]),
     ] {
-        animator.update(Doing::of(signs), tick);
+        animator.update(states().of(signs), tick);
         let (clip, seconds) = animator.time(&model, &clips, tick, 0.5);
         seen.push((name(clip).unwrap(), seconds));
     }
@@ -375,8 +387,8 @@ fn the_clip_follows_what_the_character_does() {
         assert_eq!(*got, name);
         assert!((seconds - want).abs() < 1e-6, "{name}: {seconds} {want}");
     }
-    let mut walking = Animator::new(Doing::Walking, 0);
-    walking.update(Doing::Walking, 90);
+    let mut walking = Animator::new(named("walk"), 0);
+    walking.update(named("walk"), 90);
     let (_, seconds) = walking.time(&model, &clips, 90, 0.0);
     assert!((seconds - 0.5).abs() < 1e-6, "{seconds}");
 }
@@ -385,13 +397,13 @@ fn the_clip_follows_what_the_character_does() {
 #[test]
 fn a_clip_plays_at_its_rate_without_a_jump() {
     let model = model();
-    let clips = Clips::new(&model);
-    let mut walking = Animator::new(Doing::Walking, 0);
-    walking.update_at_rate(Doing::Walking, 0, 0.5);
+    let clips = Clips::new(&model, &states());
+    let mut walking = Animator::new(named("walk"), 0);
+    walking.update_at_rate(named("walk"), 0, 0.5);
     let at = |a: &Animator, tick, part| a.time(&model, &clips, tick, part).1;
     // Half a second of the clip in a second of the game.
     assert!((at(&walking, 30, 0.0) - 0.25).abs() < 1e-6);
-    walking.update_at_rate(Doing::Walking, 30, 1.5);
+    walking.update_at_rate(named("walk"), 30, 1.5);
     assert!((at(&walking, 30, 0.0) - 0.25).abs() < 1e-6);
     // The tick before the update, and part of the way to it, at the new rate.
     let before = at(&walking, 29, 0.5);
@@ -401,37 +413,59 @@ fn a_clip_plays_at_its_rate_without_a_jump() {
     );
     assert!((at(&walking, 40, 0.0) - (0.25 + 10.0 / 60.0 * 1.5)).abs() < 1e-6);
     // A clip that starts again starts at rate 1, and before it began it is at its start.
-    walking.update_at_rate(Doing::Idle, 50, 3.0);
-    walking.update(Doing::Idle, 50);
+    walking.update_at_rate(named("idle"), 50, 3.0);
+    walking.update(named("idle"), 50);
     assert!((at(&walking, 49, 0.5) - 0.5 / 60.0).abs() < 1e-6);
     // A rate that isn't above 0 plays at 1.
-    let mut stuck = Animator::new(Doing::Walking, 0);
-    stuck.update_at_rate(Doing::Walking, 0, f32::NAN);
+    let mut stuck = Animator::new(named("walk"), 0);
+    stuck.update_at_rate(named("walk"), 0, f32::NAN);
     assert!((at(&stuck, 30, 0.0) - 0.5).abs() < 1e-6);
 }
 
 #[test]
 fn a_model_without_a_clip_plays_idle_or_rests() {
     let model = model();
-    let clips = Clips::with_names(&model, &[(Doing::Idle, &["IDLE"])]);
-    assert_eq!(clips.get(Doing::Casting), model.clip("idle"));
-    let none = Clips::with_names(&model, &[(Doing::Idle, &["sleep"])]);
-    assert_eq!(none.get(Doing::Walking), None);
+    let only = |idle: &str| {
+        let text = format!(
+            "rest = \"idle\"\n[[state]]\nname = \"act\"\n[[state]]\nname = \"idle\"\nclips = [\"{idle}\"]\n"
+        );
+        States::new(&text).unwrap()
+    };
+    let states = only("IDLE");
+    let clips = Clips::new(&model, &states);
+    assert_eq!(clips.get(states.get("act").unwrap()), model.clip("idle"));
+    let states = only("sleep");
+    let none = Clips::new(&model, &states);
+    assert_eq!(none.get(states.get("act").unwrap()), None);
     assert_eq!(model.pose(None, 0.3), model.rest());
 }
 
 #[test]
 fn a_model_without_a_run_clip_runs_with_its_walk() {
     let model = model();
-    let clips = Clips::new(&model);
-    assert!(!clips.has(Doing::Running) && clips.has(Doing::Walking));
-    assert_eq!(clips.get(Doing::Running), model.clip("walk"));
-    let run = Clips::with_names(
-        &model,
-        &[(Doing::Walking, &["walk"]), (Doing::Running, &["cast"])],
-    );
-    assert!(run.has(Doing::Running));
-    assert_eq!(run.get(Doing::Running), model.clip("cast"));
+    let clips = Clips::new(&model, &states());
+    assert!(!clips.has(named("run")) && clips.has(named("walk")));
+    assert_eq!(clips.get(named("run")), model.clip("walk"));
+    let states = States::new(&STATES.replace("clips = [\"run\"]", "clips = [\"cast\"]")).unwrap();
+    let run = Clips::new(&model, &states);
+    assert!(run.has(named("run")));
+    assert_eq!(run.get(named("run")), model.clip("cast"));
+}
+
+/// Only the clips of looping states loop, also when another state shares their clip.
+#[test]
+fn the_clips_of_looping_states_loop() {
+    let mut model = model();
+    let clips = Clips::fit(&mut model, &states());
+    let loops: Vec<_> = (model.clips.iter())
+        .filter(|c| c.loops)
+        .map(|c| c.name.as_str())
+        .collect();
+    assert_eq!(loops, ["idle", "walk"]);
+    assert!(model.loops(model.clip("walk").unwrap()));
+    assert!(!model.loops(model.clip("cast").unwrap()));
+    assert!(!model.loops(99));
+    assert_eq!(clips, Clips::new(&model, &states()));
 }
 
 #[test]
@@ -463,48 +497,65 @@ fn broken_files_are_refused_with_a_reason() {
 #[test]
 fn up_from_down_it_rises_until_the_clip_ends() {
     let model = model();
-    // The fixture has no clip for rising: its walk stands in, one second long.
-    let clips = Clips::with_names(
-        &model,
-        &[
-            (Doing::Idle, &["idle"]),
-            (Doing::Hit, &["hit"]),
-            (Doing::Down, &["death"]),
-            (Doing::Rising, &["walk"]),
-        ],
-    );
-    let mut animator = Animator::new(Doing::Down, 0);
+    // The fixture has no clip for standing up: its walk stands in, one second long.
+    let standing = States::new(&STATES.replace("[\"stand-up\"]", "[\"walk\"]")).unwrap();
+    let clips = Clips::new(&model, &standing);
+    let (idle, fall, up) = (named("idle"), named("fall"), named("stand-up"));
+    let mut animator = Animator::new(fall, 0);
     let mut seen = vec![];
     for tick in [10, 11, 40, 70, 71, 72] {
-        let doing = animator.rising(Doing::Idle, &model, &clips, tick);
+        let doing = animator.after(idle, &model, &clips, tick);
         animator.update(doing, tick);
         seen.push((tick, animator.doing()));
     }
     assert_eq!(
         seen,
         [
-            (10, Doing::Rising),
-            (11, Doing::Rising),
-            (40, Doing::Rising),
+            (10, up),
+            (11, up),
+            (40, up),
             // A second after it began.
-            (70, Doing::Idle),
-            (71, Doing::Idle),
-            (72, Doing::Idle),
+            (70, idle),
+            (71, idle),
+            (72, idle),
         ]
     );
     assert_eq!(animator.time(&model, &clips, 71, 0.0).0, model.clip("idle"));
 
-    // Anything but standing ends it, and only down leads to it.
-    let mut rising = Animator::new(Doing::Down, 0);
-    rising.update(Doing::Rising, 1);
-    for doing in [Doing::Walking, Doing::Hit, Doing::Down, Doing::Casting] {
-        assert_eq!(rising.rising(doing, &model, &clips, 2), doing);
+    // Anything but resting ends it, and only falling leads to it.
+    let mut rising = Animator::new(fall, 0);
+    rising.update(up, 1);
+    for doing in [named("walk"), named("hurt"), fall, named("act")] {
+        assert_eq!(rising.after(doing, &model, &clips, 2), doing);
     }
-    let hit = Animator::new(Doing::Hit, 0);
-    assert_eq!(hit.rising(Doing::Idle, &model, &clips, 1), Doing::Idle);
+    let hurt = Animator::new(named("hurt"), 0);
+    assert_eq!(hurt.after(idle, &model, &clips, 1), idle);
 
-    // A model without a clip of its own for rising stands at once.
-    let down = Animator::new(Doing::Down, 0);
-    let without = Clips::with_names(&model, &[(Doing::Idle, &["idle"])]);
-    assert_eq!(down.rising(Doing::Idle, &model, &without, 1), Doing::Idle);
+    // A model without a clip of its own for standing up rests at once.
+    let down = Animator::new(fall, 0);
+    let without = Clips::new(&model, &states());
+    assert_eq!(down.after(idle, &model, &without, 1), idle);
+}
+
+#[test]
+fn a_state_after_one_with_an_after_plays_once_that_ends() {
+    let model = model();
+    // Stand-up plays the walk, one second long, then dust plays the cast.
+    let chain = STATES.replace("[\"stand-up\"]", "[\"walk\"]")
+        + "[[state]]\nname = \"dust\"\nclips = [\"cast\"]\nafter = \"stand-up\"\n";
+    let chain = States::new(&chain).unwrap();
+    let clips = Clips::new(&model, &chain);
+    let named = |name| chain.get(name).unwrap();
+    let (idle, up, dust) = (named("idle"), named("stand-up"), named("dust"));
+    let cast = model.clips[model.clip("cast").unwrap()].seconds;
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // A few seconds.
+    let dust_ends = 70 + (cast * 60.0).ceil() as u64;
+    let mut animator = Animator::new(named("fall"), 0);
+    let mut seen = vec![];
+    for tick in [10, 69, 70, dust_ends - 1, dust_ends, dust_ends + 1] {
+        let doing = animator.after(idle, &model, &clips, tick);
+        animator.update(doing, tick);
+        seen.push(animator.doing());
+    }
+    assert_eq!(seen, [up, up, dust, dust, idle, idle]);
 }
