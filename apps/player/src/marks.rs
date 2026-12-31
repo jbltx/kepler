@@ -3,7 +3,7 @@
 //! `cargo xtask anim` runs, prints it for any model.
 
 use crate::figure::{Character, Characters};
-use kepler_anim::{Doing, Kind, Play};
+use kepler_anim::{Kind, Play};
 use kepler_arena::{BODY, DOCUMENTS, WALK_SPEED};
 use std::fmt::Write;
 
@@ -76,10 +76,10 @@ fn of(name: &'static str, character: &Character, speed: f32) -> Vec<Row> {
     let from = character.run_from(scale);
     // Each clip that goes, and the speed at which to measure it.
     let mut goes = vec![];
-    if character.clips.has(Doing::Running) {
-        goes.push((Doing::Running, from.map_or(speed, |f| f.max(speed))));
+    if character.clips.has(character.named.run) {
+        goes.push((character.named.run, from.map_or(speed, |f| f.max(speed))));
     }
-    goes.push((Doing::Walking, from.map_or(speed, |f| f.min(speed))));
+    goes.push((character.named.walk, from.map_or(speed, |f| f.min(speed))));
     let mut rows = vec![];
     for (clip, c) in model.clips.iter().enumerate() {
         let gait = goes

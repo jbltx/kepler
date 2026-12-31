@@ -1,111 +1,238 @@
 use crate::Model;
+use serde::Deserialize;
 
 /// The ticks of the simulation in a second.
 pub const TICKS_PER_SECOND: f32 = 60.0;
 
-/// What a character does in the game, as far as its clip goes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Doing {
-    Idle,
-    Walking,
-    /// Walking fast. [`Doing::of`] never says it: the picture picks it from the speed, and a model
-    /// without a run clip plays its walk.
-    Running,
-    Casting,
-    Hit,
-    Down,
-    /// Getting up after [`Doing::Down`], as the hero does with a life left. [`Doing::of`] never
-    /// says it: see [`Animator::rising`].
-    Rising,
-}
-
-/// What the picture knows about a character, from its state and the ticks before.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Signs {
-    pub is_down: bool,
-    /// It lost Health a moment ago.
-    pub was_hit: bool,
-    pub is_casting: bool,
-    pub is_moving: bool,
-}
+/// One state of a project's [`States`], by its place in them. What a character does, as far as
+/// its clip goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Doing(u16);
 
 impl Doing {
-    /// The one that matters most: down, then hit, then casting, then walking. Walking stands for
-    /// any speed: the picture may run instead.
-    #[must_use]
-    pub fn of(signs: Signs) -> Self {
-        if signs.is_down {
-            Self::Down
-        } else if signs.was_hit {
-            Self::Hit
-        } else if signs.is_casting {
-            Self::Casting
-        } else if signs.is_moving {
-            Self::Walking
-        } else {
-            Self::Idle
+    fn index(self) -> usize {
+        usize::from(self.0)
+    }
+}
+
+/// A state as a `states.toml` writes it.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct State {
+    name: String,
+    /// The sign that picks it. See [`States::of`].
+    #[serde(default)]
+    when: Option<String>,
+    /// The names of its clip. The first one that a model has wins.
+    #[serde(default)]
+    clips: Vec<String>,
+    #[serde(default)]
+    loops: bool,
+    /// The state whose clip it plays when the model has none of its own.
+    #[serde(default)]
+    otherwise: Option<String>,
+    /// It plays instead of the rest state right after this one, until its clip ends.
+    #[serde(default)]
+    after: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct File {
+    rest: String,
+    #[serde(default)]
+    state: Vec<State>,
+}
+
+/// The states of a character's picture: the project's `states.toml`. The engine ships no entries.
+///
+/// ```toml
+/// rest = "idle"             # What it does without a sign. Its clip also stands in for a missing one.
+///
+/// # The first state whose sign holds wins, so the one that matters most comes first.
+/// [[state]]
+/// name = "fall"
+/// when = "fallen"           # A sign the game gives. Leave it out for a state the game picks itself.
+/// clips = ["fall", "down"]  # The names of its clip. The first one that a model has wins.
+///
+/// [[state]]
+/// name = "walk"
+/// when = "moving"
+/// clips = ["walk"]
+/// loops = true              # Its clip starts again at its end. The others hold their last pose.
+///
+/// [[state]]
+/// name = "run"
+/// clips = ["run"]
+/// loops = true
+/// otherwise = "walk"        # Plays the clip of walk when the model has none of its own.
+///
+/// [[state]]
+/// name = "stand-up"
+/// clips = ["stand-up"]
+/// after = "fall"            # Instead of the rest state right after fall, until its clip ends.
+///
+/// [[state]]
+/// name = "idle"
+/// clips = ["idle"]
+/// loops = true
+/// ```
+///
+/// A clip name matches without regard to case, and also after the last `|`, as Blender writes
+/// `Armature|Walk`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct States {
+    states: Vec<State>,
+    rest: Doing,
+    /// Of each state, in their order.
+    otherwise: Vec<Option<Doing>>,
+    after: Vec<Option<Doing>>,
+}
+
+impl States {
+    /// Reads a `states.toml`.
+    ///
+    /// # Errors
+    /// If it doesn't parse, two states share a name, `rest`, `otherwise` or `after` names no
+    /// state, a state is `otherwise` or `after` itself, two states share a sign, or there are more
+    /// states than a [`Doing`] can count.
+    pub fn new(text: &str) -> Result<Self, String> {
+        let file: File = toml::from_str(text).map_err(|e| format!("states.toml: {e}"))?;
+        let states = file.state;
+        if states.len() > usize::from(u16::MAX) {
+            return Err("states.toml: too many states".into());
         }
+        let find = |name: &str| {
+            let at = states.iter().position(|s| s.name == name)?;
+            u16::try_from(at).ok().map(Doing)
+        };
+        for (at, state) in states.iter().enumerate() {
+            let fail = |why: &str| Err(format!("states.toml: {}: {why}", state.name));
+            if states[..at].iter().any(|s| s.name == state.name) {
+                return fail("another state has this name");
+            }
+            if state.when.is_some() && states[..at].iter().any(|s| s.when == state.when) {
+                return fail("another state has its sign, and comes first");
+            }
+            for (key, name) in [("otherwise", &state.otherwise), ("after", &state.after)] {
+                if let Some(name) = name {
+                    if *name == state.name {
+                        return fail(&format!("it is its own {key}"));
+                    }
+                    if find(name).is_none() {
+                        return fail(&format!("{key}: no state {name}"));
+                    }
+                }
+            }
+        }
+        let rest = find(&file.rest).ok_or(format!("states.toml: rest: no state {}", file.rest))?;
+        let names = |of: fn(&State) -> &Option<String>| {
+            states
+                .iter()
+                .map(|s| of(s).as_deref().and_then(find))
+                .collect()
+        };
+        Ok(Self {
+            otherwise: names(|s| &s.otherwise),
+            after: names(|s| &s.after),
+            states,
+            rest,
+        })
+    }
+
+    /// The state with this name.
+    #[must_use]
+    pub fn get(&self, name: &str) -> Option<Doing> {
+        let at = self.states.iter().position(|s| s.name == name)?;
+        u16::try_from(at).ok().map(Doing)
+    }
+
+    #[must_use]
+    pub fn name(&self, doing: Doing) -> &str {
+        &self.states[doing.index()].name
+    }
+
+    /// What a character does without a sign.
+    #[must_use]
+    pub fn rest(&self) -> Doing {
+        self.rest
+    }
+
+    /// The first state whose sign is one of `signs`, else the rest state.
+    #[must_use]
+    pub fn of(&self, signs: &[&str]) -> Doing {
+        let held = |s: &State| s.when.as_deref().is_some_and(|w| signs.contains(&w));
+        self.states
+            .iter()
+            .position(held)
+            .and_then(|at| u16::try_from(at).ok())
+            .map_or(self.rest, Doing)
     }
 
     /// Whether its clip starts again at its end. The others hold their last pose.
     #[must_use]
-    pub fn loops(self) -> bool {
-        matches!(self, Self::Idle | Self::Walking | Self::Running)
+    pub fn loops(&self, doing: Doing) -> bool {
+        self.states[doing.index()].loops
     }
 
-    fn index(self) -> usize {
-        self as usize
+    /// The states in their order.
+    pub fn iter(&self) -> impl Iterator<Item = Doing> {
+        (0..self.states.len()).filter_map(|at| u16::try_from(at).ok().map(Doing))
     }
 }
 
-/// The names of the clip for each [`Doing`]. The first one that a model has wins. A name matches
-/// without regard to case, and also after the last `|`, as Blender writes `Armature|Walk`.
-pub const CLIPS: [(Doing, &[&str]); 7] = [
-    (Doing::Idle, &["idle"]),
-    (Doing::Walking, &["walk", "run"]),
-    (Doing::Running, &["run"]),
-    (Doing::Casting, &["cast", "attack", "claw"]),
-    (Doing::Hit, &["hit", "hurt"]),
-    (Doing::Down, &["death", "die", "down"]),
-    (Doing::Rising, &["rise", "stand-up", "get-up"]),
-];
-
-/// The clip of a model for each [`Doing`].
+/// The clip of a model for each state of [`States`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Clips {
-    chosen: [Option<usize>; 7],
+    states: States,
+    chosen: Vec<Option<usize>>,
 }
 
 impl Clips {
-    /// With the names of [`CLIPS`].
+    /// Picks the clip of each state of `states` in `model` by its names.
     #[must_use]
-    pub fn new(model: &Model) -> Self {
-        Self::with_names(model, &CLIPS)
-    }
-
-    #[must_use]
-    pub fn with_names(model: &Model, names: &[(Doing, &[&str])]) -> Self {
-        let mut chosen = [None; 7];
-        for (doing, names) in names {
-            chosen[doing.index()] = names.iter().find_map(|name| {
-                model
-                    .clips
-                    .iter()
-                    .position(|clip| matches(&clip.name, name))
-            });
+    pub fn new(model: &Model, states: &States) -> Self {
+        let chosen = (states.states.iter())
+            .map(|state| {
+                state.clips.iter().find_map(|name| {
+                    model
+                        .clips
+                        .iter()
+                        .position(|clip| matches(&clip.name, name))
+                })
+            })
+            .collect();
+        Self {
+            states: states.clone(),
+            chosen,
         }
-        Self { chosen }
     }
 
-    /// The clip for `doing`. A model without one plays its idle clip, and without that its rest
-    /// pose. Without a run clip it plays its walk.
+    /// As [`Clips::new`], and marks each clip of `model` that a looping state plays as one that
+    /// loops. See [`Model::loops`].
+    pub fn fit(model: &mut Model, states: &States) -> Self {
+        let clips = Self::new(model, states);
+        for (at, clip) in model.clips.iter_mut().enumerate() {
+            clip.loops = states
+                .iter()
+                .any(|doing| states.loops(doing) && clips.get(doing) == Some(at));
+        }
+        clips
+    }
+
+    #[must_use]
+    pub fn states(&self) -> &States {
+        &self.states
+    }
+
+    /// The clip for `doing`. A model without one plays the clip of its `otherwise` state, then
+    /// that of the rest state, and without that its rest pose.
     #[must_use]
     pub fn get(&self, doing: Doing) -> Option<usize> {
-        let mut chosen = self.chosen[doing.index()];
-        if doing == Doing::Running {
-            chosen = chosen.or(self.chosen[Doing::Walking.index()]);
-        }
-        chosen.or(self.chosen[Doing::Idle.index()])
+        let otherwise = self.states.otherwise[doing.index()];
+        (self.chosen[doing.index()])
+            .or_else(|| otherwise.and_then(|o| self.chosen[o.index()]))
+            .or(self.chosen[self.states.rest.index()])
     }
 
     /// Whether the model has a clip of its own for `doing`, without falling back to another.
@@ -176,27 +303,25 @@ impl Animator {
         self.doing
     }
 
-    /// `doing`, or [`Doing::Rising`] when the character just got up and would only stand: from
-    /// [`Doing::Down`] until the clip of rising ends at `tick`. Anything else, such as a walk or a
-    /// hit, ends it at once. A model without a clip of its own for rising stands at once.
+    /// `doing`, or a state with an `after` when the character just left that state and would
+    /// only rest: until the clip of the state with the `after` ends at `tick`. Anything else, such
+    /// as a walk, ends it at once. A model without a clip of its own for it rests at once.
     #[must_use]
-    pub fn rising(&self, doing: Doing, model: &Model, clips: &Clips, tick: u64) -> Doing {
-        if doing != Doing::Idle || !clips.has(Doing::Rising) {
+    pub fn after(&self, doing: Doing, model: &Model, clips: &Clips, tick: u64) -> Doing {
+        let states = clips.states();
+        if doing != states.rest {
             return doing;
         }
-        match self.doing {
-            Doing::Down => Doing::Rising,
-            Doing::Rising => {
-                let (clip, seconds) = self.time(model, clips, tick, 0.0);
-                let length = clip.map_or(0.0, |c| model.clips[c].seconds);
-                if seconds < length {
-                    Doing::Rising
-                } else {
-                    doing
-                }
-            }
-            _ => doing,
+        let follows = |state: Doing| clips.has(state) && states.after[state.index()].is_some();
+        if follows(self.doing) {
+            let (clip, seconds) = self.time(model, clips, tick, 0.0);
+            let length = clip.map_or(0.0, |c| model.clips[c].seconds);
+            return if seconds < length { self.doing } else { doing };
         }
+        states
+            .iter()
+            .find(|&s| follows(s) && states.after[s.index()] == Some(self.doing))
+            .unwrap_or(doing)
     }
 
     /// The clip, and the time in it at `tick` and `part` of the next one. A loop starts again at
@@ -214,7 +339,7 @@ impl Animator {
         } + part;
         let seconds = self.seconds + ticks / TICKS_PER_SECOND * self.rate;
         let length = clip.map_or(0.0, |c| model.clips[c].seconds);
-        let seconds = if self.doing.loops() && length > 0.0 {
+        let seconds = if clips.states.loops(self.doing) && length > 0.0 {
             // `%` on floats is exact.
             let s = seconds % length;
             if s < 0.0 { s + length } else { s }
@@ -229,31 +354,75 @@ impl Animator {
 mod tests {
     use super::*;
 
+    const STATES: &str = r#"
+        rest = "idle"
+        [[state]]
+        name = "fall"
+        when = "fallen"
+        clips = ["fall"]
+        [[state]]
+        name = "wave"
+        when = "waving"
+        [[state]]
+        name = "walk"
+        when = "moving"
+        loops = true
+        [[state]]
+        name = "run"
+        loops = true
+        otherwise = "walk"
+        [[state]]
+        name = "stand-up"
+        after = "fall"
+        [[state]]
+        name = "idle"
+        loops = true
+    "#;
+
     #[test]
-    fn what_matters_most_wins() {
-        let all = Signs {
-            is_down: true,
-            was_hit: true,
-            is_casting: true,
-            is_moving: true,
-        };
-        assert_eq!(Doing::of(all), Doing::Down);
-        let all = Signs {
-            is_down: false,
-            ..all
-        };
-        assert_eq!(Doing::of(all), Doing::Hit);
-        let all = Signs {
-            was_hit: false,
-            ..all
-        };
-        assert_eq!(Doing::of(all), Doing::Casting);
-        let all = Signs {
-            is_casting: false,
-            ..all
-        };
-        assert_eq!(Doing::of(all), Doing::Walking);
-        assert_eq!(Doing::of(Signs::default()), Doing::Idle);
+    fn the_first_state_whose_sign_holds_wins() {
+        let states = States::new(STATES).unwrap();
+        let named = |name| states.get(name).unwrap();
+        let all = ["moving", "waving", "fallen"];
+        assert_eq!(states.of(&all), named("fall"));
+        assert_eq!(states.of(&all[..2]), named("wave"));
+        assert_eq!(states.of(&all[..1]), named("walk"));
+        assert_eq!(states.of(&[]), named("idle"));
+        assert_eq!(states.of(&["unknown"]), states.rest());
+        assert_eq!(states.name(named("run")), "run");
+        let loops: Vec<_> = states.iter().map(|d| states.loops(d)).collect();
+        assert_eq!(loops, [false, false, true, true, false, true]);
+    }
+
+    #[test]
+    fn a_broken_table_is_refused_with_a_reason() {
+        let refused = |text: &str| States::new(text).unwrap_err();
+        let one = "rest = \"a\"\n[[state]]\nname = \"a\"\n";
+        assert!(States::new(one).is_ok());
+        assert_eq!(
+            refused("rest = \"b\"\n[[state]]\nname = \"a\"\n"),
+            "states.toml: rest: no state b"
+        );
+        assert_eq!(
+            refused(&format!("{one}[[state]]\nname = \"a\"\n")),
+            "states.toml: a: another state has this name"
+        );
+        assert_eq!(
+            refused(&format!(
+                "{one}when = \"s\"\n[[state]]\nname = \"b\"\nwhen = \"s\"\n"
+            )),
+            "states.toml: b: another state has its sign, and comes first"
+        );
+        assert_eq!(
+            refused(&format!("{one}otherwise = \"c\"\n")),
+            "states.toml: a: otherwise: no state c"
+        );
+        assert_eq!(
+            refused(&format!("{one}after = \"a\"\n")),
+            "states.toml: a: it is its own after"
+        );
+        assert!(refused("[[state]]\nname = \"a\"\n").starts_with("states.toml: "));
+        assert!(refused(&format!("{one}speed = 2\n")).contains("speed"));
     }
 
     #[test]
@@ -263,11 +432,5 @@ mod tests {
         assert!(matches(" idle ", "idle"));
         assert!(!matches("Walking", "walk"));
         assert!(!matches("Walk|Armature", "walk"));
-    }
-
-    #[test]
-    fn only_idle_walking_and_running_loop() {
-        let loops: Vec<_> = CLIPS.iter().map(|(d, _)| d.loops()).collect();
-        assert_eq!(loops, [true, true, true, false, false, false, false]);
     }
 }

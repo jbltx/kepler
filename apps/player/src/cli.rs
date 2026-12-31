@@ -357,7 +357,8 @@ fn read_model(path: &Path) -> Result<Character> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => return Err(format!("{}: {e}", beside.display()).into()),
     };
-    let character = Character::new(&bytes, markers.as_deref())
+    let states = crate::arena::states();
+    let character = Character::new(&bytes, markers.as_deref(), &states)
         .map_err(|e| format!("{}: {e}", path.display()))?;
     Ok(character)
 }

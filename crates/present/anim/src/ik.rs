@@ -527,6 +527,7 @@ mod tests {
                 channels: vec![hips],
                 markers: vec![],
                 morphs: vec![],
+                loops: false,
             }],
             cameras: vec![],
             lights: vec![],
