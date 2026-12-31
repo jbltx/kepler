@@ -71,6 +71,9 @@ pub struct Player<S: Show> {
     rewind_due: bool,
     /// The newest snapshot of the server, to go back to when the person stops driving.
     snapshot: Option<Vec<u8>>,
+    /// The server's snapshot corrected the prediction in this frame, and where each part of the own
+    /// hero was shown before. [`predict`](Self::predict) shows it.
+    corrected: Option<BTreeMap<(Entity, u16), Vec3>>,
 }
 
 /// Who owns a run that the player only shows.
@@ -120,6 +123,7 @@ impl<S: Show> Player<S> {
             rewind: None,
             rewind_due: false,
             snapshot: None,
+            corrected: None,
         }
     }
 
@@ -272,6 +276,7 @@ impl<S: Show> Player<S> {
             self.places.clear();
             self.rewind = None;
             self.rewind_due = false;
+            self.corrected = None;
             // What was shown was the guess, so the server's state doesn't blend from it. The show
             // forgets it too: the server's state is older than what the show remembers, such as
             // a predicted hit.
@@ -365,7 +370,20 @@ impl<S: Show> Player<S> {
             self.before = before.map(|seen| (seen.key, seen.thing.at)).collect();
             self.clock = Clock::default();
         }
-        self.now = self.show.see(&self.game);
+        if self.predicting {
+            // `predict` shows it, once in the frame: the others' way on the screen goes on from the
+            // frame before.
+            self.corrected = Some(was);
+        } else {
+            self.now = self.see();
+            self.correct(&BTreeMap::new());
+        }
+        Ok(())
+    }
+
+    /// Shows each part of the own hero where it was, `was`, before the correction that the game
+    /// shows now, and moves it to where it is a step a frame.
+    fn correct(&mut self, was: &BTreeMap<(Entity, u16), Vec3>) {
         let smoothing = kepler_client::Smoothing::DEFAULT;
         let mut offsets = std::mem::take(&mut self.offsets);
         // Something new, or gone, has no place to be shown from.
@@ -378,7 +396,6 @@ impl<S: Show> Player<S> {
         }
         offsets.retain(|_, offset| *offset != kepler_client::Offset::default());
         self.offsets = offsets;
-        Ok(())
     }
 
     /// The server's state again, which it already restored, without what was predicted.
@@ -416,8 +433,12 @@ impl<S: Show> Player<S> {
             self.predict_tick()?;
             ran += 1;
         }
-        if ran > 0 {
-            self.now = self.show.see(&self.game);
+        let corrected = self.corrected.take();
+        if ran > 0 || corrected.is_some() {
+            self.now = self.see();
+        }
+        if let Some(was) = corrected {
+            self.correct(&was);
         }
         for offset in self.offsets.values_mut() {
             offset.frame(&kepler_client::Smoothing::DEFAULT);
@@ -444,6 +465,24 @@ impl<S: Show> Player<S> {
         self.predicted.insert(tick + 1, self.hash()?);
         self.places.insert(tick + 1, self.places_now());
         Ok(())
+    }
+
+    /// What there is to see now. While predicting, the others turn and walk on the way that they
+    /// are shown on, where the server had them, so that a move that the server refuses never shows
+    /// on them: not in their place, and not in where they face.
+    fn see(&mut self) -> Vec<Seen> {
+        if !self.predicting {
+            return self.show.see(&self.game);
+        }
+        let focus = self.focus();
+        let shown = (self.places_now().into_keys())
+            .filter(|entity| Some(*entity) != focus)
+            .filter_map(|entity| {
+                let [x, y, z] = self.others.at(&entity)?;
+                Some((entity, Vec3::new(x, y, z)))
+            })
+            .collect();
+        self.show.see_shown(&self.game, &shown)
     }
 
     /// Where each character is in the game now.
@@ -581,6 +620,19 @@ impl<S: Show> Player<S> {
         focus
             .and_then(|seen| self.offsets.get(&seen.key))
             .map_or(0.0, |offset| offset.length())
+    }
+
+    /// Where each other one faces, and what its model does, by entity.
+    #[cfg(test)]
+    pub fn others(&self) -> BTreeMap<Entity, (Quat, Option<kepler_anim::Doing>)> {
+        let focus = self.focus();
+        (self.now.iter())
+            .filter(|seen| Some(seen.key.0) != focus && seen.figure.is_some())
+            .map(|seen| {
+                let doing = seen.figure.as_ref().map(|posed| posed.animator.doing());
+                (seen.key.0, (seen.thing.at.rotation, doing))
+            })
+            .collect()
     }
 
     /// Whether a server owns the run, so that it has [`restored`](Self::restored) hashes.

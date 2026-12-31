@@ -39,6 +39,14 @@ pub trait Show {
     /// happened earlier.
     fn see(&mut self, game: &Self::Game) -> Vec<Seen>;
 
+    /// As [`see`](Self::see), while the others are shown at `shown`, by entity, and not where the
+    /// game has them: see [`places`](Self::places). What follows from how they move, such as where
+    /// they face and how they walk, follows from that way, so that nothing of the prediction shows
+    /// on them.
+    fn see_shown(&mut self, game: &Self::Game, _shown: &BTreeMap<Entity, Vec3>) -> Vec<Seen> {
+        self.see(game)
+    }
+
     /// Where each character is, by the entity that [`Seen::key`] begins with. While the person
     /// drives a run that a server owns, the others are shown where the server had them, slightly
     /// in the past, and only the own one is predicted. Those that this leaves out are shown as

@@ -175,7 +175,8 @@ impl ArenaShow {
         }
     }
 
-    fn remember(&mut self, arena: &Arena) {
+    /// `shown` is where the others are shown, if not where the game has them.
+    fn remember(&mut self, arena: &Arena, shown: &BTreeMap<Entity, Vec3>) {
         let tick = arena.world().tick();
         let place = |entity| arena.actors().find(|a| a.entity == entity)?.position;
         for happened in arena.happened() {
@@ -250,14 +251,22 @@ impl ArenaShow {
         }
         if self.characters.is_some() {
             for actor in arena.actors() {
-                self.body(actor, tick);
+                // The own one is never shown elsewhere.
+                let place = (!actor.is_player)
+                    .then(|| shown.get(&actor.entity).copied())
+                    .flatten();
+                self.body(actor, place, tick);
             }
         }
     }
 
-    /// What the actor does, for the clip of its model, and where it faces.
-    fn body(&mut self, actor: Actor, tick: u64) {
-        let Some(place) = actor.position else { return };
+    /// What the actor does, for the clip of its model, and where it faces. Both follow the way it
+    /// is shown on, `place` if there is one: an other one shown where the server had it turns and
+    /// walks as it moves there, and not as the prediction moves it.
+    fn body(&mut self, actor: Actor, place: Option<Vec3>, tick: u64) {
+        let Some(place) = place.or(actor.position) else {
+            return;
+        };
         let hurt = self.health.get(&actor.entity).and_then(|(_, hurt)| *hurt);
         let body = self.bodies.entry(actor.entity).or_insert(Body {
             animator: Animator::new(Doing::Idle, tick),
@@ -573,7 +582,11 @@ impl Show for ArenaShow {
     }
 
     fn see(&mut self, arena: &Arena) -> Vec<Seen> {
-        self.remember(arena);
+        self.see_shown(arena, &BTreeMap::new())
+    }
+
+    fn see_shown(&mut self, arena: &Arena, shown: &BTreeMap<Entity, Vec3>) -> Vec<Seen> {
+        self.remember(arena, shown);
         let tick = arena.world().tick();
         let actors: Vec<_> = arena.actors().collect();
         let mut seen = vec![];
@@ -1825,6 +1838,87 @@ mod tests {
                 player.advance(Duration::from_millis(16)).unwrap();
             }
         }
+    }
+
+    /// Two players that drive get the same snapshots of a server, where a goblin chases the hero.
+    /// One walks left and right, which the server refuses, the other stands. Their goblins face
+    /// and walk the same: they turn and walk on the way the server had them, and never towards
+    /// where the prediction moved the hero (#861).
+    #[test]
+    fn the_others_never_turn_to_a_move_that_the_server_refuses() {
+        use crate::player::Owner;
+        let setup = setup();
+        let mut server = Arena::new(&setup, SEED);
+        // The hero walks up to a goblin, which sees it and chases it.
+        server.input(&Input::Move([0.6, -0.8])).unwrap();
+        for _ in 0..80 {
+            server.tick().unwrap();
+        }
+        let first = server.world().save().unwrap();
+        let mut players = vec![];
+        let mut fakes = vec![];
+        for _ in 0..2 {
+            let fake = Drives::default();
+            let owner = Owner::Server(Box::new(fake.clone()));
+            let show = ArenaShow::new(setup.clone()).with_characters(Some(Characters::test()));
+            players.push(Player::owned(show, Some(owner)));
+            fake.states.borrow_mut().push(first.clone());
+            fakes.push(fake);
+        }
+        // Snapshots of every third tick, which come six frames later.
+        const LATE: u64 = 6;
+        let mut sent = BTreeMap::new();
+        let (mut compared, mut walked) = (0, 0);
+        for frame in 0..240_u64 {
+            if frame == 30 {
+                server.input(&Input::Move([0.0, 0.0])).unwrap();
+            }
+            server.tick().unwrap();
+            let tick = server.world().tick();
+            if tick.is_multiple_of(3) {
+                sent.insert(frame + LATE, server.world().save().unwrap());
+            }
+            for fake in &fakes {
+                if let Some(state) = sent.get(&frame) {
+                    fake.states.borrow_mut().push(state.clone());
+                }
+                fake.ahead.set(Some(tick + LATE + 2));
+            }
+            if frame % 20 == 0 {
+                let x = if frame % 40 == 0 { 1.0 } else { -1.0 };
+                players[0].input(vec![Input::Move([x, 0.0])]);
+            }
+            for player in &mut players {
+                player.advance(Duration::from_millis(16)).unwrap();
+            }
+            let (walks, stands) = (players[0].others(), players[1].others());
+            assert_eq!(walks.len(), stands.len(), "frame {frame}");
+            for (entity, (facing, doing)) in &walks {
+                let (other, did) = &stands[entity];
+                let near = facing.x * other.x
+                    + facing.y * other.y
+                    + facing.z * other.z
+                    + facing.w * other.w;
+                assert!(
+                    near.abs() > 0.9999,
+                    "frame {frame}: {facing:?} and {other:?}"
+                );
+                // When it casts follows from the prediction still (#885).
+                let walks = |doing: &Option<Doing>| {
+                    matches!(doing, Some(Doing::Idle | Doing::Walking | Doing::Running))
+                };
+                if walks(doing) && walks(did) {
+                    assert_eq!(doing, did, "frame {frame}");
+                }
+                compared += 1;
+                if doing.is_some_and(|doing| doing != Doing::Idle) {
+                    walked += 1;
+                }
+            }
+        }
+        assert!(compared > 400, "{compared} goblins compared");
+        assert!(walked > 60, "the goblin chases on {walked} frames");
+        assert!(players[0].ticks() > server.world().tick(), "predicts");
     }
 
     #[test]
