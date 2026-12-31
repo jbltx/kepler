@@ -2119,6 +2119,7 @@ dependencies = [
  "kepler-netsim",
  "kepler-replay",
  "kepler-wire",
+ "serde",
  "serde_json",
 ]
 
