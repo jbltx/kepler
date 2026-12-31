@@ -7,8 +7,8 @@
 //!
 //! - [`Channel::Datagram`] is a WebTransport datagram.
 //! - [`Channel::Message`] is a unidirectional stream of its own, which ends with the message.
-//!   A snapshot too large for a datagram is worth only until the next one: at most one goes at a
-//!   time on each connection, and a newer one replaces the one that waits. The others all go.
+//!   [`Transport::send_latest`] sends one too, but at most one goes at a time on each connection,
+//!   and a newer one replaces the one that waits. Those of `send` all go.
 //! - [`Channel::Ordered`] is the one bidirectional stream, which the client opens. Each message
 //!   on it goes after its length.
 //!
@@ -25,7 +25,6 @@
 //! Don't drop one inside an async runtime.
 
 use crate::frame::{FROM_CLIENT, FROM_SERVER, Frames, Whole, frame};
-use crate::message::is_snapshot;
 use crate::{Channel, Received, SendError, Transport};
 use std::fmt::Display;
 use std::io;
@@ -255,7 +254,8 @@ pub struct Connection {
     closed: Arc<AtomicBool>,
     /// The most bytes of a message the other side reads.
     most_out: usize,
-    /// The newest snapshot that waits to go on a stream, which a newer one replaces.
+    /// The newest message of [`send_latest`](Transport::send_latest) that waits to go on a
+    /// stream, which a newer one replaces.
     snapshot: Arc<Mutex<Option<Vec<u8>>>>,
     /// Wakes the task that sends [`snapshot`](Connection::snapshot). It ends once this drops.
     snapshot_ready: watch::Sender<()>,
@@ -465,12 +465,6 @@ impl Transport for Connection {
             Channel::Datagram => {
                 let _ = self.connection.send_datagram(bytes);
             }
-            Channel::Message if is_snapshot(&bytes) => {
-                // A task of its own for each would pile up behind a slow peer, and wake each
-                // other, while the old ones are worth nothing.
-                *self.snapshot.lock().expect("never poisoned") = Some(bytes);
-                self.snapshot_ready.send_replace(());
-            }
             Channel::Message => {
                 let sending = Arc::clone(&self.sending);
                 sending.fetch_add(1, Ordering::AcqRel);
@@ -484,6 +478,20 @@ impl Transport for Connection {
                 let _ = self.ordered.send(bytes);
             }
         }
+        Ok(())
+    }
+
+    /// A task of its own for each would pile up behind a slow peer, and wake each other, while
+    /// the old ones are worth nothing. So one task sends them, one at a time.
+    fn send_latest(&mut self, bytes: Vec<u8>) -> Result<(), SendError> {
+        if bytes.len() > self.most_out {
+            return Err(SendError::TooLarge {
+                len: bytes.len(),
+                max: self.most_out,
+            });
+        }
+        *self.snapshot.lock().expect("never poisoned") = Some(bytes);
+        self.snapshot_ready.send_replace(());
         Ok(())
     }
 

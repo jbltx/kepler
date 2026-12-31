@@ -87,18 +87,6 @@ mod kind {
     pub const RELIABLE: u8 = 9;
 }
 
-/// Whether [`Message::decode`] reads `bytes` as a [`Message::Snapshot`], which is worth only until
-/// the next one. Bytes too short for its head are something else, and must all arrive. Only the
-/// native socket sends snapshots: a browser is only a client.
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn is_snapshot(bytes: &[u8]) -> bool {
-    bytes.first() == Some(&kind::SNAPSHOT) && bytes.len() >= SNAPSHOT_HEAD
-}
-
-/// The kind and the count of inputs, before the delta.
-#[cfg(not(target_arch = "wasm32"))]
-const SNAPSHOT_HEAD: usize = 1 + 8;
-
 impl Message {
     /// The bytes that [`Message::decode`] reads back.
     ///
@@ -279,27 +267,6 @@ impl<'a> Reader<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// Exactly the bytes that decode as a snapshot are one.
-    #[test]
-    #[cfg(not(target_arch = "wasm32"))]
-    fn a_snapshot_is_what_decodes_as_one() {
-        let snapshot = Message::Snapshot {
-            inputs: 3,
-            delta: vec![],
-        }
-        .encode();
-        assert!(is_snapshot(&snapshot));
-        assert!(matches!(
-            Message::decode(&snapshot),
-            Ok(Message::Snapshot { .. })
-        ));
-        let short = &snapshot[..SNAPSHOT_HEAD - 1];
-        assert!(!is_snapshot(short));
-        assert!(Message::decode(short).is_err());
-        assert!(!is_snapshot(&[]));
-        assert!(!is_snapshot(&Message::Reliable(vec![6; 20]).encode()));
-    }
 
     fn all() -> Vec<Message> {
         vec![

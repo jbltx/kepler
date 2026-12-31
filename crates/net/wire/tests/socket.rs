@@ -357,6 +357,10 @@ fn what_doesnt_fit_is_refused() {
                 Err(SendError::TooLarge { len: max + 1, max })
             );
         }
+        assert_eq!(
+            link.send_latest(vec![0; max + 1]),
+            Err(SendError::TooLarge { len: max + 1, max })
+        );
     }
     // The largest ones arrive, both ways.
     let mut sizes = vec![];
@@ -495,7 +499,7 @@ fn a_snapshot_that_waits_is_replaced_by_a_newer_one() {
             inputs: i,
             delta: vec![7; EACH],
         };
-        server.send(Channel::Message, snapshot.encode()).unwrap();
+        server.send_latest(snapshot.encode()).unwrap();
         assert!(server.sending() <= 1, "{} sending", server.sending());
     }
     let reliable = |i: u8| Message::Reliable(vec![i; EACH]).encode();
@@ -526,14 +530,16 @@ fn a_snapshot_that_waits_is_replaced_by_a_newer_one() {
     until("nothing left to send", || server.sending() == 0);
 }
 
-/// Messages that begin as a snapshot does but are too short for one all arrive.
+/// Messages of `send` all arrive, also those whose bytes are a whole snapshot: only
+/// `send_latest` replaces one that waits.
 #[test]
-fn short_messages_that_begin_as_a_snapshot_all_arrive() {
+fn messages_shaped_as_snapshots_all_arrive() {
     const COUNT: u8 = 20;
     let (mut listener, url) = listen();
     let (mut client, mut server) = pair(&mut listener, &url);
+    let message = |i: u8| vec![6; 9 + usize::from(i)];
     for i in 0..COUNT {
-        server.send(Channel::Message, vec![6, i]).unwrap();
+        server.send(Channel::Message, message(i)).unwrap();
     }
     let mut received = vec![];
     until("every message", || {
@@ -545,7 +551,7 @@ fn short_messages_that_begin_as_a_snapshot_all_arrive() {
         received.len() == usize::from(COUNT)
     });
     received.sort();
-    assert_eq!(received, (0..COUNT).map(|i| vec![6, i]).collect::<Vec<_>>());
+    assert_eq!(received, (0..COUNT).map(message).collect::<Vec<_>>());
 }
 
 /// A client that isn't ours, with streams that break: one too large, one reset. The server
