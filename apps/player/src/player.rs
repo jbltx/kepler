@@ -787,17 +787,13 @@ impl<S: Show> Player<S> {
 
     /// What to draw now.
     pub fn picture(&self) -> Picture {
-        self.picture_with(false)
+        self.picture_seen(false)
     }
 
-    /// As [`picture`](Self::picture), for a camera at the eyes of what it follows: what belongs to
-    /// that one is left out, such as its body and its bars, as it would hide all else. The focus
-    /// stays.
-    pub fn picture_from_inside(&self) -> Picture {
-        self.picture_with(true)
-    }
-
-    fn picture_with(&self, inside: bool) -> Picture {
+    /// As [`picture`](Self::picture), and with `inside` for a camera at the eyes of what it
+    /// follows: what belongs to that one is left out, such as its body and its bars, as it would
+    /// hide all else. The focus stays.
+    pub fn picture_seen(&self, inside: bool) -> Picture {
         let part = if self.paused { 1.0 } else { self.clock.part() };
         let mut picture = Picture::default();
         let focus = self.focus();

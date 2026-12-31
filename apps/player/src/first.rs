@@ -276,7 +276,7 @@ mod tests {
         use kepler_arena::{DOCUMENTS, Setup};
         let setup = std::sync::Arc::new(Setup::from_texts(&DOCUMENTS).unwrap());
         let player = Player::new(ArenaShow::new(setup));
-        let (outside, inside) = (player.picture(), player.picture_from_inside());
+        let (outside, inside) = (player.picture(), player.picture_seen(true));
         assert!(outside.focus.is_some());
         assert_eq!(inside.focus, outside.focus);
         let near = |things: &[kepler_render::Thing]| {
@@ -298,6 +298,48 @@ mod tests {
         let all = |p: &crate::player::Picture| p.things.len() + p.signs.len() + p.figures.len();
         assert!(all(&inside) > 0, "the others are still there");
         assert!(all(&inside) < all(&outside));
+    }
+
+    /// Arena's keys go through the first-person camera as through arena's own, and the wheel,
+    /// which zooms arena's camera, does nothing at the eyes.
+    #[test]
+    fn the_keys_of_the_game_go_through_and_the_wheel_does_nothing() {
+        use crate::follow::Follow;
+        use kepler_arena::{Arena, DOCUMENTS, Input, Setup};
+        let setup = Setup::from_texts(&DOCUMENTS).unwrap();
+        let mut follow = Follow::new(&setup);
+        let mut first: FirstPerson<Arena, Follow> = FirstPerson::new(Follow::new(&setup));
+        assert_eq!(first.key("Key.D", true), follow.key("Key.D", true));
+        assert_eq!(first.uses("Key.D"), follow.uses("Key.D"));
+        assert_eq!(first.held(), follow.held());
+        assert!(!first.held().is_empty());
+        assert_eq!(first.release(), [Input::Move([0.0; 2])]);
+        assert!(first.held().is_empty());
+
+        let before = first.view();
+        first.zoom(5.0);
+        assert_eq!(first.view(), before);
+        follow.zoom(5.0);
+        assert!(first.is_looking() && !follow.is_looking());
+    }
+
+    /// A game that says nothing else keeps none of what the camera follows in a picture from its
+    /// eyes, and its own controls don't look.
+    #[test]
+    fn by_default_all_of_what_the_camera_follows_is_its_character() {
+        use crate::show::Show;
+        let pile = Pile { bodies: 0 };
+        let entity = kepler_ecs::World::new().spawn();
+        assert!(pile.is_of_character((entity, 0)));
+        assert!(pile.is_of_character((entity, u16::MAX)));
+
+        let mut orbit = Orbit::new(0);
+        assert!(!Controls::<Scene>::is_looking(&orbit));
+        assert!(Controls::<Scene>::look(&mut orbit, 300.0, 0.0).is_empty());
+        // As a mouse that moves without a held pointer.
+        let mut moved = Orbit::new(0);
+        moved.mouse(300.0, 0.0);
+        assert_eq!(orbit.view(), moved.view());
     }
 
     #[test]

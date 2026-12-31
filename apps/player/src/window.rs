@@ -228,18 +228,34 @@ fn is_free<G: kepler_replay::Game>(controls: &impl Controls<G>, key: PhysicalKey
     }
 }
 
+/// What can hold the pointer: the window, and in the tests one that says yes or no as they like.
+trait Pointer {
+    fn grab(&self, mode: CursorGrabMode) -> std::result::Result<(), String>;
+    fn show_cursor(&self, visible: bool);
+}
+
+impl Pointer for Window {
+    fn grab(&self, mode: CursorGrabMode) -> std::result::Result<(), String> {
+        self.set_cursor_grab(mode).map_err(|e| e.to_string())
+    }
+
+    fn show_cursor(&self, visible: bool) {
+        self.set_cursor_visible(visible);
+    }
+}
+
 /// Holds the pointer in the window and hides it, for a look. Gives whether that worked: a page may
 /// only ask after a click, and a browser may say no.
-fn hold_pointer(window: &Window) -> bool {
+fn hold_pointer(window: &impl Pointer) -> bool {
     // X11 can't lock the pointer in place, but it can keep it in the window, and the mouse still
     // moves by as much.
     let held = window
-        .set_cursor_grab(CursorGrabMode::Locked)
-        .or_else(|_| window.set_cursor_grab(CursorGrabMode::Confined));
+        .grab(CursorGrabMode::Locked)
+        .or_else(|_| window.grab(CursorGrabMode::Confined));
     match held {
         Ok(()) => {
             if HIDES_CURSOR {
-                window.set_cursor_visible(false);
+                window.show_cursor(false);
             }
             true
         }
@@ -257,13 +273,27 @@ fn hold_pointer(window: &Window) -> bool {
 const HIDES_CURSOR: bool = !cfg!(target_arch = "wasm32");
 
 /// Lets the pointer go, as Escape does.
-fn free_pointer(window: &Window, holds: &mut bool) {
+fn free_pointer(window: &impl Pointer, holds: &mut bool) {
     if std::mem::take(holds) {
         // It fails only where the pointer was never held.
-        let _ = window.set_cursor_grab(CursorGrabMode::None);
+        let _ = window.grab(CursorGrabMode::None);
         if HIDES_CURSOR {
-            window.set_cursor_visible(true);
+            window.show_cursor(true);
         }
+    }
+}
+
+/// Turns the controls by a mouse motion of this many pixels, at this many pixels a point. Keeps the
+/// game's look inputs in `last` if it gives some: only the last of a frame counts.
+fn look<G: kepler_replay::Game>(
+    controls: &mut impl Controls<G>,
+    last: &mut Vec<G::Input>,
+    (x, y): (f64, f64),
+    scale: f64,
+) {
+    let look = controls.look((x / scale) as f32, (y / scale) as f32);
+    if !look.is_empty() {
+        *last = look;
     }
 }
 
@@ -436,11 +466,7 @@ impl Open {
             self.took += elapsed;
             self.frames += 1;
         }
-        let picture = if controls.is_looking() {
-            player.picture_from_inside()
-        } else {
-            player.picture()
-        };
+        let picture = player.picture_seen(controls.is_looking());
         if let Some(focus) = picture.focus {
             controls.follow(focus, elapsed.unwrap_or_default());
         }
@@ -596,7 +622,7 @@ impl<S: Show, C: Controls<S::Game>> App<S, C> {
             // We don't hear of a key that goes up now, and the hero would walk on forever.
             WindowEvent::Focused(false) => {
                 self.player.input(self.controls.release());
-                free_pointer(&open.window, &mut self.holds_pointer);
+                free_pointer(open.window.as_ref(), &mut self.holds_pointer);
             }
             WindowEvent::ModifiersChanged(modifiers) => {
                 let keys = modifiers.state();
@@ -624,7 +650,7 @@ impl<S: Show, C: Controls<S::Game>> App<S, C> {
                 if let (Key::Named(NamedKey::Escape), true) = (logical_key.as_ref(), down)
                     && is_holding(&mut self.holds_pointer)
                 {
-                    free_pointer(&open.window, &mut self.holds_pointer);
+                    free_pointer(open.window.as_ref(), &mut self.holds_pointer);
                     return Ok(());
                 }
                 if let (PhysicalKey::Code(code), true) = (physical_key, down)
@@ -691,7 +717,7 @@ impl<S: Show, C: Controls<S::Game>> App<S, C> {
                     is_holding(&mut self.holds_pointer),
                 ) {
                     // The click that holds the pointer is no fireball either.
-                    self.holds_pointer = hold_pointer(&open.window);
+                    self.holds_pointer = hold_pointer(open.window.as_ref());
                 } else if let Some(button) = keys::button(button) {
                     let inputs = self.controls.key(button, state.is_pressed());
                     self.player.input(inputs);
@@ -771,10 +797,7 @@ impl<S: Show, C: Controls<S::Game>> ApplicationHandler<Opened> for App<S, C> {
             return;
         }
         let scale = open.window.scale_factor();
-        let look = self.controls.look((x / scale) as f32, (y / scale) as f32);
-        if !look.is_empty() {
-            self.look = look;
-        }
+        look(&mut self.controls, &mut self.look, (x, y), scale);
         open.window.request_redraw();
     }
 }
@@ -865,6 +888,100 @@ mod tests {
         assert!(!is_free(&follow, p));
         assert!(!is_free(&follow, enter));
         assert!(is_free(&follow, PhysicalKey::Code(KeyCode::KeyN)));
+    }
+
+    /// A window that says yes to these grab modes, and keeps what it was asked.
+    #[derive(Default)]
+    struct Grabs {
+        allows: Vec<CursorGrabMode>,
+        asked: std::cell::RefCell<Vec<CursorGrabMode>>,
+        shown: std::cell::Cell<Option<bool>>,
+    }
+
+    impl Pointer for Grabs {
+        fn grab(&self, mode: CursorGrabMode) -> std::result::Result<(), String> {
+            self.asked.borrow_mut().push(mode);
+            if self.allows.contains(&mode) {
+                Ok(())
+            } else {
+                Err(format!("no {mode:?}"))
+            }
+        }
+
+        fn show_cursor(&self, visible: bool) {
+            self.shown.set(Some(visible));
+        }
+    }
+
+    /// X11 can't lock the pointer, so the look keeps it in the window instead.
+    #[test]
+    fn a_window_that_cant_lock_the_pointer_keeps_it_inside() {
+        use CursorGrabMode::{Confined, Locked};
+        let locks = Grabs {
+            allows: vec![Locked, Confined],
+            ..Grabs::default()
+        };
+        assert!(hold_pointer(&locks));
+        assert_eq!(*locks.asked.borrow(), [Locked]);
+        assert_eq!(locks.shown.get(), Some(false));
+
+        let confines = Grabs {
+            allows: vec![Confined],
+            ..Grabs::default()
+        };
+        assert!(hold_pointer(&confines));
+        assert_eq!(*confines.asked.borrow(), [Locked, Confined]);
+        assert_eq!(confines.shown.get(), Some(false));
+
+        // Then the click was for nothing, and the cursor stays.
+        let refuses = Grabs::default();
+        assert!(!hold_pointer(&refuses));
+        assert_eq!(*refuses.asked.borrow(), [Locked, Confined]);
+        assert_eq!(refuses.shown.get(), None);
+    }
+
+    /// Escape or losing focus lets go of a held pointer, and does nothing to a free one.
+    #[test]
+    fn freeing_the_pointer_shows_the_cursor_only_if_it_was_held() {
+        let window = Grabs::default();
+        let mut holds = false;
+        free_pointer(&window, &mut holds);
+        assert!(window.asked.borrow().is_empty());
+        assert_eq!(window.shown.get(), None);
+
+        holds = true;
+        assert!(is_holding(&mut holds));
+        free_pointer(&window, &mut holds);
+        assert!(!is_holding(&mut holds));
+        assert_eq!(*window.asked.borrow(), [CursorGrabMode::None]);
+        assert_eq!(window.shown.get(), Some(true));
+    }
+
+    /// The motion comes in pixels and turns by points. Only the last look of a frame goes to the
+    /// game, and a motion that gives no input keeps the one before.
+    #[test]
+    fn a_mouse_motion_turns_by_points_and_keeps_the_last_look() {
+        let setup = Setup::from_texts(&DOCUMENTS).unwrap();
+        let mut first = FirstPerson::new(Follow::new(&setup))
+            .with_hook(|look| (look.yaw != 0.0).then_some(Input::Move([look.yaw, look.pitch])));
+        let mut last = vec![];
+        let turn = 100.0;
+        look(&mut first, &mut last, (2.0 * f64::from(turn), 0.0), 2.0);
+        let yaw = turn * crate::first::SENSITIVITY;
+        assert_eq!(last, [Input::Move([yaw, 0.0])]);
+        look(&mut first, &mut last, (f64::from(turn), 0.0), 1.0);
+        assert_eq!(last, [Input::Move([2.0 * yaw, 0.0])]);
+
+        // Back to where it looked first: the hook gives nothing, and the last look stays.
+        look(&mut first, &mut last, (-2.0 * f64::from(turn), 0.0), 1.0);
+        assert_eq!(last, [Input::Move([2.0 * yaw, 0.0])]);
+
+        // Arena's own camera has no look.
+        let mut follow = Follow::new(&setup);
+        assert!(!follow.is_looking());
+        let mut last = vec![];
+        look(&mut follow, &mut last, (50.0, 20.0), 1.0);
+        assert!(last.is_empty());
     }
 
     /// Where the hero stands, right and forward.
