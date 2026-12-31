@@ -2124,6 +2124,7 @@ dependencies = [
  "kepler-rollback",
  "kepler-runtime-test-drift",
  "kepler-script",
+ "kepler-sdk",
  "kepler-server",
  "kepler-ugas",
  "serde",

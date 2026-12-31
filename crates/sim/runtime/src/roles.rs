@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use kepler_project::Project;
 
-use crate::{Actions, set_actions};
+use crate::{Actions, MAX_PLAYERS, set_actions};
 
 /// Who joins.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -62,15 +62,17 @@ impl Seats {
     }
 
     /// Gives the next player the first role that takes them and still has a seat. Returns the
-    /// player and the role's name, `None` if they watch.
+    /// player and the role's name, `None` if they watch. From the [`MAX_PLAYERS`]th player on,
+    /// everyone watches: the runtime takes no input from them.
     pub fn join(&mut self, taker: Taker) -> (u32, Option<&str>) {
         let player = u32::try_from(self.players.len()).unwrap_or(u32::MAX);
+        let plays = player < MAX_PLAYERS;
         let found = self.roles.iter().position(|role| {
             let takes = match taker {
                 Taker::Person => role.people,
                 Taker::Agent => role.agents,
             };
-            takes && role.seats.is_none_or(|seats| role.held < seats)
+            plays && takes && role.seats.is_none_or(|seats| role.held < seats)
         });
         self.players.push(found);
         let role = found.map(|i| {

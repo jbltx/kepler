@@ -62,6 +62,11 @@ pub enum Error {
     NoScript(String),
     /// The script of a block lacks a system that the project's tick names.
     NoSystem { block: String, system: String },
+    /// A system declares a part that the world already holds, such as one of UGAS or of the
+    /// runtime, or `world`.
+    Taken(String),
+    /// Systems declare a part both as a component and as a resource.
+    TwoKinds(String),
     /// UGAS refused the documents or a placement.
     Ugas(String),
 }
@@ -78,6 +83,13 @@ impl fmt::Display for Error {
             Self::NoSystem { block, system } => {
                 write!(f, "the script of block {block} has no system {system}")
             }
+            Self::Taken(name) => write!(f, "a system declares {name}, which the world already has"),
+            Self::TwoKinds(name) => {
+                write!(
+                    f,
+                    "systems declare {name} both as a component and as a resource"
+                )
+            }
             Self::Ugas(why) => write!(f, "UGAS refused the project: {why}"),
         }
     }
@@ -86,7 +98,8 @@ impl fmt::Display for Error {
 impl std::error::Error for Error {}
 
 /// The actions of the next tick, for each player. Kept in the world, so that a snapshot taken
-/// between an input and its tick holds it.
+/// between an input and its tick holds it. It never gets shorter: a player who sent nothing for a
+/// tick is still there, with no actions.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 struct Pending(Vec<BTreeMap<String, f64>>);
 
@@ -178,6 +191,11 @@ impl Runtime {
                 name: system.system.clone(),
             });
         }
+        // The order of the tick changes what the systems compute, so a replay needs it too.
+        for system in &project.tick {
+            write_text(&system.block, &mut scripts_bytes);
+            write_text(&system.system, &mut scripts_bytes);
+        }
 
         let mut world = World::new();
         let content = Content::new(project.game.definitions.clone())
@@ -192,20 +210,34 @@ impl Runtime {
                     .map_err(|e| Error::Ugas(format!("{e:?}")))?;
             }
         }
-        // Each part that a system declares, once, before the first tick.
-        let mut parts = BTreeSet::new();
+        world.set_resource(Pending::default());
+        world.set_resource(Stream(Pcg32::new(seed, 2)));
+        // Each part that a system declares, once, before the first tick. All are checked first,
+        // since the world panics on a name it already has.
+        let mut parts: BTreeMap<&str, &Access> = BTreeMap::new();
         for step in &tick {
             let system = ordered[step.script]
                 .system(&step.name)
                 .expect("checked above");
             for access in system.reads.iter().chain(&system.writes) {
-                if parts.insert(access.name().to_owned()) {
-                    add_part(&mut world, access);
+                let first = parts.entry(access.name()).or_insert(access);
+                if std::mem::discriminant(*first) != std::mem::discriminant(access) {
+                    return Err(Error::TwoKinds(access.name().to_owned()));
                 }
             }
         }
-        world.set_resource(Pending::default());
-        world.set_resource(Stream(Pcg32::new(seed, 2)));
+        let taken = world
+            .part_hashes()
+            .map_err(|e| Error::Ugas(e.to_string()))?;
+        if let Some(name) = parts
+            .keys()
+            .find(|name| **name == "world" || taken.contains_key(*name))
+        {
+            return Err(Error::Taken((*name).to_owned()));
+        }
+        for access in parts.into_values() {
+            add_part(&mut world, access);
+        }
 
         let mut schedule = Schedule::new();
         schedule.add("ugas", kepler_ugas::tick);
@@ -282,7 +314,11 @@ impl Runtime {
             }
         }
         self.world.resource_mut::<Stream>().0 = host.random;
-        self.world.resource_mut::<Pending>().0.clear();
+        self.world
+            .resource_mut::<Pending>()
+            .0
+            .iter_mut()
+            .for_each(BTreeMap::clear);
     }
 }
 
@@ -334,7 +370,7 @@ impl Pads for Runtime {
     /// A pad with an action that the project doesn't have, or a value that isn't finite, counts as
     /// an empty one: a peer can't make the others fail.
     fn pads(&mut self, pads: &[Pad]) {
-        let pads = pads
+        let mut pads: Vec<_> = pads
             .iter()
             .take(MAX_PLAYERS as usize)
             .map(|pad| match self.check(pad) {
@@ -342,7 +378,11 @@ impl Pads for Runtime {
                 Err(_) => Pad::new(),
             })
             .collect();
-        self.world.resource_mut::<Pending>().0 = pads;
+        let mut pending = self.world.resource_mut::<Pending>();
+        // Players that sent no pad keep their place, with no actions.
+        let known = pending.0.len().max(pads.len());
+        pads.resize(known, Pad::new());
+        pending.0 = pads;
     }
 }
 

@@ -240,3 +240,153 @@ fn a_cooked_block_runs_in_wasm_with_the_bits_of_native_code() {
     assert_eq!(offset(&wasm), 40.0 + 0.5 * 6.0 - 0.25 * 4.0);
     assert_eq!(hashes, run(&mut start(&loaded())));
 }
+
+/// Systems for the tests below, as native code. Each test gives the drift block other systems.
+mod systems {
+    use kepler_sdk::{Access, System, Tick, component, resource};
+
+    /// `x = 2 * x`.
+    pub struct Double;
+    impl System for Double {
+        const READS: &'static [Access] = &[];
+        const WRITES: &'static [Access] = &[resource("t.x")];
+        fn run(tick: &mut Tick) {
+            let x = tick.resource("t.x").first().copied().unwrap_or(1.0);
+            tick.set_resource("t.x", &[x * 2.0]);
+        }
+    }
+
+    /// `x = x + 1`.
+    pub struct Add;
+    impl System for Add {
+        const READS: &'static [Access] = &[];
+        const WRITES: &'static [Access] = &[resource("t.x")];
+        fn run(tick: &mut Tick) {
+            let x = tick.resource("t.x").first().copied().unwrap_or(1.0);
+            tick.set_resource("t.x", &[x + 1.0]);
+        }
+    }
+
+    /// Reads player 0's `Push`, whoever else sends.
+    pub struct First;
+    impl System for First {
+        const READS: &'static [Access] = &[];
+        const WRITES: &'static [Access] = &[resource("t.first")];
+        fn run(tick: &mut Tick) {
+            let push = tick.action(0, "Push");
+            tick.set_resource("t.first", &[push]);
+        }
+    }
+
+    /// `t.x` as a component.
+    pub struct Each;
+    impl System for Each {
+        const READS: &'static [Access] = &[component("t.x")];
+        const WRITES: &'static [Access] = &[];
+        fn run(_: &mut Tick) {}
+    }
+
+    pub struct World;
+    impl System for World {
+        const READS: &'static [Access] = &[resource("world")];
+        const WRITES: &'static [Access] = &[];
+        fn run(_: &mut Tick) {}
+    }
+
+    pub struct Actions;
+    impl System for Actions {
+        const READS: &'static [Access] = &[];
+        const WRITES: &'static [Access] = &[resource("runtime.actions")];
+        fn run(_: &mut Tick) {}
+    }
+
+    pub struct Clock;
+    impl System for Clock {
+        const READS: &'static [Access] = &[component("ugas.clock")];
+        const WRITES: &'static [Access] = &[];
+        fn run(_: &mut Tick) {}
+    }
+
+    kepler_sdk::script! {
+        system "Double" = Double;
+        system "Add" = Add;
+        system "First" = First;
+        system "Each" = Each;
+        system "World" = World;
+        system "Actions" = Actions;
+        system "Clock" = Clock;
+    }
+}
+
+/// The project with the test systems in place of `Drift`, ticked in this order.
+fn with_systems(tick: &[&str]) -> Result<Runtime, Error> {
+    let mut project = loaded();
+    project.blocks[0].systems = tick.iter().map(|s| (*s).to_string()).collect();
+    project.tick = tick
+        .iter()
+        .map(|system| kepler_project::SystemRef {
+            block: "drift".into(),
+            system: (*system).into(),
+        })
+        .collect();
+    let script = Script::native(systems::SCRIPT).unwrap();
+    let scripts = BTreeMap::from([("drift".to_string(), (script, 1))]);
+    Runtime::new(&project, scripts, SEED)
+}
+
+#[test]
+fn the_header_holds_the_order_of_the_tick() {
+    let mut double_first = with_systems(&["Double", "Add"]).unwrap();
+    let mut add_first = with_systems(&["Add", "Double"]).unwrap();
+    double_first.tick().unwrap();
+    add_first.tick().unwrap();
+    assert_ne!(
+        double_first.values("t.x"),
+        add_first.values("t.x"),
+        "the order matters to the state"
+    );
+    assert_ne!(double_first.header(), add_first.header());
+}
+
+#[test]
+fn a_part_the_world_has_or_of_two_kinds_is_refused() {
+    let refused = |tick: &[&str]| with_systems(tick).err();
+    assert_eq!(refused(&["World"]), Some(Error::Taken("world".into())));
+    assert_eq!(
+        refused(&["Actions"]),
+        Some(Error::Taken("runtime.actions".into()))
+    );
+    assert_eq!(refused(&["Clock"]), Some(Error::Taken("ugas.clock".into())));
+    assert_eq!(
+        refused(&["Add", "Each"]),
+        Some(Error::TwoKinds("t.x".into()))
+    );
+}
+
+#[test]
+fn a_player_who_sends_nothing_still_plays() {
+    let mut runtime = with_systems(&["First"]).unwrap();
+    runtime.input(&push(0, "Push", 2.0)).unwrap();
+    runtime.input(&push(1, "Push", 1.0)).unwrap();
+    runtime.tick().unwrap();
+    assert_eq!(runtime.values("t.first"), Some(vec![2.0]));
+    runtime.tick().unwrap();
+    assert_eq!(runtime.values("t.first"), Some(vec![0.0]));
+    // A pad for fewer players than before.
+    runtime.pads(&[]);
+    runtime.tick().unwrap();
+    assert_eq!(runtime.values("t.first"), Some(vec![0.0]));
+    assert!(runtime.take_failures().is_empty());
+}
+
+#[test]
+fn players_past_the_most_watch() {
+    let (project, _) = native();
+    let mut seats = Seats::new(&project);
+    for _ in 0..kepler_runtime::MAX_PLAYERS {
+        assert!(seats.join(Taker::Person).1.is_some());
+    }
+    let (player, role) = seats.join(Taker::Person);
+    assert_eq!((player, role), (kepler_runtime::MAX_PLAYERS, None));
+    assert!(!seats.allows(player, &push(player, "Pull", 1.0)));
+}
