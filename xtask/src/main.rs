@@ -28,6 +28,7 @@ mod rules;
 mod run;
 mod sanitizers;
 mod sleeps;
+mod soak;
 mod tidy;
 mod timings;
 mod tools;
@@ -53,6 +54,8 @@ const USAGE: &str = "usage: cargo xtask <command>
       --like-ci        without a graphics card or a sound card, as CI measures it. Run it before
                        a push
   benches              counts the instructions of the benchmarks of `crates/sim`, against `main`
+  soak                 30 minutes of arena over a simulated network, in a build for speed: no
+                       leak, and no more allocations or packets per tick at the end
   frames               times each case of the render samples against `main`, built here too, and
                        fails at 1.5 times as long, or 1.1 on average. Without a graphics card,
                        Mesa's lavapipe draws
@@ -134,6 +137,7 @@ fn main() -> ExitCode {
         ["reviews", "--since", day] => review::count(Some(day)),
         ["benches"] => machine::with_slot(benches::check),
         ["frames"] => machine::with_slot(frames::check),
+        ["soak"] => machine::with_slot(soak::check),
         ["licenses"] => deny::check(),
         ["advisories"] => deny::advisories(),
         ["miri"] => machine::with_slot(miri::run),

@@ -1,0 +1,6 @@
+{
+  "live heap growth, bytes": 262144,
+  "rise per tick, percent": 5,
+  "rounds per window": 4,
+  "warm-up rounds": 2
+}
