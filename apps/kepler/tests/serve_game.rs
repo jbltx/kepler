@@ -15,7 +15,7 @@ use std::{
 use kepler_arena::{Arena, DOCUMENTS, Input, Setup};
 use kepler_replay::{Game, Replay};
 use kepler_wire::{
-    Client, ClientEvent,
+    Client, ClientEvent, Refusal,
     socket::{self, Connection},
 };
 
@@ -257,4 +257,85 @@ fn a_busy_port_and_a_folder_that_isnt_a_game_say_so() {
     assert_eq!(output.status.code(), Some(2));
     let said = String::from_utf8_lossy(&output.stderr);
     assert!(said.contains("isn't a game folder of arena"), "{said}");
+}
+
+#[test]
+fn a_client_plays_with_150_ms_of_lag_and_ends_with_the_servers_hash() {
+    const TICKS: u64 = 90;
+    let ticks = TICKS.to_string();
+    let server = Server::start(&["--port", "0", "--lag", "150", "--ticks", &ticks]);
+    let first = server.line_with("arena runs on");
+    let url = first
+        .split_whitespace()
+        .nth(3)
+        .unwrap()
+        .trim_end_matches(',');
+    let said = server.line_with("SHA-256");
+    let hash = parse_hash(said.rsplit(' ').next().unwrap());
+
+    let setup = Arc::new(Setup::from_texts(&DOCUMENTS).unwrap());
+    let mut player = Player::join(url, hash, &setup);
+    player.follow(1);
+    // The welcome and the first snapshot each take 150 ms, and so does each answer.
+    assert!(player.start.elapsed() >= Duration::from_millis(300));
+    let end = Instant::now() + WAIT;
+    while player.loaded.last().unwrap().0 < TICKS {
+        assert!(Instant::now() < end, "the last tick never came");
+        player.follow(1);
+    }
+    let round_trip = player.client.clock().unwrap().round_trip();
+    assert!(round_trip >= 300_000, "a round trip of {round_trip} µs");
+
+    // The server waits for the last tick to reach the player before it stops.
+    let stopped = server.line_with("stopped after");
+    let (tick, state) = *player.loaded.last().unwrap();
+    assert_eq!(tick, TICKS);
+    assert_eq!(
+        stopped,
+        format!("stopped after {TICKS} ticks, with the state hash {state:016x}")
+    );
+    let mut server = server;
+    assert!(server.child.wait().unwrap().success());
+}
+
+#[test]
+fn a_lagged_server_that_is_full_tells_the_player_why() {
+    let server = Server::start(&["--port", "0", "--players", "1", "--lag", "150"]);
+    let first = server.line_with("arena runs on");
+    let url = first
+        .split_whitespace()
+        .nth(3)
+        .unwrap()
+        .trim_end_matches(',');
+    let said = server.line_with("SHA-256");
+    let hash = parse_hash(said.rsplit(' ').next().unwrap());
+    let setup = Arc::new(Setup::from_texts(&DOCUMENTS).unwrap());
+    let mut first = Player::join(url, hash, &setup);
+    first.follow(1);
+
+    // The server refuses the second player at once, but the refusal takes 150 ms to arrive: it
+    // must not be lost with the seat.
+    let mut second = Player::join(url, hash, &setup);
+    let end = Instant::now() + WAIT;
+    let why = loop {
+        assert!(Instant::now() < end, "no refusal");
+        second.connection.wait(Duration::from_millis(100));
+        let now = second.now();
+        let refused = second
+            .client
+            .receive(&mut second.connection, now)
+            .into_iter()
+            .find_map(|event| match event {
+                ClientEvent::Refused(why) => Some(why),
+                _ => None,
+            });
+        if let Some(why) = refused {
+            break why;
+        }
+        assert!(
+            !second.connection.is_closed(),
+            "the server closed without the refusal"
+        );
+    };
+    assert_eq!(why, Refusal::Full);
 }
