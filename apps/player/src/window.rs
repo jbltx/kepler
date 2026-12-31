@@ -198,6 +198,13 @@ pub fn arrive<S: Show>(player: &Player<S>, controls: &mut impl Controls<S::Game>
     }
 }
 
+/// Starts a new round, as Enter does. A key held through it goes on in the new round at once.
+pub fn again<S: Show>(player: &mut Player<S>, controls: &mut impl Controls<S::Game>) {
+    player.restart();
+    player.input(controls.held());
+    arrive(player, controls);
+}
+
 /// Whether a key may be a shortcut of the player, such as P for a pause. A key that the game reads
 /// is the game's alone, so a fireball on P never pauses too. The game reads where a key is, and the
 /// shortcuts read the letter on it: asking the game about the place is right on any layout.
@@ -471,10 +478,7 @@ impl<S: Show, C: Controls<S::Game>> App<S, C> {
 
     /// Plays the cues of the ticks since the last frame.
     fn listen(&mut self) {
-        for cue in self.player.heard() {
-            self.held.hear(&cue);
-            self.audio.hear(&cue);
-        }
+        listen(&mut self.player, &mut self.audio, &mut self.held);
     }
 
     fn open(&mut self, events: &ActiveEventLoop) -> Result {
@@ -569,12 +573,9 @@ impl<S: Show, C: Controls<S::Game>> App<S, C> {
                         });
                     }
                     Key::Named(NamedKey::Enter) => {
-                        self.player.restart();
+                        again(&mut self.player, &mut self.controls);
                         self.audio.quiet();
                         self.held = Held::default();
-                        // A key that is still down counts again after its next press.
-                        self.controls.release();
-                        arrive(&self.player, &mut self.controls);
                     }
                     Key::Character("c" | "C") => {
                         self.controls.reset();
@@ -669,6 +670,19 @@ impl<S: Show, C: Controls<S::Game>> ApplicationHandler<Opened> for App<S, C> {
     }
 }
 
+/// Plays the cues of the ticks since the last call. A round that another player started stops the
+/// last round's sounds first, as Enter does: no `Remove` of its loops ever comes.
+fn listen<S: Show>(player: &mut Player<S>, audio: &mut Audio, held: &mut Held) {
+    if player.started_again() {
+        audio.quiet();
+        *held = Held::default();
+    }
+    for cue in player.heard() {
+        held.hear(&cue);
+        audio.hear(&cue);
+    }
+}
+
 /// The `Add` cues of loops without their `Remove` yet, as [`Audio`] heard them.
 #[derive(Default)]
 struct Held(Vec<Cue>);
@@ -742,6 +756,154 @@ mod tests {
         assert!(!is_free(&follow, p));
         assert!(!is_free(&follow, enter));
         assert!(is_free(&follow, PhysicalKey::Code(KeyCode::KeyN)));
+    }
+
+    /// Where the hero stands, right and forward.
+    fn hero(player: &Player<ArenaShow>) -> [f32; 2] {
+        let mut actors = player.game().actors();
+        let hero = actors.find(|a| a.is_player).unwrap().position.unwrap();
+        [hero.x, -hero.z]
+    }
+
+    /// D held through Enter walks the hero right in the new round at once, without a new press.
+    #[test]
+    fn a_key_held_through_a_restart_goes_on_in_the_new_round() {
+        let setup = std::sync::Arc::new(Setup::from_texts(&DOCUMENTS).unwrap());
+        let mut follow = Follow::new(&setup);
+        let mut player = Player::new(ArenaShow::new(setup.clone()));
+        let start = hero(&player);
+        player.input(follow.key("Key.D", true));
+        for _ in 0..30 {
+            player.step().unwrap();
+        }
+        assert!(hero(&player)[0] > start[0] + 0.5);
+        again(&mut player, &mut follow);
+        assert_eq!(hero(&player), start);
+        for _ in 0..30 {
+            player.step().unwrap();
+        }
+        let [right, forward] = hero(&player);
+        assert!(right > start[0] + 0.5, "{right}");
+        assert!((forward - start[1]).abs() < 1e-3);
+
+        // It lets go as before.
+        assert_eq!(follow.key("Key.D", false), [Input::Move([0.0; 2])]);
+        assert!(follow.held().is_empty());
+    }
+
+    /// A server that keeps what was sent.
+    #[derive(Clone, Default)]
+    struct Sent(std::rc::Rc<std::cell::RefCell<Vec<Vec<Input>>>>);
+
+    impl crate::join::Server<Input> for Sent {
+        fn send(&mut self, inputs: Vec<Input>, _: Option<u64>) -> Option<u64> {
+            self.0.borrow_mut().push(inputs);
+            None
+        }
+
+        fn newest(&mut self) -> Option<Vec<u8>> {
+            None
+        }
+
+        fn over(&self) -> Option<String> {
+            None
+        }
+    }
+
+    /// To a server, the walk goes after the restart, so that the new round gets it.
+    #[test]
+    fn a_joined_player_sends_the_held_keys_after_a_restart() {
+        let setup = std::sync::Arc::new(Setup::from_texts(&DOCUMENTS).unwrap());
+        let mut follow = Follow::new(&setup);
+        let sent = Sent::default();
+        let owner = Owner::Server(Box::new(sent.clone()));
+        let mut player = Player::owned(ArenaShow::new(setup), Some(owner));
+        player.input(follow.key("Key.W", true));
+        player.input(follow.key("Key.D", true));
+        again(&mut player, &mut follow);
+        let walk = [1.0, 1.0];
+        let want = [
+            vec![Input::Move([0.0, 1.0])],
+            vec![Input::Move(walk)],
+            vec![Input::Restart],
+            vec![Input::Move(walk)],
+        ];
+        assert_eq!(*sent.0.borrow(), want);
+
+        // Nothing held, nothing more.
+        follow.release();
+        again(&mut player, &mut follow);
+        assert_eq!(sent.0.borrow().len(), want.len() + 1);
+        assert_eq!(sent.0.borrow().last(), Some(&vec![Input::Restart]));
+    }
+
+    /// A host on the other end of a live run, played by the test.
+    #[derive(Clone, Default)]
+    struct Wire(std::rc::Rc<std::cell::RefCell<Vec<crate::live::Heard>>>);
+
+    impl crate::live::Link<Input> for Wire {
+        fn send(&mut self, _: Vec<Input>) {}
+
+        fn heard(&mut self) -> Vec<crate::live::Heard> {
+            self.0.take()
+        }
+
+        fn ended(&mut self, _: u64, _: u64, _: &str) {}
+    }
+
+    /// The hero stands in the lava when another client of the host starts a new round. The rumble
+    /// of the last round stops, though no `Remove` of it ever comes.
+    #[test]
+    fn a_round_that_another_player_starts_stops_the_last_rounds_loops() {
+        use crate::live::Heard;
+        use crate::show::Show as _;
+        use kepler_replay::Game as _;
+        use kepler_replay::live::{Start, Step};
+        let setup = std::sync::Arc::new(Setup::from_texts(&DOCUMENTS).unwrap());
+        let wire = Wire::default();
+        let mut player = Player::live(ArenaShow::new(setup.clone()), Box::new(wire.clone()));
+        let mut host = ArenaShow::new(setup).start();
+        let start = Start {
+            start: 0,
+            hash: host.world().hash().unwrap(),
+        };
+        wire.0.borrow_mut().extend([
+            Heard::Text(serde_json::to_string(&start).unwrap()),
+            Heard::Bytes(host.world().save().unwrap()),
+        ]);
+        let (mut audio, mut held) = (Audio::silent(), Held::default());
+        let frame = std::time::Duration::from_nanos(1_000_000_000 / 60 + 1);
+        let mut tick = |inputs: Vec<Input>, player: &mut Player<ArenaShow>, held: &mut Held| {
+            for input in &inputs {
+                host.input(input).unwrap();
+            }
+            let tick = host.world().tick();
+            host.tick().unwrap();
+            let hash = host.world().hash().unwrap();
+            let step = Step { tick, inputs, hash };
+            let text = serde_json::to_string(&step).unwrap();
+            wire.0.borrow_mut().push(Heard::Text(text));
+            player.advance(frame).unwrap();
+            listen(player, &mut audio, held);
+        };
+        let lava = |held: &Held| held.0.iter().any(|cue| cue.tag == "GameplayCue.Lava.Burn");
+        let mut burns = false;
+        for at in 0..600 {
+            let walk = if at % 60 == 0 {
+                vec![Input::Move([0.0, -1.0])]
+            } else {
+                vec![]
+            };
+            tick(walk, &mut player, &mut held);
+            if lava(&held) {
+                burns = true;
+                break;
+            }
+        }
+        assert!(burns, "the hero never stood in the lava");
+
+        tick(vec![Input::Restart], &mut player, &mut held);
+        assert!(!lava(&held), "the last round still rumbles");
     }
 
     /// Two stand in the lava before the first click opens the device, and one has left. The device
