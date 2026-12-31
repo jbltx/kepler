@@ -4,7 +4,7 @@
 use crate::{
     figure::{self, Character, Characters, Posed},
     follow::{RIGHT, TO_EYE, UP},
-    show::{Seen, Show},
+    show::{Place, Seen, Show},
 };
 use kepler_anim::{Animator, Doing, Ik, Signs, TICKS_PER_SECOND};
 use kepler_arena::{
@@ -175,7 +175,8 @@ impl ArenaShow {
         }
     }
 
-    fn remember(&mut self, arena: &Arena) {
+    /// `shown` is where the others are shown, if not where the game has them.
+    fn remember(&mut self, arena: &Arena, shown: &BTreeMap<Entity, Place>) {
         let tick = arena.world().tick();
         let place = |entity| arena.actors().find(|a| a.entity == entity)?.position;
         for happened in arena.happened() {
@@ -250,14 +251,22 @@ impl ArenaShow {
         }
         if self.characters.is_some() {
             for actor in arena.actors() {
-                self.body(actor, tick);
+                // The own one is never shown elsewhere.
+                let place = (!actor.is_player)
+                    .then(|| shown.get(&actor.entity).copied())
+                    .flatten();
+                self.body(actor, place, tick);
             }
         }
     }
 
-    /// What the actor does, for the clip of its model, and where it faces.
-    fn body(&mut self, actor: Actor, tick: u64) {
-        let Some(place) = actor.position else { return };
+    /// What the actor does, for the clip of its model, and where it faces. Both follow the way it
+    /// is shown on, `place` if there is one: an other one shown where the server had it turns and
+    /// walks as it moves there, and not as the prediction moves it.
+    fn body(&mut self, actor: Actor, shown: Option<Place>, tick: u64) {
+        let Some(place) = shown.map(|shown| shown.at).or(actor.position) else {
+            return;
+        };
         let hurt = self.health.get(&actor.entity).and_then(|(_, hurt)| *hurt);
         let body = self.bodies.entry(actor.entity).or_insert(Body {
             animator: Animator::new(Doing::Idle, tick),
@@ -265,7 +274,9 @@ impl ArenaShow {
             facing: Quat::IDENTITY,
             ik: Ik::default(),
         });
-        let step = place - body.place;
+        // A tick's step. One shown elsewhere moves in the time between frames, which can be more
+        // or less than a tick: its way says how fast.
+        let step = shown.map_or(place - body.place, |shown| shown.per_tick);
         let step = Vec3::new(step.x, 0.0, step.z);
         let is_down = is_down(&actor);
         // Up from down, the character stands somewhere else: a new life starts at the spawn point.
@@ -578,7 +589,11 @@ impl Show for ArenaShow {
     }
 
     fn see(&mut self, arena: &Arena) -> Vec<Seen> {
-        self.remember(arena);
+        self.see_shown(arena, &BTreeMap::new())
+    }
+
+    fn see_shown(&mut self, arena: &Arena, shown: &BTreeMap<Entity, Place>) -> Vec<Seen> {
+        self.remember(arena, shown);
         let tick = arena.world().tick();
         let actors: Vec<_> = arena.actors().collect();
         let mut seen = vec![];
@@ -594,6 +609,13 @@ impl Show for ArenaShow {
             }
         }
         seen
+    }
+
+    fn places(&self, arena: &Arena) -> BTreeMap<Entity, Vec3> {
+        arena
+            .actors()
+            .filter_map(|actor| Some((actor.entity, actor.position?)))
+            .collect()
     }
 
     fn heard(&mut self) -> Vec<Cue> {
@@ -1071,6 +1093,38 @@ mod tests {
         let walk = hero.rate(Doing::Walking, kepler_arena::WALK_SPEED, posed.scale);
         assert!(walk > 2.0, "{walk}");
         assert!((rate - want).abs() < 0.01 * want, "{rate} {want}");
+    }
+
+    /// Another one, shown on the way between two snapshots of the server, walks as fast as that way
+    /// goes, at any frame rate. Before, its speed came from the step between two frames, as if each
+    /// were a tick: at 30 frames a second it went twice as fast (#861).
+    #[test]
+    fn an_other_one_shown_elsewhere_walks_alike_at_any_frame_rate() {
+        let setup = setup();
+        let walk = |frames_a_second: f32| {
+            let mut show = ArenaShow::new(setup.clone()).with_characters(Some(Characters::arena()));
+            let arena = show.start();
+            let other = arena.actors().find(|a| !a.is_player).unwrap();
+            let start = other.position.unwrap();
+            let per_tick = Vec3::X * (kepler_arena::WALK_SPEED / TICKS_PER_SECOND);
+            let ticks_a_frame = TICKS_PER_SECOND / frames_a_second;
+            for frame in 0..20_u8 {
+                let at = start + per_tick * (f32::from(frame) * ticks_a_frame);
+                let shown = BTreeMap::from([(other.entity, Place { at, per_tick })]);
+                show.see_shown(&arena, &shown);
+            }
+            let body = &show.bodies[&other.entity];
+            (body.animator, body.facing)
+        };
+        let at_60 = walk(60.0);
+        assert!(matches!(at_60.0.doing(), Doing::Walking | Doing::Running));
+        for frames_a_second in [30.0, 144.0] {
+            assert_eq!(
+                walk(frames_a_second),
+                at_60,
+                "at {frames_a_second} frames a second"
+            );
+        }
     }
 
     /// While the hero runs, the picture holds each planted foot where it touched the floor. The
@@ -1726,7 +1780,9 @@ mod tests {
     }
 
     impl crate::join::Server<Input> for Snapshots {
-        fn send(&mut self, _: Vec<Input>) {}
+        fn send(&mut self, _: Vec<Input>, _: Option<u64>) -> Option<u64> {
+            None
+        }
 
         fn newest(&mut self) -> Option<Vec<u8>> {
             self.states.borrow_mut().pop()
@@ -1739,6 +1795,169 @@ mod tests {
         fn watches(&self) -> bool {
             self.watches.get()
         }
+    }
+
+    /// A server that lets the player drive until the test says WATCH.
+    #[derive(Clone, Default)]
+    struct Drives {
+        states: Rc<RefCell<Vec<Vec<u8>>>>,
+        ahead: Rc<std::cell::Cell<Option<u64>>>,
+    }
+
+    impl crate::join::Server<Input> for Drives {
+        fn send(&mut self, _: Vec<Input>, tick: Option<u64>) -> Option<u64> {
+            tick
+        }
+
+        fn newest(&mut self) -> Option<Vec<u8>> {
+            self.states.borrow_mut().pop()
+        }
+
+        fn over(&self) -> Option<String> {
+            None
+        }
+
+        fn ahead(&mut self) -> Option<u64> {
+            self.ahead.get()
+        }
+    }
+
+    /// The player predicts a fireball that hits, then watches: it shows the server's older
+    /// snapshot again, and forgets the hit it predicted. Before, the show kept that hit, newer
+    /// than the tick it showed, and its age overflowed (#861).
+    #[test]
+    fn a_player_that_stops_driving_forgets_what_it_predicted() {
+        use crate::player::Owner;
+        let setup = setup();
+        let mut follow = Follow::new(&setup);
+        let mut server = Arena::new(&setup, SEED);
+        // The last key before the second hit: the fireball is on its way after it.
+        let pressed = 330;
+        for tick in 0..=pressed {
+            for (_, key, down) in hashes::ARENA.iter().filter(|(at, ..)| *at == tick) {
+                for input in follow.key(key, *down) {
+                    server.input(&input).unwrap();
+                }
+            }
+            server.tick().unwrap();
+        }
+        let before_hit = server.world().save().unwrap();
+        let mut hit = None;
+        for _ in 0..120 {
+            server.tick().unwrap();
+            if server
+                .happened()
+                .iter()
+                .any(|h| matches!(h, Happened::Hit { .. }))
+            {
+                hit = Some(server.world().tick());
+                break;
+            }
+        }
+        let hit = hit.expect("the fireball hits");
+
+        // A snapshot on the frame of the WATCH, and none.
+        for with_snapshot in [true, false] {
+            let fake = Drives::default();
+            let owner = Owner::Server(Box::new(fake.clone()));
+            let mut player = Player::owned(ArenaShow::new(setup.clone()), Some(owner));
+            fake.states.borrow_mut().push(before_hit.clone());
+            fake.ahead.set(Some(hit + 2));
+            for _ in 0..60 {
+                player.advance(Duration::from_millis(16)).unwrap();
+            }
+            assert!(player.ticks() > hit, "predicted the hit");
+            fake.ahead.set(None);
+            if with_snapshot {
+                fake.states.borrow_mut().push(before_hit.clone());
+            }
+            player.advance(Duration::from_millis(16)).unwrap();
+            assert_eq!(player.ticks(), pressed + 1, "the server's state");
+            for _ in 0..3 {
+                player.advance(Duration::from_millis(16)).unwrap();
+            }
+        }
+    }
+
+    /// Two players that drive get the same snapshots of a server, where a goblin chases the hero.
+    /// One walks left and right, which the server refuses, the other stands. Their goblins face
+    /// and walk the same: they turn and walk on the way the server had them, and never towards
+    /// where the prediction moved the hero (#861).
+    #[test]
+    fn the_others_never_turn_to_a_move_that_the_server_refuses() {
+        use crate::player::Owner;
+        let setup = setup();
+        let mut server = Arena::new(&setup, SEED);
+        // The hero walks up to a goblin, which sees it and chases it.
+        server.input(&Input::Move([0.6, -0.8])).unwrap();
+        for _ in 0..80 {
+            server.tick().unwrap();
+        }
+        let first = server.world().save().unwrap();
+        let mut players = vec![];
+        let mut fakes = vec![];
+        for _ in 0..2 {
+            let fake = Drives::default();
+            let owner = Owner::Server(Box::new(fake.clone()));
+            let show = ArenaShow::new(setup.clone()).with_characters(Some(Characters::test()));
+            players.push(Player::owned(show, Some(owner)));
+            fake.states.borrow_mut().push(first.clone());
+            fakes.push(fake);
+        }
+        // Snapshots of every third tick, which come six frames later.
+        const LATE: u64 = 6;
+        let mut sent = BTreeMap::new();
+        let (mut compared, mut walked) = (0, 0);
+        for frame in 0..240_u64 {
+            if frame == 30 {
+                server.input(&Input::Move([0.0, 0.0])).unwrap();
+            }
+            server.tick().unwrap();
+            let tick = server.world().tick();
+            if tick.is_multiple_of(3) {
+                sent.insert(frame + LATE, server.world().save().unwrap());
+            }
+            for fake in &fakes {
+                if let Some(state) = sent.get(&frame) {
+                    fake.states.borrow_mut().push(state.clone());
+                }
+                fake.ahead.set(Some(tick + LATE + 2));
+            }
+            if frame % 20 == 0 {
+                let x = if frame % 40 == 0 { 1.0 } else { -1.0 };
+                players[0].input(vec![Input::Move([x, 0.0])]);
+            }
+            for player in &mut players {
+                player.advance(Duration::from_millis(16)).unwrap();
+            }
+            let (walks, stands) = (players[0].others(), players[1].others());
+            assert_eq!(walks.len(), stands.len(), "frame {frame}");
+            for (entity, (facing, doing)) in &walks {
+                let (other, did) = &stands[entity];
+                let near = facing.x * other.x
+                    + facing.y * other.y
+                    + facing.z * other.z
+                    + facing.w * other.w;
+                assert!(
+                    near.abs() > 0.9999,
+                    "frame {frame}: {facing:?} and {other:?}"
+                );
+                // When it casts follows from the prediction still (#885).
+                let walks = |doing: &Option<Doing>| {
+                    matches!(doing, Some(Doing::Idle | Doing::Walking | Doing::Running))
+                };
+                if walks(doing) && walks(did) {
+                    assert_eq!(doing, did, "frame {frame}");
+                }
+                compared += 1;
+                if doing.is_some_and(|doing| doing != Doing::Idle) {
+                    walked += 1;
+                }
+            }
+        }
+        assert!(compared > 400, "{compared} goblins compared");
+        assert!(walked > 60, "the goblin chases on {walked} frames");
+        assert!(players[0].ticks() > server.world().tick(), "predicts");
     }
 
     #[test]
@@ -1812,6 +2031,159 @@ mod tests {
             late.advance(frame).unwrap();
             assert_eq!(late.round_end().as_deref(), Some(&want[..]));
         }
+    }
+
+    /// A driver and a watcher join a server of arena through `kepler-netsim` at 150 ms each way
+    /// and 2 % loss, as `kepler serve-game --lag 150`. The driver walks now and then: its hero
+    /// moves on the frame after the key, though the server runs the walk about 300 ms later. Now and
+    /// then it walks forward, which the server refuses: the hero goes back a step a frame. The
+    /// watcher shows only the server's snapshots, and both end with the server's state (#858).
+    #[test]
+    fn the_hero_of_a_joined_player_moves_on_the_next_frame() {
+        use crate::join::{Remote, WATCH, tests::Sim};
+        use crate::player::Owner;
+        use kepler_netsim::{Chance, Impairments, Network, Side};
+        use kepler_replay::Header;
+        use kepler_server::{Config, Host, Player as Seat};
+        use std::cell::Cell;
+
+        const TICK: u64 = 16_667;
+        const FRAME: Duration = Duration::from_micros(TICK);
+        let link = Impairments {
+            delay: 150_000,
+            loss: Chance::percent(2),
+            ..Impairments::NONE
+        };
+        let header = Header {
+            build: 0,
+            content: 0,
+            scripts: 0,
+            seed: SEED,
+        };
+        let setup = setup();
+        const FORWARD: Input = Input::Move([0.0, 1.0]);
+        let refuse = |_: Seat, input: &Input| *input != FORWARD;
+        let mut host =
+            Host::with_rules(Arena::new(&setup, SEED), header, Config::DEFAULT, refuse).unwrap();
+        let clock = Rc::new(Cell::new(0_u64));
+        let mut seats = vec![];
+        let mut players = vec![];
+        for seed in [858, 859] {
+            let network = Rc::new(RefCell::new(Network::symmetric(seed, link)));
+            let theirs = Sim(network.clone(), Side::A);
+            let id = host.connect();
+            let now = clock.clone();
+            let remote = Remote::join(Sim(network.clone(), Side::B))
+                .unwrap()
+                .with_clock(move || now.get());
+            let owner = Owner::Server(Box::new(remote));
+            players.push(Player::owned(ArenaShow::new(setup.clone()), Some(owner)));
+            seats.push((network, theirs, id));
+        }
+        let mut hashes = BTreeMap::new();
+        let (mut starts, mut delays) = (0, vec![]);
+        // The frame of the last walk, and where the hero was shown before it.
+        let mut walked: Option<(u64, Vec3, f32)> = None;
+        let mut watcher_ahead = 0;
+        let (mut corrected, mut correcting) = (0, 0.0_f32);
+        let step = kepler_client::Smoothing::DEFAULT.step;
+        let end = 40 * 60;
+        for frame in 0..end + 120 {
+            // The server ticks in the middle of the client's frames.
+            for t in [frame * TICK, frame * TICK + TICK / 2] {
+                clock.set(t);
+                for (network, _, _) in &seats {
+                    network.borrow_mut().advance_to(t);
+                }
+                if t % TICK != 0 {
+                    continue;
+                }
+                for (_, theirs, id) in &mut seats {
+                    host.receive(*id, theirs, t).unwrap();
+                }
+                if frame == 60 {
+                    let (_, theirs, id) = &mut seats[1];
+                    host.send_reliable(*id, theirs, WATCH.to_vec()).unwrap();
+                }
+                host.tick(t).unwrap();
+                let world = host.game().world();
+                hashes.insert(world.tick(), world.hash().unwrap());
+                for (_, theirs, id) in &mut seats {
+                    if host.players().any(|p| p == *id) {
+                        host.send(*id, theirs).unwrap();
+                    }
+                }
+            }
+            if frame >= end {
+                // The players stop: the server catches up with what they predicted.
+                continue;
+            }
+            for player in &mut players {
+                player.advance(FRAME).unwrap();
+            }
+            // A correction never shows more than a step a frame.
+            let now = players[0].correcting();
+            if now > correcting + 1e-4 {
+                corrected += 1;
+            } else {
+                assert!(correcting - now <= step + 1e-4, "{correcting} to {now}");
+            }
+            correcting = now;
+            let shown = players[0].picture().focus;
+            if let (Some((at, from, x)), Some(shown)) = (walked, shown)
+                && (shown.x - from.x) * x > 0.005
+            {
+                delays.push(frame - at);
+                walked = None;
+            }
+            // Walks left or right for half a second, then stands for one.
+            if frame > 300 && frame % 90 == 0 && players[0].round_end().is_none() {
+                let x = if (frame / 90) % 2 == 0 { 1.0 } else { -1.0 };
+                players[0].input(vec![Input::Move([x, 0.0])]);
+                if let (None, Some(shown)) = (walked, shown) {
+                    walked = Some((frame, shown, x));
+                    starts += 1;
+                }
+            }
+            if frame > 300 && frame % 90 == 30 {
+                players[0].input(vec![Input::Move([0.0, 0.0])]);
+            }
+            if frame > 300 && frame % 450 == 60 {
+                players[0].input(vec![FORWARD]);
+            }
+            // Once it heard that it watches, the watcher predicts nothing.
+            if frame > 120 && players[1].ticks() > host.game().world().tick() {
+                watcher_ahead += 1;
+            }
+        }
+        assert!(starts > 20, "{starts} walks");
+        assert_eq!(delays.len(), starts, "walks that never showed: {delays:?}");
+        assert!(
+            delays.iter().all(|d| *d <= 1),
+            "frames to the walk: {delays:?}"
+        );
+        assert_eq!(watcher_ahead, 0, "the watcher runs ahead of the server");
+        assert!(corrected >= 3, "{corrected} corrections");
+        // Every snapshot that a client restored or confirmed is the server's, and both end with
+        // its state.
+        for player in &players {
+            assert!(player.restored().len() > 1000);
+            for (tick, hash) in player.restored() {
+                assert_eq!(hashes.get(tick), Some(hash), "tick {tick}");
+            }
+            let tick = player.ticks();
+            assert_eq!(
+                hashes.get(&tick),
+                Some(&player.hash().unwrap()),
+                "tick {tick}"
+            );
+        }
+        assert!(
+            players[0].ticks() > players[1].ticks() + 10,
+            "the driver runs ahead of the server: {} and {}",
+            players[0].ticks(),
+            players[1].ticks()
+        );
     }
 
     #[test]

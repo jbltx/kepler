@@ -52,6 +52,8 @@ const USAGE: &str = "usage: kepler-player [options]
   --reset-keys          gives arena the keys of its documents again
   --controls            prints arena's controls menu, with the keys of the last run
   --no-post             draws without post effects, which games/arena/render/post.toml lists
+  --preset <name>       without a window: draws with this preset of
+                        games/arena/render/presets.toml, and its settings menu open
   --bench               measures a frame of arena with each post effect, and fails if one takes
                         longer than its budget
   --join <url>          joins the arena that a server runs, such as `kepler serve-game`, at an
@@ -98,6 +100,7 @@ struct Options {
     bubble: Option<u64>,
     controls: bool,
     no_post: bool,
+    preset: Option<String>,
     bench: bool,
     join: Option<String>,
     cert_hash: Option<[u8; 32]>,
@@ -129,6 +132,7 @@ fn options(mut args: lexopt::Parser) -> std::result::Result<Option<Options>, lex
             Long("bubble") => options.bubble = Some(args.value()?.parse()?),
             Long("controls") => options.controls = true,
             Long("no-post") => options.no_post = true,
+            Long("preset") => options.preset = Some(args.value()?.string()?),
             Long("bench") => options.bench = true,
             Long("trace") => options.trace = true,
             Long("join") => options.join = Some(args.value()?.string()?),
@@ -366,6 +370,7 @@ fn without_window(options: &Options, frames: u64) -> Result {
         screenshot: options.screenshot.as_deref(),
         replay: None,
         post: !options.no_post,
+        preset: options.preset.as_deref(),
     };
     if let Some(bodies) = options.bodies {
         let pile = scene::Pile { bodies };
@@ -588,6 +593,8 @@ mod tests {
             "--replay",
             "a.replay",
             "--no-post",
+            "--preset",
+            "low",
         ])
         .unwrap();
         let want = Options {
@@ -605,6 +612,7 @@ mod tests {
             bubble: None,
             controls: false,
             no_post: true,
+            preset: Some("low".into()),
             bench: false,
             join: None,
             cert_hash: None,

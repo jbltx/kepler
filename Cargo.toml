@@ -28,6 +28,7 @@ kepler-arena = { path = "games/arena" }
 kepler-audio = { path = "crates/present/audio" }
 kepler-audit = { path = "crates/author/audit" }
 kepler-blocks = { path = "crates/author/blocks" }
+kepler-client = { path = "crates/net/client" }
 kepler-content = { path = "crates/author/content" }
 kepler-delta = { path = "crates/net/delta" }
 kepler-ecs = { path = "crates/sim/ecs" }
