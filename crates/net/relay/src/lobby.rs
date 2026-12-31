@@ -30,7 +30,8 @@
 //! in no lobby for [`LobbyLimits::join_within`] is let go. A lobby that ends gives its members
 //! back, but never more than [`LobbyLimits::pending`] connections sit in no lobby: those over it
 //! are refused with [`LobbyRefusal::Full`] whatever they send, and let go after `join_within`,
-//! which leaves them the time to read how their lobby ended.
+//! which leaves them the time to read how their lobby ended. Those are bounded too: when more
+//! leave, the oldest are let go first.
 
 use crate::{Channel, Link, PeerId, Received, Room, SendError, Time, Transport};
 use std::collections::BTreeMap;
@@ -183,7 +184,8 @@ impl std::error::Error for LobbyRefusal {}
 pub struct LobbyLimits {
     pub lobbies: usize,
     pub members: usize,
-    /// The most connections in no lobby.
+    /// The most connections in no lobby. As many again, or `members` if that is more, may sit
+    /// there only to read how their lobby ended: the oldest of those are let go first.
     pub pending: usize,
     /// How long a connection may sit in no lobby, in microseconds.
     pub join_within: Time,
@@ -278,13 +280,17 @@ pub struct Lobby<T> {
 type Random = Box<dyn FnMut() -> u64 + Send>;
 
 /// 64 bits of the operating system's randomness.
+#[cfg(not(target_arch = "wasm32"))]
 fn os_random() -> u64 {
     // Linux, Windows and macOS give it once they booted: without it no code is safe to give.
     getrandom::u64().expect("the operating system gives randomness")
 }
 
 impl<T: Transport> Lobby<T> {
-    /// Draws codes, seeds and rooms from the operating system's randomness.
+    /// Draws codes, seeds and rooms from the operating system's randomness. Not on wasm32, where
+    /// a browser runs only the [`LobbyClient`]: a server there hands its own source to
+    /// [`Lobby::with_random`].
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn new(limits: LobbyLimits) -> Self {
         Lobby::with_random(limits, os_random)
     }
@@ -561,10 +567,34 @@ impl<T: Transport> Lobby<T> {
     /// [`LobbyLimits::pending`] connections sit there already.
     fn unseat(&mut self, link: Link, now: Time) {
         let full = self.pending() >= self.limits.pending;
+        if full {
+            self.make_room_to_leave();
+        }
         if let Some(conn) = self.links.get_mut(&link) {
             conn.lobby = None;
             conn.idle = now;
             conn.leaving = full;
+        }
+    }
+
+    /// Lets go the connections that left longest ago, so that one more fits among those that
+    /// leave. Otherwise a creator who starts match after match, each with a fresh guest, keeps
+    /// every guest until `join_within` ends. The limit holds a whole lobby, so that each member
+    /// of the lobby that ends now may read how it ended.
+    fn make_room_to_leave(&mut self) {
+        let most = self.limits.pending.max(self.limits.members).max(1);
+        let mut leaving: Vec<(Time, Link)> = self
+            .links
+            .iter()
+            .filter(|(_, c)| c.leaving)
+            .map(|(link, c)| (c.idle, *link))
+            .collect();
+        if leaving.len() < most {
+            return;
+        }
+        leaving.sort_unstable();
+        for (_, link) in &leaving[..=leaving.len() - most] {
+            self.links.remove(link);
         }
     }
 

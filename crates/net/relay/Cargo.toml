@@ -11,8 +11,12 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-getrandom = { workspace = true }
 kepler-netsim = { workspace = true }
+
+# The server's randomness. A browser only runs the client, and getrandom has no source there
+# without a JavaScript backend.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+getrandom = { workspace = true }
 
 # Real sockets on this machine, for the lobby's test over loopback.
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]

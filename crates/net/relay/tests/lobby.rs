@@ -576,6 +576,49 @@ fn an_expired_lobby_gives_back_no_more_pending_connections_than_the_limit() {
 }
 
 #[test]
+fn repeated_starts_keep_few_connections_that_leave() {
+    // With room for one connection in no lobby, ada starts match after match, each with a fresh
+    // guest, within one `join_within`. The guests that leave are bounded too: the oldest go.
+    let limits = LobbyLimits {
+        pending: 1,
+        members: 2,
+        ..LobbyLimits::DEFAULT
+    };
+    let mut lobby = Lobby::new(limits);
+    let mut ada = client(&mut lobby, 0);
+    let mut guests = vec![];
+    for now in 0..10 {
+        ada.create("ada", &[]).unwrap();
+        lobby.pump(now);
+        events(&mut ada);
+        let mut guest = client(&mut lobby, now);
+        guest.join(ada.view().unwrap().code, "guest").unwrap();
+        lobby.pump(now);
+        guest.ready(true).unwrap();
+        ada.ready(true).unwrap();
+        lobby.pump(now);
+        ada.start().unwrap();
+        lobby.pump(now);
+        assert!(matches!(
+            events(&mut ada).pop(),
+            Some(LobbyEvent::Started(_))
+        ));
+        // The newest guest may still read how its lobby ended.
+        assert!(matches!(
+            events(&mut guest).pop(),
+            Some(LobbyEvent::Started(_))
+        ));
+        guests.push(guest);
+        assert!(
+            lobby.connections() <= 1 + 2,
+            "{now}: {}",
+            lobby.connections()
+        );
+    }
+    assert_eq!(lobby.pending(), 1);
+}
+
+#[test]
 fn each_refusal_says_why() {
     let all = [
         LobbyRefusal::WrongCode,
