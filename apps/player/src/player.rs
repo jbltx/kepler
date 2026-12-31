@@ -377,10 +377,15 @@ impl<S: Show> Player<S> {
         if self.predicting {
             // `predict` shows it, once in the frame: the others' way on the screen goes on from the
             // frame before.
-            let to = focus.and_then(|focus| self.places_now().get(&focus).copied());
-            let moved = from
-                .zip(to)
-                .map(|(from, to)| std::array::from_fn(|i| from[i] - to[i]));
+            // A snapshot newer than the prediction runs nothing again: its place is at another tick
+            // than `from`, and the way between them is no correction.
+            let moved = if self.ticks() == to {
+                let now = focus.and_then(|focus| self.places_now().get(&focus).copied());
+                from.zip(now)
+                    .map(|(from, now)| std::array::from_fn(|i| from[i] - now[i]))
+            } else {
+                Some([0.0; 3])
+            };
             self.corrected = Some(Corrected { was, moved });
         } else {
             self.now = self.see();

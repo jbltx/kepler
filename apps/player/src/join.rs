@@ -723,6 +723,56 @@ pub(crate) mod tests {
         }
     }
 
+    /// A snapshot comes that is newer than the player's prediction, as after a stalled frame. The
+    /// player runs nothing again, so the hero's place before and after belong to different ticks:
+    /// the flight between them is no correction, and the hero is shown where the server has it.
+    #[test]
+    fn a_snapshot_ahead_of_the_prediction_doesnt_hold_the_hero_back() {
+        use crate::show::Show;
+        const FRAME: Duration = Duration::from_millis(16);
+        let mut server = Scene::new(20);
+        let before = Pile { bodies: 20 }.places(&server);
+        server
+            .input(&Throw {
+                from: Vec3::new(-30.0, 40.0, 0.0),
+                velocity: Vec3::new(8.0, 15.0, 0.0),
+            })
+            .unwrap();
+        server.tick().unwrap();
+        let places = Pile { bodies: 20 }.places(&server);
+        let hero = *places.keys().find(|e| !before.contains_key(e)).unwrap();
+        for _ in 1..30 {
+            server.tick().unwrap();
+        }
+        let fake = Driven::default();
+        let show = Hero {
+            pile: Pile { bodies: 20 },
+            hero,
+        };
+        let mut player = Player::owned(show, Some(Owner::Server(Box::new(fake.clone()))));
+        fake.states
+            .borrow_mut()
+            .push(server.world().save().unwrap());
+        *fake.ahead.borrow_mut() = Some(40);
+        for _ in 0..3 {
+            player.advance(FRAME).unwrap();
+        }
+        assert_eq!(player.ticks(), 40);
+        // The server ran past the prediction.
+        while server.world().tick() < 46 {
+            server.tick().unwrap();
+        }
+        fake.states
+            .borrow_mut()
+            .push(server.world().save().unwrap());
+        player.advance(FRAME).unwrap();
+        assert_eq!(player.ticks(), 46);
+        let hero_at = Pile { bodies: 20 }.places(&server)[&hero];
+        let shown = player.picture().focus.unwrap();
+        let off = (shown - hero_at).length();
+        assert!(off < 1e-4, "the hero is shown {off} behind");
+    }
+
     /// The server says WATCH with a snapshot on the same frame: the player shows that snapshot,
     /// and doesn't blend from what it predicted (#861).
     #[test]
