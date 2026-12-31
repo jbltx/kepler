@@ -164,6 +164,15 @@ pub trait Transport {
     /// The most bytes one datagram may hold.
     fn max_datagram(&self) -> usize;
     fn send(&mut self, channel: Channel, bytes: Vec<u8>) -> Result<(), SendError>;
+    /// Sends a message that only matters until the next one sent this way, such as a snapshot
+    /// too large for a datagram. A transport may drop one that hasn't gone out yet once a newer
+    /// one comes, but must deliver the newest. [`send`](Transport::send) on
+    /// [`Channel::Message`] never drops: all of those arrive.
+    ///
+    /// By default it is sent as any other message.
+    fn send_latest(&mut self, bytes: Vec<u8>) -> Result<(), SendError> {
+        self.send(Channel::Message, bytes)
+    }
     fn receive(&mut self) -> Option<Received>;
 }
 

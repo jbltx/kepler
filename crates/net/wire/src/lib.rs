@@ -114,14 +114,18 @@ impl From<kepler_delta::Error> for Error {
 }
 
 /// Sends a message on the channel, or as a message if a datagram is too large for the transport.
+/// A snapshot is worth only until the next one, so the transport may replace one that waits.
 fn send(transport: &mut impl Transport, channel: Channel, message: &Message) -> Result<(), Error> {
     let bytes = message.encode();
-    let channel = if channel == Channel::Datagram && bytes.len() > transport.max_datagram() {
-        Channel::Message
+    if channel == Channel::Datagram && bytes.len() > transport.max_datagram() {
+        if matches!(message, Message::Snapshot { .. }) {
+            transport.send_latest(bytes)?;
+        } else {
+            transport.send(Channel::Message, bytes)?;
+        }
     } else {
-        channel
-    };
-    transport.send(channel, bytes)?;
+        transport.send(channel, bytes)?;
+    }
     Ok(())
 }
 
