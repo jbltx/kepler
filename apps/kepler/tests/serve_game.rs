@@ -336,6 +336,9 @@ fn a_lagged_server_that_is_full_tells_the_player_why() {
     let why = loop {
         assert!(Instant::now() < end, "no refusal");
         second.connection.wait(Duration::from_millis(100));
+        // Before the receive: once the socket says it closed, what came before the close is
+        // queued, so the receive sees it. Asked after, the close could come between the two.
+        let closed = second.connection.is_closed();
         let now = second.now();
         let refused = second
             .client
@@ -348,10 +351,7 @@ fn a_lagged_server_that_is_full_tells_the_player_why() {
         if let Some(why) = refused {
             break why;
         }
-        assert!(
-            !second.connection.is_closed(),
-            "the server closed without the refusal"
-        );
+        assert!(!closed, "the server closed without the refusal");
     };
     assert_eq!(why, Refusal::Full);
 }

@@ -488,16 +488,7 @@ fn serve(options: &Options) -> Result<u8, Failure> {
     // No call is answered after the last tick: its input would come after the end of the replay.
     // Each call that waits hears that the run ended.
     drop(calls);
-    if !options.lag.is_none() {
-        settle(
-            &mut host,
-            &mut seats,
-            &driver,
-            linger(options.lag),
-            start,
-            tick,
-        )?;
-    }
+    settle(&mut host, &mut seats, &driver, options.lag, start, tick)?;
     drop(seats);
     let (replay, arena) = host.finish().map_err(|e| failed(e.to_string()))?;
     let state = arena.world().hash().map_err(|e| failed(e.to_string()))?;
@@ -586,28 +577,33 @@ fn pump(seats: &mut [Seat], now: u64) {
 /// After the last tick, lets what is on its way through the simulated network arrive, and sends
 /// the last snapshot again, once a tick, to each player that hasn't kept it yet. Without this, a
 /// player would never see the last tick: it would still be on its way when the server closes.
-/// Gives up after `linger`.
+/// Without lag only refused players wait, until their socket sent the refusal: dropping the seat
+/// would close it at once. Gives up after `linger`.
 fn settle<R: Rules<Input>>(
     host: &mut Host<Arena, R>,
     seats: &mut Vec<Seat>,
     driver: &Driver,
-    linger: Duration,
+    lag: Lag,
     start: Instant,
     tick: Duration,
 ) -> Result<(), Failure> {
+    let linger = linger(lag);
     let last = host.next();
     let deadline = Instant::now() + linger;
     let mut again = Instant::now() + tick;
     loop {
         receive(host, seats, driver, micros(start.elapsed()), linger)?;
-        let behind = |player| host.acked(player).is_none_or(|kept| kept < last);
+        let behind = |player| !lag.is_none() && host.acked(player).is_none_or(|kept| kept < last);
         let waits = host.players().any(behind);
-        if !waits && next_out(seats, start).is_none() {
+        let refusing = seats.iter().any(|seat| seat.refused.is_some());
+        if !waits && !refusing && next_out(seats, start).is_none() {
             return Ok(());
         }
         let now = Instant::now();
         if now >= deadline {
-            eprintln!("not every player kept the last tick, {last}");
+            if waits {
+                eprintln!("not every player kept the last tick, {last}");
+            }
             return Ok(());
         }
         if now >= again {
@@ -882,6 +878,56 @@ mod tests {
     fn parsed(args: &[&str]) -> Result<Option<Options>, String> {
         let mut parser = Parser::from_args(args.iter().copied());
         parse(&mut parser).map_err(|Failure(_, why)| why)
+    }
+
+    /// A player refused on the last tick of a run without lag: the server waits until its socket
+    /// sent the refusal, instead of closing the seat with the rest.
+    #[test]
+    fn a_refusal_on_the_last_tick_is_sent_before_the_server_stops() {
+        use kepler_wire::{Channel, Transport, socket};
+
+        let documents = Documents::built_in().unwrap();
+        let driver = Driver::default();
+        let mut host = Host::with_rules(
+            documents.start(SEED).unwrap(),
+            documents.header(SEED).unwrap(),
+            Config::DEFAULT,
+            driver.clone(),
+        )
+        .unwrap();
+        let mut listener = Listener::bind(SocketAddr::new(Ipv4Addr::LOCALHOST.into(), 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let url = format!("https://127.0.0.1:{port}");
+        let mut client = socket::connect(&url, listener.certificate_hash()).unwrap();
+        let connection = listener.wait_accept(Duration::from_secs(10)).unwrap();
+
+        let start = Instant::now();
+        let clock = Box::new(move || micros(start.elapsed()));
+        let mut connection = Lagged::new(connection, Lag::default(), SEED, clock);
+        // As `receive` leaves the seat of a player that the host just refused.
+        let why = vec![7; 1 << 20];
+        connection.send(Channel::Ordered, why.clone()).unwrap();
+        let player = host.connect();
+        let mut seats = vec![Seat {
+            player,
+            connection,
+            refused: Some(Instant::now() + linger(Lag::default())),
+        }];
+
+        let tick = Duration::from_millis(16);
+        settle(&mut host, &mut seats, &driver, Lag::default(), start, tick).unwrap();
+        assert!(seats.is_empty(), "the refused seat is still there");
+        // Only now does the server close.
+        drop(seats);
+
+        let end = Instant::now() + Duration::from_secs(10);
+        while !client.is_closed() {
+            assert!(Instant::now() < end, "the server never closed");
+            client.wait(Duration::from_millis(10));
+        }
+        let arrived: Vec<_> = std::iter::from_fn(|| client.receive()).collect();
+        assert_eq!(arrived.len(), 1, "the refusal was lost");
+        assert!(arrived[0].bytes == why, "{} bytes", arrived[0].bytes.len());
     }
 
     #[test]

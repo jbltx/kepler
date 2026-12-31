@@ -511,7 +511,10 @@ impl Connection {
         self.unsent.load(Ordering::Acquire)
     }
 
-    /// Whether the connection closed, from either side or because the other went quiet.
+    /// Whether the connection closed, from either side or because the other went quiet. Once it
+    /// says so, what the ordered stream brought before the close is queued. So ask it before
+    /// [`receive`](Transport::receive), not after: a close between the two would hide a message
+    /// that the next receive would still give.
     #[must_use]
     pub fn is_closed(&self) -> bool {
         self.closed.load(Ordering::Acquire)
