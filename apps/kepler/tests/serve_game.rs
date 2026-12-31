@@ -92,12 +92,15 @@ impl Player {
     fn join(url: &str, hash: [u8; 32], setup: &Arc<Setup>) -> Self {
         let mut connection = socket::connect(url, hash).unwrap();
         let mut client = Client::new();
+        // Before the hello goes out: a clock started later, after a pause of this thread on a
+        // busy machine, would miss part of the lag.
+        let start = Instant::now();
         client.join(&mut connection, 0).unwrap();
         Player {
             connection,
             client,
             arena: Arena::new(setup, 7),
-            start: Instant::now(),
+            start,
             loaded: vec![],
             told: vec![],
         }
@@ -287,7 +290,8 @@ fn a_client_plays_with_150_ms_of_lag_and_ends_with_the_servers_hash() {
     let setup = Arc::new(Setup::from_texts(&DOCUMENTS).unwrap());
     let mut player = Player::join(url, hash, &setup);
     player.follow(1);
-    // The welcome and the first snapshot each take 150 ms, and so does each answer.
+    // The hello takes 150 ms to reach the host, and the welcome and the first snapshot take 150
+    // ms back. So does each answer.
     assert!(player.start.elapsed() >= Duration::from_millis(300));
     let end = Instant::now() + WAIT;
     while player.loaded.last().unwrap().0 < TICKS {
