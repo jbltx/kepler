@@ -10,7 +10,7 @@
 //!
 //! ```text
 //! peer → relay   Join     on the ordered channel: J, room u64, peer u32
-//! relay → peer   Welcome  on the ordered channel: W
+//! relay → peer   Welcome  on the ordered channel: W, most peers of a room u32
 //!                Refused  on the ordered channel: R, why u8
 //! peer → relay   Data     on any channel: D, to u32 (ALL for every other peer), payload
 //! relay → peer   Data     on the same channel: D, from u32, the same payload
@@ -25,14 +25,18 @@
 //! as it forwards data, and never puts pieces together: [`Peer`] does. A peer that joined, or
 //! came back, in the middle of a transfer gets pieces without their Start, and drops them. When a
 //! peer leaves, the relay tells the others of its room with a Left, so that they drop what it
-//! didn't finish.
+//! didn't finish. So each other peer of the room has at most one message unfinished, and the
+//! welcome says how many peers a room holds: [`Peer`] holds that many unfinished messages, and
+//! never drops one that a peer of its room sends.
 //!
 //! Numbers are little-endian. [`Relay`] does no I/O and reads no clock: the caller hands it each
 //! connection and the time. [`Peer`] wraps a peer's connection and is a [`Transport`] itself, so
 //! `kepler-wire`'s client and server can talk through the relay as they do through a socket.
 //!
 //! The relay drops data that arrives before the join. A message on a stream of its own could
-//! overtake the join, so [`Peer`] holds its reliable sends until the relay welcomed it.
+//! overtake the join, so [`Peer`] holds its reliable sends until the relay welcomed it. It also
+//! holds a snapshot while its connection still owes the last one that went in pieces, so that
+//! snapshots replace each other however large they are.
 //!
 //! Limits: at most [`Limits::rooms`] rooms and [`Limits::peers_per_room`] peers in each. Each peer
 //! has a budget of bytes that the relay sends for it, each copy counted, which fills at
@@ -80,9 +84,6 @@ const MICROS: i128 = 1_000_000;
 const FRAME: usize = 1 << 16;
 /// The most bytes of one reliable send through [`Peer`], as a server of `kepler-wire` sends.
 pub const MOST_MESSAGE: usize = 1 << 24;
-/// The most bytes of unfinished messages that [`Peer`] holds, of all senders together. A message
-/// that would go past it is dropped.
-pub const MOST_ASSEMBLING: usize = 4 * MOST_MESSAGE;
 
 /// Why the relay refused a join.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -426,10 +427,13 @@ impl<T: Transport> Relay<T> {
             None => {
                 slot.seat = Some((room, peer));
                 self.rooms.entry(room).or_default().insert(peer, link);
-                vec![WELCOME]
+                let peers = u32::try_from(self.limits.peers_per_room).unwrap_or(u32::MAX);
+                let mut welcome = vec![WELCOME];
+                welcome.extend_from_slice(&peers.to_le_bytes());
+                welcome
             }
         };
-        // An answer of two bytes on a reliable channel always fits.
+        // An answer of five bytes on a reliable channel always fits.
         let _ = slot.transport.send(Channel::Ordered, answer);
     }
 }
@@ -459,9 +463,13 @@ pub enum Status {
 /// channel, and arrives whole, as an ordered message.
 ///
 /// A snapshot of `send_latest` that goes in pieces can't be taken back once it was handed over.
-/// So with [`pace`](Peer::pace), a peer holds the newest snapshot while the transport still owes
-/// a frame or more of the last one in pieces, and each send or receive looks again. Newer
-/// snapshots replace the one that waits, of any size. Without `pace`, each goes at once.
+/// So a peer holds the newest snapshot while the transport still owes a frame or more of the last
+/// one in pieces, as the `unsent` of [`join`](Peer::join) says, and each send or receive looks
+/// again. Newer snapshots replace the one that waits, of any size.
+///
+/// It holds the unfinished messages of every other peer of the room, up to [`MOST_MESSAGE`]
+/// each: as many as the welcome says a room holds. A message past that, which a relay of this
+/// version never sends, is dropped.
 pub struct Peer<T> {
     inner: T,
     status: Status,
@@ -471,7 +479,7 @@ pub struct Peer<T> {
     /// The newest snapshot of `send_latest` that hasn't gone yet, and to whom.
     latest: Option<(PeerId, Vec<u8>)>,
     /// How many bytes the transport hasn't written yet.
-    unsent: Option<fn(&T) -> usize>,
+    unsent: fn(&T) -> usize,
     /// A snapshot went in pieces, and the transport may still owe them.
     transfer: bool,
     /// Data that arrived while the peer looked for the welcome.
@@ -480,11 +488,21 @@ pub struct Peer<T> {
     pieces: BTreeMap<PeerId, Option<Vec<u8>>>,
     /// The bytes that `pieces` holds.
     assembling: usize,
+    /// The most bytes that `pieces` may hold, from the welcome.
+    most_assembling: usize,
 }
 
 impl<T: Transport> Peer<T> {
-    /// Asks the relay to join `room` as `me`.
-    pub fn join(mut inner: T, room: Room, me: PeerId) -> Result<Self, SendError> {
+    /// Asks the relay to join `room` as `me`. `unsent` says how many bytes `inner` hasn't
+    /// written yet, as `kepler_wire::socket::Connection::unsent` does: a peer holds a snapshot
+    /// while it is a frame or more after one that went in pieces. A transport that writes all at
+    /// once, such as one in memory, answers 0.
+    pub fn join(
+        mut inner: T,
+        room: Room,
+        me: PeerId,
+        unsent: fn(&T) -> usize,
+    ) -> Result<Self, SendError> {
         let mut join = Vec::with_capacity(JOIN_LEN);
         join.push(JOIN);
         join.extend_from_slice(&room.to_le_bytes());
@@ -496,19 +514,19 @@ impl<T: Transport> Peer<T> {
             to: ALL,
             held: vec![],
             latest: None,
-            unsent: None,
+            unsent,
             transfer: false,
             inbox: VecDeque::new(),
             pieces: BTreeMap::new(),
             assembling: 0,
+            most_assembling: 0,
         })
     }
 
-    /// Holds a snapshot while the transport owes a frame or more of the last one that went in
-    /// pieces. `unsent` says how many bytes the transport hasn't written yet, as
-    /// `kepler_wire::Connection::unsent` does.
-    pub fn pace(&mut self, unsent: fn(&T) -> usize) {
-        self.unsent = Some(unsent);
+    /// The most bytes of unfinished messages that it holds: [`MOST_MESSAGE`] for each other peer
+    /// that the room may hold. 0 until the welcome.
+    pub fn most_unfinished(&self) -> usize {
+        self.most_assembling
     }
 
     /// The bytes of messages in pieces that haven't ended, of all senders.
@@ -573,10 +591,7 @@ impl<T: Transport> Peer<T> {
         if self.status == Status::Joining {
             return Ok(());
         }
-        if self.transfer
-            && let Some(unsent) = self.unsent
-            && unsent(&self.inner) >= FRAME
-        {
+        if self.transfer && (self.unsent)(&self.inner) >= FRAME {
             return Ok(());
         }
         self.transfer = false;
@@ -663,7 +678,9 @@ impl<T: Transport> Peer<T> {
                 };
                 if let Some(bytes) = &mut so_far {
                     let len = bytes.len() + payload.len();
-                    if len <= MOST_MESSAGE && self.assembling + payload.len() <= MOST_ASSEMBLING {
+                    if len <= MOST_MESSAGE
+                        && self.assembling + payload.len() <= self.most_assembling
+                    {
                         bytes.extend_from_slice(payload);
                         self.assembling += payload.len();
                     } else {
@@ -683,8 +700,13 @@ impl<T: Transport> Peer<T> {
                 self.forget(PeerId::from_le_bytes([*a, *b, *c, *d]));
                 None
             }
-            [WELCOME] if self.status == Status::Joining => {
+            [WELCOME, a, b, c, d] if self.status == Status::Joining => {
                 self.status = Status::Joined;
+                // The others of a full room, each with one message unfinished at most.
+                let others = u32::from_le_bytes([*a, *b, *c, *d]).saturating_sub(1);
+                self.most_assembling = usize::try_from(others)
+                    .unwrap_or(usize::MAX)
+                    .saturating_mul(MOST_MESSAGE);
                 // Each frame fits what a client sends, so only a closed connection fails, and
                 // then every send fails.
                 for (channel, frame) in std::mem::take(&mut self.held) {
@@ -757,7 +779,7 @@ impl<T: Transport> Transport for Peer<T> {
         self.send_to(self.to, channel, bytes)
     }
 
-    /// One that doesn't fit in a frame goes in pieces, as an ordered message. See [`Peer::pace`].
+    /// One that doesn't fit in a frame goes in pieces, as an ordered message. See [`Peer`].
     fn send_latest(&mut self, bytes: Vec<u8>) -> Result<(), SendError> {
         too_large(&bytes)?;
         self.look_for_welcome();

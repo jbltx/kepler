@@ -93,8 +93,11 @@ fn serve(options: &Options) -> Result<u8, Failure> {
     } else {
         Ipv4Addr::LOCALHOST.into()
     };
-    let mut listener = Listener::bind(SocketAddr::new(ip, options.port))
-        .map_err(|e| failed(format!("can't listen on {ip}:{}: {e}", options.port)))?;
+    // Connections that the loop hasn't taken yet count against the same limit as those that
+    // wait for a seat: the listener closes those past it.
+    let mut listener =
+        Listener::bind_waiting(SocketAddr::new(ip, options.port), options.limits.pending)
+            .map_err(|e| failed(format!("can't listen on {ip}:{}: {e}", options.port)))?;
     let port = listener
         .local_addr()
         .map_err(|e| failed(e.to_string()))?
@@ -130,9 +133,11 @@ fn serve(options: &Options) -> Result<u8, Failure> {
     let now = || u64::try_from(start.elapsed().as_micros()).unwrap_or(u64::MAX);
     let mut relay: Relay<Connection> = Relay::new(options.limits);
     while !stop.load(SeqCst) {
-        if let Some(connection) = listener.wait_accept(POLL) {
+        let mut accepted = listener.wait_accept(POLL);
+        while let Some(connection) = accepted {
             // Too many wait for a seat: dropping it closes it.
             let _ = relay.add(connection, now());
+            accepted = listener.accept();
         }
         relay.pump(now());
         relay.retain(|connection| !connection.is_closed());

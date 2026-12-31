@@ -83,7 +83,7 @@ impl Drop for Relay {
 
 fn join(url: &str, hash: [u8; 32], room: u64, me: PeerId) -> Peer<Connection> {
     let connection = socket::connect(url, hash).unwrap();
-    let mut peer = Peer::join(connection, room, me).unwrap();
+    let mut peer = Peer::join(connection, room, me, Connection::unsent).unwrap();
     let end = Instant::now() + WAIT;
     while peer.status() == Status::Joining {
         assert!(Instant::now() < end, "no answer from the relay");
@@ -173,6 +173,42 @@ fn two_peers_that_reach_only_the_relay_talk_through_it() {
         stopped.contains(" forwarded, 0 dropped, 0 joins refused, 0 damaged, 0 let go"),
         "{stopped}"
     );
+}
+
+/// A game server that makes large snapshots faster than the relay takes them, through a peer made
+/// as any other: only the newest waits, so its connection never owes much more than one.
+#[test]
+fn large_snapshots_faster_than_the_relay_takes_them_replace_each_other() {
+    let relay = Relay::start("0");
+    let (url, hash) = relay.address();
+    let mut server = join(&url, hash, 42, 1);
+    let mut client = join(&url, hash, 42, 2);
+    let snapshot = |n: u8| vec![n; 300_000];
+    // 18 MB, at a relay that sends 1 MiB a second for each peer.
+    let mut most = 0;
+    for n in 0..60 {
+        server.send_latest(snapshot(n)).unwrap();
+        most = most.max(server.get_ref().unsent());
+    }
+    let mut came = vec![];
+    let end = Instant::now() + WAIT;
+    while came.last() != Some(&59) {
+        assert!(Instant::now() < end, "only {came:?} came through the relay");
+        // A receive lets the snapshot that waits go once the last one went.
+        assert_eq!(server.receive_from(), None);
+        most = most.max(server.get_ref().unsent());
+        wait(&mut client);
+        while let Some((from, got)) = client.receive_from() {
+            assert_eq!(
+                (from, got.channel, got.bytes.len()),
+                (1, Channel::Ordered, 300_000)
+            );
+            came.push(got.bytes[0]);
+        }
+    }
+    assert!(most < 1 << 20, "the connection owed {most} bytes");
+    assert!(came.len() < 10, "{came:?}");
+    assert!(came.is_sorted(), "{came:?}");
 }
 
 #[test]

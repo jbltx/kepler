@@ -77,6 +77,10 @@ const _: () = assert!(QUEUED_ON_SERVER >= FROM_CLIENT + 4 + PIECE);
 const _: () = assert!(QUEUED_ON_CLIENT >= FROM_SERVER + 4 + PIECE);
 /// Why a connection closes when its ordered stream broke.
 const BROKEN: u32 = 1;
+/// Why the listener closes a connection that the game hasn't room to take.
+const BUSY: u32 = 2;
+/// How many connections [`Listener::bind`] holds until the game takes them.
+pub const WAITING: usize = 256;
 
 fn other(e: impl Display) -> io::Error {
     io::Error::other(e.to_string())
@@ -103,10 +107,21 @@ pub struct Listener {
 impl Listener {
     /// Listens on `address`, with a self-signed certificate made now and valid 14 days, the most a
     /// browser accepts. Clients check it by its [`certificate_hash`](Self::certificate_hash).
+    /// It holds at most [`WAITING`] connections that the game hasn't taken.
     ///
     /// # Errors
     /// If the address can't be bound, or the runtime can't start.
     pub fn bind(address: SocketAddr) -> io::Result<Listener> {
+        Listener::bind_waiting(address, WAITING)
+    }
+
+    /// As [`bind`](Self::bind), but holds at most `waiting` connections that the game hasn't
+    /// taken with [`accept`](Self::accept). It closes each one past that at once, so that
+    /// clients that come faster than the game takes them hold no memory.
+    ///
+    /// # Errors
+    /// If the address can't be bound, or the runtime can't start.
+    pub fn bind_waiting(address: SocketAddr, waiting: usize) -> io::Result<Listener> {
         let runtime = runtime()?;
         let identity = Identity::self_signed(["localhost"]).map_err(other)?;
         let certificate = &identity.certificate_chain().as_slice()[0];
@@ -122,7 +137,7 @@ impl Listener {
             let _inside = runtime.enter();
             Arc::new(Endpoint::server(config)?)
         };
-        let (accept, accepted) = mpsc::channel();
+        let (accept, accepted) = mpsc::sync_channel(waiting);
         let listening = Arc::clone(&endpoint);
         let accepting = runtime.spawn(async move {
             loop {
@@ -131,10 +146,12 @@ impl Listener {
                 // A slow handshake doesn't hold back the next.
                 tokio::spawn(async move {
                     let Ok(request) = incoming.await else { return };
-                    let _ = request
-                        .accept()
-                        .await
-                        .map(|connection| accept.send(connection));
+                    let Ok(connection) = request.accept().await else {
+                        return;
+                    };
+                    if let Err(mpsc::TrySendError::Full(connection)) = accept.try_send(connection) {
+                        connection.close(VarInt::from_u32(BUSY), b"too many wait");
+                    }
                 });
             }
         });

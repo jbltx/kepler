@@ -403,6 +403,40 @@ fn the_server_sees_a_client_leave() {
     }
 }
 
+/// Clients that come faster than the game takes them: the listener holds only so many, and
+/// closes the others at once.
+#[test]
+fn a_listener_holds_no_more_connections_than_it_may() {
+    let address: SocketAddr = "127.0.0.1:0".parse().unwrap();
+    let mut listener = Listener::bind_waiting(address, 1).expect("a port on this machine");
+    let url = format!(
+        "https://127.0.0.1:{}",
+        listener.local_addr().unwrap().port()
+    );
+    let mut first = connect(&url, listener.certificate_hash()).expect("the server");
+    for _ in 0..2 {
+        // Closed as soon as it is in, which the handshake may already see.
+        if let Ok(mut late) = connect(&url, listener.certificate_hash()) {
+            until("the close", || {
+                late.wait(LOOK);
+                late.is_closed()
+            });
+        }
+    }
+    assert!(!first.is_closed());
+    let mut server = listener.accept().expect("the first client");
+    assert!(listener.accept().is_none());
+    // The one it held works.
+    first.send(Channel::Ordered, b"first".to_vec()).unwrap();
+    let mut arrived = None;
+    until("the message", || {
+        server.wait(LOOK);
+        arrived = server.receive();
+        arrived.is_some()
+    });
+    assert_eq!(arrived.map(|r| r.bytes), Some(b"first".to_vec()));
+}
+
 #[test]
 fn a_connection_outlives_its_listener() {
     let (mut listener, url) = listen();

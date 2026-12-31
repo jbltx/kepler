@@ -1,8 +1,8 @@
 //! The relay over connections in memory: rooms, forwarding, refusals and limits.
 
 use kepler_relay::{
-    ALL, Channel, HEADER, Limits, MOST_ASSEMBLING, MOST_MESSAGE, Peer, PeerId, Received, Refusal,
-    Relay, SendError, Stats, Status, Transport,
+    ALL, Channel, HEADER, Limits, MOST_MESSAGE, Peer, PeerId, Received, Refusal, Relay, SendError,
+    Stats, Status, Transport,
 };
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -58,7 +58,7 @@ fn pair(max_datagram: usize) -> (Memory, Memory) {
 fn peer(relay: &mut Relay<Memory>, room: u64, me: PeerId) -> Peer<Memory> {
     let (mine, relays) = pair(1200);
     relay.add(relays, 0).unwrap();
-    let mut peer = Peer::join(mine, room, me).unwrap();
+    let mut peer = Peer::join(mine, room, me, unsent).unwrap();
     relay.pump(0);
     assert_eq!(peer.receive_from(), None);
     peer
@@ -189,9 +189,9 @@ fn the_relay_changes_only_the_header() {
     let mut a = peer(&mut relay, 7, 1);
     let (raw, relays) = pair(1200);
     relay.add(relays, 0).unwrap();
-    let mut raw = Peer::join(raw, 7, 2).unwrap().into_inner();
+    let mut raw = Peer::join(raw, 7, 2, unsent).unwrap().into_inner();
     relay.pump(0);
-    assert_eq!(raw.receive().unwrap().bytes, b"W");
+    assert_eq!(raw.receive().unwrap().bytes, welcome(16));
 
     let payload: Vec<u8> = (0..=255).rev().collect();
     a.send_to(2, Channel::Message, payload.clone()).unwrap();
@@ -325,14 +325,14 @@ fn data_before_a_join_and_damaged_frames_go_nowhere() {
     while let Some(r) = raw.receive() {
         seen.push(r.bytes);
     }
-    assert_eq!(seen, [b"W".to_vec()]);
+    assert_eq!(seen, [welcome(16)]);
 }
 
 #[test]
 fn a_peer_drops_what_isnt_from_the_relay() {
     let (mine, mut relays) = pair(1200);
-    let mut peer = Peer::join(mine, 1, 1).unwrap();
-    for bytes in [&b"?"[..], b"R\x09", b"D\x01", b"W"] {
+    let mut peer = Peer::join(mine, 1, 1, unsent).unwrap();
+    for bytes in [&b"?"[..], b"R\x09", b"D\x01", b"W", &welcome(16)] {
         relays.send(Channel::Ordered, bytes.to_vec()).unwrap();
     }
     assert_eq!(peer.receive(), None);
@@ -345,7 +345,7 @@ fn a_datagram_keeps_room_for_the_header() {
     let mut a = peer(&mut relay, 1, 1);
     let (small, relays) = pair(100);
     relay.add(relays, 0).unwrap();
-    let mut b = Peer::join(small, 1, 2).unwrap();
+    let mut b = Peer::join(small, 1, 2, unsent).unwrap();
     relay.pump(0);
     assert_eq!(a.max_datagram(), 1200 - HEADER);
     assert_eq!(b.max_datagram(), 100 - HEADER);
@@ -434,6 +434,13 @@ fn join_frame(room: u64, me: PeerId) -> Vec<u8> {
     join
 }
 
+/// What a relay whose rooms hold `peers` peers welcomes with.
+fn welcome(peers: u32) -> Vec<u8> {
+    let mut bytes = vec![b'W'];
+    bytes.extend_from_slice(&peers.to_le_bytes());
+    bytes
+}
+
 fn data_frame(to: PeerId, payload: &[u8]) -> Vec<u8> {
     let mut bytes = vec![b'D'];
     bytes.extend_from_slice(&to.to_le_bytes());
@@ -456,7 +463,7 @@ fn the_relay_drops_reliable_data_that_comes_before_the_join() {
     assert_eq!(relay.peers(1), [1, 2]);
     assert_eq!(all(&mut a), []);
     assert_eq!(relay.stats().dropped, 2);
-    assert_eq!(raw.receive().unwrap().bytes, b"W");
+    assert_eq!(raw.receive().unwrap().bytes, welcome(16));
 }
 
 /// So a peer holds its reliable sends until the relay welcomed it, however many there are.
@@ -467,7 +474,7 @@ fn a_peer_holds_its_reliable_sends_until_the_welcome() {
     let (mine, relays) = pair(1200);
     let to_relay = relays.inbox.clone();
     relay.add(relays, 0).unwrap();
-    let mut b = Peer::join(mine, 1, 2).unwrap();
+    let mut b = Peer::join(mine, 1, 2, unsent).unwrap();
     // More than the burst of 256 KiB, in messages of 60 KiB.
     for i in 0..5 {
         b.send_to(1, Channel::Message, vec![i; 60 << 10]).unwrap();
@@ -503,7 +510,7 @@ fn a_peer_holds_its_reliable_sends_until_the_welcome() {
     let (mine, relays) = pair(1200);
     let to_relay = relays.inbox.clone();
     relay.add(relays, 3_000_000).unwrap();
-    let mut taken = Peer::join(mine, 1, 2).unwrap();
+    let mut taken = Peer::join(mine, 1, 2, unsent).unwrap();
     taken
         .send_to(1, Channel::Message, b"lost".to_vec())
         .unwrap();
@@ -530,7 +537,7 @@ fn a_large_reliable_send_goes_in_pieces_and_arrives_whole() {
     let (mine, relays) = pair(1200);
     let to_relay = relays.inbox.clone();
     relay.add(relays, 0).unwrap();
-    let mut b = Peer::join(mine, 1, 2).unwrap();
+    let mut b = Peer::join(mine, 1, 2, unsent).unwrap();
     relay.pump(0);
     assert_eq!(b.receive_from(), None);
     let snapshot: Vec<u8> = (0..200_000u32).map(|i| i as u8).collect();
@@ -574,7 +581,7 @@ fn a_large_reliable_send_goes_in_pieces_and_arrives_whole() {
 #[test]
 fn a_peer_puts_pieces_together_for_each_sender() {
     let (mine, mut relays) = pair(1200);
-    let mut peer = Peer::join(mine, 1, 1).unwrap();
+    let mut peer = Peer::join(mine, 1, 1, unsent).unwrap();
     let marked = |kind: u8| {
         move |from: PeerId, bytes: &[u8]| {
             let mut frame = data_frame(from, bytes);
@@ -587,7 +594,7 @@ fn a_peer_puts_pieces_together_for_each_sender() {
     relays
         .send(Channel::Message, data_frame(7, b"early"))
         .unwrap();
-    relays.send(Channel::Ordered, b"W".to_vec()).unwrap();
+    relays.send(Channel::Ordered, welcome(16)).unwrap();
     for (channel, bytes) in [
         (Channel::Ordered, start(2, b"from ")),
         (Channel::Ordered, start(3, b"other ")),
@@ -633,12 +640,14 @@ fn a_peer_puts_pieces_together_for_each_sender() {
     assert_eq!(peer.unfinished(), 0);
 }
 
-/// Each sender may send up to 16 MiB, but together they may hold no more than 64 MiB.
+/// Each sender may send up to 16 MiB, and a room of 5 holds 4 others: a relay that sends pieces
+/// of a fifth, which a relay of this version never does, can't make the peer hold more.
 #[test]
 fn a_peer_holds_no_more_than_its_bound_of_unfinished_messages() {
     let (mine, mut relays) = pair(1200);
-    let mut peer = Peer::join(mine, 1, 1).unwrap();
-    relays.send(Channel::Ordered, b"W".to_vec()).unwrap();
+    let mut peer = Peer::join(mine, 1, 1, unsent).unwrap();
+    assert_eq!(peer.most_unfinished(), 0);
+    relays.send(Channel::Ordered, welcome(5)).unwrap();
     let frame = |kind: u8, from: PeerId, bytes: &[u8]| {
         let mut frame = data_frame(from, bytes);
         frame[0] = kind;
@@ -664,7 +673,42 @@ fn a_peer_holds_no_more_than_its_bound_of_unfinished_messages() {
         .map(|(from, r)| (from, r.bytes.len()))
         .collect();
     assert_eq!(came, [2, 3, 4, 5].map(|from| (from, MOST_MESSAGE)).to_vec());
-    assert_eq!((peer.unfinished(), MOST_ASSEMBLING), (0, 4 * MOST_MESSAGE));
+    assert_eq!(
+        (peer.unfinished(), peer.most_unfinished()),
+        (0, 4 * MOST_MESSAGE)
+    );
+}
+
+/// Five senders of a room of 16 each send the largest message to one peer at once. Their pieces
+/// come mixed, and the peer holds all five unfinished: every one arrives.
+#[test]
+fn the_largest_messages_of_many_senders_at_once_all_arrive() {
+    let mut relay = Relay::new(Limits::DEFAULT);
+    let mut to = peer(&mut relay, 1, 1);
+    assert_eq!(to.most_unfinished(), 15 * MOST_MESSAGE);
+    let mut senders: Vec<Peer<Memory>> = (2..7).map(|me| peer(&mut relay, 1, me)).collect();
+    for (me, sender) in (2u8..).zip(&mut senders) {
+        sender
+            .send_to(1, Channel::Ordered, vec![me; MOST_MESSAGE])
+            .unwrap();
+    }
+    let mut came = vec![];
+    let mut most = 0;
+    for second in 1..100 {
+        relay.pump(second * 1_000_000);
+        // Each sender's budget lets a few pieces through in each pump: they come mixed.
+        came.extend(all(&mut to).into_iter().map(|(from, r)| {
+            assert!(r.bytes.iter().all(|&b| u32::from(b) == from));
+            (from, r.bytes.len())
+        }));
+        most = most.max(to.unfinished());
+    }
+    assert!(most > 4 * MOST_MESSAGE, "the transfers didn't overlap");
+    assert_eq!(
+        came,
+        (2..7).map(|from| (from, MOST_MESSAGE)).collect::<Vec<_>>()
+    );
+    assert_eq!(to.unfinished(), 0);
 }
 
 /// 640 KiB to all, of which a budget of 256 KiB lets the relay forward a part in one pump.
@@ -748,8 +792,7 @@ fn only_the_newest_snapshot_waits_whatever_its_size() {
     let (mine, relays) = pair(1200);
     let to_relay = relays.inbox.clone();
     relay.add(relays, 0).unwrap();
-    let mut b = Peer::join(mine, 1, 2).unwrap();
-    b.pace(unsent);
+    let mut b = Peer::join(mine, 1, 2, unsent).unwrap();
     let big = |n: u8| vec![n; 100_000];
     // Before the welcome: a small one, then large ones. Only the newest goes.
     b.send_latest(b"small".to_vec()).unwrap();
@@ -819,7 +862,7 @@ fn connections_that_dont_join_in_time_are_let_go() {
     // A refused peer has no seat either: it goes too.
     let (mine, relays) = pair(1200);
     relay.add(relays, 2_000).unwrap();
-    let mut refused = Peer::join(mine, 1, 1).unwrap();
+    let mut refused = Peer::join(mine, 1, 1, unsent).unwrap();
     relay.pump(2_000);
     assert_eq!(refused.receive_from(), None);
     assert_eq!(refused.status(), Status::Refused(Refusal::Taken));
