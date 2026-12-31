@@ -131,13 +131,18 @@ impl Rewind {
         } else {
             0.0
         };
-        let (tick, between, limited) = if shot.seen < oldest {
+        let (mut tick, mut between, limited) = if shot.seen < oldest {
             (oldest, 0.0, true)
         } else if shot.seen >= newest {
             (newest, 0.0, shot.seen > newest)
         } else {
             (shot.seen, between, false)
         };
+        // All the way is the tick after: its bodies count, the born ones and the gone ones too, so
+        // that (seen, 1) and (seen + 1, 0) give the same.
+        if between >= 1.0 && self.bodies(tick + 1).is_some() {
+            (tick, between) = (tick + 1, 0.0);
+        }
         let before = self.bodies(tick).unwrap_or_default();
         let after = self.bodies(tick + 1).unwrap_or_default();
         let hit = before
@@ -188,7 +193,10 @@ fn ray_sphere(shot: &Shot, body: &Body) -> Option<f32> {
     let offset = [0, 1, 2].map(|i| body.centre[i] - shot.from[i]);
     let along = dot(offset, way);
     let squared = body.radius * body.radius;
-    let aside = dot(offset, offset) - along * along;
+    // The part of the offset across the way, taken before squaring: the difference of two near
+    // squares, far away, loses it and turns a near miss into a hit.
+    let across = [0, 1, 2].map(|i| offset[i] - way[i] * along);
+    let aside = dot(across, across);
     if aside.is_nan() || aside > squared {
         return None;
     }
@@ -262,7 +270,12 @@ mod tests {
         assert_eq!(rewind.cast(&at(20.75, 20, 0.0)).unwrap().hit, None);
         let wild = rewind.cast(&at(21.0, 20, f32::NAN)).unwrap();
         assert_eq!((wild.between, wild.hit), (0.0, None), "NaN is 0");
-        assert_eq!(rewind.cast(&at(21.0, 20, 7.0)).unwrap().between, 1.0);
+        let all_the_way = rewind.cast(&at(21.0, 20, 7.0)).unwrap();
+        assert_eq!(
+            (all_the_way.tick, all_the_way.between),
+            (21, 0.0),
+            "1 is the tick after"
+        );
     }
 
     #[test]
@@ -358,5 +371,65 @@ mod tests {
         );
         assert_eq!(rewind.cast(&at(0.0, 0, 0.9)).unwrap().hit, None);
         assert!(rewind.cast(&at(0.0, 1, 0.0)).unwrap().hit.is_some());
+    }
+
+    #[test]
+    fn all_the_way_to_the_tick_after_takes_its_bodies() {
+        let mut rewind = Rewind::new(4);
+        let body = |id, radius| Body {
+            id,
+            centre: [0.0, 0.0, 10.0],
+            radius,
+        };
+        rewind.save(0, [body(1, 1.0), body(3, 0.1)]);
+        rewind.save(1, [body(2, 1.0), body(3, 1.0)]);
+        let mut shot = at(0.5, 0, 1.0);
+        let same = |rewind: &Rewind, shot: &Shot| {
+            let next = Shot {
+                seen: shot.seen + 1,
+                between: 0.0,
+                ..*shot
+            };
+            assert_eq!(rewind.cast(shot), rewind.cast(&next));
+            rewind.cast(shot).unwrap()
+        };
+        let judged = same(&rewind, &shot);
+        assert_eq!((judged.tick, judged.between), (1, 0.0));
+        assert_eq!(judged.hit.map(|h| h.id), Some(2), "born, and 1 is gone");
+        rewind.save(1, [body(3, 1.0)]);
+        assert_eq!(
+            same(&rewind, &shot).hit.map(|h| h.id),
+            Some(3),
+            "the new radius"
+        );
+        shot.between = 0.99;
+        assert_eq!(
+            rewind.cast(&shot).unwrap().hit.map(|h| h.id),
+            Some(1),
+            "not yet: the bodies of tick 0"
+        );
+    }
+
+    #[test]
+    fn a_far_near_miss_misses() {
+        let mut rewind = Rewind::new(4);
+        rewind.save(
+            0,
+            [Body {
+                id: 1,
+                centre: [0.15, 0.0, 1000.0],
+                radius: 0.1,
+            }],
+        );
+        let shot = Shot {
+            range: 2000.0,
+            ..at(0.0, 0, 0.0)
+        };
+        assert_eq!(rewind.cast(&shot).unwrap().hit, None);
+        let near = Shot {
+            from: [0.1, 0.0, 0.0],
+            ..shot
+        };
+        assert!(rewind.cast(&near).unwrap().hit.is_some());
     }
 }
