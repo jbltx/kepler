@@ -1,0 +1,8 @@
+{
+  "steps": [
+    { "hold": [["jump"], []], "ticks": 1 },
+    { "expect": 0, "airborne": true },
+    { "hold": [[], []], "ticks": 60 },
+    { "expect": 0, "airborne": false }
+  ]
+}

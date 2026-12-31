@@ -1,0 +1,11 @@
+{
+  "steps": [
+    { "hold": [["right"], ["left"]], "ticks": 9 },
+    { "hold": [["light"], ["light"]], "ticks": 400 },
+    { "rounds": [null], "winner": null },
+    { "expect": 0, "health": 0, "wins": 0 },
+    { "expect": 1, "health": 0, "wins": 0 },
+    { "hold": [[], []], "ticks": 100 },
+    { "round": 2 }
+  ]
+}
