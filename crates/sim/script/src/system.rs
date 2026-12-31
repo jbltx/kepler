@@ -7,7 +7,7 @@ use kepler_ecs::{
     codec::{CodecError, Reader, Writer},
 };
 
-use crate::Error;
+use crate::{Error, call::Budget};
 
 /// The components of one name that scripts use: a list of numbers for each entity that has one.
 /// A game adds it to the world with [`World::add_part`] under that name.
@@ -127,9 +127,11 @@ impl Tick {
         }
     }
 
-    pub fn entities(&mut self, index: u32) -> Result<Vec<u8>, Error> {
+    /// Pays for the bytes before it makes them, so a large table can't fill the host's memory.
+    pub fn entities(&mut self, index: u32, budget: &mut Budget) -> Result<Vec<u8>, Error> {
         let (name, world) = self.component(index, false)?;
         let table = world.part::<Table>(&name);
+        budget.pay(table.rows.len().saturating_mul(8))?;
         Ok(table
             .rows
             .keys()
@@ -143,18 +145,22 @@ impl Tick {
         Ok(table.rows.contains_key(&Entity::from_bits(entity)))
     }
 
-    pub fn get(&mut self, index: u32, entity: u64) -> Result<Vec<u8>, Error> {
-        let bytes = |value: &[f64]| value.iter().flat_map(|v| v.to_le_bytes()).collect();
+    /// Pays for the bytes before it makes them.
+    pub fn get(&mut self, index: u32, entity: u64, budget: &mut Budget) -> Result<Vec<u8>, Error> {
+        let mut bytes = |value: &[f64]| -> Result<Vec<u8>, Error> {
+            budget.pay(value.len().saturating_mul(8))?;
+            Ok(value.iter().flat_map(|v| v.to_le_bytes()).collect())
+        };
         match self.part(index, false)? {
             (Access::Component(name), world) => {
                 let table = world.part::<Table>(name);
                 let entity = Entity::from_bits(entity);
                 match table.rows.get(&entity) {
-                    Some(value) => Ok(bytes(value)),
+                    Some(value) => bytes(value),
                     None => Err(Error::NoComponent(name.clone(), entity.to_string())),
                 }
             }
-            (Access::Resource(name), world) => Ok(bytes(&world.part::<Values>(name).0)),
+            (Access::Resource(name), world) => bytes(&world.part::<Values>(name).0),
         }
     }
 
@@ -187,8 +193,10 @@ impl Tick {
         Ok(())
     }
 
-    pub fn spawn(&mut self) -> Result<u64, Error> {
+    /// Each entity costs an item, so a call can't grow the world without end.
+    pub fn spawn(&mut self, budget: &mut Budget) -> Result<u64, Error> {
         let world = self.world.as_mut().ok_or_else(no_world)?;
+        budget.pay(0)?;
         Ok(world.spawn().to_bits())
     }
 
@@ -221,4 +229,104 @@ pub fn numbers(bytes: &[u8]) -> Result<Vec<f64>, Error> {
         return Err(Error::Crashed("it gave a part of a number".into()));
     }
     Ok(each.iter().map(|b| f64::from_le_bytes(*b)).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use kepler_ecs::World;
+    use kepler_math::Pcg32;
+    use kepler_sdk::abi::Entry;
+
+    use super::{Access, Table, Tick, Values};
+    use crate::{Error, ITEM_COST, MAX_BYTES, Script, SystemHost, call::Budget};
+
+    fn tick(world: World, parts: Vec<(Access, bool)>) -> Tick {
+        Tick {
+            parts,
+            actions: vec![],
+            world: Some(world),
+        }
+    }
+
+    #[test]
+    fn each_spawn_costs_an_item() {
+        let mut tick = tick(World::new(), vec![]);
+        let mut budget = Budget::default();
+        let spawned = MAX_BYTES / ITEM_COST;
+        for _ in 0..spawned {
+            tick.spawn(&mut budget).unwrap();
+        }
+        assert!(matches!(tick.spawn(&mut budget), Err(Error::TooMuch)));
+        let world = tick.world.unwrap();
+        assert_eq!(world.entity_count(), spawned);
+    }
+
+    #[test]
+    fn reads_pay_before_they_copy() {
+        let mut world = World::new();
+        world.add_part("big", Table::default());
+        world.add_part("wide", Values(vec![0.0; MAX_BYTES / 8]));
+        let entity = world.spawn();
+        world
+            .part_mut::<Table>("big")
+            .insert(entity, vec![0.0; MAX_BYTES / 8]);
+        let parts = vec![
+            (Access::Component("big".into()), false),
+            (Access::Resource("wide".into()), false),
+        ];
+        let mut tick = tick(world, parts);
+        let bits = entity.to_bits();
+        let mut budget = Budget::default();
+        assert!(matches!(
+            tick.get(0, bits, &mut budget),
+            Err(Error::TooMuch)
+        ));
+        assert!(matches!(tick.get(1, 0, &mut budget), Err(Error::TooMuch)));
+        // One row: 8 bytes and the item.
+        assert_eq!(tick.entities(0, &mut budget).unwrap().len(), 8);
+        budget.pay(MAX_BYTES - 2 * ITEM_COST - 8).unwrap();
+        assert!(matches!(tick.entities(0, &mut budget), Err(Error::TooMuch)));
+    }
+
+    /// Spawns one entity more than the budget allows.
+    struct Spawner;
+    impl kepler_sdk::System for Spawner {
+        fn run(tick: &mut kepler_sdk::Tick) {
+            tick.random();
+            for _ in 0..=MAX_BYTES / ITEM_COST {
+                tick.spawn();
+            }
+        }
+    }
+
+    struct Host(Pcg32);
+    impl SystemHost for Host {
+        fn actions(&self) -> Vec<BTreeMap<String, f64>> {
+            vec![]
+        }
+        fn random(&mut self) -> &mut Pcg32 {
+            &mut self.0
+        }
+    }
+
+    #[test]
+    fn a_system_that_spawns_too_much_fails_and_changes_nothing() {
+        const SCRIPT: kepler_sdk::Script = kepler_sdk::Script {
+            entries: &[Entry::system::<Spawner>("Spawner")],
+        };
+        let mut script = Script::native(SCRIPT).unwrap();
+        let mut world = World::new();
+        world.spawn();
+        let before = world.hash().unwrap();
+        let mut host = Host(Pcg32::new(1, 2));
+        let random = host.0.clone();
+        let failure = script.run_system("Spawner", &mut world, &mut host);
+        let failure = failure.unwrap_err().to_string();
+        assert!(failure.starts_with("Spawner: "), "{failure}");
+        assert_eq!(world.hash().unwrap(), before);
+        assert_eq!(world.entity_count(), 1);
+        assert!(host.0 == random);
+    }
 }

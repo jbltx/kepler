@@ -3,7 +3,7 @@
 
 use std::{collections::BTreeMap, fmt::Write};
 
-use kepler_ecs::World;
+use kepler_ecs::{Entity, World};
 use kepler_math::Pcg32;
 use kepler_script::{Script, SystemHost, Table, Values};
 
@@ -27,14 +27,17 @@ impl SystemHost for Players {
     }
 }
 
-fn world() -> World {
+/// With the five entities that it starts with.
+fn world() -> (World, Vec<Entity>) {
     let mut world = World::new();
+    let mut first = vec![];
     for name in ["motion.position", "motion.velocity", "countdown.timer"] {
         world.add_part(name, Table::default());
     }
     world.add_part("time.step", Values(vec![1.0 / 60.0]));
     for n in 0..5 {
         let entity = world.spawn();
+        first.push(entity);
         let n = f64::from(n);
         world
             .part_mut::<Table>("motion.position")
@@ -46,14 +49,15 @@ fn world() -> World {
             .part_mut::<Table>("countdown.timer")
             .insert(entity, vec![0.5 + n * 0.3]);
     }
-    world
+    (world, first)
 }
 
 /// Runs the systems for `ticks` ticks, with a line for the state hash after each, then each
-/// failing system once, with the hash before and after.
+/// failing system once, with the hash before and after. After the first tick, a line gives the
+/// position of the first entity, and after the last, how many of the first five are alive.
 pub fn systems(motion: &mut Script, mischief: &mut Script, ticks: u32) -> String {
     let mut log = String::new();
-    let mut world = world();
+    let (mut world, first) = world();
     let mut players = Players {
         tick: 0,
         random: Pcg32::new(9, 3),
@@ -68,7 +72,16 @@ pub fn systems(motion: &mut Script, mischief: &mut Script, ticks: u32) -> String
         let hash = world.hash().unwrap();
         let count = world.entity_count();
         writeln!(log, "tick {tick}: {hash:016x}, {count} entities").unwrap();
+        if tick == 0 {
+            let at = world
+                .part::<Table>("motion.position")
+                .get(first[0])
+                .map(<[f64]>::to_vec);
+            writeln!(log, "first at: {at:?}").unwrap();
+        }
     }
+    let alive = first.iter().filter(|e| world.contains(**e)).count();
+    writeln!(log, "first alive: {alive}").unwrap();
     let random = players.random.clone();
     for name in [
         "SystemPanics",

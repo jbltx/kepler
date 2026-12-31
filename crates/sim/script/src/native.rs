@@ -123,11 +123,7 @@ impl Host for Native {
         });
     }
     fn entities(&self, part: u32) -> Vec<u64> {
-        let bytes = self.with(|call| {
-            let bytes = call.tick.entities(part)?;
-            call.budget.pay(bytes.len())?;
-            Ok(bytes)
-        });
+        let bytes = self.with(|call| call.tick.entities(part, &mut call.budget));
         let (each, _) = bytes.as_chunks::<8>();
         each.iter().map(|b| u64::from_le_bytes(*b)).collect()
     }
@@ -135,11 +131,7 @@ impl Host for Native {
         self.with(|call| call.tick.has(part, entity))
     }
     fn get(&self, part: u32, entity: u64) -> Vec<f64> {
-        let bytes = self.with(|call| {
-            let bytes = call.tick.get(part, entity)?;
-            call.budget.pay(bytes.len())?;
-            Ok(bytes)
-        });
+        let bytes = self.with(|call| call.tick.get(part, entity, &mut call.budget));
         self.with(|_| numbers(&bytes))
     }
     fn put(&self, part: u32, entity: u64, value: &[f64]) {
@@ -151,7 +143,7 @@ impl Host for Native {
         self.with(|call| call.tick.remove(part, entity));
     }
     fn spawn(&self) -> u64 {
-        self.with(|call| call.tick.spawn())
+        self.with(|call| call.tick.spawn(&mut call.budget))
     }
     fn despawn(&self, entity: u64) -> bool {
         self.with(|call| call.tick.despawn(entity))

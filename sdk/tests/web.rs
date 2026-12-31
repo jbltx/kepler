@@ -338,6 +338,12 @@ fn systems_give_the_same_hashes_natively_in_wasmtime_and_in_a_browser() {
     assert_eq!(ticks.len(), TICKS as usize, "{native}");
     assert!(ticks.iter().all(|l| l.ends_with("5 entities")), "{native}");
     assert!(native.contains("tick 2999"));
+    // `Move` moved the first entity by its velocity `[1, 0]` for one step of 1/60 s. No player
+    // pushes in tick 0.
+    let at = format!("first at: {:?}", Some(vec![1.0_f64 / 60.0, 0.0]));
+    assert!(native.lines().any(|l| l == at), "{native}");
+    // `Countdown` replaced all five: their timers end within 2 s, and 3000 ticks are 50 s.
+    assert!(native.lines().any(|l| l == "first alive: 0"), "{native}");
     // Each failure names its system, says why and changes nothing.
     for (name, why) in [
         ("SystemPanics", "panicked"),

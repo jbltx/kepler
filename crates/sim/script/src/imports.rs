@@ -168,8 +168,7 @@ pub fn save(g: &mut impl Guest, at: u32, length: u32) -> Result<(), Error> {
 
 pub fn entities(g: &mut impl Guest, part: u32) -> Result<u32, Error> {
     let call = g.call();
-    let bytes = call.tick.entities(part)?;
-    call.budget.pay(bytes.len())?;
+    let bytes = call.tick.entities(part, &mut call.budget)?;
     offer(call, bytes)
 }
 
@@ -179,8 +178,7 @@ pub fn contains(g: &mut impl Guest, part: u32, entity: u64) -> Result<u32, Error
 
 pub fn get(g: &mut impl Guest, part: u32, entity: u64) -> Result<u32, Error> {
     let call = g.call();
-    let bytes = call.tick.get(part, entity)?;
-    call.budget.pay(bytes.len())?;
+    let bytes = call.tick.get(part, entity, &mut call.budget)?;
     offer(call, bytes)
 }
 
@@ -194,7 +192,8 @@ pub fn remove(g: &mut impl Guest, part: u32, entity: u64) -> Result<(), Error> {
 }
 
 pub fn spawn(g: &mut impl Guest) -> Result<u64, Error> {
-    g.call().tick.spawn()
+    let call = g.call();
+    call.tick.spawn(&mut call.budget)
 }
 
 pub fn despawn(g: &mut impl Guest, entity: u64) -> Result<u32, Error> {
