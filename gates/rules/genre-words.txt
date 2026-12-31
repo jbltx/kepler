@@ -1,0 +1,16 @@
+# Words that name one game or genre. `cargo xtask rules` refuses them in `crates/` and `apps/`:
+# whole words in any case, also in `snake_case`, `CamelCase` and `kebab-case`, and their plural.
+# `first-person` also finds `first_person` and `FirstPerson`. The engine holds no game (decision
+# 0012). Add a word here when a game or genre leaks; one per line, a comment after `#`.
+arena
+hero
+goblin
+fireball
+mana
+lava
+duel
+fighter
+shooter
+first-person
+crosshair
+hitscan
