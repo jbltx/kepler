@@ -77,8 +77,25 @@ pub struct Biquad {
 
 impl Biquad {
     /// A filter at `frequency` Hz, for samples at `rate` Hz. `q` is the quality: 1/√2 for a flat one.
+    ///
+    /// # Panics
+    /// If `frequency` is not above 0 and below half of `rate`, if `q` is not finite and above 0,
+    /// or if a shelf's gain is not finite. Such a filter would be unstable: its output would grow
+    /// to infinity and then NaN.
     #[must_use]
     pub fn new(shape: Shape, frequency: f32, q: f32, rate: u32) -> Self {
+        let nyquist = rate as f32 / 2.0;
+        assert!(
+            frequency > 0.0 && frequency < nyquist,
+            "a filter at {frequency} Hz needs 0 < frequency < {nyquist} Hz"
+        );
+        assert!(
+            q.is_finite() && q > 0.0,
+            "a filter needs a finite q above 0, not {q}"
+        );
+        if let Shape::LowShelf(db) | Shape::HighShelf(db) = shape {
+            assert!(db.is_finite(), "a shelf needs a finite gain, not {db} dB");
+        }
         let w = TAU * frequency / rate as f32;
         let (sin, cos) = math::sin_cos(w);
         let alpha = sin / (2.0 * q);

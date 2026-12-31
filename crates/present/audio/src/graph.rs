@@ -60,7 +60,11 @@ impl Voice {
     /// The sample at `now`, or `None` once the voice is over.
     fn sample(&self, now: u64) -> Option<f32> {
         if now < self.start {
-            return Some(0.0);
+            // A voice stopped before it starts is over at its stop, not at its start.
+            return match self.stop {
+                Some(stop) if now >= stop => None,
+                _ => Some(0.0),
+            };
         }
         let age = now - self.start;
         let length = self.clip.len() as u64;
@@ -236,8 +240,17 @@ impl Graph {
     }
 
     /// Fills `out` with frames, left and right in turn.
+    ///
+    /// # Panics
+    /// If `out` holds half a frame: an odd number of samples.
     pub fn render(&mut self, out: &mut [f32]) {
-        for frame in out.as_chunks_mut::<2>().0 {
+        let (frames, rest) = out.as_chunks_mut::<2>();
+        assert!(
+            rest.is_empty(),
+            "{} samples are not whole frames",
+            out.len()
+        );
+        for frame in frames {
             *frame = self.frame();
         }
     }

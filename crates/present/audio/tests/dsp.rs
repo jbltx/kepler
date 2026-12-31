@@ -289,3 +289,73 @@ fn a_fixed_graph_gives_the_same_bits_natively_and_as_wasm() {
         "29f670a3fd11e7c9"
     );
 }
+
+#[test]
+fn a_voice_stopped_before_it_starts_is_gone_at_its_stop() {
+    let mut graph = Graph::new(RATE, 60);
+    let voice = graph.play(vec![1.0].into(), Play::default(), 1_000_000);
+    graph.stop(voice, 3);
+    let mut out = vec![0.0; 2 * 3];
+    graph.render(&mut out);
+    assert_eq!(graph.voices(), 1, "waits until its stop");
+    graph.render(&mut out[..2]);
+    assert_eq!(graph.voices(), 0, "gone at its stop, not at its start");
+    assert!(out.iter().all(|s| *s == 0.0));
+}
+
+#[test]
+#[should_panic(expected = "not whole frames")]
+fn half_a_frame_is_refused() {
+    Graph::new(RATE, 60).render(&mut [0.0; 3]);
+}
+
+#[test]
+#[should_panic(expected = "needs 0 < frequency < 24000 Hz")]
+fn a_filter_past_nyquist_is_refused() {
+    let _ = Biquad::new(Shape::LowPass, 24_000.0, FRAC_1_SQRT_2 as f32, RATE);
+}
+
+#[test]
+#[should_panic(expected = "needs 0 < frequency")]
+fn a_filter_at_0_hz_is_refused() {
+    let _ = Biquad::new(Shape::HighPass, 0.0, FRAC_1_SQRT_2 as f32, RATE);
+}
+
+#[test]
+#[should_panic(expected = "needs 0 < frequency")]
+fn a_filter_at_nan_hz_is_refused() {
+    let _ = Biquad::new(Shape::HighPass, f32::NAN, FRAC_1_SQRT_2 as f32, RATE);
+}
+
+#[test]
+#[should_panic(expected = "finite q above 0")]
+fn a_filter_with_q_0_is_refused() {
+    let _ = Biquad::new(Shape::BandPass, 1000.0, 0.0, RATE);
+}
+
+#[test]
+#[should_panic(expected = "finite q above 0")]
+fn a_filter_with_an_infinite_q_is_refused() {
+    let _ = Biquad::new(Shape::BandPass, 1000.0, f32::INFINITY, RATE);
+}
+
+#[test]
+#[should_panic(expected = "finite gain")]
+fn a_shelf_with_a_nan_gain_is_refused() {
+    let _ = Biquad::new(
+        Shape::HighShelf(f32::NAN),
+        1000.0,
+        FRAC_1_SQRT_2 as f32,
+        RATE,
+    );
+}
+
+#[test]
+fn a_filter_just_below_nyquist_stays_finite() {
+    let mut filter = Biquad::new(Shape::LowPass, 23_999.0, FRAC_1_SQRT_2 as f32, RATE);
+    let mut x = 1.0;
+    for _ in 0..RATE {
+        assert!(filter.process(x).is_finite());
+        x = -x;
+    }
+}
