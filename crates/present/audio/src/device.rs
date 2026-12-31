@@ -1,8 +1,14 @@
 //! A device, through rodio.
 
-use crate::{Action, Files, RATE, SOUNDS, Sound, synthesize};
-use rodio::{Decoder, MixerDeviceSink, Player, Source, buffer::SamplesBuffer, mixer::Mixer};
-use std::{collections::BTreeMap, io::Cursor, num::NonZero};
+use crate::dsp::Envelope;
+use crate::{Action, Clip, Files, Graph, Play, RATE, SOUNDS, VoiceId, synthesize};
+use rodio::source::UniformSourceIterator;
+use rodio::{Decoder, MixerDeviceSink, Source, buffer::SamplesBuffer, mixer::Mixer};
+use std::collections::BTreeMap;
+use std::io::Cursor;
+use std::num::NonZero;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 /// Where the mix goes: the sound card, or in a test a bare [`Mixer`] that the test reads itself.
 pub(crate) trait Output: Send {
@@ -45,14 +51,26 @@ impl Device {
     }
 }
 
-/// What plays, on any mixer. Apart from the device, so that a test hears it on a machine without
-/// one, such as CI.
+/// What plays, on any mixer: a [`Graph`] that one source on the mixer renders. Apart from the
+/// device, so that a test hears it on a machine without one, such as CI.
 struct Mix {
-    mixer: Mixer,
+    graph: Arc<Mutex<Graph>>,
     /// By file name, decoded once.
-    clips: BTreeMap<&'static str, SamplesBuffer>,
-    loops: BTreeMap<&'static str, Player>,
+    clips: BTreeMap<&'static str, Clip>,
+    loops: BTreeMap<&'static str, VoiceId>,
 }
+
+/// The game's ticks a second, as arena runs them. The device plays each cue when it hears it, so
+/// this only says what a tick is for the graph.
+const TICKS: u32 = 60;
+
+/// A loop fades out over 10 ms when it stops, without a click.
+const LOOP: Envelope = Envelope {
+    attack: 0,
+    decay: 0,
+    sustain: 1.0,
+    release: RATE as u64 / 100,
+};
 
 impl Mix {
     fn new(mixer: Mixer, files: &Files) -> (Self, Vec<String>) {
@@ -64,14 +82,16 @@ impl Mix {
                 Some(Ok(clip)) => clip,
                 Some(Err(e)) => {
                     problems.push(format!("{}: {e}", sound.file));
-                    placeholder(sound)
+                    synthesize(sound.placeholder).into()
                 }
-                None => placeholder(sound),
+                None => synthesize(sound.placeholder).into(),
             };
             clips.insert(sound.file, clip);
         }
+        let graph = Arc::new(Mutex::new(Graph::new(RATE, TICKS)));
+        mixer.add(Render::new(Arc::clone(&graph)));
         let mix = Self {
-            mixer,
+            graph,
             clips,
             loops: BTreeMap::new(),
         };
@@ -79,47 +99,114 @@ impl Mix {
     }
 
     fn act(&mut self, action: Action) {
+        let mut graph = self.graph.lock().unwrap_or_else(PoisonError::into_inner);
+        let now = graph.now();
         match action {
             Action::Play(sound) => {
-                let clip = self.clips[sound.file].clone();
-                self.mixer.add(clip.amplify(sound.volume));
+                let play = Play {
+                    gain: sound.volume,
+                    ..Play::default()
+                };
+                graph.play(Arc::clone(&self.clips[sound.file]), play, now);
             }
             Action::Start(sound) => {
-                let player = Player::connect_new(&self.mixer);
-                player.set_volume(sound.volume);
-                player.append(self.clips[sound.file].clone().repeat_infinite());
-                if let Some(old) = self.loops.insert(sound.file, player) {
-                    old.stop();
+                let play = Play {
+                    gain: sound.volume,
+                    looping: true,
+                    envelope: Some(LOOP),
+                    ..Play::default()
+                };
+                let voice = graph.play(Arc::clone(&self.clips[sound.file]), play, now);
+                if let Some(old) = self.loops.insert(sound.file, voice) {
+                    graph.stop(old, now);
                 }
             }
             Action::Stop(sound) => {
-                if let Some(player) = self.loops.remove(sound.file) {
-                    player.stop();
+                if let Some(voice) = self.loops.remove(sound.file) {
+                    graph.stop(voice, now);
                 }
             }
         }
     }
 }
 
-fn placeholder(sound: &Sound) -> SamplesBuffer {
-    let rate = NonZero::new(RATE).expect("not 0");
-    SamplesBuffer::new(NonZero::<u16>::MIN, rate, synthesize(sound.placeholder))
+/// Renders the graph for the mixer, a block at a time: a cue waits at most one block, 6 ms.
+struct Render {
+    graph: Arc<Mutex<Graph>>,
+    block: Vec<f32>,
+    at: usize,
 }
 
-fn decode(bytes: &'static [u8]) -> Result<SamplesBuffer, String> {
+impl Render {
+    const FRAMES: usize = 256;
+
+    fn new(graph: Arc<Mutex<Graph>>) -> Self {
+        Self {
+            graph,
+            block: vec![0.0; 2 * Self::FRAMES],
+            at: 2 * Self::FRAMES,
+        }
+    }
+}
+
+impl Iterator for Render {
+    type Item = f32;
+
+    fn next(&mut self) -> Option<f32> {
+        if self.at == self.block.len() {
+            let mut graph = self.graph.lock().unwrap_or_else(PoisonError::into_inner);
+            graph.render(&mut self.block);
+            self.at = 0;
+        }
+        self.at += 1;
+        Some(self.block[self.at - 1])
+    }
+}
+
+impl Source for Render {
+    fn current_span_len(&self) -> Option<usize> {
+        None
+    }
+
+    fn channels(&self) -> NonZero<u16> {
+        NonZero::new(2).expect("not 0")
+    }
+
+    fn sample_rate(&self) -> NonZero<u32> {
+        NonZero::new(RATE).expect("not 0")
+    }
+
+    fn total_duration(&self) -> Option<Duration> {
+        None
+    }
+}
+
+/// Mono at [`RATE`]: the channels of a frame are averaged.
+fn decode(bytes: &'static [u8]) -> Result<Clip, String> {
     let decoder = Decoder::try_from(Cursor::new(bytes)).map_err(|e| e.to_string())?;
     let (channels, rate) = (decoder.channels(), decoder.sample_rate());
-    Ok(SamplesBuffer::new(
-        channels,
-        rate,
-        decoder.collect::<Vec<_>>(),
-    ))
+    let samples: Vec<f32> = decoder.collect();
+    let width = usize::from(channels.get());
+    let mono: Vec<f32> = samples
+        .chunks_exact(width)
+        .map(|frame| frame.iter().sum::<f32>() / width as f32)
+        .collect();
+    if rate.get() == RATE {
+        return Ok(mono.into());
+    }
+    let buffer = SamplesBuffer::new(NonZero::<u16>::MIN, rate, mono);
+    let target = NonZero::new(RATE).expect("not 0");
+    Ok(
+        UniformSourceIterator::new(buffer, NonZero::<u16>::MIN, target)
+            .collect::<Vec<f32>>()
+            .into(),
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Audio, Cue, Kind};
+    use crate::{Audio, Cue, Kind, Sound};
     use rodio::mixer::{MixerSource, mixer};
 
     /// A bare mixer is an output without a card: the test hears what it plays.
@@ -149,6 +236,11 @@ mod tests {
 
     /// A mono WAV of 16 bits, as a sound file would be.
     fn wav(samples: &[i16]) -> &'static [u8] {
+        wav_of(1, RATE, samples)
+    }
+
+    /// A WAV of 16 bits, with `channels` samples a frame.
+    fn wav_of(channels: u16, rate: u32, samples: &[i16]) -> &'static [u8] {
         let data = u32::try_from(samples.len() * 2).unwrap();
         let mut bytes = vec![];
         for part in [
@@ -157,10 +249,10 @@ mod tests {
             b"WAVEfmt ",
             &16_u32.to_le_bytes(),
             &1_u16.to_le_bytes(),
-            &1_u16.to_le_bytes(),
-            &RATE.to_le_bytes(),
-            &(RATE * 2).to_le_bytes(),
-            &2_u16.to_le_bytes(),
+            &channels.to_le_bytes(),
+            &rate.to_le_bytes(),
+            &(rate * 2 * u32::from(channels)).to_le_bytes(),
+            &(2 * channels).to_le_bytes(),
             &16_u16.to_le_bytes(),
             b"data",
             &data.to_le_bytes(),
@@ -191,6 +283,23 @@ mod tests {
         assert!(loud(&heard(&mut output, 0.1)));
         // The file lasts a tenth of a second. Its placeholder would last 0.4.
         assert!(!loud(&heard(&mut output, 0.2)));
+    }
+
+    #[test]
+    fn a_file_in_stereo_at_another_rate_becomes_mono_at_the_rate_of_the_graph() {
+        // Left and right differ: the mono sample is their mean.
+        let frames: Vec<i16> = (0..RATE / 20).flat_map(|_| [16_384, 0]).collect();
+        let clip = decode(wav_of(2, RATE / 2, &frames)).unwrap();
+        // Twice the frames, give or take the last, which the resampler has nothing after.
+        assert!(clip.len().abs_diff(frames.len()) <= 2, "{}", clip.len());
+        assert!(
+            clip.iter().all(|s| (s - 0.25).abs() < 1e-3),
+            "{:?}",
+            &clip[..4]
+        );
+        let same = decode(wav_of(2, RATE, &frames)).unwrap();
+        assert_eq!(same.len(), frames.len() / 2);
+        assert!(same.iter().all(|s| *s == 0.25));
     }
 
     #[test]
