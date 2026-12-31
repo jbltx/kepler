@@ -260,8 +260,11 @@ impl<S: Show> Player<S> {
             self.offsets.clear();
             self.rewind = None;
             self.rewind_due = false;
-            // What was shown was the guess, so the server's state doesn't blend from it.
+            // What was shown was the guess, so the server's state doesn't blend from it. The show
+            // forgets it too: the server's state is older than what the show remembers, such as
+            // a predicted hit.
             self.now.clear();
+            self.show.forget();
             // The WATCH can come on a frame without a snapshot: show the server's state, not
             // the guess.
             if newest.is_none()

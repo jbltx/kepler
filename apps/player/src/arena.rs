@@ -1738,6 +1738,88 @@ mod tests {
         }
     }
 
+    /// A server that lets the player drive until the test says WATCH.
+    #[derive(Clone, Default)]
+    struct Drives {
+        states: Rc<RefCell<Vec<Vec<u8>>>>,
+        ahead: Rc<std::cell::Cell<Option<u64>>>,
+    }
+
+    impl crate::join::Server<Input> for Drives {
+        fn send(&mut self, _: Vec<Input>, tick: Option<u64>) -> Option<u64> {
+            tick
+        }
+
+        fn newest(&mut self) -> Option<Vec<u8>> {
+            self.states.borrow_mut().pop()
+        }
+
+        fn over(&self) -> Option<String> {
+            None
+        }
+
+        fn ahead(&mut self) -> Option<u64> {
+            self.ahead.get()
+        }
+    }
+
+    /// The player predicts a fireball that hits, then watches: it shows the server's older
+    /// snapshot again, and forgets the hit it predicted. Before, the show kept that hit, newer
+    /// than the tick it showed, and its age overflowed (#861).
+    #[test]
+    fn a_player_that_stops_driving_forgets_what_it_predicted() {
+        use crate::player::Owner;
+        let setup = setup();
+        let mut follow = Follow::new(&setup);
+        let mut server = Arena::new(&setup, SEED);
+        // The last key before the second hit: the fireball is on its way after it.
+        let pressed = 330;
+        for tick in 0..=pressed {
+            for (_, key, down) in hashes::ARENA.iter().filter(|(at, ..)| *at == tick) {
+                for input in follow.key(key, *down) {
+                    server.input(&input).unwrap();
+                }
+            }
+            server.tick().unwrap();
+        }
+        let before_hit = server.world().save().unwrap();
+        let mut hit = None;
+        for _ in 0..120 {
+            server.tick().unwrap();
+            if server
+                .happened()
+                .iter()
+                .any(|h| matches!(h, Happened::Hit { .. }))
+            {
+                hit = Some(server.world().tick());
+                break;
+            }
+        }
+        let hit = hit.expect("the fireball hits");
+
+        // A snapshot on the frame of the WATCH, and none.
+        for with_snapshot in [true, false] {
+            let fake = Drives::default();
+            let owner = Owner::Server(Box::new(fake.clone()));
+            let mut player = Player::owned(ArenaShow::new(setup.clone()), Some(owner));
+            fake.states.borrow_mut().push(before_hit.clone());
+            fake.ahead.set(Some(hit + 2));
+            for _ in 0..60 {
+                player.advance(Duration::from_millis(16)).unwrap();
+            }
+            assert!(player.ticks() > hit, "predicted the hit");
+            fake.ahead.set(None);
+            if with_snapshot {
+                fake.states.borrow_mut().push(before_hit.clone());
+            }
+            player.advance(Duration::from_millis(16)).unwrap();
+            assert_eq!(player.ticks(), pressed + 1, "the server's state");
+            for _ in 0..3 {
+                player.advance(Duration::from_millis(16)).unwrap();
+            }
+        }
+    }
+
     #[test]
     fn a_player_that_joins_sees_the_end_and_who_starts_the_next_round() {
         use crate::player::{NEW_ROUND, Owner, WAITING};
