@@ -104,7 +104,8 @@ fn same(got: &str, want: &str, plural: bool) -> bool {
 }
 
 /// The words of the list in a text, with their lines. A plural counts too. A word of the text
-/// that holds none by its parts counts as a whole, in any case: `GoBLin` is `goblin`.
+/// that holds none by its parts counts as a whole, in any case: `GoBLin` is `goblin`, and so do
+/// such words in a row: `FiRsT-PeRsOn` is `first-person`.
 pub fn words_in(text: &str, words: &[Vec<String>]) -> Vec<(usize, String)> {
     let parts = parts(text);
     let mut found = vec![];
@@ -126,6 +127,8 @@ pub fn words_in(text: &str, words: &[Vec<String>]) -> Vec<(usize, String)> {
             }
         }
     }
+    // The words of the text, each as its first part and the whole in lower case.
+    let mut whole_words: Vec<(usize, &Part, String)> = vec![];
     let mut at = 0;
     while let Some(first) = parts.get(at) {
         let end = at
@@ -133,15 +136,42 @@ pub fn words_in(text: &str, words: &[Vec<String>]) -> Vec<(usize, String)> {
                 .iter()
                 .take_while(|p| p.word == first.word)
                 .count();
-        if !held.contains(&first.word) {
-            let whole: String = parts[at..end].iter().map(|p| p.text.as_str()).collect();
-            for word in words {
-                if same(&whole, &word.concat(), true) {
-                    found.push((at, first.line, word.join("-")));
+        let whole = parts[at..end].iter().map(|p| p.text.as_str()).collect();
+        whole_words.push((at, first, whole));
+        at = end;
+    }
+    // A run of words, such as `FiRsT-PeRsOn`, counts when each is whole parts of the word of the
+    // list. The longest run counts, and a word counts once.
+    let mut w = 0;
+    'words: while w < whole_words.len() {
+        for word in words {
+            for n in (1..=word.len()).rev() {
+                let Some(run) = whole_words.get(w..w + n) else {
+                    continue;
+                };
+                if run.iter().any(|r| held.contains(&r.1.word)) {
+                    continue;
+                }
+                let mut ends = vec![];
+                let mut len = 0;
+                for part in word {
+                    len += part.len();
+                    ends.push(len);
+                }
+                let mut len = 0;
+                let aligned = run[..n - 1].iter().all(|r| {
+                    len += r.2.len();
+                    ends.contains(&len)
+                });
+                let text: String = run.iter().map(|r| r.2.as_str()).collect();
+                if aligned && same(&text, &word.concat(), true) {
+                    found.push((run[0].0, run[0].1.line, word.join("-")));
+                    w += n;
+                    continue 'words;
                 }
             }
         }
-        at = end;
+        w += 1;
     }
     found.sort_by_key(|(at, _, _)| *at);
     found
@@ -308,7 +338,8 @@ fn strings(tokens: TokenStream, found: &mut Vec<Leak>) {
 
 /// `../../games/arena`, `../blocks` and `/../games`, as `concat!` joins it to
 /// `CARGO_MANIFEST_DIR`, do: they go up out of the crate. So does `games/arena`, from the root of
-/// the repository. `blocks/fire` doesn't: it's a folder of a project.
+/// the repository, also with a name filled in, as `games/${name}` or `games/{name}`. `blocks/fire`
+/// doesn't: it's a folder of a project.
 fn goes_to_games(path: &str) -> bool {
     let path = path
         .strip_prefix('/')
@@ -326,7 +357,7 @@ fn goes_to_games(path: &str) -> bool {
             !name.is_empty()
                 && name
                     .chars()
-                    .all(|c| c.is_alphanumeric() || "_-.".contains(c))
+                    .all(|c| c.is_alphanumeric() || "_-.${}".contains(c))
         })
     });
     named
@@ -559,7 +590,8 @@ mod tests {
 
     #[test]
     fn finds_words_in_mixed_case() {
-        let text = "GoBLin aReNa\nHEROes FirstPERSON\nhero_GoBLin";
+        let text = "GoBLin aReNa\nHEROes FirstPERSON\nhero_GoBLin\nFiRsT-PeRsOn fIrSt_PeRsOnS\n\
+                    FiRsT pErSoN";
         assert_eq!(
             words_in(text, &words()),
             [
@@ -569,8 +601,15 @@ mod tests {
                 (2, "first-person".into()),
                 (3, "hero".into()),
                 (3, "goblin".into()),
+                (4, "first-person".into()),
+                (4, "first-person".into()),
+                (5, "first-person".into()),
             ]
         );
+        // The words of a run must be whole parts of the word: once each, and not split elsewhere.
+        for text in ["FiRs TpErSoN", "fIrSt", "PeRsOn", "FiRsT, the pErSoN"] {
+            assert_eq!(words_in(text, &words()), [], "{text}");
+        }
     }
 
     #[test]
@@ -584,6 +623,8 @@ mod tests {
             "/../blocks",
             "games/demo/data.json",
             "./games/arena",
+            "games/${name}/data.json",
+            "games/{name}/data.json",
         ] {
             assert!(goes_to_games(path), "{path}");
         }
@@ -605,6 +646,10 @@ mod tests {
         assert_eq!(lines, [1, 3]);
         let text = "const A: &str = concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/../../games/demo/data.json\");\n";
         assert_eq!(reads(text).unwrap().len(), 1);
+        let text =
+            "fn f(name: &str) -> String {\n    read(format!(\"games/{name}/data.json\"))\n}\n";
+        let lines: Vec<_> = reads(text).unwrap().iter().map(|l| l.line).collect();
+        assert_eq!(lines, [2]);
     }
 
     #[test]
@@ -613,6 +658,8 @@ mod tests {
                     open('../../blocks/lava/a.toml')\nx = `../games/${name}`; y = \"a\\\"b\"\n";
         let lines: Vec<_> = script_reads(text).iter().map(|l| l.line).collect();
         assert_eq!(lines, [2, 3, 4]);
+        let read = "const a = readFileSync(join(root, `games/${name}/data.json`));\n";
+        assert_eq!(script_reads(read).len(), 1);
         let file = Path::new("apps/player/web/run.mjs");
         let found = in_file(file, text, &words()).unwrap();
         assert_eq!(found.len(), 3);
