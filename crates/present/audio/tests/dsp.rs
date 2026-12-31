@@ -351,6 +351,29 @@ fn a_shelf_with_a_nan_gain_is_refused() {
 }
 
 #[test]
+#[should_panic(expected = "overflows")]
+fn a_filter_with_a_q_that_overflows_alpha_is_refused() {
+    let _ = Biquad::new(Shape::BandPass, 12_000.0, f32::from_bits(1), RATE);
+}
+
+#[test]
+#[should_panic(expected = "overflows")]
+fn a_shelf_with_a_gain_that_overflows_is_refused() {
+    let _ = Biquad::new(Shape::LowShelf(2_000.0), 1000.0, FRAC_1_SQRT_2 as f32, RATE);
+}
+
+#[test]
+#[should_panic(expected = "overflows")]
+fn a_high_shelf_with_a_gain_that_overflows_is_refused() {
+    let _ = Biquad::new(
+        Shape::HighShelf(2_000.0),
+        1000.0,
+        FRAC_1_SQRT_2 as f32,
+        RATE,
+    );
+}
+
+#[test]
 fn a_filter_just_below_nyquist_stays_finite() {
     let mut filter = Biquad::new(Shape::LowPass, 23_999.0, FRAC_1_SQRT_2 as f32, RATE);
     let mut x = 1.0;

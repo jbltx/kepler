@@ -80,8 +80,8 @@ impl Biquad {
     ///
     /// # Panics
     /// If `frequency` is not above 0 and below half of `rate`, if `q` is not finite and above 0,
-    /// or if a shelf's gain is not finite. Such a filter would be unstable: its output would grow
-    /// to infinity and then NaN.
+    /// if a shelf's gain is not finite, or if the settings overflow the coefficients, such as a q
+    /// too close to 0 or a shelf too steep. Such a filter would give infinity and then NaN.
     #[must_use]
     pub fn new(shape: Shape, frequency: f32, q: f32, rate: u32) -> Self {
         let nyquist = rate as f32 / 2.0;
@@ -142,11 +142,14 @@ impl Biquad {
                 )
             }
         };
-        Self {
-            b: [b0 / a0, b1 / a0, b2 / a0],
-            a: [a1 / a0, a2 / a0],
-            z: [0.0; 2],
-        }
+        let b = [b0 / a0, b1 / a0, b2 / a0];
+        let a = [a1 / a0, a2 / a0];
+        // Finite settings can still overflow: a tiny q makes alpha infinite, a huge shelf gain `a`.
+        assert!(
+            b.iter().chain(&a).all(|c| c.is_finite()),
+            "a filter at {frequency} Hz with q {q} and {shape:?} overflows: coefficients {b:?} {a:?}"
+        );
+        Self { b, a, z: [0.0; 2] }
     }
 
     /// Transposed direct form II.
