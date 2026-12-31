@@ -87,7 +87,7 @@ Nothing in a block runs while it is added. These are refused, each with a test:
 |---|---|
 | Paths | `..`, absolute paths, `\`, `.git`, names that Windows reserves, letters outside ASCII, and everything outside the allowed folders below |
 | Files | Links and devices, a file that `adds` doesn't list, texts that aren't UTF-8, documents that `kepler-content` refuses, JSON and TOML that don't parse |
-| Code | A build script, build dependencies or a proc macro in a system's `Cargo.toml`, and Rust outside of `<crate>/src/`: Cargo would run them on the machine that builds the crate |
+| Code | A build script, build dependencies (also for one target), a proc macro or a dependency other than `kepler-sdk` in a system's `Cargo.toml`, and Rust outside of `<crate>/src/`: Cargo would run them on the machine that builds the crate |
 | Names | Two that differ only in case, in the block or between it and the game, also for folders |
 | Sizes | More than 256 files, 1 MiB in a file, 8 MiB in all, 64 KiB in `block.toml`, 32 entries, or 256 needed names of a sort |
 | YAML | Anchors and aliases. A few lines of them can stand for gigabytes, and the hub can't edit them |

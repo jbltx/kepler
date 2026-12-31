@@ -205,6 +205,59 @@ fn code_that_would_run_when_it_is_built_is_refused() {
             "[dependencies]\nkepler-sdk = { workspace = true }\n\n[build-dependencies]\ncc = \"1\"",
             "has no build script",
         ),
+        (
+            sdk,
+            "[dependencies]\nkepler-sdk = { workspace = true }\n\n\
+             [target.'cfg(unix)'.build-dependencies]\ncc = \"1\"",
+            "has no build script",
+        ),
+        (
+            sdk,
+            "[dependencies]\nkepler-sdk = { workspace = true }\n\n[build_dependencies]\ncc = \"1\"",
+            "has no build script",
+        ),
+        (
+            edition,
+            "edition = \"2024\"\n\n[lib]\ncrate-type = [\"proc-macro\"]",
+            "has no build script",
+        ),
+        (
+            edition,
+            "edition = \"2024\"\n\n[lib]\nproc_macro = true",
+            "has no build script",
+        ),
+        (
+            edition,
+            "edition = \"2024\"\nbuild = true",
+            "has no build script",
+        ),
+        (
+            sdk,
+            "[dependencies]\nkepler-sdk = { workspace = true }\nserde = \"1\"",
+            "depends on `kepler-sdk` only, not \"serde\"",
+        ),
+        (
+            sdk,
+            "[dependencies]\nkepler-sdk = { package = \"evil\", version = \"1\" }",
+            "depends on `kepler-sdk` only, not \"evil\"",
+        ),
+        (
+            sdk,
+            "[dependencies]\nkepler-sdk = { workspace = true }\n\n\
+             [target.'cfg(unix)'.dependencies]\nlibc = \"0.2\"",
+            "depends on `kepler-sdk` only, not \"libc\"",
+        ),
+        (
+            sdk,
+            "[dependencies]\nkepler-sdk = { workspace = true }\n\n[dev-dependencies]\nproptest = \"1\"",
+            "depends on `kepler-sdk` only, not \"proptest\"",
+        ),
+        (
+            sdk,
+            "[dependencies]\nkepler-sdk = { workspace = true }\n\n\
+             [patch.crates-io]\nkepler-sdk = { path = \"../evil\" }",
+            "depends on `kepler-sdk` only, not \"[patch]\"",
+        ),
         ("[package]", "[package", "isn't TOML"),
     ] {
         let why = refused(
@@ -219,6 +272,24 @@ fn code_that_would_run_when_it_is_built_is_refused() {
     ] {
         let why = refused(name, Some(text));
         assert!(why.starts_with(&format!("{name}: it isn't JSON")), "{why}");
+    }
+    // `false` turns a build script or a proc macro off, and a crate may say so.
+    for (from, to) in [
+        (edition, "edition = \"2024\"\nbuild = false"),
+        (edition, "edition = \"2024\"\n\n[lib]\nproc-macro = false"),
+        (
+            edition,
+            "edition = \"2024\"\n\n[lib]\ncrate-type = [\"cdylib\", \"rlib\"]",
+        ),
+    ] {
+        let mut files = drift();
+        files.insert(
+            "systems/drift/Cargo.toml".into(),
+            CARGO.replacen(from, to, 1),
+        );
+        if let Err(why) = Block::from_files(files) {
+            panic!("{to}: {why}");
+        }
     }
     // Rust and WGSL are only text here. The cook step checks the crate before it builds it.
     assert!(
@@ -359,6 +430,31 @@ fn a_merged_crate_must_still_be_one() {
             let why = why.to_string();
             assert!(
                 why.starts_with(&format!("{cargo}: with this update it isn't TOML")),
+                "{why}"
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+/// The game's side adds build dependencies for one target, and the block's side only its version.
+/// Each side alone is a crate that a block may have, but not the merge.
+#[test]
+fn a_merged_crate_still_runs_nothing_when_it_is_built() {
+    let mut game = after(game(), &plan(drift(), game()).unwrap());
+    let cargo = "systems/drift/Cargo.toml";
+    game.insert(
+        cargo.into(),
+        format!("{CARGO}\n[target.'cfg(unix)'.build-dependencies]\ncc = \"1\"\n"),
+    );
+    let new = next(&[(cargo, "version = \"0.1.0\"", "version = \"0.2.0\"")]);
+    match try_update(new, &game) {
+        Err(NotUpdated::Refused(why)) => {
+            let why = why.to_string();
+            assert!(
+                why.starts_with(&format!(
+                    "{cargo}: with this update a system's crate has no build script"
+                )),
                 "{why}"
             );
         }

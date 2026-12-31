@@ -148,19 +148,77 @@ pub(crate) fn check_resource(name: &str, text: &str) -> Option<String> {
         Err(why) => return Some(format!("{name}: it isn't TOML: {}", why.message())),
     };
     let is_manifest = name.starts_with("systems/") && name.ends_with("/Cargo.toml");
-    // The cook step refuses these too, but a block says at once that it has none.
-    let runs = |table: &toml::Table| {
-        let package = table.get("package").and_then(toml::Value::as_table);
-        let lib = table.get("lib").and_then(toml::Value::as_table);
-        package.is_some_and(|package| package.contains_key("build"))
-            || lib.is_some_and(|lib| lib.contains_key("proc-macro"))
-            || table.contains_key("build-dependencies")
-    };
-    (is_manifest && runs(&table)).then(|| {
-        format!(
+    if !is_manifest {
+        return None;
+    }
+    if runs_when_built(&table) {
+        return Some(format!(
             "{name}: a system's crate has no build script, build dependencies or proc macro: \
              they would run on the machine that builds it"
-        )
+        ));
+    }
+    let other = foreign_dependency(&table)?;
+    Some(format!(
+        "{name}: a system's crate depends on `kepler-sdk` only, not {other:?}: another crate \
+         could bring a build script or a proc macro"
+    ))
+}
+
+/// Cargo takes both spellings of each of these.
+const BUILD_DEPENDENCIES: [&str; 2] = ["build-dependencies", "build_dependencies"];
+const DEPENDENCIES: [&str; 3] = ["dependencies", "dev-dependencies", "dev_dependencies"];
+/// The kinds of library that Cargo builds without running any of its code.
+const LIBRARIES: [&str; 4] = ["lib", "rlib", "cdylib", "staticlib"];
+
+/// The top of a `Cargo.toml` and each of its `[target.'cfg(...)']` tables, which can each have
+/// their own dependencies.
+fn scopes(table: &toml::Table) -> impl Iterator<Item = &toml::Table> {
+    let targets = table.get("target").and_then(toml::Value::as_table);
+    let targets = targets.into_iter().flat_map(toml::Table::values);
+    std::iter::once(table).chain(targets.filter_map(toml::Value::as_table))
+}
+
+/// Whether Cargo would run code of this crate while it builds it. The cook step refuses these too,
+/// but a block says at once that it has none. `false` turns a build script or a proc macro off.
+fn runs_when_built(table: &toml::Table) -> bool {
+    let is_on = |table: Option<&toml::Value>, keys: &[&str]| {
+        let table = table.and_then(toml::Value::as_table);
+        let value = keys.iter().find_map(|key| table?.get(*key));
+        value.is_some_and(|value| value.as_bool() != Some(false))
+    };
+    let lib = table.get("lib");
+    let kinds = lib.and_then(|lib| lib.get("crate-type").or_else(|| lib.get("crate_type")));
+    let is_library =
+        |kind: &toml::Value| kind.as_str().is_some_and(|kind| LIBRARIES.contains(&kind));
+    scopes(table).any(|scope| {
+        BUILD_DEPENDENCIES
+            .iter()
+            .any(|key| scope.contains_key(*key))
+    }) || is_on(table.get("package"), &["build"])
+        || is_on(lib, &["proc-macro", "proc_macro"])
+        || kinds.is_some_and(|kinds| {
+            !kinds
+                .as_array()
+                .is_some_and(|kinds| kinds.iter().all(is_library))
+        })
+}
+
+/// A crate other than `kepler-sdk` that this one depends on, under any name, or a table that
+/// puts another crate in its place.
+fn foreign_dependency(table: &toml::Table) -> Option<String> {
+    if let Some(key) = ["patch", "replace"]
+        .into_iter()
+        .find(|key| table.contains_key(*key))
+    {
+        return Some(format!("[{key}]"));
+    }
+    let lists =
+        scopes(table).flat_map(|scope| DEPENDENCIES.iter().filter_map(|key| scope.get(*key)));
+    let mut entries = lists.filter_map(toml::Value::as_table).flatten();
+    entries.find_map(|(key, value)| {
+        let package = value.get("package").and_then(toml::Value::as_str);
+        let name = package.unwrap_or(key);
+        (name != "kepler-sdk").then(|| name.to_owned())
     })
 }
 
