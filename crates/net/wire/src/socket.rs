@@ -34,7 +34,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc as queue;
-use tokio::sync::{Semaphore, SemaphorePermit, watch};
+use tokio::sync::{Semaphore, watch};
 use tokio::task::JoinHandle;
 use wtransport::endpoint::endpoint_side;
 use wtransport::error::{ConnectingError, ConnectionError};
@@ -73,10 +73,21 @@ const QUEUED_ON_SERVER: usize = 1 << 20;
 const QUEUED_ON_CLIENT: usize = 4 * FROM_SERVER;
 // Each stream must be able to bring its largest message alone, or it would wait forever. The
 // ordered stream holds a length and a piece more.
-const _: () = assert!(QUEUED_ON_SERVER >= FROM_CLIENT + 4 + PIECE);
-const _: () = assert!(QUEUED_ON_CLIENT >= FROM_SERVER + 4 + PIECE);
+const _: () = assert!(QUEUED_ON_SERVER >= FROM_CLIENT + ENTRY + PIECE);
+const _: () = assert!(QUEUED_ON_CLIENT >= FROM_SERVER + ENTRY + PIECE);
+/// What each entry of the queue costs on top of its bytes, as much as the length of an ordered
+/// message: an empty one must take room too, or the queue would grow without bound.
+const ENTRY: usize = 4;
 /// Why a connection closes when its ordered stream broke.
 const BROKEN: u32 = 1;
+/// Why the listener closes a connection that the game hasn't room to take.
+const BUSY: u32 = 2;
+/// How many connections [`Listener::bind`] holds until the game takes them.
+pub const WAITING: usize = 256;
+/// How many handshakes [`Listener::bind`] runs at once. It refuses each one past that.
+pub const HANDSHAKES: usize = 64;
+/// How long [`Listener::bind`] gives a handshake, as long as [`connect`] waits.
+pub const HANDSHAKE: Duration = CONNECT;
 
 fn other(e: impl Display) -> io::Error {
     io::Error::other(e.to_string())
@@ -103,10 +114,37 @@ pub struct Listener {
 impl Listener {
     /// Listens on `address`, with a self-signed certificate made now and valid 14 days, the most a
     /// browser accepts. Clients check it by its [`certificate_hash`](Self::certificate_hash).
+    /// It holds at most [`WAITING`] connections that the game hasn't taken.
     ///
     /// # Errors
     /// If the address can't be bound, or the runtime can't start.
     pub fn bind(address: SocketAddr) -> io::Result<Listener> {
+        Listener::bind_waiting(address, WAITING)
+    }
+
+    /// As [`bind`](Self::bind), but holds at most `waiting` connections that the game hasn't
+    /// taken with [`accept`](Self::accept). It closes each one past that at once, so that
+    /// clients that come faster than the game takes them hold no memory.
+    ///
+    /// # Errors
+    /// If the address can't be bound, or the runtime can't start.
+    pub fn bind_waiting(address: SocketAddr, waiting: usize) -> io::Result<Listener> {
+        Listener::bind_limited(address, waiting, HANDSHAKES, HANDSHAKE)
+    }
+
+    /// As [`bind_waiting`](Self::bind_waiting), but runs at most `handshakes` handshakes at once,
+    /// [`HANDSHAKES`] there, and closes each one that takes longer than `deadline`, [`HANDSHAKE`]
+    /// there. It refuses each client past that at once: clients that never finish their
+    /// handshake then hold neither memory nor room for others for long.
+    ///
+    /// # Errors
+    /// If the address can't be bound, or the runtime can't start.
+    pub fn bind_limited(
+        address: SocketAddr,
+        waiting: usize,
+        handshakes: usize,
+        deadline: Duration,
+    ) -> io::Result<Listener> {
         let runtime = runtime()?;
         let identity = Identity::self_signed(["localhost"]).map_err(other)?;
         let certificate = &identity.certificate_chain().as_slice()[0];
@@ -122,19 +160,32 @@ impl Listener {
             let _inside = runtime.enter();
             Arc::new(Endpoint::server(config)?)
         };
-        let (accept, accepted) = mpsc::channel();
+        let (accept, accepted) = mpsc::sync_channel(waiting);
         let listening = Arc::clone(&endpoint);
+        let running = Arc::new(Semaphore::new(handshakes));
         let accepting = runtime.spawn(async move {
             loop {
                 let incoming = listening.accept().await;
+                let Ok(permit) = Arc::clone(&running).try_acquire_owned() else {
+                    incoming.refuse();
+                    continue;
+                };
                 let accept = accept.clone();
-                // A slow handshake doesn't hold back the next.
+                // A slow handshake doesn't hold back the next. One that runs out of time is
+                // dropped, which closes its connection.
                 tokio::spawn(async move {
-                    let Ok(request) = incoming.await else { return };
-                    let _ = request
-                        .accept()
-                        .await
-                        .map(|connection| accept.send(connection));
+                    let handshake = async {
+                        let request = incoming.await.ok()?;
+                        request.accept().await.ok()
+                    };
+                    let Ok(Some(connection)) = tokio::time::timeout(deadline, handshake).await
+                    else {
+                        return;
+                    };
+                    drop(permit);
+                    if let Err(mpsc::TrySendError::Full(connection)) = accept.try_send(connection) {
+                        connection.close(VarInt::from_u32(BUSY), b"too many wait");
+                    }
                 });
             }
         });
@@ -262,6 +313,8 @@ pub struct Connection {
     snapshot_ready: watch::Sender<()>,
     /// Messages on streams of their own that are still going.
     sending: Arc<AtomicUsize>,
+    /// Bytes of ordered messages and messages on streams of their own that aren't written yet.
+    unsent: Arc<AtomicUsize>,
     /// A client's own endpoint, which a server's connections share.
     endpoint: Option<Endpoint<endpoint_side::Client>>,
     // Last, so that the runtime stops after the connection closed.
@@ -284,6 +337,7 @@ impl Connection {
         let room = Arc::new(Semaphore::new(most_queued));
         let (arrive, incoming) = mpsc::channel();
         let (ordered, to_send) = queue::unbounded_channel();
+        let unsent = Arc::new(AtomicUsize::new(0));
 
         let datagrams = connection.clone();
         let to_game = arrive.clone();
@@ -291,7 +345,7 @@ impl Connection {
         runtime.spawn(async move {
             while let Ok(datagram) = datagrams.receive_datagram().await {
                 // A full queue drops it, as a lost one.
-                let Some(()) = take_now(&datagram_room, datagram.payload().len()) else {
+                let Some(()) = take_now(&datagram_room, cost(&datagram.payload())) else {
                     continue;
                 };
                 let bytes = datagram.payload().to_vec();
@@ -316,9 +370,12 @@ impl Connection {
                 tokio::spawn(async move {
                     // Room for the largest message, taken before reading: the stream then
                     // always finishes, and the bytes it holds are counted.
-                    take(&room, most_in).await;
+                    // None once the game left: nothing would read the message.
+                    let Some(()) = take(&room, most_in + ENTRY).await else {
+                        return;
+                    };
                     let whole = read_whole(stream, most_in).await;
-                    room.add_permits(most_in - whole.as_ref().map_or(0, Vec::len));
+                    room.add_permits(most_in + ENTRY - whole.as_deref().map_or(0, cost));
                     if let Some(bytes) = whole {
                         let received = Received {
                             channel: Channel::Message,
@@ -352,6 +409,7 @@ impl Connection {
 
         let stream = connection.clone();
         let ordered_room = Arc::clone(&room);
+        let ordered_unsent = Arc::clone(&unsent);
         runtime.spawn(async move {
             let pair = if client {
                 open_bi(&stream).await
@@ -370,7 +428,7 @@ impl Connection {
                     breaks.close(VarInt::from_u32(BROKEN), b"the ordered stream broke");
                 }
             });
-            let _ = write_ordered(send, to_send).await;
+            let _ = write_ordered(send, to_send, &ordered_unsent).await;
         });
 
         Connection {
@@ -385,6 +443,7 @@ impl Connection {
             snapshot,
             snapshot_ready,
             sending,
+            unsent,
             endpoint,
             runtime: Arc::clone(runtime),
         }
@@ -399,8 +458,8 @@ impl Connection {
         self.next.is_some()
     }
 
-    /// The bytes that wait for [`receive`](Transport::receive), with the room taken by messages
-    /// still arriving. At most 1 MiB on a server's end and 64 MiB on a client's.
+    /// The bytes that wait for [`receive`](Transport::receive), 4 more for each message, with the
+    /// room taken by messages still arriving. At most 1 MiB on a server's end and 64 MiB on a client's.
     #[must_use]
     pub fn queued(&self) -> usize {
         self.most_queued - self.room.available_permits()
@@ -411,6 +470,14 @@ impl Connection {
     #[must_use]
     pub fn sending(&self) -> usize {
         self.sending.load(Ordering::Acquire)
+    }
+
+    /// The bytes of ordered messages and of messages on streams of their own that wait to be
+    /// written, because the other side reads slower than this one sends. They stay once the
+    /// connection closed.
+    #[must_use]
+    pub fn unsent(&self) -> usize {
+        self.unsent.load(Ordering::Acquire)
     }
 
     /// Whether the connection closed, from either side or because the other went quiet.
@@ -429,6 +496,9 @@ impl Connection {
 impl Drop for Connection {
     fn drop(&mut self) {
         self.connection.close(VarInt::from_u32(0), b"");
+        // Readers that wait for room in a full queue would wait forever, on a runtime that a
+        // server's connections share, and keep their streams.
+        self.room.close();
         // A client's runtime stops with it: first let the close reach the server, which would
         // otherwise wait for the idle timeout.
         if let Some(endpoint) = &self.endpoint {
@@ -465,14 +535,24 @@ impl Transport for Connection {
             Channel::Message => {
                 let sending = Arc::clone(&self.sending);
                 sending.fetch_add(1, Ordering::AcqRel);
+                let unsent = Arc::clone(&self.unsent);
+                let len = bytes.len();
+                unsent.fetch_add(len, Ordering::AcqRel);
                 let connection = self.connection.clone();
                 self.runtime.spawn(async move {
-                    let _ = send_alone(connection, bytes).await;
+                    if send_alone(connection, bytes).await.is_some() {
+                        unsent.fetch_sub(len, Ordering::AcqRel);
+                    }
                     sending.fetch_sub(1, Ordering::AcqRel);
                 });
             }
             Channel::Ordered => {
-                let _ = self.ordered.send(bytes);
+                // Counted before the writer can take it, so that the count never goes below 0.
+                let len = bytes.len();
+                self.unsent.fetch_add(len, Ordering::AcqRel);
+                if self.ordered.send(bytes).is_err() {
+                    self.unsent.fetch_sub(len, Ordering::AcqRel);
+                }
             }
         }
         Ok(())
@@ -494,9 +574,14 @@ impl Transport for Connection {
 
     fn receive(&mut self) -> Option<Received> {
         let received = self.next.take().or_else(|| self.incoming.try_recv().ok())?;
-        self.room.add_permits(received.bytes.len());
+        self.room.add_permits(cost(&received.bytes));
         Some(received)
     }
+}
+
+/// The room a message takes in the queue.
+fn cost(bytes: &[u8]) -> usize {
+    bytes.len() + ENTRY
 }
 
 /// Sends a message on a stream of its own. Nothing if the connection closed.
@@ -568,11 +653,12 @@ async fn read_whole(mut stream: RecvStream, most: usize) -> Option<Vec<u8>> {
     }
 }
 
-/// Takes `bytes` of room in the queue, and keeps them until the game takes the message.
-async fn take(room: &Semaphore, bytes: usize) {
+/// Takes `bytes` of room in the queue, and keeps them until the game takes the message. None once
+/// the [`Connection`] dropped: its room closes, so that the readers that wait for it end.
+async fn take(room: &Semaphore, bytes: usize) -> Option<()> {
     let bytes = u32::try_from(bytes).expect("at most the queue's room");
-    // The room never closes.
-    let _ = room.acquire_many(bytes).await.map(SemaphorePermit::forget);
+    room.acquire_many(bytes).await.ok()?.forget();
+    Some(())
 }
 
 /// [`take`] if there is room now.
@@ -596,7 +682,10 @@ async fn read_ordered(
     let mut piece = vec![0; PIECE];
     let mut left = false;
     while !left {
-        take(room, PIECE).await;
+        // The game left.
+        let Some(()) = take(room, PIECE).await else {
+            break;
+        };
         let n = match stream.read(&mut piece).await {
             Ok(Some(n)) => n,
             Ok(None) => {
@@ -607,9 +696,8 @@ async fn read_ordered(
         };
         room.add_permits(PIECE - n);
         let messages = frames.push(&piece[..n]).map_err(|_| Broken)?;
-        // The messages keep the room of their bytes, and give back that of their lengths. A
-        // message not yet whole keeps the room of what arrived of it.
-        room.add_permits(4 * messages.len());
+        // Each message keeps the room of its bytes and of its length, its cost. A message not
+        // yet whole keeps the room of what arrived of it.
         // Once the game left, nothing reads the rest.
         left = messages.into_iter().any(|bytes| {
             let received = Received {
@@ -626,9 +714,11 @@ async fn read_ordered(
 async fn write_ordered(
     mut stream: SendStream,
     mut to_send: queue::UnboundedReceiver<Vec<u8>>,
+    unsent: &AtomicUsize,
 ) -> Option<()> {
     while let Some(bytes) = to_send.recv().await {
         stream.write_all(&frame(&bytes)).await.ok()?;
+        unsent.fetch_sub(bytes.len(), Ordering::AcqRel);
     }
     Some(())
 }
@@ -636,7 +726,67 @@ async fn write_ordered(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Instant;
     use tokio::sync::oneshot;
+
+    /// A reader that waits for room ends once the room closes.
+    #[test]
+    fn a_reader_that_waits_for_room_ends_when_it_closes() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let room = Arc::new(Semaphore::new(1));
+            let waiting = Arc::clone(&room);
+            let reader = tokio::spawn(async move { take(&waiting, 2).await });
+            tokio::task::yield_now().await;
+            assert!(!reader.is_finished());
+            room.close();
+            assert_eq!(reader.await.unwrap(), None);
+            assert_eq!(take(&room, 1).await, None);
+        });
+    }
+
+    /// A server's connection whose queue is full has readers that wait for room. Once it drops,
+    /// they end with its other tasks, and don't keep their streams on the listener's runtime.
+    #[test]
+    fn readers_that_wait_for_room_end_with_their_connection() {
+        const EACH: usize = 60_000;
+        let deadline = Duration::from_secs(60);
+        let mut listener = Listener::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let url = format!(
+            "https://127.0.0.1:{}",
+            listener.local_addr().unwrap().port()
+        );
+        let runtime = Arc::clone(&listener.runtime);
+        let tasks = || runtime.metrics().num_alive_tasks();
+        let before = tasks();
+        let mut client = connect(&url, listener.certificate_hash()).unwrap();
+        let server = listener.wait_accept(deadline).unwrap();
+        // About 4.8 MiB, while the server's game takes nothing: some readers wait for room.
+        for _ in 0..40 {
+            client.send(Channel::Message, vec![1; EACH]).unwrap();
+            client.send(Channel::Ordered, vec![2; EACH]).unwrap();
+        }
+        let start = Instant::now();
+        // Less room than a message on a stream of its own takes before it is read.
+        while server.queued() <= QUEUED_ON_SERVER - (FROM_CLIENT + ENTRY) {
+            assert!(start.elapsed() < deadline, "the queue never filled");
+        }
+        assert!(tasks() > before);
+        let room = Arc::clone(&server.room);
+        drop(server);
+        assert!(room.is_closed(), "readers would wait for room forever");
+        let start = Instant::now();
+        while tasks() > before {
+            assert!(
+                start.elapsed() < deadline,
+                "{} tasks of the dropped connection still run",
+                tasks() - before
+            );
+        }
+        drop(client);
+    }
 
     /// While the peer allows no stream, a newer snapshot replaces the one that waits for it.
     #[test]
