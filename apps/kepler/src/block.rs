@@ -18,9 +18,9 @@ const USAGE: &str = "usage: kepler block <command>, in the folder of a game
       shows the blocks of the game, or those of a registry
 
   add <name> --from <registry> [--controller <name>] [--scene <name>] [--without <file>]...
-      copies a block into the game. Its files go to entities/ and playtests/, and a copy to
-      blocks/<name>/, with KB.md. It can also add entries to a controller or a scene. If the game has
-      several, say which one
+      copies a block into the game. Its files keep their path, such as entities/ or systems/,
+      and a copy goes to blocks/<name>/, with KB.md. It can also add entries to a controller or a
+      scene. If the game has several, say which one
       --without <file>   leaves a file out, for example because the game registers the same tags
 
   update <name> [--from <registry>] [--mine <file>]... [--theirs <file>]...

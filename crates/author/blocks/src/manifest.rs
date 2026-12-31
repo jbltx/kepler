@@ -19,6 +19,26 @@ const MAX_NEEDS: usize = 256;
 const MAX_NAME: usize = 40;
 /// The most letters in a text for people.
 const MAX_LINE: usize = 200;
+/// The most systems that a block brings.
+pub const MAX_SYSTEMS: usize = 32;
+/// The most parts that a system names, in `reads` and `writes` together.
+const MAX_PARTS: usize = 64;
+/// The most letters in the name of a system or a part.
+const MAX_WORD: usize = 64;
+
+/// The folders of a block, and the ends of the files that each one may hold. Each kind is text that
+/// Kepler reads as data, or code that only the cook step builds and the sandbox runs. A path in
+/// `systems/` is also `<crate>/Cargo.toml` or `<crate>/src/...rs`, see [`is_allowed`].
+pub const KINDS: [(&str, &[&str]); 8] = [
+    ("entities/", &[".yaml", ".yml", ".json"]),
+    ("playtests/", &[".json"]),
+    ("systems/", &[".toml", ".rs"]),
+    ("models/", &[".gltf"]),
+    ("shaders/", &[".wgsl"]),
+    ("render/", &[".toml", ".wgsl"]),
+    ("ui/", &[".json"]),
+    ("input/", &[".toml", ".json"]),
+];
 
 /// What a block says about itself.
 ///
@@ -27,7 +47,12 @@ const MAX_LINE: usize = 200;
 /// version = "1.0.0"
 /// about = "Ground that burns whoever stands on it."
 /// license = "MIT"
-/// adds = ["entities/lava_burn_effect.yaml", "playtests/walk-into-lava.json"]
+/// adds = [
+///     "entities/lava_burn_effect.yaml",
+///     "playtests/walk-into-lava.json",
+///     "systems/heat/Cargo.toml",
+///     "systems/heat/src/lib.rs",
+/// ]
 ///
 /// [needs]
 /// attributes = ["Health"]
@@ -36,6 +61,12 @@ const MAX_LINE: usize = 200;
 /// into = "scene"
 /// list = "regions"
 /// value = { name = "LavaPit", shape = "Sphere", origin = [0, 0, 10], radius = 4 }
+///
+/// [[system]]
+/// name = "Heat"
+/// crate = "heat"
+/// reads = { components = ["Position"] }
+/// writes = { components = ["Heat"] }
 /// ```
 #[derive(Clone, Debug, PartialEq)]
 pub struct Manifest {
@@ -49,6 +80,52 @@ pub struct Manifest {
     /// Its files, at the same path in the block and in the game.
     pub adds: Vec<Path>,
     pub inserts: Vec<Insert>,
+    /// The `kepler-sdk` systems of its crates in `systems/`, with the parts that they declare.
+    pub systems: Vec<System>,
+}
+
+/// A system that a block brings. Nothing runs it while the block is added: the cook step builds its
+/// crate, and it runs in the wasm sandbox until the project builds it natively for a release.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct System {
+    /// As its `NAME` in the crate.
+    pub name: String,
+    /// The crate in `systems/<crate>/`.
+    #[serde(rename = "crate")]
+    pub krate: String,
+    /// As its `READS`. A game adds these parts to its world.
+    #[serde(default)]
+    pub reads: Parts,
+    /// As its `WRITES`.
+    #[serde(default)]
+    pub writes: Parts,
+}
+
+/// Parts of the world, by name.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Parts {
+    pub components: Vec<String>,
+    pub resources: Vec<String>,
+}
+
+impl Parts {
+    fn names(&self) -> impl Iterator<Item = &String> {
+        self.components.iter().chain(&self.resources)
+    }
+}
+
+impl System {
+    /// The files that its crate must have.
+    #[must_use]
+    pub fn needed(&self) -> [String; 2] {
+        let folder = format!("systems/{}", self.krate);
+        [
+            format!("{folder}/Cargo.toml"),
+            format!("{folder}/src/lib.rs"),
+        ]
+    }
 }
 
 /// Names that the game must have before.
@@ -135,6 +212,8 @@ struct Written {
     needs: Needs,
     #[serde(default)]
     insert: Vec<Insert>,
+    #[serde(default)]
+    system: Vec<System>,
 }
 
 /// Whether this can be the name of a block: a folder on every platform, and nothing that a command
@@ -215,8 +294,9 @@ impl Manifest {
                     wrong(format!("`adds`: {file:?} is a value, not a file"));
                 }
                 Ok(path) if !is_allowed(path.doc()) => wrong(format!(
-                    "`adds`: a block only has .yaml, .yml and .json files in `entities/`, and \
-                     .json files in `playtests/`. Not {file:?}. Scripts aren't supported yet"
+                    "`adds`: {file:?} isn't a file that a block may have. It may have {}, and in \
+                     `systems/` only `<crate>/Cargo.toml` and `<crate>/src/` files",
+                    allowed()
                 )),
                 Ok(path) => adds.push(path),
             }
@@ -224,6 +304,7 @@ impl Manifest {
         if adds.is_empty() && written.adds.is_empty() {
             wrong("`adds` is empty, so this block does nothing".into());
         }
+        check_systems(&written.system, &adds, &mut wrong);
         Refused::unless(
             problems,
             Self {
@@ -234,18 +315,97 @@ impl Manifest {
                 needs: written.needs,
                 adds,
                 inserts: written.insert,
+                systems: written.system,
             },
         )
     }
 }
 
-/// These two folders hold only data that Kepler checks. Everything else in a project, such as a
-/// build script, could run or change who may do what.
-fn is_allowed(doc: &str) -> bool {
+/// The folders of [`KINDS`] hold only data that Kepler checks, and code that runs only in the
+/// sandbox. Everything else in a project, such as a build script or a binary that a shell runs,
+/// could run while it is added or change who may do what.
+pub(crate) fn is_allowed(doc: &str) -> bool {
     // The exact letters: on some disks `Entities/` is another folder, which no game reads.
-    let end = |ends: &[&str]| ends.iter().any(|end| doc.ends_with(end));
-    doc.starts_with("entities/") && end(&[".yaml", ".yml", ".json"])
-        || doc.starts_with("playtests/") && end(&[".json"])
+    let Some((folder, ends)) = KINDS.iter().find(|(folder, _)| doc.starts_with(folder)) else {
+        return false;
+    };
+    if !ends.iter().any(|end| doc.ends_with(end)) {
+        return false;
+    }
+    match doc.strip_prefix(*folder) {
+        // Cargo runs a `build.rs` next to `Cargo.toml`, so no Rust file is outside of `src/`.
+        Some(rest) if *folder == "systems/" => match rest.split_once('/') {
+            Some((krate, file)) => {
+                is_name(krate)
+                    && (file == "Cargo.toml" || file.starts_with("src/") && file.ends_with(".rs"))
+            }
+            None => false,
+        },
+        _ => true,
+    }
+}
+
+fn allowed() -> String {
+    let kinds = KINDS
+        .iter()
+        .map(|(folder, ends)| format!("{} in `{folder}`", ends.join(" ")));
+    kinds.collect::<Vec<_>>().join(", ")
+}
+
+/// A name that Rust and the SDK take for a system or a part.
+fn is_word(word: &str) -> bool {
+    word.len() <= MAX_WORD
+        && word.starts_with(|c: char| c.is_ascii_alphabetic())
+        && word.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+fn check_systems(systems: &[System], adds: &[Path], wrong: &mut impl FnMut(String)) {
+    if systems.len() > MAX_SYSTEMS {
+        wrong(format!("it has more than {MAX_SYSTEMS} `system`"));
+    }
+    let has = |file: &str| adds.iter().any(|path| path.doc() == file);
+    let mut names = std::collections::BTreeSet::new();
+    for (i, system) in systems.iter().take(MAX_SYSTEMS).enumerate() {
+        if !is_word(&system.name) {
+            wrong(format!(
+                "system[{i}]: `name` is a word of at most {MAX_WORD} letters, digits and `_`"
+            ));
+        } else if !names.insert(system.name.as_str()) {
+            wrong(format!(
+                "system[{i}]: there is another system `{}`",
+                system.name
+            ));
+        }
+        if !is_name(&system.krate) {
+            wrong(format!(
+                "system[{i}]: `crate` is the name of a folder in `systems/`"
+            ));
+        } else {
+            for file in system.needed().iter().filter(|file| !has(file)) {
+                wrong(format!("system[{i}]: `adds` has no {file}"));
+            }
+        }
+        let parts: Vec<_> = system.reads.names().chain(system.writes.names()).collect();
+        if parts.len() > MAX_PARTS {
+            wrong(format!("system[{i}]: it names more than {MAX_PARTS} parts"));
+        }
+        for part in parts.iter().take(MAX_PARTS).filter(|part| !is_word(part)) {
+            wrong(format!(
+                "system[{i}]: {part:?} isn't the name of a part, a word of letters, digits and `_`"
+            ));
+        }
+    }
+    // A crate that no system names would be code that nobody knows how to run.
+    let crates = adds.iter().filter_map(|path| {
+        let rest = path.doc().strip_prefix("systems/")?;
+        Some(rest.split_once('/')?.0)
+    });
+    let crates: std::collections::BTreeSet<_> = crates.collect();
+    for krate in crates {
+        if !systems.iter().any(|system| system.krate == krate) {
+            wrong(format!("`systems/{krate}/` has no `system` that runs it"));
+        }
+    }
 }
 
 fn is_data(value: &Value) -> bool {
