@@ -1,6 +1,7 @@
 //! A relay that forwards packets between peers that can't reach each other, such as two players
 //! behind home routers. It never sees game state: it reads a room id and a peer id in a header of
-//! five bytes or fewer, and forwards the rest as opaque bytes, unchanged.
+//! five bytes or fewer, and forwards the rest as opaque bytes, unchanged. Peers find each other,
+//! and agree on a room, through a [`Lobby`] joined by code: see [`lobby`].
 //!
 //! Each peer has one connection to the relay, any [`Transport`]: a WebTransport socket of
 //! `kepler-wire` in `kepler relay serve`, an in-memory one in tests. It joins a room with an id of
@@ -53,6 +54,12 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
+
+pub mod lobby;
+
+pub use lobby::{
+    BadCode, Code, Lobby, LobbyClient, LobbyEvent, LobbyLimits, LobbyRefusal, Member, Start, View,
+};
 
 pub use kepler_netsim::{Channel, Received, SendError, Transport};
 
