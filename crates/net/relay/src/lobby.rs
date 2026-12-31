@@ -255,6 +255,9 @@ struct Conn<T> {
     /// It came back from a lobby when [`LobbyLimits::pending`] connections sat in none: it may
     /// only read how its lobby ended, then it is let go.
     leaving: bool,
+    /// When it left a lobby, counted in departures: members of lobbies that end in the same
+    /// pump share `idle`, but not this.
+    left: u64,
 }
 
 struct Open {
@@ -270,6 +273,8 @@ pub struct Lobby<T> {
     limits: LobbyLimits,
     random: Random,
     next: u64,
+    /// The departures from lobbies so far.
+    departures: u64,
     links: BTreeMap<Link, Conn<T>>,
     lobbies: BTreeMap<Code, Open>,
     /// Codes that stopped working, and since when, so that they say they expired.
@@ -302,6 +307,7 @@ impl<T: Transport> Lobby<T> {
             limits,
             random: Box::new(random),
             next: 0,
+            departures: 0,
             links: BTreeMap::new(),
             lobbies: BTreeMap::new(),
             expired: BTreeMap::new(),
@@ -323,6 +329,7 @@ impl<T: Transport> Lobby<T> {
                 lobby: None,
                 idle: now,
                 leaving: false,
+                left: 0,
             },
         );
         Some(link)
@@ -570,24 +577,26 @@ impl<T: Transport> Lobby<T> {
         if full {
             self.make_room_to_leave();
         }
+        self.departures += 1;
         if let Some(conn) = self.links.get_mut(&link) {
             conn.lobby = None;
             conn.idle = now;
             conn.leaving = full;
+            conn.left = self.departures;
         }
     }
 
-    /// Lets go the connections that left longest ago, so that one more fits among those that
+    /// Lets go the connections that left first, so that one more fits among those that
     /// leave. Otherwise a creator who starts match after match, each with a fresh guest, keeps
     /// every guest until `join_within` ends. The limit holds a whole lobby, so that each member
     /// of the lobby that ends now may read how it ended.
     fn make_room_to_leave(&mut self) {
         let most = self.limits.pending.max(self.limits.members).max(1);
-        let mut leaving: Vec<(Time, Link)> = self
+        let mut leaving: Vec<(u64, Link)> = self
             .links
             .iter()
             .filter(|(_, c)| c.leaving)
-            .map(|(link, c)| (c.idle, *link))
+            .map(|(link, c)| (c.left, *link))
             .collect();
         if leaving.len() < most {
             return;

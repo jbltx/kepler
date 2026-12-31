@@ -635,3 +635,42 @@ fn each_refusal_says_why() {
     assert!(LobbyRefusal::WrongCode.to_string().contains("code"));
     assert!(LobbyRefusal::Expired.to_string().contains("expired"));
 }
+
+#[test]
+fn lobbies_that_end_in_one_pump_each_keep_every_member_that_leaves() {
+    // Two lobbies of two expire in the same pump, with room for one connection in no lobby.
+    // The creators came first, so the lobby that ends second holds an older connection than the
+    // guest of the first. The guest of the first goes, not a member of the lobby ending now.
+    let limits = LobbyLimits {
+        pending: 1,
+        members: 2,
+        code_for: 50,
+        ..LobbyLimits::DEFAULT
+    };
+    let mut lobby = Lobby::new(limits);
+    let add = |lobby: &mut Lobby<Memory>| {
+        let (mine, theirs) = pair();
+        let link = lobby.add(theirs, 0).unwrap();
+        (LobbyClient::new(mine), link)
+    };
+    let (mut ada, ada_link) = add(&mut lobby);
+    ada.create("ada", &[]).unwrap();
+    lobby.pump(0);
+    let (mut bob, bob_link) = add(&mut lobby);
+    bob.create("bob", &[]).unwrap();
+    lobby.pump(0);
+    events(&mut ada);
+    events(&mut bob);
+    let (mut cy, _) = add(&mut lobby);
+    cy.join(ada.view().unwrap().code, "cy").unwrap();
+    lobby.pump(0);
+    let (mut di, _) = add(&mut lobby);
+    di.join(bob.view().unwrap().code, "di").unwrap();
+    lobby.pump(0);
+    assert_eq!(lobby.lobbies(), 2);
+    lobby.pump(50);
+    assert_eq!(lobby.lobbies(), 0);
+    assert_eq!(lobby.connections(), 3);
+    assert!(lobby.remove(ada_link, 50).is_some(), "ada was let go");
+    assert!(lobby.remove(bob_link, 50).is_some(), "bob was let go");
+}
