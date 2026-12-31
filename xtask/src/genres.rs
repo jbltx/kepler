@@ -385,19 +385,21 @@ const SCRIPTS: [&str; 10] = [
     "js", "mjs", "cjs", "ts", "jsx", "tsx", "py", "sh", "bash", "html",
 ];
 
-/// Where the scanner of `script_reads` is, inside a string in quotes.
+/// Where the scanner of `script_reads` is, inside a string in quotes. A string keeps where its
+/// text starts in the scanned text, so that a string inside `${…}` is checked on its own too.
 enum In {
     /// A string in `'` or `"`.
-    Text(char),
+    Text(char, usize),
     /// A template in backticks.
-    Template,
+    Template(usize),
     /// Code filled into a template, as `${…}`, with the number of `{` still open in it.
     Code(usize),
 }
 
 /// The places where a script, such as JavaScript or Python, reads the files of games: a string in
 /// quotes, on one line, as in `goes_to_games`. A template's `${…}` may hold strings and templates
-/// of its own: they belong to the outer string, which ends only at its own quote.
+/// of its own: they belong to the outer string, which ends only at its own quote, and each is also
+/// checked when its own quote closes.
 pub fn script_reads(text: &str) -> Vec<Leak> {
     let mut found = vec![];
     for (at, line) in text.lines().enumerate() {
@@ -408,8 +410,8 @@ pub fn script_reads(text: &str) -> Vec<Leak> {
         while let Some(c) = chars.next() {
             let Some(top) = stack.last_mut() else {
                 match c {
-                    '"' | '\'' => stack.push(In::Text(c)),
-                    '`' => stack.push(In::Template),
+                    '"' | '\'' => stack.push(In::Text(c, 0)),
+                    '`' => stack.push(In::Template(0)),
                     _ => {}
                 }
                 continue;
@@ -420,43 +422,46 @@ pub fn script_reads(text: &str) -> Vec<Leak> {
                 continue;
             }
             match top {
-                In::Text(_) | In::Template if c == '\\' => {
+                In::Text(..) | In::Template(_) if c == '\\' => {
                     escaped = true;
                     continue;
                 }
-                In::Text(q) if c == *q => {
+                In::Text(q, start) if c == *q => {
+                    let start = *start;
                     stack.pop();
+                    if !stack.is_empty() {
+                        check(&inside[start..], at, &mut found);
+                    }
                 }
-                In::Template if c == '`' => {
+                In::Template(start) if c == '`' => {
+                    let start = *start;
                     stack.pop();
+                    if !stack.is_empty() {
+                        check(&inside[start..], at, &mut found);
+                    }
                 }
-                In::Template if c == '$' && chars.peek() == Some(&'{') => {
+                In::Template(_) if c == '$' && chars.peek() == Some(&'{') => {
                     inside.push(c);
                     inside.push('{');
                     chars.next();
                     stack.push(In::Code(0));
                     continue;
                 }
-                In::Text(_) | In::Template => {}
+                In::Text(..) | In::Template(_) => {}
                 In::Code(open) => match c {
                     '{' => *open += 1,
                     '}' if *open > 0 => *open -= 1,
                     '}' => {
                         stack.pop();
                     }
-                    '"' | '\'' => stack.push(In::Text(c)),
-                    '`' => stack.push(In::Template),
+                    // The text of the string starts after its quote, which is pushed below.
+                    '"' | '\'' => stack.push(In::Text(c, inside.len() + c.len_utf8())),
+                    '`' => stack.push(In::Template(inside.len() + 1)),
                     _ => {}
                 },
             }
             if stack.is_empty() {
-                if goes_to_games(&inside) {
-                    found.push(Leak {
-                        line: at + 1,
-                        code: "game-file".into(),
-                        text: format!("`{inside}` reads the files of a game or block: {WHY}"),
-                    });
-                }
+                check(&inside, at, &mut found);
                 inside.clear();
             } else {
                 inside.push(c);
@@ -464,6 +469,17 @@ pub fn script_reads(text: &str) -> Vec<Leak> {
         }
     }
     found
+}
+
+/// Adds a leak if the string `inside`, on the line `at` counted from 0, reads the files of a game.
+fn check(inside: &str, at: usize, found: &mut Vec<Leak>) {
+    if goes_to_games(inside) {
+        found.push(Leak {
+            line: at + 1,
+            code: "game-file".into(),
+            text: format!("`{inside}` reads the files of a game or block: {WHY}"),
+        });
+    }
 }
 
 /// The leaks of a text file in `crates/` or `apps/`: the words, and in Rust or a script the files
@@ -738,6 +754,17 @@ mod tests {
         );
         let read = "const a = `games/${f(\"x\")}/a.json`, b = '../games/x';\n";
         assert_eq!(script_reads(read).len(), 2);
+        // A string inside `${…}` is checked on its own, also when the outer one reads nothing.
+        let read = "const output = `data: ${readFileSync('games/demo/data.json')}`;\n";
+        let found = script_reads(read);
+        assert_eq!(found.len(), 1);
+        assert!(
+            found[0].text.starts_with("`games/demo/data.json`"),
+            "{}",
+            found[0].text
+        );
+        let read = "const o = `a ${`b ${read(\"../games/x\")}`}`;\n";
+        assert_eq!(script_reads(read).len(), 1);
         let file = Path::new("apps/player/web/run.mjs");
         let found = in_file(file, text, &words()).unwrap();
         assert_eq!(found.len(), 3);
