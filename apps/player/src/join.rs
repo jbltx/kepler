@@ -965,8 +965,12 @@ mod tests {
                 if shown.len() < at.len() && newest > at[shown.len()] {
                     shown.push(t);
                 }
+                // Enough once 50 inputs follow the third restart: no fourth one, and the time
+                // that is left lets the last input arrive.
+                let enough = restarts.iter().filter(|r| **r).count() == 3
+                    && restarts.iter().rev().take_while(|r| !**r).count() >= 50;
                 // One input at a time, so that each is measured alone.
-                if frame.is_multiple_of(30) && sent.len() == shown.len() {
+                if frame.is_multiple_of(30) && sent.len() == shown.len() && !enough {
                     let restart = frame.is_multiple_of(60 * 60);
                     let input = if restart {
                         Input::Restart
@@ -982,6 +986,8 @@ mod tests {
                 }
             }
         }
+        // A lost input stops the sending, so the delays below would leave it out.
+        assert_eq!(shown.len(), sent.len(), "an input was never shown");
         let n = shown.len();
         let restarted: Vec<usize> = (0..n).filter(|i| restarts[*i]).collect();
         assert_eq!(restarted.len(), 3, "three restarts went the whole way");
