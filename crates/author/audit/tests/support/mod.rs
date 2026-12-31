@@ -209,7 +209,7 @@ impl Log {
             failure.map(|message| json!({ "step": 2, "tick": 0, "message": untrusted(message) }));
         let event = json!({
             "type": "played",
-            "scene": "Arena",
+            "scene": "Field",
             "document": document.map(|doc| json!({ "untrustedPath": doc })),
             "script": hash('a'),
             "content": hash('b'),
@@ -229,7 +229,7 @@ impl Log {
     pub fn crashed(&mut self, agent: &str, workspace: Option<&str>) -> Sequence {
         let event = json!({
             "type": "unfinished",
-            "scene": "Arena",
+            "scene": "Field",
             "document": null,
             "script": hash('a'),
             "content": hash('c'),
