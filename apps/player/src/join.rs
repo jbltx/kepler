@@ -1,7 +1,10 @@
 //! A run that a server owns, such as `kepler serve-game`: the player joins it by its address and
 //! the SHA-256 of its certificate, over the WebTransport of `kepler-wire`. It shows the server's
-//! snapshots and sends the person's inputs, unless the server says that the person watches. It runs
-//! no tick of its own, and predicts nothing yet.
+//! snapshots and sends the person's inputs, unless the server says that the person watches. While
+//! the person drives, the player runs the game ahead of the snapshots with the person's own inputs,
+//! up to the tick that an input sent now arrives in time for, so that the hero moves on the frame of
+//! the key. Each snapshot confirms that prediction, or the player restores it and runs its own
+//! inputs again (see [`Player`](crate::player::Player)).
 
 use kepler_wire::{Client, ClientEvent, Time, Transport};
 use serde::Serialize;
@@ -10,8 +13,9 @@ use web_time::Instant;
 
 /// The way to a server.
 pub trait Server<I> {
-    /// To the server, for the tick it runs next.
-    fn send(&mut self, inputs: Vec<I>);
+    /// To the server, for `tick` or the tick that it runs next, whichever is later. Returns the
+    /// tick that they went to, if they went.
+    fn send(&mut self, inputs: Vec<I>, tick: Option<u64>) -> Option<u64>;
 
     /// The state of the newest snapshot that came since the last call, if one did.
     fn newest(&mut self) -> Option<Vec<u8>>;
@@ -22,6 +26,13 @@ pub trait Server<I> {
     /// Whether the server said that this player watches, so that somebody else drives.
     fn watches(&self) -> bool {
         false
+    }
+
+    /// The tick that an input sent now arrives in time for, while this player drives. The player
+    /// runs its game up to it. `None` while it watches or doesn't know the server's tick yet: then
+    /// the player only shows the snapshots.
+    fn ahead(&mut self) -> Option<u64> {
+        None
     }
 }
 
@@ -115,7 +126,8 @@ impl Ticks {
 pub struct Remote<T> {
     client: Client,
     connection: T,
-    start: Instant,
+    /// The client's clock, in microseconds.
+    clock: Box<dyn Fn() -> Time>,
     over: Option<String>,
     /// From the first snapshot on.
     ticks: Option<Ticks>,
@@ -134,10 +146,11 @@ impl<T: Closes> Remote<T> {
     pub fn join(mut connection: T) -> crate::Result<Self> {
         let mut client = Client::new();
         client.join(&mut connection, 0)?;
+        let start = Instant::now();
         Ok(Remote {
             client,
             connection,
-            start: Instant::now(),
+            clock: Box::new(move || u64::try_from(start.elapsed().as_micros()).unwrap_or(u64::MAX)),
             over: None,
             ticks: None,
             watches: false,
@@ -151,8 +164,15 @@ impl<T: Closes> Remote<T> {
         &mut self.connection
     }
 
+    /// The same, on another clock, such as the time of a simulated network.
+    #[cfg(test)]
+    pub fn with_clock(mut self, clock: impl Fn() -> Time + 'static) -> Self {
+        self.clock = Box::new(clock);
+        self
+    }
+
     fn now(&self) -> Time {
-        u64::try_from(self.start.elapsed().as_micros()).unwrap_or(u64::MAX)
+        (self.clock)()
     }
 
     fn end(&mut self, why: String) {
@@ -161,32 +181,52 @@ impl<T: Closes> Remote<T> {
 }
 
 impl<T: Closes> Remote<T> {
+    /// As [`Server::send`] for the tick that the server runs next, at the client's time `now`.
+    #[cfg_attr(not(test), allow(dead_code))]
+    fn send_at<I: Serialize>(&mut self, inputs: &[I], now: Time) -> Option<u64> {
+        self.send_for(inputs, None, now)
+    }
+
     /// As [`Server::send`], at the client's time `now`.
-    fn send_at<I: Serialize>(&mut self, inputs: &[I], now: Time) {
+    fn send_for<I: Serialize>(&mut self, inputs: &[I], at: Option<u64>, now: Time) -> Option<u64> {
         if self.watches {
-            return;
+            return None;
         }
         let Some(clock) = self.client.clock() else {
             // Before the welcome, a key does nothing.
-            return;
+            return None;
         };
+        // The player's game may still catch up with the server's tick, and an input for a tick
+        // that the server ran is refused.
         let tick = self
             .ticks
             .as_ref()
             .and_then(|ticks| ticks.input_tick(now, clock.round_trip()))
             .unwrap_or_else(|| clock.server_tick(now) + LEAD)
+            .max(at.unwrap_or(0))
             .max(self.last_tick);
         self.last_tick = tick;
         for input in inputs {
             let bytes = serde_json::to_vec(input).expect("inputs are JSON");
             if let Err(e) = self.client.input(tick, bytes) {
                 self.end(format!("can't send an input: {e}"));
-                return;
+                return None;
             }
         }
         if let Err(e) = self.client.send(&mut self.connection, now) {
             self.end(format!("can't send to the server: {e}"));
         }
+        Some(tick)
+    }
+
+    /// As [`Server::ahead`], at the client's time `now`.
+    fn ahead_at(&self, now: Time) -> Option<u64> {
+        if self.watches || self.over.is_some() {
+            return None;
+        }
+        let round_trip = self.client.clock()?.round_trip();
+        let tick = self.ticks.as_ref()?.input_tick(now, round_trip)?;
+        Some(tick.max(self.last_tick))
     }
 
     /// As [`Server::newest`], at the client's time `now`.
@@ -229,9 +269,9 @@ impl<T: Closes> Remote<T> {
 }
 
 impl<T: Closes, I: Serialize> Server<I> for Remote<T> {
-    fn send(&mut self, inputs: Vec<I>) {
+    fn send(&mut self, inputs: Vec<I>, tick: Option<u64>) -> Option<u64> {
         let now = self.now();
-        self.send_at(&inputs, now);
+        self.send_for(&inputs, tick, now)
     }
 
     fn newest(&mut self) -> Option<Vec<u8>> {
@@ -245,6 +285,11 @@ impl<T: Closes, I: Serialize> Server<I> for Remote<T> {
 
     fn watches(&self) -> bool {
         self.watches
+    }
+
+    fn ahead(&mut self) -> Option<u64> {
+        let now = self.now();
+        self.ahead_at(now)
     }
 }
 
@@ -268,7 +313,7 @@ pub fn certificate_hash(text: &str) -> Result<[u8; 32], String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::player::{Owner, Player};
     use crate::scene::{Pile, Scene, Throw};
@@ -288,8 +333,9 @@ mod tests {
     }
 
     impl Server<Throw> for Fake {
-        fn send(&mut self, inputs: Vec<Throw>) {
+        fn send(&mut self, inputs: Vec<Throw>, _: Option<u64>) -> Option<u64> {
             self.sent.borrow_mut().extend(inputs);
+            None
         }
 
         fn newest(&mut self) -> Option<Vec<u8>> {
@@ -388,7 +434,7 @@ mod tests {
     }
 
     /// One end of a simulated network, which the test and the remote share.
-    struct Sim(Rc<RefCell<Network>>, Side);
+    pub(crate) struct Sim(pub Rc<RefCell<Network>>, pub Side);
 
     impl Transport for Sim {
         fn max_datagram(&self) -> usize {
@@ -619,7 +665,7 @@ mod tests {
 
         // Before the welcome, nothing goes and nothing comes.
         let throw = ball();
-        Server::<Throw>::send(&mut remote, vec![throw]);
+        Server::<Throw>::send(&mut remote, vec![throw], None);
         assert!(Server::<Throw>::newest(&mut remote).is_none());
 
         let mut world = Scene::new(5);
@@ -631,7 +677,7 @@ mod tests {
             if let Some(state) = Server::<Throw>::newest(&mut remote) {
                 world.world_mut().load(&state).unwrap();
                 if !thrown && remote.client.welcome().is_some() {
-                    Server::<Throw>::send(&mut remote, vec![throw]);
+                    Server::<Throw>::send(&mut remote, vec![throw], None);
                     thrown = true;
                 }
             }

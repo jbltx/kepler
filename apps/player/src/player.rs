@@ -17,6 +17,13 @@ use web_time::Instant;
 /// Ten seconds between two snapshots, so that `kepler replay` and the editor go to any tick soon.
 const EVERY: u64 = 600;
 
+/// The most ticks that a frame predicts, so that a player that fell behind the server catches up
+/// over a few frames rather than in one long one. As [`kepler_client::Config::DEFAULT`].
+const MOST_PREDICTED: u64 = kepler_client::Config::DEFAULT.most_ticks;
+/// The most ticks that the player predicts past the newest snapshot. Past them the server is gone,
+/// or far behind, and the player waits for it.
+const WINDOW: u64 = kepler_client::Config::DEFAULT.window;
+
 type Input<S> = <<S as Show>::Game as Game>::Input;
 
 pub struct Player<S: Show> {
@@ -26,7 +33,8 @@ pub struct Player<S: Show> {
     /// `None` if the time since then doesn't count.
     last_frame: Option<Instant>,
     paused: bool,
-    /// By the tick that applies them. Together with the game they give the same states again.
+    /// By the tick that applies them. Together with the game they give the same states again. In a
+    /// run that a server owns, the person's own, from the newest snapshot on.
     inputs: BTreeMap<u64, Vec<Input<S>>>,
     /// Where all was at the tick before the last. The screen is up to one tick behind, because a
     /// position between two known ones is never wrong.
@@ -40,6 +48,13 @@ pub struct Player<S: Show> {
     loaded: bool,
     /// The tick and state hash of each snapshot of the server that was restored, in that order.
     restored: Vec<(u64, u64)>,
+    /// Whether the game runs ahead of the server's snapshots with the person's own inputs, because
+    /// the person drives.
+    predicting: bool,
+    /// The hash of each tick that the player predicted, from the newest snapshot on.
+    predicted: BTreeMap<u64, u64>,
+    /// How far the own hero is shown from where it is predicted, after a correction.
+    offset: kepler_client::Offset,
 }
 
 /// Who owns a run that the player only shows.
@@ -81,6 +96,9 @@ impl<S: Show> Player<S> {
             server: None,
             loaded: false,
             restored: vec![],
+            predicting: false,
+            predicted: BTreeMap::new(),
+            offset: kepler_client::Offset::default(),
         }
     }
 
@@ -214,31 +232,130 @@ impl<S: Show> Player<S> {
         Ok(())
     }
 
-    /// Shows the newest snapshot of the server. The clock only blends from the one before.
+    /// Shows the newest snapshot of the server. While the person drives, runs the game ahead of it
+    /// with the person's own inputs. Else the clock only blends from the one before.
     fn mirror(&mut self, elapsed: Duration) -> Result {
         let Some(server) = &mut self.server else {
             return Ok(());
         };
         let newest = server.newest();
+        let ahead = server.ahead();
+        let was_predicting = self.predicting;
+        self.predicting = ahead.is_some() && (self.loaded || newest.is_some());
+        if was_predicting && !self.predicting {
+            // The person watches now: what was predicted of their inputs is over.
+            self.inputs.clear();
+            self.predicted.clear();
+            self.offset = kepler_client::Offset::default();
+        }
         // A tick went by without a new one: show it as it is, without blending.
-        if self.clock.advance(elapsed) > 0 {
+        if self.clock.advance(elapsed) > 0 || self.predicting {
             self.before.clear();
         }
-        let Some(state) = newest else {
+        if let Some(state) = newest {
+            self.restore(&state)?;
+        }
+        if let (true, Some(ahead)) = (self.predicting, ahead) {
+            self.predict(ahead)?;
+        }
+        Ok(())
+    }
+
+    /// The newest snapshot of the server. While predicting: if the game predicted that state, it
+    /// goes on. Else it loads it and runs the person's inputs since then again, and the hero is
+    /// shown where it was and moves to where it is a step a frame.
+    fn restore(&mut self, state: &[u8]) -> Result {
+        if self.predicting
+            && let Some(hash) = kepler_client::snapshot_hash(state)
+            && let Some(tick) = self
+                .predicted
+                .iter()
+                .find_map(|(tick, have)| (*have == hash).then_some(*tick))
+        {
+            self.restored.push((tick, hash));
+            self.forget_before(tick);
             return Ok(());
-        };
-        self.game.world_mut().load(&state)?;
+        }
+        let was = (self.predicting && self.loaded)
+            .then(|| self.focus())
+            .flatten();
+        let to = self.ticks();
+        self.game.world_mut().load(state)?;
         self.game.check()?;
-        self.restored.push((self.ticks(), self.hash()?));
+        let (tick, hash) = (self.ticks(), self.hash()?);
+        self.restored.push((tick, hash));
+        self.predicted.clear();
+        self.predicted.insert(tick, hash);
+        self.forget_before(tick);
+        if self.predicting {
+            while self.ticks() < to {
+                self.predict_tick()?;
+            }
+        }
         if !self.loaded {
             self.loaded = true;
             self.now.clear();
         }
-        let before = self.now.drain(..);
-        self.before = before.map(|seen| (seen.key, seen.thing.at)).collect();
+        if !self.predicting {
+            let before = self.now.drain(..);
+            self.before = before.map(|seen| (seen.key, seen.thing.at)).collect();
+            self.clock = Clock::default();
+        }
         self.now = self.show.see(&self.game);
-        self.clock = Clock::default();
+        if let (Some(was), Some(is)) = (was, self.focus()) {
+            let smoothing = kepler_client::Smoothing::DEFAULT;
+            self.offset.correct(&smoothing, array(was), array(is));
+        }
         Ok(())
+    }
+
+    /// Runs the game up to the tick that an input sent now arrives in time for, or past the tick of
+    /// the newest input if that is later, so that the person sees it on the next frame.
+    fn predict(&mut self, ahead: u64) -> Result {
+        let next = self.ticks();
+        let last_input = self.inputs.keys().next_back().map_or(0, |tick| tick + 1);
+        let target = ahead.max(last_input);
+        let confirmed = self.predicted.keys().next().copied().unwrap_or(next);
+        let target = target.min(confirmed.saturating_add(WINDOW));
+        let mut ran = 0;
+        while self.ticks() < target && ran < MOST_PREDICTED {
+            self.predict_tick()?;
+            ran += 1;
+        }
+        if ran > 0 {
+            self.now = self.show.see(&self.game);
+        }
+        self.offset.frame(&kepler_client::Smoothing::DEFAULT);
+        Ok(())
+    }
+
+    /// One tick with the person's inputs for it, and its hash.
+    fn predict_tick(&mut self) -> Result {
+        let tick = self.ticks();
+        for input in self.inputs.get(&tick).into_iter().flatten() {
+            // The server refuses what the game refuses, so the prediction stays right.
+            let _ = self.game.input(input);
+            if self.show.is_again(input) {
+                self.show.forget();
+                // Nobody slides from where the last round left them.
+                self.now.clear();
+            }
+        }
+        self.game.tick()?;
+        self.predicted.insert(tick + 1, self.hash()?);
+        Ok(())
+    }
+
+    /// The server's snapshot of `tick` came: what is older is settled.
+    fn forget_before(&mut self, tick: u64) {
+        self.inputs = self.inputs.split_off(&tick);
+        self.predicted = self.predicted.split_off(&tick);
+    }
+
+    /// Where the camera follows, as the game was last seen.
+    fn focus(&self) -> Option<Vec3> {
+        let seen = self.now.iter().find(|seen| seen.is_focus)?;
+        Some(seen.thing.at.position)
     }
 
     /// The state of the host, at the tick where it goes on.
@@ -309,7 +426,12 @@ impl<S: Show> Player<S> {
         }
         if let Some(server) = &mut self.server {
             if !inputs.is_empty() && server.over().is_none() {
-                server.send(inputs);
+                // While predicting, they go to the tick that the game runs next, if the server
+                // takes them that early, and into the game's own run.
+                let at = self.predicting.then(|| self.game.world().tick());
+                if let (Some(tick), true) = (server.send(inputs.clone(), at), self.predicting) {
+                    self.inputs.entry(tick).or_default().extend(inputs);
+                }
             }
             return;
         }
@@ -334,6 +456,12 @@ impl<S: Show> Player<S> {
 
     pub fn hash(&self) -> Result<u64> {
         Ok(self.game.world().hash()?)
+    }
+
+    /// How far the own hero is shown from where it is predicted, after a correction.
+    #[cfg(test)]
+    pub fn correcting(&self) -> f32 {
+        self.offset.length()
     }
 
     /// Whether a server owns the run, so that it has [`restored`](Self::restored) hashes.
@@ -450,6 +578,9 @@ impl<S: Show> Player<S> {
                 thing.at = blend(*before, thing.at, part);
             }
             if seen.is_focus {
+                // A correction of the own hero shows a step a frame.
+                let [x, y, z] = self.offset.shown(array(thing.at.position));
+                thing.at.position = Vec3::new(x, y, z);
                 picture.focus = Some(thing.at.position);
             }
             picture
@@ -510,6 +641,10 @@ fn end_tag(at: Vec3, result: &str, next: &str) -> kepler_ui::Tag {
         edges: kepler_ui::Edges::Clamp { margin: 12.0 },
         occlusion: kepler_ui::Occlusion::Ignore,
     }
+}
+
+fn array(v: Vec3) -> [f32; 3] {
+    [v.x, v.y, v.z]
 }
 
 /// `part` goes from 0 for `a` to 1 for `b`.

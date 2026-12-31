@@ -36,11 +36,13 @@ impl Default for Smoothing {
     }
 }
 
-/// How far the shown character is from the predicted one.
+/// How far the shown character is from the predicted one. A client that runs its own prediction,
+/// such as the player, shows its corrections with it as the [`Predictor`](crate::Predictor) does.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(crate) struct Offset(pub [f32; 3]);
+pub struct Offset(pub [f32; 3]);
 
 impl Offset {
+    #[must_use]
     pub fn length(self) -> f32 {
         let [x, y, z] = self.0;
         (x * x + y * y + z * z).sqrt()
@@ -71,7 +73,9 @@ impl Offset {
         self.0 = self.0.map(|v| v * keep);
     }
 
-    pub fn add(self, position: [f32; 3]) -> [f32; 3] {
+    /// Where to show the character that is predicted at `position`.
+    #[must_use]
+    pub fn shown(self, position: [f32; 3]) -> [f32; 3] {
         std::array::from_fn(|i| position[i] + self.0[i])
     }
 }
@@ -85,7 +89,7 @@ mod tests {
         let smoothing = Smoothing::DEFAULT;
         let mut offset = Offset::default();
         offset.correct(&smoothing, [1.0, 0.0, 0.0], [0.0, 0.0, 0.0]);
-        assert_eq!(offset.add([0.0; 3]), [1.0, 0.0, 0.0]);
+        assert_eq!(offset.shown([0.0; 3]), [1.0, 0.0, 0.0]);
         let mut frames = 0;
         let mut last = offset.length();
         while offset != Offset::default() {
