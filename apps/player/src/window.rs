@@ -49,8 +49,13 @@ macro_rules! sound {
     };
 }
 
-/// How often the title changes. A person can't read faster, and it isn't free.
-const TITLE: Duration = Duration::from_millis(250);
+/// How often the status line changes. A person can't read faster, and it isn't free.
+const STATUS: Duration = Duration::from_millis(250);
+/// The name of the native window. The tick, hash and frame time go in the overlay, not here: on
+/// macOS each new title leaks, and the frame time grows with it (#817).
+const NAME: &str = "Kepler";
+/// The name while paused.
+const NAME_PAUSED: &str = "Kepler (paused)";
 /// How long to wait before we look again whether somebody can see the window.
 const HIDDEN: Duration = Duration::from_millis(100);
 
@@ -79,7 +84,7 @@ pub fn play(
     server: Option<Box<dyn crate::join::Server<Input>>>,
 ) -> Result {
     let attributes = Window::default_attributes()
-        .with_title("Kepler")
+        .with_title(NAME)
         .with_inner_size(winit::dpi::LogicalSize::new(1280, 800));
     start(
         bodies,
@@ -273,9 +278,42 @@ struct Open {
     screen: Screen<Arc<Window>>,
     renderer: Renderer,
     hud: Hud,
-    /// How long the frames took since the title changed, and how many there were.
+    /// How long the frames took since the status changed, and how many there were.
     took: Duration,
     frames: u32,
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    title: Title,
+    refresh: Refresh,
+}
+
+/// When the status line changes: every [`STATUS`] while the game goes on, on each frame while
+/// paused, and on the first frame after, so that it never shows a state the game has left.
+#[derive(Default)]
+struct Refresh {
+    was_paused: bool,
+}
+
+impl Refresh {
+    fn due(&mut self, took: Duration, paused: bool) -> bool {
+        let resumed = std::mem::replace(&mut self.was_paused, paused);
+        took >= STATUS || paused || resumed
+    }
+}
+
+/// The title of the native window, which changes only when its text does. A page has its own.
+#[derive(Default)]
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+struct Title {
+    shown: Option<&'static str>,
+}
+
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+impl Title {
+    /// The title to give the window, if it isn't the one it has.
+    fn next(&mut self, paused: bool) -> Option<&'static str> {
+        let title = if paused { NAME_PAUSED } else { NAME };
+        (self.shown.replace(title) != Some(title)).then_some(title)
+    }
 }
 
 impl Open {
@@ -291,6 +329,9 @@ impl Open {
             screen,
             took: Duration::ZERO,
             frames: 0,
+            // The window opens with this one.
+            title: Title { shown: Some(NAME) },
+            refresh: Refresh::default(),
         })
     }
 
@@ -323,6 +364,34 @@ impl Open {
             signs,
             &picture.figures,
         );
+        // Before the HUD draws, so the frame shows its own tick and hash. While paused there is a
+        // frame only if something changed.
+        let paused = player.is_paused();
+        if self.refresh.due(self.took, paused) {
+            let time = if paused {
+                "paused".into()
+            } else if self.frames == 0 {
+                "-".into()
+            } else {
+                format!(
+                    "{:.1} ms",
+                    self.took.as_secs_f64() * 1000.0 / f64::from(self.frames)
+                )
+            };
+            let (tick, hash) = (player.ticks(), player.hash()?);
+            let status = format!("{} | tick {tick} | {hash:016x} | {time}", player.status());
+            #[cfg(target_arch = "wasm32")]
+            crate::web::status(&status);
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                self.hud.status = status;
+                if let Some(title) = self.title.next(paused) {
+                    self.window.set_title(title);
+                }
+            }
+            (self.took, self.frames) = (Duration::ZERO, 0);
+        }
+
         let scale = self.window.scale_factor() as f32;
         let world = crate::hud::World {
             tags: &picture.tags,
@@ -333,25 +402,6 @@ impl Open {
             .draw(&self.gpu, &frame, &world, &player.values(), scale);
         self.window.pre_present_notify();
         self.screen.show(&self.gpu, frame);
-
-        // While paused there is a frame only if something changed.
-        if self.took >= TITLE || player.is_paused() {
-            let time = if player.is_paused() {
-                "paused".into()
-            } else {
-                format!(
-                    "{:.1} ms",
-                    self.took.as_secs_f64() * 1000.0 / f64::from(self.frames)
-                )
-            };
-            let (tick, hash) = (player.ticks(), player.hash()?);
-            let title = format!("{} | tick {tick} | {hash:016x} | {time}", player.status());
-            #[cfg(target_arch = "wasm32")]
-            crate::web::status(&title);
-            #[cfg(not(target_arch = "wasm32"))]
-            self.window.set_title(&title);
-            (self.took, self.frames) = (Duration::ZERO, 0);
-        }
         Ok(true)
     }
 }
@@ -616,6 +666,32 @@ mod tests {
     use super::*;
     use kepler_input::Mode;
     use winit::keyboard::KeyCode;
+
+    /// Thousands of status changes, and the window gets a new title only when it pauses or goes on.
+    #[test]
+    fn the_title_changes_only_with_its_text() {
+        let mut title = Title { shown: Some(NAME) };
+        let mut set = vec![];
+        for frame in 0..10_000 {
+            let paused = (3000..3010).contains(&frame);
+            set.extend(title.next(paused));
+        }
+        assert_eq!(set, [NAME_PAUSED, NAME]);
+        assert_eq!(Title::default().next(false), Some(NAME));
+    }
+
+    /// Each paused frame, and the first one after, shows its own status: none keeps an old one.
+    #[test]
+    fn the_status_changes_with_each_paused_frame_and_on_resume() {
+        let mut refresh = Refresh::default();
+        let short = STATUS / 10;
+        assert!(!refresh.due(short, false));
+        assert!(refresh.due(STATUS, false));
+        assert!(refresh.due(Duration::ZERO, true));
+        assert!(refresh.due(Duration::ZERO, true));
+        assert!(refresh.due(short, false), "the frame after a pause");
+        assert!(!refresh.due(short, false));
+    }
 
     #[test]
     fn a_key_of_the_game_is_never_a_shortcut() {
