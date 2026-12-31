@@ -99,3 +99,28 @@ It stops at once, also for connections that are open. What the agent changed sta
 - **Memory and disk.** The hub keeps only the newest version of each document in memory, and logs what changed. But there is no limit yet on what one agent adds to the log, or on its sessions: an agent with a token can fill the disk, and slowly the memory. Watch the size of `.kepler/local/log.jsonl`, and withdraw the token of an agent that goes wild. [#72](https://github.com/jbltx/kepler/issues/72) is about the rest.
 - **A project from a stranger.** Look at `token list` before you start its hub. An archive can bring tokens that the stranger knows.
 - **The internet.** Nobody has tested the hub there. Behind a VPN, only machines that you know can try to get in.
+
+# Run a relay for players who can't reach each other
+
+Two players behind home routers often can't connect to each other. A relay forwards their packets: each player connects only to the relay. It reads a room id and a peer id in a header of five bytes, and forwards the rest unchanged. It never sees the game's state, writes no file and needs no volume.
+
+```bash
+docker build -f deploy/Dockerfile.relay -t kepler-relay .
+docker run -d --name relay --init --read-only --cap-drop ALL --security-opt no-new-privileges:true \
+  -p 192.168.1.10:4434:4434/udp kepler-relay
+docker logs relay    # shows the certificate's SHA-256, which each peer needs
+```
+
+WebTransport is UDP, so the port is published with `/udp`. As for the hub, an address like `4434:4434/udp` opens the port on every network of the machine.
+
+Without Docker, `kepler relay serve --lan` does the same. `kepler relay serve --help` lists the limits: the most rooms, the peers in a room, and how many bytes a second the relay sends for each peer. A peer that sends more is read only once its budget fills again, so one peer can't flood the others. To change them, put them after the image's name with the rest of the command:
+
+```bash
+docker run -d --name relay --init --read-only --cap-drop ALL -p 4434:4434/udp kepler-relay \
+  relay serve --lan --port 4434 --peers 8 --rate 262144
+```
+
+A peer reaches the relay through `kepler_relay::Peer`, around a `kepler_wire::socket::connect` to `https://<relay>:4434` with that hash. `Peer` is a `Transport`, so `kepler-wire`'s client and server can use it as they use a socket.
+
+- **A new certificate at each start.** It is valid 14 days, the most a browser accepts. Restart the relay before then, and give peers the new hash.
+- **Everybody can join.** There is no token yet: anyone who reaches the port can join a room whose id they know, and take a peer id. Choose room ids that are hard to guess, and keep strangers out with a VPN or a firewall.

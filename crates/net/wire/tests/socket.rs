@@ -403,6 +403,40 @@ fn the_server_sees_a_client_leave() {
     }
 }
 
+/// Clients that come faster than the game takes them: the listener holds only so many, and
+/// closes the others at once.
+#[test]
+fn a_listener_holds_no_more_connections_than_it_may() {
+    let address: SocketAddr = "127.0.0.1:0".parse().unwrap();
+    let mut listener = Listener::bind_waiting(address, 1).expect("a port on this machine");
+    let url = format!(
+        "https://127.0.0.1:{}",
+        listener.local_addr().unwrap().port()
+    );
+    let mut first = connect(&url, listener.certificate_hash()).expect("the server");
+    for _ in 0..2 {
+        // Closed as soon as it is in, which the handshake may already see.
+        if let Ok(mut late) = connect(&url, listener.certificate_hash()) {
+            until("the close", || {
+                late.wait(LOOK);
+                late.is_closed()
+            });
+        }
+    }
+    assert!(!first.is_closed());
+    let mut server = listener.accept().expect("the first client");
+    assert!(listener.accept().is_none());
+    // The one it held works.
+    first.send(Channel::Ordered, b"first".to_vec()).unwrap();
+    let mut arrived = None;
+    until("the message", || {
+        server.wait(LOOK);
+        arrived = server.receive();
+        arrived.is_some()
+    });
+    assert_eq!(arrived.map(|r| r.bytes), Some(b"first".to_vec()));
+}
+
 #[test]
 fn a_connection_outlives_its_listener() {
     let (mut listener, url) = listen();
@@ -479,6 +513,95 @@ fn a_client_that_sends_more_than_the_server_reads_waits() {
         while server.receive().is_some() {}
         server.queued() <= 16 * 1024
     });
+}
+
+/// Each message takes room in the queue, also an empty one, so that empty messages can't grow it
+/// without bound while the game takes nothing.
+#[test]
+fn empty_messages_fill_the_queue_too() {
+    const MOST: usize = 1 << 20;
+    const ENTRY: usize = 4;
+    const COUNT: usize = 300_000;
+    let (mut listener, url) = listen();
+    const PIECE: usize = 16 * 1024;
+    let (mut client, mut server) = pair(&mut listener, &url);
+    // Once the ordered stream brought one, its reader keeps room for the next read, and no more.
+    client.send(Channel::Ordered, vec![1]).unwrap();
+    until("the first ordered message", || {
+        server.wait(LOOK);
+        server.receive().is_some()
+    });
+    until("the reader waiting", || server.queued() == PIECE);
+    for _ in 0..8 {
+        client.send(Channel::Message, vec![]).unwrap();
+    }
+    until("the empty messages", || {
+        server.queued() == PIECE + 8 * ENTRY
+    });
+    client.send(Channel::Datagram, vec![]).unwrap();
+    until("the empty datagram", || {
+        server.queued() == PIECE + 9 * ENTRY
+    });
+    // More than the queue holds, 4 bytes each, while the server's game takes nothing.
+    for _ in 0..COUNT {
+        client.send(Channel::Ordered, vec![]).unwrap();
+    }
+    until("a full queue", || {
+        assert!(server.queued() <= MOST, "{} bytes queued", server.queued());
+        server.queued() >= MOST - 16 * 1024
+    });
+    let mut count = 0;
+    until("every message", || {
+        server.wait(LOOK);
+        while let Some(received) = server.receive() {
+            assert!(received.bytes.is_empty());
+            assert!(server.queued() <= MOST, "{} bytes queued", server.queued());
+            count += usize::from(received.channel == Channel::Ordered);
+        }
+        count == COUNT
+    });
+}
+
+/// What the other side doesn't read stays counted as unsent, past what QUIC's windows hold, so
+/// that a relay can tell a slow receiver. It goes back to 0 once the other side reads.
+#[test]
+fn what_the_other_side_doesnt_read_is_counted_as_unsent() {
+    const MOST: usize = 1 << 20;
+    const EACH: usize = 64_000;
+    const COUNT: usize = 128;
+    let (mut listener, url) = listen();
+    let (mut client, mut server) = pair(&mut listener, &url);
+    assert_eq!(client.unsent(), 0);
+    // About 8 MiB on the ordered stream, while the server's game takes nothing. Its queue and the
+    // stream's window take less than 3 MiB of it.
+    for i in 0..COUNT {
+        client
+            .send(Channel::Ordered, vec![u8::try_from(i).unwrap(); EACH])
+            .unwrap();
+    }
+    until("a full queue", || server.queued() >= MOST - 2 * EACH);
+    assert!(
+        client.unsent() > 4 << 20,
+        "{} bytes unsent",
+        client.unsent()
+    );
+    let mut count = 0;
+    until("every message", || {
+        server.wait(LOOK);
+        while let Some(received) = server.receive() {
+            assert_eq!(received.bytes, vec![u8::try_from(count).unwrap(); EACH]);
+            count += 1;
+        }
+        count == COUNT
+    });
+    until("nothing unsent", || client.unsent() == 0);
+    // A message on a stream of its own is counted too, until it is written.
+    client.send(Channel::Message, vec![7; EACH]).unwrap();
+    until("the message", || {
+        server.wait(LOOK);
+        server.receive().is_some()
+    });
+    until("nothing unsent", || client.unsent() == 0);
 }
 
 /// Snapshots too large for a datagram, faster than the client reads: at most one goes at a time,
@@ -733,4 +856,68 @@ fn a_handshake_closed_for_another_reason_is_not_tried_again() {
         assert_ne!(error.kind(), std::io::ErrorKind::TimedOut, "code {code:#x}");
         assert_eq!(handshakes.load(Ordering::SeqCst), 1, "code {code:#x}");
     }
+}
+
+/// A client that finishes QUIC's handshake but never asks for a WebTransport session, and shows
+/// it is still there twice a second, so that it never goes idle.
+async fn stalled(port: u16, hash: [u8; 32]) -> Result<wtransport::quinn::Connection, String> {
+    use wtransport::quinn;
+    let config = wtransport::ClientConfig::builder()
+        .with_bind_default()
+        .with_server_certificate_hashes([wtransport::tls::Sha256Digest::new(hash)])
+        .keep_alive_interval(Some(Duration::from_millis(500)))
+        .build();
+    let mut endpoint = quinn::Endpoint::client("127.0.0.1:0".parse().unwrap()).unwrap();
+    endpoint.set_default_client_config(config.quic_config().clone());
+    let address: SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
+    let connecting = endpoint.connect(address, "localhost").unwrap();
+    connecting.await.map_err(|e| e.to_string())
+}
+
+/// A handshake that never ends is closed once its time is up, so it holds nothing for long.
+#[test]
+fn a_handshake_that_never_ends_is_closed() {
+    let address: SocketAddr = "127.0.0.1:0".parse().unwrap();
+    let listener = Listener::bind_limited(address, 1, 4, Duration::from_millis(300))
+        .expect("a port on this machine");
+    let port = listener.local_addr().unwrap().port();
+    let runtime = raw_runtime();
+    runtime.block_on(async {
+        let quic = stalled(port, listener.certificate_hash())
+            .await
+            .expect("QUIC's handshake");
+        tokio::time::timeout(DEADLINE, quic.closed())
+            .await
+            .expect("the listener closes it");
+    });
+}
+
+/// Handshakes past the limit are refused at once. Once one that held its place ends, a client
+/// gets in again.
+#[test]
+fn handshakes_past_the_limit_are_refused() {
+    let address: SocketAddr = "127.0.0.1:0".parse().unwrap();
+    let mut listener =
+        Listener::bind_limited(address, 1, 1, DEADLINE).expect("a port on this machine");
+    let port = listener.local_addr().unwrap().port();
+    let hash = listener.certificate_hash();
+    let url = format!("https://127.0.0.1:{port}");
+    let runtime = raw_runtime();
+    let first = runtime
+        .block_on(stalled(port, hash))
+        .expect("QUIC's handshake");
+    let refused = runtime.block_on(stalled(port, hash)).err();
+    assert!(
+        refused.as_deref().is_some_and(|e| e.contains("refused")),
+        "{refused:?}"
+    );
+    assert!(connect(&url, hash).is_err());
+    first.close(0u32.into(), b"");
+    // The listener frees the place once it reads the close.
+    let mut client = None;
+    until("a place", || {
+        client = connect(&url, hash).ok();
+        client.is_some()
+    });
+    assert!(listener.wait_accept(DEADLINE).is_some());
 }
