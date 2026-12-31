@@ -89,7 +89,11 @@ pub const SCREEN_NUMBERS: [&str; 6] = [
     "cooldownOver",
 ];
 
-/// The flags that show or hide a part of a screen. `keys` is whether the menu of keys is open.
-pub const SCREEN_FLAGS: [&str; 8] = [
-    "won", "lost", "casting", "cooling", "ready", "noMana", "burning", "keys",
+/// The flags that show or hide a part of a screen. `keys` is whether the menu of keys is open, and
+/// `settings` the one of the quality presets. For each preset of `render/presets.toml`, such as
+/// `low`, `lowHere` holds where it runs, `lowOn` while the renderer runs it, and `atLow` while the
+/// menu points at it.
+pub const SCREEN_FLAGS: [&str; 15] = [
+    "won", "lost", "casting", "cooling", "ready", "noMana", "burning", "keys", "settings",
+    "lowHere", "lowOn", "atLow", "highHere", "highOn", "atHigh",
 ];
