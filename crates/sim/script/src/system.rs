@@ -481,6 +481,10 @@ mod tests {
     failing!(ResourceAsWrite, BOTH, &[], |tick, _entity| tick
         .set_resource("count", &[1.0]));
 
+    failing!(OtherKind, POSITION, &[], |tick, _entity| {
+        let _ = tick.resource("position");
+    });
+
     /// Runs `S` of `script` over the world, which must stay as it was. Gives the error.
     fn failure(script: &mut Script, world: &mut World) -> String {
         let before = world.hash().unwrap();
@@ -513,6 +517,10 @@ mod tests {
             (
                 native::<ResourceAsWrite>(),
                 "which it declares only in `READS`",
+            ),
+            (
+                native::<OtherKind>(),
+                "`position`, which it doesn't declare",
             ),
         ];
         for (mut script, why) in cases {
