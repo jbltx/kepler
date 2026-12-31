@@ -84,6 +84,8 @@ fn find(
         _ if !is_dir && !is_file => Some("is neither a file nor a folder"),
         Want::File if is_dir => Some("is a folder, not a file"),
         Want::Folder if is_file => Some("is a file, not a folder"),
+        // `Path` drops a trailing `/`, but opening `file/` fails: it names a folder.
+        _ if is_file && text.ends_with('/') => Some("ends with /, but is a file"),
         _ => None,
     };
     if let Some(wrong) = wrong {

@@ -205,6 +205,24 @@ fn it_refuses_a_path_that_leaves_the_project_or_isnt_there() {
         ["project.toml: presentation.screens[0]: ui is a folder, not a file"]
     );
     let problems = refused(
+        "slash-end",
+        "screens = [\"ui/hud.toml\"]",
+        "screens = [\"ui/hud.toml/\"]",
+    );
+    assert_eq!(
+        problems,
+        ["project.toml: presentation.screens[0]: ui/hud.toml/ ends with /, but is a file"]
+    );
+    let problems = refused(
+        "code-slash-end",
+        "code = \"blocks/motion/motion.wasm\"",
+        "code = \"blocks/motion/motion.wasm/\"",
+    );
+    assert_eq!(
+        problems,
+        ["project.toml: blocks[0].code: blocks/motion/motion.wasm/ ends with /, but is a file"]
+    );
+    let problems = refused(
         "file",
         "documents = [\"entities\"]",
         "documents = [\"sounds.toml\"]",
