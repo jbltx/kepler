@@ -1,0 +1,17 @@
+# A project's post effects, for the tests of presets: no game's. Each `use` names a stage of
+# kepler-render.
+
+[[stage]]
+use = "gtao"
+strength = 0.7
+
+[[stage]]
+use = "bloom"
+threshold = 0.8
+strength = 0.6
+
+[[stage]]
+use = "tone_map"
+
+[[stage]]
+use = "fxaa"
