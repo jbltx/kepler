@@ -73,8 +73,11 @@ const QUEUED_ON_SERVER: usize = 1 << 20;
 const QUEUED_ON_CLIENT: usize = 4 * FROM_SERVER;
 // Each stream must be able to bring its largest message alone, or it would wait forever. The
 // ordered stream holds a length and a piece more.
-const _: () = assert!(QUEUED_ON_SERVER >= FROM_CLIENT + 4 + PIECE);
-const _: () = assert!(QUEUED_ON_CLIENT >= FROM_SERVER + 4 + PIECE);
+const _: () = assert!(QUEUED_ON_SERVER >= FROM_CLIENT + ENTRY + PIECE);
+const _: () = assert!(QUEUED_ON_CLIENT >= FROM_SERVER + ENTRY + PIECE);
+/// What each entry of the queue costs on top of its bytes, as much as the length of an ordered
+/// message: an empty one must take room too, or the queue would grow without bound.
+const ENTRY: usize = 4;
 /// Why a connection closes when its ordered stream broke.
 const BROKEN: u32 = 1;
 /// Why the listener closes a connection that the game hasn't room to take.
@@ -311,7 +314,7 @@ impl Connection {
         runtime.spawn(async move {
             while let Ok(datagram) = datagrams.receive_datagram().await {
                 // A full queue drops it, as a lost one.
-                let Some(()) = take_now(&datagram_room, datagram.payload().len()) else {
+                let Some(()) = take_now(&datagram_room, cost(&datagram.payload())) else {
                     continue;
                 };
                 let bytes = datagram.payload().to_vec();
@@ -336,9 +339,9 @@ impl Connection {
                 tokio::spawn(async move {
                     // Room for the largest message, taken before reading: the stream then
                     // always finishes, and the bytes it holds are counted.
-                    take(&room, most_in).await;
+                    take(&room, most_in + ENTRY).await;
                     let whole = read_whole(stream, most_in).await;
-                    room.add_permits(most_in - whole.as_ref().map_or(0, Vec::len));
+                    room.add_permits(most_in + ENTRY - whole.as_deref().map_or(0, cost));
                     if let Some(bytes) = whole {
                         let received = Received {
                             channel: Channel::Message,
@@ -421,8 +424,8 @@ impl Connection {
         self.next.is_some()
     }
 
-    /// The bytes that wait for [`receive`](Transport::receive), with the room taken by messages
-    /// still arriving. At most 1 MiB on a server's end and 64 MiB on a client's.
+    /// The bytes that wait for [`receive`](Transport::receive), 4 more for each message, with the
+    /// room taken by messages still arriving. At most 1 MiB on a server's end and 64 MiB on a client's.
     #[must_use]
     pub fn queued(&self) -> usize {
         self.most_queued - self.room.available_permits()
@@ -534,9 +537,14 @@ impl Transport for Connection {
 
     fn receive(&mut self) -> Option<Received> {
         let received = self.next.take().or_else(|| self.incoming.try_recv().ok())?;
-        self.room.add_permits(received.bytes.len());
+        self.room.add_permits(cost(&received.bytes));
         Some(received)
     }
+}
+
+/// The room a message takes in the queue.
+fn cost(bytes: &[u8]) -> usize {
+    bytes.len() + ENTRY
 }
 
 /// Sends a message on a stream of its own. Nothing if the connection closed.
@@ -647,9 +655,8 @@ async fn read_ordered(
         };
         room.add_permits(PIECE - n);
         let messages = frames.push(&piece[..n]).map_err(|_| Broken)?;
-        // The messages keep the room of their bytes, and give back that of their lengths. A
-        // message not yet whole keeps the room of what arrived of it.
-        room.add_permits(4 * messages.len());
+        // Each message keeps the room of its bytes and of its length, its cost. A message not
+        // yet whole keeps the room of what arrived of it.
         // Once the game left, nothing reads the rest.
         left = messages.into_iter().any(|bytes| {
             let received = Received {

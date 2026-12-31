@@ -515,6 +515,53 @@ fn a_client_that_sends_more_than_the_server_reads_waits() {
     });
 }
 
+/// Each message takes room in the queue, also an empty one, so that empty messages can't grow it
+/// without bound while the game takes nothing.
+#[test]
+fn empty_messages_fill_the_queue_too() {
+    const MOST: usize = 1 << 20;
+    const ENTRY: usize = 4;
+    const COUNT: usize = 300_000;
+    let (mut listener, url) = listen();
+    const PIECE: usize = 16 * 1024;
+    let (mut client, mut server) = pair(&mut listener, &url);
+    // Once the ordered stream brought one, its reader keeps room for the next read, and no more.
+    client.send(Channel::Ordered, vec![1]).unwrap();
+    until("the first ordered message", || {
+        server.wait(LOOK);
+        server.receive().is_some()
+    });
+    until("the reader waiting", || server.queued() == PIECE);
+    for _ in 0..8 {
+        client.send(Channel::Message, vec![]).unwrap();
+    }
+    until("the empty messages", || {
+        server.queued() == PIECE + 8 * ENTRY
+    });
+    client.send(Channel::Datagram, vec![]).unwrap();
+    until("the empty datagram", || {
+        server.queued() == PIECE + 9 * ENTRY
+    });
+    // More than the queue holds, 4 bytes each, while the server's game takes nothing.
+    for _ in 0..COUNT {
+        client.send(Channel::Ordered, vec![]).unwrap();
+    }
+    until("a full queue", || {
+        assert!(server.queued() <= MOST, "{} bytes queued", server.queued());
+        server.queued() >= MOST - 16 * 1024
+    });
+    let mut count = 0;
+    until("every message", || {
+        server.wait(LOOK);
+        while let Some(received) = server.receive() {
+            assert!(received.bytes.is_empty());
+            assert!(server.queued() <= MOST, "{} bytes queued", server.queued());
+            count += usize::from(received.channel == Channel::Ordered);
+        }
+        count == COUNT
+    });
+}
+
 /// What the other side doesn't read stays counted as unsent, past what QUIC's windows hold, so
 /// that a relay can tell a slow receiver. It goes back to 0 once the other side reads.
 #[test]
