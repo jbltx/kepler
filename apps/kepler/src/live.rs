@@ -115,6 +115,18 @@ fn refusal(code: Code, message: &str) -> Refusal {
     }
 }
 
+/// What a session hears when the game doesn't take its input.
+pub fn refusal_of(refused: &NotTaken) -> Refusal {
+    match refused {
+        NotTaken::Undriven(_) => refusal(Code::NotAllowed, "nobody can decide for that one"),
+        NotTaken::Unseen { .. } => refusal(Code::BadRequest, "it doesn't see that one"),
+        NotTaken::Down(_) => refusal(Code::BadRequest, "that one is down"),
+        NotTaken::Walk(_) => refusal(Code::BadRequest, "walk takes two numbers from -1 to 1"),
+        NotTaken::Action(_) => refusal(Code::BadRequest, "no ability has that input"),
+        NotTaken::Words(_) => refusal(Code::BadRequest, &refused.to_string()),
+    }
+}
+
 /// The run, and who hears of it.
 struct Live {
     game: GameId,
@@ -170,18 +182,7 @@ impl Live {
         let tick = recorder.tick();
         recorder
             .input(input.clone())
-            .map_err(|refused| match refused {
-                NotTaken::Undriven(_) => {
-                    refusal(Code::NotAllowed, "nobody can decide for that one")
-                }
-                NotTaken::Unseen { .. } => refusal(Code::BadRequest, "it doesn't see that one"),
-                NotTaken::Down(_) => refusal(Code::BadRequest, "that one is down"),
-                NotTaken::Walk(_) => {
-                    refusal(Code::BadRequest, "walk takes two numbers from -1 to 1")
-                }
-                NotTaken::Action(_) => refusal(Code::BadRequest, "no ability has that input"),
-                NotTaken::Words(_) => refusal(Code::BadRequest, &refused.to_string()),
-            })?;
+            .map_err(|refused| refusal_of(&refused))?;
         self.inputs.push(input);
         Ok(tick)
     }
