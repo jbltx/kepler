@@ -660,4 +660,97 @@ mod tests {
             "the server went away"
         );
     }
+    /// Ten minutes of ticks over 150 ms each way, as `kepler serve-game --lag 150`, with a driver
+    /// that throws now and then and a watcher that stops reading for two minutes, as a browser tab
+    /// in the background does. The delay from each input to the tick that runs it, and to the
+    /// snapshot that shows it, stays as it was at the start (#855).
+    #[test]
+    fn the_delay_of_an_input_stays_flat_over_ten_minutes_of_lag() {
+        let link = Impairments {
+            delay: 150_000,
+            ..Impairments::NONE
+        };
+        let drives = Rc::new(RefCell::new(Network::symmetric(855, link)));
+        let watches = Rc::new(RefCell::new(Network::symmetric(856, link)));
+        let mut to_driver = Sim(drives.clone(), Side::A);
+        let mut to_watcher = Sim(watches.clone(), Side::A);
+        let header = Header {
+            build: 0,
+            content: 0,
+            scripts: 0,
+            seed: 0,
+        };
+        let mut host = Host::new(Scene::new(0), header, Config::DEFAULT).unwrap();
+        let driver = host.connect();
+        let watcher = host.connect();
+        let mut remote = Remote::join(Sim(drives.clone(), Side::B)).unwrap();
+        let mut other = Remote::join(Sim(watches.clone(), Side::B)).unwrap();
+        let away = 4 * 60 * SECOND..6 * 60 * SECOND;
+        // Each input: when it was sent, and once known, the tick that runs it, when that ran, and
+        // when the snapshot after it arrived.
+        let mut sent: Vec<u64> = vec![];
+        let mut at: Vec<u64> = vec![];
+        let mut ran: Vec<u64> = vec![];
+        let mut shown: Vec<u64> = vec![];
+        let (mut due, mut frame) = (0, 0_u64);
+        for t in (0..600 * SECOND).step_by(4000) {
+            drives.borrow_mut().advance_to(t);
+            watches.borrow_mut().advance_to(t);
+            if t >= due {
+                due += TICK;
+                for note in host.receive(driver, &mut to_driver, t).unwrap() {
+                    match note {
+                        Note::Queued { at: tick, .. } => at.push(tick),
+                        Note::Input { tick, refused } => panic!("{tick}: {refused}"),
+                        _ => {}
+                    }
+                }
+                host.receive(watcher, &mut to_watcher, t).unwrap();
+                if at.len() > ran.len() && at[ran.len()] == host.next() {
+                    ran.push(t);
+                }
+                host.tick(t).unwrap();
+                for (player, link) in [(driver, &mut to_driver), (watcher, &mut to_watcher)] {
+                    if host.players().any(|p| p == player) {
+                        host.send(player, link).unwrap();
+                    }
+                }
+            }
+            if t % TICK < 4000 {
+                frame += 1;
+                remote.newest_at(t);
+                if !away.contains(&t) {
+                    other.newest_at(t);
+                }
+                let newest = remote.client.newest().unwrap_or(0);
+                if shown.len() < ran.len() && newest > at[shown.len()] {
+                    shown.push(t);
+                }
+                // One input at a time, so that each is measured alone.
+                if frame.is_multiple_of(30) && sent.len() == shown.len() {
+                    remote.send_at(&[ball()], t);
+                    if remote.client.pending() > 0 {
+                        sent.push(t);
+                    }
+                }
+            }
+        }
+        let n = shown.len();
+        assert!(n > 1000, "{n} inputs went the whole way");
+        let delays = |until: &[u64], range: std::ops::Range<usize>| {
+            let total: u64 = range.clone().map(|i| until[i] - sent[i]).sum();
+            total / (range.len() as u64) / 1000
+        };
+        let (run_first, run_last) = (delays(&ran, 0..100), delays(&ran, n - 100..n));
+        let (shown_first, shown_last) = (delays(&shown, 0..100), delays(&shown, n - 100..n));
+        // Three ticks of 16.7 ms: rounding and the phase of the frames against the ticks.
+        assert!(
+            run_last <= run_first + 50 && shown_last <= shown_first + 50,
+            "to the tick that runs it: {run_first} ms at first, {run_last} ms at the end; to the \
+             snapshot that shows it: {shown_first} ms at first, {shown_last} ms at the end"
+        );
+        // The way there and back, and a few ticks: nothing waits that shouldn't.
+        assert!(shown_last < 300 + 150, "{shown_last} ms");
+        assert!(host.players().count() == 2, "the watcher stayed");
+    }
 }
