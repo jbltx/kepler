@@ -11,7 +11,7 @@ use kepler_delta::Encoder;
 use kepler_replay::Game;
 use kepler_wire::socket::{Connection, Listener, connect};
 use kepler_wire::{
-    Channel, Client, ClientEvent, Event, Player, SendError, Server, Time, Transport,
+    Channel, Client, ClientEvent, Event, Message, Player, SendError, Server, Time, Transport,
 };
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
@@ -357,6 +357,10 @@ fn what_doesnt_fit_is_refused() {
                 Err(SendError::TooLarge { len: max + 1, max })
             );
         }
+        assert_eq!(
+            link.send_latest(vec![0; max + 1]),
+            Err(SendError::TooLarge { len: max + 1, max })
+        );
     }
     // The largest ones arrive, both ways.
     let mut sizes = vec![];
@@ -478,6 +482,76 @@ fn a_client_that_sends_more_than_the_server_reads_waits() {
         while server.receive().is_some() {}
         server.queued() <= 16 * 1024
     });
+}
+
+/// Snapshots too large for a datagram, faster than the client reads: at most one goes at a time,
+/// and the last arrives. Messages that must arrive all do. Streams arrive in any order, so this
+/// doesn't check which older snapshots came: `socket`'s own tests check the replacement.
+#[test]
+fn a_snapshot_that_waits_is_replaced_by_a_newer_one() {
+    const COUNT: u64 = 2_000;
+    const EACH: usize = 100_000;
+    let (mut listener, url) = listen();
+    let (mut client, mut server) = pair(&mut listener, &url);
+    // About 200 MB, more than the client's queue holds, while its game takes nothing.
+    for i in 0..COUNT {
+        let snapshot = Message::Snapshot {
+            inputs: i,
+            delta: vec![7; EACH],
+        };
+        server.send_latest(snapshot.encode()).unwrap();
+        assert!(server.sending() <= 1, "{} sending", server.sending());
+    }
+    let reliable = |i: u8| Message::Reliable(vec![i; EACH]).encode();
+    for i in 0..3 {
+        server.send(Channel::Message, reliable(i)).unwrap();
+    }
+    assert!(server.sending() <= 4, "{} sending", server.sending());
+    let mut snapshots = vec![];
+    let mut reliables = vec![];
+    until("the last snapshot and every reliable message", || {
+        client.wait(LOOK);
+        while let Some(received) = client.receive() {
+            assert_eq!(received.channel, Channel::Message);
+            match Message::decode(&received.bytes).unwrap() {
+                Message::Snapshot { inputs, delta } => {
+                    assert_eq!(delta.len(), EACH);
+                    snapshots.push(inputs);
+                }
+                Message::Reliable(bytes) => reliables.push(bytes),
+                other => panic!("{other:?}"),
+            }
+        }
+        snapshots.contains(&(COUNT - 1)) && reliables.len() == 3
+    });
+    assert!(snapshots.iter().all(|&i| i < COUNT), "{snapshots:?}");
+    reliables.sort();
+    assert_eq!(reliables, (0..3).map(|i| vec![i; EACH]).collect::<Vec<_>>());
+    until("nothing left to send", || server.sending() == 0);
+}
+
+/// Messages of `send` all arrive, also those whose bytes are a whole snapshot: only
+/// `send_latest` replaces one that waits.
+#[test]
+fn messages_shaped_as_snapshots_all_arrive() {
+    const COUNT: u8 = 20;
+    let (mut listener, url) = listen();
+    let (mut client, mut server) = pair(&mut listener, &url);
+    let message = |i: u8| vec![6; 9 + usize::from(i)];
+    for i in 0..COUNT {
+        server.send(Channel::Message, message(i)).unwrap();
+    }
+    let mut received = vec![];
+    until("every message", || {
+        client.wait(LOOK);
+        while let Some(message) = client.receive() {
+            assert_eq!(message.channel, Channel::Message);
+            received.push(message.bytes);
+        }
+        received.len() == usize::from(COUNT)
+    });
+    received.sort();
+    assert_eq!(received, (0..COUNT).map(message).collect::<Vec<_>>());
 }
 
 /// A client that isn't ours, with streams that break: one too large, one reset. The server
