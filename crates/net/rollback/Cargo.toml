@@ -1,0 +1,25 @@
+[package]
+name = "kepler-rollback"
+description = "Rollback for peer-to-peer games: each peer runs the game, guesses the others' inputs, and restores a snapshot and runs again when a real input differs"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+kepler-ecs = { workspace = true }
+kepler-netsim = { workspace = true }
+kepler-replay = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+kepler-arena = { workspace = true }
+
+[[bench]]
+name = "rollback"
+harness = false

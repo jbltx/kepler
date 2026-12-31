@@ -2055,6 +2055,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "kepler-rollback"
+version = "0.0.0"
+dependencies = [
+ "kepler-arena",
+ "kepler-ecs",
+ "kepler-netsim",
+ "kepler-replay",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "kepler-scenes"
 version = "0.0.0"
 dependencies = [
