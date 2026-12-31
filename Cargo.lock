@@ -2006,6 +2006,7 @@ name = "kepler-render"
 version = "0.0.0"
 dependencies = [
  "bytemuck",
+ "kepler-arena",
  "kepler-math",
  "naga",
  "pollster",
