@@ -20,6 +20,11 @@
 //! fit is dropped, as the network may drop one. If the ordered stream breaks or brings a message
 //! that is too large, the connection closes.
 //!
+//! A server that closes on purpose, such as after a refusal, first calls
+//! [`finish_ordered`](Connection::finish_ordered) and waits for
+//! [`ordered_sent`](Connection::ordered_sent): dropping the connection closes it at once, and what
+//! the ordered stream still held would be lost.
+//!
 //! tokio runs on threads of its own. No call blocks, except [`connect`], the `wait` ones, which
 //! say how long, and dropping a client's connection, which waits up to 250 ms for the close to go.
 //! Don't drop one inside an async runtime.
@@ -34,7 +39,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc as queue;
-use tokio::sync::{Semaphore, watch};
+use tokio::sync::{Semaphore, oneshot, watch};
 use tokio::task::JoinHandle;
 use wtransport::endpoint::endpoint_side;
 use wtransport::error::{ConnectingError, ConnectionError};
@@ -62,7 +67,8 @@ const LOST_FRAME_NAMES: [&str; 4] = [
     "SettingsError",
     "MissingSettingsError",
 ];
-/// How long a client's drop waits for its close to go.
+/// How long a client's drop waits for its close to go, and how long a close waits for the
+/// ordered reader to queue what came before it.
 const CLOSING: Duration = Duration::from_millis(250);
 /// How much of a stream one read takes.
 const PIECE: usize = 16 * 1024;
@@ -88,6 +94,13 @@ pub const WAITING: usize = 256;
 pub const HANDSHAKES: usize = 64;
 /// How long [`Listener::bind`] gives a handshake, as long as [`connect`] waits.
 pub const HANDSHAKE: Duration = CONNECT;
+
+/// What waits to go on the ordered stream.
+enum Out {
+    Message(Vec<u8>),
+    /// The stream ends after what went before.
+    Finish,
+}
 
 fn other(e: impl Display) -> io::Error {
     io::Error::other(e.to_string())
@@ -297,7 +310,10 @@ pub struct Connection {
     incoming: mpsc::Receiver<Received>,
     /// What [`wait`](Connection::wait) saw arrive.
     next: Option<Received>,
-    ordered: queue::UnboundedSender<Vec<u8>>,
+    ordered: queue::UnboundedSender<Out>,
+    /// Set once the ordered stream sends nothing more: the other side acknowledged all of it after
+    /// [`finish_ordered`](Connection::finish_ordered), or it can't send.
+    ordered_sent: Arc<AtomicBool>,
     /// Room in the queue for the game, in bytes. A reader takes it before a message goes in,
     /// [`receive`](Transport::receive) gives it back.
     room: Arc<Semaphore>,
@@ -399,11 +415,23 @@ impl Connection {
             write_whole,
         ));
 
+        // Dropped once the ordered stream is read to its end, or can't be.
+        let (reading, read) = oneshot::channel::<()>();
+
+        let ordered_sent = Arc::new(AtomicBool::new(false));
+        let sent = Arc::clone(&ordered_sent);
+
         let closed = Arc::new(AtomicBool::new(false));
         let watched = connection.clone();
         let closing = Arc::clone(&closed);
+        let cut = Arc::clone(&ordered_sent);
         runtime.spawn(async move {
             watched.closed().await;
+            // The writer may wait for the game's next message, and would never see the close.
+            cut.store(true, Ordering::Release);
+            // What arrived before the close goes to the game first, so that a game that sees the
+            // close has seen it all. Bounded, as a full queue holds the reader back.
+            let _ = tokio::time::timeout(CLOSING, read).await;
             closing.store(true, Ordering::Release);
         });
 
@@ -417,18 +445,21 @@ impl Connection {
                 stream.accept_bi().await.ok()
             };
             // Nothing once the connection closed, which only a race shows.
-            let Some((send, receive)) = pair else { return };
-            let breaks = stream.clone();
-            tokio::spawn(async move {
-                if read_ordered(receive, arrive, most_in, &ordered_room)
-                    .await
-                    .is_err()
-                {
-                    // Nothing after it can be read, and the other side would wait for it.
-                    breaks.close(VarInt::from_u32(BROKEN), b"the ordered stream broke");
-                }
-            });
-            let _ = write_ordered(send, to_send, &ordered_unsent).await;
+            if let Some((send, receive)) = pair {
+                let breaks = stream.clone();
+                tokio::spawn(async move {
+                    let _reading = reading;
+                    if read_ordered(receive, arrive, most_in, &ordered_room)
+                        .await
+                        .is_err()
+                    {
+                        // Nothing after it can be read, and the other side would wait for it.
+                        breaks.close(VarInt::from_u32(BROKEN), b"the ordered stream broke");
+                    }
+                });
+                let _ = write_ordered(send, to_send, &ordered_unsent).await;
+            }
+            sent.store(true, Ordering::Release);
         });
 
         Connection {
@@ -436,6 +467,7 @@ impl Connection {
             incoming,
             next: None,
             ordered,
+            ordered_sent,
             room,
             most_queued,
             closed,
@@ -480,10 +512,33 @@ impl Connection {
         self.unsent.load(Ordering::Acquire)
     }
 
-    /// Whether the connection closed, from either side or because the other went quiet.
+    /// Whether the connection closed, from either side or because the other went quiet. Once it
+    /// says so, what the ordered stream brought before the close is queued. So ask it before
+    /// [`receive`](Transport::receive), not after: a close between the two would hide a message
+    /// that the next receive would still give.
+    ///
+    /// Only within 250 ms of the close, though: a full queue holds the reader back, and it says
+    /// closed after that time even if the reader still waits for room. A message may then come
+    /// later, once a receive makes room, or never, if the connection is dropped first. A game
+    /// that receives each tick drains the queue well within that time.
     #[must_use]
     pub fn is_closed(&self) -> bool {
         self.closed.load(Ordering::Acquire)
+    }
+
+    /// Ends the ordered stream after what was sent on it: what is sent on it later is dropped.
+    /// [`ordered_sent`](Connection::ordered_sent) says when the other side has it all.
+    pub fn finish_ordered(&self) {
+        let _ = self.ordered.send(Out::Finish);
+    }
+
+    /// Whether the ordered stream sends nothing more: after
+    /// [`finish_ordered`](Connection::finish_ordered), once the other side acknowledged all of it,
+    /// or as soon as it can't send, such as when the connection closed. Only then does dropping
+    /// the connection lose nothing of it.
+    #[must_use]
+    pub fn ordered_sent(&self) -> bool {
+        self.ordered_sent.load(Ordering::Acquire)
     }
 
     /// The other side's address.
@@ -550,7 +605,7 @@ impl Transport for Connection {
                 // Counted before the writer can take it, so that the count never goes below 0.
                 let len = bytes.len();
                 self.unsent.fetch_add(len, Ordering::AcqRel);
-                if self.ordered.send(bytes).is_err() {
+                if self.ordered.send(Out::Message(bytes)).is_err() {
                     self.unsent.fetch_sub(len, Ordering::AcqRel);
                 }
             }
@@ -710,15 +765,22 @@ async fn read_ordered(
     Ok(())
 }
 
-/// Writes each message on the ordered stream. Nothing once the connection closed.
+/// Writes what the game sends on the ordered stream, until it finishes, breaks or the connection
+/// drops. Finishing waits until the other side acknowledged every byte. Nothing once the connection
+/// closed.
 async fn write_ordered(
     mut stream: SendStream,
-    mut to_send: queue::UnboundedReceiver<Vec<u8>>,
+    mut to_send: queue::UnboundedReceiver<Out>,
     unsent: &AtomicUsize,
 ) -> Option<()> {
-    while let Some(bytes) = to_send.recv().await {
-        stream.write_all(&frame(&bytes)).await.ok()?;
-        unsent.fetch_sub(bytes.len(), Ordering::AcqRel);
+    while let Some(out) = to_send.recv().await {
+        match out {
+            Out::Message(bytes) => {
+                stream.write_all(&frame(&bytes)).await.ok()?;
+                unsent.fetch_sub(bytes.len(), Ordering::AcqRel);
+            }
+            Out::Finish => return stream.finish().await.ok(),
+        }
     }
     Some(())
 }
