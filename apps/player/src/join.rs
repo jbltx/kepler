@@ -891,4 +891,125 @@ mod tests {
         );
         assert!(host.players().count() == 2, "the watcher stayed");
     }
+
+    /// Four minutes of arena over 150 ms each way, as `kepler serve-game --lag 150`, with a
+    /// driver that walks and starts a new round once a minute, as Enter does after a victory or a
+    /// defeat. A restart makes a new world, but its tick goes on, so nothing that counts ticks
+    /// starts again: the delay from an input to the snapshot that shows it, after the third
+    /// restart, is the one before the first (#855).
+    #[test]
+    fn the_delay_of_an_input_stays_the_same_after_three_restarts() {
+        use kepler_arena::{Arena, DOCUMENTS, Input, Setup};
+        use std::sync::Arc;
+
+        let link = Impairments {
+            delay: 150_000,
+            ..Impairments::NONE
+        };
+        let network = Rc::new(RefCell::new(Network::symmetric(857, link)));
+        let mut theirs = Sim(network.clone(), Side::A);
+        let setup = Arc::new(Setup::from_texts(&DOCUMENTS).unwrap());
+        let header = setup.header(7);
+        let mut host = Host::new(Arena::new(&setup, 7), header, Config::DEFAULT).unwrap();
+        let hero = |arena: &Arena| arena.actors().find(|a| a.is_player)?.position;
+        let spawn = hero(host.game()).unwrap();
+        let from_spawn = |arena: &Arena| (hero(arena).unwrap() - spawn).length();
+        let driver = host.connect();
+        let mut remote = Remote::join(Sim(network.clone(), Side::B)).unwrap();
+        // Each input: whether it restarts, when it was sent, the tick that runs it, and when the
+        // snapshot after that tick arrived.
+        let mut restarts: Vec<bool> = vec![];
+        let mut sent: Vec<u64> = vec![];
+        let mut at: Vec<u64> = vec![];
+        let mut shown: Vec<u64> = vec![];
+        let (mut due, mut frame, mut way) = (0, 0_u64, 1.0);
+        let mut moved = false;
+        for t in (0..240 * SECOND).step_by(4000) {
+            network.borrow_mut().advance_to(t);
+            if t >= due {
+                due += TICK;
+                for note in host.receive(driver, &mut theirs, t).unwrap() {
+                    match note {
+                        Note::Queued { tick, at: runs } => {
+                            assert_eq!(runs, tick, "an input came late");
+                            at.push(runs);
+                        }
+                        Note::Input { tick, refused } => panic!("{tick}: {refused}"),
+                        _ => {}
+                    }
+                }
+                let restarts_now = at
+                    .iter()
+                    .zip(&restarts)
+                    .any(|(tick, restarts)| *restarts && *tick == host.next());
+                let refused = host.tick(t).unwrap();
+                assert!(refused.is_empty(), "{refused:?}");
+                if restarts_now {
+                    assert!(moved, "the hero walked before the restart");
+                    let off = from_spawn(host.game());
+                    assert!(
+                        off < 0.1,
+                        "a new round starts at the spawn, not {off} m off"
+                    );
+                    moved = false;
+                }
+                moved |= from_spawn(host.game()) > 1.0;
+                if host.players().next().is_some() {
+                    host.send(driver, &mut theirs).unwrap();
+                }
+            }
+            if t % TICK < 4000 {
+                frame += 1;
+                remote.newest_at(t);
+                let newest = remote.client.newest().unwrap_or(0);
+                if shown.len() < at.len() && newest > at[shown.len()] {
+                    shown.push(t);
+                }
+                // Enough once 50 inputs follow the third restart: no fourth one, and the time
+                // that is left lets the last input arrive.
+                let enough = restarts.iter().filter(|r| **r).count() == 3
+                    && restarts.iter().rev().take_while(|r| !**r).count() >= 50;
+                // One input at a time, so that each is measured alone.
+                if frame.is_multiple_of(30) && sent.len() == shown.len() && !enough {
+                    let restart = frame.is_multiple_of(60 * 60);
+                    let input = if restart {
+                        Input::Restart
+                    } else {
+                        way = -way;
+                        Input::Move([way, 1.0])
+                    };
+                    remote.send_at(&[input], t);
+                    if remote.client.pending() > 0 {
+                        sent.push(t);
+                        restarts.push(restart);
+                    }
+                }
+            }
+        }
+        // A lost input stops the sending, so the delays below would leave it out.
+        assert_eq!(shown.len(), sent.len(), "an input was never shown");
+        let n = shown.len();
+        let restarted: Vec<usize> = (0..n).filter(|i| restarts[*i]).collect();
+        assert_eq!(restarted.len(), 3, "three restarts went the whole way");
+        let delay = |range: std::ops::Range<usize>| {
+            let total: u64 = range.clone().map(|i| shown[i] - sent[i]).sum();
+            total / (range.len() as u64) / 1000
+        };
+        let before = delay(restarted[0] - 50..restarted[0]);
+        let after = delay(restarted[2] + 1..restarted[2] + 51);
+        // A tick of 16.7 ms: the phase of the frames against the ticks.
+        assert!(
+            after.abs_diff(before) <= 17,
+            "{before} ms before the first restart, {after} ms after the third"
+        );
+        // The way there and back, and a few ticks.
+        for i in 0..n {
+            let delay = shown[i] - sent[i];
+            assert!(
+                delay < 450_000,
+                "input {i}, sent at {} us, took {delay} us",
+                sent[i]
+            );
+        }
+    }
 }
