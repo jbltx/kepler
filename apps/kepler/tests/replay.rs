@@ -966,3 +966,100 @@ fn why_refuses_what_it_cannot_answer() {
         "{why}"
     );
 }
+
+/// The hashes that clients restored from a server, against the server's replay (#829).
+#[test]
+fn check_compares_the_hashes_of_clients() {
+    let folder = Folder::new();
+    let (burn, replay) = recorded(&folder, "burn", &script(5.0, 70.0));
+    let (_, out, _) = kepler(&["replay", "check", &replay, "--script", &burn]);
+    let end = out.split(", state hash ").nth(1).unwrap();
+    let end = end.split(' ').next().unwrap().to_owned();
+    let header = "# kepler-player: the state hash of each tick restored from the server\n";
+    let write = |file: &str, lines: &str| {
+        let path = folder.path(file);
+        fs::write(&path, format!("{header}{lines}")).unwrap();
+        path
+    };
+
+    // No input came at the last tick, so its hash is the one that a client restores.
+    let same = write("same.hashes", &format!("1200 {end}\n"));
+    let args = [
+        "replay", "check", &replay, "--script", &burn, "--hashes", &same,
+    ];
+    let (code, out, err) = kepler(&args);
+    assert_eq!((code, err.as_str()), (0, ""));
+    assert!(out.ends_with(&format!(
+        "{same}: the server's hashes at each of the 1 ticks it restored\n\
+         each of the 1 clients has the server's hashes\n"
+    )));
+
+    let other = write(
+        "other.hashes",
+        &format!("1200 {end}\n1199 0000000000000001\n"),
+    );
+    let later = write("later.hashes", "1300 0000000000000001\n");
+    let empty = write("empty.hashes", "");
+    let args = [
+        "replay", "check", &replay, "--script", &burn, "--hashes", &same, &other, &later, &empty,
+    ];
+    let (code, out, _) = kepler(&args);
+    assert_eq!(code, 1, "{out}");
+    let lines: Vec<&str> = out.lines().skip(2).collect();
+    let server =
+        format!("{other}: differs first at tick 1199, with the state hash 0000000000000001");
+    assert!(lines[0].starts_with(&server), "{out}");
+    assert!(lines[0].contains(", and the server's run has "), "{out}");
+    assert_eq!(
+        lines[1..],
+        [
+            format!(
+                "{later}: differs first at tick 1300, which the server's run doesn't have: it ends at tick 1200"
+            ),
+            format!("{empty}: no hashes, so nothing to compare"),
+            "3 of the 4 clients differ from the server".to_owned(),
+        ]
+    );
+
+    let (code, json) = answer(&[
+        "replay", "check", &replay, "--script", &burn, "--hashes", &later,
+    ]);
+    assert_eq!(code, 1);
+    assert_eq!(json["same"], false);
+    assert_eq!(
+        json["clients"],
+        json!([{
+            "file": later,
+            "same": false,
+            "restored": 1,
+            "differs": {"tick": 1300, "client": "0000000000000001", "server": null},
+        }])
+    );
+
+    let bad = write("bad.hashes", "12 zz\n");
+    let (code, _, err) = kepler(&[
+        "replay", "check", &replay, "--script", &burn, "--hashes", &bad,
+    ]);
+    assert_eq!(code, 1);
+    assert_eq!(
+        err,
+        format!("{bad}: line 2: a line has a tick and a state hash in hex, such as `120 00ab…`\n")
+    );
+    // A branch never ran on a server.
+    let args = [
+        "replay", "branch", &replay, "@40", "--script", &burn, "--scene", &burn,
+    ];
+    assert_eq!(kepler(&args).0, 0);
+    let branch = folder.path("burn@40.replay");
+    let (code, _, err) = kepler(&[
+        "replay", "check", &branch, "--script", &burn, "--hashes", &same,
+    ]);
+    assert_eq!(code, 2);
+    assert!(err.starts_with("a branch had no clients"), "{err}");
+    let gone = folder.path("gone.hashes");
+    let (code, _, err) = kepler(&[
+        "replay", "check", &replay, "--script", &burn, "--hashes", &gone,
+    ]);
+    assert_eq!(code, 1);
+    assert!(err.starts_with(&format!("{gone}: ")), "{err}");
+}
