@@ -316,13 +316,10 @@ fn each_channel_carries_its_bytes() {
     assert_eq!(messages[0].bytes, big);
 
     server.send(Channel::Ordered, b"back".to_vec()).unwrap();
-    let mut back = None;
-    until("the server's answer", || {
-        client.wait(LOOK);
-        back = client.receive();
-        back.is_some()
-    });
-    let back = back.unwrap();
+    until("the server's answer", || client.wait(LOOK));
+    // What arrived waits for `receive`, also through another wait.
+    assert!(client.wait(Duration::ZERO));
+    let back = client.receive().unwrap();
     assert_eq!(
         (back.channel, back.bytes),
         (Channel::Ordered, b"back".to_vec())
