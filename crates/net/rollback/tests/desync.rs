@@ -249,7 +249,11 @@ fn slow_pair(gusts: [i64; 2]) -> Pair<Drift> {
         check: 1,
         ..Config::new(2, 0)
     };
-    Pair::new(Network::symmetric(7, impairments), gusts.map(Drift::new), config)
+    Pair::new(
+        Network::symmetric(7, impairments),
+        gusts.map(Drift::new),
+        config,
+    )
 }
 
 #[test]
@@ -270,7 +274,10 @@ fn each_tick_is_counted_once_however_often_its_hash_comes() {
             let confirmed = session.journal().ticks.len() as u64;
             let check = session.config().check;
             assert!(checked > 0);
-            assert!(checked <= confirmed.div_ceil(check), "{checked} of {confirmed}");
+            assert!(
+                checked <= confirmed.div_ceil(check),
+                "{checked} of {confirmed}"
+            );
         }
     }
 }
