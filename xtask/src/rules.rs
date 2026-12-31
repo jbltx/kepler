@@ -8,7 +8,7 @@ use std::{
 use proc_macro2::{Ident, TokenStream, TokenTree};
 
 use crate::{
-    Result, changes, docs, loosening, mutants, review,
+    Result, changes, docs, genres, loosening, mutants, review,
     run::{output, read},
     sleeps,
     tools::hex_sha256,
@@ -183,6 +183,7 @@ fn sources(problems: &mut Vec<String>) -> Result {
             ));
         }
     }
+    genre_leaks(&mut exceptions, problems)?;
     let (sleeps, others) = exceptions.unused();
     problems.extend(
         others
@@ -192,6 +193,50 @@ fn sources(problems: &mut Vec<String>) -> Result {
     // Only the owner can change that file. Whoever takes a sleep out shouldn't wait for that.
     for key in sleeps {
         println!("gates/rules/exceptions.txt: not needed any more: {key}");
+    }
+    Ok(())
+}
+
+/// The engine holds no game: no dependency on `games/` or `blocks/`, no reading their files, and no
+/// word of one game or genre in `crates/` or `apps/`, beyond the leaks that are listed.
+fn genre_leaks(exceptions: &mut Exceptions, problems: &mut Vec<String>) -> Result {
+    let mut texts = vec![];
+    for file in files(&["crates", "apps"])? {
+        // A picture or a model holds no words.
+        if let Ok(text) = std::fs::read_to_string(&file) {
+            texts.push((file, text));
+        }
+    }
+    let manifests: Vec<_> = texts
+        .iter()
+        .filter(|(file, _)| file.ends_with("Cargo.toml"))
+        .cloned()
+        .collect();
+    let mut games = vec![];
+    for file in files(&["games/*Cargo.toml", "blocks/*Cargo.toml"])? {
+        let text = read(&file)?;
+        games.push((file, text));
+    }
+    let packages = genres::Packages::new(&read("Cargo.toml")?, &games)?;
+    let words = genres::parse_words(&read(genres::WORDS)?);
+    let tree = genres::Tree {
+        packages: &packages,
+        manifests: &manifests,
+        files: &texts,
+        words: &words,
+    };
+    let found = tree.leaks(|file, code| exceptions.take(file, code))?;
+    let list = read(genres::LEAKS)?;
+    let (more, lower) = genres::compare(&found, &genres::parse_leaks(&list)?);
+    problems.extend(more);
+    if let Some(lower) = lower {
+        let text = genres::show_leaks(&genres::comment(&list), &lower);
+        std::fs::write(genres::LEAKS, text).map_err(|e| format!("{}: {e}", genres::LEAKS))?;
+        // Else the next change could bring them back.
+        problems.push(format!(
+            "{}: fewer leaks now. This run wrote the lower counts: commit the file",
+            genres::LEAKS
+        ));
     }
     Ok(())
 }

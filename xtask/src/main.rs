@@ -12,6 +12,7 @@ mod frames;
 mod fuzz;
 mod gate;
 mod gate_review;
+mod genres;
 mod gltf_samples;
 mod hashes;
 mod leftovers;
