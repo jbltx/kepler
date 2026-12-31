@@ -35,7 +35,7 @@ fn a_linear_curve_falls_in_a_straight_line_to_silence() {
 
 #[test]
 fn the_right_of_a_listener_is_the_right_of_the_picture() {
-    // Looking along -z, as a camera behind the hero: the right is +x.
+    // Looking along -z, as a camera behind a unit: the right is +x.
     let ahead = Listener::looking([0.0, 5.0, 5.0], [0.0, 0.0, 0.0]);
     assert_eq!(ahead.right, [1.0, 0.0, 0.0]);
     // Looking along +x: the right is +z.

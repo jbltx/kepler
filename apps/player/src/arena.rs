@@ -199,7 +199,7 @@ impl ArenaShow {
                     cooldown,
                 } => {
                     if arena.actors().any(|a| a.entity == by && a.is_player) {
-                        self.cue(Cue::new(CAST_CUE, "", Kind::Execute).from(by.to_bits()));
+                        self.cue(Cue::new(CAST_CUE, "", Kind::Execute));
                     }
                     // It began when this tick did.
                     let tick = tick.saturating_sub(1);
@@ -231,14 +231,7 @@ impl ArenaShow {
             if kind == Kind::Execute {
                 self.flashes.insert(cued.target, tick);
             }
-            // Heard from whom it happens to, such as the goblin that the fireball hits. A loop, such
-            // as the lava, is one for all who hold it: it follows none of them.
-            let cue = Cue::new(cued.tag, cued.effect, kind);
-            self.cue(if kind == Kind::Execute {
-                cue.from(cued.target.to_bits())
-            } else {
-                cue
-            });
+            self.cue(Cue::new(cued.tag, cued.effect, kind));
         }
         self.flashes.retain(|_, at| tick - *at < FLASH);
         let burning: BTreeSet<_> = arena
@@ -1600,7 +1593,7 @@ mod tests {
         let mut follow = Follow::new(&setup);
         let mut arena = show.start();
         let (mut voices, mut actions) = (Voices::new(sounds()), vec![]);
-        let (mut flashes, mut embers, mut hits_from_goblin, mut lava_cues) = (0, 0, 0, 0);
+        let (mut flashes, mut embers) = (0, 0);
         for tick in 0..600 {
             for (_, key, down) in hashes::ARENA.iter().filter(|(at, ..)| *at == tick) {
                 for input in follow.key(key, *down) {
@@ -1611,25 +1604,6 @@ mod tests {
             let seen = show.see(&arena);
             let heard = show.heard();
             actions.extend(heard.iter().filter_map(|cue| voices.cue(cue)));
-            // A fireball is heard from the goblin it hits, which has a place to hear it from.
-            let goblin = arena.entity("goblin-1").unwrap();
-            let places = show.places(&arena);
-            for cue in heard
-                .iter()
-                .filter(|cue| cue.effect == "SimpleDamageEffect")
-            {
-                assert_eq!(cue.from, Some(goblin.to_bits()), "{cue:?}");
-                hits_from_goblin += 1;
-                assert!(places.contains_key(&goblin));
-            }
-            // The lava is one rumble for all who burn: its start and stop follow none of them.
-            for cue in heard
-                .iter()
-                .filter(|cue| cue.tag == LAVA_CUE && cue.kind != Kind::Execute)
-            {
-                lava_cues += 1;
-                assert_eq!(cue.from, None, "{cue:?}");
-            }
             let goblin = parts(&seen, &arena, "goblin-1", part::FLASH, 1);
             flashes += goblin.len();
             embers += parts(&seen, &arena, "player-1", part::EMBERS, 8).len();
@@ -1652,8 +1626,6 @@ mod tests {
             .iter()
             .filter(|a| **a == Action::Play(fireball.clone()));
         assert_eq!(plays.count(), 2);
-        assert_eq!(hits_from_goblin, 2);
-        assert!(lava_cues >= 2, "{lava_cues}");
         let cast = sound(CAST_CUE, "");
         assert_eq!(cast.file, "fireball-cast.wav");
         let casts = actions.iter().filter(|a| **a == Action::Play(cast.clone()));
@@ -1751,21 +1723,6 @@ mod tests {
         show.cue(Cue::new(LAVA_CUE, LAVA_EFFECT, Kind::Remove));
         show.cue(Cue::new(LAVA_CUE, LAVA_EFFECT, Kind::Add));
         assert_eq!(hear(&mut show), []);
-    }
-
-    /// The camera hears a goblin from where the game has it.
-    #[test]
-    fn each_character_is_an_emitter_at_its_place() {
-        let setup = setup();
-        let mut player = Player::new(ArenaShow::new(setup.clone()));
-        player.step().unwrap();
-        let goblin = player.game().entity("goblin-1").unwrap();
-        let at = player.game().actors().find(|a| a.entity == goblin);
-        let at = at.and_then(|a| a.position).unwrap();
-        let emitters = player.emitters();
-        assert_eq!(emitters.get(&goblin.to_bits()), Some(&[at.x, at.y, at.z]));
-        let hero = player.game().entity("player-1").unwrap();
-        assert!(emitters.contains_key(&hero.to_bits()));
     }
 
     #[test]

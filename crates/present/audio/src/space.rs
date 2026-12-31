@@ -133,7 +133,7 @@ impl Space {
     }
 }
 
-/// Somewhere a sound comes from, such as a goblin.
+/// Somewhere a sound comes from, such as a unit.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Emitter {
     at: Point,

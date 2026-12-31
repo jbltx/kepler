@@ -8,7 +8,7 @@
 //! A sound without its file yet plays a placeholder made in code, see [`Placeholder`]. Each plays
 //! through a [`Graph`] made of the blocks in [`dsp`], the same natively and as wasm.
 //!
-//! A cue [`from`](Cue::from) something, such as a goblin, is heard from where that is: the game
+//! A cue [`from`](Cue::from) something, such as a unit, is heard from where that is: the game
 //! tells [`Audio::place`] where the listener and each emitter are each frame, and [`space`] gives
 //! the level, the pan and the Doppler shift of each sound that plays from one.
 //!

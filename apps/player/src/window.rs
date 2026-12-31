@@ -16,9 +16,8 @@ use crate::{
     show::{Controls, Show},
 };
 use kepler_arena::{DOCUMENTS, Input, SCREENS, Setup};
-use kepler_audio::space::{Curve, Listener, Space};
 use kepler_audio::{Audio, Cue, Kind, Sounds};
-use kepler_render::{Gpu, Renderer, Screen, View};
+use kepler_render::{Gpu, Renderer, Screen};
 use kepler_ui::Screen as Shown;
 use std::{
     path::{Path, PathBuf},
@@ -279,8 +278,6 @@ struct App<S: Show, C> {
     wants_audio: bool,
     /// The loops that play now, so that the device starts them when it opens.
     held: Held,
-    /// When the listener and the emitters were last placed.
-    placed: Option<Instant>,
     failed: Option<Box<dyn std::error::Error>>,
 }
 
@@ -451,7 +448,6 @@ impl<S: Show, C: Controls<S::Game>> App<S, C> {
             audio: Audio::silent(crate::arena::sounds()),
             wants_audio: true,
             held: Held::default(),
-            placed: None,
             failed: None,
         };
         // A browser waits for the first input.
@@ -467,8 +463,7 @@ impl<S: Show, C: Controls<S::Game>> App<S, C> {
             return;
         }
         match Audio::open(crate::arena::sounds(), SOUND_FILES) {
-            Ok(audio) => {
-                let mut audio = audio.with_space(SPACE);
+            Ok(mut audio) => {
                 for problem in audio.problems() {
                     note(problem);
                 }
@@ -483,15 +478,6 @@ impl<S: Show, C: Controls<S::Game>> App<S, C> {
 
     /// Plays the cues of the ticks since the last frame.
     fn listen(&mut self) {
-        let now = Instant::now();
-        let since = self.placed.replace(now).map(|was| now - was);
-        let seconds = since.map_or(0.0, |since| since.as_secs_f32());
-        place(
-            &self.player,
-            &mut self.audio,
-            &self.controls.view(),
-            seconds,
-        );
         listen(&mut self.player, &mut self.audio, &mut self.held);
     }
 
@@ -682,23 +668,6 @@ impl<S: Show, C: Controls<S::Game>> ApplicationHandler<Opened> for App<S, C> {
         let result = self.event(events, event);
         self.end(events, result);
     }
-}
-
-/// How arena sounds: the camera hears from about 23 units away, so a sound is at its full level
-/// up to there, and half as loud twice as far. Units are metres.
-const SPACE: Space = Space {
-    curve: Curve::Inverse {
-        near: 25.0,
-        far: 200.0,
-    },
-    speed_of_sound: 343.0,
-    doppler: 1.0,
-};
-
-/// The camera is the listener, and each character an emitter, for the sounds that come from them.
-fn place<S: Show>(player: &Player<S>, audio: &mut Audio, view: &View, seconds: f32) {
-    let [eye, target] = [view.eye, view.target].map(|v| [v.x, v.y, v.z]);
-    audio.place(Listener::looking(eye, target), &player.emitters(), seconds);
 }
 
 /// Plays the cues of the ticks since the last call. A round that another player started stops the
