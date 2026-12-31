@@ -16,7 +16,7 @@ use toml::{Table, Value as Toml};
 use crate::{
     Result,
     baselines::{self, Better},
-    mutants,
+    genres, mutants,
     run::{bytes_in, output_in},
     unsafes,
 };
@@ -179,6 +179,12 @@ pub fn loosened(files: &impl Versions) -> Result<Vec<String>> {
         };
         let added = new_lines(&before, &files.now(path)?.unwrap_or_default());
         found.extend(added.into_iter().map(|l| format!("{path}: new line: {l}")));
+    }
+    // The leaks of games in the engine: a new file or a higher count.
+    if let Some(before) = files.before(genres::LEAKS)? {
+        let now = genres::parse_leaks(&files.now(genres::LEAKS)?.unwrap_or_default())?;
+        let more = genres::more(&genres::parse_leaks(&before)?, &now);
+        found.extend(more.into_iter().map(|m| format!("{}: {m}", genres::LEAKS)));
     }
     // The same for this list.
     let path = unsafes::LIST;
@@ -488,6 +494,28 @@ mod tests {
             first.now.insert(path, before.into());
             assert_eq!(loosened(&first).unwrap(), [] as [String; 0]);
         }
+    }
+
+    #[test]
+    fn a_game_may_not_leak_more() {
+        let path = genres::LEAKS;
+        let before = "# Leaks.\ncrates/a.rs 2\ncrates/b.rs 1\n";
+        // The PR adds a leak to a.rs and raises its count with it, and leaks into c.rs.
+        let found = change(path, before, "# Leaks.\ncrates/a.rs 3\ncrates/c.rs 1\n");
+        assert_eq!(
+            found,
+            [
+                format!("{path}: crates/a.rs: 2 to 3"),
+                format!("{path}: crates/c.rs: 0 to 1"),
+            ]
+        );
+        assert_eq!(
+            change(path, before, "# Fewer.\ncrates/a.rs 1\n"),
+            [] as [String; 0]
+        );
+        let mut first = Fake::default();
+        first.now.insert(path, before.into());
+        assert_eq!(loosened(&first).unwrap(), [] as [String; 0]);
     }
 
     #[test]
