@@ -385,35 +385,81 @@ const SCRIPTS: [&str; 10] = [
     "js", "mjs", "cjs", "ts", "jsx", "tsx", "py", "sh", "bash", "html",
 ];
 
+/// Where the scanner of `script_reads` is, inside a string in quotes.
+enum In {
+    /// A string in `'` or `"`.
+    Text(char),
+    /// A template in backticks.
+    Template,
+    /// Code filled into a template, as `${…}`, with the number of `{` still open in it.
+    Code(usize),
+}
+
 /// The places where a script, such as JavaScript or Python, reads the files of games: a string in
-/// quotes, on one line, as in `goes_to_games`.
+/// quotes, on one line, as in `goes_to_games`. A template's `${…}` may hold strings and templates
+/// of its own: they belong to the outer string, which ends only at its own quote.
 pub fn script_reads(text: &str) -> Vec<Leak> {
     let mut found = vec![];
     for (at, line) in text.lines().enumerate() {
-        let mut quote = None;
+        let mut stack: Vec<In> = vec![];
         let mut inside = String::new();
         let mut escaped = false;
-        for c in line.chars() {
-            match quote {
-                None if matches!(c, '"' | '\'' | '`') => quote = Some(c),
-                None => {}
-                Some(_) if escaped => {
+        let mut chars = line.chars().peekable();
+        while let Some(c) = chars.next() {
+            let Some(top) = stack.last_mut() else {
+                match c {
+                    '"' | '\'' => stack.push(In::Text(c)),
+                    '`' => stack.push(In::Template),
+                    _ => {}
+                }
+                continue;
+            };
+            if escaped {
+                inside.push(c);
+                escaped = false;
+                continue;
+            }
+            match top {
+                In::Text(_) | In::Template if c == '\\' => {
+                    escaped = true;
+                    continue;
+                }
+                In::Text(q) if c == *q => {
+                    stack.pop();
+                }
+                In::Template if c == '`' => {
+                    stack.pop();
+                }
+                In::Template if c == '$' && chars.peek() == Some(&'{') => {
                     inside.push(c);
-                    escaped = false;
+                    inside.push('{');
+                    chars.next();
+                    stack.push(In::Code(0));
+                    continue;
                 }
-                Some(_) if c == '\\' => escaped = true,
-                Some(q) if c == q => {
-                    if goes_to_games(&inside) {
-                        found.push(Leak {
-                            line: at + 1,
-                            code: "game-file".into(),
-                            text: format!("`{inside}` reads the files of a game or block: {WHY}"),
-                        });
+                In::Text(_) | In::Template => {}
+                In::Code(open) => match c {
+                    '{' => *open += 1,
+                    '}' if *open > 0 => *open -= 1,
+                    '}' => {
+                        stack.pop();
                     }
-                    inside.clear();
-                    quote = None;
+                    '"' | '\'' => stack.push(In::Text(c)),
+                    '`' => stack.push(In::Template),
+                    _ => {}
+                },
+            }
+            if stack.is_empty() {
+                if goes_to_games(&inside) {
+                    found.push(Leak {
+                        line: at + 1,
+                        code: "game-file".into(),
+                        text: format!("`{inside}` reads the files of a game or block: {WHY}"),
+                    });
                 }
-                Some(_) => inside.push(c),
+                inside.clear();
+            } else {
+                inside.push(c);
             }
         }
     }
@@ -679,6 +725,19 @@ mod tests {
         assert_eq!(script_reads(read).len(), 1);
         let read = "const a = readFileSync(join(root, `games/${names[i]}/data.json`));\n";
         assert_eq!(script_reads(read).len(), 1);
+        // Quotes and backticks inside `${…}` don't end the template.
+        let read = "const a = readFileSync(`games/${a ? 'x/y' : `z`}/data.json`);\n";
+        let found = script_reads(read);
+        assert_eq!(found.len(), 1);
+        assert!(
+            found[0]
+                .text
+                .starts_with("`games/${a ? 'x/y' : `z`}/data.json`"),
+            "{}",
+            found[0].text
+        );
+        let read = "const a = `games/${f(\"x\")}/a.json`, b = '../games/x';\n";
+        assert_eq!(script_reads(read).len(), 2);
         let file = Path::new("apps/player/web/run.mjs");
         let found = in_file(file, text, &words()).unwrap();
         assert_eq!(found.len(), 3);
