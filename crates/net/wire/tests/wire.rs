@@ -318,6 +318,78 @@ fn an_input_larger_than_a_datagram_goes_as_a_message() {
     );
 }
 
+/// Passes everything on, and keeps which messages went with `send_latest`.
+struct Latest<T> {
+    inner: T,
+    latest: Vec<Message>,
+}
+
+impl<T: Transport> Transport for Latest<T> {
+    fn max_datagram(&self) -> usize {
+        self.inner.max_datagram()
+    }
+    fn send(&mut self, channel: Channel, bytes: Vec<u8>) -> Result<(), kepler_wire::SendError> {
+        self.inner.send(channel, bytes)
+    }
+    fn send_latest(&mut self, bytes: Vec<u8>) -> Result<(), kepler_wire::SendError> {
+        self.latest.push(Message::decode(&bytes).unwrap());
+        self.inner.send_latest(bytes)
+    }
+    fn receive(&mut self) -> Option<kepler_wire::Received> {
+        self.inner.receive()
+    }
+}
+
+/// Only a snapshot may be replaced by a newer one. Inputs and reliable messages too large for a
+/// datagram must all arrive.
+#[test]
+fn only_a_snapshot_too_large_for_a_datagram_goes_as_latest() {
+    let mut network = Network::symmetric(
+        1,
+        Impairments {
+            mtu: 16,
+            ..Impairments::NONE
+        },
+    );
+    let mut server = Server::new(TICK, 4);
+    let player = server.connect();
+    let mut client = Client::new();
+    client.join(&mut network.endpoint(Side::B), 0).unwrap();
+    settle(&mut network, &mut server, player, &mut client);
+
+    let mut encoder = Encoder::new(snapshot(0)).unwrap();
+    encoder.push(snapshot(1)).unwrap();
+    let mut a = Latest {
+        inner: network.endpoint(Side::A),
+        latest: vec![],
+    };
+    server.send_snapshot(player, &mut a, &encoder).unwrap();
+    server.send_reliable(player, &mut a, vec![2; 300]).unwrap();
+    assert!(
+        matches!(a.latest[..], [Message::Snapshot { .. }]),
+        "{:?}",
+        a.latest
+    );
+
+    let mut b = Latest {
+        inner: network.endpoint(Side::B),
+        latest: vec![],
+    };
+    client.input(5, vec![1; 300]).unwrap();
+    client.send(&mut b, 0).unwrap();
+    client.send_reliable(&mut b, vec![3; 300]).unwrap();
+    assert_eq!(b.latest, []);
+
+    let (events, client_events) = settle(&mut network, &mut server, player, &mut client);
+    assert_eq!(events.len(), 2, "{events:?}");
+    assert_eq!(client_events.len(), 2);
+    assert!(
+        client_events
+            .iter()
+            .any(|e| matches!(e, ClientEvent::Snapshot(_)))
+    );
+}
+
 #[test]
 fn snapshots_become_deltas_once_acknowledged() {
     let (mut network, mut server, player, mut client) = joined();
