@@ -32,7 +32,7 @@ mod view;
 pub use gpu::{Canvas, Error, Frame, Gpu, Screen};
 pub use ibl::Probe;
 pub use light::{LIGHTS, temperature};
-pub use overlay::{Overlay, Quad};
+pub use overlay::{Batch, Made, Overlay, Quad};
 pub use renderer::{Culling, Renderer};
 pub use shadow::ShadowBudget;
 pub use skin::Skin;
