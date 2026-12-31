@@ -1,0 +1,17 @@
+kind: AttributeSet
+name: MotionSet
+attributes:
+  - name: Speed
+    defaultBaseValue: 1.0
+---
+kind: Controller
+name: Mover
+attributeSets:
+  - name: MotionSet
+---
+kind: Scene
+name: Field
+placements:
+  - controller: Mover
+    instanceId: mover-1
+    position: [0, 0, 0]

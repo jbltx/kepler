@@ -1,0 +1,5 @@
+name = "motion"
+version = "1.0.0"
+about = "Moves what someone pushes, and stops it."
+license = "MIT"
+adds = ["entities/motion_tags.yaml"]
