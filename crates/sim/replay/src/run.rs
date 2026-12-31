@@ -55,6 +55,8 @@ pub struct Recorder<G: Game> {
     game: G,
     replay: Replay<G::Input>,
     every: u64,
+    /// 0 keeps the whole run.
+    keep: u64,
 }
 
 impl<G: Game> Recorder<G> {
@@ -71,7 +73,18 @@ impl<G: Game> Recorder<G> {
                 hashes: Vec::new(),
             },
             every,
+            keep: 0,
         }
+    }
+
+    /// Keeps only the newest ticks of the run, at least `ticks` of them, so that a run that goes on
+    /// for days holds a bounded memory. Once a snapshot is `ticks` old, the run starts there: that
+    /// state becomes its [`Origin`], and what came before goes. It can keep up to `every - 1` ticks
+    /// more. 0 keeps the whole run, and so does a recorder that takes no snapshots.
+    #[must_use]
+    pub fn keep(mut self, ticks: u64) -> Self {
+        self.keep = ticks;
+        self
     }
 
     #[must_use]
@@ -145,6 +158,52 @@ impl<G: Game> Recorder<G> {
             self.replay.snapshots.push(Snapshot { tick, bytes });
         }
         self.replay.hashes.push(world.hash()?);
+        self.cut(tick)
+    }
+
+    /// Starts the run at the newest snapshot that is [`keep`](Self::keep) ticks old, if that is
+    /// later than where it starts now. `tick` is the one that just ended.
+    fn cut(&mut self, tick: u64) -> Result<(), kepler_ecs::Error> {
+        if self.keep == 0 {
+            return Ok(());
+        }
+        let Some(old) = tick.checked_sub(self.keep) else {
+            return Ok(());
+        };
+        let first = self.replay.first();
+        let after = self.replay.snapshots.partition_point(|s| s.tick <= old);
+        let Some(start) = after.checked_sub(1) else {
+            return Ok(());
+        };
+        let at = self.replay.snapshots[start].tick;
+        if at <= first {
+            return Ok(());
+        }
+        // The run that is cut off was never written, but its id still tells one run from another.
+        let run = self.replay.id().map_err(|error| kepler_ecs::Error::Codec {
+            system: "unknown".into(),
+            part: "the inputs of the run".into(),
+            error,
+        })?;
+        let state = self
+            .replay
+            .snapshots
+            .drain(..after)
+            .next_back()
+            .map(|snapshot| snapshot.bytes)
+            .unwrap_or_default();
+        // `drain` keeps the capacity, so a run that goes on allocates no more.
+        let gone = usize::try_from(at - first).unwrap_or(usize::MAX);
+        self.replay.hashes.drain(..gone);
+        // The inputs of the new first tick are in its state.
+        let inputs = self.replay.inputs.partition_point(|i| i.tick <= at);
+        self.replay.inputs.drain(..inputs);
+        self.replay.origin = Some(Origin {
+            run,
+            header: self.replay.header,
+            tick: at,
+            state,
+        });
         Ok(())
     }
 }

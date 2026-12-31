@@ -842,3 +842,89 @@ fn each_way_to_go_wrong_has_its_error() {
         Err(Diverged::NoTick { tick: 5, .. })
     ));
 }
+
+/// Burns the hero at every tenth tick, so that inputs come at the ticks of the snapshots too. The
+/// last tick is `ticks`.
+fn record_kept(scene: &Scene, every: u64, keep: u64, ticks: u64) -> Replay<Input> {
+    let mut recorder = Recorder::new(fresh(scene), header(scene), every).keep(keep);
+    for tick in 0..ticks {
+        if tick % 10 == 0 {
+            recorder.input(apply("GE_Burn", "hero")).unwrap();
+        }
+        recorder.advance(1).unwrap();
+    }
+    recorder.finish().unwrap().0
+}
+
+#[test]
+fn a_run_that_keeps_some_ticks_starts_at_the_newest_snapshot_that_is_old_enough() {
+    let scene = scene(5.0);
+    // The last tick less 35, down to a snapshot, which comes each 10 ticks. Tick 0 is no cut.
+    for (ticks, first) in [
+        (20, 0),
+        (35, 0),
+        (44, 0),
+        (45, 10),
+        (54, 10),
+        (55, 20),
+        (200, 160),
+    ] {
+        let whole = record_kept(&scene, 10, 0, ticks);
+        assert_eq!(whole.origin, None);
+        let kept = read(&record_kept(&scene, 10, 35, ticks));
+        assert_eq!((kept.first(), kept.last()), (first, ticks), "{ticks} ticks");
+        let index = usize::try_from(first).unwrap();
+        assert_eq!(
+            kept.hashes,
+            whole.hashes[index..=usize::try_from(ticks).unwrap()]
+        );
+        let inputs: Vec<_> = whole
+            .inputs
+            .iter()
+            .filter(|i| (first == 0 || i.tick > first) && i.tick < ticks)
+            .cloned()
+            .collect();
+        assert_eq!(kept.inputs, inputs, "{ticks} ticks");
+        assert!(kept.snapshots.iter().all(|s| s.tick > first || first == 0));
+        assert_eq!(
+            kept.origin.as_ref().map(|o| o.tick),
+            (first > 0).then_some(first)
+        );
+        // The state of the cut, and not its inputs again, gives the hashes that the run had.
+        let game = play(&kept, fresh(&scene), || fresh(&scene)).unwrap();
+        assert_eq!(
+            game.world().hash().unwrap(),
+            whole.hashes[usize::try_from(ticks).unwrap()]
+        );
+    }
+}
+
+#[test]
+fn a_run_that_goes_on_keeps_a_bounded_window() {
+    let scene = scene(5.0);
+    // From tick 960 to 1000: 35 ticks old, and 5 more since the snapshot.
+    for ticks in [1000, 5000] {
+        let kept = record_kept(&scene, 10, 35, ticks);
+        assert_eq!(kept.first(), ticks - 40);
+        assert_eq!(kept.hashes.len(), 41, "{ticks} ticks");
+        assert_eq!(kept.snapshots.len(), 4, "{ticks} ticks");
+        assert_eq!(kept.inputs.len(), 3, "{ticks} ticks");
+        let origin = kept.origin.unwrap();
+        assert_eq!(origin.header, header(&scene));
+        assert_ne!(origin.run, 0);
+    }
+}
+
+#[test]
+fn a_run_without_a_limit_or_snapshots_keeps_every_tick() {
+    let scene = scene(5.0);
+    let whole = record_kept(&scene, 10, 0, 200);
+    for kept in [
+        record_kept(&scene, 0, 35, 200),
+        record_kept(&scene, 10, 0, 200),
+    ] {
+        assert_eq!(kept.origin, None);
+        assert_eq!(kept.hashes, whole.hashes);
+        assert_eq!(kept.inputs, whole.inputs);
+    }
+}
