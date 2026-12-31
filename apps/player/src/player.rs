@@ -50,6 +50,9 @@ pub struct Player<S: Show> {
     loaded: bool,
     /// The tick and state hash of each snapshot of the server that was restored, in that order.
     restored: Vec<(u64, u64)>,
+    /// Whether another player started a new round since [`started_again`](Self::started_again),
+    /// so the sounds of the last round must stop. Enter knows that itself.
+    again: bool,
     /// Whether the game runs ahead of the server's snapshots with the person's own inputs, because
     /// the person drives.
     predicting: bool,
@@ -115,6 +118,7 @@ impl<S: Show> Player<S> {
             live: None,
             server: None,
             loaded: false,
+            again: false,
             restored: vec![],
             predicting: false,
             predicted: BTreeMap::new(),
@@ -233,6 +237,7 @@ impl<S: Show> Player<S> {
                 self.game.input(input).map_err(|e| e.to_string())?;
                 if self.show.is_again(input) {
                     self.show.forget();
+                    self.again = true;
                     // Nobody slides from where the last round left them.
                     self.now.clear();
                 }
@@ -365,8 +370,14 @@ impl<S: Show> Player<S> {
             }
             self.rewind_due = false;
         }
-        if !self.loaded {
+        // The first state, or a new round: what showed before is another game's, or the last
+        // round's, as a restart is for the live path.
+        if !self.loaded || self.show.is_new_round(&self.game) {
             self.loaded = true;
+            self.show.forget();
+            // The new world never removes the loops of the last one.
+            self.again = true;
+            // Nobody slides from where the last round left them.
             self.now.clear();
         }
         if !self.predicting {
@@ -624,6 +635,12 @@ impl<S: Show> Player<S> {
         self.paused
     }
 
+    /// What shows the game, to read.
+    #[cfg(test)]
+    pub fn show(&self) -> &S {
+        &self.show
+    }
+
     /// The game as the last tick left it, to read.
     pub fn game(&self) -> &S::Game {
         &self.game
@@ -743,6 +760,12 @@ impl<S: Show> Player<S> {
             NEW_ROUND
         };
         Some((result, next))
+    }
+
+    /// Whether the show forgot the last round since the last call, without Enter: a host or a
+    /// server started a new one. Then the sounds that still play are the last round's.
+    pub fn started_again(&mut self) -> bool {
+        std::mem::take(&mut self.again)
     }
 
     /// The cues since the last call, for the sounds.

@@ -29,6 +29,8 @@ pub fn facing() -> Quat {
 /// A camera that goes with the hero, and the keys of arena's documents.
 pub struct Follow {
     keys: Keys,
+    /// Where the keys walk now, as the last [`Input::Move`] said.
+    walk: [f32; 2],
     remaps: Remaps,
     target: Vec3,
     distance: f32,
@@ -46,6 +48,7 @@ impl Follow {
         keys.rebind(|action, key| remaps.key(action, key));
         Self {
             keys,
+            walk: [0.0; 2],
             remaps,
             target: Vec3::ZERO,
             distance: DISTANCE,
@@ -79,7 +82,18 @@ impl Follow {
     ) -> crate::Result<Vec<Input>> {
         self.remaps.remap(action, old, new, mode)?;
         let remaps = &self.remaps;
-        Ok(self.keys.rebind(|action, key| remaps.key(action, key)))
+        let inputs = self.keys.rebind(|action, key| remaps.key(action, key));
+        Ok(self.walks(inputs))
+    }
+
+    /// Notes where these inputs walk, and gives them back.
+    fn walks(&mut self, inputs: Vec<Input>) -> Vec<Input> {
+        for input in &inputs {
+            if let Input::Move(walk) = input {
+                self.walk = *walk;
+            }
+        }
+        inputs
     }
 }
 
@@ -113,7 +127,8 @@ impl Controls<Arena> for Follow {
     fn mouse(&mut self, _: f32, _: f32) {}
 
     fn key(&mut self, key: &str, down: bool) -> Vec<Input> {
-        self.keys.set(key, down)
+        let inputs = self.keys.set(key, down);
+        self.walks(inputs)
     }
 
     fn uses(&self, key: &str) -> bool {
@@ -121,7 +136,15 @@ impl Controls<Arena> for Follow {
     }
 
     fn release(&mut self) -> Vec<Input> {
-        self.keys.release()
+        let inputs = self.keys.release();
+        self.walks(inputs)
+    }
+
+    fn held(&self) -> Vec<Input> {
+        if self.walk == [0.0; 2] {
+            return vec![];
+        }
+        vec![Input::Move(self.walk)]
     }
 }
 
