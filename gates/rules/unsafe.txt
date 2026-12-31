@@ -4,7 +4,7 @@
 # for a wasm module, which can't reach past its own memory, and `review` is code that no gate runs.
 crates/author/hub/tests/large_calls.rs 5 review # A test's allocator that counts, and leaves the work to `System`.
 crates/author/hub/tests/size.rs 5 review # A test's allocator that counts, and leaves the work to `System`.
-crates/net/client/tests/counting/mod.rs 9 review # The soak tests' allocator that counts, and leaves the work to `System`. The client's soak gate and arena's soak use it.
+crates/net/client/tests/soak.rs 9 review # The soak gate's allocator that counts, and leaves the work to `System`.
 crates/sim/physics/examples/query_digest.rs 1 wasm32 # The export of a wasm module that `hash-compare` runs.
 crates/sim/physics/src/jolt.rs 45 sanitizers # Calls into Jolt, which is C++.
 crates/sim/physics/src/jolt/query.rs 23 sanitizers # Calls into Jolt, which is C++.

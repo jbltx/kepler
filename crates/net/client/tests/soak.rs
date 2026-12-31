@@ -16,13 +16,56 @@ use kepler_replay::Header;
 use kepler_server::{Host, Note, Player, Time};
 use kepler_testgame::{Input as Action, Outcome, SEED, Script, Step, Toy, round as steps};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::{
+    alloc::{GlobalAlloc, Layout, System},
+    collections::BTreeMap,
+    sync::atomic::{AtomicU64, Ordering::Relaxed},
+};
 
-mod counting;
+/// Counts what this program allocates. So only one test may run at a time: `--ignored` runs the
+/// soak alone.
+struct Counting;
 
-/// Counts what each thread allocates, so the tests beside the soak don't change its numbers.
+static LIVE: AtomicU64 = AtomicU64::new(0);
+static ALLOCATIONS: AtomicU64 = AtomicU64::new(0);
+static ALLOCATED: AtomicU64 = AtomicU64::new(0);
+
+fn count(size: usize) {
+    LIVE.fetch_add(size as u64, Relaxed);
+    ALLOCATIONS.fetch_add(1, Relaxed);
+    ALLOCATED.fetch_add(size as u64, Relaxed);
+}
+
+// SAFETY: `System` does all the work.
+unsafe impl GlobalAlloc for Counting {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        count(layout.size());
+        // SAFETY: the caller keeps the rules of `alloc`.
+        unsafe { System.alloc(layout) }
+    }
+
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        count(layout.size());
+        // SAFETY: the caller keeps the rules of `alloc_zeroed`.
+        unsafe { System.alloc_zeroed(layout) }
+    }
+
+    unsafe fn realloc(&self, at: *mut u8, layout: Layout, size: usize) -> *mut u8 {
+        LIVE.fetch_sub(layout.size() as u64, Relaxed);
+        count(size);
+        // SAFETY: the caller keeps the rules of `realloc`.
+        unsafe { System.realloc(at, layout, size) }
+    }
+
+    unsafe fn dealloc(&self, at: *mut u8, layout: Layout) {
+        LIVE.fetch_sub(layout.size() as u64, Relaxed);
+        // SAFETY: the caller keeps the rules of `dealloc`.
+        unsafe { System.dealloc(at, layout) }
+    }
+}
+
 #[global_allocator]
-static COUNTING: counting::Counting = counting::Counting;
+static COUNTING: Counting = Counting;
 
 const LIMITS: &str = include_str!("../../../../gates/baselines/soak.json");
 /// 30 minutes at 60 ticks a second.
@@ -90,7 +133,7 @@ impl Seat {
 /// The counters at one moment.
 #[derive(Clone, Copy, Debug, Default)]
 struct Counters {
-    live: i64,
+    live: u64,
     allocations: u64,
     allocated: u64,
     packets: u64,
@@ -102,11 +145,10 @@ impl Counters {
             .iter()
             .map(|s| s.network.stats(Side::A).sent + s.network.stats(Side::B).sent)
             .sum();
-        let heap = counting::heap();
         Counters {
-            live: heap.live,
-            allocations: heap.allocations,
-            allocated: heap.allocated,
+            live: LIVE.load(Relaxed),
+            allocations: ALLOCATIONS.load(Relaxed),
+            allocated: ALLOCATED.load(Relaxed),
             packets,
         }
     }

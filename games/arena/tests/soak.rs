@@ -1,36 +1,26 @@
 //! Arena's won round again and again over the net: a server and two clients through
 //! `kepler-netsim` at 150 ms there and back with 2% loss. Each round must be won, and what arena
 //! keeps must not grow from round to round: the entities and the saved bytes of the server's and
-//! each client's world, the live heap, and the packets, allocations and allocated bytes of a
-//! round. Arena's own leak, such as an entity that a restart forgets or a buffer outside the
-//! world that keeps growing, shows here.
+//! each client's world, and the packets that a round sends. Arena's own leak, such as an entity
+//! that a restart forgets, shows here.
 //!
-//! Everything is counted, nothing is timed. The allocator is the soak gate's, from
-//! `crates/net/client/tests/counting`, and so are its limits for the heap, in
-//! `gates/baselines/soak.json`. `KEPLER_ARENA_SOAK_ROUNDS` plays more rounds, for a look by hand
-//! in a build for speed.
+//! Everything is counted, nothing is timed. The heap and the allocations per tick are the soak
+//! gate's, in `crates/net/client/tests/soak.rs`, on the test game: a counting allocator needs
+//! `unsafe`, which this test avoids. `KEPLER_ARENA_SOAK_ROUNDS` plays more rounds, for a look by
+//! hand in a build for speed.
 
 use kepler_arena::{Arena, DOCUMENTS, Input as Action, Outcome, Setup};
 use kepler_client::{Config, Predictor};
 use kepler_netsim::{Chance, Impairments, Network, Side};
 use kepler_replay::{Game, Header};
 use kepler_server::{Host, Note, Player, Time};
-use serde_json::Value;
 use std::{collections::BTreeMap, sync::Arc};
-
-#[path = "../../../crates/net/client/tests/counting/mod.rs"]
-mod counting;
-
-/// Counts what each thread allocates, so the other test here doesn't change the soak's numbers.
-#[global_allocator]
-static COUNTING: counting::Counting = counting::Counting;
 
 #[allow(dead_code)]
 #[path = "../examples/arena_digest.rs"]
 mod arena_digest;
 use arena_digest::{ROUND_WON, Step, steps};
 
-const LIMITS: &str = include_str!("../../../gates/baselines/soak.json");
 const TICK: Time = 16_667;
 /// Ticks before the first round starts, so that both clients joined and have a snapshot.
 const WAIT: u64 = 60;
@@ -106,8 +96,6 @@ struct Start {
     saved: Vec<usize>,
     /// The packets sent so far, both ways.
     packets: u64,
-    /// What this thread allocated so far, and holds.
-    heap: counting::Heap,
 }
 
 impl Start {
@@ -124,7 +112,6 @@ impl Start {
                 .iter()
                 .map(|s| s.network.stats(Side::A).sent + s.network.stats(Side::B).sent)
                 .sum(),
-            heap: counting::heap(),
         }
     }
 }
@@ -220,17 +207,9 @@ fn play(rounds: u64) -> Run {
     run
 }
 
-/// One counter of a start.
-type Measure = fn(&Start) -> u64;
-
 /// The problems of the starts after the first, the warm-up: each names the measure and both
 /// numbers.
-fn problems(starts: &[Start], limits: &Value) -> Vec<String> {
-    let limit = |name: &str| {
-        limits[name]
-            .as_f64()
-            .unwrap_or_else(|| panic!("no number {name} in gates/baselines/soak.json"))
-    };
+fn problems(starts: &[Start]) -> Vec<String> {
     assert!(
         starts.len() >= 4,
         "{} round starts are too few",
@@ -256,31 +235,13 @@ fn problems(starts: &[Start], limits: &Value) -> Vec<String> {
             }
         }
     }
-    let end = &starts[starts.len() - 1];
-    let growth = end.heap.live - warm.heap.live;
-    let slack = limit("live heap growth, bytes");
-    if growth as f64 > slack {
+    let per_round = |pair: &[Start]| pair[1].packets - pair[0].packets;
+    let first = per_round(&starts[1..3]);
+    let last = per_round(&starts[starts.len() - 2..]);
+    if last as f64 > first as f64 * (1.0 + PACKETS_SLACK / 100.0) {
         problems.push(format!(
-            "the live heap grew by {growth} bytes, from {} after the warm-up to {} at the end, \
-             more than the {slack} that gates/baselines/soak.json allows",
-            warm.heap.live, end.heap.live
+            "the packets of a round rose from {first} after the warm-up to {last} in the last"
         ));
-    }
-    let rise = limit("rise per tick, percent");
-    let (first, last) = (&starts[1..3], &starts[starts.len() - 2..]);
-    let per_round = |pair: &[Start], of: fn(&Start) -> u64| (of(&pair[1]) - of(&pair[0])) as f64;
-    let measures: [(&str, Measure, f64); 3] = [
-        ("packets", |s| s.packets, PACKETS_SLACK),
-        ("allocations", |s| s.heap.allocations, rise),
-        ("allocated bytes", |s| s.heap.allocated, rise),
-    ];
-    for (what, of, slack) in measures {
-        let (first, last) = (per_round(first, of), per_round(last, of));
-        if last > first * (1.0 + slack / 100.0) {
-            problems.push(format!(
-                "the {what} of a round rose from {first} after the warm-up to {last} in the last"
-            ));
-        }
     }
     problems
 }
@@ -299,59 +260,37 @@ fn arena_rounds_over_the_net_keep_no_more_each_time() {
     for (round, start) in run.starts.iter().enumerate() {
         println!("arena soak: round {round} starts with {start:?}");
     }
-    let limits: Value = serde_json::from_str(LIMITS).unwrap();
-    let found = problems(&run.starts, &limits);
+    let found = problems(&run.starts);
     assert!(found.is_empty(), "{}", found.join("\n"));
 }
 
-/// The check itself: more entities, more saved bytes, a growing heap and more packets,
-/// allocations or allocated bytes each fail it.
+/// The check itself: more entities, more saved bytes and more packets each fail it.
 #[test]
 fn the_check_names_what_grew() {
-    let limits: Value = serde_json::json!({
-        "live heap growth, bytes": 100,
-        "rise per tick, percent": 5,
-    });
     let start = |i: u64| Start {
         entities: vec![10, 10],
         saved: vec![1000, 1000],
         packets: 100 * i,
-        heap: counting::Heap {
-            live: 5000,
-            allocations: 1000 * i,
-            allocated: 20_000 * i,
-        },
     };
     let steady: Vec<Start> = (0..5).map(start).collect();
-    assert_eq!(problems(&steady, &limits), Vec::<String>::new());
+    assert_eq!(problems(&steady), Vec::<String>::new());
 
     let mut more = steady.clone();
     more[4].entities[1] = 11;
     more[3].saved[0] = 1011;
     more[4].packets = 410;
-    more[4].heap.live = 5101;
-    more[4].heap.allocations = 4051;
-    more[4].heap.allocated = 81_001;
-    let found = problems(&more, &limits);
+    let found = problems(&more);
     assert_eq!(
         found,
         [
             "world 0 saved 1011 bytes at the start of round 3, 1000 after the warm-up",
             "world 1 had 11 entities at the start of round 4, 10 after the warm-up",
-            "the live heap grew by 101 bytes, from 5000 after the warm-up to 5101 at the end, \
-             more than the 100 that gates/baselines/soak.json allows",
             "the packets of a round rose from 100 after the warm-up to 110 in the last",
-            "the allocations of a round rose from 1000 after the warm-up to 1051 in the last",
-            "the allocated bytes of a round rose from 20000 after the warm-up to 21001 in the \
-             last",
         ]
     );
     // Within the slack.
     let mut near = steady;
     near[3].saved[0] = 1010;
     near[4].packets = 405;
-    near[4].heap.live = 5100;
-    near[4].heap.allocations = 4050;
-    near[4].heap.allocated = 81_000;
-    assert_eq!(problems(&near, &limits), Vec::<String>::new());
+    assert_eq!(problems(&near), Vec::<String>::new());
 }
