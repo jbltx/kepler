@@ -113,8 +113,9 @@ impl Voice {
     /// doesn't loop is silence.
     fn at(&self, length: usize) -> f32 {
         let whole = self.read.floor();
-        // Within 2^53 samples, more than a lifetime: exact.
-        let at = whole as usize % length;
+        // In u64, not usize: on wasm32 a usize saturates after 2^32 samples, about 25 hours at
+        // 48 kHz, and a clip that doesn't loop may be read that far past its end.
+        let at = (whole as u64 % length as u64) as usize;
         let part = (self.read - whole) as f32;
         if part == 0.0 {
             return self.clip[at];
@@ -133,6 +134,11 @@ impl Voice {
     fn advance(&mut self, now: u64) {
         if now >= self.start {
             self.read += f64::from(self.play.pitch);
+            // A loop stays within its clip, so that its place keeps every bit on every platform.
+            let length = self.clip.len() as f64;
+            if self.play.looping && length > 0.0 && self.read >= length {
+                self.read %= length;
+            }
         }
         if let Some(glide) = &mut self.glide {
             let steps = glide.steps as f32;
@@ -392,4 +398,49 @@ fn assert_pitch(pitch: f32) {
 fn feed(bus: &mut Bus, frame: [f32; 2], amount: f32) {
     bus.input[0] += frame[0] * amount;
     bus.input[1] += frame[1] * amount;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn voice(looping: bool, pitch: f32) -> Voice {
+        Voice {
+            clip: Arc::from([0.0, 0.25, 0.5, 0.75, 1.0, 0.5, 0.0]),
+            play: Play {
+                looping,
+                pitch,
+                ..Play::default()
+            },
+            start: 0,
+            stop: None,
+            read: 0.0,
+            sides: (1.0, 1.0),
+            glide: None,
+        }
+    }
+
+    #[test]
+    fn a_loop_keeps_its_place_within_the_clip() {
+        for pitch in [1.0, 1.5, 2.0] {
+            let mut voice = voice(true, pitch);
+            for now in 0..100 {
+                voice.advance(now);
+                assert!(voice.read < 7.0, "pitch {pitch}: read {}", voice.read);
+            }
+        }
+    }
+
+    #[test]
+    fn far_past_its_end_the_place_in_a_clip_does_not_saturate() {
+        // 2^32 + 3 samples in: past where a usize saturates on wasm32.
+        let past = (1u64 << 32) + 3;
+        let at = (past % 7) as usize;
+        let mut voice = voice(false, 1.0);
+        voice.read = past as f64;
+        assert_eq!(voice.at(7), voice.clip[at]);
+        voice.read = past as f64 + 0.5;
+        let between = voice.clip[at] + (voice.clip[at + 1] - voice.clip[at]) * 0.5;
+        assert_eq!(voice.at(7), between);
+    }
 }
