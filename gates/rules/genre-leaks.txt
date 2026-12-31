@@ -43,7 +43,7 @@ apps/kepler/tests/serve_game.rs 121
 apps/kepler/tests/support/mod.rs 13
 apps/player/Cargo.toml 3
 apps/player/build.rs 4
-apps/player/src/arena.rs 415
+apps/player/src/arena.rs 414
 apps/player/src/bench.rs 10
 apps/player/src/bubbles.rs 34
 apps/player/src/calm.rs 1
@@ -95,8 +95,6 @@ crates/net/rollback/tests/checks.rs 12
 crates/net/rollback/tests/common/mod.rs 21
 crates/net/rollback/tests/late.rs 4
 crates/net/rollback/tests/soak.rs 5
-crates/present/anim/src/clips.rs 1
-crates/present/anim/src/markers.rs 1
 crates/present/input/src/store.rs 13
 crates/present/input/tests/remap.rs 32
 crates/present/input/tests/settings.rs 15

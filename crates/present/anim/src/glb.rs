@@ -1230,6 +1230,7 @@ impl File<'_, '_> {
             channels,
             markers: vec![],
             morphs,
+            loops: false,
         })
     }
 
