@@ -60,7 +60,7 @@ One issue per step, in this order:
 
 | Step | What | Done when |
 |---|---|---|
-| 0. Gate | `cargo xtask rules` refuses a dependency from `crates/` or `apps/` on `games/*` or `blocks/*`, and words that name one game or genre there | It fails on the `main` of 2026-12-31 and passes after step 7 |
+| 0. Gate | `cargo xtask rules` refuses a dependency from `crates/` or `apps/` on `games/*` or `blocks/*`, and words that name one game or genre there | Today's leaks are listed in `gates/rules/leaks.txt`, which may only shrink. A new leak fails. The list is empty after step 7 |
 | 1. Test game | `crates/sim/testgame`: a tiny game for the engine's tests. The net tests stop using arena, and arena's own end-to-end tests move to `games/arena/tests` | No crate under `crates/` depends on a game |
 | 2. Engine tables as data | The sound table and the animation states load from the project, like render presets | No game's files or names in `present/audio` or `present/anim` |
 | 3. Blocks carry code | `kepler-sdk` systems: Rust that runs each tick over the components it declares, natively or as sandboxed wasm. A block can carry any resource: systems, documents, models, sounds, shaders, screens, render stages. Decision 0002 changes with it | A block with a system runs the same natively, in wasm and on the web |

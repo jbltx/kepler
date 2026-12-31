@@ -33,6 +33,8 @@ When unsure, it's a block. Moving a block into the engine later is easy; taking 
 - A dependency, normal or dev, from anything under `crates/` or `apps/` on `games/*` or `blocks/*`, and any read of their files from there.
 - Words that name one game or genre in `crates/` and `apps/`, in code and docs, beyond `gates/rules/exceptions.txt`. Adding an exception loosens a gate, so it needs `gate-review`.
 
+The leaks found on 2026-12-31 are listed in `gates/rules/leaks.txt`. That list may only shrink: each cleanup step removes its lines, and it is empty when the cleanup ends.
+
 The review brief makes a leak a P1.
 
 ## Consequences
