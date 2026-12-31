@@ -18,6 +18,6 @@ Run the tests of the crates you changed, then the quick checks, then push. Run `
 
 Before every push: git fetch origin && git merge origin/main, and rerun the quick checks if anything came in. Also merge `origin/{branch}`: somebody else may have pushed to it. Never push over commits that you don't have, even without force.
 
-Timebox: the job ends at 90 minutes, setup included. If you can't finish within 70 minutes, push what works, say what is left in a comment on the PR, and stop. Then delete the coverage build to save disk: rm -rf "$(cargo metadata --no-deps --format-version 1 | jq -r .target_directory)/llvm-cov-target".
+Timebox: the job ends at 90 minutes, setup included. If you can't finish within 70 minutes, push what works, say what is left in a comment on the PR, and stop. Then delete the coverage build to save disk: target_dir=$(cargo metadata --no-deps --format-version 1 | jq -er .target_directory) && rm -rf "${target_dir:?}/llvm-cov-target".
 
 When you are done, reply to the owner's comment on the PR with what you pushed and how you checked it, and stop. The folder is deleted when you stop.
