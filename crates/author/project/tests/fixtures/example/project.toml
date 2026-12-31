@@ -1,0 +1,31 @@
+# A neutral project: one thing that moves when someone pushes it.
+name = "example"
+documents = ["entities"]
+input = ["input"]
+tick = ["motion/Move", "motion/Stop"]
+
+[[blocks]]
+name = "motion"
+path = "blocks/motion"
+# An empty module here: the loader checks that the file is there, and kepler-script reads it.
+code = "blocks/motion/motion.wasm"
+systems = ["Move", "Stop"]
+
+[presentation]
+screens = ["ui/hud.toml"]
+sounds = "sounds.toml"
+
+[[roles]]
+name = "pilot"
+seats = 1
+sets = ["Moving"]
+controls = ["mover-1"]
+
+[[roles]]
+name = "helper"
+takers = ["agent"]
+actions = ["Push"]
+controls = ["Mover"]
+
+[[roles]]
+name = "watcher"

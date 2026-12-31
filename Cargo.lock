@@ -2026,6 +2026,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "kepler-project"
+version = "0.0.0"
+dependencies = [
+ "kepler-content",
+ "serde",
+ "toml",
+]
+
+[[package]]
 name = "kepler-protocol"
 version = "0.0.0"
 dependencies = [
