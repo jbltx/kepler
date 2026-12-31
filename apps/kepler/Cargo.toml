@@ -19,6 +19,8 @@ kepler-hub = { workspace = true }
 kepler-netsim = { workspace = true }
 kepler-protocol = { workspace = true }
 kepler-replay = { workspace = true }
+# Not in the workspace's list yet: only the command line uses it so far.
+kepler-rollback = { path = "../../crates/net/rollback" }
 kepler-server = { workspace = true }
 kepler-ugas = { workspace = true }
 kepler-wire = { workspace = true }
@@ -30,5 +32,6 @@ serde_json = { workspace = true }
 tungstenite = { workspace = true }
 
 [dev-dependencies]
+kepler-ecs = { workspace = true }
 kepler-ui = { workspace = true }
 rcgen = { workspace = true }
