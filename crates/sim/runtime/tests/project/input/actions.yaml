@@ -10,3 +10,9 @@ kind: InputActionSet
 name: Moving
 actions:
   - Push
+---
+# No role has this set: only `helper` may pull, by its own list.
+kind: InputActionSet
+name: Pulling
+actions:
+  - Pull

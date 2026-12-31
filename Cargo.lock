@@ -2134,6 +2134,9 @@ dependencies = [
 name = "kepler-runtime-test-drift"
 version = "0.0.0"
 dependencies = [
+ "kepler-ecs",
+ "kepler-math",
+ "kepler-script",
  "kepler-sdk",
 ]
 
