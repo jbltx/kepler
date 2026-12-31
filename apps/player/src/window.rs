@@ -266,6 +266,21 @@ struct Open {
     frames: u32,
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     title: Title,
+    refresh: Refresh,
+}
+
+/// When the status line changes: every [`STATUS`] while the game goes on, on each frame while
+/// paused, and on the first frame after, so that it never shows a state the game has left.
+#[derive(Default)]
+struct Refresh {
+    was_paused: bool,
+}
+
+impl Refresh {
+    fn due(&mut self, took: Duration, paused: bool) -> bool {
+        let resumed = std::mem::replace(&mut self.was_paused, paused);
+        took >= STATUS || paused || resumed
+    }
 }
 
 /// The title of the native window, which changes only when its text does. A page has its own.
@@ -299,6 +314,7 @@ impl Open {
             frames: 0,
             // The window opens with this one.
             title: Title { shown: Some(NAME) },
+            refresh: Refresh::default(),
         })
     }
 
@@ -331,21 +347,14 @@ impl Open {
             signs,
             &picture.figures,
         );
-        let scale = self.window.scale_factor() as f32;
-        let world = crate::hud::World {
-            tags: &picture.tags,
-            view: &controls.view(),
-            occluders: things,
-        };
-        self.hud
-            .draw(&self.gpu, &frame, &world, &player.values(), scale);
-        self.window.pre_present_notify();
-        self.screen.show(&self.gpu, frame);
-
-        // While paused there is a frame only if something changed.
-        if self.took >= STATUS || player.is_paused() {
-            let time = if player.is_paused() {
+        // Before the HUD draws, so the frame shows its own tick and hash. While paused there is a
+        // frame only if something changed.
+        let paused = player.is_paused();
+        if self.refresh.due(self.took, paused) {
+            let time = if paused {
                 "paused".into()
+            } else if self.frames == 0 {
+                "-".into()
             } else {
                 format!(
                     "{:.1} ms",
@@ -359,12 +368,23 @@ impl Open {
             #[cfg(not(target_arch = "wasm32"))]
             {
                 self.hud.status = status;
-                if let Some(title) = self.title.next(player.is_paused()) {
+                if let Some(title) = self.title.next(paused) {
                     self.window.set_title(title);
                 }
             }
             (self.took, self.frames) = (Duration::ZERO, 0);
         }
+
+        let scale = self.window.scale_factor() as f32;
+        let world = crate::hud::World {
+            tags: &picture.tags,
+            view: &controls.view(),
+            occluders: things,
+        };
+        self.hud
+            .draw(&self.gpu, &frame, &world, &player.values(), scale);
+        self.window.pre_present_notify();
+        self.screen.show(&self.gpu, frame);
         Ok(true)
     }
 }
@@ -641,6 +661,19 @@ mod tests {
         }
         assert_eq!(set, [NAME_PAUSED, NAME]);
         assert_eq!(Title::default().next(false), Some(NAME));
+    }
+
+    /// Each paused frame, and the first one after, shows its own status: none keeps an old one.
+    #[test]
+    fn the_status_changes_with_each_paused_frame_and_on_resume() {
+        let mut refresh = Refresh::default();
+        let short = STATUS / 10;
+        assert!(!refresh.due(short, false));
+        assert!(refresh.due(STATUS, false));
+        assert!(refresh.due(Duration::ZERO, true));
+        assert!(refresh.due(Duration::ZERO, true));
+        assert!(refresh.due(short, false), "the frame after a pause");
+        assert!(!refresh.due(short, false));
     }
 
     #[test]
