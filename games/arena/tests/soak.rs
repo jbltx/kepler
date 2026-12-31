@@ -10,7 +10,8 @@
 //! allow it, and so do its limits for the heap, in `gates/baselines/soak.json`. The gate's own
 //! checks run here too. `KEPLER_ARENA_SOAK_ROUNDS` plays more rounds, for a look by hand in a
 //! build for speed: only the starts that the check compares are kept, so a long run doesn't grow
-//! the heap with its own history.
+//! the heap with its own history. They are printed once the run is over, not as they come: the
+//! test harness keeps what a test prints until the test ends.
 
 use kepler_arena::{Arena, DOCUMENTS, Input as Action, Outcome, Setup};
 use kepler_client::{Config, Predictor};
@@ -164,9 +165,9 @@ fn play(rounds: u64) -> Run {
     for step in 0..=WAIT + rounds * round {
         let time = step * TICK;
         if step >= WAIT && (step - WAIT).is_multiple_of(round) {
-            let start = Start::now(&host, &seats);
-            println!("arena soak: a round starts with {start:?}");
-            run.check.see(start);
+            // No print here: the test harness keeps what a test prints until it ends, on this
+            // thread's heap, so a print per round would grow the heap that the check measures.
+            run.check.see(Start::now(&host, &seats));
         }
         for seat in &mut seats {
             seat.network.advance_to(time);
@@ -272,6 +273,16 @@ impl Check {
         }
     }
 
+    /// The starts that the check compares, to print once the run is over.
+    fn kept(&self) -> [(&'static str, Option<&Start>); 4] {
+        [
+            ("after the warm-up", self.warm.as_ref()),
+            ("the one after", self.second.as_ref()),
+            ("the one before the end", self.before.as_ref()),
+            ("the end", self.last.as_ref()),
+        ]
+    }
+
     /// The problems of the whole run: each names the measure and both numbers.
     fn problems(self, limits: &Value) -> Vec<String> {
         assert!(self.seen >= 4, "{} round starts are too few", self.seen);
@@ -331,6 +342,9 @@ fn arena_rounds_over_the_net_keep_no_more_each_time() {
         run.won,
         run.lost
     );
+    for (when, start) in run.check.kept() {
+        println!("arena soak: the round start {when}: {start:?}");
+    }
     let limits: Value = serde_json::from_str(LIMITS).unwrap();
     let found = run.check.problems(&limits);
     assert!(found.is_empty(), "{}", found.join("\n"));
@@ -400,9 +414,10 @@ fn the_check_keeps_four_starts() {
     for i in 0..100 {
         check.see(start(i));
     }
-    let kept: Vec<u64> = [&check.warm, &check.second, &check.before, &check.last]
+    let kept: Vec<u64> = check
+        .kept()
         .into_iter()
-        .map(|s| s.as_ref().map_or(u64::MAX, |s| s.packets))
+        .map(|(_, s)| s.map_or(u64::MAX, |s| s.packets))
         .collect();
     assert_eq!(kept, [1, 2, 98, 99]);
     assert_eq!(check.seen, 100);
