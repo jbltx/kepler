@@ -9,6 +9,9 @@ trusted_actors: [jbltx]
 
 jobs:
   room: cargo xtask room
+  author:                      # the agents' commits name the owner; the steward app stays committer
+    name: Mickael Bonfill
+    email: jbltx@protonmail.com
   terminal: hc                  # agents run in hc terminals: herdr shows them, one space per repo
   env:                          # {tmp} is the job's own folder, deleted when the job ends
     CARGO_TARGET_DIR: "{tmp}/target"
