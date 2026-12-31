@@ -1,0 +1,421 @@
+//! Rollback for peer-to-peer games, such as fighting and racing games. No server runs the game:
+//! each peer runs it, guesses the inputs of the others, and runs again when a real one arrives.
+//!
+//! A [`Session`] runs one peer's copy of the game:
+//!
+//! - It keeps the snapshot of each tick from the oldest one that some player's input is still
+//!   missing for. Kepler's snapshots hold the whole state, seeded random streams included, so a tick
+//!   that runs again gives the same bits.
+//! - A player whose input for a tick hasn't arrived is guessed to hold the last input known of it.
+//! - When a real input arrives for a tick that ran with another guess, the next
+//!   [`advance`](Session::advance) loads the snapshot of that tick and runs again to the present,
+//!   within that frame, and says how many ticks it ran again.
+//! - The local player's input goes to a tick a few ticks ahead, the [input delay](Config::delay), so
+//!   that it often reaches the others in time and nothing runs again.
+//! - Peers send each other inputs only, never state. Each datagram carries every input that the
+//!   other peer hasn't acknowledged yet, so a lost one is sent again with the next.
+//!
+//! Like `kepler-client`, a session does no I/O and reads no clock: the caller passes a
+//! [`Transport`] to each other peer, and calls it once a frame.
+//!
+//! ```text
+//! each frame:
+//!     session.receive(peer, link)      for each other peer: inputs and acknowledgements
+//!     session.input(pad)               the local input, for a tick `delay` ahead
+//!     session.advance()                runs again from a wrong guess, then the next tick
+//!     session.send(peer, link)         for each other peer: the inputs it lacks
+//! ```
+
+use kepler_netsim::{Channel, SendError, Transport};
+use kepler_replay::Game;
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::fmt;
+
+/// A game that peers play together: each tick, it takes one input of each player.
+pub trait Pads: Game {
+    /// One player's input for one tick, such as the buttons held. A player whose input is missing is
+    /// guessed to hold the last one, so a pad should say what is held rather than what changed.
+    type Pad: Clone + PartialEq + Default + fmt::Debug + Serialize + DeserializeOwned;
+
+    /// Gives the game each player's pad for the tick that runs next, in the order of the players.
+    fn pads(&mut self, pads: &[Self::Pad]);
+}
+
+/// How a session runs. Every peer uses the same, except [`me`](Config::me).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Config {
+    /// How many players play, one per peer.
+    pub players: usize,
+    /// Which of them this peer is.
+    pub me: usize,
+    /// How many ticks after the frame it was given in a local input goes in. The first `delay`
+    /// ticks have the default pad for everybody.
+    pub delay: u64,
+    /// The most ticks that the session runs past the oldest tick that some input is missing for.
+    /// Past them it waits. It keeps one snapshot more than this.
+    pub window: u64,
+    /// The most inputs in one datagram.
+    pub most_pads: usize,
+}
+
+impl Config {
+    /// 2 ticks of input delay, and 8 ticks of window.
+    #[must_use]
+    pub const fn new(players: usize, me: usize) -> Self {
+        Config {
+            players,
+            me,
+            delay: 2,
+            window: 8,
+            most_pads: 32,
+        }
+    }
+}
+
+/// What went wrong.
+#[derive(Debug)]
+pub enum Error {
+    /// The game's state can't be saved or loaded, or a system wrote a NaN. The session can't go on.
+    Game(kepler_ecs::Error),
+    /// The transport refused a datagram.
+    Send(SendError),
+    /// The config can't work, and why.
+    Config(&'static str),
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Error::Game(e) => write!(f, "the game: {e}"),
+            Error::Send(e) => write!(f, "the transport: {e}"),
+            Error::Config(why) => write!(f, "the config: {why}"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+impl From<kepler_ecs::Error> for Error {
+    fn from(e: kepler_ecs::Error) -> Self {
+        Error::Game(e)
+    }
+}
+
+impl From<SendError> for Error {
+    fn from(e: SendError) -> Self {
+        Error::Send(e)
+    }
+}
+
+/// What one [`advance`](Session::advance) did.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Advance {
+    /// How many ticks it loaded back and ran again, because a guess was wrong. 0 if none.
+    pub rolled_back: u64,
+    /// Whether it ran the next tick. It waits while an input it needs is too old to guess.
+    pub ran: bool,
+}
+
+/// What happened in a session, counted.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Stats {
+    /// Frames that ran ticks again.
+    pub rollbacks: u64,
+    /// Ticks run again, in all.
+    pub rolled_back: u64,
+    /// The most ticks that one frame ran again.
+    pub most_rolled_back: u64,
+    /// Frames that waited for the inputs of others.
+    pub waited: u64,
+    /// Datagrams that weren't one of a session's.
+    pub dropped: u64,
+}
+
+/// Pads past this many ticks after the first one missing of a player are dropped: no peer runs
+/// that far ahead, so only a broken one sends them.
+const MOST_AHEAD: u64 = 1024;
+
+/// What peers send each other: inputs, and how far they have the receiver's.
+#[derive(Serialize, Deserialize)]
+struct Packet<P> {
+    /// The player who sends.
+    from: usize,
+    /// The first tick of the receiver's that the sender lacks the input of.
+    ack: u64,
+    /// The tick of the first pad.
+    first: u64,
+    pads: Vec<P>,
+}
+
+/// One peer's copy of the game.
+pub struct Session<G: Pads> {
+    config: Config,
+    game: G,
+    /// The tick that runs next, counted from the start of the session.
+    tick: u64,
+    /// The pads known of each player, by tick.
+    known: Vec<BTreeMap<u64, G::Pad>>,
+    /// Of each player, the first tick whose pad is missing. All before it are known.
+    next: Vec<u64>,
+    /// Of each other player, the first of the local ticks whose pad it lacks.
+    acked: Vec<u64>,
+    /// The pads that each tick ran with, from the oldest unconfirmed tick on.
+    used: BTreeMap<u64, Vec<G::Pad>>,
+    /// The state before each tick, from the oldest unconfirmed tick on.
+    snapshots: BTreeMap<u64, Vec<u8>>,
+    /// The oldest tick that ran with a wrong guess.
+    wrong: Option<u64>,
+    /// The ticks whose hash went into `hashes`.
+    settled: u64,
+    /// The hash of the state after each confirmed tick, until the caller takes them.
+    hashes: Vec<(u64, u64)>,
+    stats: Stats,
+}
+
+impl<G: Pads> Session<G> {
+    /// A session that starts from the game's present state, which must be the same on every peer.
+    ///
+    /// # Errors
+    /// If the config can't work, or the state can't be saved.
+    pub fn new(game: G, config: Config) -> Result<Self, Error> {
+        if config.players == 0 || config.me >= config.players {
+            return Err(Error::Config("`me` must be one of the players"));
+        }
+        if config.window == 0 || config.most_pads == 0 {
+            return Err(Error::Config("`window` and `most_pads` must be at least 1"));
+        }
+        let start: BTreeMap<u64, G::Pad> =
+            (0..config.delay).map(|t| (t, G::Pad::default())).collect();
+        let snapshots = BTreeMap::from([(0, game.world().save()?)]);
+        Ok(Session {
+            config,
+            game,
+            tick: 0,
+            known: vec![start; config.players],
+            next: vec![config.delay; config.players],
+            acked: vec![config.delay; config.players],
+            used: BTreeMap::new(),
+            snapshots,
+            wrong: None,
+            settled: 0,
+            hashes: vec![],
+            stats: Stats::default(),
+        })
+    }
+
+    /// The game, at the tick the session ran up to, guesses included.
+    #[must_use]
+    pub fn game(&self) -> &G {
+        &self.game
+    }
+
+    #[must_use]
+    pub fn config(&self) -> &Config {
+        &self.config
+    }
+
+    /// The tick that runs next, counted from the start of the session.
+    #[must_use]
+    pub fn tick(&self) -> u64 {
+        self.tick
+    }
+
+    /// The first tick that some player's input is missing for. Every tick before it is confirmed.
+    #[must_use]
+    pub fn confirmed(&self) -> u64 {
+        self.next.iter().copied().min().unwrap_or(0)
+    }
+
+    #[must_use]
+    pub fn stats(&self) -> Stats {
+        self.stats
+    }
+
+    /// The hash of the state after each tick that was confirmed since the last call, in order of
+    /// the ticks. Every peer gives the same hash for the same tick, unless the game isn't
+    /// deterministic.
+    pub fn take_hashes(&mut self) -> Vec<(u64, u64)> {
+        std::mem::take(&mut self.hashes)
+    }
+
+    /// The local player's input, for the first tick without one: given each frame, that is the
+    /// tick [`delay`](Config::delay) after the one that runs next. A tick that runs without one
+    /// takes the last one again. Returns the tick, or `None` while the session waits and every tick
+    /// up to the delay has its input.
+    pub fn input(&mut self, pad: G::Pad) -> Option<u64> {
+        let me = self.config.me;
+        let tick = self.next[me];
+        if tick > self.tick + self.config.delay {
+            return None;
+        }
+        self.known[me].insert(tick, pad);
+        self.next[me] = tick + 1;
+        Some(tick)
+    }
+
+    /// Reads what arrived from `peer` through `transport`: its inputs, and how far it has ours.
+    /// Returns how many of its inputs were new.
+    pub fn receive(&mut self, peer: usize, transport: &mut impl Transport) -> usize {
+        let mut new = 0;
+        while let Some(received) = transport.receive() {
+            let packet = (received.channel == Channel::Datagram)
+                .then(|| serde_json::from_slice::<Packet<G::Pad>>(&received.bytes).ok())
+                .flatten()
+                .filter(|p| p.from == peer && peer != self.config.me && peer < self.config.players);
+            match packet {
+                Some(packet) => new += self.take(packet),
+                None => self.stats.dropped += 1,
+            }
+        }
+        new
+    }
+
+    /// Sends `peer` the local inputs it lacks, at most [`Config::most_pads`], and how far this peer
+    /// has its own. What doesn't fit one datagram goes in more.
+    ///
+    /// # Errors
+    /// If the transport refuses, such as a datagram too small for even one pad.
+    pub fn send(&mut self, peer: usize, transport: &mut impl Transport) -> Result<(), Error> {
+        let me = self.config.me;
+        let ack = self.next[peer];
+        let pads: Vec<(u64, G::Pad)> = self.known[me]
+            .range(self.acked[peer]..self.next[me])
+            .take(self.config.most_pads)
+            .map(|(tick, pad)| (*tick, pad.clone()))
+            .collect();
+        let mut rest = pads.as_slice();
+        loop {
+            let mut count = rest.len();
+            let bytes = loop {
+                let packet = Packet {
+                    from: me,
+                    ack,
+                    first: rest.first().map_or(self.next[me], |(tick, _)| *tick),
+                    pads: rest[..count].iter().map(|(_, pad)| pad.clone()).collect(),
+                };
+                let bytes = serde_json::to_vec(&packet).expect("pads that serialize");
+                if bytes.len() <= transport.max_datagram() || count <= 1 {
+                    break bytes;
+                }
+                count /= 2;
+            };
+            transport.send(Channel::Datagram, bytes)?;
+            rest = &rest[count..];
+            if rest.is_empty() {
+                return Ok(());
+            }
+        }
+    }
+
+    /// Runs again from the oldest wrong guess to the present, then the next tick, unless that
+    /// would run too far past the inputs that are missing.
+    ///
+    /// # Errors
+    /// If a system wrote a NaN, or the state can't be saved or loaded.
+    pub fn advance(&mut self) -> Result<Advance, Error> {
+        let mut advance = Advance::default();
+        if let Some(wrong) = self.wrong.take() {
+            let to = self.tick;
+            self.game.world_mut().load(&self.snapshots[&wrong])?;
+            self.tick = wrong;
+            while self.tick < to {
+                self.step()?;
+            }
+            advance.rolled_back = to - wrong;
+            self.stats.rollbacks += 1;
+            self.stats.rolled_back += advance.rolled_back;
+            self.stats.most_rolled_back = self.stats.most_rolled_back.max(advance.rolled_back);
+        }
+        if self.tick < self.confirmed() + self.config.window {
+            self.step()?;
+            advance.ran = true;
+        } else {
+            self.stats.waited += 1;
+        }
+        self.settle();
+        Ok(advance)
+    }
+
+    /// Takes a packet of `packet.from`'s.
+    fn take(&mut self, packet: Packet<G::Pad>) -> usize {
+        let from = packet.from;
+        let me = self.config.me;
+        // Never past what was sent: a broken peer's ack would skip inputs.
+        self.acked[from] = self.acked[from].max(packet.ack.min(self.next[me]));
+        let mut new = 0;
+        for (tick, pad) in (packet.first..).zip(packet.pads) {
+            if tick < self.next[from] || tick > self.next[from] + MOST_AHEAD {
+                continue;
+            }
+            if self.known[from].contains_key(&tick) {
+                continue;
+            }
+            if self.used.get(&tick).is_some_and(|used| used[from] != pad) {
+                self.wrong = Some(self.wrong.map_or(tick, |w| w.min(tick)));
+            }
+            self.known[from].insert(tick, pad);
+            new += 1;
+        }
+        while self.known[from].contains_key(&self.next[from]) {
+            self.next[from] += 1;
+        }
+        new
+    }
+
+    /// The pad of `player` for `tick`: the real one, or the last one known before it.
+    fn pad(&self, player: usize, tick: u64) -> G::Pad {
+        let known = &self.known[player];
+        known
+            .range(..=tick)
+            .next_back()
+            .map(|(_, pad)| pad.clone())
+            .unwrap_or_default()
+    }
+
+    /// Runs the next tick and saves the state after it.
+    fn step(&mut self) -> Result<(), Error> {
+        let me = self.config.me;
+        if self.next[me] <= self.tick {
+            // No local input for this tick: the player holds the last one.
+            let pad = self.pad(me, self.tick);
+            self.input(pad);
+        }
+        let pads: Vec<G::Pad> = (0..self.config.players)
+            .map(|p| self.pad(p, self.tick))
+            .collect();
+        self.game.pads(&pads);
+        self.game.tick()?;
+        self.used.insert(self.tick, pads);
+        self.tick += 1;
+        self.snapshots.insert(self.tick, self.game.world().save()?);
+        Ok(())
+    }
+
+    /// Gives out the hash of each tick that is confirmed now, and forgets what no rollback needs.
+    fn settle(&mut self) {
+        let settled = self.confirmed().min(self.tick);
+        for tick in self.settled..settled {
+            let snapshot = &self.snapshots[&(tick + 1)];
+            // `World::save` puts the hash of the state in bytes 8 to 16.
+            let hash = u64::from_le_bytes(snapshot[8..16].try_into().expect("a snapshot's header"));
+            self.hashes.push((tick, hash));
+        }
+        self.settled = self.settled.max(settled);
+        self.snapshots = self.snapshots.split_off(&settled);
+        self.used = self.used.split_off(&settled);
+        let me = self.config.me;
+        let acked = (0..self.config.players)
+            .filter(|&p| p != me)
+            .map(|p| self.acked[p])
+            .min()
+            .unwrap_or(u64::MAX);
+        let keep = settled.saturating_sub(1);
+        for (player, known) in self.known.iter_mut().enumerate() {
+            // The last pad before `settled` stays, as the guess for the ticks after it.
+            let from = if player == me { keep.min(acked) } else { keep };
+            *known = known.split_off(&from);
+        }
+    }
+}
