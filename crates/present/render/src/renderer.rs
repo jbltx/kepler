@@ -4452,13 +4452,19 @@ mod tests {
 
         /// What the card itself holds: the buffers and textures alive, and their bytes, as wgpu
         /// counts them, come back to the same level for each preset after many switches. Only a
-        /// real card counts, and the noop device says zero, so CI's machine skips this.
+        /// real card counts, and the noop device says zero, so CI's machine checks only the calls.
         #[test]
         fn switching_presets_many_times_frees_the_buffers_and_textures_on_the_card() {
-            let Ok(gpu) = pollster::block_on(Gpu::new()) else {
-                use std::io::Write;
-                let _ = writeln!(std::io::stderr(), "SKIPPED the live buffers and textures");
-                return;
+            let (gpu, counts) = match pollster::block_on(Gpu::new()) {
+                Ok(gpu) => (gpu, true),
+                Err(e) => {
+                    use std::io::Write;
+                    let _ = writeln!(
+                        std::io::stderr(),
+                        "SKIPPED the live buffers and textures: {e}"
+                    );
+                    (Gpu::noop(), false)
+                }
             };
             let live = || {
                 let hal = gpu.device().get_internal_counters().hal;
@@ -4509,7 +4515,10 @@ mod tests {
                 }
             }
             // wgpu counts at all, so that equal levels mean something.
-            assert!(seen["none"][1] > 0, "{seen:?}");
+            assert_eq!(seen["none"][1] > 0, counts, "{seen:?}");
+            if !counts {
+                return;
+            }
             let textures = |name: &str| seen[name][1];
             assert!(
                 textures("high") > textures("low") && textures("low") > textures("none"),
