@@ -3,7 +3,9 @@
 
 use kepler_arena::{SCREEN_FLAGS, SCREEN_NUMBERS};
 use kepler_render::{Frame, Gpu, Overlay, Thing, View};
-use kepler_ui::{AtlasChange, Names, Painter, Screen, Tag, Values};
+use kepler_ui::{
+    Align, AtlasChange, Color, Direction, Names, Painter, Screen, Shown, ShownContent, Tag, Values,
+};
 use wgpu::TextureFormat;
 
 /// What arena's screens can show. [`ArenaShow`](crate::arena::ArenaShow) fills them in.
@@ -55,6 +57,31 @@ pub struct Hud {
     tags: (Painter, Overlay),
     /// Whether the menu of keys is open.
     pub keys: bool,
+    /// The player's own line, such as the tick, state hash and frame time. Empty shows nothing.
+    pub status: String,
+    /// For the status, over the screens.
+    status_layer: (Painter, Overlay),
+}
+
+/// The status line at the bottom left of the frame.
+fn status_line(text: &str) -> Shown {
+    let mut line = Shown::text(text, 13.0, Color([255, 255, 255, 200]));
+    line.padding = 6.0;
+    line.background = Some(Color([0x18, 0x1a, 0x22, 0xa0]));
+    Shown {
+        width: None,
+        height: None,
+        grow: 0.0,
+        padding: 8.0,
+        background: None,
+        content: ShownContent::Boxes {
+            direction: Direction::Column,
+            gap: 0.0,
+            align: Align::Start,
+            justify: Align::End,
+            children: vec![line],
+        },
+    }
 }
 
 impl Hud {
@@ -66,6 +93,8 @@ impl Hud {
             tags: (Painter::new(), Overlay::new(gpu, format)),
             screens,
             keys: false,
+            status: String::new(),
+            status_layer: (Painter::new(), Overlay::new(gpu, format)),
         }
     }
 
@@ -106,6 +135,13 @@ impl Hud {
             });
             overlay.draw(gpu, frame, &quads);
         }
+        let (painter, overlay) = &mut self.status_layer;
+        let shown = (!self.status.is_empty()).then(|| status_line(&self.status));
+        let quads = painter.paint(shown.as_ref(), frame.size(), scale, |change| match change {
+            AtlasChange::Resize(size) => overlay.resize_atlas(gpu, size),
+            AtlasChange::Write { at, size, pixels } => overlay.write_atlas(gpu, at, size, pixels),
+        });
+        overlay.draw(gpu, frame, &quads);
     }
 }
 
@@ -148,6 +184,7 @@ mod tests {
         };
         hud.draw(&gpu, &canvas.frame(), &world, &values, 1.0);
         hud.keys = true;
+        hud.status = "Playing | tick 12 | 00000000deadbeef | 8.0 ms".into();
         hud.draw(&gpu, &canvas.frame(), &world, &values, 2.0);
     }
 

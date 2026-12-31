@@ -49,8 +49,13 @@ macro_rules! sound {
     };
 }
 
-/// How often the title changes. A person can't read faster, and it isn't free.
-const TITLE: Duration = Duration::from_millis(250);
+/// How often the status line changes. A person can't read faster, and it isn't free.
+const STATUS: Duration = Duration::from_millis(250);
+/// The name of the native window. The tick, hash and frame time go in the overlay, not here: on
+/// macOS each new title leaks, and the frame time grows with it (#817).
+const NAME: &str = "Kepler";
+/// The name while paused.
+const NAME_PAUSED: &str = "Kepler (paused)";
 /// How long to wait before we look again whether somebody can see the window.
 const HIDDEN: Duration = Duration::from_millis(100);
 
@@ -79,7 +84,7 @@ pub fn play(
     server: Option<Box<dyn crate::join::Server<Input>>>,
 ) -> Result {
     let attributes = Window::default_attributes()
-        .with_title("Kepler")
+        .with_title(NAME)
         .with_inner_size(winit::dpi::LogicalSize::new(1280, 800));
     start(
         bodies,
@@ -256,9 +261,27 @@ struct Open {
     screen: Screen<Arc<Window>>,
     renderer: Renderer,
     hud: Hud,
-    /// How long the frames took since the title changed, and how many there were.
+    /// How long the frames took since the status changed, and how many there were.
     took: Duration,
     frames: u32,
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    title: Title,
+}
+
+/// The title of the native window, which changes only when its text does. A page has its own.
+#[derive(Default)]
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+struct Title {
+    shown: Option<&'static str>,
+}
+
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+impl Title {
+    /// The title to give the window, if it isn't the one it has.
+    fn next(&mut self, paused: bool) -> Option<&'static str> {
+        let title = if paused { NAME_PAUSED } else { NAME };
+        (self.shown.replace(title) != Some(title)).then_some(title)
+    }
 }
 
 impl Open {
@@ -274,6 +297,8 @@ impl Open {
             screen,
             took: Duration::ZERO,
             frames: 0,
+            // The window opens with this one.
+            title: Title { shown: Some(NAME) },
         })
     }
 
@@ -318,7 +343,7 @@ impl Open {
         self.screen.show(&self.gpu, frame);
 
         // While paused there is a frame only if something changed.
-        if self.took >= TITLE || player.is_paused() {
+        if self.took >= STATUS || player.is_paused() {
             let time = if player.is_paused() {
                 "paused".into()
             } else {
@@ -328,11 +353,16 @@ impl Open {
                 )
             };
             let (tick, hash) = (player.ticks(), player.hash()?);
-            let title = format!("{} | tick {tick} | {hash:016x} | {time}", player.status());
+            let status = format!("{} | tick {tick} | {hash:016x} | {time}", player.status());
             #[cfg(target_arch = "wasm32")]
-            crate::web::status(&title);
+            crate::web::status(&status);
             #[cfg(not(target_arch = "wasm32"))]
-            self.window.set_title(&title);
+            {
+                self.hud.status = status;
+                if let Some(title) = self.title.next(player.is_paused()) {
+                    self.window.set_title(title);
+                }
+            }
             (self.took, self.frames) = (Duration::ZERO, 0);
         }
         Ok(true)
@@ -599,6 +629,19 @@ mod tests {
     use super::*;
     use kepler_input::Mode;
     use winit::keyboard::KeyCode;
+
+    /// Thousands of status changes, and the window gets a new title only when it pauses or goes on.
+    #[test]
+    fn the_title_changes_only_with_its_text() {
+        let mut title = Title { shown: Some(NAME) };
+        let mut set = vec![];
+        for frame in 0..10_000 {
+            let paused = (3000..3010).contains(&frame);
+            set.extend(title.next(paused));
+        }
+        assert_eq!(set, [NAME_PAUSED, NAME]);
+        assert_eq!(Title::default().next(false), Some(NAME));
+    }
 
     #[test]
     fn a_key_of_the_game_is_never_a_shortcut() {
