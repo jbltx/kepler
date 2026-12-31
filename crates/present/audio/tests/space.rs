@@ -1,6 +1,7 @@
 //! Where a sound is heard from, without a device.
 
-use kepler_audio::space::{Curve, Listener, Space};
+use kepler_audio::space::{Curve, Listener, Scene, Space};
+use std::collections::BTreeMap;
 
 const NEAR: f32 = 2.0;
 const FAR: f32 = 40.0;
@@ -98,4 +99,24 @@ fn a_place_that_is_not_finite_is_silent_and_not_nan() {
     assert_eq!((heard.gain, heard.pan, heard.pitch), (0.0, 0.0, 1.0));
     let far = space.hear(&listener, [0.0; 3], [f32::INFINITY, 0.0, 0.0], [0.0; 3]);
     assert_eq!(far.gain, 0.0);
+}
+
+#[test]
+fn a_place_after_no_time_has_no_velocity_left_over() {
+    let listener = Listener::looking([0.0; 3], [0.0, 0.0, -1.0]);
+    let mut scene = Scene::new(Space::default());
+    let at = |z| BTreeMap::from([(1, [0.0, 0.0, z])]);
+    scene.place(listener, &at(-20.0), 0.0);
+    // 10 units a second towards the listener.
+    scene.place(listener, &at(-10.0), 1.0);
+    assert!(scene.hear(1).unwrap().pitch > 1.0);
+    // Put somewhere else at once, as after a restart: it doesn't move, so no Doppler.
+    scene.place(listener, &at(-30.0), 0.0);
+    assert_eq!(scene.hear(1).unwrap().pitch, 1.0);
+    // The same for the listener.
+    let ahead = Listener::looking([0.0, 0.0, -5.0], [0.0, 0.0, -6.0]);
+    scene.place(ahead, &at(-30.0), 1.0);
+    assert!(scene.hear(1).unwrap().pitch > 1.0);
+    scene.place(ahead, &at(-30.0), 0.0);
+    assert_eq!(scene.hear(1).unwrap().pitch, 1.0);
 }

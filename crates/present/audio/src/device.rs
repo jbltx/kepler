@@ -5,7 +5,7 @@ use crate::space::{Listener, Point, Scene, Space};
 use crate::{Action, Clip, Files, Graph, Play, RATE, SOUNDS, VoiceId, synthesize};
 use rodio::source::UniformSourceIterator;
 use rodio::{Decoder, MixerDeviceSink, Source, buffer::SamplesBuffer, mixer::Mixer};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Cursor;
 use std::num::NonZero;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -125,6 +125,9 @@ impl Mix {
     fn act(&mut self, action: Action, from: Option<u64>) {
         let mut graph = self.graph.lock().unwrap_or_else(PoisonError::into_inner);
         let now = graph.now();
+        // A loop is one for all who hold it, such as two in the lava: it can't follow one of them,
+        // so it plays from the listener.
+        let from = from.filter(|_| !matches!(action, Action::Start(_)));
         // A sound from an emitter that the scene doesn't know yet plays from the listener.
         let heard = from.and_then(|from| self.scene.hear(from));
         let placed = |play: Play| match heard {
@@ -177,6 +180,8 @@ impl Mix {
         self.scene.place(listener, emitters, seconds);
         let mut graph = self.graph.lock().unwrap_or_else(PoisonError::into_inner);
         self.placed.retain(|voice, _| graph.has(*voice));
+        let playing: BTreeSet<u64> = self.placed.values().map(|&(from, _)| from).collect();
+        self.scene.release(|id| playing.contains(&id));
         for (&voice, &(from, volume)) in &self.placed {
             if let Some(steer) = self.scene.hear(from) {
                 let gain = volume * steer.gain;
@@ -543,6 +548,72 @@ mod tests {
         let away = scene.hear(GOBLIN).unwrap().pitch;
         assert!((away - 343.0 / 353.0).abs() < 1e-6, "{away}");
         assert_eq!(scene.hear(GOBLIN + 1), None, "an emitter it doesn't know");
+    }
+
+    #[test]
+    fn a_loop_two_hold_stays_where_it_is_when_one_of_them_goes() {
+        let tone: Vec<i16> = (0..2 * RATE)
+            .map(|i| if i % 2 == 0 { 2_000 } else { -2_000 })
+            .collect();
+        let (audio, mut output) = open_stereo(&[("lava-loop.wav", wav(&tone))]);
+        let curve = Curve::Inverse {
+            near: 2.0,
+            far: 40.0,
+        };
+        let mut audio = audio.with_space(Space {
+            curve,
+            ..Space::default()
+        });
+        let listener = Listener::looking([0.0; 3], [0.0, 0.0, -1.0]);
+        let (first, second) = (GOBLIN, GOBLIN + 1);
+        let near = BTreeMap::from([(first, [0.0, 0.0, -1.0]), (second, [0.0, 0.0, -1.0])]);
+        audio.place(listener, &near, 0.0);
+        let lava = |kind, from| Cue::new("GameplayCue.Lava.Burn", "", kind).from(from);
+        audio.hear(&lava(Kind::Add, first));
+        audio.hear(&lava(Kind::Add, second));
+        heard(&mut output, 0.2);
+        let (left, right) = energies(&mut output, 0.1);
+        let before = left + right;
+        assert!(before > 0.0);
+        // The first walks out of the lava and far away. The second still burns.
+        audio.hear(&lava(Kind::Remove, first));
+        let apart = BTreeMap::from([(first, [0.0, 0.0, -40.0]), (second, [0.0, 0.0, -1.0])]);
+        audio.place(listener, &apart, 0.0);
+        heard(&mut output, 0.1);
+        let (left, right) = energies(&mut output, 0.1);
+        let after = left + right;
+        assert!(
+            (after - before).abs() < 0.01 * before,
+            "{after}, not {before}"
+        );
+    }
+
+    #[test]
+    fn an_emitter_that_left_is_forgotten_once_its_sound_ends() {
+        let tone: Vec<i16> = (0..RATE / 10)
+            .map(|i| if i % 2 == 0 { 8_000 } else { -8_000 })
+            .collect();
+        let (audio, mut output) = open_stereo(&[("goblin-claw.wav", wav(&tone))]);
+        let mut audio = audio;
+        let listener = Listener::looking([0.0; 3], [0.0, 0.0, -1.0]);
+        let (goblin, quiet) = (GOBLIN, GOBLIN + 1);
+        let both = BTreeMap::from([(goblin, [0.0, 0.0, -5.0]), (quiet, [3.0, 0.0, -5.0])]);
+        audio.place(listener, &both, 0.0);
+        let cue = Cue::new(
+            "GameplayCue.Character.Damage",
+            "GoblinClawEffect",
+            Kind::Execute,
+        );
+        audio.hear(&cue.from(goblin));
+        let scene = |audio: &Audio| audio.device.as_ref().unwrap().mix.scene.clone();
+        // Both despawn. The one without a sound goes at once, the goblin's claw still plays.
+        audio.place(listener, &BTreeMap::new(), 0.0);
+        assert_eq!(scene(&audio).hear(quiet), None);
+        assert!(scene(&audio).hear(goblin).is_some());
+        // Once the claw is over, the goblin goes too.
+        heard(&mut output, 0.5);
+        audio.place(listener, &BTreeMap::new(), 0.0);
+        assert_eq!(scene(&audio).hear(goblin), None);
     }
 
     #[test]

@@ -287,7 +287,7 @@ fn a_fixed_graph_gives_the_same_bits_natively_and_as_wasm() {
     assert!(out.iter().any(|s| s.abs() > 0.1), "it plays");
     assert_eq!(
         format!("{:016x}", graph_digest::graph_digest()),
-        "29f670a3fd11e7c9"
+        "832a6b8932afdf96"
     );
 }
 

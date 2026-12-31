@@ -219,8 +219,14 @@ impl ArenaShow {
             if kind == Kind::Execute {
                 self.flashes.insert(cued.target, tick);
             }
-            // Heard from whom it happens to, such as the goblin that the fireball hits.
-            self.cue(Cue::new(cued.tag, cued.effect, kind).from(cued.target.to_bits()));
+            // Heard from whom it happens to, such as the goblin that the fireball hits. A loop, such
+            // as the lava, is one for all who hold it: it follows none of them.
+            let cue = Cue::new(cued.tag, cued.effect, kind);
+            self.cue(if kind == Kind::Execute {
+                cue.from(cued.target.to_bits())
+            } else {
+                cue
+            });
         }
         self.flashes.retain(|_, at| tick - *at < FLASH);
         let burning: BTreeSet<_> = arena
@@ -1535,7 +1541,7 @@ mod tests {
         let mut follow = Follow::new(&setup);
         let mut arena = show.start();
         let (mut voices, mut actions) = (Voices::default(), vec![]);
-        let (mut flashes, mut embers, mut hits_from_goblin) = (0, 0, 0);
+        let (mut flashes, mut embers, mut hits_from_goblin, mut lava_cues) = (0, 0, 0, 0);
         for tick in 0..600 {
             for (_, key, down) in hashes::ARENA.iter().filter(|(at, ..)| *at == tick) {
                 for input in follow.key(key, *down) {
@@ -1557,6 +1563,14 @@ mod tests {
                 hits_from_goblin += 1;
                 assert!(places.contains_key(&goblin));
             }
+            // The lava is one rumble for all who burn: its start and stop follow none of them.
+            for cue in heard
+                .iter()
+                .filter(|cue| cue.tag == LAVA_CUE && cue.kind != Kind::Execute)
+            {
+                lava_cues += 1;
+                assert_eq!(cue.from, None, "{cue:?}");
+            }
             let goblin = parts(&seen, &arena, "goblin-1", part::FLASH, 1);
             flashes += goblin.len();
             embers += parts(&seen, &arena, "player-1", part::EMBERS, 8).len();
@@ -1574,6 +1588,7 @@ mod tests {
         let plays = actions.iter().filter(|a| **a == Action::Play(fireball));
         assert_eq!(plays.count(), 2);
         assert_eq!(hits_from_goblin, 2);
+        assert!(lava_cues >= 2, "{lava_cues}");
         let cast = sound_for(CAST_CUE, "").unwrap();
         let casts = actions.iter().filter(|a| **a == Action::Play(cast));
         assert_eq!(casts.count(), 2, "the hero casts twice");

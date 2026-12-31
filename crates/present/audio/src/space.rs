@@ -138,6 +138,8 @@ impl Space {
 struct Emitter {
     at: Point,
     velocity: Point,
+    /// Whether the last [`Scene::place`] named it.
+    here: bool,
 }
 
 /// The listener and the emitters, as the game shows them each frame. Velocities follow from how
@@ -147,7 +149,7 @@ pub struct Scene {
     space: Space,
     listener: Option<(Listener, Point)>,
     /// By the number of what makes the sound, such as its entity. One that leaves keeps its last
-    /// place: its sound may still play.
+    /// place while its sound may still play: see [`Scene::release`].
     emitters: BTreeMap<u64, Emitter>,
 }
 
@@ -176,7 +178,8 @@ impl Scene {
         };
         let velocity = |before: Point, now: Point, was: Point| {
             if follow == 0.0 {
-                return was;
+                // No time passed: no way to tell a velocity, and no Doppler left over.
+                return [0.0; 3];
             }
             let raw = sub(now, before).map(|d| d / seconds);
             let v: Point = std::array::from_fn(|i| was[i] + (raw[i] - was[i]) * follow);
@@ -196,10 +199,12 @@ impl Scene {
                 Some(before) => Emitter {
                     at,
                     velocity: velocity(before.at, at, before.velocity),
+                    here: true,
                 },
                 None => Emitter {
                     at,
                     velocity: [0.0; 3],
+                    here: true,
                 },
             };
             self.emitters.insert(id, emitter);
@@ -208,8 +213,16 @@ impl Scene {
         for (id, emitter) in &mut self.emitters {
             if !emitters.contains_key(id) {
                 emitter.velocity = [0.0; 3];
+                emitter.here = false;
             }
         }
+    }
+
+    /// Forgets each emitter that the last [`Scene::place`] didn't name, unless `playing` says a
+    /// sound still plays from it. Without this, a game that spawns and despawns keeps them all.
+    pub fn release(&mut self, playing: impl Fn(u64) -> bool) {
+        self.emitters
+            .retain(|&id, emitter| emitter.here || playing(id));
     }
 
     /// How the sound of `emitter` is heard now. `None` without a listener or without that emitter:
