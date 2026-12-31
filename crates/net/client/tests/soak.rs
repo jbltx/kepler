@@ -10,7 +10,7 @@
 //! It takes minutes in a debug build, so the tests skip it. `cargo xtask soak` runs it in a build
 //! for speed, as part of `cargo xtask gate`.
 
-use kepler_arena::{Arena, DOCUMENTS, Input as Action, Setup};
+use kepler_arena::{Arena, DOCUMENTS, Input as Action, Outcome, Setup};
 use kepler_client::{Config, Predictor};
 use kepler_netsim::{Chance, Impairments, Network, Side};
 use kepler_replay::Header;
@@ -78,7 +78,7 @@ static COUNTING: Counting = Counting;
 const LIMITS: &str = include_str!("../../../../gates/baselines/soak.json");
 /// 30 minutes at 60 ticks a second.
 const TICKS: u64 = 30 * 60 * 60;
-/// Fewer ticks, for a quick look by hand. The gate never sets it.
+/// Fewer ticks, for a quick look by hand. `cargo xtask soak` takes it away.
 const TICKS_VAR: &str = "KEPLER_SOAK_TICKS";
 const TICK: Time = 16_667;
 /// Ticks before the first round starts, so that both clients joined and have a snapshot.
@@ -181,8 +181,25 @@ impl PerTick {
     }
 }
 
-/// Plays rounds until `ticks` ran, and gives the counters at the start of each round.
-fn play(ticks: u64) -> (Vec<Counters>, u64) {
+/// What a run did, besides its counters: an idle game would also keep them flat.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Progress {
+    /// The clients that the server let in.
+    joined: u64,
+    /// The rounds that the server's game won, and lost.
+    won: u64,
+    lost: u64,
+}
+
+/// A run: the counters at the start of each round, the length of a round, and what it did.
+struct Run {
+    starts: Vec<Counters>,
+    round: u64,
+    progress: Progress,
+}
+
+/// Plays rounds until `ticks` ran.
+fn play(ticks: u64) -> Run {
     let setup = Arc::new(Setup::from_texts(&DOCUMENTS).unwrap());
     let (script, round) = script(&setup);
     let mut host = Host::new(
@@ -200,6 +217,8 @@ fn play(ticks: u64) -> (Vec<Counters>, u64) {
     // The client's tick at which the player gave its next inputs, round by round.
     let mut given = 0;
     let mut starts = vec![];
+    let mut progress = Progress::default();
+    let mut outcome = None;
 
     for step in 0..ticks {
         let time = step * TICK;
@@ -211,12 +230,22 @@ fn play(ticks: u64) -> (Vec<Counters>, u64) {
             let link = &mut seat.network.endpoint(Side::A);
             for note in host.receive(seat.player, link, time).unwrap() {
                 match note {
-                    Note::Joined | Note::Queued { .. } | Note::Input { .. } => {}
+                    Note::Joined => progress.joined += 1,
+                    Note::Queued { .. } | Note::Input { .. } => {}
                     other => panic!("tick {step}: {other:?}"),
                 }
             }
         }
         host.tick(time).unwrap();
+        let now = host.game().outcome();
+        if now != outcome {
+            match now {
+                Some(Outcome::Won) => progress.won += 1,
+                Some(Outcome::Lost) => progress.lost += 1,
+                None => {}
+            }
+            outcome = now;
+        }
         for seat in &mut seats {
             if host.players().any(|p| p == seat.player) {
                 host.send(seat.player, &mut seat.network.endpoint(Side::A))
@@ -246,13 +275,38 @@ fn play(ticks: u64) -> (Vec<Counters>, u64) {
             predictor.send(link, now).unwrap();
         }
     }
-    (starts, round)
+    Run {
+        starts,
+        round,
+        progress,
+    }
 }
 
 fn limit(limits: &Value, name: &str) -> f64 {
     limits[name]
         .as_f64()
         .unwrap_or_else(|| panic!("no number {name} in gates/baselines/soak.json"))
+}
+
+/// The clients that play: one plays, one watches.
+const SEATS: u64 = 2;
+
+/// Whether the game was played at all: every client joined, and the server's game won each
+/// round that the counters measure, and lost none. The last round may end early.
+fn played(progress: Progress, rounds: usize) -> Vec<String> {
+    let mut problems = vec![];
+    if progress.joined != SEATS {
+        problems.push(format!("{} of the {SEATS} clients joined", progress.joined));
+    }
+    let wanted = rounds.saturating_sub(1) as u64;
+    if progress.won < wanted || progress.lost > 0 {
+        problems.push(format!(
+            "the server's game won {} rounds and lost {}, of {rounds} that started: each but the \
+             last should be won",
+            progress.won, progress.lost
+        ));
+    }
+    problems
 }
 
 /// The problems of a run: each names the measure and both numbers.
@@ -312,8 +366,10 @@ fn problems(starts: &[Counters], round: u64, limits: &Value) -> Vec<String> {
 fn thirty_minutes_of_arena_leak_nothing_and_get_no_slower() {
     let ticks = std::env::var(TICKS_VAR).map_or(TICKS, |t| t.parse().expect(TICKS_VAR));
     let limits: Value = serde_json::from_str(LIMITS).unwrap();
-    let (starts, round) = play(ticks);
-    let problems = problems(&starts, round, &limits);
+    let run = play(ticks);
+    println!("soak: {ticks} ticks, {:?}", run.progress);
+    let mut problems = played(run.progress, run.starts.len());
+    problems.extend(self::problems(&run.starts, run.round, &limits));
     assert!(problems.is_empty(), "{}", problems.join("\n"));
 }
 
@@ -352,4 +408,38 @@ fn the_check_names_a_leak_and_a_rise() {
         found[0].contains("allocations per tick rose from 10.00 in the first window to 11.50"),
         "{found:?}"
     );
+}
+
+/// A game that nobody plays keeps the counters flat too: the check sees that it wasn't played.
+#[test]
+fn the_check_names_an_idle_game() {
+    let played_all = Progress {
+        joined: 2,
+        won: 7,
+        lost: 0,
+    };
+    assert_eq!(played(played_all, 8), Vec::<String>::new());
+
+    let idle = Progress {
+        joined: 2,
+        ..Progress::default()
+    };
+    let found = played(idle, 8);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(
+        found[0].contains("won 0 rounds and lost 0, of 8"),
+        "{found:?}"
+    );
+
+    let alone = Progress {
+        joined: 1,
+        ..played_all
+    };
+    assert_eq!(played(alone, 8), vec!["1 of the 2 clients joined"]);
+
+    let lost = Progress {
+        lost: 1,
+        ..played_all
+    };
+    assert_eq!(played(lost, 8).len(), 1);
 }
