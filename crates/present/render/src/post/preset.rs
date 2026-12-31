@@ -387,10 +387,9 @@ mod tests {
         use = \"tone_map\"
     ";
 
-    /// Arena's files, read here so that the renderer's tests don't build the game. The frames
-    /// gate follows each dependency of the renderer, also those of its tests.
-    const ARENA_POST: &str = include_str!("../../../../../games/arena/render/post.toml");
-    const ARENA_PRESETS: &str = include_str!("../../../../../games/arena/render/presets.toml");
+    /// A project's files of its own: the renderer's tests read no game.
+    const PROJECT_POST: &str = include_str!("../../tests/fixture/presets/post.toml");
+    const PROJECT_PRESETS: &str = include_str!("../../tests/fixture/presets/presets.toml");
 
     fn error(presets: &str) -> String {
         match Presets::new(presets, POST) {
@@ -400,8 +399,8 @@ mod tests {
     }
 
     #[test]
-    fn arena_has_low_and_high_and_each_passes_on_its_platforms() {
-        let presets = Presets::new(ARENA_PRESETS, ARENA_POST).unwrap();
+    fn a_project_with_low_and_high_passes_each_on_its_platforms() {
+        let presets = Presets::new(PROJECT_PRESETS, PROJECT_POST).unwrap();
         let checked = presets.check(&Stages::built_in()).unwrap();
         let names: Vec<_> = presets.names().collect();
         assert!(

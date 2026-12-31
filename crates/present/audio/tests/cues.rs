@@ -1,59 +1,101 @@
 //! Which sound each cue plays, and when.
 
 use kepler_audio::{
-    Action, Audio, Cue, Kind, Placeholder, RATE, SOUNDS, Voices, sound_for, synthesize,
+    Action, Audio, Cue, Kind, Placeholder, RATE, Sound, Sounds, Voices, synthesize,
 };
-use std::collections::BTreeSet;
 
-const DAMAGE: &str = "GameplayCue.Character.Damage";
-const LAVA: &str = "GameplayCue.Lava.Burn";
+const DAMAGE: &str = "GameplayCue.Unit.Damage";
+const BURN: &str = "GameplayCue.Unit.Burn";
+const SOUNDS: &str = include_str!("fixture/sounds.toml");
+
+fn sounds() -> Sounds {
+    Sounds::new(SOUNDS).unwrap()
+}
+
+fn sound(tag: &str, effect: &str) -> Sound {
+    sounds().get(tag, effect).unwrap().clone()
+}
 
 fn cue(tag: &str, effect: &str, kind: Kind) -> Cue {
     Cue::new(tag, effect, kind)
 }
 
 #[test]
-fn fireball_and_lava_have_their_own_sounds() {
-    let fireball = sound_for(DAMAGE, "SimpleDamageEffect").unwrap();
+fn a_cue_picks_the_entry_of_its_effect_first() {
+    let sounds = sounds();
+    let hit = sounds.get(DAMAGE, "GE_Damage").unwrap();
     assert_eq!(
-        (fireball.file, fireball.placeholder, fireball.looping),
-        ("fireball-impact.wav", Placeholder::Burst, false)
+        (hit.file.as_str(), hit.placeholder, hit.looping, hit.volume),
+        ("hit.wav", Placeholder::Noise, false, 1.05)
     );
-    let lava = sound_for(LAVA, "LavaBurnEffect").unwrap();
+    let burn = sounds.get(BURN, "GE_Burn").unwrap();
     assert_eq!(
-        (lava.file, lava.placeholder, lava.looping),
-        ("lava-loop.wav", Placeholder::Rumble, true)
+        (burn.file.as_str(), burn.placeholder, burn.looping),
+        ("burn.wav", Placeholder::Drone, true)
     );
-    // Another effect with the tag of the fireball, such as a claw, sounds different.
-    let claw = sound_for(DAMAGE, "GoblinClawEffect").unwrap();
-    assert_eq!(claw.file, "goblin-claw.wav");
-    assert_eq!(sound_for("GameplayCue.Nothing", "SimpleDamageEffect"), None);
+    // Another effect with the tag of the hit sounds different.
+    let strike = sounds.get(DAMAGE, "GE_Strike").unwrap();
+    assert_eq!(strike.file, "strike.wav");
+    assert_eq!(sounds.get("GameplayCue.Nothing", "GE_Damage"), None);
+    assert!(sounds.loops(BURN, "") && !sounds.loops(DAMAGE, "GE_Damage"));
+    assert_eq!(sounds.len(), 3);
 }
 
 #[test]
-fn each_sound_has_its_own_file() {
-    let files: BTreeSet<_> = SOUNDS.iter().map(|s| s.file).collect();
-    assert_eq!(files.len(), SOUNDS.len());
-    for sound in &SOUNDS {
-        assert!(sound.file.ends_with(".wav"), "{}", sound.file);
-        // Louder than four times would clip all but the quietest file.
-        assert!(sound.volume > 0.0 && sound.volume <= 4.0, "{}", sound.file);
-        // Otherwise the entry for any effect would hide it.
-        if sound.effect.is_some() {
-            let first = SOUNDS.iter().position(|s| s.tag == sound.tag).unwrap();
-            assert_eq!(SOUNDS[first].effect, sound.effect, "{}", sound.file);
-        }
+fn the_engine_ships_no_sounds() {
+    let none = Sounds::default();
+    assert!(none.is_empty());
+    assert_eq!(Sounds::new("").unwrap(), none);
+    let mut voices = Voices::default();
+    assert_eq!(voices.cue(&cue(DAMAGE, "GE_Damage", Kind::Execute)), None);
+}
+
+#[test]
+fn defaults_fill_what_an_entry_leaves_out() {
+    let sounds = Sounds::new("[[sound]]\ntag = \"T\"\nfile = \"t.wav\"\nplaceholder = \"knock\"\n");
+    let sound = sounds.unwrap().get("T", "any").unwrap().clone();
+    assert_eq!(
+        (sound.effect, sound.looping, sound.volume),
+        (None, false, 1.0)
+    );
+}
+
+#[test]
+fn wrong_sounds_say_what_is_wrong() {
+    let entry = |tag: &str, effect: &str, file: &str, extra: &str| {
+        format!(
+            "[[sound]]\ntag = \"{tag}\"\n{effect}file = \"{file}\"\nplaceholder = \"noise\"\n{extra}\n"
+        )
+    };
+    let error = |text: String| Sounds::new(&text).unwrap_err();
+    let twice = entry("A", "", "a.wav", "") + &entry("B", "", "a.wav", "");
+    assert_eq!(
+        error(twice),
+        "sounds.toml: a.wav: another sound has this file"
+    );
+    for volume in ["0.0", "-1.0", "4.5", "nan"] {
+        let loud = entry("A", "", "a.wav", &format!("volume = {volume}"));
+        assert!(
+            error(loud).ends_with("its volume isn't above 0 and at most 4"),
+            "{volume}"
+        );
     }
+    let hidden = entry("A", "", "a.wav", "") + &entry("A", "effect = \"E\"\n", "b.wav", "");
+    assert!(error(hidden).ends_with("comes first and hides it"));
+    let fire = "[[sound]]\ntag = \"A\"\nfile = \"a.wav\"\nplaceholder = \"burst\"\n";
+    assert!(error(fire.into()).starts_with("sounds.toml: "));
+    let unknown = entry("A", "", "a.wav", "pitch = 2");
+    assert!(error(unknown).contains("pitch"));
 }
 
 #[test]
 fn a_hit_plays_once() {
-    let mut voices = Voices::default();
-    let fireball = sound_for(DAMAGE, "SimpleDamageEffect").unwrap();
-    let hit = cue(DAMAGE, "SimpleDamageEffect", Kind::Execute);
-    assert_eq!(voices.cue(&hit), Some(Action::Play(fireball)));
-    assert_eq!(voices.cue(&hit), Some(Action::Play(fireball)));
-    let end = cue(DAMAGE, "SimpleDamageEffect", Kind::Remove);
+    let mut voices = Voices::new(sounds());
+    let sound = sound(DAMAGE, "GE_Damage");
+    let hit = cue(DAMAGE, "GE_Damage", Kind::Execute);
+    assert_eq!(voices.cue(&hit), Some(Action::Play(sound.clone())));
+    assert_eq!(voices.cue(&hit), Some(Action::Play(sound)));
+    let end = cue(DAMAGE, "GE_Damage", Kind::Remove);
     assert_eq!(voices.cue(&end), None);
     assert_eq!(
         voices.cue(&cue("GameplayCue.Nothing", "X", Kind::Execute)),
@@ -62,33 +104,33 @@ fn a_hit_plays_once() {
 }
 
 #[test]
-fn lava_rumbles_while_anybody_burns() {
-    let mut voices = Voices::default();
-    let lava = sound_for(LAVA, "LavaBurnEffect").unwrap();
+fn a_burn_drones_while_anybody_burns() {
+    let mut voices = Voices::new(sounds());
+    let burn = sound(BURN, "GE_Burn");
     let [add, remove, tick] =
-        [Kind::Add, Kind::Remove, Kind::Execute].map(|kind| cue(LAVA, "LavaBurnEffect", kind));
+        [Kind::Add, Kind::Remove, Kind::Execute].map(|kind| cue(BURN, "GE_Burn", kind));
     // Out before in changes nothing.
     assert_eq!(voices.cue(&remove), None);
-    assert_eq!(voices.cue(&add), Some(Action::Start(lava)));
-    // A second one in the lava, and a burn each second.
+    assert_eq!(voices.cue(&add), Some(Action::Start(burn.clone())));
+    // A second one burns, and a burn each second.
     assert_eq!(voices.cue(&add), None);
     assert_eq!(voices.cue(&tick), None);
     assert_eq!(voices.cue(&remove), None);
-    assert_eq!(voices.cue(&remove), Some(Action::Stop(lava)));
+    assert_eq!(voices.cue(&remove), Some(Action::Stop(burn.clone())));
     assert_eq!(voices.cue(&remove), None);
 
-    assert_eq!(voices.cue(&add), Some(Action::Start(lava)));
-    assert_eq!(voices.clear(), [Action::Stop(lava)]);
+    assert_eq!(voices.cue(&add), Some(Action::Start(burn.clone())));
+    assert_eq!(voices.clear(), [Action::Stop(burn.clone())]);
     assert_eq!(voices.clear(), []);
-    assert_eq!(voices.cue(&add), Some(Action::Start(lava)));
+    assert_eq!(voices.cue(&add), Some(Action::Start(burn.clone())));
 }
 
 #[test]
 fn placeholders_are_short_loud_enough_and_the_same_each_time() {
     for (placeholder, seconds) in [
-        (Placeholder::Burst, 0.4),
-        (Placeholder::Rumble, 2.0),
-        (Placeholder::Thud, 0.18),
+        (Placeholder::Noise, 0.4),
+        (Placeholder::Drone, 2.0),
+        (Placeholder::Knock, 0.18),
     ] {
         let samples = synthesize(placeholder);
         assert_eq!(samples, synthesize(placeholder));
@@ -101,14 +143,14 @@ fn placeholders_are_short_loud_enough_and_the_same_each_time() {
 }
 
 #[test]
-fn the_rumble_loops_without_a_click() {
-    let rumble = synthesize(Placeholder::Rumble);
+fn the_drone_loops_without_a_click() {
+    let drone = synthesize(Placeholder::Drone);
     let step = |a: f32, b: f32| (a - b).abs();
-    let biggest = rumble
+    let biggest = drone
         .windows(2)
         .map(|w| step(w[0], w[1]))
         .fold(0.0, f32::max);
-    let seam = step(rumble[rumble.len() - 1], rumble[0]);
+    let seam = step(drone[drone.len() - 1], drone[0]);
     assert!(
         seam <= biggest * 1.5,
         "{seam} at the seam, {biggest} elsewhere"
@@ -117,7 +159,7 @@ fn the_rumble_loops_without_a_click() {
 
 #[test]
 fn a_burst_dies_away() {
-    let burst = synthesize(Placeholder::Burst);
+    let burst = synthesize(Placeholder::Noise);
     let loudness = |part: &[f32]| part.iter().map(|s| s * s).sum::<f32>() / part.len() as f32;
     let quarter = burst.len() / 4;
     assert!(loudness(&burst[..quarter]) > 20.0 * loudness(&burst[3 * quarter..]));
@@ -125,9 +167,9 @@ fn a_burst_dies_away() {
 
 #[test]
 fn silence_hears_everything() {
-    let mut audio = Audio::silent();
-    audio.hear(&cue(LAVA, "LavaBurnEffect", Kind::Add));
-    audio.hear(&cue(DAMAGE, "SimpleDamageEffect", Kind::Execute));
+    let mut audio = Audio::silent(sounds());
+    audio.hear(&cue(BURN, "GE_Burn", Kind::Add));
+    audio.hear(&cue(DAMAGE, "GE_Damage", Kind::Execute));
     audio.quiet();
     assert!(audio.problems().is_empty());
 }
@@ -135,7 +177,7 @@ fn silence_hears_everything() {
 /// Linux has sound too. A machine without a device, such as CI, gets the error of rodio.
 #[test]
 fn open_asks_rodio_on_every_platform() {
-    match Audio::open(&[]) {
+    match Audio::open(sounds(), &[]) {
         Ok(audio) => assert!(audio.problems().is_empty()),
         Err(e) => assert!(e.starts_with("no sound: "), "{e}"),
     }

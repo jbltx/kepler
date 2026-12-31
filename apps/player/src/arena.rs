@@ -10,7 +10,7 @@ use kepler_anim::{Animator, Doing, Ik, Signs, TICKS_PER_SECOND};
 use kepler_arena::{
     Actor, Arena, GROUND, GROUND_POSITION, Happened, Input, Outcome, Setup, on_ground,
 };
-use kepler_audio::{Cue, Kind, sound_for};
+use kepler_audio::{Cue, Kind, Sounds};
 use kepler_ecs::Entity;
 use kepler_math::{Quat, Transform, Vec3};
 use kepler_render::{Shape, Thing};
@@ -55,6 +55,15 @@ const STEP: f32 = 0.001;
 const FLASH: u64 = 10;
 /// How long an ember of the lava flies, in ticks.
 const EMBER: u64 = 30;
+
+/// Which sound each cue of arena plays.
+const SOUNDS: &str = include_str!("../../../games/arena/sounds.toml");
+
+/// Arena's sounds, from its `sounds.toml`.
+#[must_use]
+pub fn sounds() -> Sounds {
+    Sounds::new(SOUNDS).expect("arena's sounds.toml reads")
+}
 
 /// The cue of `lava_burn_effect.yaml`.
 #[cfg(test)]
@@ -106,6 +115,8 @@ pub struct ArenaShow {
     /// How many more `Add` than `Remove` of each looping cue since [`Show::heard`], by tag and
     /// effect. It has one entry per loop however long nobody asks.
     loops: BTreeMap<(String, String), i64>,
+    /// Which cues loop, from arena's `sounds.toml`.
+    sounds: Sounds,
     /// How the round ended, once it did.
     outcome: Option<Outcome>,
     /// Models instead of shapes, if there are any.
@@ -150,6 +161,7 @@ impl ArenaShow {
             burning: BTreeMap::new(),
             heard: vec![],
             loops: BTreeMap::new(),
+            sounds: sounds(),
             outcome: None,
         }
     }
@@ -162,7 +174,7 @@ impl ArenaShow {
 
     /// Keeps a cue for [`Show::heard`].
     fn cue(&mut self, cue: Cue) {
-        let looping = sound_for(&cue.tag, &cue.effect).is_some_and(|sound| sound.looping);
+        let looping = self.sounds.loops(&cue.tag, &cue.effect);
         let step = match cue.kind {
             Kind::Add => 1,
             Kind::Remove => -1,
@@ -1525,15 +1537,62 @@ mod tests {
         assert!(!arena.actors().next().unwrap().is_burning);
     }
 
+    /// Arena's `sounds.toml` gives each cue the sound that the engine's table gave it before it
+    /// became the project's.
+    #[test]
+    fn arena_sounds_as_it_did_before_its_table_was_its_own() {
+        use kepler_audio::Placeholder::{Drone, Knock, Noise};
+        let damage = "GameplayCue.Character.Damage";
+        let picks = [
+            (
+                damage,
+                "SimpleDamageEffect",
+                "fireball-impact.wav",
+                Noise,
+                false,
+                1.05,
+            ),
+            (
+                damage,
+                "GoblinClawEffect",
+                "goblin-claw.wav",
+                Knock,
+                false,
+                0.68,
+            ),
+            (LAVA_CUE, LAVA_EFFECT, "lava-loop.wav", Drone, true, 2.8),
+            (LAVA_CUE, "", "lava-loop.wav", Drone, true, 2.8),
+            (CAST_CUE, "", "fireball-cast.wav", Noise, false, 0.72),
+            (WON_CUE, "", "round-won.wav", Knock, false, 1.26),
+            (LOST_CUE, "", "round-lost.wav", Knock, false, 0.95),
+        ];
+        let sounds = sounds();
+        for (tag, effect, file, placeholder, looping, volume) in picks {
+            let sound = sounds.get(tag, effect).unwrap();
+            assert_eq!(
+                (
+                    sound.file.as_str(),
+                    sound.placeholder,
+                    sound.looping,
+                    sound.volume
+                ),
+                (file, placeholder, looping, volume),
+                "{tag} {effect}"
+            );
+        }
+        assert_eq!(sounds.len(), 6);
+        assert_eq!(sounds.get("GameplayCue.Nothing", ""), None);
+    }
+
     /// The fixed keys of `--hashes` cast two fireballs and walk through the lava.
     #[test]
     fn fireball_and_lava_are_heard_and_seen() {
-        use kepler_audio::{Action, Voices, sound_for};
+        use kepler_audio::{Action, Voices};
         let setup = setup();
         let mut show = ArenaShow::new(setup.clone());
         let mut follow = Follow::new(&setup);
         let mut arena = show.start();
-        let (mut voices, mut actions) = (Voices::default(), vec![]);
+        let (mut voices, mut actions) = (Voices::new(sounds()), vec![]);
         let (mut flashes, mut embers) = (0, 0);
         for tick in 0..600 {
             for (_, key, down) in hashes::ARENA.iter().filter(|(at, ..)| *at == tick) {
@@ -1549,22 +1608,31 @@ mod tests {
             flashes += goblin.len();
             embers += parts(&seen, &arena, "player-1", part::EMBERS, 8).len();
         }
-        let fireball = sound_for("GameplayCue.Character.Damage", "SimpleDamageEffect").unwrap();
-        let lava = sound_for(LAVA_CUE, LAVA_EFFECT).unwrap();
+        let sounds = sounds();
+        let sound = |tag, effect| sounds.get(tag, effect).unwrap().clone();
+        let fireball = sound("GameplayCue.Character.Damage", "SimpleDamageEffect");
+        let lava = sound(LAVA_CUE, LAVA_EFFECT);
+        assert_eq!(fireball.file, "fireball-impact.wav");
+        assert_eq!(lava.file, "lava-loop.wav");
         let want = [
-            Action::Play(fireball),
-            Action::Start(lava),
-            Action::Stop(lava),
+            Action::Play(fireball.clone()),
+            Action::Start(lava.clone()),
+            Action::Stop(lava.clone()),
         ];
         for action in want {
             assert!(actions.contains(&action), "{action:?} in {actions:?}");
         }
-        let plays = actions.iter().filter(|a| **a == Action::Play(fireball));
+        let plays = actions
+            .iter()
+            .filter(|a| **a == Action::Play(fireball.clone()));
         assert_eq!(plays.count(), 2);
-        let cast = sound_for(CAST_CUE, "").unwrap();
-        let casts = actions.iter().filter(|a| **a == Action::Play(cast));
+        let cast = sound(CAST_CUE, "");
+        assert_eq!(cast.file, "fireball-cast.wav");
+        let casts = actions.iter().filter(|a| **a == Action::Play(cast.clone()));
         assert_eq!(casts.count(), 2, "the hero casts twice");
-        let starts = actions.iter().filter(|a| **a == Action::Start(lava));
+        let starts = actions
+            .iter()
+            .filter(|a| **a == Action::Start(lava.clone()));
         assert_eq!(starts.count(), 1);
         // Each flash lasts a few ticks.
         assert!((10..=2 * FLASH as usize).contains(&flashes), "{flashes}");
@@ -1630,17 +1698,17 @@ mod tests {
     /// ends.
     #[test]
     fn a_loop_ends_after_the_queue_overflows() {
-        use kepler_audio::{Action, Voices, sound_for};
-        let lava = sound_for(LAVA_CUE, LAVA_EFFECT).unwrap();
+        use kepler_audio::{Action, Voices};
+        let lava = sounds().get(LAVA_CUE, LAVA_EFFECT).unwrap().clone();
         let mut show = ArenaShow::new(setup());
         let mut arena = show.start();
-        let mut voices = Voices::default();
+        let mut voices = Voices::new(sounds());
         let mut hear = |show: &mut ArenaShow| -> Vec<Action> {
             let heard = show.heard();
             heard.iter().filter_map(|cue| voices.cue(cue)).collect()
         };
         show.cue(Cue::new(LAVA_CUE, LAVA_EFFECT, Kind::Add));
-        assert_eq!(hear(&mut show), [Action::Start(lava)]);
+        assert_eq!(hear(&mut show), [Action::Start(lava.clone())]);
         show.cue(Cue::new(LAVA_CUE, LAVA_EFFECT, Kind::Remove));
         for _ in 0..=HEARD {
             show.cue(Cue::new(CAST_CUE, "", Kind::Execute));
@@ -1648,7 +1716,7 @@ mod tests {
         arena.tick().unwrap();
         show.see(&arena);
         let actions = hear(&mut show);
-        assert!(actions.contains(&Action::Stop(lava)), "{actions:?}");
+        assert!(actions.contains(&Action::Stop(lava.clone())), "{actions:?}");
         // One in, one out and in again: it goes on.
         show.cue(Cue::new(LAVA_CUE, LAVA_EFFECT, Kind::Add));
         assert_eq!(hear(&mut show), [Action::Start(lava)]);
