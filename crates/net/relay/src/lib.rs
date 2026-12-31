@@ -37,7 +37,8 @@
 //! The relay drops data that arrives before the join. A message on a stream of its own could
 //! overtake the join, so [`Peer`] holds its reliable sends until the relay welcomed it. It also
 //! holds a snapshot while its connection still owes the last one that went in pieces, so that
-//! snapshots replace each other however large they are.
+//! snapshots replace each other however large they are. It holds one snapshot for each peer it
+//! sends to, so that a snapshot for one never replaces one for another.
 //!
 //! Limits: at most [`Limits::rooms`] rooms and [`Limits::peers_per_room`] peers in each. Each peer
 //! has a budget of bytes that the relay sends for it, each copy counted, which fills at
@@ -456,7 +457,8 @@ pub enum Status {
 ///
 /// Until the relay welcomed it, a peer holds its reliable sends, so none can overtake the join
 /// and be dropped: it sends them as soon as a send or a receive sees the welcome. Of those that
-/// [`send_latest`](Transport::send_latest) held, only the newest goes. A refusal drops them.
+/// [`send_latest`](Transport::send_latest) held, only the newest for each peer goes. A refusal
+/// drops them.
 /// Datagrams go at once, and the relay drops those that come before the join.
 ///
 /// A reliable send may have up to [`MOST_MESSAGE`] bytes. One that doesn't fit in a frame of
@@ -466,7 +468,11 @@ pub enum Status {
 /// A snapshot of `send_latest` that goes in pieces can't be taken back once it was handed over.
 /// So a peer holds the newest snapshot while the transport still owes a frame or more of the last
 /// one in pieces, as the `unsent` of [`join`](Peer::join) says, and each send or receive looks
-/// again. Newer snapshots replace the one that waits, of any size.
+/// again. Newer snapshots replace the one that waits for the same peer, of any size.
+///
+/// Snapshots for different peers never replace each other. The transport's own `send_latest`
+/// may keep only one snapshot, of any peer, so only the first peer that a small snapshot goes to
+/// uses it. A small snapshot for another peer goes as a message, and waits like one in pieces.
 ///
 /// It holds the unfinished messages of every peer of the room, itself included, up to
 /// [`MOST_MESSAGE`] each: as many as the welcome says a room holds. A message past that, which a relay of this
@@ -477,11 +483,15 @@ pub struct Peer<T> {
     to: PeerId,
     /// Reliable frames sent before the welcome, in order.
     held: Vec<(Channel, Vec<u8>)>,
-    /// The newest snapshot of `send_latest` that hasn't gone yet, and to whom.
-    latest: Option<(PeerId, Vec<u8>)>,
+    /// The newest snapshot of `send_latest` for each peer that hasn't gone yet.
+    latest: BTreeMap<PeerId, Vec<u8>>,
+    /// The peer whose small snapshots go through the transport's `send_latest`.
+    slot: Option<PeerId>,
+    /// The peer that the last snapshot went to, so that the others get their turn.
+    last_to: Option<PeerId>,
     /// How many bytes the transport hasn't written yet.
     unsent: fn(&T) -> usize,
-    /// A snapshot went in pieces, and the transport may still owe them.
+    /// A snapshot went in pieces or as a message, and the transport may still owe it.
     transfer: bool,
     /// Data that arrived while the peer looked for the welcome.
     inbox: VecDeque<(PeerId, Received)>,
@@ -514,7 +524,9 @@ impl<T: Transport> Peer<T> {
             status: Status::Joining,
             to: ALL,
             held: vec![],
-            latest: None,
+            latest: BTreeMap::new(),
+            slot: None,
+            last_to: None,
             unsent,
             transfer: false,
             inbox: VecDeque::new(),
@@ -586,27 +598,42 @@ impl<T: Transport> Peer<T> {
         Ok(())
     }
 
-    /// Sends the snapshot that waits, unless the peer waits for the welcome or the last
-    /// snapshot in pieces hasn't gone out.
+    /// Sends the snapshots that wait, unless the peer waits for the welcome or the last
+    /// snapshot in pieces or as a message hasn't gone out.
     fn send_waiting(&mut self) -> Result<(), SendError> {
         if self.status == Status::Joining {
             return Ok(());
         }
-        if self.transfer && (self.unsent)(&self.inner) >= FRAME {
-            return Ok(());
+        loop {
+            if self.transfer && (self.unsent)(&self.inner) >= FRAME {
+                return Ok(());
+            }
+            self.transfer = false;
+            // The peer after the last one, so that no peer waits behind the others for ever.
+            let after = self.last_to.and_then(|to| to.checked_add(1));
+            let next = after
+                .and_then(|after| self.latest.range(after..).next())
+                .or_else(|| self.latest.iter().next())
+                .map(|(to, _)| *to);
+            let Some(to) = next else {
+                return Ok(());
+            };
+            let bytes = self.latest.remove(&to).expect("just found");
+            self.last_to = Some(to);
+            if HEADER + bytes.len() <= FRAME && self.slot.is_none_or(|slot| slot == to) {
+                self.slot = Some(to);
+                self.inner.send_latest(frame(DATA, to, &bytes))?;
+                continue;
+            }
+            self.transfer = true;
+            if HEADER + bytes.len() <= FRAME {
+                self.inner.send(Channel::Message, frame(DATA, to, &bytes))?;
+                continue;
+            }
+            for piece in pieces(to, &bytes) {
+                self.inner.send(Channel::Ordered, piece)?;
+            }
         }
-        self.transfer = false;
-        let Some((to, bytes)) = self.latest.take() else {
-            return Ok(());
-        };
-        if HEADER + bytes.len() <= FRAME {
-            return self.inner.send_latest(frame(DATA, to, &bytes));
-        }
-        self.transfer = true;
-        for piece in pieces(to, &bytes) {
-            self.inner.send(Channel::Ordered, piece)?;
-        }
-        Ok(())
     }
 
     /// What another peer sent, and who it is.
@@ -721,7 +748,7 @@ impl<T: Transport> Peer<T> {
                 if let Some(refusal) = Refusal::from_code(*code) {
                     self.status = Status::Refused(refusal);
                     self.held.clear();
-                    self.latest = None;
+                    self.latest.clear();
                 }
                 None
             }
@@ -785,7 +812,7 @@ impl<T: Transport> Transport for Peer<T> {
     fn send_latest(&mut self, bytes: Vec<u8>) -> Result<(), SendError> {
         too_large(&bytes)?;
         self.look_for_welcome();
-        self.latest = Some((self.to, bytes));
+        self.latest.insert(self.to, bytes);
         self.send_waiting()
     }
 

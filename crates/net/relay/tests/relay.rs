@@ -856,6 +856,103 @@ fn only_the_newest_snapshot_waits_whatever_its_size() {
     assert_eq!(all(&mut a), [got(2, Channel::Message, b"small")]);
 }
 
+/// A connection that keeps one snapshot of `send_latest`, of any peer, as the socket does,
+/// until `flush` sends it.
+struct Slot {
+    inner: Memory,
+    slot: Option<Vec<u8>>,
+}
+
+impl Slot {
+    fn flush(&mut self) {
+        if let Some(bytes) = self.slot.take() {
+            self.inner.send(Channel::Message, bytes).unwrap();
+        }
+    }
+}
+
+impl Transport for Slot {
+    fn max_datagram(&self) -> usize {
+        self.inner.max_datagram()
+    }
+
+    fn send(&mut self, channel: Channel, bytes: Vec<u8>) -> Result<(), SendError> {
+        self.inner.send(channel, bytes)
+    }
+
+    fn send_latest(&mut self, bytes: Vec<u8>) -> Result<(), SendError> {
+        self.slot = Some(bytes);
+        Ok(())
+    }
+
+    fn receive(&mut self) -> Option<Received> {
+        self.inner.receive()
+    }
+}
+
+/// A server sends each client its own snapshot: none replaces that of another client.
+#[test]
+fn snapshots_for_different_peers_never_replace_each_other() {
+    let limits = Limits {
+        burst: 1 << 24,
+        ..Limits::DEFAULT
+    };
+    let mut relay = Relay::new(limits);
+    let mut a = peer(&mut relay, 1, 1);
+    let mut c = peer(&mut relay, 1, 3);
+    let (mine, relays) = pair(1200);
+    relay.add(relays, 0).unwrap();
+    let mine = Slot {
+        inner: mine,
+        slot: None,
+    };
+    let mut b = Peer::join(mine, 1, 2, |slot: &Slot| unsent(&slot.inner)).unwrap();
+    let send = |b: &mut Peer<Slot>, to: PeerId, bytes: &[u8]| {
+        b.talk_to(to);
+        b.send_latest(bytes.to_vec()).unwrap();
+    };
+    let deliver = |relay: &mut Relay<Memory>, b: &mut Peer<Slot>| {
+        assert_eq!(b.receive_from(), None);
+        b.get_mut().flush();
+        relay.pump(0);
+    };
+
+    // Before the welcome: the newest for each.
+    send(&mut b, 1, b"old for 1");
+    send(&mut b, 1, b"for 1");
+    send(&mut b, 3, b"for 3");
+    relay.pump(0);
+    deliver(&mut relay, &mut b);
+    assert_eq!(all(&mut a), [got(2, Channel::Message, b"for 1")]);
+    assert_eq!(all(&mut c), [got(2, Channel::Message, b"for 3")]);
+
+    // After it: the transport keeps one snapshot, which only 1 uses.
+    send(&mut b, 1, b"next for 1");
+    send(&mut b, 3, b"next for 3");
+    deliver(&mut relay, &mut b);
+    assert_eq!(all(&mut a), [got(2, Channel::Message, b"next for 1")]);
+    assert_eq!(all(&mut c), [got(2, Channel::Message, b"next for 3")]);
+
+    // While the transport owes a large one, those that wait replace only their own.
+    let big = vec![7; 100_000];
+    send(&mut b, 3, &big);
+    send(&mut b, 1, b"old for 1 again");
+    send(&mut b, 3, b"old for 3 again");
+    send(&mut b, 1, b"for 1 again");
+    send(&mut b, 3, b"for 3 again");
+    relay.pump(0);
+    deliver(&mut relay, &mut b);
+    relay.pump(0);
+    assert_eq!(all(&mut a), [got(2, Channel::Message, b"for 1 again")]);
+    assert_eq!(
+        all(&mut c),
+        [
+            got_owned(2, Channel::Ordered, big),
+            got(2, Channel::Message, b"for 3 again"),
+        ]
+    );
+}
+
 #[test]
 fn connections_that_dont_join_in_time_are_let_go() {
     let limits = Limits {
