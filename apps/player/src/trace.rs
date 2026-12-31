@@ -41,12 +41,14 @@ pub struct Trace {
     start: Option<(Time, Time)>,
     last_frame: Option<Time>,
     frames: Spread,
-    /// From the send of an input to the first snapshot of a later tick than its own.
+    /// From the send of an input to the first snapshot that shows it ran, see [`Trace::shown`].
     delays: Spread,
     /// How many ticks an input went ahead of the newest snapshot.
     leads: Spread,
     /// The tick and the time of the inputs that no snapshot showed yet, oldest first.
     waiting: VecDeque<(u64, Time)>,
+    /// How many inputs went, in all. The server acknowledges them in this order.
+    inputs: u64,
 }
 
 impl Trace {
@@ -61,6 +63,7 @@ impl Trace {
             delays: Spread::default(),
             leads: Spread::default(),
             waiting: VecDeque::new(),
+            inputs: 0,
         }
     }
 
@@ -72,9 +75,11 @@ impl Trace {
         }
     }
 
-    /// An input for `tick` went `now`, when the newest snapshot was of tick `seen`.
+    /// An input for `tick` went `now`, when the newest snapshot was of tick `seen`. Call it once
+    /// for each input, in the order the client numbers them.
     pub fn sent(&mut self, tick: u64, seen: Option<u64>, now: Time) {
         self.start.get_or_insert((now, now));
+        self.inputs += 1;
         if let Some(seen) = seen {
             self.leads.add(tick.saturating_sub(seen));
         }
@@ -84,12 +89,23 @@ impl Trace {
         self.waiting.push_back((tick, now));
     }
 
-    /// A snapshot of `tick` arrived `now`. It shows each input of an earlier tick: the tick ran
-    /// it, and the snapshot came after.
-    pub fn shown(&mut self, tick: u64, now: Time) {
-        // Ticks of inputs never go down, so the ones shown are at the front.
+    /// A snapshot of `tick` arrived `now`, and `pending` inputs still wait for the server's
+    /// acknowledgement. The snapshot shows each input of an earlier tick that the server has.
+    ///
+    /// A later tick alone proves nothing: the server takes an input up to a few ticks late, at its
+    /// next tick. But it receives, then ticks, then sends, so an input it had before a snapshot
+    /// went in at an earlier tick than the snapshot's. An input that the server refused, such as
+    /// one too late, counts as shown too: the server tells the client nothing of it, only its own
+    /// log does.
+    pub fn shown(&mut self, tick: u64, pending: usize, now: Time) {
+        let acknowledged = self
+            .inputs
+            .saturating_sub(u64::try_from(pending).unwrap_or(u64::MAX));
+        // The oldest waiting input is number `inputs - waiting`. Ticks and numbers of inputs never
+        // go down, so the ones shown are at the front.
         while let Some(&(input, sent)) = self.waiting.front()
             && input < tick
+            && self.inputs - (self.waiting.len() as u64) < acknowledged
         {
             self.delays.add(now.saturating_sub(sent));
             self.waiting.pop_front();
@@ -154,8 +170,8 @@ mod tests {
         trace.sent(10, Some(6), 20 * MS);
         trace.sent(12, Some(7), 30 * MS);
         // Tick 10 ran it, so tick 11 shows the first: 380 ms after it went.
-        trace.shown(10, 300 * MS);
-        trace.shown(11, 400 * MS);
+        trace.shown(10, 0, 300 * MS);
+        trace.shown(11, 0, 400 * MS);
         assert_eq!(trace.due(4999 * MS), None, "too soon");
         assert_eq!(
             trace.due(5000 * MS).unwrap(),
@@ -165,7 +181,7 @@ mod tests {
 
         // The next line has only what came since.
         trace.frame(5100 * MS);
-        trace.shown(13, 5200 * MS);
+        trace.shown(13, 0, 5200 * MS);
         assert_eq!(trace.due(9000 * MS), None);
         assert_eq!(
             trace.due(10_000 * MS).unwrap(),
@@ -175,6 +191,23 @@ mod tests {
         assert_eq!(
             trace.due(15_000 * MS).unwrap(),
             "trace 15 s: no input shown, no frame, 0 waiting"
+        );
+    }
+
+    /// The server takes a late input at its next tick, so a snapshot of a later tick than the
+    /// input's may come before the input ran. Only one that the server acknowledged shows it.
+    #[test]
+    fn a_later_tick_shows_an_input_only_once_the_server_has_it() {
+        let mut trace = Trace::new(5000 * MS);
+        trace.sent(10, None, 0);
+        trace.sent(10, None, 0);
+        trace.shown(11, 2, 100 * MS);
+        trace.shown(12, 1, 200 * MS);
+        assert_eq!(trace.waiting.len(), 1, "the server has only the first");
+        trace.shown(13, 0, 300 * MS);
+        assert_eq!(
+            trace.due(5000 * MS).unwrap(),
+            "trace 5 s: input to snapshot 250 ms (most 300, 2 inputs), no frame, 0 waiting"
         );
     }
 

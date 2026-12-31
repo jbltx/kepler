@@ -202,9 +202,9 @@ impl<T: Closes> Remote<T> {
                 self.end(format!("can't send an input: {e}"));
                 return;
             }
-        }
-        if let Some((trace, _)) = &mut self.trace {
-            trace.sent(tick, self.client.newest(), now);
+            if let Some((trace, _)) = &mut self.trace {
+                trace.sent(tick, self.client.newest(), now);
+            }
         }
         if let Err(e) = self.client.send(&mut self.connection, now) {
             self.end(format!("can't send to the server: {e}"));
@@ -229,7 +229,7 @@ impl<T: Closes> Remote<T> {
                         ticks.heard(rebuilt.tick(), now);
                     }
                     if let Some((trace, _)) = &mut self.trace {
-                        trace.shown(rebuilt.tick(), now);
+                        trace.shown(rebuilt.tick(), self.client.pending(), now);
                     }
                     let state = rebuilt.snapshot().to_vec();
                     if let Err(e) = self.client.keep(&mut self.connection, rebuilt) {
@@ -626,10 +626,9 @@ mod tests {
         assert_eq!(said, [false, true, false]);
     }
 
-    /// With `--trace`, a line every 5 s says the delay from an input to the snapshot that shows it,
-    /// here 150 ms each way as `kepler serve-game --lag 150`.
-    #[test]
-    fn a_traced_remote_says_the_delay_of_its_inputs() {
+    /// The lines of `--trace` of 16 s of a run 150 ms away each way, as `kepler serve-game --lag
+    /// 150`, with two inputs every half second. The server reads what comes until `deaf`.
+    fn traced_lines(deaf: Time) -> Vec<String> {
         let lag = Impairments {
             delay: 150_000,
             ..Impairments::NONE
@@ -654,7 +653,9 @@ mod tests {
             network.borrow_mut().advance_to(t);
             if t >= due {
                 due += TICK;
-                host.receive(player, &mut theirs, t).unwrap();
+                if t < deaf {
+                    host.receive(player, &mut theirs, t).unwrap();
+                }
                 host.tick(t).unwrap();
                 if host.players().next().is_some() {
                     host.send(player, &mut theirs).unwrap();
@@ -664,11 +665,18 @@ mod tests {
                 frame += 1;
                 remote.newest_at(t);
                 if frame.is_multiple_of(30) {
-                    remote.send_at(&[ball()], t);
+                    // Two at once, as when several held keys are let go: each counts.
+                    remote.send_at(&[ball(), ball()], t);
                 }
             }
         }
-        let lines = lines.borrow();
+        lines.take()
+    }
+
+    /// With `--trace`, a line every 5 s says the delay from an input to the snapshot that shows it.
+    #[test]
+    fn a_traced_remote_says_the_delay_of_its_inputs() {
+        let lines = traced_lines(Time::MAX);
         assert_eq!(lines.len(), 3, "{lines:?}");
         // The round trip, the lead and a tick: about 400 ms, as #856 measured.
         let last = &lines[2];
@@ -680,8 +688,23 @@ mod tests {
             .unwrap_or_else(|| panic!("no delay in {last}"));
         assert!((300..500).contains(&delay), "{last}");
         assert!(last.starts_with("trace 15 s:"), "{last}");
+        // 10 sends of 2 inputs in 5 s, and the last one on its way.
+        assert!(last.contains(", 20 inputs),"), "{last}");
+        assert!(last.ends_with(" 2 waiting"), "{last}");
         assert!(last.contains(" frame 16.7 ms"), "{last}");
         assert!(last.contains(" lead "), "{last}");
+    }
+
+    /// Snapshots of later ticks keep coming, but the server never had the inputs: none ran.
+    #[test]
+    fn a_trace_shows_no_input_that_the_server_never_had() {
+        // The welcome has come by then, the first input not yet.
+        let lines = traced_lines(SECOND * 4 / 10);
+        assert_eq!(lines.len(), 3, "{lines:?}");
+        for line in &lines {
+            assert!(line.contains(" no input shown,"), "{line}");
+        }
+        assert!(lines[2].ends_with(" 60 waiting"), "{lines:?}");
     }
 
     /// A host of a pile on a free port of localhost, which the test ticks by hand.
