@@ -57,6 +57,7 @@ steward:
     ci: agents/briefs/fixer.md
     findings: agents/briefs/findings.md
     merge: agents/briefs/merge-fixer.md
+    fix: agents/briefs/fix.md    # `/crew fix` on a PR: the comment is the task
   ci_workflows: [CI]
   per_head: 3
   per_pr: 20
