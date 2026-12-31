@@ -1728,6 +1728,8 @@ version = "0.0.0"
 dependencies = [
  "kepler-math",
  "rodio",
+ "serde",
+ "toml",
 ]
 
 [[package]]
