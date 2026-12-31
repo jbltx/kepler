@@ -58,6 +58,9 @@ const USAGE: &str = "usage: kepler-player [options]
                         address such as https://127.0.0.1:4433. It shows the server's run, and the
                         first player that joined drives the hero. Needs --cert-hash
   --cert-hash <hash>    the SHA-256 of the server's certificate, which `kepler serve-game` prints
+  --hashes <file>       with --join: writes the state hash of each tick restored from the server
+                        there when the window closes, or on V. `kepler replay check <replay>
+                        --hashes <file>` compares them with the server's replay
 
 In the window:
   W A S D      walk
@@ -68,7 +71,8 @@ In the window:
   Enter        start again
   C            put the camera back, or only the zoom in arena
   E            post effects off, and on again
-  V            write a replay since the start, to --replay or else to arena.replay
+  V            write a replay since the start, to --replay or else to arena.replay. Once
+               joined: the hashes restored from the server, to --hashes or else to arena.hashes
   Scroll or pinch to zoom, drag to turn the camera around a pile.";
 
 #[derive(Debug, Default, PartialEq)]
@@ -91,12 +95,16 @@ struct Options {
     bench: bool,
     join: Option<String>,
     cert_hash: Option<[u8; 32]>,
+    /// With `--join`: where `--hashes` writes the hashes restored from the server.
+    restored: Option<PathBuf>,
 }
 
 /// `None` for `--help`.
 fn options(mut args: lexopt::Parser) -> std::result::Result<Option<Options>, lexopt::Error> {
     use lexopt::prelude::{Long, Short, ValueExt};
     let mut options = Options::default();
+    // A number of ticks, or a file with --join, which may come later.
+    let mut hashes = None;
     while let Some(arg) = args.next()? {
         match arg {
             Long("bodies") => options.bodies = Some(args.value()?.parse()?),
@@ -104,7 +112,7 @@ fn options(mut args: lexopt::Parser) -> std::result::Result<Option<Options>, lex
             Long("script") => options.script = Some(args.value()?.into()),
             Long("screenshot") => options.screenshot = Some(args.value()?.into()),
             Long("replay") => options.replay = Some(args.value()?.into()),
-            Long("hashes") => options.hashes = Some(args.value()?.parse()?),
+            Long("hashes") => hashes = Some(args.value()?),
             Long("key") => options.key = Some(args.value()?.string()?),
             Long("reset-keys") => options.reset_keys = true,
             Long("model") => options.model = Some(args.value()?.into()),
@@ -126,15 +134,21 @@ fn options(mut args: lexopt::Parser) -> std::result::Result<Option<Options>, lex
     if options.join.is_some() != options.cert_hash.is_some() {
         return Err("--join and --cert-hash go together".into());
     }
+    match hashes {
+        Some(file) if options.join.is_some() => options.restored = Some(file.into()),
+        Some(ticks) => options.hashes = Some(ticks.parse()?),
+        None => {}
+    }
     let joins = Options {
         join: options.join.clone(),
         cert_hash: options.cert_hash,
+        restored: options.restored.clone(),
         model: options.model.clone(),
         no_post: options.no_post,
         ..Options::default()
     };
     if options.join.is_some() && options != joins {
-        return Err("--join goes alone, or with --model or --no-post".into());
+        return Err("--join goes alone, or with --hashes, --model or --no-post".into());
     }
     if options.bodies > Some(scene::MOST_BODIES) {
         return Err("--bodies can be at most 10000".into());
@@ -274,13 +288,16 @@ fn play(options: &Options) -> Result {
     if let Some(path) = &options.replay {
         file::may_replace(path)?;
     }
+    if let Some(path) = &options.restored {
+        file::may_replace_restored(path)?;
+    }
     match (options.hashes, options.frames) {
         (Some(ticks), _) => print_hashes(options.bodies, ticks),
         (None, Some(frames)) => without_window(options, frames),
         (None, None) => window::play(
             options.bodies,
             characters(options)?,
-            options.replay.clone(),
+            options.replay.clone().or_else(|| options.restored.clone()),
             !options.no_post,
             join(options)?,
         ),
@@ -433,8 +450,45 @@ mod tests {
         ]);
         assert_eq!(
             said.unwrap_err(),
-            "--join goes alone, or with --model or --no-post"
+            "--join goes alone, or with --hashes, --model or --no-post"
         );
+        let said = parse(&["--cert-hash", "12"]).unwrap_err();
+        assert!(said.contains("isn't a SHA-256"), "{said}");
+    }
+
+    #[test]
+    fn hashes_is_a_file_once_joined() {
+        let hash = "ab".repeat(32);
+        // Before --join as after it.
+        let joined = ["--hashes", "a.hashes", "--join", "https://x:1"];
+        let options = parse(&[&joined[..], &["--cert-hash", &hash]].concat());
+        let options = options.unwrap().unwrap();
+        assert_eq!(options.restored, Some(PathBuf::from("a.hashes")));
+        assert_eq!(options.hashes, None);
+        let options = parse(&["--hashes", "12"]).unwrap().unwrap();
+        assert_eq!((options.hashes, options.restored), (Some(12), None));
+        assert!(parse(&["--hashes", "a.hashes"]).is_err());
+    }
+
+    #[test]
+    fn hashes_of_a_join_keep_another_file() {
+        let folder = std::env::temp_dir().join(format!("kepler-cli-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let notes = folder.join("notes.txt");
+        std::fs::write(&notes, "mine").unwrap();
+        let options = Options {
+            join: Some("https://127.0.0.1:1".into()),
+            cert_hash: Some([0; 32]),
+            restored: Some(notes.clone()),
+            ..Options::default()
+        };
+        let said = play(&options).unwrap_err().to_string();
+        assert!(said.ends_with("has no hashes, so it is kept"), "{said}");
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_certificate_hash_is_checked() {
         let said = parse(&["--cert-hash", "12"]).unwrap_err();
         assert!(said.contains("isn't a SHA-256"), "{said}");
     }
@@ -530,6 +584,7 @@ mod tests {
             bench: false,
             join: None,
             cert_hash: None,
+            restored: None,
         };
         assert_eq!(good, Some(want));
         assert!(parse(&["--controls"]).unwrap().unwrap().controls);
