@@ -380,6 +380,26 @@ mod tests {
         assert!(won.score >= GOAL && won.ticks < LIMIT, "{won:?}");
     }
 
+    /// The won round walks back on both axes in turn, so a client sees each direction.
+    #[test]
+    fn the_won_round_walks_back_in_turns() {
+        let walks: Vec<_> = round(Script::Won)
+            .into_iter()
+            .filter_map(|step| match step {
+                Step::Inputs(inputs) => match inputs[..] {
+                    [Input::Move(walk), Input::Press] => Some(walk),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect();
+        assert_eq!(walks.len(), GOAL as usize);
+        assert!(
+            walks.chunks(2).all(|two| two == [[-1, 0], [0, -1]]),
+            "{walks:?}"
+        );
+    }
+
     #[test]
     fn walkers_walk_until_the_end() {
         let mut toy = Toy::new(1);
@@ -466,5 +486,58 @@ mod tests {
         });
         assert_eq!(names, ["walked", "lost"]);
         assert_eq!(ticks, 20 + 15 + LIMIT);
+    }
+}
+
+#[cfg(test)]
+mod pinned {
+    use super::*;
+
+    fn end(script: Script) -> Toy {
+        let mut toy = Toy::new(SEED);
+        for step in round(script) {
+            match step {
+                Step::Inputs(inputs) => inputs.iter().for_each(|i| toy.input(i).unwrap()),
+                Step::Ticks(n) => (0..n).for_each(|_| toy.tick().unwrap()),
+                Step::Observe(_) => {}
+            }
+        }
+        toy
+    }
+
+    /// The numbers of the stream and of the scripted rounds, so that a change to a rule shows.
+    #[test]
+    fn the_rules_give_these_numbers() {
+        let mut toy = Toy::new(3);
+        let scores: Vec<u32> = (0..6)
+            .map(|_| {
+                toy.input(&Input::Press).unwrap();
+                toy.round().score
+            })
+            .collect();
+        assert_eq!(scores, [1, 3, 5, 7, 10, 13]);
+
+        let won = end(Script::Won);
+        assert_eq!((won.round().ticks, won.round().score), (605, 14));
+        assert_eq!(won.positions(), [[-269, -270], [4, 0]]);
+        let lost = end(Script::Lost);
+        assert_eq!((lost.round().ticks, lost.round().score), (LIMIT, 0));
+        assert_eq!(lost.outcome(), Outcome::Lost);
+        assert_eq!(lost.positions(), [[-1449, -1450], [4, 0]]);
+    }
+
+    #[test]
+    fn the_stones_lie_in_rows_of_eight() {
+        let toy = Toy::new(0);
+        let stones: Vec<_> = toy
+            .world()
+            .read::<Stone>()
+            .iter()
+            .map(|(_, s)| s.0)
+            .collect();
+        assert_eq!(stones.len(), STONES as usize);
+        assert_eq!(stones[..2], [[-4, 2], [-3, 2]]);
+        assert_eq!(stones[8], [-4, 3]);
+        assert_eq!(stones[stones.len() - 1], [3, 7]);
     }
 }
