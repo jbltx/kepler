@@ -94,8 +94,9 @@ impl States {
     ///
     /// # Errors
     /// If it doesn't parse, two states share a name, `rest`, `otherwise` or `after` names no
-    /// state, a state is `otherwise` or `after` itself, two states share a sign, or there are more
-    /// states than a [`Doing`] can count.
+    /// state, a state is `otherwise` or `after` itself, a state with an `after` loops, the
+    /// `after`s go round, two states share a sign, or there are more states than a [`Doing`] can
+    /// count.
     pub fn new(text: &str) -> Result<Self, String> {
         let file: File = toml::from_str(text).map_err(|e| format!("states.toml: {e}"))?;
         let states = file.state;
@@ -123,6 +124,23 @@ impl States {
                         return fail(&format!("{key}: no state {name}"));
                     }
                 }
+            }
+            // It ends when its clip ends, and a loop never does.
+            if state.after.is_some() && state.loops {
+                return fail("a state with an after can't loop");
+            }
+            // A chain of `after`s that comes back would play on for ever while the character
+            // rests.
+            let mut on = state.after.as_deref();
+            for _ in 0..states.len() {
+                let Some(name) = on else { break };
+                if name == state.name {
+                    return fail("its afters go round");
+                }
+                on = states
+                    .iter()
+                    .find(|s| s.name == name)
+                    .and_then(|s| s.after.as_deref());
             }
         }
         let rest = find(&file.rest).ok_or(format!("states.toml: rest: no state {}", file.rest))?;
@@ -304,8 +322,9 @@ impl Animator {
     }
 
     /// `doing`, or a state with an `after` when the character just left that state and would
-    /// only rest: until the clip of the state with the `after` ends at `tick`. Anything else, such
-    /// as a walk, ends it at once. A model without a clip of its own for it rests at once.
+    /// only rest: until the clip of the state with the `after` ends at `tick`. Then the state
+    /// after that one plays, if there is one. Anything else, such as a walk, ends it at once. A
+    /// model without a clip of its own for it rests at once.
     #[must_use]
     pub fn after(&self, doing: Doing, model: &Model, clips: &Clips, tick: u64) -> Doing {
         let states = clips.states();
@@ -316,7 +335,9 @@ impl Animator {
         if follows(self.doing) {
             let (clip, seconds) = self.time(model, clips, tick, 0.0);
             let length = clip.map_or(0.0, |c| model.clips[c].seconds);
-            return if seconds < length { self.doing } else { doing };
+            if seconds < length {
+                return self.doing;
+            }
         }
         states
             .iter()
@@ -421,6 +442,17 @@ mod tests {
             refused(&format!("{one}after = \"a\"\n")),
             "states.toml: a: it is its own after"
         );
+        let b = "[[state]]\nname = \"b\"\n";
+        assert_eq!(
+            refused(&format!("{one}{b}after = \"a\"\nloops = true\n")),
+            "states.toml: b: a state with an after can't loop"
+        );
+        assert_eq!(
+            refused(&format!("{one}after = \"b\"\n{b}after = \"a\"\n")),
+            "states.toml: a: its afters go round"
+        );
+        let c = "[[state]]\nname = \"c\"\nafter = \"b\"\n";
+        assert!(States::new(&format!("{one}{b}after = \"a\"\n{c}")).is_ok());
         assert!(refused("[[state]]\nname = \"a\"\n").starts_with("states.toml: "));
         assert!(refused(&format!("{one}speed = 2\n")).contains("speed"));
     }

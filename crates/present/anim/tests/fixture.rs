@@ -536,3 +536,26 @@ fn up_from_down_it_rises_until_the_clip_ends() {
     let without = Clips::new(&model, &states());
     assert_eq!(down.after(idle, &model, &without, 1), idle);
 }
+
+#[test]
+fn a_state_after_one_with_an_after_plays_once_that_ends() {
+    let model = model();
+    // Stand-up plays the walk, one second long, then dust plays the cast.
+    let chain = STATES.replace("[\"stand-up\"]", "[\"walk\"]")
+        + "[[state]]\nname = \"dust\"\nclips = [\"cast\"]\nafter = \"stand-up\"\n";
+    let chain = States::new(&chain).unwrap();
+    let clips = Clips::new(&model, &chain);
+    let named = |name| chain.get(name).unwrap();
+    let (idle, up, dust) = (named("idle"), named("stand-up"), named("dust"));
+    let cast = model.clips[model.clip("cast").unwrap()].seconds;
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // A few seconds.
+    let dust_ends = 70 + (cast * 60.0).ceil() as u64;
+    let mut animator = Animator::new(named("fall"), 0);
+    let mut seen = vec![];
+    for tick in [10, 69, 70, dust_ends - 1, dust_ends, dust_ends + 1] {
+        let doing = animator.after(idle, &model, &clips, tick);
+        animator.update(doing, tick);
+        seen.push(animator.doing());
+    }
+    assert_eq!(seen, [up, up, dust, dust, idle, idle]);
+}

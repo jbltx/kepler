@@ -9,42 +9,16 @@ use kepler_math::{Transform, Vec3};
 use kepler_render::{Figure, Filter, Sampling, Samplings, Skin, Texture, Topology, Wrap};
 use std::sync::Arc;
 
-/// The states of arena's `states.toml` that the player picks or looks at itself.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Named {
-    pub idle: Doing,
-    pub walk: Doing,
-    pub run: Doing,
-    pub cast: Doing,
-    pub hit: Doing,
-    pub down: Doing,
-    pub rise: Doing,
-}
-
-impl Named {
-    /// # Panics
-    /// If `states` lacks one of them.
-    #[must_use]
-    pub fn of(states: &States) -> Self {
-        let get = |name| {
-            (states.get(name)).unwrap_or_else(|| panic!("arena's states.toml has no state {name}"))
-        };
-        Self {
-            idle: get("idle"),
-            walk: get("walk"),
-            run: get("run"),
-            cast: get("cast"),
-            hit: get("hit"),
-            down: get("down"),
-            rise: get("rise"),
-        }
-    }
-}
-
-/// Arena's states, by name. It reads `states.toml` each time.
-#[cfg(test)]
-pub fn named() -> Named {
-    Named::of(&crate::arena::states())
+/// The states that the player plays in its own way, as the project names them. A project
+/// without one of them plays its clips as they are.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Roles {
+    /// Plays as fast as the character goes, so that its planted feet stay put.
+    pub walk: Option<Doing>,
+    /// The same, from the speed at which it runs instead of walking. See [`Character::gait`].
+    pub run: Option<Doing>,
+    /// Its clip keeps the hips on the standing origin, as a fall onto a ragdoll needs.
+    pub on_origin: Option<Doing>,
 }
 
 /// A model and the clip of each state, loaded once.
@@ -52,7 +26,7 @@ pub fn named() -> Named {
 pub struct Character {
     pub model: Model,
     pub clips: Clips,
-    pub named: Named,
+    pub roles: Roles,
     /// The lowest and the highest point of the model at rest, on Y.
     pub feet: f32,
     pub height: f32,
@@ -90,11 +64,17 @@ impl Mesh {
 
 impl Character {
     /// `markers` is the text of the marker file beside `glb`, which changes the markers of its
-    /// first clip. See [`Model::mark`]. `states` names the clip of each state.
+    /// first clip. See [`Model::mark`]. `states` names the clip of each state, and `roles` the
+    /// states the player plays in its own way.
     ///
     /// # Errors
     /// If the engine can't read `glb` or `markers`, or `glb` has no triangles.
-    pub fn new(glb: &[u8], markers: Option<&str>, states: &States) -> Result<Self, String> {
+    pub fn new(
+        glb: &[u8],
+        markers: Option<&str>,
+        states: &States,
+        roles: Roles,
+    ) -> Result<Self, String> {
         let mut model = Model::from_glb(glb).map_err(|e| e.to_string())?;
         let clips = Clips::fit(&mut model, states);
         for clip in 0..model.clips.len() {
@@ -111,7 +91,7 @@ impl Character {
         }
         let mut character = Self {
             clips,
-            named: Named::of(states),
+            roles,
             meshes: model.parts.iter().map(Mesh::of).collect(),
             model,
             feet: low.y,
@@ -133,12 +113,11 @@ impl Character {
     }
 
     fn measure_strides(&mut self) {
-        let stride = |doing| self.model.stride_speed(self.clips.get(doing)?);
-        self.walk_stride = stride(self.named.walk);
-        self.run_stride = if self.clips.has(self.named.run) {
-            stride(self.named.run)
-        } else {
-            None
+        let stride = |doing: Option<Doing>| self.model.stride_speed(self.clips.get(doing?)?);
+        self.walk_stride = stride(self.roles.walk);
+        self.run_stride = match self.roles.run {
+            Some(run) if self.clips.has(run) => stride(Some(run)),
+            _ => None,
         };
     }
 
@@ -152,12 +131,12 @@ impl Character {
 
     /// What it plays while it goes `speed` metres in a second at `scale` metres for each unit of
     /// the model: its run from [`Character::run_from`] on, and with a run but no walk
-    /// stride, else its walk.
-    pub fn gait(&self, speed: f32, scale: f32) -> Doing {
+    /// stride, else its walk. `None` if the project names neither.
+    pub fn gait(&self, speed: f32, scale: f32) -> Option<Doing> {
         match (self.run_from(scale), self.run_stride) {
-            (Some(from), _) if speed >= from => self.named.run,
-            (None, Some(_)) => self.named.run,
-            _ => self.named.walk,
+            (Some(from), _) if speed >= from => self.roles.run,
+            (None, Some(_)) => self.roles.run,
+            _ => self.roles.walk,
         }
     }
 
@@ -165,9 +144,9 @@ impl Character {
     /// `scale` metres for each unit of the model, so that its planted feet stay put. 1 for a clip
     /// that doesn't go, or without planted feet.
     pub fn rate(&self, doing: Doing, speed: f32, scale: f32) -> f32 {
-        let stride = if doing == self.named.walk {
+        let stride = if Some(doing) == self.roles.walk {
             self.walk_stride
-        } else if doing == self.named.run {
+        } else if Some(doing) == self.roles.run {
             self.run_stride.or(self.walk_stride)
         } else {
             None
@@ -182,8 +161,8 @@ impl Character {
     /// arena's `states.toml` for the names that each state plays. `markers` is the text of the
     /// marker file beside `glb`, as in [`Character::new`]. With `in_place`, the hips stay
     /// where the clip starts them across the floor, because the game says where a character is.
-    /// The clip of down always keeps them on the standing origin, where the ragdoll's
-    /// pelvis is.
+    /// The clip of [`Roles::on_origin`] always keeps them on the standing origin, where the
+    /// ragdoll's pelvis is.
     ///
     /// # Errors
     /// If the engine can't read `glb` or `markers`, or `glb` has no clip for these bones.
@@ -203,14 +182,11 @@ impl Character {
             self.model.hold_in_place(clip, HIPS);
         }
         self.clips = Clips::fit(&mut self.model, &self.clips.states().clone());
-        let doing = [self.named.walk, self.named.run];
-        if doing
-            .iter()
-            .any(|d| self.clips.has(*d) && self.clips.get(*d) == Some(clip))
-        {
+        let gaits = [self.roles.walk, self.roles.run];
+        if (gaits.iter().flatten()).any(|&d| self.clips.has(d) && self.clips.get(d) == Some(clip)) {
             start_at_first_key(&mut self.model, clip);
         }
-        if self.clips.get(self.named.down) == Some(clip) {
+        if self.roles.on_origin.and_then(|d| self.clips.get(d)) == Some(clip) {
             self.hold_on_origin(clip);
         }
         if self.model.loops(clip) {
@@ -359,8 +335,9 @@ impl Characters {
 
     /// The model of the tests, a box of two bones.
     pub fn test() -> Self {
-        let states = crate::arena::states();
-        Self::all(Character::new(TEST_FIGURE, None, &states).expect("the test model loads"))
+        let (states, roles) = (crate::arena::states(), crate::arena::roles());
+        let character = Character::new(TEST_FIGURE, None, &states, roles);
+        Self::all(character.expect("the test model loads"))
     }
 
     /// Arena's own hero and goblin, with their clips and the marker files beside them.
@@ -371,9 +348,9 @@ impl Characters {
     /// Arena's hero and goblin, with `markers` giving the text of the marker file beside a model
     /// file, by its name.
     fn arena_with<'a>(markers: impl Fn(&str) -> Option<&'a str>) -> Self {
-        let states = crate::arena::states();
+        let (states, roles) = (crate::arena::states(), crate::arena::roles());
         let load = |((file, glb), clips): Files| {
-            let mut character = Character::new(glb, markers(file), &states)?;
+            let mut character = Character::new(glb, markers(file), &states, roles)?;
             // Its one clip is the idle one, named `Armature|Idle|baselayer`. The clips that
             // follow find it by its name.
             let idle = character.model.clips.first_mut().ok_or("no idle clip")?;
@@ -589,6 +566,7 @@ pub fn digests(ticks: u64) -> Vec<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::arena::named;
     use std::collections::BTreeSet;
 
     /// Each frame sends the joints alone: the mesh is the same `Arc` as before, and the card
@@ -928,8 +906,12 @@ mod tests {
             let scale = character.scale(&kepler_arena::BODY);
             let from = character.run_from(scale).unwrap();
             assert!(from < speed, "{name}: {from}");
-            assert_eq!(character.gait(speed, scale), named().run, "{name}");
-            assert_eq!(character.gait(from * 0.9, scale), named().walk, "{name}");
+            assert_eq!(character.gait(speed, scale), Some(named().run), "{name}");
+            assert_eq!(
+                character.gait(from * 0.9, scale),
+                Some(named().walk),
+                "{name}"
+            );
             // There both play as far from rate 1.
             let walk = character.rate(named().walk, from, scale);
             let run = character.rate(named().run, from, scale);
@@ -938,7 +920,7 @@ mod tests {
         // Without a run clip it walks at any speed.
         let test = Characters::test().hero;
         assert_eq!(test.run_from(1.0), None);
-        assert_eq!(test.gait(100.0, 1.0), named().walk);
+        assert_eq!(test.gait(100.0, 1.0), Some(named().walk));
     }
 
     /// Unity AI's clips start at 1/15 s. A walk or a run that kept that held its first pose there
@@ -962,8 +944,24 @@ mod tests {
 
     #[test]
     fn a_model_without_triangles_is_refused() {
-        assert!(Character::new(b"glTF", None, &crate::arena::states()).is_err());
-        let character = Character::new(TEST_FIGURE, None, &crate::arena::states()).unwrap();
+        let (states, roles) = (crate::arena::states(), crate::arena::roles());
+        assert!(Character::new(b"glTF", None, &states, roles).is_err());
+        let character = Character::new(TEST_FIGURE, None, &states, roles).unwrap();
         assert_eq!((character.feet, character.height), (0.0, 2.0));
+    }
+
+    /// The player knows no state by its name: a project's own table, with none of arena's
+    /// states, loads a model and plays it.
+    #[test]
+    fn a_table_without_arenas_states_loads_a_model() {
+        let states = States::new(
+            "rest = \"stand\"\n[[state]]\nname = \"stand\"\nclips = [\"walk\"]\nloops = true\n",
+        )
+        .unwrap();
+        let character = Character::new(TEST_FIGURE, None, &states, Roles::default()).unwrap();
+        let stand = states.get("stand").unwrap();
+        assert!(character.clips.has(stand));
+        assert_eq!(character.gait(1.0, 1.0), None);
+        assert_eq!(character.rate(stand, 1.0, 1.0), 1.0);
     }
 }

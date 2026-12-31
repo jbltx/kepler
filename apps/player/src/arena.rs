@@ -2,11 +2,11 @@
 //! state and the events of the ticks so far.
 
 use crate::{
-    figure::{self, Character, Characters, Posed},
+    figure::{self, Character, Characters, Posed, Roles},
     follow::{RIGHT, TO_EYE, UP},
     show::{Place, Seen, Show},
 };
-use kepler_anim::{Animator, Ik, States, TICKS_PER_SECOND};
+use kepler_anim::{Animator, Doing, Ik, States, TICKS_PER_SECOND};
 use kepler_arena::{
     Actor, Arena, GROUND, GROUND_POSITION, Happened, Input, Outcome, Setup, on_ground,
 };
@@ -66,6 +66,50 @@ const STATES: &str = include_str!("../../../games/arena/states.toml");
 #[must_use]
 pub fn states() -> States {
     States::new(STATES).expect("arena's states.toml reads")
+}
+
+/// The states of arena's `states.toml` that the player picks or looks at itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Named {
+    pub idle: Doing,
+    pub walk: Doing,
+    pub run: Doing,
+    pub cast: Doing,
+    pub hit: Doing,
+    pub down: Doing,
+    pub rise: Doing,
+}
+
+/// Arena's states, by name.
+///
+/// # Panics
+/// If arena's `states.toml` lacks one of them: a test catches that.
+#[must_use]
+pub fn named() -> Named {
+    let states = states();
+    let get = |name| {
+        (states.get(name)).unwrap_or_else(|| panic!("arena's states.toml has no state {name}"))
+    };
+    Named {
+        idle: get("idle"),
+        walk: get("walk"),
+        run: get("run"),
+        cast: get("cast"),
+        hit: get("hit"),
+        down: get("down"),
+        rise: get("rise"),
+    }
+}
+
+/// The states of arena that the player plays in its own way.
+#[must_use]
+pub fn roles() -> Roles {
+    let named = named();
+    Roles {
+        walk: Some(named.walk),
+        run: Some(named.run),
+        on_origin: Some(named.down),
+    }
 }
 
 /// Arena's sounds, from its `sounds.toml`.
@@ -128,7 +172,7 @@ pub struct ArenaShow {
     sounds: Sounds,
     /// What its characters do, from arena's `states.toml`.
     states: States,
-    named: figure::Named,
+    named: Named,
     /// How the round ended, once it did.
     outcome: Option<Outcome>,
     /// Models instead of shapes, if there are any.
@@ -174,7 +218,7 @@ impl ArenaShow {
             heard: vec![],
             loops: BTreeMap::new(),
             sounds: sounds(),
-            named: figure::Named::of(&states()),
+            named: named(),
             states: states(),
             outcome: None,
         }
@@ -329,7 +373,7 @@ impl ArenaShow {
             let character = characters.of(&actor);
             let speed = step.length() * TICKS_PER_SECOND;
             let scale = character.scale(&actor.shape);
-            doing = character.gait(speed, scale);
+            doing = character.gait(speed, scale).unwrap_or(doing);
             rate = character.rate(doing, speed, scale);
         }
         if let Some(characters) = &self.characters {
@@ -944,7 +988,6 @@ fn is_down(actor: &Actor) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::figure::named;
     use crate::{
         follow::Follow,
         hashes,
@@ -952,7 +995,6 @@ mod tests {
         player::Player,
         show::Controls,
     };
-    use kepler_anim::Doing;
     use kepler_arena::DOCUMENTS;
     use kepler_replay::live::{Start, Step};
     use std::{cell::RefCell, collections::BTreeSet, rc::Rc, time::Duration};
@@ -1046,7 +1088,8 @@ mod tests {
     /// it once, then stands. The jump to the spawn point isn't a step.
     #[test]
     fn the_hero_rises_after_going_down_with_a_life_left() {
-        let mut character = Character::new(kepler_anim::TEST_FIGURE, None, &states()).unwrap();
+        let figure = kepler_anim::TEST_FIGURE;
+        let mut character = Character::new(figure, None, &states(), roles()).unwrap();
         let cast = character.model.clip("cast").unwrap();
         character.model.clips[cast].name = "rise".into();
         character.clips = kepler_anim::Clips::fit(&mut character.model, &states());

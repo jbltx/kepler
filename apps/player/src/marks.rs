@@ -76,10 +76,13 @@ fn of(name: &'static str, character: &Character, speed: f32) -> Vec<Row> {
     let from = character.run_from(scale);
     // Each clip that goes, and the speed at which to measure it.
     let mut goes = vec![];
-    if character.clips.has(character.named.run) {
-        goes.push((character.named.run, from.map_or(speed, |f| f.max(speed))));
+    let roles = character.roles;
+    if let Some(run) = roles.run.filter(|&run| character.clips.has(run)) {
+        goes.push((run, from.map_or(speed, |f| f.max(speed))));
     }
-    goes.push((character.named.walk, from.map_or(speed, |f| f.min(speed))));
+    if let Some(walk) = roles.walk {
+        goes.push((walk, from.map_or(speed, |f| f.min(speed))));
+    }
     let mut rows = vec![];
     for (clip, c) in model.clips.iter().enumerate() {
         let gait = goes
