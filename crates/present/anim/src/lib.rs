@@ -23,7 +23,7 @@ pub use glb::Error;
 pub use ik::{FADE, Hint, Ik};
 pub use markers::{Constraint, FEET, Kind, Marker, Miss, Play};
 pub use matrix::Matrix;
-pub use pose::{Pose, Skinned, Trs};
+pub use pose::{Pose, Rig, Skinned, Trs};
 
 use kepler_math::Vec3;
 use std::sync::Arc;
