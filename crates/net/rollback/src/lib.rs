@@ -37,7 +37,12 @@ use std::fmt;
 pub trait Pads: Game {
     /// One player's input for one tick, such as the buttons held. A player whose input is missing is
     /// guessed to hold the last one, so a pad should say what is held rather than what changed.
-    type Pad: Clone + PartialEq + Default + fmt::Debug + Serialize + DeserializeOwned;
+    ///
+    /// Pads go between peers as JSON, so a pad's JSON must keep every bit that the game reads, and
+    /// must encode: no NaN, and no map with keys that aren't strings or numbers. The session
+    /// compares pads by their JSON too, not by `PartialEq`: a guess of `0.0` and a real `-0.0`
+    /// differ, and the tick runs again.
+    type Pad: Clone + Default + fmt::Debug + Serialize + DeserializeOwned;
 
     /// Gives the game each player's pad for the tick that runs next, in the order of the players.
     fn pads(&mut self, pads: &[Self::Pad]);
@@ -83,6 +88,8 @@ pub enum Error {
     Send(SendError),
     /// The config can't work, and why.
     Config(&'static str),
+    /// A pad can't be written as JSON, such as one with a map whose keys are tuples.
+    Encode(serde_json::Error),
 }
 
 impl fmt::Display for Error {
@@ -91,6 +98,7 @@ impl fmt::Display for Error {
             Error::Game(e) => write!(f, "the game: {e}"),
             Error::Send(e) => write!(f, "the transport: {e}"),
             Error::Config(why) => write!(f, "the config: {why}"),
+            Error::Encode(e) => write!(f, "a pad as JSON: {e}"),
         }
     }
 }
@@ -263,7 +271,9 @@ impl<G: Pads> Session<G> {
             let packet = (received.channel == Channel::Datagram)
                 .then(|| serde_json::from_slice::<Packet<G::Pad>>(&received.bytes).ok())
                 .flatten()
-                .filter(|p| p.from == peer && peer != self.config.me && peer < self.config.players);
+                .filter(|p| p.from == peer && peer != self.config.me && peer < self.config.players)
+                // The ticks of its pads must count, or they would wrap to other ticks.
+                .filter(|p| p.first.checked_add(p.pads.len() as u64).is_some());
             match packet {
                 Some(packet) => new += self.take(packet),
                 None => self.stats.dropped += 1,
@@ -272,22 +282,22 @@ impl<G: Pads> Session<G> {
         new
     }
 
-    /// Sends `peer` the local inputs it lacks, at most [`Config::most_pads`], and how far this peer
-    /// has its own. What doesn't fit one datagram goes in more.
+    /// Sends `peer` the local inputs it lacks, and how far this peer has its own. A datagram holds at
+    /// most [`Config::most_pads`] of them, and what doesn't fit one goes in more.
     ///
     /// # Errors
-    /// If the transport refuses, such as a datagram too small for even one pad.
+    /// If the transport refuses, such as a datagram too small for even one pad, or a pad can't be
+    /// written as JSON.
     pub fn send(&mut self, peer: usize, transport: &mut impl Transport) -> Result<(), Error> {
         let me = self.config.me;
         let ack = self.next[peer];
         let pads: Vec<(u64, G::Pad)> = self.known[me]
             .range(self.acked[peer]..self.next[me])
-            .take(self.config.most_pads)
             .map(|(tick, pad)| (*tick, pad.clone()))
             .collect();
         let mut rest = pads.as_slice();
         loop {
-            let mut count = rest.len();
+            let mut count = rest.len().min(self.config.most_pads);
             let bytes = loop {
                 let packet = Packet {
                     from: me,
@@ -295,7 +305,7 @@ impl<G: Pads> Session<G> {
                     first: rest.first().map_or(self.next[me], |(tick, _)| *tick),
                     pads: rest[..count].iter().map(|(_, pad)| pad.clone()).collect(),
                 };
-                let bytes = serde_json::to_vec(&packet).expect("pads that serialize");
+                let bytes = serde_json::to_vec(&packet).map_err(Error::Encode)?;
                 if bytes.len() <= transport.max_datagram() || count <= 1 {
                     break bytes;
                 }
@@ -345,14 +355,20 @@ impl<G: Pads> Session<G> {
         // Never past what was sent: a broken peer's ack would skip inputs.
         self.acked[from] = self.acked[from].max(packet.ack.min(self.next[me]));
         let mut new = 0;
-        for (tick, pad) in (packet.first..).zip(packet.pads) {
+        // `receive` checked that the last tick counts.
+        let end = packet.first + packet.pads.len() as u64;
+        for (tick, pad) in (packet.first..end).zip(packet.pads) {
             if tick < self.next[from] || tick > self.next[from] + MOST_AHEAD {
                 continue;
             }
             if self.known[from].contains_key(&tick) {
                 continue;
             }
-            if self.used.get(&tick).is_some_and(|used| used[from] != pad) {
+            if self
+                .used
+                .get(&tick)
+                .is_some_and(|used| !same(&used[from], &pad))
+            {
                 self.wrong = Some(self.wrong.map_or(tick, |w| w.min(tick)));
             }
             self.known[from].insert(tick, pad);
@@ -417,5 +433,14 @@ impl<G: Pads> Session<G> {
             let from = if player == me { keep.min(acked) } else { keep };
             *known = known.split_off(&from);
         }
+    }
+}
+
+/// Whether two pads give the game the same input: the same JSON, and so the same bits. A pad that
+/// can't be written differs, so that the tick runs again rather than keep a wrong guess.
+fn same<P: Serialize>(a: &P, b: &P) -> bool {
+    match (serde_json::to_vec(a), serde_json::to_vec(b)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
     }
 }
