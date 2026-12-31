@@ -373,12 +373,42 @@ fn a_high_shelf_with_a_gain_that_overflows_is_refused() {
     );
 }
 
+/// At 23 999 Hz the rounded coefficients put a pole on -1: a high-pass there would ring forever.
+#[test]
+#[should_panic(expected = "unstable")]
+fn a_filter_whose_rounded_pole_is_on_the_unit_circle_is_refused() {
+    let _ = Biquad::new(Shape::HighPass, 23_999.0, FRAC_1_SQRT_2 as f32, RATE);
+}
+
 #[test]
 fn a_filter_just_below_nyquist_stays_finite() {
-    let mut filter = Biquad::new(Shape::LowPass, 23_999.0, FRAC_1_SQRT_2 as f32, RATE);
+    let mut filter = Biquad::new(Shape::LowPass, 23_990.0, FRAC_1_SQRT_2 as f32, RATE);
     let mut x = 1.0;
     for _ in 0..RATE {
         assert!(filter.process(x).is_finite());
         x = -x;
+    }
+}
+
+/// At 1 Hz the cosine of the step rounds to 1 in `f32`, and the rounded poles leave the unit circle:
+/// the impulse response would grow until it is infinite.
+#[test]
+#[should_panic(expected = "unstable")]
+fn a_filter_whose_rounded_poles_are_unstable_is_refused() {
+    let _ = Biquad::new(Shape::HighPass, 1.0, FRAC_1_SQRT_2 as f32, RATE);
+}
+
+/// The impulse response of a low filter that is still stable dies away instead of growing.
+#[test]
+fn the_impulse_response_of_a_low_high_pass_dies_away() {
+    for frequency in [5.0, 20.0] {
+        let mut filter = Biquad::new(Shape::HighPass, frequency, FRAC_1_SQRT_2 as f32, RATE);
+        let mut last = 0.0_f32;
+        for i in 0..20 * RATE {
+            let y = filter.process(if i == 0 { 1.0 } else { 0.0 });
+            assert!(y.abs() <= 1.0, "{frequency} Hz: sample {i} is {y}");
+            last = y;
+        }
+        assert!(last.abs() < 1e-3, "{frequency} Hz: still {last} after 20 s");
     }
 }

@@ -81,7 +81,9 @@ impl Biquad {
     /// # Panics
     /// If `frequency` is not above 0 and below half of `rate`, if `q` is not finite and above 0,
     /// if a shelf's gain is not finite, or if the settings overflow the coefficients, such as a q
-    /// too close to 0 or a shelf too steep. Such a filter would give infinity and then NaN.
+    /// too close to 0 or a shelf too steep. Such a filter would give infinity and then NaN. Also if
+    /// the rounded coefficients put a pole on or outside the unit circle, which happens within a
+    /// few hertz of 0 or of half of `rate`: the output would grow, or ring forever.
     #[must_use]
     pub fn new(shape: Shape, frequency: f32, q: f32, rate: u32) -> Self {
         let nyquist = rate as f32 / 2.0;
@@ -148,6 +150,14 @@ impl Biquad {
         assert!(
             b.iter().chain(&a).all(|c| c.is_finite()),
             "a filter at {frequency} Hz with q {q} and {shape:?} overflows: coefficients {b:?} {a:?}"
+        );
+        // Rounding moves the poles. Near 0 Hz the cosine rounds to 1 and they can leave the unit
+        // circle, so the output grows until it is infinite. The poles of z² + a1·z + a2 lie inside
+        // it when a2 < 1 and 1 ± a1 + a2 > 0. In f64 these sums of f32 values are exact.
+        let [a1, a2] = a.map(f64::from);
+        assert!(
+            a2 < 1.0 && 1.0 + a1 + a2 > 0.0 && 1.0 - a1 + a2 > 0.0,
+            "a filter at {frequency} Hz with q {q} and {shape:?} is unstable in f32: coefficients {b:?} {a:?}"
         );
         Self { b, a, z: [0.0; 2] }
     }
