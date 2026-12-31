@@ -16,7 +16,7 @@ use crate::{
     show::{Controls, Show},
 };
 use kepler_arena::{DOCUMENTS, Input, SCREENS, Setup};
-use kepler_audio::{Audio, Cue, Kind, sound_for};
+use kepler_audio::{Audio, Cue, Kind, Sounds};
 use kepler_render::{Gpu, Renderer, Screen};
 use kepler_ui::Screen as Shown;
 use std::{
@@ -61,7 +61,7 @@ const NAME_PAUSED: &str = "Kepler (paused)";
 /// How long to wait before we look again whether somebody can see the window.
 const HIDDEN: Duration = Duration::from_millis(100);
 
-/// The real sound files, by the names in `kepler_audio::SOUNDS`. A sound without one plays a
+/// The real sound files, by the names in arena's `sounds.toml`. A sound without one plays a
 /// placeholder made in code. They were made with Unity AI: the `.unityai.json` beside each says how.
 const SOUND_FILES: &kepler_audio::Files = &[
     sound!("fireball-impact.wav"),
@@ -445,7 +445,7 @@ impl<S: Show, C: Controls<S::Game>> App<S, C> {
             cursor: None,
             is_command: false,
             calm: Calm::default(),
-            audio: Audio::silent(),
+            audio: Audio::silent(crate::arena::sounds()),
             wants_audio: true,
             held: Held::default(),
             failed: None,
@@ -462,7 +462,7 @@ impl<S: Show, C: Controls<S::Game>> App<S, C> {
         if !std::mem::take(&mut self.wants_audio) {
             return;
         }
-        match Audio::open(SOUND_FILES) {
+        match Audio::open(crate::arena::sounds(), SOUND_FILES) {
             Ok(mut audio) => {
                 for problem in audio.problems() {
                     note(problem);
@@ -678,7 +678,7 @@ fn listen<S: Show>(player: &mut Player<S>, audio: &mut Audio, held: &mut Held) {
         *held = Held::default();
     }
     for cue in player.heard() {
-        held.hear(&cue);
+        held.hear(audio.sounds(), &cue);
         audio.hear(&cue);
     }
 }
@@ -688,8 +688,8 @@ fn listen<S: Show>(player: &mut Player<S>, audio: &mut Audio, held: &mut Held) {
 struct Held(Vec<Cue>);
 
 impl Held {
-    fn hear(&mut self, cue: &Cue) {
-        if !sound_for(&cue.tag, &cue.effect).is_some_and(|sound| sound.looping) {
+    fn hear(&mut self, sounds: &Sounds, cue: &Cue) {
+        if !sounds.loops(&cue.tag, &cue.effect) {
             return;
         }
         match cue.kind {
@@ -871,7 +871,7 @@ mod tests {
             Heard::Text(serde_json::to_string(&start).unwrap()),
             Heard::Bytes(host.world().save().unwrap()),
         ]);
-        let (mut audio, mut held) = (Audio::silent(), Held::default());
+        let (mut audio, mut held) = (Audio::silent(crate::arena::sounds()), Held::default());
         let frame = std::time::Duration::from_nanos(1_000_000_000 / 60 + 1);
         let mut tick = |inputs: Vec<Input>, player: &mut Player<ArenaShow>, held: &mut Held| {
             for input in &inputs {
@@ -921,26 +921,28 @@ mod tests {
             "SimpleDamageEffect",
             Kind::Add,
         );
+        let sounds = crate::arena::sounds();
         let mut held = Held::default();
         for cue in [&lava, &hit, &lava, &out] {
-            held.hear(cue);
+            held.hear(&sounds, cue);
         }
-        held.hear(&Cue::new("GameplayCue.Unknown", "", Kind::Add));
+        held.hear(&sounds, &Cue::new("GameplayCue.Unknown", "", Kind::Add));
         assert_eq!(held.0, std::slice::from_ref(&lava));
         // A new device, as `App::open_audio` gives it the held loops.
-        let mut voices = Voices::default();
-        let sound = sound_for(&lava.tag, &lava.effect).unwrap();
+        let mut voices = Voices::new(sounds.clone());
+        let sound = sounds.get(&lava.tag, &lava.effect).unwrap().clone();
         let started: Vec<_> = held.0.iter().filter_map(|cue| voices.cue(cue)).collect();
-        assert_eq!(started, [Action::Start(sound)]);
-        held.hear(&out);
+        assert_eq!(started, [Action::Start(sound.clone())]);
+        held.hear(&sounds, &out);
         assert!(held.0.is_empty());
         assert_eq!(voices.cue(&out), Some(Action::Stop(sound)));
-        held.hear(&out);
+        held.hear(&sounds, &out);
     }
 
     #[test]
     fn each_sound_has_its_wav_file() {
-        for sound in &kepler_audio::SOUNDS {
+        let sounds = crate::arena::sounds();
+        for sound in sounds.iter() {
             let file = SOUND_FILES.iter().find(|(name, _)| *name == sound.file);
             let (_, bytes) = file.unwrap_or_else(|| panic!("{}", sound.file));
             assert!(
@@ -949,6 +951,6 @@ mod tests {
                 sound.file
             );
         }
-        assert_eq!(SOUND_FILES.len(), kepler_audio::SOUNDS.len());
+        assert_eq!(SOUND_FILES.len(), sounds.len());
     }
 }

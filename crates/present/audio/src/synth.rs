@@ -10,9 +10,9 @@ pub const RATE: u32 = 44_100;
 #[must_use]
 pub fn synthesize(placeholder: Placeholder) -> Vec<f32> {
     match placeholder {
-        Placeholder::Burst => burst(),
-        Placeholder::Rumble => rumble(),
-        Placeholder::Thud => thud(),
+        Placeholder::Noise => burst(),
+        Placeholder::Drone => drone(),
+        Placeholder::Knock => knock(),
     }
 }
 
@@ -49,7 +49,7 @@ fn burst() -> Vec<f32> {
         .collect()
 }
 
-fn rumble() -> Vec<f32> {
+fn drone() -> Vec<f32> {
     const SECONDS: f32 = 2.0;
     const FADE: f32 = 0.25;
     let (n, fade) = (samples(SECONDS), samples(FADE));
@@ -74,7 +74,7 @@ fn rumble() -> Vec<f32> {
     out
 }
 
-fn thud() -> Vec<f32> {
+fn knock() -> Vec<f32> {
     let mut noise = Noise(0x6a09_e667);
     let mut phase = 0.0;
     (0..samples(0.18))
