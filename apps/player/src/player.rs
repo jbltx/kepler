@@ -773,6 +773,13 @@ impl<S: Show> Player<S> {
         self.show.heard()
     }
 
+    /// Where the sounds of each character come from, by the bits of its entity, as
+    /// [`Cue::from`](kepler_audio::Cue::from) names it.
+    pub fn emitters(&self) -> BTreeMap<u64, [f32; 3]> {
+        let places = self.places_now().into_iter();
+        places.map(|(entity, at)| (entity.to_bits(), at)).collect()
+    }
+
     /// What the screens show now. In a run that another program owns, the end of a round is
     /// [`round_end`](Self::round_end)'s: the game's screen would tell one who watches that Enter
     /// starts again.

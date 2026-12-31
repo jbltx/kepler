@@ -57,6 +57,7 @@ pub fn render() -> Vec<f32> {
             gain: 3.0,
             pan: -0.4,
             looping: true,
+            pitch: 1.0,
             envelope: Some(envelope),
         },
         graph.sample_of(3),

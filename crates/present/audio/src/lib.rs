@@ -8,6 +8,10 @@
 //! A sound without its file yet plays a placeholder made in code, see [`Placeholder`]. Each plays
 //! through a [`Graph`] made of the blocks in [`dsp`], the same natively and as wasm.
 //!
+//! A cue [`from`](Cue::from) something, such as a goblin, is heard from where that is: the game
+//! tells [`Audio::place`] where the listener and each emitter are each frame, and [`space`] gives
+//! the level, the pan and the Doppler shift of each sound that plays from one.
+//!
 //! ```
 //! use kepler_audio::{Audio, Cue, Kind};
 //!
@@ -19,15 +23,18 @@
 pub mod dsp;
 mod graph;
 mod sounds;
+pub mod space;
 mod synth;
 mod voices;
 
 mod device;
 
-pub use graph::{BusId, Clip, Graph, MASTER, Play, VoiceId};
+pub use graph::{BusId, Clip, Graph, MASTER, Play, Steer, VoiceId};
 pub use sounds::{Placeholder, SOUNDS, Sound, sound_for};
 pub use synth::{RATE, synthesize};
 pub use voices::{Action, Voices};
+
+use std::collections::BTreeMap;
 
 /// What a cue does, as UGAS says (§12).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,6 +52,9 @@ pub struct Cue {
     pub tag: String,
     pub effect: String,
     pub kind: Kind,
+    /// What it sounds from, such as an entity: see [`Audio::place`]. `None` sounds from the
+    /// listener.
+    pub from: Option<u64>,
 }
 
 impl Cue {
@@ -54,6 +64,16 @@ impl Cue {
             tag: tag.to_owned(),
             effect: effect.to_owned(),
             kind,
+            from: None,
+        }
+    }
+
+    /// The same cue, heard from the emitter `from`.
+    #[must_use]
+    pub fn from(self, from: u64) -> Self {
+        Self {
+            from: Some(from),
+            ..self
         }
     }
 }
@@ -88,6 +108,16 @@ impl Audio {
         Self::open_on(device::default_output(), files)
     }
 
+    /// Hears the world with these distances, speed of sound and Doppler, and not with
+    /// [`Space::default`](space::Space::default).
+    #[must_use]
+    pub fn with_space(mut self, space: space::Space) -> Self {
+        if let Some(device) = &mut self.device {
+            device.set_space(space);
+        }
+        self
+    }
+
     /// Plays on `output`, or gives its error. A test passes a mixer of its own here.
     fn open_on(
         output: Result<Box<dyn device::Output>, String>,
@@ -113,7 +143,20 @@ impl Audio {
             return;
         };
         if let Some(device) = &mut self.device {
-            device.act(action);
+            device.act(action, cue.from);
+        }
+    }
+
+    /// Where the listener and the emitters are now, `seconds` after the last time, by the numbers
+    /// that [`Cue::from`] names. Each sound that plays from one follows it.
+    pub fn place(
+        &mut self,
+        listener: space::Listener,
+        emitters: &BTreeMap<u64, space::Point>,
+        seconds: f32,
+    ) {
+        if let Some(device) = &mut self.device {
+            device.place(listener, emitters, seconds);
         }
     }
 
@@ -121,8 +164,11 @@ impl Audio {
     pub fn quiet(&mut self) {
         for action in self.voices.clear() {
             if let Some(device) = &mut self.device {
-                device.act(action);
+                device.act(action, None);
             }
+        }
+        if let Some(device) = &mut self.device {
+            device.forget();
         }
     }
 }

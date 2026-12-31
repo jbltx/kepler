@@ -2,7 +2,7 @@
 //! law, the impulse response of a delay, the curve of an envelope.
 
 use kepler_audio::dsp::{Biquad, Delay, Envelope, Limiter, Shape, decibels, pan};
-use kepler_audio::{Graph, MASTER, Play};
+use kepler_audio::{Graph, MASTER, Play, Steer};
 use std::f64::consts::{FRAC_1_SQRT_2, TAU};
 
 const RATE: u32 = 48_000;
@@ -193,6 +193,7 @@ fn a_loop_plays_until_its_release_ends() {
     let mut graph = Graph::new(RATE, 60);
     let play = Play {
         looping: true,
+        pitch: 1.0,
         pan: -1.0,
         gain: 0.5,
         envelope: Some(Envelope {
@@ -411,4 +412,112 @@ fn the_impulse_response_of_a_low_high_pass_dies_away() {
         }
         assert!(last.abs() < 1e-3, "{frequency} Hz: still {last} after 20 s");
     }
+}
+
+#[test]
+fn a_steered_voice_glides_to_its_new_gain_and_pan_in_a_hundredth_of_a_second() {
+    let mut graph = Graph::new(RATE, 60);
+    let voice = graph.play(vec![0.5; 4_800].into(), Play::default(), 0);
+    let mut out = vec![0.0; 2 * 10];
+    graph.render(&mut out);
+    let (left, right) = pan(0.0);
+    assert_eq!(out[..2], [0.5 * left, 0.5 * right]);
+    graph.steer(
+        voice,
+        Steer {
+            gain: 0.25,
+            pan: -1.0,
+            pitch: 1.0,
+        },
+    );
+    let glide = (RATE / 100) as usize;
+    let mut out = vec![0.0; 2 * (glide + 1)];
+    graph.render(&mut out);
+    // The first frame is as before, then each a step on the way.
+    assert_eq!(out[..2], [0.5 * left, 0.5 * right]);
+    // Halfway, the gain and the left side are each halfway.
+    let half = 2 * (glide / 2);
+    assert!(
+        (out[half] - 0.5 * 0.625 * (left + 1.0) / 2.0).abs() < 1e-4,
+        "{}",
+        out[half]
+    );
+    assert_eq!(out[2 * glide..], [0.125, 0.0]);
+    assert!(graph.has(voice));
+    // Over, it can't be steered.
+    let mut rest = vec![0.0; 2 * 4_800];
+    graph.render(&mut rest);
+    assert!(!graph.has(voice));
+    graph.steer(
+        voice,
+        Steer {
+            gain: 1.0,
+            pan: 0.0,
+            pitch: 1.0,
+        },
+    );
+}
+
+#[test]
+fn a_higher_pitch_plays_faster_and_between_samples_on_a_line() {
+    let mut graph = Graph::new(RATE, 60);
+    let clip: kepler_audio::Clip = vec![0.0, 0.4, 0.8, 0.4].into();
+    let left = pan(-1.0).0;
+    let at = |pitch: f32, looping: bool, frames: usize| {
+        let mut graph = Graph::new(RATE, 60);
+        let play = Play {
+            pan: -1.0,
+            pitch,
+            looping,
+            ..Play::default()
+        };
+        graph.play(clip.clone(), play, 0);
+        let mut out = vec![0.0; 2 * frames];
+        graph.render(&mut out);
+        (
+            out.iter().step_by(2).map(|s| s / left).collect::<Vec<_>>(),
+            graph.voices(),
+        )
+    };
+    // Twice as fast: every other sample, and over in half the time.
+    assert_eq!(at(2.0, false, 3), (vec![0.0, 0.8, 0.0], 0));
+    // Half as fast: halfway between, on a line, and back to the start of a loop.
+    let (slow, _) = at(0.5, true, 9);
+    let expected = [0.0, 0.2, 0.4, 0.6, 0.8, 0.6, 0.4, 0.2, 0.0];
+    for (s, e) in slow.iter().zip(expected) {
+        assert!((s - e).abs() < 1e-6, "{slow:?}");
+    }
+    // Past the end of a clip that doesn't loop is silence.
+    let (once, _) = at(0.5, false, 8);
+    assert!((once[7] - 0.2).abs() < 1e-6, "{once:?}");
+    graph.play(clip, Play::default(), 0);
+}
+
+#[test]
+#[should_panic(expected = "finite pitch above 0")]
+fn a_pitch_of_0_is_refused() {
+    let mut graph = Graph::new(RATE, 60);
+    graph.play(
+        vec![1.0].into(),
+        Play {
+            pitch: 0.0,
+            ..Play::default()
+        },
+        0,
+    );
+}
+
+#[test]
+#[should_panic(expected = "finite pitch above 0")]
+fn a_steer_to_a_nan_pitch_is_refused() {
+    let mut graph = Graph::new(RATE, 60);
+    let voice = graph.play(vec![1.0].into(), Play::default(), 0);
+    graph.steer(
+        voice,
+        Steer {
+            gain: 1.0,
+            pan: 0.0,
+            pitch: f32::NAN,
+        },
+    );
 }
