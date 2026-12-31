@@ -835,3 +835,80 @@ fn a_player_whose_stdin_ends_stays_until_its_actions_ran() {
     assert!(inputs.contains(&&Input::Move([1.0, 0.0])), "{inputs:?}");
     assert!(inputs.contains(&&Input::Press("Fire".into())), "{inputs:?}");
 }
+
+/// 24 goblin words, each near the most bytes, fill a few datagrams. The client sends the oldest
+/// that fit one until the server has them, so over 150 ms of lag the later ones leave round trips
+/// later. Before, they all got ticks for the first round trip, came too late, and the server
+/// refused them, while the agent heard ticks.
+#[test]
+fn a_batch_of_long_words_over_lag_reaches_the_replay_whole() {
+    let folder = support::Project::arena();
+    let out = folder.root.join("run.replay");
+    let server = Server::start(&[
+        "--port",
+        "0",
+        "--lag",
+        "150",
+        "--out",
+        out.to_str().unwrap(),
+    ]);
+    let first = server.line_with("arena runs on");
+    let url = first
+        .split_whitespace()
+        .nth(3)
+        .unwrap()
+        .trim_end_matches(',');
+    let said = server.line_with("SHA-256");
+    let hash = said.rsplit(' ').next().unwrap();
+
+    let words: Vec<String> = (0..24)
+        .map(|n| format!("{n:02} {}", "a".repeat(kepler_arena::MOST_WORDS - 3)))
+        .collect();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_kepler"))
+        .args([
+            "play",
+            "--join",
+            url,
+            "--cert-hash",
+            hash,
+            "--as",
+            "goblin-1",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        use std::io::Write;
+        let mut stdin = child.stdin.take().unwrap();
+        for say in &words {
+            let action = json!({ "say": say });
+            writeln!(stdin, "{}", json!({ "type": "act", "action": action })).unwrap();
+        }
+    }
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success());
+    let answers = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(answers.lines().count(), words.len(), "{answers}");
+    assert!(
+        answers.lines().all(|line| line.starts_with("{\"tick\":")),
+        "{answers}"
+    );
+    assert_eq!(server.line_with("left"), "player 0 left");
+
+    support::signal(&server.child, "-INT");
+    let stopped = server.line_with("stopped after");
+    let mut server = server;
+    assert!(server.child.wait().unwrap().success(), "{stopped}");
+    let replay: Replay<Input> = Replay::from_bytes(&std::fs::read(&out).unwrap()).unwrap();
+    let said: Vec<&str> = replay
+        .inputs
+        .iter()
+        .filter_map(|timed| match &timed.input {
+            Input::Say { character, words } if character == "goblin-1" => Some(words.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(said.len(), words.len(), "{answers}");
+    assert_eq!(said, words, "every word, in order");
+}

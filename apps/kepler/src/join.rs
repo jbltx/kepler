@@ -9,6 +9,7 @@
 //! - `{"type": "act", "action": …}` sends an action for a tick soon, and gives that tick.
 
 use std::{
+    collections::VecDeque,
     fs,
     io::{self, BufRead, Write},
     path::PathBuf,
@@ -19,7 +20,7 @@ use std::{
 
 use kepler_arena::{Action, Arena, Input, Setup};
 use kepler_replay::Game;
-use kepler_wire::{Client, ClientEvent, socket};
+use kepler_wire::{Client, ClientEvent, Message, Transport, socket};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -35,7 +36,7 @@ const NOT: &str = "not ";
 const SEED: u64 = crate::live::SEED;
 /// How long the player waits for the server at most before it looks at its requests again.
 const LOOK: Duration = Duration::from_millis(5);
-/// Ticks that an action goes ahead on top of the round trip.
+/// Ticks that an action goes ahead on top of the way to the server.
 const MARGIN: u64 = 2;
 /// The most inputs that the server takes from one player for one tick. A later one goes a tick on.
 const PER_TICK: usize = kepler_server::Config::DEFAULT.inputs_per_tick;
@@ -144,6 +145,8 @@ struct Player {
     last_tick: u64,
     /// How many actions it sent for `last_tick`.
     at_last_tick: usize,
+    /// The inputs that it sent, the newest last, as many as the server hasn't acknowledged.
+    unacked: VecDeque<kepler_wire::Input>,
 }
 
 pub fn run(options: &Options) -> Result<u8, Failure> {
@@ -185,6 +188,7 @@ pub fn run(options: &Options) -> Result<u8, Failure> {
         loaded: vec![],
         last_tick: 0,
         at_last_tick: 0,
+        unacked: VecDeque::new(),
     };
 
     let requests = read_lines();
@@ -208,9 +212,14 @@ pub fn run(options: &Options) -> Result<u8, Failure> {
             }
         };
         // A request waits until the player knows what it plays and has seen the game once.
+        // An action waits, and those after it, until it can go with the datagram on its way.
         if player.ready() {
-            for line in waiting.drain(..) {
-                said(player.answer(&line, &hero))?;
+            while let Some(line) = waiting.first() {
+                let Some(answer) = player.answer(line, &hero) else {
+                    break;
+                };
+                said(answer)?;
+                waiting.remove(0);
             }
         }
         let now = player.now();
@@ -263,6 +272,28 @@ fn schedule(wanted: u64, last_tick: u64, at_last_tick: usize) -> (u64, usize) {
         tick if at_last_tick < PER_TICK => (tick, at_last_tick + 1),
         tick => (tick + 1, 1),
     }
+}
+
+/// How many ticks ahead of the server's an action goes: the way there, half the round trip, and a
+/// tick and [`MARGIN`] on top. It reaches the server those few ticks early, whatever the lag:
+/// the server takes an input at most `Config::early` ticks early.
+fn lead(round_trip: u64, tick_micros: u32) -> u64 {
+    (round_trip / 2).div_ceil(u64::from(tick_micros.max(1))) + 1 + MARGIN
+}
+
+/// Whether an input of `bytes` goes in the same datagram as the inputs that wait, `unacked`.
+/// [`Client::send`] sends only the oldest that fit one datagram until the server has them, so a
+/// later one would leave a round trip later, and come too late for its tick.
+fn fits(unacked: &VecDeque<kepler_wire::Input>, bytes: &[u8], max_datagram: usize) -> bool {
+    if unacked.is_empty() {
+        return true;
+    }
+    let mut inputs: Vec<kepler_wire::Input> = unacked.iter().cloned().collect();
+    inputs.push(kepler_wire::Input {
+        tick: u64::MAX,
+        bytes: bytes.to_vec(),
+    });
+    Message::Inputs { first: 0, inputs }.encode().len() <= max_datagram
 }
 
 /// Whether a snapshot of `tick` is newer than the newest one that the player loaded. A batch of
@@ -345,13 +376,13 @@ impl Player {
         Ok(())
     }
 
-    /// The answer to a line of a request.
-    fn answer(&mut self, line: &str, hero: &str) -> Value {
+    /// The answer to a line of a request. `None` while an action has to wait for those before it.
+    fn answer(&mut self, line: &str, hero: &str) -> Option<Value> {
         let request = match serde_json::from_str::<Request>(line) {
             Ok(request) => request,
             Err(_) => {
                 let why = r#"a request is {"type": "sense"} or {"type": "act", "action": …}"#;
-                return json!({ "error": why });
+                return Some(json!({ "error": why }));
             }
         };
         let character = match &self.role {
@@ -359,10 +390,11 @@ impl Player {
             _ => hero.to_owned(),
         };
         match request {
-            Request::Sense => self.sense(&character),
+            Request::Sense => Some(self.sense(&character)),
             Request::Act { action } => match self.act(&character, action) {
-                Ok(tick) => json!({ "tick": tick }),
-                Err(why) => json!({ "error": why }),
+                Ok(Some(tick)) => Some(json!({ "tick": tick })),
+                Ok(None) => None,
+                Err(why) => Some(json!({ "error": why })),
             },
         }
     }
@@ -402,7 +434,8 @@ impl Player {
         answer
     }
 
-    fn act(&mut self, character: &str, action: Value) -> Result<u64, String> {
+    /// Sends an action, and gives its tick. `None` if it has to wait for the inputs before it.
+    fn act(&mut self, character: &str, action: Value) -> Result<Option<u64>, String> {
         let input = match &self.role {
             Role::Goblin(_) => serde_json::from_value::<Action>(action)
                 .map_err(|_| {
@@ -420,21 +453,29 @@ impl Player {
                 })?
                 .input(),
         };
+        let bytes = serde_json::to_vec(&input).map_err(|e| e.to_string())?;
+        let acked = self.unacked.len().saturating_sub(self.client.pending());
+        self.unacked.drain(..acked);
+        if !fits(&self.unacked, &bytes, self.connection.max_datagram()) {
+            return Ok(None);
+        }
         let now = self.now();
         let clock = self
             .client
             .clock()
             .ok_or("the server hasn't welcomed it yet")?;
-        let lead = clock.round_trip() / u64::from(clock.tick_micros().max(1)) + 1 + MARGIN;
+        let lead = lead(clock.round_trip(), clock.tick_micros());
         let (tick, at_tick) = schedule(
             clock.server_tick(now) + lead,
             self.last_tick,
             self.at_last_tick,
         );
-        let bytes = serde_json::to_vec(&input).map_err(|e| e.to_string())?;
-        self.client.input(tick, bytes).map_err(|e| e.to_string())?;
+        self.client
+            .input(tick, bytes.clone())
+            .map_err(|e| e.to_string())?;
+        self.unacked.push_back(kepler_wire::Input { tick, bytes });
         (self.last_tick, self.at_last_tick) = (tick, at_tick);
-        Ok(tick)
+        Ok(Some(tick))
     }
 }
 
@@ -492,6 +533,34 @@ mod tests {
         assert_eq!(ticks[PER_TICK..], [11, 11]);
         assert_eq!(schedule(20, 11, 2), (20, 1), "a later tick starts again");
         assert_eq!(schedule(5, 11, 2), (11, 3), "never earlier than the last");
+    }
+
+    #[test]
+    fn an_action_reaches_the_server_within_its_early_window() {
+        // 60 ticks a second and 3 s each way, as `serve-game --lag 3000`: 180 ticks there. The
+        // whole round trip on top of the tick now would reach the server 180 ticks early.
+        let lead = lead(6_000_000, 16_667);
+        assert_eq!(lead, 180 + 1 + MARGIN);
+        assert!(lead - 180 <= kepler_server::Config::DEFAULT.early);
+        assert_eq!(super::lead(0, 16_667), 1 + MARGIN);
+    }
+
+    #[test]
+    fn an_action_waits_until_it_fits_the_datagram_on_its_way() {
+        let input = |n: usize| kepler_wire::Input {
+            tick: 10,
+            bytes: vec![b'x'; n],
+        };
+        let mut unacked = VecDeque::new();
+        assert!(fits(&unacked, &[0; 450], 1200), "nothing waits");
+        unacked.push_back(input(450));
+        assert!(fits(&unacked, &[0; 450], 1200));
+        unacked.push_back(input(450));
+        assert!(
+            !fits(&unacked, &[0; 450], 1200),
+            "a third goes a round trip later"
+        );
+        assert!(fits(&unacked, &[0; 100], 1200));
     }
 
     #[test]
