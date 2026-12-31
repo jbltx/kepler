@@ -25,9 +25,9 @@ struct Relay {
 }
 
 impl Relay {
-    fn start() -> Self {
+    fn start(port: &str) -> Self {
         let mut child = Command::new(env!("CARGO_BIN_EXE_kepler"))
-            .args(["relay", "serve", "--port", "0"])
+            .args(["relay", "serve", "--port", port])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .spawn()
@@ -113,7 +113,7 @@ fn receive(peer: &mut Peer<Connection>, count: usize) -> Vec<(PeerId, Received)>
 
 #[test]
 fn two_peers_that_reach_only_the_relay_talk_through_it() {
-    let relay = Relay::start();
+    let mut relay = Relay::start("0");
     let (url, hash) = relay.address();
     let mut a = join(&url, hash, 42, 1);
     let mut b = join(&url, hash, 42, 2);
@@ -146,6 +146,59 @@ fn two_peers_that_reach_only_the_relay_talk_through_it() {
     datagram(&mut a, &mut b, 1, &payload);
     datagram(&mut b, &mut a, 2, &payload);
     assert!(a.max_datagram() < a.get_ref().max_datagram());
+
+    // A signal stops it, and it says what it did.
+    drop((a, b));
+    let id = relay.child.id().to_string();
+    assert!(
+        Command::new("kill")
+            .args(["-INT", &id])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let stopped = relay.line_with("the relay stopped");
+    assert!(relay.child.wait().unwrap().success(), "{stopped}");
+    assert!(
+        stopped.contains(" forwarded, 0 dropped, 0 joins refused, 0 damaged"),
+        "{stopped}"
+    );
+}
+
+#[test]
+fn a_port_in_use_and_wrong_arguments_say_so() {
+    let relay = Relay::start("0");
+    let (url, _) = relay.address();
+    let port = url.rsplit(':').next().unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_kepler"))
+        .args(["relay", "serve", "--port", port])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let said = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        said.starts_with(&format!("can't listen on 127.0.0.1:{port}: ")),
+        "{said}"
+    );
+
+    let output = Command::new(env!("CARGO_BIN_EXE_kepler"))
+        .args(["relay"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    let said = String::from_utf8(output.stderr).unwrap();
+    assert!(said.contains("Run `kepler relay serve --help`"), "{said}");
+
+    let output = Command::new(env!("CARGO_BIN_EXE_kepler"))
+        .args(["relay", "serve", "--help"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert!(
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .starts_with("usage: kepler relay serve")
+    );
 }
 
 /// Sends `payload` as datagrams until one reaches `receiver`, from `from`.
