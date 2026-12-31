@@ -120,6 +120,30 @@ impl Hits<Gallery> for Shots {
     }
 }
 
+/// A game whose inputs are none of them shots.
+struct Blind;
+
+impl Hits<Gallery> for Blind {
+    fn bodies(&self, _: &Gallery, _: &mut Vec<Body>) {}
+
+    fn shot(&self, _: &Fire) -> Option<Shot> {
+        None
+    }
+
+    fn judged(&self, _: Fire, _: &Judged) -> Fire {
+        unreachable!("no shot to judge")
+    }
+}
+
+/// How the host judges shots.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Judging {
+    Off,
+    Compensated,
+    /// On, with a game that says no input is a shot.
+    Blind,
+}
+
 /// Without compensation the host judges the shot against the target as it is now.
 fn now(game: &Gallery, fire: &Fire) -> Fire {
     let x = game.target().x;
@@ -189,12 +213,13 @@ impl Shooter {
 
 /// Plays 300 ticks with one shooter over 150 ms. Returns the host's game, its replay, how many shots
 /// the client fired, and the ticks they arrived for.
-fn round(compensate: bool, stale: bool) -> (Gallery, kepler_replay::Replay<Fire>, usize, Vec<u64>) {
+fn round(judging: Judging, stale: bool) -> (Gallery, kepler_replay::Replay<Fire>, usize, Vec<u64>) {
     let host = Host::with_rules(Gallery::new(), HEADER, Config::DEFAULT, unjudged).unwrap();
-    let mut host = if compensate {
-        host.compensate(Shots, LIMIT)
-    } else {
-        host
+    let compensate = judging == Judging::Compensated;
+    let mut host = match judging {
+        Judging::Off => host,
+        Judging::Compensated => host.compensate(Shots, LIMIT),
+        Judging::Blind => host.compensate(Blind, LIMIT),
     };
     let link = Impairments {
         delay: 75_000,
@@ -246,7 +271,7 @@ fn round(compensate: bool, stale: bool) -> (Gallery, kepler_replay::Replay<Fire>
 
 #[test]
 fn a_shot_hits_the_target_where_the_shooter_saw_it() {
-    let (game, replay, fired, _) = round(true, false);
+    let (game, replay, fired, _) = round(Judging::Compensated, false);
     let shots = game.target().shots;
     assert!(fired >= 20, "{fired} shots");
     assert_eq!(shots.len(), fired, "each shot arrived and was judged");
@@ -281,7 +306,7 @@ fn a_shot_hits_the_target_where_the_shooter_saw_it() {
 
 #[test]
 fn a_shot_older_than_the_limit_is_judged_at_the_limit() {
-    let (game, replay, fired, _) = round(true, true);
+    let (game, replay, fired, _) = round(Judging::Compensated, true);
     let shots = game.target().shots;
     assert!(fired >= 20);
     assert_eq!(shots.len(), fired);
@@ -293,10 +318,14 @@ fn a_shot_older_than_the_limit_is_judged_at_the_limit() {
 
 #[test]
 fn a_host_without_compensation_refuses_the_unjudged_shots() {
-    let (game, _, fired, ticks) = round(false, false);
-    assert!(fired >= 20);
-    assert_eq!(ticks.len(), fired, "each one arrived");
-    assert_eq!(game.target().shots, [], "the game took none");
+    for judging in [Judging::Off, Judging::Blind] {
+        let (game, _, fired, ticks) = round(judging, false);
+        assert!(fired >= 20);
+        assert_eq!(ticks.len(), fired, "each one arrived");
+        assert_eq!(game.target().shots, [], "the game took none");
+    }
+    let host = Host::new(Gallery::new(), HEADER, Config::DEFAULT).unwrap();
+    assert!(host.rewind().is_none(), "no history kept");
 }
 
 #[test]
@@ -307,6 +336,7 @@ fn the_rewind_leaves_the_state_and_its_hash_alone() {
         host.tick(step * TICK).unwrap();
     }
     let rewind = host.rewind().unwrap();
+    assert_eq!(rewind.limit(), LIMIT);
     assert_eq!(
         rewind.ticks().collect::<Vec<_>>(),
         (100 - LIMIT..=100).collect::<Vec<_>>(),

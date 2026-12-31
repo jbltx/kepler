@@ -297,6 +297,12 @@ mod tests {
             "a restart forgets what came after"
         );
         assert_eq!(rewind.ticks().count(), 4);
+        rewind.save(2000, []);
+        assert_eq!(
+            rewind.ticks().collect::<Vec<_>>(),
+            [2000],
+            "a jump forgets the old"
+        );
         assert_eq!(
             Rewind::new(3).cast(&at(0.0, 0, 0.0)),
             None,
