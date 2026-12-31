@@ -1,0 +1,40 @@
+# A project's quality presets, for the tests of presets: a cheap one for every platform and a full
+# one for the desktop, as a game would have them.
+
+[preset.low]
+platforms = ["desktop", "web", "android", "ios", "xr"]
+budget = 2.5
+render_scale = 0.75
+samples = 1
+shadow_views = 12
+shadow_pages = 1
+texture_cap = 1024
+frame_rate = 30
+stage.gtao = { on = false }
+stage.bloom = { strength = 0.4 }
+
+[preset.high]
+platforms = ["desktop"]
+budget = 4.0
+render_scale = 1.0
+samples = 4
+shadow_views = 40
+shadow_pages = 2
+texture_cap = 4096
+frame_rate = 60
+
+[platform.desktop]
+preset = "high"
+
+[platform.web]
+preset = "low"
+
+[platform.android]
+preset = "low"
+
+[platform.ios]
+preset = "low"
+
+[platform.xr]
+preset = "low"
+set = { render_scale = 0.8, frame_rate = 72 }
