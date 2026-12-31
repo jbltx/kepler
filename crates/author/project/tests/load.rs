@@ -128,13 +128,19 @@ fn it_refuses_a_file_that_isnt_toml_or_has_an_unknown_field() {
         problems[0].starts_with("project.toml: line 2: "),
         "{problems:?}"
     );
+    // The key starts its line, which is line 3: the comment, the name, then the key.
     let problems = refused(
         "unknown",
         "name = \"example\"",
         "name = \"example\"\ngenre = \"x\"",
     );
     assert!(
-        problems[0].contains("unknown field `genre`"),
+        problems[0].starts_with("project.toml: genre: line 3: unknown field `genre`"),
+        "{problems:?}"
+    );
+    let problems = refused("seats-type", "seats = 1", "seats = \"one\"");
+    assert!(
+        problems[0].starts_with("project.toml: roles[0].seats: line 20: invalid type"),
         "{problems:?}"
     );
 }
@@ -157,6 +163,24 @@ fn it_refuses_a_path_that_leaves_the_project_or_isnt_there() {
         )[0],
         "project.toml: documents[0]: \"../entities\" must be a path inside the project, relative, \
          with / and without . or .."
+    );
+    assert_eq!(
+        refused(
+            "dot",
+            "screens = [\"ui/hud.toml\"]",
+            "screens = [\"ui/./hud.toml\"]"
+        ),
+        [
+            "project.toml: presentation.screens[0]: \"ui/./hud.toml\" must be a path inside the \
+          project, relative, with / and without . or .."
+        ]
+    );
+    assert_eq!(
+        refused("dot-end", "input = [\"input\"]", "input = [\"input/.\"]"),
+        [
+            "project.toml: input[0]: \"input/.\" must be a path inside the project, relative, with \
+          / and without . or .."
+        ]
     );
     assert!(
         refused("absolute", "input = [\"input\"]", "input = [\"/input\"]")[0]
@@ -201,6 +225,65 @@ fn it_refuses_a_path_through_a_symbolic_link() {
     assert_eq!(
         shown(&problems),
         ["project.toml: presentation.screens[0]: screens/hud.toml goes through a symbolic link"]
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn it_refuses_a_project_file_that_is_a_symbolic_link() {
+    let problems = broken("project-link", |root| {
+        fs::rename(root.join("project.toml"), root.join("elsewhere.toml")).unwrap();
+        std::os::unix::fs::symlink(root.join("elsewhere.toml"), root.join("project.toml")).unwrap();
+    });
+    assert_eq!(
+        shown(&problems),
+        ["project.toml: is a symbolic link, which could lead out of the project"]
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn it_refuses_a_path_that_is_neither_a_file_nor_a_folder() {
+    let problems = broken("socket", |root| {
+        // Bound only while the folder is changed: the file of the socket stays.
+        let socket = std::os::unix::net::UnixListener::bind(root.join("ui/pipe.toml")).unwrap();
+        drop(socket);
+        edit(root, "\"ui/hud.toml\"", "\"ui/pipe.toml\"");
+    });
+    assert_eq!(
+        shown(&problems),
+        ["project.toml: presentation.screens[0]: ui/pipe.toml is neither a file nor a folder"]
+    );
+}
+
+#[test]
+fn it_refuses_a_broken_block_manifest() {
+    let manifest = |root: &Path, old: &str, new: &str| {
+        let path = root.join("blocks/motion/block.toml");
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains(old), "{old:?} isn't in block.toml");
+        fs::write(path, text.replacen(old, new, 1)).unwrap();
+    };
+    let problems = broken("manifest-empty", |root| {
+        fs::write(root.join("blocks/motion/block.toml"), "").unwrap();
+    });
+    assert!(
+        shown(&problems)[0].starts_with("blocks/motion/block.toml: "),
+        "{problems:?}"
+    );
+    let problems = broken("manifest-other", |root| {
+        manifest(root, "name = \"motion\"", "name = \"other\"");
+    });
+    assert_eq!(
+        shown(&problems),
+        ["blocks/motion/block.toml: name: is other, but project.toml names the block motion"]
+    );
+    let problems = broken("manifest-version", |root| {
+        manifest(root, "version = \"1.0.0\"", "version = \"one\"");
+    });
+    assert_eq!(
+        shown(&problems),
+        ["blocks/motion/block.toml: version: is three numbers, such as 1.0.0"]
     );
 }
 
@@ -365,9 +448,10 @@ fn roles_name_real_actions_and_entities() {
         refused("role-name", "name = \"watcher\"", "name = \"\""),
         ["project.toml: roles[2].name: \"\" isn't a name: 1 to 64 ASCII letters, digits, - or _"]
     );
+    let problems = refused("role-taker", "takers = [\"agent\"]", "takers = [\"robot\"]");
     assert!(
-        refused("role-taker", "takers = [\"agent\"]", "takers = [\"robot\"]")[0]
-            .starts_with("project.toml: line ")
+        problems[0].starts_with("project.toml: roles[1].takers[0]: line 26: "),
+        "{problems:?}"
     );
 }
 

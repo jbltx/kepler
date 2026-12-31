@@ -68,7 +68,7 @@ Only `name` is needed. A list or a table that isn't there is empty. A field that
 
 ### Paths
 
-Every path is relative to the project, with `/` in between, and without `.`, `..` or a symbolic link on the way. It must be there: a file where the format wants a file, a folder where it wants a folder.
+Every path is relative to the project, with `/` in between, and without `.`, `..` or a symbolic link on the way. It must be there: a file where the format wants a file, a folder where it wants a folder. A pipe or a socket is neither. `project.toml` itself can't be a symbolic link.
 
 ### Documents
 
@@ -76,7 +76,7 @@ Every path is relative to the project, with `/` in between, and without `.`, `..
 
 ### Blocks and the tick
 
-Each block has a unique `name`, a folder with a `block.toml`, and the systems that its code holds. A block with systems needs its `code`. The loader checks that the file is there; `kepler-script` reads it when the game runs.
+Each block has a unique `name`, a folder with a `block.toml`, and the systems that its code holds. The `block.toml` must be one that `kepler-blocks` reads, and declare the same `name`. A block with systems needs its `code`. The loader checks that the file is there; `kepler-script` reads it when the game runs.
 
 `tick` is the order in which the systems run in each tick, as `<block>/<system>`. Each system of each block is there exactly once.
 

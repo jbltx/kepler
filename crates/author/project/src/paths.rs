@@ -52,8 +52,10 @@ fn find(
     problems: &mut Problems,
 ) -> Option<PathBuf> {
     let path = Path::new(text);
+    // `Path` drops a `.` inside a path, so the text itself is checked for it.
     if text.is_empty()
         || text.contains('\\')
+        || text.split('/').any(|part| part == "." || part == "..")
         || !path.components().all(|c| matches!(c, Component::Normal(_)))
     {
         let rule = "must be a path inside the project, relative, with / and without . or ..";
@@ -61,6 +63,7 @@ fn find(
         return None;
     }
     let mut at = root.to_path_buf();
+    let mut last = None;
     for part in path {
         at.push(part);
         match at.symlink_metadata() {
@@ -68,17 +71,19 @@ fn find(
                 problems.add(field, format!("{text} goes through a symbolic link"));
                 return None;
             }
-            Ok(_) => {}
+            Ok(meta) => last = Some(meta.file_type()),
             Err(_) => {
                 problems.add(field, format!("{text} isn't there"));
                 return None;
             }
         }
     }
-    let is_dir = at.is_dir();
+    let (is_dir, is_file) = last.map_or((false, false), |t| (t.is_dir(), t.is_file()));
+    // A pipe or a socket is neither: whoever opens it could wait forever.
     let wrong = match want {
+        _ if !is_dir && !is_file => Some("is neither a file nor a folder"),
         Want::File if is_dir => Some("is a folder, not a file"),
-        Want::Folder if !is_dir => Some("is a file, not a folder"),
+        Want::Folder if is_file => Some("is a file, not a folder"),
         _ => None,
     };
     if let Some(wrong) = wrong {

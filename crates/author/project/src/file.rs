@@ -4,6 +4,7 @@ use crate::{MAX_PROJECT_FILE, PROJECT_FILE, Problem};
 use serde::Deserialize;
 use std::io::Read;
 use std::path::Path;
+use toml::de::{DeTable, DeValue};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -74,6 +75,17 @@ impl File {
             message,
         };
         let path = folder.join(PROJECT_FILE);
+        // A link could lead out of the project, and a pipe could keep the read waiting.
+        match path.symlink_metadata() {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                return Err(problem(
+                    "is a symbolic link, which could lead out of the project".into(),
+                ));
+            }
+            Ok(meta) if !meta.is_file() => return Err(problem("isn't a file".into())),
+            Ok(_) => {}
+            Err(e) => return Err(problem(format!("can't be read: {e}"))),
+        }
         let mut bytes = Vec::new();
         std::fs::File::open(&path)
             .and_then(|f| f.take(MAX_PROJECT_FILE + 1).read_to_end(&mut bytes))
@@ -83,11 +95,54 @@ impl File {
         }
         let text = String::from_utf8(bytes).map_err(|e| problem(format!("isn't UTF-8: {e}")))?;
         toml::from_str(&text).map_err(|e| {
-            let line = e
-                .span()
-                .map(|span| text[..span.start].lines().count().max(1));
-            let at = line.map_or(String::new(), |l| format!("line {l}: "));
-            problem(format!("{at}{}", e.message()))
+            let at = e.span().map(|span| span.start.min(text.len()));
+            let line = at.map(|at| text[..at].matches('\n').count() + 1);
+            Problem {
+                file: PROJECT_FILE.into(),
+                field: at.map(|at| field_at(&text, at)).unwrap_or_default(),
+                message: format!(
+                    "{}{}",
+                    line.map_or(String::new(), |l| format!("line {l}: ")),
+                    e.message()
+                ),
+            }
         })
+    }
+}
+
+/// The path of the key or value of `text` at byte `at`, such as `roles[0].seats`. Empty if the
+/// text doesn't parse, or `at` is outside of every key and value.
+fn field_at(text: &str, at: usize) -> String {
+    let Ok(table) = DeTable::parse(text) else {
+        return String::new();
+    };
+    find_in_table(table.get_ref(), at).unwrap_or_default()
+}
+
+fn find_in_table(table: &DeTable<'_>, at: usize) -> Option<String> {
+    table.iter().find_map(|(key, value)| {
+        let name = key.get_ref().to_string();
+        match find_in_value(value.get_ref(), at) {
+            Some(inner) if inner.starts_with('[') => Some(format!("{name}{inner}")),
+            Some(inner) => Some(format!("{name}.{inner}")),
+            None => (key.span().contains(&at) || value.span().contains(&at)).then_some(name),
+        }
+    })
+}
+
+fn find_in_value(value: &DeValue<'_>, at: usize) -> Option<String> {
+    match value {
+        DeValue::Table(table) => find_in_table(table, at),
+        DeValue::Array(array) => {
+            array
+                .iter()
+                .enumerate()
+                .find_map(|(i, item)| match find_in_value(item.get_ref(), at) {
+                    Some(inner) if inner.starts_with('[') => Some(format!("[{i}]{inner}")),
+                    Some(inner) => Some(format!("[{i}].{inner}")),
+                    None => item.span().contains(&at).then(|| format!("[{i}]")),
+                })
+        }
+        _ => None,
     }
 }

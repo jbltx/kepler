@@ -13,6 +13,7 @@ use file::{File, Taker};
 use kepler_content::{Game, Kind};
 use std::collections::BTreeSet;
 use std::fmt;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 /// The name of the file at the root of a project.
@@ -256,7 +257,11 @@ fn blocks(folder: &Path, file: &File, problems: &mut Problems) -> Vec<Block> {
         if let Some(path) = &path {
             let manifest = path.join("block.toml");
             let field = format!("{field}.path");
-            paths::file(folder, &paths::shown(&manifest), &field, problems);
+            if let Some(manifest) = paths::file(folder, &paths::shown(&manifest), &field, problems)
+            {
+                let named = valid_name(&entry.name).then_some(entry.name.as_str());
+                check_manifest(folder, &manifest, named, problems);
+            }
         }
         let code = entry
             .code
@@ -282,6 +287,50 @@ fn blocks(folder: &Path, file: &File, problems: &mut Problems) -> Vec<Block> {
         });
     }
     blocks
+}
+
+/// Reads a `block.toml` as `kepler-blocks` does, and checks that it declares the block's `name`.
+fn check_manifest(folder: &Path, manifest: &Path, name: Option<&str>, problems: &mut Problems) {
+    let file = paths::shown(manifest);
+    let mut report = |field: &str, message: String| {
+        problems.0.push(Problem {
+            file: file.clone(),
+            field: field.into(),
+            message,
+        });
+    };
+    let mut text = String::new();
+    let limit = u64::try_from(kepler_blocks::MAX_MANIFEST).unwrap_or(u64::MAX);
+    if let Err(e) = std::fs::File::open(folder.join(manifest))
+        .and_then(|f| f.take(limit + 1).read_to_string(&mut text))
+    {
+        report("", format!("can't be read: {e}"));
+        return;
+    }
+    match kepler_blocks::Manifest::parse(&text) {
+        Ok(read) => {
+            if let Some(name) = name.filter(|name| *name != read.name) {
+                report(
+                    "name",
+                    format!("is {}, but project.toml names the block {name}", read.name),
+                );
+            }
+        }
+        Err(refused) => {
+            for line in refused.0 {
+                let line = line.strip_prefix("block.toml: ").unwrap_or(&line);
+                // `kepler-blocks` starts with the key, as in "`name` starts with a small letter".
+                let keyed = line
+                    .strip_prefix('`')
+                    .and_then(|rest| rest.split_once('`'))
+                    .filter(|(key, _)| !key.is_empty());
+                match keyed {
+                    Some((key, rest)) => report(key, rest.trim_start().into()),
+                    None => report("", line.into()),
+                }
+            }
+        }
+    }
 }
 
 fn tick(file: &File, blocks: &[Block], problems: &mut Problems) -> Vec<SystemRef> {
