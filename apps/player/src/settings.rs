@@ -181,6 +181,8 @@ impl Settings {
     ///
     /// # Errors
     /// If it isn't a preset that runs here.
+    // A page has no picture without a window, which is all that calls it.
+    #[cfg_attr(target_arch = "wasm32", expect(dead_code))]
     pub fn pick(&mut self, name: &str) -> crate::Result {
         let row = self.names.iter().position(|n| n == name).ok_or_else(|| {
             let platform = self.platform;
