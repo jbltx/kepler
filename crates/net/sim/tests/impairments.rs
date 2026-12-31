@@ -446,3 +446,27 @@ fn chances_stay_between_never_and_always() {
     assert_eq!(Chance::per_million(2_000_000), Chance::ALWAYS);
     assert_eq!(Chance::default(), Chance::NEVER);
 }
+
+/// A transport that keeps no slot of its own sends each latest message as a message, so the
+/// simulator delivers every one.
+#[test]
+fn latest_messages_go_as_messages_by_default() {
+    let mut network = Network::symmetric(1, Impairments::NONE);
+    for n in 0..3u8 {
+        network
+            .endpoint(Side::A)
+            .send_latest(vec![n; 2000])
+            .unwrap();
+    }
+    let mut b = network.endpoint(Side::B);
+    let got: Vec<(Channel, u8)> =
+        std::iter::from_fn(|| b.receive().map(|r| (r.channel, r.bytes[0]))).collect();
+    assert_eq!(
+        got,
+        [
+            (Channel::Message, 0),
+            (Channel::Message, 1),
+            (Channel::Message, 2)
+        ]
+    );
+}
