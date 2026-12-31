@@ -1,0 +1,8 @@
+kind: InputAction
+name: Push
+valueType: Digital
+---
+kind: InputActionSet
+name: Moving
+actions:
+  - Push
