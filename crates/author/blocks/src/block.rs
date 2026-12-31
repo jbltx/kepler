@@ -115,10 +115,8 @@ fn too_much() -> Refused {
 }
 
 fn check_file(name: &str, text: &str, problems: &mut Vec<String>) {
-    if name.starts_with("playtests/") {
-        if let Err(why) = serde_json::from_str::<Script>(text) {
-            problems.push(format!("{name}: it isn't a playtest: {why}"));
-        }
+    if !name.starts_with("entities/") {
+        problems.extend(check_resource(name, text));
         return;
     }
     let format = Format::of(name).unwrap_or(Format::Yaml);
@@ -129,6 +127,118 @@ fn check_file(name: &str, text: &str, problems: &mut Vec<String>) {
     }
     let report = check(name, text, format);
     problems.extend(report.problems.iter().map(ToString::to_string));
+}
+
+/// Why a file of a block outside of `entities/` can't be what its path says. Rust and WGSL are text
+/// that only the cook step and the renderer read, so any UTF-8 is fine here.
+pub(crate) fn check_resource(name: &str, text: &str) -> Option<String> {
+    if name.starts_with("playtests/") {
+        let why = serde_json::from_str::<Script>(text).err()?;
+        return Some(format!("{name}: it isn't a playtest: {why}"));
+    }
+    if name.ends_with(".json") || name.ends_with(".gltf") {
+        let why = serde_json::from_str::<serde_json::Value>(text).err()?;
+        return Some(format!("{name}: it isn't JSON: {why}"));
+    }
+    if !name.ends_with(".toml") {
+        return None;
+    }
+    let table = match text.parse::<toml::Table>() {
+        Ok(table) => table,
+        Err(why) => return Some(format!("{name}: it isn't TOML: {}", why.message())),
+    };
+    let is_manifest = name.starts_with("systems/") && name.ends_with("/Cargo.toml");
+    if !is_manifest {
+        return None;
+    }
+    if runs_when_built(&table) {
+        return Some(format!(
+            "{name}: a system's crate has no build script, build dependencies or proc macro: \
+             they would run on the machine that builds it"
+        ));
+    }
+    let other = foreign_dependency(&table)?;
+    Some(format!(
+        "{name}: a system's crate depends on `kepler-sdk` only, not {other:?}: another crate \
+         could bring a build script or a proc macro"
+    ))
+}
+
+/// Cargo takes both spellings of each of these.
+const BUILD_DEPENDENCIES: [&str; 2] = ["build-dependencies", "build_dependencies"];
+const DEPENDENCIES: [&str; 3] = ["dependencies", "dev-dependencies", "dev_dependencies"];
+/// Cargo still takes `[project]` for `[package]`.
+const PACKAGES: [&str; 2] = ["package", "project"];
+/// The kinds of library that Cargo builds without running any of its code.
+const LIBRARIES: [&str; 4] = ["lib", "rlib", "cdylib", "staticlib"];
+
+/// The top of a `Cargo.toml` and each of its `[target.'cfg(...)']` tables, which can each have
+/// their own dependencies.
+fn scopes(table: &toml::Table) -> impl Iterator<Item = &toml::Table> {
+    let targets = table.get("target").and_then(toml::Value::as_table);
+    let targets = targets.into_iter().flat_map(toml::Table::values);
+    std::iter::once(table).chain(targets.filter_map(toml::Value::as_table))
+}
+
+/// Whether Cargo would run code of this crate while it builds it. The cook step refuses these too,
+/// but a block says at once that it has none. `false` turns a build script or a proc macro off.
+fn runs_when_built(table: &toml::Table) -> bool {
+    let is_on = |table: Option<&toml::Value>, keys: &[&str]| {
+        let table = table.and_then(toml::Value::as_table);
+        let value = keys.iter().find_map(|key| table?.get(*key));
+        value.is_some_and(|value| value.as_bool() != Some(false))
+    };
+    let lib = table.get("lib");
+    let kinds = lib.and_then(|lib| lib.get("crate-type").or_else(|| lib.get("crate_type")));
+    let is_library =
+        |kind: &toml::Value| kind.as_str().is_some_and(|kind| LIBRARIES.contains(&kind));
+    scopes(table).any(|scope| {
+        BUILD_DEPENDENCIES
+            .iter()
+            .any(|key| scope.contains_key(*key))
+    }) || PACKAGES
+        .iter()
+        .any(|key| is_on(table.get(*key), &["build"]))
+        || is_on(lib, &["proc-macro", "proc_macro"])
+        || kinds.is_some_and(|kinds| {
+            !kinds
+                .as_array()
+                .is_some_and(|kinds| kinds.iter().all(is_library))
+        })
+}
+
+/// A crate other than `kepler-sdk` that this one depends on, under any name, or a table that
+/// puts another crate in its place. The only `kepler-sdk` is the game's, which `workspace = true`
+/// names: a `git`, `path` or `registry` could bring another crate of that name. A crate that is
+/// its own workspace, or names one, could say where the game's comes from.
+fn foreign_dependency(table: &toml::Table) -> Option<String> {
+    if let Some(key) = ["patch", "replace", "workspace"]
+        .into_iter()
+        .find(|key| table.contains_key(*key))
+    {
+        return Some(format!("[{key}]"));
+    }
+    let packages = PACKAGES.iter().filter_map(|key| table.get(*key));
+    if packages
+        .into_iter()
+        .any(|package| package.get("workspace").is_some())
+    {
+        return Some("`workspace` of [package]".to_owned());
+    }
+    let lists =
+        scopes(table).flat_map(|scope| DEPENDENCIES.iter().filter_map(|key| scope.get(*key)));
+    let mut entries = lists.filter_map(toml::Value::as_table).flatten();
+    entries.find_map(|(key, value)| {
+        let package = value.get("package").and_then(toml::Value::as_str);
+        let name = package.unwrap_or(key);
+        if name != "kepler-sdk" {
+            return Some(name.to_owned());
+        }
+        let from_workspace = value.as_table().is_some_and(|value| {
+            value.len() == 1 && value.get("workspace").and_then(toml::Value::as_bool) == Some(true)
+        });
+        (!from_workspace).then(|| format!("{key} other than {{ workspace = true }}"))
+    })
 }
 
 /// Until the first error, which [`check`] reports.

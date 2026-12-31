@@ -9,13 +9,20 @@
 //!   LICENSE       optional
 //!   entities/     UGAS documents
 //!   playtests/    scripts that show that it works
+//!   systems/      `kepler-sdk` crates, each with the systems that `block.toml` names
+//!   models/       glTF models
+//!   shaders/      WGSL
+//!   render/       render and post stages
+//!   ui/           screens
+//!   input/        input documents
 //! ```
 //!
 //! A [`Registry`] has such folders, and [`Block::read`] takes one. [`add`] says what a block changes
 //! in a [`Game`], and [`update`] what a newer version of it does. Only [`Game::write`] changes files.
 //!
-//! **A block is foreign content.** Nothing in it runs while it is added. It can't name a file
-//! outside of `entities/` and `playtests/`, links are refused, and each size has a limit. It never
+//! **A block is foreign content.** Nothing in it runs while it is added: its systems run only in the
+//! wasm sandbox, once the cook step has built and checked them. It can't name a file outside of the
+//! folders of [`KINDS`], links are refused, and each size has a limit. It never
 //! replaces or removes anything of the game: it brings new files, and it can put entries at the end
 //! of lists in the game's controllers and scenes. `docs/decisions/0002-blocks.md` has the reasons.
 //!
@@ -35,7 +42,10 @@ mod update;
 pub use add::{Edit, Plan, Targets, add};
 pub use block::{Block, MAX_FILE, MAX_FILES, MAX_TOTAL};
 pub use game::{Form, Game};
-pub use manifest::{Holder, Insert, MAX_INSERTS, MAX_MANIFEST, Manifest, Needs, Version};
+pub use manifest::{
+    Holder, Insert, KINDS, MAX_INSERTS, MAX_MANIFEST, MAX_SYSTEMS, Manifest, Needs, Parts, System,
+    Version,
+};
 pub use origin::{Kept, Origin};
 pub use registry::Registry;
 pub use update::{Conflict, NotUpdated, Side, Update, update};

@@ -11,13 +11,26 @@ use std::{
 use kepler_content::{Format, Load, MAX_TEXT, Report, check, load};
 
 use crate::folder::{self, Kind};
+use crate::manifest::is_allowed;
 use crate::{Block, Plan, Refused};
 
 /// Where the documents of a game are.
 pub(crate) const DOCUMENTS: &str = "entities";
 /// Where a game keeps each block as it came, to compare with later. Nothing plays these files.
 pub(crate) const KEPT: &str = "blocks";
-const FOLDERS: [&str; 3] = [DOCUMENTS, "playtests", KEPT];
+/// Those of [`KINDS`](crate::KINDS), so that a block never replaces a file there, and that of the
+/// copies.
+const FOLDERS: [&str; 9] = [
+    DOCUMENTS,
+    "playtests",
+    "systems",
+    "models",
+    "shaders",
+    "render",
+    "ui",
+    "input",
+    KEPT,
+];
 
 /// The most files and folders in each of these folders.
 const MOST: usize = 100_000;
@@ -73,7 +86,9 @@ impl Game {
         let mut files = block.files.clone();
         let mut problems = vec![];
         for (name, text) in block.added() {
-            if Format::of(name).is_none() {
+            // A hub holds documents and playtests. Other files, such as screens, it keeps as text.
+            let is_held = name.starts_with("entities/") || name.starts_with("playtests/");
+            if !is_held || Format::of(name).is_none() {
                 continue;
             }
             match form(name, text) {
@@ -112,7 +127,10 @@ impl Game {
                     continue;
                 }
                 let _ = game.names.add(&name);
-                if kind == Kind::File && (folder == KEPT || Format::of(&name).is_some()) {
+                // An update merges the texts that a block can bring. Others, such as a binary model,
+                // only have to stay where they are.
+                let is_text = folder == KEPT || Format::of(&name).is_some() || is_allowed(&name);
+                if kind == Kind::File && is_text {
                     let text = folder::read(root, &name, MAX_TEXT).map_err(Refused::one)?;
                     game.files.insert(name, text);
                 }
