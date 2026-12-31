@@ -1,0 +1,148 @@
+//! The text of `project.toml`.
+
+use crate::{MAX_PROJECT_FILE, PROJECT_FILE, Problem};
+use serde::Deserialize;
+use std::io::Read;
+use std::path::Path;
+use toml::de::{DeTable, DeValue};
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct File {
+    pub name: String,
+    #[serde(default)]
+    pub documents: Vec<String>,
+    #[serde(default)]
+    pub input: Vec<String>,
+    #[serde(default)]
+    pub blocks: Vec<BlockEntry>,
+    #[serde(default)]
+    pub tick: Vec<String>,
+    #[serde(default)]
+    pub presentation: Presentation,
+    #[serde(default)]
+    pub roles: Vec<RoleEntry>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct BlockEntry {
+    pub name: String,
+    pub path: String,
+    pub code: Option<String>,
+    #[serde(default)]
+    pub systems: Vec<String>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub(crate) struct Presentation {
+    pub screens: Vec<String>,
+    pub render: Option<String>,
+    pub presets: Option<String>,
+    pub sounds: Option<String>,
+    pub states: Option<String>,
+    pub models: Vec<String>,
+    pub textures: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RoleEntry {
+    pub name: String,
+    pub seats: Option<u32>,
+    pub takers: Option<Vec<Taker>>,
+    #[serde(default)]
+    pub sets: Vec<String>,
+    #[serde(default)]
+    pub actions: Vec<String>,
+    #[serde(default)]
+    pub controls: Vec<String>,
+}
+
+#[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Taker {
+    Person,
+    Agent,
+}
+
+impl File {
+    pub fn read(folder: &Path) -> Result<Self, Problem> {
+        let problem = |message: String| Problem {
+            file: PROJECT_FILE.into(),
+            field: String::new(),
+            message,
+        };
+        let path = folder.join(PROJECT_FILE);
+        // A link could lead out of the project, and a pipe could keep the read waiting.
+        match path.symlink_metadata() {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                return Err(problem(
+                    "is a symbolic link, which could lead out of the project".into(),
+                ));
+            }
+            Ok(meta) if !meta.is_file() => return Err(problem("isn't a file".into())),
+            Ok(_) => {}
+            Err(e) => return Err(problem(format!("can't be read: {e}"))),
+        }
+        let mut bytes = Vec::new();
+        std::fs::File::open(&path)
+            .and_then(|f| f.take(MAX_PROJECT_FILE + 1).read_to_end(&mut bytes))
+            .map_err(|e| problem(format!("can't be read: {e}")))?;
+        if bytes.len() as u64 > MAX_PROJECT_FILE {
+            return Err(problem(format!("has more than {MAX_PROJECT_FILE} bytes")));
+        }
+        let text = String::from_utf8(bytes).map_err(|e| problem(format!("isn't UTF-8: {e}")))?;
+        toml::from_str(&text).map_err(|e| {
+            let at = e.span().map(|span| span.start.min(text.len()));
+            let line = at.map(|at| text[..at].matches('\n').count() + 1);
+            Problem {
+                file: PROJECT_FILE.into(),
+                field: at.map(|at| field_at(&text, at)).unwrap_or_default(),
+                message: format!(
+                    "{}{}",
+                    line.map_or(String::new(), |l| format!("line {l}: ")),
+                    e.message()
+                ),
+            }
+        })
+    }
+}
+
+/// The path of the key or value of `text` at byte `at`, such as `roles[0].seats`. Empty if the
+/// text doesn't parse, or `at` is outside of every key and value.
+fn field_at(text: &str, at: usize) -> String {
+    let Ok(table) = DeTable::parse(text) else {
+        return String::new();
+    };
+    find_in_table(table.get_ref(), at).unwrap_or_default()
+}
+
+fn find_in_table(table: &DeTable<'_>, at: usize) -> Option<String> {
+    table.iter().find_map(|(key, value)| {
+        let name = key.get_ref().to_string();
+        match find_in_value(value.get_ref(), at) {
+            Some(inner) if inner.starts_with('[') => Some(format!("{name}{inner}")),
+            Some(inner) => Some(format!("{name}.{inner}")),
+            None => (key.span().contains(&at) || value.span().contains(&at)).then_some(name),
+        }
+    })
+}
+
+fn find_in_value(value: &DeValue<'_>, at: usize) -> Option<String> {
+    match value {
+        DeValue::Table(table) => find_in_table(table, at),
+        DeValue::Array(array) => {
+            array
+                .iter()
+                .enumerate()
+                .find_map(|(i, item)| match find_in_value(item.get_ref(), at) {
+                    Some(inner) if inner.starts_with('[') => Some(format!("[{i}]{inner}")),
+                    Some(inner) => Some(format!("[{i}].{inner}")),
+                    None => item.span().contains(&at).then(|| format!("[{i}]")),
+                })
+        }
+        _ => None,
+    }
+}

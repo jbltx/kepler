@@ -1,0 +1,7 @@
+# The tags that the motion block uses.
+
+$schema: https://ugas.jbltx.com/v1.0.0-draft.37/schemas/gameplay_tag.json
+tags:
+  - tag: State.Moving
+    description: Moves this tick
+    allowMultiple: false
