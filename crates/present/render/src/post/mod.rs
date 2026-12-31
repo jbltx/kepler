@@ -9,6 +9,7 @@
 
 mod chain;
 mod check;
+mod preset;
 mod primitives;
 pub(crate) mod scene;
 mod stage;
@@ -16,6 +17,7 @@ mod stage;
 mod tests;
 
 pub use chain::{Camera, Chain};
+pub use preset::{Platform, Preset, Presets};
 pub use primitives::{Edges, Kernel, Reduce, identity_lut, jitter};
 pub use stage::{Listed, Stages};
 
