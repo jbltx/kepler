@@ -225,8 +225,9 @@ impl<T: Closes> Remote<T> {
             return None;
         }
         let round_trip = self.client.clock()?.round_trip();
-        let tick = self.ticks.as_ref()?.input_tick(now, round_trip)?;
-        Some(tick.max(self.last_tick))
+        // Not the tick of the last input: the player sends them for the tick it runs next, so that
+        // would let frequent inputs push the player ahead of the server.
+        self.ticks.as_ref()?.input_tick(now, round_trip)
     }
 
     /// As [`Server::newest`], at the client's time `now`.
@@ -411,6 +412,89 @@ pub(crate) mod tests {
             "{}",
             player.status()
         );
+    }
+
+    /// A server played by the test, to a player that drives: it says how far the player may run.
+    #[derive(Clone, Default)]
+    struct Driven {
+        states: Rc<RefCell<Vec<Vec<u8>>>>,
+        ahead: Rc<RefCell<Option<u64>>>,
+    }
+
+    impl Server<Throw> for Driven {
+        fn send(&mut self, _: Vec<Throw>, tick: Option<u64>) -> Option<u64> {
+            let ahead = (*self.ahead.borrow())?;
+            Some(tick.unwrap_or(0).max(ahead))
+        }
+
+        fn newest(&mut self) -> Option<Vec<u8>> {
+            self.states.borrow_mut().pop()
+        }
+
+        fn ahead(&mut self) -> Option<u64> {
+            *self.ahead.borrow()
+        }
+        fn over(&self) -> Option<String> {
+            None
+        }
+    }
+
+    /// A player that drives and its server at tick 37, with a snapshot of tick 30.
+    fn driving() -> (Player<Pile>, Driven, Scene) {
+        let fake = Driven::default();
+        let mut player = Player::owned(
+            Pile { bodies: 20 },
+            Some(Owner::Server(Box::new(fake.clone()))),
+        );
+        let mut server = Scene::new(20);
+        for _ in 0..30 {
+            server.tick().unwrap();
+        }
+        fake.states
+            .borrow_mut()
+            .push(server.world().save().unwrap());
+        *fake.ahead.borrow_mut() = Some(40);
+        player.advance(Duration::from_millis(16)).unwrap();
+        (player, fake, server)
+    }
+
+    /// Inputs on every frame at 240 Hz, four a tick, while the server's clock stands still: the
+    /// player runs at most one tick past where its inputs arrive in time, and not faster than the
+    /// server (#861).
+    #[test]
+    fn frequent_inputs_dont_run_the_prediction_faster() {
+        let (mut player, fake, _) = driving();
+        assert_eq!(player.ticks(), 34, "at most 4 ticks a frame");
+        for _ in 0..200 {
+            player.input(vec![ball()]);
+            player.advance(Duration::from_micros(4_167)).unwrap();
+            assert!(player.ticks() <= 41, "ran to {}", player.ticks());
+        }
+        assert_eq!(player.ticks(), 41, "the inputs show");
+        // Once the server's clock goes on, so does the player, a tick at a time.
+        *fake.ahead.borrow_mut() = Some(41);
+        player.input(vec![ball()]);
+        player.advance(Duration::from_micros(4_167)).unwrap();
+        assert_eq!(player.ticks(), 42);
+    }
+
+    /// The server says WATCH on a frame without a snapshot: the player shows the server's newest
+    /// state at once, and not what it predicted of its own inputs (#861).
+    #[test]
+    fn a_player_that_watches_goes_back_to_the_servers_state() {
+        let (mut player, fake, server) = driving();
+        for _ in 0..4 {
+            player.input(vec![ball()]);
+            player.advance(Duration::from_millis(16)).unwrap();
+        }
+        assert_eq!(player.ticks(), 41);
+        *fake.ahead.borrow_mut() = None;
+        player.advance(Duration::from_millis(16)).unwrap();
+        assert_eq!(player.ticks(), 30);
+        assert_eq!(player.hash().unwrap(), server.world().hash().unwrap());
+        // It stays there until the next snapshot.
+        player.advance(Duration::from_millis(16)).unwrap();
+        assert_eq!(player.ticks(), 30);
     }
 
     fn ball() -> Throw {

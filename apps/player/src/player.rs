@@ -55,6 +55,8 @@ pub struct Player<S: Show> {
     predicted: BTreeMap<u64, u64>,
     /// How far the own hero is shown from where it is predicted, after a correction.
     offset: kepler_client::Offset,
+    /// The newest snapshot of the server, to go back to when the person stops driving.
+    snapshot: Option<Vec<u8>>,
 }
 
 /// Who owns a run that the player only shows.
@@ -99,6 +101,7 @@ impl<S: Show> Player<S> {
             predicting: false,
             predicted: BTreeMap::new(),
             offset: kepler_client::Offset::default(),
+            snapshot: None,
         }
     }
 
@@ -247,6 +250,14 @@ impl<S: Show> Player<S> {
             self.inputs.clear();
             self.predicted.clear();
             self.offset = kepler_client::Offset::default();
+            // The WATCH can come on a frame without a snapshot: show the server's state, not
+            // the guess.
+            if newest.is_none()
+                && let Some(state) = self.snapshot.take()
+            {
+                self.show_again(&state)?;
+                self.snapshot = Some(state);
+            }
         }
         // A tick went by without a new one: show it as it is, without blending.
         if self.clock.advance(elapsed) > 0 || self.predicting {
@@ -254,6 +265,7 @@ impl<S: Show> Player<S> {
         }
         if let Some(state) = newest {
             self.restore(&state)?;
+            self.snapshot = Some(state);
         }
         if let (true, Some(ahead)) = (self.predicting, ahead) {
             self.predict(ahead)?;
@@ -309,12 +321,23 @@ impl<S: Show> Player<S> {
         Ok(())
     }
 
-    /// Runs the game up to the tick that an input sent now arrives in time for, or past the tick of
-    /// the newest input if that is later, so that the person sees it on the next frame.
+    /// The server's state again, which it already restored, without what was predicted.
+    fn show_again(&mut self, state: &[u8]) -> Result {
+        self.game.world_mut().load(state)?;
+        self.game.check()?;
+        self.before.clear();
+        self.now = self.show.see(&self.game);
+        self.clock = Clock::default();
+        Ok(())
+    }
+
+    /// Runs the game up to the tick that an input sent now arrives in time for, or one past it if
+    /// an input waits there, so that the person sees it on the next frame. Never further: an input
+    /// on each frame, faster than the ticks, must not make the game run faster than the server.
     fn predict(&mut self, ahead: u64) -> Result {
         let next = self.ticks();
         let last_input = self.inputs.keys().next_back().map_or(0, |tick| tick + 1);
-        let target = ahead.max(last_input);
+        let target = ahead.max(last_input).min(ahead.saturating_add(1));
         let confirmed = self.predicted.keys().next().copied().unwrap_or(next);
         let target = target.min(confirmed.saturating_add(WINDOW));
         let mut ran = 0;
