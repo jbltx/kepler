@@ -16,3 +16,8 @@ doctest = false
 
 [dependencies]
 kepler-sdk = { workspace = true }
+
+[dev-dependencies]
+kepler-ecs = { workspace = true }
+kepler-math = { workspace = true }
+kepler-script = { workspace = true }
