@@ -254,6 +254,12 @@ fn documents(folder: Option<&Path>) -> Result<Documents, Failure> {
 struct Driver {
     hero: Rc<Cell<Option<Player>>>,
     goblins: Rc<RefCell<BTreeMap<Player, String>>>,
+    /// The goblin that each player asked for, until its inputs that wait have run. The host checks
+    /// the rules only when an input comes, so an input for the hero or the old goblin that went in
+    /// after the switch would drive what the player no longer plays.
+    asked: Rc<RefCell<BTreeMap<Player, String>>>,
+    /// The last tick at which an input of each player waits in the host.
+    waits: Rc<RefCell<BTreeMap<Player, u64>>>,
 }
 
 impl Driver {
@@ -262,10 +268,40 @@ impl Driver {
         let goblins = self.goblins.borrow();
         players.find(|player| !goblins.contains_key(player))
     }
+
+    /// An input of the player waits in the host for tick `at`.
+    fn queued(&self, player: Player, at: u64) {
+        let mut waits = self.waits.borrow_mut();
+        let last = waits.entry(player).or_default();
+        *last = (*last).max(at);
+    }
+
+    /// Takes the goblins asked for whose players have no input left that runs at tick `next` or
+    /// later: those switch now.
+    fn due(&self, next: u64) -> Vec<(Player, String)> {
+        let waits = self.waits.borrow();
+        let ran = |player: &Player| waits.get(player).is_none_or(|at| *at < next);
+        let mut asked = self.asked.borrow_mut();
+        let due: Vec<Player> = asked.keys().copied().filter(ran).collect();
+        due.into_iter()
+            .filter_map(|player| asked.remove(&player).map(|name| (player, name)))
+            .collect()
+    }
+
+    /// Forgets a player that left.
+    fn forget(&self, player: Player) {
+        self.goblins.borrow_mut().remove(&player);
+        self.asked.borrow_mut().remove(&player);
+        self.waits.borrow_mut().remove(&player);
+    }
 }
 
 impl Rules<Input> for Driver {
     fn allows(&self, player: Player, input: &Input) -> bool {
+        // A player that switches sends nothing until it did.
+        if self.asked.borrow().contains_key(&player) {
+            return false;
+        }
         match input {
             Input::Move(_) | Input::Press(_) | Input::Restart => self.hero.get() == Some(player),
             Input::Decide { character, .. } | Input::Say { character, .. } => {
@@ -278,8 +314,8 @@ impl Rules<Input> for Driver {
 struct Seat {
     player: Player,
     connection: Lagged<Connection>,
-    /// Set once the host refused the player: the seat stays until its refusal crossed the
-    /// simulated network, or until then, so that the player learns why.
+    /// Set once the host refused the player: the seat stays until the player closed, or until
+    /// then, so that the refusal crosses the simulated network and the player learns why.
     refused: Option<Instant>,
 }
 
@@ -608,10 +644,9 @@ fn receive<R: Rules<Input>>(
     for seat in seats.iter_mut() {
         seat.connection.pump(now);
         if let Some(until) = seat.refused {
-            if seat.connection.next_out().is_none()
-                || seat.connection.inner().is_closed()
-                || Instant::now() >= until
-            {
+            // Not as soon as the refusal reached the socket: closing it drops what the socket
+            // hasn't written yet, and the player would never learn why.
+            if seat.connection.inner().is_closed() || Instant::now() >= until {
                 told.push(seat.player);
             }
             continue;
@@ -630,17 +665,18 @@ fn receive<R: Rules<Input>>(
                     if drives {
                         driver.hero.set(Some(seat.player));
                     }
-                    let does = if drives {
-                        "drives the hero"
+                    // Both, so that it sends no inputs the rules refuse. The first snapshot can
+                    // come before either: the player waits for the word, not for the snapshot.
+                    let (does, word) = if drives {
+                        ("drives the hero", DRIVE)
                     } else {
-                        // So that it sends no inputs the rules refuse.
-                        if let Err(e) =
-                            host.send_reliable(seat.player, &mut seat.connection, WATCH.to_vec())
-                        {
-                            eprintln!("{}: {e}", seat.player);
-                        }
-                        "watches"
+                        ("watches", WATCH)
                     };
+                    if let Err(e) =
+                        host.send_reliable(seat.player, &mut seat.connection, word.to_vec())
+                    {
+                        eprintln!("{}: {e}", seat.player);
+                    }
                     println!(
                         "{} joined from {}, and {does}",
                         seat.player,
@@ -652,18 +688,21 @@ fn receive<R: Rules<Input>>(
                     gone.push(seat.player);
                     refused.push(seat.player);
                 }
-                Note::Reliable(bytes) => {
-                    if let Some(next) = play(host, driver, seat, &bytes)? {
-                        handed.push(next);
-                    }
-                }
+                Note::Reliable(bytes) => ask(host, driver, seat, &bytes),
                 Note::Input { refused, .. } => eprintln!("{}: {refused}", seat.player),
                 Note::Dropped(e) => eprintln!("{}: {e}", seat.player),
-                Note::Queued { .. } => {}
+                Note::Queued { at, .. } => driver.queued(seat.player, at),
             }
         }
     }
     seats.retain(|seat| !told.contains(&seat.player));
+    for (player, name) in driver.due(host.next()) {
+        if let Some(seat) = seats.iter_mut().find(|seat| seat.player == player)
+            && let Some(next) = play(host, driver, seat, &name)?
+        {
+            handed.push(next);
+        }
+    }
     for next in handed {
         tell_drives(host, seats, next);
     }
@@ -696,48 +735,65 @@ fn tell_drives<R: Rules<Input>>(host: &Host<Arena, R>, seats: &mut [Seat], next:
     }
 }
 
-/// A player asked to play a goblin, with [`PLAY`] and its name. It plays it unless another player
-/// does. If it drove the hero, the hero stops and the next player drives it: that one is returned.
-/// Anything else that a player sends reliably is ignored.
-fn play<R: Rules<Input>>(
-    host: &mut Host<Arena, R>,
-    driver: &Driver,
-    seat: &mut Seat,
-    bytes: &[u8],
-) -> Result<Option<Player>, Failure> {
-    let player = seat.player;
+/// A player asked to play a goblin, with [`PLAY`] and its name. The switch waits in the driver
+/// until the player's inputs that wait have run, see [`play`]. Anything else that a player sends
+/// reliably is ignored.
+fn ask<R: Rules<Input>>(host: &Host<Arena, R>, driver: &Driver, seat: &mut Seat, bytes: &[u8]) {
     let Some(name) = std::str::from_utf8(bytes)
         .ok()
         .and_then(|text| text.strip_prefix(PLAY))
     else {
-        return Ok(None);
+        return;
     };
     let is_player = host
         .game()
         .actors()
         .find(|actor| actor.name == Some(name))
         .map(|actor| actor.is_player);
+    let why = match is_player {
+        None => format!("arena has no {name}"),
+        Some(true) => format!("{name} is the hero: the first player drives it"),
+        Some(false) => {
+            driver
+                .asked
+                .borrow_mut()
+                .insert(seat.player, name.to_owned());
+            return;
+        }
+    };
+    refuse(host, seat, name, &why);
+}
+
+fn refuse<R: Rules<Input>>(host: &Host<Arena, R>, seat: &mut Seat, name: &str, why: &str) {
+    let player = seat.player;
+    let answer = format!("{NOT}{why}").into_bytes();
+    if let Err(e) = host.send_reliable(player, &mut seat.connection, answer) {
+        eprintln!("{player}: {e}");
+    }
+    eprintln!("{player} can't play {name}: {why}");
+}
+
+/// The player plays the goblin it asked for, unless another player does. If it drove the hero, the
+/// hero stops and the next player drives it: that one is returned.
+fn play<R: Rules<Input>>(
+    host: &mut Host<Arena, R>,
+    driver: &Driver,
+    seat: &mut Seat,
+    name: &str,
+) -> Result<Option<Player>, Failure> {
+    let player = seat.player;
     let taken = driver
         .goblins
         .borrow()
         .iter()
         .any(|(other, goblin)| *other != player && goblin == name);
-    let refused = match is_player {
-        None => Some(format!("arena has no {name}")),
-        Some(true) => Some(format!("{name} is the hero: the first player drives it")),
-        Some(false) if taken => Some(format!("another player plays {name}")),
-        Some(false) => None,
-    };
-    let answer = match &refused {
-        Some(why) => format!("{NOT}{why}"),
-        None => format!("{PLAY}{name}"),
-    };
-    if let Err(e) = host.send_reliable(player, &mut seat.connection, answer.into_bytes()) {
-        eprintln!("{player}: {e}");
-    }
-    if let Some(why) = refused {
-        eprintln!("{player} can't play {name}: {why}");
+    if taken {
+        refuse(host, seat, name, &format!("another player plays {name}"));
         return Ok(None);
+    }
+    let answer = format!("{PLAY}{name}").into_bytes();
+    if let Err(e) = host.send_reliable(player, &mut seat.connection, answer) {
+        eprintln!("{player}: {e}");
     }
     driver.goblins.borrow_mut().insert(player, name.to_owned());
     println!("{player} plays {name}");
@@ -758,7 +814,7 @@ fn leave<R: Rules<Input>>(
     player: Player,
 ) -> Result<bool, Failure> {
     host.disconnect(player);
-    driver.goblins.borrow_mut().remove(&player);
+    driver.forget(player);
     if driver.hero.get() != Some(player) {
         return Ok(false);
     }
@@ -946,6 +1002,43 @@ mod tests {
         let said = parsed(&["--hub", "--shared-address"]).unwrap_err();
         assert!(said.contains("Use it with --listen"), "{said}");
         assert!(parsed(&["--port", "x"]).is_err());
+    }
+
+    #[test]
+    fn a_player_switches_once_its_inputs_that_wait_have_run() {
+        let driver = Driver::default();
+        let (hero, goblin) = (Player(0), Player(1));
+        driver.hero.set(Some(hero));
+        driver
+            .goblins
+            .borrow_mut()
+            .insert(goblin, "goblin-1".into());
+        // The hero's player sent a step for tick 10, then asks for goblin-2. The goblin's player
+        // sent a decision for tick 12, then asks for goblin-3.
+        driver.queued(hero, 10);
+        driver.queued(goblin, 12);
+        driver.asked.borrow_mut().insert(hero, "goblin-2".into());
+        driver.asked.borrow_mut().insert(goblin, "goblin-3".into());
+        // Meanwhile, neither sends anything more.
+        assert!(!driver.allows(hero, &Input::Move([1.0, 0.0])));
+        let decide = Input::Decide {
+            character: "goblin-1".into(),
+            decision: kepler_arena::Decision::Stand,
+        };
+        assert!(!driver.allows(goblin, &decide));
+        assert!(driver.due(10).is_empty(), "the step for tick 10 runs next");
+        assert_eq!(driver.due(11), [(hero, "goblin-2".to_owned())]);
+        assert!(driver.due(12).is_empty());
+        assert_eq!(driver.due(13), [(goblin, "goblin-3".to_owned())]);
+        assert!(driver.asked.borrow().is_empty());
+        // A player with nothing that waits switches at once.
+        driver
+            .asked
+            .borrow_mut()
+            .insert(Player(2), "goblin-4".into());
+        assert_eq!(driver.due(0), [(Player(2), "goblin-4".to_owned())]);
+        driver.forget(goblin);
+        assert!(driver.goblins.borrow().is_empty() && !driver.waits.borrow().contains_key(&goblin));
     }
 
     #[test]

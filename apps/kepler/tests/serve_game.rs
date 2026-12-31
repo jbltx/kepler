@@ -199,7 +199,8 @@ fn two_players_join_one_drives_and_ctrl_c_writes_the_replay() {
     driver.follow(30);
     watcher.follow(30);
     assert_eq!(watcher.told, [b"watch".to_vec()]);
-    assert!(driver.told.is_empty());
+    // The first hears that it drives: its first snapshot may come before the word.
+    assert_eq!(driver.told, [b"drive".to_vec()]);
 
     // The watcher drives once the driver left, and the server tells it so.
     drop(driver);
@@ -783,4 +784,54 @@ fn two_agents_play_each_other_and_the_replay_needs_neither() {
         said.ends_with("each of the 2 clients has the server's hashes\n"),
         "{said}"
     );
+}
+
+/// A script that pipes its actions and closes stdin at once: the player stays until they reached
+/// the server and ran. Before, it left after one send, and the server dropped the actions of a
+/// player that left before their tick.
+#[test]
+fn a_player_whose_stdin_ends_stays_until_its_actions_ran() {
+    let folder = support::Project::arena();
+    let out = folder.root.join("run.replay");
+    let server = Server::start(&["--port", "0", "--out", out.to_str().unwrap()]);
+    let first = server.line_with("arena runs on");
+    let url = first
+        .split_whitespace()
+        .nth(3)
+        .unwrap()
+        .trim_end_matches(',');
+    let said = server.line_with("SHA-256");
+    let hash = said.rsplit(' ').next().unwrap();
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_kepler"))
+        .args(["play", "--join", url, "--cert-hash", hash])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        use std::io::Write;
+        let mut stdin = child.stdin.take().unwrap();
+        for action in [json!({ "walk": [1, 0] }), json!({ "press": "Fire" })] {
+            writeln!(stdin, "{}", json!({ "type": "act", "action": action })).unwrap();
+        }
+    }
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success());
+    let answers = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(answers.lines().count(), 2, "{answers}");
+    assert!(
+        answers.lines().all(|line| line.starts_with("{\"tick\":")),
+        "{answers}"
+    );
+    assert_eq!(server.line_with("left"), "player 0 left");
+
+    support::signal(&server.child, "-INT");
+    let stopped = server.line_with("stopped after");
+    let mut server = server;
+    assert!(server.child.wait().unwrap().success(), "{stopped}");
+    let replay: Replay<Input> = Replay::from_bytes(&std::fs::read(&out).unwrap()).unwrap();
+    let inputs: Vec<&Input> = replay.inputs.iter().map(|timed| &timed.input).collect();
+    assert!(inputs.contains(&&Input::Move([1.0, 0.0])), "{inputs:?}");
+    assert!(inputs.contains(&&Input::Press("Fire".into())), "{inputs:?}");
 }

@@ -92,13 +92,21 @@ pub fn parse_hash(text: &str) -> Result<[u8; 32], Failure> {
 /// Whom the player plays, as the server said.
 #[derive(Debug, PartialEq)]
 enum Role {
-    /// Before the server said: the hero, unless it says that the player watches.
+    /// Before the server said whether it drives the hero or watches. Its first snapshot may come
+    /// before the word: they travel apart.
     Joining,
     Hero,
     Watches,
     /// It asked for the goblin, and waits for the answer.
     Asked(String),
     Goblin(String),
+}
+
+impl Role {
+    /// Whether the player knows what it plays.
+    fn known(&self) -> bool {
+        !matches!(self, Role::Joining | Role::Asked(_))
+    }
 }
 
 struct Player {
@@ -186,7 +194,8 @@ pub fn run(options: &Options) -> Result<u8, Failure> {
                 .send(&mut player.connection, now)
                 .map_err(|e| failed(e.to_string()))?;
         }
-        if !open && waiting.is_empty() {
+        // At the end of stdin, the actions it sent still have to reach the server and run.
+        if !open && waiting.is_empty() && player.settled() {
             break None;
         }
     };
@@ -199,6 +208,12 @@ pub fn run(options: &Options) -> Result<u8, Failure> {
         fs::write(path, text).map_err(|e| failed(format!("{}: {e}", path.display())))?;
     }
     if let Some(why) = ended {
+        if !player.settled() {
+            eprintln!(
+                "the actions up to tick {} may not have run: the run ended first",
+                player.last_tick
+            );
+        }
         // Each request that waits hears that the run ended.
         for _ in waiting.drain(..) {
             said(json!({ "error": format!("the run ended: {why}") }))?;
@@ -206,6 +221,12 @@ pub fn run(options: &Options) -> Result<u8, Failure> {
         eprintln!("{why}");
     }
     Ok(DONE)
+}
+
+/// Whether the actions are done: the server acknowledged each, and the newest snapshot comes after
+/// the tick of the last, `last_tick`, which is 0 before the first.
+fn settled(pending: usize, newest: Option<u64>, last_tick: u64) -> bool {
+    pending == 0 && (last_tick == 0 || newest.is_some_and(|tick| tick > last_tick))
 }
 
 /// The lines of stdin, on a thread of their own. The channel closes at the end of stdin.
@@ -228,7 +249,13 @@ impl Player {
     }
 
     fn ready(&self) -> bool {
-        !self.loaded.is_empty() && !matches!(self.role, Role::Asked(_))
+        !self.loaded.is_empty() && self.role.known()
+    }
+
+    /// Whether every action it sent reached the server and its tick ran.
+    fn settled(&self) -> bool {
+        let newest = self.loaded.last().map(|(tick, _)| *tick);
+        settled(self.client.pending(), newest, self.last_tick)
     }
 
     /// Takes in what came. `Some` once the run can't be followed any more, and why.
@@ -265,11 +292,6 @@ impl Player {
                 ClientEvent::Reliable(bytes) => self.told(&bytes)?,
                 ClientEvent::Dropped(_) => {}
             }
-        }
-        if self.role == Role::Joining && !self.loaded.is_empty() {
-            // A player that watches hears it before its first snapshot: the server says so when
-            // it joins.
-            self.role = Role::Hero;
         }
         Ok(None)
     }
@@ -395,6 +417,24 @@ mod tests {
         assert_eq!(hash, [0xab; 32]);
         assert!(parse_hash("ab12").is_err());
         assert!(parse_hash(&"zz".repeat(32)).is_err());
+    }
+
+    #[test]
+    fn a_player_waits_for_the_word_of_the_server_not_for_a_snapshot() {
+        assert!(!Role::Joining.known(), "a snapshot came first, no word yet");
+        assert!(!Role::Asked("goblin-1".into()).known());
+        assert!(Role::Hero.known());
+        assert!(Role::Watches.known());
+        assert!(Role::Goblin("goblin-1".into()).known());
+    }
+
+    #[test]
+    fn it_leaves_once_its_actions_ran() {
+        assert!(settled(0, None, 0), "it sent nothing");
+        assert!(!settled(1, Some(20), 10), "the server doesn't have one yet");
+        assert!(!settled(0, Some(10), 10), "tick 10 hasn't run");
+        assert!(!settled(0, None, 10));
+        assert!(settled(0, Some(11), 10));
     }
 
     #[test]

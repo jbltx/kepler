@@ -138,7 +138,7 @@ kepler play --join https://127.0.0.1:4433 --cert-hash <hash> --as goblin-1   # o
 kepler play --join https://127.0.0.1:4433 --cert-hash <hash>                 # another, the hero
 ```
 
-Without `--as`, the player drives the hero if nobody drives it yet, and otherwise watches. With `--as goblin-1`, it asks the server for that goblin. The server refuses a goblin that another player plays, and the command then ends with the reason. A player that plays a goblin hands the hero on.
+Without `--as`, the player drives the hero if nobody drives it yet, and otherwise watches. With `--as goblin-1`, it asks the server for that goblin. The server refuses a goblin that another player plays, and the command then ends with the reason. A player that plays a goblin hands the hero on. The switch waits until the actions the player sent before have run, and the server takes none of its actions meanwhile.
 
 Each line on stdin is a request, and gets one line of JSON on stdout. A request waits until the server said what the player plays and sent its first snapshot.
 
@@ -151,7 +151,7 @@ Each line on stdin is a request, and gets one line of JSON on stdout. A request 
 
 `sense` gives the `sight` of the character in the newest snapshot, as for a hub session. The hero's player also gets `screen`: each character with its name, team, position, health and whether it is down, since a person sees all of them on the screen. `act` sends an action for a tick a little ahead, past the round trip, and gives that tick. The hero's actions are `{"walk": [x, z]}`, `{"press": "Fire"}` and `"restart"`, the scene's forward being -z. A goblin's are those of a hub session: `{"walk": [x, z]}`, `{"chase": <name>}`, `"stand"` and `{"say": <words>}`. A wrong request gets `{"error": …}`, and so does each request that waits when the run ends.
 
-The end of stdin leaves the match. `--hashes <file>` writes the tick and state hash of each snapshot then. After the match, check that the server's replay gives the hashes that each agent saw, with no agent running:
+The end of stdin leaves the match, once the server has each action it sent and has run the tick of the last. `--hashes <file>` writes the tick and state hash of each snapshot then. After the match, check that the server's replay gives the hashes that each agent saw, with no agent running:
 
 ```sh
 kepler replay check match.replay --hashes hero.hashes goblin.hashes
