@@ -497,6 +497,97 @@ pub(crate) mod tests {
         assert_eq!(player.ticks(), 30);
     }
 
+    /// At 240 Hz, a second input in a tick that the player already ran shows on the next frame
+    /// too: the player runs that tick again, as the server will (#861).
+    #[test]
+    fn a_second_input_in_a_tick_shows_on_the_next_frame() {
+        const FRAME: Duration = Duration::from_micros(4_167);
+        let (mut player, _, mut server) = driving();
+        while player.ticks() < 40 {
+            player.advance(FRAME).unwrap();
+        }
+        let shown = |player: &Player<Pile>| player.picture().things.len();
+        let before = shown(&player);
+        player.input(vec![ball()]);
+        player.advance(FRAME).unwrap();
+        assert_eq!((player.ticks(), shown(&player)), (41, before + 1));
+        player.input(vec![ball()]);
+        player.advance(FRAME).unwrap();
+        assert_eq!(
+            (player.ticks(), shown(&player)),
+            (41, before + 2),
+            "on the next frame"
+        );
+        // The server runs both in tick 40, and so did the player.
+        for _ in 30..40 {
+            server.tick().unwrap();
+        }
+        server.input(&ball()).unwrap();
+        server.input(&ball()).unwrap();
+        server.tick().unwrap();
+        assert_eq!(player.hash().unwrap(), server.world().hash().unwrap());
+    }
+
+    /// The server refuses a throw that the player predicted, which hit the pile: each body is
+    /// shown where it was predicted, and moves to where it is a step a frame, not only the own
+    /// hero (#861).
+    #[test]
+    fn a_correction_moves_every_body_a_step_a_frame() {
+        const FRAME: Duration = Duration::from_millis(16);
+        let (mut player, fake, mut server) = driving();
+        // The first is the floor.
+        let body = player.picture().things[1].at.position;
+        // Into tick 34, so that it hits the body before tick 40.
+        *fake.ahead.borrow_mut() = Some(34);
+        player.input(vec![Throw {
+            from: body + Vec3::Y * 2.0,
+            velocity: Vec3::Y * -30.0,
+        }]);
+        *fake.ahead.borrow_mut() = Some(40);
+        for _ in 0..2 {
+            player.advance(FRAME).unwrap();
+        }
+        assert_eq!(player.ticks(), 40);
+        let before = player.picture().things;
+        for _ in 30..35 {
+            server.tick().unwrap();
+        }
+        fake.states
+            .borrow_mut()
+            .push(server.world().save().unwrap());
+        player.advance(FRAME).unwrap();
+        assert_eq!(player.ticks(), 40);
+        let step = kepler_client::Smoothing::DEFAULT.step;
+        assert!(player.most_correcting() > step, "the throw moved the pile");
+        let after = player.picture().things;
+        for (was, is) in before.iter().zip(&after) {
+            let moved = (is.at.position - was.at.position).length();
+            assert!(moved <= step + 1e-4, "a body jumped {moved}");
+        }
+    }
+
+    /// The server says WATCH with a snapshot on the same frame: the player shows that snapshot,
+    /// and doesn't blend from what it predicted (#861).
+    #[test]
+    fn a_watch_with_a_snapshot_shows_the_snapshot() {
+        let (mut player, fake, mut server) = driving();
+        for _ in 0..4 {
+            player.input(vec![ball()]);
+            player.advance(Duration::from_millis(16)).unwrap();
+        }
+        server.tick().unwrap();
+        let state = server.world().save().unwrap();
+        *fake.ahead.borrow_mut() = None;
+        fake.states.borrow_mut().push(state.clone());
+        player.advance(Duration::from_millis(1)).unwrap();
+        let watcher = Fake::default();
+        watcher.states.borrow_mut().push(state);
+        let mut want = Player::owned(Pile { bodies: 20 }, Some(Owner::Server(Box::new(watcher))));
+        want.advance(Duration::from_millis(1)).unwrap();
+        assert_eq!(player.ticks(), 31);
+        assert_eq!(player.picture(), want.picture());
+    }
+
     fn ball() -> Throw {
         Throw {
             from: Vec3::new(0.0, 3.0, 20.0),
