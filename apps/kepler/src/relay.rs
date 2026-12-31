@@ -105,6 +105,7 @@ fn serve(options: &Options) -> Result<u8, Failure> {
         peers_per_room,
         bytes_per_second,
         burst,
+        ..
     } = options.limits;
     println!(
         "the relay runs on https://127.0.0.1:{port}, for {rooms} rooms of at most \
@@ -130,15 +131,17 @@ fn serve(options: &Options) -> Result<u8, Failure> {
     let mut relay: Relay<Connection> = Relay::new(options.limits);
     while !stop.load(SeqCst) {
         if let Some(connection) = listener.wait_accept(POLL) {
-            relay.add(connection, now());
+            // Too many wait for a seat: dropping it closes it.
+            let _ = relay.add(connection, now());
         }
         relay.pump(now());
         relay.retain(|connection| !connection.is_closed());
+        relay.let_go_slow(Connection::unsent);
     }
     let stats = relay.stats();
     println!(
-        "the relay stopped: {} forwarded, {} dropped, {} joins refused, {} damaged",
-        stats.forwarded, stats.dropped, stats.refused, stats.damaged
+        "the relay stopped: {} forwarded, {} dropped, {} joins refused, {} damaged, {} let go",
+        stats.forwarded, stats.dropped, stats.refused, stats.damaged, stats.let_go
     );
     Ok(DONE)
 }
@@ -174,7 +177,8 @@ mod tests {
                     rooms: 2,
                     peers_per_room: 3,
                     bytes_per_second: 4,
-                    burst: 5
+                    burst: 5,
+                    ..Limits::DEFAULT
                 }
             }))
         );

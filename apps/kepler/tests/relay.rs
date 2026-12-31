@@ -160,7 +160,7 @@ fn two_peers_that_reach_only_the_relay_talk_through_it() {
     let stopped = relay.line_with("the relay stopped");
     assert!(relay.child.wait().unwrap().success(), "{stopped}");
     assert!(
-        stopped.contains(" forwarded, 0 dropped, 0 joins refused, 0 damaged"),
+        stopped.contains(" forwarded, 0 dropped, 0 joins refused, 0 damaged, 0 let go"),
         "{stopped}"
     );
 }

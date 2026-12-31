@@ -20,11 +20,20 @@
 //! connection and the time. [`Peer`] wraps a peer's connection and is a [`Transport`] itself, so
 //! `kepler-wire`'s client and server can talk through the relay as they do through a socket.
 //!
+//! Reliable data that arrives before the join, such as a message on a stream of its own that
+//! overtook the join, waits for it: up to [`Limits::burst`] bytes, and at least one message. The
+//! relay forwards it once the peer joined, and drops it if the join is refused.
+//!
 //! Limits: at most [`Limits::rooms`] rooms and [`Limits::peers_per_room`] peers in each. Each peer
 //! has a budget of bytes that the relay sends for it, each copy counted, which fills at
 //! [`Limits::bytes_per_second`] up to [`Limits::burst`]. A peer whose budget ran out isn't read
 //! until it fills again. Nothing it sent is dropped for it: what waits holds the peer back, as
 //! QUIC does when a receiver is slow. So one peer can't flood the others.
+//!
+//! A receiver that doesn't read holds the relay's memory instead: [`Relay::let_go_slow`] lets go
+//! each one that the relay owes more than [`Limits::backlog`] bytes. At most [`Limits::pending`]
+//! connections wait for a seat in a room, and each for at most [`Limits::join_within`]: one that
+//! hasn't joined by then, or was refused, is let go.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -109,15 +118,25 @@ pub struct Limits {
     pub bytes_per_second: u64,
     /// The most a budget holds, and what it starts with.
     pub burst: u64,
+    /// The most bytes the relay may owe one receiver, sent but not yet taken by it.
+    pub backlog: usize,
+    /// The most connections that have no seat in a room yet.
+    pub pending: usize,
+    /// How long a connection may go without a seat in a room, in microseconds.
+    pub join_within: Time,
 }
 
 impl Limits {
-    /// 1024 rooms of 16 peers, each peer 1 MiB a second with bursts of 256 KiB.
+    /// 1024 rooms of 16 peers, each peer 1 MiB a second with bursts of 256 KiB. A receiver may
+    /// fall 4 MiB behind. 256 connections may wait 10 seconds for a seat.
     pub const DEFAULT: Limits = Limits {
         rooms: 1024,
         peers_per_room: 16,
         bytes_per_second: 1 << 20,
         burst: 256 << 10,
+        backlog: 4 << 20,
+        pending: 256,
+        join_within: 10_000_000,
     };
 }
 
@@ -137,11 +156,14 @@ pub struct Stats {
     /// Copies sent to peers.
     pub forwarded: u64,
     /// Data from a peer that hasn't joined, to nobody, or a datagram too large for a receiver.
+    /// Reliable data that waited for a join that was refused, or that didn't fit while it waited.
     pub dropped: u64,
     /// Joins refused.
     pub refused: u64,
     /// Messages that are neither a join nor data, or a join on the wrong channel or a second time.
     pub damaged: u64,
+    /// Connections let go because they hadn't joined in time, or fell too far behind.
+    pub let_go: u64,
 }
 
 struct Slot<T> {
@@ -150,6 +172,11 @@ struct Slot<T> {
     /// Bytes times a million, so that it fills without losing fractions. Below 0 is a debt.
     budget: i128,
     filled: Time,
+    /// When the relay took the connection.
+    added: Time,
+    /// Reliable data that arrived before the join, in order.
+    held: Vec<Received>,
+    held_bytes: usize,
 }
 
 /// The relay: rooms of peers, each on a connection. See the crate's documentation.
@@ -172,8 +199,13 @@ impl<T: Transport> Relay<T> {
         }
     }
 
-    /// Takes a new connection, which still has to join a room.
-    pub fn add(&mut self, transport: T, now: Time) -> Link {
+    /// Takes a new connection, which still has to join a room. None, and the connection dropped,
+    /// if [`Limits::pending`] connections already wait for a seat.
+    pub fn add(&mut self, transport: T, now: Time) -> Option<Link> {
+        if self.pending() >= self.limits.pending {
+            self.stats.let_go += 1;
+            return None;
+        }
         let link = Link(self.next);
         self.next += 1;
         self.links.insert(
@@ -183,9 +215,31 @@ impl<T: Transport> Relay<T> {
                 seat: None,
                 budget: i128::from(self.limits.burst) * MICROS,
                 filled: now,
+                added: now,
+                held: vec![],
+                held_bytes: 0,
             },
         );
-        link
+        Some(link)
+    }
+
+    /// The connections that have no seat in a room.
+    pub fn pending(&self) -> usize {
+        self.links
+            .values()
+            .filter(|slot| slot.seat.is_none())
+            .count()
+    }
+
+    /// Lets go each receiver that `unsent` says the relay owes more than [`Limits::backlog`]
+    /// bytes: one that stopped reading but stays connected. It answers how many.
+    pub fn let_go_slow(&mut self, mut unsent: impl FnMut(&T) -> usize) -> usize {
+        let backlog = self.limits.backlog;
+        let before = self.links.len();
+        self.retain(|transport| unsent(transport) <= backlog);
+        let gone = before - self.links.len();
+        self.stats.let_go += gone as u64;
+        gone
     }
 
     /// Lets a connection go, and its peer leave its room.
@@ -231,8 +285,20 @@ impl<T: Transport> Relay<T> {
         self.stats
     }
 
-    /// Reads what each connection sent and forwards it.
+    /// Reads what each connection sent and forwards it. Lets go those that waited too long for a
+    /// seat.
     pub fn pump(&mut self, now: Time) {
+        let within = self.limits.join_within;
+        let late: Vec<Link> = self
+            .links
+            .iter()
+            .filter(|(_, slot)| slot.seat.is_none() && now.saturating_sub(slot.added) > within)
+            .map(|(link, _)| *link)
+            .collect();
+        for link in late {
+            self.remove(link);
+            self.stats.let_go += 1;
+        }
         let links: Vec<Link> = self.links.keys().copied().collect();
         for link in links {
             for _ in 0..PER_PUMP {
@@ -256,7 +322,7 @@ impl<T: Transport> Relay<T> {
     }
 
     fn handle(&mut self, from: Link, received: Received) {
-        let Received { channel, mut bytes } = received;
+        let Received { channel, bytes } = received;
         let Some(slot) = self.links.get(&from) else {
             return;
         };
@@ -269,40 +335,57 @@ impl<T: Transport> Relay<T> {
                 self.join(from, Room::from_le_bytes(room), PeerId::from_le_bytes(peer));
             }
             (Some(&DATA), Some((room, me))) if bytes.len() >= HEADER => {
-                let mut to = [0; 4];
-                to.copy_from_slice(&bytes[1..HEADER]);
-                let to = PeerId::from_le_bytes(to);
-                let receivers: Vec<Link> = match self.rooms.get(&room) {
-                    Some(peers) if to == ALL => peers
-                        .iter()
-                        .filter(|(peer, _)| **peer != me)
-                        .map(|(_, link)| *link)
-                        .collect(),
-                    Some(peers) => peers.get(&to).copied().into_iter().collect(),
-                    None => vec![],
-                };
-                if receivers.is_empty() {
-                    self.stats.dropped += 1;
+                self.forward(from, room, me, Received { channel, bytes });
+            }
+            (Some(&DATA), None) if channel != Channel::Datagram && bytes.len() >= HEADER => {
+                let limit = usize::try_from(self.limits.burst).unwrap_or(usize::MAX);
+                let Some(slot) = self.links.get_mut(&from) else {
                     return;
-                }
-                // Only the header changes: the receiver learns who sent it.
-                bytes[1..HEADER].copy_from_slice(&me.to_le_bytes());
-                let cost = (bytes.len() as i128) * (receivers.len() as i128) * MICROS;
-                if let Some(slot) = self.links.get_mut(&from) {
-                    slot.budget -= cost;
-                }
-                for link in receivers {
-                    let Some(slot) = self.links.get_mut(&link) else {
-                        continue;
-                    };
-                    match slot.transport.send(channel, bytes.clone()) {
-                        Ok(()) => self.stats.forwarded += 1,
-                        Err(SendError::TooLarge { .. }) => self.stats.dropped += 1,
-                    }
+                };
+                if slot.held.is_empty() || slot.held_bytes + bytes.len() <= limit {
+                    slot.held_bytes += bytes.len();
+                    slot.held.push(Received { channel, bytes });
+                } else {
+                    self.stats.dropped += 1;
                 }
             }
             (Some(&DATA), None) => self.stats.dropped += 1,
             _ => self.stats.damaged += 1,
+        }
+    }
+
+    fn forward(&mut self, from: Link, room: Room, me: PeerId, received: Received) {
+        let Received { channel, mut bytes } = received;
+        let mut to = [0; 4];
+        to.copy_from_slice(&bytes[1..HEADER]);
+        let to = PeerId::from_le_bytes(to);
+        let receivers: Vec<Link> = match self.rooms.get(&room) {
+            Some(peers) if to == ALL => peers
+                .iter()
+                .filter(|(peer, _)| **peer != me)
+                .map(|(_, link)| *link)
+                .collect(),
+            Some(peers) => peers.get(&to).copied().into_iter().collect(),
+            None => vec![],
+        };
+        if receivers.is_empty() {
+            self.stats.dropped += 1;
+            return;
+        }
+        // Only the header changes: the receiver learns who sent it.
+        bytes[1..HEADER].copy_from_slice(&me.to_le_bytes());
+        let cost = (bytes.len() as i128) * (receivers.len() as i128) * MICROS;
+        if let Some(slot) = self.links.get_mut(&from) {
+            slot.budget -= cost;
+        }
+        for link in receivers {
+            let Some(slot) = self.links.get_mut(&link) else {
+                continue;
+            };
+            match slot.transport.send(channel, bytes.clone()) {
+                Ok(()) => self.stats.forwarded += 1,
+                Err(SendError::TooLarge { .. }) => self.stats.dropped += 1,
+            }
         }
     }
 
@@ -322,9 +405,12 @@ impl<T: Transport> Relay<T> {
         let Some(slot) = self.links.get_mut(&link) else {
             return;
         };
+        let held = std::mem::take(&mut slot.held);
+        slot.held_bytes = 0;
         let answer = match refusal {
             Some(refusal) => {
                 self.stats.refused += 1;
+                self.stats.dropped += held.len() as u64;
                 vec![REFUSED, refusal.code()]
             }
             None => {
@@ -335,6 +421,11 @@ impl<T: Transport> Relay<T> {
         };
         // An answer of two bytes on a reliable channel always fits.
         let _ = slot.transport.send(Channel::Ordered, answer);
+        if refusal.is_none() {
+            for received in held {
+                self.forward(link, room, peer, received);
+            }
+        }
     }
 }
 
@@ -353,7 +444,10 @@ pub enum Status {
 /// [`talk_to`](Peer::talk_to) chose, [`ALL`] at first, and [`receive`](Transport::receive)
 /// gives what any peer sent. [`receive_from`](Peer::receive_from) also says who sent it.
 /// Datagrams sent before the relay welcomed the peer are dropped by the relay. Messages aren't:
-/// they go after the join.
+/// the relay holds those that overtake the join, and forwards them after it.
+///
+/// Over the sockets of `kepler-wire`, a peer is a client of the relay, so a reliable send carries
+/// at most 64 KiB, header included.
 pub struct Peer<T> {
     inner: T,
     status: Status,

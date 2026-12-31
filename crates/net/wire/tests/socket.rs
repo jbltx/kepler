@@ -481,6 +481,48 @@ fn a_client_that_sends_more_than_the_server_reads_waits() {
     });
 }
 
+/// What the other side doesn't read stays counted as unsent, past what QUIC's windows hold, so
+/// that a relay can tell a slow receiver. It goes back to 0 once the other side reads.
+#[test]
+fn what_the_other_side_doesnt_read_is_counted_as_unsent() {
+    const MOST: usize = 1 << 20;
+    const EACH: usize = 64_000;
+    const COUNT: usize = 128;
+    let (mut listener, url) = listen();
+    let (mut client, mut server) = pair(&mut listener, &url);
+    assert_eq!(client.unsent(), 0);
+    // About 8 MiB on the ordered stream, while the server's game takes nothing. Its queue and the
+    // stream's window take less than 3 MiB of it.
+    for i in 0..COUNT {
+        client
+            .send(Channel::Ordered, vec![u8::try_from(i).unwrap(); EACH])
+            .unwrap();
+    }
+    until("a full queue", || server.queued() >= MOST - 2 * EACH);
+    assert!(
+        client.unsent() > 4 << 20,
+        "{} bytes unsent",
+        client.unsent()
+    );
+    let mut count = 0;
+    until("every message", || {
+        server.wait(LOOK);
+        while let Some(received) = server.receive() {
+            assert_eq!(received.bytes, vec![u8::try_from(count).unwrap(); EACH]);
+            count += 1;
+        }
+        count == COUNT
+    });
+    until("nothing unsent", || client.unsent() == 0);
+    // A message on a stream of its own is counted too, until it is written.
+    client.send(Channel::Message, vec![7; EACH]).unwrap();
+    until("the message", || {
+        server.wait(LOOK);
+        server.receive().is_some()
+    });
+    until("nothing unsent", || client.unsent() == 0);
+}
+
 /// Snapshots too large for a datagram, faster than the client reads: at most one goes at a time,
 /// and the last arrives. Messages that must arrive all do. Streams arrive in any order, so this
 /// doesn't check which older snapshots came: `socket`'s own tests check the replacement.

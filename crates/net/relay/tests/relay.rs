@@ -57,7 +57,7 @@ fn pair(max_datagram: usize) -> (Memory, Memory) {
 /// A peer that joined `room` as `me`, through `relay`.
 fn peer(relay: &mut Relay<Memory>, room: u64, me: PeerId) -> Peer<Memory> {
     let (mine, relays) = pair(1200);
-    relay.add(relays, 0);
+    relay.add(relays, 0).unwrap();
     let mut peer = Peer::join(mine, room, me).unwrap();
     relay.pump(0);
     assert_eq!(peer.receive_from(), None);
@@ -185,7 +185,7 @@ fn the_relay_changes_only_the_header() {
     let mut relay = Relay::new(Limits::DEFAULT);
     let mut a = peer(&mut relay, 7, 1);
     let (raw, relays) = pair(1200);
-    relay.add(relays, 0);
+    relay.add(relays, 0).unwrap();
     let mut raw = Peer::join(raw, 7, 2).unwrap().into_inner();
     relay.pump(0);
     assert_eq!(raw.receive().unwrap().bytes, b"W");
@@ -287,7 +287,7 @@ fn data_before_a_join_and_damaged_frames_go_nowhere() {
     let mut relay = Relay::new(Limits::DEFAULT);
     let mut a = peer(&mut relay, 1, 1);
     let (mut raw, relays) = pair(1200);
-    relay.add(relays, 0);
+    relay.add(relays, 0).unwrap();
     raw.send(Channel::Datagram, b"D\x01\x00\x00\x00early".to_vec())
         .unwrap();
     raw.send(Channel::Message, b"J short".to_vec()).unwrap();
@@ -341,7 +341,7 @@ fn a_datagram_keeps_room_for_the_header() {
     let mut relay = Relay::new(Limits::DEFAULT);
     let mut a = peer(&mut relay, 1, 1);
     let (small, relays) = pair(100);
-    relay.add(relays, 0);
+    relay.add(relays, 0).unwrap();
     let mut b = Peer::join(small, 1, 2).unwrap();
     relay.pump(0);
     assert_eq!(a.max_datagram(), 1200 - HEADER);
@@ -422,4 +422,150 @@ fn a_budget_holds_no_more_than_the_burst() {
     assert_eq!(all(&mut b).len(), 3);
     relay.pump(later);
     assert_eq!(all(&mut b).len(), 0);
+}
+
+fn join_frame(room: u64, me: PeerId) -> Vec<u8> {
+    let mut join = vec![b'J'];
+    join.extend_from_slice(&room.to_le_bytes());
+    join.extend_from_slice(&me.to_le_bytes());
+    join
+}
+
+fn data_frame(to: PeerId, payload: &[u8]) -> Vec<u8> {
+    let mut bytes = vec![b'D'];
+    bytes.extend_from_slice(&to.to_le_bytes());
+    bytes.extend_from_slice(payload);
+    bytes
+}
+
+/// A message on a stream of its own can arrive before the join, which comes on the ordered one.
+#[test]
+fn reliable_data_that_overtakes_the_join_waits_for_it() {
+    let mut relay = Relay::new(Limits::DEFAULT);
+    let mut a = peer(&mut relay, 1, 1);
+    let (mut raw, relays) = pair(1200);
+    relay.add(relays, 0).unwrap();
+    raw.send(Channel::Message, data_frame(1, b"chat")).unwrap();
+    raw.send(Channel::Message, data_frame(ALL, b"snapshot"))
+        .unwrap();
+    raw.send(Channel::Datagram, data_frame(1, b"input"))
+        .unwrap();
+    relay.pump(0);
+    assert_eq!(all(&mut a), []);
+    raw.send(Channel::Ordered, join_frame(1, 2)).unwrap();
+    relay.pump(0);
+    // Datagrams before the join are dropped, as the network may drop one.
+    assert_eq!(
+        all(&mut a),
+        [
+            got(2, Channel::Message, b"chat"),
+            got(2, Channel::Message, b"snapshot"),
+        ]
+    );
+    assert_eq!(relay.stats().dropped, 1);
+    assert_eq!(raw.receive().unwrap().bytes, b"W");
+
+    // A refused join drops what waited for it.
+    let (mut taken, relays) = pair(1200);
+    relay.add(relays, 0).unwrap();
+    taken
+        .send(Channel::Message, data_frame(1, b"lost"))
+        .unwrap();
+    taken.send(Channel::Ordered, join_frame(1, 2)).unwrap();
+    relay.pump(0);
+    assert_eq!(all(&mut a), []);
+    assert_eq!(taken.receive().unwrap().bytes, b"R\x01");
+    assert_eq!(relay.stats().dropped, 2);
+}
+
+#[test]
+fn what_waits_for_a_join_holds_at_most_the_burst() {
+    let limits = Limits {
+        burst: 100,
+        ..Limits::DEFAULT
+    };
+    let mut relay = Relay::new(limits);
+    let mut a = peer(&mut relay, 1, 1);
+    let (mut raw, relays) = pair(1200);
+    relay.add(relays, 0).unwrap();
+    // One message larger than the burst still waits, alone.
+    raw.send(Channel::Message, data_frame(1, &[1; 200]))
+        .unwrap();
+    raw.send(Channel::Message, data_frame(1, &[2; 10])).unwrap();
+    relay.pump(0);
+    assert_eq!(relay.stats().dropped, 1);
+    raw.send(Channel::Ordered, join_frame(1, 2)).unwrap();
+    // The budget fills enough to read the join.
+    relay.pump(1_000);
+    assert_eq!(all(&mut a), [got(2, Channel::Message, &[1; 200])]);
+}
+
+#[test]
+fn connections_that_dont_join_in_time_are_let_go() {
+    let limits = Limits {
+        pending: 2,
+        join_within: 1_000,
+        ..Limits::DEFAULT
+    };
+    let mut relay = Relay::new(limits);
+    let mut a = peer(&mut relay, 1, 1);
+    let (_quiet, relays) = pair(1200);
+    relay.add(relays, 0).unwrap();
+    let (_other, relays) = pair(1200);
+    relay.add(relays, 500).unwrap();
+    let (_third, relays) = pair(1200);
+    assert!(relay.add(relays, 500).is_none());
+    assert_eq!((relay.pending(), relay.connections()), (2, 3));
+    relay.pump(1_000);
+    assert_eq!(relay.pending(), 2);
+    // The first waited too long, the second not yet. A peer in a room stays.
+    relay.pump(1_001);
+    assert_eq!((relay.pending(), relay.connections()), (1, 2));
+    // Its seat freed, another may wait.
+    let (_fourth, relays) = pair(1200);
+    relay.add(relays, 1_001).unwrap();
+    relay.pump(1_501);
+    assert_eq!((relay.pending(), relay.connections()), (1, 2));
+    assert_eq!(relay.stats().let_go, 3);
+    assert_eq!(relay.peers(1), [1]);
+    assert_eq!(all(&mut a), []);
+
+    // A refused peer has no seat either: it goes too.
+    let (mine, relays) = pair(1200);
+    relay.add(relays, 2_000).unwrap();
+    let mut refused = Peer::join(mine, 1, 1).unwrap();
+    relay.pump(2_000);
+    assert_eq!(refused.receive_from(), None);
+    assert_eq!(refused.status(), Status::Refused(Refusal::Taken));
+    relay.pump(3_001);
+    assert_eq!(relay.pending(), 0);
+}
+
+/// A receiver that stays connected but stops reading.
+#[test]
+fn a_receiver_that_falls_behind_is_let_go() {
+    let limits = Limits {
+        backlog: 1_000,
+        ..Limits::DEFAULT
+    };
+    let mut relay = Relay::new(limits);
+    let mut a = peer(&mut relay, 1, 1);
+    let mut slow = peer(&mut relay, 1, 2);
+    let mut c = peer(&mut relay, 1, 3);
+    // What the relay sent that its receiver hasn't taken.
+    let unsent = |m: &Memory| m.out.borrow().iter().map(|r| r.bytes.len()).sum::<usize>();
+    for _ in 0..9 {
+        a.send_to(ALL, Channel::Message, vec![0; 100]).unwrap();
+    }
+    relay.pump(0);
+    // 945 bytes owed to each: not yet.
+    assert_eq!(relay.let_go_slow(unsent), 0);
+    assert_eq!(all(&mut c).len(), 9);
+    a.send_to(ALL, Channel::Message, vec![0; 100]).unwrap();
+    relay.pump(0);
+    assert_eq!(relay.let_go_slow(unsent), 1);
+    assert_eq!(relay.peers(1), [1, 3]);
+    assert_eq!(relay.stats().let_go, 1);
+    assert_eq!(all(&mut c).len(), 1);
+    assert_eq!(all(&mut slow).len(), 10);
 }

@@ -262,6 +262,8 @@ pub struct Connection {
     snapshot_ready: watch::Sender<()>,
     /// Messages on streams of their own that are still going.
     sending: Arc<AtomicUsize>,
+    /// Bytes of ordered messages and messages on streams of their own that aren't written yet.
+    unsent: Arc<AtomicUsize>,
     /// A client's own endpoint, which a server's connections share.
     endpoint: Option<Endpoint<endpoint_side::Client>>,
     // Last, so that the runtime stops after the connection closed.
@@ -284,6 +286,7 @@ impl Connection {
         let room = Arc::new(Semaphore::new(most_queued));
         let (arrive, incoming) = mpsc::channel();
         let (ordered, to_send) = queue::unbounded_channel();
+        let unsent = Arc::new(AtomicUsize::new(0));
 
         let datagrams = connection.clone();
         let to_game = arrive.clone();
@@ -352,6 +355,7 @@ impl Connection {
 
         let stream = connection.clone();
         let ordered_room = Arc::clone(&room);
+        let ordered_unsent = Arc::clone(&unsent);
         runtime.spawn(async move {
             let pair = if client {
                 open_bi(&stream).await
@@ -370,7 +374,7 @@ impl Connection {
                     breaks.close(VarInt::from_u32(BROKEN), b"the ordered stream broke");
                 }
             });
-            let _ = write_ordered(send, to_send).await;
+            let _ = write_ordered(send, to_send, &ordered_unsent).await;
         });
 
         Connection {
@@ -385,6 +389,7 @@ impl Connection {
             snapshot,
             snapshot_ready,
             sending,
+            unsent,
             endpoint,
             runtime: Arc::clone(runtime),
         }
@@ -411,6 +416,14 @@ impl Connection {
     #[must_use]
     pub fn sending(&self) -> usize {
         self.sending.load(Ordering::Acquire)
+    }
+
+    /// The bytes of ordered messages and of messages on streams of their own that wait to be
+    /// written, because the other side reads slower than this one sends. They stay once the
+    /// connection closed.
+    #[must_use]
+    pub fn unsent(&self) -> usize {
+        self.unsent.load(Ordering::Acquire)
     }
 
     /// Whether the connection closed, from either side or because the other went quiet.
@@ -465,14 +478,24 @@ impl Transport for Connection {
             Channel::Message => {
                 let sending = Arc::clone(&self.sending);
                 sending.fetch_add(1, Ordering::AcqRel);
+                let unsent = Arc::clone(&self.unsent);
+                let len = bytes.len();
+                unsent.fetch_add(len, Ordering::AcqRel);
                 let connection = self.connection.clone();
                 self.runtime.spawn(async move {
-                    let _ = send_alone(connection, bytes).await;
+                    if send_alone(connection, bytes).await.is_some() {
+                        unsent.fetch_sub(len, Ordering::AcqRel);
+                    }
                     sending.fetch_sub(1, Ordering::AcqRel);
                 });
             }
             Channel::Ordered => {
-                let _ = self.ordered.send(bytes);
+                // Counted before the writer can take it, so that the count never goes below 0.
+                let len = bytes.len();
+                self.unsent.fetch_add(len, Ordering::AcqRel);
+                if self.ordered.send(bytes).is_err() {
+                    self.unsent.fetch_sub(len, Ordering::AcqRel);
+                }
             }
         }
         Ok(())
@@ -626,9 +649,11 @@ async fn read_ordered(
 async fn write_ordered(
     mut stream: SendStream,
     mut to_send: queue::UnboundedReceiver<Vec<u8>>,
+    unsent: &AtomicUsize,
 ) -> Option<()> {
     while let Some(bytes) = to_send.recv().await {
         stream.write_all(&frame(&bytes)).await.ok()?;
+        unsent.fetch_sub(bytes.len(), Ordering::AcqRel);
     }
     Some(())
 }
