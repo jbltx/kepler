@@ -20,6 +20,12 @@
 //!
 //! The run is recorded as a `kepler-replay` run, so the server's replay gives its hashes again. It
 //! keeps the last [`Config::keep`] ticks of it, so that a host that runs for days doesn't grow.
+//!
+//! A game with instant hits turns on lag compensation with [`Host::compensate`]: the host then
+//! judges each shot against the bodies as the shooter saw them (see [`rewind`]), and the game takes
+//! the shot with that judgement in it, which the replay records.
+
+pub mod rewind;
 
 use kepler_delta::Encoder;
 use kepler_replay::{Game, Header, Recorder, Replay};
@@ -28,6 +34,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 pub use kepler_wire::{Player, Time, Transport};
+pub use rewind::{Body, Hit, Judged, Rewind, Shot};
 
 /// How the host runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -90,6 +97,46 @@ impl<I> Rules<I> for Anyone {
 impl<I, F: Fn(Player, &I) -> bool> Rules<I> for F {
     fn allows(&self, player: Player, input: &I) -> bool {
         self(player, input)
+    }
+}
+
+/// What a game with instant hits tells the host, for lag compensation.
+pub trait Hits<G: Game> {
+    /// Puts the bodies that a shot can hit now in `bodies`, which is empty.
+    fn bodies(&self, game: &G, bodies: &mut Vec<Body>);
+
+    /// The shot that an input fires, if it fires one.
+    fn shot(&self, input: &G::Input) -> Option<Shot>;
+
+    /// The input that the game takes for a shot, with the host's judgement in it.
+    fn judged(&self, input: G::Input, judged: &Judged) -> G::Input;
+}
+
+/// The host's side of lag compensation.
+struct Compensation<G: Game> {
+    /// `Send`, so that a host of a `Send` game, input and rules can move to a server thread.
+    hits: Box<dyn Hits<G> + Send>,
+    rewind: Rewind,
+    scratch: Vec<Body>,
+}
+
+impl<G: Game> Compensation<G> {
+    fn save(&mut self, game: &G) {
+        self.scratch.clear();
+        self.hits.bodies(game, &mut self.scratch);
+        self.rewind
+            .save(game.world().tick(), self.scratch.drain(..));
+    }
+
+    fn judge(&self, input: G::Input) -> G::Input {
+        let judged = self
+            .hits
+            .shot(&input)
+            .and_then(|shot| self.rewind.cast(&shot));
+        match judged {
+            Some(judged) => self.hits.judged(input, &judged),
+            None => input,
+        }
     }
 }
 
@@ -202,6 +249,7 @@ pub struct Host<G: Game, R = Anyone> {
     encoder: Encoder,
     /// By the tick they go in at, each in the order it came.
     queued: BTreeMap<u64, Vec<Queued<G::Input>>>,
+    compensation: Option<Compensation<G>>,
 }
 
 impl<G: Game> Host<G> {
@@ -229,7 +277,29 @@ impl<G: Game, R: Rules<G::Input>> Host<G, R> {
             run: Recorder::new(game, header, config.keep.div_ceil(8)).keep(config.keep),
             encoder,
             queued: BTreeMap::new(),
+            compensation: None,
         })
+    }
+
+    /// Turns on lag compensation: from now on the host keeps the bodies of the last `limit` ticks,
+    /// such as 12 for 200 ms at 60 ticks a second, and judges each shot of a player against them
+    /// before the game takes it. A shot from further back is judged at the limit.
+    #[must_use]
+    pub fn compensate(mut self, hits: impl Hits<G> + Send + 'static, limit: u64) -> Self {
+        let mut compensation = Compensation {
+            hits: Box::new(hits),
+            rewind: Rewind::new(limit),
+            scratch: Vec::new(),
+        };
+        compensation.save(self.run.game());
+        self.compensation = Some(compensation);
+        self
+    }
+
+    /// The bodies of the last ticks, if lag compensation is on. Its casts read them only.
+    #[must_use]
+    pub fn rewind(&self) -> Option<&Rewind> {
+        self.compensation.as_ref().map(|c| &c.rewind)
     }
 
     /// A new connection, before its hello.
@@ -357,6 +427,10 @@ impl<G: Game, R: Rules<G::Input>> Host<G, R> {
             input,
         } in inputs
         {
+            let input = match &self.compensation {
+                Some(compensation) => compensation.judge(input),
+                None => input,
+            };
             if let Err(e) = self.run.input(input) {
                 let refused_input = Refused::Game(e.to_string());
                 refused.push((
@@ -369,6 +443,9 @@ impl<G: Game, R: Rules<G::Input>> Host<G, R> {
             }
         }
         self.run.advance(1)?;
+        if let Some(compensation) = &mut self.compensation {
+            compensation.save(self.run.game());
+        }
         self.encoder.push(self.run.game().world().save()?)?;
         self.wire.ticked(self.next(), now);
         Ok(refused)
