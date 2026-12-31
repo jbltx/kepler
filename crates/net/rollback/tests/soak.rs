@@ -62,7 +62,15 @@ fn walkers_agree_on_every_confirmed_tick_over_lag_and_loss() {
     );
     let both = play(&mut pair, frames, 21);
     assert!(both > frames - 30, "only {both} ticks confirmed on both");
-    let in_time = pair.in_time(Walkers::new(), frames);
+    let mut playing = 0;
+    let in_time = pair.in_time_seeing(Walkers::new(), frames, |game| {
+        playing += u64::from(game.playing());
+    });
+    // Rounds end and start again, so nearly every tick still walks and draws.
+    assert!(
+        playing > frames * 9 / 10,
+        "only {playing} of {frames} ticks in a round that goes on"
+    );
     for (tick, hash) in &pair.hashes[1] {
         assert_eq!(
             in_time[tick], *hash,

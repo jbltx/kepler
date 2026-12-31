@@ -6,7 +6,7 @@ use kepler_ecs::{Resource, Schedule, World};
 use kepler_netsim::{Network, Side};
 use kepler_replay::Game;
 use kepler_rollback::{Config, Pads, Session};
-use kepler_testgame::{Input, SEED, Toy};
+use kepler_testgame::{Input, Outcome, SEED, Toy};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -103,6 +103,11 @@ impl Walkers {
             toy: Toy::new(SEED),
         }
     }
+
+    /// Whether the round goes on, so that walks and presses still change the state.
+    pub fn playing(&self) -> bool {
+        self.toy.outcome() == Outcome::Playing
+    }
 }
 
 impl Game for Walkers {
@@ -130,7 +135,12 @@ impl Game for Walkers {
 impl Pads for Walkers {
     type Pad = Pad;
 
+    /// A round that ended starts again first, read from the state, so a long run keeps walking
+    /// and drawing from the stream.
     fn pads(&mut self, pads: &[Pad]) {
+        if !self.playing() {
+            self.toy.input(&Input::Restart).unwrap();
+        }
         let pads: Vec<_> = pads
             .iter()
             .map(|p| kepler_testgame::Pad {
@@ -239,7 +249,17 @@ impl<G: Pads<Pad = Pad>> Pair<G> {
     }
 
     /// The hash after each tick of one game that takes each player's pads in time, up to `end`.
-    pub fn in_time(&self, mut game: G, end: u64) -> BTreeMap<u64, u64> {
+    pub fn in_time(&self, game: G, end: u64) -> BTreeMap<u64, u64> {
+        self.in_time_seeing(game, end, |_| {})
+    }
+
+    /// As [`Pair::in_time`], and shows the game to `see` after each tick.
+    pub fn in_time_seeing(
+        &self,
+        mut game: G,
+        end: u64,
+        mut see: impl FnMut(&G),
+    ) -> BTreeMap<u64, u64> {
         let mut last = [Pad::default(); 2];
         let mut hashes = BTreeMap::new();
         for tick in 0..end {
@@ -250,6 +270,7 @@ impl<G: Pads<Pad = Pad>> Pair<G> {
             }
             game.pads(&last);
             game.tick().unwrap();
+            see(&game);
             hashes.insert(tick, game.world().hash().unwrap());
         }
         hashes
