@@ -1715,6 +1715,7 @@ dependencies = [
  "kepler-replay",
  "kepler-server",
  "kepler-spatial",
+ "kepler-testgame",
  "kepler-ugas",
  "kepler-wire",
  "serde",

@@ -1,20 +1,29 @@
 //! Arena's won round again and again over the net: a server and two clients through
 //! `kepler-netsim` at 150 ms there and back with 2% loss. Each round must be won, and what arena
 //! keeps must not grow from round to round: the entities and the saved bytes of the server's and
-//! each client's world, and the packets that a round sends. Arena's own leak, such as an entity
-//! that a restart forgets, shows here.
+//! each client's world, the live heap, and the packets, allocations and allocated bytes of a
+//! round. Arena's own leak, such as an entity that a restart forgets or a buffer outside the
+//! world that keeps growing, shows here.
 //!
-//! Everything is counted, nothing is timed. The heap and the allocations per tick are the soak
-//! gate's, in `crates/net/client/tests/soak.rs`, on the test game: a counting allocator needs
-//! `unsafe`, which this test avoids. `KEPLER_ARENA_SOAK_ROUNDS` plays more rounds, for a look by
-//! hand in a build for speed.
+//! Everything is counted, nothing is timed. The counting allocator is the soak gate's: this test
+//! includes `crates/net/client/tests/soak.rs` by its path, so the allocator stays where the rules
+//! allow it, and so do its limits for the heap, in `gates/baselines/soak.json`. The gate's own
+//! checks run here too. `KEPLER_ARENA_SOAK_ROUNDS` plays more rounds, for a look by hand in a
+//! build for speed: only the starts that the check compares are kept, so a long run doesn't grow
+//! the heap with its own history.
 
 use kepler_arena::{Arena, DOCUMENTS, Input as Action, Outcome, Setup};
 use kepler_client::{Config, Predictor};
 use kepler_netsim::{Chance, Impairments, Network, Side};
 use kepler_replay::{Game, Header};
 use kepler_server::{Host, Note, Player, Time};
+use serde_json::Value;
 use std::{collections::BTreeMap, sync::Arc};
+
+/// The soak gate, for its counting allocator. Its soak on the test game stays ignored here.
+#[path = "../../../crates/net/client/tests/soak.rs"]
+mod gate;
+use gate::{Heap, LIMITS, heap, limit};
 
 #[allow(dead_code)]
 #[path = "../examples/arena_digest.rs"]
@@ -96,6 +105,8 @@ struct Start {
     saved: Vec<usize>,
     /// The packets sent so far, both ways.
     packets: u64,
+    /// What this thread allocated so far, and holds.
+    heap: Heap,
 }
 
 impl Start {
@@ -112,13 +123,14 @@ impl Start {
                 .iter()
                 .map(|s| s.network.stats(Side::A).sent + s.network.stats(Side::B).sent)
                 .sum(),
+            heap: heap(),
         }
     }
 }
 
-/// A run: what arena kept at the start of each round, and the rounds won and lost.
+/// A run: the check of each round start, and the rounds won and lost.
 struct Run {
-    starts: Vec<Start>,
+    check: Check,
     joined: u64,
     won: u64,
     lost: u64,
@@ -141,7 +153,7 @@ fn play(rounds: u64) -> Run {
         .collect();
     let mut given = 0;
     let mut run = Run {
-        starts: vec![],
+        check: Check::default(),
         joined: 0,
         won: 0,
         lost: 0,
@@ -152,7 +164,9 @@ fn play(rounds: u64) -> Run {
     for step in 0..=WAIT + rounds * round {
         let time = step * TICK;
         if step >= WAIT && (step - WAIT).is_multiple_of(round) {
-            run.starts.push(Start::now(&host, &seats));
+            let start = Start::now(&host, &seats);
+            println!("arena soak: a round starts with {start:?}");
+            run.check.see(start);
         }
         for seat in &mut seats {
             seat.network.advance_to(time);
@@ -207,43 +221,103 @@ fn play(rounds: u64) -> Run {
     run
 }
 
-/// The problems of the starts after the first, the warm-up: each names the measure and both
-/// numbers.
-fn problems(starts: &[Start]) -> Vec<String> {
-    assert!(
-        starts.len() >= 4,
-        "{} round starts are too few",
-        starts.len()
-    );
-    let warm = &starts[1];
-    let mut problems = vec![];
-    for (round, start) in starts.iter().enumerate().skip(2) {
-        for (world, (&now, &then)) in start.entities.iter().zip(&warm.entities).enumerate() {
-            if now > then {
+/// One counter of a start.
+type Measure = fn(&Start) -> u64;
+
+/// The round starts that the check compares, and the problems that it found so far: the starts
+/// in between are checked as they come, and dropped.
+#[derive(Default)]
+struct Check {
+    /// The round starts seen so far.
+    seen: usize,
+    /// The start after the first round, the warm-up, and the one after that.
+    warm: Option<Start>,
+    second: Option<Start>,
+    /// The last start, and the one before it.
+    last: Option<Start>,
+    before: Option<Start>,
+    problems: Vec<String>,
+}
+
+impl Check {
+    fn see(&mut self, start: Start) {
+        let round = self.seen;
+        self.seen += 1;
+        if let Some(warm) = &self.warm {
+            for (world, (&now, &then)) in start.entities.iter().zip(&warm.entities).enumerate() {
+                if now > then {
+                    self.problems.push(format!(
+                        "world {world} had {now} entities at the start of round {round}, {then} \
+                         after the warm-up"
+                    ));
+                }
+            }
+            for (world, (&now, &then)) in start.saved.iter().zip(&warm.saved).enumerate() {
+                if now as f64 > then as f64 * (1.0 + SAVED_SLACK / 100.0) {
+                    self.problems.push(format!(
+                        "world {world} saved {now} bytes at the start of round {round}, {then} \
+                         after the warm-up"
+                    ));
+                }
+            }
+        }
+        match round {
+            0 => {}
+            1 => self.warm = Some(start),
+            2 => {
+                self.second = Some(start.clone());
+                self.last = Some(start);
+            }
+            _ => self.before = self.last.replace(start),
+        }
+    }
+
+    /// The problems of the whole run: each names the measure and both numbers.
+    fn problems(self, limits: &Value) -> Vec<String> {
+        assert!(self.seen >= 4, "{} round starts are too few", self.seen);
+        let (Some(warm), Some(second), Some(before), Some(end)) =
+            (self.warm, self.second, self.before, self.last)
+        else {
+            unreachable!("four starts were seen");
+        };
+        let mut problems = self.problems;
+        let growth = end.heap.live - warm.heap.live;
+        let slack = limit(limits, "live heap growth, bytes");
+        if growth as f64 > slack {
+            problems.push(format!(
+                "the live heap grew by {growth} bytes, from {} after the warm-up to {} at the \
+                 end, more than the {slack} that gates/baselines/soak.json allows",
+                warm.heap.live, end.heap.live
+            ));
+        }
+        let rise = limit(limits, "rise per tick, percent");
+        let per_round = |a: &Start, b: &Start, of: Measure| (of(b) - of(a)) as f64;
+        let measures: [(&str, Measure, f64); 3] = [
+            ("packets", |s| s.packets, PACKETS_SLACK),
+            ("allocations", |s| s.heap.allocations, rise),
+            ("allocated bytes", |s| s.heap.allocated, rise),
+        ];
+        for (what, of, slack) in measures {
+            let first = per_round(&warm, &second, of);
+            let last = per_round(&before, &end, of);
+            if last > first * (1.0 + slack / 100.0) {
                 problems.push(format!(
-                    "world {world} had {now} entities at the start of round {round}, {then} \
-                     after the warm-up"
+                    "the {what} of a round rose from {first} after the warm-up to {last} in the \
+                     last"
                 ));
             }
         }
-        for (world, (&now, &then)) in start.saved.iter().zip(&warm.saved).enumerate() {
-            if now as f64 > then as f64 * (1.0 + SAVED_SLACK / 100.0) {
-                problems.push(format!(
-                    "world {world} saved {now} bytes at the start of round {round}, {then} after \
-                     the warm-up"
-                ));
-            }
-        }
+        problems
     }
-    let per_round = |pair: &[Start]| pair[1].packets - pair[0].packets;
-    let first = per_round(&starts[1..3]);
-    let last = per_round(&starts[starts.len() - 2..]);
-    if last as f64 > first as f64 * (1.0 + PACKETS_SLACK / 100.0) {
-        problems.push(format!(
-            "the packets of a round rose from {first} after the warm-up to {last} in the last"
-        ));
+}
+
+/// The check of a list of starts.
+fn problems(starts: &[Start], limits: &Value) -> Vec<String> {
+    let mut check = Check::default();
+    for start in starts {
+        check.see(start.clone());
     }
-    problems
+    check.problems(limits)
 }
 
 #[test]
@@ -257,40 +331,79 @@ fn arena_rounds_over_the_net_keep_no_more_each_time() {
         run.won,
         run.lost
     );
-    for (round, start) in run.starts.iter().enumerate() {
-        println!("arena soak: round {round} starts with {start:?}");
-    }
-    let found = problems(&run.starts);
+    let limits: Value = serde_json::from_str(LIMITS).unwrap();
+    let found = run.check.problems(&limits);
     assert!(found.is_empty(), "{}", found.join("\n"));
 }
 
-/// The check itself: more entities, more saved bytes and more packets each fail it.
+/// The check itself: more entities, more saved bytes, a growing heap and more packets,
+/// allocations or allocated bytes each fail it.
 #[test]
 fn the_check_names_what_grew() {
+    let limits: Value = serde_json::json!({
+        "live heap growth, bytes": 100,
+        "rise per tick, percent": 5,
+    });
     let start = |i: u64| Start {
         entities: vec![10, 10],
         saved: vec![1000, 1000],
         packets: 100 * i,
+        heap: Heap {
+            live: 5000,
+            allocations: 1000 * i,
+            allocated: 20_000 * i,
+        },
     };
-    let steady: Vec<Start> = (0..5).map(start).collect();
-    assert_eq!(problems(&steady), Vec::<String>::new());
+    let steady: Vec<Start> = (0..6).map(start).collect();
+    assert_eq!(problems(&steady, &limits), Vec::<String>::new());
 
     let mut more = steady.clone();
-    more[4].entities[1] = 11;
+    more[5].entities[1] = 11;
     more[3].saved[0] = 1011;
-    more[4].packets = 410;
-    let found = problems(&more);
+    more[5].packets = 510;
+    more[5].heap.live = 5101;
+    more[5].heap.allocations = 5051;
+    more[5].heap.allocated = 101_001;
+    let found = problems(&more, &limits);
     assert_eq!(
         found,
         [
             "world 0 saved 1011 bytes at the start of round 3, 1000 after the warm-up",
-            "world 1 had 11 entities at the start of round 4, 10 after the warm-up",
+            "world 1 had 11 entities at the start of round 5, 10 after the warm-up",
+            "the live heap grew by 101 bytes, from 5000 after the warm-up to 5101 at the end, \
+             more than the 100 that gates/baselines/soak.json allows",
             "the packets of a round rose from 100 after the warm-up to 110 in the last",
+            "the allocations of a round rose from 1000 after the warm-up to 1051 in the last",
+            "the allocated bytes of a round rose from 20000 after the warm-up to 21001 in the \
+             last",
         ]
     );
     // Within the slack.
     let mut near = steady;
     near[3].saved[0] = 1010;
-    near[4].packets = 405;
-    assert_eq!(problems(&near), Vec::<String>::new());
+    near[5].packets = 505;
+    near[5].heap.live = 5100;
+    near[5].heap.allocations = 5050;
+    near[5].heap.allocated = 101_000;
+    assert_eq!(problems(&near, &limits), Vec::<String>::new());
+}
+
+/// The check keeps the warm-up's start, the one after it and the last two, and no more: a long
+/// run doesn't grow the heap with its own history.
+#[test]
+fn the_check_keeps_four_starts() {
+    let start = |i: u64| Start {
+        packets: i,
+        ..Start::default()
+    };
+    let mut check = Check::default();
+    for i in 0..100 {
+        check.see(start(i));
+    }
+    let kept: Vec<u64> = [&check.warm, &check.second, &check.before, &check.last]
+        .into_iter()
+        .map(|s| s.as_ref().map_or(u64::MAX, |s| s.packets))
+        .collect();
+    assert_eq!(kept, [1, 2, 98, 99]);
+    assert_eq!(check.seen, 100);
 }

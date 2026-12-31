@@ -27,6 +27,8 @@ kepler-client = { workspace = true }
 kepler-delta = { workspace = true }
 kepler-netsim = { workspace = true }
 kepler-server = { workspace = true }
+# The soak gate's file, which `tests/soak.rs` includes for its counting allocator, plays it.
+kepler-testgame = { workspace = true }
 kepler-wire = { workspace = true }
 serde_json = { workspace = true }
 
