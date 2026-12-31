@@ -357,3 +357,40 @@ fn a_client_that_joins_a_server_started_late_on_its_clock_finds_tick_zero() {
     let notes = seat.send(&mut host, &[(tick + 1, walk(0.1))]);
     assert_eq!(notes, [Note::Queued { tick: 1, at: 1 }]);
 }
+
+/// Runs `ticks` ticks, with the player's walk changing each seventh, and gives the replay.
+fn walked(keep: u64, ticks: u64) -> kepler_replay::Replay<Action> {
+    let mut host = host(Config {
+        keep,
+        ..Config::DEFAULT
+    });
+    let (mut seat, _) = Seat::join(&mut host);
+    for tick in 0..ticks {
+        if tick % 7 == 0 {
+            let x = if tick % 14 == 0 { 0.5 } else { -0.5 };
+            seat.send(&mut host, &[(tick, walk(x))]);
+        }
+        run(&mut host, 1);
+    }
+    host.finish().unwrap().0
+}
+
+#[test]
+fn a_host_that_runs_long_keeps_only_the_newest_ticks_and_they_play_again() {
+    let whole = walked(0, 600);
+    assert_eq!((whole.first(), whole.hashes.len()), (0, 601));
+    // A snapshot each 10 ticks. The newest one that is 80 ticks old is that of tick 520.
+    let kept = walked(80, 600);
+    assert_eq!((kept.first(), kept.last()), (520, 600));
+    assert_eq!(kept.hashes, whole.hashes[520..]);
+    assert!(kept.inputs.iter().all(|timed| timed.tick > 520));
+    let fresh = || arena();
+    let game = kepler_replay::play(&kept, fresh(), fresh).unwrap();
+    assert_eq!(game.world().hash().unwrap(), whole.hashes[600]);
+}
+
+#[test]
+fn a_host_keeps_a_minute_unless_told_otherwise() {
+    assert_eq!(Config::DEFAULT.keep, 3600);
+    assert_eq!(Config::default(), Config::DEFAULT);
+}
