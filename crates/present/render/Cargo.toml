@@ -26,4 +26,5 @@ wgpu = { workspace = true }
 [dev-dependencies]
 pollster = { workspace = true }
 # A device that draws nothing, so that CI without a graphics card still runs the calls to wgpu.
-wgpu = { workspace = true, features = ["noop"] }
+# The counters of live buffers and textures, for the tests that switch presets on a real card.
+wgpu = { workspace = true, features = ["noop", "counters"] }

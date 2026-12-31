@@ -1,0 +1,45 @@
+# Arena's quality presets: what each changes in `post.toml`, and the values the player sizes its
+# picture, pictures and frame rate with. A budget is milliseconds for the post stages in a frame of
+# 1920 × 1080 on the web, as the stages' own budgets add up. See kepler-render's `post::Presets`.
+
+# For phones, the web and headsets: no contact shadows, a weaker glow, no smoothing of edges by
+# samples. FXAA smooths them for less.
+[preset.low]
+platforms = ["desktop", "web", "android", "ios", "xr"]
+budget = 2.5
+render_scale = 0.75
+samples = 1
+shadow_views = 12
+shadow_pages = 1
+texture_cap = 1024
+frame_rate = 30
+stage.gtao = { on = false }
+stage.bloom = { strength = 0.4 }
+
+# All of `post.toml`, at full size.
+[preset.high]
+platforms = ["desktop"]
+budget = 4.0
+render_scale = 1.0
+samples = 4
+shadow_views = 40
+shadow_pages = 2
+texture_cap = 4096
+frame_rate = 60
+
+[platform.desktop]
+preset = "high"
+
+[platform.web]
+preset = "low"
+
+[platform.android]
+preset = "low"
+
+[platform.ios]
+preset = "low"
+
+# A headset draws two eyes at a high rate.
+[platform.xr]
+preset = "low"
+set = { render_scale = 0.8, frame_rate = 72 }
