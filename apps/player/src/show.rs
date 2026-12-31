@@ -5,6 +5,7 @@ use kepler_math::Vec3;
 use kepler_render::{Thing, View};
 use kepler_replay::{Game, Header};
 use kepler_ui::{Tag, Values};
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 /// How a game looks. It only ever reads the game, so a picture can't change the state.
@@ -38,6 +39,22 @@ pub trait Show {
     /// happened earlier.
     fn see(&mut self, game: &Self::Game) -> Vec<Seen>;
 
+    /// As [`see`](Self::see), while the others are shown at `shown`, by entity, and not where the
+    /// game has them: see [`places`](Self::places). What follows from how they move, such as where
+    /// they face and how they walk, follows from that way, so that nothing of the prediction shows
+    /// on them.
+    fn see_shown(&mut self, game: &Self::Game, _shown: &BTreeMap<Entity, Place>) -> Vec<Seen> {
+        self.see(game)
+    }
+
+    /// Where each character is, by the entity that [`Seen::key`] begins with. While the person
+    /// drives a run that a server owns, the others are shown where the server had them, slightly
+    /// in the past, and only the own one is predicted. Those that this leaves out are shown as
+    /// predicted.
+    fn places(&self, _game: &Self::Game) -> BTreeMap<Entity, Vec3> {
+        BTreeMap::new()
+    }
+
     /// For the title of the window, where there is text.
     fn status(&self, game: &Self::Game) -> String;
 
@@ -56,6 +73,15 @@ pub trait Show {
     fn values(&self, _game: &Self::Game) -> Values {
         Values::default()
     }
+}
+
+/// Where a character is shown, if not where the game has it, and how fast it moves there.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Place {
+    pub at: Vec3,
+    /// How far it is shown to move in a tick of time. A step between two frames would depend on
+    /// the frame rate.
+    pub per_tick: Vec3,
 }
 
 /// Something to draw. Between two ticks it's on the way from where it was to where it is.

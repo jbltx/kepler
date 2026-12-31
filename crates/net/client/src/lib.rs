@@ -32,13 +32,12 @@ mod smooth;
 
 use kepler_replay::Game;
 use kepler_wire::{Client, ClientEvent, Refusal, Welcome};
-use smooth::Offset;
 use std::collections::BTreeMap;
 use std::fmt;
 use xxhash_rust::xxh3::xxh3_64;
 
 pub use kepler_wire::{Time, Transport};
-pub use smooth::Smoothing;
+pub use smooth::{Delayed, Offset, Smoothing};
 
 /// How the predictor runs.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -133,8 +132,10 @@ impl From<kepler_ecs::Error> for Error {
 }
 
 /// The hash of the state in the bytes of `World::save`, if they hash to it. A delta that was
-/// damaged on the way can rebuild bytes that don't.
-fn snapshot_hash(snapshot: &[u8]) -> Option<u64> {
+/// damaged on the way can rebuild bytes that don't. A client that predicts compares it with its own
+/// hash of that tick, without loading the bytes.
+#[must_use]
+pub fn snapshot_hash(snapshot: &[u8]) -> Option<u64> {
     let (header, body) = snapshot.split_at_checked(16)?;
     let hash = u64::from_le_bytes(header[8..].try_into().expect("8 bytes"));
     (xxh3_64(body) == hash).then_some(hash)
@@ -223,7 +224,7 @@ impl<G: Game> Predictor<G> {
     /// corrections.
     #[must_use]
     pub fn shown(&self) -> Option<[f32; 3]> {
-        self.predicted().map(|position| self.offset.add(position))
+        self.predicted().map(|position| self.offset.shown(position))
     }
 
     /// How far the shown character is from the predicted one.
