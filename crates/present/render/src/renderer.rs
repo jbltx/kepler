@@ -962,6 +962,35 @@ impl Renderer {
         Ok(())
     }
 
+    /// Switches to `preset` from the next frame on, with no restart: its post stages from
+    /// `stages`, its samples and its shadows. The targets of the stages it turns off are freed.
+    /// The game applies its render scale, texture cap and frame rate. Gives the samples chosen, as
+    /// [`Renderer::set_samples`].
+    ///
+    /// # Errors
+    /// If its stages are wrong. Then nothing changes.
+    pub fn set_preset(
+        &mut self,
+        gpu: &Gpu,
+        preset: &crate::post::Preset,
+        stages: &crate::post::Stages,
+    ) -> Result<u32, Error> {
+        let passes = preset.passes(stages)?;
+        let post = if passes.passes.is_empty() {
+            None
+        } else {
+            Some(Scene::new(gpu, &passes, self.format)?)
+        };
+        if post.is_some() {
+            // The scene draws into the layers of the post effects now, and `set_samples` keeps
+            // these when the samples stay the same.
+            self.layers = None;
+        }
+        self.post = post;
+        self.set_shadow_budget(gpu, preset.shadows);
+        Ok(self.set_samples(gpu, preset.samples))
+    }
+
     /// Whether it draws with post effects.
     #[must_use]
     pub fn has_post(&self) -> bool {
@@ -4323,6 +4352,226 @@ mod tests {
         ] {
             assert!(!plain.iter().any(|n| n == f), "{f} in {plain:?}");
             assert!(areas.iter().any(|n| n == f), "{f} not in {areas:?}");
+        }
+    }
+
+    /// Switching presets while drawing: the targets of the stages a preset turns off are freed.
+    mod presets {
+        use super::*;
+        use crate::post::{Platform, Presets, Stages};
+
+        const POST: &str = "
+            [[stage]]
+            use = \"gtao\"
+            [[stage]]
+            use = \"bloom\"
+            [[stage]]
+            use = \"tone_map\"
+        ";
+
+        const PRESETS: &str = "
+            [preset.low]
+            samples = 1
+            shadow_pages = 1
+            stage.gtao = { on = false }
+            stage.bloom = { on = false }
+            [preset.high]
+            samples = 4
+            shadow_pages = 3
+            [preset.none]
+            samples = 1
+            shadow_pages = 1
+            stage.gtao = { on = false }
+            stage.bloom = { on = false }
+            stage.tone_map = { on = false }
+        ";
+
+        /// Many switches, and the bytes of the targets come back to the same level for each preset.
+        #[test]
+        fn switching_presets_many_times_frees_what_each_turns_off() {
+            let gpu = Gpu::noop();
+            let stages = Stages::built_in();
+            let presets = Presets::new(PRESETS, POST).unwrap();
+            let mut renderer = Renderer::new(&gpu, crate::Canvas::FORMAT);
+            let canvas = crate::Canvas::new(&gpu, [64, 32]);
+            let things = [thing(BOX, 0.0, true)];
+            let mut seen: BTreeMap<String, u64> = BTreeMap::new();
+            for round in 0..20 {
+                for name in ["high", "low", "none"] {
+                    let preset = presets.get(name, Platform::Desktop).unwrap();
+                    let samples = renderer.set_preset(&gpu, &preset, &stages).unwrap();
+                    assert_eq!(samples, preset.samples);
+                    assert_eq!(renderer.shadow_budget(), preset.shadows);
+                    assert_eq!(renderer.has_post(), name != "none");
+                    renderer.draw(&gpu, &canvas.frame(), &VIEW, &things);
+                    let bytes = renderer.stats().target_bytes;
+                    let first = *seen.entry(name.into()).or_insert(bytes);
+                    assert_eq!(bytes, first, "{name} in round {round}");
+                }
+            }
+            // High holds GTAO's and bloom's targets, and more shadow pages.
+            assert!(
+                seen["high"] > seen["low"] && seen["low"] > seen["none"],
+                "{seen:?}"
+            );
+        }
+
+        /// Presets that differ only in their stages: each stage turned off frees its own
+        /// targets, with the samples and the shadows the same.
+        #[test]
+        fn turning_one_stage_off_frees_its_targets() {
+            const SAME: &str = "
+                [preset.all]
+                [preset.no_gtao]
+                stage.gtao = { on = false }
+                [preset.no_bloom]
+                stage.bloom = { on = false }
+            ";
+            let gpu = Gpu::noop();
+            let stages = Stages::built_in();
+            let presets = Presets::new(SAME, POST).unwrap();
+            let mut renderer = Renderer::new(&gpu, crate::Canvas::FORMAT);
+            let canvas = crate::Canvas::new(&gpu, [64, 32]);
+            let things = [thing(BOX, 0.0, true)];
+            let mut seen: BTreeMap<String, u64> = BTreeMap::new();
+            for round in 0..5 {
+                for name in ["all", "no_gtao", "all", "no_bloom"] {
+                    let preset = presets.get(name, Platform::Desktop).unwrap();
+                    renderer.set_preset(&gpu, &preset, &stages).unwrap();
+                    renderer.draw(&gpu, &canvas.frame(), &VIEW, &things);
+                    let bytes = renderer.stats().target_bytes;
+                    let first = *seen.entry(name.into()).or_insert(bytes);
+                    assert_eq!(bytes, first, "{name} in round {round}");
+                }
+            }
+            assert!(
+                seen["all"] > seen["no_gtao"] && seen["all"] > seen["no_bloom"],
+                "{seen:?}"
+            );
+        }
+
+        /// What the card itself holds: the buffers and textures alive, and their bytes, as wgpu
+        /// counts them, come back to the same level for each preset after many switches. Only a
+        /// real card counts, and the noop device says zero, so CI's machine checks only the calls.
+        #[test]
+        fn switching_presets_many_times_frees_the_buffers_and_textures_on_the_card() {
+            let (gpu, counts) = match pollster::block_on(Gpu::new()) {
+                Ok(gpu) => (gpu, true),
+                Err(e) => {
+                    use std::io::Write;
+                    let _ = writeln!(
+                        std::io::stderr(),
+                        "SKIPPED the live buffers and textures: {e}"
+                    );
+                    (Gpu::noop(), false)
+                }
+            };
+            let live = || {
+                let hal = gpu.device().get_internal_counters().hal;
+                [
+                    hal.buffers.read(),
+                    hal.textures.read(),
+                    hal.buffer_memory.read(),
+                    hal.texture_memory.read(),
+                ]
+            };
+            const BOTH: &str = "
+                [preset.low]
+                samples = 1
+                shadow_pages = 1
+                stage.gtao = { on = false }
+                stage.bloom = { on = false }
+                [preset.high]
+                samples = 4
+                shadow_pages = 3
+                [preset.none]
+                samples = 1
+                shadow_pages = 1
+                stage.gtao = { on = false }
+                stage.bloom = { on = false }
+                stage.tone_map = { on = false }
+                [preset.all]
+                [preset.no_gtao]
+                stage.gtao = { on = false }
+                [preset.no_bloom]
+                stage.bloom = { on = false }
+            ";
+            let stages = Stages::built_in();
+            let presets = Presets::new(BOTH, POST).unwrap();
+            let mut renderer = Renderer::new(&gpu, crate::Canvas::FORMAT);
+            let canvas = crate::Canvas::new(&gpu, [64, 32]);
+            let things = [thing(BOX, 0.0, true)];
+            let mut seen: BTreeMap<String, [isize; 4]> = BTreeMap::new();
+            for round in 0..10 {
+                for name in ["high", "low", "none", "all", "no_gtao", "all", "no_bloom"] {
+                    let preset = presets.get(name, Platform::Desktop).unwrap();
+                    renderer.set_preset(&gpu, &preset, &stages).unwrap();
+                    renderer.draw(&gpu, &canvas.frame(), &VIEW, &things);
+                    // wgpu frees what a submitted frame used once the card is done with it.
+                    gpu.wait().unwrap();
+                    let now = live();
+                    let first = *seen.entry(name.into()).or_insert(now);
+                    assert_eq!(now, first, "{name} in round {round}");
+                }
+            }
+            // wgpu counts at all, so that equal levels mean something.
+            assert_eq!(seen["none"][1] > 0, counts, "{seen:?}");
+            if !counts {
+                return;
+            }
+            let textures = |name: &str| seen[name][1];
+            assert!(
+                textures("high") > textures("low") && textures("low") > textures("none"),
+                "{seen:?}"
+            );
+            assert!(
+                textures("all") > textures("no_gtao") && textures("all") > textures("no_bloom"),
+                "{seen:?}"
+            );
+        }
+
+        /// From no post effects to some with the same samples: the scene's own layers go.
+        #[test]
+        fn post_effects_free_the_layers_of_the_scene_without_them() {
+            let gpu = Gpu::noop();
+            let stages = Stages::built_in();
+            let presets = Presets::new(PRESETS, POST).unwrap();
+            let mut renderer = Renderer::new(&gpu, crate::Canvas::FORMAT);
+            let canvas = crate::Canvas::new(&gpu, [64, 32]);
+            let things = [thing(BOX, 0.0, true)];
+            let none = presets.get("none", Platform::Desktop).unwrap();
+            let low = presets.get("low", Platform::Desktop).unwrap();
+            assert_eq!(none.samples, low.samples);
+            renderer.set_preset(&gpu, &none, &stages).unwrap();
+            renderer.draw(&gpu, &canvas.frame(), &VIEW, &things);
+            assert!(renderer.layers.is_some());
+            renderer.set_preset(&gpu, &low, &stages).unwrap();
+            assert!(renderer.layers.is_none());
+            renderer.draw(&gpu, &canvas.frame(), &VIEW, &things);
+            assert!(renderer.layers.is_none());
+        }
+
+        /// A preset whose stages are wrong changes nothing.
+        #[test]
+        fn a_preset_that_fails_changes_nothing() {
+            let gpu = Gpu::noop();
+            let presets = Presets::new(PRESETS, POST).unwrap();
+            let mut renderer = Renderer::new(&gpu, crate::Canvas::FORMAT);
+            let high = presets.get("high", Platform::Desktop).unwrap();
+            renderer
+                .set_preset(&gpu, &high, &Stages::built_in())
+                .unwrap();
+            let e = renderer
+                .set_preset(
+                    &gpu,
+                    &presets.get("low", Platform::Web).unwrap(),
+                    &Stages::default(),
+                )
+                .unwrap_err();
+            assert!(e.to_string().contains("no post stage `tone_map`"), "{e}");
+            assert!(renderer.has_post());
+            assert_eq!(renderer.samples(), 4);
+            assert_eq!(renderer.shadow_budget().pages, 3);
         }
     }
 }
