@@ -168,7 +168,11 @@ where
             return Err(e);
         }
         if let Some(path) = &app.replay {
-            file::save(path, &app.player.replay()?)?;
+            if app.player.has_server() {
+                file::save_restored(path, app.player.restored())?;
+            } else {
+                file::save(path, &app.player.replay()?)?;
+            }
         }
     }
     Ok(())
@@ -210,9 +214,14 @@ pub fn note(why: &str) {
     eprintln!("{why}");
 }
 
-/// Gives the person a replay. If that doesn't work, the game still goes on.
+/// Gives the person a replay, or the hashes restored from the server of a joined run. If that
+/// doesn't work, the game still goes on.
 #[cfg(target_arch = "wasm32")]
 fn save<S: Show>(player: &Player<S>, _: Option<&Path>) {
+    if player.has_server() {
+        crate::web::save_hashes(&crate::hashes::restored(player.restored()));
+        return;
+    }
     match player.replay() {
         Ok(replay) => crate::web::save(&replay),
         Err(e) => crate::web::status(&e.to_string()),
@@ -221,6 +230,13 @@ fn save<S: Show>(player: &Player<S>, _: Option<&Path>) {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn save<S: Show>(player: &Player<S>, path: Option<&Path>) {
+    if player.has_server() {
+        let path = path.unwrap_or(crate::hashes::DEFAULT_RESTORED.as_ref());
+        if let Err(e) = file::save_restored(path, player.restored()) {
+            eprintln!("{e}");
+        }
+        return;
+    }
     let path = path.unwrap_or(file::DEFAULT.as_ref());
     if let Err(e) = player.replay().and_then(|r| file::save(path, &r)) {
         eprintln!("{e}");
@@ -230,7 +246,8 @@ fn save<S: Show>(player: &Player<S>, path: Option<&Path>) {
 struct App<S: Show, C> {
     player: Player<S>,
     controls: C,
-    /// The file for a replay, if somebody named one.
+    /// The file for a replay, or for the hashes restored from the server of a joined run, if
+    /// somebody named one.
     replay: Option<PathBuf>,
     /// What window to open. `None` once that began.
     attributes: Option<WindowAttributes>,
