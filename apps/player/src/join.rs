@@ -561,19 +561,35 @@ pub(crate) mod tests {
         assert_eq!(player.hash().unwrap(), server.world().hash().unwrap());
     }
 
-    /// The server refuses a throw that the player predicted, which hit the pile: each body is
-    /// shown where it was predicted, and moves to where it is a step a frame, not only the own
-    /// hero (#861).
+    /// The player predicts a throw that hits the pile, and the server refuses it. The pile is
+    /// never predicted: it is shown where the server had it, on the way between two of its
+    /// snapshots, so the throw never shows on it (#861).
     #[test]
-    fn a_correction_moves_every_body_a_step_a_frame() {
+    fn the_others_are_shown_where_the_server_had_them() {
+        use crate::show::Show;
         const FRAME: Duration = Duration::from_millis(16);
         let (mut player, fake, mut server) = driving();
-        // The first is the floor.
-        let body = player.picture().things[1].at.position;
-        // Into tick 34, so that it hits the body before tick 40.
+        let mut pile = Pile { bodies: 20 };
+        let mut at = |scene: &Scene| -> Vec<Vec3> {
+            let seen = pile.see(scene).into_iter();
+            seen.map(|seen| seen.thing.at.position).collect()
+        };
+        let shown = |player: &Player<Pile>| -> Vec<Vec3> {
+            let things = player.picture().things.into_iter();
+            things.map(|thing| thing.at.position).collect()
+        };
+        let near = |shown: &[Vec3], want: &[Vec3], why: &str| {
+            assert!(shown.len() >= want.len(), "{why}");
+            for (i, (shown, want)) in shown.iter().zip(want).enumerate() {
+                let off = (*shown - *want).length();
+                assert!(off < 1e-4, "{why}: body {i} is {off} off");
+            }
+        };
+        let at_30 = at(&server);
+        // The first is the floor. Into tick 34, so that it hits the body before tick 40.
         *fake.ahead.borrow_mut() = Some(34);
         player.input(vec![Throw {
-            from: body + Vec3::Y * 2.0,
+            from: at_30[1] + Vec3::Y * 2.0,
             velocity: Vec3::Y * -30.0,
         }]);
         *fake.ahead.borrow_mut() = Some(40);
@@ -581,22 +597,31 @@ pub(crate) mod tests {
             player.advance(FRAME).unwrap();
         }
         assert_eq!(player.ticks(), 40);
-        let before = player.picture().things;
+        near(&shown(&player), &at_30, "predicted 10 ticks and a hit");
         for _ in 30..35 {
             server.tick().unwrap();
         }
+        let at_35 = at(&server);
+        assert!((at_35[1] - at_30[1]).length() > 1e-3, "the pile moves");
         fake.states
             .borrow_mut()
             .push(server.world().save().unwrap());
         player.advance(FRAME).unwrap();
         assert_eq!(player.ticks(), 40);
-        let step = kepler_client::Smoothing::DEFAULT.step;
-        assert!(player.most_correcting() > step, "the throw moved the pile");
-        let after = player.picture().things;
-        for (was, is) in before.iter().zip(&after) {
-            let moved = (is.at.position - was.at.position).length();
-            assert!(moved <= step + 1e-4, "a body jumped {moved}");
+        near(&shown(&player), &at_30, "the correction");
+        // 16 ms is 0.96 of a tick, of the 5 between the two snapshots.
+        player.advance(FRAME).unwrap();
+        let part = 0.96 / 5.0;
+        let way: Vec<Vec3> = at_30
+            .iter()
+            .zip(&at_35)
+            .map(|(a, b)| *a + (*b - *a) * part)
+            .collect();
+        near(&shown(&player), &way, "on the way");
+        for _ in 0..5 {
+            player.advance(FRAME).unwrap();
         }
+        near(&shown(&player), &at_35, "the newest");
     }
 
     /// The server says WATCH with a snapshot on the same frame: the player shows that snapshot,

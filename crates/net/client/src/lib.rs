@@ -37,7 +37,7 @@ use std::fmt;
 use xxhash_rust::xxh3::xxh3_64;
 
 pub use kepler_wire::{Time, Transport};
-pub use smooth::{Offset, Smoothing};
+pub use smooth::{Delayed, Offset, Smoothing};
 
 /// How the predictor runs.
 #[derive(Clone, Copy, Debug, PartialEq)]

@@ -23,6 +23,8 @@ const MOST_PREDICTED: u64 = kepler_client::Config::DEFAULT.most_ticks;
 /// The most ticks that the player predicts past the newest snapshot. Past them the server is gone,
 /// or far behind, and the player waits for it.
 const WINDOW: u64 = kepler_client::Config::DEFAULT.window;
+/// As [`Clock`], for the time that the others take between two snapshots.
+const TICKS_PER_SECOND: f32 = 60.0;
 
 type Input<S> = <<S as Show>::Game as Game>::Input;
 
@@ -53,9 +55,15 @@ pub struct Player<S: Show> {
     predicting: bool,
     /// The hash of each tick that the player predicted, from the newest snapshot on.
     predicted: BTreeMap<u64, u64>,
-    /// How far each character is shown from where it is predicted, after a correction. Not only
-    /// the own hero: a correction of the hero also changes those that chase it.
+    /// How far each part of the own hero is shown from where it is predicted, after a correction.
     offsets: BTreeMap<(Entity, u16), kepler_client::Offset>,
+    /// While predicting, where the others are shown: slightly in the past, between the server's
+    /// snapshots, never predicted. The own hero is the only one that the person's inputs move
+    /// at once, so a move that the server refuses never shows on the others.
+    others: kepler_client::Delayed<Entity>,
+    /// Where each character is at each tick that the player predicted, from the newest snapshot
+    /// on. A snapshot that confirms a tick has these places.
+    places: BTreeMap<u64, BTreeMap<Entity, [f32; 3]>>,
     /// The tick that the player predicted last, and the state before it. A second input in that
     /// tick runs it again, so that it shows on the next frame too.
     rewind: Option<(u64, Vec<u8>)>,
@@ -107,6 +115,8 @@ impl<S: Show> Player<S> {
             predicting: false,
             predicted: BTreeMap::new(),
             offsets: BTreeMap::new(),
+            others: kepler_client::Delayed::default(),
+            places: BTreeMap::new(),
             rewind: None,
             rewind_due: false,
             snapshot: None,
@@ -258,6 +268,8 @@ impl<S: Show> Player<S> {
             self.inputs.clear();
             self.predicted.clear();
             self.offsets.clear();
+            self.others.clear();
+            self.places.clear();
             self.rewind = None;
             self.rewind_due = false;
             // What was shown was the guess, so the server's state doesn't blend from it. The show
@@ -274,9 +286,18 @@ impl<S: Show> Player<S> {
                 self.snapshot = Some(state);
             }
         }
+        // The person drives now, and the game holds the server's newest state: the others start
+        // there.
+        if !was_predicting && self.predicting && newest.is_none() {
+            self.others.snapshot(self.ticks(), self.places_now());
+        }
         // A tick went by without a new one: show it as it is, without blending.
         if self.clock.advance(elapsed) > 0 || self.predicting {
             self.before.clear();
+        }
+        if self.predicting {
+            self.others
+                .advance(elapsed.as_secs_f32() * TICKS_PER_SECOND);
         }
         if let Some(state) = newest {
             self.restore(&state)?;
@@ -300,13 +321,19 @@ impl<S: Show> Player<S> {
                 .find_map(|(tick, have)| (*have == hash).then_some(*tick))
         {
             self.restored.push((tick, hash));
+            if let Some(places) = self.places.remove(&tick) {
+                self.others.snapshot(tick, places);
+            }
             self.forget_before(tick);
             return Ok(());
         }
-        // Where each one was predicted, to show it there after the correction.
+        // Where each part of the own hero was predicted, to show it there after the correction.
+        // The others are the server's anyway.
+        let focus = self.focus();
         let was: BTreeMap<_, _> = if self.predicting && self.loaded {
             self.now
                 .iter()
+                .filter(|seen| Some(seen.key.0) == focus)
                 .map(|seen| (seen.key, seen.thing.at.position))
                 .collect()
         } else {
@@ -319,9 +346,11 @@ impl<S: Show> Player<S> {
         self.restored.push((tick, hash));
         self.predicted.clear();
         self.predicted.insert(tick, hash);
+        self.places.clear();
         self.forget_before(tick);
         self.rewind = None;
         if self.predicting {
+            self.others.snapshot(tick, self.places_now());
             while self.ticks() < to {
                 self.predict_tick()?;
             }
@@ -413,13 +442,29 @@ impl<S: Show> Player<S> {
         }
         self.game.tick()?;
         self.predicted.insert(tick + 1, self.hash()?);
+        self.places.insert(tick + 1, self.places_now());
         Ok(())
+    }
+
+    /// Where each character is in the game now.
+    fn places_now(&self) -> BTreeMap<Entity, [f32; 3]> {
+        let places = self.show.places(&self.game).into_iter();
+        places.map(|(entity, at)| (entity, array(at))).collect()
+    }
+
+    /// The entity of the own hero, which the camera follows.
+    fn focus(&self) -> Option<Entity> {
+        self.now
+            .iter()
+            .find(|seen| seen.is_focus)
+            .map(|seen| seen.key.0)
     }
 
     /// The server's snapshot of `tick` came: what is older is settled.
     fn forget_before(&mut self, tick: u64) {
         self.inputs = self.inputs.split_off(&tick);
         self.predicted = self.predicted.split_off(&tick);
+        self.places = self.places.split_off(&tick);
     }
 
     /// The state of the host, at the tick where it goes on.
@@ -538,15 +583,6 @@ impl<S: Show> Player<S> {
             .map_or(0.0, |offset| offset.length())
     }
 
-    /// How far the character shown furthest from where it is predicted is, after a correction.
-    #[cfg(test)]
-    pub fn most_correcting(&self) -> f32 {
-        self.offsets
-            .values()
-            .map(|offset| offset.length())
-            .fold(0.0, f32::max)
-    }
-
     /// Whether a server owns the run, so that it has [`restored`](Self::restored) hashes.
     pub fn has_server(&self) -> bool {
         self.server.is_some()
@@ -654,6 +690,13 @@ impl<S: Show> Player<S> {
     pub fn picture(&self) -> Picture {
         let part = if self.paused { 1.0 } else { self.clock.part() };
         let mut picture = Picture::default();
+        let focus = self.focus();
+        // Where the others are in the predicted game, to show them where the server had them.
+        let here = if self.predicting {
+            self.places_now()
+        } else {
+            BTreeMap::new()
+        };
         for seen in &self.now {
             let mut thing = seen.thing;
             // Something new has no place to come from.
@@ -664,6 +707,13 @@ impl<S: Show> Player<S> {
             if let Some(offset) = self.offsets.get(&seen.key) {
                 let [x, y, z] = offset.shown(array(thing.at.position));
                 thing.at.position = Vec3::new(x, y, z);
+            }
+            // Each part of another one moves with it, such as its bars.
+            let entity = seen.key.0;
+            if Some(entity) != focus
+                && let (Some(&[x, y, z]), Some(was)) = (here.get(&entity), self.others.at(&entity))
+            {
+                thing.at.position += Vec3::new(was[0] - x, was[1] - y, was[2] - z);
             }
             if seen.is_focus {
                 picture.focus = Some(thing.at.position);

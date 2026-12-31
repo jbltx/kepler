@@ -591,6 +591,13 @@ impl Show for ArenaShow {
         seen
     }
 
+    fn places(&self, arena: &Arena) -> BTreeMap<Entity, Vec3> {
+        arena
+            .actors()
+            .filter_map(|actor| Some((actor.entity, actor.position?)))
+            .collect()
+    }
+
     fn heard(&mut self) -> Vec<Cue> {
         let mut heard = std::mem::take(&mut self.heard);
         for ((tag, effect), step) in std::mem::take(&mut self.loops) {

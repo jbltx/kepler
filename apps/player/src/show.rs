@@ -5,6 +5,7 @@ use kepler_math::Vec3;
 use kepler_render::{Thing, View};
 use kepler_replay::{Game, Header};
 use kepler_ui::{Tag, Values};
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 /// How a game looks. It only ever reads the game, so a picture can't change the state.
@@ -37,6 +38,14 @@ pub trait Show {
     /// What there is to see. Called once at tick 0 and once after each tick, so it may remember what
     /// happened earlier.
     fn see(&mut self, game: &Self::Game) -> Vec<Seen>;
+
+    /// Where each character is, by the entity that [`Seen::key`] begins with. While the person
+    /// drives a run that a server owns, the others are shown where the server had them, slightly
+    /// in the past, and only the own one is predicted. Those that this leaves out are shown as
+    /// predicted.
+    fn places(&self, _game: &Self::Game) -> BTreeMap<Entity, Vec3> {
+        BTreeMap::new()
+    }
 
     /// For the title of the window, where there is text.
     fn status(&self, game: &Self::Game) -> String;
