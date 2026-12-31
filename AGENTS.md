@@ -17,6 +17,18 @@ cargo xtask tidy                 # removes the checkouts of agents whose PR is m
 cargo xtask reviews --since 2026-12-29   # the review record of each merged PR, and the sums
 ```
 
+## The engine holds no game
+
+Read [decision 0012](docs/decisions/0012-genre-free-engine.md). These rules come first:
+
+- **No genre or game specifics in `crates/`.** The engine gives general primitives, such as a camera whose controls are actions a game binds. Not a first-person view, rounds, heroes or a hit rule for one genre.
+- **Game features are blocks.** A block is a KB plus any resource good for the engine, code included (`kepler-sdk` systems, documents, models, sounds, shaders, screens). Make it reusable by other projects.
+- **A sample is a project of blocks** in `games/<name>`. Nothing of a sample leaks into `crates/` or `apps/`.
+- **The player and the CLI are generic.** No command, flag or shortcut for one game.
+- **Unsure? It's a block.** Your issue asks for a game feature in the engine? Say so on the issue and stop.
+
+Once [#909](https://github.com/jbltx/kepler/issues/909) lands, `cargo xtask rules` refuses a dependency from `crates/` or `apps/` on `games/*` or `blocks/*`, and words that name one game or genre there. Until then, and after, a review counts a leak as a P1.
+
 ## Rules for `crates/sim`
 
 These crates hold game state. The same inputs must give the same bits on every platform.
