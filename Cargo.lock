@@ -1718,6 +1718,7 @@ dependencies = [
 name = "kepler-audio"
 version = "0.0.0"
 dependencies = [
+ "kepler-math",
  "rodio",
 ]
 

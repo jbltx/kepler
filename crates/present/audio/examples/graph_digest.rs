@@ -1,0 +1,97 @@
+//! A fixed graph with every block, for comparing platforms. `tests/dsp.rs` pins its number natively;
+//! `cargo run -p kepler-audio --example graph_digest` prints it.
+//!
+//! As wasm, it needs an export, which needs `#[unsafe(no_mangle)]` on [`graph_digest`] and a line in
+//! `gates/rules/unsafe.txt`. With one, built for `wasm32-unknown-unknown` in debug and in release,
+//! it gave the same number as natively. rodio's build for the browser brings imports of
+//! wasm-bindgen that the graph never calls: empty functions can stand in for them.
+
+use kepler_audio::dsp::{Biquad, Envelope, Shape};
+use kepler_audio::{Graph, MASTER, Play};
+
+const RATE: u32 = 48_000;
+
+/// White noise from xorshift32, made from integers only.
+fn noise(seed: u32, samples: usize) -> Vec<f32> {
+    let mut x = seed;
+    (0..samples)
+        .map(|_| {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            (x >> 8) as f32 / (1 << 23) as f32 - 1.0
+        })
+        .collect()
+}
+
+/// Two seconds of the graph, left and right in turn.
+#[must_use]
+pub fn render() -> Vec<f32> {
+    let mut graph = Graph::new(RATE, 60);
+    let echo = graph.bus(MASTER);
+    graph.delay(echo, 7_919, 0.4);
+    graph.filter(
+        echo,
+        Biquad::new(Shape::HighShelf(-6.0), 3_000.0, 0.7, RATE),
+    );
+    let low = graph.bus(MASTER);
+    graph.filter(low, Biquad::new(Shape::LowPass, 800.0, 0.9, RATE));
+    graph.filter(low, Biquad::new(Shape::LowShelf(4.0), 120.0, 0.7, RATE));
+    graph.send(low, echo, 0.3).expect("older");
+    let high = graph.bus(MASTER);
+    graph.filter(high, Biquad::new(Shape::HighPass, 2_000.0, 0.7, RATE));
+    graph.filter(high, Biquad::new(Shape::BandPass, 5_000.0, 3.0, RATE));
+    graph.set_gain(high, 0.8);
+    graph.send(high, echo, 0.5).expect("older");
+
+    let envelope = Envelope {
+        attack: 480,
+        decay: 2_400,
+        sustain: 0.6,
+        release: 4_800,
+    };
+    let hum = graph.play(
+        noise(0x9e37_79b9, 12_000).into(),
+        Play {
+            bus: low,
+            gain: 3.0,
+            pan: -0.4,
+            looping: true,
+            envelope: Some(envelope),
+        },
+        graph.sample_of(3),
+    );
+    graph.stop(hum, graph.sample_of(70));
+    for (i, tick) in [10, 25, 26, 80].into_iter().enumerate() {
+        let play = Play {
+            bus: high,
+            gain: 2.5,
+            pan: 0.7 - 0.45 * i as f32,
+            envelope: Some(envelope),
+            ..Play::default()
+        };
+        graph.play(
+            noise(0x2545_f491 + i as u32, 9_000).into(),
+            play,
+            graph.sample_of(tick),
+        );
+    }
+    let mut out = vec![0.0; 2 * 2 * RATE as usize];
+    graph.render(&mut out);
+    out
+}
+
+/// One number for every sample (FNV-1a over their bits).
+#[must_use]
+pub fn graph_digest() -> u64 {
+    render()
+        .iter()
+        .fold(0xcbf2_9ce4_8422_2325u64, |hash, sample| {
+            (hash ^ u64::from(sample.to_bits())).wrapping_mul(0x100_0000_01b3)
+        })
+}
+
+#[allow(dead_code)]
+fn main() {
+    println!("{:016x}", graph_digest());
+}

@@ -5,7 +5,8 @@
 //! sound until the last one that holds it is gone. Nothing here reads or writes state: a game sounds
 //! the same with or without a device, and its hashes don't know about it.
 //!
-//! A sound without its file yet plays a placeholder made in code, see [`Placeholder`].
+//! A sound without its file yet plays a placeholder made in code, see [`Placeholder`]. Each plays
+//! through a [`Graph`] made of the blocks in [`dsp`], the same natively and as wasm.
 //!
 //! ```
 //! use kepler_audio::{Audio, Cue, Kind};
@@ -15,12 +16,15 @@
 //! audio.hear(&Cue::new("GameplayCue.Character.Damage", "SimpleDamageEffect", Kind::Execute));
 //! ```
 
+pub mod dsp;
+mod graph;
 mod sounds;
 mod synth;
 mod voices;
 
 mod device;
 
+pub use graph::{BusId, Clip, Graph, MASTER, Play, VoiceId};
 pub use sounds::{Placeholder, SOUNDS, Sound, sound_for};
 pub use synth::{RATE, synthesize};
 pub use voices::{Action, Voices};
