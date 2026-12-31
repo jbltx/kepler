@@ -1,8 +1,8 @@
 //! The relay over connections in memory: rooms, forwarding, refusals and limits.
 
 use kepler_relay::{
-    ALL, Channel, HEADER, Limits, MOST_MESSAGE, Peer, PeerId, Received, Refusal, Relay, SendError,
-    Stats, Status, Transport,
+    ALL, Channel, HEADER, Limits, MOST_ASSEMBLING, MOST_MESSAGE, Peer, PeerId, Received, Refusal,
+    Relay, SendError, Stats, Status, Transport,
 };
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -552,12 +552,12 @@ fn a_large_reliable_send_goes_in_pieces_and_arrives_whole() {
     assert_eq!(
         frames,
         [
+            (Channel::Ordered, b'S', 1 << 16),
             (Channel::Ordered, b'P', 1 << 16),
             (Channel::Ordered, b'P', 1 << 16),
-            (Channel::Ordered, b'P', 1 << 16),
-            (Channel::Ordered, b'D', HEADER + 200_000 - 3 * piece),
-            (Channel::Ordered, b'P', 1 << 16),
-            (Channel::Ordered, b'D', HEADER + HEADER),
+            (Channel::Ordered, b'E', HEADER + 200_000 - 3 * piece),
+            (Channel::Ordered, b'S', 1 << 16),
+            (Channel::Ordered, b'E', HEADER + HEADER),
         ]
     );
     relay.pump(0);
@@ -575,29 +575,44 @@ fn a_large_reliable_send_goes_in_pieces_and_arrives_whole() {
 fn a_peer_puts_pieces_together_for_each_sender() {
     let (mine, mut relays) = pair(1200);
     let mut peer = Peer::join(mine, 1, 1).unwrap();
-    let piece = |from: PeerId, bytes: &[u8]| {
-        let mut frame = data_frame(from, bytes);
-        frame[0] = b'P';
-        frame
+    let marked = |kind: u8| {
+        move |from: PeerId, bytes: &[u8]| {
+            let mut frame = data_frame(from, bytes);
+            frame[0] = kind;
+            frame
+        }
     };
+    let (start, piece, end) = (marked(b'S'), marked(b'P'), marked(b'E'));
     // Data that comes before the welcome waits for the next receive.
     relays
         .send(Channel::Message, data_frame(7, b"early"))
         .unwrap();
     relays.send(Channel::Ordered, b"W".to_vec()).unwrap();
     for (channel, bytes) in [
-        (Channel::Ordered, piece(2, b"from ")),
-        (Channel::Ordered, piece(3, b"other ")),
-        (Channel::Ordered, data_frame(2, b"two")),
-        (Channel::Ordered, data_frame(3, b"three")),
+        (Channel::Ordered, start(2, b"from ")),
+        (Channel::Ordered, start(3, b"other ")),
+        (Channel::Ordered, piece(2, b"peer ")),
+        (Channel::Ordered, end(2, b"two")),
+        (Channel::Ordered, end(3, b"three")),
         // Pieces come only on the ordered channel.
-        (Channel::Message, piece(2, b"lost")),
+        (Channel::Message, start(2, b"lost")),
         (Channel::Datagram, data_frame(2, b"quick")),
         // Too large: dropped until it ends, and the next one is whole again.
-        (Channel::Ordered, piece(4, &vec![0; MOST_MESSAGE])),
+        (Channel::Ordered, start(4, &vec![0; MOST_MESSAGE])),
         (Channel::Ordered, piece(4, b"x")),
-        (Channel::Ordered, data_frame(4, b"end")),
+        (Channel::Ordered, end(4, b"end")),
         (Channel::Ordered, data_frame(4, b"next")),
+        // Pieces without a start are dropped, and so is an end that came twice.
+        (Channel::Ordered, piece(5, b"middle")),
+        (Channel::Ordered, end(5, b"end")),
+        (Channel::Ordered, end(2, b"again")),
+        // A start, or whole data, of the same sender drops what it didn't end.
+        (Channel::Ordered, start(6, b"lost ")),
+        (Channel::Ordered, start(6, b"kept ")),
+        (Channel::Ordered, end(6, b"six")),
+        (Channel::Ordered, start(6, b"lost")),
+        (Channel::Ordered, data_frame(6, b"whole")),
+        (Channel::Ordered, end(6, b"lost")),
     ] {
         relays.send(channel, bytes).unwrap();
     }
@@ -607,12 +622,168 @@ fn a_peer_puts_pieces_together_for_each_sender() {
         all(&mut peer),
         [
             got(7, Channel::Message, b"early"),
-            got(2, Channel::Ordered, b"from two"),
+            got(2, Channel::Ordered, b"from peer two"),
             got(3, Channel::Ordered, b"other three"),
             got(2, Channel::Datagram, b"quick"),
             got(4, Channel::Ordered, b"next"),
+            got(6, Channel::Ordered, b"kept six"),
+            got(6, Channel::Ordered, b"whole"),
         ]
     );
+    assert_eq!(peer.unfinished(), 0);
+}
+
+/// Each sender may send up to 16 MiB, but together they may hold no more than 64 MiB.
+#[test]
+fn a_peer_holds_no_more_than_its_bound_of_unfinished_messages() {
+    let (mine, mut relays) = pair(1200);
+    let mut peer = Peer::join(mine, 1, 1).unwrap();
+    relays.send(Channel::Ordered, b"W".to_vec()).unwrap();
+    let frame = |kind: u8, from: PeerId, bytes: &[u8]| {
+        let mut frame = data_frame(from, bytes);
+        frame[0] = kind;
+        frame
+    };
+    let part = vec![1; MOST_MESSAGE - 1];
+    for from in 2..6 {
+        relays
+            .send(Channel::Ordered, frame(b'S', from, &part))
+            .unwrap();
+    }
+    // The fifth sender's start goes past the bound: its message is dropped, the others go on.
+    relays
+        .send(Channel::Ordered, frame(b'S', 6, &part))
+        .unwrap();
+    for from in 2..7 {
+        relays
+            .send(Channel::Ordered, frame(b'E', from, b"!"))
+            .unwrap();
+    }
+    let came: Vec<(PeerId, usize)> = all(&mut peer)
+        .into_iter()
+        .map(|(from, r)| (from, r.bytes.len()))
+        .collect();
+    assert_eq!(came, [2, 3, 4, 5].map(|from| (from, MOST_MESSAGE)).to_vec());
+    assert_eq!((peer.unfinished(), MOST_ASSEMBLING), (0, 4 * MOST_MESSAGE));
+}
+
+/// 640 KiB to all, of which a budget of 256 KiB lets the relay forward a part in one pump.
+fn start_a_transfer(relay: &mut Relay<Memory>, a: &mut Peer<Memory>) -> Vec<u8> {
+    let message: Vec<u8> = (0..640u32 << 10).map(|i| (i % 251) as u8).collect();
+    a.send_to(ALL, Channel::Ordered, message.clone()).unwrap();
+    relay.pump(0);
+    message
+}
+
+#[test]
+fn a_peer_that_joins_in_the_middle_of_a_transfer_drops_its_pieces() {
+    let mut relay = Relay::new(Limits::DEFAULT);
+    let mut a = peer(&mut relay, 1, 1);
+    let mut b = peer(&mut relay, 1, 2);
+    let message = start_a_transfer(&mut relay, &mut a);
+    assert_eq!(all(&mut b), []);
+    assert!(b.unfinished() > 0);
+    let mut c = peer(&mut relay, 1, 3);
+    for second in 1..=3 {
+        relay.pump(second * 1_000_000);
+    }
+    a.send_to(ALL, Channel::Ordered, b"next".to_vec()).unwrap();
+    relay.pump(4_000_000);
+    assert_eq!(
+        all(&mut b),
+        [
+            got_owned(1, Channel::Ordered, message),
+            got(1, Channel::Ordered, b"next"),
+        ]
+    );
+    assert_eq!(all(&mut c), [got(1, Channel::Ordered, b"next")]);
+    assert_eq!((b.unfinished(), c.unfinished()), (0, 0));
+}
+
+#[test]
+fn a_sender_that_leaves_in_the_middle_of_a_transfer_leaves_nothing_behind() {
+    let mut relay = Relay::new(Limits::DEFAULT);
+    let mut b = peer(&mut relay, 1, 2);
+    for round in 0..3 {
+        // A new id each round, and then the id of the last one again.
+        let id = 10 + round.min(1);
+        let mut a = peer(&mut relay, 1, id);
+        start_a_transfer(&mut relay, &mut a);
+        assert_eq!(all(&mut b), []);
+        assert!(b.unfinished() > 0);
+        relay.retain(|connection| !Rc::ptr_eq(&connection.out, &a.get_ref().inbox));
+        assert_eq!(all(&mut b), []);
+        assert_eq!(b.unfinished(), 0);
+    }
+    // The id comes back, and its first message is whole, not the end of the old one.
+    let mut again = peer(&mut relay, 1, 11);
+    again
+        .send_to(2, Channel::Ordered, b"hello".to_vec())
+        .unwrap();
+    relay.pump(10_000_000);
+    assert_eq!(all(&mut b), [got(11, Channel::Ordered, b"hello")]);
+}
+
+fn unsent(memory: &Memory) -> usize {
+    memory.out.borrow().iter().map(|r| r.bytes.len()).sum()
+}
+
+/// What goes from `peer` to the relay: the kind and the length of each frame.
+fn frames(to_relay: &Queue) -> Vec<(u8, usize)> {
+    to_relay
+        .borrow()
+        .iter()
+        .map(|r| (r.bytes[0], r.bytes.len()))
+        .collect()
+}
+
+#[test]
+fn only_the_newest_snapshot_waits_whatever_its_size() {
+    let limits = Limits {
+        burst: 1 << 24,
+        ..Limits::DEFAULT
+    };
+    let mut relay = Relay::new(limits);
+    let mut a = peer(&mut relay, 1, 1);
+    let (mine, relays) = pair(1200);
+    let to_relay = relays.inbox.clone();
+    relay.add(relays, 0).unwrap();
+    let mut b = Peer::join(mine, 1, 2).unwrap();
+    b.pace(unsent);
+    let big = |n: u8| vec![n; 100_000];
+    // Before the welcome: a small one, then large ones. Only the newest goes.
+    b.send_latest(b"small".to_vec()).unwrap();
+    b.send_latest(big(1)).unwrap();
+    b.send_latest(big(2)).unwrap();
+    assert_eq!(frames(&to_relay), [(b'J', 13)]);
+    relay.pump(0);
+    assert_eq!(b.receive_from(), None);
+    assert_eq!(
+        frames(&to_relay),
+        [(b'S', 1 << 16), (b'E', 100_000 - (1 << 16) + 2 * HEADER)]
+    );
+
+    // The relay hasn't read them yet: newer ones wait, and replace each other.
+    b.send_latest(big(3)).unwrap();
+    b.send_latest(b"small again".to_vec()).unwrap();
+    b.send_latest(big(4)).unwrap();
+    assert_eq!(frames(&to_relay).len(), 2);
+    relay.pump(0);
+    assert_eq!(b.receive_from(), None);
+    assert_eq!(frames(&to_relay).len(), 2);
+    relay.pump(0);
+    assert_eq!(
+        all(&mut a),
+        [
+            got_owned(2, Channel::Ordered, big(2)),
+            got_owned(2, Channel::Ordered, big(4)),
+        ]
+    );
+    // A small one goes at once once the last transfer went.
+    assert_eq!(b.receive_from(), None);
+    b.send_latest(b"small".to_vec()).unwrap();
+    relay.pump(0);
+    assert_eq!(all(&mut a), [got(2, Channel::Message, b"small")]);
 }
 
 #[test]

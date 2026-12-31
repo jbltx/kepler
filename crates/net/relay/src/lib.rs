@@ -14,12 +14,18 @@
 //!                Refused  on the ordered channel: R, why u8
 //! peer → relay   Data     on any channel: D, to u32 (ALL for every other peer), payload
 //! relay → peer   Data     on the same channel: D, from u32, the same payload
-//! peer → relay   Piece    on the ordered channel: P, to u32, payload
-//! relay → peer   Piece    on the ordered channel: P, from u32, the same payload
+//! peer → relay   Start    on the ordered channel: S, to u32, payload
+//!                Piece    on the ordered channel: P, to u32, payload
+//!                End      on the ordered channel: E, to u32, payload
+//! relay → peer   the same, with from u32 in place of to
+//!                Left     on the ordered channel: L, peer u32
 //! ```
 //!
-//! A piece is the start of a payload that its last part, a Data on the ordered channel, ends.
-//! The relay forwards it as it forwards data, and never puts pieces together: [`Peer`] does.
+//! A payload too large for one frame goes as a Start, Pieces and an End. The relay forwards them
+//! as it forwards data, and never puts pieces together: [`Peer`] does. A peer that joined, or
+//! came back, in the middle of a transfer gets pieces without their Start, and drops them. When a
+//! peer leaves, the relay tells the others of its room with a Left, so that they drop what it
+//! didn't finish.
 //!
 //! Numbers are little-endian. [`Relay`] does no I/O and reads no clock: the caller hands it each
 //! connection and the time. [`Peer`] wraps a peer's connection and is a [`Transport`] itself, so
@@ -60,7 +66,10 @@ const JOIN: u8 = b'J';
 const WELCOME: u8 = b'W';
 const REFUSED: u8 = b'R';
 const DATA: u8 = b'D';
+const START: u8 = b'S';
 const PIECE: u8 = b'P';
+const END: u8 = b'E';
+const LEFT: u8 = b'L';
 const JOIN_LEN: usize = 1 + 8 + 4;
 /// How many messages one connection may hand over in one [`Relay::pump`], so that the others
 /// get their turn.
@@ -71,6 +80,9 @@ const MICROS: i128 = 1_000_000;
 const FRAME: usize = 1 << 16;
 /// The most bytes of one reliable send through [`Peer`], as a server of `kepler-wire` sends.
 pub const MOST_MESSAGE: usize = 1 << 24;
+/// The most bytes of unfinished messages that [`Peer`] holds, of all senders together. A message
+/// that would go past it is dropped.
+pub const MOST_ASSEMBLING: usize = 4 * MOST_MESSAGE;
 
 /// Why the relay refused a join.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -253,8 +265,17 @@ impl<T: Transport> Relay<T> {
             && let Some(peers) = self.rooms.get_mut(&room)
         {
             peers.remove(&peer);
-            if peers.is_empty() {
+            // The others drop what it didn't finish, before a newcomer can take its id.
+            let others: Vec<Link> = peers.values().copied().collect();
+            if others.is_empty() {
                 self.rooms.remove(&room);
+            }
+            let left = frame(LEFT, peer, &[]);
+            for other in others {
+                if let Some(slot) = self.links.get_mut(&other) {
+                    // Five bytes on a reliable channel always fit.
+                    let _ = slot.transport.send(Channel::Ordered, left.clone());
+                }
             }
         }
         Some(slot.transport)
@@ -338,10 +359,10 @@ impl<T: Transport> Relay<T> {
                 peer.copy_from_slice(&bytes[9..13]);
                 self.join(from, Room::from_le_bytes(room), PeerId::from_le_bytes(peer));
             }
-            (Some(&DATA | &PIECE), Some((room, me))) if bytes.len() >= HEADER => {
+            (Some(&(DATA | START | PIECE | END)), Some((room, me))) if bytes.len() >= HEADER => {
                 self.forward(from, room, me, Received { channel, bytes });
             }
-            (Some(&DATA | &PIECE), None) => self.stats.dropped += 1,
+            (Some(&(DATA | START | PIECE | END)), None) => self.stats.dropped += 1,
             _ => self.stats.damaged += 1,
         }
     }
@@ -436,18 +457,29 @@ pub enum Status {
 /// A reliable send may have up to [`MOST_MESSAGE`] bytes. One that doesn't fit in a frame of
 /// 64 KiB, the most a client of `kepler-wire`'s socket sends, goes in pieces on the ordered
 /// channel, and arrives whole, as an ordered message.
+///
+/// A snapshot of `send_latest` that goes in pieces can't be taken back once it was handed over.
+/// So with [`pace`](Peer::pace), a peer holds the newest snapshot while the transport still owes
+/// a frame or more of the last one in pieces, and each send or receive looks again. Newer
+/// snapshots replace the one that waits, of any size. Without `pace`, each goes at once.
 pub struct Peer<T> {
     inner: T,
     status: Status,
     to: PeerId,
     /// Reliable frames sent before the welcome, in order.
     held: Vec<(Channel, Vec<u8>)>,
-    /// The newest frame of `send_latest` before the welcome.
-    latest: Option<Vec<u8>>,
+    /// The newest snapshot of `send_latest` that hasn't gone yet, and to whom.
+    latest: Option<(PeerId, Vec<u8>)>,
+    /// How many bytes the transport hasn't written yet.
+    unsent: Option<fn(&T) -> usize>,
+    /// A snapshot went in pieces, and the transport may still owe them.
+    transfer: bool,
     /// Data that arrived while the peer looked for the welcome.
     inbox: VecDeque<(PeerId, Received)>,
-    /// The pieces of a large message from each sender, or None while one that was too large ends.
+    /// The message in pieces from each sender, or None while one that is dropped ends.
     pieces: BTreeMap<PeerId, Option<Vec<u8>>>,
+    /// The bytes that `pieces` holds.
+    assembling: usize,
 }
 
 impl<T: Transport> Peer<T> {
@@ -464,9 +496,24 @@ impl<T: Transport> Peer<T> {
             to: ALL,
             held: vec![],
             latest: None,
+            unsent: None,
+            transfer: false,
             inbox: VecDeque::new(),
             pieces: BTreeMap::new(),
+            assembling: 0,
         })
+    }
+
+    /// Holds a snapshot while the transport owes a frame or more of the last one that went in
+    /// pieces. `unsent` says how many bytes the transport hasn't written yet, as
+    /// `kepler_wire::Connection::unsent` does.
+    pub fn pace(&mut self, unsent: fn(&T) -> usize) {
+        self.unsent = Some(unsent);
+    }
+
+    /// The bytes of messages in pieces that haven't ended, of all senders.
+    pub fn unfinished(&self) -> usize {
+        self.assembling
     }
 
     /// Changes only once something is received or sent.
@@ -510,19 +557,46 @@ impl<T: Transport> Peer<T> {
         }
         too_large(&bytes)?;
         self.look_for_welcome();
+        let _ = self.send_waiting();
         if HEADER + bytes.len() <= FRAME {
             return self.out(channel, frame(DATA, to, &bytes));
         }
-        let mut parts = bytes.chunks(FRAME - HEADER).peekable();
-        while let Some(part) = parts.next() {
-            let kind = if parts.peek().is_some() { PIECE } else { DATA };
-            self.out(Channel::Ordered, frame(kind, to, part))?;
+        for piece in pieces(to, &bytes) {
+            self.out(Channel::Ordered, piece)?;
+        }
+        Ok(())
+    }
+
+    /// Sends the snapshot that waits, unless the peer waits for the welcome or the last
+    /// snapshot in pieces hasn't gone out.
+    fn send_waiting(&mut self) -> Result<(), SendError> {
+        if self.status == Status::Joining {
+            return Ok(());
+        }
+        if self.transfer
+            && let Some(unsent) = self.unsent
+            && unsent(&self.inner) >= FRAME
+        {
+            return Ok(());
+        }
+        self.transfer = false;
+        let Some((to, bytes)) = self.latest.take() else {
+            return Ok(());
+        };
+        if HEADER + bytes.len() <= FRAME {
+            return self.inner.send_latest(frame(DATA, to, &bytes));
+        }
+        self.transfer = true;
+        for piece in pieces(to, &bytes) {
+            self.inner.send(Channel::Ordered, piece)?;
         }
         Ok(())
     }
 
     /// What another peer sent, and who it is.
     pub fn receive_from(&mut self) -> Option<(PeerId, Received)> {
+        // Only a closed connection fails, and then every send fails.
+        let _ = self.send_waiting();
         if let Some(got) = self.inbox.pop_front() {
             return Some(got);
         }
@@ -560,31 +634,54 @@ impl<T: Transport> Peer<T> {
     fn read(&mut self, received: Received) -> Option<(PeerId, Received)> {
         let Received { channel, bytes } = received;
         match bytes.as_slice() {
-            [kind @ (DATA | PIECE), a, b, c, d, payload @ ..] => {
+            [
+                kind @ (DATA | START | PIECE | END),
+                a,
+                b,
+                c,
+                d,
+                payload @ ..,
+            ] => {
                 let from = PeerId::from_le_bytes([*a, *b, *c, *d]);
+                let whole = |bytes: Vec<u8>| (from, Received { channel, bytes });
                 if channel != Channel::Ordered {
                     // Pieces come only on the ordered channel.
-                    return (*kind == DATA).then(|| {
-                        let bytes = payload.to_vec();
-                        (from, Received { channel, bytes })
-                    });
+                    return (*kind == DATA).then(|| whole(payload.to_vec()));
                 }
-                let mut whole = match self.pieces.remove(&from) {
-                    None => Some(Vec::new()),
-                    Some(started) => started,
+                if *kind == DATA {
+                    // A sender sends its pieces one after the other: one it didn't end is lost.
+                    self.forget(from);
+                    return Some(whole(payload.to_vec()));
+                }
+                let mut so_far = if *kind == START {
+                    self.forget(from);
+                    Some(Vec::new())
+                } else {
+                    // Pieces without their start, such as of a transfer that began before this
+                    // peer joined, are dropped.
+                    self.pieces.remove(&from)?
                 };
-                if let Some(so_far) = &mut whole {
-                    if so_far.len() + payload.len() <= MOST_MESSAGE {
-                        so_far.extend_from_slice(payload);
+                if let Some(bytes) = &mut so_far {
+                    let len = bytes.len() + payload.len();
+                    if len <= MOST_MESSAGE && self.assembling + payload.len() <= MOST_ASSEMBLING {
+                        bytes.extend_from_slice(payload);
+                        self.assembling += payload.len();
                     } else {
-                        whole = None;
+                        self.assembling -= bytes.len();
+                        so_far = None;
                     }
                 }
-                if *kind == PIECE {
-                    self.pieces.insert(from, whole);
+                if *kind != END {
+                    self.pieces.insert(from, so_far);
                     return None;
                 }
-                whole.map(|bytes| (from, Received { channel, bytes }))
+                let bytes = so_far?;
+                self.assembling -= bytes.len();
+                Some(whole(bytes))
+            }
+            [LEFT, a, b, c, d] => {
+                self.forget(PeerId::from_le_bytes([*a, *b, *c, *d]));
+                None
             }
             [WELCOME] if self.status == Status::Joining => {
                 self.status = Status::Joined;
@@ -593,9 +690,7 @@ impl<T: Transport> Peer<T> {
                 for (channel, frame) in std::mem::take(&mut self.held) {
                     let _ = self.inner.send(channel, frame);
                 }
-                if let Some(frame) = self.latest.take() {
-                    let _ = self.inner.send_latest(frame);
-                }
+                let _ = self.send_waiting();
                 None
             }
             [REFUSED, code] => {
@@ -610,6 +705,29 @@ impl<T: Transport> Peer<T> {
             _ => None,
         }
     }
+
+    /// Drops what `from` hasn't finished sending.
+    fn forget(&mut self, from: PeerId) {
+        if let Some(Some(bytes)) = self.pieces.remove(&from) {
+            self.assembling -= bytes.len();
+        }
+    }
+}
+
+/// The frames of a payload too large for one: a start, pieces and an end.
+fn pieces(to: PeerId, bytes: &[u8]) -> impl Iterator<Item = Vec<u8>> {
+    let parts = bytes.len().div_ceil(FRAME - HEADER);
+    bytes
+        .chunks(FRAME - HEADER)
+        .enumerate()
+        .map(move |(i, part)| {
+            let kind = match i {
+                0 => START,
+                _ if i + 1 == parts => END,
+                _ => PIECE,
+            };
+            frame(kind, to, part)
+        })
 }
 
 fn too_large(bytes: &[u8]) -> Result<(), SendError> {
@@ -639,19 +757,12 @@ impl<T: Transport> Transport for Peer<T> {
         self.send_to(self.to, channel, bytes)
     }
 
-    /// One that doesn't fit in a frame goes in pieces, as an ordered message.
+    /// One that doesn't fit in a frame goes in pieces, as an ordered message. See [`Peer::pace`].
     fn send_latest(&mut self, bytes: Vec<u8>) -> Result<(), SendError> {
-        if HEADER + bytes.len() > FRAME {
-            return self.send_to(self.to, Channel::Ordered, bytes);
-        }
+        too_large(&bytes)?;
         self.look_for_welcome();
-        let frame = frame(DATA, self.to, &bytes);
-        if self.status == Status::Joining {
-            self.latest = Some(frame);
-            Ok(())
-        } else {
-            self.inner.send_latest(frame)
-        }
+        self.latest = Some((self.to, bytes));
+        self.send_waiting()
     }
 
     fn receive(&mut self) -> Option<Received> {
