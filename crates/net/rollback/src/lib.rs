@@ -37,7 +37,7 @@ use kepler_netsim::{Channel, SendError, Transport};
 use kepler_replay::Game;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 /// A game that peers play together: each tick, it takes one input of each player.
@@ -319,6 +319,8 @@ pub struct Session<G: Pads> {
     checked: Vec<(u64, u64)>,
     /// Hashes of other peers, by tick and player, for ticks this one hasn't confirmed yet.
     theirs: BTreeMap<(u64, usize), u64>,
+    /// The ticks whose hash was compared with each peer's, by tick and player.
+    compared: BTreeSet<(u64, usize)>,
     desync: Option<Desync>,
     /// Whether the caller has been told of the desync.
     told: bool,
@@ -356,6 +358,7 @@ impl<G: Pads> Session<G> {
             systems: BTreeMap::new(),
             checked: vec![],
             theirs: BTreeMap::new(),
+            compared: BTreeSet::new(),
             desync: None,
             told: false,
             journal: Journal {
@@ -565,13 +568,18 @@ impl<G: Pads> Session<G> {
             if self.config.check == 0 || tick % self.config.check != 0 || tick > limit {
                 continue;
             }
-            match self.checked.iter().find(|(t, _)| *t == tick) {
-                Some(&(_, mine)) => self.compare(tick, from, mine, theirs),
-                // Older than what this peer keeps: it was compared with another datagram.
-                None if tick < self.settled => {}
-                None => {
-                    self.theirs.insert((tick, from), theirs);
+            if tick < self.settled {
+                // The journal has each confirmed tick, at its index: a hash that came late
+                // still meets this peer's.
+                let mine = usize::try_from(tick)
+                    .ok()
+                    .and_then(|i| self.journal.ticks.get(i))
+                    .map(|entry| entry.hash);
+                if let Some(mine) = mine {
+                    self.compare(tick, from, mine, theirs);
                 }
+            } else {
+                self.theirs.insert((tick, from), theirs);
             }
         }
         new
@@ -579,6 +587,10 @@ impl<G: Pads> Session<G> {
 
     /// Compares a hash of this peer's with one of `peer`'s, for the same tick.
     fn compare(&mut self, tick: u64, peer: usize, mine: u64, theirs: u64) {
+        // Each datagram repeats the last hashes: a tick counts once.
+        if !self.compared.insert((tick, peer)) {
+            return;
+        }
         self.stats.checked += 1;
         if mine != theirs && self.desync.is_none() {
             let desync = Desync {

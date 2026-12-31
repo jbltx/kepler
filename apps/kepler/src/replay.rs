@@ -766,12 +766,10 @@ fn compare_journals(paths: &[PathBuf; 2]) -> Result<Answer, Failure> {
             ticks[0], ticks[1]
         ));
     }
+    // A journal that is a prefix of the other isn't the same: JSON and the exit code agree.
+    let same = same && ticks[0] == ticks[1];
     Ok(Answer {
-        code: if same && ticks[0] == ticks[1] {
-            DONE
-        } else {
-            FAILED
-        },
+        code: if same { DONE } else { FAILED },
         lines,
         json: json!({
             "same": same,

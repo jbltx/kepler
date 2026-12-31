@@ -6,7 +6,7 @@ use std::{fs, path::PathBuf, process::Command};
 use kepler_ecs::{Resource, Schedule, World};
 use kepler_netsim::{Chance, Impairments, Network, Side};
 use kepler_replay::Game;
-use kepler_rollback::{Config, Pads, Session};
+use kepler_rollback::{Config, Entry, Journal, Pads, Session};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -200,5 +200,37 @@ fn compare_refuses_what_is_no_journal() {
         .unwrap();
     assert_eq!(output.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&output.stderr).contains("no journal of a rollback session"));
+    let _ = fs::remove_dir_all(&folder);
+}
+
+#[test]
+fn a_journal_that_is_a_prefix_of_the_other_is_not_the_same() {
+    let entry = |tick| Entry {
+        tick,
+        pads: vec![Value::from(0), Value::from(0)],
+        hash: tick * 7,
+        systems: vec![],
+    };
+    let journal = |ticks: u64| Journal {
+        game: "drift".to_owned(),
+        players: 2,
+        me: 0,
+        desync: None,
+        ticks: (0..ticks).map(entry).collect(),
+    };
+    let folder =
+        PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("prefix-{}", std::process::id()));
+    fs::create_dir_all(&folder).unwrap();
+    let paths = [("short.journal", 3), ("long.journal", 5)].map(|(name, ticks)| {
+        let path = folder.join(name);
+        fs::write(&path, serde_json::to_vec(&journal(ticks)).unwrap()).unwrap();
+        path
+    });
+    let [a, b] = paths.each_ref().map(|p| p.to_str().unwrap());
+    let (code, json) = kepler(&["replay", "compare", a, b, "--json"]);
+    assert_eq!(code, 1, "{json}");
+    let json: Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(json["same"], false, "{json}");
+    assert_eq!(json["ticks"], serde_json::json!([3, 5]));
     let _ = fs::remove_dir_all(&folder);
 }

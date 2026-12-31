@@ -237,3 +237,40 @@ fn journals_of_other_games_or_players_are_unlike() {
     ));
     assert_eq!(a.compare(&journal("drift", 2)), Parting::Same(0));
 }
+
+/// A pair over a link that takes longer than the last hashes a datagram carries, with a check
+/// every tick.
+fn slow_pair(gusts: [i64; 2]) -> Pair<Drift> {
+    let impairments = Impairments {
+        delay: 100_000,
+        ..Impairments::NONE
+    };
+    let config = Config {
+        check: 1,
+        ..Config::new(2, 0)
+    };
+    Pair::new(Network::symmetric(7, impairments), gusts.map(Drift::new), config)
+}
+
+#[test]
+fn hashes_that_come_late_are_still_compared() {
+    let mut pair = slow_pair([1, 2]);
+    let found = until_desync(&mut pair, 300).expect("a desync over a slow link");
+    assert!(found <= FROM + 60, "found at frame {found}");
+    let desync = pair.sessions.iter().find_map(|s| s.desync()).unwrap();
+    assert_eq!(desync.tick, FROM);
+}
+
+#[test]
+fn each_tick_is_counted_once_however_often_its_hash_comes() {
+    for mut pair in [slow_pair([1, 1]), pair([1, 1], false)] {
+        assert_eq!(until_desync(&mut pair, 300), None);
+        for session in &pair.sessions {
+            let checked = session.stats().checked;
+            let confirmed = session.journal().ticks.len() as u64;
+            let check = session.config().check;
+            assert!(checked > 0);
+            assert!(checked <= confirmed.div_ceil(check), "{checked} of {confirmed}");
+        }
+    }
+}
