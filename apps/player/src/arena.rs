@@ -1882,6 +1882,8 @@ mod tests {
                     snapshots.states.borrow_mut().push(state.clone());
                     player.advance(frame).unwrap();
                 }
+                // Only the first state of each round stops the sounds of the last one.
+                assert_eq!(player.started_again(), at == 0, "round {round}, {at}");
                 heard.extend(player.heard());
                 if at == 30 {
                     let picture = player.picture();
