@@ -355,4 +355,241 @@ mod tests {
         assert_eq!(world.hash().unwrap(), before);
         assert!(world.part::<Values>("wide").0.is_empty());
     }
+
+    /// Uses each call of a system's tick once.
+    struct Everything;
+    impl kepler_sdk::System for Everything {
+        const READS: &'static [kepler_sdk::Access] =
+            &[kepler_sdk::component("speed"), kepler_sdk::resource("step")];
+        const WRITES: &'static [kepler_sdk::Access] = &[
+            kepler_sdk::component("position"),
+            kepler_sdk::resource("count"),
+        ];
+        fn run(tick: &mut kepler_sdk::Tick) {
+            assert!(tick.query(&[]).is_empty());
+            let step = tick.resource("step")[0];
+            for entity in tick.query(&["position", "speed"]) {
+                let position = tick.get("position", entity).unwrap()[0];
+                let speed = tick.get("speed", entity).unwrap()[0];
+                tick.set("position", entity, &[position + speed * step]);
+            }
+            // Those without a speed lose their position.
+            for entity in tick.entities("position") {
+                if tick.get("speed", entity).is_none() {
+                    tick.remove("position", entity);
+                }
+            }
+            let players = f64::from(tick.players());
+            let jump = tick.action(0, "jump") + tick.action(0, "unknown");
+            let roll = f64::from(tick.random_int(5, 6));
+            tick.set_resource("count", &[players, jump, roll]);
+            let new = tick.spawn();
+            tick.set("position", new, &[7.0]);
+            assert!(tick.despawn(new));
+            assert!(!tick.despawn(new));
+        }
+    }
+
+    fn native<T: kepler_sdk::System>() -> Script {
+        let script = kepler_sdk::Script {
+            entries: const { &[Entry::system::<T>("S")] },
+        };
+        Script::native(script).unwrap()
+    }
+
+    struct Players(Pcg32, Vec<BTreeMap<String, f64>>);
+    impl SystemHost for Players {
+        fn actions(&self) -> Vec<BTreeMap<String, f64>> {
+            self.1.clone()
+        }
+        fn random(&mut self) -> &mut Pcg32 {
+            &mut self.0
+        }
+    }
+
+    #[test]
+    fn a_system_reads_and_writes_what_it_declares() {
+        let mut world = World::new();
+        world.add_part("position", Table::default());
+        world.add_part("speed", Table::default());
+        world.add_part("step", Values(vec![0.5]));
+        world.add_part("count", Values(vec![]));
+        let moving = world.spawn();
+        let still = world.spawn();
+        world
+            .part_mut::<Table>("position")
+            .insert(moving, vec![1.0]);
+        world.part_mut::<Table>("speed").insert(moving, vec![4.0]);
+        world.part_mut::<Table>("position").insert(still, vec![2.0]);
+        let jump = BTreeMap::from([("jump".to_owned(), 1.0)]);
+        let mut host = Players(Pcg32::new(1, 2), vec![jump, BTreeMap::new()]);
+        let mut script = native::<Everything>();
+        assert!(script.system("S").is_some());
+        assert!(script.task("S").is_none() && script.calculation("S").is_none());
+        let result = script.run_system("S", &mut world, &mut host);
+        if let Err(failure) = result {
+            panic!("{failure}");
+        }
+        let position = world.part::<Table>("position");
+        assert_eq!(position.get(moving), Some(&[3.0][..]));
+        assert_eq!(position.get(still), None);
+        assert_eq!(world.part::<Values>("count").0, vec![2.0, 1.0, 5.0]);
+        assert_eq!(world.entity_count(), 2);
+    }
+
+    /// A system that fails in `run` with a world of a component `position` with one entity, and a
+    /// resource `count`.
+    macro_rules! failing {
+        ($name:ident, $reads:expr, $writes:expr, |$tick:ident, $entity:ident| $body:expr) => {
+            struct $name;
+            impl kepler_sdk::System for $name {
+                const READS: &'static [kepler_sdk::Access] = $reads;
+                const WRITES: &'static [kepler_sdk::Access] = $writes;
+                fn run($tick: &mut kepler_sdk::Tick) {
+                    let $entity = $tick.entities("position")[0];
+                    $body;
+                }
+            }
+        };
+    }
+
+    const POSITION: &[kepler_sdk::Access] = &[kepler_sdk::component("position")];
+    const BOTH: &[kepler_sdk::Access] = &[
+        kepler_sdk::component("position"),
+        kepler_sdk::resource("count"),
+    ];
+
+    failing!(WritesARead, POSITION, &[], |tick, entity| tick.set(
+        "position",
+        entity,
+        &[1.0]
+    ));
+    failing!(UsesAnother, POSITION, &[], |tick, entity| {
+        let _ = tick.get("speed", entity);
+    });
+    failing!(WritesANan, &[], BOTH, |tick, entity| tick.set(
+        "position",
+        entity,
+        &[f64::NAN]
+    ));
+    failing!(WritesAnInfinity, &[], BOTH, |tick, _entity| tick
+        .set_resource("count", &[f64::INFINITY]));
+    failing!(WritesTheDead, &[], BOTH, |tick, entity| {
+        tick.despawn(entity);
+        tick.set("position", entity, &[1.0]);
+    });
+    failing!(ResourceAsWrite, BOTH, &[], |tick, _entity| tick
+        .set_resource("count", &[1.0]));
+
+    /// Runs `S` of `script` over the world, which must stay as it was. Gives the error.
+    fn failure(script: &mut Script, world: &mut World) -> String {
+        let before = world.hash().unwrap();
+        let mut host = Players(Pcg32::new(1, 2), vec![]);
+        let failure = script.run_system("S", world, &mut host).unwrap_err();
+        assert_eq!(world.hash().unwrap(), before);
+        assert_eq!(failure.name, "S");
+        failure.to_string()
+    }
+
+    fn small_world() -> World {
+        let mut world = World::new();
+        world.add_part("position", Table::default());
+        world.add_part("count", Values(vec![]));
+        let entity = world.spawn();
+        world
+            .part_mut::<Table>("position")
+            .insert(entity, vec![0.0]);
+        world
+    }
+
+    #[test]
+    fn a_system_that_breaks_a_rule_fails_and_changes_nothing() {
+        let cases = [
+            (native::<WritesARead>(), "which it declares only in `READS`"),
+            (native::<UsesAnother>(), "`speed`, which it doesn't declare"),
+            (native::<WritesANan>(), "NaN"),
+            (native::<WritesAnInfinity>(), "infinity"),
+            (native::<WritesTheDead>(), "isn't alive"),
+            (
+                native::<ResourceAsWrite>(),
+                "which it declares only in `READS`",
+            ),
+        ];
+        for (mut script, why) in cases {
+            let failure = failure(&mut script, &mut small_world());
+            assert!(failure.contains(why), "{failure}");
+        }
+    }
+
+    #[test]
+    fn a_system_needs_each_part_that_it_declares_and_of_its_kind() {
+        let mut world = World::new();
+        world.add_part("position", Values(vec![]));
+        let failure = failure(&mut native::<WritesARead>(), &mut world);
+        assert!(failure.contains("no part `position`"), "{failure}");
+        let mut script = native::<WritesARead>();
+        let mut host = Players(Pcg32::new(1, 2), vec![]);
+        let failure = script.run_system("T", &mut world, &mut host).unwrap_err();
+        assert_eq!(failure.name, "T");
+    }
+
+    #[test]
+    fn the_engine_checks_each_access_also_without_the_sdk() {
+        let mut world = World::new();
+        world.add_part("position", Table::default());
+        world.add_part("count", Values(vec![2.0]));
+        let entity = world.spawn();
+        let bits = entity.to_bits();
+        let parts = vec![
+            (Access::Component("position".into()), true),
+            (Access::Resource("count".into()), false),
+        ];
+        let mut tick = tick(world, parts);
+        tick.actions = vec![BTreeMap::new()];
+        let mut budget = Budget::default();
+        fn crashed<T>(result: Result<T, Error>, why: &str) {
+            match result {
+                Err(Error::Crashed(text)) => assert!(text.contains(why), "{text}"),
+                _ => panic!("no crash for {why}"),
+            }
+        }
+        crashed(tick.has(5, bits), "didn't declare part 5");
+        crashed(tick.has(1, bits), "is a resource");
+        crashed(tick.action(1, "jump"), "no player 1");
+        assert_eq!(tick.action(0, "jump").unwrap(), 0.0);
+        assert_eq!(tick.players().unwrap(), 1);
+        assert!(matches!(
+            tick.get(0, bits, &mut budget),
+            Err(Error::NoComponent(..))
+        ));
+        assert!(!tick.has(0, bits).unwrap());
+        tick.put(0, bits, vec![1.0]).unwrap();
+        assert!(tick.has(0, bits).unwrap());
+        assert_eq!(tick.get(1, 0, &mut budget).unwrap(), 2.0_f64.to_le_bytes());
+        tick.remove(0, bits).unwrap();
+        assert!(!tick.has(0, bits).unwrap());
+        assert!(matches!(tick.remove(1, 0), Err(Error::ReadOnly(_))));
+        assert!(tick.despawn(bits).unwrap());
+
+        let mut empty = Tick::default();
+        crashed(empty.spawn(&mut budget), "only a system");
+        crashed(empty.despawn(bits), "only a system");
+        crashed(empty.players(), "only a system");
+        crashed(empty.action(0, "jump"), "only a system");
+        crashed(empty.has(0, bits), "only a system");
+        crashed(super::numbers(&[0; 9]), "a part of a number");
+        assert_eq!(super::numbers(&1.5_f64.to_le_bytes()).unwrap(), vec![1.5]);
+    }
+
+    #[test]
+    fn tables_and_values_survive_a_snapshot() {
+        let world = small_world();
+        world.part_mut::<Values>("count").0 = vec![3.0];
+        let saved = world.save().unwrap();
+        let mut other = small_world();
+        other.spawn();
+        other.load(&saved).unwrap();
+        assert_eq!(other.hash().unwrap(), world.hash().unwrap());
+        assert_eq!(other.part::<Values>("count").0, vec![3.0]);
+    }
 }
