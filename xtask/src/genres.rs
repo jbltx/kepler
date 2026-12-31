@@ -352,20 +352,32 @@ fn goes_to_games(path: &str) -> bool {
         up = true;
     }
     let into = |game: &str| rest.strip_prefix(game).and_then(|r| r.strip_prefix('/'));
-    let named = into("games").is_some_and(|after| {
-        after.split('/').next().is_some_and(|name| {
-            !name.is_empty()
-                && name
-                    .chars()
-                    .all(|c| c.is_alphanumeric() || "_-.${}".contains(c))
-        })
-    });
+    let named = into("games").is_some_and(is_named);
     named
         || up
             && GAMES.iter().any(|game| {
                 rest.strip_prefix(game)
                     .is_some_and(|after| after.is_empty() || after.starts_with('/'))
             })
+}
+
+/// Whether a path starts with the name of a folder: letters, digits, `_-.`, and names filled in,
+/// as `${names[i]}` or `{name}`. What a `{…}` holds is code, so any text goes there, also `/`.
+fn is_named(path: &str) -> bool {
+    let mut depth = 0usize;
+    let mut any = false;
+    for c in path.chars() {
+        match c {
+            '{' => depth += 1,
+            '}' if depth > 0 => depth -= 1,
+            _ if depth > 0 => {}
+            '/' => break,
+            c if c.is_alphanumeric() || "_-.$".contains(c) => {}
+            _ => return false,
+        }
+        any = true;
+    }
+    any && depth == 0
 }
 
 /// The sources besides Rust that can read a file, by their extension.
@@ -625,6 +637,9 @@ mod tests {
             "./games/arena",
             "games/${name}/data.json",
             "games/{name}/data.json",
+            "games/${names[i]}/data.json",
+            "games/${a ? 'x/y' : `z`}/data.json",
+            "games/{names[i]}",
         ] {
             assert!(goes_to_games(path), "{path}");
         }
@@ -637,6 +652,8 @@ mod tests {
             "/games/arena",
             "games/",
             "my/games/arena",
+            "games/${name",
+            "games/a b/c",
         ] {
             assert!(!goes_to_games(path), "{path}");
         }
@@ -659,6 +676,8 @@ mod tests {
         let lines: Vec<_> = script_reads(text).iter().map(|l| l.line).collect();
         assert_eq!(lines, [2, 3, 4]);
         let read = "const a = readFileSync(join(root, `games/${name}/data.json`));\n";
+        assert_eq!(script_reads(read).len(), 1);
+        let read = "const a = readFileSync(join(root, `games/${names[i]}/data.json`));\n";
         assert_eq!(script_reads(read).len(), 1);
         let file = Path::new("apps/player/web/run.mjs");
         let found = in_file(file, text, &words()).unwrap();

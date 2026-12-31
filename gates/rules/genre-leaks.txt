@@ -43,7 +43,7 @@ apps/kepler/tests/serve_game.rs 121
 apps/kepler/tests/support/mod.rs 13
 apps/player/Cargo.toml 3
 apps/player/build.rs 4
-apps/player/src/arena.rs 393
+apps/player/src/arena.rs 415
 apps/player/src/bench.rs 10
 apps/player/src/bubbles.rs 34
 apps/player/src/calm.rs 1
@@ -65,7 +65,7 @@ apps/player/src/remap.rs 4
 apps/player/src/script.rs 5
 apps/player/src/settings.rs 13
 apps/player/src/web.rs 17
-apps/player/src/window.rs 52
+apps/player/src/window.rs 58
 apps/player/web/index.html 12
 apps/player/web/run.mjs 15
 crates/author/audit/tests/questions.rs 112
@@ -116,15 +116,9 @@ crates/net/wire/tests/socket.rs 25
 crates/net/wire/tests/wire.rs 2
 crates/present/anim/src/clips.rs 1
 crates/present/anim/src/markers.rs 1
-crates/present/audio/src/device.rs 17
-crates/present/audio/src/lib.rs 1
-crates/present/audio/src/sounds.rs 11
-crates/present/audio/src/voices.rs 1
-crates/present/audio/tests/cues.rs 36
 crates/present/input/src/store.rs 13
 crates/present/input/tests/remap.rs 32
 crates/present/input/tests/settings.rs 15
-crates/present/render/src/post/preset.rs 10
 crates/present/render/src/post/stages/tone_map/stage.toml 1
 crates/present/render/tests/effects.rs 1
 crates/present/ui/src/document.rs 2
