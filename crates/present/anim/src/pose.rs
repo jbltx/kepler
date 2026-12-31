@@ -104,27 +104,38 @@ impl Model {
         globals
     }
 
+    /// What moves each part in `pose`, for a graphics card to move its vertices: the matrix of each
+    /// joint, and its vertices with the morph targets added. [`Model::skin`] is the same on the
+    /// processor.
+    #[must_use]
+    pub fn rig(&self, pose: &Pose) -> Vec<Rig> {
+        let globals = self.globals(pose);
+        self.parts
+            .iter()
+            .map(|part| Rig {
+                matrices: match part.skin.and_then(|s| self.skins.get(s)) {
+                    Some(s) => s
+                        .joints
+                        .iter()
+                        .zip(&s.inverse_bind)
+                        .map(|(&j, inverse)| globals[j] * *inverse)
+                        .collect(),
+                    None => vec![globals[part.node]],
+                },
+                morphed: morphed(part, pose.weights.get(part.node).map_or(&[], Vec::as_slice)),
+            })
+            .collect()
+    }
+
     /// Every part with its vertices moved by the joints of `pose`: each vertex by the joint matrices
     /// of its four joints, mixed by their weights.
     #[must_use]
     pub fn skin(&self, pose: &Pose) -> Vec<Skinned> {
-        let globals = self.globals(pose);
-        let joints: Vec<Vec<Matrix>> = self
-            .skins
-            .iter()
-            .map(|s| {
-                s.joints
-                    .iter()
-                    .zip(&s.inverse_bind)
-                    .map(|(&j, inverse)| globals[j] * *inverse)
-                    .collect()
-            })
-            .collect();
         self.parts
             .iter()
-            .map(|part| {
-                let morphed = morphed(part, pose.weights.get(part.node).map_or(&[], Vec::as_slice));
-                let (base_positions, base_normals) = match &morphed {
+            .zip(self.rig(pose))
+            .map(|(part, rig)| {
+                let (base_positions, base_normals) = match &rig.morphed {
                     Some((p, n)) => (p.as_slice(), n.as_slice()),
                     None => (part.positions.as_slice(), part.normals.as_slice()),
                 };
@@ -132,13 +143,13 @@ impl Model {
                 let mut normals = Vec::with_capacity(part.normals.len());
                 for (v, (&p, &n)) in base_positions.iter().zip(base_normals).enumerate() {
                     let m = match part.skin {
-                        Some(skin) => {
+                        Some(_) => {
                             let (js, ws) = (part.joints[v], part.weights[v]);
                             js.iter().zip(ws).fold(Matrix::ZERO, |m, (&j, w)| {
-                                m.add_scaled(&joints[skin][usize::from(j)], w)
+                                m.add_scaled(&rig.matrices[usize::from(j)], w)
                             })
                         }
-                        None => globals[part.node],
+                        None => rig.matrices[0],
                     };
                     positions.push(m.point(p));
                     normals.push(m.normal(n).normalized().unwrap_or(n));
@@ -146,23 +157,46 @@ impl Model {
                 Skinned {
                     positions,
                     normals,
-                    indices: part.indices.clone(),
-                    mode: part.mode,
-                    color: part.color,
-                    opacity: part.opacity,
-                    alpha: part.alpha,
-                    double_sided: part.double_sided,
-                    emissive: part.emissive,
-                    roughness: part.roughness,
-                    metalness: part.metalness,
-                    uvs: part.uvs.clone(),
-                    uvs1: part.uvs1.clone(),
-                    colors: part.colors.clone(),
-                    textures: part.textures.clone(),
+                    ..part.unmoved()
                 }
             })
             .collect()
     }
+}
+
+impl Part {
+    /// As it is, with no vertices: what a [`Skinned`] takes from it besides them.
+    #[must_use]
+    pub fn unmoved(&self) -> Skinned {
+        Skinned {
+            positions: vec![],
+            normals: vec![],
+            indices: self.indices.clone(),
+            mode: self.mode,
+            color: self.color,
+            opacity: self.opacity,
+            alpha: self.alpha,
+            double_sided: self.double_sided,
+            emissive: self.emissive,
+            roughness: self.roughness,
+            metalness: self.metalness,
+            uvs: self.uvs.clone(),
+            uvs1: self.uvs1.clone(),
+            colors: self.colors.clone(),
+            textures: self.textures.clone(),
+        }
+    }
+}
+
+/// What moves a [`Part`] in a [`Pose`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct Rig {
+    /// From its positions to the model's space: one for each joint of its skin, or the matrix of
+    /// its node alone without a skin.
+    pub matrices: Vec<Matrix>,
+    /// Its positions and normals with the morph targets of the pose added, or `None` if they add
+    /// nothing.
+    pub morphed: Option<(Vec<Vec3>, Vec<Vec3>)>,
 }
 
 /// The positions and normals of a part with its morph targets added by `weights`, or `None` if

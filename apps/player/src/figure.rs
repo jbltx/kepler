@@ -5,7 +5,7 @@ use kepler_anim::{
     Animator, Clips, Doing, Ik, Image, Map, Matrix, Mode, Model, Path, Pose, Skinned, TEST_FIGURE,
 };
 use kepler_math::{Transform, Vec3};
-use kepler_render::{Figure, Filter, Sampling, Samplings, Texture, Topology, Wrap};
+use kepler_render::{Figure, Filter, Sampling, Samplings, Skin, Texture, Topology, Wrap};
 use std::sync::Arc;
 
 /// A model and the clip of each [`Doing`], loaded once.
@@ -23,6 +23,29 @@ pub struct Character {
     pub walk_stride: Option<f32>,
     /// The same for its run, if it has a run clip of its own.
     pub run_stride: Option<f32>,
+    /// The mesh of each part of the model, made once so that the renderer finds it again in each
+    /// frame: only the joints move.
+    pub meshes: Vec<Mesh>,
+}
+
+/// The vertices of a part before its joints move them, and its joints and their weights.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Mesh {
+    pub positions: Arc<[Vec3]>,
+    pub normals: Arc<[Vec3]>,
+    pub joints: Arc<[[u16; 4]]>,
+    pub weights: Arc<[[f32; 4]]>,
+}
+
+impl Mesh {
+    fn of(part: &kepler_anim::Part) -> Self {
+        Self {
+            positions: part.positions.as_slice().into(),
+            normals: part.normals.as_slice().into(),
+            joints: part.joints.as_slice().into(),
+            weights: part.weights.as_slice().into(),
+        }
+    }
 }
 
 impl Character {
@@ -47,6 +70,7 @@ impl Character {
         }
         let mut character = Self {
             clips: Clips::new(&model),
+            meshes: model.parts.iter().map(Mesh::of).collect(),
             model,
             feet: low.y,
             height,
@@ -355,10 +379,25 @@ impl Posed {
         };
         let c = &self.character;
         let pose = self.pose(at, part);
-        c.model
-            .skin(&pose)
-            .into_iter()
-            .map(|s| figure(at, self.scale, s))
+        let rigs = c.model.rig(&pose);
+        (c.model.parts.iter().zip(&c.meshes).zip(rigs))
+            .map(|((part, mesh), rig)| {
+                let (positions, normals) = match rig.morphed {
+                    Some((p, n)) => (p.into(), n.into()),
+                    None => (mesh.positions.clone(), mesh.normals.clone()),
+                };
+                let skin = Skin {
+                    joints: mesh.joints.clone(),
+                    weights: mesh.weights.clone(),
+                    matrices: rig.matrices.iter().map(|m| m.0).collect(),
+                };
+                Figure {
+                    positions,
+                    normals,
+                    skin: Some(skin),
+                    ..figure(at, self.scale, part.unmoved())
+                }
+            })
             .collect()
     }
 }
@@ -408,6 +447,7 @@ fn figure(at: Transform, scale: f32, s: Skinned) -> Figure {
         },
         double_sided: s.double_sided,
         sampling,
+        skin: None,
     }
 }
 
@@ -489,7 +529,9 @@ pub fn digests(ticks: u64) -> Vec<u64> {
             };
             // FNV-1a over the bits of each position and normal.
             let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+            // Skinned on the processor, with the same arithmetic as before the card did it.
             for figure in posed.figures(Transform::default(), 1.0) {
+                let figure = figure.skinned();
                 let numbers = figure.positions.iter().chain(figure.normals.iter());
                 for bits in numbers.flat_map(|v| [v.x, v.y, v.z]).map(f32::to_bits) {
                     for byte in bits.to_le_bytes() {
@@ -506,6 +548,36 @@ pub fn digests(ticks: u64) -> Vec<u64> {
 mod tests {
     use super::*;
     use std::collections::BTreeSet;
+
+    /// Each frame sends the joints alone: the mesh is the same `Arc` as before, and the card
+    /// moves it where the processor would.
+    #[test]
+    fn a_figure_keeps_its_mesh_and_sends_only_its_joints() {
+        let character = Characters::test().hero;
+        let posed = |tick| Posed {
+            character: character.clone(),
+            animator: Animator::new(Doing::Walking, 0),
+            tick,
+            scale: 1.0,
+            offset: Vec3::ZERO,
+            ik: Ik::default(),
+        };
+        let (a, b) = (posed(10), posed(20));
+        let at = Transform::default();
+        let (first, second) = (a.figures(at, 1.0), b.figures(at, 1.0));
+        let skinned = character.model.skin(&a.pose(at, 1.0));
+        assert_eq!(first.len(), skinned.len());
+        for ((f, g), s) in first.iter().zip(&second).zip(&skinned) {
+            assert!(Arc::ptr_eq(&f.positions, &g.positions));
+            assert!(Arc::ptr_eq(&f.normals, &g.normals));
+            assert_ne!(f.skin, g.skin, "the joints move");
+            let moved = f.skinned();
+            assert_eq!(
+                (&*moved.positions, &*moved.normals),
+                (&s.positions[..], &s.normals[..])
+            );
+        }
+    }
 
     #[test]
     fn the_test_model_moves_in_each_clip_and_holds_still_when_down() {
