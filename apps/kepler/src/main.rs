@@ -4,6 +4,7 @@ mod audit;
 mod block;
 mod games;
 mod hub;
+mod lag;
 mod live;
 mod mcp;
 mod play;
