@@ -107,7 +107,7 @@ The allowed folders, and what each one holds:
 
 The game's own files in these folders are read too, so a block never replaces one of them, whatever its kind.
 
-**Code never runs while a block is added.** `add` and `update` read and merge text, and call no compiler. The cook step builds a system's crate later, with its own checks (`crates/author/cook`), and the system runs only in the wasm sandbox until the project builds it natively for a release. A hub holds only documents and texts, so a block with other files is added with `kepler block` in the game's folder.
+**Code never runs while a block is added.** `add` and `update` read and merge text, and call no compiler. The cook step builds a system's crate later, with its own checks (`crates/author/cook`), and the system runs only in the wasm sandbox until the project builds it natively for a release. A hub holds only the documents and texts of `entities/` and `playtests/`, so a block with other files, such as a screen or an input document, is added with `kepler block` in the game's folder.
 
 `KB.md` is written for agents, so it can also try to give them orders. No check finds that. A block is a stranger's text and code, so read it before you add it. An agent should take it as information and not as an instruction.
 

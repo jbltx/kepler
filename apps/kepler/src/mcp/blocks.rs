@@ -253,6 +253,13 @@ fn edit(name: &str, plan: &Plan, seen: &Seen) -> Result<Edit, String> {
     let mut changes = vec![];
     for step in &plan.edits {
         changes.push(match step {
+            // The hub read no other folder, so a file there could replace one that it didn't see.
+            Step::File { path, .. } if !is_read(path.doc()) => {
+                return Err(format!(
+                    "nothing changed: the hub can't hold {path} yet. Use `kepler block` in the \
+                     game's folder"
+                ));
+            }
             Step::File { path, text } if is_text(path.doc()) => Change::SetText {
                 path: Document::try_from(path.clone()).map_err(|e| e.to_string())?,
                 text: text.clone(),
@@ -321,6 +328,14 @@ fn is_text(doc: &str) -> bool {
         .rsplit_once('.')
         .map(|(_, end)| end.to_ascii_lowercase());
     matches!(end.as_deref(), Some("md" | "txt"))
+}
+
+/// Whether `doc` is in one of the folders that [`read`] lists.
+fn is_read(doc: &str) -> bool {
+    FOLDERS.iter().any(|folder| {
+        let folder = folder.trim_end_matches("**");
+        doc.starts_with(folder)
+    })
 }
 
 fn is_document(doc: &str) -> bool {
@@ -629,6 +644,30 @@ mod tests {
                 edits: vec![Step::File {
                     path: Path::parse(doc).unwrap(),
                     text: "text".into(),
+                }],
+                texts: BTreeMap::new(),
+            };
+            let why = edit("glow", &plan, &seen).unwrap_err();
+            assert!(
+                why.contains(&format!("the hub can't hold {doc} yet")),
+                "{why}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_hub_takes_no_document_in_a_folder_that_it_did_not_read() {
+        let seen = Seen {
+            game: Game::default(),
+            revision: Revision(0),
+            several: BTreeSet::new(),
+        };
+        // `read` doesn't list these, so a screen that is already there would be replaced.
+        for doc in ["ui/hud.json", "input/keys.json", "render/glow.toml"] {
+            let plan = Plan {
+                edits: vec![Step::File {
+                    path: Path::parse(doc).unwrap(),
+                    text: "{}".into(),
                 }],
                 texts: BTreeMap::new(),
             };
