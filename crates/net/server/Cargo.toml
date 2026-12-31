@@ -18,5 +18,6 @@ kepler-wire = { workspace = true }
 serde_json = { workspace = true }
 
 [dev-dependencies]
+serde = { workspace = true }
 kepler-arena = { workspace = true }
 kepler-netsim = { workspace = true }
