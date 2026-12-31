@@ -568,6 +568,11 @@ impl Show for ArenaShow {
         *self = Self::new(self.setup.clone()).with_characters(self.characters.take());
     }
 
+    fn is_new_round(&self, arena: &Arena) -> bool {
+        // A restart keeps the tick and the entities, but a new round has no outcome yet.
+        self.outcome.is_some() && arena.outcome().is_none()
+    }
+
     fn record(&self) -> Option<(Arena, Header)> {
         Some((Arena::new(&self.setup, SEED), self.setup.header(SEED)))
     }
@@ -1843,5 +1848,56 @@ mod tests {
         player.restart();
         assert_eq!((player.picture(), player.status()), (picture, status));
         assert!(player.heard().is_empty());
+    }
+
+    /// A joined player sees each round through snapshots alone. After each restart it shows the
+    /// new round as one that joined then does, with as much to draw, and hears the end of each.
+    #[test]
+    fn a_joined_player_forgets_the_last_round_on_a_restart() {
+        use crate::player::Owner;
+        let setup = weak();
+        let joined = |snapshots: &Snapshots| {
+            let show = ArenaShow::new(setup.clone()).with_characters(Some(Characters::test()));
+            Player::owned(show, Some(Owner::Server(Box::new(snapshots.clone()))))
+        };
+        let frame = Duration::from_nanos(1_000_000_000 / 60 + 1);
+        let snapshots = Snapshots::default();
+        let mut player = joined(&snapshots);
+        let mut server = Arena::new(&setup, SEED);
+        let mut work = vec![];
+        for round in 0..4 {
+            if round > 0 {
+                server.input(&Input::Restart).unwrap();
+            }
+            let fresh = Snapshots::default();
+            let mut late = joined(&fresh);
+            let mut heard = vec![];
+            for at in 0..2000 {
+                if at % 60 == 0 {
+                    server.input(&Input::Move([0.0, -1.0])).unwrap();
+                }
+                server.tick().unwrap();
+                let state = server.world().save().unwrap();
+                for (snapshots, player) in [(&snapshots, &mut player), (&fresh, &mut late)] {
+                    snapshots.states.borrow_mut().push(state.clone());
+                    player.advance(frame).unwrap();
+                }
+                heard.extend(player.heard());
+                if at == 30 {
+                    let picture = player.picture();
+                    assert_eq!(picture, late.picture(), "round {round}");
+                    let vertices: usize = picture.figures.iter().map(|f| f.positions.len()).sum();
+                    work.push((player.show().bodies.len(), picture.figures.len(), vertices));
+                }
+                if server.outcome().is_some() {
+                    break;
+                }
+            }
+            assert_eq!(server.outcome(), Some(Outcome::Lost));
+            let lost = heard.iter().filter(|cue| cue.tag == LOST_CUE).count();
+            assert_eq!(lost, 1, "round {round}");
+        }
+        assert!(work[0].1 > 0);
+        assert!(work.iter().all(|w| *w == work[0]), "{work:?}");
     }
 }

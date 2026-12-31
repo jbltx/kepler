@@ -230,8 +230,12 @@ impl<S: Show> Player<S> {
         self.game.world_mut().load(&state)?;
         self.game.check()?;
         self.restored.push((self.ticks(), self.hash()?));
-        if !self.loaded {
+        // The first state, or a new round: what showed before is another game's, or the last
+        // round's, as a restart is for the live path.
+        if !self.loaded || self.show.is_new_round(&self.game) {
             self.loaded = true;
+            self.show.forget();
+            // Nobody slides from where the last round left them.
             self.now.clear();
         }
         let before = self.now.drain(..);
@@ -321,6 +325,12 @@ impl<S: Show> Player<S> {
 
     pub fn is_paused(&self) -> bool {
         self.paused
+    }
+
+    /// What shows the game, to read.
+    #[cfg(test)]
+    pub fn show(&self) -> &S {
+        &self.show
     }
 
     /// The game as the last tick left it, to read.

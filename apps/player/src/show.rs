@@ -34,6 +34,12 @@ pub trait Show {
     /// The game started again: what this showed before is over.
     fn forget(&mut self) {}
 
+    /// Whether the game shows a new round that started since the last [`see`](Self::see), for a
+    /// player that gets states without the inputs that made them.
+    fn is_new_round(&self, _game: &Self::Game) -> bool {
+        false
+    }
+
     /// What there is to see. Called once at tick 0 and once after each tick, so it may remember what
     /// happened earlier.
     fn see(&mut self, game: &Self::Game) -> Vec<Seen>;
@@ -120,4 +126,10 @@ pub trait Controls<G: Game> {
 
     /// No key is down any more, for example because the window isn't in front.
     fn release(&mut self) -> Vec<G::Input>;
+
+    /// What the keys that are down now say, for a new round that knows none of them yet. Without
+    /// it, a key held through Enter does nothing until it is pressed again.
+    fn held(&self) -> Vec<G::Input> {
+        vec![]
+    }
 }
