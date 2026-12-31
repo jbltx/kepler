@@ -640,14 +640,15 @@ fn a_peer_puts_pieces_together_for_each_sender() {
     assert_eq!(peer.unfinished(), 0);
 }
 
-/// Each sender may send up to 16 MiB, and a room of 5 holds 4 others: a relay that sends pieces
-/// of a fifth, which a relay of this version never does, can't make the peer hold more.
+/// Each sender may send up to 16 MiB, and a room of 4 holds 4 senders, the peer itself
+/// included: a relay that sends pieces of a fifth, which a relay of this version never does,
+/// can't make the peer hold more.
 #[test]
 fn a_peer_holds_no_more_than_its_bound_of_unfinished_messages() {
     let (mine, mut relays) = pair(1200);
     let mut peer = Peer::join(mine, 1, 1, unsent).unwrap();
     assert_eq!(peer.most_unfinished(), 0);
-    relays.send(Channel::Ordered, welcome(5)).unwrap();
+    relays.send(Channel::Ordered, welcome(4)).unwrap();
     let frame = |kind: u8, from: PeerId, bytes: &[u8]| {
         let mut frame = data_frame(from, bytes);
         frame[0] = kind;
@@ -679,13 +680,39 @@ fn a_peer_holds_no_more_than_its_bound_of_unfinished_messages() {
     );
 }
 
+/// The relay forwards a send to the sender's own id, so in a room of one a message in pieces to
+/// itself arrives, and so does one sent while the others of a full room send theirs.
+#[test]
+fn a_message_in_pieces_to_itself_arrives() {
+    let limits = Limits {
+        peers_per_room: 1,
+        ..Limits::DEFAULT
+    };
+    let mut relay = Relay::new(limits);
+    let mut alone = peer(&mut relay, 1, 1);
+    assert_eq!(alone.most_unfinished(), MOST_MESSAGE);
+    alone
+        .send_to(1, Channel::Ordered, vec![7; MOST_MESSAGE])
+        .unwrap();
+    let mut came = vec![];
+    for second in 1..100 {
+        relay.pump(second * 1_000_000);
+        came.extend(all(&mut alone).into_iter().map(|(from, r)| {
+            assert!(r.bytes.iter().all(|&b| b == 7));
+            (from, r.bytes.len())
+        }));
+    }
+    assert_eq!(came, [(1, MOST_MESSAGE)]);
+    assert_eq!(alone.unfinished(), 0);
+}
+
 /// Five senders of a room of 16 each send the largest message to one peer at once. Their pieces
 /// come mixed, and the peer holds all five unfinished: every one arrives.
 #[test]
 fn the_largest_messages_of_many_senders_at_once_all_arrive() {
     let mut relay = Relay::new(Limits::DEFAULT);
     let mut to = peer(&mut relay, 1, 1);
-    assert_eq!(to.most_unfinished(), 15 * MOST_MESSAGE);
+    assert_eq!(to.most_unfinished(), 16 * MOST_MESSAGE);
     let mut senders: Vec<Peer<Memory>> = (2..7).map(|me| peer(&mut relay, 1, me)).collect();
     for (me, sender) in (2u8..).zip(&mut senders) {
         sender

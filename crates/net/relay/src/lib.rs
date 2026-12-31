@@ -25,9 +25,10 @@
 //! as it forwards data, and never puts pieces together: [`Peer`] does. A peer that joined, or
 //! came back, in the middle of a transfer gets pieces without their Start, and drops them. When a
 //! peer leaves, the relay tells the others of its room with a Left, so that they drop what it
-//! didn't finish. So each other peer of the room has at most one message unfinished, and the
-//! welcome says how many peers a room holds: [`Peer`] holds that many unfinished messages, and
-//! never drops one that a peer of its room sends.
+//! didn't finish. So each peer of the room, the receiver itself included as a peer may send to
+//! its own id, has at most one message unfinished, and the welcome says how many peers a room
+//! holds: [`Peer`] holds that many unfinished messages, and never drops one that a peer of its
+//! room sends.
 //!
 //! Numbers are little-endian. [`Relay`] does no I/O and reads no clock: the caller hands it each
 //! connection and the time. [`Peer`] wraps a peer's connection and is a [`Transport`] itself, so
@@ -467,8 +468,8 @@ pub enum Status {
 /// one in pieces, as the `unsent` of [`join`](Peer::join) says, and each send or receive looks
 /// again. Newer snapshots replace the one that waits, of any size.
 ///
-/// It holds the unfinished messages of every other peer of the room, up to [`MOST_MESSAGE`]
-/// each: as many as the welcome says a room holds. A message past that, which a relay of this
+/// It holds the unfinished messages of every peer of the room, itself included, up to
+/// [`MOST_MESSAGE`] each: as many as the welcome says a room holds. A message past that, which a relay of this
 /// version never sends, is dropped.
 pub struct Peer<T> {
     inner: T,
@@ -523,8 +524,8 @@ impl<T: Transport> Peer<T> {
         })
     }
 
-    /// The most bytes of unfinished messages that it holds: [`MOST_MESSAGE`] for each other peer
-    /// that the room may hold. 0 until the welcome.
+    /// The most bytes of unfinished messages that it holds: [`MOST_MESSAGE`] for each peer that
+    /// the room may hold, itself included, as a peer may send to its own id. 0 until the welcome.
     pub fn most_unfinished(&self) -> usize {
         self.most_assembling
     }
@@ -702,9 +703,10 @@ impl<T: Transport> Peer<T> {
             }
             [WELCOME, a, b, c, d] if self.status == Status::Joining => {
                 self.status = Status::Joined;
-                // The others of a full room, each with one message unfinished at most.
-                let others = u32::from_le_bytes([*a, *b, *c, *d]).saturating_sub(1);
-                self.most_assembling = usize::try_from(others)
+                // Each peer of a full room, with one message unfinished at most. The relay
+                // forwards a send to its own id, so this peer counts too.
+                let peers = u32::from_le_bytes([*a, *b, *c, *d]);
+                self.most_assembling = usize::try_from(peers)
                     .unwrap_or(usize::MAX)
                     .saturating_mul(MOST_MESSAGE);
                 // Each frame fits what a client sends, so only a closed connection fails, and
