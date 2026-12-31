@@ -179,7 +179,7 @@ mod tests {
     fn the_screens_of_arena_are_valid() {
         let screens = read(&SCREENS, "ui/").unwrap();
         let names: Vec<&str> = screens.iter().map(|s| s.name.as_str()).collect();
-        assert_eq!(names, ["End", "Hud", "Keys"]);
+        assert_eq!(names, ["End", "Hud", "Keys", "Settings"]);
     }
 
     /// On a device that draws nothing. wgpu still checks each call.
@@ -209,6 +209,9 @@ mod tests {
         };
         hud.draw(&gpu, &canvas.frame(), &world, &values, 1.0);
         hud.keys = true;
+        for flag in ["settings", "lowOn", "atHigh"] {
+            values.set_flag(flag, true);
+        }
         hud.status = "Playing | tick 12 | 00000000deadbeef | 8.0 ms".into();
         hud.draw(&gpu, &canvas.frame(), &world, &values, 2.0);
     }
